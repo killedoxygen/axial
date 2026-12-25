@@ -1,8 +1,8 @@
 use super::forge_installer::{
-    BoundForgeInstallExecution, BoundForgeInstallerContinuation, BoundForgeProcessorExecution,
-    BoundProcessorAction, BoundProcessorArgument, BoundProcessorArgumentPart,
-    BoundProcessorArtifact, BoundProcessorData, BoundProcessorOutputExpectation,
-    BoundProcessorOutputRole, BoundProcessorPlan, BoundProcessorStep, ProcessorBuiltinToken,
+    BoundForgeInstallerContinuation, BoundForgeProcessorExecution, BoundProcessorAction,
+    BoundProcessorArgument, BoundProcessorArgumentPart, BoundProcessorArtifact, BoundProcessorData,
+    BoundProcessorOutputExpectation, BoundProcessorOutputRole, BoundProcessorPlan,
+    BoundProcessorStep, ProcessorBuiltinToken,
 };
 use super::workspace::cleanup::{ProcessorWorkspace, ProcessorWorkspaceOwner};
 use crate::download::{AuthenticatedSelectedArtifactSource, ExpectedIntegrity};
@@ -120,15 +120,10 @@ pub(crate) struct BoundProcessorExecutionResult {
 
 pub(crate) struct AuthenticatedProcessorSources {
     base_version: VersionJson,
-    client: ProcessorClientSource,
+    client: Vec<u8>,
     runtime_source: Option<RuntimeSourceReceipt>,
     #[cfg(test)]
     mappings_transport: Option<crate::download::TestProcessorMappingsTransport>,
-}
-
-enum ProcessorClientSource {
-    Installed(Vec<u8>),
-    Reconstructed(AuthenticatedSelectedArtifactSource),
 }
 
 impl AuthenticatedProcessorSources {
@@ -140,31 +135,7 @@ impl AuthenticatedProcessorSources {
         validate_client_source(&base_version, &client_bytes)?;
         Ok(Self {
             base_version,
-            client: ProcessorClientSource::Installed(client_bytes),
-            runtime_source: Some(runtime_source),
-            #[cfg(test)]
-            mappings_transport: None,
-        })
-    }
-
-    pub(crate) fn from_reconstructed(
-        base_version: VersionJson,
-        client_source: AuthenticatedSelectedArtifactSource,
-        runtime_source: RuntimeSourceReceipt,
-    ) -> Result<Self, BoundProcessorError> {
-        let client = base_version
-            .downloads
-            .client
-            .as_ref()
-            .ok_or(BoundProcessorError::Authority)?;
-        let expected = ExpectedIntegrity::from_mojang(client.size, &client.sha1);
-        if client_source.provider_url() != client.url || client_source.expected() != &expected {
-            return Err(BoundProcessorError::Authority);
-        }
-        validate_client_source(&base_version, client_source.bytes())?;
-        Ok(Self {
-            base_version,
-            client: ProcessorClientSource::Reconstructed(client_source),
+            client: client_bytes,
             runtime_source: Some(runtime_source),
             #[cfg(test)]
             mappings_transport: None,
@@ -181,35 +152,14 @@ impl AuthenticatedProcessorSources {
     }
 
     fn client_bytes(&self) -> &[u8] {
-        match &self.client {
-            ProcessorClientSource::Installed(bytes) => bytes,
-            ProcessorClientSource::Reconstructed(source) => source.bytes(),
-        }
+        &self.client
     }
 
     pub(crate) fn into_installed_parts(
         mut self,
     ) -> Result<(Vec<u8>, RuntimeSourceReceipt), BoundProcessorError> {
-        let ProcessorClientSource::Installed(client) = self.client else {
-            return Err(BoundProcessorError::Authority);
-        };
         Ok((
-            client,
-            self.runtime_source
-                .take()
-                .ok_or(BoundProcessorError::Runtime)?,
-        ))
-    }
-
-    pub(crate) fn into_reconstructed_parts(
-        mut self,
-    ) -> Result<(AuthenticatedSelectedArtifactSource, RuntimeSourceReceipt), BoundProcessorError>
-    {
-        let ProcessorClientSource::Reconstructed(client) = self.client else {
-            return Err(BoundProcessorError::Authority);
-        };
-        Ok((
-            client,
+            self.client,
             self.runtime_source
                 .take()
                 .ok_or(BoundProcessorError::Runtime)?,
@@ -298,79 +248,6 @@ pub(crate) fn spawn_bound_processor_execution(
         .inspect_err(|error| {
             tracing::warn!(stage = "workspace_prepare", %error, "Forge processor execution failed");
         })?;
-        run_owned_execution(
-            continuation,
-            plan,
-            workspace,
-            sources,
-            cancel_rx,
-            progress_tx,
-        )
-        .await
-    });
-    BoundProcessorExecutionHandle {
-        cancel: Some(cancel_tx),
-        progress: progress_rx,
-        task: Some(task),
-    }
-}
-
-pub(crate) fn spawn_reconstruction_processor_execution(
-    pending: super::forge_installer::PendingForgeReconstructionSources,
-    target_version_id: String,
-    minecraft_version: String,
-    sources: AuthenticatedProcessorSources,
-    context: crate::download::ManagedReconstructionContext,
-) -> BoundProcessorExecutionHandle {
-    let (cancel_tx, mut cancel_rx) = oneshot::channel();
-    let (progress_tx, progress_rx) = mpsc::unbounded_channel();
-    let task = tokio::spawn(async move {
-        let workspace = super::workspace::cleanup::prepare_ephemeral_processor_workspace(
-            &target_version_id,
-            &minecraft_version,
-        )
-        .map_err(|_| BoundProcessorError::Stage)
-        .inspect_err(|error| {
-            tracing::warn!(stage = "reconstruction_workspace_prepare", %error, "Forge processor execution failed");
-        })?;
-        let execution = if let Err(error) = check_cancel(&mut cancel_rx) {
-            Err(error)
-        } else {
-            crate::download::reconstruct_installer_processor_sources(
-                pending,
-                workspace.workspace(),
-                &context,
-            )
-            .await
-            .map_err(|_| BoundProcessorError::Source)
-            .and_then(|execution| {
-                check_cancel(&mut cancel_rx)?;
-                Ok(execution)
-            })
-        };
-        let execution = match execution {
-            Ok(BoundForgeInstallExecution::Run(execution)) => *execution,
-            Ok(_) => {
-                return match workspace.cleanup() {
-                    Ok(()) => Err(BoundProcessorError::Authority),
-                    Err(_) => Err(BoundProcessorError::Cleanup),
-                }
-                .inspect_err(|error| {
-                    tracing::warn!(stage = "reconstruction_execution_admission", %error, "Forge processor execution failed");
-                });
-            }
-            Err(error) => {
-                tracing::warn!(stage = "reconstruction_sources", %error, "Forge processor execution failed");
-                return match workspace.cleanup() {
-                    Ok(()) => Err(error),
-                    Err(_) => {
-                        tracing::warn!(stage = "reconstruction_source_settlement", error = %BoundProcessorError::Cleanup, "Forge processor execution failed");
-                        Err(BoundProcessorError::Cleanup)
-                    }
-                };
-            }
-        };
-        let (continuation, plan) = execution.into_parts();
         run_owned_execution(
             continuation,
             plan,
@@ -560,42 +437,24 @@ async fn stage_inputs(
         check_cancel(cancel)?;
         let authenticated = match contract.source {
             super::forge_installer::BoundProcessorInputSource::Download => {
-                match continuation
+                let (reader, size, sha1) = continuation
                     .network_input_source(path)
                     .map_err(|_| BoundProcessorError::Authority)
                     .inspect_err(|error| {
                         tracing::warn!(stage = "input_source_admission", input = index + 1, %error, "Forge processor execution failed");
                     })?
-                {
-                    super::forge_installer::BoundProcessorNetworkInput::Retained(source) => {
-                        let (reader, size, sha1) = source.into_parts();
-                        if sha1 != contract.sha1
-                            || contract.size.is_some_and(|expected| expected != size)
-                        {
-                            return Err(BoundProcessorError::Authority);
-                        }
-                        workspace
-                            .import_library_authenticated(path, reader, size, sha1)
-                            .await
-                            .map_err(|_| BoundProcessorError::Stage)
-                            .inspect_err(|error| {
-                                tracing::warn!(stage = "input_library_import", input = index + 1, %error, "Forge processor execution failed");
-                            })?;
-                        AuthenticatedBytes { size, sha1 }
-                    }
-                    super::forge_installer::BoundProcessorNetworkInput::ReconstructionWorkspace => {
-                        let bytes = workspace
-                            .read_library_authenticated(path, contract.size, &contract.sha1)
-                            .map_err(|_| BoundProcessorError::Authority)
-                            .inspect_err(|error| {
-                                tracing::warn!(stage = "input_library_reconstruction", input = index + 1, %error, "Forge processor execution failed");
-                            })?;
-                        AuthenticatedBytes {
-                            size: bytes.len() as u64,
-                            sha1: contract.sha1,
-                        }
-                    }
+                    .into_parts();
+                if sha1 != contract.sha1 || contract.size.is_some_and(|expected| expected != size) {
+                    return Err(BoundProcessorError::Authority);
                 }
+                workspace
+                    .import_library_authenticated(path, reader, size, sha1)
+                    .await
+                    .map_err(|_| BoundProcessorError::Stage)
+                    .inspect_err(|error| {
+                        tracing::warn!(stage = "input_library_import", input = index + 1, %error, "Forge processor execution failed");
+                    })?;
+                AuthenticatedBytes { size, sha1 }
             }
             super::forge_installer::BoundProcessorInputSource::Embedded => {
                 let embedded = continuation

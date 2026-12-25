@@ -105,7 +105,6 @@ struct ManagedRoot {
     directory_revalidations: std::sync::atomic::AtomicUsize,
     publication_locks: Mutex<HashMap<PublicationLockKey, Weak<PublicationLock>>>,
     publication_mutex: Arc<tokio::sync::Mutex<()>>,
-    install_flights: Mutex<HashMap<PortablePathKey, Weak<tokio::sync::Mutex<()>>>>,
     _session: Option<ManagedRootSession>,
     // Application admission outlives every descendant and native effect owner.
     _retained: Option<Arc<dyn Send + Sync>>,
@@ -269,11 +268,7 @@ impl ManagedChildNames {
     }
 }
 
-impl ManagedDirectoryIdentity {
-    pub(crate) fn hash_filesystem_binding(&self, hasher: &mut impl Hasher) {
-        self.0.filesystem_identity().hash(hasher);
-    }
-}
+impl ManagedDirectoryIdentity {}
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub struct ManagedLibraryBinding(axial_fs::DirectoryFilesystemIdentity);
@@ -792,7 +787,6 @@ impl ManagedRoot {
             directory_revalidations: std::sync::atomic::AtomicUsize::new(0),
             publication_locks: Mutex::new(HashMap::new()),
             publication_mutex: Arc::new(tokio::sync::Mutex::new(())),
-            install_flights: Mutex::new(HashMap::new()),
             // RootSession remains last so owner/capability fields are released first.
             _session: session,
             _retained: None,
@@ -1775,31 +1769,6 @@ impl ManagedDir {
     pub(crate) fn publication_mutex(&self) -> Result<Arc<tokio::sync::Mutex<()>>, LoaderError> {
         self.revalidate()?;
         Ok(Arc::clone(&self.inner.root.publication_mutex))
-    }
-
-    pub(crate) fn install_flight(
-        &self,
-        version_id: PortablePathKey,
-        max_live: usize,
-    ) -> Result<Arc<tokio::sync::Mutex<()>>, LoaderError> {
-        let mut flights = self
-            .inner
-            .root
-            .install_flights
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        flights.retain(|_, flight| flight.strong_count() > 0);
-        if let Some(flight) = flights.get(&version_id).and_then(Weak::upgrade) {
-            return Ok(flight);
-        }
-        if max_live == 0 || flights.len() >= max_live {
-            return Err(LoaderError::InstallExecutionFailed(
-                "loader install flight capacity is exhausted".to_string(),
-            ));
-        }
-        let flight = Arc::new(tokio::sync::Mutex::new(()));
-        flights.insert(version_id, Arc::downgrade(&flight));
-        Ok(flight)
     }
 
     fn revalidate_locked(

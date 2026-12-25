@@ -1,20 +1,13 @@
-//! Publication settlement shared by Vanilla and loader installations.
-//!
-//! Materialization receipts are deliberately not readiness. The queue activates
-//! verified evidence in its metadata transaction, then acknowledges publication.
-//! Every noncommitted classification keeps the original authority available.
+//! The files of an installed version, and the check of them before Play.
 
 use crate::library::GenerationPin;
-use axial_minecraft::known_good::{KnownGoodActivationSource, KnownGoodIntegrity, KnownGoodRoot};
-use axial_minecraft::loaders::{LoaderInstallBaseCommit, VerifiedLoaderInstallBaseCommit};
+use axial_minecraft::KnownGoodInstallReceipt;
+use axial_minecraft::known_good::{KnownGoodIntegrity, KnownGoodRoot};
 use axial_minecraft::managed_path::{
     FileAbsence, FileHashSample, FileObservation, ManagedLibraryFile, ManagedLibraryFileBatch,
     ManagedLibraryOperation,
 };
 use axial_minecraft::portable_path::{PortableFileName, PortableRelativePath};
-use axial_minecraft::{
-    KnownGoodInstallReceipt, ManagedInstallDurableOutcome, VerifiedManagedInstallReceipt,
-};
 use axial_minecraft::{VersionJson, rules::Environment};
 use axial_resource::PhysicalWorkParallelism;
 use serde::{Deserialize, Serialize};
@@ -178,16 +171,13 @@ impl InventoryBudget {
     }
 }
 
-/// Private durable projection, produced exclusively by verified activation. A
-/// serialized record is never itself filesystem authority. Summary observations
-/// are distinct from the complete verified receipts required for launch.
+/// The stored list of a version's files. It says what must be there, not that it is.
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct ActivatedVersion {
     /// Optional result of parsing an exact, object-store-only index during installation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub object_index: Option<[u8; 32]>,
     pub version_id: String,
-    pub contract_id: String,
     pub files: Vec<ActivatedFile>,
 }
 
@@ -255,33 +245,6 @@ impl DecodedVersion {
         drop(self.slots);
         result
     }
-
-    pub(crate) fn metadata(
-        self,
-        version_id: &str,
-        contract_id: &str,
-    ) -> Result<ActivatedFile, super::queue::InstallError> {
-        use super::queue::InstallError;
-        if self.activated.version_id != version_id
-            || self.activated.contract_id != contract_id
-            || self.activated.files.is_empty()
-        {
-            return Err(InstallError::SettlementRequired);
-        }
-        let path = format!("versions/{version_id}/{version_id}.json");
-        let mut matching = self
-            .activated
-            .files
-            .into_iter()
-            .filter(|file| file.path == path);
-        let metadata = matching.next().ok_or(InstallError::SettlementRequired)?;
-        if matching.next().is_some() {
-            return Err(InstallError::SettlementRequired);
-        }
-        drop(matching);
-        drop(self.slots);
-        Ok(metadata)
-    }
 }
 
 struct InventoryDecoder {
@@ -301,7 +264,6 @@ impl<'de> serde::de::DeserializeSeed<'de> for &mut InventoryDecoder {
         enum Field {
             ObjectIndex,
             VersionId,
-            ContractId,
             Files,
         }
         struct Version<'a>(&'a mut InventoryDecoder);
@@ -316,7 +278,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for &mut InventoryDecoder {
             {
                 use serde::de::Error;
                 let mut object_index = None;
-                let (mut version_id, mut contract_id, mut files) = (None, None, None);
+                let (mut version_id, mut files) = (None, None);
                 while let Some(field) = map.next_key()? {
                     match field {
                         Field::ObjectIndex => {
@@ -331,12 +293,6 @@ impl<'de> serde::de::DeserializeSeed<'de> for &mut InventoryDecoder {
                             }
                             version_id = Some(map.next_value()?);
                         }
-                        Field::ContractId => {
-                            if contract_id.is_some() {
-                                return Err(A::Error::duplicate_field("contract_id"));
-                            }
-                            contract_id = Some(map.next_value()?);
-                        }
                         Field::Files => {
                             if files.is_some() {
                                 return Err(A::Error::duplicate_field("files"));
@@ -348,8 +304,6 @@ impl<'de> serde::de::DeserializeSeed<'de> for &mut InventoryDecoder {
                 Ok(ActivatedVersion {
                     object_index,
                     version_id: version_id.ok_or_else(|| A::Error::missing_field("version_id"))?,
-                    contract_id: contract_id
-                        .ok_or_else(|| A::Error::missing_field("contract_id"))?,
                     files: files.ok_or_else(|| A::Error::missing_field("files"))?,
                 })
             }
@@ -363,9 +317,6 @@ impl<'de> serde::de::DeserializeSeed<'de> for &mut InventoryDecoder {
                     version_id: sequence
                         .next_element()?
                         .ok_or_else(|| A::Error::invalid_length(0, &self))?,
-                    contract_id: sequence
-                        .next_element()?
-                        .ok_or_else(|| A::Error::invalid_length(1, &self))?,
                     files: sequence
                         .next_element_seed(Files(self.0))?
                         .ok_or_else(|| A::Error::custom("missing installed files"))?,
@@ -374,7 +325,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for &mut InventoryDecoder {
         }
         deserializer.deserialize_struct(
             "ActivatedVersion",
-            &["object_index", "version_id", "contract_id", "files"],
+            &["object_index", "version_id", "files"],
             Version(self),
         )
     }
@@ -447,8 +398,8 @@ impl<'de> serde::de::Visitor<'de> for Files<'_> {
 }
 
 impl ActivatedVersion {
-    pub(crate) fn from_source(source: &KnownGoodActivationSource) -> Self {
-        let files = source
+    pub(crate) fn from_receipt(receipt: &KnownGoodInstallReceipt) -> Self {
+        let files = receipt
             .inventory()
             .entries()
             .iter()
@@ -473,9 +424,8 @@ impl ActivatedVersion {
             })
             .collect();
         Self {
-            object_index: source.inventory().object_index(),
-            version_id: source.version_id().into(),
-            contract_id: source.activation_contract_id().as_str().into(),
+            object_index: receipt.inventory().object_index(),
+            version_id: receipt.version_id().into(),
             files,
         }
     }
@@ -499,8 +449,6 @@ impl ActivatedVersion {
         use super::queue::InstallError;
         let measured = tracing::enabled!(tracing::Level::DEBUG);
         let started = measured.then(Instant::now);
-        axial_minecraft::ManagedInstallActivationContractId::parse(&self.contract_id)
-            .map_err(|_| InstallError::NotReady)?;
         if self.files.is_empty() || self.files.len() > MAX_INVENTORY_ENTRIES {
             return Err(InstallError::NotReady);
         }
@@ -1564,53 +1512,6 @@ impl InstalledVersionReceipt {
     }
 }
 
-/// Verify a committed publication against its install receipt. Every other
-/// outcome, including committed evidence for another receipt, stays unsettled.
-pub async fn verify_install_receipt(
-    library: ManagedLibraryOperation,
-    receipt: KnownGoodInstallReceipt,
-) -> Result<
-    (
-        VerifiedManagedInstallReceipt<KnownGoodInstallReceipt>,
-        String,
-    ),
-    ManagedInstallDurableOutcome,
-> {
-    let outcome = axial_minecraft::classify_managed_install_publication(
-        library,
-        receipt.version_id().to_string(),
-    )
-    .await;
-    let ManagedInstallDurableOutcome::Committed(evidence) = outcome else {
-        return Err(outcome);
-    };
-    let id = evidence.id().as_str().to_owned();
-    evidence
-        .verify_install_receipt(receipt)
-        .map(|verified| (verified, id))
-        .map_err(|failure| ManagedInstallDurableOutcome::Committed(failure.into_parts().0))
-}
-
-/// The loader base is a checkpoint, not a completed loader installation.
-pub async fn verify_loader_base(
-    library: ManagedLibraryOperation,
-    commit: LoaderInstallBaseCommit,
-) -> Result<(VerifiedLoaderInstallBaseCommit, String), ManagedInstallDurableOutcome> {
-    let outcome = axial_minecraft::classify_managed_install_publication(
-        library,
-        commit.base_version_id().to_string(),
-    )
-    .await;
-    let ManagedInstallDurableOutcome::Committed(evidence) = outcome else {
-        return Err(outcome);
-    };
-    let id = evidence.id().as_str().to_owned();
-    evidence
-        .verify_loader_base_commit(commit)
-        .map(|verified| (verified, id))
-        .map_err(|failure| ManagedInstallDurableOutcome::Committed(failure.into_parts().0))
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::super::queue::InstallError;
@@ -1649,7 +1550,6 @@ pub(crate) mod tests {
             ActivatedVersion {
                 object_index: None,
                 version_id: "1.21.4".into(),
-                contract_id: format!("managed-install-activation-v1.{}", "A".repeat(43)),
                 files,
             },
         )
@@ -1834,7 +1734,6 @@ pub(crate) mod tests {
         let activated = ActivatedVersion {
             object_index: None,
             version_id,
-            contract_id: format!("managed-install-activation-v1.{}", "A".repeat(43)),
             files,
         };
         (temporary, library, activated)

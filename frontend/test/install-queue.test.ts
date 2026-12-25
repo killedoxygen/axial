@@ -33,37 +33,36 @@ function nodes(value: unknown): Node[] {
   return [node, ...nodes(node.props.children)];
 }
 
-function retained(overrides: Partial<InstallQueueActiveViewModel> = {}): InstallQueueActiveViewModel {
+function installing(overrides: Partial<InstallQueueActiveViewModel> = {}): InstallQueueActiveViewModel {
   return {
-    queue_id: 'queue-retained',
-    install_id: 'install-retained',
-    operation_id: 'operation-retained',
+    queue_id: 'queue-active',
+    install_id: 'install-active',
+    operation_id: 'operation-active',
     kind: 'loader',
     title: 'Quilt',
     label: 'Quilt 0.29.1 for Minecraft 1.20.1',
-    summary: 'Settlement pending',
+    summary: 'Preparing loader',
     install_item: {
       version_id: 'opaque-installed-version',
       loader: {
         component_id: 'org.quiltmc.quilt-loader',
-        build_id: 'opaque-retained-build',
+        build_id: 'opaque-build',
         minecraft_version: '1.20.1',
         loader_version: '0.29.1',
       },
     },
     progress: {
-      phase_id: 'settlement_pending',
-      label: 'Settlement pending',
+      phase_id: 'processors',
+      label: 'Preparing loader',
       progress_pct: 70,
       terminal: false,
       failed: false,
     },
-    retry_action: { action: 'retry', label: 'Retry settlement', enabled: true },
     ...overrides,
   };
 }
 
-function queue(active: InstallQueueActiveViewModel | null = retained(), revision = 1): InstallQueueStateResponse {
+function queue(active: InstallQueueActiveViewModel | null = installing(), revision = 1): InstallQueueStateResponse {
   return {
     queue_epoch: 'current-process',
     revision,
@@ -179,157 +178,8 @@ function harness() {
     view() {
       return nodes(view.DownloadsView());
     },
-    retryButton(): Node | undefined {
-      const button = nodes(view.DownloadsView()).find(
-        (node) => node.type === atoms.Button && node.props.children === 'Retry settlement',
-      );
-      return button ? (atoms.Button(button.props) as Node) : undefined;
-    },
   };
 }
-
-test('Downloads only exposes the backend retry action with an exact install identity', async () => {
-  const h = harness();
-  const omitted = retained();
-  delete omitted.retry_action;
-  for (const [index, active] of [
-    omitted,
-    retained({ retry_action: { action: 'cancel', label: 'Cancel', enabled: true } }),
-    retained({ install_id: undefined }),
-  ].entries()) {
-    await h.load(queue(active, index + 1));
-    assert.equal(h.retryButton(), undefined);
-    await h.machine.retryActiveInstall('install-retained');
-  }
-  assert.equal(h.calls.filter((call) => call.method === 'POST').length, 0);
-  await h.load(
-    queue(
-      retained({
-        retry_action: {
-          action: 'retry',
-          label: 'Retry settlement',
-          enabled: false,
-          disabled_reason: 'Settlement in progress',
-        },
-      }),
-      10,
-    ),
-  );
-  const disabled = h.retryButton();
-  assert.ok(disabled);
-  assert.equal(disabled.props.disabled, true);
-  assert.equal(disabled.props.title, 'Settlement in progress');
-  assert.equal(disabled.props.onClick, undefined);
-  await h.machine.retryActiveInstall('install-retained');
-  assert.equal(h.calls.filter((call) => call.method === 'POST').length, 0);
-});
-
-for (const kind of ['vanilla', 'loader'] as const) {
-  test(`${kind} retained retry pins its install identity and existing queue request while pending`, async () => {
-    const h = harness();
-    const active = retained({
-      kind,
-      install_id: 'exact/install?identity',
-      ...(kind === 'vanilla' ? { install_item: { version_id: '1.20.1' } } : {}),
-    });
-    await h.load(queue(active));
-    const reply = deferred<unknown>();
-    h.request(() => reply.promise);
-    const button = h.retryButton();
-    assert.ok(button);
-    assert.equal(button.props.class, 'cp-btn cp-btn--sm cp-btn--secondary');
-    assert.equal(nodes(button).find((node) => node.type === 'span')?.props.children, 'Retry settlement');
-    (button.props.onClick as () => void)();
-    await h.machine.retryActiveInstall(active.install_id!);
-    assert.equal(h.machine.activeInstallRetryPending.value, true);
-    assert.equal(h.retryButton()?.props.disabled, true);
-    const posts = h.calls.filter((call) => call.method === 'POST');
-    assert.equal(posts.length, 1);
-    assert.equal(posts[0].path, '/install/queue/retry?expected_install_id=exact%2Finstall%3Fidentity');
-    assert.deepEqual(
-      posts[0].body,
-      kind === 'loader'
-        ? { kind: 'loader', component_id: 'org.quiltmc.quilt-loader', build_id: 'opaque-retained-build' }
-        : { kind: 'vanilla', version_id: '1.20.1' },
-    );
-    reply.resolve(queue(null, 2));
-    await flush();
-    assert.equal(h.machine.activeInstallRetryPending.value, false);
-    assert.equal(h.machine.activeDownload.value, null);
-    assert.equal(h.calls.filter((call) => call.path === '/install/queue').length, 0);
-  });
-}
-
-test('a stale rendered retry cannot target the next active install', async () => {
-  const h = harness();
-  await h.load(queue());
-  const oldButton = h.retryButton();
-  assert.ok(oldButton);
-  await h.load(queue(retained({ install_id: 'next-install', queue_id: 'next-queue' }), 2));
-  (oldButton.props.onClick as () => void)();
-  await flush();
-  assert.equal(h.calls.filter((call) => call.method === 'POST').length, 0);
-  assert.equal(h.machine.activeDownload.value?.installId, 'next-install');
-});
-
-for (const failure of ['Response lost', 'Install is busy']) {
-  test(`${failure} refreshes authoritative queue state without replaying the retry`, async () => {
-    const h = harness();
-    await h.load(queue());
-    const read = deferred<unknown>();
-    h.request(async (method) => {
-      if (method === 'POST') throw new Error(failure);
-      return read.promise;
-    });
-    const retry = h.machine.retryActiveInstall('install-retained');
-    await flush();
-    await h.machine.retryActiveInstall('install-retained');
-    assert.equal(h.machine.activeInstallRetryPending.value, true);
-    assert.equal(h.machine.activeDownload.value?.installId, 'install-retained');
-    assert.deepEqual(h.machine.downloadFailures.value, []);
-    assert.equal(h.calls.filter((call) => call.method === 'POST').length, 1);
-    assert.equal(h.calls.filter((call) => call.path === '/install/queue').length, 1);
-    read.resolve(
-      queue(
-        retained({
-          retry_action: {
-            action: 'retry',
-            label: 'Retry settlement',
-            enabled: false,
-            disabled_reason: 'Settlement in progress',
-          },
-        }),
-        2,
-      ),
-    );
-    await retry;
-    assert.equal(h.machine.activeInstallRetryPending.value, false);
-    assert.equal(h.retryButton()?.props.disabled, true);
-    assert.deepEqual(h.machine.downloadFailures.value, []);
-    assert.equal(h.errors.length, 1);
-    assert.equal(h.subscriptions, 1);
-  });
-}
-
-test('failed mutation and reconciliation reads preserve the active install until its stream settles it', async () => {
-  const h = harness();
-  await h.load(queue());
-  h.request(async () => {
-    throw new Error('Connection unavailable');
-  });
-  await h.machine.retryActiveInstall('install-retained');
-  assert.equal(h.machine.activeDownload.value?.installId, 'install-retained');
-  assert.deepEqual(h.machine.downloadFailures.value, []);
-  assert.equal(h.calls.filter((call) => call.method === 'POST').length, 1);
-  assert.equal(h.calls.filter((call) => call.path === '/install/queue').length, 1);
-  const settled = { ...queue(null, 3), registry_revision: 1 };
-  h.emit(settled);
-  await flush();
-  assert.equal(h.machine.activeDownload.value, null);
-  assert.equal(h.calls.filter((call) => call.path === '/instances').length, 2);
-  assert.equal(h.calls.filter((call) => call.path === '/versions').length, 2);
-  assert.equal(h.calls.filter((call) => call.method === 'POST').length, 1);
-});
 
 for (const delivery of ['response', 'reconciliation'] as const) {
   test(`an older ${delivery} cannot replace a newer active install or registry projection`, async () => {
@@ -341,18 +191,18 @@ for (const delivery of ['response', 'reconciliation'] as const) {
         if (delivery === 'reconciliation' && method === 'POST') throw new Error('Response lost');
         return oldReply.promise;
       });
-      const retry = h.machine.retryActiveInstall('install-retained');
+      h.machine.handleInstallClick({ version_id: '1.20.1' });
       await flush();
       h.emit({
-        ...queue(retained({ install_id: 'next-install', queue_id: 'next-queue' }), restart ? 1 : 3),
+        ...queue(installing({ install_id: 'next-install', queue_id: 'next-queue' }), restart ? 1 : 3),
         queue_epoch: restart ? 'restarted-process' : 'current-process',
         registry_revision: 1,
       });
       await flush();
       const reads = h.calls.filter((call) => call.path === '/instances').length;
       oldReply.resolve({ ...queue(null, 2), registry_revision: 0 });
-      await retry;
-      assert.equal(h.machine.activeDownload.value?.installId, 'next-install');
+      await flush();
+      assert.equal(h.machine.activeDownload.value?.queueId, 'next-queue');
       assert.deepEqual(h.machine.downloadFailures.value, []);
       assert.equal(h.calls.filter((call) => call.path === '/instances').length, reads);
       assert.equal(h.calls.filter((call) => call.method === 'POST').length, 1);
@@ -383,7 +233,6 @@ test('Retry and removal keep their exact items', async () => {
     },
   ];
   await h.load(failed);
-  assert.equal(h.retryButton(), undefined);
   const failureView = h.view();
   assert.ok(!h.calls.some((call) => call.method === 'POST'));
   const notice = failureView.find(

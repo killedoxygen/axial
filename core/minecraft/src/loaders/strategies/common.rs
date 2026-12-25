@@ -3,19 +3,13 @@ use crate::download::library_source::{
     RetainedLibraryComponentSource, acquire_retained_library_component_source,
 };
 use crate::download::{
-    AuthenticatedSelectedArtifactSource, DownloadJob, DownloadProgress, Downloader,
-    ExactLibraryCacheAdmission, ExactLibraryDownloadProof, ExpectedIntegrity,
-    ManagedInstallActivationContractId, ManagedReconstructionContext, PreparedManagedInstall,
+    DownloadJob, DownloadProgress, Downloader, ExactLibraryCacheAdmission,
+    ExactLibraryDownloadProof, ExpectedIntegrity, PreparedManagedInstall,
     download_installer_libraries_with_declarations_and_facts,
     download_profile_retained_libraries_with_declarations_and_facts, prepare_local_managed_install,
-    publish_prepared_managed_install, reconstruct_installer_library_declarations,
-    reconstruct_profile_library_declarations,
+    publish_prepared_managed_install,
 };
-use crate::known_good::{
-    KnownGoodInstallReceipt, KnownGoodLoaderBaseDerivation, KnownGoodReconstructionReceipt,
-    reconstructed_effective_version, seal_reconstructed_installer_source,
-    seal_reconstructed_legacy_archive_source, seal_reconstructed_profile_source,
-};
+use crate::known_good::KnownGoodInstallReceipt;
 use crate::known_good_libraries::{
     PendingExactLibraryDeclarations, PendingStreamedLibraryDeclarations,
     seal_profile_exact_library_declarations,
@@ -23,13 +17,11 @@ use crate::known_good_libraries::{
 use crate::loaders::api::validate_loader_build_record_identity;
 use crate::loaders::bound_processors::{
     AuthenticatedProcessorSources, spawn_bound_processor_execution,
-    spawn_reconstruction_processor_execution,
 };
 use crate::loaders::compose::{LoaderProfileFragment, compose_loader_version};
 use crate::loaders::forge_installer::{
-    AuthenticatedForgeInstallerPlan, AuthenticatedInstallerReconstructionInput,
-    BoundForgeInstallExecution, ForgeInstallerError, PendingForgeInstallExecution,
-    PendingForgeNetworkInstall, VerifiedInstallerClientBytes, bind_authenticated_installer_plan,
+    AuthenticatedForgeInstallerPlan, BoundForgeInstallExecution, ForgeInstallerError,
+    PendingForgeInstallExecution, PendingForgeNetworkInstall, bind_authenticated_installer_plan,
     is_signed_metadata, plan_authenticated_installer,
 };
 use crate::loaders::game_libraries::{self, Requirements};
@@ -37,8 +29,8 @@ use crate::loaders::http::fetch_bytes;
 use crate::loaders::providers::{self, ProfileInstallProof};
 use crate::loaders::source::{VerifiedLoaderSource, fetch_sha1_verified_source};
 use crate::loaders::types::{
-    LoaderArtifactKind, LoaderBuildRecord, LoaderComponentId, LoaderError,
-    LoaderInstallContinuation, LoaderInstallPlan, LoaderInstallSource, LoaderInstallStrategy,
+    LoaderArtifactKind, LoaderBuildRecord, LoaderComponentId, LoaderError, LoaderInstallPlan,
+    LoaderInstallSource, LoaderInstallStrategy,
 };
 use crate::loaders::{validate_provider_version_id, validate_version_id};
 use crate::managed::blocking::ManagedBlockingWorkers;
@@ -66,74 +58,6 @@ const MAX_LEGACY_OVERLAY_INPUT_BYTES: usize = 64 << 20;
 const INSTALLER_EXTRACTION_SCRATCH_BYTES: u64 = 512 << 20;
 const LEGACY_OVERLAY_SCRATCH_BYTES: u64 = 384 << 20;
 
-pub(crate) struct AuthenticatedLegacyOverlayAuthority {
-    base: KnownGoodReconstructionReceipt,
-    base_client_source: AuthenticatedSelectedArtifactSource,
-    archive_source: VerifiedLoaderSource,
-    record: LoaderBuildRecord,
-    resolved_version: crate::launch::VersionJson,
-    version_bytes: Vec<u8>,
-    child_client_bytes: Vec<u8>,
-}
-
-pub(crate) struct AuthenticatedInstallerReconstructionAuthority {
-    base: KnownGoodReconstructionReceipt,
-    base_client_source: AuthenticatedSelectedArtifactSource,
-    record: LoaderBuildRecord,
-    input: AuthenticatedInstallerReconstructionInput,
-    resolved_version: crate::launch::VersionJson,
-    version_bytes: Vec<u8>,
-    child_client: VerifiedInstallerClientBytes,
-}
-
-impl AuthenticatedInstallerReconstructionAuthority {
-    pub(crate) fn consume_for_sealing(
-        self,
-    ) -> (
-        KnownGoodReconstructionReceipt,
-        AuthenticatedSelectedArtifactSource,
-        LoaderBuildRecord,
-        AuthenticatedInstallerReconstructionInput,
-        crate::launch::VersionJson,
-        Vec<u8>,
-        VerifiedInstallerClientBytes,
-    ) {
-        (
-            self.base,
-            self.base_client_source,
-            self.record,
-            self.input,
-            self.resolved_version,
-            self.version_bytes,
-            self.child_client,
-        )
-    }
-}
-
-impl AuthenticatedLegacyOverlayAuthority {
-    pub(crate) fn consume_for_sealing(
-        self,
-    ) -> (
-        KnownGoodReconstructionReceipt,
-        AuthenticatedSelectedArtifactSource,
-        VerifiedLoaderSource,
-        LoaderBuildRecord,
-        crate::launch::VersionJson,
-        Vec<u8>,
-        Vec<u8>,
-    ) {
-        (
-            self.base,
-            self.base_client_source,
-            self.archive_source,
-            self.record,
-            self.resolved_version,
-            self.version_bytes,
-            self.child_client_bytes,
-        )
-    }
-}
-
 async fn acquire_profile_source(
     provider_url: &str,
     #[cfg(feature = "test-support")] transport_url: Option<&reqwest::Url>,
@@ -147,222 +71,6 @@ async fn acquire_profile_source(
         .await;
     }
     fetch_bytes(provider_url, MAX_LOADER_SOURCE_BYTES).await
-}
-
-pub(super) async fn reconstruct_from_profile_source(
-    plan: &LoaderInstallPlan,
-) -> Result<KnownGoodReconstructionReceipt, LoaderError> {
-    let downloader = Downloader::source_only();
-    let proof = providers::fetch_profile_install_proof(&plan.record).await?;
-    let context = ManagedReconstructionContext::new();
-    Box::pin(reconstruct_profile_with_downloader(
-        plan,
-        &downloader,
-        proof,
-        &context,
-    ))
-    .await
-}
-
-async fn reconstruct_profile_with_downloader(
-    plan: &LoaderInstallPlan,
-    downloader: &Downloader,
-    proof: ProfileInstallProof,
-    context: &ManagedReconstructionContext,
-) -> Result<KnownGoodReconstructionReceipt, LoaderError> {
-    let LoaderInstallSource::ProfileJson { url } = &plan.record.install_source else {
-        return Err(LoaderError::InvalidProfile(
-            "profile reconstruction requires a fixed profile source".to_string(),
-        ));
-    };
-    let base = downloader
-        .reconstruct_version_with_context(&plan.record.minecraft_version, context)
-        .await
-        .map_err(|error| LoaderError::Verify(format!("reconstruct vanilla base: {error}")))?;
-    let profile_bytes = acquire_profile_source(
-        url,
-        #[cfg(feature = "test-support")]
-        None,
-    )
-    .await?;
-    reconstruct_profile_after_sources(plan, base, profile_bytes, proof, context).await
-}
-
-#[cfg(test)]
-async fn reconstruct_profile_with_test_sources(
-    plan: &LoaderInstallPlan,
-    downloader: &Downloader,
-    proof_url: &str,
-) -> Result<KnownGoodReconstructionReceipt, LoaderError> {
-    let proof =
-        providers::fetch_profile_install_proof_from_url_for_test(&plan.record, proof_url).await?;
-    let context = ManagedReconstructionContext::new();
-    Box::pin(reconstruct_profile_with_downloader(
-        plan, downloader, proof, &context,
-    ))
-    .await
-}
-
-async fn reconstruct_profile_after_sources(
-    plan: &LoaderInstallPlan,
-    base: KnownGoodReconstructionReceipt,
-    profile_bytes: Vec<u8>,
-    proof: ProfileInstallProof,
-    context: &ManagedReconstructionContext,
-) -> Result<KnownGoodReconstructionReceipt, LoaderError> {
-    if proof.provider_url().trim().is_empty() {
-        return Err(LoaderError::InvalidProfile(
-            "loader profile proof has no provider identity".to_string(),
-        ));
-    }
-    if !matches!(
-        plan.record.install_source,
-        LoaderInstallSource::ProfileJson { .. }
-    ) {
-        return Err(LoaderError::InvalidProfile(
-            "profile reconstruction requires a fixed profile source".to_string(),
-        ));
-    }
-    let fragment = parse_profile_json(&profile_bytes, &plan.record.component_name)?;
-    validate_profile_source_structure(
-        &fragment,
-        &plan.record,
-        &proof,
-        reconstructed_effective_version(&base),
-    )?;
-    let declarations = seal_profile_exact_library_declarations(
-        fragment,
-        proof,
-        plan.record.component_id,
-        &crate::rules::default_environment(),
-    )
-    .map_err(|error| {
-        LoaderError::Verify(format!("derive profile library declarations: {error:?}"))
-    })?;
-    let declarations = reconstruct_profile_library_declarations(declarations, context)
-        .await
-        .map_err(|error| LoaderError::Verify(error.to_string()))?;
-    let (fragment, _) = declarations
-        .profile_contract()
-        .ok_or_else(|| LoaderError::Verify("profile library contract is missing".to_string()))?;
-    let version = compose_loader_version(
-        reconstructed_effective_version(&base),
-        &plan.record.minecraft_version,
-        &plan.record.version_id,
-        fragment,
-    )?;
-    let version_bytes = serde_json::to_vec_pretty(&version)?;
-    seal_reconstructed_profile_source(base, &plan.record, version, version_bytes, declarations)
-        .map_err(|error| LoaderError::Verify(format!("derive loader authority: {error:?}")))
-}
-
-pub(super) async fn reconstruct_from_legacy_archive(
-    plan: &LoaderInstallPlan,
-    expected: &ManagedInstallActivationContractId,
-    recorded: Option<crate::download::RecordedVersionMetadata>,
-) -> Result<KnownGoodReconstructionReceipt, LoaderError> {
-    let context = ManagedReconstructionContext::new().with_recorded_metadata(recorded);
-    let downloader = Downloader::source_only();
-    reconstruct_legacy_authority_with_downloader(plan, &downloader, &context, Some(expected)).await
-}
-
-async fn reconstruct_legacy_authority_with_downloader(
-    plan: &LoaderInstallPlan,
-    downloader: &Downloader,
-    context: &ManagedReconstructionContext,
-    expected: Option<&ManagedInstallActivationContractId>,
-) -> Result<KnownGoodReconstructionReceipt, LoaderError> {
-    Box::pin(reconstruct_legacy_with_downloader_inner(
-        plan, downloader, context, expected,
-    ))
-    .await
-}
-
-#[cfg(test)]
-async fn reconstruct_legacy_with_downloader(
-    plan: &LoaderInstallPlan,
-    downloader: &Downloader,
-) -> Result<KnownGoodReconstructionReceipt, LoaderError> {
-    let context = ManagedReconstructionContext::new();
-    reconstruct_legacy_authority_with_downloader(plan, downloader, &context, None).await
-}
-
-async fn reconstruct_legacy_with_downloader_inner(
-    plan: &LoaderInstallPlan,
-    downloader: &Downloader,
-    context: &ManagedReconstructionContext,
-    expected: Option<&ManagedInstallActivationContractId>,
-) -> Result<KnownGoodReconstructionReceipt, LoaderError> {
-    let LoaderInstallSource::LegacyArchive { url } = &plan.record.install_source else {
-        return Err(LoaderError::InvalidProfile(
-            "earliest Forge reconstruction requires a fixed archive source".to_string(),
-        ));
-    };
-    let base = downloader
-        .reconstruct_version_with_client_source(&plan.record.minecraft_version, context)
-        .await
-        .map_err(|error| LoaderError::Verify(format!("reconstruct vanilla base: {error}")))?;
-    let (base, base_client_source) = base.consume_for_overlay();
-    let archive_source = fetch_sha1_verified_source(
-        url,
-        MAX_LOADER_SOURCE_BYTES,
-        "legacy Forge archive",
-        &plan.record.version_id,
-    )
-    .await?;
-    let (resolved_version, version_bytes, child_client_bytes) = derive_legacy_archive_inputs(
-        reconstructed_effective_version(&base),
-        &plan.record,
-        base_client_source.shared_bytes(),
-        archive_source.shared_bytes(),
-    )
-    .await?;
-    let version_bytes = context
-        .recorded_version_bytes(&plan.record.version_id, expected)
-        .map_err(|_| LoaderError::Verify("recorded loader metadata contract differs".into()))?
-        .map_or(version_bytes, <[u8]>::to_vec);
-    let archive_bytes = archive_source.shared_bytes();
-    let mut reconstructed =
-        seal_reconstructed_legacy_archive_source(AuthenticatedLegacyOverlayAuthority {
-            base,
-            base_client_source,
-            archive_source,
-            record: plan.record.clone(),
-            resolved_version,
-            version_bytes,
-            child_client_bytes,
-        })
-        .map_err(|error| LoaderError::Verify(format!("derive loader authority: {error:?}")))?;
-    if let Some(expected) = expected
-        && reconstructed
-            .activation_contract_id()
-            .map_err(|_| LoaderError::Verify("invalid reconstructed loader contract".into()))?
-            == *expected
-    {
-        return Ok(reconstructed);
-    }
-    if let Some(requirements) =
-        recognize_game_libraries(&plan.record.version_id, archive_bytes).await?
-    {
-        reconstructed = reconstructed
-            .require_game_libraries(&requirements)
-            .map_err(|error| LoaderError::Verify(format!("derive game libraries: {error:?}")))?;
-        if let Some(expected) = expected
-            && reconstructed
-                .activation_contract_id()
-                .map_err(|_| LoaderError::Verify("invalid reconstructed loader contract".into()))?
-                != *expected
-        {
-            return Err(LoaderError::Verify(
-                "reconstructed loader contract differs from checkpoint".into(),
-            ));
-        }
-    } else if expected.is_some() {
-        return Err(LoaderError::Verify(
-            "reconstructed loader contract differs from checkpoint".into(),
-        ));
-    }
-    Ok(reconstructed)
 }
 
 async fn derive_legacy_archive_inputs(
@@ -382,178 +90,11 @@ async fn derive_legacy_archive_inputs(
     Ok((version, version_bytes, child_client_bytes))
 }
 
-pub(super) async fn reconstruct_from_installer_source(
-    plan: &LoaderInstallPlan,
-) -> Result<KnownGoodReconstructionReceipt, LoaderError> {
-    let context = ManagedReconstructionContext::new();
-    let downloader = Downloader::source_only();
-    reconstruct_installer_authority_with_downloader(plan, &downloader, &context).await
-}
-
-async fn reconstruct_installer_authority_with_downloader(
-    plan: &LoaderInstallPlan,
-    downloader: &Downloader,
-    context: &ManagedReconstructionContext,
-) -> Result<KnownGoodReconstructionReceipt, LoaderError> {
-    let installer_url = validate_installer_record_authority(&plan.record)?;
-    let installer_source = fetch_sha1_verified_source(
-        installer_url,
-        MAX_LOADER_SOURCE_BYTES,
-        "loader installer",
-        &plan.record.version_id,
-    )
-    .await?;
-    let authenticated =
-        extract_installer_blocking(installer_source, plan.record.component_name.clone()).await?;
-    let installer_plan = bind_authenticated_installer_plan(authenticated, &plan.record)
-        .map_err(|error| installer_extract_error(&plan.record.component_name, error))?;
-    let execution = installer_plan
-        .into_install_execution()
-        .map_err(|error| installer_extract_error(&plan.record.component_name, error))?;
-    let (execution, processor_required) = match execution {
-        BoundForgeInstallExecution::Run(execution) => {
-            match execution.into_declared_reconstruction() {
-                Ok(continuation) => (
-                    BoundForgeInstallExecution::Continue(Box::new(continuation)),
-                    false,
-                ),
-                Err(execution) => (BoundForgeInstallExecution::Run(execution), true),
-            }
-        }
-        BoundForgeInstallExecution::Continue(continuation) => {
-            (BoundForgeInstallExecution::Continue(continuation), false)
-        }
-    };
-    let sources = execution
-        .into_reconstruction_sources()
-        .map_err(|error| installer_extract_error(&plan.record.component_name, error))?;
-    let (base, base_client_source, input) = if processor_required {
-        let base = downloader
-            .reconstruct_version_for_processor(&plan.record.minecraft_version, context)
-            .await
-            .map_err(|error| LoaderError::Verify(format!("reconstruct vanilla base: {error}")))?;
-        let (pending_base, base_client_source, runtime_source) = base.into_parts();
-        let processor_sources = AuthenticatedProcessorSources::from_reconstructed(
-            pending_base.version().clone(),
-            base_client_source,
-            runtime_source,
-        )
-        .map_err(|error| LoaderError::ProcessorFailed(error.to_string()))?;
-        #[cfg(test)]
-        let processor_sources = processor_sources
-            .with_test_mappings_transport(downloader.test_processor_mappings_transport());
-        let result = spawn_reconstruction_processor_execution(
-            sources,
-            plan.record.version_id.clone(),
-            plan.record.minecraft_version.clone(),
-            processor_sources,
-            context.clone(),
-        )
-        .finish(|_| {})
-        .await
-        .map_err(|error| LoaderError::ProcessorFailed(error.to_string()))?;
-        let (base_client_source, runtime_source) = result
-            .sources
-            .into_reconstructed_parts()
-            .map_err(|error| LoaderError::ProcessorFailed(error.to_string()))?;
-        let base = pending_base
-            .complete(runtime_source)
-            .map_err(|error| LoaderError::Verify(format!("reconstruct vanilla base: {error}")))?;
-        let input = result
-            .continuation
-            .into_observed_reconstruction_receipt_input(result.outputs)
-            .map_err(|error| installer_extract_error(&plan.record.component_name, error))?;
-        (base, base_client_source, input)
-    } else {
-        let execution = reconstruct_installer_library_declarations(sources, context)
-            .await
-            .map_err(|error| LoaderError::Verify(error.to_string()))?;
-        let BoundForgeInstallExecution::Continue(continuation) = execution else {
-            return Err(LoaderError::InvalidProfile(
-                "declarative reconstruction did not settle its processors".to_string(),
-            ));
-        };
-        let input = continuation
-            .into_reconstruction_receipt_input()
-            .map_err(|error| installer_extract_error(&plan.record.component_name, error))?;
-        let base = downloader
-            .reconstruct_version_with_client_source(&plan.record.minecraft_version, context)
-            .await
-            .map_err(|error| LoaderError::Verify(format!("reconstruct vanilla base: {error}")))?;
-        let (base, base_client_source) = base.consume_for_overlay();
-        (base, base_client_source, input)
-    };
-    let mut version = compose_loader_version(
-        reconstructed_effective_version(&base),
-        &plan.record.minecraft_version,
-        &plan.record.version_id,
-        input.version(),
-    )?;
-    let child_client = input
-        .derive_child_client_bytes(base_client_source.bytes())
-        .map_err(|error| installer_extract_error(&plan.record.component_name, error))?;
-    set_client(&mut version, child_client.bytes())?;
-    let version_bytes = serde_json::to_vec_pretty(&version)?;
-    seal_reconstructed_installer_source(AuthenticatedInstallerReconstructionAuthority {
-        base,
-        base_client_source,
-        record: plan.record.clone(),
-        input,
-        resolved_version: version,
-        version_bytes,
-        child_client,
-    })
-    .map_err(|error| LoaderError::Verify(format!("derive loader authority: {error:?}")))
-}
-
-#[cfg(test)]
-async fn reconstruct_installer_with_downloader(
-    plan: &LoaderInstallPlan,
-    downloader: &Downloader,
-) -> Result<KnownGoodReconstructionReceipt, LoaderError> {
-    let context = ManagedReconstructionContext::new();
-    reconstruct_installer_authority_with_downloader(plan, downloader, &context).await
-}
-
-pub(super) async fn install_base<F>(
-    library_root: &ManagedLibraryOperation,
-    runtime_cache: &ManagedRuntimeCache,
-    plan: LoaderInstallPlan,
-    send: &mut F,
-    #[cfg(feature = "test-support")] test_endpoints: Option<crate::download::InstallTestEndpoints>,
-) -> Result<crate::loaders::LoaderInstallBaseCommit, LoaderError>
-where
-    F: FnMut(DownloadProgress),
-{
-    let continuation = LoaderInstallContinuation::new(plan);
-    #[cfg(feature = "test-support")]
-    let continuation = continuation.with_test_endpoints(test_endpoints);
-    let base_receipt = match Box::pin(ensure_base_version(
-        library_root,
-        runtime_cache,
-        &continuation.plan().record.minecraft_version,
-        send,
-        #[cfg(feature = "test-support")]
-        continuation.test_endpoints(),
-    ))
-    .await
-    {
-        Ok(receipt) => receipt,
-        Err(error) => {
-            return Err(error.retain_base_publication_continuation(continuation));
-        }
-    };
-    Ok(crate::loaders::LoaderInstallBaseCommit::new(
-        base_receipt,
-        continuation,
-    ))
-}
-
 // Profile-source loaders ship a ready version JSON and then download its libraries.
-pub(super) async fn continue_profile_install_after_base<F>(
+pub(super) async fn install_profile_loader<F>(
     library_root: &ManagedLibraryOperation,
     plan: LoaderInstallPlan,
-    base_derivation: KnownGoodLoaderBaseDerivation,
+    base: &KnownGoodInstallReceipt,
     send: &mut F,
     #[cfg(feature = "test-support")] test_endpoints: Option<&crate::download::InstallTestEndpoints>,
 ) -> Result<KnownGoodInstallReceipt, LoaderError>
@@ -579,7 +120,7 @@ where
     Box::pin(install_profile_source_after_authenticated_base(
         library_root,
         &plan,
-        base_derivation,
+        base,
         source_proof,
         send,
         #[cfg(feature = "test-support")]
@@ -591,7 +132,7 @@ where
 async fn install_profile_source_after_authenticated_base<F>(
     library_root: &ManagedLibraryOperation,
     plan: &LoaderInstallPlan,
-    base_derivation: KnownGoodLoaderBaseDerivation,
+    base: &KnownGoodInstallReceipt,
     source_proof: ProfileInstallProof,
     send: &mut F,
     #[cfg(feature = "test-support")] test_endpoints: Option<&crate::download::InstallTestEndpoints>,
@@ -630,7 +171,7 @@ where
         &fragment,
         &plan.record,
         &source_proof,
-        base_derivation.effective_version(),
+        base.effective_version(),
     )?;
     send(progress(
         "profile",
@@ -668,15 +209,15 @@ where
         .profile_contract()
         .ok_or_else(|| LoaderError::Verify("profile library contract is missing".to_string()))?;
     let version = compose_loader_version(
-        base_derivation.effective_version(),
+        base.effective_version(),
         &plan.record.minecraft_version,
         &installed_version_id,
         fragment,
     )?;
     let version_bytes = serde_json::to_vec_pretty(&version)?;
     let (base_client_bytes, log_config_bytes) =
-        read_installed_base_version_bundle_members(library_root, &base_derivation, &version)?;
-    let authority = base_derivation
+        read_installed_base_version_bundle_members(library_root, base, &version)?;
+    let authority = base
         .derive_verified_profile_source(&plan.record, version, &version_bytes, library_declarations)
         .map_err(|error| LoaderError::Verify(format!("derive loader authority: {error:?}")))?;
     let prepared = prepare_local_managed_install(
@@ -694,11 +235,10 @@ where
     Ok(receipt)
 }
 
-// Installer-source acquisition starts only after the base settlement is checkpointed.
-pub(super) async fn continue_installer_install_after_base<F>(
+pub(super) async fn install_installer_loader<F>(
     library_root: &ManagedLibraryOperation,
     plan: LoaderInstallPlan,
-    base_derivation: KnownGoodLoaderBaseDerivation,
+    base: &KnownGoodInstallReceipt,
     send: &mut F,
 ) -> Result<KnownGoodInstallReceipt, LoaderError>
 where
@@ -747,7 +287,7 @@ where
         library_root,
         &plan,
         execution,
-        base_derivation,
+        base,
         send,
     ))
     .await
@@ -757,7 +297,7 @@ async fn finish_supported_installer_install<F>(
     library_root: &ManagedLibraryOperation,
     plan: &LoaderInstallPlan,
     execution: BoundForgeInstallExecution,
-    base_derivation: KnownGoodLoaderBaseDerivation,
+    base: &KnownGoodInstallReceipt,
     send: &mut F,
 ) -> Result<KnownGoodInstallReceipt, LoaderError>
 where
@@ -767,13 +307,13 @@ where
     validate_version_id(&installed_version_id, "installed loader version id")?;
     let (base_client_bytes, receipt_input) = match execution {
         BoundForgeInstallExecution::Run(execution) => {
-            let base_client_bytes = read_installed_base_client(library_root, &base_derivation)?;
+            let base_client_bytes = read_installed_base_client(library_root, base)?;
             let runtime_source =
-                acquire_preferred_runtime_source(&base_derivation.effective_version().java_version)
+                acquire_preferred_runtime_source(&base.effective_version().java_version)
                     .await
                     .map_err(|error| LoaderError::ProcessorFailed(error.to_string()))?;
             let processor_sources = AuthenticatedProcessorSources::from_installed(
-                base_derivation.effective_version().clone(),
+                base.effective_version().clone(),
                 base_client_bytes,
                 runtime_source,
             )
@@ -819,13 +359,13 @@ where
                 .into_receipt_input()
                 .map_err(|error| installer_extract_error(&plan.record.component_name, error))?;
             (
-                read_installed_base_client(library_root, &base_derivation)?,
+                read_installed_base_client(library_root, base)?,
                 receipt_input,
             )
         }
     };
     let mut version = compose_loader_version(
-        base_derivation.effective_version(),
+        base.effective_version(),
         &plan.record.minecraft_version,
         &installed_version_id,
         receipt_input.version(),
@@ -835,8 +375,8 @@ where
         .map_err(|error| installer_extract_error(&plan.record.component_name, error))?;
     set_client(&mut version, child_client.bytes())?;
     let version_bytes = serde_json::to_vec_pretty(&version)?;
-    let log_config_bytes = read_inherited_log_config(library_root, &base_derivation, &version)?;
-    let pending_receipt = base_derivation
+    let log_config_bytes = read_inherited_log_config(library_root, base, &version)?;
+    let pending_receipt = base
         .derive_verified_installer_source(
             &plan.record,
             receipt_input,
@@ -867,7 +407,7 @@ where
 
 fn read_installed_base_client(
     library_root: &ManagedLibraryOperation,
-    base: &KnownGoodLoaderBaseDerivation,
+    base: &KnownGoodInstallReceipt,
 ) -> Result<Vec<u8>, LoaderError> {
     let integrity = base
         .authenticated_client_integrity()
@@ -893,7 +433,7 @@ fn read_installed_base_client(
 
 fn read_inherited_log_config(
     library_root: &ManagedLibraryOperation,
-    base: &KnownGoodLoaderBaseDerivation,
+    base: &KnownGoodInstallReceipt,
     child_version: &crate::launch::VersionJson,
 ) -> Result<Option<Vec<u8>>, LoaderError> {
     if child_version.logging != base.effective_version().logging {
@@ -928,7 +468,7 @@ fn read_inherited_log_config(
 
 fn read_installed_base_version_bundle_members(
     library_root: &ManagedLibraryOperation,
-    base: &KnownGoodLoaderBaseDerivation,
+    base: &KnownGoodInstallReceipt,
     child_version: &crate::launch::VersionJson,
 ) -> Result<(Vec<u8>, Option<Vec<u8>>), LoaderError> {
     Ok((
@@ -948,9 +488,6 @@ async fn publish_loader_managed_install(
 
 fn loader_managed_install_error(error: crate::download::DownloadError) -> LoaderError {
     match error {
-        crate::download::DownloadError::PublicationIndeterminate(recovery) => {
-            LoaderError::PublicationIndeterminate(recovery)
-        }
         crate::download::DownloadError::FileOperation(error) => LoaderError::Io(error),
         _ => LoaderError::Verify("loader managed install publication failed".to_string()),
     }
@@ -1004,11 +541,10 @@ fn legacy_archive_source_url(record: &LoaderBuildRecord) -> Result<&str, LoaderE
     Ok(url)
 }
 
-// Legacy archive acquisition starts only after the base settlement is checkpointed.
-pub(super) async fn continue_legacy_install_after_base<F>(
+pub(super) async fn install_legacy_loader<F>(
     library_root: &ManagedLibraryOperation,
     plan: LoaderInstallPlan,
-    base_derivation: KnownGoodLoaderBaseDerivation,
+    base: &KnownGoodInstallReceipt,
     send: &mut F,
 ) -> Result<KnownGoodInstallReceipt, LoaderError>
 where
@@ -1036,7 +572,7 @@ where
         library_root,
         &plan,
         archive_source,
-        base_derivation,
+        base,
         send,
     ))
     .await
@@ -1046,7 +582,7 @@ async fn install_legacy_archive_after_authenticated_base<F>(
     library_root: &ManagedLibraryOperation,
     plan: &LoaderInstallPlan,
     archive_source: VerifiedLoaderSource,
-    base_derivation: KnownGoodLoaderBaseDerivation,
+    base: &KnownGoodInstallReceipt,
     send: &mut F,
 ) -> Result<KnownGoodInstallReceipt, LoaderError>
 where
@@ -1056,7 +592,7 @@ where
     let archive_url = legacy_archive_source_url(&plan.record)?;
 
     send(progress("loader_overlay", 0, 1, None));
-    let base_client_bytes = read_installed_base_client(library_root, &base_derivation)?;
+    let base_client_bytes = read_installed_base_client(library_root, base)?;
     let archive_bytes =
         archive_source.into_shared_bytes_for(archive_url, &plan.record.version_id)?;
     let requirements =
@@ -1066,14 +602,14 @@ where
         None => Vec::new(),
     };
     let (version, version_bytes, child_client_bytes) = derive_legacy_archive_inputs(
-        base_derivation.effective_version(),
+        base.effective_version(),
         &plan.record,
         base_client_bytes.into(),
         archive_bytes,
     )
     .await?;
-    let log_config_bytes = read_inherited_log_config(library_root, &base_derivation, &version)?;
-    let mut authority = base_derivation
+    let log_config_bytes = read_inherited_log_config(library_root, base, &version)?;
+    let mut authority = base
         .derive_verified_legacy_archive_source(
             &plan.record,
             version,
@@ -1260,7 +796,7 @@ where
     })
 }
 
-async fn ensure_base_version<F>(
+pub(super) async fn ensure_base_version<F>(
     library_root: &ManagedLibraryOperation,
     runtime_cache: &ManagedRuntimeCache,
     version_id: &str,
@@ -1368,7 +904,6 @@ fn log_library_download_failure(stage: &'static str, error: &crate::DownloadErro
         DownloadError::RuntimeSource(_) => "runtime_source",
         DownloadError::RuntimeUnavailableForPlatform { .. } => "runtime_unavailable",
         DownloadError::Integrity(_) => "integrity",
-        DownloadError::PublicationIndeterminate(_) => "publication_indeterminate",
         DownloadError::LibraryPlan(_) => "library_plan",
         DownloadError::Cancelled => "cancelled",
     };
@@ -1706,22 +1241,16 @@ mod tests {
         AuthenticatedProcessorSources, read_installed_base_client, spawn_bound_processor_execution,
     };
     use super::{
-        ManagedReconstructionContext, continue_installer_install_after_base,
-        continue_legacy_install_after_base, download_installer_libraries_with_evidence,
-        ensure_base_version, fetch_sha1_verified_source, finish_supported_installer_install,
-        install_base, install_legacy_archive_after_authenticated_base,
-        install_profile_source_after_authenticated_base, overlay_legacy_archive_bytes,
-        reconstruct_installer_with_downloader, reconstruct_legacy_with_downloader,
-        reconstruct_profile_with_test_sources, validate_installer_record_authority,
+        download_installer_libraries_with_evidence, fetch_sha1_verified_source,
+        finish_supported_installer_install, install_installer_loader,
+        install_legacy_archive_after_authenticated_base, install_legacy_loader,
+        install_profile_loader, install_profile_source_after_authenticated_base,
+        overlay_legacy_archive_bytes, validate_installer_record_authority,
         validate_profile_source_structure,
     };
-    use crate::download::{
-        DownloadProgress, Downloader, ExpectedIntegrity, ManagedInstallSettlementForTest,
-        checkpoint_and_ack_managed_install_for_test,
-    };
+    use crate::download::{DownloadProgress, Downloader, ExpectedIntegrity};
     use crate::known_good::{
-        KnownGoodArtifactKind, KnownGoodInstallReceipt, KnownGoodIntegrity,
-        KnownGoodLoaderBaseDerivation, KnownGoodRoot,
+        KnownGoodArtifactKind, KnownGoodInstallReceipt, KnownGoodIntegrity, KnownGoodRoot,
     };
     use crate::launch::{
         AssetIndex, Downloads, JavaVersion, Library, LoggingConf, resolve_version,
@@ -1738,12 +1267,10 @@ mod tests {
     use crate::loaders::types::LoaderError;
     use crate::loaders::types::{
         LoaderArtifactKind, LoaderBuildMetadata, LoaderBuildRecord, LoaderBuildSubjectKind,
-        LoaderComponentId, LoaderInstallBaseCommit, LoaderInstallContinuation, LoaderInstallPlan,
-        LoaderInstallSource, LoaderInstallStrategy, LoaderInstallability,
+        LoaderComponentId, LoaderInstallPlan, LoaderInstallSource, LoaderInstallStrategy,
+        LoaderInstallability,
     };
-    use crate::loaders::{
-        build_id_for, continue_install_build_after_base, installed_version_id_for,
-    };
+    use crate::loaders::{build_id_for, installed_version_id_for};
     use crate::managed::fs::{ManagedLibraryOperation, ManagedLibraryTestAuthority};
     use crate::manifest::VersionManifest;
     use crate::rules::default_environment;
@@ -1755,29 +1282,14 @@ mod tests {
     use std::fs;
     use std::io::{Read, Write};
     use std::path::{Path, PathBuf};
-    use std::sync::Arc;
-    use std::time::Duration;
+
     use std::time::{SystemTime, UNIX_EPOCH};
 
     const TEST_PROCESSOR_COORDINATE: &str = "x:p:1";
     const TEST_PROCESSOR_TERMINAL_BYTES: &[u8] = b"processor-terminal";
 
-    async fn checkpoint_and_ack_version_bundle(
-        operation: &ManagedLibraryOperation,
-        version_id: &str,
-    ) {
-        let settlement = tokio::time::timeout(
-            std::time::Duration::from_secs(60),
-            checkpoint_and_ack_managed_install_for_test(operation.clone(), version_id),
-        )
-        .await
-        .expect("checkpointed loader publication acknowledgement should settle")
-        .expect("checkpointed loader publication should retain a durable witness");
-        assert_eq!(settlement, ManagedInstallSettlementForTest::Committed);
-    }
-
     #[tokio::test]
-    async fn profile_reconstruction_matches_install_and_leaves_all_managed_state_untouched() {
+    async fn profile_loaders_install_every_shape_their_providers_publish() {
         for (component, base_id, omit_mappings, chained_integrity) in [
             (LoaderComponentId::Fabric, "1.21.5", false, false),
             (LoaderComponentId::Quilt, "1.21.5", false, false),
@@ -1787,8 +1299,8 @@ mod tests {
         ] {
             let launchwrapper = component == LoaderComponentId::Fabric && base_id == "1.14";
             let root = temp_dir(match component {
-                LoaderComponentId::Fabric => "fabric-reconstruction-parity",
-                LoaderComponentId::Quilt => "quilt-reconstruction-parity",
+                LoaderComponentId::Fabric => "fabric-shapes",
+                LoaderComponentId::Quilt => "quilt-shapes",
                 _ => unreachable!(),
             });
             let base_client = zip_entries(&[("net/minecraft/client/Main.class", b"base")]);
@@ -1834,15 +1346,14 @@ mod tests {
                 record.loader_version = "0.2.0.71".to_string();
             }
             canonicalize_record_identity(&mut record);
-            let (mut profile_bytes, mut proof_bytes, mut expected_fresh) =
-                profile_reconstruction_sources(
-                    &record,
-                    &incomplete_server.url,
-                    &exact_server.url,
-                    &profile_exact,
-                    &native_server.url,
-                    &extra_server.url,
-                );
+            let (mut profile_bytes, mut proof_bytes) = profile_sources(
+                &record,
+                &incomplete_server.url,
+                &exact_server.url,
+                &profile_exact,
+                &native_server.url,
+                &extra_server.url,
+            );
             if launchwrapper {
                 let mut profile: serde_json::Value =
                     serde_json::from_slice(&profile_bytes).expect("profile");
@@ -1880,7 +1391,6 @@ mod tests {
                 proof.remove("hashed");
                 proof.remove("intermediary");
                 proof_bytes = serde_json::to_vec(&proof).expect("unobfuscated proof");
-                expected_fresh.0 = 0;
             }
             let profile_server = TestByteServer::start(profile_bytes);
             let proof_server = if chained_integrity {
@@ -1907,7 +1417,6 @@ mod tests {
                 .await
                 .expect("install authenticated vanilla base");
             drop(install_downloader);
-            checkpoint_and_ack_version_bundle(library_root.operation(), base_id).await;
             let inherited_requests_after_base = vanilla_exact_server.request_count();
             assert_eq!(
                 inherited_requests_after_base, 1,
@@ -1923,7 +1432,7 @@ mod tests {
             let install_receipt = install_profile_source_after_authenticated_base(
                 &library_root,
                 &plan,
-                test_loader_base_derivation(base_receipt),
+                &base_receipt,
                 install_proof,
                 &mut |_| {},
                 #[cfg(feature = "test-support")]
@@ -1949,57 +1458,8 @@ mod tests {
                 vanilla_exact,
                 "profile install must preserve inherited exact canonical bytes"
             );
-            seed_reconstruction_sentinels(&root);
-            let before = snapshot_tree(&root);
-            let request_counts = (
-                version_server.request_count(),
-                client_server.request_count(),
-                profile_server.request_count(),
-                proof_server.request_count_for("/legacy-client.zip"),
-                vanilla_exact_server.request_count(),
-                exact_server.request_count(),
-                incomplete_server.request_count(),
-                native_server.request_count(),
-                extra_server.request_count(),
-            );
-
-            let reconstruction_downloader = test_downloader(library_root.operation(), manifest);
-            let reconstructed = reconstruct_profile_with_test_sources(
-                &plan,
-                &reconstruction_downloader,
-                &proof_server.url,
-            )
-            .await
-            .expect("reconstruct profile loader");
-
-            assert_eq!(snapshot_tree(&root), before);
-            assert_eq!(version_server.request_count(), request_counts.0 + 1);
-            assert_eq!(client_server.request_count(), request_counts.1);
-            assert_eq!(profile_server.request_count(), request_counts.2 + 1);
-            assert_eq!(
-                proof_server.request_count_for("/legacy-client.zip"),
-                request_counts.3 + 1
-            );
-            assert_eq!(vanilla_exact_server.request_count(), request_counts.4);
-            assert_eq!(exact_server.request_count(), request_counts.5);
-            assert_eq!(
-                incomplete_server.request_count(),
-                request_counts.6 + expected_fresh.0
-            );
-            assert_eq!(
-                native_server.request_count(),
-                request_counts.7 + expected_fresh.1
-            );
-            assert_eq!(
-                extra_server.request_count(),
-                request_counts.8 + expected_fresh.2
-            );
-            assert_eq!(
-                install_receipt.into_activation_source().into_parts(),
-                reconstructed.into_activation_source().into_parts()
-            );
             if chained_integrity {
-                assert_eq!(proof_server.request_count(), 6);
+                assert_eq!(proof_server.request_count(), 3);
             }
 
             for server in [
@@ -2041,7 +1501,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn quilt_mapping_omission_is_fenced_in_install_and_reconstruction() {
+    async fn quilt_mapping_omission_is_fenced() {
         for (release_time, declare_mapping, expected_error) in [
             (
                 "2025-12-15T23:59:59Z",
@@ -2086,7 +1546,7 @@ mod tests {
             );
             let library = zip_entries(&[("org/example/Library.class", b"library")]);
             let library_server = TestByteServer::start(library.clone());
-            let (profile_bytes, proof_bytes, _) = profile_reconstruction_sources(
+            let (profile_bytes, proof_bytes) = profile_sources(
                 &record,
                 &library_server.url,
                 &library_server.url,
@@ -2123,12 +1583,6 @@ mod tests {
                 .await
                 .expect("install authenticated base");
             drop(install_downloader);
-            checkpoint_and_ack_version_bundle(
-                library_root.operation(),
-                &plan.record.minecraft_version,
-            )
-            .await;
-            seed_reconstruction_sentinels(&root);
             let before = snapshot_tree(&root);
             let install_proof =
                 crate::loaders::providers::fetch_profile_install_proof_from_url_for_test(
@@ -2141,7 +1595,7 @@ mod tests {
             let install_error = install_profile_source_after_authenticated_base(
                 &library_root,
                 &plan,
-                test_loader_base_derivation(base_receipt),
+                &base_receipt,
                 install_proof,
                 &mut |_| {},
                 #[cfg(feature = "test-support")]
@@ -2149,30 +1603,12 @@ mod tests {
             )
             .await
             .expect_err("mapping admission must refuse install");
-            let reconstruction_downloader = test_downloader(library_root.operation(), manifest);
-            let reconstruction_error = match reconstruct_profile_with_test_sources(
-                &plan,
-                &reconstruction_downloader,
-                &proof_server.url,
-            )
-            .await
-            {
-                Ok(_) => panic!("mapping admission must refuse reconstruction"),
-                Err(error) => error,
-            };
-
-            for error in [install_error, reconstruction_error] {
-                assert!(
-                    matches!(error, LoaderError::InvalidProfile(ref message) if message == expected_error),
-                    "must reach mapping admission rather than an earlier dependency refusal: {error:?}"
-                );
-            }
+            assert!(
+                matches!(install_error, LoaderError::InvalidProfile(ref message) if message == expected_error),
+                "must reach mapping admission rather than an earlier dependency refusal: {install_error:?}"
+            );
             assert_eq!(library_server.request_count(), 0);
-            assert_eq!(profile_server.request_count(), 2);
-            assert_eq!(proof_server.request_count_for("/legacy-client.zip"), 2);
-            assert_eq!(proof_server.request_count(), 4);
-            assert_eq!(version_server.request_count(), 2);
-            assert_eq!(client_server.request_count(), 1);
+            assert_eq!(profile_server.request_count(), 1);
             assert_eq!(snapshot_tree(&root), before);
             assert!(!root.join("versions").join(&plan.record.version_id).exists());
             for server in [
@@ -2189,8 +1625,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn modern_installer_reconstruction_matches_install_and_streams_only_fresh_sources() {
-        let root = temp_dir("modern-installer-reconstruction-parity");
+    async fn modern_installer_downloads_only_the_libraries_it_does_not_carry() {
+        let root = temp_dir("modern-installer");
         let base_id = "1.21.5";
         let base_client = zip_entries(&[("net/minecraft/client/Main.class", b"base")]);
         let vanilla_exact = zip_entries(&[(
@@ -2236,7 +1672,6 @@ mod tests {
             .await
             .expect("install authenticated vanilla base");
         drop(install_downloader);
-        checkpoint_and_ack_version_bundle(library_root.operation(), base_id).await;
         let installer_source = verified_test_source_for(
             &installer_server.url,
             "loader installer",
@@ -2273,53 +1708,12 @@ mod tests {
             &library_root,
             &plan,
             execution,
-            test_loader_base_derivation(base_receipt),
+            &base_receipt,
             &mut |_progress: DownloadProgress| {},
         )
         .await
         .expect("install declarative Forge installer");
-        seed_reconstruction_sentinels(&root);
-        let before = snapshot_tree(&root);
-        let installer_path = reqwest::Url::parse(&installer_server.url)
-            .expect("installer URL")
-            .path()
-            .to_string();
-        let installer_sidecar_path = format!("{installer_path}.sha1");
-        let counts = (
-            version_server.request_count(),
-            client_server.request_count(),
-            vanilla_exact_server.request_count(),
-            installer_server.request_count_for(&installer_path),
-            installer_server.request_count_for(&installer_sidecar_path),
-            installer_exact_server.request_count(),
-            installer_fresh_server.request_count(),
-        );
-
-        let reconstruction_downloader = test_downloader(library_root.operation(), manifest);
-        let reconstructed =
-            reconstruct_installer_with_downloader(&plan, &reconstruction_downloader)
-                .await
-                .expect("reconstruct declarative Forge installer");
-
-        assert_eq!(snapshot_tree(&root), before);
-        assert_eq!(version_server.request_count(), counts.0 + 1);
-        assert_eq!(client_server.request_count(), counts.1 + 1);
-        assert_eq!(vanilla_exact_server.request_count(), counts.2);
-        assert_eq!(
-            installer_server.request_count_for(&installer_path),
-            counts.3 + 1
-        );
-        assert_eq!(
-            installer_server.request_count_for(&installer_sidecar_path),
-            counts.4 + 1
-        );
-        assert_eq!(installer_exact_server.request_count(), counts.5);
-        assert_eq!(installer_fresh_server.request_count(), counts.6 + 1);
-        assert_eq!(
-            install_receipt.into_activation_source().into_parts(),
-            reconstructed.into_activation_source().into_parts()
-        );
-
+        assert_eq!(install_receipt.version_id(), record.version_id);
         for server in [
             client_server,
             vanilla_exact_server,
@@ -2334,8 +1728,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn true_legacy_installer_reconstruction_matches_install_without_effects() {
-        let root = temp_dir("legacy-installer-reconstruction-parity");
+    async fn true_legacy_installer_installs() {
+        let root = temp_dir("legacy-installer");
         let mut record = installer_record();
         record.minecraft_version = "1.5.2".to_string();
         record.loader_version = "7.8.1.738".to_string();
@@ -2375,8 +1769,6 @@ mod tests {
             .await
             .expect("install authenticated legacy vanilla base");
         drop(install_downloader);
-        checkpoint_and_ack_version_bundle(library_root.operation(), &record.minecraft_version)
-            .await;
         let installer_source = verified_test_source_for(
             &installer_server.url,
             "loader installer",
@@ -2394,47 +1786,12 @@ mod tests {
             &library_root,
             &plan,
             execution,
-            test_loader_base_derivation(base_receipt),
+            &base_receipt,
             &mut |_progress: DownloadProgress| {},
         )
         .await
         .expect("install true-legacy Forge installer");
-        seed_reconstruction_sentinels(&root);
-        let before = snapshot_tree(&root);
-        let installer_path = reqwest::Url::parse(&installer_server.url)
-            .expect("installer URL")
-            .path()
-            .to_string();
-        let installer_sidecar_path = format!("{installer_path}.sha1");
-        let counts = (
-            version_server.request_count(),
-            client_server.request_count(),
-            installer_server.request_count_for(&installer_path),
-            installer_server.request_count_for(&installer_sidecar_path),
-        );
-
-        let reconstruction_downloader = test_downloader(library_root.operation(), manifest);
-        let reconstructed =
-            reconstruct_installer_with_downloader(&plan, &reconstruction_downloader)
-                .await
-                .expect("reconstruct true-legacy Forge installer");
-
-        assert_eq!(snapshot_tree(&root), before);
-        assert_eq!(version_server.request_count(), counts.0 + 1);
-        assert_eq!(client_server.request_count(), counts.1 + 1);
-        assert_eq!(
-            installer_server.request_count_for(&installer_path),
-            counts.2 + 1
-        );
-        assert_eq!(
-            installer_server.request_count_for(&installer_sidecar_path),
-            counts.3 + 1
-        );
-        assert_eq!(
-            install_receipt.into_activation_source().into_parts(),
-            reconstructed.into_activation_source().into_parts()
-        );
-
+        assert_eq!(install_receipt.version_id(), record.version_id);
         for server in [client_server, version_server, installer_server] {
             server.stop();
         }
@@ -2443,229 +1800,28 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn missing_size_processor_reconstruction_cancels_descendants_then_retries_cleanly() {
-        let root = temp_dir("processor-required-installer-reconstruction");
-        seed_reconstruction_sentinels(&root);
-        let library_root = test_library_operation(&root);
-        let before = snapshot_tree(&root);
-        let processor_state = root.join("processor-state");
-        let cancelled_leader = root.join("cancelled-leader.pid");
-        let cancelled_descendant = root.join("cancelled-descendant.pid");
-        let cancelled_workspace = root.join("cancelled-workspace");
-        let successful_descendant = root.join("successful-descendant.pid");
-        let successful_workspace = root.join("successful-workspace");
-        let mut record = installer_record();
-        let base_client = zip_entries(&[("net/minecraft/client/Main.class", b"base")]);
-        let client_server = TestByteServer::start(base_client.clone());
-        let mut version: serde_json::Value = serde_json::from_slice(&vanilla_version_bytes(
-            &record.minecraft_version,
-            &client_server.url,
-            &base_client,
-        ))
-        .expect("base version");
-        version["javaVersion"] = serde_json::json!({
-            "component": "java-runtime-delta",
-            "majorVersion": 17
-        });
-        let version_bytes = serde_json::to_vec(&version).expect("base version bytes");
-        let version_server = TestByteServer::start(version_bytes.clone());
-        let manifest = test_install_manifest(
-            &record.minecraft_version,
-            &version_server.url,
-            &version_bytes,
-        );
-        let fresh_library = zip_entries(&[("example/Fresh.class", b"processor-fresh".as_slice())]);
-        let fresh_server = TestByteServer::start(fresh_library);
-        let installer_server =
-            TestByteServer::start_with_sha1(single_step_processor_installer_jar_with_libraries(
-                &record,
-                vec![serde_json::json!({
-                    "name": "example:processor-fresh:1.0",
-                    "downloads": {"artifact": {
-                        "path": "example/processor-fresh/1.0/processor-fresh-1.0.jar",
-                        "url": fresh_server.url.clone()
-                    }}
-                })],
-            ));
-        record.install_source = LoaderInstallSource::InstallerJar {
-            url: installer_server.url.clone(),
-        };
-        let plan = LoaderInstallPlan { record };
-        let fake_java = format!(
-            r#"#!/bin/sh
-case "$*" in
-  *-version*) printf '%s\n' 'openjdk version "17.0.1"' "os.arch = $(uname -m)" >&2; exit 0 ;;
-esac
-for last do :; done
-if [ ! -e {processor_state} ]; then
-  : > {processor_state}
-  printf '%s\n' "$$" > {cancelled_leader}
-  printf '%s\n' "$PWD" > {cancelled_workspace}
-  sleep 30 &
-  printf '%s\n' "$!" > {cancelled_descendant}.tmp || exit 1
-  mv {cancelled_descendant}.tmp {cancelled_descendant} || exit 1
-  wait
-  exit 1
-fi
-printf '%s\n' "$PWD" > {successful_workspace}
-sleep 30 &
-printf '%s\n' "$!" > {successful_descendant}.tmp || exit 1
-mv {successful_descendant}.tmp {successful_descendant} || exit 1
-printf '%s' 'processor-terminal' > "$last"
-"#,
-            processor_state = shell_quote_path(&processor_state),
-            cancelled_leader = shell_quote_path(&cancelled_leader),
-            cancelled_descendant = shell_quote_path(&cancelled_descendant),
-            cancelled_workspace = shell_quote_path(&cancelled_workspace),
-            successful_descendant = shell_quote_path(&successful_descendant),
-            successful_workspace = shell_quote_path(&successful_workspace),
-        )
-        .into_bytes();
-        let runtime_file_server = TestByteServer::start(fake_java.clone());
-        let runtime_manifest_bytes = serde_json::to_vec(&serde_json::json!({
-            "files": {
-                "bin": {"type": "directory"},
-                (crate::runtime::runtime_java_relative_path()): {
-                    "type": "file",
-                    "executable": true,
-                    "downloads": {"raw": {
-                        "url": runtime_file_server.url.clone(),
-                        "sha1": sha1_hex(&fake_java),
-                        "size": fake_java.len()
-                    }}
-                }
-            }
-        }))
-        .expect("runtime manifest");
-        let runtime_manifest_server = TestByteServer::start(runtime_manifest_bytes.clone());
-        let runtime_source = TestRuntimeSourceDescriptor {
-            component: RuntimeId::from("java-runtime-delta"),
-            url: runtime_manifest_server.url.clone(),
-            sha1: sha1_hex(&runtime_manifest_bytes),
-            size: runtime_manifest_bytes.len() as u64,
-        };
-        let installer_path = reqwest::Url::parse(&installer_server.url)
-            .expect("installer URL")
-            .path()
-            .to_string();
-        let installer_sidecar_path = format!("{installer_path}.sha1");
-
-        let cancelled_plan = plan.clone();
-        let cancelled_manifest = manifest.clone();
-        let cancelled_runtime_source = runtime_source.clone();
-        let cancelled_operation = library_root.operation().clone();
-        let reconstruction = tokio::spawn(async move {
-            let downloader = test_downloader(&cancelled_operation, cancelled_manifest)
-                .with_test_runtime_source(cancelled_runtime_source);
-            reconstruct_installer_with_downloader(&cancelled_plan, &downloader).await
-        });
-        wait_for_test_file(&cancelled_descendant).await;
-        let cancelled_leader_pid = read_test_pid(&cancelled_leader);
-        let cancelled_descendant_pid = read_test_pid(&cancelled_descendant);
-        let cancelled_workspace_root = read_processor_workspace_root(&cancelled_workspace);
-        reconstruction.abort();
-        match reconstruction.await {
-            Err(error) => assert!(
-                error.is_cancelled(),
-                "the caller cancellation must drop the in-flight reconstruction future"
-            ),
-            Ok(_) => panic!("cancelled reconstruction task completed"),
-        }
-        wait_for_process_and_workspace_cleanup(
-            &[cancelled_leader_pid, cancelled_descendant_pid],
-            &cancelled_workspace_root,
-        )
-        .await;
-
-        let downloader = test_downloader(library_root.operation(), manifest)
-            .with_test_runtime_source(runtime_source);
-        let reconstructed = reconstruct_installer_with_downloader(&plan, &downloader)
-            .await
-            .expect("processor reconstruction retry");
-        wait_for_test_file(&successful_descendant).await;
-        let successful_descendant_pid = read_test_pid(&successful_descendant);
-        let successful_workspace_root = read_processor_workspace_root(&successful_workspace);
-        wait_for_process_and_workspace_cleanup(
-            &[successful_descendant_pid],
-            &successful_workspace_root,
-        )
-        .await;
-
-        let mut after = snapshot_tree(&root);
-        for marker in [
-            &processor_state,
-            &cancelled_leader,
-            &cancelled_descendant,
-            &cancelled_workspace,
-            &successful_descendant,
-            &successful_workspace,
-        ] {
-            after.remove(marker.strip_prefix(&root).expect("marker below test root"));
-        }
-        assert_eq!(after, before);
-        assert_eq!(version_server.request_count(), 2);
-        assert_eq!(client_server.request_count(), 2);
-        assert_eq!(fresh_server.request_count(), 2);
-        assert_eq!(installer_server.request_count_for(&installer_path), 2);
-        assert_eq!(
-            installer_server.request_count_for(&installer_sidecar_path),
-            2
-        );
-        assert_eq!(runtime_manifest_server.request_count(), 2);
-        assert_eq!(runtime_file_server.request_count(), 2);
-        let (_, inventory, _) = reconstructed.into_activation_source().into_parts();
-        let terminal = inventory
-            .entries()
-            .iter()
-            .find(|entry| entry.path().as_str().ends_with("-client.jar"))
-            .expect("observed terminal artifact");
-        assert!(matches!(
-            terminal.integrity(),
-            KnownGoodIntegrity::Sha1 { digest, size }
-                if digest.as_str() == sha1_hex(TEST_PROCESSOR_TERMINAL_BYTES)
-                    && *size == TEST_PROCESSOR_TERMINAL_BYTES.len() as u64
-        ));
-
-        for server in [
-            client_server,
-            version_server,
-            fresh_server,
-            installer_server,
-            runtime_manifest_server,
-            runtime_file_server,
-        ] {
-            server.stop();
-        }
-        let _ = fs::remove_dir_all(root);
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn missing_size_processor_reconstruction_matches_install_for_supported_shapes() {
+    async fn processors_install_every_supported_shape() {
         for shape in [
             ProcessorFixtureShape::ForgeSpecZero,
             ProcessorFixtureShape::ForgeModern,
             ProcessorFixtureShape::NeoModern,
         ] {
-            assert_processor_reconstruction_parity(shape).await;
+            assert_processor_install(shape).await;
         }
     }
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn derived_neoforge_pipeline_reconstructs_exact_publication_and_refuses_fresh_drift() {
-        use crate::download::{
-            TestProcessorMappingsTransport, verify_managed_install_reconstruction_checkpoint,
-        };
+    async fn derived_neoforge_pipeline_publishes_exact_outputs() {
+        use crate::download::TestProcessorMappingsTransport;
         use crate::loaders::forge_installer::{
             BoundProcessorOutputExpectation, BoundProcessorOutputRole,
         };
 
-        let fixture_root = temp_dir("derived-neoforge-reconstruction");
+        let fixture_root = temp_dir("derived-neoforge");
         let root = fixture_root.join("managed");
-        let drift_marker = fixture_root.join("change-patcher-output");
         let library_root = test_library_operation(&root);
-        let runtime = TestProcessorRuntime::start_neoforge(&drift_marker);
+        let runtime = TestProcessorRuntime::start_neoforge();
         let mappings = b"# fixture Mojang mappings\nExample -> a:\n";
         let mappings_server = TestByteServer::start(mappings.to_vec());
         let mapping_entry = crate::launch::DownloadEntry {
@@ -2681,7 +1837,7 @@ printf '%s' 'processor-terminal' > "$last"
         record.minecraft_version = "1.21.1".to_string();
         record.loader_version = "21.1.252".to_string();
         canonicalize_record_identity(&mut record);
-        let (base_receipt, manifest, client_server, version_server) = install_test_processor_base(
+        let (base_receipt, client_server, version_server) = install_test_processor_base(
             library_root.operation(),
             &record,
             &runtime.descriptor,
@@ -2748,11 +1904,6 @@ printf '%s' 'processor-terminal' > "$last"
             Some(transport.clone()),
         )
         .await;
-        checkpoint_and_ack_version_bundle(library_root.operation(), &record.version_id).await;
-        let expected_contract = installed
-            .activation_contract_id()
-            .expect("installed contract");
-        let installed = installed.into_activation_source().into_parts();
         let terminal_paths = terminal_coordinates.map(|coordinate| {
             crate::launch::maven_to_path(coordinate)
                 .to_string_lossy()
@@ -2760,7 +1911,7 @@ printf '%s' 'processor-terminal' > "$last"
         });
         for path in &terminal_paths {
             let entry = installed
-                .1
+                .inventory()
                 .entries()
                 .iter()
                 .find(|entry| entry.path().as_str() == path)
@@ -2770,7 +1921,7 @@ printf '%s' 'processor-terminal' > "$last"
             );
             assert!(root.join("libraries").join(path).is_file());
         }
-        assert!(installed.1.entries().iter().all(|entry| {
+        assert!(installed.inventory().entries().iter().all(|entry| {
             !intermediate_paths
                 .iter()
                 .any(|path| path == entry.path().as_str())
@@ -2785,77 +1936,6 @@ printf '%s' 'processor-terminal' > "$last"
             path.extension()
                 .is_none_or(|extension| extension != "cache")
         }));
-        seed_reconstruction_sentinels(&root);
-        let before = snapshot_tree(&root);
-        let counts = [
-            version_server.request_count(),
-            client_server.request_count(),
-            installer_server.request_count(),
-            runtime.manifest_server.request_count(),
-            runtime.file_server.request_count(),
-            mappings_server.request_count(),
-        ];
-        for drift in [false, true] {
-            if drift {
-                // The authenticated runtime/tool/input bytes stay identical; only this fixture tool's result changes.
-                fs::write(&drift_marker, b"drift").expect("switch fixture patcher result");
-            }
-            let reconstructed = reconstruct_installer_with_downloader(
-                &plan,
-                &test_downloader(library_root.operation(), manifest.clone())
-                    .with_test_runtime_source(runtime.descriptor.clone())
-                    .with_test_processor_mappings_transport(transport.clone()),
-            )
-            .await
-            .expect("execute fresh six-step reconstruction");
-            assert_eq!(snapshot_tree(&root), before);
-            let rounds = if drift { 2 } else { 1 };
-            assert_eq!(version_server.request_count(), counts[0] + rounds);
-            assert_eq!(client_server.request_count(), counts[1] + rounds);
-            assert_eq!(installer_server.request_count(), counts[2] + rounds * 2);
-            assert_eq!(runtime.manifest_server.request_count(), counts[3] + rounds);
-            assert_eq!(runtime.file_server.request_count(), counts[4] + rounds);
-            assert_eq!(mappings_server.request_count(), counts[5] + rounds);
-            let checkpoint =
-                verify_managed_install_reconstruction_checkpoint(&expected_contract, reconstructed);
-            if drift {
-                let refused = checkpoint
-                    .expect_err("fresh derived output mismatch must refuse activation")
-                    .into_receipt()
-                    .into_activation_source()
-                    .into_parts();
-                let entry = |inventory: &crate::known_good::KnownGoodInventory, path: &str| {
-                    inventory
-                        .entries()
-                        .iter()
-                        .find(|entry| entry.path().as_str() == path)
-                        .expect("derived terminal")
-                        .clone()
-                };
-                assert_eq!(
-                    entry(&installed.1, &terminal_paths[0]),
-                    entry(&refused.1, &terminal_paths[0])
-                );
-                assert_eq!(
-                    entry(&installed.1, &terminal_paths[1]),
-                    entry(&refused.1, &terminal_paths[1])
-                );
-                assert_ne!(
-                    entry(&installed.1, &terminal_paths[2]),
-                    entry(&refused.1, &terminal_paths[2])
-                );
-            } else {
-                checkpoint
-                    .expect("fresh exact reconstruction checkpoint")
-                    .activate_with(|source| {
-                        assert_eq!(source.into_parts(), installed);
-                        async { Ok(()) }
-                    })
-                    .await
-                    .expect("accept matching reconstruction");
-            }
-        }
-        assert_eq!(snapshot_tree(&root), before);
         for server in [
             client_server,
             version_server,
@@ -2871,232 +1951,15 @@ printf '%s' 'processor-terminal' > "$last"
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn processor_reconstruction_executes_two_step_source_union_exactly() {
+    async fn processors_run_two_steps_over_every_kind_of_source() {
         assert_two_step_processor_source_union().await;
     }
 
     #[tokio::test]
-    async fn outputless_neoforge_reconstruction_fails_before_vanilla_sources() {
-        let root = temp_dir("outputless-neoforge-reconstruction");
-        seed_reconstruction_sentinels(&root);
-        let library_root = test_library_operation(&root);
-        let before = snapshot_tree(&root);
-        let mut record = installer_record();
-        record.component_id = LoaderComponentId::NeoForge;
-        record.component_name = record.component_id.display_name().to_string();
-        record.loader_version = "21.5.74".to_string();
-        record.strategy = LoaderInstallStrategy::NeoForgeModern;
-        canonicalize_record_identity(&mut record);
-        let base_client = zip_entries(&[("net/minecraft/client/Main.class", b"base")]);
-        let client_server = TestByteServer::start(base_client.clone());
-        let version_bytes =
-            vanilla_version_bytes(&record.minecraft_version, &client_server.url, &base_client);
-        let version_server = TestByteServer::start(version_bytes.clone());
-        let manifest = test_install_manifest(
-            &record.minecraft_version,
-            &version_server.url,
-            &version_bytes,
-        );
-        let installer_server =
-            TestByteServer::start_with_sha1(unsupported_neoforge_installer_jar(&record));
-        record.install_source = LoaderInstallSource::InstallerJar {
-            url: installer_server.url.clone(),
-        };
-        let plan = LoaderInstallPlan { record };
-        let downloader = test_downloader(library_root.operation(), manifest);
-
-        let error = match reconstruct_installer_with_downloader(&plan, &downloader).await {
-            Ok(_) => panic!("outputless NeoForge processor must stay unsupported"),
-            Err(error) => error,
-        };
-
-        assert!(matches!(error, LoaderError::InvalidProfile(_)));
-        assert_eq!(snapshot_tree(&root), before);
-        assert_eq!(version_server.request_count(), 0);
-        assert_eq!(client_server.request_count(), 0);
-        assert_eq!(installer_server.request_count(), 2);
-
-        for server in [client_server, version_server, installer_server] {
-            server.stop();
-        }
-        let _ = fs::remove_dir_all(root);
-    }
-
-    #[tokio::test]
-    async fn profile_reconstruction_rejects_fresh_404_despite_installed_and_cached_evidence() {
-        let root = temp_dir("profile-reconstruction-fresh-404");
-        let base_id = "1.21.5";
-        let base_client = zip_entries(&[("net/minecraft/client/Main.class", b"base")]);
-        let client_server = TestByteServer::start(base_client.clone());
-        let version_bytes = vanilla_version_bytes(base_id, &client_server.url, &base_client);
-        let version_server = TestByteServer::start(version_bytes.clone());
-        let manifest = test_install_manifest(base_id, &version_server.url, &version_bytes);
-        let exact_library = b"unused-exact-library".to_vec();
-        let incomplete_server = TestByteServer::start(zip_entries(&[(
-            "org/example/Incomplete.class",
-            b"incomplete",
-        )]));
-        let exact_server = TestByteServer::start(exact_library.clone());
-        let native_server =
-            TestByteServer::start(zip_entries(&[("org/example/Native.class", b"native")]));
-        let extra_server =
-            TestByteServer::start(zip_entries(&[("org/example/Extra.class", b"extra")]));
-        let mut record = profile_record();
-        let (profile_bytes, proof_bytes, _) = profile_reconstruction_sources(
-            &record,
-            &incomplete_server.url,
-            &exact_server.url,
-            &exact_library,
-            &native_server.url,
-            &extra_server.url,
-        );
-        let profile_server = TestByteServer::start(profile_bytes);
-        let proof_server = TestByteServer::start(proof_bytes);
-        record.install_source = LoaderInstallSource::ProfileJson {
-            url: profile_server.url.clone(),
-        };
-        let install_plan = LoaderInstallPlan {
-            record: record.clone(),
-        };
-        let library_root = test_library_operation(&root);
-        let downloader = test_downloader(library_root.operation(), manifest.clone());
-        let base_receipt = downloader
-            .install_version_with_facts(base_id, |_| {}, |_| {})
-            .await
-            .expect("install authenticated vanilla base");
-        drop(downloader);
-        checkpoint_and_ack_version_bundle(library_root.operation(), base_id).await;
-        let install_proof =
-            crate::loaders::providers::fetch_profile_install_proof_from_url_for_test(
-                &record,
-                &proof_server.url,
-            )
-            .await
-            .expect("install profile proof");
-        install_profile_source_after_authenticated_base(
-            &library_root,
-            &install_plan,
-            test_loader_base_derivation(base_receipt),
-            install_proof,
-            &mut |_| {},
-            #[cfg(feature = "test-support")]
-            None,
-        )
-        .await
-        .expect("install profile loader");
-
-        seed_reconstruction_sentinels(&root);
-        let before = snapshot_tree(&root);
-        let missing_server = TestByteServer::start_not_found();
-        let mut missing_plan = install_plan;
-        missing_plan.record.install_source = LoaderInstallSource::ProfileJson {
-            url: missing_server.url.clone(),
-        };
-        let version_count = version_server.request_count();
-        let missing_count = missing_server.request_count();
-        let reconstruction_downloader = test_downloader(library_root.operation(), manifest);
-
-        let error = match reconstruct_profile_with_test_sources(
-            &missing_plan,
-            &reconstruction_downloader,
-            &proof_server.url,
-        )
-        .await
-        {
-            Ok(_) => panic!("fresh profile 404 must reject installed evidence"),
-            Err(error) => error,
-        };
-
-        assert!(matches!(error, LoaderError::ArtifactMissing(_)));
-        assert_eq!(version_server.request_count(), version_count + 1);
-        assert_eq!(missing_server.request_count(), missing_count + 1);
-        assert_eq!(snapshot_tree(&root), before);
-
-        for server in [
-            client_server,
-            version_server,
-            incomplete_server,
-            exact_server,
-            native_server,
-            extra_server,
-            profile_server,
-            proof_server,
-            missing_server,
-        ] {
-            server.stop();
-        }
-        let _ = fs::remove_dir_all(root);
-    }
-
-    #[tokio::test]
-    async fn legacy_archive_materialization_is_reproducible_across_fresh_parses() {
-        let mut record = legacy_archive_record();
-        record.minecraft_version = "1.4.7".into();
-        record.loader_version = "6.6.2.534".into();
-        canonicalize_record_identity(&mut record);
-        let base_client: bytes::Bytes = zip_entries(&[
-            ("net/minecraft/client/Minecraft.class", b"base"),
-            ("META-INF/MANIFEST.MF", b"manifest"),
-        ])
-        .into();
-        let archive: Arc<[u8]> =
-            zip_entries(&[("net/minecraftforge/Forge.class", b"forge")]).into();
-        let base_json = format!(
-            r#"{{
-                "id":"1.4.7",
-                "type":"release",
-                "mainClass":"net.minecraft.client.Minecraft",
-                "downloads":{{"client":{{
-                    "url":"https://example.invalid/client.jar",
-                    "sha1":"{}","size":{}
-                }}}},
-                "libraries":[{{
-                    "name":"org.lwjgl.lwjgl:lwjgl-platform:2.9.0",
-                    "natives":{{
-                        "linux":"natives-linux",
-                        "osx":"natives-osx",
-                        "windows":"natives-windows"
-                    }},
-                    "downloads":{{"classifiers":{{
-                        "natives-linux":{{"path":"native/linux.jar","url":"https://example.invalid/linux.jar","sha1":"a9993e364706816aba3e25717850c26c9cd0d89d","size":3}},
-                        "natives-osx":{{"path":"native/osx.jar","url":"https://example.invalid/osx.jar","sha1":"a9993e364706816aba3e25717850c26c9cd0d89d","size":3}},
-                        "natives-windows":{{"path":"native/windows.jar","url":"https://example.invalid/windows.jar","sha1":"a9993e364706816aba3e25717850c26c9cd0d89d","size":3}}
-                    }}}}
-                }}]
-            }}"#,
-            sha1_hex(&base_client),
-            base_client.len(),
-        );
-        let mut baseline = None;
-        for attempt in 0..32 {
-            let base: crate::launch::VersionJson = serde_json::from_str(&base_json).unwrap();
-            let (version, metadata, child) = super::derive_legacy_archive_inputs(
-                &base,
-                &record,
-                base_client.clone(),
-                Arc::clone(&archive),
-            )
-            .await
-            .unwrap();
-            if let Some((expected_version, expected_metadata, expected_child)) = &baseline {
-                assert_eq!(&version, expected_version, "semantic drift at {attempt}");
-                assert_eq!(&child, expected_child, "client drift at {attempt}");
-                assert!(
-                    &metadata == expected_metadata,
-                    "identical fresh inputs changed materialized JSON contract bytes at {attempt}"
-                );
-            } else {
-                baseline = Some((version, metadata, child));
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn earliest_archive_reconstruction_matches_install_uses_fresh_sources_once_and_is_effect_free()
-     {
+    async fn earliest_archives_install() {
         for (minecraft_version, loader_version, label) in [
-            ("1.2.5", "3.4.9.171", "earliest-client-parity"),
-            ("1.4.7", "6.6.2.534", "earliest-universal-parity"),
+            ("1.2.5", "3.4.9.171", "earliest-client"),
+            ("1.4.7", "6.6.2.534", "earliest-universal"),
         ] {
             let root = temp_dir(label);
             let mut record = legacy_archive_record();
@@ -3131,8 +1994,6 @@ printf '%s' 'processor-terminal' > "$last"
                 .await
                 .expect("install authenticated vanilla base");
             drop(install_downloader);
-            checkpoint_and_ack_version_bundle(library_root.operation(), &record.minecraft_version)
-                .await;
             let archive_source = verified_test_source_for(
                 &archive_server.url,
                 "legacy Forge archive",
@@ -3143,49 +2004,12 @@ printf '%s' 'processor-terminal' > "$last"
                 &library_root,
                 &plan,
                 archive_source,
-                test_loader_base_derivation(base_receipt),
+                &base_receipt,
                 &mut |_| {},
             )
             .await
             .expect("install earliest Forge archive");
-            seed_reconstruction_sentinels(&root);
-            let before = snapshot_tree(&root);
-            let archive_path = reqwest::Url::parse(&archive_server.url)
-                .expect("archive URL")
-                .path()
-                .to_string();
-            let sidecar_path = format!("{archive_path}.sha1");
-            let counts = (
-                version_server.request_count(),
-                client_server.request_count(),
-                archive_server.request_count(),
-                archive_server.request_count_for(&archive_path),
-                archive_server.request_count_for(&sidecar_path),
-            );
-
-            let reconstruction_downloader = test_downloader(library_root.operation(), manifest);
-            let reconstructed =
-                reconstruct_legacy_with_downloader(&plan, &reconstruction_downloader)
-                    .await
-                    .expect("reconstruct earliest Forge archive");
-
-            assert_eq!(snapshot_tree(&root), before);
-            assert_eq!(version_server.request_count(), counts.0 + 1);
-            assert_eq!(client_server.request_count(), counts.1 + 1);
-            assert_eq!(archive_server.request_count(), counts.2 + 2);
-            assert_eq!(
-                archive_server.request_count_for(&archive_path),
-                counts.3 + 1
-            );
-            assert_eq!(
-                archive_server.request_count_for(&sidecar_path),
-                counts.4 + 1
-            );
-            assert_eq!(
-                install_receipt.into_activation_source().into_parts(),
-                reconstructed.into_activation_source().into_parts()
-            );
-
+            assert_eq!(install_receipt.version_id(), record.version_id);
             for server in [client_server, version_server, archive_server] {
                 server.stop();
             }
@@ -3194,257 +2018,11 @@ printf '%s' 'processor-terminal' > "$last"
     }
 
     #[tokio::test]
-    async fn legacy_recorded_metadata_order_recovers_without_rewriting_publication() {
-        use crate::download::{
-            ManagedInstallAcknowledgementOutcome, ManagedInstallDurableOutcome,
-            classify_managed_install_publication,
-        };
-
-        let root = temp_dir("legacy-recorded-metadata-order");
-        let record = legacy_archive_record();
-        let base_client = zip_entries(&[("net/minecraft/client/Minecraft.class", b"base")]);
-        let archive = zip_entries(&[("net/minecraftforge/Forge.class", b"forge")]);
-        let client_server = TestByteServer::start(base_client.clone());
-        let mut base_metadata: serde_json::Value = serde_json::from_slice(&vanilla_version_bytes(
-            &record.minecraft_version,
-            &client_server.url,
-            &base_client,
-        ))
-        .unwrap();
-        let classifier = serde_json::json!({
-            "url": client_server.url,
-            "sha1": sha1_hex(&base_client),
-            "size": base_client.len()
-        });
-        base_metadata["libraries"] = serde_json::json!([{
-            "name": "org.lwjgl.lwjgl:lwjgl-platform:2.9.0",
-            "rules": [{"action": "disallow"}],
-            "natives": {
-                "linux": "natives-linux",
-                "osx": "natives-osx",
-                "windows": "natives-windows"
-            },
-            "downloads": {"classifiers": {
-                "natives-linux": classifier.clone(),
-                "natives-osx": classifier.clone(),
-                "natives-windows": classifier
-            }}
-        }]);
-        let base_metadata = serde_json::to_vec(&base_metadata).unwrap();
-        let version_server = TestByteServer::start(base_metadata.clone());
-        let manifest = test_install_manifest(
-            &record.minecraft_version,
-            &version_server.url,
-            &base_metadata,
-        );
-        let archive_server = TestByteServer::start_with_sha1(archive);
-        let mut record = record;
-        record.install_source = LoaderInstallSource::LegacyArchive {
-            url: archive_server.url.clone(),
-        };
-        let plan = LoaderInstallPlan {
-            record: record.clone(),
-        };
-        let library = test_library_operation(&root);
-        let downloader = test_downloader(library.operation(), manifest);
-        let base = downloader
-            .install_version_with_facts(&record.minecraft_version, |_| {}, |_| {})
-            .await
-            .unwrap();
-        checkpoint_and_ack_version_bundle(library.operation(), &record.minecraft_version).await;
-        let archive = verified_test_source_for(
-            &archive_server.url,
-            "legacy Forge archive",
-            &record.version_id,
-        )
-        .await
-        .into_shared_bytes_for(&archive_server.url, &record.version_id)
-        .unwrap();
-        let (version, canonical_metadata, child) = super::derive_legacy_archive_inputs(
-            base.effective_version(),
-            &record,
-            base_client.into(),
-            archive,
-        )
-        .await
-        .unwrap();
-        let canonical_metadata = String::from_utf8(canonical_metadata).unwrap();
-        let sorted = "\"linux\": \"natives-linux\",\n        \"osx\": \"natives-osx\"";
-        let prior_order = "\"osx\": \"natives-osx\",\n        \"linux\": \"natives-linux\"";
-        assert_eq!(canonical_metadata.matches(sorted).count(), 1);
-        let recorded_metadata = canonical_metadata
-            .replacen(sorted, prior_order, 1)
-            .into_bytes();
-        assert_ne!(recorded_metadata, canonical_metadata.as_bytes());
-        assert_eq!(
-            serde_json::from_slice::<crate::launch::VersionJson>(&recorded_metadata).unwrap(),
-            version
-        );
-        let authority = test_loader_base_derivation(base)
-            .derive_verified_legacy_archive_source(&record, version, &recorded_metadata, &child)
-            .unwrap();
-        let prepared = super::prepare_local_managed_install(
-            authority,
-            recorded_metadata.clone(),
-            child,
-            None,
-            Vec::new(),
-        )
-        .unwrap();
-        let historical = super::publish_loader_managed_install(&library, prepared)
-            .await
-            .unwrap();
-        let expected = historical.activation_contract_id().unwrap();
-        let before = snapshot_tree(&root.join("versions"));
-        let evidence = match classify_managed_install_publication(
-            library.operation().clone(),
-            record.version_id.clone(),
-        )
-        .await
-        {
-            ManagedInstallDurableOutcome::Committed(evidence) => evidence,
-            _ => panic!("recorded publication must retain its committed native evidence"),
-        };
-        assert_eq!(evidence.committed_activation_contract_id(), Some(&expected));
-        let recorded = evidence.read_recorded_metadata().await.unwrap();
-        let reconstructed = super::reconstruct_legacy_authority_with_downloader(
-            &plan,
-            &downloader,
-            &ManagedReconstructionContext::new().with_recorded_metadata(Some(recorded)),
-            Some(&expected),
-        )
-        .await;
-        let contract_mismatch = matches!(
-            &reconstructed,
-            Err(LoaderError::Verify(message))
-                if message == "reconstructed loader contract differs from checkpoint"
-        );
-        let mut activation = None;
-        let activate = |source| {
-            activation = Some(source);
-            std::future::ready(Ok(()))
-        };
-        let (verified, acknowledgement) = match reconstructed {
-            Ok(receipt) => match evidence.verify_reconstruction_receipt(receipt) {
-                Ok(receipt) => (true, receipt.activate_with(activate).await.unwrap()),
-                Err(refusal) => (
-                    false,
-                    refusal
-                        .into_parts()
-                        .0
-                        .verify_install_receipt(historical)
-                        .unwrap()
-                        .activate_with(activate)
-                        .await
-                        .unwrap(),
-                ),
-            },
-            Err(_) => (
-                false,
-                evidence
-                    .verify_install_receipt(historical)
-                    .unwrap()
-                    .activate_with(activate)
-                    .await
-                    .unwrap(),
-            ),
-        };
-        let acknowledged = tokio::time::timeout(Duration::from_secs(60), async {
-            let mut outcome = acknowledgement.acknowledge().await;
-            while let ManagedInstallAcknowledgementOutcome::Indeterminate(recovery) = outcome {
-                outcome = recovery.retry().await;
-            }
-            matches!(outcome, ManagedInstallAcknowledgementOutcome::Acknowledged)
-        })
-        .await
-        .unwrap();
-        let activation = activation.unwrap();
-        let registered = crate::download::RecordedVersionMetadata::read_registered(
-            library.operation().clone(),
-            activation.version_id(),
-            activation.activation_contract_id(),
-            &sha1_hex(&recorded_metadata),
-            recorded_metadata.len() as u64,
-        )
-        .await
-        .unwrap()
-        .expect("acknowledged metadata matches its recorded inventory");
-        let registered = super::reconstruct_legacy_authority_with_downloader(
-            &plan,
-            &downloader,
-            &ManagedReconstructionContext::new().with_recorded_metadata(Some(registered)),
-            Some(&expected),
-        )
-        .await
-        .unwrap();
-        let registered_exact = registered.activation_contract_id().unwrap() == expected;
-        let wrong_contract =
-            crate::download::ManagedInstallActivationContractId::from_digest([0; 32]);
-        assert_ne!(wrong_contract, expected);
-        let wrong = crate::download::RecordedVersionMetadata::read_registered(
-            library.operation().clone(),
-            &record.version_id,
-            &wrong_contract,
-            &sha1_hex(&recorded_metadata),
-            recorded_metadata.len() as u64,
-        )
-        .await
-        .unwrap()
-        .expect("registered bytes alone do not authorize a contract");
-        let wrong = super::reconstruct_legacy_authority_with_downloader(
-            &plan,
-            &downloader,
-            &ManagedReconstructionContext::new().with_recorded_metadata(Some(wrong)),
-            Some(&wrong_contract),
-        )
-        .await;
-        let wrong_contract_refused = matches!(wrong, Err(LoaderError::Verify(message))
-            if message == "reconstructed loader contract differs from checkpoint");
-        let unchanged = snapshot_tree(&root.join("versions")) == before;
-        let cleared = matches!(
-            classify_managed_install_publication(library.operation().clone(), record.version_id)
-                .await,
-            ManagedInstallDurableOutcome::NoEffect
-        );
-        for server in [client_server, version_server, archive_server] {
-            server.stop();
-        }
-        drop(downloader);
-        drop(library);
-        fs::remove_dir_all(root).unwrap();
-
-        assert!(
-            acknowledged && cleared && unchanged,
-            "fixture settlement or preservation failed"
-        );
-        assert!(
-            verified || contract_mismatch,
-            "reconstruction failed before the exact contract check"
-        );
-        assert!(
-            verified,
-            "unchanged recorded JSON must reconstruct its exact committed contract"
-        );
-        assert!(
-            registered_exact,
-            "registered metadata must reconstruct its exact contract"
-        );
-        assert!(
-            wrong_contract_refused,
-            "recorded bytes waived the full activation contract"
-        );
-    }
-
-    #[tokio::test]
-    async fn legacy_fml_reconstruction_preserves_recorded_contract_before_enhancement() {
-        use crate::download::{
-            ManagedInstallAcknowledgementOutcome, ManagedInstallDurableOutcome,
-            classify_managed_install_publication,
-        };
+    async fn legacy_fml_libraries_are_installed_with_the_loader() {
         use base64::Engine as _;
 
         for unknown_declaration in [false, true] {
-            let root = temp_dir("fml-recorded-reconstruction");
+            let root = temp_dir("fml-libraries");
             let mut record = legacy_archive_record();
             record.minecraft_version = "1.4.7".into();
             record.loader_version = "6.6.2.534".into();
@@ -3458,7 +2036,6 @@ printf '%s' 'processor-terminal' > "$last"
             let base_client = zip_entries(&[("net/minecraft/client/Minecraft.class", b"base")]);
             let archive =
                 zip_entries(&[("cpw/mods/fml/relauncher/CoreFMLLibraries.class", &class)]);
-            let child = overlay_legacy_archive_bytes(&base_client, &archive).unwrap();
             let client_server = TestByteServer::start(base_client.clone());
             let version_bytes = vanilla_version_bytes("1.4.7", &client_server.url, &base_client);
             let version_server = TestByteServer::start(version_bytes.clone());
@@ -3467,121 +2044,24 @@ printf '%s' 'processor-terminal' > "$last"
             record.install_source = LoaderInstallSource::LegacyArchive {
                 url: archive_server.url.clone(),
             };
-            let plan = LoaderInstallPlan {
-                record: record.clone(),
-            };
             let library = test_library_operation(&root);
-            let downloader = test_downloader(library.operation(), manifest);
-            let base = downloader
+            let base = test_downloader(library.operation(), manifest)
                 .install_version_with_facts("1.4.7", |_| {}, |_| {})
                 .await
                 .unwrap();
-            let wrong_contract = base.activation_contract_id().unwrap();
-            checkpoint_and_ack_version_bundle(library.operation(), "1.4.7").await;
-            let historical = super::publish_loader_managed_install(
-                &library,
-                prepared_test_legacy_bundle_from_base(&base, &record, &child),
-            )
-            .await
-            .unwrap();
-            let expected = historical.activation_contract_id().unwrap();
-            let before = snapshot_tree(&root);
-            let counts = (
-                version_server.request_count(),
-                client_server.request_count(),
-                archive_server.request_count(),
-            );
-            let original = super::reconstruct_legacy_authority_with_downloader(
-                &plan,
-                &downloader,
-                &ManagedReconstructionContext::new(),
-                Some(&expected),
-            )
-            .await;
-            let mut verified = false;
-            let acknowledgement = match classify_managed_install_publication(
-                library.operation().clone(),
-                record.version_id.clone(),
-            )
-            .await
-            {
-                ManagedInstallDurableOutcome::Committed(evidence) => {
-                    match original {
-                        Ok(original) => match evidence.verify_reconstruction_receipt(original) {
-                            Ok(receipt) => {
-                                verified = true;
-                                receipt.activate_with(|_| async { Ok(()) }).await.unwrap()
-                            }
-                            Err(refusal) => refusal
-                                .into_parts()
-                                .0
-                                .verify_install_receipt(historical)
-                                .unwrap()
-                                .activate_with(|_| async { Ok(()) })
-                                .await
-                                .unwrap(),
-                        },
-                        Err(_) => evidence
-                            .verify_install_receipt(historical)
-                            .unwrap()
-                            .activate_with(|_| async { Ok(()) })
-                            .await
-                            .unwrap(),
-                    }
-                    .acknowledge()
-                    .await
-                }
-                _ => panic!("historical child must retain its actual committed native publication"),
-            };
-            let acknowledgement = tokio::time::timeout(Duration::from_secs(60), async {
-                let mut acknowledgement = acknowledgement;
-                while let ManagedInstallAcknowledgementOutcome::Indeterminate(recovery) =
-                    acknowledgement
-                {
-                    acknowledgement = recovery.retry().await;
-                }
-                acknowledgement
-            })
-            .await
-            .expect("historical publication acknowledgement must settle");
-            assert!(matches!(
-                acknowledgement,
-                ManagedInstallAcknowledgementOutcome::Acknowledged
-            ));
-            assert!(
-                verified,
-                "recorded contract must verify against the native publication before enhancement"
-            );
-            assert_eq!(version_server.request_count(), counts.0 + 1);
-            assert_eq!(client_server.request_count(), counts.1 + 1);
-            assert_eq!(archive_server.request_count(), counts.2 + 2);
-            let settled = snapshot_tree(&root);
-            assert!(
-                before
-                    .iter()
-                    .filter(|(path, _)| !path.starts_with(".axial-publication"))
-                    .all(|(path, value)| settled.get(path) == Some(value))
-            );
-
-            let enhanced = super::reconstruct_legacy_authority_with_downloader(
-                &plan,
-                &downloader,
-                &ManagedReconstructionContext::new(),
-                None,
-            )
-            .await;
+            let installed =
+                install_legacy_loader(&library, LoaderInstallPlan { record }, &base, &mut |_| {})
+                    .await;
             if unknown_declaration {
                 assert!(
-                    enhanced.is_err(),
-                    "new enhancement must reject an unknown FML recipe"
+                    installed.is_err(),
+                    "an unknown FML library list must stop the installation"
                 );
             } else {
-                let enhanced = enhanced.unwrap();
-                let enhanced_contract = enhanced.activation_contract_id().unwrap();
-                assert_ne!(enhanced_contract, expected);
-                let inventory = enhanced.into_activation_source().into_parts().1;
                 assert_eq!(
-                    inventory
+                    installed
+                        .unwrap()
+                        .inventory()
                         .entries()
                         .iter()
                         .filter(|entry| entry.root() == &KnownGoodRoot::Libraries
@@ -3589,93 +2069,13 @@ printf '%s' 'processor-terminal' > "$last"
                         .count(),
                     4
                 );
-                let matched = super::reconstruct_legacy_authority_with_downloader(
-                    &plan,
-                    &downloader,
-                    &ManagedReconstructionContext::new(),
-                    Some(&enhanced_contract),
-                )
-                .await
-                .unwrap();
-                assert_eq!(matched.activation_contract_id().unwrap(), enhanced_contract);
             }
-            assert!(
-                super::reconstruct_legacy_authority_with_downloader(
-                    &plan,
-                    &downloader,
-                    &ManagedReconstructionContext::new(),
-                    Some(&wrong_contract),
-                )
-                .await
-                .is_err()
-            );
-            assert_eq!(snapshot_tree(&root), settled);
             for server in [client_server, version_server, archive_server] {
                 server.stop();
             }
-            drop(downloader);
             drop(library);
             fs::remove_dir_all(root).unwrap();
         }
-    }
-
-    #[tokio::test]
-    async fn earliest_archive_reconstruction_rejects_malformed_sidecar_without_effects() {
-        let root = temp_dir("earliest-reconstruction-malformed-sidecar");
-        let mut record = legacy_archive_record();
-        let base_client = zip_entries(&[("net/minecraft/client/Minecraft.class", b"base")]);
-        let client_server = TestByteServer::start(base_client.clone());
-        let version_bytes =
-            vanilla_version_bytes(&record.minecraft_version, &client_server.url, &base_client);
-        let version_server = TestByteServer::start(version_bytes.clone());
-        let manifest = test_install_manifest(
-            &record.minecraft_version,
-            &version_server.url,
-            &version_bytes,
-        );
-        let archive_server = TestByteServer::start_with_sha1_proof(
-            zip_entries(&[("net/minecraftforge/Forge.class", b"forge")]),
-            b"not-a-strict-sha1 archive.zip".to_vec(),
-        );
-        record.install_source = LoaderInstallSource::LegacyArchive {
-            url: archive_server.url.clone(),
-        };
-        let plan = LoaderInstallPlan { record };
-        let library_root = test_library_operation(&root);
-        let install_downloader = test_downloader(library_root.operation(), manifest.clone());
-        install_downloader
-            .install_version_with_facts(&plan.record.minecraft_version, |_| {}, |_| {})
-            .await
-            .expect("install authenticated vanilla evidence");
-        checkpoint_and_ack_version_bundle(library_root.operation(), &plan.record.minecraft_version)
-            .await;
-        seed_reconstruction_sentinels(&root);
-        let before = snapshot_tree(&root);
-        let counts = (
-            version_server.request_count(),
-            client_server.request_count(),
-            archive_server.request_count(),
-        );
-        let reconstruction_downloader = test_downloader(library_root.operation(), manifest);
-
-        let error =
-            match reconstruct_legacy_with_downloader(&plan, &reconstruction_downloader).await {
-                Ok(_) => panic!("malformed archive proof must reject reconstruction"),
-                Err(error) => error,
-            };
-
-        assert!(
-            matches!(error, LoaderError::InvalidProfile(message) if message.contains("exactly one 40-hex digest"))
-        );
-        assert_eq!(version_server.request_count(), counts.0 + 1);
-        assert_eq!(client_server.request_count(), counts.1 + 1);
-        assert_eq!(archive_server.request_count(), counts.2 + 1);
-        assert_eq!(snapshot_tree(&root), before);
-
-        for server in [client_server, version_server, archive_server] {
-            server.stop();
-        }
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
@@ -3717,8 +2117,8 @@ printf '%s' 'processor-terminal' > "$last"
     }
 
     #[tokio::test]
-    async fn profile_base_continuation_uses_exact_plan_without_base_or_catalog_rerun() {
-        let root = temp_dir("profile-base-continuation");
+    async fn profile_loader_installs_on_its_base_without_asking_the_catalog() {
+        let root = temp_dir("profile-on-base");
         let incomplete_server = TestByteServer::start(zip_entries(&[(
             "org/example/Incomplete.class",
             b"incomplete",
@@ -3730,7 +2130,7 @@ printf '%s' 'processor-terminal' > "$last"
         let extra_server =
             TestByteServer::start(zip_entries(&[("org/example/Extra.class", b"extra")]));
         let mut record = profile_record();
-        let (profile_bytes, proof_bytes, _) = profile_reconstruction_sources(
+        let (profile_bytes, proof_bytes) = profile_sources(
             &record,
             &incomplete_server.url,
             &exact_server.url,
@@ -3747,18 +2147,18 @@ printf '%s' 'processor-terminal' > "$last"
         let base_receipt = test_authenticated_receipt(&root, &record.minecraft_version);
         let expected_version_id = record.version_id.clone();
         use_profile_install_proof_url_once_for_test(&expected_version_id, &proof_server.url);
-        let (activation, continuation) = LoaderInstallBaseCommit::new(
-            base_receipt,
-            LoaderInstallContinuation::new(LoaderInstallPlan { record }),
-        )
-        .into_activation_parts()
-        .expect("valid profile base derivation");
         let library_root = test_library_operation(&root);
 
-        let receipt = continue_install_build_after_base(&library_root, continuation, |_| {})
-            .await
-            .expect("continue exact profile plan after recovered base");
-        drop(activation);
+        let receipt = install_profile_loader(
+            &library_root,
+            LoaderInstallPlan { record },
+            &base_receipt,
+            &mut |_| {},
+            #[cfg(feature = "test-support")]
+            None,
+        )
+        .await
+        .expect("install the exact profile on its installed base");
 
         assert_eq!(receipt.version_id(), expected_version_id);
         assert_eq!(profile_server.request_count(), 1);
@@ -3777,9 +2177,9 @@ printf '%s' 'processor-terminal' > "$last"
     }
 
     #[tokio::test]
-    async fn installer_and_legacy_continuations_acquire_source_only_after_base_checkpoint() {
+    async fn installer_and_legacy_loaders_install_on_their_base() {
         for legacy in [false, true] {
-            let root = temp_dir("installer-base-continuation");
+            let root = temp_dir("installer-on-base");
             let mut record = if legacy {
                 legacy_archive_record()
             } else {
@@ -3814,26 +2214,18 @@ printf '%s' 'processor-terminal' > "$last"
             }
             let base_receipt = test_authenticated_receipt(&root, &record.minecraft_version);
             let expected_version_id = record.version_id.clone();
-            let (activation, continuation) = LoaderInstallBaseCommit::new(
-                base_receipt,
-                LoaderInstallContinuation::new(LoaderInstallPlan { record }),
-            )
-            .into_activation_parts()
-            .expect("valid base derivation");
-            assert_eq!(server.request_count(), 0);
             let library_root = test_library_operation(&root);
+            let plan = LoaderInstallPlan { record };
 
-            let receipt = continue_install_build_after_base(&library_root, continuation, |_| {})
-                .await
-                .expect("continue exact plan after recovered base");
-            drop(activation);
+            let receipt = if legacy {
+                install_legacy_loader(&library_root, plan, &base_receipt, &mut |_| {}).await
+            } else {
+                install_installer_loader(&library_root, plan, &base_receipt, &mut |_| {}).await
+            }
+            .expect("install the exact plan on its installed base");
 
             assert_eq!(receipt.version_id(), expected_version_id);
-            assert_eq!(
-                server.request_count(),
-                2,
-                "post-base continuation must acquire its source only after the checkpoint"
-            );
+            assert_eq!(server.request_count(), 2);
             server.stop();
             let _ = fs::remove_dir_all(root);
         }
@@ -3843,68 +2235,10 @@ printf '%s' 'processor-terminal' > "$last"
     fn loader_install_futures_stay_small_enough_for_tokio_workers() {
         let root_path = temp_dir("loader-future-size");
         let root = test_library_operation(&root_path);
-        let profile_plan = LoaderInstallPlan {
-            record: profile_record(),
-        };
         let installer_plan = LoaderInstallPlan {
             record: installer_record(),
         };
-        let legacy_plan = LoaderInstallPlan {
-            record: legacy_archive_record(),
-        };
         let runtime_cache = ManagedRuntimeCache::isolated_for_test().expect("runtime cache");
-
-        let mut send = |_progress: DownloadProgress| {};
-        assert!(
-            std::mem::size_of_val(&ensure_base_version(
-                &root,
-                &runtime_cache,
-                "1.21.5",
-                &mut send,
-                #[cfg(feature = "test-support")]
-                None,
-            )) < 4096,
-            "loader base-version future should not embed the full vanilla install future"
-        );
-
-        let mut send = |_progress: DownloadProgress| {};
-        assert!(
-            std::mem::size_of_val(&install_base(
-                &root,
-                &runtime_cache,
-                profile_plan.clone(),
-                &mut send,
-                #[cfg(feature = "test-support")]
-                None,
-            )) < 4096,
-            "profile-backed loader install future should stay small"
-        );
-
-        let mut send = |_progress: DownloadProgress| {};
-        assert!(
-            std::mem::size_of_val(&install_base(
-                &root,
-                &runtime_cache,
-                installer_plan.clone(),
-                &mut send,
-                #[cfg(feature = "test-support")]
-                None,
-            )) < 4096,
-            "installer-backed loader install future should stay small"
-        );
-
-        let mut send = |_progress: DownloadProgress| {};
-        assert!(
-            std::mem::size_of_val(&install_base(
-                &root,
-                &runtime_cache,
-                legacy_plan.clone(),
-                &mut send,
-                #[cfg(feature = "test-support")]
-                None,
-            )) < 4096,
-            "legacy archive loader install future should stay small"
-        );
 
         assert!(
             std::mem::size_of_val(&super::super::install_build(
@@ -3928,48 +2262,6 @@ printf '%s' 'processor-terminal' > "$last"
             "public loader install future should not embed the strategy dispatcher"
         );
 
-        assert!(
-            std::mem::size_of_val(&reconstruct_profile_with_test_sources(
-                &profile_plan,
-                &Downloader::new(root.operation().clone(), runtime_cache.clone())
-                    .with_test_manifest(test_install_manifest(
-                        "1.21.5",
-                        "https://example.test/version.json",
-                        b"version"
-                    )),
-                "https://example.test/profile-proof.json",
-            )) < 4096,
-            "profile reconstruction future should stay small"
-        );
-        assert!(
-            std::mem::size_of_val(&reconstruct_legacy_with_downloader(
-                &legacy_plan,
-                &Downloader::new(root.operation().clone(), runtime_cache.clone())
-                    .with_test_manifest(test_install_manifest(
-                        "1.2.5",
-                        "https://example.test/version.json",
-                        b"version"
-                    )),
-            )) < 4096,
-            "archive reconstruction future should stay small"
-        );
-        let expected = crate::download::ManagedInstallActivationContractId::from_digest([0; 32]);
-        assert!(
-            std::mem::size_of_val(&super::super::reconstruct_build(
-                &profile_plan,
-                &expected,
-                None
-            )) < 4096,
-            "loader reconstruction dispatcher future should stay small"
-        );
-        assert!(
-            std::mem::size_of_val(&crate::loaders::reconstruct_build(
-                &profile_plan.record.version_id,
-                &expected,
-                None,
-            )) < 4096,
-            "public loader reconstruction future should stay small"
-        );
         drop(root);
         let _ = fs::remove_dir_all(root_path);
     }
@@ -4051,7 +2343,7 @@ printf '%s' 'processor-terminal' > "$last"
         let receipt = install_profile_source_after_authenticated_base(
             &library_root,
             &plan,
-            test_loader_base_derivation(base),
+            &base,
             proof,
             &mut |progress| progress_events.push(progress),
             #[cfg(feature = "test-support")]
@@ -4117,7 +2409,7 @@ printf '%s' 'processor-terminal' > "$last"
                 .and_then(|logging| logging.client.as_ref())
                 .is_some_and(|logging| logging.file.id == "fabric-base-log.xml")
         );
-        let inventory = receipt.into_activation_source().into_parts().1;
+        let inventory = receipt.inventory();
         assert!(inventory.entries().iter().any(|entry| {
             entry.kind() == KnownGoodArtifactKind::LogConfig
                 && entry.path().as_str() == "log_configs/fabric-base-log.xml"
@@ -4248,7 +2540,7 @@ printf '%s' 'processor-terminal' > "$last"
         let result = install_profile_source_after_authenticated_base(
             &library_root,
             &plan,
-            test_loader_base_derivation(base),
+            &base,
             proof,
             &mut |_progress| {},
             #[cfg(feature = "test-support")]
@@ -4293,7 +2585,7 @@ printf '%s' 'processor-terminal' > "$last"
             .expect("written artifact");
         assert_eq!(artifact.sha1, digest);
         assert_eq!(artifact.size, library_bytes.len() as i64);
-        let inventory = receipt.into_activation_source().into_parts().1;
+        let inventory = receipt.inventory();
         assert!(written.logging.is_none());
         assert!(
             inventory
@@ -4414,8 +2706,6 @@ printf '%s' 'processor-terminal' > "$last"
             .install_version_with_facts(&record.minecraft_version, |_| {}, |_| {})
             .await
             .expect("install inherited assets base");
-        checkpoint_and_ack_version_bundle(library_root.operation(), &record.minecraft_version)
-            .await;
 
         let asset_index_path = root
             .join("assets/indexes")
@@ -4452,7 +2742,7 @@ printf '%s' 'processor-terminal' > "$last"
             fs::read(&asset_object_path).expect("child asset object"),
             asset_object
         );
-        let inventory = receipt.into_activation_source().into_parts().1;
+        let inventory = receipt.inventory();
         assert!(inventory.entries().iter().any(|entry| {
             entry.kind() == KnownGoodArtifactKind::AssetIndex
                 && entry.path().as_str() == format!("indexes/{}.json", record.minecraft_version)
@@ -4526,7 +2816,6 @@ printf '%s' 'processor-terminal' > "$last"
         })
         .await
         .expect("detached loader publication completed");
-        checkpoint_and_ack_version_bundle(library_root.operation(), &record.version_id).await;
 
         let retry = prepared_test_legacy_bundle(&root, &record, child_client);
         let receipt = super::publish_loader_managed_install(&library_root, retry)
@@ -4614,14 +2903,9 @@ printf '%s' 'processor-terminal' > "$last"
         let base_receipt = test_authenticated_receipt(&root, &plan.record.minecraft_version);
         let library_root = test_library_operation(&root);
         let before = snapshot_tree(&root);
-        let error = continue_installer_install_after_base(
-            &library_root,
-            plan,
-            test_loader_base_derivation(base_receipt),
-            &mut |_| {},
-        )
-        .await
-        .expect_err("installer source must be rejected");
+        let error = install_installer_loader(&library_root, plan, &base_receipt, &mut |_| {})
+            .await
+            .expect_err("installer source must be rejected");
         assert_eq!(snapshot_tree(&root), before);
         let requests = server.request_count();
         server.stop();
@@ -4699,9 +2983,7 @@ printf '%s' 'processor-terminal' > "$last"
         assert!(root.join("libraries").join(processor_path).is_file());
         assert!(
             receipt
-                .into_activation_source()
-                .into_parts()
-                .1
+                .inventory()
                 .entries()
                 .iter()
                 .any(|entry| entry.path().as_str() == processor_path)
@@ -4739,7 +3021,7 @@ printf '%s' 'processor-terminal' > "$last"
                 &library_root,
                 &plan,
                 execution,
-                test_loader_base_derivation(test_authenticated_receipt(&root, "1.21.4")),
+                &test_authenticated_receipt(&root, "1.21.4"),
                 &mut |_| {},
             )
             .await
@@ -4823,7 +3105,7 @@ printf '%s' 'processor-terminal' > "$last"
             library["name"] == "net.minecraftforge:forge:1.21.5-55.0.0:universal"
                 && library.get("axialChecksumlessAllowed").is_none()
         }));
-        let inventory = receipt.into_activation_source().into_parts().1;
+        let inventory = receipt.inventory();
         let entry = inventory
             .entries()
             .iter()
@@ -5061,19 +3343,17 @@ printf '%s' 'processor-terminal' > "$last"
         let base_receipt = test_authenticated_receipt(&root, &record.minecraft_version);
         let library_root = test_library_operation(&root);
         let mut events = Vec::new();
-        let result = continue_legacy_install_after_base(
+        let result = install_legacy_loader(
             &library_root,
             LoaderInstallPlan {
                 record: record.clone(),
             },
-            test_loader_base_derivation(base_receipt),
+            &base_receipt,
             &mut |event| events.push(event),
         )
         .await;
         let published = result.is_ok();
-        if published {
-            checkpoint_and_ack_version_bundle(&library_root, &record.version_id).await;
-        }
+        if published {}
         let base_after = snapshot_tree(&base_dir);
         let collision_after = fs::read(&collision).expect("retained conflicting library");
         let child_exists = root.join("versions").join(&record.version_id).exists();
@@ -5155,7 +3435,7 @@ printf '%s' 'processor-terminal' > "$last"
             &library_root,
             &plan,
             archive_source,
-            test_loader_base_derivation(base_receipt),
+            &base_receipt,
             &mut |progress| progress_events.push(progress),
         )
         .await
@@ -5210,9 +3490,7 @@ printf '%s' 'processor-terminal' > "$last"
         .expect("derive expected child source");
         assert_eq!(installed_jar_bytes, expected_child_bytes);
         let installed_jar_receipt = receipt
-            .into_activation_source()
-            .into_parts()
-            .1
+            .inventory()
             .entries()
             .iter()
             .find(|entry| entry.kind() == KnownGoodArtifactKind::ClientJar)
@@ -5289,7 +3567,7 @@ printf '%s' 'processor-terminal' > "$last"
             &library_root,
             &plan,
             archive_source,
-            test_loader_base_derivation(base_receipt),
+            &base_receipt,
             &mut |_| {},
         )
         .await
@@ -5321,10 +3599,10 @@ printf '%s' 'processor-terminal' > "$last"
             let library_root = test_library_operation(&root);
             let before = snapshot_tree(&root);
 
-            let error = continue_legacy_install_after_base(
+            let error = install_legacy_loader(
                 &library_root,
                 LoaderInstallPlan { record },
-                test_loader_base_derivation(base_receipt),
+                &base_receipt,
                 &mut |_| {},
             )
             .await
@@ -5384,7 +3662,7 @@ printf '%s' 'processor-terminal' > "$last"
             &library_root,
             &plan,
             archive_source,
-            test_loader_base_derivation(base_receipt),
+            &base_receipt,
             &mut |_| {},
         )
         .await
@@ -5452,80 +3730,6 @@ printf '%s' 'processor-terminal' > "$last"
             ManagedRuntimeCache::isolated_for_test().expect("isolated downloader runtime cache"),
         )
         .with_test_manifest(manifest)
-    }
-
-    #[cfg(unix)]
-    fn shell_quote_path(path: &Path) -> String {
-        format!(
-            "'{}'",
-            path.to_str()
-                .expect("test path must be UTF-8")
-                .replace('\'', "'\"'\"'")
-        )
-    }
-
-    #[cfg(unix)]
-    async fn wait_for_test_file(path: &Path) {
-        tokio::time::timeout(Duration::from_secs(30), async {
-            while !path.is_file() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("processor lifecycle marker");
-    }
-
-    #[cfg(unix)]
-    fn read_test_pid(path: &Path) -> i32 {
-        fs::read_to_string(path)
-            .expect("read processor PID marker")
-            .trim()
-            .parse()
-            .expect("parse processor PID marker")
-    }
-
-    #[cfg(unix)]
-    fn read_processor_workspace_root(path: &Path) -> PathBuf {
-        let root = PathBuf::from(
-            fs::read_to_string(path)
-                .expect("read processor workspace marker")
-                .trim(),
-        );
-        root.parent()
-            .and_then(Path::parent)
-            .expect("processor stage root")
-            .to_path_buf()
-    }
-
-    #[cfg(unix)]
-    fn process_exists(raw_pid: i32) -> bool {
-        #[cfg(target_os = "linux")]
-        if fs::read_to_string(format!("/proc/{raw_pid}/stat"))
-            .ok()
-            .is_some_and(|stat| {
-                stat.rsplit_once(") ")
-                    .is_some_and(|(_, status)| status.starts_with("Z "))
-            })
-        {
-            return false;
-        }
-        let pid = rustix::process::Pid::from_raw(raw_pid).expect("positive processor PID");
-        match rustix::process::test_kill_process(pid) {
-            Ok(()) => true,
-            Err(rustix::io::Errno::SRCH) => false,
-            Err(error) => panic!("inspect processor PID: {error}"),
-        }
-    }
-
-    #[cfg(unix)]
-    async fn wait_for_process_and_workspace_cleanup(raw_pids: &[i32], workspace_root: &Path) {
-        tokio::time::timeout(Duration::from_secs(30), async {
-            while raw_pids.iter().copied().any(process_exists) || workspace_root.exists() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("processor tree and workspace cleanup");
     }
 
     fn installer_jar(version_id: &str) -> Vec<u8> {
@@ -6120,10 +4324,9 @@ printf '%s' 'processor-terminal' > "$last"
 
     #[cfg(unix)]
     impl TestProcessorRuntime {
-        fn start_neoforge(drift_marker: &Path) -> Self {
+        fn start_neoforge() -> Self {
             // Synthetic CLI tools stand in for Java algorithms, not binding, execution or output proof.
-            let script = format!(
-                r#"#!/bin/sh
+            let script = r#"#!/bin/sh
 set -eu
 case "$*" in
   *-version*) printf '%s\n' 'openjdk version "21.0.1"' "os.arch = $(uname -m)" >&2; exit 0 ;;
@@ -6153,14 +4356,11 @@ case "$tool" in
     printf cache > "$slim.cache"; printf cache > "$extra.cache" ;;
   fixture.Rename) test -s "$names"; cp "$input" "$output" ;;
   fixture.Patch)
-    cat "$input" "$patch" > "$output"
-    if [ -e {drift_marker} ]; then printf drift >> "$output"; fi ;;
+    cat "$input" "$patch" > "$output" ;;
   *) exit 9 ;;
 esac
-"#,
-                drift_marker = shell_quote_path(drift_marker)
-            );
-            Self::start_with_script(script.into_bytes())
+"#;
+            Self::start_with_script(script.as_bytes().to_vec())
         }
 
         fn start() -> Self {
@@ -6223,12 +4423,7 @@ esac
         runtime: &TestRuntimeSourceDescriptor,
         java_major: u32,
         mappings: Option<crate::launch::DownloadEntry>,
-    ) -> (
-        KnownGoodInstallReceipt,
-        VersionManifest,
-        TestByteServer,
-        TestByteServer,
-    ) {
+    ) -> (KnownGoodInstallReceipt, TestByteServer, TestByteServer) {
         let base_client = zip_entries(&[("net/minecraft/client/Main.class", b"base")]);
         let client_server = TestByteServer::start(base_client.clone());
         let mut version: serde_json::Value = serde_json::from_slice(&vanilla_version_bytes(
@@ -6251,13 +4446,12 @@ esac
             &version_server.url,
             &version_bytes,
         );
-        let receipt = test_downloader(library_root, manifest.clone())
+        let receipt = test_downloader(library_root, manifest)
             .with_test_runtime_source(runtime.clone())
             .install_version_with_facts(&record.minecraft_version, |_| {}, |_| {})
             .await
             .expect("install processor fixture base");
-        checkpoint_and_ack_version_bundle(library_root, &record.minecraft_version).await;
-        (receipt, manifest, client_server, version_server)
+        (receipt, client_server, version_server)
     }
 
     #[cfg(unix)]
@@ -6278,15 +4472,15 @@ esac
         let BoundForgeInstallExecution::Run(execution) = execution else {
             panic!("processor fixture must retain executable work");
         };
-        let base_derivation = test_loader_base_derivation(base_receipt);
-        let base_client_bytes = read_installed_base_client(library_root, &base_derivation)
-            .expect("authenticated base client");
+        let base = &base_receipt;
+        let base_client_bytes =
+            read_installed_base_client(library_root, base).expect("authenticated base client");
         let runtime_source =
-            acquire_test_runtime_source(&base_derivation.effective_version().java_version, runtime)
+            acquire_test_runtime_source(&base.effective_version().java_version, runtime)
                 .await
                 .expect("authenticated processor runtime source");
         let processor_sources = AuthenticatedProcessorSources::from_installed(
-            base_derivation.effective_version().clone(),
+            base.effective_version().clone(),
             base_client_bytes,
             runtime_source,
         )
@@ -6310,7 +4504,7 @@ esac
             .into_observed_receipt_input(result.outputs)
             .expect("seal installed processor outputs");
         let mut version = super::compose_loader_version(
-            base_derivation.effective_version(),
+            base.effective_version(),
             &plan.record.minecraft_version,
             &plan.record.version_id,
             receipt_input.version(),
@@ -6330,10 +4524,9 @@ esac
         client.url.clear();
         let version_bytes =
             serde_json::to_vec_pretty(&version).expect("serialize installed processor version");
-        let log_config_bytes =
-            super::read_inherited_log_config(library_root, &base_derivation, &version)
-                .expect("authenticated installed log config");
-        let pending = base_derivation
+        let log_config_bytes = super::read_inherited_log_config(library_root, base, &version)
+            .expect("authenticated installed log config");
+        let pending = base
             .derive_verified_installer_source(
                 &plan.record,
                 receipt_input,
@@ -6359,12 +4552,12 @@ esac
     }
 
     #[cfg(unix)]
-    async fn assert_processor_reconstruction_parity(shape: ProcessorFixtureShape) {
+    async fn assert_processor_install(shape: ProcessorFixtureShape) {
         let root = temp_dir(&format!("processor-parity-{shape:?}"));
         let runtime = TestProcessorRuntime::start();
         let mut record = processor_fixture_record(shape);
         let library_root = test_library_operation(&root);
-        let (base_receipt, manifest, client_server, version_server) = install_test_processor_base(
+        let (base_receipt, client_server, version_server) = install_test_processor_base(
             library_root.operation(),
             &record,
             &runtime.descriptor,
@@ -6395,51 +4588,12 @@ esac
             None,
         )
         .await;
-        seed_reconstruction_sentinels(&root);
-        let before = snapshot_tree(&root);
-        let installer_path = reqwest::Url::parse(&installer_server.url)
-            .expect("installer URL")
-            .path()
-            .to_string();
-        let installer_sidecar_path = format!("{installer_path}.sha1");
-        let counts = (
-            version_server.request_count(),
-            client_server.request_count(),
-            installer_server.request_count_for(&installer_path),
-            installer_server.request_count_for(&installer_sidecar_path),
-            runtime.manifest_server.request_count(),
-            runtime.file_server.request_count(),
-        );
-        let reconstructed = reconstruct_installer_with_downloader(
-            &plan,
-            &test_downloader(library_root.operation(), manifest.clone())
-                .with_test_runtime_source(runtime.descriptor.clone()),
-        )
-        .await
-        .expect("reconstruct processor fixture");
-
-        assert_eq!(snapshot_tree(&root), before);
-        assert_eq!(version_server.request_count(), counts.0 + 1);
-        assert_eq!(client_server.request_count(), counts.1 + 1);
-        assert_eq!(
-            installer_server.request_count_for(&installer_path),
-            counts.2 + 1
-        );
-        assert_eq!(
-            installer_server.request_count_for(&installer_sidecar_path),
-            counts.3 + 1
-        );
-        assert_eq!(runtime.manifest_server.request_count(), counts.4 + 1);
-        assert_eq!(runtime.file_server.request_count(), counts.5 + 1);
-        let installed = install_receipt.into_activation_source().into_parts();
-        let reconstructed = reconstructed.into_activation_source().into_parts();
-        assert_eq!(installed, reconstructed);
         let terminal_path =
             crate::launch::maven_to_path(&processor_fixture_layout(&record).terminal_coordinate)
                 .to_string_lossy()
                 .replace('\\', "/");
-        let terminal = reconstructed
-            .1
+        let terminal = install_receipt
+            .inventory()
             .entries()
             .iter()
             .find(|entry| entry.path().as_str() == terminal_path)
@@ -6464,7 +4618,7 @@ esac
         let runtime = TestProcessorRuntime::start();
         let mut record = processor_fixture_record(ProcessorFixtureShape::ForgeModern);
         let library_root = test_library_operation(&root);
-        let (base_receipt, manifest, client_server, version_server) = install_test_processor_base(
+        let (base_receipt, client_server, version_server) = install_test_processor_base(
             library_root.operation(),
             &record,
             &runtime.descriptor,
@@ -6557,49 +4711,6 @@ esac
         assert_eq!(exact_non_input_server.request_count(), 1);
         assert_eq!(fresh_input_server.request_count(), 1);
         assert_eq!(fresh_non_input_server.request_count(), 1);
-        seed_reconstruction_sentinels(&root);
-        let before = snapshot_tree(&root);
-        let installer_path = reqwest::Url::parse(&installer_server.url)
-            .expect("installer URL")
-            .path()
-            .to_string();
-        let installer_sidecar_path = format!("{installer_path}.sha1");
-        let fixed_counts = (
-            version_server.request_count(),
-            client_server.request_count(),
-            installer_server.request_count_for(&installer_path),
-            installer_server.request_count_for(&installer_sidecar_path),
-            runtime.manifest_server.request_count(),
-            runtime.file_server.request_count(),
-        );
-        let reconstructed = reconstruct_installer_with_downloader(
-            &plan,
-            &test_downloader(library_root.operation(), manifest)
-                .with_test_runtime_source(runtime.descriptor.clone()),
-        )
-        .await
-        .expect("reconstruct two-step processor graph");
-
-        assert_eq!(snapshot_tree(&root), before);
-        assert_eq!(exact_input_server.request_count(), 2);
-        assert_eq!(exact_non_input_server.request_count(), 1);
-        assert_eq!(fresh_input_server.request_count(), 2);
-        assert_eq!(fresh_non_input_server.request_count(), 2);
-        assert_eq!(version_server.request_count(), fixed_counts.0 + 1);
-        assert_eq!(client_server.request_count(), fixed_counts.1 + 1);
-        assert_eq!(
-            installer_server.request_count_for(&installer_path),
-            fixed_counts.2 + 1
-        );
-        assert_eq!(
-            installer_server.request_count_for(&installer_sidecar_path),
-            fixed_counts.3 + 1
-        );
-        assert_eq!(runtime.manifest_server.request_count(), fixed_counts.4 + 1);
-        assert_eq!(runtime.file_server.request_count(), fixed_counts.5 + 1);
-        let installed = install_receipt.into_activation_source().into_parts();
-        let reconstructed = reconstructed.into_activation_source().into_parts();
-        assert_eq!(installed, reconstructed);
         let terminal_path = crate::launch::maven_to_path(&layout.terminal_coordinate)
             .to_string_lossy()
             .replace('\\', "/");
@@ -6607,14 +4718,14 @@ esac
             .to_string_lossy()
             .replace('\\', "/");
         assert!(
-            reconstructed
-                .1
+            install_receipt
+                .inventory()
                 .entries()
                 .iter()
                 .all(|entry| entry.path().as_str() != intermediate_path)
         );
-        let terminal = reconstructed
-            .1
+        let terminal = install_receipt
+            .inventory()
             .entries()
             .iter()
             .find(|entry| entry.path().as_str() == terminal_path)
@@ -6661,10 +4772,7 @@ esac
             &library_root,
             plan,
             execution,
-            test_loader_base_derivation(test_authenticated_receipt(
-                root,
-                &plan.record.minecraft_version,
-            )),
+            &test_authenticated_receipt(root, &plan.record.minecraft_version),
             send,
         )
         .await
@@ -6783,14 +4891,9 @@ esac
         client.size = i64::try_from(child_client.len()).expect("test legacy client size");
         client.url.clear();
         let version_bytes = serde_json::to_vec_pretty(&version).expect("test legacy version bytes");
-        let authority = KnownGoodInstallReceipt::from_verified_legacy_archive_source(
-            base,
-            record,
-            version,
-            &version_bytes,
-            child_client,
-        )
-        .expect("test legacy pending authority");
+        let authority = base
+            .derive_verified_legacy_archive_source(record, version, &version_bytes, child_client)
+            .expect("test legacy pending authority");
         let prepared = super::prepare_local_managed_install(
             authority,
             version_bytes,
@@ -6805,19 +4908,6 @@ esac
             "legacy publication must carry no new Libraries sources"
         );
         prepared
-    }
-
-    #[test]
-    fn loader_child_publication_preserves_recovery_authority() {
-        let error = super::loader_managed_install_error(
-            crate::download::DownloadError::PublicationIndeterminate(
-                crate::download::ManagedInstallPublicationRecovery::fixture_for_test(),
-            ),
-        );
-        assert!(matches!(
-            error,
-            crate::loaders::types::LoaderError::PublicationIndeterminate(_)
-        ));
     }
 
     fn write_base_version(root: &std::path::Path, version_id: &str) {
@@ -6957,16 +5047,6 @@ esac
         KnownGoodInstallReceipt::from_test_authenticated_version(version, default_environment())
     }
 
-    fn test_loader_base_derivation(
-        receipt: KnownGoodInstallReceipt,
-    ) -> KnownGoodLoaderBaseDerivation {
-        let (activation, derivation) = receipt
-            .split_for_loader_activation()
-            .expect("valid loader base derivation");
-        drop(activation);
-        derivation
-    }
-
     fn assert_backend_version_was_written(
         root: &std::path::Path,
         backend_version_id: &str,
@@ -7054,14 +5134,14 @@ esac
         .expect("valid test install manifest")
     }
 
-    fn profile_reconstruction_sources(
+    fn profile_sources(
         record: &LoaderBuildRecord,
         incomplete_url: &str,
         exact_url: &str,
         exact_bytes: &[u8],
         native_url: &str,
         extra_url: &str,
-    ) -> (Vec<u8>, Vec<u8>, (usize, usize, usize)) {
+    ) -> (Vec<u8>, Vec<u8>) {
         let intermediary = format!("net.fabricmc:intermediary:{}", record.minecraft_version);
         let intermediary_path = format!(
             "net/fabricmc/intermediary/{0}/intermediary-{0}.jar",
@@ -7148,7 +5228,6 @@ esac
                 (
                     serde_json::to_vec(&profile).expect("Fabric profile"),
                     serde_json::to_vec(&proof).expect("Fabric proof"),
-                    (2, 1, 1),
                 )
             }
             LoaderComponentId::Quilt => {
@@ -7228,91 +5307,9 @@ esac
                 (
                     serde_json::to_vec(&profile).expect("Quilt profile"),
                     serde_json::to_vec(&proof).expect("Quilt proof"),
-                    (1, 1, 1),
                 )
             }
             _ => panic!("profile fixture requires Fabric or Quilt"),
-        }
-    }
-
-    fn seed_reconstruction_sentinels(root: &Path) {
-        for (relative, bytes) in [
-            (
-                "assets/indexes/reconstruction-sentinel.json",
-                b"asset-index".as_slice(),
-            ),
-            (
-                "assets/objects/aa/reconstruction-sentinel",
-                b"asset-object".as_slice(),
-            ),
-            (
-                "assets/log_configs/reconstruction.xml",
-                b"log-config".as_slice(),
-            ),
-            (
-                "libraries/reconstruction/exact.jar",
-                b"exact-library".as_slice(),
-            ),
-            (
-                "libraries/reconstruction/fresh.jar",
-                b"fresh-library".as_slice(),
-            ),
-            (
-                "libraries/reconstruction/native.jar",
-                b"native-library".as_slice(),
-            ),
-            (
-                "libraries/reconstruction/extra.jar",
-                b"extra-library".as_slice(),
-            ),
-            (
-                "runtime/reconstruction/.axial-ready",
-                b"runtime-ready".as_slice(),
-            ),
-            (
-                "runtime/reconstruction/manifest.json",
-                b"runtime-manifest".as_slice(),
-            ),
-            (
-                "runtime/reconstruction/bin/java",
-                b"runtime-executable".as_slice(),
-            ),
-            (
-                "runtime/reconstruction/lib/runtime.bin",
-                b"runtime-file".as_slice(),
-            ),
-            (
-                "cache/version_manifest_v2.json",
-                b"manifest-cache".as_slice(),
-            ),
-            (
-                "cache/loaders/catalog/reconstruction.json",
-                b"catalog".as_slice(),
-            ),
-            (
-                "state/known-good/reconstruction.json",
-                b"known-good".as_slice(),
-            ),
-            (
-                "versions/reconstruction-sentinel/no-effect-sentinel",
-                b"marker".as_slice(),
-            ),
-            ("launcher_profiles.json", b"launcher-profile".as_slice()),
-        ] {
-            let path = root.join(relative);
-            fs::create_dir_all(path.parent().expect("sentinel parent"))
-                .expect("create sentinel parent");
-            fs::write(path, bytes).expect("write reconstruction sentinel");
-        }
-        #[cfg(unix)]
-        {
-            let link = root.join("runtime/reconstruction/lib/runtime-link");
-            std::os::unix::fs::symlink("runtime.bin", link).expect("runtime sentinel symlink");
-        }
-        #[cfg(windows)]
-        {
-            let link = root.join("runtime/reconstruction/lib/runtime-link");
-            fs::write(link, b"runtime-link-surrogate").expect("runtime link sentinel");
         }
     }
 
@@ -7452,10 +5449,6 @@ esac
             Self::start_with_status(body, sha1_proof, "200 OK")
         }
 
-        fn start_not_found() -> Self {
-            Self::start_with_status(b"missing".to_vec(), None, "404 Not Found")
-        }
-
         fn start_with_status(
             body: Vec<u8>,
             sha1_proof: Option<Vec<u8>>,
@@ -7474,14 +5467,6 @@ esac
 
         fn request_count(&self) -> usize {
             self.server.paths().len()
-        }
-
-        fn request_count_for(&self, path: &str) -> usize {
-            self.server
-                .paths()
-                .iter()
-                .filter(|requested| *requested == path)
-                .count()
         }
 
         fn stop(self) {

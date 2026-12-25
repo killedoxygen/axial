@@ -18,10 +18,6 @@ impl VerifiedLoaderSource {
         &self.bytes
     }
 
-    pub(crate) fn shared_bytes(&self) -> Arc<[u8]> {
-        Arc::clone(&self.bytes)
-    }
-
     pub(crate) fn matches_contract(&self, provider_url: &str, logical_identity: &str) -> bool {
         self.provider_url == provider_url && self.matches_logical_identity(logical_identity)
     }

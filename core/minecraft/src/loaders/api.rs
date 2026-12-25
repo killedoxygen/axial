@@ -1,11 +1,8 @@
 use super::MAX_VERSION_ID_BYTES;
-use super::providers::common::{
-    forge_install_source, infer_loader_build_metadata, neoforge_install_source, profile_source_url,
-};
+use super::providers::common::infer_loader_build_metadata;
 use super::types::{
-    LoaderArtifactKind, LoaderBuildId, LoaderBuildMetadata, LoaderBuildRecord,
-    LoaderBuildSubjectKind, LoaderComponentId, LoaderComponentRecord, LoaderError,
-    LoaderInstallPlan, LoaderInstallSource, LoaderInstallStrategy, LoaderInstallability,
+    LoaderBuildId, LoaderBuildMetadata, LoaderBuildRecord, LoaderComponentId,
+    LoaderComponentRecord, LoaderError,
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 
@@ -41,60 +38,6 @@ impl InstalledLoaderIdentity {
     pub fn loader_version(&self) -> &str {
         &self.loader_version
     }
-}
-
-pub(crate) fn loader_reconstruction_plan(
-    installed_version_id: &str,
-) -> Result<LoaderInstallPlan, LoaderError> {
-    let identity = decode_installed_version_id(installed_version_id)?;
-    let (strategy, artifact_kind, install_source) = match identity.component_id {
-        LoaderComponentId::Fabric => (
-            LoaderInstallStrategy::FabricProfile,
-            LoaderArtifactKind::ProfileJson,
-            LoaderInstallSource::ProfileJson {
-                url: profile_source_url(
-                    identity.component_id,
-                    &identity.minecraft_version,
-                    &identity.loader_version,
-                )?,
-            },
-        ),
-        LoaderComponentId::Quilt => (
-            LoaderInstallStrategy::QuiltProfile,
-            LoaderArtifactKind::ProfileJson,
-            LoaderInstallSource::ProfileJson {
-                url: profile_source_url(
-                    identity.component_id,
-                    &identity.minecraft_version,
-                    &identity.loader_version,
-                )?,
-            },
-        ),
-        LoaderComponentId::Forge => {
-            forge_install_source(&identity.minecraft_version, &identity.loader_version)?
-        }
-        LoaderComponentId::NeoForge => neoforge_install_source(&identity.loader_version)?,
-    };
-    Ok(LoaderInstallPlan {
-        record: LoaderBuildRecord {
-            subject_kind: LoaderBuildSubjectKind::LoaderBuild,
-            component_id: identity.component_id,
-            component_name: identity.component_id.display_name().to_string(),
-            build_id: build_id_for(
-                identity.component_id,
-                &identity.minecraft_version,
-                &identity.loader_version,
-            ),
-            minecraft_version: identity.minecraft_version,
-            loader_version: identity.loader_version,
-            version_id: installed_version_id.to_string(),
-            build_meta: LoaderBuildMetadata::default(),
-            strategy,
-            artifact_kind,
-            installability: LoaderInstallability::Installable,
-            install_source,
-        },
-    })
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -486,45 +429,6 @@ mod tests {
                     version_id
                 );
             }
-        }
-    }
-
-    #[test]
-    fn reconstruction_plan_derives_fixed_installer_sources_from_canonical_identity() {
-        let cases = [
-            (
-                LoaderComponentId::Forge,
-                "1.12.2",
-                "14.23.5.2859",
-                LoaderInstallStrategy::ForgeLegacyInstaller,
-                "https://maven.minecraftforge.net/net/minecraftforge/forge/1.12.2-14.23.5.2859/forge-1.12.2-14.23.5.2859-installer.jar",
-            ),
-            (
-                LoaderComponentId::Forge,
-                "1.21.5",
-                "55.0.0",
-                LoaderInstallStrategy::ForgeModern,
-                "https://maven.minecraftforge.net/net/minecraftforge/forge/1.21.5-55.0.0/forge-1.21.5-55.0.0-installer.jar",
-            ),
-            (
-                LoaderComponentId::NeoForge,
-                "1.21.5",
-                "21.5.74",
-                LoaderInstallStrategy::NeoForgeModern,
-                "https://maven.neoforged.net/releases/net/neoforged/neoforge/21.5.74/neoforge-21.5.74-installer.jar",
-            ),
-        ];
-        for (component, minecraft, loader, strategy, expected_url) in cases {
-            let id = installed_version_id_for(component, minecraft, loader).expect("canonical id");
-            let plan = loader_reconstruction_plan(&id).expect("fixed reconstruction plan");
-            assert_eq!(plan.record.strategy, strategy);
-            assert_eq!(plan.record.artifact_kind, LoaderArtifactKind::InstallerJar);
-            assert_eq!(
-                plan.record.install_source,
-                LoaderInstallSource::InstallerJar {
-                    url: expected_url.to_string()
-                }
-            );
         }
     }
 

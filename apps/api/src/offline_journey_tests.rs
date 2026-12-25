@@ -4545,14 +4545,13 @@ fn queued_fabric_artifact_failure_preserves_safe_provider_diagnostic() {
             let terminal = install_terminal(&api, &start).await;
             let queue = api.get("/api/v1/install/queue").await;
             let pin = initial.library.admit().unwrap();
-            let base_ready = initial.installs.ready_version(&pin, VERSION).await.is_ok();
             let loader_id = installed_version_id_for(LoaderComponentId::Fabric, VERSION, "0.16.14").unwrap();
             let loader_ready = initial.installs.ready_version(&pin, &loader_id).await.is_ok();
             drop(pin);
             let runtime_component = initial.installs.runtime_cache().admit_component(COMPONENT)
                 .unwrap().unwrap();
             let runtime_ready = runtime_component.contents_verified();
-            assert!(base_ready && runtime_ready && !loader_ready);
+            assert!(runtime_ready && !loader_ready);
             assert_eq!(terminal["outcome"], "failed");
             assert_eq!(terminal["view_model"]["failed"], true);
             let failed_id = terminal["install_id"].as_str().unwrap();
@@ -4652,7 +4651,7 @@ fn queued_fabric_artifact_failure_preserves_safe_provider_diagnostic() {
                 assert_eq!(requests.iter().filter(|key| key.as_str() == artifact).count(),
                     failed_requests.iter().filter(|key| key.as_str() == artifact).count() + 1);
             }
-            (terminal, queue, base_ready, loader_ready, runtime_ready, canary, requests)
+            (terminal, queue, loader_ready, runtime_ready, canary, requests)
         }).catch_unwind().await;
 
         let shutdown = match &services {
@@ -4691,7 +4690,7 @@ fn queued_fabric_artifact_failure_preserves_safe_provider_diagnostic() {
             shutdown.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
                 .expect("API cleanup must finish within its deadline").unwrap();
             assert!(settled && provider_stop && provider_joined, "all fixture owners must join");
-            let (terminal, queue, base_ready, loader_ready, runtime_ready, canary, settled_requests) =
+            let (terminal, queue, loader_ready, runtime_ready, canary, settled_requests) =
                 journey.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
             assert_eq!(requests, settled_requests,
                 "joined provider must contain no late request, including repeated URLs");
@@ -4699,7 +4698,7 @@ fn queued_fabric_artifact_failure_preserves_safe_provider_diagnostic() {
                 "real base, Java, exact Fabric proof/profile and both artifacts must be requested");
             assert!(requests.iter().any(|request| request == "GET /artifacts/intermediary.jar"),
                 "the designated persistent HTTP 503 must be reached before checking diagnostics");
-            assert!(base_ready && runtime_ready && !loader_ready);
+            assert!(runtime_ready && !loader_ready);
             assert_eq!(std::fs::read(canary).unwrap(), EXTERNAL_CANARY);
             assert_eq!(terminal["outcome"], "failed");
             assert_eq!(terminal["view_model"]["failed"], true);

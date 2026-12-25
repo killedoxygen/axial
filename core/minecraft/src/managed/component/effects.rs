@@ -4,7 +4,6 @@ use crate::managed::component::ancestor_journal::COMPONENT_ANCESTOR_RECORDS_PER_
 use crate::managed::component::publication::{
     COMPONENT_INTENT_FILE, COMPONENT_QUARANTINE_DIRECTORY, COMPONENT_STAGING_DIRECTORY,
     COMPONENT_TABLE_DIRECTORY, component_canonical_root, component_lane_name,
-    component_retains_settlement,
 };
 use crate::managed::component::spool::{ComponentTableReplay, ComponentTableSpoolError};
 use crate::managed::component::table::{
@@ -28,12 +27,10 @@ mod transaction;
 pub(crate) use transaction::{
     ComponentExecutionResult, ComponentIntentPublicationRecovery,
     ComponentPriorRecoveryRetryResult, ComponentRecoveryRequired, ComponentRecoveryRetryResult,
-    ComponentSettledOutcome, ComponentSettlementClassification, ComponentSettlementEvidence,
-    ComponentSettlementResult, ComponentStartupRecoveryResult, acknowledge_retained_settlement,
-    classify_retained_settlement, execute_component_intent, has_retained_settlement,
-    read_committed_version_metadata, recover_component_intent_publication,
-    recover_component_transaction, retry_component_recovery, retry_component_settlement,
-    retry_prior_component_recovery, settle_component_transaction, settlement_root_binding,
+    ComponentSettledOutcome, ComponentSettlementResult, ComponentStartupRecoveryResult,
+    execute_component_intent, recover_component_intent_publication, recover_component_transaction,
+    retry_component_recovery, retry_component_settlement, retry_prior_component_recovery,
+    settle_component_transaction,
 };
 
 const MAX_COMPONENT_LANE_ENTRIES: usize = 7;
@@ -598,21 +595,6 @@ impl ComponentIntentCandidate {
 }
 
 impl ComponentCanonicalPathPlan {
-    #[cfg(test)]
-    pub(crate) fn first_created_depth(&self) -> Option<u16> {
-        self.first_created_depth
-    }
-
-    #[cfg(test)]
-    pub(crate) fn creation_anchor(&self) -> &ManagedDir {
-        &self.creation_anchor
-    }
-
-    #[cfg(test)]
-    pub(crate) fn remaining_parent_segments(&self) -> &[String] {
-        &self.remaining_parent_segments
-    }
-
     pub(crate) fn checked_parent(&self) -> Result<&ManagedDir, ComponentEffectsError> {
         if !self.remaining_parent_segments.is_empty() {
             return Err(ComponentEffectsError::Topology);
@@ -692,21 +674,6 @@ impl ComponentPreparedCanonicalAuthority {
 }
 
 impl ComponentObservedFile {
-    #[cfg(test)]
-    pub(crate) fn parent(&self) -> &ManagedDir {
-        &self.parent
-    }
-
-    #[cfg(test)]
-    pub(crate) fn file_name(&self) -> &str {
-        &self.file_name
-    }
-
-    #[cfg(test)]
-    pub(crate) fn guard(&self) -> &ManagedFileGuard {
-        &self.guard
-    }
-
     pub(crate) fn size(&self) -> u64 {
         self.size
     }
@@ -879,14 +846,6 @@ impl ComponentCanonicalParents {
         }
         Ok(plan)
     }
-}
-
-pub(crate) fn plan_component_canonical_path(
-    root: &ManagedDir,
-    component: ManagedComponentKind,
-    relative: &PortableRelativePath,
-) -> Result<ComponentCanonicalPathPlan, ComponentEffectsError> {
-    plan_canonical_path(root, component, relative, None)
 }
 
 fn plan_canonical_path(
@@ -3747,87 +3706,6 @@ mod tests {
     }
 
     #[test]
-    fn canonical_walk_reports_exact_missing_depth_and_observes_a_stable_file() {
-        let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
-        fs::create_dir_all(temporary.path().join("libraries/org/example")).unwrap();
-        fs::write(
-            temporary.path().join("libraries/org/example/library.jar"),
-            b"authenticated-library",
-        )
-        .unwrap();
-        let root = ManagedDir::open_root(temporary.path()).unwrap();
-        let existing = plan_component_canonical_path(
-            &root,
-            ManagedComponentKind::Libraries,
-            &PortableRelativePath::new("org/example/library.jar").unwrap(),
-        )
-        .unwrap();
-        assert_eq!(existing.first_created_depth(), None);
-        assert_eq!(existing.file_name(), "library.jar");
-        assert!(existing.checked_parent().is_ok());
-        assert!(existing.remaining_parent_segments().is_empty());
-        let ComponentCanonicalObservation::Regular(observed) = existing.observe().unwrap() else {
-            panic!("existing regular file was not observed")
-        };
-        assert_eq!(observed.size(), 21);
-        assert_ne!(observed.sha1(), [0; 20]);
-        assert_eq!(observed.file_name(), "library.jar");
-        assert!(
-            observed
-                .parent()
-                .file_guard_matches(observed.file_name(), observed.guard())
-                .unwrap()
-        );
-
-        let missing_parent = plan_component_canonical_path(
-            &root,
-            ManagedComponentKind::Libraries,
-            &PortableRelativePath::new("org/missing/library.jar").unwrap(),
-        )
-        .unwrap();
-        assert_eq!(missing_parent.first_created_depth(), Some(2));
-        assert!(missing_parent.checked_parent().is_err());
-        assert_eq!(
-            missing_parent.remaining_parent_segments(),
-            &["missing".to_string()]
-        );
-        let stable_org = root
-            .open_child("libraries")
-            .unwrap()
-            .open_child("org")
-            .unwrap();
-        assert_eq!(
-            missing_parent.creation_anchor().identity().unwrap(),
-            stable_org.identity().unwrap()
-        );
-        assert!(matches!(
-            missing_parent.observe().unwrap(),
-            ComponentCanonicalObservation::Absent
-        ));
-        fs::create_dir(temporary.path().join("libraries/org/missing")).unwrap();
-        assert!(
-            missing_parent.observe().is_err(),
-            "a created ancestor must invalidate the recorded missing depth"
-        );
-
-        let missing_root = plan_component_canonical_path(
-            &root,
-            ManagedComponentKind::Assets,
-            &PortableRelativePath::new("indexes/current.json").unwrap(),
-        )
-        .unwrap();
-        assert_eq!(missing_root.first_created_depth(), Some(0));
-        assert_eq!(
-            missing_root.remaining_parent_segments(),
-            &["assets".to_string(), "indexes".to_string()]
-        );
-        assert_eq!(
-            missing_root.creation_anchor().identity().unwrap(),
-            root.identity().unwrap()
-        );
-    }
-
-    #[test]
     fn preparation_rechecks_an_absent_component_before_accepting_descendants() {
         let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
         let root = ManagedDir::open_root(temporary.path()).unwrap();
@@ -3886,42 +3764,6 @@ mod tests {
         assert!(parents.finish().is_err());
         let mut parents = ComponentCanonicalParents::read_only(&root, ManagedComponentKind::Assets);
         assert!(parents.observe_prepared(&path).is_err());
-    }
-
-    #[test]
-    fn canonical_walk_rejects_portable_ancestor_aliases() {
-        let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
-        fs::create_dir_all(temporary.path().join("libraries/Org/example")).unwrap();
-        let root = ManagedDir::open_root(temporary.path()).unwrap();
-        assert!(
-            plan_component_canonical_path(
-                &root,
-                ManagedComponentKind::Libraries,
-                &PortableRelativePath::new("org/example/library.jar").unwrap(),
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn canonical_observation_rechecks_portable_leaf_aliases() {
-        let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
-        fs::create_dir_all(temporary.path().join("libraries/org/example")).unwrap();
-        let root = ManagedDir::open_root(temporary.path()).unwrap();
-        let plan = plan_component_canonical_path(
-            &root,
-            ManagedComponentKind::Libraries,
-            &PortableRelativePath::new("org/example/library.jar").unwrap(),
-        )
-        .unwrap();
-        fs::write(
-            temporary.path().join("libraries/org/example/Library.jar"),
-            b"portable-alias",
-        )
-        .unwrap();
-
-        assert!(plan.checked_parent().is_err());
-        assert!(plan.observe().is_err());
     }
 
     #[tokio::test]
@@ -4006,7 +3848,6 @@ mod tests {
             transaction_nonce: [0x11; 16],
             logical_rows_sha256: [0x33; 32],
             projection_sha256: [0x44; 32],
-            activation_contract: None,
             shards: vec![descriptor.clone()],
         };
         let mut spool = ComponentTableSpool::new(1).unwrap();

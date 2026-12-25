@@ -3,15 +3,13 @@ use crate::download::DownloadError;
 use crate::download::library_source::RetainedLibraryComponentSource;
 use crate::download::{
     AuthenticatedSelectedArtifactSource, AuthenticatedVanillaInstallSources, ExpectedIntegrity,
-    LibraryArtifactPlan, ManagedInstallActivationContractId, ReconstructedVanillaAuthority,
-    ReconstructedVanillaAuthorityParts, SelectedDownloadArtifactKind, library_artifact_plans_for,
+    LibraryArtifactPlan, SelectedDownloadArtifactKind, library_artifact_plans_for,
     parse_asset_index,
 };
 use crate::known_good_libraries::{SealedExactLibraryDeclarations, SealedLibraryKind};
 use crate::launch::{Library, VersionJson};
 use crate::loaders::{
-    AuthenticatedInstallerReceiptInput, AuthenticatedInstallerReconstructionAuthority,
-    AuthenticatedLegacyOverlayAuthority, LoaderBuildRecord, LoaderComponentId, LoaderInstallSource,
+    AuthenticatedInstallerReceiptInput, LoaderBuildRecord, LoaderComponentId,
     LoaderInstallStrategy, VerifiedInstallerClientBytes, VerifiedInstallerReceiptSource,
     compose_loader_version,
 };
@@ -26,7 +24,6 @@ use crate::runtime::{
     component_manifest_proof_bytes, plan_runtime_manifest_files, preferred_runtime_component,
 };
 use sha1::{Digest as _, Sha1};
-use sha2::Sha256;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
 use std::sync::Arc;
@@ -37,7 +34,6 @@ pub const MAX_KNOWN_GOOD_ENTRIES: usize = 200_000;
 pub const MAX_KNOWN_GOOD_VERSION_JSON_BYTES: usize = 16 << 20;
 pub const MAX_KNOWN_GOOD_ASSET_INDEX_BYTES: usize = 64 << 20;
 pub const MAX_KNOWN_GOOD_RUNTIME_MANIFEST_BYTES: usize = 16 << 20;
-const MAX_LOADER_BASE_DERIVATION_BYTES: usize = 256 << 20;
 pub const MAX_TIER2_ENTRIES: usize = MAX_KNOWN_GOOD_ENTRIES;
 pub const MAX_TIER2_ARTIFACT_BYTES: u64 = 512 << 20;
 pub const MAX_TIER2_AGGREGATE_BYTES: u64 = 16 << 30;
@@ -167,13 +163,6 @@ pub fn object_index_key(sha1: &str, size: u64) -> [u8; 32] {
 impl KnownGoodInventory {
     pub fn object_index(&self) -> Option<[u8; 32]> {
         self.object_index
-    }
-
-    fn loader_derivation_copy(&self) -> Self {
-        Self {
-            object_index: self.object_index,
-            entries: self.entries.clone(),
-        }
     }
 
     pub fn entries(&self) -> &[KnownGoodEntry] {
@@ -460,11 +449,6 @@ pub struct KnownGoodInstallReceipt {
     authenticated: AuthenticatedKnownGoodReceipt,
 }
 
-#[derive(Eq, PartialEq)]
-pub struct KnownGoodReconstructionReceipt {
-    authenticated: AuthenticatedKnownGoodReceipt,
-}
-
 #[cfg(any(test, feature = "test-support"))]
 type ManagedVersionBundleFixtureParts = (
     PendingKnownGoodInstallAuthority,
@@ -534,36 +518,11 @@ pub(crate) fn managed_version_bundle_client_fixture_parts_for_test(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub fn managed_install_reconstruction_receipt_fixture_for_test(
+pub fn managed_install_receipt_fixture_for_test(
     version_id: &str,
-) -> Result<KnownGoodReconstructionReceipt, DownloadError> {
+) -> Result<KnownGoodInstallReceipt, DownloadError> {
     let (authority, _, _, _) = managed_version_bundle_fixture_parts_for_test(version_id)?;
-    let PendingKnownGoodInstallAuthority { authenticated } = authority;
-    Ok(KnownGoodReconstructionReceipt { authenticated })
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn managed_version_bundle_activation_source_fixture_for_test(
-    version_id: &str,
-) -> Result<KnownGoodActivationSource, DownloadError> {
-    Ok(
-        managed_install_reconstruction_receipt_fixture_for_test(version_id)?
-            .into_activation_source(),
-    )
-}
-
-#[derive(Debug, Eq, PartialEq)]
-pub struct KnownGoodActivationSource {
-    version_id: KnownGoodId,
-    inventory: Arc<KnownGoodInventory>,
-    activation_contract_id: ManagedInstallActivationContractId,
-}
-
-pub(crate) struct KnownGoodLoaderBaseDerivation {
-    version_id: KnownGoodId,
-    inventory: KnownGoodInventory,
-    effective_version: VersionJson,
-    environment: Environment,
+    Ok(authority.seal_after_version_bundle_commit())
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -572,33 +531,6 @@ struct AuthenticatedKnownGoodReceipt {
     inventory: Arc<KnownGoodInventory>,
     effective_version: VersionJson,
     environment: Environment,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct KnownGoodActivationContractError;
-
-struct KnownGoodActivationContractHasher(Sha256);
-
-impl KnownGoodActivationContractHasher {
-    fn new(domain: &[u8]) -> Self {
-        let mut digest = Sha256::default();
-        sha2::Digest::update(&mut digest, domain);
-        sha2::Digest::update(&mut digest, b"\0");
-        Self(digest)
-    }
-
-    fn write(&mut self, value: &[u8]) {
-        sha2::Digest::update(&mut self.0, (value.len() as u64).to_be_bytes());
-        sha2::Digest::update(&mut self.0, value);
-    }
-
-    fn write_u64(&mut self, value: u64) {
-        self.write(&value.to_be_bytes());
-    }
-
-    fn finish(self) -> [u8; 32] {
-        sha2::Digest::finalize(self.0).into()
-    }
 }
 
 impl AuthenticatedKnownGoodReceipt {
@@ -627,99 +559,6 @@ impl AuthenticatedKnownGoodReceipt {
         }
         self.inventory = Arc::new(builder.finish());
         Ok(())
-    }
-
-    fn activation_contract_id(
-        &self,
-    ) -> Result<ManagedInstallActivationContractId, KnownGoodActivationContractError> {
-        let mut digest =
-            KnownGoodActivationContractHasher::new(b"axial.known_good.activation_contract.v1");
-        digest.write(b"version_id");
-        digest.write(self.version_id.as_str().as_bytes());
-        hash_inventory_activation_contract(&mut digest, &self.inventory);
-        digest.write(b"effective_version.canonical_json.v1");
-        digest.write(&canonical_json_bytes(&self.effective_version)?);
-        hash_environment_activation_contract(&mut digest, &self.environment);
-        Ok(ManagedInstallActivationContractId::from_digest(
-            digest.finish(),
-        ))
-    }
-}
-
-fn hash_inventory_activation_contract(
-    digest: &mut KnownGoodActivationContractHasher,
-    inventory: &KnownGoodInventory,
-) {
-    digest.write(b"inventory.entries.v1");
-    digest.write_u64(inventory.entries.len() as u64);
-    for (ordinal, entry) in inventory.entries.iter().enumerate() {
-        digest.write(b"inventory.entry.v1");
-        digest.write_u64(ordinal as u64);
-        digest.write(entry.root.stable_id().as_bytes());
-        digest.write(entry.root.scope_id().as_bytes());
-        digest.write(entry.path.as_str().as_bytes());
-        digest.write(entry.kind.stable_id().as_bytes());
-        match &entry.integrity {
-            KnownGoodIntegrity::Sha1 { digest: sha1, size } => {
-                digest.write(b"sha1");
-                digest.write(sha1.as_str().as_bytes());
-                digest.write_u64(*size);
-            }
-            KnownGoodIntegrity::ExactBytes { digest: sha1, size } => {
-                digest.write(b"exact_bytes");
-                digest.write(sha1.as_str().as_bytes());
-                digest.write_u64(*size);
-            }
-            KnownGoodIntegrity::Directory => {
-                digest.write(b"directory");
-            }
-            KnownGoodIntegrity::LinkTarget(target) => {
-                digest.write(b"link_target");
-                digest.write(target.as_str().as_bytes());
-            }
-        }
-    }
-}
-
-fn hash_environment_activation_contract(
-    digest: &mut KnownGoodActivationContractHasher,
-    environment: &Environment,
-) {
-    digest.write(b"environment.v1");
-    digest.write(environment.os_name.as_bytes());
-    digest.write(environment.os_arch.as_bytes());
-    digest.write(environment.os_version.as_bytes());
-    let mut features = environment.features.iter().collect::<Vec<_>>();
-    features.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
-    digest.write_u64(features.len() as u64);
-    for (feature, enabled) in features {
-        digest.write(feature.as_bytes());
-        digest.write(&[u8::from(*enabled)]);
-    }
-}
-
-fn canonical_json_bytes<T: serde::Serialize>(
-    value: &T,
-) -> Result<Vec<u8>, KnownGoodActivationContractError> {
-    let value = serde_json::to_value(value).map_err(|_| KnownGoodActivationContractError)?;
-    serde_json::to_vec(&canonical_json_value(value)).map_err(|_| KnownGoodActivationContractError)
-}
-
-fn canonical_json_value(value: serde_json::Value) -> serde_json::Value {
-    match value {
-        serde_json::Value::Array(values) => {
-            serde_json::Value::Array(values.into_iter().map(canonical_json_value).collect())
-        }
-        serde_json::Value::Object(values) => {
-            let mut entries = values.into_iter().collect::<Vec<_>>();
-            entries.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
-            let mut canonical = serde_json::Map::new();
-            for (key, value) in entries {
-                canonical.insert(key, canonical_json_value(value));
-            }
-            serde_json::Value::Object(canonical)
-        }
-        scalar => scalar,
     }
 }
 
@@ -753,59 +592,10 @@ impl KnownGoodInstallReceipt {
         self.authenticated.version_id.as_str()
     }
 
-    #[cfg(test)]
-    pub(crate) fn into_activation_source(self) -> KnownGoodActivationSource {
-        let activation_contract_id = self
-            .activation_contract_id()
-            .expect("authenticated install receipt has a canonical activation contract");
-        self.into_activation_source_with_contract(activation_contract_id)
+    pub fn inventory(&self) -> &KnownGoodInventory {
+        &self.authenticated.inventory
     }
 
-    pub(crate) fn into_activation_source_with_contract(
-        self,
-        activation_contract_id: ManagedInstallActivationContractId,
-    ) -> KnownGoodActivationSource {
-        KnownGoodActivationSource {
-            version_id: self.authenticated.version_id,
-            inventory: self.authenticated.inventory,
-            activation_contract_id,
-        }
-    }
-
-    pub(crate) fn activation_contract_id(
-        &self,
-    ) -> Result<ManagedInstallActivationContractId, KnownGoodActivationContractError> {
-        self.authenticated.activation_contract_id()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn split_for_loader_activation(
-        self,
-    ) -> Result<(KnownGoodActivationSource, KnownGoodLoaderBaseDerivation), KnownGoodInventoryError>
-    {
-        let activation_contract_id = self
-            .activation_contract_id()
-            .map_err(|_| KnownGoodInventoryError::LoaderIdentityMismatch)?;
-        self.split_for_loader_activation_with_contract(activation_contract_id)
-    }
-
-    pub(crate) fn split_for_loader_activation_with_contract(
-        self,
-        activation_contract_id: ManagedInstallActivationContractId,
-    ) -> Result<(KnownGoodActivationSource, KnownGoodLoaderBaseDerivation), KnownGoodInventoryError>
-    {
-        let derivation = KnownGoodLoaderBaseDerivation::from_authenticated(&self.authenticated)?;
-        Ok((
-            KnownGoodActivationSource {
-                version_id: self.authenticated.version_id.clone(),
-                inventory: self.authenticated.inventory,
-                activation_contract_id,
-            },
-            derivation,
-        ))
-    }
-
-    #[cfg(test)]
     pub(crate) fn effective_version(&self) -> &VersionJson {
         &self.authenticated.effective_version
     }
@@ -865,50 +655,17 @@ impl KnownGoodInstallReceipt {
         }
     }
 
-    #[cfg(test)]
+    pub(crate) fn authenticated_client_integrity(
+        &self,
+    ) -> Result<ExpectedIntegrity, KnownGoodInventoryError> {
+        expected_client_integrity(&self.authenticated.effective_version)
+    }
+
     pub(crate) fn authenticate_client_bytes(
         &self,
         bytes: &[u8],
     ) -> Result<(), KnownGoodInventoryError> {
         authenticate_client_bytes(&self.authenticated, bytes)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn from_verified_legacy_archive_source(
-        base: &Self,
-        record: &LoaderBuildRecord,
-        resolved_version: VersionJson,
-        version_bytes: &[u8],
-        child_client_bytes: &[u8],
-    ) -> Result<PendingKnownGoodInstallAuthority, KnownGoodInventoryError> {
-        Ok(PendingKnownGoodInstallAuthority {
-            authenticated: derive_legacy_archive_receipt(
-                &base.authenticated,
-                record,
-                resolved_version,
-                version_bytes,
-                child_client_bytes,
-            )?,
-        })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn from_verified_profile_source(
-        base: &Self,
-        record: &LoaderBuildRecord,
-        resolved_version: VersionJson,
-        version_bytes: &[u8],
-        library_declarations: SealedExactLibraryDeclarations,
-    ) -> Result<PendingKnownGoodInstallAuthority, KnownGoodInventoryError> {
-        Ok(PendingKnownGoodInstallAuthority {
-            authenticated: derive_profile_receipt(
-                &base.authenticated,
-                record,
-                resolved_version,
-                version_bytes,
-                library_declarations,
-            )?,
-        })
     }
 }
 
@@ -920,7 +677,7 @@ struct InstallerReceiptDerivation<'a> {
 }
 
 fn derive_installer_receipt(
-    base: AuthenticatedKnownGoodReceipt,
+    base: &AuthenticatedKnownGoodReceipt,
     record: &LoaderBuildRecord,
     source: VerifiedInstallerReceiptSource,
     library_declarations: SealedExactLibraryDeclarations,
@@ -955,7 +712,7 @@ fn derive_installer_receipt(
     {
         return Err(KnownGoodInventoryError::LoaderIdentityMismatch);
     }
-    authenticate_client_bytes(&base, base_client_bytes)?;
+    authenticate_client_bytes(base, base_client_bytes)?;
     if !child_client.matches_derivation(&source, base_client_bytes)
         || child_client.bytes().is_empty()
     {
@@ -1070,7 +827,7 @@ fn derive_installer_receipt(
                 size,
             }
         } else if allows_base {
-            matching_base_library_entry(&base, &plan, &path, kind)
+            matching_base_library_entry(base, &plan, &path, kind)
                 .map_err(|_| KnownGoodInventoryError::InstallerLibraryProofMismatch)?
                 .integrity()
                 .clone()
@@ -1091,7 +848,7 @@ fn derive_installer_receipt(
         version_id,
         inventory: Arc::new(builder.finish()),
         effective_version: resolved_version,
-        environment: base.environment,
+        environment: base.environment.clone(),
     })
 }
 
@@ -1384,199 +1141,30 @@ fn derive_profile_receipt(
     })
 }
 
-impl KnownGoodReconstructionReceipt {
-    pub fn version_id(&self) -> &str {
-        self.authenticated.version_id.as_str()
-    }
-
-    pub(crate) fn require_game_libraries(
-        mut self,
-        requirements: &crate::loaders::game_libraries::Requirements,
-    ) -> Result<Self, KnownGoodInventoryError> {
-        self.authenticated.require_game_libraries(requirements)?;
-        Ok(self)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn into_activation_source(self) -> KnownGoodActivationSource {
-        let activation_contract_id = self
-            .activation_contract_id()
-            .expect("authenticated reconstruction receipt has a canonical activation contract");
-        self.into_activation_source_with_contract(activation_contract_id)
-    }
-
-    pub(crate) fn into_activation_source_with_contract(
-        self,
-        activation_contract_id: ManagedInstallActivationContractId,
-    ) -> KnownGoodActivationSource {
-        KnownGoodActivationSource {
-            version_id: self.authenticated.version_id,
-            inventory: self.authenticated.inventory,
-            activation_contract_id,
-        }
-    }
-
-    pub(crate) fn into_loader_install_receipt(self) -> KnownGoodInstallReceipt {
-        KnownGoodInstallReceipt {
-            authenticated: self.authenticated,
-        }
-    }
-
-    pub(crate) fn activation_contract_id(
-        &self,
-    ) -> Result<ManagedInstallActivationContractId, KnownGoodActivationContractError> {
-        self.authenticated.activation_contract_id()
-    }
-}
-
-impl KnownGoodLoaderBaseDerivation {
-    fn from_authenticated(
-        authenticated: &AuthenticatedKnownGoodReceipt,
-    ) -> Result<Self, KnownGoodInventoryError> {
-        if authenticated.version_id.as_str() != authenticated.effective_version.id {
-            return Err(KnownGoodInventoryError::LoaderIdentityMismatch);
-        }
-        let mut contract_bytes = authenticated.version_id.as_str().len().saturating_add(
-            serde_json::to_vec(&authenticated.effective_version)
-                .map_err(|_| KnownGoodInventoryError::LoaderIdentityMismatch)?
-                .len(),
-        );
-        contract_bytes = contract_bytes
-            .saturating_add(authenticated.environment.os_name.len())
-            .saturating_add(authenticated.environment.os_arch.len())
-            .saturating_add(authenticated.environment.os_version.len());
-        for feature in authenticated.environment.features.keys() {
-            contract_bytes = contract_bytes.saturating_add(feature.len() + 1);
-        }
-        if authenticated.inventory.entries.len() > MAX_KNOWN_GOOD_ENTRIES {
-            return Err(KnownGoodInventoryError::InputTooLarge);
-        }
-        for entry in &authenticated.inventory.entries {
-            contract_bytes = contract_bytes
-                .saturating_add(entry.root.stable_id().len())
-                .saturating_add(entry.root.scope_id().len())
-                .saturating_add(entry.path.as_str().len())
-                .saturating_add(match &entry.integrity {
-                    KnownGoodIntegrity::Sha1 { digest, .. }
-                    | KnownGoodIntegrity::ExactBytes { digest, .. } => digest.as_str().len() + 8,
-                    KnownGoodIntegrity::Directory => 1,
-                    KnownGoodIntegrity::LinkTarget(target) => target.as_str().len(),
-                });
-            if contract_bytes > MAX_LOADER_BASE_DERIVATION_BYTES {
-                return Err(KnownGoodInventoryError::InputTooLarge);
-            }
-        }
-        let projection = Self {
-            version_id: authenticated.version_id.clone(),
-            inventory: authenticated.inventory.loader_derivation_copy(),
-            effective_version: authenticated.effective_version.clone(),
-            environment: authenticated.environment.clone(),
-        };
-        projection.validate_base_contract()?;
-        Ok(projection)
-    }
-
-    fn validate_base_contract(&self) -> Result<(), KnownGoodInventoryError> {
-        let expected_client = expected_client_integrity(&self.effective_version)?;
-        let inventory_client = known_good_client_integrity(&self.version_id, &self.inventory)?;
-        let KnownGoodIntegrity::Sha1 { digest, size } = inventory_client else {
-            return Err(KnownGoodInventoryError::ClientIntegrity);
-        };
-        if expected_client.size != Some(size)
-            || expected_client
-                .sha1
-                .as_deref()
-                .is_none_or(|expected| !expected.eq_ignore_ascii_case(digest.as_str()))
-        {
-            return Err(KnownGoodInventoryError::ClientIntegrity);
-        }
-        if let Some(logging) = self
-            .effective_version
-            .logging
-            .as_ref()
-            .and_then(|logging| logging.client.as_ref())
-        {
-            let path = format!("log_configs/{}", logging.file.id);
-            let mut matching = self.inventory.entries.iter().filter(|entry| {
-                entry.root == KnownGoodRoot::Assets
-                    && entry.kind == KnownGoodArtifactKind::LogConfig
-                    && entry.path.as_str() == path
-            });
-            let Some(entry) = matching.next() else {
-                return Err(KnownGoodInventoryError::LogConfigIntegrity);
-            };
-            if matching.next().is_some() {
-                return Err(KnownGoodInventoryError::LogConfigIntegrity);
-            }
-            let (KnownGoodIntegrity::Sha1 { digest, size }
-            | KnownGoodIntegrity::ExactBytes { digest, size }) = &entry.integrity
-            else {
-                return Err(KnownGoodInventoryError::LogConfigIntegrity);
-            };
-            if u64::try_from(logging.file.size).ok() != Some(*size)
-                || !logging.file.sha1.eq_ignore_ascii_case(digest.as_str())
-            {
-                return Err(KnownGoodInventoryError::LogConfigIntegrity);
-            }
-        }
-        Ok(())
-    }
-
-    fn into_authenticated(self) -> AuthenticatedKnownGoodReceipt {
-        AuthenticatedKnownGoodReceipt {
-            version_id: self.version_id,
-            inventory: Arc::new(self.inventory),
-            effective_version: self.effective_version,
-            environment: self.environment,
-        }
-    }
-
-    pub(crate) fn version_id(&self) -> &str {
-        self.version_id.as_str()
-    }
-
-    pub(crate) fn effective_version(&self) -> &VersionJson {
-        &self.effective_version
-    }
-
-    pub(crate) fn authenticated_client_integrity(
-        &self,
-    ) -> Result<ExpectedIntegrity, KnownGoodInventoryError> {
-        expected_client_integrity(&self.effective_version)
-    }
-
-    pub(crate) fn authenticate_client_bytes(
-        &self,
-        bytes: &[u8],
-    ) -> Result<(), KnownGoodInventoryError> {
-        validate_bytes(bytes, &self.authenticated_client_integrity()?)
-            .map_err(|_| KnownGoodInventoryError::ClientIntegrity)
-    }
-
+impl KnownGoodInstallReceipt {
     pub(crate) fn authenticate_log_config_bytes(
         &self,
         logical_identity: &str,
         bytes: &[u8],
     ) -> Result<(), KnownGoodInventoryError> {
         authenticate_log_config_bytes(
-            &self.effective_version,
-            &self.inventory,
+            &self.authenticated.effective_version,
+            &self.authenticated.inventory,
             logical_identity,
             bytes,
         )
     }
 
     pub(crate) fn derive_verified_profile_source(
-        self,
+        &self,
         record: &LoaderBuildRecord,
         resolved_version: VersionJson,
         version_bytes: &[u8],
         library_declarations: SealedExactLibraryDeclarations,
     ) -> Result<PendingKnownGoodInstallAuthority, KnownGoodInventoryError> {
-        let authenticated = self.into_authenticated();
         Ok(PendingKnownGoodInstallAuthority {
             authenticated: derive_profile_receipt(
-                &authenticated,
+                &self.authenticated,
                 record,
                 resolved_version,
                 version_bytes,
@@ -1586,7 +1174,7 @@ impl KnownGoodLoaderBaseDerivation {
     }
 
     pub(crate) fn derive_verified_installer_source(
-        self,
+        &self,
         record: &LoaderBuildRecord,
         input: AuthenticatedInstallerReceiptInput,
         resolved_version: VersionJson,
@@ -1594,11 +1182,10 @@ impl KnownGoodLoaderBaseDerivation {
         base_client_bytes: &[u8],
         child_client: &VerifiedInstallerClientBytes,
     ) -> Result<PendingInstallerReceipt, KnownGoodInventoryError> {
-        let authenticated = self.into_authenticated();
         let (source, libraries) = input.into_parts();
         let (library_declarations, library_sources) = libraries.into_parts();
         let authenticated = derive_installer_receipt(
-            authenticated,
+            &self.authenticated,
             record,
             source,
             library_declarations,
@@ -1616,16 +1203,15 @@ impl KnownGoodLoaderBaseDerivation {
     }
 
     pub(crate) fn derive_verified_legacy_archive_source(
-        self,
+        &self,
         record: &LoaderBuildRecord,
         resolved_version: VersionJson,
         version_bytes: &[u8],
         child_client_bytes: &[u8],
     ) -> Result<PendingKnownGoodInstallAuthority, KnownGoodInventoryError> {
-        let authenticated = self.into_authenticated();
         Ok(PendingKnownGoodInstallAuthority {
             authenticated: derive_legacy_archive_receipt(
-                &authenticated,
+                &self.authenticated,
                 record,
                 resolved_version,
                 version_bytes,
@@ -1633,131 +1219,6 @@ impl KnownGoodLoaderBaseDerivation {
             )?,
         })
     }
-}
-
-pub(crate) fn reconstructed_effective_version(
-    receipt: &KnownGoodReconstructionReceipt,
-) -> &VersionJson {
-    &receipt.authenticated.effective_version
-}
-
-pub(crate) fn seal_reconstructed_profile_source(
-    base: KnownGoodReconstructionReceipt,
-    record: &LoaderBuildRecord,
-    resolved_version: VersionJson,
-    version_bytes: Vec<u8>,
-    library_declarations: SealedExactLibraryDeclarations,
-) -> Result<KnownGoodReconstructionReceipt, KnownGoodInventoryError> {
-    let authenticated = derive_profile_receipt(
-        &base.authenticated,
-        record,
-        resolved_version,
-        &version_bytes,
-        library_declarations,
-    )?;
-    Ok(KnownGoodReconstructionReceipt { authenticated })
-}
-
-pub(crate) fn seal_reconstructed_installer_source(
-    authority: AuthenticatedInstallerReconstructionAuthority,
-) -> Result<KnownGoodReconstructionReceipt, KnownGoodInventoryError> {
-    let (base, base_client_source, record, input, resolved_version, version_bytes, child_client) =
-        authority.consume_for_sealing();
-    let (source, library_declarations) = input.into_parts();
-    if !source.matches_record(&record) {
-        return Err(KnownGoodInventoryError::LoaderIdentityMismatch);
-    }
-    authenticate_reconstructed_client_source(&base, &base_client_source)?;
-    let authenticated = derive_installer_receipt(
-        base.authenticated,
-        &record,
-        source,
-        library_declarations,
-        InstallerReceiptDerivation {
-            resolved_version,
-            version_bytes: &version_bytes,
-            base_client_bytes: base_client_source.bytes(),
-            child_client: &child_client,
-        },
-    )?;
-    Ok(KnownGoodReconstructionReceipt { authenticated })
-}
-
-pub(crate) fn seal_reconstructed_legacy_archive_source(
-    authority: AuthenticatedLegacyOverlayAuthority,
-) -> Result<KnownGoodReconstructionReceipt, KnownGoodInventoryError> {
-    let (
-        base,
-        base_client_source,
-        archive_source,
-        record,
-        resolved_version,
-        version_bytes,
-        child_client_bytes,
-    ) = authority.consume_for_sealing();
-    let LoaderInstallSource::LegacyArchive { url: archive_url } = &record.install_source else {
-        return Err(KnownGoodInventoryError::LoaderIdentityMismatch);
-    };
-    if !archive_source.matches_contract(archive_url, &record.version_id) {
-        return Err(KnownGoodInventoryError::LoaderIdentityMismatch);
-    }
-    authenticate_reconstructed_client_source(&base, &base_client_source)?;
-    let authenticated = derive_legacy_archive_receipt(
-        &base.authenticated,
-        &record,
-        resolved_version,
-        &version_bytes,
-        &child_client_bytes,
-    )?;
-    Ok(KnownGoodReconstructionReceipt { authenticated })
-}
-
-fn authenticate_reconstructed_client_source(
-    base: &KnownGoodReconstructionReceipt,
-    source: &AuthenticatedSelectedArtifactSource,
-) -> Result<(), KnownGoodInventoryError> {
-    let client = base
-        .authenticated
-        .effective_version
-        .downloads
-        .client
-        .as_ref()
-        .ok_or(KnownGoodInventoryError::MissingClient)?;
-    let expected = ExpectedIntegrity {
-        size: u64::try_from(client.size).ok().filter(|size| *size > 0),
-        sha1: (!client.sha1.trim().is_empty()).then(|| client.sha1.trim().to_string()),
-    };
-    if source.kind() != SelectedDownloadArtifactKind::ClientJar
-        || source.logical_identity() != base.authenticated.version_id.as_str()
-        || source.provider_url() != client.url
-        || source.expected() != &expected
-        || validate_bytes(source.bytes(), &expected).is_err()
-    {
-        return Err(KnownGoodInventoryError::ClientIntegrity);
-    }
-    Ok(())
-}
-
-pub(crate) fn seal_reconstructed_vanilla(
-    authority: ReconstructedVanillaAuthority,
-) -> Result<KnownGoodReconstructionReceipt, KnownGoodInventoryError> {
-    let ReconstructedVanillaAuthorityParts {
-        version,
-        environment,
-        libraries,
-        version_source,
-        asset_source,
-        runtime_source,
-    } = authority.into_parts();
-    let authenticated = authenticate_vanilla_authority(
-        &version,
-        &environment,
-        &libraries,
-        &version_source,
-        asset_source.as_ref(),
-        runtime_source.as_ref(),
-    )?;
-    Ok(KnownGoodReconstructionReceipt { authenticated })
 }
 
 pub(crate) fn authenticate_pending_known_good_install(
@@ -1922,45 +1383,10 @@ impl PendingKnownGoodInstallAuthority {
             .managed_component_projection(component)
     }
 
-    pub(crate) fn activation_contract_id(
-        &self,
-    ) -> Result<ManagedInstallActivationContractId, KnownGoodActivationContractError> {
-        self.authenticated.activation_contract_id()
-    }
-
     pub(crate) fn seal_after_version_bundle_commit(self) -> KnownGoodInstallReceipt {
         KnownGoodInstallReceipt {
             authenticated: self.authenticated,
         }
-    }
-}
-
-impl KnownGoodActivationSource {
-    pub fn version_id(&self) -> &str {
-        self.version_id.as_str()
-    }
-
-    pub fn inventory(&self) -> &Arc<KnownGoodInventory> {
-        &self.inventory
-    }
-
-    pub fn activation_contract_id(&self) -> &ManagedInstallActivationContractId {
-        &self.activation_contract_id
-    }
-
-    #[cfg(test)]
-    pub(crate) fn into_parts(
-        self,
-    ) -> (
-        String,
-        Arc<KnownGoodInventory>,
-        ManagedInstallActivationContractId,
-    ) {
-        (
-            self.version_id.0,
-            self.inventory,
-            self.activation_contract_id,
-        )
     }
 }
 
@@ -2717,9 +2143,7 @@ mod tests {
         ));
         let original_inventory = Arc::clone(&receipt.inventory);
         let original_version = receipt.effective_version.clone();
-        let original_contract = receipt.activation_contract_id().unwrap();
         receipt.require_game_libraries(&requirements).unwrap();
-        assert_ne!(receipt.activation_contract_id().unwrap(), original_contract);
         assert_eq!(receipt.effective_version, original_version);
         assert_eq!(
             receipt.inventory.entries.len(),
@@ -2728,9 +2152,9 @@ mod tests {
         for entry in &original_inventory.entries {
             assert!(receipt.inventory.entries.contains(entry));
         }
-        let enhanced_contract = receipt.activation_contract_id().unwrap();
+        let enhanced = Arc::clone(&receipt.inventory);
         receipt.require_game_libraries(&requirements).unwrap();
-        assert_eq!(receipt.activation_contract_id().unwrap(), enhanced_contract);
+        assert_eq!(receipt.inventory, enhanced);
         for requirement in requirements.entries() {
             let entry = receipt
                 .inventory
@@ -2761,24 +2185,6 @@ mod tests {
                 .expect("copy authenticated inventory entry");
         }
         builder.finish()
-    }
-
-    #[test]
-    fn install_and_reconstruction_receipts_share_exact_activation_contract() {
-        let (authority, _, _, _) =
-            managed_version_bundle_fixture_parts_for_test("activation-receipt-parity")
-                .expect("install receipt fixture");
-        let install = authority.seal_after_version_bundle_commit();
-        let reconstruction =
-            managed_install_reconstruction_receipt_fixture_for_test("activation-receipt-parity")
-                .expect("reconstruction receipt fixture");
-
-        assert_eq!(
-            install.activation_contract_id().expect("install contract"),
-            reconstruction
-                .activation_contract_id()
-                .expect("reconstruction contract")
-        );
     }
 
     fn profile_receipt_fixture() -> (
@@ -2940,14 +2346,9 @@ mod tests {
     #[test]
     fn profile_receipt_binds_authored_recombination_and_exact_base_shadowing() {
         let (base, record, declarations, resolved, version_bytes) = profile_receipt_fixture();
-        let pending = KnownGoodInstallReceipt::from_verified_profile_source(
-            &base,
-            &record,
-            resolved,
-            &version_bytes,
-            declarations,
-        )
-        .expect("pending profile authority");
+        let pending = base
+            .derive_verified_profile_source(&record, resolved, &version_bytes, declarations)
+            .expect("pending profile authority");
         assert_eq!(pending.version_id(), record.version_id);
         let projection = pending
             .version_bundle_projection()
@@ -2977,11 +2378,8 @@ mod tests {
                     KnownGoodArtifactKind::Library | KnownGoodArtifactKind::NativeLibrary
                 )
         }));
-        let inventory = pending
-            .seal_after_version_bundle_commit()
-            .into_activation_source()
-            .into_parts()
-            .1;
+        let receipt = pending.seal_after_version_bundle_commit();
+        let inventory = receipt.inventory();
         assert_eq!(
             inventory
                 .entries()
@@ -3064,47 +2462,11 @@ mod tests {
             }
             let bytes = serde_json::to_vec_pretty(&resolved).expect("mutated profile bytes");
             assert_eq!(
-                KnownGoodInstallReceipt::from_verified_profile_source(
-                    &base,
-                    &record,
-                    resolved,
-                    &bytes,
-                    declarations,
-                ),
+                base.derive_verified_profile_source(&record, resolved, &bytes, declarations,),
                 Err(KnownGoodInventoryError::ProfileLibraryProofMismatch),
                 "mutation {mutation} must fail"
             );
         }
-    }
-
-    #[test]
-    fn loader_base_projection_matches_direct_profile_child_inventory() {
-        let (direct_base, direct_record, direct_declarations, direct_version, direct_bytes) =
-            profile_receipt_fixture();
-        let direct = KnownGoodInstallReceipt::from_verified_profile_source(
-            &direct_base,
-            &direct_record,
-            direct_version,
-            &direct_bytes,
-            direct_declarations,
-        )
-        .expect("direct profile child")
-        .seal_after_version_bundle_commit()
-        .into_activation_source()
-        .into_parts();
-
-        let (projected_base, record, declarations, version, bytes) = profile_receipt_fixture();
-        let (_, derivation) = projected_base
-            .split_for_loader_activation()
-            .expect("project exact loader base");
-        let projected = derivation
-            .derive_verified_profile_source(&record, version, &bytes, declarations)
-            .expect("projected profile child")
-            .seal_after_version_bundle_commit()
-            .into_activation_source()
-            .into_parts();
-
-        assert_eq!(projected, direct);
     }
 
     #[test]
@@ -3155,39 +2517,20 @@ mod tests {
         child_download.size = child_client_bytes.len() as i64;
         child_download.url.clear();
         let version_bytes = serde_json::to_vec_pretty(&child).expect("version bytes");
-        let projected_child = child.clone();
-        let receipt = KnownGoodInstallReceipt::from_verified_legacy_archive_source(
-            &base,
-            &record,
-            child,
-            &version_bytes,
-            child_client_bytes,
-        )
-        .expect("legacy receipt");
-        let (_, derivation) = base
-            .split_for_loader_activation()
-            .expect("project exact legacy base");
-        let projected = derivation
+        let receipt = base
             .derive_verified_legacy_archive_source(
                 &record,
-                projected_child,
+                child,
                 &version_bytes,
                 child_client_bytes,
             )
-            .expect("projected legacy receipt")
-            .seal_after_version_bundle_commit()
-            .into_activation_source()
-            .into_parts();
-        let inventory = receipt
-            .seal_after_version_bundle_commit()
-            .into_activation_source()
-            .into_parts()
-            .1;
-        assert_eq!(projected.0, record.version_id);
-        assert_eq!(projected.1.as_ref(), inventory.as_ref());
+            .expect("legacy receipt");
+        let receipt = receipt.seal_after_version_bundle_commit();
+        let inventory = receipt.inventory();
+        assert_eq!(receipt.version_id(), record.version_id);
 
         assert_entry(
-            &inventory,
+            inventory,
             &KnownGoodRoot::Versions,
             &format!("{0}/{0}.jar", record.version_id),
             KnownGoodArtifactKind::ClientJar,
@@ -3197,20 +2540,20 @@ mod tests {
             },
         );
         assert_entry(
-            &inventory,
+            inventory,
             &KnownGoodRoot::Versions,
             &format!("{0}/{0}.json", record.version_id),
             KnownGoodArtifactKind::VersionMetadata,
             &exact_bytes_integrity(&version_bytes),
         );
-        assert!(has_kind(&inventory, KnownGoodArtifactKind::AssetIndex));
-        assert!(has_kind(&inventory, KnownGoodArtifactKind::AssetObject));
+        assert!(has_kind(inventory, KnownGoodArtifactKind::AssetIndex));
+        assert!(has_kind(inventory, KnownGoodArtifactKind::AssetObject));
         assert!(has_kind(
-            &inventory,
+            inventory,
             KnownGoodArtifactKind::RuntimeExecutable
         ));
         assert_entry(
-            &inventory,
+            inventory,
             &KnownGoodRoot::Libraries,
             "com/mojang/strict/1.0/strict-1.0.jar",
             KnownGoodArtifactKind::Library,
@@ -3223,7 +2566,7 @@ mod tests {
             entry.root() == &KnownGoodRoot::Versions
                 && entry.path().as_str().starts_with(&fixture.version.id)
         }));
-        assert_sorted_unique(&inventory);
+        assert_sorted_unique(inventory);
     }
 
     #[test]

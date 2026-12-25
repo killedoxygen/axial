@@ -10,21 +10,12 @@ use axial_app::{
 };
 use axum::{
     Json, Router,
-    extract::{
-        DefaultBodyLimit, Path, Query, State,
-        rejection::{JsonRejection, QueryRejection},
-    },
+    extract::{DefaultBodyLimit, Path, State, rejection::JsonRejection},
     response::sse::{Event, KeepAlive, Sse},
     routing::{delete, get, post},
 };
 use futures_util::{Stream, stream};
 use std::{convert::Infallible, sync::Arc};
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RetryQuery {
-    expected_install_id: Option<String>,
-}
 
 /// Mount beneath the composition owner's capability and stream-ticket checks.
 pub fn router(queue: Arc<InstallQueue>, setup: Arc<SetupService>) -> Router {
@@ -75,17 +66,9 @@ async fn enqueue(
 }
 async fn retry(
     State((queue, setup)): State<(Arc<InstallQueue>, Arc<SetupService>)>,
-    query: Result<Query<RetryQuery>, QueryRejection>,
     request: Result<Json<InstallQueueRequest>, JsonRejection>,
 ) -> ApiResult<InstallQueueStateResponse> {
-    let query = query.or_refuse(|| InstallError::InvalidRequest)?;
     let request = request.or_refuse(|| InstallError::InvalidRequest)?;
-    if let Some(id) = query.expected_install_id {
-        if !uuid::Uuid::parse_str(&id).is_ok_and(|parsed| parsed.to_string() == id) {
-            return Err(InstallError::InvalidRequest.into());
-        }
-        return Ok(Json(queue.retry_retained(&id, &request).await?));
-    }
     if let Some(response) = setup.retry_queued_setup(&request).await? {
         return Ok(Json(response));
     }
@@ -158,41 +141,6 @@ mod tests {
         crate::fixture::Api::new(services)
             .response(reqwest::Method::POST, path, Some(request))
             .await
-    }
-
-    #[tokio::test]
-    async fn retained_retry_selector_refuses_stale_or_malformed_identity_without_enqueuing() {
-        let profile = crate::fixture::Profile::start().await;
-        let services = &profile.services;
-        let id = "00000000-0000-4000-8000-000000000001";
-        for (query, expected) in [
-            (
-                "expected_install_id=../path".to_owned(),
-                StatusCode::BAD_REQUEST,
-            ),
-            ("expected_install_id=".to_owned(), StatusCode::BAD_REQUEST),
-            (
-                format!("expected_install_id={id}&expected_install_id={id}"),
-                StatusCode::BAD_REQUEST,
-            ),
-            (
-                format!("expected_install_id={id}&unknown=true"),
-                StatusCode::BAD_REQUEST,
-            ),
-            (format!("expected_install_id={id}"), StatusCode::NOT_FOUND),
-        ] {
-            let (status, _) = post(
-                services,
-                &format!("/api/v1/install/queue/retry?{query}"),
-                json!({"kind":"vanilla","version_id":"must-not-enqueue"}),
-            )
-            .await;
-            assert_eq!(status, expected, "{query}");
-            let snapshot = services.installs.snapshot();
-            assert!(snapshot.active.is_none());
-            assert!(snapshot.items.is_empty());
-        }
-        profile.close().await;
     }
 
     #[tokio::test]

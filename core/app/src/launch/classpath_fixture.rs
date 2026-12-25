@@ -165,7 +165,6 @@ async fn real_java_loads_verified_classpath_from_canonical_windows_capabilities(
     let version = ActivatedVersion {
         object_index: None,
         version_id: "1.20.1".into(),
-        contract_id: format!("managed-install-activation-v1.{}", "A".repeat(43)),
         files,
     };
     let installed =

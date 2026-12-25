@@ -1400,10 +1400,7 @@ impl<'a> NativePayload<'a> {
 /// logging, library, native, asset, and Java requirements. Launch preparation
 /// materializes any legacy asset tree the index names.
 ///
-/// Cancellation governs metadata acquisition only. Dropping the waiter alone
-/// must not be reported as a cancelled installation. The caller retains `library` and
-/// classify any publication, including `DownloadError::PublicationIndeterminate`,
-/// before releasing target exclusion or choosing a terminal outcome.
+/// Cancellation governs metadata acquisition only.
 pub async fn install<F>(
     library: &ManagedLibraryOperation,
     runtime_cache: ManagedRuntimeCache,

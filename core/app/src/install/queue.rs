@@ -1,6 +1,5 @@
-//! Durable install admission, verified activation and publication acknowledgement.
-//! The queue never aborts an accepted installer future. The shared task owner
-//! retains its generation and exclusion independently of disposable HTTP waiters.
+//! Every installation, one at a time. The queue is stored: after a restart an
+//! interrupted installation runs again and skips each file that is already right.
 
 pub use super::artifacts::InstalledVersionReceipt;
 use super::{
@@ -20,29 +19,21 @@ use crate::{
         MetadataStore, Migration, StorageError,
         rusqlite::{self, OptionalExtension, params},
     },
-    tasks::{
-        ArtifactKey, CancellationToken, ExclusionLease, Exclusions, ShutdownReceipt, TaskHandle,
-        TaskOwner,
-    },
+    tasks::{ArtifactKey, CancellationToken, Exclusions, ShutdownReceipt, TaskHandle, TaskOwner},
     telemetry::{Telemetry, TelemetryErrorKind, TelemetryEvent},
 };
 #[cfg(feature = "test-support")]
 pub use axial_minecraft::download::InstallTestEndpoints;
 use axial_minecraft::download::{checkpoints::DownloadDraft, has_install_space};
-use axial_minecraft::known_good::KnownGoodActivationSource;
-use axial_minecraft::loaders::{
-    LoaderBuildRecord, LoaderInstallBaseContinuation, LoaderInstallError,
-    LoaderInstallPublicationOutcome,
-};
+use axial_minecraft::loaders::{LoaderBuildRecord, LoaderError};
+use axial_minecraft::managed_path::ManagedLibraryOperation;
 use axial_minecraft::{
-    DownloadError, DownloadProgress, KnownGoodActivationRejected, LoaderComponentId,
-    ManagedInstallAcknowledgementOutcome, ManagedInstallActivationContractId,
-    ManagedInstallDurableOutcome, ManagedRuntimeCache,
+    DownloadError, DownloadProgress, KnownGoodInstallReceipt, LoaderComponentId,
+    ManagedRuntimeCache,
 };
 use axial_resource::{
     PhysicalIoClass, PhysicalWorkAdmission, PhysicalWorkOwner, PhysicalWorkRequest,
 };
-use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{
@@ -64,43 +55,14 @@ CREATE TABLE install_queue (
  id TEXT PRIMARY KEY, operation_id TEXT NOT NULL, library_id TEXT NOT NULL,
  request_json TEXT NOT NULL, target_json TEXT NOT NULL, status_json TEXT NOT NULL,
  phase TEXT NOT NULL CHECK(phase IN ('queued','running','settlement_required','terminal')),
- accepted_at INTEGER NOT NULL, checkpoint_json TEXT
+ accepted_at INTEGER NOT NULL
 );
 CREATE TABLE installed_versions (
- library_id TEXT NOT NULL, version_id TEXT NOT NULL, contract_id TEXT NOT NULL,
- inventory_json TEXT NOT NULL, install_id TEXT NOT NULL,
- state TEXT NOT NULL CHECK(state IN ('activating','ready')),
+ library_id TEXT NOT NULL, version_id TEXT NOT NULL,
+ inventory_json TEXT NOT NULL,
  PRIMARY KEY(library_id, version_id)
 );",
 };
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PublicationCheckpoint {
-    kind: CheckpointKind,
-    version_id: String,
-    evidence_id: String,
-    contract_id: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-enum CheckpointKind {
-    Final,
-    Base,
-    RolledBack,
-}
-
-enum RetainedInstall {
-    Retry,
-    Content(Option<(InstallOutcome, Option<InstallError>)>),
-    Publication(axial_minecraft::download::ManagedInstallPublicationRecovery),
-    LoaderPublication(axial_minecraft::loaders::LoaderInstallPublicationRecovery),
-    Outcome(ManagedInstallDurableOutcome),
-    Acknowledgement {
-        recovery: axial_minecraft::ManagedInstallAcknowledgementRecovery,
-        continuation: Option<LoaderInstallBaseContinuation>,
-    },
-}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum InstallError {
@@ -202,17 +164,7 @@ impl InstallFailureCause for DownloadError {
     }
 }
 
-impl InstallFailureCause for LoaderInstallError {
-    fn cause(&self) -> InstallError {
-        match self {
-            LoaderInstallError::BaseInstallFailed(failure) => failure.error().cause(),
-            LoaderInstallError::Active(failure) => failure.source().cause(),
-            _ => InstallError::Failed,
-        }
-    }
-}
-
-impl InstallFailureCause for axial_minecraft::LoaderError {
+impl InstallFailureCause for LoaderError {
     fn cause(&self) -> InstallError {
         match self {
             Self::BaseInstallFailed { error, .. } => error.cause(),
@@ -300,11 +252,6 @@ struct Entry {
     pin: Option<GenerationPin>,
     started_at: Option<u64>,
     cancel: CancellationToken,
-    // Recovery values retain publication authority; they must not be silently
-    // discarded when a request, subscriber, or installer waiter goes away.
-    retained: Option<RetainedInstall>,
-    recovery_lease: Option<ExclusionLease>,
-    recovery_running: bool,
     setup: Option<SetupWork>,
 }
 
@@ -454,8 +401,9 @@ impl Status {
         }
     }
 
-    /// Decode a non-terminal row. Unfinished work restores as settlement.
-    fn restore(encoded: &str, column: &str) -> Result<Self, InstallError> {
+    /// Decode a non-terminal row. An interrupted content change is settled from its
+    /// own journal; every other interrupted installation runs again.
+    fn restore(encoded: &str, column: &str, content: bool) -> Result<Self, InstallError> {
         let view: InstallStatusResponse =
             serde_json::from_str(encoded).map_err(|_| InstallError::Storage)?;
         let phase = if column == "queued" {
@@ -464,14 +412,16 @@ impl Status {
                 .find(|waiting| waiting.label() == view.view_model.label)
                 .unwrap_or(Waiting::Restarted);
             Phase::Queued(waiting)
-        } else {
+        } else if content {
             Phase::SettlementRequired
+        } else {
+            Phase::Queued(Waiting::Restarted)
         };
         Ok(Self {
             revision: view.revision,
             operation_id: view.operation_id,
             phase,
-            progress: view.progress,
+            progress: Vec::new(),
         })
     }
 
@@ -531,14 +481,6 @@ impl Status {
     }
 }
 
-fn retained_retry_eligible(entry: &Entry) -> bool {
-    !matches!(entry.request, InstallQueueRequest::Content { .. })
-        && entry.status.phase.is_settlement()
-        && entry.pin.is_some()
-        && entry.recovery_lease.is_some()
-        && !entry.recovery_running
-}
-
 impl InstallQueue {
     pub fn new(
         storage: Arc<MetadataStore>,
@@ -567,7 +509,11 @@ impl InstallQueue {
             let item = serde_json::from_str::<InstallItem>(&item).ok();
             let restored = serde_json::from_str::<InstallQueueRequest>(&request)
                 .ok()
-                .zip(Status::restore(&status, &phase).ok());
+                .and_then(|request| {
+                    let content = matches!(request, InstallQueueRequest::Content { .. });
+                    let status = Status::restore(&status, &phase, content).ok()?;
+                    Some((request, status))
+                });
             let (Some(item), Some((request, status))) = (&item, restored) else {
                 tracing::warn!("An install in the queue could not be read and was dropped.");
                 storage.transaction(|db| {
@@ -589,19 +535,13 @@ impl InstallQueue {
                 .admit()
                 .ok()
                 .filter(|pin| pin.library_id().to_string() == library_id);
-            let recovery_lease = if phase == "queued" {
-                state.queued.push_back(id.clone());
-                None
-            } else {
+            if status.phase.is_settlement() {
                 state.active = Some(id.clone());
-                let lease = exclusions
-                    .try_acquire(
-                        std::iter::empty::<String>(),
-                        install_artifacts(&request, &library_id),
-                    )
-                    .map_err(|_| InstallError::Busy)?;
-                Some(lease)
-            };
+            } else if phase == "queued" {
+                state.queued.push_back(id.clone());
+            } else {
+                state.queued.push_front(id.clone());
+            }
             state.entries.insert(
                 id,
                 Entry {
@@ -612,9 +552,6 @@ impl InstallQueue {
                     pin,
                     started_at: None,
                     cancel: CancellationToken::new(),
-                    retained: None,
-                    recovery_lease,
-                    recovery_running: false,
                     setup: None,
                 },
             );
@@ -746,8 +683,8 @@ impl InstallQueue {
         let free = self.check_space(&pin)?;
         let (installed, fresh) = self.inner.storage.read(|db| {
             db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM installed_versions WHERE library_id=?1 AND version_id=?2 AND state='ready'),
-                        NOT EXISTS(SELECT 1 FROM installed_versions WHERE library_id=?1 AND state='ready')",
+                "SELECT EXISTS(SELECT 1 FROM installed_versions WHERE library_id=?1 AND version_id=?2),
+                        NOT EXISTS(SELECT 1 FROM installed_versions WHERE library_id=?1)",
                 params![pin.library_id().to_string(), version], |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?))
             ).map_err(InstallError::from)
         })?;
@@ -897,8 +834,7 @@ impl InstallQueue {
         Ok(())
     }
 
-    /// Preserve an interrupted Content queue item without acknowledging its
-    /// receipt or changing its status. Native installation recovery stays owned.
+    /// An interrupted content change keeps its queue entry; the next start settles it.
     pub fn preserve_shutdown(&self, receipt: &ShutdownReceipt) -> Result<(), InstallError> {
         if !receipt.belongs_to(&self.inner.owner) {
             return Err(InstallError::Busy);
@@ -924,14 +860,7 @@ impl InstallQueue {
         let admissions = state
             .entries
             .values_mut()
-            .map(|entry| {
-                (
-                    entry.pin.take(),
-                    entry.setup.take(),
-                    entry.draft.take(),
-                    entry.recovery_lease.take(),
-                )
-            })
+            .map(|entry| (entry.pin.take(), entry.setup.take(), entry.draft.take()))
             .collect::<Vec<_>>();
         drop(state);
         drop(admissions);
@@ -1165,71 +1094,27 @@ impl InstallQueue {
         &self,
         request: InstallQueueRequest,
     ) -> Result<InstallQueueStateResponse, InstallError> {
-        let retained = {
-            let state = self.inner.state.lock().expect("install queue lock");
-            state
-                .active
-                .as_ref()
-                .filter(|id| {
-                    state.entries.get(*id).is_some_and(|entry| {
-                        entry.request == request
-                            && !matches!(request, InstallQueueRequest::Content { .. })
-                            && entry.status.phase.is_settlement()
-                    })
-                })
-                .cloned()
-        };
-        if let Some(id) = retained {
-            return self.retry_retained(&id, &request).await;
-        }
-        let content = matches!(request, InstallQueueRequest::Content { .. });
         let response = self.enqueue_with_placement(request, None, true).await?;
-        if content
-            && response
-                .started_install
-                .as_ref()
-                .is_some_and(|started| started.view_model.phase_id == "settlement_required")
-        {
-            self.recover_install(&response.started_install.as_ref().unwrap().install_id)
-                .await?;
-            let mut recovered = self.snapshot();
-            recovered.started_install = response.started_install.and_then(|started| {
-                self.status(&started.install_id)
-                    .ok()
-                    .map(|status| start_response(&status))
-            });
-            return Ok(recovered);
-        }
-        Ok(response)
+        self.settle_started(response).await
     }
 
-    /// Retry only the caller's exact retained operation, never a replacement
-    /// with the same version or loader request.
-    pub async fn retry_retained(
+    /// Asking again for an interrupted content change settles that change.
+    async fn settle_started(
         &self,
-        expected_id: &str,
-        request: &InstallQueueRequest,
+        response: InstallQueueStateResponse,
     ) -> Result<InstallQueueStateResponse, InstallError> {
-        {
-            let state = self.inner.state.lock().expect("install queue lock");
-            if state.closed || self.inner.owner.status().closing {
-                return Err(InstallError::Closed);
-            }
-            let entry = state
-                .entries
-                .get(expected_id)
-                .ok_or(InstallError::NotFound)?;
-            if &entry.request != request || matches!(request, InstallQueueRequest::Content { .. }) {
-                return Err(InstallError::InvalidRequest);
-            }
-            if state.active.as_deref() != Some(expected_id) || !retained_retry_eligible(entry) {
-                return Err(InstallError::Busy);
-            }
-        }
-        self.recover_install(expected_id).await?;
-        let mut response = self.snapshot();
-        response.started_install = Some(start_response(&self.status(expected_id)?));
-        Ok(response)
+        let Some(id) = response
+            .started_install
+            .as_ref()
+            .filter(|started| started.view_model.phase_id == "settlement_required")
+            .map(|started| started.install_id.clone())
+        else {
+            return Ok(response);
+        };
+        self.recover_content(&id).await?;
+        let mut settled = self.snapshot();
+        settled.started_install = self.status(&id).ok().as_ref().map(start_response);
+        Ok(settled)
     }
 
     pub(crate) fn has_setup_work(&self, id: &InstanceId) -> bool {
@@ -1374,23 +1259,7 @@ impl InstallQueue {
             })
         };
         self.resume_queued();
-        let response = response?;
-        let recover = response
-            .started_install
-            .as_ref()
-            .is_some_and(|started| started.view_model.phase_id == "settlement_required");
-        if recover {
-            self.recover_install(&response.started_install.as_ref().unwrap().install_id)
-                .await?;
-            let mut recovered = self.snapshot();
-            recovered.started_install = response.started_install.and_then(|started| {
-                self.status(&started.install_id)
-                    .ok()
-                    .map(|status| start_response(&status))
-            });
-            return Ok(recovered);
-        }
-        Ok(response)
+        self.settle_started(response?).await
     }
 
     async fn enqueue_with_placement(
@@ -1542,9 +1411,6 @@ impl InstallQueue {
                 pin: Some(pin),
                 started_at: None,
                 cancel: CancellationToken::new(),
-                retained: None,
-                recovery_lease: None,
-                recovery_running: false,
                 setup,
             },
         );
@@ -1620,8 +1486,7 @@ impl InstallQueue {
         Ok(project(&state))
     }
 
-    /// Resume retained native proofs or reconstruct their exact activation
-    /// contract after restart. An ambiguous witness keeps the library fenced.
+    /// After a restart: settle the content change that was interrupted.
     pub async fn recover_interrupted(&self) -> Result<(), InstallError> {
         let id = self
             .inner
@@ -1631,702 +1496,9 @@ impl InstallQueue {
             .active
             .clone();
         match id {
-            Some(id) => self.recover_install(&id).await,
+            Some(id) => self.recover_content(&id).await,
             None => Ok(()),
         }
-    }
-
-    async fn recover_install(&self, id: &str) -> Result<(), InstallError> {
-        let content = {
-            let state = self.inner.state.lock().expect("install queue lock");
-            let entry = state.entries.get(id).ok_or(InstallError::NotFound)?;
-            matches!(entry.request, InstallQueueRequest::Content { .. })
-        };
-        if content {
-            return self.recover_content(id).await;
-        }
-        let queue = self.clone();
-        self.recover_interrupted_with(
-            id,
-            |version, expected, recorded| async move {
-                axial_minecraft::reconstruct_known_good(&version, &expected, recorded)
-                    .await
-                    .map_err(|_| InstallError::SettlementRequired)
-            },
-            move |operation, continuation, id| async move {
-                super::processors::continue_loader_install(&operation, continuation, move |event| {
-                    queue.progress(&id, event)
-                })
-                .await
-            },
-        )
-        .await
-    }
-
-    async fn recover_interrupted_with<Reconstruct, Reconstruction, Continue, Continuation>(
-        &self,
-        expected_id: &str,
-        reconstruct: Reconstruct,
-        continue_loader: Continue,
-    ) -> Result<(), InstallError>
-    where
-        Reconstruct: FnOnce(
-                String,
-                ManagedInstallActivationContractId,
-                Option<axial_minecraft::RecordedVersionMetadata>,
-            ) -> Reconstruction
-            + Send
-            + 'static,
-        Reconstruction: std::future::Future<
-                Output = Result<axial_minecraft::KnownGoodReconstructionReceipt, InstallError>,
-            > + Send,
-        Continue: FnOnce(
-                axial_minecraft::managed_path::ManagedLibraryOperation,
-                LoaderInstallBaseContinuation,
-                String,
-            ) -> Continuation
-            + Send
-            + 'static,
-        Continuation: std::future::Future<
-                Output = Result<axial_minecraft::KnownGoodInstallReceipt, LoaderInstallError>,
-            > + Send,
-    {
-        let id = expected_id.to_owned();
-        let (pin, lease, item) = {
-            let mut state = self.inner.state.lock().expect("install queue lock");
-            let active = state.active.as_deref() == Some(expected_id);
-            let entry = state
-                .entries
-                .get_mut(expected_id)
-                .ok_or(InstallError::NotFound)?;
-            if matches!(
-                entry.status.phase,
-                Phase::Finished { .. } | Phase::Queued(_)
-            ) {
-                return Ok(());
-            }
-            if !active || !entry.status.phase.is_settlement() {
-                return Err(InstallError::Busy);
-            }
-            if entry.recovery_running {
-                return Err(InstallError::Busy);
-            }
-            let pin = entry.pin.clone().ok_or(InstallError::LibraryUnavailable)?;
-            let lease = entry
-                .recovery_lease
-                .clone()
-                .ok_or(InstallError::SettlementRequired)?;
-            let item = entry.item.clone();
-            entry.recovery_running = true;
-            publish(&self.inner, &mut state);
-            (pin, lease, item)
-        };
-        let operation = match pin.managed_library() {
-            Ok(operation) => operation,
-            Err(_) => {
-                self.recovery_finished(&id, false);
-                return Err(InstallError::LibraryUnavailable);
-            }
-        };
-        let queue = self.clone();
-        let worker_id = id.clone();
-        let receiver = (|| -> Result<_, InstallError> {
-            let mut observers = self.observers()?;
-            let task = self
-                .inner
-                .owner
-                .try_spawn(
-                    (pin.clone(), lease, operation.clone()),
-                    move |_| async move {
-                        let retained = queue
-                            .inner
-                            .state
-                            .lock()
-                            .expect("install queue lock")
-                            .entries
-                            .get_mut(&worker_id)
-                            .and_then(|entry| entry.retained.take());
-                        let result = queue
-                            .recover_publication(
-                                &worker_id,
-                                &pin,
-                                &operation,
-                                &item,
-                                retained,
-                                reconstruct,
-                            )
-                            .await;
-                        let result = match result {
-                            Ok(RecoveryAction::Requeue) => {
-                                return queue.requeue_recovered(&worker_id);
-                            }
-                            Ok(RecoveryAction::Complete) => Ok(()),
-                            Ok(RecoveryAction::Continue(continuation)) => {
-                                match continue_loader(
-                                    operation.clone(),
-                                    continuation,
-                                    worker_id.clone(),
-                                )
-                                .await
-                                {
-                                    Ok(receipt) => {
-                                        queue
-                                            .settle_receipt(
-                                                &worker_id,
-                                                &pin,
-                                                operation.clone(),
-                                                receipt,
-                                            )
-                                            .await
-                                    }
-                                    Err(LoaderInstallError::PublicationIndeterminate(recovery)) => {
-                                        Err(WorkFailure::Unsettled(
-                                            RetainedInstall::LoaderPublication(recovery),
-                                        ))
-                                    }
-                                    Err(error) => {
-                                        log_loader_failure(&error);
-                                        queue
-                                            .classify_failure(
-                                                &worker_id,
-                                                &operation,
-                                                &item.version_id,
-                                                error,
-                                            )
-                                            .await
-                                    }
-                                }
-                            }
-                            Err(failure) => Err(failure),
-                        };
-                        match result {
-                            Ok(())
-                                if queue.complete(&worker_id, InstallOutcome::Succeeded, None) =>
-                            {
-                                Ok(())
-                            }
-                            Err(WorkFailure::Failed(error) | WorkFailure::Explained(error, _))
-                                if queue.complete(
-                                    &worker_id,
-                                    InstallOutcome::Failed,
-                                    Some(error),
-                                ) =>
-                            {
-                                Ok(())
-                            }
-                            Err(WorkFailure::Unsettled(retained)) => {
-                                queue.retain_unsettled(&worker_id, retained);
-                                Err(InstallError::SettlementRequired)
-                            }
-                            _ => {
-                                queue.retain_unsettled(&worker_id, RetainedInstall::Retry);
-                                Err(InstallError::Storage)
-                            }
-                        }
-                    },
-                )
-                .map_err(|_| InstallError::Busy)?;
-            let queue = self.clone();
-            let id = id.clone();
-            let (sender, receiver) = tokio::sync::oneshot::channel();
-            // Joining and rescheduling survive the disposable recovery
-            // caller, just as they do for an ordinary install worker.
-            observers.tasks.spawn(async move {
-                let result = task
-                    .join()
-                    .await
-                    .unwrap_or(Err(InstallError::SettlementRequired));
-                queue.recovery_finished(&id, result.is_ok());
-                drop(queue);
-                let _ = sender.send(result);
-            });
-            Ok(receiver)
-        })();
-        match receiver {
-            Ok(receiver) => receiver
-                .await
-                .unwrap_or(Err(InstallError::SettlementRequired)),
-            Err(error) => {
-                self.recovery_finished(&id, false);
-                Err(error)
-            }
-        }
-    }
-
-    fn recovery_finished(&self, id: &str, settled: bool) {
-        let mut state = self.inner.state.lock().expect("install queue lock");
-        let mut setup_changed = false;
-        if let Some(entry) = state.entries.get_mut(id) {
-            entry.recovery_running = false;
-            if !settled && !entry.status.phase.is_finished() {
-                setup_changed = entry.setup.is_some() && !entry.status.phase.is_settlement();
-                entry.status.phase = Phase::SettlementRequired;
-                entry.status.bump();
-                let _ = persist_status(&self.inner.storage, id, &entry.request, &entry.status);
-            }
-        }
-        if setup_changed || settled {
-            state.registry_revision = state.registry_revision.saturating_add(1);
-        }
-        publish(&self.inner, &mut state);
-        drop(state);
-        if settled {
-            self.resume_queued();
-        }
-    }
-
-    fn requeue_recovered(&self, id: &str) -> Result<(), InstallError> {
-        let mut state = self.inner.state.lock().expect("install queue lock");
-        let entry = state.entries.get_mut(id).ok_or(InstallError::NotFound)?;
-        let mut status = entry.status.clone();
-        status.phase = Phase::Queued(Waiting::Restarted);
-        persist_status(&self.inner.storage, id, &entry.request, &status)?;
-        entry.status = status;
-        entry.recovery_lease = None;
-        entry.retained = None;
-        state.active = None;
-        state.queued.push_front(id.to_owned());
-        publish(&self.inner, &mut state);
-        Ok(())
-    }
-
-    async fn recover_publication<Reconstruct, Reconstruction>(
-        &self,
-        id: &str,
-        pin: &GenerationPin,
-        operation: &axial_minecraft::managed_path::ManagedLibraryOperation,
-        item: &InstallItem,
-        retained: Option<RetainedInstall>,
-        reconstruct: Reconstruct,
-    ) -> Result<RecoveryAction, WorkFailure>
-    where
-        Reconstruct: FnOnce(
-            String,
-            ManagedInstallActivationContractId,
-            Option<axial_minecraft::RecordedVersionMetadata>,
-        ) -> Reconstruction,
-        Reconstruction: std::future::Future<
-                Output = Result<axial_minecraft::KnownGoodReconstructionReceipt, InstallError>,
-            >,
-    {
-        let checkpoint = (|| -> Result<Option<PublicationCheckpoint>, InstallError> {
-            let encoded: Option<String> = self.inner.storage.read(|db| {
-                db.query_row(
-                    "SELECT checkpoint_json FROM install_queue WHERE id=?1",
-                    [id],
-                    |row| row.get(0),
-                )
-                .map_err(InstallError::from)
-            })?;
-            let checkpoint: Option<PublicationCheckpoint> = encoded
-                .as_deref()
-                .map(|encoded| {
-                    serde_json::from_str(encoded).map_err(|_| InstallError::SettlementRequired)
-                })
-                .transpose()?;
-            if let Some(checkpoint) = &checkpoint {
-                checkpoint.verify(operation, item)?;
-            }
-            Ok(checkpoint)
-        })();
-        let checkpoint = match checkpoint {
-            Ok(checkpoint) => checkpoint,
-            Err(error) => {
-                tracing::warn!(?error, "Installation settlement requires retry.");
-                return Err(WorkFailure::Unsettled(
-                    retained.unwrap_or(RetainedInstall::Retry),
-                ));
-            }
-        };
-        let outcome = match retained {
-            Some(RetainedInstall::Publication(recovery)) => match recovery.retry().await {
-                Ok(receipt) => {
-                    return self
-                        .settle_receipt(id, pin, operation.clone(), receipt)
-                        .await
-                        .map(|()| RecoveryAction::Complete);
-                }
-                Err(DownloadError::PublicationIndeterminate(recovery)) => {
-                    return Err(WorkFailure::Unsettled(RetainedInstall::Publication(
-                        recovery,
-                    )));
-                }
-                Err(error) => {
-                    return self
-                        .classify_failure(id, operation, &item.version_id, error)
-                        .await
-                        .map(|()| RecoveryAction::Complete);
-                }
-            },
-            Some(RetainedInstall::LoaderPublication(recovery)) => match recovery.retry().await {
-                Ok(outcome) => {
-                    return self
-                        .settle_loader(id, pin, operation.clone(), &item.version_id, outcome)
-                        .await
-                        .map(|()| RecoveryAction::Complete);
-                }
-                Err(LoaderInstallError::PublicationIndeterminate(recovery)) => {
-                    return Err(WorkFailure::Unsettled(RetainedInstall::LoaderPublication(
-                        recovery,
-                    )));
-                }
-                Err(error) => {
-                    log_loader_failure(&error);
-                    return self
-                        .classify_failure(id, operation, &item.version_id, error)
-                        .await
-                        .map(|()| RecoveryAction::Complete);
-                }
-            },
-            Some(RetainedInstall::Acknowledgement {
-                recovery,
-                continuation,
-            }) => match recovery.retry().await {
-                ManagedInstallAcknowledgementOutcome::Indeterminate(recovery) => {
-                    return Err(WorkFailure::Unsettled(RetainedInstall::Acknowledgement {
-                        recovery,
-                        continuation,
-                    }));
-                }
-                ManagedInstallAcknowledgementOutcome::Acknowledged => {
-                    if let Some(continuation) = continuation {
-                        let checkpoint = checkpoint
-                            .as_ref()
-                            .ok_or(InstallError::SettlementRequired)?;
-                        self.mark_ready(pin, id, checkpoint)?;
-                        return Ok(RecoveryAction::Continue(continuation));
-                    }
-                    ManagedInstallDurableOutcome::NoEffect
-                }
-            },
-            Some(RetainedInstall::Outcome(ManagedInstallDurableOutcome::Indeterminate(
-                recovery,
-            ))) => recovery.retry().await,
-            Some(RetainedInstall::Outcome(
-                outcome @ (ManagedInstallDurableOutcome::Committed(_)
-                | ManagedInstallDurableOutcome::RolledBack { .. }),
-            )) => outcome,
-            _ => {
-                let candidates = match &item.loader {
-                    Some(loader) => axial_minecraft::ManagedInstallPublicationCandidates::pair(
-                        item.version_id.clone(),
-                        loader.minecraft_version.clone(),
-                    ),
-                    None => axial_minecraft::ManagedInstallPublicationCandidates::one(
-                        item.version_id.clone(),
-                    ),
-                }
-                .map_err(|_| InstallError::InvalidRequest)?;
-                axial_minecraft::classify_managed_install_publication_candidates(
-                    operation.clone(),
-                    candidates,
-                )
-                .await
-            }
-        };
-        let (checkpoint, evidence) = match outcome {
-            ManagedInstallDurableOutcome::NoEffect => match checkpoint {
-                Some(checkpoint) if checkpoint.kind == CheckpointKind::RolledBack => {
-                    return Err(WorkFailure::Failed(InstallError::Failed));
-                }
-                Some(checkpoint) => (checkpoint, None),
-                None => {
-                    let has_activation: bool = self.inner.storage.read(|db| db.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM installed_versions WHERE library_id=?1 AND install_id=?2)",
-                        params![pin.library_id().to_string(), id], |row| row.get(0)).map_err(InstallError::from))?;
-                    return if has_activation {
-                        Err(InstallError::SettlementRequired.into())
-                    } else {
-                        Ok(RecoveryAction::Requeue)
-                    };
-                }
-            },
-            ManagedInstallDurableOutcome::Committed(evidence) => {
-                let kind = if evidence.version_id() == item.version_id {
-                    CheckpointKind::Final
-                } else if item
-                    .loader
-                    .as_ref()
-                    .is_some_and(|loader| loader.minecraft_version == evidence.version_id())
-                {
-                    CheckpointKind::Base
-                } else {
-                    return Err(WorkFailure::Unsettled(RetainedInstall::Outcome(
-                        ManagedInstallDurableOutcome::Committed(evidence),
-                    )));
-                };
-                let observed = PublicationCheckpoint {
-                    kind,
-                    version_id: evidence.version_id().to_owned(),
-                    evidence_id: evidence.id().as_str().to_owned(),
-                    contract_id: evidence
-                        .committed_activation_contract_id()
-                        .map(|contract| contract.as_str().to_owned()),
-                };
-                if let Err(error) = observed.verify(operation, item) {
-                    tracing::warn!(?error, "Installation settlement requires retry.");
-                    return Err(WorkFailure::Unsettled(RetainedInstall::Outcome(
-                        ManagedInstallDurableOutcome::Committed(evidence),
-                    )));
-                }
-                if checkpoint.as_ref().is_some_and(|previous| {
-                    !(previous.kind == CheckpointKind::Base
-                        && observed.kind == CheckpointKind::Final)
-                        && (previous.kind != observed.kind
-                            || previous.evidence_id != observed.evidence_id
-                            || previous.contract_id != observed.contract_id)
-                }) {
-                    return Err(WorkFailure::Unsettled(RetainedInstall::Outcome(
-                        ManagedInstallDurableOutcome::Committed(evidence),
-                    )));
-                }
-                (observed, Some(evidence))
-            }
-            ManagedInstallDurableOutcome::RolledBack { evidence, effect } => {
-                if checkpoint.as_ref().is_some_and(|previous| {
-                    !(previous.kind == CheckpointKind::Base
-                        && evidence.id().matches_version_id(&item.version_id))
-                        && (previous.kind != CheckpointKind::RolledBack
-                            || previous.evidence_id != evidence.id().as_str())
-                }) {
-                    return Err(WorkFailure::Unsettled(RetainedInstall::Outcome(
-                        ManagedInstallDurableOutcome::RolledBack { evidence, effect },
-                    )));
-                }
-                let version_id = if evidence.id().matches_version_id(&item.version_id) {
-                    item.version_id.clone()
-                } else {
-                    item.loader
-                        .as_ref()
-                        .ok_or(InstallError::SettlementRequired)?
-                        .minecraft_version
-                        .clone()
-                };
-                let checkpoint = PublicationCheckpoint {
-                    kind: CheckpointKind::RolledBack,
-                    version_id,
-                    evidence_id: evidence.id().as_str().to_owned(),
-                    contract_id: None,
-                };
-                checkpoint.verify(operation, item)?;
-                self.persist_checkpoint(id, &checkpoint)?;
-                return match evidence.acknowledge().await {
-                    ManagedInstallAcknowledgementOutcome::Acknowledged => {
-                        Err(WorkFailure::Failed(InstallError::Failed))
-                    }
-                    ManagedInstallAcknowledgementOutcome::Indeterminate(recovery) => {
-                        Err(WorkFailure::Unsettled(RetainedInstall::Acknowledgement {
-                            recovery,
-                            continuation: None,
-                        }))
-                    }
-                };
-            }
-            outcome => return Err(WorkFailure::Unsettled(RetainedInstall::Outcome(outcome))),
-        };
-        let contract = checkpoint
-            .contract_id
-            .as_deref()
-            .and_then(|value| ManagedInstallActivationContractId::parse(value).ok());
-        let Some(contract) = contract else {
-            tracing::warn!(error = ?InstallError::SettlementRequired, "Installation settlement requires retry.");
-            return Err(WorkFailure::Unsettled(match evidence {
-                Some(evidence) => {
-                    RetainedInstall::Outcome(ManagedInstallDurableOutcome::Committed(evidence))
-                }
-                None => RetainedInstall::Retry,
-            }));
-        };
-        let recorded = if let Some(committed) = &evidence {
-            match committed.read_recorded_metadata().await {
-                Ok(recorded) => Some(recorded),
-                Err(_) => {
-                    return Err(WorkFailure::Unsettled(match evidence {
-                        Some(evidence) => RetainedInstall::Outcome(
-                            ManagedInstallDurableOutcome::Committed(evidence),
-                        ),
-                        None => RetainedInstall::Retry,
-                    }));
-                }
-            }
-        } else {
-            let metadata = (|| -> Result<Option<super::artifacts::ActivatedFile>, InstallError> {
-                let encoded = self.inner.storage.read(|db| {
-                    let mut statement = db.prepare(
-                        "SELECT length(CAST(inventory_json AS BLOB)), inventory_json FROM installed_versions WHERE library_id=?1 AND version_id=?2 AND contract_id=?3 AND install_id=?4 AND state IN ('activating','ready')",
-                    )?;
-                    let mut rows = statement.query(params![pin.library_id().to_string(), checkpoint.version_id, contract.as_str(), id])?;
-                    let Some(row) = rows.next()? else { return Ok(None); };
-                    let bytes: Option<u64> = row.get(0)?;
-                    let bytes = bytes.ok_or(InstallError::SettlementRequired)?;
-                    if bytes > 128 << 20 { return Err(InstallError::SettlementRequired); }
-                    let scratch = self
-                        .work
-                        .try_reserve_scratch(bytes)
-                        .map_err(|_| InstallError::AtCapacity)?;
-                    let encoded: String = row.get(1)?;
-                    Ok(Some((encoded, scratch)))
-                })?;
-                let Some((encoded, scratch)) = encoded else {
-                    return Ok(None);
-                };
-                let registered = artifacts::DecodedVersion::decode(&encoded)?;
-                drop(encoded);
-                drop(scratch);
-                registered
-                    .metadata(&checkpoint.version_id, contract.as_str())
-                    .map(Some)
-            })();
-            match metadata {
-                Ok(Some(metadata)) => {
-                    match axial_minecraft::RecordedVersionMetadata::read_registered(
-                        operation.clone(),
-                        &checkpoint.version_id,
-                        &contract,
-                        &metadata.sha1,
-                        metadata.size,
-                    )
-                    .await
-                    {
-                        Ok(recorded) => recorded,
-                        Err(_) => return Err(WorkFailure::Unsettled(RetainedInstall::Retry)),
-                    }
-                }
-                Ok(None) => None,
-                Err(_) => return Err(WorkFailure::Unsettled(RetainedInstall::Retry)),
-            }
-        };
-        let receipt =
-            match reconstruct(checkpoint.version_id.clone(), contract.clone(), recorded).await {
-                Ok(receipt) => receipt,
-                Err(_) => {
-                    return Err(WorkFailure::Unsettled(match evidence {
-                        Some(evidence) => RetainedInstall::Outcome(
-                            ManagedInstallDurableOutcome::Committed(evidence),
-                        ),
-                        None => RetainedInstall::Retry,
-                    }));
-                }
-            };
-        let activate = |source| self.persist_activation(pin, id, source, &checkpoint);
-        let (continuation, acknowledgement) = if checkpoint.kind == CheckpointKind::Base {
-            let commit = match axial_minecraft::loaders::resume_install_build_after_base(
-                &item.version_id,
-                receipt,
-            ) {
-                Ok(commit) => commit,
-                Err(_) => {
-                    tracing::warn!(error = ?InstallError::SettlementRequired, "Installation settlement requires retry.");
-                    return Err(WorkFailure::Unsettled(match evidence {
-                        Some(evidence) => RetainedInstall::Outcome(
-                            ManagedInstallDurableOutcome::Committed(evidence),
-                        ),
-                        None => RetainedInstall::Retry,
-                    }));
-                }
-            };
-            match evidence {
-                Some(evidence) => {
-                    let verified =
-                        evidence
-                            .verify_loader_base_commit(commit)
-                            .map_err(|failure| {
-                                let (evidence, _) = failure.into_parts();
-                                WorkFailure::Unsettled(RetainedInstall::Outcome(
-                                    ManagedInstallDurableOutcome::Committed(evidence),
-                                ))
-                            })?;
-                    let (continuation, acknowledgement) = verified
-                        .activate_with(activate)
-                        .await
-                        .map_err(base_activation_error)?;
-                    (Some(continuation), Some(acknowledgement))
-                }
-                None => {
-                    let verified = axial_minecraft::verify_managed_install_loader_base_checkpoint(
-                        &contract, commit,
-                    )
-                    .map_err(|_| InstallError::SettlementRequired)?;
-                    (
-                        Some(
-                            verified
-                                .activate_with(activate)
-                                .await
-                                .map_err(base_activation_error)?,
-                        ),
-                        None,
-                    )
-                }
-            }
-        } else {
-            match evidence {
-                Some(evidence) => {
-                    let verified =
-                        evidence
-                            .verify_reconstruction_receipt(receipt)
-                            .map_err(|failure| {
-                                let (evidence, _) = failure.into_parts();
-                                WorkFailure::Unsettled(RetainedInstall::Outcome(
-                                    ManagedInstallDurableOutcome::Committed(evidence),
-                                ))
-                            })?;
-                    (
-                        None,
-                        Some(
-                            verified
-                                .activate_with(activate)
-                                .await
-                                .map_err(|_| InstallError::Storage)?,
-                        ),
-                    )
-                }
-                None => {
-                    let verified =
-                        axial_minecraft::verify_managed_install_reconstruction_checkpoint(
-                            &contract, receipt,
-                        )
-                        .map_err(|_| InstallError::SettlementRequired)?;
-                    verified
-                        .activate_with(activate)
-                        .await
-                        .map_err(|_| InstallError::Storage)?;
-                    (None, None)
-                }
-            }
-        };
-        if let Some(acknowledgement) = acknowledgement {
-            if let ManagedInstallAcknowledgementOutcome::Indeterminate(recovery) =
-                acknowledgement.acknowledge().await
-            {
-                return Err(WorkFailure::Unsettled(RetainedInstall::Acknowledgement {
-                    recovery,
-                    continuation,
-                }));
-            }
-        }
-        self.mark_ready(pin, id, &checkpoint)?;
-        Ok(match continuation {
-            Some(continuation) => RecoveryAction::Continue(continuation),
-            None => RecoveryAction::Complete,
-        })
-    }
-
-    fn persist_checkpoint(
-        &self,
-        id: &str,
-        checkpoint: &PublicationCheckpoint,
-    ) -> Result<(), InstallError> {
-        let encoded = serde_json::to_string(checkpoint).map_err(|_| InstallError::Storage)?;
-        self.inner.storage.transaction(|db| {
-            let changed = db.execute(
-                "UPDATE install_queue SET checkpoint_json=?1 WHERE id=?2",
-                params![encoded, id],
-            )?;
-            if changed != 1 {
-                return Err(InstallError::Storage);
-            }
-            Ok::<_, InstallError>(())
-        })
     }
 
     /// May be called after startup to resume only entries that never began effects.
@@ -2379,7 +1551,7 @@ impl InstallQueue {
             .map_err(|_| InstallError::LibraryUnavailable)?;
         self.inner.storage.read(|db| {
             let mut statement = db.prepare(
-                "SELECT version_id FROM installed_versions WHERE library_id=?1 AND state='ready' ORDER BY version_id LIMIT ?2",
+                "SELECT version_id FROM installed_versions WHERE library_id=?1 ORDER BY version_id LIMIT ?2",
             )?;
             let mut rows = statement.query(params![pin.library_id().to_string(), MAX_VERSION_IDS + 1])?;
             let mut ids = BTreeSet::new();
@@ -2528,34 +1700,40 @@ impl InstallQueue {
             let record = storage.read(|db| {
                 let mut statement = db.prepare(
                     "SELECT length(CAST(inventory_json AS BLOB)), inventory_json
-                     FROM installed_versions WHERE library_id=?1 AND version_id=?2 AND state='ready'"
+                     FROM installed_versions WHERE library_id=?1 AND version_id=?2",
                 )?;
                 let mut rows = statement.query(params![library_id, version_id])?;
-                let Some(row) = rows.next()? else { return Ok(None); };
+                let Some(row) = rows.next()? else {
+                    return Ok(None);
+                };
                 let bytes: u64 = row.get(0)?;
-                if bytes > 128 << 20 { return Err(InstallError::NotReady); }
+                if bytes > 128 << 20 {
+                    return Err(InstallError::NotReady);
+                }
                 if let Some(budget) = &budget {
                     budget.lock().unwrap().reserve_record(bytes)?;
                 }
-                let scratch = work
-                    .try_reserve_scratch(bytes)
-                    .map_err(|error| artifacts::inspection_capacity(&work, error, "inventory_record"))?;
+                let scratch = work.try_reserve_scratch(bytes).map_err(|error| {
+                    artifacts::inspection_capacity(&work, error, "inventory_record")
+                })?;
                 let record: String = row.get(1)?;
                 Ok(Some((record, scratch)))
             })?;
             let (record, scratch) = record.ok_or(InstallError::NotReady)?;
-            if record.len() > 128 << 20 { return Err(InstallError::NotReady); }
+            if record.len() > 128 << 20 {
+                return Err(InstallError::NotReady);
+            }
             let admission = match worker {
                 Some(worker) => Ok(worker),
                 None if inspection == artifacts::Inspection::Warm => work.try_admit_idle_read(),
                 None => work.try_admit(INSPECTION),
-            }.map_err(|error| artifacts::inspection_capacity(&work, error, "inventory_worker"))?;
+            }
+            .map_err(|error| artifacts::inspection_capacity(&work, error, "inventory_worker"))?;
             admission.run_inline(move |workers| {
                 let retained = retention.map(|cache| (cache, inventory_digest(&record)));
                 if let Some((cache, digest)) = &retained
-                    && let Some(receipt) = cache.reuse(
-                        &pin, &version_id, digest, budget.as_deref(), workers,
-                    )?
+                    && let Some(receipt) =
+                        cache.reuse(&pin, &version_id, digest, budget.as_deref(), workers)?
                 {
                     return Ok(VersionInspection::Ready(receipt));
                 }
@@ -2564,7 +1742,12 @@ impl InstallQueue {
                 drop(record);
                 drop(scratch);
                 let mut inspected = activated.inspect(
-                    pin, &version_id, inspection, diagnostics, budget, workers,
+                    pin,
+                    &version_id,
+                    inspection,
+                    diagnostics,
+                    budget,
+                    workers,
                 )?;
                 if let (Some((cache, digest)), VersionInspection::Ready(receipt)) =
                     (retained, &mut inspected)
@@ -2573,7 +1756,9 @@ impl InstallQueue {
                 }
                 Ok(inspected)
             })
-        }).await.map_err(|_| InstallError::NotReady)?
+        })
+        .await
+        .map_err(|_| InstallError::NotReady)?
     }
 
     fn start_next(&self) {
@@ -2617,114 +1802,94 @@ impl InstallQueue {
         let request = entry.request.clone();
         let cancel = entry.cancel.clone();
         let setup = entry.setup.clone();
-        entry.status.phase = Phase::Starting;
-        entry.started_at = Some(now_ms());
-        if persist_status(&self.inner.storage, &id, &request, &entry.status).is_err() {
+        let mut starting = entry.status.clone();
+        starting.phase = Phase::Starting;
+        if persist_status(&self.inner.storage, &id, &request, &starting).is_err() {
             return;
         }
+        entry.status = starting;
+        entry.started_at = Some(now_ms());
         let draft = entry.draft.take();
         state.active = Some(id.clone());
         state.queued.pop_front();
         let queue = self.clone();
         let worker_id = id.clone();
-        let retained = (pin.clone(), lease.clone(), operation.clone(), setup);
-        let rejected_retention = (pin.clone(), lease.clone(), operation.clone());
+        let retained = (pin.clone(), lease, operation.clone(), setup);
         let result = self
             .inner
             .owner
             .try_spawn(retained, move |owner_cancel| async move {
-                queue
+                let result = queue
                     .run(
-                        worker_id,
-                        pin,
-                        lease,
-                        operation,
+                        &worker_id,
+                        &pin,
+                        &operation,
                         request,
                         draft,
                         cancel,
                         owner_cancel,
                     )
                     .await;
+                queue.finish(&worker_id, result);
             });
-        if result.is_err() {
-            let entry = state.entries.get_mut(&id).expect("install exists");
-            let mut waiting = entry.status.clone();
-            waiting.phase = Phase::Queued(Waiting::Slot);
-            if persist_status(&self.inner.storage, &id, &entry.request, &waiting).is_ok() {
-                entry.status = waiting;
-                entry.started_at = None;
-                state.active = None;
-                state.queued.push_front(id);
-            } else {
-                entry.status.phase = Phase::SettlementRequired;
-                entry.recovery_lease = Some(rejected_retention.1);
-                entry.retained = Some(
-                    if matches!(entry.request, InstallQueueRequest::Content { .. }) {
-                        RetainedInstall::Content(Some((
-                            InstallOutcome::Failed,
-                            Some(InstallError::Storage),
-                        )))
-                    } else {
-                        RetainedInstall::Retry
-                    },
-                );
-            }
-        } else if let Ok(handle) = result {
+        if let Ok(handle) = result {
             let queue = self.clone();
             // This waiter owns no effects. Every new worker is accepted by the
             // task owner only after the previous one has fully joined.
             observers.tasks.spawn(async move {
                 queue.join_worker(&id, handle).await;
             });
+        } else {
+            let entry = state.entries.get_mut(&id).expect("install exists");
+            entry.status.phase = Phase::Queued(Waiting::Slot);
+            entry.started_at = None;
+            let _ = persist_status(&self.inner.storage, &id, &entry.request, &entry.status);
+            state.active = None;
+            state.queued.push_front(id);
         }
         publish(&self.inner, &mut state);
     }
 
     async fn join_worker(&self, id: &str, handle: TaskHandle<()>) {
-        if handle.join().await.is_ok() {
-            if self.status(id).is_ok_and(|status| status.done) {
-                self.invalidate_registry();
-            }
-            self.resume_queued();
+        if handle.join().await.is_err() {
+            self.finish(id, self.interrupted(id));
+        }
+        if self.status(id).is_ok_and(|status| status.done) {
+            self.invalidate_registry();
+        }
+        self.resume_queued();
+    }
+
+    /// What a worker that broke down leaves: a content change may be half done.
+    fn interrupted(&self, id: &str) -> Result<InstallOutcome, WorkFailure> {
+        let state = self.inner.state.lock().expect("install queue lock");
+        match state.entries.get(id).map(|entry| &entry.request) {
+            Some(InstallQueueRequest::Content { .. }) => Err(WorkFailure::Unsettled),
+            _ => Err(WorkFailure::Failed(InstallError::Failed)),
         }
     }
 
     async fn run(
         &self,
-        id: String,
-        pin: GenerationPin,
-        lease: ExclusionLease,
-        operation: axial_minecraft::managed_path::ManagedLibraryOperation,
+        id: &str,
+        pin: &GenerationPin,
+        operation: &ManagedLibraryOperation,
         request: InstallQueueRequest,
         draft: Option<Arc<DownloadDraft>>,
         cancel: CancellationToken,
         owner_cancel: CancellationToken,
-    ) {
-        let runtime = self.inner.runtime.clone().with_draft(draft.as_ref());
-        let content_request = matches!(request, InstallQueueRequest::Content { .. });
+    ) -> Result<InstallOutcome, WorkFailure> {
         if cancel.is_cancelled() || owner_cancel.is_cancelled() {
-            if !self.complete(&id, InstallOutcome::Cancelled, None) {
-                self.retain_work(
-                    &id,
-                    lease,
-                    if content_request {
-                        RetainedInstall::Content(Some((InstallOutcome::Cancelled, None)))
-                    } else {
-                        RetainedInstall::Retry
-                    },
-                );
-            }
-            return;
+            return Ok(InstallOutcome::Cancelled);
         }
+        let phase = match request {
+            InstallQueueRequest::Content { .. } => "content_planning",
+            _ => "version_json",
+        };
         self.progress(
-            &id,
+            id,
             DownloadProgress {
-                phase: if content_request {
-                    "content_planning"
-                } else {
-                    "version_json"
-                }
-                .into(),
+                phase: phase.into(),
                 current: 0,
                 total: 1,
                 file: None,
@@ -2734,8 +1899,10 @@ impl InstallQueue {
                 bytes_total: None,
             },
         );
+        self.check_space(pin)?;
+        let runtime = self.inner.runtime.clone().with_draft(draft.as_ref());
         let queue = self.clone();
-        let progress_id = id.clone();
+        let progress_id = id.to_owned();
         let progress = move |event| queue.progress(&progress_id, event);
         let cancelled = async {
             tokio::select! {
@@ -2743,15 +1910,11 @@ impl InstallQueue {
                 _ = owner_cancel.cancelled() => {},
             }
         };
-        let result = match (self.check_space(&pin).map(drop), request) {
-            (Err(error), _) if content_request => {
-                return self.finish_content(&id, lease, Err(WorkFailure::Failed(error)));
-            }
-            (Err(error), _) => Err(WorkFailure::Failed(error)),
-            (Ok(()), InstallQueueRequest::Vanilla { version_id }) => {
+        match request {
+            InstallQueueRequest::Vanilla { version_id } => {
                 #[cfg(feature = "test-support")]
                 let installed = super::vanilla::install_with_test_endpoints(
-                    &operation,
+                    operation,
                     runtime,
                     &version_id,
                     self.test_endpoints.clone(),
@@ -2761,118 +1924,58 @@ impl InstallQueue {
                 .await;
                 #[cfg(not(feature = "test-support"))]
                 let installed =
-                    super::vanilla::install(&operation, runtime, &version_id, progress, cancelled)
+                    super::vanilla::install(operation, runtime, &version_id, progress, cancelled)
                         .await;
-                match installed {
-                    Err(DownloadError::Cancelled) => {
-                        Err(WorkFailure::Failed(InstallError::Cancelled))
-                    }
-                    Ok(receipt) => {
-                        self.settle_receipt(&id, &pin, operation.clone(), receipt)
-                            .await
-                    }
-                    Err(DownloadError::PublicationIndeterminate(recovery)) => Err(
-                        WorkFailure::Unsettled(RetainedInstall::Publication(recovery)),
-                    ),
-                    Err(error) => {
-                        let diagnostic = download_failure_diagnostic(&error);
-                        tracing::warn!(
-                            install_id = %id,
-                            category = diagnostic.category,
-                            file_failure_class = ?diagnostic.file_failure_class,
-                            io_kind = ?diagnostic.io_kind,
-                            raw_os_error = diagnostic.raw_os_error,
-                            http_status = diagnostic.http_status,
-                            is_timeout = diagnostic.is_timeout,
-                            is_connect = diagnostic.is_connect,
-                            is_decode = diagnostic.is_decode,
-                            runtime_source_kind = diagnostic.runtime_source_kind,
-                            "Vanilla installer failed; classifying publication state"
-                        );
-                        self.classify_failure(&id, &operation, &version_id, error)
-                            .await
-                    }
-                }
+                let installed = installed.map_err(|error| {
+                    log_download_failure(id, &error);
+                    error.cause()
+                })?;
+                self.record_version(pin, installed).await?;
             }
-            (
-                Ok(()),
-                InstallQueueRequest::Loader {
-                    component_id,
-                    build_id,
-                },
-            ) => match self
-                .resolve_loader_record(component_id, &build_id, cancelled)
-                .await
-            {
-                Err(error) => Err(WorkFailure::Failed(error)),
-                Ok(record) => {
-                    let version_id = record.version_id.clone();
-                    #[cfg(feature = "test-support")]
-                    let installed = match self.test_endpoints.clone() {
-                        Some(endpoints) => {
-                            axial_minecraft::loaders::install_build_with_test_endpoints(
-                                &operation, runtime, record, endpoints, progress,
-                            )
-                            .await
-                        }
-                        None => {
-                            axial_minecraft::loaders::install_build(
-                                &operation, runtime, record, progress,
-                            )
-                            .await
-                        }
-                    };
-                    #[cfg(not(feature = "test-support"))]
-                    let installed = axial_minecraft::loaders::install_build(
-                        &operation, runtime, record, progress,
-                    )
+            InstallQueueRequest::Loader {
+                component_id,
+                build_id,
+            } => {
+                let record = self
+                    .resolve_loader_record(component_id, &build_id, cancelled)
+                    .await?;
+                #[cfg(feature = "test-support")]
+                let installed = match self.test_endpoints.clone() {
+                    Some(endpoints) => {
+                        axial_minecraft::loaders::install_build_with_test_endpoints(
+                            operation, runtime, record, endpoints, progress,
+                        )
+                        .await
+                    }
+                    None => {
+                        axial_minecraft::loaders::install_build(
+                            operation, runtime, record, progress,
+                        )
+                        .await
+                    }
+                };
+                #[cfg(not(feature = "test-support"))]
+                let installed =
+                    axial_minecraft::loaders::install_build(operation, runtime, record, progress)
+                        .await;
+                let installed = installed.map_err(|error| {
+                    log_loader_failure(id, &error);
+                    error.cause()
+                })?;
+                self.record_version(pin, installed.base).await?;
+                self.record_version(pin, installed.loader).await?;
+            }
+            InstallQueueRequest::Content {
+                instance_id,
+                action,
+                ..
+            } => {
+                return self
+                    .run_content(id, &instance_id, action, &owner_cancel)
                     .await;
-                    match installed {
-                        Ok(outcome) => {
-                            self.settle_loader(&id, &pin, operation.clone(), &version_id, outcome)
-                                .await
-                        }
-                        Err(LoaderInstallError::PublicationIndeterminate(recovery)) => Err(
-                            WorkFailure::Unsettled(RetainedInstall::LoaderPublication(recovery)),
-                        ),
-                        Err(error) => {
-                            log_loader_failure(&error);
-                            self.classify_failure(&id, &operation, &version_id, error)
-                                .await
-                        }
-                    }
-                }
-            },
-            (
-                Ok(()),
-                InstallQueueRequest::Content {
-                    instance_id,
-                    action,
-                    ..
-                },
-            ) => {
-                let result = self
-                    .run_content(&id, &instance_id, action, &owner_cancel)
-                    .await;
-                return self.finish_content(&id, lease, result);
             }
-        };
-        let completed = match result {
-            Ok(()) => self.complete(&id, InstallOutcome::Succeeded, None),
-            Err(WorkFailure::Failed(InstallError::Cancelled)) => {
-                self.complete(&id, InstallOutcome::Cancelled, None)
-            }
-            Err(WorkFailure::Failed(error) | WorkFailure::Explained(error, _)) => {
-                self.complete(&id, InstallOutcome::Failed, Some(error))
-            }
-            Err(WorkFailure::Unsettled(recovery)) => {
-                self.retain_work(&id, lease, recovery);
-                return;
-            }
-        };
-        if !completed {
-            self.retain_work(&id, lease, RetainedInstall::Retry);
         }
+        Ok(InstallOutcome::Succeeded)
     }
 
     async fn run_content(
@@ -2922,7 +2025,7 @@ impl InstallQueue {
                     if crate::content::install::has_pending(&self.inner.storage, &instance_id)
                         .unwrap_or(true) =>
                 {
-                    Err(WorkFailure::Unsettled(RetainedInstall::Content(None)))
+                    Err(WorkFailure::Unsettled)
                 }
                 Err(_) => Err(WorkFailure::Failed(InstallError::ContentConflict)),
             };
@@ -3006,14 +2109,12 @@ impl InstallQueue {
     ) -> Result<InstallOutcome, WorkFailure> {
         match result {
             Ok(()) => Ok(InstallOutcome::Succeeded),
-            Err(MutationError::Pending) => {
-                Err(WorkFailure::Unsettled(RetainedInstall::Content(None)))
-            }
+            Err(MutationError::Pending) => Err(WorkFailure::Unsettled),
             Err(_)
                 if crate::content::install::has_pending(&self.inner.storage, instance_id)
                     .unwrap_or(true) =>
             {
-                Err(WorkFailure::Unsettled(RetainedInstall::Content(None)))
+                Err(WorkFailure::Unsettled)
             }
             Err(MutationError::Cancelled) => Ok(InstallOutcome::Cancelled),
             Err(_) if cancel.is_cancelled() => Ok(InstallOutcome::Cancelled),
@@ -3025,63 +2126,40 @@ impl InstallQueue {
         }
     }
 
-    fn finish_content(
-        &self,
-        id: &str,
-        lease: ExclusionLease,
-        result: Result<InstallOutcome, WorkFailure>,
-    ) {
+    fn finish(&self, id: &str, result: Result<InstallOutcome, WorkFailure>) {
         let (outcome, error, detail) = match result {
             Ok(outcome) => (outcome, None, None),
+            Err(WorkFailure::Failed(InstallError::Cancelled)) => {
+                (InstallOutcome::Cancelled, None, None)
+            }
             Err(WorkFailure::Failed(error)) => (InstallOutcome::Failed, Some(error), None),
             Err(WorkFailure::Explained(error, detail)) => {
                 (InstallOutcome::Failed, Some(error), Some(detail))
             }
-            Err(WorkFailure::Unsettled(retained)) => {
-                self.retain_work(id, lease, retained);
-                return;
-            }
+            Err(WorkFailure::Unsettled) => return self.require_settlement(id),
         };
-        if !self.complete_with(id, outcome, error, detail) {
-            self.retain_work(id, lease, RetainedInstall::Content(Some((outcome, error))));
-        }
+        self.complete(id, outcome, error, detail);
     }
 
+    /// Settles an interrupted content change from its journal, then ends its request.
     async fn recover_content(&self, id: &str) -> Result<(), InstallError> {
         let (_, mutations) = self
             .content
             .as_ref()
             .ok_or(InstallError::ContentUnavailable)?;
-        let (pin, lease, request, setup, settled) = {
-            let mut state = self.inner.state.lock().expect("install queue lock");
-            let entry = state.entries.get_mut(id).ok_or(InstallError::NotFound)?;
-            if entry.recovery_running {
-                return Err(InstallError::Busy);
-            }
-            let pin = entry.pin.clone().ok_or(InstallError::LibraryUnavailable)?;
-            let lease = entry
-                .recovery_lease
-                .clone()
-                .ok_or(InstallError::SettlementRequired)?;
-            let settled = match entry.retained {
-                Some(RetainedInstall::Content(outcome)) => outcome,
-                _ => None,
+        let (pin, setup, instance_id, action) = {
+            let state = self.inner.state.lock().expect("install queue lock");
+            let entry = state.entries.get(id).ok_or(InstallError::NotFound)?;
+            let InstallQueueRequest::Content {
+                instance_id,
+                action,
+                ..
+            } = entry.request.clone()
+            else {
+                return Err(InstallError::InvalidRequest);
             };
-            (
-                pin,
-                lease,
-                entry.request.clone(),
-                entry.setup.clone(),
-                settled,
-            )
-        };
-        let InstallQueueRequest::Content {
-            instance_id,
-            action,
-            ..
-        } = request
-        else {
-            return Err(InstallError::InvalidRequest);
+            let pin = entry.pin.clone().ok_or(InstallError::LibraryUnavailable)?;
+            (pin, entry.setup.clone(), instance_id, action)
         };
         let instance: InstanceId = instance_id
             .parse()
@@ -3093,14 +2171,12 @@ impl InstallQueue {
         {
             let mut state = self.inner.state.lock().expect("install queue lock");
             let entry = state.entries.get_mut(id).ok_or(InstallError::NotFound)?;
-            if entry.recovery_running {
+            if !entry.status.phase.is_settlement() {
                 return Err(InstallError::Busy);
             }
-            let setup_changed = entry.setup.is_some() && entry.status.phase.is_settlement();
-            entry.recovery_running = true;
             entry.status.phase = Phase::Starting;
             entry.status.bump();
-            if setup_changed {
+            if entry.setup.is_some() {
                 state.registry_revision = state.registry_revision.saturating_add(1);
             }
             publish(&self.inner, &mut state);
@@ -3111,320 +2187,106 @@ impl InstallQueue {
             .with_progress(self.content_progress(id));
         let queue = self.clone();
         let worker_id = id.to_owned();
-        let receiver = (|| -> Result<_, InstallError> {
-            let mut observers = self.observers()?;
+        let joined = self.observers().and_then(|mut observers| {
             let task = self
                 .inner
                 .owner
-                .try_spawn(
-                    (pin, lease.clone(), setup.clone()),
-                    move |cancel| async move {
-                        if let Some((outcome, error)) = settled {
-                            queue.finish_content(
-                                &worker_id,
-                                lease,
-                                match error {
-                                    Some(error) => Err(WorkFailure::Failed(error)),
-                                    None => Ok(outcome),
-                                },
-                            );
-                            return;
-                        }
-                        let pending =
-                            crate::content::install::has_pending(&queue.inner.storage, &instance)
-                                .unwrap_or(true);
-                        let result = if pending {
-                            let result = match mutations.resume(&instance) {
-                                Ok(task) => task
-                                    .join()
-                                    .await
-                                    .map_err(|_| MutationError::Pending)
-                                    .and_then(|result| result)
-                                    .map(|_| ()),
-                                Err(error) => Err(error),
-                            };
-                            let result = queue.content_outcome(&instance, result, &cancel);
-                            if matches!(result, Ok(InstallOutcome::Succeeded)) && setup.is_some() {
-                                queue
-                                    .run_content(&worker_id, &instance_id, action, &cancel)
-                                    .await
-                            } else {
-                                result
-                            }
-                        } else if setup.is_some() {
-                            queue
-                                .run_content(&worker_id, &instance_id, action, &cancel)
+                .try_spawn((pin, setup.clone()), move |cancel| async move {
+                    let pending =
+                        crate::content::install::has_pending(&queue.inner.storage, &instance)
+                            .unwrap_or(true);
+                    let mut result = if pending {
+                        let result = match mutations.resume(&instance) {
+                            Ok(task) => task
+                                .join()
                                 .await
-                        } else {
-                            Err(WorkFailure::Failed(InstallError::ContentInterrupted))
+                                .map_err(|_| MutationError::Pending)
+                                .and_then(|result| result)
+                                .map(|_| ()),
+                            Err(error) => Err(error),
                         };
-                        queue.finish_content(&worker_id, lease, result);
-                    },
-                )
+                        queue.content_outcome(&instance, result, &cancel)
+                    } else if setup.is_some() {
+                        Ok(InstallOutcome::Succeeded)
+                    } else {
+                        Err(WorkFailure::Failed(InstallError::ContentInterrupted))
+                    };
+                    if setup.is_some() && matches!(result, Ok(InstallOutcome::Succeeded)) {
+                        result = queue
+                            .run_content(&worker_id, &instance_id, action, &cancel)
+                            .await;
+                    }
+                    queue.finish(&worker_id, result);
+                })
                 .map_err(|_| InstallError::Closed)?;
             let queue = self.clone();
             let id = id.to_owned();
-            let (sender, receiver) = tokio::sync::oneshot::channel();
+            let (sender, joined) = tokio::sync::oneshot::channel();
             observers.tasks.spawn(async move {
-                let joined = task.join().await.is_ok();
-                let settled = joined && queue.status(&id).is_ok_and(|status| status.done);
-                queue.recovery_finished(&id, settled);
+                queue.join_worker(&id, task).await;
                 drop(queue);
-                let _ = sender.send(if settled {
-                    Ok(())
-                } else {
-                    Err(InstallError::SettlementRequired)
-                });
+                let _ = sender.send(());
             });
-            Ok(receiver)
-        })();
-        match receiver {
-            Ok(receiver) => receiver
-                .await
-                .map_err(|_| InstallError::SettlementRequired)?,
+            Ok(joined)
+        });
+        match joined {
+            Ok(joined) => {
+                let _ = joined.await;
+            }
             Err(error) => {
-                self.recovery_finished(id, false);
-                Err(error)
+                self.require_settlement(id);
+                return Err(error);
             }
+        }
+        if self.status(id)?.done {
+            Ok(())
+        } else {
+            Err(InstallError::SettlementRequired)
         }
     }
 
-    /// Classifies a failed installer at its publication boundary. A settled
-    /// failure reports the installer's safe cause; an unsettled one is retained.
-    async fn classify_failure(
-        &self,
-        id: &str,
-        operation: &axial_minecraft::managed_path::ManagedLibraryOperation,
-        version_id: &str,
-        error: impl InstallFailureCause,
-    ) -> Result<(), WorkFailure> {
-        let cause = error.cause();
-        drop(error);
-        match axial_minecraft::classify_managed_install_publication(
-            operation.clone(),
-            version_id.to_owned(),
-        )
-        .await
-        {
-            axial_minecraft::ManagedInstallDurableOutcome::NoEffect => {
-                Err(WorkFailure::Failed(cause))
-            }
-            ManagedInstallDurableOutcome::RolledBack { evidence, .. } => {
-                let checkpoint = PublicationCheckpoint {
-                    kind: CheckpointKind::RolledBack,
-                    version_id: version_id.to_owned(),
-                    evidence_id: evidence.id().as_str().to_owned(),
-                    contract_id: None,
-                };
-                self.persist_checkpoint(id, &checkpoint)?;
-                match evidence.acknowledge().await {
-                    ManagedInstallAcknowledgementOutcome::Acknowledged => {
-                        Err(WorkFailure::Failed(cause))
-                    }
-                    ManagedInstallAcknowledgementOutcome::Indeterminate(recovery) => {
-                        Err(WorkFailure::Unsettled(RetainedInstall::Acknowledgement {
-                            recovery,
-                            continuation: None,
-                        }))
-                    }
-                }
-            }
-            outcome => Err(WorkFailure::Unsettled(RetainedInstall::Outcome(outcome))),
-        }
-    }
-
-    /// Admit the full inventory proof and its metadata transaction together.
-    async fn persist_activation(
+    /// All files of this version are in place: check them once and record it as ready.
+    async fn record_version(
         &self,
         pin: &GenerationPin,
-        id: &str,
-        source: KnownGoodActivationSource,
-        checkpoint: &PublicationCheckpoint,
-    ) -> Result<(), KnownGoodActivationRejected> {
+        receipt: KnownGoodInstallReceipt,
+    ) -> Result<(), InstallError> {
         let storage = self.inner.storage.clone();
         let inventories = self.inner.inventories.clone();
         let pin = pin.clone();
-        let install_id = id.to_owned();
-        let checkpoint = checkpoint.clone();
         let admission = self
             .work
-            .admit(PhysicalWorkRequest::foreground(
-                PhysicalIoClass::Read,
-                0,
-            ))
+            .admit(INSPECTION)
             .await
-            .map_err(|error| {
-                tracing::warn!(stage = "activation_admission", cause = ?error, "Installation activation rejected.");
-                KnownGoodActivationRejected
-            })?;
-        admission.run_parallel(move |_, workers| {
-            let activated = ActivatedVersion::from_source(&source);
-            if activated.version_id != checkpoint.version_id
-                || Some(&activated.contract_id) != checkpoint.contract_id.as_ref()
-            {
-                tracing::warn!(stage = "contract", "Installation activation rejected.");
-                return Err(InstallError::SettlementRequired);
-            }
-            let library_id = pin.library_id().to_string();
-            let encoded = serde_json::to_string(&activated).map_err(|_| {
-                tracing::warn!(stage = "inventory_encoding", "Installation activation rejected.");
-                InstallError::Storage
-            })?;
-            let mut receipt = activated.verify(pin, &workers).inspect_err(|error| {
-                tracing::warn!(stage = "inventory", ?error, "Installation activation rejected.");
-            })?;
-            let checkpoint_json = serde_json::to_string(&checkpoint).map_err(|_| {
-                tracing::warn!(stage = "checkpoint_encoding", "Installation activation rejected.");
-                InstallError::Storage
-            })?;
-            storage.transaction(|db| {
-                let write_one = |stage: &'static str, result: rusqlite::Result<usize>| match result {
-                    Ok(1) => Ok(()),
-                    Ok(changed) => {
-                        tracing::warn!(stage, changed, "Installation activation was not persisted.");
-                        Err(InstallError::Storage)
-                    }
-                    Err(error) => {
-                        tracing::warn!(stage, sqlite_code = ?error.sqlite_error_code(), "Installation activation rejected.");
-                        Err(InstallError::Storage)
-                    }
-                };
-                write_one("activation_write", db.execute(
-                    "INSERT INTO installed_versions(library_id,version_id,contract_id,inventory_json,install_id,state)
-                     VALUES(?1,?2,?3,?4,?5,'activating')
-                     ON CONFLICT(library_id,version_id) DO UPDATE SET
-                         contract_id=excluded.contract_id, inventory_json=excluded.inventory_json,
-                         install_id=excluded.install_id, state='activating'",
-                    params![library_id, checkpoint.version_id, checkpoint.contract_id, encoded, install_id],
-                ))?;
-                write_one("checkpoint_write", db.execute(
-                    "UPDATE install_queue SET checkpoint_json=?1 WHERE id=?2",
-                    params![checkpoint_json, install_id],
-                ))
-            }).inspect_err(|error| {
-                tracing::warn!(stage = "metadata_transaction", ?error, "Installation activation rejected.");
-            })?;
-            // Only a ready row with these exact bytes can reuse the proof after acknowledgement.
-            inventories.insert(&inventory_digest(&encoded), encoded.len() as u64, &mut receipt);
-            Ok::<_, InstallError>(())
-        }).await.map_err(|_| {
-            tracing::warn!(stage = "activation_task", "Installation activation interrupted.");
-            KnownGoodActivationRejected
-        })?.map_err(|_| KnownGoodActivationRejected)
-    }
-
-    async fn settle_receipt(
-        &self,
-        id: &str,
-        pin: &GenerationPin,
-        operation: axial_minecraft::managed_path::ManagedLibraryOperation,
-        receipt: axial_minecraft::KnownGoodInstallReceipt,
-    ) -> Result<(), WorkFailure> {
-        let version_id = receipt.version_id().to_owned();
-        match artifacts::verify_install_receipt(operation, receipt).await {
-            Ok((verified, evidence)) => {
-                let checkpoint = PublicationCheckpoint {
-                    kind: CheckpointKind::Final,
-                    version_id,
-                    evidence_id: evidence,
-                    contract_id: Some(verified.activation_contract_id().as_str().to_owned()),
-                };
-                let ack = verified
-                    .activate_with(|source| self.persist_activation(pin, id, source, &checkpoint))
-                    .await
-                    .map_err(|_| InstallError::Storage)?;
-                match ack.acknowledge().await {
-                    ManagedInstallAcknowledgementOutcome::Acknowledged => {
-                        self.mark_ready(pin, id, &checkpoint)
-                    }
-                    ManagedInstallAcknowledgementOutcome::Indeterminate(recovery) => {
-                        Err(WorkFailure::Unsettled(RetainedInstall::Acknowledgement {
-                            recovery,
-                            continuation: None,
-                        }))
-                    }
-                }
-            }
-            Err(outcome) => Err(WorkFailure::Unsettled(RetainedInstall::Outcome(outcome))),
-        }
-    }
-
-    async fn settle_loader(
-        &self,
-        id: &str,
-        pin: &GenerationPin,
-        operation: axial_minecraft::managed_path::ManagedLibraryOperation,
-        version_id: &str,
-        outcome: LoaderInstallPublicationOutcome,
-    ) -> Result<(), WorkFailure> {
-        match outcome {
-            LoaderInstallPublicationOutcome::ChildCommitted(receipt) => {
-                self.settle_receipt(id, pin, operation, receipt).await
-            }
-            LoaderInstallPublicationOutcome::BaseCommitted(commit) => {
-                let base_version = commit.base_version_id().to_owned();
-                let (verified, evidence) =
-                    match artifacts::verify_loader_base(operation.clone(), commit).await {
-                        Ok(verified) => verified,
-                        Err(outcome) => {
-                            return Err(WorkFailure::Unsettled(RetainedInstall::Outcome(outcome)));
-                        }
-                    };
-                let checkpoint = PublicationCheckpoint {
-                    kind: CheckpointKind::Base,
-                    version_id: base_version,
-                    evidence_id: evidence,
-                    contract_id: Some(verified.activation_contract_id().as_str().to_owned()),
-                };
-                let (continuation, ack) = verified
-                    .activate_with(|source| self.persist_activation(pin, id, source, &checkpoint))
-                    .await
-                    .map_err(base_activation_error)?;
-                match ack.acknowledge().await {
-                    ManagedInstallAcknowledgementOutcome::Acknowledged => {
-                        self.mark_ready(pin, id, &checkpoint)?;
-                    }
-                    ManagedInstallAcknowledgementOutcome::Indeterminate(recovery) => {
-                        return Err(WorkFailure::Unsettled(RetainedInstall::Acknowledgement {
-                            recovery,
-                            continuation: Some(continuation),
-                        }));
-                    }
-                }
-                let queue = self.clone();
-                let progress_id = id.to_owned();
-                match super::processors::continue_loader_install(
-                    &operation,
-                    continuation,
-                    move |event| queue.progress(&progress_id, event),
-                )
-                .await
-                {
-                    Ok(receipt) => self.settle_receipt(id, pin, operation, receipt).await,
-                    Err(LoaderInstallError::PublicationIndeterminate(recovery)) => Err(
-                        WorkFailure::Unsettled(RetainedInstall::LoaderPublication(recovery)),
-                    ),
-                    Err(error) => {
-                        log_loader_failure(&error);
-                        self.classify_failure(id, &operation, version_id, error)
-                            .await
-                    }
-                }
-            }
-        }
-    }
-
-    fn mark_ready(
-        &self,
-        pin: &GenerationPin,
-        id: &str,
-        checkpoint: &PublicationCheckpoint,
-    ) -> Result<(), WorkFailure> {
-        self.inner.storage.transaction(|db| {
-            let count = db.execute("UPDATE installed_versions SET state='ready' WHERE library_id=?1 AND version_id=?2 AND install_id=?3 AND contract_id=?4", params![pin.library_id().to_string(), checkpoint.version_id, id, checkpoint.contract_id])?;
-            if count != 1 { return Err(InstallError::Storage); }
-            Ok::<_, InstallError>(())
-        }).map_err(WorkFailure::from)
+            .map_err(|_| InstallError::AtCapacity)?;
+        admission
+            .run_parallel(move |_, workers| {
+                let version = ActivatedVersion::from_receipt(&receipt);
+                let library_id = pin.library_id().to_string();
+                let version_id = version.version_id.clone();
+                let encoded =
+                    serde_json::to_string(&version).map_err(|_| InstallError::Storage)?;
+                let mut receipt = version.verify(pin, &workers)?;
+                storage.transaction(|db| {
+                    db.execute(
+                        "INSERT OR REPLACE INTO installed_versions(library_id,version_id,inventory_json)
+                         VALUES(?1,?2,?3)",
+                        params![library_id, version_id, encoded],
+                    )?;
+                    Ok::<_, InstallError>(())
+                })?;
+                inventories.insert(
+                    &inventory_digest(&encoded),
+                    encoded.len() as u64,
+                    &mut receipt,
+                );
+                Ok(())
+            })
+            .await
+            .unwrap_or(Err(InstallError::Failed))
+            .inspect_err(|error| {
+                tracing::warn!(?error, "The installed version could not be recorded.");
+            })
     }
 
     fn progress(&self, id: &str, mut event: DownloadProgress) {
@@ -3459,35 +2321,26 @@ impl InstallQueue {
         publish(&self.inner, &mut state);
     }
 
-    fn complete(&self, id: &str, outcome: InstallOutcome, error: Option<InstallError>) -> bool {
-        self.complete_with(id, outcome, error, None)
-    }
-
-    fn complete_with(
+    fn complete(
         &self,
         id: &str,
         outcome: InstallOutcome,
         error: Option<InstallError>,
         detail: Option<String>,
-    ) -> bool {
+    ) {
         let mut state = self.inner.state.lock().expect("install queue lock");
         let Some(entry) = state.entries.get_mut(id) else {
-            return false;
+            return;
         };
         if entry.status.phase.is_finished() {
-            return true;
+            return;
         }
-        let mut status = entry.status.clone();
-        status.finish(outcome, error, detail.clone());
-        if persist_status(&self.inner.storage, id, &entry.request, &status).is_err() {
-            entry.status.phase = Phase::SettlementRequired;
-            publish(&self.inner, &mut state);
-            return false;
+        entry.status.finish(outcome, error, detail.clone());
+        if persist_status(&self.inner.storage, id, &entry.request, &entry.status).is_err() {
+            // The next start finds the work unfinished and looks at it again.
+            tracing::warn!("The end of an installation could not be stored.");
         }
-        entry.status = status;
         entry.pin = None;
-        entry.recovery_lease = None;
-        entry.retained = None;
         entry.setup = None;
         let item = entry.item.clone();
         let failure = error
@@ -3514,49 +2367,17 @@ impl InstallQueue {
                 });
             }
         }
-        true
     }
 
-    fn retain_work(&self, id: &str, lease: ExclusionLease, retained: RetainedInstall) {
-        if let Some(entry) = self
-            .inner
-            .state
-            .lock()
-            .expect("install queue lock")
-            .entries
-            .get_mut(id)
-        {
-            entry.recovery_lease = Some(lease);
-        }
-        self.retain_unsettled(id, retained);
-    }
-
-    fn retain_unsettled(&self, id: &str, retained: RetainedInstall) {
-        let retained_kind = match &retained {
-            RetainedInstall::Retry => "retry",
-            RetainedInstall::Content(_) => "content",
-            RetainedInstall::Publication(_) => "publication",
-            RetainedInstall::LoaderPublication(_) => "loader_publication",
-            RetainedInstall::Acknowledgement { .. } => "acknowledgement",
-            RetainedInstall::Outcome(outcome) => match outcome {
-                ManagedInstallDurableOutcome::NoEffect => "durable_no_effect",
-                ManagedInstallDurableOutcome::Mismatch => "durable_mismatch",
-                ManagedInstallDurableOutcome::Committed(_) => "durable_committed",
-                ManagedInstallDurableOutcome::RolledBack { .. } => "durable_rolled_back",
-                ManagedInstallDurableOutcome::Indeterminate(_) => "durable_indeterminate",
-            },
-        };
-        tracing::warn!(
-            retained_kind,
-            "Installation remains retained for settlement."
-        );
+    /// The content journal still has to finish or undo this change.
+    fn require_settlement(&self, id: &str) {
+        tracing::warn!("A content change still has to be settled.");
         let mut state = self.inner.state.lock().expect("install queue lock");
         let mut setup_changed = false;
         if let Some(entry) = state.entries.get_mut(id) {
             setup_changed = entry.setup.is_some() && !entry.status.phase.is_settlement();
             entry.status.phase = Phase::SettlementRequired;
             entry.status.bump();
-            entry.retained = Some(retained);
             let _ = persist_status(&self.inner.storage, id, &entry.request, &entry.status);
         }
         if setup_changed {
@@ -3574,13 +2395,7 @@ fn preserved_content_instance(state: &State) -> Result<Option<InstanceId>, Insta
         .entries
         .get(active)
         .ok_or(InstallError::SettlementRequired)?;
-    if !entry.status.phase.is_settlement()
-        || !matches!(entry.retained, None | Some(RetainedInstall::Content(None)))
-        || state.entries.iter().any(|(id, entry)| {
-            entry.recovery_running
-                || (id != active && (entry.retained.is_some() || entry.recovery_lease.is_some()))
-        })
-    {
+    if !entry.status.phase.is_settlement() {
         return Err(InstallError::SettlementRequired);
     }
     match &entry.request {
@@ -3594,22 +2409,10 @@ fn preserved_content_instance(state: &State) -> Result<Option<InstanceId>, Insta
 
 enum WorkFailure {
     Failed(InstallError),
-    /// A settled refusal with a player-readable detail.
+    /// A refusal with a player-readable detail.
     Explained(InstallError, String),
-    Unsettled(RetainedInstall),
-}
-
-#[derive(Debug)]
-struct DownloadFailureDiagnostic {
-    category: &'static str,
-    file_failure_class: Option<axial_minecraft::download::DownloadFileFailureClass>,
-    io_kind: Option<std::io::ErrorKind>,
-    raw_os_error: Option<i32>,
-    http_status: Option<u16>,
-    is_timeout: Option<bool>,
-    is_connect: Option<bool>,
-    is_decode: Option<bool>,
-    runtime_source_kind: Option<&'static str>,
+    /// The content journal still has to finish or undo the change.
+    Unsettled,
 }
 
 fn observer_finished(result: Result<(), tokio::task::JoinError>) {
@@ -3622,158 +2425,80 @@ fn observer_finished(result: Result<(), tokio::task::JoinError>) {
     }
 }
 
-fn log_loader_failure(error: &LoaderInstallError) {
-    match error {
-        LoaderInstallError::Active(failure) => {
-            let source = failure.source();
-            let (io_kind, raw_os_error) = match source {
-                axial_minecraft::loaders::LoaderError::Io(error) => {
-                    (Some(error.kind()), error.raw_os_error())
-                }
-                _ => (None, None),
-            };
-            tracing::warn!(category = failure.kind().as_str(),
-                provider_kind = ?source.provider_failure_kind(),
-                http_status = source.provider_status(), ?io_kind, raw_os_error,
-                "Loader installer failed; classifying publication state.");
-        }
-        LoaderInstallError::BaseInstallFailed(failure) => {
-            let diagnostic = download_failure_diagnostic(failure.error());
-            tracing::warn!(
-                ?diagnostic,
-                "Loader base installation failed; classifying publication state."
-            );
-        }
-        LoaderInstallError::ArtifactDownloadFailed(failure) => {
-            let recent_facts = failure
-                .facts()
-                .iter()
-                .rev()
-                .take(8)
-                .map(|fact| {
-                    let http_status = fact.fields.iter().find_map(|(key, value)| {
-                        (key == "status")
-                            .then(|| value.parse::<u16>().ok())
-                            .flatten()
-                    });
-                    (fact.kind, fact.target.as_str(), http_status)
-                })
-                .collect::<Vec<_>>();
-            tracing::warn!(
-                category = "artifact_download",
-                ?recent_facts,
-                "Loader installer failed; classifying publication state."
-            );
-        }
-        LoaderInstallError::PublicationIndeterminate(_) => {
-            tracing::warn!(
-                category = "publication_indeterminate",
-                "Loader publication remains retained."
-            );
-        }
+fn log_loader_failure(install_id: &str, error: &LoaderError) {
+    if let LoaderError::BaseInstallFailed { error, .. } = error {
+        return log_download_failure(install_id, error);
     }
+    let (io_kind, raw_os_error) = match error {
+        LoaderError::Io(error) => (Some(error.kind()), error.raw_os_error()),
+        _ => (None, None),
+    };
+    let facts = match error {
+        LoaderError::ArtifactDownloadFailed { facts } => facts.as_slice(),
+        _ => &[],
+    };
+    let recent_facts: Vec<_> = facts
+        .iter()
+        .rev()
+        .take(8)
+        .map(|fact| {
+            let status = fact.fields.iter().find(|(key, _)| key == "status");
+            (
+                fact.kind,
+                fact.target.as_str(),
+                status.map(|(_, value)| value),
+            )
+        })
+        .collect();
+    tracing::warn!(
+        install_id,
+        category = error.category(),
+        ?recent_facts,
+        provider_kind = ?error.provider_failure_kind(),
+        http_status = error.provider_status(),
+        ?io_kind,
+        raw_os_error,
+        "Loader installer failed."
+    );
 }
 
-fn download_failure_diagnostic(error: &DownloadError) -> DownloadFailureDiagnostic {
-    let mut diagnostic = DownloadFailureDiagnostic {
-        category: match error {
-            DownloadError::FileOperation(_) => "file_operation",
-            DownloadError::ResolveManifest(_) => "resolve_manifest",
-            DownloadError::Request(_) => "request",
-            DownloadError::ParseVersion(_) => "parse_version",
-            DownloadError::PrepareRuntime(_) => "prepare_runtime",
-            DownloadError::RuntimeSource(_) => "runtime_source",
-            DownloadError::RuntimeUnavailableForPlatform { .. } => "runtime_unavailable",
-            DownloadError::Integrity(_) => "integrity",
-            DownloadError::PublicationIndeterminate(_) => "publication_indeterminate",
-            DownloadError::LibraryPlan(_) => "library_plan",
-            DownloadError::Cancelled => "cancelled",
-        },
-        file_failure_class: error.file_failure_class(),
-        io_kind: None,
-        raw_os_error: None,
-        http_status: None,
-        is_timeout: None,
-        is_connect: None,
-        is_decode: None,
-        runtime_source_kind: None,
+fn log_download_failure(install_id: &str, error: &DownloadError) {
+    let category = match error {
+        DownloadError::FileOperation(_) => "file_operation",
+        DownloadError::ResolveManifest(_) => "resolve_manifest",
+        DownloadError::Request(_) => "request",
+        DownloadError::ParseVersion(_) => "parse_version",
+        DownloadError::PrepareRuntime(_) => "prepare_runtime",
+        DownloadError::RuntimeSource(_) => "runtime_source",
+        DownloadError::RuntimeUnavailableForPlatform { .. } => "runtime_unavailable",
+        DownloadError::Integrity(_) => "integrity",
+        DownloadError::LibraryPlan(_) => "library_plan",
+        DownloadError::Cancelled => "cancelled",
     };
-    match error {
-        DownloadError::FileOperation(error) => {
-            diagnostic.io_kind = Some(error.kind());
-            diagnostic.raw_os_error = error.raw_os_error();
-        }
-        DownloadError::Request(error) => {
-            diagnostic.http_status = error.status().map(|status| status.as_u16());
-            diagnostic.is_timeout = Some(error.is_timeout());
-            diagnostic.is_connect = Some(error.is_connect());
-            diagnostic.is_decode = Some(error.is_decode());
-        }
-        DownloadError::RuntimeSource(error) => {
-            diagnostic.runtime_source_kind = Some(error.kind().as_str());
-        }
-        _ => {}
-    }
-    diagnostic
+    let (file, request, runtime) = match error {
+        DownloadError::FileOperation(error) => (Some(error), None, None),
+        DownloadError::Request(error) => (None, Some(error), None),
+        DownloadError::RuntimeSource(error) => (None, None, Some(error.kind().as_str())),
+        _ => (None, None, None),
+    };
+    tracing::warn!(
+        install_id,
+        category,
+        file_failure_class = ?error.file_failure_class(),
+        io_kind = ?file.map(std::io::Error::kind),
+        raw_os_error = file.and_then(std::io::Error::raw_os_error),
+        http_status = request.and_then(|error| error.status()).map(|status| status.as_u16()),
+        is_timeout = request.map(|error| error.is_timeout()),
+        is_connect = request.map(|error| error.is_connect()),
+        is_decode = request.map(|error| error.is_decode()),
+        runtime_source_kind = runtime,
+        "Minecraft installer failed."
+    );
 }
 
 impl From<InstallError> for WorkFailure {
     fn from(error: InstallError) -> Self {
-        tracing::warn!(?error, "Installation settlement requires retry.");
-        Self::Unsettled(RetainedInstall::Retry)
-    }
-}
-
-fn base_activation_error(
-    error: axial_minecraft::loaders::LoaderInstallBaseActivationError,
-) -> InstallError {
-    let stage = match error {
-        axial_minecraft::loaders::LoaderInstallBaseActivationError::Authority(_) => "authority",
-        axial_minecraft::loaders::LoaderInstallBaseActivationError::Activation(_) => "activation",
-    };
-    tracing::warn!(stage, "Loader base activation rejected.");
-    InstallError::Storage
-}
-
-enum RecoveryAction {
-    Complete,
-    Requeue,
-    Continue(LoaderInstallBaseContinuation),
-}
-
-impl PublicationCheckpoint {
-    fn verify(
-        &self,
-        operation: &axial_minecraft::managed_path::ManagedLibraryOperation,
-        item: &InstallItem,
-    ) -> Result<(), InstallError> {
-        let evidence =
-            axial_minecraft::ManagedInstallPublicationEvidenceId::parse(&self.evidence_id)
-                .map_err(|_| InstallError::SettlementRequired)?;
-        let is_target = self.version_id == item.version_id;
-        let is_base = item
-            .loader
-            .as_ref()
-            .is_some_and(|loader| loader.minecraft_version == self.version_id);
-        if !evidence.matches_version_id(&self.version_id)
-            || !axial_minecraft::verify_managed_install_publication_evidence_root(
-                operation, &evidence,
-            )
-            || !match self.kind {
-                CheckpointKind::Final => is_target,
-                CheckpointKind::Base => is_base,
-                CheckpointKind::RolledBack => is_target || is_base,
-            }
-            || match self.kind {
-                CheckpointKind::RolledBack => self.contract_id.is_some(),
-                _ => self.contract_id.as_deref().is_none_or(|contract| {
-                    axial_minecraft::ManagedInstallActivationContractId::parse(contract).is_err()
-                }),
-            }
-        {
-            return Err(InstallError::SettlementRequired);
-        }
-        Ok(())
+        Self::Failed(error)
     }
 }
 
@@ -4059,8 +2784,6 @@ fn project(state: &State) -> InstallQueueStateResponse {
             summary: progress.label.clone(),
             install_item: entry.item.clone(),
             progress,
-            retry_action: (!state.closed && retained_retry_eligible(entry))
-                .then(|| InstallActionViewModel::enabled("retry", "Retry settlement")),
         })
     });
     let total = state.queued.len();
@@ -4271,90 +2994,6 @@ pub(crate) mod tests {
         assert_eq!(failure.detail.as_deref(), Some(detail));
         assert!(!failure.retry_action.enabled);
         assert!(!failure.summary.contains("connection"));
-    }
-
-    #[test]
-    fn download_failure_diagnostics_exclude_native_text() {
-        use axial_minecraft::download::DownloadFileFailureClass;
-        use axial_minecraft::runtime::{RuntimeId, RuntimeSourceFailure, RuntimeSourceFailureKind};
-
-        let private = "https://private.invalid/path?token=secret /private/local/file";
-        for (error, category) in [
-            (
-                DownloadError::ResolveManifest(private.into()),
-                "resolve_manifest",
-            ),
-            (
-                DownloadError::PrepareRuntime(private.into()),
-                "prepare_runtime",
-            ),
-            (DownloadError::Integrity(private.into()), "integrity"),
-            (
-                DownloadError::FileOperation(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    private,
-                )),
-                "file_operation",
-            ),
-        ] {
-            let diagnostic = download_failure_diagnostic(&error);
-            assert_eq!(diagnostic.category, category);
-            assert!(!format!("{diagnostic:?}").contains("private"));
-            assert!(diagnostic.http_status.is_none());
-        }
-        let io = std::io::Error::from_raw_os_error(13);
-        let kind = io.kind();
-        let diagnostic = download_failure_diagnostic(&DownloadError::FileOperation(io));
-        assert_eq!(diagnostic.raw_os_error, Some(13));
-        assert_eq!(diagnostic.io_kind, Some(kind));
-        let diagnostic = download_failure_diagnostic(&DownloadError::FileOperation(
-            std::io::Error::from(std::io::ErrorKind::PermissionDenied),
-        ));
-        assert_eq!(
-            diagnostic.file_failure_class,
-            Some(DownloadFileFailureClass::PermissionDenied)
-        );
-        let diagnostic =
-            download_failure_diagnostic(&DownloadError::RuntimeSource(RuntimeSourceFailure::new(
-                RuntimeId("private-component".into()),
-                RuntimeSourceFailureKind::PolicyRejected,
-                private,
-            )));
-        assert_eq!(diagnostic.category, "runtime_source");
-        assert_eq!(diagnostic.runtime_source_kind, Some("policy_rejected"));
-        assert!(!format!("{diagnostic:?}").contains("private"));
-    }
-
-    #[tokio::test]
-    async fn download_failure_diagnostics_keep_status_without_request_url() {
-        use crate::testing::{Reply, Server};
-
-        let server = Server::start(vec![Reply::status(503, Vec::new())]);
-        let origin = server.url("");
-        let address = origin.strip_prefix("http://").unwrap();
-        let error = reqwest::Client::builder()
-            .no_proxy()
-            .build()
-            .unwrap()
-            .get(format!("http://{address}/private-path?token=secret"))
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap_err();
-        let served = server.finish();
-        assert!(served.delivered);
-        let diagnostic = download_failure_diagnostic(&DownloadError::Request(error));
-        assert_eq!(diagnostic.category, "request");
-        assert_eq!(diagnostic.http_status, Some(503));
-        assert_eq!(diagnostic.is_timeout, Some(false));
-        assert_eq!(diagnostic.is_connect, Some(false));
-        assert_eq!(diagnostic.is_decode, Some(false));
-        assert!(diagnostic.io_kind.is_none());
-        let encoded = format!("{diagnostic:?}");
-        for private in ["private-path", "secret", "http://", &address.to_string()] {
-            assert!(!encoded.contains(private));
-        }
     }
 
     fn open_queue(
@@ -4753,12 +3392,6 @@ pub(crate) mod tests {
             let library_id = pin.library_id().to_string();
             let operation = pin.managed_library().unwrap();
             operation.prepare_layout().unwrap();
-            // Failure classification owns this coordination lane even when no install was published.
-            assert!(matches!(
-                axial_minecraft::classify_managed_install_publication(operation.clone(), VERSION)
-                    .await,
-                ManagedInstallDurableOutcome::NoEffect
-            ));
             drop(operation);
             drop(pin);
             std::fs::write(
@@ -5319,7 +3952,7 @@ pub(crate) mod tests {
                 assert!(view.failures.iter().all(|f| f.install_item != item));
             }
             let error = (outcome == InstallOutcome::Failed).then_some(InstallError::Failed);
-            assert!(queue.complete(&id, outcome, error));
+            queue.complete(&id, outcome, error, None);
         };
         let labels = |queue: &InstallQueue| {
             queue
@@ -5408,7 +4041,12 @@ pub(crate) mod tests {
                 assert_eq!(active.install_item, item);
                 id
             };
-            assert!(queue.complete(&id, InstallOutcome::Failed, Some(InstallError::Failed)));
+            queue.complete(
+                &id,
+                InstallOutcome::Failed,
+                Some(InstallError::Failed),
+                None,
+            );
             let failure = queue.snapshot().failures.remove(0);
             assert_eq!(failure.label, expected);
             assert_eq!(failure.install_item, item);
@@ -5499,14 +4137,9 @@ pub(crate) mod tests {
             state.active = Some(id.clone());
         }
         let operation = pin.managed_library().unwrap();
-        let receipt = publish(operation.clone()).await.unwrap();
-        assert!(
-            queue
-                .settle_receipt(&id, &pin, operation, receipt)
-                .await
-                .is_ok()
-        );
-        assert!(queue.complete(&id, InstallOutcome::Succeeded, None));
+        let receipt = publish(operation).await.unwrap();
+        queue.record_version(&pin, receipt).await.unwrap();
+        queue.complete(&id, InstallOutcome::Succeeded, None, None);
         let ready = queue.ready_version(&pin, version).await.unwrap();
         assert_eq!(ready.version().id, version);
         crate::install::artifacts::tests::admitted(|workers| ready.revalidate(workers)).unwrap();
@@ -5575,7 +4208,7 @@ pub(crate) mod tests {
         let (completed, completion) = tokio::sync::oneshot::channel();
         let task = owner
             .try_spawn((pin, lease), move |_| async move {
-                assert!(worker_queue.complete(&worker_id, InstallOutcome::Cancelled, None));
+                worker_queue.complete(&worker_id, InstallOutcome::Cancelled, None, None);
                 completed.send(()).unwrap();
                 worker_release.acquire_owned().await.unwrap().forget();
             })
@@ -5632,11 +4265,6 @@ pub(crate) mod tests {
             loader.loader.as_ref().unwrap().component_id,
             LoaderComponentId::Fabric
         );
-        storage.transaction(|db| {
-            db.execute("UPDATE installed_versions SET state='activating' WHERE library_id=?1 AND version_id='1.21.4'", [pin.library_id().to_string()])?;
-            Ok::<_, StorageError>(())
-        }).unwrap();
-
         let other_root =
             tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         let other_library = match LibraryLifecycle::open(other_root.path()) {
@@ -5655,7 +4283,7 @@ pub(crate) mod tests {
         let other_pin = other_library.admit().unwrap();
         assert_eq!(
             queue.ready_version_ids(&pin).unwrap(),
-            BTreeSet::from([loader_id.clone()])
+            BTreeSet::from(["1.21.4".into(), loader_id.clone()])
         );
         assert_eq!(
             queue.ready_version_ids(&other_pin).unwrap(),
@@ -5670,7 +4298,7 @@ pub(crate) mod tests {
         .unwrap();
         assert_eq!(
             queue.ready_version_ids(&pin).unwrap(),
-            BTreeSet::from([loader_id.clone()])
+            BTreeSet::from(["1.21.4".into(), loader_id.clone()])
         );
         assert!(matches!(
             queue.ready_version(&pin, &loader_id).await,
@@ -5678,285 +4306,6 @@ pub(crate) mod tests {
         ));
         queue.shutdown_queued().unwrap();
         other_queue.shutdown_queued().unwrap();
-        owner
-            .shutdown(std::time::Duration::from_secs(1))
-            .await
-            .unwrap();
-    }
-
-    #[tokio::test]
-    async fn retained_retry_reuses_exact_native_intent_without_provider_admission() {
-        for loader in [false, true] {
-            for exact in [false, true] {
-                let (_root, storage, _library, _exclusions, owner, queue) = fixture();
-                let (request, item) = retained_request_fixture(loader);
-                let id = retain_fixture(&queue, request.clone(), item);
-                let original = queue.status(&id).unwrap();
-                let active = serde_json::to_value(queue.snapshot()).unwrap();
-                assert_eq!(active["active"]["retry_action"]["action"], "retry");
-                assert_eq!(active["active"]["retry_action"]["enabled"], true);
-                queue.inner.state.lock().unwrap().entries[&id]
-                    .cancel
-                    .cancel();
-                let response = tokio::time::timeout(std::time::Duration::from_secs(3), async {
-                    if exact {
-                        queue.retry_retained(&id, &request).await
-                    } else {
-                        queue.retry(request.clone()).await
-                    }
-                })
-                .await
-                .unwrap()
-                .unwrap();
-                let started = response.started_install.unwrap();
-                assert_eq!(started.install_id, id);
-                assert_eq!(started.operation_id, original.operation_id);
-                let mut changes = queue.inner.latest.subscribe();
-                tokio::time::timeout(std::time::Duration::from_secs(3), async {
-                    while !queue.status(&id).unwrap().done {
-                        changes.changed().await.unwrap();
-                    }
-                })
-                .await
-                .unwrap();
-                assert_eq!(
-                    queue.status(&id).unwrap().outcome,
-                    Some(InstallOutcome::Cancelled)
-                );
-                let count: usize = storage
-                    .read(|db| {
-                        db.query_row("SELECT COUNT(*) FROM install_queue", [], |row| row.get(0))
-                            .map_err(InstallError::from)
-                    })
-                    .unwrap();
-                assert_eq!(count, 1);
-                assert!(queue.snapshot().active.is_none());
-                owner
-                    .shutdown(std::time::Duration::from_secs(1))
-                    .await
-                    .unwrap();
-            }
-        }
-    }
-
-    fn retained_request_fixture(loader: bool) -> (InstallQueueRequest, InstallItem) {
-        if loader {
-            let component = LoaderComponentId::Quilt;
-            let build_id = axial_minecraft::loaders::build_id_for(component, "1.20.1", "0.30.1");
-            (
-                InstallQueueRequest::Loader {
-                    component_id: component,
-                    build_id: build_id.clone(),
-                },
-                InstallItem {
-                    version_id: axial_minecraft::loaders::installed_version_id_for(
-                        component, "1.20.1", "0.30.1",
-                    )
-                    .unwrap(),
-                    loader: Some(InstallLoaderItem {
-                        component_id: component,
-                        build_id,
-                        minecraft_version: "1.20.1".into(),
-                        loader_version: "0.30.1".into(),
-                    }),
-                    content: None,
-                },
-            )
-        } else {
-            (
-                InstallQueueRequest::Vanilla {
-                    version_id: "retained-native-fixture".into(),
-                },
-                InstallItem {
-                    version_id: "retained-native-fixture".into(),
-                    loader: None,
-                    content: None,
-                },
-            )
-        }
-    }
-
-    fn retain_fixture(
-        queue: &InstallQueue,
-        request: InstallQueueRequest,
-        item: InstallItem,
-    ) -> String {
-        let pin = queue.inner.library.admit().unwrap();
-        let lease = queue
-            .inner
-            .exclusions
-            .try_acquire(
-                std::iter::empty::<String>(),
-                [library_artifact(&pin.library_id().to_string())],
-            )
-            .unwrap();
-        let mut state = queue.inner.state.lock().unwrap();
-        assert!(state.active.is_none());
-        let id = queue
-            .admit_locked(&mut state, request, item, pin, None, false)
-            .unwrap();
-        assert_eq!(state.queued.pop_front().as_deref(), Some(id.as_str()));
-        state.active = Some(id.clone());
-        let entry = state.entries.get_mut(&id).unwrap();
-        entry.status.phase = Phase::SettlementRequired;
-        entry.retained = Some(RetainedInstall::Retry);
-        entry.recovery_lease = Some(lease);
-        persist_status(&queue.inner.storage, &id, &entry.request, &entry.status).unwrap();
-        publish(&queue.inner, &mut state);
-        id
-    }
-
-    #[tokio::test]
-    async fn retained_retry_refuses_stale_identity_and_preserves_unknown_effects() {
-        let (_root, storage, library, exclusions, owner, queue) = fixture();
-        let (request, item) = retained_request_fixture(true);
-        let old = retain_fixture(&queue, request.clone(), item.clone());
-        queue.inner.state.lock().unwrap().entries[&old]
-            .cancel
-            .cancel();
-        queue.retry_retained(&old, &request).await.unwrap();
-        let mut changes = queue.inner.latest.subscribe();
-        tokio::time::timeout(std::time::Duration::from_secs(3), async {
-            while !queue.status(&old).unwrap().done {
-                changes.changed().await.unwrap();
-            }
-        })
-        .await
-        .unwrap();
-        let current = retain_fixture(&queue, request.clone(), item);
-        queue
-            .inner
-            .state
-            .lock()
-            .unwrap()
-            .entries
-            .get_mut(&current)
-            .unwrap()
-            .retained = Some(RetainedInstall::Outcome(
-            ManagedInstallDurableOutcome::permanently_indeterminate_fixture_for_test(),
-        ));
-        let original = queue.status(&current).unwrap();
-        assert_eq!(
-            queue.retry_retained(&old, &request).await,
-            Err(InstallError::Busy)
-        );
-        assert_eq!(
-            queue.retry_retained("missing", &request).await,
-            Err(InstallError::NotFound)
-        );
-        assert_eq!(
-            queue
-                .retry_retained(
-                    &current,
-                    &InstallQueueRequest::Vanilla {
-                        version_id: "other".into()
-                    }
-                )
-                .await,
-            Err(InstallError::InvalidRequest)
-        );
-        assert!(
-            queue
-                .recover_interrupted_with(
-                    &old,
-                    |_, _, _| async { panic!("stale target must not reconstruct") },
-                    |_, _, _| async { panic!("stale target must not continue") }
-                )
-                .await
-                .is_ok()
-        );
-        assert_eq!(queue.status(&current).unwrap(), original);
-        assert_eq!(
-            queue.retry_retained(&current, &request).await,
-            Err(InstallError::SettlementRequired)
-        );
-        assert_eq!(queue.snapshot().active.as_ref().unwrap().queue_id, current);
-        assert_eq!(
-            queue.status(&current).unwrap().operation_id,
-            original.operation_id
-        );
-        assert_eq!(queue.status(&current).unwrap().outcome, None);
-        assert!(queue.snapshot().active.unwrap().retry_action.is_some());
-        let pin = library.admit().unwrap();
-        assert!(
-            exclusions
-                .try_acquire(
-                    std::iter::empty::<String>(),
-                    [library_artifact(&pin.library_id().to_string())]
-                )
-                .is_err()
-        );
-        let count: usize = storage
-            .read(|db| {
-                db.query_row("SELECT COUNT(*) FROM install_queue", [], |row| row.get(0))
-                    .map_err(InstallError::from)
-            })
-            .unwrap();
-        assert_eq!(count, 2);
-        // Remove only the synthetic obstruction; the real classifier must still
-        // establish NoEffect before this untouched fixture can be requeued.
-        queue
-            .inner
-            .state
-            .lock()
-            .unwrap()
-            .entries
-            .get_mut(&current)
-            .unwrap()
-            .retained = Some(RetainedInstall::Retry);
-        queue.close_admission();
-        queue.recover_interrupted().await.unwrap();
-        queue.shutdown_queued().unwrap();
-        owner
-            .shutdown(std::time::Duration::from_secs(1))
-            .await
-            .unwrap();
-    }
-
-    #[tokio::test]
-    async fn retained_retry_spawn_refusal_preserves_eligibility_and_authority() {
-        let (_root, _storage, library, exclusions, owner, queue) = fixture();
-        let (request, item) = retained_request_fixture(false);
-        let id = retain_fixture(&queue, request.clone(), item);
-        let gate = Arc::new(tokio::sync::Semaphore::new(0));
-        let mut tasks = Vec::new();
-        for _ in 0..4 {
-            let gate = gate.clone();
-            tasks.push(
-                owner
-                    .try_spawn((), move |_| async move {
-                        gate.acquire_owned().await.unwrap().forget();
-                    })
-                    .unwrap(),
-            );
-        }
-        assert_eq!(
-            queue.retry_retained(&id, &request).await,
-            Err(InstallError::Busy)
-        );
-        assert!(!queue.inner.state.lock().unwrap().entries[&id].recovery_running);
-        assert!(queue.snapshot().active.unwrap().retry_action.is_some());
-        let pin = library.admit().unwrap();
-        assert!(
-            exclusions
-                .try_acquire(
-                    std::iter::empty::<String>(),
-                    [library_artifact(&pin.library_id().to_string())]
-                )
-                .is_err()
-        );
-        gate.add_permits(4);
-        for task in tasks {
-            task.join().await.unwrap();
-        }
-        queue.close_admission();
-        assert_eq!(
-            queue.retry_retained(&id, &request).await,
-            Err(InstallError::Closed)
-        );
-        assert!(queue.snapshot().active.unwrap().retry_action.is_none());
-        queue.recover_interrupted().await.unwrap();
-        queue.shutdown_queued().unwrap();
         owner
             .shutdown(std::time::Duration::from_secs(1))
             .await
@@ -6333,1080 +4682,6 @@ pub(crate) mod tests {
             .unwrap();
     }
 
-    fn reconstruct_fixture(
-        version: String,
-        _expected: ManagedInstallActivationContractId,
-        _recorded: Option<axial_minecraft::RecordedVersionMetadata>,
-    ) -> impl std::future::Future<
-        Output = Result<axial_minecraft::KnownGoodReconstructionReceipt, InstallError>,
-    > {
-        async move {
-            axial_minecraft::known_good::managed_install_reconstruction_receipt_fixture_for_test(
-                &version,
-            )
-            .map_err(|_| InstallError::NotReady)
-        }
-    }
-
-    async fn recover_fixture(queue: &InstallQueue) -> Result<(), InstallError> {
-        let Some(id) = queue.inner.state.lock().unwrap().active.clone() else {
-            return Ok(());
-        };
-        queue
-            .recover_interrupted_with(&id, reconstruct_fixture, |_, _, _| async {
-                panic!("vanilla recovery must not continue a loader")
-            })
-            .await
-    }
-
-    #[derive(Clone, Copy, Debug)]
-    enum CrashPoint {
-        BeforeActivation,
-        BeforeAcknowledgement,
-        BeforeReady,
-        BeforeTerminal,
-    }
-
-    async fn publish_before_crash(
-        queue: &InstallQueue,
-        pin: &GenerationPin,
-        id: &str,
-        version: &str,
-        kind: CheckpointKind,
-        point: CrashPoint,
-    ) {
-        let operation = pin.managed_library().unwrap();
-        let receipt = axial_minecraft::download::publish_managed_install_fixture_for_test(
-            operation.clone(),
-            version,
-        )
-        .await
-        .unwrap();
-        if matches!(point, CrashPoint::BeforeActivation) {
-            return;
-        }
-        let Ok((verified, evidence)) = artifacts::verify_install_receipt(operation, receipt).await
-        else {
-            panic!("fixture must produce verified publication");
-        };
-        let checkpoint = PublicationCheckpoint {
-            kind,
-            version_id: version.to_owned(),
-            evidence_id: evidence,
-            contract_id: Some(verified.activation_contract_id().as_str().to_owned()),
-        };
-        let acknowledgement = verified
-            .activate_with(|source| queue.persist_activation(pin, id, source, &checkpoint))
-            .await
-            .unwrap();
-        if matches!(point, CrashPoint::BeforeAcknowledgement) {
-            return;
-        }
-        assert!(matches!(
-            acknowledgement.acknowledge().await,
-            ManagedInstallAcknowledgementOutcome::Acknowledged
-        ));
-        if matches!(point, CrashPoint::BeforeTerminal) {
-            assert!(queue.mark_ready(pin, id, &checkpoint).is_ok());
-        }
-    }
-
-    fn interrupt_intent(storage: &MetadataStore, id: &str) {
-        storage
-            .transaction(|db| {
-                db.execute("UPDATE install_queue SET phase='running' WHERE id=?1", [id])?;
-                Ok::<_, InstallError>(())
-            })
-            .unwrap();
-    }
-
-    #[tokio::test]
-    async fn restart_settles_each_publication_boundary_and_releases_next_queued_work() {
-        for point in [
-            CrashPoint::BeforeActivation,
-            CrashPoint::BeforeAcknowledgement,
-            CrashPoint::BeforeReady,
-            CrashPoint::BeforeTerminal,
-        ] {
-            let (_root, storage, library, exclusions, owner, queue) = fixture();
-            let pin = library.admit().unwrap();
-            let writer = exclusions
-                .try_acquire(
-                    std::iter::empty::<String>(),
-                    [library_artifact(&pin.library_id().to_string())],
-                )
-                .unwrap();
-            let version = "restart-boundary";
-            let id = queue
-                .enqueue(InstallQueueRequest::Vanilla {
-                    version_id: version.into(),
-                })
-                .await
-                .unwrap()
-                .items[0]
-                .queue_id
-                .clone();
-            let next = queue
-                .enqueue(InstallQueueRequest::Vanilla {
-                    version_id: "next-queued".into(),
-                })
-                .await
-                .unwrap()
-                .items[1]
-                .queue_id
-                .clone();
-            interrupt_intent(&storage, &id);
-            publish_before_crash(&queue, &pin, &id, version, CheckpointKind::Final, point).await;
-            queue.shutdown_queued().unwrap();
-            drop(writer);
-            let restarted = open_queue(
-                storage,
-                library,
-                exclusions.clone(),
-                owner,
-                queue.runtime_cache().clone(),
-            )
-            .unwrap();
-            // Cancellation at the untouched worker boundary makes the next
-            // queued operation observable without fetching an external provider.
-            restarted.inner.state.lock().unwrap().entries[&next]
-                .cancel
-                .cancel();
-            let mut events = restarted.inner.latest.subscribe();
-            recover_fixture(&restarted).await.unwrap();
-            tokio::time::timeout(std::time::Duration::from_secs(3), async {
-                while !restarted.status(&next).unwrap().done {
-                    events.changed().await.unwrap();
-                }
-            })
-            .await
-            .unwrap();
-            let mut owner_changes = restarted.inner.owner.subscribe();
-            tokio::time::timeout(std::time::Duration::from_secs(3), async {
-                while !restarted.inner.owner.status().is_idle() {
-                    owner_changes.changed().await.unwrap();
-                }
-            })
-            .await
-            .unwrap();
-            assert_eq!(
-                restarted.status(&id).unwrap().outcome,
-                Some(InstallOutcome::Succeeded),
-                "{point:?}"
-            );
-            assert_eq!(
-                restarted.status(&next).unwrap().outcome,
-                Some(InstallOutcome::Cancelled)
-            );
-            assert!(restarted.ready_version(&pin, version).await.is_ok());
-            assert!(!restarted.has_unsettled_effects());
-            assert!(
-                exclusions
-                    .try_acquire(
-                        std::iter::empty::<String>(),
-                        [library_artifact(&pin.library_id().to_string())]
-                    )
-                    .is_ok()
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn acknowledged_activation_supplies_recorded_metadata_before_ready() {
-        use axial_resource::{PhysicalWorkClass, process_physical_work};
-
-        if !super::super::artifacts::tests::preparation_child(
-            "install::queue::tests::acknowledged_activation_supplies_recorded_metadata_before_ready",
-        )
-        .await
-        {
-            return;
-        }
-        let (root, storage, library, exclusions, owner, queue) = fixture();
-        let pin = library.admit().unwrap();
-        let operation = pin.managed_library().unwrap();
-        let writer = exclusions
-            .try_acquire(
-                std::iter::empty::<String>(),
-                [library_artifact(&pin.library_id().to_string())],
-            )
-            .unwrap();
-        let version = "recorded-before-ready";
-        let id = queue
-            .enqueue(InstallQueueRequest::Vanilla {
-                version_id: version.into(),
-            })
-            .await
-            .unwrap()
-            .items[0]
-            .queue_id
-            .clone();
-        interrupt_intent(&storage, &id);
-        publish_before_crash(
-            &queue,
-            &pin,
-            &id,
-            version,
-            CheckpointKind::Final,
-            CrashPoint::BeforeReady,
-        )
-        .await;
-        let retained = queue.inner.inventories.len();
-        let before_ready = queue.ready_version(&pin, version).await.map(drop);
-        let original: (String, String, String) = storage
-            .read(|db| {
-                db.query_row(
-                    "SELECT q.checkpoint_json,v.inventory_json,v.state FROM install_queue q JOIN installed_versions v ON v.install_id=q.id WHERE q.id=?1",
-                    [&id],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                )
-                .map_err(InstallError::from)
-            })
-            .unwrap();
-        queue.shutdown_queued().unwrap();
-        drop(writer);
-        let restarted = open_queue(
-            storage.clone(),
-            library.clone(),
-            exclusions.clone(),
-            owner.clone(),
-            queue.runtime_cache().clone(),
-        )
-        .unwrap();
-        let classified = axial_minecraft::classify_managed_install_publication_candidates(
-            operation.clone(),
-            axial_minecraft::ManagedInstallPublicationCandidates::one(version).unwrap(),
-        )
-        .await;
-        let no_effect = matches!(classified, ManagedInstallDurableOutcome::NoEffect);
-        let work = process_physical_work();
-        let initial = work.snapshot(PhysicalWorkClass::Foreground);
-        let mut pressure_valid = true;
-        let mut refusals_preserved = true;
-        for remaining in [0, 1 << 20] {
-            let occupied = work.try_reserve_scratch(work.scratch_limit_bytes() - remaining);
-            let pressure_admitted = matches!(&occupied, Ok(Some(_)));
-            let (pressured, mut pressure_received) = tokio::sync::oneshot::channel();
-            let pressure_result = restarted
-                .recover_interrupted_with(
-                    &id,
-                    move |version, expected, recorded| {
-                        let _ = pressured.send(recorded.is_some());
-                        reconstruct_fixture(version, expected, recorded)
-                    },
-                    |_, _, _| async { panic!("vanilla recovery must not continue a loader") },
-                )
-                .await;
-            let pressure_recorded = pressure_received.try_recv();
-            let unchanged: (String, String, String) = storage
-            .read(|db| {
-                db.query_row(
-                    "SELECT q.checkpoint_json,v.inventory_json,v.state FROM install_queue q JOIN installed_versions v ON v.install_id=q.id WHERE q.id=?1",
-                    [&id],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                )
-                .map_err(InstallError::from)
-            })
-            .unwrap();
-            let retained = {
-                let state = restarted.inner.state.lock().unwrap();
-                let entry = &state.entries[&id];
-                entry.status.phase.is_settlement()
-                    && entry.pin.is_some()
-                    && entry.recovery_lease.is_some()
-                    && matches!(entry.retained, Some(RetainedInstall::Retry))
-            };
-            let excluded = exclusions
-                .try_acquire(
-                    std::iter::empty::<String>(),
-                    [library_artifact(&pin.library_id().to_string())],
-                )
-                .is_err();
-            let held = work.snapshot(PhysicalWorkClass::Foreground);
-            drop(occupied);
-            pressure_valid &= pressure_admitted
-                && held.available_scratch_bytes == remaining
-                && held.active_admissions == 0
-                && held.running_workers == 0;
-            refusals_preserved &= pressure_result == Err(InstallError::SettlementRequired)
-                && matches!(
-                    pressure_recorded,
-                    Err(tokio::sync::oneshot::error::TryRecvError::Closed)
-                )
-                && unchanged == original
-                && retained
-                && excluded;
-        }
-        let (supplied, mut received) = tokio::sync::oneshot::channel();
-        let recovered = restarted
-            .recover_interrupted_with(
-                &id,
-                move |version, expected, recorded| {
-                    let _ = supplied.send(recorded.is_some());
-                    reconstruct_fixture(version, expected, recorded)
-                },
-                |_, _, _| async { panic!("vanilla recovery must not continue a loader") },
-            )
-            .await;
-        let restored: (String, String, String) = storage
-            .read(|db| {
-                db.query_row(
-                    "SELECT q.checkpoint_json,v.inventory_json,v.state FROM install_queue q JOIN installed_versions v ON v.install_id=q.id WHERE q.id=?1",
-                    [&id],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                )
-                .map_err(InstallError::from)
-            })
-            .unwrap();
-        let ready = restarted.ready_version(&pin, version).await.is_ok();
-        restarted.close_admission();
-        queue.close_admission();
-        let shutdown = owner.shutdown(std::time::Duration::from_secs(3)).await;
-        let restarted_observers = restarted.join_observers().await;
-        let original_observers = queue.join_observers().await;
-        let restarted_settled = restarted.shutdown_queued();
-        let original_settled = queue.shutdown_queued();
-        let retry_supplied = received.try_recv().unwrap_or(false);
-        let succeeded = restarted.status(&id).unwrap().outcome == Some(InstallOutcome::Succeeded);
-        let settled = !restarted.has_unsettled_effects();
-        let readable = axial_minecraft::VersionBundleReadGuard::acquire(&operation).is_ok();
-        let released = exclusions
-            .try_acquire(
-                std::iter::empty::<String>(),
-                [library_artifact(&pin.library_id().to_string())],
-            )
-            .is_ok();
-        let runtime = queue.runtime_cache().clone();
-        drop((queue, restarted, pin, operation));
-        let runtime_settled = runtime.settle();
-        let preserved = library.try_preserve();
-        let final_state = work.snapshot(PhysicalWorkClass::Foreground);
-        assert_eq!(retained, 1);
-        assert_eq!(before_ready, Err(InstallError::NotReady));
-        let healthy = original.2 == "activating"
-            && no_effect
-            && initial.available_scratch_bytes == work.scratch_limit_bytes()
-            && initial.active_admissions == 0
-            && initial.running_workers == 0
-            && pressure_valid
-            && recovered == Ok(())
-            && retry_supplied
-            && restored == (original.0.clone(), original.1.clone(), "ready".into())
-            && ready
-            && succeeded
-            && settled
-            && readable
-            && released
-            && shutdown.is_ok()
-            && restarted_observers.is_ok()
-            && original_observers.is_ok()
-            && restarted_settled.is_ok()
-            && original_settled.is_ok()
-            && runtime_settled.is_ok()
-            && preserved.is_ok()
-            && final_state.available_scratch_bytes == work.scratch_limit_bytes()
-            && final_state.active_admissions == 0
-            && final_state.running_workers == 0;
-        let refused = refusals_preserved;
-        if !healthy || !refused {
-            eprintln!(
-                "settlement scratch fixture retained at {}",
-                root.keep().display()
-            );
-        }
-        assert!(
-            healthy,
-            "recorded recovery must restore readiness and settle every owner"
-        );
-        assert!(
-            refused,
-            "ACK-before-Ready must retain recovery before decoding unadmitted input"
-        );
-    }
-
-    #[tokio::test]
-    async fn missing_committed_metadata_refuses_reconstruction_without_releasing_evidence() {
-        let (root, storage, library, exclusions, owner, queue) = fixture();
-        let pin = library.admit().unwrap();
-        let operation = pin.managed_library().unwrap();
-        let writer = exclusions
-            .try_acquire(
-                std::iter::empty::<String>(),
-                [library_artifact(&pin.library_id().to_string())],
-            )
-            .unwrap();
-        let version = "missing-recorded-metadata";
-        let id = queue
-            .enqueue(InstallQueueRequest::Vanilla {
-                version_id: version.into(),
-            })
-            .await
-            .unwrap()
-            .items[0]
-            .queue_id
-            .clone();
-        interrupt_intent(&storage, &id);
-        publish_before_crash(
-            &queue,
-            &pin,
-            &id,
-            version,
-            CheckpointKind::Final,
-            CrashPoint::BeforeAcknowledgement,
-        )
-        .await;
-        let original: (String, String) = storage.read(|db| {
-            db.query_row(
-                "SELECT q.checkpoint_json,v.inventory_json FROM install_queue q JOIN installed_versions v ON v.install_id=q.id WHERE q.id=?1",
-                [&id], |row| Ok((row.get(0)?, row.get(1)?)),
-            ).map_err(InstallError::from)
-        }).unwrap();
-        let checkpoint: PublicationCheckpoint = serde_json::from_str(&original.0).unwrap();
-        let metadata = root
-            .path()
-            .join(format!("versions/{version}/{version}.json"));
-        let aside = root.path().join("preserved-version.json");
-        let original_bytes = std::fs::read(&metadata).unwrap();
-        queue.shutdown_queued().unwrap();
-        drop(writer);
-        let restarted = open_queue(
-            storage.clone(),
-            library,
-            exclusions.clone(),
-            owner.clone(),
-            queue.runtime_cache().clone(),
-        )
-        .unwrap();
-        let (supplied, mut received) = tokio::sync::oneshot::channel();
-        let classified = restarted
-            .recover_interrupted_with(
-                &id,
-                move |_, _, recorded| async move {
-                    let _ = supplied.send(recorded.is_some());
-                    Err(InstallError::NotReady)
-                },
-                |_, _, _| async { panic!("vanilla recovery must not continue a loader") },
-            )
-            .await;
-        let retained = || {
-            let state = restarted.inner.state.lock().unwrap();
-            let entry = &state.entries[&id];
-            let evidence = match &entry.retained {
-                Some(RetainedInstall::Outcome(ManagedInstallDurableOutcome::Committed(value))) => {
-                    Some(value.id().as_str().to_owned())
-                }
-                _ => None,
-            };
-            (evidence, entry.recovery_lease.is_some())
-        };
-        let classified_authority = retained();
-        std::fs::rename(&metadata, &aside).unwrap();
-        let called = Arc::new(AtomicBool::new(false));
-        let callback = called.clone();
-        let refused = restarted
-            .recover_interrupted_with(
-                &id,
-                move |_, _, _| async move {
-                    callback.store(true, Ordering::SeqCst);
-                    Err(InstallError::NotReady)
-                },
-                |_, _, _| async { panic!("vanilla recovery must not continue a loader") },
-            )
-            .await;
-        let refused_authority = retained();
-        let retained_guard = axial_minecraft::VersionBundleReadGuard::acquire(&operation)
-            .err()
-            .map(|error| error.kind());
-        let excluded = exclusions
-            .try_acquire(
-                std::iter::empty::<String>(),
-                [library_artifact(&pin.library_id().to_string())],
-            )
-            .is_err();
-        let pending = restarted.status(&id).unwrap().outcome;
-        let unsettled = restarted.has_unsettled_effects();
-        std::fs::rename(&aside, &metadata).unwrap();
-        let recovered = recover_fixture(&restarted).await;
-        let restored: (String, String) = storage.read(|db| {
-            db.query_row(
-                "SELECT q.checkpoint_json,v.inventory_json FROM install_queue q JOIN installed_versions v ON v.install_id=q.id WHERE q.id=?1",
-                [&id], |row| Ok((row.get(0)?, row.get(1)?)),
-            ).map_err(InstallError::from)
-        }).unwrap();
-        let ready = restarted.ready_version(&pin, version).await.is_ok();
-        restarted.close_admission();
-        owner
-            .shutdown(std::time::Duration::from_secs(3))
-            .await
-            .unwrap();
-        restarted.join_observers().await.unwrap();
-        queue.join_observers().await.unwrap();
-        restarted.shutdown_queued().unwrap();
-
-        assert_eq!(classified, Err(InstallError::SettlementRequired));
-        assert!(
-            received.try_recv().unwrap(),
-            "real committed metadata must reach reconstruction"
-        );
-        assert_eq!(classified_authority, (Some(checkpoint.evidence_id), true));
-        assert_eq!(refused_authority, classified_authority);
-        assert_eq!(refused, Err(InstallError::SettlementRequired));
-        assert!(
-            !called.load(Ordering::SeqCst),
-            "missing exact metadata must refuse before reconstruction"
-        );
-        assert_eq!(retained_guard, Some(std::io::ErrorKind::WouldBlock));
-        assert!(excluded && unsettled);
-        assert_eq!(pending, None);
-        assert_eq!(recovered, Ok(()));
-        assert_eq!(restored, original);
-        assert_eq!(std::fs::read(&metadata).unwrap(), original_bytes);
-        assert!(ready && !restarted.has_unsettled_effects());
-        assert_eq!(
-            restarted.status(&id).unwrap().outcome,
-            Some(InstallOutcome::Succeeded)
-        );
-        assert!(axial_minecraft::VersionBundleReadGuard::acquire(&operation).is_ok());
-        assert!(
-            exclusions
-                .try_acquire(
-                    std::iter::empty::<String>(),
-                    [library_artifact(&pin.library_id().to_string())],
-                )
-                .is_ok()
-        );
-    }
-
-    #[tokio::test]
-    async fn mismatched_reconstruction_stays_fenced_and_can_retry_the_retained_publication() {
-        let (_root, storage, library, exclusions, owner, queue) = fixture();
-        let pin = library.admit().unwrap();
-        let operation = pin.managed_library().unwrap();
-        let writer = exclusions
-            .try_acquire(
-                std::iter::empty::<String>(),
-                [library_artifact(&pin.library_id().to_string())],
-            )
-            .unwrap();
-        let version = "retained-reconstruction";
-        let id = queue
-            .enqueue(InstallQueueRequest::Vanilla {
-                version_id: version.into(),
-            })
-            .await
-            .unwrap()
-            .items[0]
-            .queue_id
-            .clone();
-        interrupt_intent(&storage, &id);
-        publish_before_crash(
-            &queue,
-            &pin,
-            &id,
-            version,
-            CheckpointKind::Final,
-            CrashPoint::BeforeActivation,
-        )
-        .await;
-        queue.shutdown_queued().unwrap();
-        drop(writer);
-        let restarted = open_queue(
-            storage,
-            library,
-            exclusions.clone(),
-            owner.clone(),
-            queue.runtime_cache().clone(),
-        )
-        .unwrap();
-        let result = restarted
-            .recover_interrupted_with(
-                &id,
-                |_, expected, recorded| {
-                    reconstruct_fixture("other-version".into(), expected, recorded)
-                },
-                |_, _, _| async { panic!("no loader") },
-            )
-            .await;
-        let retained_guard = axial_minecraft::VersionBundleReadGuard::acquire(&operation)
-            .err()
-            .map(|error| error.kind());
-        let unsettled = restarted.has_unsettled_effects();
-        let excluded = exclusions
-            .try_acquire(
-                std::iter::empty::<String>(),
-                [library_artifact(&pin.library_id().to_string())],
-            )
-            .is_err();
-        let not_ready = restarted.ready_version(&pin, version).await.is_err();
-        recover_fixture(&restarted).await.unwrap();
-        restarted.close_admission();
-        owner
-            .shutdown(std::time::Duration::from_secs(3))
-            .await
-            .unwrap();
-        restarted.join_observers().await.unwrap();
-        queue.join_observers().await.unwrap();
-        restarted.shutdown_queued().unwrap();
-
-        assert_eq!(result, Err(InstallError::SettlementRequired));
-        assert_eq!(retained_guard, Some(std::io::ErrorKind::WouldBlock));
-        assert!(unsettled && excluded && not_ready);
-        assert_eq!(
-            restarted.status(&id).unwrap().outcome,
-            Some(InstallOutcome::Succeeded)
-        );
-        assert!(!restarted.has_unsettled_effects());
-    }
-
-    #[tokio::test]
-    async fn invalid_checkpoint_contract_retains_classified_publication_until_recovery() {
-        for invalid in [None, Some("invalid-contract")] {
-            let (_root, storage, library, exclusions, owner, queue) = fixture();
-            let pin = library.admit().unwrap();
-            let operation = pin.managed_library().unwrap();
-            let writer = exclusions
-                .try_acquire(
-                    std::iter::empty::<String>(),
-                    [library_artifact(&pin.library_id().to_string())],
-                )
-                .unwrap();
-            let version = "retained-checkpoint-contract";
-            let id = queue
-                .enqueue(InstallQueueRequest::Vanilla {
-                    version_id: version.into(),
-                })
-                .await
-                .unwrap()
-                .started_install
-                .unwrap()
-                .install_id;
-            interrupt_intent(&storage, &id);
-            publish_before_crash(
-                &queue,
-                &pin,
-                &id,
-                version,
-                CheckpointKind::Final,
-                CrashPoint::BeforeAcknowledgement,
-            )
-            .await;
-            let (original, inventory): (String, String) = storage
-                .read(|db| {
-                    db.query_row(
-                        "SELECT q.checkpoint_json,v.inventory_json FROM install_queue q JOIN installed_versions v ON v.install_id=q.id WHERE q.id=?1",
-                        [&id],
-                        |row| Ok((row.get(0)?, row.get(1)?)),
-                    )
-                    .map_err(InstallError::from)
-                })
-                .unwrap();
-            queue.shutdown_queued().unwrap();
-            drop(writer);
-            let restarted = open_queue(
-                storage.clone(),
-                library,
-                exclusions,
-                owner.clone(),
-                queue.runtime_cache().clone(),
-            )
-            .unwrap();
-            let initially_readable =
-                axial_minecraft::VersionBundleReadGuard::acquire(&operation).is_ok();
-            let classified = restarted
-                .recover_interrupted_with(
-                    &id,
-                    |_, _, _| async { Err(InstallError::NotReady) },
-                    |_, _, _| async { panic!("vanilla recovery must not continue a loader") },
-                )
-                .await;
-            let classified_guard = axial_minecraft::VersionBundleReadGuard::acquire(&operation)
-                .err()
-                .map(|error| error.kind());
-            let original_checkpoint: PublicationCheckpoint =
-                serde_json::from_str(&original).unwrap();
-            let mut invalid_checkpoint = original_checkpoint.clone();
-            invalid_checkpoint.contract_id = invalid.map(str::to_owned);
-            restarted
-                .persist_checkpoint(&id, &invalid_checkpoint)
-                .unwrap();
-            let refused = restarted
-                .recover_interrupted_with(
-                    &id,
-                    |_, _, _| async { panic!("invalid recorded contract must not reconstruct") },
-                    |_, _, _| async { panic!("invalid recorded contract must not continue") },
-                )
-                .await;
-            let refused_guard = axial_minecraft::VersionBundleReadGuard::acquire(&operation)
-                .err()
-                .map(|error| error.kind());
-            let pending = restarted.status(&id).unwrap().outcome;
-
-            restarted
-                .persist_checkpoint(&id, &original_checkpoint)
-                .unwrap();
-            recover_fixture(&restarted).await.unwrap();
-            let recovered = restarted.status(&id).unwrap().outcome;
-            let restored: (String, String) = storage
-                .read(|db| {
-                    db.query_row(
-                        "SELECT q.checkpoint_json,v.inventory_json FROM install_queue q JOIN installed_versions v ON v.install_id=q.id WHERE q.id=?1",
-                        [&id],
-                        |row| Ok((row.get(0)?, row.get(1)?)),
-                    )
-                    .map_err(InstallError::from)
-                })
-                .unwrap();
-            let settled_readable =
-                axial_minecraft::VersionBundleReadGuard::acquire(&operation).is_ok();
-            restarted.close_admission();
-            owner
-                .shutdown(std::time::Duration::from_secs(3))
-                .await
-                .unwrap();
-            restarted.join_observers().await.unwrap();
-            queue.join_observers().await.unwrap();
-            restarted.shutdown_queued().unwrap();
-
-            assert!(initially_readable);
-            assert_eq!(classified, Err(InstallError::SettlementRequired));
-            assert_eq!(classified_guard, Some(std::io::ErrorKind::WouldBlock));
-            assert_eq!(refused, Err(InstallError::SettlementRequired));
-            assert_eq!(pending, None);
-            assert_eq!(recovered, Some(InstallOutcome::Succeeded));
-            assert_eq!(restored, (original, inventory));
-            assert!(settled_readable);
-            assert_eq!(
-                refused_guard,
-                Some(std::io::ErrorKind::WouldBlock),
-                "recorded contract {invalid:?} released classified publication authority"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn acknowledged_checkpoint_from_another_root_cannot_adopt_identical_files() {
-        let (_root, storage, library, exclusions, owner, queue) = fixture();
-        let pin = library.admit().unwrap();
-        let writer = exclusions
-            .try_acquire(
-                std::iter::empty::<String>(),
-                [library_artifact(&pin.library_id().to_string())],
-            )
-            .unwrap();
-        let version = "same-bytes-different-root";
-        let id = queue
-            .enqueue(InstallQueueRequest::Vanilla {
-                version_id: version.into(),
-            })
-            .await
-            .unwrap()
-            .items[0]
-            .queue_id
-            .clone();
-        interrupt_intent(&storage, &id);
-        publish_before_crash(
-            &queue,
-            &pin,
-            &id,
-            version,
-            CheckpointKind::Final,
-            CrashPoint::BeforeReady,
-        )
-        .await;
-        let original: String = storage
-            .read(|db| {
-                db.query_row(
-                    "SELECT checkpoint_json FROM install_queue WHERE id=?1",
-                    [&id],
-                    |row| row.get(0),
-                )
-                .map_err(InstallError::from)
-            })
-            .unwrap();
-        let mut forged: PublicationCheckpoint = serde_json::from_str(&original).unwrap();
-        let (_foreign_root, _, foreign_library, _, _, _) = fixture();
-        let foreign_operation = foreign_library.admit().unwrap().managed_library().unwrap();
-        let foreign_receipt = axial_minecraft::download::publish_managed_install_fixture_for_test(
-            foreign_operation.clone(),
-            version,
-        )
-        .await
-        .unwrap();
-        let Ok((verified, evidence)) =
-            artifacts::verify_install_receipt(foreign_operation, foreign_receipt).await
-        else {
-            panic!("foreign fixture publication");
-        };
-        assert_eq!(
-            Some(verified.activation_contract_id().as_str()),
-            forged.contract_id.as_deref()
-        );
-        forged.evidence_id = evidence;
-        queue.persist_checkpoint(&id, &forged).unwrap();
-        drop(verified);
-        queue.shutdown_queued().unwrap();
-        drop(writer);
-        let restarted = open_queue(
-            storage.clone(),
-            library,
-            exclusions.clone(),
-            owner,
-            queue.runtime_cache().clone(),
-        )
-        .unwrap();
-        for _ in 0..2 {
-            assert_eq!(
-                recover_fixture(&restarted).await,
-                Err(InstallError::SettlementRequired)
-            );
-            assert_eq!(restarted.status(&id).unwrap().outcome, None);
-            assert!(restarted.ready_version(&pin, version).await.is_err());
-            assert!(
-                exclusions
-                    .try_acquire(
-                        std::iter::empty::<String>(),
-                        [library_artifact(&pin.library_id().to_string())]
-                    )
-                    .is_err()
-            );
-        }
-        storage
-            .transaction(|db| {
-                db.execute(
-                    "UPDATE install_queue SET checkpoint_json=?1 WHERE id=?2",
-                    params![original, id],
-                )?;
-                Ok::<_, InstallError>(())
-            })
-            .unwrap();
-        recover_fixture(&restarted).await.unwrap();
-        assert_eq!(
-            restarted.status(&id).unwrap().outcome,
-            Some(InstallOutcome::Succeeded)
-        );
-    }
-
-    #[tokio::test]
-    async fn dropping_recovery_waiter_preserves_retry_and_next_queue_dispatch() {
-        for reconstruction_fails in [false, true] {
-            let (_root, storage, library, exclusions, owner, queue) = fixture();
-            let pin = library.admit().unwrap();
-            let writer = exclusions
-                .try_acquire(
-                    std::iter::empty::<String>(),
-                    [library_artifact(&pin.library_id().to_string())],
-                )
-                .unwrap();
-            let version = "dropped-recovery-waiter";
-            let id = queue
-                .enqueue(InstallQueueRequest::Vanilla {
-                    version_id: version.into(),
-                })
-                .await
-                .unwrap()
-                .items[0]
-                .queue_id
-                .clone();
-            let next = queue
-                .enqueue(InstallQueueRequest::Vanilla {
-                    version_id: "after-recovery-waiter".into(),
-                })
-                .await
-                .unwrap()
-                .items[1]
-                .queue_id
-                .clone();
-            interrupt_intent(&storage, &id);
-            publish_before_crash(
-                &queue,
-                &pin,
-                &id,
-                version,
-                CheckpointKind::Final,
-                CrashPoint::BeforeActivation,
-            )
-            .await;
-            queue.shutdown_queued().unwrap();
-            drop(writer);
-            let restarted = open_queue(
-                storage,
-                library,
-                exclusions,
-                owner,
-                queue.runtime_cache().clone(),
-            )
-            .unwrap();
-            restarted.inner.state.lock().unwrap().entries[&next]
-                .cancel
-                .cancel();
-            let (entered, started) = tokio::sync::oneshot::channel();
-            let (release, released) = tokio::sync::oneshot::channel();
-            let recovering = restarted.clone();
-            let recovery_id = id.clone();
-            let caller = tokio::spawn(async move {
-                recovering
-                    .recover_interrupted_with(
-                        &recovery_id,
-                        move |version, expected, recorded| async move {
-                            let _ = entered.send(());
-                            released.await.unwrap();
-                            if reconstruction_fails {
-                                Err(InstallError::NotReady)
-                            } else {
-                                reconstruct_fixture(version, expected, recorded).await
-                            }
-                        },
-                        |_, _, _| async { panic!("no loader") },
-                    )
-                    .await
-            });
-            started.await.unwrap();
-            assert!(restarted.snapshot().active.unwrap().retry_action.is_none());
-            let request = restarted.inner.state.lock().unwrap().entries[&id]
-                .request
-                .clone();
-            assert_eq!(
-                restarted.retry_retained(&id, &request).await,
-                Err(InstallError::Busy)
-            );
-            assert_eq!(restarted.retry(request).await, Err(InstallError::Busy));
-            caller.abort();
-            assert!(caller.await.unwrap_err().is_cancelled());
-            let mut changes = restarted.inner.latest.subscribe();
-            release.send(()).unwrap();
-            tokio::time::timeout(std::time::Duration::from_secs(3), async {
-                while restarted.inner.state.lock().unwrap().entries[&id].recovery_running {
-                    changes.changed().await.unwrap();
-                }
-            })
-            .await
-            .unwrap();
-            if reconstruction_fails {
-                assert!(restarted.has_unsettled_effects());
-                assert_eq!(restarted.status(&id).unwrap().outcome, None);
-                recover_fixture(&restarted).await.unwrap();
-            }
-            tokio::time::timeout(std::time::Duration::from_secs(3), async {
-                while !restarted.status(&next).unwrap().done {
-                    changes.changed().await.unwrap();
-                }
-            })
-            .await
-            .unwrap();
-            assert_eq!(
-                restarted.status(&id).unwrap().outcome,
-                Some(InstallOutcome::Succeeded)
-            );
-            assert_eq!(
-                restarted.status(&next).unwrap().outcome,
-                Some(InstallOutcome::Cancelled)
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn loader_base_restart_continues_child_across_activation_and_acknowledgement() {
-        for point in [
-            CrashPoint::BeforeActivation,
-            CrashPoint::BeforeAcknowledgement,
-            CrashPoint::BeforeReady,
-            CrashPoint::BeforeTerminal,
-        ] {
-            let (_root, storage, library, exclusions, owner, queue) = fixture();
-            install_ready_fixture(&queue, "1.20.1").await;
-            let pin = library.admit().unwrap();
-            let writer = exclusions
-                .try_acquire(
-                    std::iter::empty::<String>(),
-                    [library_artifact(&pin.library_id().to_string())],
-                )
-                .unwrap();
-            let base = "1.20.1";
-            let target = axial_minecraft::loaders::installed_version_id_for(
-                LoaderComponentId::Fabric,
-                base,
-                "0.16.0",
-            )
-            .unwrap();
-            let id = queue
-                .enqueue(InstallQueueRequest::Vanilla {
-                    version_id: target.clone(),
-                })
-                .await
-                .unwrap()
-                .items[0]
-                .queue_id
-                .clone();
-            let item = InstallItem {
-                version_id: target.clone(),
-                content: None,
-                loader: Some(InstallLoaderItem {
-                    component_id: LoaderComponentId::Fabric,
-                    build_id: "fixture".into(),
-                    minecraft_version: base.into(),
-                    loader_version: "0.16.0".into(),
-                }),
-            };
-            storage.transaction(|db| {
-                db.execute("UPDATE install_queue SET phase='running',target_json=?1,request_json=?2 WHERE id=?3", params![serde_json::to_string(&item).unwrap(), serde_json::to_string(&InstallQueueRequest::Loader { component_id: LoaderComponentId::Fabric, build_id: "fixture".into() }).unwrap(), id])?;
-                Ok::<_, InstallError>(())
-            }).unwrap();
-            publish_before_crash(&queue, &pin, &id, base, CheckpointKind::Base, point).await;
-            queue.shutdown_queued().unwrap();
-            drop(writer);
-            let restarted = open_queue(
-                storage,
-                library,
-                exclusions,
-                owner,
-                queue.runtime_cache().clone(),
-            )
-            .unwrap();
-            let child = target.clone();
-            let observed_queue = restarted.clone();
-            let observed_pin = pin.clone();
-            restarted
-                .recover_interrupted_with(
-                    &id,
-                    reconstruct_fixture,
-                    move |operation, continuation, id| async move {
-                        assert_eq!(continuation.base_version_id(), base);
-                        assert!(
-                            observed_queue
-                                .ready_version(&observed_pin, base)
-                                .await
-                                .is_ok()
-                        );
-                        assert_eq!(observed_queue.status(&id).unwrap().outcome, None);
-                        assert!(matches!(
-                            axial_minecraft::classify_managed_install_publication(
-                                operation.clone(),
-                                base
-                            )
-                            .await,
-                            ManagedInstallDurableOutcome::NoEffect
-                        ));
-                        Ok(
-                            axial_minecraft::download::publish_managed_install_fixture_for_test(
-                                operation, &child,
-                            )
-                            .await
-                            .unwrap(),
-                        )
-                    },
-                )
-                .await
-                .unwrap();
-            assert_eq!(
-                restarted.status(&id).unwrap().outcome,
-                Some(InstallOutcome::Succeeded),
-                "{point:?}"
-            );
-            assert!(restarted.ready_version(&pin, &target).await.is_ok());
-            assert!(!restarted.has_unsettled_effects());
-        }
-    }
-
     #[tokio::test]
     async fn settled_failure_telemetry_is_consent_gated_and_emitted_once() {
         for enabled in [false, true] {
@@ -7450,7 +4725,12 @@ pub(crate) mod tests {
                 state.active = Some(id.clone());
             }
             assert!(telemetry.queued_events_for_test().is_empty());
-            assert!(queue.complete(&id, InstallOutcome::Failed, Some(InstallError::Failed)));
+            queue.complete(
+                &id,
+                InstallOutcome::Failed,
+                Some(InstallError::Failed),
+                None,
+            );
             let expected = if enabled {
                 vec![TelemetryEvent::ErrorCaptured {
                     kind: TelemetryErrorKind::InstallFailed,
@@ -7467,7 +4747,12 @@ pub(crate) mod tests {
                     .publish(true, Some("4d8fa83c-5815-4ea2-aac1-ddcc336c405e"));
             }
 
-            assert!(queue.complete(&id, InstallOutcome::Failed, Some(InstallError::Storage)));
+            queue.complete(
+                &id,
+                InstallOutcome::Failed,
+                Some(InstallError::Storage),
+                None,
+            );
             for _ in 0..3 {
                 let _ = queue.snapshot();
                 assert_eq!(
@@ -7490,247 +4775,9 @@ pub(crate) mod tests {
                 );
                 state.active = Some(cancelled_id.clone());
             }
-            assert!(queue.complete(&cancelled_id, InstallOutcome::Cancelled, None));
+            queue.complete(&cancelled_id, InstallOutcome::Cancelled, None, None);
             assert_eq!(telemetry.queued_events_for_test(), expected);
             queue.shutdown_queued().unwrap();
-        }
-    }
-
-    #[tokio::test]
-    async fn repeated_base_activation_rebinds_only_after_durable_checkpoint() {
-        let (_root, storage, library, _exclusions, _owner, queue) = fixture();
-        let pin = library.admit().unwrap();
-        let base = "1.20.1";
-        let mut prior: Option<(String, String)> = None;
-        for _ in 0..2 {
-            install_ready_fixture(&queue, base).await;
-            let (id, checkpoint): (String, String) = storage.read(|db| {
-                db.query_row(
-                    "SELECT v.install_id,q.checkpoint_json FROM installed_versions v JOIN install_queue q ON q.id=v.install_id WHERE v.version_id=?1 AND v.state='ready'",
-                    [base], |row| Ok((row.get(0)?, row.get(1)?)),
-                ).map_err(InstallError::from)
-            }).unwrap();
-            let checkpoint: PublicationCheckpoint = serde_json::from_str(&checkpoint).unwrap();
-            assert_eq!(checkpoint.version_id, base);
-            assert_eq!(
-                queue.status(&id).unwrap().outcome,
-                Some(InstallOutcome::Succeeded)
-            );
-            if let Some((previous_id, previous_evidence)) = prior {
-                assert_ne!(id, previous_id);
-                assert_ne!(checkpoint.evidence_id, previous_evidence);
-                assert_eq!(
-                    queue.status(&previous_id).unwrap().outcome,
-                    Some(InstallOutcome::Succeeded)
-                );
-            }
-            prior = Some((id, checkpoint.evidence_id));
-            assert!(matches!(
-                axial_minecraft::classify_managed_install_publication(
-                    pin.managed_library().unwrap(),
-                    base,
-                )
-                .await,
-                ManagedInstallDurableOutcome::NoEffect
-            ));
-        }
-    }
-
-    #[tokio::test]
-    async fn activation_checkpoint_writes_are_atomic_before_acknowledgement() {
-        for existing in [false, true] {
-            for rejection in [
-                "missing_intent",
-                "ignore_activation",
-                "abort_activation",
-                "ignore_checkpoint",
-                "abort_checkpoint",
-            ] {
-                let (_root, storage, library, exclusions, _owner, queue) = fixture();
-                let version = "activation-write-fixture";
-                if existing {
-                    install_ready_fixture(&queue, version).await;
-                }
-                let prior: Option<(String, String, String)> = storage.read(|db| {
-                    db.query_row("SELECT install_id,state,inventory_json FROM installed_versions WHERE version_id=?1",
-                        [version], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).optional().map_err(InstallError::from)
-                }).unwrap();
-                let pin = library.admit().unwrap();
-                let _writer = exclusions
-                    .try_acquire(
-                        std::iter::empty::<String>(),
-                        [library_artifact(&pin.library_id().to_string())],
-                    )
-                    .unwrap();
-                let id = queue
-                    .enqueue(InstallQueueRequest::Vanilla {
-                        version_id: version.into(),
-                    })
-                    .await
-                    .unwrap()
-                    .started_install
-                    .unwrap()
-                    .install_id;
-                let item = queue.inner.state.lock().unwrap().entries[&id].item.clone();
-                let accepted: Vec<rusqlite::types::Value> = storage.read(|db| {
-                    db.query_row("SELECT id,operation_id,library_id,request_json,target_json,status_json,phase,accepted_at,checkpoint_json FROM install_queue WHERE id=?1",
-                        [&id], |row| (0..9).map(|column| row.get(column)).collect())
-                        .map_err(InstallError::from)
-                }).unwrap();
-                storage.transaction(|db| {
-                    if rejection == "missing_intent" {
-                        db.execute("DELETE FROM install_queue WHERE id=?1", [&id])?;
-                    } else {
-                        let target = if rejection.ends_with("activation") {
-                            if existing { "UPDATE ON installed_versions" } else { "INSERT ON installed_versions" }
-                        } else {
-                            "UPDATE OF checkpoint_json ON install_queue"
-                        };
-                        let action = if rejection.starts_with("ignore") { "IGNORE" } else { "ABORT,'fixture rejection'" };
-                        db.execute_batch(&format!("CREATE TRIGGER reject_activation BEFORE {target} BEGIN SELECT RAISE({action}); END;"))?;
-                    }
-                    Ok::<_, InstallError>(())
-                }).unwrap();
-                let operation = pin.managed_library().unwrap();
-                let receipt = axial_minecraft::download::publish_managed_install_fixture_for_test(
-                    operation.clone(),
-                    version,
-                )
-                .await
-                .unwrap();
-                assert!(
-                    matches!(
-                        queue
-                            .settle_receipt(&id, &pin, operation.clone(), receipt)
-                            .await,
-                        Err(WorkFailure::Unsettled(RetainedInstall::Retry))
-                    ),
-                    "existing={existing}, rejection={rejection}"
-                );
-                let after: Option<(String, String, String)> = storage.read(|db| {
-                    db.query_row("SELECT install_id,state,inventory_json FROM installed_versions WHERE version_id=?1",
-                        [version], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).optional().map_err(InstallError::from)
-                }).unwrap();
-                assert_eq!(after, prior, "existing={existing}, rejection={rejection}");
-                let checkpoint: Option<Option<String>> = storage
-                    .read(|db| {
-                        db.query_row(
-                            "SELECT checkpoint_json FROM install_queue WHERE id=?1",
-                            [&id],
-                            |row| row.get(0),
-                        )
-                        .optional()
-                        .map_err(InstallError::from)
-                    })
-                    .unwrap();
-                assert_eq!(
-                    checkpoint,
-                    if rejection == "missing_intent" {
-                        None
-                    } else {
-                        Some(None)
-                    }
-                );
-                assert_eq!(queue.status(&id).unwrap().outcome, None);
-                assert!(matches!(
-                    axial_minecraft::classify_managed_install_publication(
-                        operation.clone(),
-                        version
-                    )
-                    .await,
-                    ManagedInstallDurableOutcome::Committed(_)
-                ));
-                storage
-                    .transaction(|db| {
-                        if rejection == "missing_intent" {
-                            assert_eq!(db.execute("INSERT INTO install_queue(id,operation_id,library_id,request_json,target_json,status_json,phase,accepted_at,checkpoint_json) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-                                rusqlite::params_from_iter(accepted.iter()))?, 1);
-                        } else {
-                            db.execute_batch("DROP TRIGGER reject_activation")?;
-                        }
-                        Ok::<_, InstallError>(())
-                    })
-                    .unwrap();
-                assert!(matches!(
-                    queue
-                        .recover_publication(
-                            &id,
-                            &pin,
-                            &operation,
-                            &item,
-                            Some(RetainedInstall::Retry),
-                            reconstruct_fixture
-                        )
-                        .await,
-                    Ok(RecoveryAction::Complete)
-                ));
-                assert!(queue.ready_version(&pin, version).await.is_ok());
-                assert!(matches!(
-                    axial_minecraft::classify_managed_install_publication(operation, version).await,
-                    ManagedInstallDurableOutcome::NoEffect
-                ));
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn settlement_checkpoint_rejects_missing_or_suppressed_intent_write() {
-        for rejection in ["missing", "ignored", "aborted"] {
-            let (_root, storage, library, exclusions, _owner, queue) = fixture();
-            let pin = library.admit().unwrap();
-            let _writer = exclusions
-                .try_acquire(
-                    std::iter::empty::<String>(),
-                    [library_artifact(&pin.library_id().to_string())],
-                )
-                .unwrap();
-            let id = queue
-                .enqueue(InstallQueueRequest::Vanilla {
-                    version_id: "checkpoint-fixture".into(),
-                })
-                .await
-                .unwrap()
-                .started_install
-                .unwrap()
-                .install_id;
-            storage.transaction(|db| {
-                if rejection == "missing" {
-                    db.execute("DELETE FROM install_queue WHERE id=?1", [&id])?;
-                } else {
-                    let action = if rejection == "ignored" { "IGNORE" } else { "ABORT,'fixture rejection'" };
-                    db.execute_batch(&format!("CREATE TRIGGER reject_checkpoint BEFORE UPDATE OF checkpoint_json ON install_queue BEGIN SELECT RAISE({action}); END;"))?;
-                }
-                Ok::<_, InstallError>(())
-            }).unwrap();
-            let checkpoint = PublicationCheckpoint {
-                kind: CheckpointKind::RolledBack,
-                version_id: "checkpoint-fixture".into(),
-                evidence_id: "fixture".into(),
-                contract_id: None,
-            };
-            assert_eq!(
-                queue.persist_checkpoint(&id, &checkpoint),
-                Err(InstallError::Storage)
-            );
-            let saved: Option<Option<String>> = storage
-                .read(|db| {
-                    db.query_row(
-                        "SELECT checkpoint_json FROM install_queue WHERE id=?1",
-                        [&id],
-                        |row| row.get(0),
-                    )
-                    .optional()
-                    .map_err(InstallError::from)
-                })
-                .unwrap();
-            assert_eq!(
-                saved,
-                if rejection == "missing" {
-                    None
-                } else {
-                    Some(None)
-                }
-            );
         }
     }
 
@@ -7746,7 +4793,7 @@ pub(crate) mod tests {
         let before = std::fs::read(&client).unwrap();
         storage.transaction(|db| {
             let encoded: String = db.query_row(
-                "SELECT inventory_json FROM installed_versions WHERE library_id=?1 AND version_id=?2 AND state='ready'",
+                "SELECT inventory_json FROM installed_versions WHERE library_id=?1 AND version_id=?2",
                 params![pin.library_id().to_string(), version], |row| row.get(0),
             )?;
             let mut inventory: serde_json::Value = serde_json::from_str(&encoded).unwrap();
@@ -7754,7 +4801,7 @@ pub(crate) mod tests {
                 .find(|entry| entry["path"] == relative).unwrap();
             entry["sha1"] = serde_json::Value::String("z".repeat(40));
             assert_eq!(db.execute(
-                "UPDATE installed_versions SET inventory_json=?1 WHERE library_id=?2 AND version_id=?3 AND state='ready'",
+                "UPDATE installed_versions SET inventory_json=?1 WHERE library_id=?2 AND version_id=?3",
                 params![inventory.to_string(), pin.library_id().to_string(), version],
             )?, 1);
             Ok::<_, InstallError>(())
@@ -7895,7 +4942,7 @@ pub(crate) mod tests {
         }));
         storage.transaction(|db| {
             let encoded: String = db.query_row(
-                "SELECT inventory_json FROM installed_versions WHERE library_id=?1 AND version_id=?2 AND state='ready'",
+                "SELECT inventory_json FROM installed_versions WHERE library_id=?1 AND version_id=?2",
                 params![pin.library_id().to_string(), version], |row| row.get(0),
             )?;
             let mut inventory: serde_json::Value = serde_json::from_str(&encoded).unwrap();
@@ -7908,7 +4955,7 @@ pub(crate) mod tests {
                 }));
             }
             assert_eq!(db.execute(
-                "UPDATE installed_versions SET inventory_json=?1 WHERE library_id=?2 AND version_id=?3 AND state='ready'",
+                "UPDATE installed_versions SET inventory_json=?1 WHERE library_id=?2 AND version_id=?3",
                 params![inventory.to_string(), pin.library_id().to_string(), version],
             )?, 1);
             Ok::<_, InstallError>(())
@@ -7947,77 +4994,6 @@ pub(crate) mod tests {
         assert_eq!(last, Err(InstallError::ClientJarCorrupt));
         assert_eq!(restored, Ok(()));
         assert_eq!(settled, idle);
-    }
-
-    #[tokio::test]
-    async fn exact_publication_is_not_ready_before_activation_and_acknowledgement() {
-        let (root, storage, library, exclusions, owner, queue) = fixture();
-        let pin = library.admit().unwrap();
-        let _writer = exclusions
-            .try_acquire(
-                std::iter::empty::<String>(),
-                [library_artifact(&pin.library_id().to_string())],
-            )
-            .unwrap();
-        let operation = pin.managed_library().unwrap();
-        let version_id = "verified-install-fixture";
-        let id = queue
-            .enqueue(InstallQueueRequest::Vanilla {
-                version_id: version_id.into(),
-            })
-            .await
-            .unwrap()
-            .started_install
-            .unwrap()
-            .install_id;
-        let receipt = axial_minecraft::download::publish_managed_install_fixture_for_test(
-            operation.clone(),
-            version_id,
-        )
-        .await
-        .unwrap();
-        assert!(matches!(
-            queue.ready_version(&pin, version_id).await,
-            Err(InstallError::NotReady)
-        ));
-        assert!(
-            queue
-                .settle_receipt(&id, &pin, operation.clone(), receipt)
-                .await
-                .is_ok()
-        );
-        let ready = queue.ready_version(&pin, version_id).await.unwrap();
-        assert_eq!(ready.version().id, version_id);
-        assert!(
-            crate::install::artifacts::tests::admitted(|workers| ready.revalidate(workers)).is_ok()
-        );
-        assert!(matches!(
-            axial_minecraft::classify_managed_install_publication(operation, version_id).await,
-            axial_minecraft::ManagedInstallDurableOutcome::NoEffect
-        ));
-        let restarted = open_queue(
-            storage,
-            library,
-            exclusions,
-            owner,
-            queue.runtime_cache().clone(),
-        )
-        .unwrap();
-        assert!(restarted.ready_version(&pin, version_id).await.is_ok());
-        std::fs::write(
-            root.path()
-                .join(format!("versions/{version_id}/{version_id}.jar")),
-            b"changed",
-        )
-        .unwrap();
-        assert!(
-            crate::install::artifacts::tests::admitted(|workers| ready.revalidate(workers))
-                .is_err()
-        );
-        assert!(matches!(
-            restarted.ready_version(&pin, version_id).await,
-            Err(InstallError::ClientJarCorrupt)
-        ));
     }
 
     #[tokio::test]
@@ -8063,7 +5039,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn interrupted_before_publication_is_requeued_without_inventing_completion() {
+    async fn an_interrupted_install_runs_again_before_the_rest_of_the_queue() {
         let (_root, storage, library, exclusions, owner, queue) = fixture();
         let pin = library.admit().unwrap();
         let writer = exclusions
@@ -8072,88 +5048,23 @@ pub(crate) mod tests {
                 [library_artifact(&pin.library_id().to_string())],
             )
             .unwrap();
-        let accepted = queue
-            .enqueue(InstallQueueRequest::Vanilla {
-                version_id: "interrupted-before-effect".into(),
-            })
-            .await
-            .unwrap();
-        let id = accepted.items[0].queue_id.clone();
-        storage
-            .transaction(|db| {
-                db.execute(
-                    "UPDATE install_queue SET phase='running' WHERE id=?1",
-                    [&id],
-                )?;
-                Ok::<_, InstallError>(())
-            })
-            .unwrap();
-        queue.shutdown_queued().unwrap();
-        drop(writer);
-        let restarted = open_queue(
-            storage,
-            library,
-            exclusions,
-            owner,
-            queue.runtime_cache().clone(),
-        )
-        .unwrap();
-        assert!(restarted.has_unsettled_effects());
-        // Keep recovered admission paused so this case inspects the durable
-        // requeue boundary without starting an external download.
-        restarted.close_admission();
-        restarted.recover_interrupted().await.unwrap();
-        let snapshot = restarted.snapshot();
-        assert_ne!(snapshot.queue_epoch, accepted.queue_epoch);
-        assert!(!restarted.has_unsettled_effects());
-        assert_eq!(snapshot.items.len(), 1);
-        assert_eq!(restarted.status(&id).unwrap().outcome, None);
-        restarted.remove(&id).await.unwrap();
-        restarted.shutdown_queued().unwrap();
-    }
-
-    #[tokio::test]
-    async fn acknowledged_install_crash_before_terminal_status_recovers_exact_intent() {
-        let (_root, storage, library, exclusions, owner, queue) = fixture();
-        let pin = library.admit().unwrap();
-        let writer = exclusions
-            .try_acquire(
-                std::iter::empty::<String>(),
-                [library_artifact(&pin.library_id().to_string())],
-            )
-            .unwrap();
-        let version = "interrupted-after-acknowledgement";
-        let accepted = queue
-            .enqueue(InstallQueueRequest::Vanilla {
-                version_id: version.into(),
-            })
-            .await
-            .unwrap();
-        let id = accepted.items[0].queue_id.clone();
-        let operation = pin.managed_library().unwrap();
-        let receipt = axial_minecraft::download::publish_managed_install_fixture_for_test(
-            operation.clone(),
-            version,
-        )
-        .await
-        .unwrap();
-        assert!(
+        for version_id in ["interrupted", "waiting"] {
             queue
-                .settle_receipt(&id, &pin, operation, receipt)
+                .enqueue(InstallQueueRequest::Vanilla {
+                    version_id: version_id.into(),
+                })
                 .await
-                .is_ok()
-        );
-        storage
-            .transaction(|db| {
-                db.execute(
-                    "UPDATE install_queue SET phase='running' WHERE id=?1",
-                    [&id],
-                )?;
-                Ok::<_, InstallError>(())
+                .unwrap();
+        }
+        queue
+            .retry(InstallQueueRequest::Vanilla {
+                version_id: "waiting".into(),
             })
+            .await
             .unwrap();
+        let interrupted = queue.snapshot().items[1].queue_id.clone();
+        mark_running(&storage, &interrupted);
         queue.shutdown_queued().unwrap();
-        drop(writer);
         let restarted = open_queue(
             storage,
             library,
@@ -8162,14 +5073,15 @@ pub(crate) mod tests {
             queue.runtime_cache().clone(),
         )
         .unwrap();
-        recover_fixture(&restarted).await.unwrap();
-        assert_eq!(
-            restarted.status(&id).unwrap().outcome,
-            Some(InstallOutcome::Succeeded)
-        );
-        assert_eq!(restarted.snapshot().registry_revision, 2);
+        restarted.recover_interrupted().await.unwrap();
         assert!(!restarted.has_unsettled_effects());
-        assert!(restarted.ready_version(&pin, version).await.is_ok());
+        let waiting = restarted.snapshot().items;
+        assert_eq!(waiting.len(), 2);
+        assert_eq!(waiting[0].queue_id, interrupted);
+        assert_eq!(waiting[0].install_item.version_id, "interrupted");
+        restarted.remove(&interrupted).await.unwrap();
+        restarted.shutdown_queued().unwrap();
+        drop(writer);
     }
 
     #[cfg(unix)]
@@ -8218,7 +5130,7 @@ pub(crate) mod tests {
             );
             return;
         }
-        let (root, _storage, library, exclusions, _owner, queue) = fixture();
+        let (root, _storage, library, exclusions, _owner, _queue) = fixture();
         let pin = library.admit().unwrap();
         let _writer = exclusions
             .try_acquire(
@@ -8228,33 +5140,11 @@ pub(crate) mod tests {
             .unwrap();
         let operation = pin.managed_library().unwrap();
         let version = "bounded-file-descriptors";
-        let id = queue
-            .enqueue(InstallQueueRequest::Vanilla {
-                version_id: version.into(),
-            })
-            .await
-            .unwrap()
-            .started_install
-            .unwrap()
-            .install_id;
-        let receipt = axial_minecraft::download::publish_managed_install_fixture_for_test(
-            operation.clone(),
-            version,
-        )
-        .await
-        .unwrap();
-        assert!(
-            queue
-                .settle_receipt(&id, &pin, operation, receipt)
+        let receipt =
+            axial_minecraft::download::publish_managed_install_fixture_for_test(operation, version)
                 .await
-                .is_ok()
-        );
-        let source =
-            axial_minecraft::known_good::managed_version_bundle_activation_source_fixture_for_test(
-                version,
-            )
-            .unwrap();
-        let mut projection = ActivatedVersion::from_source(&source);
+                .unwrap();
+        let mut projection = ActivatedVersion::from_receipt(&receipt);
         for index in 0..512 {
             let relative = format!("assets/objects/fixture-{:04}/object-{index:04}", index / 4);
             let target = root.path().join(&relative);
@@ -8282,7 +5172,7 @@ pub(crate) mod tests {
             .unwrap();
     }
     #[test]
-    fn restored_rows_keep_their_waiting_reason_or_require_settlement() {
+    fn restored_rows_keep_their_waiting_reason_or_run_again() {
         let request = InstallQueueRequest::Vanilla {
             version_id: "1.21.4".into(),
         };
@@ -8292,13 +5182,15 @@ pub(crate) mod tests {
                 ..Status::queued(OperationId::new())
             };
             let encoded = serde_json::to_string(&status.view("id", &request)).unwrap();
-            let queued = Status::restore(&encoded, "queued").unwrap();
+            let queued = Status::restore(&encoded, "queued", false).unwrap();
             assert_eq!(queued.view("id", &request), status.view("id", &request));
-            let running = Status::restore(&encoded, "running").unwrap();
-            assert_eq!(
-                running.view("id", &request).view_model.phase_id,
-                "settlement_required"
-            );
+            let interrupted = Status::restore(&encoded, "running", false).unwrap();
+            assert!(matches!(
+                interrupted.phase,
+                Phase::Queued(Waiting::Restarted)
+            ));
+            let content = Status::restore(&encoded, "running", true).unwrap();
+            assert!(content.phase.is_settlement());
         }
     }
     #[test]
@@ -8332,10 +5224,5 @@ pub(crate) mod tests {
                 })
             );
         }
-    }
-    #[test]
-    fn activation_projection_never_confers_filesystem_authority() {
-        let malformed = r#"{"version_id":"1.0","contract_id":"invalid","files":[],"ready":true}"#;
-        assert!(artifacts::DecodedVersion::decode(malformed).is_err());
     }
 }

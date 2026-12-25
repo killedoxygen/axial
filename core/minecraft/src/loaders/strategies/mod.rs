@@ -1,107 +1,62 @@
 mod common;
 
-pub(crate) use common::{
-    AuthenticatedInstallerReconstructionAuthority, AuthenticatedLegacyOverlayAuthority,
-};
-
 use crate::download::DownloadProgress;
-use crate::known_good::{
-    KnownGoodInstallReceipt, KnownGoodLoaderBaseDerivation, KnownGoodReconstructionReceipt,
-};
-use crate::loaders::types::{
-    LoaderError, LoaderInstallBaseCommit, LoaderInstallContinuation, LoaderInstallPlan,
-    LoaderInstallStrategy,
-};
+use crate::loaders::types::{LoaderError, LoaderInstall, LoaderInstallPlan, LoaderInstallStrategy};
 use crate::managed::fs::ManagedLibraryOperation;
 use crate::runtime::ManagedRuntimeCache;
 
-pub async fn install_build<F>(
+/// Installs the Minecraft version and then the loader on it.
+pub(super) async fn install_build<F>(
     library_root: &ManagedLibraryOperation,
     runtime_cache: &ManagedRuntimeCache,
     plan: LoaderInstallPlan,
     mut send: F,
     #[cfg(feature = "test-support")] test_endpoints: Option<crate::download::InstallTestEndpoints>,
-) -> Result<LoaderInstallBaseCommit, LoaderError>
+) -> Result<LoaderInstall, LoaderError>
 where
     F: FnMut(DownloadProgress),
 {
-    Box::pin(common::install_base(
+    let base = Box::pin(common::ensure_base_version(
         library_root,
         runtime_cache,
-        plan,
+        &plan.record.minecraft_version,
         &mut send,
         #[cfg(feature = "test-support")]
-        test_endpoints,
+        test_endpoints.as_ref(),
     ))
-    .await
-}
-
-pub(crate) async fn continue_install_build_after_base<F>(
-    library_root: &ManagedLibraryOperation,
-    base_derivation: KnownGoodLoaderBaseDerivation,
-    continuation: LoaderInstallContinuation,
-    mut send: F,
-) -> Result<KnownGoodInstallReceipt, LoaderError>
-where
-    F: FnMut(DownloadProgress),
-{
-    #[cfg(feature = "test-support")]
-    let test_endpoints = continuation.test_endpoints().cloned();
-    let plan = continuation.into_plan();
-    match plan.record.strategy {
+    .await?;
+    let loader = match plan.record.strategy {
         LoaderInstallStrategy::FabricProfile | LoaderInstallStrategy::QuiltProfile => {
-            Box::pin(common::continue_profile_install_after_base(
+            Box::pin(common::install_profile_loader(
                 library_root,
                 plan,
-                base_derivation,
+                &base,
                 &mut send,
                 #[cfg(feature = "test-support")]
                 test_endpoints.as_ref(),
             ))
-            .await
+            .await?
         }
         LoaderInstallStrategy::ForgeModern
         | LoaderInstallStrategy::ForgeLegacyInstaller
         | LoaderInstallStrategy::NeoForgeModern => {
-            Box::pin(common::continue_installer_install_after_base(
+            Box::pin(common::install_installer_loader(
                 library_root,
                 plan,
-                base_derivation,
+                &base,
                 &mut send,
             ))
-            .await
+            .await?
         }
         LoaderInstallStrategy::ForgeEarliestLegacy => {
-            Box::pin(common::continue_legacy_install_after_base(
+            Box::pin(common::install_legacy_loader(
                 library_root,
                 plan,
-                base_derivation,
+                &base,
                 &mut send,
             ))
-            .await
+            .await?
         }
-    }
-}
-
-pub(crate) async fn reconstruct_build(
-    plan: &LoaderInstallPlan,
-    expected: &crate::download::ManagedInstallActivationContractId,
-    recorded: Option<crate::download::RecordedVersionMetadata>,
-) -> Result<KnownGoodReconstructionReceipt, LoaderError> {
-    match plan.record.strategy {
-        LoaderInstallStrategy::FabricProfile | LoaderInstallStrategy::QuiltProfile => {
-            Box::pin(common::reconstruct_from_profile_source(plan)).await
-        }
-        LoaderInstallStrategy::ForgeEarliestLegacy => {
-            Box::pin(common::reconstruct_from_legacy_archive(
-                plan, expected, recorded,
-            ))
-            .await
-        }
-        LoaderInstallStrategy::ForgeModern
-        | LoaderInstallStrategy::ForgeLegacyInstaller
-        | LoaderInstallStrategy::NeoForgeModern => {
-            Box::pin(common::reconstruct_from_installer_source(plan)).await
-        }
-    }
+    };
+    Ok(LoaderInstall { base, loader })
 }

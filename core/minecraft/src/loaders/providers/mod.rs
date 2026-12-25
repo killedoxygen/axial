@@ -34,10 +34,6 @@ pub(crate) struct ProfileLibraryProof {
 }
 
 impl ProfileInstallProof {
-    pub(crate) fn provider_url(&self) -> &str {
-        &self.provider_url
-    }
-
     pub(crate) fn identity(&self) -> (&str, &str, &str) {
         (
             &self.canonical_profile_id,

@@ -350,12 +350,9 @@ async fn preflight_reserves_observed_damage_revalidation_before_publication() {
         .preflight_with_projection(id.clone(), &mut ordinary)
         .await;
     drop(ordinary);
-    let source =
-        axial_minecraft::known_good::managed_version_bundle_activation_source_fixture_for_test(
-            "1.20.1",
-        )
-        .unwrap();
-    let files = crate::install::artifacts::ActivatedVersion::from_source(&source)
+    let receipt =
+        axial_minecraft::known_good::managed_install_receipt_fixture_for_test("1.20.1").unwrap();
+    let files = crate::install::artifacts::ActivatedVersion::from_receipt(&receipt)
         .files
         .len() as u64;
     let mut limited = coordinator.preflight_projection(None, InventoryBudget::projection());

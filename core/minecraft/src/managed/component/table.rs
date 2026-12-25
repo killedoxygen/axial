@@ -19,7 +19,7 @@ pub(crate) const COMPONENT_TABLE_ROW_PREFIX_BYTES: usize = 44;
 pub(crate) const MAX_COMPONENT_TABLE_SHARD_BYTES: usize = COMPONENT_TABLE_HEADER_BYTES
     + COMPONENT_TABLE_ROWS_PER_SHARD
         * (COMPONENT_TABLE_ROW_PREFIX_BYTES + MAX_COMPONENT_PATH_BYTES + 28);
-pub(crate) const COMPONENT_INTENT_HEADER_BYTES: usize = 160;
+pub(crate) const COMPONENT_INTENT_HEADER_BYTES: usize = 128;
 pub(crate) const COMPONENT_INTENT_DESCRIPTOR_BYTES: usize = 64;
 pub(crate) const MAX_COMPONENT_INTENT_BYTES: usize =
     COMPONENT_INTENT_HEADER_BYTES + MAX_COMPONENT_TABLE_SHARDS * COMPONENT_INTENT_DESCRIPTOR_BYTES;
@@ -99,7 +99,6 @@ pub(crate) struct ComponentIntentManifest {
     pub(crate) logical_rows_sha256: [u8; 32],
     pub(crate) projection_sha256: [u8; 32],
     /// The install activation contract a version bundle publishes for; absent otherwise.
-    pub(crate) activation_contract: Option<[u8; 32]>,
     pub(crate) shards: Vec<ComponentShardDescriptor>,
 }
 
@@ -292,13 +291,6 @@ impl VersionBundleShape {
         }
         Ok(())
     }
-}
-
-/// The version a validated version bundle row set publishes.
-pub(crate) fn version_bundle_version_id(rows: &[ComponentTableRow]) -> Option<&str> {
-    rows.iter()
-        .find(|row| row.kind == ManagedComponentArtifactKind::VersionMetadata)
-        .and_then(|row| row.path.as_str().split('/').nth(1))
 }
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -901,7 +893,6 @@ pub(crate) fn encode_component_intent_manifest(
     bytes.extend_from_slice(&manifest.transaction_nonce);
     bytes.extend_from_slice(&manifest.logical_rows_sha256);
     bytes.extend_from_slice(&manifest.projection_sha256);
-    bytes.extend_from_slice(&manifest.activation_contract.unwrap_or([0; 32]));
     put_u32(
         &mut bytes,
         u32::try_from(descriptor_bytes).map_err(|_| ComponentTableError)?,
@@ -953,18 +944,6 @@ pub(crate) fn decode_component_intent_manifest(
     let transaction_nonce = cursor.array::<16>()?;
     let logical_rows_sha256 = cursor.array::<32>()?;
     let projection_sha256 = cursor.array::<32>()?;
-    let activation_contract = cursor.array::<32>()?;
-    let activation_contract = match component {
-        ManagedComponentKind::VersionBundle => Some(activation_contract),
-        ManagedComponentKind::Libraries | ManagedComponentKind::Assets
-            if activation_contract == [0; 32] =>
-        {
-            None
-        }
-        ManagedComponentKind::Libraries | ManagedComponentKind::Assets => {
-            return Err(ComponentTableError);
-        }
-    };
     let descriptors_len = usize::try_from(cursor.u32()?).map_err(|_| ComponentTableError)?;
     if cursor.u32()? != 0
         || cursor.position() != COMPONENT_INTENT_HEADER_BYTES
@@ -1003,7 +982,6 @@ pub(crate) fn decode_component_intent_manifest(
         transaction_nonce,
         logical_rows_sha256,
         projection_sha256,
-        activation_contract,
         shards,
     };
     validate_manifest(&manifest)?;
@@ -1020,7 +998,6 @@ fn validate_manifest(manifest: &ComponentIntentManifest) -> Result<(), Component
     if manifest.shards.len() != expected_count
         || manifest.final_bytes > MAX_TIER2_AGGREGATE_BYTES
         || manifest.prior_bytes > MAX_TIER2_AGGREGATE_BYTES
-        || manifest.activation_contract.is_some() != version_bundle
         || version_bundle
             && !(MIN_VERSION_BUNDLE_ROWS..=MAX_VERSION_BUNDLE_ROWS).contains(&total_rows)
     {
@@ -1184,7 +1161,6 @@ pub(crate) struct ComponentTableSummary {
 pub(crate) struct ComponentTableBuilder {
     sequence: ComponentTableSequenceValidator,
     descriptors: Vec<ComponentShardDescriptor>,
-    activation_contract: Option<[u8; 32]>,
     poisoned: bool,
 }
 
@@ -1204,14 +1180,8 @@ impl ComponentTableBuilder {
         Ok(Self {
             sequence,
             descriptors,
-            activation_contract: None,
             poisoned: false,
         })
-    }
-
-    pub(crate) fn with_activation_contract(mut self, activation_contract: [u8; 32]) -> Self {
-        self.activation_contract = Some(activation_contract);
-        self
     }
 
     pub(crate) fn push_shard(
@@ -1281,7 +1251,6 @@ impl ComponentTableBuilder {
             transaction_nonce,
             logical_rows_sha256: summary.logical_rows_sha256,
             projection_sha256: summary.projection_sha256,
-            activation_contract: self.activation_contract,
             shards: self.descriptors,
         };
         validate_manifest(&manifest)?;

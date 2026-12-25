@@ -365,7 +365,6 @@ pub(super) mod tests {
         let activated = ActivatedVersion {
             object_index: None,
             version_id: version_id.into(),
-            contract_id: format!("managed-install-activation-v1.{}", "A".repeat(43)),
             files,
         };
         let pin = instance.generation().clone();

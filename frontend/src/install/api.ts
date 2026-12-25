@@ -9,12 +9,9 @@ export function queueSnapshot(): Promise<InstallQueueStateResponse> {
 
 export function enqueueInstall(
   body: InstallQueueRequest,
-  options: { retry?: boolean; expectedInstallId?: string } = {},
+  options: { retry?: boolean } = {},
 ): Promise<InstallQueueStateResponse> {
-  const query = options.expectedInstallId
-    ? `?expected_install_id=${encodeURIComponent(options.expectedInstallId)}`
-    : '';
-  return request('POST', `${options.retry ? '/install/queue/retry' : '/install/queue'}${query}`, body);
+  return request('POST', options.retry ? '/install/queue/retry' : '/install/queue', body);
 }
 
 export function removeQueued(queueId: string): Promise<InstallQueueStateResponse> {

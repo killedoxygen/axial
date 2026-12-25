@@ -277,7 +277,7 @@ fn installed_verification_pressure_does_not_trigger_install_fallback() {
             let read_inventory = || {
                 storage.read(|db| -> Result<String, StorageError> {
                         Ok(db.query_row(
-                            "SELECT inventory_json FROM installed_versions WHERE library_id=?1 AND version_id='1.21.4' AND state='ready'",
+                            "SELECT inventory_json FROM installed_versions WHERE library_id=?1 AND version_id='1.21.4'",
                             [library_id.to_string()], |row| row.get(0),
                         )?)
                     })
@@ -285,7 +285,7 @@ fn installed_verification_pressure_does_not_trigger_install_fallback() {
             let write_inventory = |record: &str| {
                 storage.transaction(|db| -> Result<_, StorageError> {
                         Ok(db.execute(
-                            "UPDATE installed_versions SET inventory_json=?1 WHERE library_id=?2 AND version_id='1.21.4' AND state='ready'",
+                            "UPDATE installed_versions SET inventory_json=?1 WHERE library_id=?2 AND version_id='1.21.4'",
                             crate::storage::rusqlite::params![record, library_id.to_string()],
                         )?)
                     })

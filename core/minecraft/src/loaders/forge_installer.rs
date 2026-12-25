@@ -7,11 +7,9 @@ use super::types::{
 };
 use crate::download::{DownloadError, decode_sha1, library_artifact_plans_for};
 use crate::known_good_libraries::{
-    BoundInstallerLibraryDeclarations, ClassifiedLibraryDownload, ClassifiedLibraryReconstruction,
-    PendingInstallerNetworkDeclarations, PendingInstallerReconstructionDeclarations,
-    PendingInstallerReconstructionTerminalDeclarations, PendingInstallerTerminalDeclarations,
-    SealedExactLibraryDeclarations, SealedInstallerLibrarySources,
-    bind_installer_library_declarations,
+    BoundInstallerLibraryDeclarations, ClassifiedLibraryDownload,
+    PendingInstallerNetworkDeclarations, PendingInstallerTerminalDeclarations,
+    SealedInstallerLibrarySources, bind_installer_library_declarations,
 };
 use crate::launch::{Library, LibraryArtifact, LibraryDownload, maven_to_path};
 use crate::portable_path::{PortablePathKey, PortableRelativePath};
@@ -219,8 +217,6 @@ enum InstallerDeclarationState {
     Bound(BoundInstallerLibraryDeclarations),
     NetworkPending(PendingInstallerNetworkDeclarations),
     TerminalPending(PendingInstallerTerminalDeclarations),
-    ReconstructionPending(PendingInstallerReconstructionDeclarations),
-    ReconstructionTerminal(PendingInstallerReconstructionTerminalDeclarations),
 }
 
 pub(crate) struct PendingForgeNetworkInstall {
@@ -229,16 +225,6 @@ pub(crate) struct PendingForgeNetworkInstall {
 }
 
 pub(crate) struct PendingForgeInstallExecution {
-    execution: BoundForgeInstallExecution,
-}
-
-pub(crate) struct PendingForgeReconstructionSources {
-    execution: BoundForgeInstallExecution,
-    jobs: Vec<ClassifiedLibraryReconstruction>,
-    required_execution_inputs: BTreeSet<PortableRelativePath>,
-}
-
-pub(crate) struct PendingForgeReconstructionExecution {
     execution: BoundForgeInstallExecution,
 }
 
@@ -270,30 +256,6 @@ impl BoundForgeInstallExecution {
             self.advance(BoundForgeInstallerContinuation::into_network_install)?;
         Ok(PendingForgeNetworkInstall { execution, jobs })
     }
-
-    pub(crate) fn into_reconstruction_sources(
-        self,
-    ) -> Result<PendingForgeReconstructionSources, ForgeInstallerError> {
-        let (execution, jobs) =
-            self.advance(BoundForgeInstallerContinuation::into_reconstruction_sources)?;
-        let required_execution_inputs = match &execution {
-            Self::Run(execution) => execution
-                .plan
-                .input_artifacts
-                .iter()
-                .filter(|(_, contract)| {
-                    matches!(contract.source, BoundProcessorInputSource::Download)
-                })
-                .map(|(path, _)| path.clone())
-                .collect(),
-            Self::Continue(_) => BTreeSet::new(),
-        };
-        Ok(PendingForgeReconstructionSources {
-            execution,
-            jobs,
-            required_execution_inputs,
-        })
-    }
 }
 
 impl PendingForgeNetworkInstall {
@@ -321,36 +283,6 @@ impl PendingForgeInstallExecution {
     }
 }
 
-impl PendingForgeReconstructionSources {
-    pub(crate) fn into_parts(
-        self,
-    ) -> (
-        PendingForgeReconstructionExecution,
-        Vec<ClassifiedLibraryReconstruction>,
-        BTreeSet<PortableRelativePath>,
-    ) {
-        (
-            PendingForgeReconstructionExecution {
-                execution: self.execution,
-            },
-            self.jobs,
-            self.required_execution_inputs,
-        )
-    }
-}
-
-impl PendingForgeReconstructionExecution {
-    pub(crate) fn complete_sources(
-        self,
-        streamed: Vec<crate::download::ExactLibraryDownloadProof>,
-    ) -> Result<BoundForgeInstallExecution, ForgeInstallerError> {
-        let (execution, ()) = self.execution.advance(|continuation| {
-            Ok((continuation.complete_reconstruction_sources(streamed)?, ()))
-        })?;
-        Ok(execution)
-    }
-}
-
 pub(crate) struct VerifiedInstallerReceiptSource {
     source: VerifiedLoaderSource,
     version: LoaderProfileFragment,
@@ -364,8 +296,6 @@ pub(crate) struct AuthenticatedInstallerInput<Libraries> {
 
 pub(crate) type AuthenticatedInstallerReceiptInput =
     AuthenticatedInstallerInput<SealedInstallerLibrarySources>;
-pub(crate) type AuthenticatedInstallerReconstructionInput =
-    AuthenticatedInstallerInput<SealedExactLibraryDeclarations>;
 
 pub(crate) struct VerifiedInstallerClientBytes {
     bytes: Vec<u8>,
@@ -472,11 +402,6 @@ pub(super) struct BoundProcessorInputContract {
 pub(super) enum BoundProcessorInputSource {
     Download,
     Embedded,
-}
-
-pub(super) enum BoundProcessorNetworkInput {
-    Retained(crate::download::library_source::RetainedLibrarySourceReplay),
-    ReconstructionWorkspace,
 }
 
 #[derive(Clone, Copy)]
@@ -627,41 +552,8 @@ impl BoundForgeInstallerPlan {
 }
 
 impl BoundForgeProcessorExecution {
-    fn has_exact_terminal_declarations(&self) -> bool {
-        let mut saw_terminal = false;
-        for output in self.plan.steps.iter().flat_map(|step| &step.outputs) {
-            if matches!(output.role, BoundProcessorOutputRole::Terminal { .. })
-                && matches!(
-                    output.expectation,
-                    BoundProcessorOutputExpectation::Derived(_)
-                )
-            {
-                return false;
-            }
-            match output.role {
-                BoundProcessorOutputRole::Intermediate => {}
-                BoundProcessorOutputRole::Terminal {
-                    expected_size: Some(_),
-                } => saw_terminal = true,
-                BoundProcessorOutputRole::Terminal {
-                    expected_size: None,
-                } => return false,
-            }
-        }
-        saw_terminal
-    }
-
     pub(super) fn into_parts(self) -> (BoundForgeInstallerContinuation, BoundProcessorPlan) {
         (self.continuation, self.plan)
-    }
-
-    pub(crate) fn into_declared_reconstruction(
-        self: Box<Self>,
-    ) -> Result<BoundForgeInstallerContinuation, Box<Self>> {
-        if !self.has_exact_terminal_declarations() {
-            return Err(self);
-        }
-        Ok(self.continuation)
     }
 }
 
@@ -681,12 +573,6 @@ impl BoundForgeInstallerContinuation {
             InstallerDeclarationState::TerminalPending(declarations) => {
                 declarations.embedded_maven_artifact(path)
             }
-            InstallerDeclarationState::ReconstructionPending(declarations) => {
-                declarations.embedded_maven_artifact(path)
-            }
-            InstallerDeclarationState::ReconstructionTerminal(declarations) => {
-                declarations.embedded_maven_artifact(path)
-            }
             InstallerDeclarationState::Bound(_) => None,
         }
     }
@@ -694,22 +580,19 @@ impl BoundForgeInstallerContinuation {
     pub(super) fn network_input_source(
         &self,
         path: &PortableRelativePath,
-    ) -> Result<BoundProcessorNetworkInput, crate::loaders::types::LoaderError> {
+    ) -> Result<
+        crate::download::library_source::RetainedLibrarySourceReplay,
+        crate::loaders::types::LoaderError,
+    > {
         match &self.library_declarations {
-            InstallerDeclarationState::TerminalPending(declarations) => declarations
-                .replay_network_source(path)?
-                .map(BoundProcessorNetworkInput::Retained)
-                .ok_or_else(|| {
+            InstallerDeclarationState::TerminalPending(declarations) => {
+                declarations.replay_network_source(path)?.ok_or_else(|| {
                     crate::loaders::types::LoaderError::Verify(
                         "retained processor network source is missing".to_string(),
                     )
-                }),
-            InstallerDeclarationState::ReconstructionTerminal(_) => {
-                Ok(BoundProcessorNetworkInput::ReconstructionWorkspace)
+                })
             }
-            InstallerDeclarationState::Bound(_)
-            | InstallerDeclarationState::NetworkPending(_)
-            | InstallerDeclarationState::ReconstructionPending(_) => {
+            InstallerDeclarationState::Bound(_) | InstallerDeclarationState::NetworkPending(_) => {
                 Err(crate::loaders::types::LoaderError::Verify(
                     "processor network source authority is incomplete".to_string(),
                 ))
@@ -760,38 +643,6 @@ impl BoundForgeInstallerContinuation {
         })
     }
 
-    pub(crate) fn into_reconstruction_receipt_input(
-        self,
-    ) -> Result<AuthenticatedInstallerReconstructionInput, ForgeInstallerError> {
-        self.into_reconstruction_receipt_input_inner(None)
-    }
-
-    pub(crate) fn into_observed_reconstruction_receipt_input(
-        self,
-        outputs: crate::loaders::VerifiedProcessorOutputs,
-    ) -> Result<AuthenticatedInstallerReconstructionInput, ForgeInstallerError> {
-        self.into_reconstruction_receipt_input_inner(Some(outputs))
-    }
-
-    fn into_reconstruction_receipt_input_inner(
-        self,
-        outputs: Option<crate::loaders::VerifiedProcessorOutputs>,
-    ) -> Result<AuthenticatedInstallerReconstructionInput, ForgeInstallerError> {
-        let InstallerDeclarationState::ReconstructionTerminal(declarations) =
-            self.library_declarations
-        else {
-            return Err(ForgeInstallerError::InvalidForgeProcessorArtifactContract);
-        };
-        let sealed = match outputs {
-            Some(outputs) => declarations.seal_observed_terminal_outputs(outputs),
-            None => declarations.seal_declared_terminal_outputs(),
-        };
-        Ok(AuthenticatedInstallerInput {
-            source: self.source,
-            libraries: sealed.map_err(|_| ForgeInstallerError::InvalidForgeProcessorFinalOutput)?,
-        })
-    }
-
     fn into_network_install(
         self,
     ) -> Result<(Self, Vec<ClassifiedLibraryDownload>), ForgeInstallerError> {
@@ -805,24 +656,6 @@ impl BoundForgeInstallerContinuation {
             Self {
                 source: self.source,
                 library_declarations: InstallerDeclarationState::NetworkPending(declarations),
-            },
-            jobs,
-        ))
-    }
-
-    fn into_reconstruction_sources(
-        self,
-    ) -> Result<(Self, Vec<ClassifiedLibraryReconstruction>), ForgeInstallerError> {
-        let InstallerDeclarationState::Bound(declarations) = self.library_declarations else {
-            return Err(ForgeInstallerError::InvalidForgeProcessorArtifactContract);
-        };
-        let (declarations, jobs) = declarations.into_reconstruction_jobs();
-        Ok((
-            Self {
-                source: self.source,
-                library_declarations: InstallerDeclarationState::ReconstructionPending(
-                    declarations,
-                ),
             },
             jobs,
         ))
@@ -842,24 +675,6 @@ impl BoundForgeInstallerContinuation {
         Ok(Self {
             source: self.source,
             library_declarations: InstallerDeclarationState::TerminalPending(declarations),
-        })
-    }
-
-    fn complete_reconstruction_sources(
-        self,
-        streamed: Vec<crate::download::ExactLibraryDownloadProof>,
-    ) -> Result<Self, ForgeInstallerError> {
-        let InstallerDeclarationState::ReconstructionPending(declarations) =
-            self.library_declarations
-        else {
-            return Err(ForgeInstallerError::InvalidForgeProcessorArtifactContract);
-        };
-        let declarations = declarations
-            .complete_network(streamed)
-            .map_err(|_| ForgeInstallerError::InvalidForgeProcessorArtifactContract)?;
-        Ok(Self {
-            source: self.source,
-            library_declarations: InstallerDeclarationState::ReconstructionTerminal(declarations),
         })
     }
 }
@@ -889,14 +704,6 @@ impl VerifiedInstallerReceiptSource {
 
     pub(crate) fn version(&self) -> &LoaderProfileFragment {
         &self.version
-    }
-
-    pub(crate) fn matches_record(&self, record: &LoaderBuildRecord) -> bool {
-        matches!(
-            &record.install_source,
-            LoaderInstallSource::InstallerJar { url }
-                if self.source.matches_contract(url, &record.version_id)
-        )
     }
 
     pub(crate) fn derive_child_client_bytes(
@@ -3210,13 +3017,12 @@ fn normalize_legacy_forge_version_id(path: &str, minecraft: &str) -> Option<Stri
 mod tests {
     use super::{
         AuthenticatedForgeInstallerPlan, BoundForgeInstallExecution, BoundForgeInstallerPlan,
-        BoundProcessorNetworkInput, BoundProcessorPlan, ForgeInstallerError,
-        MAX_INSTALLER_EMBEDDED_ENTRY_BYTES, MAX_INSTALLER_PROFILE_ENTRY_BYTES,
-        bind_authenticated_installer_plan, merge_libraries_by_name, normalize_legacy_forge_library,
-        normalize_legacy_forge_version_id, plan_authenticated_installer,
+        BoundProcessorPlan, ForgeInstallerError, MAX_INSTALLER_EMBEDDED_ENTRY_BYTES,
+        MAX_INSTALLER_PROFILE_ENTRY_BYTES, bind_authenticated_installer_plan,
+        merge_libraries_by_name, normalize_legacy_forge_library, normalize_legacy_forge_version_id,
+        plan_authenticated_installer,
     };
-    use crate::download::ExactLibraryDownloadProof;
-    use crate::known_good_libraries::LibraryAcquisition;
+
     use crate::launch::Library;
     use crate::loaders::source::VerifiedLoaderSource;
     use crate::loaders::types::{
@@ -3502,13 +3308,10 @@ mod tests {
             path.as_str()
                 .ends_with("mcp_config-1.20.1-20230612.114412.zip")
         }));
-        let BoundForgeInstallExecution::Run(execution) = bound
-            .into_install_execution()
-            .expect("terminal library declarations")
-        else {
-            panic!("runnable Forge client recipe");
-        };
-        assert!(execution.into_declared_reconstruction().is_err());
+        assert!(matches!(
+            bound.into_install_execution(),
+            Ok(BoundForgeInstallExecution::Run(_))
+        ));
     }
 
     #[test]
@@ -3950,13 +3753,10 @@ mod tests {
             path.as_str()
                 .ends_with("neoform-1.21.1-20240808.144430.zip")
         }));
-        let BoundForgeInstallExecution::Run(execution) = bound
-            .into_install_execution()
-            .expect("runtime declarations")
-        else {
-            panic!("runnable NeoForge recipe");
-        };
-        assert!(execution.into_declared_reconstruction().is_err());
+        assert!(matches!(
+            bound.into_install_execution(),
+            Ok(BoundForgeInstallExecution::Run(_))
+        ));
     }
 
     #[test]
@@ -4213,92 +4013,6 @@ mod tests {
             bind_modern_fixture_with_entries(&record, &version, &install, &[]),
             Err(ForgeInstallerError::InvalidForgeProcessor)
         ));
-    }
-
-    #[test]
-    fn reconstruction_skips_only_processors_with_exact_terminal_sizes() {
-        let (record, mut version, install) = forge_processor_fixture();
-        let bound = bind_modern_fixture_with_entries(&record, &version, &install, &[])
-            .expect("incomplete terminal authority");
-        let BoundForgeInstallExecution::Run(execution) =
-            bound.into_install_execution().expect("bound execution")
-        else {
-            panic!("typed processor execution");
-        };
-        assert!(!execution.has_exact_terminal_declarations());
-
-        version["libraries"][1]["sha1"] = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into();
-        version["libraries"][1]["size"] = 9.into();
-        let bound = bind_modern_fixture_with_entries(&record, &version, &install, &[])
-            .expect("exact terminal authority");
-        let BoundForgeInstallExecution::Run(execution) =
-            bound.into_install_execution().expect("bound execution")
-        else {
-            panic!("typed processor execution");
-        };
-        assert!(execution.has_exact_terminal_declarations());
-
-        let bound = bind_modern_fixture_with_entries(&record, &version, &install, &[])
-            .expect("exact reconstruction authority");
-        let sources = bound
-            .into_install_execution()
-            .expect("bound execution")
-            .into_reconstruction_sources()
-            .expect("source-only reconstruction transition");
-        let (pending, jobs, _) = sources.into_parts();
-        let proofs = jobs
-            .into_iter()
-            .filter_map(|job| {
-                let (plan, acquisition) = job.into_parts();
-                if acquisition == LibraryAcquisition::ExactDeclaration {
-                    return None;
-                }
-                let sha1 = if plan.expected.sha1.is_some() {
-                    [0xbb; 20]
-                } else {
-                    [5; 20]
-                };
-                Some(ExactLibraryDownloadProof::new_bound_for_test(
-                    plan.relative_path,
-                    plan.is_native,
-                    plan.source_url.expect("fresh source URL"),
-                    plan.expected.clone(),
-                    plan.expected.size.unwrap_or(7),
-                    sha1,
-                ))
-            })
-            .collect();
-        let BoundForgeInstallExecution::Run(execution) = pending
-            .complete_sources(proofs)
-            .expect("authenticated reconstruction sources")
-        else {
-            panic!("typed processor reconstruction");
-        };
-        let processor_path = PortableRelativePath::new("example/processor/1.0/processor-1.0.jar")
-            .expect("processor path");
-        assert!(matches!(
-            execution.continuation.network_input_source(&processor_path),
-            Ok(BoundProcessorNetworkInput::ReconstructionWorkspace)
-        ));
-        let continuation = match execution.into_declared_reconstruction() {
-            Ok(continuation) => continuation,
-            Err(_) => panic!("exact terminal reconstruction"),
-        };
-        let input = continuation
-            .into_reconstruction_receipt_input()
-            .expect("declared terminal reconstruction input");
-        assert_eq!(
-            input
-                .libraries
-                .get(
-                    &PortableRelativePath::new(
-                        "net/minecraftforge/forge/1.21.5-55.0.0/forge-1.21.5-55.0.0-client.jar",
-                    )
-                    .expect("terminal path"),
-                )
-                .map(|(_, _, size)| size),
-            Some(9)
-        );
     }
 
     #[test]
