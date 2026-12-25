@@ -43,7 +43,8 @@ pub use model::{
 #[cfg(any(test, feature = "test-support"))]
 pub use probe::probe_java_within;
 pub use probe::{
-    JavaArchitecture, JavaProbeError, JavaProbeReceipt, probe_java, probe_java_with_options,
+    JavaAnswers, JavaArchitecture, JavaProbeError, JavaProbeReceipt, probe_java,
+    probe_java_with_options,
 };
 
 #[cfg(test)]

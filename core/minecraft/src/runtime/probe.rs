@@ -20,8 +20,8 @@ const MAX_EXECUTABLE_BYTES: u64 = 64 << 20;
 const MAX_OUTPUT_BYTES: usize = 64 << 10;
 /// A capability probe prints the VM's complete final flag table.
 const MAX_FLAG_TABLE_BYTES: usize = 1 << 20;
-// Cold Windows probes exceeded 30 seconds during installation on slow disks.
-const PROBE_TIMEOUT: Duration = Duration::from_secs(if cfg!(windows) { 60 } else { 3 });
+// Java that the disk still has to read took more than 30 seconds on slow ones.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
 /// Distinct option sets one receipt remembers; launcher presets are fewer.
 const MAX_REMEMBERED_OPTION_SETS: usize = 16;
 
@@ -101,7 +101,45 @@ pub struct JavaProbeReceipt {
     applied: std::sync::Arc<std::sync::Mutex<Vec<(Vec<String>, bool)>>>,
 }
 
+/// What one build of Java answered. It answers the same every time.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct JavaAnswers {
+    info: JavaRuntimeInfo,
+    architecture: JavaArchitecture,
+    applied: Vec<(Vec<String>, bool)>,
+}
+
+impl JavaAnswers {
+    /// How many sets of options this Java was asked about.
+    pub fn option_sets(&self) -> usize {
+        self.applied.len()
+    }
+}
+
 impl JavaProbeReceipt {
+    pub fn answers(&self) -> JavaAnswers {
+        JavaAnswers {
+            info: self.info.clone(),
+            architecture: self.architecture,
+            applied: self.applied.lock().unwrap().clone(),
+        }
+    }
+
+    /// The receipt of the build that gave these answers, without starting it.
+    pub fn remembered(path: &Path, answers: JavaAnswers) -> Result<Self, JavaProbeError> {
+        let identity = fingerprint(path)?;
+        Ok(Self {
+            info: JavaRuntimeInfo {
+                path: identity.requested.to_string_lossy().into_owned(),
+                ..answers.info
+            },
+            identity,
+            architecture: answers.architecture,
+            timeout: PROBE_TIMEOUT,
+            applied: std::sync::Arc::new(std::sync::Mutex::new(answers.applied)),
+        })
+    }
+
     /// The file fingerprint buffer; no Java process is started by revalidation.
     pub const REVALIDATION_SCRATCH_BYTES: u64 = 16 << 10;
     pub fn info(&self) -> &JavaRuntimeInfo {

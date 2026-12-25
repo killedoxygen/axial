@@ -106,11 +106,7 @@ impl Admission {
     pub(crate) fn validate(&self) -> InstanceResult<()> {
         self.scan
             .revalidate()
-            .map_err(|_| InstanceError::VersionUnavailable)?;
-        if self.scan.is_degraded() {
-            return Err(InstanceError::InstalledVersionsDegraded);
-        }
-        Ok(())
+            .map_err(|_| InstanceError::VersionUnavailable)
     }
 }
 

@@ -270,7 +270,6 @@ impl PublicError for InstanceError {
                 StatusCode::BAD_REQUEST
             }
             Self::NotFound => StatusCode::NOT_FOUND,
-            Self::InstalledVersionsDegraded => StatusCode::PRECONDITION_FAILED,
             Self::Conflict
             | Self::NameConflict
             | Self::Busy

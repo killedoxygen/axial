@@ -265,8 +265,6 @@ pub enum InstanceError {
     Cancelled,
     #[error("The selected version is unavailable. Refresh the version list and try again.")]
     VersionUnavailable,
-    #[error("Could not verify installed versions. Check the library folder and try again.")]
-    InstalledVersionsDegraded,
     #[error("Instance content setup is unavailable. Refresh the plan and try again.")]
     SetupUnavailable,
     #[error("Instance metadata could not be read or saved.")]

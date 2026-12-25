@@ -2,13 +2,13 @@
 //!
 //! A managed runtime's complete tree proof and its Java probe are established
 //! once per exact build: one owned, single-flight task per component verifies
-//! the tree (reusing this process's full digests of unchanged file revisions)
-//! and reprobes only when the verified manifest or executable fingerprint has
-//! changed. A projection shares each selection across its rows and rechecks
+//! the tree and asks Java only when its build is new. Both are remembered across
+//! restarts. A projection shares each selection across its rows and rechecks
 //! it once before publication.
 
 use super::model::{JavaDiscoveryError, JavaRequirement, JavaRuntimesResponse};
 use crate::tasks::{CancellationToken, TaskOwner};
+use axial_minecraft::runtime::JavaAnswers;
 use axial_minecraft::{
     JavaProbeReceipt, JavaVersion, ManagedRuntimeCache, ManagedRuntimeComponent,
     ManagedRuntimeLaunchReceipt, probe_java,
@@ -39,6 +39,8 @@ pub struct RuntimeDiscovery {
 struct ProvenProbe {
     manifest: [u8; 32],
     probe: JavaProbeReceipt,
+    /// For how many sets of options the answers are stored.
+    stored: Option<usize>,
 }
 
 #[derive(Clone)]
@@ -652,22 +654,35 @@ impl RuntimeDiscovery {
                         && proven.probe.executable() == path
                         && proven.probe.revalidate().is_ok()
                 });
-                let probe = match reusable {
-                    Some(proven) => proven.probe.clone(),
-                    None => {
-                        *proven = None;
-                        #[cfg(test)]
-                        probes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let probe = discovery
-                            .run_probe(&path, Some(&component), cancel.cancelled())
-                            .await?;
-                        *proven = Some(ProvenProbe {
-                            manifest,
-                            probe: probe.clone(),
-                        });
-                        probe
-                    }
-                };
+                if reusable.is_none() {
+                    *proven = None;
+                    let answers = admitted.answers(&manifest);
+                    let stored = answers.as_ref().map(JavaAnswers::option_sets);
+                    let probe = match answers {
+                        Some(answers) => JavaProbeReceipt::remembered(&path, answers)?,
+                        None => {
+                            #[cfg(test)]
+                            probes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let cancelled = cancel.cancelled();
+                            discovery
+                                .run_probe(&path, Some(&component), cancelled)
+                                .await?
+                        }
+                    };
+                    *proven = Some(ProvenProbe {
+                        manifest,
+                        probe,
+                        stored,
+                    });
+                }
+                let proven = proven.as_mut().ok_or(JavaDiscoveryError::Failed)?;
+                // A launch may have asked about more options since.
+                let answers = proven.probe.answers();
+                if proven.stored != Some(answers.option_sets()) {
+                    proven.stored = Some(answers.option_sets());
+                    admitted.remember(&manifest, answers);
+                }
+                let probe = proven.probe.clone();
                 receipt
                     .validate_program(probe.executable())
                     .map_err(|_| JavaDiscoveryError::Replaced)?;
@@ -1063,6 +1078,8 @@ esac
             .applies_options(&options, cancel.cancelled())
             .await;
         let reused = discovery.probes.load(Ordering::Relaxed);
+        let restarted = RuntimeDiscovery::new(cache.clone(), tasks.clone());
+        let after_restart = restarted.select(&required(), "", &cancel).await.unwrap();
 
         // Bytes changed under the same manifest are refused, never reprobed.
         let executable = first.probe.executable().to_owned();
@@ -1080,6 +1097,9 @@ esac
 
         assert_eq!(reused, 1);
         assert_eq!(applied, Ok(true));
+        assert_eq!(restarted.probes.load(Ordering::Relaxed), 0);
+        assert_eq!(after_restart.probe.info(), first.probe.info());
+        assert_eq!(after_restart.probe.answers().option_sets(), 1);
         assert_eq!(first.probe.info().update, 3);
         assert_eq!(second.probe.executable(), first.probe.executable());
         assert_eq!(tampered, Some(JavaDiscoveryError::Replaced));
