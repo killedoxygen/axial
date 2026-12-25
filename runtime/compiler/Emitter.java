@@ -39,8 +39,8 @@ final class Emitter {
         };
         var before = new ClassNode();
         reader.accept(before, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
-        var installed = new HashMap<String, byte[]>();
-        for (var method : before.methods) installed.put(method.name + method.desc, body(method));
+        var installed = new HashMap<String, MethodNode>();
+        for (var method : before.methods) installed.put(method.name + method.desc, method);
         var methods = new LinkedHashMap<String, MethodNode>();
         for (var method : edited.methods)
             if (methods.put(method.name + method.desc, method) != null) throw new IllegalArgumentException("DUPLICATE_MEMBER");
@@ -51,7 +51,7 @@ final class Emitter {
 
             @Override public MethodVisitor visitMethod(int access, String name, String desc, String signature, String[] thrown) {
                 var method = methods.remove(name + desc);
-                if (method != null && Arrays.equals(installed.get(name + desc), body(method)))
+                if (method != null && equal(installed.get(name + desc), method))
                     return super.visitMethod(access, name, desc, signature, thrown);
                 if (method != null) write(method);
                 return null;
@@ -71,17 +71,21 @@ final class Emitter {
         return writer.toByteArray();
     }
 
+    static boolean equal(MethodNode a, MethodNode b) { return Arrays.equals(body(a), body(b)); }
+
     // A private constant pool makes equal code byte-identical. Debug data and frames follow from the code.
     private static byte[] body(MethodNode method) {
         var writer = new ClassWriter(0);
         writer.visit(V21, 0, "Body", null, null, null);
-        method.accept(new MethodVisitor(ASM9, writer.visitMethod(method.access, method.name, method.desc,
-                method.signature, method.exceptions.toArray(String[]::new))) {
+        var code = new MethodNode(0, method.name, method.desc, null, null);
+        code.instructions = method.instructions;
+        code.tryCatchBlocks = method.tryCatchBlocks;
+        code.accept(new MethodVisitor(ASM9, writer.visitMethod(0, method.name, method.desc, null, null)) {
             @Override public void visitLineNumber(int line, Label start) {}
-            @Override public void visitLocalVariable(String name, String desc, String sig, Label from, Label to, int slot) {}
             @Override public void visitFrame(int type, int locals, Object[] local, int stack, Object[] values) {}
             @Override public void visitMaxs(int stack, int locals) { super.visitMaxs(0, 0); }
         });
+        code.instructions.resetLabels();
         return writer.toByteArray();
     }
 

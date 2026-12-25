@@ -3,10 +3,7 @@
 
 use super::*;
 use crate::{
-    install::{
-        artifacts::InstalledVersionReceipt,
-        vanilla::{NativeUse, PreparedNatives},
-    },
+    install::{artifacts::InstalledVersionReceipt, vanilla::PreparedNatives},
     launch::{libraries, reports::StageTimings},
     runtime::discovery::SelectedRuntime,
 };
@@ -221,7 +218,6 @@ impl LaunchCoordinator {
                     let offer = Offer::lookup(
                         &self.storage,
                         instance,
-                        mods.clone(),
                         installed,
                         launch.library_dir,
                         &environment,
@@ -238,11 +234,7 @@ impl LaunchCoordinator {
                             launch.library_dir,
                             &environment,
                             Some(self.installs.natives()),
-                            if offer.ready.is_some() {
-                                NativeUse::Optimized
-                            } else {
-                                NativeUse::Launch
-                            },
+                            offer.natives(),
                         )
                         .await
                         .map_err(|_| LaunchError::InstallUnavailable)?

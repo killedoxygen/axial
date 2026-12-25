@@ -544,14 +544,9 @@ async fn a_prepared_launch_ignores_what_others_put_into_the_versions_folder() {
         );
         let command = prepared.validated_command();
         assert!(command.delivery.is_none());
-        let super::super::delivery::Execution { backend, args } =
-            super::super::delivery::select(command.delivery.as_ref(), command.args());
-        assert_eq!(backend, "original");
-        assert_eq!(args.as_ref(), command.args());
-        assert!(!args.iter().any(|arg| {
+        assert!(command.natives.is_empty());
+        assert!(!command.args().iter().any(|arg| {
             [
-                "-Dfabric.addMods=",
-                "-Dloader.addMods=",
                 "-Djna.nounpack=",
                 "-Dorg.lwjgl.librarypath=",
                 "-Dorg.lwjgl.util.NoHashChecks",

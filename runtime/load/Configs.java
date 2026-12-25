@@ -1,6 +1,7 @@
 package axial.load;
 
 import java.io.*;
+import java.nio.ByteBuffer;
 import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.*;
@@ -27,8 +28,9 @@ final class Configs {
 
     static {
         if (OTHERS != null) try {
-            targets.addAll(Files.readAllLines(Paths.get(OTHERS)));
-            if (targets.remove("")) archives = Thread.currentThread().getContextClassLoader();
+            Set<String> names = new HashSet<>(Files.readAllLines(Paths.get(OTHERS)));
+            if (names.remove("")) archives = Thread.currentThread().getContextClassLoader();
+            leave(names);
         } catch (IOException missing) {
             throw new UncheckedIOException(missing);
         }
@@ -41,19 +43,27 @@ final class Configs {
     /** The loader changes the classes that are different here, and the table serves the rest. False if nothing compares. */
     static boolean leave(byte[] here, byte[] there) {
         Set<String> names = OTHERS == null ? null : Decisions.differences(here, there);
-        if (names != null) targets.addAll(names);
+        if (names != null) leave(names);
         return names != null;
     }
 
-    /** Mixin can add inner classes to a target. */
+    /** Some changes of Axial need each other, so the table serves the classes of all of them or none. */
+    private static void leave(Set<String> names) {
+        targets.addAll(names);
+        ByteBuffer known = Found.about("together");
+        if (known != null) for (String line : Found.text(known).split("\n")) {
+            List<String> group = Arrays.asList(line.split(" "));
+            if (group.stream().anyMatch(Configs::left)) targets.addAll(group);
+        }
+    }
+
+    /** Mixin can add inner classes to a target. Only the class that Axial made another one for asks for it. */
     static boolean left(String name) {
-        if (!targets.isEmpty()) for (int end = name.length(); end > 0; end = name.lastIndexOf('$', end - 1)) if (targets.contains(name.substring(0, end))) return true;
+        if (!targets.isEmpty() && !name.contains("$axial$")) for (int end = name.length(); end > 0; end = name.lastIndexOf('$', end - 1)) if (targets.contains(name.substring(0, end))) return true;
         return false;
     }
 
-    /** A class that was made for another one has no archive of its own. */
     private static boolean gone(String name) {
-        if (name.contains("$axial$")) return false;
         for (int end = name.length(); end > 0; end = name.lastIndexOf('$', end - 1)) if (archives.getResource(name.substring(0, end).replace('.', '/') + ".class") != null) return false;
         return true;
     }
@@ -102,6 +112,7 @@ final class Configs {
 
     /** Whether a late config can change this class. The path of the loader then has every change. */
     static boolean late(String name) {
+        if (name.contains("$axial$")) return false;
         if (left(name) || archives != null && gone(name)) return true;
         if (all == null) return false;
         try {
@@ -118,12 +129,14 @@ final class Configs {
 
     private static synchronized void learn() throws ReflectiveOperationException {
         Object[] configs = all.toArray();
+        Set<String> changed = new HashSet<>();
         for (Object config : configs) if (known.add(config)) {
-            for (Object target : ((Map<?, ?>) Decisions.field(config, "mixinMapping")).keySet()) targets.add((String) target);
+            for (Object target : ((Map<?, ?>) Decisions.field(config, "mixinMapping")).keySet()) changed.add((String) target);
             String owned = (String) Decisions.field(config, "mixinPackage");
             // A config can have no classes at all.
             if (owned != null && !owned.isEmpty()) packages.add(owned);
         }
+        leave(changed);
         seen = configs.length;
     }
 }

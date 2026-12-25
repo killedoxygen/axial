@@ -6,7 +6,10 @@ import java.net.*;
 import java.util.*;
 import net.minecraft.launchwrapper.*;
 
-/** LaunchWrapper, where it is about to enter the game. Everything that ran before stays on its own path. */
+/**
+ * LaunchWrapper, where it is about to enter the game. Everything that ran before stays on its own path. Nothing loads
+ * ahead here: mods still add Mixin configs and transformers later, and this loader takes one class at a time anyway.
+ */
 public final class Wrapper {
     private static LaunchClassLoader game;
     private static int ready;
@@ -24,7 +27,6 @@ public final class Wrapper {
         Decisions.mixins = mixin ? loader : null;
         ready = all.size();
         game = loader;
-        Table.enter(loader);
         if (Table.linking()) link(loader);
     }
 

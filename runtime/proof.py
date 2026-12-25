@@ -92,10 +92,6 @@ def compare(output, launch):
 
 def offline(request, output, java, sections):
     config = json.loads(request.read_bytes())
-    if config["patches"]:
-        raise ValueError(
-            "Patched clients require their loader's registry initialization"
-        )
     original = request.parent / config["client"]["path"]
     probe = output / "probe"
     root = output / "first/classes"

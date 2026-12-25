@@ -110,6 +110,8 @@ pub(crate) struct LaunchPlanRequest {
 /// session retains this object through process and output settlement.
 pub(crate) struct ValidatedLaunchCommand {
     pub(super) delivery: Option<super::delivery::Selection>,
+    /// Options for changed classes only. The original ones look for their native libraries themselves.
+    pub(super) natives: Vec<String>,
     pub(super) linked: Option<super::linking::Linked>,
     pub(super) start: Option<super::start::Start>,
     pub(super) quick_play: Option<super::quick_play::Target>,

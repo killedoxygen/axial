@@ -1,15 +1,13 @@
 package axial;
 
 import com.google.gson.Gson;
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
-import java.util.zip.*;
 
 /** Generate the independent JVM probe's reflection names from the mappings of the request. */
 public final class Symbols {
-    private record Mappings(String namespace, Inputs.FileSpec official, Inputs.FileSpec srg, Inputs.FileSpec mappings) {}
+    /** A client that has the names of its source needs no mappings. */
+    private record Mappings(Inputs.FileSpec official) {}
 
     private final Names names;
     private final Map<String, String> labels = new TreeMap<>();
@@ -18,7 +16,7 @@ public final class Symbols {
 
     private String type(String name) {
         String owner = "net/minecraft/" + name;
-        labels.put(name.substring(name.lastIndexOf('/') + 1), names.type(owner).replace('/', '.'));
+        labels.put(name.substring(name.lastIndexOf('/') + 1), names.map(owner).replace('/', '.'));
         return owner;
     }
 
@@ -174,22 +172,9 @@ public final class Symbols {
         Path path = Path.of(args[0]).toAbsolutePath();
         String text = Files.readString(path);
         var types = new Inputs(path.getParent(), new Gson().fromJson(text, Inputs.Request.class)).types();
-        var given = new Gson().fromJson(text, Mappings.class);
-        var probe = new Symbols(Names.read(given.namespace, text(path.getParent(), given.official),
-            text(path.getParent(), given.srg != null ? given.srg : given.mappings), types));
-        probe.collect(types.contains(probe.names.type("net/minecraft/world/level/chunk/Strategy")));
+        var given = new Gson().fromJson(text, Mappings.class).official;
+        var probe = new Symbols(new Names(given == null ? "" : Files.readString(path.resolveSibling(given.path()))));
+        probe.collect(types.contains(probe.names.map("net/minecraft/world/level/chunk/Strategy")));
         probe.labels.forEach((key, value) -> System.out.println(key + "=" + value));
-    }
-
-    private static String text(Path root, Inputs.FileSpec item) throws IOException {
-        if (item == null) return null;
-        Path path = root.resolve(item.path());
-        try (var zip = new ZipFile(path.toFile())) {
-            var entry = zip.getEntry("mappings/mappings.tiny");
-            if (entry == null) entry = zip.getEntry("config/joined.tsrg");
-            return new String(zip.getInputStream(entry).readAllBytes(), StandardCharsets.UTF_8);
-        } catch (ZipException plain) {
-            return Files.readString(path);
-        }
     }
 }

@@ -546,7 +546,9 @@ impl Bench<'_> {
                 let (is_linked, args) = lent.linked.apply(args);
                 let others = java_path(&others)?;
                 let more = is_linked.then(|| format!("-Daxial.others={others}"));
-                (copy, more.into_iter().chain(args.into_owned()).collect())
+                let natives = command.natives.iter().filter(|_| is_linked).cloned();
+                let more = more.into_iter().chain(natives);
+                (copy, more.chain(args.into_owned()).collect())
             }
             None => (&self.plain, self.plain.command.args.clone()),
         };

@@ -4,7 +4,6 @@ import java.io.*;
 import java.lang.invoke.MethodHandle;
 import java.lang.reflect.*;
 import java.nio.charset.StandardCharsets;
-import java.util.*;
 import java.util.concurrent.*;
 
 /** Startup work that leaves the entry thread. Every window and graphics call stays on it. */
@@ -40,31 +39,6 @@ public final class Startup {
     /** Only the application loader defines the classes that the compiler read, without running anyone else's code. */
     private static boolean stock() { return Startup.class.getClassLoader() == ClassLoader.getSystemClassLoader(); }
 
-    private static final Map<String, FutureTask<Boolean>> checks = new ConcurrentHashMap<>();
-
-    /** A loader compares the classes behind a proof with those it serves, while the game starts. */
-    public static void expect(String proof, Callable<Boolean> unchanged) {
-        try {
-            checks.put(proof, Threads.start("Check startup classes", unchanged));
-        } catch (OutOfMemoryError unavailable) { /* Then the game does this work alone. */ }
-    }
-
-    /** Whether two threads can share this work. Nothing that a mod changed takes part in a proof. Linked classes proved it when Axial recorded them. */
-    private static boolean proven(String proof) {
-        if (Runtime.getRuntime().availableProcessors() < 2) return false;
-        if (stock() || Arrays.asList(System.getProperty("axial.proofs", "").split(",")).contains(proof)) return true;
-        FutureTask<Boolean> check = checks.remove(proof);
-        if (check == null) return false;
-        try {
-            return check.get();
-        } catch (ExecutionException unverified) {
-            return false;
-        } catch (InterruptedException stop) {
-            Thread.currentThread().interrupt();
-            return false;
-        }
-    }
-
     private static FutureTask<?> natives;
 
     /** Start the first native library of the game now. It needs nothing that the entry thread does before it asks for it. */
@@ -99,8 +73,8 @@ public final class Startup {
     private static FutureTask<Class<?>> bridge;
 
     /** Load the library behind the window bridge while the game starts. The entry thread sends every message itself. */
-    public static void bridge(Class<?> game, String proof, String shared, String type) {
-        if (!proven(proof)) return;
+    public static void bridge(Class<?> game, String shared, String type) {
+        if (Runtime.getRuntime().availableProcessors() < 2) return;
         try {
             initialize(game, shared);
             bridge = Threads.start("Prepare window bridge", () -> initialize(game, type));

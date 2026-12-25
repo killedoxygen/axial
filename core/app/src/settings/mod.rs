@@ -73,6 +73,7 @@ impl From<rusqlite::Error> for SettingsError {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct Document {
     config: ConfigView,
     feature_overrides: BTreeMap<String, bool>,

@@ -10,7 +10,7 @@ import { Sound, bindButtonSounds } from './sound';
 import { appVersion, bootstrapError, bootstrapState, devMode } from './store';
 import { config, systemInfo } from '../settings/state';
 import { applyTheme } from './theme';
-import { errMessage } from './toast';
+import { errMessage, toast } from './toast';
 import { route, showOnboardingOverlay } from './route';
 import { scheduleAutoUpdateCheck } from '../update/updater';
 import { warmHome } from '../home/HomeView';

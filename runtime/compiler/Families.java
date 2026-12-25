@@ -1,6 +1,7 @@
 package axial;
 
 import java.util.*;
+import java.util.function.Supplier;
 
 import static axial.Contracts.*;
 
@@ -8,15 +9,28 @@ import static axial.Contracts.*;
 final class Families {
     /** One capability. At least one pass must apply. All of them can edit the same classes. */
     record Family(String id, List<String> requires, List<Pass> passes) {
-        String edit(Contracts contracts) {
+        /** A pass that meets the change of a mod leaves its part to the game. The others still apply. */
+        String edit(Contracts contracts, Supplier<Contracts> trial) {
             var applied = new ArrayList<String>();
+            Refused refusal = null;
             for (var pass : passes) {
                 var sites = pass.match(contracts.program);
                 if (pass.expects() == Pass.Cardinality.ONE && sites.size() > 1) throw new Refused(Reason.AMBIGUOUS, pass.id());
+                if (sites.isEmpty()) continue;
+                try {
+                    var alone = trial.get();
+                    for (var site : sites) pass.rewrite(site, alone.edit(site));
+                    alone.undisturbed();
+                } catch (Refused disturbed) {
+                    if (disturbed.reason.code() != Reason.OWNERSHIP_CONFLICT) throw disturbed;
+                    refusal = disturbed;
+                    continue;
+                }
                 for (var site : sites) pass.rewrite(site, contracts.edit(site));
-                if (!sites.isEmpty()) applied.add(pass.id());
+                applied.add(pass.id());
             }
-            if (applied.isEmpty()) throw new Refused(Reason.MISSING, id);
+            if (applied.isEmpty()) throw refusal != null ? refusal : new Refused(Reason.MISSING, id);
+            contracts.joined();
             return String.join(" ", applied);
         }
     }

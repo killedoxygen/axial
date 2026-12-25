@@ -1,7 +1,7 @@
 //! Makes one delivery ahead of Play, or reopens it. Play never runs the compiler.
 
 use super::{
-    Backend, Prepared, Revisions,
+    Prepared, Revisions,
     receipts::{Answer, Receipt, Slot},
     refused, unchanged,
 };
@@ -27,7 +27,6 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
-    time::Duration,
 };
 
 /// All inputs of one delivery together.
@@ -38,20 +37,12 @@ const MAX_INPUT_BYTES: u64 = 1 << 30;
 pub(in super::super) struct Build {
     pub(super) op: ManagedLibraryOperation,
     pub(super) root: PathBuf,
-    pub(super) backend: Backend,
     pub(super) java: u32,
-    /// The client as its publisher signed it.
-    pub(super) signed: PathBuf,
-    pub(super) published: DownloadEntry,
-    /// The client that the loader runs.
     pub(super) client: PathBuf,
-    pub(super) patches: Vec<PathBuf>,
+    pub(super) published: DownloadEntry,
     pub(super) libraries: Vec<PathBuf>,
-    /// FML finds these itself. They are not on the class path.
-    pub(super) loader_libraries: Vec<PathBuf>,
-    pub(super) mappings: Option<PathBuf>,
     pub(super) slot: Slot,
-    /// Says that a game with these mods failed with the delivery.
+    /// Says that the game failed with the delivery.
     pub(super) failure: Slot,
 }
 
@@ -70,10 +61,7 @@ impl Build {
     fn files(&self) -> BTreeSet<&Path> {
         self.libraries
             .iter()
-            .chain(&self.loader_libraries)
-            .chain(&self.patches)
-            .chain(&self.mappings)
-            .chain([&self.signed, &self.client])
+            .chain([&self.client])
             .map(PathBuf::as_path)
             .collect()
     }
@@ -131,11 +119,10 @@ impl Build {
         Ok(Prepared {
             slot: self.slot.clone(),
             failure: self.failure.clone(),
-            backend: self.backend,
             classpath: self
                 .libraries
                 .iter()
-                .chain([&self.signed])
+                .chain([&self.client])
                 .map(|path| java_path(path))
                 .collect::<io::Result<_>>()?,
             inputs,
@@ -152,7 +139,7 @@ impl Build {
                 room.checked_sub(size)
             })
             .map_err(|_| refused())?;
-            if path == self.signed
+            if path == self.client
                 && (self.published.size != size as i64
                     || hex::encode(file.sha1_bounded(size)?) != self.published.sha1)
             {
@@ -165,14 +152,10 @@ impl Build {
         let file = |path: &PathBuf| {
             Ok::<_, io::Error>(json!({ "path": java_path(path)?, "sha256": digests[path] }))
         };
-        let all = |paths: &[PathBuf]| paths.iter().map(file).collect::<io::Result<Vec<_>>>();
-        let libraries = [all(&self.libraries)?, all(&self.loader_libraries)?].concat();
         let request = json!({
             "java": self.java,
             "client": file(&self.client)?,
-            "patches": all(&self.patches)?,
-            "libraries": libraries,
-            "mappings": self.mappings.as_ref().map(file).transpose()?,
+            "libraries": self.libraries.iter().map(file).collect::<io::Result<Vec<_>>>()?,
         });
         Ok(Inputs {
             files,
@@ -208,9 +191,7 @@ impl Build {
             .join(ManagedLibraryOperation::WORKSPACE)
             .join("request.json");
         let mut command = compiler::command(java, &self.root, 1536, &[])?;
-        command
-            .args(["deliver", self.backend.name()])
-            .arg(java_path(&request)?);
+        command.args(["deliver", &java_path(&request)?]);
         let (build, inputs, workspace) = admission
             .run_parallel(move |_, workers| {
                 let inputs = self.inspect(&workers)?;
@@ -222,7 +203,7 @@ impl Build {
             })
             .await
             .map_err(io::Error::other)??;
-        let frame = tool::run(command, Duration::from_secs(90), stop).await;
+        let frame = tool::run(command, stop).await;
         blocking(move || {
             workspace.clear()?;
             build.keep(inputs, &frame?)

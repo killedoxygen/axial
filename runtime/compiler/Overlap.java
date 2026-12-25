@@ -35,8 +35,6 @@ final class Overlap {
     private static final Method START = new Method(null, "<clinit>()V");
     private final Program program;
     private final Set<String> ready = new HashSet<>();
-    /** Every class that an answer depends on. */
-    final Set<String> types = new TreeSet<>();
     private final Set<MethodNode> ran = Collections.newSetFromMap(new IdentityHashMap<>());
     private final Map<String, Map<String, MethodNode>> methods = new HashMap<>();
     private final Map<Method, Body> normal = new HashMap<>(), complete = new HashMap<>();
@@ -94,7 +92,6 @@ final class Overlap {
             certain.start(root.owner);
             certain.run(root);
         }
-        types.addAll(certain.types);
         var found = candidates.stream().filter(type -> certain.ready.contains(type)).findFirst();
         found.ifPresent(this::start);
         return found;
@@ -280,10 +277,7 @@ final class Overlap {
 
     // Logging starts through reflection and serves every thread from the first message on.
     private boolean external(String type) {
-        if (type.startsWith("[") || type.startsWith("org/slf4j/") || type.startsWith("org/apache/logging/")
-            || !program.contains(type)) return true;
-        types.add(type);
-        return false;
+        return type.startsWith("[") || type.startsWith("org/slf4j/") || type.startsWith("org/apache/logging/") || !program.contains(type);
     }
 
     private Map<String, MethodNode> methods(String type) {
@@ -298,7 +292,6 @@ final class Overlap {
         var known = supertypes.get(type);
         if (known != null) return known;
         var found = new LinkedHashSet<>(Set.of(type));
-        if (program.contains(type)) types.add(type);
         if (program.known(type)) {
             var declaration = program.type(type);
             if (declaration.parent() != null) found.addAll(supertypes(declaration.parent()));

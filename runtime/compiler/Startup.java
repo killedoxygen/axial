@@ -46,7 +46,7 @@ final class Startup {
     /** The library that a macOS window needs loads beside the registries. Every message stays where the game sends it. */
     static Pass bridge(String reviewed) {
         return Edges.movable("window_bridge", EACH, p -> bridge(p, reviewed), (site, e) -> site.points().forEach(point -> {
-            if (site.owner().equals(MAIN)) e.before(point, Edit.tell("Startup", "bridge", Type.getObjectType(MAIN), site.proof().id(), dotted(MESSAGES), dotted(LOADER)));
+            if (site.owner().equals(MAIN)) e.before(point, Edit.tell("Startup", "bridge", Type.getObjectType(MAIN), dotted(MESSAGES), dotted(LOADER)));
             else e.before(point, Edit.helper("Startup", "bridged", "()V"));
         }));
     }
@@ -163,9 +163,7 @@ final class Startup {
         if (start.isEmpty() || overlap.settle(List.of(MESSAGES), new Overlap.Method(LOADER, "<clinit>()V")).isEmpty()
                 || !overlap.isolated(LOADER)) return List.of();
         var sites = new ArrayList<Pass.Site>();
-        var types = overlap.types;
-        types.addAll(p.peers(LOADER));
-        sites.add(new Pass.Site(MAIN, List.of(start.get()), List.of(), null, new Pass.Proof("window_bridge", types)));
+        sites.add(new Pass.Site(MAIN, List.of(start.get()), List.of()));
         for (String owner : p.facts().users(BRIDGE_PACKAGE)) {
             // An object of the bridge comes from its constructor or from one of these calls.
             var uses = new ArrayList<Program.Point>();
@@ -173,7 +171,6 @@ final class Startup {
                 if (node instanceof MethodInsnNode call && call.owner.startsWith(BRIDGE_PACKAGE)
                         && (call.getOpcode() == INVOKESTATIC || call.name.equals("<init>"))) uses.add(new Program.Point(owner, method, call));
             if (uses.isEmpty()) continue;
-            types.add(owner);
             sites.add(new Pass.Site(owner, uses, List.of()));
         }
         return sites;

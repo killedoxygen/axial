@@ -22,7 +22,7 @@ public final class Table {
     private static final ByteBuffer data = map(System.getProperty("axial.table"));
     private static final int mask = data == null ? 0 : data.getInt(4) - 1;
     /** What a loader knows about each archive. It asks once, and the table tells which classes share the answer. */
-    private static final AtomicReferenceArray<Object> origins = new AtomicReferenceArray<>(data == null ? 0 : data.getInt(28));
+    private static final AtomicReferenceArray<Object> origins = new AtomicReferenceArray<>(data == null ? 0 : data.getInt(24));
     private static volatile int state = data == null && RECORD == null ? CLOSED : WAITING;
     static String first;
     /** What the transformers decided when they started with the first class, and what they made of it. */
@@ -78,7 +78,7 @@ public final class Table {
         synchronized (Table.class) {
             mine = state == WAITING;
             if (mine) {
-                first = name;
+                first = null;
                 state = OPENING;
             }
         }
@@ -88,9 +88,11 @@ public final class Table {
             else if (!Configs.others()) {
                 ByteBuffer known = Found.about(Learned.OPENING);
                 if (known != null) opening = new HashSet<>(Arrays.asList(StandardCharsets.UTF_8.decode(known).toString().split("\n")));
-                Decisions.repeat(part(2));
+                Decisions.repeat(part(1));
             }
         } catch (ReflectiveOperationException unsupported) { /* The first class tells. */ }
+        // A plugin can load this class as well, before Mixin is ready to decide about any.
+        if (mine) first = name;
         return state == SERVING;
     }
 
@@ -129,13 +131,12 @@ public final class Table {
     }
 
     static void serve() {
-        System.setProperty("axial.proofs", new String(part(1), StandardCharsets.US_ASCII));
         state = SERVING;
         Ahead.start();
         if (Boolean.getBoolean("axial.diagnostics")) System.err.println("Axial: linked classes in use");
     }
 
-    /** What follows the classes: the decisions of the transformers, the proofs that hold and the answers of plugins. */
+    /** What follows the classes: the decisions of the transformers and the answers of plugins. */
     private static byte[] part(int index) {
         int offset = data.getInt(8);
         for (int i = 0; i < index; i++) offset += data.getInt(12 + i * 4);

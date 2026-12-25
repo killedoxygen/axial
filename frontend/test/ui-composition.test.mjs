@@ -347,7 +347,7 @@ test('the launcher opens with its state, says when it cannot and opens on anothe
     assert.equal(method, 'GET');
     reads++;
     if (path === '/config') return configSnapshot({ onboarding_done: true });
-    if (path === '/status') return { version: '0.4.0-rc.2', dev_mode: true };
+    if (path === '/status') return { version: '0.4.0-rc.2', dev_mode: true, warnings: [] };
     throw new Error('Unavailable');
   };
   const { startApplicationBootstrap } = loadSource(

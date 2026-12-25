@@ -1206,6 +1206,7 @@ const handlers: Record<string, Handler> = {
   'GET /status': (): ApplicationStatus => ({
     version: 'mock-dev',
     dev_mode: true,
+    warnings: [],
   }),
   'GET /system': (): SystemResourceResponse => ({
     total_memory_mb: 16384,

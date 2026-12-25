@@ -20,8 +20,6 @@ NEOFORGE = "https://maven.neoforged.net/releases/"
 
 # What the compiler contains.
 LIBRARIES = {
-    FABRIC + "mapping-io/0.7.1/mapping-io-0.7.1.jar": "1419e8ee795ca3cf86f707a6a2f10e613257e9c1ce91a1101602c07b7cff7a48",
-    FABRIC + "tiny-remapper/0.11.2/tiny-remapper-0.11.2.jar": "37c15670db5da17e6ffccc3fced1456e17c654d37878d1f85a4eef4bda220536",
     CENTRAL + "org/ow2/asm/asm/9.9.1/asm-9.9.1.jar": "6f3828a215c920059a5efa2fb55c233d6c54ec5cadca99ce1b1bdd10077c7ddd",
     CENTRAL + "org/ow2/asm/asm-util/9.9.1/asm-util-9.9.1.jar": "c5ebbbeaf68126af094b42fa4800f59bc4413abd02d95b9aefad722cd257e207",
     CENTRAL + "org/ow2/asm/asm-analysis/9.9.1/asm-analysis-9.9.1.jar": "6260bffc8ec008dd1b713702c7994e2c94d188a3da5bef9e87278a16df6a7522",
@@ -30,15 +28,15 @@ LIBRARIES = {
     CENTRAL + "com/google/code/gson/gson/2.13.2/gson-2.13.2.jar": "dd0ce1b55a3ed2080cb70f9c655850cda86c206862310009dcb5e5c95265a5e0",
 }
 
-# What the loader adapters compile against. A loader brings its own.
+# What the classes for a loader compile against. It brings its own.
 INTERFACES = {
     NEOFORGE + "cpw/mods/modlauncher/10.0.9/modlauncher-10.0.9.jar": "a9b3dcde1434d02702a251ef1d0671dbc90250b349778e1c27151d86c2a4aa81",
-    NEOFORGE + "org/spongepowered/mixin/0.8.5/mixin-0.8.5.jar": "ca15a907e4d1f6b38cefed51d7df96a83347dcfb0bc8ced53111519e991d887d",
-    NEOFORGE + "net/neoforged/fancymodloader/loader/10.0.36/loader-10.0.36.jar": "5711bb95b45b421ada6e5f0f4600ac441c3509446178da5de927135f8bd6b0c9",
     "https://libraries.minecraft.net/net/minecraft/launchwrapper/1.12/launchwrapper-1.12.jar": "57f402b626d16cc2705bf2a37add7adbb074f0ca3b3102fa6e23aa303dae682f",
 }
 
 TESTED = {
+    NEOFORGE + "net/neoforged/fancymodloader/loader/10.0.36/loader-10.0.36.jar": "5711bb95b45b421ada6e5f0f4600ac441c3509446178da5de927135f8bd6b0c9",
+    NEOFORGE + "org/spongepowered/mixin/0.8.5/mixin-0.8.5.jar": "ca15a907e4d1f6b38cefed51d7df96a83347dcfb0bc8ced53111519e991d887d",
     FABRIC + "fabric-loader/0.20.1/fabric-loader-0.20.1.jar": "d0c5a082e07410aaff9de7ab196aa6b4236002870f9ba3ad5c1260fcce5110ad",
 }
 
@@ -120,17 +118,11 @@ def build(test):
             )
         compile_sources("support", 8, classes, [*libs, str(classes)], support)
         compile_sources("watch", 8, classes, libs)
-        layers = [ROOT / f"load/{name}.java" for name in ("Archives", "Layers", "Unions")]
+        layers = [ROOT / f"load/{name}.java" for name in ("Archives", "Layers", "Signatures", "Unions")]
         shared = [p for p in (ROOT / "load").glob("*.java") if p not in layers]
         compile_sources("load", 8, classes, api, shared)
         compile_sources("load", 16, classes, api, layers)
         compile_sources("compiler", 17, classes, [*libs, str(classes)])
-        adapters = classes / "adapters"
-        modules, processor = ROOT / "link/Modules.java", ROOT / "link/Processor.java"
-        shared = [p for p in modules.parent.glob("*.java") if p not in (modules, processor)]
-        compile_sources("link", 16, adapters, api, [modules])
-        compile_sources("link", 8, adapters, [*api, str(adapters)], shared)
-        compile_sources("link", 21, adapters, [*api, str(adapters)], [processor])
         compile_sources("template", 17, classes / "templates", [str(classes)])
         first = Path(tmp) / "start"
         compile_sources("start", 8, first, [], (ROOT / "start").rglob("*.java"))
@@ -168,7 +160,6 @@ def build(test):
             tests = Path(tmp) / "tests"
             cp = [
                 str(jar),
-                str(classes / "adapters"),
                 str(classes),
                 *interfaces,
                 *download(TESTED),
