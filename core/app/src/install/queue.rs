@@ -2293,6 +2293,7 @@ impl InstallQueue {
         detail: Option<String>,
     ) {
         let mut state = self.inner.state.lock().expect("install queue lock");
+        let by_exit = state.closed && outcome == InstallOutcome::Cancelled;
         let Some(entry) = state.entries.get_mut(id) else {
             return;
         };
@@ -2300,7 +2301,10 @@ impl InstallQueue {
             return;
         }
         entry.status.finish(outcome, error, detail.clone());
-        if persist_status(&self.inner.storage, id, &entry.request, &entry.status).is_err() {
+        // What only the exit cancelled goes on at the next start.
+        if (!by_exit || entry.cancel.is_cancelled())
+            && persist_status(&self.inner.storage, id, &entry.request, &entry.status).is_err()
+        {
             // The next start finds the work unfinished and looks at it again.
             tracing::warn!("The end of an installation could not be stored.");
         }
@@ -3376,7 +3380,8 @@ pub(crate) mod tests {
             let (status, persisted, snapshot, after) = final_state.unwrap();
             let status = status.expect("queue admission was not observed");
             assert!(status.done && snapshot.active.is_none() && snapshot.items.is_empty());
-            assert_eq!(persisted.as_ref(), Some(&status));
+            let reopened = persisted.unwrap().view_model;
+            assert_eq!(reopened.label, Waiting::Restarted.label());
             assert_eq!(after, before);
             let (held_shutdown, held_receipted, held_status) = match journey {
                 Ok(verify) => verify(),
@@ -3732,7 +3737,8 @@ pub(crate) mod tests {
             let (status, persisted, snapshot, after) = final_state.unwrap();
             let status = status.expect("queue admission was not observed");
             assert!(status.done && snapshot.active.is_none() && snapshot.items.is_empty());
-            assert_eq!(persisted.as_ref(), Some(&status));
+            let reopened = persisted.unwrap().view_model;
+            assert_eq!(reopened.label, Waiting::Restarted.label());
             assert_eq!(after, before);
             let (held_shutdown, held_receipted, held_status) = match journey {
                 Ok(verify) => verify(),
