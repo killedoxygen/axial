@@ -70,7 +70,7 @@ pub struct ApplicationStatus {
     pub version: &'static str,
     pub dev_mode: bool,
     pub setup_required: bool,
-    pub warnings: Vec<&'static str>,
+    pub warnings: Vec<String>,
 }
 
 /// Names the default profile directory and binds each profile marker to this application.

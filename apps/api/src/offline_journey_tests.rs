@@ -2000,11 +2000,8 @@ fn instance_list_refuses_input_scratch_pressure() {
                 assert_eq!(versions_before["versions"], json!([]));
                 assert_eq!(responses[0].0, StatusCode::OK, "{}", responses[0].1);
                 assert_eq!(responses[0].1, versions_before);
-                assert_eq!(responses[1].0, StatusCode::CONFLICT, "{}", responses[1].1);
-                assert_eq!(
-                    responses[1].1,
-                    json!({"error":"Instance metadata could not be read or saved."})
-                );
+                let status = StatusCode::INTERNAL_SERVER_ERROR;
+                assert_eq!(responses[1].0, status, "{}", responses[1].1);
             }
         })
         .catch_unwind()

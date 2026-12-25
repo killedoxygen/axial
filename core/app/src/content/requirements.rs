@@ -12,14 +12,9 @@ const MAX_METADATA_BYTES: u64 = 1 << 20;
 const MAX_NESTED_JAR_BYTES: u64 = 64 << 20;
 const MAX_NESTED_DEPTH: usize = 3;
 const MAX_NESTED_JARS: usize = 4096;
-/// Ids the loader supplies itself rather than a jar in `mods/`.
-const BUILTIN_IDS: [&str; 5] = [
-    "java",
-    "minecraft",
-    "fabricloader",
-    "fabric-loader",
-    "mixinextras",
-];
+/// Java, and what the loader brings along in a version that isn't known here.
+/// A copy inside of a mod says nothing, because the newest one is used.
+const UNKNOWN_VERSIONS: [&str; 3] = ["java", "fabric-loader", "mixinextras"];
 
 /// The game a mod joins: loader component, loader version and Minecraft version.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -166,7 +161,16 @@ pub(crate) fn refusals(
         }));
     let mut reasons = Vec::new();
     for (title, declared, candidate) in declarers {
-        if !declared.client {
+        // Two mods with one id never load together. Fabric leaves out the one that doesn't fit,
+        // such as Indium beside a Sodium that already does its work.
+        let left_out = target.loader == LoaderComponentId::Fabric
+            && declared.provided.first().is_some_and(|(id, _)| {
+                inventory
+                    .provided
+                    .get(id)
+                    .is_some_and(|provided| provided.len() > 1)
+            });
+        if !declared.client || left_out {
             continue;
         }
         let title = declared.name.as_deref().unwrap_or(title);
@@ -180,7 +184,7 @@ pub(crate) fn refusals(
                 continue;
             }
             let (label, versions): (&str, Vec<Option<String>>) = match id.as_str() {
-                "java" => continue,
+                known if UNKNOWN_VERSIONS.contains(&known) => continue,
                 "minecraft" => ("Minecraft", vec![Some(target.minecraft.clone())]),
                 "fabricloader" if target.loader == LoaderComponentId::Fabric => {
                     ("Fabric Loader", vec![Some(target.loader_version.clone())])
@@ -195,7 +199,7 @@ pub(crate) fn refusals(
                 other => match inventory.provided.get(other) {
                     Some(versions) => (other, versions.clone()),
                     None => {
-                        if inventory.complete && !BUILTIN_IDS.contains(&other) {
+                        if inventory.complete {
                             reasons.push(format!(
                                 "{title} needs {other}{}, which isn't installed.",
                                 wanted(predicates)
@@ -232,10 +236,20 @@ pub(crate) fn refusals(
             if !candidate && !incoming.contains(id.as_str()) {
                 continue;
             }
-            for version in inventory.provided.get(id).into_iter().flatten().flatten() {
-                if satisfies(target.loader, version, predicates) == Some(true) {
-                    reasons.push(format!("{title} can't be used with {id} {version}."));
-                }
+            if UNKNOWN_VERSIONS.contains(&id.as_str()) {
+                continue;
+            }
+            // The loader uses one of several copies that fits, if there is one.
+            let versions = inventory.provided.get(id).map_or(&[][..], Vec::as_slice);
+            let broken = |version: &Option<String>| {
+                let version = version.as_deref();
+                version.and_then(|version| satisfies(target.loader, version, predicates))
+                    == Some(true)
+            };
+            if let Some(Some(version)) = versions.first()
+                && versions.iter().all(broken)
+            {
+                reasons.push(format!("{title} can't be used with {id} {version}."));
             }
         }
     }
@@ -678,9 +692,14 @@ mod tests {
                 "jars":[{"file":"META-INF/jars/loader.jar"}]}),
             &[("META-INF/jars/loader.jar", nested)],
         );
-        let skyboxes = fabric_jar(
-            serde_json::json!({"id":"fabricskyboxes","version":"0.7.4+mc1.21"}),
+        let mixinextras = fabric_jar(
+            serde_json::json!({"id":"mixinextras","version":"0.5.4"}),
             &[],
+        );
+        let skyboxes = fabric_jar(
+            serde_json::json!({"id":"fabricskyboxes","version":"0.7.4+mc1.21",
+                "jars":[{"file":"META-INF/jars/mixinextras.jar"}]}),
+            &[("META-INF/jars/mixinextras.jar", mixinextras)],
         );
         let mut installed = Inventory::new();
         for bytes in [
@@ -700,7 +719,7 @@ mod tests {
         );
         let interop = candidate(
             serde_json::json!({"id":"nuit_interop","name":"Nuit Interop","version":"1.0.0",
-            "depends":{"fabricloader":">=0.15.11","nuit":"1.0.0-beta.5+mc1.21.1","java":">=21"}}),
+            "depends":{"fabricloader":">=0.15.11","nuit":"1.0.0-beta.5+mc1.21.1","java":">=21","mixinextras":">=0.5.5"}}),
         );
         let culling = candidate(
             serde_json::json!({"id":"culling","name":"Culling","version":"1.0.0",
@@ -778,6 +797,13 @@ mod tests {
                 "Sodium can't be used with sodium-extra 0.6.0+mc1.21.1.",
             ]
         );
+        installed.add(Jar::Mod(read(
+            serde_json::json!({"id":"sodium-extra","name":"Sodium Extra","version":"0.8.7"}),
+        )));
+        assert_eq!(
+            refusals(&target, &[("Sodium".into(), sodium("0.8.13"))], &installed),
+            Vec::<String>::new()
+        );
         let extra = read(serde_json::json!({"id":"sodium-extra","version":"0.8.7"}));
         let mut replaced = Inventory::new();
         replaced.add(Jar::Mod(read(
@@ -791,6 +817,20 @@ mod tests {
                     ("Sodium Extra".into(), extra)
                 ],
                 &replaced
+            )
+            .is_empty()
+        );
+        let indium =
+            serde_json::json!({"id":"indium","version":"1.0.35","depends":{"sodium":"0.5.11"}});
+        let successor = serde_json::json!({"id":"sodium","version":"0.6.0","provides":["indium"]});
+        assert!(
+            refusals(
+                &target,
+                &[
+                    ("Indium".into(), read(indium)),
+                    ("Sodium".into(), read(successor))
+                ],
+                &Inventory::new()
             )
             .is_empty()
         );

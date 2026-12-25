@@ -14,6 +14,7 @@ use crate::{
     library::{GenerationPin, LibraryLifecycle},
     tasks::{ExclusionLease, Exclusions},
 };
+use axial_fs::FileTrouble;
 use std::sync::Arc;
 
 /// Sole issuer of registered instance file authority. Mutations reserve the
@@ -159,11 +160,8 @@ fn open_registered_directory(
         return Err(InstanceError::LibraryUnavailable);
     }
     let parent = instances_parent(pin)?;
-    let name = PortableName::new_exact(&record.directory_name)
-        .map_err(|_| InstanceError::DirectoryUnavailable)?;
-    parent
-        .open_directory(&name)
-        .map_err(|_| InstanceError::DirectoryUnavailable)
+    let name = PortableName::new_exact(&record.directory_name).map_err(|_| FileTrouble::Unknown)?;
+    Ok(parent.open_directory(&name)?)
 }
 
 /// Bounded resource reads retain the directory's generation pin, not a mutation
@@ -197,9 +195,7 @@ fn validate_live_binding(
         .pin()
         .revalidate()
         .map_err(|_| InstanceError::LibraryUnavailable)?;
-    directory
-        .revalidate()
-        .map_err(|_| InstanceError::DirectoryUnavailable)?;
+    directory.revalidate()?;
     let id = &captured.instance.id;
     let current = registry.get_live(id)?;
     if current.library_id != captured.library_id
@@ -253,9 +249,7 @@ impl RegisteredInstance {
         self.pin
             .revalidate()
             .map_err(|_| InstanceError::LibraryUnavailable)?;
-        self.directory
-            .revalidate()
-            .map_err(|_| InstanceError::DirectoryUnavailable)?;
+        self.directory.revalidate()?;
         let current = self.registry.get_live(&self.record.instance.id)?;
         if current != self.record {
             return Err(InstanceError::Conflict);
@@ -277,10 +271,8 @@ impl RegisteredInstance {
 }
 
 pub(crate) fn instances_parent(pin: &GenerationPin) -> InstanceResult<ScopedDirectory> {
-    pin.files()
-        .map_err(|_| InstanceError::LibraryUnavailable)?
-        .open_directory(&PortableName::new_exact("instances").expect("fixed portable name"))
-        .map_err(|_| InstanceError::DirectoryUnavailable)
+    let root = pin.files().map_err(|_| InstanceError::LibraryUnavailable)?;
+    Ok(root.open_directory(&PortableName::new_exact("instances").expect("fixed portable name"))?)
 }
 
 pub const MIGRATION: Migration = Migration {
@@ -378,6 +370,18 @@ impl Registry {
             transaction.commit()?;
             Ok((records, scratch))
         })
+    }
+
+    /// Removes the records that can't be read. Their folders are still there.
+    pub(crate) fn keep_readable(&self, tx: &Transaction<'_>) -> InstanceResult<()> {
+        let mut statement = tx.prepare("SELECT id, record_json FROM instances")?;
+        let records = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<Vec<(String, String)>, _>>()?;
+        for (id, _) in records.iter().filter(|(_, json)| decode(json).is_err()) {
+            tx.execute("DELETE FROM instances WHERE id = ?1", [id])?;
+        }
+        Ok(())
     }
 
     pub fn pending(&self) -> InstanceResult<Vec<InstanceRecord>> {

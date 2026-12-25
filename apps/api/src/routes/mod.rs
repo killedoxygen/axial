@@ -44,14 +44,22 @@ pub(crate) fn media(content_type: &'static str, cache: &'static str, bytes: Vec<
         .into_response()
 }
 
-pub(crate) fn status_router(settings: Arc<SettingsStore>, library: LibraryLifecycle) -> Router {
+pub(crate) fn status_router(
+    settings: Arc<SettingsStore>,
+    library: LibraryLifecycle,
+    warnings: Vec<String>,
+) -> Router {
     Router::new()
         .route("/api/v1/status", get(status))
-        .with_state((settings, library))
+        .with_state((settings, library, warnings.into()))
 }
 
 async fn status(
-    State((settings, library)): State<(Arc<SettingsStore>, LibraryLifecycle)>,
+    State((settings, library, warnings)): State<(
+        Arc<SettingsStore>,
+        LibraryLifecycle,
+        Arc<[String]>,
+    )>,
 ) -> ApiResult<ApplicationStatus> {
     let unavailable = || {
         ApiError::new(
@@ -64,9 +72,9 @@ async fn status(
         .map_err(|_| unavailable())?
         .map_err(|_| unavailable())?;
     let snapshot = library.snapshot();
-    let mut warnings = Vec::new();
+    let mut warnings = warnings.to_vec();
     if snapshot.admission == AdmissionState::Unavailable {
-        warnings.push("The selected external library is unavailable. Its files have been preserved; restore its location and restart the launcher.");
+        warnings.push("The selected external library is unavailable. Its files have been preserved; restore its location and restart the launcher.".into());
     }
     Ok(Json(ApplicationStatus {
         version: env!("CARGO_PKG_VERSION"),

@@ -29,6 +29,7 @@ use crate::{
     settings::SettingsStore,
     tasks::{CancellationToken, TaskHandle},
 };
+use axial_fs::FileTrouble;
 use axial_minecraft::{
     VersionEntry,
     loaders::{self, LoaderBuildRecord, LoaderComponentId, LoaderSelectionReason},
@@ -132,6 +133,7 @@ impl SetupWork {
         &self,
         cancel: &CancellationToken,
         progress: Arc<dyn Fn(axial_minecraft::DownloadProgress) + Send + Sync>,
+        completion: crate::content::install::Completion,
     ) -> InstanceResult<()> {
         if cancel.is_cancelled() {
             return Err(InstanceError::Cancelled);
@@ -199,6 +201,7 @@ impl SetupWork {
                 )?;
                 if !complete { return Err(InstanceError::Conflict); }
             }
+            completion(tx)?;
             Ok(())
         })
     }
@@ -885,7 +888,7 @@ impl SetupService {
                         tone: Tone::Warn,
                         title: "Instance created",
                         summary: "Instance created. Installation could not be queued.",
-                        detail: Some(if *error == InstallError::StorageFull {
+                        detail: Some(if *error == InstallError::Files(FileTrouble::DiskFull) {
                             "Free up disk space, then use Install on this instance."
                         } else {
                             "Use Install on this instance to try again."
@@ -2541,7 +2544,11 @@ pub(crate) mod tests {
             .unwrap();
             let result = tokio::time::timeout(
                 std::time::Duration::from_secs(1),
-                work.execute(&CancellationToken::new(), Arc::new(|_| {})),
+                work.execute(
+                    &CancellationToken::new(),
+                    Arc::new(|_| {}),
+                    Arc::new(|_| Ok(())),
+                ),
             )
             .await
             .expect("local completion proof must not wait for provider data");

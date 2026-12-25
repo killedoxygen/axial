@@ -2,6 +2,7 @@ fn main() {
     const COMMANDS: &[&str] = &[
         "api_transport_bootstrap",
         "desktop_chrome",
+        "open_link",
         "window_minimize",
         "window_toggle_maximize",
         "window_is_maximized",

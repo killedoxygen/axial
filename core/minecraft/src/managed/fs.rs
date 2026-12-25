@@ -9,9 +9,9 @@ use axial_fs::{
     EntryKind, ExpectedFileContent, FileCapability, FileCreateOutcome, FileMoveOutcome,
     FileMoveReceipt, FileMoveReceiptOutcome, FileParkOutcome, FilePromotionOutcome,
     FilePromotionReceipt, FilePromotionReceiptOutcome, FileRemovalOutcome, FileReplaceOutcome,
-    FileReplaceReceipt, FileReplaceReceiptOutcome, LeafName, ParkedDirectory, ParkedFile,
-    ROOT_LEASE_NAME, ReplaceDestination, RootSession, RootSessionAcquireOutcome, SealedStagedFile,
-    StageDiscardOutcome, StagedFile, SyncMode,
+    FileReplaceReceipt, FileReplaceReceiptOutcome, FileTrouble, LeafName, ParkedDirectory,
+    ParkedFile, ROOT_LEASE_NAME, ReplaceDestination, RootSession, RootSessionAcquireOutcome,
+    SealedStagedFile, StageDiscardOutcome, StagedFile, SyncMode,
 };
 use axial_resource::{PhysicalIoClass, PhysicalWorkRequest, process_physical_work};
 use sha1::{Digest as _, Sha1};
@@ -693,9 +693,17 @@ pub(crate) enum ManagedDirectoryMoveFailure {
 
 #[derive(Debug)]
 pub(crate) enum ManagedGuardedFileMoveFailure {
-    NoEffect,
+    NoEffect(FileTrouble),
     AppliedUnsettled,
     Indeterminate,
+}
+
+/// Why the system refused, as far as the error still says it.
+pub(crate) fn trouble(error: &LoaderError) -> FileTrouble {
+    match error {
+        LoaderError::Io(error) => error.into(),
+        _ => FileTrouble::Unknown,
+    }
 }
 
 /// Directories changed by moves that deferred parent sync. Each is synced once, before
@@ -3214,35 +3222,38 @@ impl ManagedDir {
         destination_name: &str,
         mut deferred: Option<&mut ManagedDeferredDirectorySyncs>,
     ) -> Result<(), ManagedGuardedFileMoveFailure> {
-        let source_name = leaf(name).map_err(|_| ManagedGuardedFileMoveFailure::NoEffect)?;
-        let destination_name =
-            leaf(destination_name).map_err(|_| ManagedGuardedFileMoveFailure::NoEffect)?;
+        let source_name = leaf(name)
+            .map_err(|_| ManagedGuardedFileMoveFailure::NoEffect(FileTrouble::Unknown))?;
+        let destination_name = leaf(destination_name)
+            .map_err(|_| ManagedGuardedFileMoveFailure::NoEffect(FileTrouble::Unknown))?;
         if !Arc::ptr_eq(&self.inner.root, &destination.inner.root) {
-            return Err(ManagedGuardedFileMoveFailure::NoEffect);
+            return Err(ManagedGuardedFileMoveFailure::NoEffect(
+                FileTrouble::Unknown,
+            ));
         }
         let root = self.inner.root.clone();
         let transition = root.transition();
         root.settle_locked(&transition)
             .map_err(|_| ManagedGuardedFileMoveFailure::Indeterminate)?;
         self.revalidate_locked(&transition)
-            .map_err(|_| ManagedGuardedFileMoveFailure::NoEffect)?;
+            .map_err(|error| ManagedGuardedFileMoveFailure::NoEffect(trouble(&error)))?;
         destination
             .revalidate_locked(&transition)
-            .map_err(|_| ManagedGuardedFileMoveFailure::NoEffect)?;
+            .map_err(|error| ManagedGuardedFileMoveFailure::NoEffect(trouble(&error)))?;
         let file = self
             .inner
             .directory
             .open_file(&source_name)
-            .map_err(LoaderError::from)
-            .map_err(|_| ManagedGuardedFileMoveFailure::NoEffect)?;
+            .map_err(|error| ManagedGuardedFileMoveFailure::NoEffect(error.into()))?;
         if !guard
             .identity
             .matches(&file)
-            .map_err(LoaderError::from)
-            .map_err(|_| ManagedGuardedFileMoveFailure::NoEffect)?
+            .map_err(|error| ManagedGuardedFileMoveFailure::NoEffect(error.into()))?
             || file.validate_revision(&guard.revision).is_err()
         {
-            return Err(ManagedGuardedFileMoveFailure::NoEffect);
+            return Err(ManagedGuardedFileMoveFailure::NoEffect(
+                FileTrouble::Unknown,
+            ));
         }
         let outcome = if deferred.is_some() {
             file.move_no_replace_deferring_parent_sync(
@@ -3262,9 +3273,8 @@ impl ManagedDir {
                     .map_err(|()| ManagedGuardedFileMoveFailure::AppliedUnsettled)?;
             }
             FileMoveOutcome::NoEffect { error, item: file } => {
-                drop(error);
                 guard.identity.replace_capability(file);
-                return Err(ManagedGuardedFileMoveFailure::NoEffect);
+                return Err(ManagedGuardedFileMoveFailure::NoEffect(error.into()));
             }
             FileMoveOutcome::AppliedUnverified(obligation) => {
                 guard.identity.mark_unsettled();
@@ -3290,7 +3300,9 @@ impl ManagedDir {
                         guard.identity.replace_capability(file);
                         root.settle_locked(&transition)
                             .map_err(|_| ManagedGuardedFileMoveFailure::Indeterminate)?;
-                        return Err(ManagedGuardedFileMoveFailure::NoEffect);
+                        return Err(ManagedGuardedFileMoveFailure::NoEffect(
+                            FileTrouble::Unknown,
+                        ));
                     }
                     FileMoveReceiptOutcome::Pending(receipt) => {
                         root.retain_continuation_locked(
@@ -3937,31 +3949,6 @@ impl ManagedDir {
             ));
         }
         Ok(bytes)
-    }
-
-    pub(crate) fn read_relative_authenticated(
-        &self,
-        relative: &PortableRelativePath,
-        expected_size: Option<u64>,
-        expected_sha1: &[u8; 20],
-    ) -> Result<Vec<u8>, LoaderError> {
-        let mut segments = relative.as_str().split('/').peekable();
-        let mut directory = self.clone();
-        while let Some(segment) = segments.next() {
-            if segments.peek().is_none() {
-                let bytes = directory.read_authenticated(segment, expected_size, None)?;
-                if <[u8; 20]>::from(Sha1::digest(&bytes)) != *expected_sha1 {
-                    return Err(LoaderError::Verify(
-                        "managed relative file failed integrity verification".to_string(),
-                    ));
-                }
-                return Ok(bytes);
-            }
-            directory = directory.open_child(segment)?;
-        }
-        Err(LoaderError::Verify(
-            "managed relative path has no file name".to_string(),
-        ))
     }
 
     pub(crate) async fn import_relative_authenticated<R>(
@@ -6902,16 +6889,6 @@ pub(crate) struct ManagedFileFact {
     sha1: [u8; 20],
 }
 
-impl ManagedFileFact {
-    pub(crate) fn size(&self) -> u64 {
-        self.size
-    }
-
-    pub(crate) fn sha1(&self) -> &[u8; 20] {
-        &self.sha1
-    }
-}
-
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct ManagedTreeSnapshot {
     files: BTreeMap<PortableRelativePath, ManagedFileFact>,
@@ -6950,80 +6927,6 @@ impl ManagedTreeSnapshot {
 
     pub(crate) fn directories(&self) -> &BTreeSet<PortableRelativePath> {
         &self.directories
-    }
-
-    pub(crate) fn diff(&self, after: &Self) -> ManagedTreeDiff {
-        let added_files = after
-            .files
-            .iter()
-            .filter(|(path, _)| !self.files.contains_key(*path))
-            .map(|(path, fact)| (path.clone(), fact.clone()))
-            .collect();
-        let removed_files = self
-            .files
-            .iter()
-            .filter(|(path, _)| !after.files.contains_key(*path))
-            .map(|(path, fact)| (path.clone(), fact.clone()))
-            .collect();
-        let modified_files = self
-            .files
-            .iter()
-            .filter_map(|(path, before)| {
-                after
-                    .files
-                    .get(path)
-                    .filter(|after| *after != before)
-                    .map(|after| (path.clone(), (before.clone(), after.clone())))
-            })
-            .collect();
-        ManagedTreeDiff {
-            added_files,
-            removed_files,
-            modified_files,
-            added_directories: after
-                .directories
-                .difference(&self.directories)
-                .cloned()
-                .collect(),
-            removed_directories: self
-                .directories
-                .difference(&after.directories)
-                .cloned()
-                .collect(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(crate) struct ManagedTreeDiff {
-    added_files: BTreeMap<PortableRelativePath, ManagedFileFact>,
-    removed_files: BTreeMap<PortableRelativePath, ManagedFileFact>,
-    modified_files: BTreeMap<PortableRelativePath, (ManagedFileFact, ManagedFileFact)>,
-    added_directories: BTreeSet<PortableRelativePath>,
-    removed_directories: BTreeSet<PortableRelativePath>,
-}
-
-impl ManagedTreeDiff {
-    pub(crate) fn added_files(&self) -> &BTreeMap<PortableRelativePath, ManagedFileFact> {
-        &self.added_files
-    }
-
-    pub(crate) fn removed_files(&self) -> &BTreeMap<PortableRelativePath, ManagedFileFact> {
-        &self.removed_files
-    }
-
-    pub(crate) fn modified_files(
-        &self,
-    ) -> &BTreeMap<PortableRelativePath, (ManagedFileFact, ManagedFileFact)> {
-        &self.modified_files
-    }
-
-    pub(crate) fn added_directories(&self) -> &BTreeSet<PortableRelativePath> {
-        &self.added_directories
-    }
-
-    pub(crate) fn removed_directories(&self) -> &BTreeSet<PortableRelativePath> {
-        &self.removed_directories
     }
 }
 

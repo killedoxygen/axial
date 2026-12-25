@@ -3643,7 +3643,7 @@ async fn detached_setup_ready_resume(refuse_acknowledgement: bool) {
             .instances
             .tasks
             .try_spawn(work.clone(), move |cancel| async move {
-                work.execute(&cancel, progress).await
+                work.execute(&cancel, progress, Arc::new(|_| Ok(()))).await
             })
             .unwrap()
             .join()
@@ -3850,7 +3850,8 @@ async fn dropped_setup_response_still_invalidates_after_accepted_admission_relea
         .instances
         .tasks
         .try_spawn(work.clone(), move |cancel| async move {
-            work.execute(&cancel, Arc::new(|_| {})).await?;
+            work.execute(&cancel, Arc::new(|_| {}), Arc::new(|_| Ok(())))
+                .await?;
             completed.send(()).unwrap();
             worker_release.acquire_owned().await.unwrap().forget();
             Ok((queued_instance, queue.snapshot(), setup_queued_result()))

@@ -4173,7 +4173,7 @@ fn forward_directory_move_error(failure: ManagedDirectoryMoveFailure) -> Compone
 
 fn forward_file_move_error(failure: ManagedGuardedFileMoveFailure) -> ComponentForwardFailure {
     match failure {
-        ManagedGuardedFileMoveFailure::NoEffect => ComponentForwardFailure::Ordinary,
+        ManagedGuardedFileMoveFailure::NoEffect(_) => ComponentForwardFailure::Ordinary,
         ManagedGuardedFileMoveFailure::AppliedUnsettled
         | ManagedGuardedFileMoveFailure::Indeterminate => ComponentForwardFailure::EffectUnsettled,
     }
