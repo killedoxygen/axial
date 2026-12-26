@@ -1,13 +1,13 @@
 {
- "parallel": 2,
- "only": "",
+ "parallel": 1,
+ "only": "worlds",
  "sets": [
-  "forge-1.20.1-f1",
-  "forge-1.20.1-f6"
+  "neoforge-26.4.1-x1"
  ],
- "turn": 81,
+ "turn": 82,
  "from": "51977526614",
  "both": [],
  "change": {},
- "plays": {}
+ "plays": {},
+ "starts": 5
 }
