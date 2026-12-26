@@ -23,7 +23,7 @@
    "os": "windows-2025",
    "game": "forge-1.20.1",
    "mode": "scene",
-   "tag": "t4",
+   "tag": "t5",
    "kinds": "off new",
    "order": "off new",
    "without": "pack=tinkers"
