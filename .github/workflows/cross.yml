@@ -1,0 +1,126 @@
+name: Slow start
+on:
+  push:
+    branches: [check/slow]
+permissions:
+  contents: read
+  actions: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  compiler:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      matrix: &kinds
+        include:
+          - kind: two
+            ref: check/slow
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ matrix.ref }}
+      - run: |
+          export JAVA_HOME=$JAVA_HOME_21_X64
+          python3 -B runtime/build.py build || python3 -B runtime/build.py build
+          cp .run-logs/m2-compiler/compiler.jar .
+      - uses: &upload actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: compiler-${{ matrix.kind }}
+          path: compiler.jar
+          retention-days: 5
+
+  build:
+    needs: compiler
+    runs-on: windows-2025
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix: *kinds
+    env:
+      AXIAL_RUNTIME_COMPILER: ${{ github.workspace }}/compiler.jar
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+    steps:
+      - *checkout
+      - uses: &download actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: compiler-${{ matrix.kind }}
+      - uses: &node actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 26.13.0
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with:
+          version: 11.28.10
+          run_install: false
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends libdbus-1-dev pkg-config
+      - run: |
+          sha256sum compiler.jar | cut -d' ' -f1 > runtime/compiler.sha256
+          pnpm --dir frontend install --frozen-lockfile --ignore-scripts
+          pnpm --dir frontend run build
+          rustup toolchain install --no-self-update
+          mkdir -p bin
+          node scripts/cargo-target.mjs run -- cargo build --locked --release -p axial-api
+          cp target/release/axial-api${{ runner.os == 'Windows' && '.exe' || '' }} bin/
+      - uses: *upload
+        with:
+          name: launcher-${{ matrix.kind }}
+          path: bin/
+          retention-days: 5
+
+  play:
+    needs: build
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025]
+        game: [forge-1.20.1+core]
+        copy: [a, b, c]
+    runs-on: ${{ matrix.os }}
+    env:
+      PYTHONUTF8: '1'
+      ALSOFT_DRIVERS: 'null'
+      GALLIUM_DRIVER: llvmpipe
+      LP_NO_RAST: 'true'
+      GAME: ${{ matrix.game }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/cross
+      - uses: *download
+        with:
+          name: launcher-two
+          path: bin-two
+      - if: runner.os == 'Linux'
+        run: |
+          sudo mkdir -p /etc/systemd/resolved.conf.d
+          printf '[Resolve]\nDNS=1.1.1.1 8.8.8.8\nDomains=~.\n' | sudo tee /etc/systemd/resolved.conf.d/public-dns.conf > /dev/null
+          sudo systemctl restart systemd-resolved
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends xvfb xauth x11-xserver-utils libgl1-mesa-dri libvulkan1 mesa-vulkan-drivers mesa-utils libegl1 libegl-mesa0 libopenal1 libxtst6 libxxf86vm1 openbox xdotool imagemagick dbus-x11
+          chmod +x bin/*
+          sudo sysctl kernel.perf_event_paranoid=1 kernel.kptr_restrict=0
+          # GLX offers no sRGB screen format here, which 26.4.1 needs. EGL does.
+          if [ "$GAME" = vanilla-26.4.1 ]; then export SDL_VIDEO_FORCE_EGL=1; fi
+          xvfb-run -a -s '-screen 0 1440x900x24 +extension GLX' dbus-run-session -- bash .github/cross/linux.sh "$GAME"
+      - if: runner.os == 'Windows'
+        run: |
+          python -B .github/cross/mesa.py
+          bash .github/cross/kinds.sh
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: sample-${{ matrix.os }}-${{ matrix.game }}-${{ matrix.copy }}
+          path: results/
+          retention-days: 5
+          if-no-files-found: warn

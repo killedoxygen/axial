@@ -20,7 +20,7 @@ public final class Main extends Thread {
     /** Milliseconds without news before the thorough compiler may work, and before the game counts as loaded. */
     private static final int BREAK = 700, LOADED = 2000;
     /** Classes of a large pack. It loads for so long that thorough code pays off meanwhile. A dozen mods need up to 28,000. */
-    private static final int MANY = 40_000;
+    private static final int MANY = Integer.getInteger("axial.many", 40_000);
 
     private final Object vm;
     private final Method set, turn, compile;
