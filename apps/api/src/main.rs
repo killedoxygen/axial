@@ -10,7 +10,7 @@ async fn main() {
     let services = match axial_api::start_browser(origin.as_deref()).await {
         Ok(services) => services,
         Err(error) => {
-            tracing::error!(%error, "Axial could not start");
+            tracing::error!(?error, "Axial could not start");
             std::process::exit(1);
         }
     };

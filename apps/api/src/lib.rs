@@ -10,6 +10,7 @@ mod library_tests;
 mod offline_journey_tests;
 mod player_programs;
 pub mod routes;
+pub mod second_start;
 pub mod transport;
 
 pub use player_programs::open_link;
@@ -65,8 +66,21 @@ use {
 
 /// How long closing waits for running work, and then for the last answers.
 const PATIENCE: Duration = Duration::from_secs(3);
-/// The Axial before may still be on its way out.
-const LEAVING: Duration = Duration::from_secs(2);
+/// Another Axial may still be on its way out, or not have its window yet.
+const OTHER: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 10 });
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum NotStarted {
+    /// An open Axial has shown its window instead.
+    Shown,
+    Failed(String),
+}
+
+impl<T: Into<String>> From<T> for NotStarted {
+    fn from(reason: T) -> Self {
+        Self::Failed(reason.into())
+    }
+}
 
 /// Explicit shell dependencies. Features receive their own narrow dependencies.
 pub struct DesktopServices {
@@ -132,7 +146,7 @@ impl ServerHandle {
     }
 }
 
-pub async fn start_desktop(extra_origin: Option<&str>) -> Result<DesktopServices, String> {
+pub async fn start_desktop(extra_origin: Option<&str>) -> Result<DesktopServices, NotStarted> {
     start_profile(
         configured_profile("desktop")?,
         extra_origin,
@@ -142,7 +156,7 @@ pub async fn start_desktop(extra_origin: Option<&str>) -> Result<DesktopServices
     .await
 }
 
-pub async fn start_browser(extra_origin: Option<&str>) -> Result<DesktopServices, String> {
+pub async fn start_browser(extra_origin: Option<&str>) -> Result<DesktopServices, NotStarted> {
     start_profile(
         configured_profile("api")?,
         extra_origin,
@@ -190,7 +204,7 @@ fn configured_telemetry() -> Option<CollectorConfig> {
 pub async fn start_in_profile(
     profile_root: PathBuf,
     extra_origin: Option<&str>,
-) -> Result<DesktopServices, String> {
+) -> Result<DesktopServices, NotStarted> {
     start_profile(profile_root, extra_origin, false, None).await
 }
 
@@ -199,7 +213,7 @@ async fn start_profile(
     extra_origin: Option<&str>,
     native_login: bool,
     collector: Option<CollectorConfig>,
-) -> Result<DesktopServices, String> {
+) -> Result<DesktopServices, NotStarted> {
     let telemetry = Arc::new(Telemetry::new(collector));
     let result = start_profile_inner(
         profile_root,
@@ -210,7 +224,7 @@ async fn start_profile(
         TestInputs::default(),
     )
     .await;
-    if result.is_err() && telemetry.report_startup_failure() {
+    if matches!(result, Err(NotStarted::Failed(_))) && telemetry.report_startup_failure() {
         telemetry.flush_once().await;
     }
     result
@@ -228,7 +242,7 @@ struct TestInputs {
 async fn start_profile_for_test(
     profile_root: PathBuf,
     inputs: TestInputs,
-) -> Result<DesktopServices, String> {
+) -> Result<DesktopServices, NotStarted> {
     start_profile_inner(
         profile_root,
         None,
@@ -243,7 +257,7 @@ async fn start_profile_for_test(
 async fn start_profile_with_test_endpoints(
     profile_root: PathBuf,
     endpoints: axial_minecraft::download::InstallTestEndpoints,
-) -> Result<DesktopServices, String> {
+) -> Result<DesktopServices, NotStarted> {
     let endpoints = Some(endpoints);
     start_profile_for_test(
         profile_root,
@@ -255,16 +269,19 @@ async fn start_profile_with_test_endpoints(
     .await
 }
 
-fn open_library(profile: &Profile) -> Result<LibraryLifecycle, String> {
+fn open_library(profile: &Profile) -> Result<LibraryLifecycle, NotStarted> {
     let id = LibraryId::parse(&profile.id().to_string())
         .map_err(|_| "The profile identity is invalid.")?;
     let since = Instant::now();
     loop {
         match LibraryLifecycle::open_with_id(profile.root(), id) {
-            Err(OpenError::InUse) if since.elapsed() < LEAVING => {
+            Err(OpenError::InUse) if since.elapsed() < OTHER => {
+                if second_start::ask(profile.root()) {
+                    return Err(NotStarted::Shown);
+                }
                 std::thread::sleep(Duration::from_millis(50));
             }
-            opened => return opened.map_err(|error| error.to_string()),
+            opened => return opened.map_err(|error| error.to_string().into()),
         }
     }
 }
@@ -275,7 +292,7 @@ async fn start_profile_inner(
     native_login: bool,
     telemetry: Arc<Telemetry>,
     #[cfg(test)] inputs: TestInputs,
-) -> Result<DesktopServices, String> {
+) -> Result<DesktopServices, NotStarted> {
     #[cfg(test)]
     let TestInputs {
         endpoints: test_endpoints,
@@ -332,7 +349,7 @@ async fn start_profile_inner(
                     && flag.enabled != flag.default_enabled
             });
         let checkpoints = axial_app::install::checkpoints::open(&profile, library.clone());
-        Ok::<_, String>((
+        Ok::<_, NotStarted>((
             profile,
             library,
             metadata,
@@ -841,6 +858,34 @@ mod tests {
             drop(before);
         });
         next.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_second_start_ends_quietly_only_if_the_open_axial_shows_its_window() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("profile");
+        let open = start_in_profile(root.clone(), None).await.unwrap();
+        for hangs in [false, true] {
+            let profile = root.clone();
+            let listening = tokio::spawn(async move {
+                let show = || async move {
+                    if hangs {
+                        std::future::pending::<()>().await;
+                    }
+                    true
+                };
+                second_start::listen(&profile, show).await
+            });
+            match start_in_profile(root.clone(), None).await {
+                Err(NotStarted::Shown) => assert!(!hangs),
+                Err(NotStarted::Failed(reason)) => {
+                    assert!(hangs && reason.contains("already open"))
+                }
+                Ok(_) => panic!("the profile was open twice"),
+            }
+            listening.abort();
+        }
+        open.server.shutdown().await.unwrap();
     }
 
     #[tokio::test]

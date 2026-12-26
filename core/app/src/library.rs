@@ -44,7 +44,7 @@ impl fmt::Display for LibraryId {
 /// Why the profile folder could not be opened.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum OpenError {
-    #[error("Axial is already open. Close it, then open it again.")]
+    #[error("Axial is already open, but it doesn't answer. End it, then open it again.")]
     InUse,
     #[error("Axial couldn't open its folder. {0}")]
     Files(FileTrouble),
