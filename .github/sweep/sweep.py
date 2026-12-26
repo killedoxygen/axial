@@ -245,6 +245,12 @@ def visit(iid,label):
     if not ok:(out/f'{label}.crash.txt').write_text('\n'.join(l[:500] for l in said.splitlines()[-4000:] if not hide.search(l)),encoding='utf8')
     rows=[l.strip()[:260] for l in said.splitlines() if re.search('Exception|Error|Caused by|Description',l) and not hide.search(l)]
     linked=any('linked classes in use' in l for l in marks); early(label,'\n'.join(marks)); emit('play',label=label,ended=ended,linked=linked,**({} if ok else dict(rows=rows[:12]))); return dict(ended=ended,linked=linked,text=said,rows=rows)
+def translated(game,label):
+    """Classes that Connector translated only in part: the name of a button's method stayed as it was."""
+    jars=sorted((game/'mods/.connector').glob('*.jar')); names=[]
+    for f in jars:
+        with zipfile.ZipFile(f) as z:names+=[f'{f.name.split("_mapped")[0]}!{n}' for n in z.namelist() if n.endswith('.class') and b'Button$OnPress;' in (d:=z.read(n)) and b'\x00\x07onPress' in d]
+    if jars:emit('translated',label=label,jars=len(jars),untranslated=names)
 def trial(files,linked,label,also_world=True,after=None):
     """A new instance as a player makes it: mods, no settings yet."""
     global count
@@ -268,6 +274,7 @@ def trial(files,linked,label,also_world=True,after=None):
         r=play(iid,label)
         # Prepared, and yet the original start: the launcher went back to it by itself.
         if linked and r['ended']=='came up' and not r['linked']:r['ended']='not linked'
+        translated(game,label)
         if r['ended']!='came up' or not also_world:return r
         if after:
             if linked:sleep(3); ready(); r=play(iid,label+'-again')
