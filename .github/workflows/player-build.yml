@@ -1,0 +1,128 @@
+name: Native checks
+# Temporary. Builds the packages the way release.yml does, without tag, updater key or publication. (3142bd20)
+on:
+  push:
+    branches: [check/player]
+    paths: ['.github/workflows/player-build.yml']
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 26.13.0
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        with:
+          toolchain: 1.93.1
+      - name: Verify source as the release does, with a tag that exists only on this machine
+        run: |
+          git tag v0.4.0-rc.8
+          cargo metadata --locked --no-deps --format-version 1 > "$RUNNER_TEMP/metadata.json"
+          node scripts/release/contract.mjs verify-source --tag v0.4.0-rc.8 --sha "$(git rev-parse HEAD)" --metadata "$RUNNER_TEMP/metadata.json" --output "$RUNNER_TEMP/source.json" | cut -c1-300
+      - run: |
+          JAVA_HOME="$JAVA_HOME_21_X64" python3 -B runtime/build.py bundle
+          cp .run-logs/m2-compiler/compiler.jar "$RUNNER_TEMP/compiler.jar"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: candidate-source
+          retention-days: 5
+          path: |
+            ${{ runner.temp }}/source.json
+            ${{ runner.temp }}/compiler.jar
+          if-no-files-found: error
+
+  package:
+    needs: source
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-22.04, platform: linux-amd64, target: x86_64-unknown-linux-gnu, overlay: linux, binary: axial-desktop }
+          - { runner: windows-2025, platform: windows-amd64, target: x86_64-pc-windows-msvc, overlay: windows, binary: axial-desktop.exe }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: candidate-source
+          path: ${{ runner.temp }}/candidate-source
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with:
+          version: 11.28.10
+          run_install: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 26.13.0
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        with:
+          toolchain: 1.93.1
+          targets: ${{ matrix.target }}
+      - name: Install Linux package prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          sudo mkdir -p /etc/systemd/resolved.conf.d
+          printf '[Resolve]\nDNS=1.1.1.1 8.8.8.8\nDomains=~.\n' | sudo tee /etc/systemd/resolved.conf.d/public-dns.conf > /dev/null
+          sudo systemctl restart systemd-resolved
+          sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential libxdo-dev libssl-dev librsvg2-dev libayatana-appindicator3-dev patchelf gstreamer1.0-plugins-base gstreamer1.0-plugins-good libgles2
+      - name: Build embedded frontend
+        shell: bash
+        run: |
+          pnpm --dir frontend install --frozen-lockfile --ignore-scripts
+          pnpm --dir frontend run build
+          node frontend/verify-generation.mjs
+      - name: Install pinned bundler
+        shell: bash
+        run: cargo install tauri-cli --version '=2.12.0' --locked 2>&1 | tail -n 5
+      - name: Build native candidate packages
+        working-directory: apps/desktop
+        shell: bash
+        env:
+          AXIAL_RUNTIME_COMPILER: ${{ runner.temp }}/candidate-source/compiler.jar
+          CANDIDATE_TARGET: ${{ matrix.target }}
+          CANDIDATE_OVERLAY: ${{ matrix.overlay }}
+        run: |
+          status=0
+          if [[ "$CANDIDATE_OVERLAY" == macos ]]; then
+            # A key made here and thrown away: only the build is checked.
+            cargo tauri signer generate --ci -p throwaway -w "$RUNNER_TEMP/throwaway.key" > /dev/null
+            export TAURI_SIGNING_PRIVATE_KEY="$(cat "$RUNNER_TEMP/throwaway.key")" TAURI_SIGNING_PRIVATE_KEY_PASSWORD=throwaway
+            ../../scripts/release/macos.sh > "$RUNNER_TEMP/package.log" 2>&1 || status=$?
+          else
+            cargo tauri build --target "$CANDIDATE_TARGET" --config "platform/tauri.$CANDIDATE_OVERLAY.json" --config '{"bundle":{"createUpdaterArtifacts":false},"build":{"beforeBuildCommand":""}}' -- --locked > "$RUNNER_TEMP/package.log" 2>&1 || status=$?
+          fi
+          tail -n 80 "$RUNNER_TEMP/package.log"
+          exit "$status"
+      - name: Add the first-open guide to the disk image
+        if: runner.os == 'macOS'
+        shell: bash
+        run: scripts/release/dmg.sh "target/${{ matrix.target }}/release/bundle" 2>&1 | tail -n 40
+      - name: Collect complete package handoff
+        shell: bash
+        run: |
+          node scripts/release/package.mjs --platform "${{ matrix.platform }}" --source "$RUNNER_TEMP/candidate-source/source.json" --binary "target/${{ matrix.target }}/release/${{ matrix.binary }}" --bundle-root "target/${{ matrix.target }}/release/bundle" --output "$RUNNER_TEMP/handoff"
+          node scripts/release/contract.mjs verify-artifacts --source "$RUNNER_TEMP/candidate-source/source.json" --assets "$RUNNER_TEMP/handoff" --platform "${{ matrix.platform }}"
+          ls -la "$RUNNER_TEMP/handoff"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: package-${{ matrix.platform }}
+          path: ${{ runner.temp }}/handoff
+          retention-days: 5
+          if-no-files-found: error
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: package-log-${{ matrix.platform }}
+          path: ${{ runner.temp }}/*.log
+          retention-days: 5
+          if-no-files-found: ignore
+
+# next fixes: 2db9c3ea

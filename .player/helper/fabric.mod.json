@@ -1,0 +1,1 @@
+{"schemaVersion":1,"id":"labhelper","version":"1.0","name":"Lab Helper","environment":"*","entrypoints":{"client":["lab.Helper"]},"depends":{"fabricloader":">=0.14"}}

@@ -1,0 +1,8 @@
+name: driver
+description: Runs numbered command files from this branch and uploads what they leave.
+inputs:
+  machine: { required: true, description: name }
+  token: { required: true, description: reads artifacts }
+runs:
+  using: node24
+  main: index.mjs

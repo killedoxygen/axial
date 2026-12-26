@@ -1,0 +1,32 @@
+// The first install of a new player, again and again: a new profile each time, a game with mods, until the time is up.
+import { execSync } from 'node:child_process';
+import { readFileSync, rmSync, truncateSync } from 'node:fs';
+import * as ui from './ui.mjs';
+import * as st from './stop.mjs';
+const sh = (c) => { try { return execSync(c, { maxBuffer: 1e8 }).toString().trim(); } catch (e) { return String(e.stdout ?? ''); } };
+export async function many(minutes, { runs = 99, log = ui.appLog } = {}) {
+  const begun = Date.now(), bad = []; let n = 0, good = 0; const times = [];
+  while (Date.now() - begun < minutes * 60000 && n < runs) { n++; st.kill(); await ui.wait(1500); rmSync(ui.profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 }); try { truncateSync(log); } catch {}
+    try {
+      const p = await st.open(1500); await p.click('Continue'); await ui.wait(1500); await p.click('css:#cp-player-name'); await p.type('LabUser'); await ui.wait(1500); await p.key('Enter'); await ui.wait(4000); await p.click('With mods'); await ui.wait(1200); await p.click('Install');
+      const t = Date.now(); let last = '', at = t, seen = false, end = '', q = {};
+      for (;;) { await ui.wait(400); q = await p.api('install/queue'); const s = q.active?.progress?.active_step ?? q.active?.progress; if (q.active) seen = true; const now = s ? `${s.label} ${s.current ?? ''}/${s.total ?? ''}` : ''; if (now !== last) { last = now; at = Date.now(); }
+        const failed = [...(q.failures ?? []), ...(q.items ?? [])].map((x) => x.failure_view_model?.summary ?? x.summary).filter(Boolean); if (seen && !q.active) { end = failed.length ? 'FAILED ' + failed.join(' | ') : 'ok'; break; } if (Date.now() - at > 60000) { end = 'STUCK at ' + now; break; } if (Date.now() - t > 300000) { end = 'SLOW at ' + now; break; } }
+      const took = ((Date.now() - t) / 1000).toFixed(0); if (end === 'ok') { good++; times.push(+took); } else { bad.push(n); console.log(n, took + ' s', end.slice(0, 300)); await p.pic('bad-' + n).catch(() => {}); try { console.log(readFileSync(log, 'utf8').replace(/\x1b\[[0-9;]*m/g, '').split('\n').filter((l) => /WARN|ERROR|fail|unsettled|reserved/i.test(l)).slice(-12).map((l) => l.slice(0, 260)).join('\n')); } catch {} }
+    } catch (e) { bad.push(n); console.log(n, 'lab:', e.message.slice(0, 200)); } }
+  times.sort((a, b) => a - b); console.log(`== ${n} installs, ${good} good, not good: ${bad.join(', ') || 'none'}; seconds ${times[0]} to ${times.at(-1)}, middle ${times[times.length >> 1]}`); }
+/** The network goes away while Java is being unpacked. The install has to end with a message, and trying again has to work. */
+export async function lost(ms) { try { return await lose(ms); } catch (e) { for (const t of ['iptables', 'ip6tables']) for (const x of ['tcp', 'udp']) sh(`for n in 1 2 3 4 5 6; do sudo ${t} -D OUTPUT -p ${x} --dport 443 -j REJECT 2>/dev/null || break; done`); throw e; } }
+async function lose(ms) {
+  const net = (on) => { for (const t of ['iptables', 'ip6tables']) for (const x of ['tcp', 'udp']) if (on) sh(`for n in 1 2 3 4 5 6; do sudo ${t} -D OUTPUT -p ${x} --dport 443 -j REJECT 2>/dev/null || break; done`); else sh(`sudo ${t} -I OUTPUT -p ${x} --dport 443 -j REJECT`); }; net(true);
+  const guard = setTimeout(() => { console.log('the lab gives the network back after 5 minutes'); net(true); }, 300000);
+  st.kill(); await ui.wait(1500); rmSync(ui.profile, { recursive: true, force: true });
+  const p = await st.open(1500); await p.click('Continue'); await ui.wait(1500); await p.click('css:#cp-player-name'); await p.type('LabUser'); await ui.wait(1500); await p.key('Enter'); await ui.wait(4000); await p.click('With mods'); await ui.wait(1200); await p.click('Install');
+  const step = (q) => { const s = q.active?.progress?.active_step ?? q.active?.progress; return s ? `${s.label} ${s.current ?? ''}/${s.total ?? ''}` : ''; }; const java = () => sh(`find '${ui.profile}/runtime' -type f 2>/dev/null | wc -l`);
+  const all = []; let q; for (const t = Date.now(); Date.now() - t < 60000; await ui.wait(50)) { q = await p.api('install/queue'); const s = step(q); if (s && s.split(' ')[0] !== all.at(-1)?.split(' ')[0]) all.push(s); if (+java() > 5) break; }
+  await ui.wait(ms); console.log(`\n== ${ms} ms after the first Java files: ${step(await p.api('install/queue'))}, ${java()} files of Java there; network off`); net(false); const t = Date.now(); let last = '', at = t;
+  for (;;) { await ui.wait(400); q = await p.api('install/queue'); if (step(q) !== last) { last = step(q); at = Date.now(); } if (!q.active) break; if (Date.now() - at > 150000) { console.log('HANGS at', last); break; } }
+  const said = [...(q.failures ?? []), ...(q.items ?? [])].map((x) => x.failure_view_model?.summary ?? x.summary); console.log(`ended after ${((Date.now() - t) / 1000).toFixed(0)} s: ${JSON.stringify(said).slice(0, 400)}`); await ui.wait(1500); await p.pic('lost-' + ms); console.log('page:', (await p.text()).replace(/\s*\n\s*/g, ' / ').slice(0, 500));
+  net(true); await ui.wait(2000); console.log('network back:', sh("curl -s -o /dev/null -m 20 -w '%{http_code}' https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"), '; rules left', sh('sudo iptables -S OUTPUT | grep -c 443')); const keep = await import('./keep.mjs'); const name = (await p.api('instances')).instances[0].name; await keep.go(p, name); await ui.wait(1500); await p.pic(`lost-${ms}-page`); const button = await p.run(`[...document.querySelectorAll('.cp-view button')].filter(b=>b.offsetWidth&&/^(Install|Try again|Retry)$/.test(b.innerText.trim())).map(b=>b.innerText.trim())[0]`); console.log('page:', (await p.text()).replace(/\s*\n\s*/g, ' / ').slice(0, 400), '| pressing', button); await p.click(button).catch((e) => console.log(e.message.slice(0, 400))); const r = Date.now(); await ui.wait(1500); for (;;) { q = await p.api('install/queue'); if (!q.active && !(q.items ?? []).some((x) => /queued|pending/.test(x.state ?? ''))) break; if (Date.now() - r > 240000) { console.log('second try HANGS at', step(q)); break; } await ui.wait(500); }
+  console.log(`second try ended after ${((Date.now() - r) / 1000).toFixed(0)} s: ${JSON.stringify(q.failures?.map((x) => x.failure_view_model?.summary ?? x.summary) ?? []).slice(0, 300)}; ${await st.states(p).catch((e) => e.message.slice(0, 100))}`); await ui.wait(1500); await p.pic(`lost-${ms}-again`); clearTimeout(guard);
+}
