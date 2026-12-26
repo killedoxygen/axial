@@ -1,14 +1,13 @@
 {
- "parallel": 2,
- "only": "wait-common",
+ "parallel": 1,
+ "only": "count",
+ "starts": 6,
  "sets": [
-  "neoforge-1.21.1-c2",
-  "neoforge-1.21.1-c4",
   "forge-1.20.1-d1"
  ],
  "both": [],
  "change": {},
  "words": "#alive (mekanism|com\\.refinedmods|appeng|vazkii|io\\.github\\.foundationgames|slimeknights)\\S*(Baked|Model|Tex|Book)",
- "turn": 32,
+ "turn": 37,
  "from": "51934551255"
 }
