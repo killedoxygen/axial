@@ -1,7 +1,7 @@
 import type { JSX } from 'preact';
 import { useEffect } from 'preact/hooks';
 import { accountsSnapshot, activeAccount, refreshAccountsData } from './state';
-import { setWardrobeContext, wardrobeData } from './wardrobe-state';
+import { setWardrobeContext, wardrobeContext, wardrobeData } from './wardrobe-state';
 import { FALLBACK_SKIN_ACCOUNT_KEY, launcherSkinAccountKey } from './player-skin';
 import { AccountRow } from './AccountRow';
 import { Wardrobe } from './Wardrobe';
@@ -27,7 +27,7 @@ export function AccountsView(): JSX.Element {
     <div class="cp-view-page cp-accounts-page">
       <AccountRow />
       <Wardrobe
-        key={accountKey}
+        key={wardrobeContext.value.accountKey}
         skinActionDisabledReason={skinAction?.disabled_reason || 'Online Minecraft account required'}
       />
     </div>
