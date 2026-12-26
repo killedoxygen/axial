@@ -355,6 +355,10 @@ def lacks():
         if label not in held:continue
         rows,noisy=states.compare(a,b,states.read(held[label])); (out/f'{label}.lacks.txt').write_text('\n'.join('\t'.join(map(str,r)) for r in rows),encoding='utf8')
         emit('lacks',label=label,missing=sum(r[0]=='missing' for r in rows),more=sum(r[0]=='more' for r in rows),fields=len({r[1] for r in rows if r[1][0]!='#'}),noisy=noisy,handlers=[r[2][:120] for r in rows if r[0]=='missing' and re.search('Event(Handler|Listener)',r[2])][:30],mods=sorted({r[1].rsplit('.',1)[0][:90] for r in rows if r[1][0]!='#' and not r[1].startswith(('net.minecraft.','com.mojang.','com.google.','org.apache.'))})[:40])
+    for label in('third','later'):
+        if label not in held:continue
+        try:rows,seen=states.without(first,held['again'],held[label]); (out/f'{label}.has.txt').write_text('\n'.join('\t'.join(r) for r in rows),encoding='utf8'); emit('members',label=label,classes=seen,missing=len(rows),rows=[' '.join(r)[:160] for r in rows][:12])
+        except Exception as e:emit('members',label=label,error=repr(e)[:300])
 def left():return BUDGET-(monotonic()-start)
 def failed(r):return r['ended'] not in('came up','not prepared','not linked')
 def closed(files,without):

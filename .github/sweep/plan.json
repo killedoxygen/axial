@@ -2,10 +2,10 @@
  "parallel": 1,
  "only": "third",
  "sets": [
-  "fabric-1.20.1-4"
+  "forge-1.20.1-5"
  ],
- "words": "jankson|cristellib",
+ "words": "dev\\.emi\\.emi",
  "both": [],
- "turn": 11,
+ "turn": 12,
  "from": "51917156583"
 }

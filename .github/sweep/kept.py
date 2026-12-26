@@ -51,6 +51,14 @@ def compare(a,b,other):
             if p!=q or p==n:continue
             if (firm or n==0) and not idle('missing' if n<p else 'more',key,t):rows.append(('missing' if n<p else 'more',key,t,p,n))
     return rows,noisy
+def members(path):
+    """Class → its members. Mixin numbers what it adds anew in every start."""
+    with gzip.open(f'{path}.has.gz','rt',encoding='utf8',errors='replace') as f:
+        return {same(c):{re.sub(r'\$\w{3}\d{3}\$','$#$',re.sub(r'\bmd[0-9a-f]{6,}\$|mixinextras\$bridge\$\S*?\$','',m)) for m in its} for c,*its in(l.rstrip('\n').split('\t') for l in f)}
+def without(a,b,other):
+    """(class, member) that both plain starts have and the other one lacks, for classes that it has loaded."""
+    a,b,z=members(a),members(b),members(other)
+    return [(c,m) for c in sorted(a.keys()&b.keys()&z.keys()) if '#broke' not in z[c] and '#' not in c for m in sorted((a[c]&b[c])-z[c])],len(z)
 if __name__=='__main__':
     # kept.py <plain> <plain> <other>
     import sys; rows,noisy=compare(*(read(Path(p)) for p in sys.argv[1:4])); print(len(rows),'rows; fields that differ by themselves:',noisy)

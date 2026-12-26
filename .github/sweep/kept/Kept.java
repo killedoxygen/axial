@@ -70,6 +70,27 @@ public final class Kept {
                 out.println(row.getKey() + "\t" + said.getKey() + "\t" + said.getValue()[0]);
         }
         forget();
+        // This loads classes that the game itself has not asked for, so it comes last.
+        if (!file.endsWith("linked.kept.gz")) members(all, file + ".has.gz");
+    }
+
+    /** What each class consists of: the classes above it, its methods and its fields. A change by a mod that did not happen is missing here. */
+    private static void members(List<Class<?>> all, String file) throws IOException {
+        long began = System.nanoTime();
+        try (PrintWriter out = new PrintWriter(new OutputStreamWriter(new GZIPOutputStream(new FileOutputStream(file), 1 << 16), "UTF-8"))) {
+            for (int turn = 0; turn < 2; turn++) for (Class<?> c : all) {
+                String n = c.getName();
+                if ((n.startsWith("net.minecraft.") || n.startsWith("com.mojang.")) != (turn == 0) || n.contains("$$Lambda")) continue;
+                if (System.nanoTime() - began > 60_000_000_000L) { out.println("#cut\t" + n); return; }
+                StringBuilder one = new StringBuilder(n);
+                try {
+                    for (Class<?> i : c.getInterfaces()) one.append("\t<").append(i.getName());
+                    for (Field f : c.getDeclaredFields()) one.append("\t.").append(f.getName());
+                    for (Method m : c.getDeclaredMethods()) if (!m.getName().startsWith("lambda$")) one.append('\t').append(m.getName()).append('/').append(m.getParameterTypes().length);
+                } catch (Throwable t) { one.append("\t#broke"); }
+                out.println(one);
+            }
+        }
     }
 
     /** The game can be read once more a little later. */
