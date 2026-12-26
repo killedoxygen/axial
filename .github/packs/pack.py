@@ -3,7 +3,7 @@ import json, os, re, shutil, subprocess as sp, sys, threading, time, urllib.erro
 from time import sleep, monotonic
 import hashlib, io, zipfile
 sys.path.insert(0,str(Path(__file__).resolve().parent.parent/'cross'))
-import host, launcher
+import host, launcher, study
 
 pack=next(p for p in json.loads(Path(__file__).with_name('packs.json').read_text()) if p['id']==sys.argv[1])
 case=pack['loader']+'-'+pack['minecraft']; unicode_path=spaced=False
@@ -129,6 +129,35 @@ def shared():
     lines=[l for l in ran.stdout.decode(errors='replace').splitlines() if 'source:' in l]
     emit('shared_classes',game=next((l.split('source:')[1].strip()[:40] for l in lines if 'client.main.Main ' in l),None),image=sum('shared objects file' in l for l in lines),archives=sum('source: file:' in l or 'source: jar:' in l for l in lines))
 
+taken=[]
+def direct(label,folder):
+    """The same game without Axial: no launcher around it, with the settings of Java that the game's own launcher uses."""
+    args=[x for x in taken if not re.match(r'-XX:(?!HeapDumpPath)|-Xm[sx]|-Dminecraft\.launcher',x)]; own=[x for x in args if re.search(r'axial\.(start|load|table)|^-javaagent|^-Xbootclasspath|SharedArchive',x)]
+    if own:raise RuntimeError(f'{len(own)} parts of Axial in an ordinary start')
+    args[args.index('--gameDir')+1]=str(folder); args[1:1]='-Xmx6G -XX:+UnlockExperimentalVMOptions -XX:+UseG1GC -XX:G1NewSizePercent=20 -XX:G1ReservePercent=20 -XX:MaxGCPauseMillis=50 -XX:G1HeapRegionSize=32M'.split()
+    log=folder/'logs/latest.log'; before=log.stat().st_mtime_ns if log.is_file() else 0; began=monotonic(); now=lambda:int(1000*(monotonic()-began)); seen={}; size=-1; text=''; since=time.time()
+    with (root.parent/f'{label}.said').open('wb') as said:
+        p=sp.Popen(args,cwd=folder,stdout=said,stderr=sp.STDOUT,stdin=sp.DEVNULL); ended='crashed'
+        while p.poll() is None:
+            try:
+                st=log.stat()
+                if st.st_mtime_ns!=before and st.st_size!=size:
+                    size=st.st_size; text=log.read_text(encoding='utf8',errors='replace')[-500000:]; seen['grew']=now(); n=len(re.findall(r'Created: .*atlas',text,re.I))
+                    if n>seen.get('atlases',0):seen.update(atlases=n,last=now())
+            except OSError:pass
+            ready=seen.get('last') and min(max(seen['last'],seen['grew']),seen['last']+30000)
+            if ready and now()>=ready+15000 or now()>600000:
+                ended='came up' if ready else 'no title'
+                if not ready:emit('hang',label=label,after=now(),seen=seen,threads=host.stacks(p.pid,out/(label+'.stacks.txt')))
+                try:host.shot(p.pid,out/(label+'.png'))
+                except Exception as e:emit('capture_error',message=str(e)[:160])
+                p.kill(); break
+            sleep(.2)
+        p.wait()
+    for f in folder.glob('crash-reports/*.txt'):
+        if f.stat().st_mtime>since:(out/(label+'.crash.txt')).write_text('\n'.join(l for l in f.read_text(encoding='utf8',errors='replace').splitlines() if not re.search('JVM Flags|token|command|java.class.path',l,re.I)),encoding='utf8')
+    (out/(label+'.log')).write_text('\n'.join(l[:400] for l in text.splitlines() if not re.search('token|session|--username',l,re.I)),encoding='utf8')
+    emit('direct',label=label,ended=ended,seen=seen,exit=p.returncode); return ended
 def play(label,world=False,change=False):
     emit('start',label=label)
     req=dict(instance_id=iid,intent_key=str(uuid.uuid4()),client_started_at_ms=int(time.time()*1000))
@@ -182,6 +211,7 @@ def play(label,world=False,change=False):
                 observe(pid,label)
                 try:emit('screenshot',label=label,size=host.shot(pid,out/(label+'.png')))
                 except Exception as e:emit('capture_error',message=str(e)[:160])
+            if pid and os.environ.get('BOTH') and not taken:taken.extend(study.keep(study.command(pid),root.parent/'taken'))
             if change:
                 old=files()
                 mod=root.parent/'verified/appleskin.jar'
@@ -231,6 +261,17 @@ try:
     begun=len(app.lines)
     call('launch/prepare/'+iid,'POST')
     prepared=settle(0)
+    if os.environ.get('BOTH'):
+        # Three starts each, one after the other in a profile of their own.
+        other=root.parent/'without'; shutil.copytree(root.parent/'pack',other); shutil.copyfile(game/'options.txt',other/'options.txt'); ends=dict(axial=[],without=[])
+        def calm():
+            for _ in range(1200):
+                if not javas() and not (root/'compiled/workspace').is_dir():return sleep(3)
+                sleep(.5)
+        for n in(1,2,3):calm(); ends['axial'].append(play(f'axial{n}')[1])
+        app.close()
+        for n in(1,2,3):ends['without'].append(direct(f'without{n}',other)); sleep(3)
+        emit('result',id=pack['id'],prepared=prepared,ends=ends); sys.exit(0)
     if os.environ.get('REPEAT'):
         # Only the linked start, many times. Windows writes down what a damaged process was doing.
         from collections import Counter

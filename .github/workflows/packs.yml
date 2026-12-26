@@ -16,7 +16,7 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        pack: ["cobbleverse"]
+        pack: ["one-block-horror-dweller"]
     name: ${{ matrix.pack }}
     runs-on: windows-2025
     env:
@@ -24,7 +24,7 @@ jobs:
       ALSOFT_DRIVERS: 'null'
       GALLIUM_DRIVER: llvmpipe
       KIND: new
-      REPEAT: '20'
+      BOTH: '3'
       LP_NO_RAST: 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
