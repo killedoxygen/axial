@@ -3,10 +3,7 @@
  "only": "plain",
  "from": "51863862116",
  "sets": [
-  "forge-1.20.1-s1",
-  "forge-1.19.2-s1",
-  "neoforge-1.21.1-s1",
-  "neoforge-1.21.1-e3",
-  "forge-1.20.1-c2"
+  "forge-1.20.1-s2",
+  "forge-1.20.1-s1"
  ]
 }

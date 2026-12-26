@@ -173,6 +173,9 @@ def play(iid,label,seconds=0):
         if reports:said=reports[-1].read_text(encoding='utf8',errors='replace'); (out/f'{label}.crash.txt').write_text('\n'.join(l for l in said.splitlines() if not hide.search(l)),encoding='utf8')
         else:
             at=[m.start() for m in re.finditer(r'(?m)^.*(?:/ERROR\]|/FATAL\]|Exception)',text)]; said=text[at[0] if len(at)<40 else at[-40]:] if at else text[-20000:]
+            # What Java itself says before the game has a log of its own.
+            spoken=[l.get('text','')[:400] for l in report.get('logs',[]) if not l.get('text','').lstrip().startswith('<log4j') and not hide.search(l.get('text',''))][-60:]
+            if any('Exception' in l or 'Error' in l for l in spoken):said='\n'.join(spoken)+'\n'+said; emit('java_said',label=label,lines=[l for l in spoken if re.search('Exception|Error|Caused',l)][:6])
     if ended=='hung':
         # The threads that matter, as if it were a report.
         blocks=re.split(r'\n(?=")',(out/f'{label}.stacks.txt').read_text(encoding='utf8')); said='\n'.join(b for b in blocks if re.match(r'"(Render thread|main|Server thread)"',b) or 'waiting to lock' in b or 'deadlock' in b)[:60000]
