@@ -13,25 +13,23 @@ bullets. `## [Unreleased]` collects work that has not shipped yet.
 This candidate covers everything since rc.6. The rc.7 build was never published. Profiles of earlier candidates don't open in this one: Axial leaves the files as they are and names the folder to move away for a fresh start
 
 ### Launch speed
-- Minecraft starts two to three times as fast on most versions, also on slow computers, from the first Play on. After an install or a change of mods, Axial does the loader's work once in the background, and Play reads the finished result
-- Measured on Windows and Linux with two processor cores and no graphics card: vanilla in 2.2 to 2.8 s instead of 6.5 to 8.8 s, Fabric 1.21.1 with 13 mods in 3.2 to 4.5 s instead of 9.6 to 15.1 s, NeoForge 1.21.1 with 12 mods in 3.2 to 8.6 s instead of 10.0 to 25.4 s, and Forge 1.20.1 with 12 mods in 4.0 to 8.6 s instead of 13.0 to 25.5 s
-- Later work took another 19 to 53 % off on Windows, compared on the same machine: Forge 1.16.5 with 8 mods from 4.9 to 2.7 s, Forge 1.18.2 with 11 mods from 6.9 to 3.2 s, Fabric 1.21.1 with 13 mods from 4.5 to 3.3 s, Forge 1.20.1 with 12 mods from 8.1 to 5.0 s, and NeoForge 1.21.1 with 12 mods from 7.1 to 5.8 s
-- On an M4 Mac, Fabric 1.21.1 with 13 mods starts in 2.0 s instead of 5.0 s and NeoForge 1.21.1 with 12 mods in 2.6 s instead of 5.9 s
-- Forge for 1.14 to 1.16.5 now gets everything that newer versions get. With 8 mods, 1.16.5 needs about a fifth of the processor time
-- Forge for 1.12.2 and older gains less: with mods, 1.7.10 and 1.12.2 start the ordinary way. A pack with 268 mods still takes about 21 s instead of 27 s
-- Axial itself needs less time before the game opens: about a quarter to a third less on Windows, and a quarter less on the Mac. Game files that were checked once are read again only when they have changed
-- Changing mods, settings or files that matter prepares the game again. Until that is done, and after a prepared start that failed or hung, Play starts the game the ordinary way
-- The first Play of versions up to 1.7.2 no longer spends seconds on copying and checking sounds
+- With mods, Minecraft starts two to five times as fast, and without mods two to three times, from the first Play on and also on slow computers. After an install or a change of mods, Axial does the loader's work once in the background, and Play reads the finished result
+- Measured on a rented Windows computer with two processor cores and no graphics card, from Play until everything is loaded, always on the same computer for both numbers: Fabric 1.21.1 with 13 mods in about 3 s instead of 11 to 16 s, Forge 1.20.1 with 12 mods in 3.7 s instead of 14 to 15 s, NeoForge 1.21.1 with 12 mods in 4.4 s instead of 17 to 18 s, Fabric 1.21.1 with 38 mods in about 10 s instead of 24 to 33 s, and Forge 1.20.1 with 39 mods in about 20 s instead of 41 to 48 s. A slower computer of the same kind needed up to 1.6 times as long
+- With mods, Forge for 1.7.10 and 1.12.2 starts the ordinary way
+- Changing mods, settings or files that matter prepares the game again. Until that is done, and after a prepared start that hung, Play starts the game the ordinary way
+- If a prepared start crashes before the title, or Forge or NeoForge shows its error page, Axial starts the game once more the ordinary way by itself. It never does that after Stop or when you end the game
+- Axial itself needs less time before the game opens. Game files that were checked once are read again only when they have changed, and the first Play of versions up to 1.7.2 no longer spends seconds on copying and checking sounds
 
 ### Closing, crashes and power cuts
-- A running game goes on when Axial crashes or is ended, now also on Windows. The next start shows it again with Stop, its log and its play time
+- Axial closes at once and doesn't ask, also while a game or an installation runs. The installation continues when you open Axial again
+- A running game goes on when Axial closes, crashes or is ended, now also on Windows. The next start shows it again with Stop, its log and its play time
 - Installations, new instances and mod changes that were cut off finish or undo themselves at the next start, and no longer block the instance, other installations or updates
-- Axial closes within a few seconds instead of hanging, and opens again right away
 - Damaged records no longer keep Axial from starting. It keeps what can still be read, brings instances back from their folders and names those it could not bring back
+- A profile that a newer Axial has changed is refused with a clear message and stays as it is
 
 ### Moving in and mods
 - Bring instances over from 22 other launchers with their worlds, mods and settings. Axial copies them and leaves the originals alone. Setup offers it when it finds another launcher
-- When a mod breaks a game, Axial names it, or looks for it with short test starts and lets you switch it off. If the game's own files are damaged, it says so and what to do
+- When a mod breaks a game, Axial names it, or looks for it with short test starts and lets you switch it off. If the graphics driver crashed or the game's own files are damaged, it says that instead of blaming a mod
 - Axial looks at every mod file before its code can run. A file that shows signs of stealing logins or loading foreign code, and that doesn't come from Modrinth or CurseForge, waits until you allow or disable it. The check can't recognize everything
 - All of the 100 most downloaded modpacks open, where 18 were refused before. Packs that bring switched-off files, two files of one mod or a wrong file size install too, and choosing single files takes the pack's version for your instance
 - "Update all" updates everything that fits together. What doesn't fit stays as it is, and Axial says why. Mods that work are no longer refused, such as Iris on NeoForge 1.21.1
@@ -42,11 +40,10 @@ This candidate covers everything since rc.6. The rc.7 build was never published.
 - Every version runs on Java made for your processor. Apple silicon no longer needs Rosetta or an Intel Java, and Axial no longer asks for either
 - Java 8 comes from Azul Zulu on every system. Vanilla, Fabric, Quilt and late Forge builds for 1.13 to 1.16.5 use Java 17 where all mods allow it
 - 86 of 87 checked Forge and NeoForge installers now work, up from 36, including early Forge without an installer
-- Forge for 1.7 and 1.16.1 to 1.16.4 starts again with current updates of Java 8
-- Versions that this changes show Install once. A Java that you picked for another processor is refused, and mods that bring an Intel library of their own can't load it on Apple silicon
+- A Java that you picked for another processor is refused, and mods that bring an Intel library of their own can't load it on Apple silicon
 
 ### Onboarding
-- Setup ends with a first game: plain, shaders, mods, an older version or a modpack. Turn the dial inside a picture to choose the version and loader
+- Setup ends with a first game: plain, shaders, mods, an older version or a modpack. Turn the dial inside a picture to choose the version and loader. Shader packs that come with a new instance are switched on
 - The welcome moves to its music, and sign-in, skins, accent color and privacy choices have a new flow
 
 ### Look
@@ -55,21 +52,19 @@ This candidate covers everything since rc.6. The rc.7 build was never published.
 - The player has an ambient piece that Axial makes itself
 
 ### Accounts and updates
-- Microsoft sign-in survives launcher updates on the Mac, and a failed renewal no longer signs you out. If you used an earlier build, sign in once after this update
+- From this version on, Microsoft sign-in survives launcher updates on the Mac. A failed renewal no longer signs you out
 - Axial checks the signed package name, platform and version before it offers an update. On macOS and Linux the current installation stays in place until the new one is ready
 
 ### Fixes
-- Games install on the first try on Windows, Linux and the Mac, also when a download server is slow or a file is listed twice. A cancelled or failed installation no longer blocks the next one
-- Forge for 1.6.2 to 1.7.10 has sound again
-- When something fails, Axial says why, such as a full disk or a file in use, and what to do next
-- Changed settings and saved skins are confirmed only when they are really on disk
-- Shader packs that arrive with a new instance start switched on
+- Axial no longer ends a game because it is slow to start
+- Opening Axial a second time shows the open window instead of an error
+- The page of an instance shows at once, also with very large worlds. One odd file no longer hides all worlds and screenshots, and one damaged version no longer stops new instances of the others
+- Installations on Linux no longer stop by chance, and a failed one no longer makes all others wait until you restart Axial
+- Games with large packs no longer stop with an OutOfMemoryError while most of their memory is free. When the memory setting is automatic, packs with more than 100 mods get up to 6 GB, but never more than half of what the computer has
 - Instances still play, change and delete after you copy the data folder, restore it from a backup or move it to another disk
-- Games with large packs no longer stop with an OutOfMemoryError while most of their memory is free
-- One odd file no longer hides all worlds and screenshots of an instance, and one damaged version no longer stops new instances of the others
+- When something fails, Axial says why, such as a full disk or a file in use, and what to do next. Changed settings and saved skins are confirmed only when they are really on disk
 - The Linux package also starts on Ubuntu 22.04 and Debian 12. Games, the browser and the file manager no longer get Axial's own libraries, and an open folder no longer blocks its instance
-- When the page in Axial's window crashes on Windows or Linux, it loads again instead of standing still
-- The Windows uninstaller says that deleting the application data deletes your worlds too
+- When the page in Axial's window crashes on Windows or Linux, it loads again. The Windows uninstaller says that deleting the application data deletes your worlds too
 
 ## [0.4.0-rc.7] - 2026-12-17
 
