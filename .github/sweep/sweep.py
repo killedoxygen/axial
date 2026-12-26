@@ -241,13 +241,13 @@ def play(iid,label,seconds=0):
     return dict(ended=ended,linked=how.get('result')!='original',text=said,rows=rows,up=seen.get('last',0))
 
 marker=None; CHANGED=('before','out','in','set','added','cache'); kept={}; count=0; world=[]; look={'plain0','again','third','linked',*CHANGED,*(f'{x}-{y}' for x in CHANGED for y in 'ab')}; held={}
-def visit(iid,label):
+def visit(iid,label,seconds=120):
     """Older versions cannot open a world by themselves. An observer on the class path of the same start does it."""
     os.environ.update(GAME=loader.replace('quilt','fabric')+'-'+version,MODE='before' if number<13 else 'scene',KINDS='run',ORDER='run'); (lab/'run').mkdir(exist_ok=True); (lab/'run/replay.json').write_text(json.dumps(kept[iid]),encoding='utf8')
     import play as observer
     if (lab/'play/look.jar').exists():observer.build=lambda:None
     observer.prepare(); game=root/'instances'/iid; shutil.rmtree(game/'crash-reports',ignore_errors=True)
-    ok,_,lines=observer.play('run',label,os.environ['MODE'],dict(studied=world[0].result()),dict(steps='join studied;sleep 120;stop'),540); marks=[l for _,l in lines]; said='\n'.join(marks); reports=sorted(game.glob('crash-reports/*.txt')); ended='came up' if ok else 'no world'
+    ok,_,lines=observer.play('run',label,os.environ['MODE'],dict(studied=world[0].result()),dict(steps=f'join studied;sleep {seconds};stop'),540); marks=[l for _,l in lines]; said='\n'.join(marks); reports=sorted(game.glob('crash-reports/*.txt')); ended='came up' if ok else 'no world'
     if not ok and (reports or not any('WATCH' in l and 'playing' in l for l in marks[-400:])):ended='crashed' if reports or any(re.search('Exception in thread|Reported exception|Game crashed',l) for l in marks) else ended
     if reports:said=reports[-1].read_text(encoding='utf8',errors='replace')
     if not ok:(out/f'{label}.crash.txt').write_text('\n'.join(l[:500] for l in said.splitlines()[-4000:] if not hide.search(l)),encoding='utf8')
@@ -422,6 +422,14 @@ def counted(off,new):
                 found={f'{k} {t}':n for k,row in states.read(held[label]).items() for t,n in row.items() if re.search(plan['words'],k+' '+t)}; held.pop(label)
             ended.append(r['ended']=='came up'); emit('counted',kind=kind,label=label,ended=r['ended'],linked=r['linked'],up=r['up'],found=found)
     return dict(ended='came up' if ended and all(ended) else 'not all came up',linked=True,text='',rows=[])
+def visits(off,new):
+    """An older version, ordinary and prepared in turn: into the world, half a minute there, and closed. What does it say at the end?"""
+    ended=[]
+    for n in range(plan.get('starts',6)):
+        for kind,iid in(('off',off),('new',new))[::1 if n%2 else -1]:
+            if left()<500:break
+            r=visit(iid,f'{kind}.{n}',30); ended.append(r['ended']=='came up'); last=[l.strip()[:300] for l in gzip.open(out/f'{kind}.{n}.log.gz','rt',encoding='utf8',errors='replace').read().split('WATCH stopping')[-1].splitlines() if re.search('Exception|Error',l)]; emit('visited',kind=kind,n=n,ended=r['ended'],linked=r['linked'],closing=last[:12])
+    return dict(ended='came up' if ended and all(ended) else 'not all came up',linked=True,text='',rows=[])
 def worlds(off,new):
     """The same two instances in turn, each time for a minute in a new world. For a game that ends itself: how often in ordinary starts, and how often in prepared ones?"""
     ended=[]
@@ -552,6 +560,7 @@ try:
     if os.environ.get('ONLY')=='data':result['stayed']=trial(files,False,'off',True,lambda off:trial(files,True,'new',True,lambda new:stay(off,new)))['ended']; raise SystemExit
     if os.environ.get('ONLY')=='turns':result['turns']=trial(files,False,'off',True,lambda off:trial(files,True,'new',True,lambda new:turns(off,new)))['ended']; raise SystemExit
     if os.environ.get('ONLY')=='worlds':result['worlds']=trial(files,False,'off',True,lambda off:trial(files,True,'new',True,lambda new:worlds(off,new)))['ended']; raise SystemExit
+    if os.environ.get('ONLY')=='visits':result['visits']=trial(files,False,'off',True,lambda off:trial(files,True,'new',True,lambda new:visits(off,new)))['ended']; raise SystemExit
     if os.environ.get('ONLY')=='count':result['counted']=trial(files,False,'off',True,lambda off:trial(files,True,'new',True,lambda new:counted(off,new)))['ended']; raise SystemExit
     if os.environ.get('ONLY')!='plain':
         for label in('again','third') if os.environ.get('ONLY','').startswith(('third','wait-')) else () if os.environ.get('ONLY')=='order' else ('again',):result[label]=trial(files,False,label,False)['ended']

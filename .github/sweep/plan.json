@@ -1,14 +1,14 @@
 {
- "parallel": 3,
- "only": "",
+ "parallel": 2,
+ "only": "visits",
  "sets": [
-  "forge-1.12.2-r3c",
-  "forge-1.12.2-r3d",
-  "forge-1.12.2-r3e"
+  "forge-1.7.10-r2",
+  "forge-1.7.10-p1"
  ],
- "turn": 94,
- "from": "51998894948",
+ "turn": 95,
+ "starts": 10,
  "both": [],
  "change": {},
- "plays": {}
+ "plays": {},
+ "from": "51998894948"
 }
