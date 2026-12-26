@@ -565,7 +565,11 @@ mod tests {
         use crate::{
             accounts::directory::AccountDirectory,
             library::LibraryLifecycle,
-            skins::{pending::PendingSkins, store::MIGRATION, tests::png},
+            skins::{
+                pending::PendingSkins,
+                store::{LIBRARY, WORN},
+                tests::png,
+            },
             storage::MetadataStore,
         };
         let directory = tempfile::tempdir().unwrap();
@@ -586,7 +590,7 @@ mod tests {
             )
             .unwrap();
         let bob = accounts.capture_selected().unwrap();
-        metadata.migrate(&[MIGRATION]).unwrap();
+        metadata.migrate(&[LIBRARY, WORN]).unwrap();
         let library = SavedSkinLibrary::new(SavedSkinStore::new(metadata), roots.admit().unwrap());
         let pending = Arc::new(PendingSkins::default());
         let observer = pending.clone();
@@ -638,8 +642,10 @@ mod tests {
     #[test]
     fn upload_revalidates_actual_library_root_before_any_database_write() {
         use crate::{
-            accounts::directory::AccountDirectory, library::LibraryLifecycle,
-            skins::store::MIGRATION, storage::MetadataStore,
+            accounts::directory::AccountDirectory,
+            library::LibraryLifecycle,
+            skins::store::{LIBRARY, WORN},
+            storage::MetadataStore,
         };
         let parent = tempfile::tempdir().unwrap();
         let parent = parent.path().canonicalize().unwrap();
@@ -648,7 +654,7 @@ mod tests {
         let roots = LibraryLifecycle::open(&path).unwrap();
         let metadata = Arc::new(MetadataStore::in_memory().unwrap());
         AccountDirectory::new(metadata.clone()).unwrap();
-        metadata.migrate(&[MIGRATION]).unwrap();
+        metadata.migrate(&[LIBRARY, WORN]).unwrap();
         let library = SavedSkinLibrary::new(SavedSkinStore::new(metadata), roots.admit().unwrap());
         let retained = roots.admit().unwrap();
         retained.revalidate().unwrap();

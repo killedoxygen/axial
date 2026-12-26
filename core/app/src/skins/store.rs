@@ -16,9 +16,8 @@ use super::library::{
 pub const MAX_SAVED_SKINS: usize = 32_768;
 pub const MAX_TOTAL_PNG_BYTES: u64 = 512 * 1024 * 1024;
 
-/// Registered after accounts::directory::MIGRATION. Account removal atomically
-/// removes its applied marker in the same SQLite commit.
-pub const MIGRATION: Migration = Migration {
+/// Never changes, so that saved skins outlive every other change.
+pub const LIBRARY: Migration = Migration {
     id: "skins.library.v1",
     sql: r#"
 CREATE TABLE skin_library_state (
@@ -49,6 +48,20 @@ CREATE INDEX saved_skin_accounts_texture ON saved_skin_accounts(texture_key);
 "#,
 };
 
+/// Which saved skin each account wears. It goes with its account.
+pub const WORN: Migration = Migration {
+    id: "skins.worn.v1",
+    sql: r#"
+DROP TABLE saved_skin_accounts;
+CREATE TABLE worn_skins (
+    account_id TEXT PRIMARY KEY NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
+    texture_key TEXT NOT NULL REFERENCES saved_skins(texture_key) ON DELETE CASCADE,
+    applied_at TEXT NOT NULL
+);
+CREATE INDEX worn_skins_texture ON worn_skins(texture_key);
+"#,
+};
+
 #[derive(Clone)]
 pub struct SavedSkinStore {
     metadata: Arc<MetadataStore>,
@@ -68,8 +81,8 @@ impl SavedSkinStore {
                 "SELECT s.texture_key, s.name, s.variant, s.source, s.cape_id,
                  s.created_at, s.updated_at,
                  CASE WHEN ?1 IS NULL THEN
-                    (SELECT MAX(applied_at) FROM saved_skin_accounts a WHERE a.texture_key=s.texture_key)
-                 ELSE (SELECT applied_at FROM saved_skin_accounts a
+                    (SELECT MAX(applied_at) FROM worn_skins a WHERE a.texture_key=s.texture_key)
+                 ELSE (SELECT applied_at FROM worn_skins a
                        WHERE a.texture_key=s.texture_key AND a.account_id=?1) END,
                  s.byte_size, s.revision
                  FROM saved_skins s ORDER BY s.updated_at DESC, s.name, s.texture_key LIMIT 32769",
@@ -80,7 +93,8 @@ impl SavedSkinStore {
             for row in rows {
                 let snapshot = row?;
                 validate_record(&snapshot.record)?;
-                total = total.checked_add(snapshot.record.byte_size as u64)
+                total = total
+                    .checked_add(snapshot.record.byte_size as u64)
                     .ok_or(SkinLibraryError::InvalidData)?;
                 if records.len() == MAX_SAVED_SKINS || total > MAX_TOTAL_PNG_BYTES {
                     return Err(SkinLibraryError::InvalidData);
@@ -227,7 +241,7 @@ impl SavedSkinStore {
                 return Ok(SavedSkinDeleteResult::Missing);
             };
             let applied: bool = transaction.query_row(
-                "SELECT EXISTS(SELECT 1 FROM saved_skin_accounts WHERE texture_key=?1)",
+                "SELECT EXISTS(SELECT 1 FROM worn_skins WHERE texture_key=?1)",
                 [key],
                 |row| row.get(0),
             )?;
@@ -252,7 +266,7 @@ impl SavedSkinStore {
             if expected_revision.is_some_and(|revision| revision != snapshot.revision) { return Ok(false); }
             write_one(
                 transaction,
-                "INSERT INTO saved_skin_accounts(account_id,texture_key,applied_at) VALUES (?1,?2,?3)
+                "INSERT INTO worn_skins(account_id,texture_key,applied_at) VALUES (?1,?2,?3)
                  ON CONFLICT(account_id) DO UPDATE SET texture_key=excluded.texture_key,applied_at=excluded.applied_at",
                 params![account_id, key, crate::timestamp::now()],
             )?;
@@ -262,10 +276,7 @@ impl SavedSkinStore {
 
     pub(super) fn clear_applied(&self, account_id: &str) -> Result<(), SkinLibraryError> {
         self.metadata.transaction(|transaction| {
-            transaction.execute(
-                "DELETE FROM saved_skin_accounts WHERE account_id=?1",
-                [account_id],
-            )?;
+            transaction.execute("DELETE FROM worn_skins WHERE account_id=?1", [account_id])?;
             Ok(())
         })
     }
@@ -275,7 +286,7 @@ fn get(connection: &Connection, key: &str) -> Result<Option<SavedSkinSnapshot>, 
     let snapshot = connection
         .query_row(
             "SELECT s.texture_key,s.name,s.variant,s.source,s.cape_id,s.created_at,s.updated_at,
-         (SELECT MAX(applied_at) FROM saved_skin_accounts a WHERE a.texture_key=s.texture_key),
+         (SELECT MAX(applied_at) FROM worn_skins a WHERE a.texture_key=s.texture_key),
          s.byte_size,s.revision
          FROM saved_skins s WHERE texture_key=?1",
             [key],
@@ -418,10 +429,7 @@ fn clear_texture_accounts(
     transaction: &Transaction<'_>,
     key: &str,
 ) -> Result<(), SkinLibraryError> {
-    transaction.execute(
-        "DELETE FROM saved_skin_accounts WHERE texture_key=?1",
-        [key],
-    )?;
+    transaction.execute("DELETE FROM worn_skins WHERE texture_key=?1", [key])?;
     Ok(())
 }
 
@@ -550,7 +558,7 @@ mod tests {
     fn store() -> (Arc<MetadataStore>, SavedSkinStore) {
         let metadata = Arc::new(MetadataStore::in_memory().unwrap());
         accounts(metadata.clone());
-        metadata.migrate(&[MIGRATION]).unwrap();
+        metadata.migrate(&[LIBRARY, WORN]).unwrap();
         (metadata.clone(), SavedSkinStore::new(metadata))
     }
 
@@ -657,7 +665,7 @@ mod tests {
         let before = store.get(&key).unwrap().unwrap();
         assert!(before.record.applied_at.is_some());
 
-        ignore_write(&metadata, "INSERT ON saved_skin_accounts");
+        ignore_write(&metadata, "INSERT ON worn_skins");
         assert_eq!(
             store.mark_applied(&bob(), &key, Some(before.revision)),
             Err(SkinLibraryError::InvalidData)

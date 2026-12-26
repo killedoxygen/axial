@@ -2,7 +2,7 @@
 //! sanitized body. Bodies carry owner copy, never extractor or provider detail.
 
 use axial_app::{
-    accounts::{credential_store::CredentialError, model::AccountError, session::AuthError},
+    accounts::{model::AccountError, session::AuthError},
     catalog::CatalogError,
     content::install::MutationError,
     content::packs::PackError,
@@ -185,8 +185,7 @@ fn auth_code(error: &AuthError) -> (StatusCode, &'static str) {
             (StatusCode::PRECONDITION_FAILED, "sign_in_required")
         }
         AuthError::OwnershipMissing => (StatusCode::CONFLICT, "minecraft_ownership_missing"),
-        AuthError::Credentials(CredentialError::Stale) => (StatusCode::CONFLICT, "account_changed"),
-        AuthError::Credentials(_) => (
+        AuthError::Keyring(_) => (
             StatusCode::SERVICE_UNAVAILABLE,
             "credential_store_unavailable",
         ),

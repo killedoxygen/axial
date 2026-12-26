@@ -15,9 +15,7 @@ pub mod transport;
 pub use player_programs::open_link;
 
 use axial_app::{
-    accounts::{
-        credential_store::CredentialStore, directory::AccountDirectory, session::AuthService,
-    },
+    accounts::{directory::AccountDirectory, session::AuthService, sign_in::Seal},
     catalog::Catalog,
     content::{catalog::ContentService, install::ContentMutations},
     faults::finder::Finder,
@@ -355,17 +353,10 @@ async fn start_profile_inner(
         .publish(consent, identity.as_deref());
     let tasks = TaskOwner::new(64);
     #[cfg(not(test))]
-    let credentials = Arc::new(CredentialStore::with_task_owner(
-        profile.id(),
-        tasks.clone(),
-    ));
+    let seal = Seal::new(profile.id());
     #[cfg(test)]
-    let credentials = Arc::new(CredentialStore::isolated_with_task_owner(tasks.clone()));
-    let auth = Arc::new(AuthService::new(
-        accounts.clone(),
-        credentials,
-        tasks.clone(),
-    ));
+    let seal = Seal::in_memory();
+    let auth = Arc::new(AuthService::new(accounts.clone(), seal, tasks.clone()));
     let (
         instances,
         installs,

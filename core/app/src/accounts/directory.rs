@@ -1,6 +1,6 @@
 //! Persisted account commands. One SQLite transaction owns identity and selection.
 
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use crate::storage::{
     MetadataStore, Migration,
@@ -18,23 +18,24 @@ use super::{
 };
 
 pub const MIGRATION: Migration = Migration {
-    id: "accounts-directory-v1",
-    sql: "CREATE TABLE account_directory (
+    id: "accounts.v1",
+    sql: "CREATE TABLE accounts (
         account_id TEXT PRIMARY KEY NOT NULL,
         record_json TEXT NOT NULL CHECK(length(record_json) <= 262144),
-        owns_minecraft_java INTEGER NOT NULL CHECK(owns_minecraft_java IN (0, 1))
+        owns_minecraft_java INTEGER NOT NULL CHECK(owns_minecraft_java IN (0, 1)),
+        sign_in BLOB
     );
-    CREATE TABLE account_selection (
+    CREATE TABLE selected_account (
         singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
         revision INTEGER NOT NULL CHECK(revision >= 0),
-        active_account_id TEXT REFERENCES account_directory(account_id) DEFERRABLE INITIALLY DEFERRED,
+        active_account_id TEXT REFERENCES accounts(account_id) DEFERRABLE INITIALLY DEFERRED,
         launch_auth_mode TEXT NOT NULL CHECK(launch_auth_mode IN ('offline', 'online'))
     );
-    INSERT INTO account_selection VALUES(1, 0, NULL, 'offline');",
+    INSERT INTO selected_account VALUES(1, 0, NULL, 'offline');",
 };
 
 const MAX_ACCOUNTS: usize = 256;
-pub(super) const MAX_SAFE_REVISION: u64 = 9_007_199_254_740_991;
+const MAX_SAFE_REVISION: u64 = 9_007_199_254_740_991;
 
 #[derive(Clone)]
 pub struct AccountDirectory {
@@ -63,6 +64,22 @@ impl AccountDirectory {
             let snapshot = read_snapshot(&transaction)?;
             transaction.commit()?;
             Ok(snapshot)
+        })
+    }
+
+    /// The accounts and the sealed sign-ins that belong to them.
+    pub(super) fn signed(
+        &self,
+    ) -> Result<(AccountSnapshot, HashMap<String, Vec<u8>>), AccountError> {
+        self.store.read(|connection| {
+            let transaction = connection.unchecked_transaction()?;
+            let snapshot = read_snapshot(&transaction)?;
+            let mut sign_ins = transaction
+                .prepare("SELECT account_id, sign_in FROM accounts WHERE sign_in IS NOT NULL")?;
+            let sign_ins = sign_ins
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<Result<_, _>>()?;
+            Ok((snapshot, sign_ins))
         })
     }
 
@@ -155,7 +172,6 @@ impl AccountDirectory {
                     owns_minecraft_java: false,
                     account_revision: revision,
                     profile_revision: revision,
-                    credential_revision: 0,
                     created_revision: revision,
                     created_at: now.clone(),
                     updated_at: now,
@@ -199,7 +215,7 @@ impl AccountDirectory {
     }
 
     /// HTTP removal uses this for offline identities; Microsoft removal goes
-    /// through the authentication owner so its keyring obligations are retained.
+    /// through the authentication owner so that a renewal can't bring the account back.
     pub fn remove(&self, account_id: &str) -> Result<AccountSnapshot, AccountError> {
         self.remove_offline_with_preconditions(account_id, AccountPreconditions::default())
     }
@@ -221,13 +237,15 @@ impl AccountDirectory {
         })
     }
 
+    /// Adds the account or signs it in again, and chooses it.
     pub fn commit_microsoft(
         &self,
         expected_selection_revision: u64,
         identity: MicrosoftIdentity,
+        sign_in: &[u8],
     ) -> Result<CapturedAccount, AccountError> {
         let id = validate_microsoft(&identity)?;
-        let snapshot = self.mutate(|snapshot, revision| {
+        let change = |snapshot: &mut AccountSnapshot, revision| {
             check_preconditions(
                 snapshot,
                 None,
@@ -239,6 +257,13 @@ impl AccountDirectory {
             upsert_microsoft(snapshot, revision, id.clone(), identity)?;
             select_identity(snapshot, Some(id.clone()));
             Ok(())
+        };
+        let snapshot = self.mutate_and(change, |transaction| {
+            transaction.execute(
+                "UPDATE accounts SET sign_in = ?2 WHERE account_id = ?1",
+                params![id.as_str(), sign_in],
+            )?;
+            Ok(())
         })?;
         CapturedAccount::new(&snapshot, id.as_str())
     }
@@ -248,7 +273,7 @@ impl AccountDirectory {
         capture: &CapturedAccount,
         identity: MicrosoftIdentity,
     ) -> Result<CapturedAccount, AccountError> {
-        self.refresh_microsoft_inner(capture, identity, true)
+        self.refresh(capture, identity, true, |_| Ok(()))
     }
 
     pub fn refresh_account_microsoft(
@@ -256,14 +281,40 @@ impl AccountDirectory {
         capture: &CapturedAccount,
         identity: MicrosoftIdentity,
     ) -> Result<CapturedAccount, AccountError> {
-        self.refresh_microsoft_inner(capture, identity, false)
+        self.refresh(capture, identity, false, |_| Ok(()))
     }
 
-    fn refresh_microsoft_inner(
+    /// Replaces exactly the sign-in that was renewed.
+    pub(super) fn renew(
+        &self,
+        capture: &CapturedAccount,
+        identity: MicrosoftIdentity,
+        renewed: &[u8],
+        sign_in: &[u8],
+    ) -> Result<CapturedAccount, AccountError> {
+        self.refresh(capture, identity, false, |transaction| {
+            replace_sign_in(transaction, capture.account_id(), renewed, Some(sign_in))
+        })
+    }
+
+    /// Microsoft refused this sign-in. The account stays, to sign in again.
+    pub(super) fn forget_sign_in(
+        &self,
+        account_id: &str,
+        refused: &[u8],
+    ) -> Result<(), AccountError> {
+        self.store
+            .transaction(|transaction| replace_sign_in(transaction, account_id, refused, None))?;
+        self.changed.send_replace(());
+        Ok(())
+    }
+
+    fn refresh(
         &self,
         capture: &CapturedAccount,
         identity: MicrosoftIdentity,
         selection_bound: bool,
+        also: impl FnOnce(&Transaction<'_>) -> Result<(), AccountError>,
     ) -> Result<CapturedAccount, AccountError> {
         let id = validate_microsoft(&identity)?;
         if capture.kind() != AccountKind::Microsoft {
@@ -272,17 +323,15 @@ impl AccountDirectory {
         if capture.identity() != &id || capture.login_id() != Some(identity.login_id.as_str()) {
             return Err(AccountError::StaleCapture);
         }
-        let snapshot = self.mutate(|snapshot, revision| {
+        let change = |snapshot: &mut AccountSnapshot, revision| {
             if selection_bound {
                 capture.validate(snapshot)?;
             } else {
                 capture.validate_account(snapshot)?;
             }
-            if identity.credential_revision < capture.credential_revision() {
-                return Err(AccountError::StaleCapture);
-            }
             upsert_microsoft(snapshot, revision, id.clone(), identity)
-        })?;
+        };
+        let snapshot = self.mutate_and(change, also)?;
         CapturedAccount::new(&snapshot, id.as_str())
     }
 
@@ -321,12 +370,37 @@ impl AccountDirectory {
         &self,
         mutation: impl FnOnce(&mut AccountSnapshot, u64) -> Result<(), AccountError>,
     ) -> Result<AccountSnapshot, AccountError> {
-        let snapshot = self
-            .store
-            .transaction(|transaction| mutate_transaction(transaction, mutation))?;
+        self.mutate_and(mutation, |_| Ok(()))
+    }
+
+    fn mutate_and(
+        &self,
+        mutation: impl FnOnce(&mut AccountSnapshot, u64) -> Result<(), AccountError>,
+        also: impl FnOnce(&Transaction<'_>) -> Result<(), AccountError>,
+    ) -> Result<AccountSnapshot, AccountError> {
+        let snapshot = self.store.transaction(|transaction| {
+            let snapshot = mutate_transaction(transaction, mutation)?;
+            also(transaction)?;
+            Ok::<_, AccountError>(snapshot)
+        })?;
         self.changed.send_replace(());
         Ok(snapshot)
     }
+}
+
+fn replace_sign_in(
+    transaction: &Transaction<'_>,
+    account_id: &str,
+    current: &[u8],
+    next: Option<&[u8]>,
+) -> Result<(), AccountError> {
+    let changed = transaction.execute(
+        "UPDATE accounts SET sign_in = ?3 WHERE account_id = ?1 AND sign_in = ?2",
+        params![account_id, current, next],
+    )?;
+    (changed == 1)
+        .then_some(())
+        .ok_or(AccountError::StaleCapture)
 }
 
 fn mutate_transaction(
@@ -385,11 +459,10 @@ fn rename_offline(
 
 fn read_snapshot(connection: &Connection) -> Result<AccountSnapshot, AccountError> {
     let (revision, active, mode): (u64, Option<String>, String) = connection.query_row(
-        "SELECT revision, active_account_id, launch_auth_mode FROM account_selection WHERE singleton = 1", [],
+        "SELECT revision, active_account_id, launch_auth_mode FROM selected_account WHERE singleton = 1", [],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
-    let mut statement = connection.prepare(
-        "SELECT account_id, record_json, owns_minecraft_java FROM account_directory LIMIT 257",
-    )?;
+    let mut statement = connection
+        .prepare("SELECT account_id, record_json, owns_minecraft_java FROM accounts LIMIT 257")?;
     let records = statement.query_map([], |row| {
         Ok((
             row.get::<_, String>(0)?,
@@ -446,8 +519,8 @@ fn read_account(
 /// Removes the accounts that can't be read and selects one of the others if the
 /// selected one is lost.
 pub(crate) fn keep_readable(transaction: &Transaction<'_>) -> Result<(), AccountError> {
-    let mut statement = transaction
-        .prepare("SELECT account_id, record_json, owns_minecraft_java FROM account_directory")?;
+    let mut statement =
+        transaction.prepare("SELECT account_id, record_json, owns_minecraft_java FROM accounts")?;
     let rows = statement
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
         .collect::<Result<Vec<(String, String, i64)>, _>>()?;
@@ -456,7 +529,7 @@ pub(crate) fn keep_readable(transaction: &Transaction<'_>) -> Result<(), Account
         match read_account(&id, &json, owns_minecraft_java) {
             Ok(account) if validate_account(&account).is_ok() => accounts.push(account),
             _ => {
-                transaction.execute("DELETE FROM account_directory WHERE account_id = ?1", [id])?;
+                transaction.execute("DELETE FROM accounts WHERE account_id = ?1", [id])?;
             }
         }
     }
@@ -468,7 +541,7 @@ pub(crate) fn keep_readable(transaction: &Transaction<'_>) -> Result<(), Account
     let selected = accounts.first();
     let mode = selected.map(|a| a.kind.launch_mode()).unwrap_or_default();
     transaction.execute(
-        "INSERT OR REPLACE INTO account_selection(singleton, revision, active_account_id, launch_auth_mode) VALUES(1, ?1, ?2, ?3)",
+        "INSERT OR REPLACE INTO selected_account(singleton, revision, active_account_id, launch_auth_mode) VALUES(1, ?1, ?2, ?3)",
         params![revision.unwrap_or_default(), selected.map(|a| a.account_id.as_str()), mode_name(mode)],
     )?;
     read_snapshot(transaction).map(|_| ())
@@ -493,7 +566,7 @@ fn write_snapshot(
             .any(|a| a.account_id == account.account_id)
         {
             transaction.execute(
-                "DELETE FROM account_directory WHERE account_id = ?1",
+                "DELETE FROM accounts WHERE account_id = ?1",
                 [account.account_id.as_str()],
             )?;
         }
@@ -503,9 +576,9 @@ fn write_snapshot(
             continue;
         }
         let json = serde_json::to_string(account).map_err(|_| AccountError::InvalidStoredData)?;
-        transaction.execute("INSERT INTO account_directory(account_id, record_json, owns_minecraft_java) VALUES(?1, ?2, ?3) ON CONFLICT(account_id) DO UPDATE SET record_json = excluded.record_json, owns_minecraft_java = excluded.owns_minecraft_java", params![account.account_id.as_str(), json, account.owns_minecraft_java])?;
+        transaction.execute("INSERT INTO accounts(account_id, record_json, owns_minecraft_java) VALUES(?1, ?2, ?3) ON CONFLICT(account_id) DO UPDATE SET record_json = excluded.record_json, owns_minecraft_java = excluded.owns_minecraft_java", params![account.account_id.as_str(), json, account.owns_minecraft_java])?;
     }
-    if transaction.execute("UPDATE account_selection SET revision = ?1, active_account_id = ?2, launch_auth_mode = ?3 WHERE singleton = 1",
+    if transaction.execute("UPDATE selected_account SET revision = ?1, active_account_id = ?2, launch_auth_mode = ?3 WHERE singleton = 1",
         params![next.revision, next.active_account_id.as_ref().map(AccountId::as_str), mode_name(next.launch_auth_mode)])? != 1
         || read_snapshot(transaction)? != *next
     {
@@ -600,8 +673,6 @@ fn validate_microsoft(identity: &MicrosoftIdentity) -> Result<AccountId, Account
         || super::microsoft::validate_profile(&identity.profile).is_err()
         || identity.profile.name != identity.display_name
         || microsoft_account_id(&identity.profile.id)? != id.as_str()
-        || identity.credential_revision == 0
-        || identity.credential_revision > MAX_SAFE_REVISION
     {
         return Err(AccountError::InvalidInput(
             "Microsoft account identity is invalid.",
@@ -628,9 +699,6 @@ fn upsert_microsoft(
         return Err(AccountError::AlreadyExists);
     }
     let prior = existing.map(|index| &snapshot.accounts[index]);
-    if prior.is_some_and(|a| identity.credential_revision < a.credential_revision) {
-        return Err(AccountError::StaleCapture);
-    }
     let now = crate::timestamp::now();
     let profile_changed =
         prior.is_none_or(|a| a.minecraft_profile.as_ref() != Some(&identity.profile));
@@ -654,7 +722,6 @@ fn upsert_microsoft(
         } else {
             prior.expect("existing unchanged profile").profile_revision
         },
-        credential_revision: identity.credential_revision,
         created_revision: prior.map(|a| a.created_revision).unwrap_or(revision),
         created_at: prior
             .map(|a| a.created_at.clone())
@@ -720,7 +787,6 @@ fn validate_account(account: &AccountRecord) -> Result<(), AccountError> {
                 || account.login_id.is_some()
                 || account.minecraft_profile_id.is_some()
                 || account.minecraft_profile.is_some()
-                || account.credential_revision != 0
                 || account.owns_minecraft_java
             {
                 return Err(invalid());
@@ -731,7 +797,6 @@ fn validate_account(account: &AccountRecord) -> Result<(), AccountError> {
                 login_id: account.login_id.clone().ok_or_else(invalid)?,
                 profile_id: account.minecraft_profile_id.clone().ok_or_else(invalid)?,
                 display_name: account.display_name.clone(),
-                credential_revision: account.credential_revision,
                 profile: account.minecraft_profile.clone().ok_or_else(invalid)?,
                 owns_minecraft_java: account.owns_minecraft_java,
             };
@@ -866,7 +931,7 @@ mod tests {
         directory
             .store
             .transaction(|tx| -> Result<(), AccountError> {
-                tx.execute("UPDATE account_directory SET record_json = '{}'", [])?;
+                tx.execute("UPDATE accounts SET record_json = '{}'", [])?;
                 Ok(())
             })
             .unwrap();
@@ -878,7 +943,7 @@ mod tests {
             .store
             .read(|connection| -> Result<_, AccountError> {
                 Ok(connection.query_row(
-                    "SELECT count(*) FROM account_directory WHERE record_json = '{}'",
+                    "SELECT count(*) FROM accounts WHERE record_json = '{}'",
                     [],
                     |row| row.get(0),
                 )?)

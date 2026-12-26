@@ -466,7 +466,6 @@ mod tests {
                         login_id: uuid::Uuid::new_v4().to_string(),
                         profile_id: profile_id.into(),
                         display_name: name.into(),
-                        credential_revision: 1,
                         owns_minecraft_java: true,
                         profile: MinecraftProfile {
                             id: profile_id.into(),
@@ -475,6 +474,7 @@ mod tests {
                             capes: Vec::new(),
                         },
                     },
+                    b"sealed",
                 )
                 .unwrap()
         }
@@ -698,7 +698,7 @@ mod tests {
                 .unwrap();
             let other_after = fixture.pending().await;
             fixture.finish().await;
-            // Admission cancels only its target before the absent fixture credentials refuse I/O.
+            // Admission cancels only its target before the unreadable sign-in of the fixture refuses it.
             assert_eq!(status, StatusCode::UNAUTHORIZED);
             assert_eq!(after["phase"], "idle");
             assert_eq!(other_after, other);

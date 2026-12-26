@@ -584,8 +584,8 @@ impl LaunchCoordinator {
         if !capture.owns_minecraft_java() {
             return Err(LaunchError::OnlineAccountUnavailable);
         }
-        let credentials = match self.auth.launch_credentials(&capture).await {
-            Ok(credentials) => credentials,
+        let sign_in = match self.auth.launch_sign_in(&capture).await {
+            Ok(sign_in) => sign_in,
             Err(_) => {
                 capture = self
                     .auth
@@ -593,7 +593,7 @@ impl LaunchCoordinator {
                     .await
                     .map_err(|_| LaunchError::OnlineAccountUnavailable)?;
                 self.auth
-                    .launch_credentials(&capture)
+                    .launch_sign_in(&capture)
                     .await
                     .map_err(|_| LaunchError::OnlineAccountUnavailable)?
             }
@@ -602,7 +602,7 @@ impl LaunchCoordinator {
         // the change goes on beside it, and Skins shows how it went.
         let settled = self.skins.flush_account(capture.account_id());
         let _ = tokio::time::timeout(SKIN_WAIT, settled).await;
-        let token = credentials.minecraft_access_token().to_owned();
+        let token = sign_in.game_token().to_owned();
         let auth = LaunchAuthContext {
             player_name: capture.display_name().into(),
             uuid: capture.minecraft_uuid().into(),
@@ -611,12 +611,7 @@ impl LaunchCoordinator {
             xuid: String::new(),
             user_type: "msa".into(),
         };
-        Ok((
-            capture,
-            auth,
-            vec![token],
-            Some(credentials.minecraft_expires_at()),
-        ))
+        Ok((capture, auth, vec![token], Some(sign_in.game_expires_at())))
     }
 }
 

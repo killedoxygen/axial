@@ -110,15 +110,11 @@ impl CapturedAccount {
     pub fn profile_revision(&self) -> u64 {
         self.record.profile_revision
     }
-    pub fn credential_revision(&self) -> u64 {
-        self.record.credential_revision
-    }
 
     fn same_sign_in(&self, other: &Self) -> bool {
         self.account_id() == other.account_id()
             && self.mode == other.mode
             && self.login_id() == other.login_id()
-            && self.credential_revision() == other.credential_revision()
             && self.owns_minecraft_java() == other.owns_minecraft_java()
     }
 

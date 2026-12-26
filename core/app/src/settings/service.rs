@@ -280,7 +280,6 @@ mod tests {
                     login_id: "23456789-1234-4234-8234-123456789abc".into(),
                     profile_id: profile_id.clone(),
                     display_name: name.into(),
-                    credential_revision: 1,
                     owns_minecraft_java: true,
                     profile: MinecraftProfile {
                         id: profile_id,
@@ -289,6 +288,7 @@ mod tests {
                         capes: Vec::new(),
                     },
                 },
+                b"sealed",
             )
             .unwrap();
     }

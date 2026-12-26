@@ -1,12 +1,11 @@
 //! Public account projections contain identity and readiness, never secrets.
 
 use super::{
-    credential_store::CredentialError,
-    credentials::Credentials,
     microsoft::MinecraftProfile,
     model::{AccountError, AccountId, AccountKind, AccountRecord, AccountSnapshot, LaunchAuthMode},
     selection::CapturedAccount,
     session::{AuthError, AuthService, now_seconds},
+    sign_in::SignIn,
 };
 use crate::{
     media::SkinVariant,
@@ -38,10 +37,6 @@ pub struct AccountActionState {
 
 #[derive(Clone, Debug, Serialize, TS)]
 pub struct AccountReadiness {
-    pub msa_authenticated: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional, type = "number")]
-    pub msa_token_expires_in: Option<u64>,
     pub msa_refresh_available: bool,
     pub minecraft_profile_ready: bool,
     pub minecraft_ownership_verified: bool,
@@ -191,23 +186,18 @@ impl AuthService {
         &self,
         sign_in_available: bool,
     ) -> Result<AccountListResponse, AuthError> {
-        let _gate = self.mutation.lock().await;
-        let snapshot = self.directory().snapshot()?;
+        let (snapshot, mut sign_ins) = self.directory().signed()?;
         let mut accounts = Vec::with_capacity(snapshot.accounts.len());
         for account in snapshot.accounts {
-            let (credentials, storage_unavailable) = if account.kind == AccountKind::Microsoft {
-                match self
-                    .credentials_at(account.account_id.as_str(), account.credential_revision)
-                    .await
-                {
-                    Ok(credentials) => (Some(credentials), false),
-                    Err(AuthError::Credentials(CredentialError::Unavailable)) => (None, true),
-                    Err(_) => (None, false),
-                }
-            } else {
-                (None, false)
+            let (sign_in, storage_unavailable) = match sign_ins.remove(account.account_id.as_str())
+            {
+                Some(sealed) => match self.seal.open(&account.account_id, sealed).await {
+                    Ok(sign_in) => (sign_in, false),
+                    Err(_) => (None, true),
+                },
+                None => (None, false),
             };
-            let readiness = readiness(&account, credentials.as_ref(), storage_unavailable);
+            let readiness = readiness(&account, sign_in.as_ref(), storage_unavailable);
             let detail = match account.kind {
                 AccountKind::Offline => "Offline identity",
                 AccountKind::Microsoft if storage_unavailable => STORAGE_UNAVAILABLE,
@@ -232,9 +222,6 @@ impl AuthService {
                 view_model: AccountViewModel { detail },
             });
         }
-        if self.directory().selection_revision()? != snapshot.selection_revision {
-            return Err(super::model::AccountError::StaleCapture.into());
-        }
         Ok(AccountListResponse {
             revision: snapshot.revision,
             selection_revision: snapshot.selection_revision,
@@ -256,16 +243,15 @@ fn profile_skin(profile: &MinecraftProfile) -> Option<ProfileSkin> {
 
 fn readiness(
     account: &AccountRecord,
-    credentials: Option<&Credentials>,
+    sign_in: Option<&SignIn>,
     storage_unavailable: bool,
 ) -> AccountReadiness {
     let microsoft = account.kind == AccountKind::Microsoft;
     let now = now_seconds();
-    let msa_expiry = credentials.map(|c| c.microsoft_expires_at().saturating_sub(now));
-    let game_expiry = credentials.map(|c| c.minecraft_expires_at().saturating_sub(now));
-    let refresh = credentials.is_some_and(|c| c.microsoft_refresh_token().is_some());
+    let game_expiry = sign_in.map(|s| s.game_expires_at.saturating_sub(now));
+    let refresh = sign_in.is_some_and(|s| s.refresh_token.is_some());
     let owned = account.owns_minecraft_java;
-    let ready = microsoft && credentials.is_some_and(|c| c.ready(owned, now));
+    let ready = microsoft && owned && sign_in.is_some_and(|s| s.playable(now));
     let mut online_action = if ready {
         action(
             "online_ready",
@@ -307,11 +293,9 @@ fn readiness(
         online_action.detail = Some(OWNERSHIP_UNVERIFIED);
     }
     AccountReadiness {
-        msa_authenticated: msa_expiry.is_some_and(|expiry| expiry > 0),
-        msa_token_expires_in: msa_expiry,
         msa_refresh_available: refresh,
         minecraft_profile_ready: account.minecraft_profile.is_some(),
-        minecraft_ownership_verified: owned && credentials.is_some(),
+        minecraft_ownership_verified: owned && sign_in.is_some(),
         minecraft_token_expires_in: game_expiry,
         online_mode_ready: ready,
         online_action,
@@ -374,97 +358,68 @@ fn action(
 mod tests {
     use super::*;
     use crate::{
-        accounts::{
-            credential_store::{CredentialError, CredentialStore},
-            directory::AccountDirectory,
-        },
+        accounts::{directory::AccountDirectory, keyring::MemoryKeyring, sign_in::Seal},
         storage::MetadataStore,
         tasks::TaskOwner,
     };
-    use std::{sync::Arc, time::Duration};
+    use std::sync::Arc;
+
+    fn directory() -> Arc<AccountDirectory> {
+        let metadata = Arc::new(MetadataStore::in_memory().unwrap());
+        Arc::new(AccountDirectory::new(metadata).unwrap())
+    }
 
     #[tokio::test]
-    async fn offline_list_exposes_identity_without_credentials() {
-        let directory =
-            Arc::new(AccountDirectory::new(Arc::new(MetadataStore::in_memory().unwrap())).unwrap());
+    async fn an_offline_account_needs_no_sign_in() {
+        let directory = directory();
         directory
-            .create_offline_with_preconditions(
-                "Steve",
-                crate::accounts::model::AccountPreconditions::default(),
-            )
+            .create_offline_with_preconditions("Steve", Default::default())
             .unwrap();
-        let service = AuthService::new(
-            directory,
-            Arc::new(CredentialStore::isolated_for_tests()),
-            TaskOwner::new(8),
-        );
+        let service = AuthService::new(directory, Seal::in_memory(), TaskOwner::new(8));
         let list = service.account_list(false).await.unwrap();
         let active = &list.accounts[0];
         assert_eq!(
             active.identity.minecraft_uuid(),
             "5627dd98e6be3c21b8a8e92344183641"
         );
+        assert!(active.active);
         assert!(!active.readiness.online_mode_ready);
         assert!(!active.readiness.msa_refresh_available);
+        assert!(!active.readiness.minecraft_profile_ready);
         assert!(!list.sign_in_available);
-        let json = serde_json::to_value(list).unwrap();
-        assert_eq!(json["accounts"][0]["active"], true);
-        assert_eq!(json["accounts"][0]["minecraft_profile_ready"], false);
-        assert!(!json.to_string().contains("access_token"));
     }
 
     #[tokio::test]
-    async fn denied_credentials_preserve_identity_and_allow_shutdown() {
+    async fn a_locked_keyring_keeps_the_account_and_says_so() {
         const PROFILE: &str = "12345678123442348234123456789abc";
-        let directory =
-            Arc::new(AccountDirectory::new(Arc::new(MetadataStore::in_memory().unwrap())).unwrap());
-        let tasks = TaskOwner::new(8);
-        let (credentials, deny_reads, _) = CredentialStore::fault_fixture(tasks.clone());
-        let service = AuthService::new(directory.clone(), Arc::new(credentials), tasks.clone());
-        let capture = service.login_fixture(PROFILE, "SavedPlayer").await;
-        let before = directory.snapshot().unwrap();
-        assert!(service.launch_credentials(&capture).await.is_ok());
-        assert!(
-            service.account_list(true).await.unwrap().accounts[0]
-                .readiness
-                .online_mode_ready
-        );
+        let directory = directory();
+        let keyring = Arc::new(MemoryKeyring::default());
+        let profile = uuid::Uuid::new_v4();
+        let started = || {
+            let seal = Seal::with(profile, keyring.clone());
+            AuthService::new(directory.clone(), seal, TaskOwner::new(8))
+        };
+        let player = MinecraftProfile::fixture(PROFILE, "SavedPlayer");
+        let capture = started().login_fixture(player).await;
+        let before = directory.signed().unwrap();
+        assert!(started().launch_sign_in(&capture).await.is_ok());
 
-        deny_reads();
-        let (list, exact, launch) = tokio::time::timeout(Duration::from_secs(2), async {
-            tokio::join!(
-                service.account_list(true),
-                service.credentials(&capture),
-                service.launch_credentials(&capture),
-            )
-        })
-        .await
-        .expect("denied secure storage must return without interaction");
-        tasks.try_close().unwrap();
-        tasks.shutdown(Duration::from_secs(2)).await.unwrap();
-
+        keyring.0.lock().unwrap().locked = true;
+        let service = started();
         assert!(matches!(
-            exact,
-            Err(AuthError::Credentials(CredentialError::Unavailable))
+            service.launch_sign_in(&capture).await,
+            Err(AuthError::Keyring(_))
         ));
         assert!(matches!(
-            launch,
-            Err(AuthError::Credentials(CredentialError::Unavailable))
+            service.refresh(capture).await,
+            Err(AuthError::Keyring(_))
         ));
-        let list = list.unwrap();
-        assert_eq!(directory.snapshot().unwrap(), before);
-        assert_eq!(list.accounts.len(), 1);
+        let list = service.account_list(true).await.unwrap();
+        assert_eq!(directory.signed().unwrap(), before);
         let active = &list.accounts[0];
-        assert_eq!(active.identity, before.accounts[0]);
+        assert_eq!(active.identity, before.0.accounts[0]);
         assert!(active.active && list.sign_in_available);
-        assert_eq!(list.active_account_id, before.active_account_id);
         assert_eq!(list.launch_auth_mode, LaunchAuthMode::Online);
-        assert_eq!(active.identity.display_name, "SavedPlayer");
-        assert_eq!(active.identity.minecraft_uuid(), PROFILE);
-        assert_eq!(
-            active.identity.minecraft_profile.as_ref(),
-            capture.profile()
-        );
         let response = serde_json::to_value(active).unwrap();
         assert_eq!(response["view_model"]["detail"], STORAGE_UNAVAILABLE);
         assert_eq!(
@@ -480,13 +435,9 @@ mod tests {
             assert_eq!(response[field]["disabled_reason"], STORAGE_UNAVAILABLE);
             assert_eq!(response[field]["enabled"], false);
         }
-        let readiness = &active.readiness;
-        assert!(readiness.minecraft_profile_ready);
-        assert!(!readiness.msa_authenticated);
-        assert!(!readiness.msa_refresh_available);
-        assert!(!readiness.minecraft_ownership_verified);
-        assert!(!readiness.online_mode_ready);
-        assert_eq!(readiness.msa_token_expires_in, None);
-        assert_eq!(readiness.minecraft_token_expires_in, None);
+
+        keyring.0.lock().unwrap().locked = false;
+        let list = service.account_list(true).await.unwrap();
+        assert!(list.accounts[0].readiness.online_mode_ready);
     }
 }

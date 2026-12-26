@@ -737,8 +737,8 @@ impl ProfileMedia {
             .capture(&pending.account_id)
             .map_err(account_error)?;
         require_online_account(&capture)?;
-        let credentials = self.auth.credentials(&capture).await.map_err(auth_error)?;
-        let token = credentials.minecraft_access_token();
+        let sign_in = self.auth.sign_in(&capture).await.map_err(auth_error)?;
+        let token = sign_in.game_token();
         let profile = self.provider.sync(token, capture.minecraft_uuid()).await?;
         let skin = self
             .library
@@ -981,12 +981,8 @@ impl ProfileMedia {
         let service = self;
         let gate = service.gate(capture.account_id());
         let _guard = gate.lock().await;
-        let credentials = service
-            .auth
-            .credentials(&capture)
-            .await
-            .map_err(auth_error)?;
-        let token = credentials.minecraft_access_token();
+        let sign_in = service.auth.sign_in(&capture).await.map_err(auth_error)?;
+        let token = sign_in.game_token();
         let profile = service
             .provider
             .sync(token, capture.minecraft_uuid())
@@ -1056,9 +1052,6 @@ fn auth_error(error: AuthError) -> ProfileMediaError {
         AuthError::Account(error) => account_error(error),
         AuthError::SignInRequired | AuthError::LoginExpired => ProfileMediaError::AccountRequired,
         AuthError::OwnershipMissing => ProfileMediaError::OwnershipMissing,
-        AuthError::Credentials(crate::accounts::credential_store::CredentialError::Stale) => {
-            ProfileMediaError::StaleIdentity
-        }
         _ => ProfileMediaError::Unavailable,
     }
 }
@@ -1074,15 +1067,14 @@ mod tests {
         profile_texture(profile).ok().map(str::to_owned)
     }
     use crate::skins::{
-        store::{MIGRATION, SavedSkinStore},
+        store::{LIBRARY, SavedSkinStore, WORN},
         tests::{Reply, png, server},
     };
     use crate::{
         accounts::{
-            credential_store::CredentialStore,
-            credentials::Credentials,
             microsoft::{MinecraftCape, MinecraftSkin},
-            model::{MicrosoftIdentity, microsoft_account_id},
+            model::MicrosoftIdentity,
+            sign_in::Seal,
         },
         library::LibraryLifecycle,
         storage::MetadataStore,
@@ -1140,65 +1132,17 @@ mod tests {
         String,
         String,
     ) {
-        let (directory, service, capture, first, second, _) =
-            fixture_with_credentials(base, initial).await;
-        (directory, service, capture, first, second)
-    }
-
-    async fn fixture_with_credentials(
-        base: &str,
-        initial: MinecraftProfile,
-    ) -> (
-        tempfile::TempDir,
-        Arc<ProfileMedia>,
-        CapturedAccount,
-        String,
-        String,
-        Arc<CredentialStore>,
-    ) {
         assert!(crate::accounts::microsoft::validate_profile(&initial).is_ok());
         let directory = tempfile::tempdir().unwrap();
         let roots = LibraryLifecycle::open(&directory.path().canonicalize().unwrap()).unwrap();
         let root = roots.admit().unwrap();
         let metadata = Arc::new(MetadataStore::in_memory().unwrap());
         let accounts = Arc::new(AccountDirectory::new(metadata.clone()).unwrap());
-        metadata.migrate(&[MIGRATION]).unwrap();
-        let credentials = Arc::new(CredentialStore::isolated_for_tests());
-        let id = microsoft_account_id(PROFILE_ID).unwrap();
-        let fence = credentials.begin_change(&id, 0).await.unwrap();
-        let receipt = credentials
-            .save(
-                &fence,
-                Credentials::new(
-                    "fixture-microsoft".into(),
-                    Some("fixture-refresh".into()),
-                    u64::MAX / 2,
-                    "fixture-minecraft".into(),
-                    u64::MAX / 2,
-                )
-                .unwrap(),
-            )
-            .await
-            .unwrap();
-        let capture = accounts
-            .commit_microsoft(
-                accounts.selection_revision().unwrap(),
-                MicrosoftIdentity {
-                    login_id: uuid::Uuid::new_v4().to_string(),
-                    profile_id: PROFILE_ID.into(),
-                    display_name: initial.name.clone(),
-                    credential_revision: receipt.revision(),
-                    owns_minecraft_java: true,
-                    profile: initial,
-                },
-            )
-            .unwrap();
+        metadata.migrate(&[LIBRARY, WORN]).unwrap();
         let tasks = TaskOwner::new(32);
-        let auth = Arc::new(AuthService::new(
-            accounts.clone(),
-            credentials.clone(),
-            tasks.clone(),
-        ));
+        let seal = Seal::in_memory();
+        let auth = Arc::new(AuthService::new(accounts.clone(), seal, tasks.clone()));
+        let capture = auth.login_fixture(initial).await;
         let library = Arc::new(SavedSkinLibrary::new(
             SavedSkinStore::new(metadata),
             root.clone(),
@@ -1244,47 +1188,17 @@ mod tests {
             capture,
             first.texture_key,
             second.texture_key,
-            credentials,
         )
     }
 
     async fn assert_stale_profile_save_preserves_publication(reselected: bool) {
-        let (_directory, service, confirmed, first, second, credentials) =
-            fixture_with_credentials("http://127.0.0.1:9", profile(Some(FIRST_URL), false)).await;
+        let (_directory, service, confirmed, first, second) =
+            fixture("http://127.0.0.1:9", profile(Some(FIRST_URL), false)).await;
         let mut other_profile = profile(Some(SECOND_URL), false);
         other_profile.id = "22345678123442348234123456789abc".into();
         other_profile.name = "PlayerTwo".into();
         other_profile.skins[0].variant = "SLIM".into();
-        let other_id = microsoft_account_id(&other_profile.id).unwrap();
-        let fence = credentials.begin_change(&other_id, 0).await.unwrap();
-        let receipt = credentials
-            .save(
-                &fence,
-                Credentials::new(
-                    "fixture-second-microsoft".into(),
-                    Some("fixture-second-refresh".into()),
-                    u64::MAX / 2,
-                    "fixture-second-minecraft".into(),
-                    u64::MAX / 2,
-                )
-                .unwrap(),
-            )
-            .await
-            .unwrap();
-        let other = service
-            .accounts
-            .commit_microsoft(
-                service.accounts.selection_revision().unwrap(),
-                MicrosoftIdentity {
-                    login_id: uuid::Uuid::new_v4().to_string(),
-                    profile_id: other_profile.id.clone(),
-                    display_name: other_profile.name.clone(),
-                    credential_revision: receipt.revision(),
-                    owns_minecraft_java: true,
-                    profile: other_profile,
-                },
-            )
-            .unwrap();
+        let other = service.auth.login_fixture(other_profile).await;
         if reselected {
             service.accounts.select(confirmed.account_id()).unwrap();
             let mut changed = profile(Some(FIRST_URL), false);
@@ -1325,7 +1239,7 @@ mod tests {
                 other.account_id()
             }
         );
-        assert!(service.auth.credentials(&current).await.is_ok());
+        assert!(service.auth.sign_in(&current).await.is_ok());
         let before = [
             service.library.get(&first).unwrap(),
             service.library.get(&second).unwrap(),
@@ -1475,16 +1389,6 @@ mod tests {
         capture: &CapturedAccount,
         owns_minecraft_java: bool,
     ) -> CapturedAccount {
-        let credential_revision = capture.credential_revision();
-        refresh_account(service, capture, credential_revision, owns_minecraft_java)
-    }
-
-    fn refresh_account(
-        service: &ProfileMedia,
-        capture: &CapturedAccount,
-        credential_revision: u64,
-        owns_minecraft_java: bool,
-    ) -> CapturedAccount {
         service
             .accounts
             .refresh_microsoft(
@@ -1493,7 +1397,6 @@ mod tests {
                     login_id: capture.login_id().unwrap().into(),
                     profile_id: capture.minecraft_uuid().into(),
                     display_name: capture.display_name().into(),
-                    credential_revision,
                     profile: capture.profile().unwrap().clone(),
                     owns_minecraft_java,
                 },
@@ -1509,16 +1412,9 @@ mod tests {
             Reply::json(profile(Some(FIRST_URL), false)),
         ])
         .await;
-        let (_directory, service, capture, first, _, credentials) =
-            fixture_with_credentials(&base, profile(None, false)).await;
+        let (_directory, service, capture, first, _) = fixture(&base, profile(None, false)).await;
         queue(&service, &first);
-        let secrets = service.auth.credentials(&capture).await.unwrap();
-        let fence = credentials
-            .begin_change(capture.account_id(), capture.credential_revision())
-            .await
-            .unwrap();
-        let renewed = credentials.save(&fence, secrets).await.unwrap();
-        refresh_account(&service, &capture, renewed.revision(), true);
+        service.auth.renewal_fixture(&capture).await.unwrap();
         service.flush_account(capture.account_id()).await.unwrap();
         assert_eq!(selected_texture(&service).as_deref(), Some(FIRST_URL));
         close(&service).await;
@@ -1531,7 +1427,7 @@ mod tests {
             fixture("http://127.0.0.1:9", profile(None, false)).await;
         queue(&service, &first);
         let unowned = change_ownership(&service, &original, false);
-        assert!(service.auth.credentials(&unowned).await.is_ok());
+        assert!(service.auth.sign_in(&unowned).await.is_ok());
         assert!(matches!(
             service.queue(&first, unowned.account_id(), unowned.selection_revision()),
             Err(SkinError::Profile(ProfileMediaError::OwnershipMissing))
@@ -1610,7 +1506,7 @@ mod tests {
                 .unwrap()
                 .owns_minecraft_java()
         );
-        assert!(service.auth.credentials(&unowned).await.is_ok());
+        assert!(service.auth.sign_in(&unowned).await.is_ok());
         server.await.unwrap();
         assert!(requests.try_recv().is_err());
     }

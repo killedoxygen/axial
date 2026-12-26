@@ -1,4 +1,4 @@
-//! Account identity and revision contracts. Credentials never enter these records.
+//! Account identity and revision contracts. Sign-ins never enter these records.
 
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -90,9 +90,6 @@ pub struct AccountRecord {
     pub account_revision: u64,
     #[ts(type = "number")]
     pub profile_revision: u64,
-    /// Zero for offline identities.
-    #[ts(type = "number")]
-    pub credential_revision: u64,
     #[ts(type = "number")]
     pub created_revision: u64,
     pub created_at: String,
@@ -138,14 +135,12 @@ pub struct AccountPreconditions {
     pub expected_account_revision: Option<u64>,
 }
 
-/// The authentication owner supplies this only after the secure store acknowledges
-/// the exact credential revision. No access or refresh token is persisted here.
+/// What Microsoft and Minecraft said about a player. It holds no token.
 #[derive(Clone, Debug)]
 pub struct MicrosoftIdentity {
     pub login_id: String,
     pub profile_id: String,
     pub display_name: String,
-    pub credential_revision: u64,
     pub profile: MinecraftProfile,
     pub owns_minecraft_java: bool,
 }

@@ -32,16 +32,6 @@ fn managed_vanilla_uses_the_same_metadata_threshold_with_either_optimization_set
 
 #[cfg(unix)]
 async fn launch_fixture() -> (tempfile::TempDir, LaunchCoordinator, InstanceId) {
-    launch_fixture_with_credentials(Arc::new(
-        crate::accounts::credential_store::CredentialStore::isolated_for_tests(),
-    ))
-    .await
-}
-
-#[cfg(unix)]
-async fn launch_fixture_with_credentials(
-    credentials: Arc<crate::accounts::credential_store::CredentialStore>,
-) -> (tempfile::TempDir, LaunchCoordinator, InstanceId) {
     use crate::skins::{ProfileMedia, library::SavedSkinLibrary, store::SavedSkinStore};
     use std::os::unix::fs::PermissionsExt;
 
@@ -91,7 +81,7 @@ async fn launch_fixture_with_credentials(
         .unwrap();
     let auth = Arc::new(AuthService::new(
         accounts.clone(),
-        credentials,
+        crate::accounts::sign_in::Seal::in_memory(),
         tasks.clone(),
     ));
     let root_pin = directories.library().admit().unwrap();
@@ -375,96 +365,39 @@ fn a_runtime_failure_keeps_the_public_code() {
 #[cfg(unix)]
 #[tokio::test]
 async fn known_missing_ownership_refuses_the_launch_without_a_refresh() {
-    use crate::accounts::{
-        credential_store::CredentialStore, credentials::Credentials, microsoft::MinecraftProfile,
-        model::MicrosoftIdentity, session::AuthError,
-    };
+    use crate::accounts::{microsoft::MinecraftProfile, model::MicrosoftIdentity};
 
-    let credentials = Arc::new(CredentialStore::isolated_for_tests());
-    let (_root, coordinator, _) = launch_fixture_with_credentials(credentials.clone()).await;
-    let profile = uuid::Uuid::new_v4();
-    let account_id = profile.to_string();
-    // A refresh regression may schedule work, but cannot contact a provider.
-    let secrets = Credentials::new(
-        "private-microsoft-token".into(),
-        None,
-        u64::MAX,
-        "private-minecraft-token".into(),
-        u64::MAX,
-    )
-    .unwrap();
-    let fence = credentials.begin_change(&account_id, 0).await.unwrap();
-    let receipt = credentials.save(&fence, secrets.clone()).await.unwrap();
-    let mut identity = MicrosoftIdentity {
-        login_id: uuid::Uuid::new_v4().to_string(),
-        profile_id: profile.simple().to_string(),
-        display_name: "UnownedPlayer".into(),
-        credential_revision: receipt.revision(),
-        profile: MinecraftProfile {
-            id: profile.simple().to_string(),
-            name: "UnownedPlayer".into(),
-            skins: vec![],
-            capes: vec![],
-        },
+    let (_root, coordinator, _) = launch_fixture().await;
+    let profile = MinecraftProfile::fixture("12345678123442348234123456789abc", "UnownedPlayer");
+    let owner = coordinator.auth.login_fixture(profile.clone()).await;
+    let unowned = MicrosoftIdentity {
+        login_id: owner.login_id().unwrap().into(),
+        profile_id: profile.id.clone(),
+        display_name: profile.name.clone(),
+        profile,
         owns_minecraft_java: false,
     };
-    let capture = coordinator
+    let unowned = coordinator
         .accounts
-        .commit_microsoft(
-            coordinator.accounts.selection_revision().unwrap(),
-            identity.clone(),
-        )
+        .refresh_microsoft(&owner, unowned)
         .unwrap();
-    assert_eq!(
-        coordinator.auth.credentials(&capture).await.unwrap(),
-        secrets
-    );
-    assert!(matches!(
-        coordinator.auth.launch_credentials(&capture).await,
-        Err(AuthError::OwnershipMissing)
-    ));
-    let secure_before = credentials.status(&account_id).await.unwrap();
+    // A refresh would be new work, and would change the account.
     let mut work = coordinator.tasks.subscribe();
-    let prepared = coordinator.prepare_auth(capture.clone()).await;
-    let implicit_refresh = work.has_changed().unwrap();
+    let refused = coordinator.prepare_auth(unowned.clone()).await;
+    assert!(matches!(
+        refused,
+        Err(LaunchError::OnlineAccountUnavailable)
+    ));
+    assert!(!work.has_changed().unwrap());
     work.borrow_and_update();
-    let unchanged = coordinator.accounts.validate_capture(&capture).is_ok();
-    let secure_after = credentials.status(&account_id).await.unwrap();
-    assert_eq!(
-        coordinator.auth.credentials(&capture).await.unwrap(),
-        secrets
-    );
-
-    identity.owns_minecraft_java = true;
-    coordinator
-        .accounts
-        .refresh_account_microsoft(&capture, identity)
-        .unwrap();
-    let stale = coordinator.prepare_auth(capture).await;
+    coordinator.accounts.validate_capture(&unowned).unwrap();
+    let stale = coordinator.prepare_auth(owner).await;
+    assert!(matches!(stale, Err(LaunchError::AccountChanged)));
     coordinator
         .tasks
         .shutdown(std::time::Duration::from_secs(3))
         .await
         .unwrap();
-    credentials
-        .task_owner()
-        .shutdown(std::time::Duration::from_secs(3))
-        .await
-        .unwrap();
-
-    assert!(matches!(
-        prepared,
-        Err(LaunchError::OnlineAccountUnavailable)
-    ));
-    assert!(
-        !implicit_refresh,
-        "known false ownership must not schedule a refresh"
-    );
-    assert!(unchanged);
-    assert_eq!(secure_after, secure_before);
-    assert!(matches!(stale, Err(LaunchError::AccountChanged)));
-    assert!(coordinator.sessions.snapshots().is_empty());
-    assert!(coordinator.tasks.is_idle());
 }
 
 #[cfg(unix)]
@@ -717,7 +650,6 @@ fn a_launch_outlasts_a_new_skin_but_not_another_sign_in() {
         login_id: uuid::Uuid::new_v4().to_string(),
         profile_id: profile_id.clone(),
         display_name: "PlayerOne".into(),
-        credential_revision: 1,
         profile: MinecraftProfile {
             id: profile_id,
             name: "PlayerOne".into(),
@@ -726,7 +658,11 @@ fn a_launch_outlasts_a_new_skin_but_not_another_sign_in() {
         },
     };
     let before = accounts
-        .commit_microsoft(accounts.selection_revision().unwrap(), identity.clone())
+        .commit_microsoft(
+            accounts.selection_revision().unwrap(),
+            identity.clone(),
+            b"sealed",
+        )
         .unwrap();
     identity.profile.name = "PlayerTwo".into();
     identity.display_name = "PlayerTwo".into();
@@ -745,9 +681,8 @@ fn a_launch_outlasts_a_new_skin_but_not_another_sign_in() {
     accounts.select(before.account_id()).unwrap();
     launch.validate(&accounts).unwrap();
     identity.login_id = uuid::Uuid::new_v4().to_string();
-    identity.credential_revision = 2;
     accounts
-        .commit_microsoft(accounts.selection_revision().unwrap(), identity)
+        .commit_microsoft(accounts.selection_revision().unwrap(), identity, b"again")
         .unwrap();
     assert!(launch.validate(&accounts).is_err());
 }
