@@ -149,8 +149,13 @@ public final class Startup {
         });
     }
 
-    /** A crash before that writes its own report, which asks for everything again. */
+    /** A crash before that writes its own report, which asks for everything again. Mods add to a report, and the game writes this one before they exist. With them there is none. */
     public static void report(MethodHandle original) {
-        Fixers.idle(original::invokeExact);
+        if (stock()) Fixers.idle(original::invokeExact);
+    }
+
+    public static void report(MethodHandle reserve, MethodHandle original) throws Throwable {
+        if (stock()) report(original);
+        else reserve.invokeExact();
     }
 }

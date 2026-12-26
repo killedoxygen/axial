@@ -178,7 +178,15 @@ final class TestPasses {
 
     public static class Reports {
         public static final List<Thread> written = new ArrayList<>();
-        public static void preload() { if (!"Don't panic!".isEmpty()) written.add(Thread.currentThread()); }
+        public static void preload() {
+            Reserve.allocate();
+            if (!"Don't panic!".isEmpty()) written.add(Thread.currentThread());
+        }
+    }
+
+    public static class Reserve {
+        public static byte[] bytes;
+        public static void allocate() { bytes = new byte[1]; }
     }
 
     public static class Registries {
@@ -279,7 +287,7 @@ final class TestPasses {
             var library = new TreeMap<String, byte[]>();
             game.put(Startup.MAIN, type(main, Startup.MAIN));
             for (var type : List.of(Mode.class, Screen.class, Kinds.class, Natives.class, Schemas.class,
-                    Reports.class, Registries.class, Game.class, Icon.class, Resources.class, Condition.class, Property.class, Selector.class, Reload.class))
+                    Reports.class, Reserve.class, Registries.class, Game.class, Icon.class, Resources.class, Condition.class, Property.class, Selector.class, Reload.class))
                 game.put("game/" + type.getSimpleName(), type(type, "game/" + type.getSimpleName()));
             game.put("game/Speaker", type(speaker, "game/Speaker"));
             game.put("game/Sound", type(sound, "game/Sound"));
@@ -386,11 +394,12 @@ final class TestPasses {
         var update = client.loadClass("com.mojang.datafixers.DataFixer").getMethod("update", String.class, Object.class, int.class, int.class);
         assert update.invoke(fixers, "level", entry, 2, 2) == entry && client.count(rules, "started") == 0;
         if (beside) assert update.invoke(fixers, "level", entry, 1, 2).equals("updated") && client.count(rules, "started") == 1;
-        var written = (List<?>) client.loadClass("game.Reports").getField("written").get(null);
-        assert written.isEmpty();
+        // The game has a loader of its own here, as with mods: the memory is set aside in time, and nobody writes the report.
+        assert client.loadClass("game.Reserve").getField("bytes").get(null) != null;
         client.loadClass("axial.runtime.Fixers").getMethod("resume").invoke(null);
-        for (int i = 0; i < 1000 && written.isEmpty(); i++) Thread.sleep(5);
-        assert written.size() == 1 && written.get(0) != entry && client.count(rules, "started") == 1 && client.count(rules, "compiled") == 0;
+        for (var worker : Thread.getAllStackTraces().keySet()) if (worker.getName().equals("Prepare data fixers")) worker.join();
+        assert ((List<?>) client.loadClass("game.Reports").getField("written").get(null)).isEmpty();
+        assert client.count(rules, "started") == 1 && client.count(rules, "compiled") == 0;
         var optimized = client.loadClass("game.Schemas").getField("optimized").get(null);
         assert optimized != entry && (optimized != null) == later;
         assert client.plans.get("startup").ownedClasses().containsAll(Set.of(Startup.MAIN, "game/Icon"));
