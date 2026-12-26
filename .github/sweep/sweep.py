@@ -439,7 +439,7 @@ def turns(off,new):
         sleep(1)
     emit('quiet',left=app.javas())
     observer=observer_for(off=off,new=new); many=plan.get('plays',{}).get(name,3); ended=[]
-    for n in range(many+1):
+    for n in range(many+(not plan.get('shallow'))):
         for kind in('off','new')[::1 if n%2==0 else -1]:
             if left()<700:break
             tag=f'{kind}.{n}'+('.deep' if n==many else ''); extra=['-XX:StartFlightRecording=settings=profile','-XX:FlightRecorderOptions=stackdepth=96,maxchunksize=4m,repository=OUT.repo'] if n==many else []
