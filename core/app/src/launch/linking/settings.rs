@@ -3,7 +3,7 @@
 //! anything looked at. A linked launch needs those paths, whether they exist or
 //! not, to be in one of the two states that they had around that run.
 
-use super::refused;
+use super::{refused, translated};
 use crate::{
     files::{PortableName, ScopedDirectory, ScopedPath},
     launch::compiler::java_path,
@@ -261,6 +261,12 @@ impl Copy {
                         let size = size(&source.join(name), &folder);
                         if name == "mods" || size.is_some_and(|size| size <= MAX_FOLDER) {
                             copy.add_all(&source, name, &folder)?;
+                            // The loader finds these during Play as well.
+                            if name == "mods"
+                                && let Some(folder) = translated::folder(game)?
+                            {
+                                copy.add_all(&source, translated::FOLDER, &folder)?;
+                            }
                         } else {
                             let mut room = MAX_FOLDER;
                             copy.add_folder(&source, name, &folder, &mut room)?;
@@ -373,9 +379,7 @@ impl Copy {
 
     /// The states of every path in the report, in the game folder and in this copy.
     pub(super) fn settle(self, game: &ScopedDirectory, report: &Path) -> io::Result<Settings> {
-        let folder = ScopedPath::new_exact(&format!("{}/game", ManagedLibraryOperation::WORKSPACE))
-            .map_err(|_| refused())?;
-        let copy = game.pin().files()?.directory(&folder)?;
+        let copy = copied(game)?;
         let mut settings = Settings::default();
         for (path, seen) in self.looks(&fs::read_to_string(report)?)? {
             let Some((before, revision)) = observe(game, &path, seen, None)? else {
@@ -466,6 +470,13 @@ impl Copy {
     }
 }
 
+/// The copy of this game folder.
+pub(super) fn copied(game: &ScopedDirectory) -> io::Result<ScopedDirectory> {
+    let folder = ScopedPath::new_exact(&format!("{}/game", ManagedLibraryOperation::WORKSPACE))
+        .map_err(|_| refused())?;
+    game.pin().files()?.directory(&folder)
+}
+
 /// The mods have their own evidence. A loader owns its caches and its log.
 fn is_private(name: &str) -> bool {
     name.starts_with('.') || matches!(name, "mods" | "logs")
@@ -516,6 +527,7 @@ mod tests {
             ("options.txt", "options"),
             ("saves/world/level.dat", "world"),
             (".cache/remapped.jar", "cache"),
+            ("mods/.connector/temp/two.jar", "translated"),
         ] {
             let path = folder.join(path);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -534,6 +546,8 @@ mod tests {
         assert!(target.join("saves").is_dir() && !target.join("saves/world").exists());
         assert!(!target.join(".cache").exists());
         assert_eq!(fs::read(target.join("mods/one.jar")).unwrap(), b"mod");
+        let translated = target.join("mods/.connector/temp/two.jar");
+        assert_eq!(fs::read(translated).unwrap(), b"translated");
         loader(&target);
         let report = temp.path().join("report");
         let looks = looks.join("\0") + "\0";

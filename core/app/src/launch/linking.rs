@@ -7,6 +7,7 @@ mod arguments;
 mod prepare;
 mod records;
 mod settings;
+mod translated;
 
 use super::{
     compiler::{self, java_path},
@@ -36,6 +37,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+pub(super) use translated::{translations, waits_for_start};
 
 pub(crate) const MIGRATION: Migration = Migration {
     id: "linked_launches.v1",
@@ -200,7 +202,12 @@ pub(super) async fn lend(
     let mods = mods.files().clone();
     let find = move || {
         let shared = |record: Record| {
-            let then = &record.classes.as_ref()?.mods;
+            let classes = record.classes.as_ref()?;
+            // With other mods, more of them can be translated anew.
+            if !classes.translated.is_empty() {
+                return None;
+            }
+            let then = &classes.mods;
             let shared = then
                 .iter()
                 .filter(|(file, now)| mods.get(*file) == Some(now));
