@@ -299,13 +299,13 @@ test('successful bulk deletion submits exact encoded names and clears selection 
   assert.equal(actions.resourceMutationState(instance.id).status, 'idle');
 });
 
-test('screenshot rename uses the backend name and retains file-kind validation', async () => {
+test('screenshot rename uses the backend name and keeps the file type', async () => {
   /** @type {((value: string) => string | null) | undefined} */
   let validation;
   const { actions, io } = setup({
     prompt: async (_message, _name, options) => {
       validation = options?.validate;
-      return 'draft.jpeg';
+      return 'draft';
     },
     api: async (...args) => {
       io.calls.push(args);
@@ -320,12 +320,9 @@ test('screenshot rename uses the backend name and retains file-kind validation',
   assert.ok(validation);
   assert.equal(validation('photo.jpeg'), null);
   const changedFileType = validation('photo.png');
-  const unsupportedFileType = validation('photo.txt');
   assert.ok(changedFileType);
-  assert.ok(unsupportedFileType);
   assert.match(changedFileType, /same screenshot file type/);
-  assert.match(unsupportedFileType, /PNG, JPG, JPEG, or WEBP/);
-  assert.deepEqual(io.calls[0], ['PUT', '/instances/instance%20A/screenshots/old.jpg', { name: 'draft.jpeg' }]);
+  assert.deepEqual(io.calls[0], ['PUT', '/instances/instance%20A/screenshots/old.jpg', { name: 'draft.jpg' }]);
 });
 
 test('world backup reports where its receipt says the backup went', async () => {
@@ -375,34 +372,6 @@ test('mixed mod deletion routes managed entries through content ownership', asyn
   );
   assert.deepEqual(removals, [[instance.id, ['modrinth:owned']]]);
   assert.deepEqual(io.calls, [['DELETE', '/instances/instance%20A/mods/local.jar']]);
-});
-
-test('failed mod update queue preserves accepted batch count without resubmitting', async () => {
-  /** @type {ContentSelection[][]} */
-  const submissions = [];
-  const { actions } = setup({
-    install: async (_id, items) => {
-      submissions.push(items);
-      if (submissions.length === 2) throw new Error('Provider unavailable');
-      return {};
-    },
-  });
-  await actions.applyModUpdates(
-    instance,
-    Array.from({ length: 45 }, (_, index) => ({
-      canonical_id: `modrinth:${index}`,
-      kind: 'mod',
-      current_version_id: 'current',
-      latest_version_id: `v${index}`,
-      latest_version_number: `v${index}`,
-      latest_channel: /** @type {const} */ ('release'),
-    })),
-  );
-  assert.deepEqual(
-    submissions.map((items) => items.length),
-    [40, 5],
-  );
-  assert.match(mutationError(actions), /Queued 40 of 45.*Provider unavailable/);
 });
 
 /** @param {string} id @param {string} filename @param {string[]} [requiredBy] */

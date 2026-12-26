@@ -292,15 +292,15 @@ pub async fn probe_java_within(
     probe_with_timeout(path, id_hint, cancellation, timeout, Vec::new()).await
 }
 
-/// Check a managed VM's suggested flags in the identity probe itself. A VM
-/// that rejects the suggestion still gets a plain version probe.
+/// Check a VM's suggested flags in the identity probe itself. A VM that rejects
+/// the suggestion still gets a plain version probe.
 pub async fn probe_java_with_options(
     path: &Path,
-    component: &str,
+    id_hint: Option<&str>,
     options: Vec<String>,
     cancellation: impl Future<Output = ()>,
 ) -> Result<JavaProbeReceipt, JavaProbeError> {
-    probe_with_timeout(path, Some(component), cancellation, PROBE_TIMEOUT, options).await
+    probe_with_timeout(path, id_hint, cancellation, PROBE_TIMEOUT, options).await
 }
 
 async fn probe_with_timeout(
@@ -957,7 +957,7 @@ esac
         ] {
             let options = vec![arg.to_owned()];
             let receipt =
-                probe_java_with_options(&java, "managed", options.clone(), std::future::pending())
+                probe_java_with_options(&java, None, options.clone(), std::future::pending())
                     .await
                     .unwrap();
             let result = receipt

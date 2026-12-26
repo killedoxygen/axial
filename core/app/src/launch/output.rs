@@ -15,7 +15,10 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
 };
-use tokio::process::Command;
+use tokio::{
+    process::Command,
+    time::{Duration, Instant},
+};
 
 const FOLDER: &str = "output";
 /// Some mods print without end. What has been read goes at this size.
@@ -25,6 +28,8 @@ pub(super) struct Output {
     /// A file that is gone or cannot be read any more costs the log, never the game.
     streams: Vec<Printed>,
     buffer: Box<[u8]>,
+    /// When the game last printed something.
+    last: Instant,
 }
 
 struct Printed {
@@ -78,12 +83,21 @@ impl Output {
         Self {
             streams: streams.collect(),
             buffer: vec![0; MAX_OUTPUT_CHUNK_BYTES].into(),
+            last: Instant::now(),
         }
     }
 
     /// Whether nobody can see what the game prints.
     pub(super) fn is_lost(&self) -> bool {
         self.streams.is_empty()
+    }
+
+    /// How long the game has printed nothing, as far as anybody can tell.
+    pub(super) fn silence(&self) -> Duration {
+        if self.is_lost() {
+            return Duration::ZERO;
+        }
+        self.last.elapsed()
     }
 
     /// Hands everything that the game has printed since the last time to the log.
@@ -93,7 +107,10 @@ impl Output {
             loop {
                 match printed.next(&mut self.buffer) {
                     Ok(0) => break,
-                    Ok(count) => entry.output(printed.stream, Some(&self.buffer[..count])),
+                    Ok(count) => {
+                        self.last = Instant::now();
+                        entry.output(printed.stream, Some(&self.buffer[..count]));
+                    }
                     Err(error) => {
                         tracing::warn!(kind = ?error.kind(), "The output of a game cannot be read any more");
                         broken.push(index);

@@ -396,7 +396,7 @@ mod tests {
         let service = AuthService::new(
             directory,
             Arc::new(CredentialStore::isolated_for_tests()),
-            TaskOwner::new(8).unwrap(),
+            TaskOwner::new(8),
         );
         let list = service.account_list(false).await.unwrap();
         let active = &list.accounts[0];
@@ -418,7 +418,7 @@ mod tests {
         const PROFILE: &str = "12345678123442348234123456789abc";
         let directory =
             Arc::new(AccountDirectory::new(Arc::new(MetadataStore::in_memory().unwrap())).unwrap());
-        let tasks = TaskOwner::new(8).unwrap();
+        let tasks = TaskOwner::new(8);
         let (credentials, deny_reads, _) = CredentialStore::fault_fixture(tasks.clone());
         let service = AuthService::new(directory.clone(), Arc::new(credentials), tasks.clone());
         let capture = service.login_fixture(PROFILE, "SavedPlayer").await;
@@ -440,9 +440,8 @@ mod tests {
         })
         .await
         .expect("denied secure storage must return without interaction");
-        tasks.try_close_idle().unwrap();
+        tasks.try_close().unwrap();
         tasks.shutdown(Duration::from_secs(2)).await.unwrap();
-        assert!(tasks.shutdown_receipt().unwrap().belongs_to(&tasks));
 
         assert!(matches!(
             exact,

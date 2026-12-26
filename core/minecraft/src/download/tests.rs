@@ -913,9 +913,9 @@ async fn normal_reinstall_omits_exact_cached_library_source() {
             "FreshStream {path} must be retained again"
         );
     }
-    assert_settled_libraries_lane(&root);
-    assert_settled_assets_lane(&root);
-    assert_settled_version_bundle_lane(&root);
+    for name in ["libraries", "assets", "version-bundle"] {
+        assert_component_lane_absent(&root, name);
+    }
     let _ = fs::remove_dir_all(root);
 }
 

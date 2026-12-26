@@ -73,7 +73,6 @@ impl Profile {
 
     pub(crate) async fn close(self) {
         self.services.server.shutdown().await.unwrap();
-        assert!(self.services.server.is_shutdown_settled());
     }
 }
 

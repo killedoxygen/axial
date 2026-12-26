@@ -1,9 +1,5 @@
 //! The profile folder, open in one Axial at a time, and the pins that keep it
 //! in use.
-//!
-//! Lock order is a library pin, sorted target leases, sorted shared-artifact
-//! leases, then short metadata/file locks. A pin is retained by every escaped
-//! file capability; stopping a request never revokes an accepted operation.
 
 use std::fmt;
 use std::io;
@@ -11,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use axial_fs::{
-    AbsoluteDirectoryOutsideRootAdmission, Directory, RootRevokeOutcome, RootSession,
-    RootSessionAcquireObligation, RootSessionAcquireOutcome, RootSessionError,
+    AbsoluteDirectoryOutsideRootAdmission, Directory, FileTrouble, RootRevokeOutcome, RootSession,
+    RootSessionAcquireOutcome, RootSessionError,
 };
 use axial_minecraft::managed_path::{ManagedLibraryOperation, ManagedLibraryRoot};
 use uuid::Uuid;
@@ -45,22 +41,13 @@ impl fmt::Display for LibraryId {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum LibraryError {
-    #[error("library admission is closed")]
-    Closed,
-    #[error("the library still has retained work or unsettled effects")]
-    RetirementPending,
-    #[error("filesystem authority check failed")]
-    Files(#[from] io::Error),
-}
-
-#[must_use = "root acquisition obligations must be reconciled or preserved"]
-#[derive(Debug)]
-pub enum LibraryOpenOutcome {
-    Ready(LibraryLifecycle),
-    NoEffect(RootSessionError),
-    Unresolved(RootSessionAcquireObligation),
+/// Why the profile folder could not be opened.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum OpenError {
+    #[error("Axial is already open, but it doesn't answer. End it, then open it again.")]
+    InUse,
+    #[error("Axial couldn't open its folder. {0}")]
+    Files(FileTrouble),
 }
 
 #[derive(Clone)]
@@ -71,34 +58,43 @@ pub struct LibraryLifecycle {
 struct Root {
     id: LibraryId,
     path: PathBuf,
-    closed: Mutex<bool>,
-    // Dropped in this order: the session goes last.
     managed: Mutex<Option<ManagedLibraryRoot>>,
-    session: Mutex<Option<RootSession>>,
-    retirement: Mutex<Option<RootRevokeOutcome>>,
-    /// Shared with every pin.
-    pins: Arc<()>,
+    /// Only dropping takes it.
+    session: Option<RootSession>,
 }
 
 /// Keeps the profile folder in use. Cloning retains the same root.
 #[derive(Clone)]
 pub struct GenerationPin {
     root: Arc<Root>,
-    _held: Arc<()>,
 }
 
 impl Root {
-    fn directory(&self) -> io::Result<Directory> {
-        let session = lock(&self.session);
-        let session = session.as_ref().ok_or_else(closed_authority)?;
+    fn session(&self) -> io::Result<&RootSession> {
+        let session = self.session.as_ref().expect("the folder is open");
         // Retained handles alone do not establish that the configured root
         // still names the admitted object.
         session.validate_reset_preflight()?;
-        session.root()
+        Ok(session)
     }
+}
 
-    fn in_use(&self) -> bool {
-        Arc::strong_count(&self.pins) > 1
+impl Drop for Root {
+    /// Lets the next Axial open the folder. What cannot be settled now is left
+    /// to the next start.
+    fn drop(&mut self) {
+        let managed = self.managed.get_mut().ok().and_then(Option::take);
+        let settled = managed.as_ref().is_none_or(|root| root.settle().is_ok());
+        let session = self.session.take();
+        if !settled {
+            return std::mem::forget((managed, session));
+        }
+        drop(managed);
+        if let Some(outcome) = session.map(RootSession::revoke)
+            && !matches!(outcome, RootRevokeOutcome::Revoked)
+        {
+            std::mem::forget(outcome);
+        }
     }
 }
 
@@ -120,7 +116,7 @@ impl GenerationPin {
     }
 
     pub(crate) fn directory(&self) -> io::Result<Directory> {
-        self.root.directory()
+        self.root.session()?.root()
     }
 
     pub(crate) fn files(&self) -> io::Result<ScopedDirectory> {
@@ -148,9 +144,7 @@ impl GenerationPin {
     /// Read access to a folder of another program. The path must contain no
     /// links, and Axial's own folder is refused.
     pub(crate) fn admit_foreign_directory(&self, path: &Path) -> io::Result<Directory> {
-        let session = lock(&self.root.session);
-        let session = session.as_ref().ok_or_else(closed_authority)?;
-        session.validate_reset_preflight()?;
+        let session = self.root.session()?;
         match session.admit_absolute_directory_authority_outside_root(path) {
             AbsoluteDirectoryOutsideRootAdmission::Admitted(_) => {
                 session.admit_absolute_directory(path)
@@ -168,58 +162,49 @@ impl fmt::Debug for LibraryLifecycle {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LibraryLifecycle")
             .field("library_id", &self.root.id)
-            .field("closed", &*lock(&self.root.closed))
             .finish_non_exhaustive()
     }
 }
 
 impl LibraryLifecycle {
-    /// Open an isolated application root. Production composition should use
-    /// `open_with_id` with the identity loaded from library metadata.
-    pub fn open(path: &Path) -> LibraryOpenOutcome {
+    /// With a new identity, for tests.
+    pub fn open(path: &Path) -> Result<Self, OpenError> {
         Self::open_with_id(path, LibraryId::new())
     }
 
-    pub fn open_with_id(path: &Path, id: LibraryId) -> LibraryOpenOutcome {
-        match RootSession::acquire(path) {
-            RootSessionAcquireOutcome::Acquired(session) => LibraryOpenOutcome::Ready(Self {
-                root: Arc::new(Root {
-                    id,
-                    path: path.to_path_buf(),
-                    closed: Mutex::default(),
-                    session: Mutex::new(Some(session)),
-                    managed: Mutex::new(None),
-                    retirement: Mutex::new(None),
-                    pins: Arc::new(()),
-                }),
-            }),
-            RootSessionAcquireOutcome::NoEffect(error) => LibraryOpenOutcome::NoEffect(error),
-            RootSessionAcquireOutcome::AppliedUnverified(obligation) => {
-                LibraryOpenOutcome::Unresolved(obligation)
+    pub fn open_with_id(path: &Path, id: LibraryId) -> Result<Self, OpenError> {
+        let error = match RootSession::acquire(path) {
+            RootSessionAcquireOutcome::Acquired(session) => {
+                return Ok(Self {
+                    root: Arc::new(Root {
+                        id,
+                        path: path.to_path_buf(),
+                        managed: Mutex::new(None),
+                        session: Some(session),
+                    }),
+                });
             }
-        }
+            RootSessionAcquireOutcome::NoEffect(error) => OpenError::from(&error),
+            RootSessionAcquireOutcome::AppliedUnverified(half_open) => {
+                let error = OpenError::from(half_open.error());
+                // The end of this process releases what it still holds.
+                std::mem::forget(half_open);
+                error
+            }
+        };
+        Err(error)
     }
 
-    /// Admission and pin creation linearize under the same short mutex.
-    pub fn admit(&self) -> Result<GenerationPin, LibraryError> {
-        let pin = {
-            let closed = lock(&self.root.closed);
-            if *closed {
-                return Err(LibraryError::Closed);
-            }
-            GenerationPin {
-                root: Arc::clone(&self.root),
-                _held: Arc::clone(&self.root.pins),
-            }
+    pub fn admit(&self) -> io::Result<GenerationPin> {
+        let pin = GenerationPin {
+            root: Arc::clone(&self.root),
         };
         pin.revalidate()?;
         Ok(pin)
     }
 
     /// Construct once in composition and share clones.
-    pub fn runtime_cache(
-        &self,
-    ) -> Result<axial_minecraft::runtime::ManagedRuntimeCache, LibraryError> {
+    pub fn runtime_cache(&self) -> io::Result<axial_minecraft::runtime::ManagedRuntimeCache> {
         let pin = self.admit()?;
         let directory = {
             let mut managed = lock(&self.root.managed);
@@ -243,12 +228,13 @@ impl LibraryLifecycle {
 
     /// Deletes the folders that an exit left on their way out. Blocking I/O
     /// for startup, before anything else removes folders.
-    pub fn finish_removals(&self) -> Result<(), LibraryError> {
+    pub fn finish_removals(&self) -> io::Result<()> {
         let root = self.admit()?.read_projection()?;
         let mut parents = vec![
             root.join("runtime"),
             root.join("compiled"),
             root.join("cache/natives"),
+            root.join(".axial-publication"),
         ];
         for instance in subfolders(&root.join("instances")) {
             parents.push(instance.join("saves"));
@@ -261,86 +247,24 @@ impl LibraryLifecycle {
                 .and_then(|name| name.to_str())
                 .is_some_and(|name| name.starts_with(axial_fs::PARKED_DIRECTORY_PREFIX));
             if is_leaving && let Err(error) = std::fs::remove_dir_all(folder) {
-                result = Err(error.into());
+                result = Err(error);
             }
         }
         result
     }
+}
 
-    /// Irreversible admission closure. Existing pins remain usable until their
-    /// operations settle; an updater/reset must not force their revocation.
-    pub fn close_admission(&self) {
-        *lock(&self.root.closed) = true;
-    }
-
-    #[cfg(test)]
-    pub(crate) fn pins(&self) -> usize {
-        Arc::strong_count(&self.root.pins) - 1
-    }
-
-    #[cfg(test)]
-    pub async fn wait_for_pins(
-        &self,
-        timeout: std::time::Duration,
-    ) -> Result<(), tokio::time::error::Elapsed> {
-        tokio::time::timeout(timeout, async {
-            while self.root.in_use() {
-                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-            }
-        })
-        .await
-    }
-
-    /// Transfer only after every application owner drains. Any failure leaves
-    /// the exact session here so the caller can retain and retry preservation.
-    pub fn take_reset_session(&self) -> Result<RootSession, LibraryError> {
-        if !*lock(&self.root.closed) {
-            return Err(LibraryError::Closed);
-        }
-        if self.root.in_use() {
-            return Err(LibraryError::RetirementPending);
-        }
-        let mut managed = lock(&self.root.managed);
-        if let Some(root) = managed.as_ref() {
-            root.settle()?;
-        }
-        drop(managed.take());
-        lock(&self.root.session).take().ok_or(LibraryError::Closed)
-    }
-
-    pub fn revoke_application_root(&self) -> Result<RootRevokeOutcome, LibraryError> {
-        Ok(self.take_reset_session()?.revoke())
-    }
-
-    /// Fence new library admission and settle its existing managed effects
-    /// without revoking long-lived cache/skin capabilities. The caller first
-    /// joins every producer, including read requests which update caches, and
-    /// settles the shared runtime cache. Failure leaves this owner intact.
-    pub fn try_preserve(&self) -> Result<(), LibraryError> {
-        self.close_admission();
-        let mut retirement = lock(&self.root.retirement);
-        let outcome = match retirement.take() {
-            Some(RootRevokeOutcome::Pending(drain)) => drain.try_settle(),
-            Some(RootRevokeOutcome::Refused(failure)) => failure.retry(),
-            Some(RootRevokeOutcome::Failed(failure)) => failure.retry(),
-            Some(outcome) => outcome,
-            None => {
-                if let Some(managed) = lock(&self.root.managed).as_ref() {
-                    managed.settle()?;
-                }
-                // A long-lived capability still uses the folder, or it was
-                // given back already.
-                if self.root.in_use() || lock(&self.root.session).is_none() {
-                    return Ok(());
-                }
-                self.revoke_application_root()?
-            }
+impl From<&RootSessionError> for OpenError {
+    fn from(error: &RootSessionError) -> Self {
+        let error = match error {
+            RootSessionError::Busy => return Self::InUse,
+            RootSessionError::ProcessImage(error)
+            | RootSessionError::Create(error)
+            | RootSessionError::Open(error)
+            | RootSessionError::Lease(error) => error,
         };
-        if matches!(outcome, RootRevokeOutcome::Revoked) {
-            return Ok(());
-        }
-        *retirement = Some(outcome);
-        Err(LibraryError::RetirementPending)
+        tracing::error!(kind = ?error.kind(), code = ?error.raw_os_error(), "The profile folder could not be opened");
+        Self::Files(error.into())
     }
 }
 
@@ -355,40 +279,12 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().expect("library lifecycle lock poisoned")
 }
 
-fn closed_authority() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::PermissionDenied,
-        "library root authority is closed",
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     fn temporary() -> tempfile::TempDir {
         tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap()
-    }
-
-    fn open(path: &Path) -> LibraryLifecycle {
-        match LibraryLifecycle::open(path) {
-            LibraryOpenOutcome::Ready(owner) => owner,
-            LibraryOpenOutcome::NoEffect(error) => panic!("fixture acquisition failed: {error}"),
-            LibraryOpenOutcome::Unresolved(obligation) => {
-                let result = obligation.acknowledge_preserved();
-                assert!(result.is_ok(), "fixture acquisition could not be preserved");
-                panic!("fixture acquisition was unresolved")
-            }
-        }
-    }
-
-    fn revoke(owner: &LibraryLifecycle) {
-        owner.close_admission();
-        assert!(matches!(
-            owner.revoke_application_root().unwrap(),
-            RootRevokeOutcome::Revoked
-        ));
     }
 
     #[test]
@@ -408,67 +304,27 @@ mod tests {
                 std::fs::write(folder(parent).join(name).join("file"), b"content").unwrap();
             }
         }
-        let owner = open(profile.path());
-        owner.finish_removals().unwrap();
+        LibraryLifecycle::open(profile.path())
+            .unwrap()
+            .finish_removals()
+            .unwrap();
         for parent in parents {
             assert!(!folder(parent).join(".axial-dir-park-0a1b").exists());
             assert!(folder(parent).join("stays/file").exists());
         }
-        revoke(&owner);
-    }
-
-    #[tokio::test]
-    async fn escaped_managed_operation_blocks_reset_until_its_last_clone() {
-        let application = temporary();
-        let owner = open(application.path());
-        let pin = owner.admit().unwrap();
-        let operation = pin.managed_library().unwrap();
-        let escaped = operation.clone();
-        let witness = operation.witness();
-        drop((operation, pin));
-        owner.close_admission();
-        assert!(matches!(
-            owner.take_reset_session(),
-            Err(LibraryError::RetirementPending)
-        ));
-        escaped.revalidate().unwrap();
-        drop(escaped);
-        assert!(owner.wait_for_pins(Duration::from_millis(1)).await.is_err());
-        drop(witness);
-        owner.wait_for_pins(Duration::from_secs(1)).await.unwrap();
-        assert!(matches!(
-            owner.revoke_application_root().unwrap(),
-            RootRevokeOutcome::Revoked
-        ));
     }
 
     #[test]
-    fn preserved_startup_closes_and_releases_a_clean_root() {
-        let application = temporary();
-        let owner = open(application.path());
-        owner.runtime_cache().unwrap().settle().unwrap();
-        owner.try_preserve().unwrap();
-        owner.try_preserve().unwrap();
-        assert!(matches!(owner.admit(), Err(LibraryError::Closed)));
-        let reopened = open(application.path());
-        revoke(&reopened);
-    }
-
-    #[test]
-    fn shutdown_settlement_keeps_long_lived_cache_pins_valid() {
-        let application = temporary();
-        let owner = open(application.path());
-        let cache = owner.runtime_cache().unwrap();
-        cache.settle().unwrap();
-        owner.try_preserve().unwrap();
-        assert!(matches!(
-            owner.take_reset_session(),
-            Err(LibraryError::RetirementPending)
-        ));
-        cache.settle().unwrap();
+    fn the_folder_is_free_for_the_next_axial_once_nothing_here_uses_it() {
+        let profile = temporary();
+        let first = LibraryLifecycle::open(profile.path()).unwrap();
+        let cache = first.runtime_cache().unwrap();
+        drop(first);
+        assert_eq!(
+            LibraryLifecycle::open(profile.path()).unwrap_err(),
+            OpenError::InUse
+        );
         drop(cache);
-        owner.try_preserve().unwrap();
-        let reopened = open(application.path());
-        revoke(&reopened);
+        LibraryLifecycle::open(profile.path()).unwrap();
     }
 }

@@ -25,6 +25,8 @@ public final class Table {
     private static final AtomicReferenceArray<Object> origins = new AtomicReferenceArray<>(data == null ? 0 : data.getInt(24));
     private static volatile int state = data == null && RECORD == null ? CLOSED : WAITING;
     static String first;
+    /** In place of the first class while linking: the loader gave nobody that one, so the next class takes its place. */
+    private static final String REFUSED = "";
     /** What the transformers decided when they started with the first class, and what they made of it. */
     static byte[] decisions, answers, opened;
     static Throwable unknown;
@@ -33,6 +35,8 @@ public final class Table {
     /** What the loader defined while a link asked for another class. An edit happens once, so the first result counts. */
     static final Map<String, byte[]> defined = new ConcurrentHashMap<>();
     private static volatile Set<String> opening = Collections.emptySet();
+    /** Classes of the game that the loader defined before the table opened. */
+    private static final Set<String> before = ConcurrentHashMap.newKeySet();
 
     private Table() {}
 
@@ -60,7 +64,9 @@ public final class Table {
 
     /** The final definition of a class, or null for the loader's own path. */
     public static byte[] get(String name) {
-        return (state == SERVING ? !Configs.late(name) : state != CLOSED && (opening.contains(source(name)) || open(name))) ? find(name, false) : null;
+        // Only a class from here asks for a helper, and it can have come before the decision.
+        boolean helper = !source(name).equals(name);
+        return helper || (state == SERVING ? !Configs.late(name) : state != CLOSED && (opening.contains(name) || open(name))) ? find(name, false) : null;
     }
 
     /** A class that no transformer sees. It needs no decision. */
@@ -70,13 +76,17 @@ public final class Table {
     public static boolean missed(boolean loaded, String name) { return loaded && (state != SERVING || find(name, false) == null); }
 
     /** Only a started Mixin can generate a class that no archive has. A lookup of an optional class must not start it. */
-    public static boolean changes(boolean eligible, byte[] bytes) { return eligible && (bytes != null || state != SERVING || Decisions.prepared()); }
+    public static boolean changes(boolean eligible, byte[] bytes) { return eligible && !Ahead.leaves(bytes != null) && (bytes != null || state != SERVING || Decisions.prepared()); }
 
     private static boolean open(String name) {
         if (!Decisions.ready()) return false;
         boolean mine;
         synchronized (Table.class) {
             mine = state == WAITING;
+            if (state == OPENING && REFUSED.equals(first)) {
+                first = name;
+                return false;
+            }
             if (mine) {
                 first = null;
                 state = OPENING;
@@ -96,8 +106,12 @@ public final class Table {
         return state == SERVING;
     }
 
+    /** The loader gives nobody this class, such as a mixin. If it asked first, the next one tells what the transformers do. */
+    static synchronized void refuse(String name) { if (state == OPENING && name.equals(first)) first = REFUSED; }
+
     /** Reports what the loader's own path returned. */
     public static byte[] put(byte[] bytes, String name) {
+        if (data != null && state < SERVING && Link.game(name)) before.add(name);
         if (state == OPENING) {
             if (linking() && bytes != null && !name.equals(first)) early.put(name, bytes);
             settle(bytes, name);
@@ -115,13 +129,13 @@ public final class Table {
             byte[] seen = Decisions.choices();
             // This class started no transformer. The next one takes the same path.
             if (seen == null) state = WAITING;
-            else if (!linking() && (Arrays.equals(seen, part(0)) || Configs.leave(seen, part(0)))) serve();
+            else if (!linking() && Brought.same() && (Arrays.equals(seen, part(0)) || Configs.leave(seen, part(0)))) serve();
             else {
                 if (linking()) {
                     answers = Decisions.plugins.answers();
                     decisions = seen;
                     opened = bytes;
-                } else System.err.println("Axial: the transformers changed since this launch was linked");
+                } else System.err.println("Axial: the mods or their transformers changed since this launch was linked");
                 state = CLOSED;
             }
         } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
@@ -131,6 +145,8 @@ public final class Table {
     }
 
     static void serve() {
+        // What another class here expects of one of them is missing there.
+        if (!before.isEmpty()) Configs.leave(before);
         state = SERVING;
         Ahead.start();
         if (Boolean.getBoolean("axial.diagnostics")) System.err.println("Axial: linked classes in use");

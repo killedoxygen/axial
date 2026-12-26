@@ -21,20 +21,34 @@ pub const PRESET_LEGACY_HEAVY: &str = "legacy_heavy";
 /// threshold during class loading. It neither preallocates nor caps metadata.
 pub(crate) fn automatic_args(major: u32) -> Vec<String> {
     // Compilation thresholds stay at VM defaults throughout gameplay.
-    let flag = match major {
-        8 => "-XX:+UseG1GC",
-        21 => "-XX:MetaspaceSize=64M",
-        25 => "-XX:MetaspaceSize=128M",
-        _ => return Vec::new(),
+    let mut args = match major {
+        8 => vec!["-XX:+UseG1GC".to_string()],
+        21 => vec!["-XX:MetaspaceSize=64M".to_string()],
+        25 => vec!["-XX:MetaspaceSize=128M".to_string()],
+        _ => Vec::new(),
     };
-    vec![flag.into()]
+    args.extend(patience(major));
+    args
+}
+
+/// Before 22, G1 cannot collect while a thread hands data to native code, such
+/// as a chunk that is packed and saved. Another one that needs much memory then
+/// asks only twice more and fails with an `OutOfMemoryError`, even if nearly
+/// all of it is garbage (JDK-8192647).
+fn patience(major: u32) -> Vec<String> {
+    if major >= 22 {
+        return Vec::new();
+    }
+    vec![
+        "-XX:+UnlockDiagnosticVMOptions".to_string(),
+        "-XX:GCLockerRetryAllocationCount=100".to_string(),
+    ]
 }
 
 pub(crate) async fn proven_launcher_args(
     mode: ConfigPerformanceMode,
     preset: &str,
     probe: &JavaProbeReceipt,
-    managed: bool,
     cancellation: impl std::future::Future<Output = ()>,
 ) -> Result<Vec<String>, LaunchPlanError> {
     let preset = preset.trim();
@@ -43,11 +57,7 @@ pub(crate) async fn proven_launcher_args(
         (ConfigPerformanceMode::Vanilla, _) | (ConfigPerformanceMode::Custom, false) => {
             return Ok(Vec::new());
         }
-        // External VMs have no managed build proof to share between launches.
-        (ConfigPerformanceMode::Managed, false) if managed || probe.info().major == 8 => {
-            automatic_args(probe.info().major)
-        }
-        (ConfigPerformanceMode::Managed, false) => return Ok(Vec::new()),
+        (ConfigPerformanceMode::Managed, false) => automatic_args(probe.info().major),
         (_, true) => preset_args(preset, probe.info()),
     };
     if args.is_empty() {
@@ -129,6 +139,9 @@ fn preset_args(preset: &str, info: &JavaRuntimeInfo) -> Vec<String> {
         PRESET_PERFORMANCE => g1_args(37),
         _ => return Vec::new(),
     };
+    if args[0] == "-XX:+UseG1GC" {
+        args.extend(patience(info.major));
+    }
     args.push("-XX:+DisableExplicitGC".to_string());
     args
 }
@@ -215,13 +228,21 @@ mod tests {
     #[test]
     fn automatic_tuning_respects_version_and_user_arguments() {
         use super::super::model::LaunchOptions;
-        assert_eq!(automatic_args(8), ["-XX:+UseG1GC"]);
-        for major in [16, 17, 22, 26] {
+        let patient = [
+            "-XX:+UnlockDiagnosticVMOptions",
+            "-XX:GCLockerRetryAllocationCount=100",
+        ];
+        assert_eq!(automatic_args(8)[0], "-XX:+UseG1GC");
+        assert_eq!(automatic_args(8)[1..], patient);
+        for major in [16, 17] {
+            assert_eq!(automatic_args(major), patient);
+        }
+        for major in [22, 26] {
             assert!(automatic_args(major).is_empty());
         }
-        for (major, threshold) in [
-            (21, "-XX:MetaspaceSize=64M"),
-            (25, "-XX:MetaspaceSize=128M"),
+        for (major, threshold, others) in [
+            (21, "-XX:MetaspaceSize=64M", &patient[..]),
+            (25, "-XX:MetaspaceSize=128M", &[]),
         ] {
             let mut options = LaunchOptions {
                 launcher_args: automatic_args(major),
@@ -229,11 +250,13 @@ mod tests {
             };
             let mut args = vec!["-XstartOnFirstThread".into()];
             append_launcher_args(&mut args, &options);
-            assert_eq!(args, ["-XstartOnFirstThread"]);
+            assert_eq!(args[0], "-XstartOnFirstThread");
+            assert_eq!(args[1..], *others);
             options.defer_metadata_gc = true;
             let mut args = Vec::new();
             append_launcher_args(&mut args, &options);
-            assert_eq!(args, [threshold]);
+            assert_eq!(args[0], threshold);
+            assert_eq!(args[1..], *others);
             let mut args = vec!["-XX:-TieredCompilation".into()];
             append_launcher_args(&mut args, &options);
             assert_eq!(args, ["-XX:-TieredCompilation"]);
@@ -320,24 +343,17 @@ mod tests {
         let legacy = vm(roots[1].path(), "1.8.0_512", "temurin8-g1.txt").await;
         let openj9 = vm(roots[2].path(), "1.8.0_472", "openj9-no-table.txt").await;
         let automatic = vm(roots[3].path(), "25.0.1", "hotspot25-automatic.txt").await;
-        let proven = |mode, preset, probe| {
-            proven_launcher_args(mode, preset, probe, true, std::future::pending())
-        };
+        let proven =
+            |mode, preset, probe| proven_launcher_args(mode, preset, probe, std::future::pending());
 
         assert_eq!(
             proven(Managed, "", &automatic).await,
             Ok(automatic_args(25))
         );
-        assert_eq!(
-            proven_launcher_args(Managed, "", &automatic, false, std::future::pending()).await,
-            Ok(Vec::new())
-        );
         assert_eq!(proven(Managed, "", &modern).await, Ok(Vec::new()));
-        assert_eq!(
-            proven(Managed, "", &legacy).await,
-            Ok(vec!["-XX:+UseG1GC".to_string()])
-        );
+        assert_eq!(proven(Managed, "", &legacy).await, Ok(automatic_args(8)));
         let legacy_args = proven(Managed, PRESET_LEGACY, &legacy).await.unwrap();
+        assert!(patience(8).iter().all(|arg| legacy_args.contains(arg)));
         assert!(legacy_args.contains(&"-XX:MaxGCPauseMillis=200".to_string()));
         assert!(legacy_args.contains(&"-XX:G1ReservePercent=20".to_string()));
         // Automatic adds nothing where the VM does not prove G1, and refuses nothing.

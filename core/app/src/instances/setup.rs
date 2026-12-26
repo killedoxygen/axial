@@ -394,6 +394,51 @@ impl SetupService {
         self.resume_setup_with_priority(id, false, None).await
     }
 
+    /// After a restart: goes on with the setups that an exit cut off.
+    pub fn resume_interrupted(self: &Arc<Self>) {
+        let this = Arc::clone(self);
+        let resume = move |cancel: CancellationToken| async move {
+            tokio::select! {
+                () = cancel.cancelled() => {}
+                () = this.resume_each_interrupted() => {}
+            }
+        };
+        if self.instances.tasks.try_observe((), resume).is_err() {
+            tracing::warn!("Interrupted setups stay unfinished until the next start");
+        }
+    }
+
+    /// One that cannot go on ends as failed, so the others still do.
+    async fn resume_each_interrupted(self: &Arc<Self>) {
+        let interrupted = match self.interrupted() {
+            Ok(interrupted) => interrupted,
+            Err(error) => return tracing::warn!(%error, "Interrupted setups could not be read"),
+        };
+        for id in interrupted {
+            if let Err(error) = self.resume_setup(&id).await {
+                tracing::warn!(%error, "An interrupted setup could not go on");
+            }
+            self.installs.end_detached_setup(&id);
+        }
+    }
+
+    /// The setups that did not end, in the order of the queue. An exit can also come before a
+    /// setup got there.
+    fn interrupted(&self) -> InstanceResult<Vec<InstanceId>> {
+        let ids: Vec<String> = self.instances.registry().storage().read(|db| {
+            db.prepare(
+                "SELECT s.instance_id FROM instance_setups s LEFT JOIN install_queue q ON q.rowid=
+                 (SELECT MAX(rowid) FROM install_queue WHERE request_json->>'instance_id'=s.instance_id)
+                 WHERE s.phase='pending' AND q.phase IS NOT 'terminal'
+                 ORDER BY q.id IS NULL, q.accepted_at",
+            )?
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()
+            .map_err(StorageError::from)
+        })?;
+        Ok(ids.iter().filter_map(|id| id.parse().ok()).collect())
+    }
+
     /// Whether this Downloads retry was one of an accepted setup. Ordinary
     /// content remains queue-owned.
     pub async fn retry_queued_setup(
@@ -610,16 +655,6 @@ impl SetupService {
 
     pub fn instances(&self) -> &Arc<InstanceService> {
         &self.instances
-    }
-
-    /// Once this exact task owner is joined, a pure setup intent can safely
-    /// remain durable across exit. Content/Performance keep ownership of their
-    /// own unsettled receipts; setup never clears those or its pending row.
-    pub fn release_shutdown_admissions(
-        &self,
-        receipt: &crate::tasks::ShutdownReceipt,
-    ) -> InstanceResult<()> {
-        release_setup_admissions(&self.instances, &self.pending, receipt)
     }
 
     fn admit_selection(&self, selection: &str) -> InstanceResult<GenerationPin> {
@@ -1624,29 +1659,6 @@ pub fn has_pending(storage: &MetadataStore, id: &InstanceId) -> Result<bool, Sto
             |row| row.get(0),
         )?)
     })
-}
-
-pub(super) fn release_setup_admissions(
-    instances: &InstanceService,
-    pending: &Mutex<BTreeMap<InstanceId, RegisteredInstance>>,
-    receipt: &crate::tasks::ShutdownReceipt,
-) -> InstanceResult<()> {
-    if !receipt.belongs_to(&instances.tasks) {
-        return Err(InstanceError::Busy);
-    }
-    let mut pending = pending.lock().expect("setup pending lock poisoned");
-    let mut unsafe_pending = false;
-    pending.retain(|id, _| {
-        let unsettled = crate::content::install::has_pending(instances.registry().storage(), id)
-            .unwrap_or(true);
-        unsafe_pending |= unsettled;
-        unsettled
-    });
-    if unsafe_pending {
-        Err(InstanceError::SettlementRequired)
-    } else {
-        Ok(())
-    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]

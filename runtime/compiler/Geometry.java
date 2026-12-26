@@ -16,7 +16,7 @@ final class Geometry {
 
     /**
      * The game works out what it needs to know about the shape of every block state, and does so again for each world.
-     * Here a state does it when something first asks. Points: the creation of that record, its write and, where the game
+     * Here a state of the game's own blocks does it when something first asks. Points: the creation of that record, its write and, where the game
      * keeps one, the answer whether the state is solid with its write. Every read of both follows. Symbols: the record
      * and optionally the answer and the method that finds it.
      */
@@ -28,10 +28,11 @@ final class Geometry {
         var open = e.field("axial$open", "Z");
         e.link(site.template());
         e.type.methods.add(creation(points.get(0), points.get(1), self + shape.descriptor()));
-        // Nothing is known yet. A state whose shape depends on the world never gets a record.
+        e.type.methods.add(waits(e.program, owner, shape.descriptor().substring(1, shape.descriptor().length() - 1)));
+        // A state whose shape depends on the world never gets a record.
         for (var node = points.get(0).at(); node != points.get(1).at(); node = node.getNext())
             if (node.getOpcode() >= 0) e.replace(new Program.Point(owner, points.get(0).method(), node));
-        e.replace(points.get(1), new InsnNode(ACONST_NULL));
+        e.replace(points.get(1), new VarInsnNode(ALOAD, 0), new MethodInsnNode(INVOKESTATIC, owner, "axial$first", self + shape.descriptor(), false));
         e.after(points.get(2), new VarInsnNode(ALOAD, 0), new InsnNode(ICONST_1), e.put(open));
         if (solid) {
             e.replace(points.get(3), new InsnNode(POP), new InsnNode(ICONST_2));
@@ -108,6 +109,74 @@ final class Geometry {
             if (node.getOpcode() >= 0) method.instructions.add(node.clone(Map.of()));
         method.instructions.add(new InsnNode(ARETURN));
         return method;
+    }
+
+    /** Whether the block of a state can wait. The state asks its block for every shape. */
+    private static MethodNode waits(Program p, String owner, String record) {
+        String shape = ")" + unique(p.code(record).fields, field -> (field.access & ACC_STATIC) == 0 && field.desc.startsWith("L"), "shape").desc;
+        var blocks = new HashSet<Symbol>();
+        for (var method : p.code(owner).methods) if (method.desc.endsWith(shape)) for (var node : method.instructions)
+            if (node instanceof MethodInsnNode ask && ask.getOpcode() == INVOKEVIRTUAL && ask.desc.endsWith(shape)
+                && p.flow(owner, method).definition(ask, 0) instanceof MethodInsnNode block && block.desc.startsWith("()L")) blocks.add(Symbol.of(block));
+        var block = unique(blocks, any -> true, "block");
+        var method = new MethodNode(ACC_PRIVATE | ACC_STATIC | ACC_SYNTHETIC, "axial$waits", "(L" + owner + ";)Z", null, null);
+        method.maxLocals = 1;
+        method.maxStack = 2;
+        for (var node : List.of(new VarInsnNode(ALOAD, 0), new MethodInsnNode(INVOKEVIRTUAL, block.owner(), block.name(), block.descriptor(), false),
+            new LdcInsnNode(waiting(p, Type.getReturnType(block.descriptor()).getInternalName(), record, shape)),
+            Edit.helper("Shapes", "waits", "(Ljava/lang/Object;Ljava/lang/String;)Z"), new InsnNode(IRETURN))) method.instructions.add(node);
+        return method;
+    }
+
+    /**
+     * The game's own blocks, with a space around each name. A block of a mod, or one that a mod changed, can keep what
+     * it finds in a map without a lock. Only the one thread that fills it in the game may do so.
+     */
+    private static String waiting(Program p, String block, String record, String shape) {
+        var names = new StringBuilder(" ");
+        var calm = new HashMap<Symbol, Boolean>();
+        for (var pending = new ArrayDeque<>(List.of(block)); !pending.isEmpty();) {
+            String type = pending.poll();
+            if (!p.game(type)) continue;
+            if (steady(p, type, record, shape, calm)) names.append(type.replace('/', '.')).append(' ');
+            pending.addAll(p.facts().subclasses(type));
+        }
+        return names.toString();
+    }
+
+    /** Whether the record of a block comes from the game's own code alone, which fills nothing on the way. */
+    private static boolean steady(Program p, String type, String record, String shape, Map<Symbol, Boolean> calm) {
+        var reached = new HashSet<Symbol>();
+        for (String at = type; p.contains(at); at = p.type(at).parent()) for (var method : p.code(at).methods) if (method.desc.endsWith(shape)) reached.add(new Symbol(at, method.name, method.desc));
+        var creation = unique(p.code(record).methods, method -> method.name.equals("<init>") && (method.access & ACC_SYNTHETIC) == 0, record);
+        String state = Type.getArgumentTypes(creation.desc)[0].getInternalName();
+        reached.add(new Symbol(record, creation.name, creation.desc));
+        for (var pending = new ArrayDeque<>(reached); !pending.isEmpty();) {
+            var from = pending.poll();
+            if (!calm.computeIfAbsent(from, any -> calm(p, any))) return false;
+            for (var node : p.method(from).instructions) {
+                Symbol next = node instanceof MethodInsnNode call ? Symbol.of(call) : null;
+                if (node instanceof InvokeDynamicInsnNode site) for (Object argument : site.bsmArgs) if (argument instanceof Handle target) next = new Symbol(target.getOwner(), target.getName(), target.getDesc());
+                if (next == null || !p.contains(next.owner())) continue;
+                // The block and its state answer for each other. Both can have an answer of their own.
+                String at = next.owner();
+                if (node.getOpcode() == INVOKEVIRTUAL) for (String own : List.of(type, state)) if (p.assignable(at, own)) at = own;
+                if (!p.assignable(at, type) && !p.assignable(at, state)) continue;
+                while (p.contains(at) && !p.declares(at, next.name(), next.descriptor())) at = p.type(at).parent();
+                next = new Symbol(at, next.name(), next.descriptor());
+                if (p.contains(at) && reached.add(next)) pending.add(next);
+            }
+        }
+        return true;
+    }
+
+    /** Whether a method is as in the game and fills nothing. Some blocks fill their map with it when they are created, and then it only reads. */
+    private static boolean calm(Program p, Symbol from) {
+        if (!p.same(from.owner(), from.name() + from.descriptor())) return false;
+        if (from.name().equals("<init>") || p.code(from.owner()).methods.stream().anyMatch(method -> method.name.equals("<init>") && Arrays.stream(method.instructions.toArray())
+            .anyMatch(node -> node instanceof MethodInsnNode call && Symbol.of(call).equals(from)))) return true;
+        return Arrays.stream(p.method(from).instructions.toArray()).noneMatch(node -> node.getOpcode() == PUTFIELD || node.getOpcode() == PUTSTATIC || node instanceof MethodInsnNode call
+            && call.getOpcode() != INVOKESTATIC && call.owner.matches("(java/util|it/unimi|com/google)/.*") && call.name.matches("(put|comput|add).*"));
     }
 
     // Wall outlines come from one factory: six measures and a map of finished shapes, or two and a function.

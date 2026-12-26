@@ -11,10 +11,11 @@ import { leaveBehind, settleChildren } from './motion';
 const edges = ['top', 'bottom', 'left'] as const;
 const Mascot = memo(Face);
 
-export function ToastHost(): JSX.Element | null {
+export function ToastHost(): JSX.Element {
   const { current: owners } = useRef<number[]>([]);
-  if (showOnboardingOverlay.value) return null;
-  const visible = toasts.value.slice(0, edges.length);
+  // The welcome pages answer for themselves. Over them only a warning shows, such as lost records.
+  const wanted = showOnboardingOverlay.value ? toasts.value.filter(({ tone }) => tone === 'warn') : toasts.value;
+  const visible = wanted.slice(0, edges.length);
   // Only new arrivals claim a free edge. A card keeps its pose as the stack moves.
   for (const { id } of visible) {
     if (owners.includes(id)) continue;

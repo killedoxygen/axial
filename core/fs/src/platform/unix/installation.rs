@@ -87,7 +87,7 @@ impl InstalledImage {
             Ok(())
         })();
         if disposable
-            && clear_directory_children(&stage, &[]).is_ok()
+            && clear_directory_children(&stage).is_ok()
             && matches!(
                 directory_binding_state(&old.parent, &scratch, identity),
                 Ok(BindingState::Exact)

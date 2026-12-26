@@ -96,6 +96,8 @@ final class Atlas {
 
         var write = p.method(p.only(width.owner, upload.desc));
         var levels = (FieldInsnNode) unique(write.instructions, node -> node.getOpcode() == GETFIELD && ((FieldInsnNode) node).desc.startsWith("[L"), "levels");
+        // A mod can have code of its own in the upload of a sprite.
+        if (!p.same(owner, method.name + method.desc) || !p.same(width.owner, write.name + write.desc)) throw new Contracts.Refused(Contracts.Reason.BEHAVIOR, owner);
         String image = levels.desc.substring(2, levels.desc.length() - 1), view = views.desc.substring(2, views.desc.length() - 1);
         var whole = constructor(p, width.owner, "\\((L[^;]+;){2}L" + image + ";\\)V");
         var named = Type.getArgumentTypes(whole.descriptor());

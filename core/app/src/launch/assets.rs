@@ -184,7 +184,7 @@ fn prepare_parent<'a>(
 mod tests {
     use super::*;
     use crate::install::artifacts::{ActivatedFile, ActivatedVersion};
-    use crate::library::{GenerationPin, LibraryLifecycle, LibraryOpenOutcome};
+    use crate::library::{GenerationPin, LibraryLifecycle};
     use sha1::{Digest, Sha1};
 
     const OBJECTS: [(&str, &[u8]); 6] = [
@@ -287,9 +287,7 @@ mod tests {
                 }
             })
             .collect();
-        let LibraryOpenOutcome::Ready(library) = LibraryLifecycle::open(temporary.path()) else {
-            panic!("isolated library admission");
-        };
+        let library = LibraryLifecycle::open(temporary.path()).unwrap();
         let pin = library.admit().unwrap();
         let activated = ActivatedVersion {
             object_index: None,

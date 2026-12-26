@@ -202,25 +202,13 @@ mod tests {
     use super::*;
 
     fn with_scope(test: impl FnOnce(&std::path::Path, &ScopedDirectory)) {
-        use crate::library::{LibraryLifecycle, LibraryOpenOutcome};
+        use crate::library::LibraryLifecycle;
         let directory = tempfile::tempdir().unwrap();
         let physical = directory.path().canonicalize().unwrap();
-        let owner = match LibraryLifecycle::open(&physical) {
-            LibraryOpenOutcome::Ready(owner) => owner,
-            LibraryOpenOutcome::NoEffect(error) => panic!("fixture acquisition failed: {error}"),
-            LibraryOpenOutcome::Unresolved(obligation) => {
-                assert!(obligation.acknowledge_preserved().is_ok());
-                panic!("fixture acquisition was unresolved");
-            }
-        };
+        let owner = LibraryLifecycle::open(&physical).unwrap();
         let root = owner.admit().unwrap().files().unwrap();
         test(&physical, &root);
         drop(root);
-        owner.close_admission();
-        assert!(matches!(
-            owner.revoke_application_root().unwrap(),
-            axial_fs::RootRevokeOutcome::Revoked
-        ));
     }
 
     fn entry(name: &str, size: u64) -> InstanceModInfo {

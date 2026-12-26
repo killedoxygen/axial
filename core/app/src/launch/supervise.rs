@@ -37,7 +37,7 @@ struct SettlementSentinel(Arc<SessionEntry>);
 
 impl Drop for SettlementSentinel {
     fn drop(&mut self) {
-        if self.0.current().phase != SessionPhase::Exited {
+        if std::thread::panicking() && self.0.current().phase != SessionPhase::Exited {
             self.0.telemetry.failure(None);
             self.0.publish(|snapshot| {
                 snapshot.phase = SessionPhase::Unresolved;
@@ -67,19 +67,15 @@ pub(super) async fn run(
     };
     entry.process_started(&started.process, runtime).await;
     prepared.mark_running();
-    let failed = supervise(
-        started.process,
-        started.output,
-        &entry,
-        prepared.natives(),
-        &cancellation,
-    )
-    .await;
-    if failed
-        && refuse(prepared, entry.storage(), started.delivered, started.linked)
-            .await
-            .is_err()
-    {
+    let Started {
+        process,
+        output,
+        delivered,
+        linked,
+    } = started;
+    let blame = supervise(process, output, &entry, prepared.natives(), &cancellation).await;
+    let refused = refuse(prepared, entry.storage(), delivered, linked, blame);
+    if refused.await.is_err() {
         tracing::warn!("A failed launch could not be recorded");
     }
 }
@@ -218,6 +214,15 @@ impl From<SpawnError> for NoSpawn {
     }
 }
 
+/// What the next start does without, or looks into again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Blame {
+    Nothing,
+    /// The player gave up on a start that hung. That is no reason to doubt any file.
+    Preparation,
+    Everything,
+}
+
 /// Whatever this launch had beside its original command must not fail the same way twice,
 /// and the next one looks into its files again.
 async fn refuse(
@@ -225,8 +230,13 @@ async fn refuse(
     storage: Arc<MetadataStore>,
     delivered: bool,
     linked: bool,
+    blame: Blame,
 ) -> std::io::Result<()> {
-    if let Some(newer) = prepared.validated_command().newer.clone() {
+    if blame == Blame::Nothing {
+        return Ok(());
+    }
+    let newer = prepared.validated_command().newer.clone();
+    if let Some(newer) = newer.filter(|_| blame == Blame::Everything) {
         newer.refuse().await?;
     }
     blocking(move || {
@@ -236,6 +246,9 @@ async fn refuse(
         }
         if let Some(linked) = command.linked.as_ref().filter(|_| linked) {
             linked.refuse()?;
+        }
+        if blame == Blame::Preparation {
+            return Ok(());
         }
         if let Some(java) = &command.managed_launch {
             java.component().doubt()?;
@@ -255,40 +268,49 @@ fn returns(outcome: &SessionOutcome, ran: Duration) -> bool {
         && (ran < STARTS || outcome.failure_class == Some(FailureClass::ClasspathModuleConflict))
 }
 
+/// A start that somebody ends after this much silence was hanging. In more than 6,000 starts that
+/// came to their title the longest silence was 17 s, in a large pack on Windows, and once 30 s.
+/// A slow disk takes longer, so nobody but the player ends a silent game.
+const HANGS: Duration = Duration::from_secs(45);
+
 /// How the live phase ended.
 #[derive(Clone, Copy, Default)]
 struct Ending {
     stop_requested: bool,
-    startup_stalled: bool,
+    /// The player ended a start that hung, here or from outside.
+    hung: bool,
 }
 
-/// Follows a game to its end. Returns whether it failed on its own in a way
-/// that comes back.
+/// Follows a game to its end. Returns what is to blame if it failed in a way that
+/// comes back. When Axial closes, the game goes on and the next Axial takes it
+/// back.
 pub(super) async fn supervise(
     mut process: OwnedProcess,
     mut output: Output,
     entry: &Arc<SessionEntry>,
     natives: Natives,
     cancellation: &CancellationToken,
-) -> bool {
+) -> Blame {
     let mut stop = entry.stop.subscribe();
     let began = tokio::time::Instant::now();
-    let startup_deadline = began + STARTUP_OBSERVATION_TIMEOUT;
     // A game that was taken back came up before.
-    let mut startup_observed = entry.current().phase == SessionPhase::Running;
-    if startup_observed {
+    let is_back = entry.current().phase == SessionPhase::Running;
+    let mut startup_observed = is_back;
+    if is_back {
         record_recency(entry).await;
     }
     let ending = loop {
-        if *stop.borrow() || cancellation.is_cancelled() {
+        if *stop.borrow() {
             break Ending {
                 stop_requested: true,
-                ..Default::default()
+                hung: !is_back && hangs(entry, &output),
             };
+        }
+        if cancellation.is_cancelled() {
+            return Blame::Nothing;
         }
         output.read(entry).await;
         if !startup_observed {
-            let deadline_passed = tokio::time::Instant::now() >= startup_deadline;
             match entry.startup_evidence() {
                 // Without a log nobody knows better than that the game still runs.
                 Some((boot, printed))
@@ -301,12 +323,9 @@ pub(super) async fn supervise(
                     startup_observed = true;
                     record_recency(entry).await;
                 }
-                None if deadline_passed => break Ending::default(),
-                Some((false, false)) if deadline_passed => {
-                    break Ending {
-                        startup_stalled: true,
-                        ..Default::default()
-                    };
+                // The game told that it cannot draw, and its window stays open.
+                None if began.elapsed() >= STARTUP_OBSERVATION_TIMEOUT => {
+                    break Ending::default();
                 }
                 _ => {}
             }
@@ -326,11 +345,22 @@ pub(super) async fn supervise(
         tokio::select! {
             _ = stop.changed() => {}
             () = cancellation.cancelled() => {}
-            _ = process.wait() => break Ending::default(),
+            _ = process.wait() => {
+                // A game that crashes has something to say, one that is ended by force has not.
+                output.read(entry).await;
+                break Ending {
+                    hung: !is_back && hangs(entry, &output),
+                    ..Default::default()
+                };
+            }
             () = tokio::time::sleep(poll) => {}
         }
     };
     settle(process, output, entry, natives, startup_observed, ending).await
+}
+
+fn hangs(entry: &SessionEntry, output: &Output) -> bool {
+    !entry.start_is_over() && output.silence() >= HANGS
 }
 
 async fn record_recency(entry: &SessionEntry) {
@@ -359,7 +389,7 @@ async fn settle(
     natives: Natives,
     mut startup_observed: bool,
     ending: Ending,
-) -> bool {
+) -> Blame {
     let settling_since = tokio::time::Instant::now();
     let mut retry = SETTLE_RETRY_FIRST;
     loop {
@@ -391,7 +421,7 @@ async fn settle(
         .current()
         .started_at_ms
         .map_or(0, |started| now_ms().saturating_sub(started));
-    if !startup_observed && !ending.stop_requested && !ending.startup_stalled {
+    if !startup_observed && !ending.stop_requested {
         // The boot marker may have come with the last output.
         let (boot, has_output) = entry.startup_evidence().unwrap_or_default();
         startup_observed = boot
@@ -413,10 +443,18 @@ async fn settle(
                 was_running: startup_observed,
                 left_crash_report: status.is_none() && left_crash_report(entry).await,
             },
-            startup_stalled: ending.startup_stalled,
+            startup_stalled: ending.hung,
         })
         .await;
-    (!startup_observed || returns(&outcome, Duration::from_millis(ran))) && !ending.stop_requested
+    if ending.hung {
+        Blame::Preparation
+    } else if !ending.stop_requested
+        && (!startup_observed || returns(&outcome, Duration::from_millis(ran)))
+    {
+        Blame::Everything
+    } else {
+        Blame::Nothing
+    }
 }
 
 /// The only sign of a crash when the system does not tell how a game ended.

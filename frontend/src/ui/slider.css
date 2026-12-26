@@ -58,14 +58,14 @@
 }
 .cp-slider-thumb {
   position: absolute;
-  top: 50%;
-  left: 0;
+  inset: 50% 50% auto -50%;
   z-index: 3;
   width: 14px;
   height: 14px;
+  margin: 0 auto;
   border-radius: 4.4px;
   background: var(--text);
-  translate: calc(var(--at) * 100cqw - 50%) -50%;
+  translate: calc(var(--at) * 100cqw) -50%;
   transition:
     translate var(--settle),
     scale var(--t-press) var(--ease-spring);

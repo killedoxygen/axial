@@ -3,7 +3,7 @@
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 use serde::Serialize;
@@ -19,7 +19,7 @@ use crate::{
     },
     library::GenerationPin,
     media::{SkinVariant, texture_key},
-    tasks::TaskOwner,
+    tasks::{CancellationToken, SpawnError, TaskOwner},
 };
 
 use super::{
@@ -52,12 +52,8 @@ pub struct SavedSkinsResponse {
 
 #[derive(Default)]
 struct Admission {
-    closing: bool,
     active: HashSet<u64>,
     gates: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
-    resets: usize,
-    mutations: usize,
-    unsettled: HashMap<String, ProfileMediaError>,
 }
 
 /// Constructed once per isolated application profile. The root pin and task
@@ -465,9 +461,6 @@ impl ProfileMedia {
         expected_selection_revision: u64,
     ) -> Result<PendingSkinStatus, SkinError> {
         let mut admission = self.admission.lock().expect("skin admission lock poisoned");
-        if admission.closing {
-            return Err(ProfileMediaError::ShuttingDown.into());
-        }
         self.root
             .revalidate()
             .map_err(|_| ProfileMediaError::ShuttingDown)?;
@@ -476,14 +469,14 @@ impl ProfileMedia {
         // Reserve bounded execution before changing the user's previous choice.
         let handle = self
             .tasks
-            .try_observe(self.root.clone(), move |_| async move {
+            .try_observe(self.root.clone(), move |cancel| async move {
                 if let Ok(Some(pending)) = receive.await {
-                    service.run_scheduled(&pending).await;
+                    service.run_scheduled(&pending, &cancel).await;
                     service.finished_worker(&pending);
                     service.changed.send_replace(());
                 }
             })
-            .map_err(|_| ProfileMediaError::Busy)?;
+            .map_err(refused)?;
         let pending = self
             .library
             .with_skin(key, |snapshot| {
@@ -611,84 +604,15 @@ impl ProfileMedia {
         Ok(1)
     }
 
-    /// Native close flushes accepted intent without closing command admission.
-    /// Its following atomic task-owner fence detects any newly accepted work.
-    pub async fn flush_pending(self: &Arc<Self>) -> Result<usize, ProfileMediaError> {
-        let intents = self.pending.active_intents();
-        tokio::time::timeout(Duration::from_secs(60), async {
-            let mut applied = 0;
-            let mut failure = None;
-            for (account, generation) in intents {
-                if !self.pending.expedite_generation(&account, generation) {
-                    failure.get_or_insert(ProfileMediaError::Cancelled);
-                    continue;
-                }
-                match self.wait_for_generation(&account, generation).await {
-                    Ok(()) => applied += 1,
-                    Err(error) => {
-                        failure.get_or_insert(error);
-                    }
-                }
-            }
-            let admission = self.admission.lock().expect("skin admission lock poisoned");
-            if let Some(error) = failure.or_else(|| admission.unsettled.values().next().copied()) {
-                return Err(error);
-            }
-            Ok(applied)
-        })
-        .await
-        .map_err(|_| ProfileMediaError::Busy)?
-    }
-
-    /// Flush first, then let composition close its shared task owner and release
-    /// the library/service references before resetting the application root.
-    pub async fn shutdown(self: &Arc<Self>) -> Result<(), ProfileMediaError> {
-        self.admission
-            .lock()
-            .expect("skin admission lock poisoned")
-            .closing = true;
-        for account in self.pending.queued_accounts() {
-            self.pending.expedite(&account);
-        }
-        self.changed.send_replace(());
-        let mut changed = self.changed.subscribe();
-        let joined = tokio::time::timeout(Duration::from_secs(60), async {
-            loop {
-                let idle = {
-                    let admission = self.admission.lock().expect("skin admission lock poisoned");
-                    admission.active.is_empty() && admission.resets == 0 && admission.mutations == 0
-                };
-                if idle {
-                    break;
-                }
-                let _ = changed.changed().await;
-            }
-        })
-        .await
-        .map_err(|_| ProfileMediaError::Busy);
-        let mut admission = self.admission.lock().expect("skin admission lock poisoned");
-        let result = joined.and_then(|()| {
-            if !self.pending.queued_accounts().is_empty() {
-                return Err(ProfileMediaError::Unavailable);
-            }
-            if let Some(error) = admission.unsettled.values().next() {
-                return Err(*error);
-            }
-            Ok(())
-        });
-        if result.is_err() {
-            admission.closing = false;
-            for account in self.pending.queued_accounts() {
-                if let Some(pending) = self.pending.queued(&account) {
-                    if !admission.active.contains(&pending.generation) {
-                        // Failure to reserve another worker leaves the exact
-                        // intent available for an explicit flush or cancellation.
-                        let _ = self.spawn_worker(pending, &mut admission);
-                    }
-                }
+    /// Applies the skins that still wait, before the app closes.
+    pub async fn flush_pending(self: &Arc<Self>) -> Result<(), ProfileMediaError> {
+        let mut failure = None;
+        for (account, generation) in self.pending.active_intents() {
+            if let Err(error) = self.flush_generation(&account, generation).await {
+                failure.get_or_insert(error);
             }
         }
-        result
+        failure.map_or(Ok(()), Err)
     }
 
     fn spawn_worker(
@@ -698,14 +622,16 @@ impl ProfileMedia {
     ) -> Result<(), ProfileMediaError> {
         let service = self.clone();
         let generation = pending.generation;
-        let work: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> =
+        type Work = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+        let work = move |cancel: CancellationToken| -> Work {
             Box::pin(async move {
-                service.run_scheduled(&pending).await;
+                service.run_scheduled(&pending, &cancel).await;
                 service.finished_worker(&pending);
-            });
+            })
+        };
         self.tasks
-            .try_observe(self.root.clone(), move |_| work)
-            .map_err(|_| ProfileMediaError::Busy)?;
+            .try_observe(self.root.clone(), work)
+            .map_err(refused)?;
         admission.active.insert(generation);
         Ok(())
     }
@@ -713,12 +639,10 @@ impl ProfileMedia {
     fn finished_worker(self: &Arc<Self>, pending: &PendingSkin) {
         let mut admission = self.admission.lock().expect("skin admission lock poisoned");
         admission.active.remove(&pending.generation);
-        if !admission.closing {
-            if let Some(next) = self.pending.queued(&pending.account_id) {
-                if !admission.active.contains(&next.generation) {
-                    let _ = self.spawn_worker(next, &mut admission);
-                }
-            }
+        if let Some(next) = self.pending.queued(&pending.account_id)
+            && !admission.active.contains(&next.generation)
+        {
+            let _ = self.spawn_worker(next, &mut admission);
         }
         self.changed.send_replace(());
     }
@@ -728,11 +652,6 @@ impl ProfileMedia {
     /// request that was already admitted.
     pub fn account_removed(&self, account_id: &str) {
         self.pending.invalidate_account(account_id);
-        self.admission
-            .lock()
-            .expect("skin admission lock poisoned")
-            .unsettled
-            .remove(account_id);
         self.changed.send_replace(());
     }
 
@@ -752,31 +671,19 @@ impl ProfileMedia {
         Fut: std::future::Future<Output = Result<T, SkinError>> + Send + 'static,
     {
         let service = self.clone();
-        let handle = {
-            let mut admission = self.admission.lock().expect("skin admission lock poisoned");
-            if admission.closing {
-                return Err(ProfileMediaError::ShuttingDown.into());
-            }
-            self.root
-                .revalidate()
-                .map_err(|_| ProfileMediaError::ShuttingDown)?;
-            let handle = self
-                .tasks
-                .try_observe(self.root.clone(), move |_| async move {
-                    let outcome = apply(service.clone()).await;
-                    service
-                        .admission
-                        .lock()
-                        .expect("skin admission lock poisoned")
-                        .mutations -= 1;
+        self.root
+            .revalidate()
+            .map_err(|_| ProfileMediaError::ShuttingDown)?;
+        self.tasks
+            .try_observe(self.root.clone(), move |_| async move {
+                let outcome = apply(service.clone()).await;
+                // The interface saves the worn skin after every change, so a save that failed is none.
+                if outcome.is_ok() {
                     service.changed.send_replace(());
-                    outcome
-                })
-                .map_err(|_| ProfileMediaError::Busy)?;
-            admission.mutations += 1;
-            handle
-        };
-        handle
+                }
+                outcome
+            })
+            .map_err(refused)?
             .join()
             .await
             .map_err(|_| ProfileMediaError::SettlementFailed)?
@@ -792,9 +699,9 @@ impl ProfileMedia {
             .clone()
     }
 
-    async fn run_scheduled(&self, scheduled: &PendingSkin) {
+    async fn run_scheduled(&self, scheduled: &PendingSkin, cancel: &CancellationToken) {
         let mut changed = self.changed.subscribe();
-        loop {
+        while !cancel.is_cancelled() {
             let Some(due) = self
                 .pending
                 .due_generation(&scheduled.account_id, scheduled.generation)
@@ -802,7 +709,11 @@ impl ProfileMedia {
                 return;
             };
             if due > Instant::now() {
-                tokio::select! { _ = tokio::time::sleep_until(due.into()) => {}, _ = changed.changed() => {} }
+                tokio::select! {
+                    _ = tokio::time::sleep_until(due.into()) => {}
+                    _ = changed.changed() => {}
+                    () = cancel.cancelled() => {}
+                }
                 continue;
             }
             let gate = self.gate(&scheduled.account_id);
@@ -818,14 +729,6 @@ impl ProfileMedia {
             let outcome = self.apply(&pending).await;
             self.pending.finish(&pending, outcome);
             self.changed.send_replace(());
-            if self
-                .admission
-                .lock()
-                .expect("skin admission lock poisoned")
-                .closing
-            {
-                return;
-            }
             // Only known pre-effect failures are put back in the queue. An
             // ambiguous or partial provider write is never automatically retried.
         }
@@ -875,14 +778,6 @@ impl ProfileMedia {
             .await
             .map_err(auth_error)?
             .map_err(|_| ProfileMediaError::SavedSkinMissing)??;
-        self.admission
-            .lock()
-            .expect("skin admission lock poisoned")
-            .unsettled
-            .insert(
-                capture.account_id().to_owned(),
-                ProfileMediaError::UncertainChange,
-            );
         let uploaded = match self
             .provider
             .upload(token, skin.record.variant, png, &profile.id)
@@ -1008,11 +903,6 @@ impl ProfileMedia {
             .await
             .map_err(auth_error)?
             .map_err(|_| ProfileMediaError::SettlementFailed)?;
-        self.admission
-            .lock()
-            .expect("skin admission lock poisoned")
-            .unsettled
-            .remove(current.account_id());
         if pending.is_some_and(|pending| !self.pending.is_current(pending)) {
             return Err(ProfileMediaError::Cancelled);
         }
@@ -1042,12 +932,6 @@ impl ProfileMedia {
                     .map_err(auth_error)?
                     .map_err(|_| ProfileMediaError::SettlementFailed)?;
             }
-        } else {
-            self.admission
-                .lock()
-                .expect("skin admission lock poisoned")
-                .unsettled
-                .remove(capture.account_id());
         }
         Err(error)
     }
@@ -1060,27 +944,16 @@ impl ProfileMedia {
     ) -> Result<(), ProfileMediaError> {
         let service = self.clone();
         let handle = {
-            let mut admission = self.admission.lock().expect("skin admission lock poisoned");
-            if admission.closing {
-                return Err(ProfileMediaError::ShuttingDown);
-            }
             let (send, receive) = oneshot::channel::<CapturedAccount>();
             let handle = self
                 .tasks
                 .try_observe(self.root.clone(), move |_| async move {
                     let capture = receive.await.map_err(|_| ProfileMediaError::Cancelled)?;
                     let outcome = service.reset_account(&capture, skin).await;
-                    {
-                        let mut admission = service
-                            .admission
-                            .lock()
-                            .expect("skin admission lock poisoned");
-                        admission.resets -= 1;
-                    }
                     service.changed.send_replace(());
                     outcome
                 })
-                .map_err(|_| ProfileMediaError::Busy)?;
+                .map_err(refused)?;
             let capture = self
                 .accounts
                 .with_selected_account(
@@ -1093,7 +966,6 @@ impl ProfileMedia {
                     },
                 )
                 .map_err(account_error)??;
-            admission.resets += 1;
             let _ = send.send(capture);
             self.changed.send_replace(());
             handle
@@ -1128,15 +1000,6 @@ impl ProfileMedia {
             .with_account_capture(&capture, || Ok(()))
             .await
             .map_err(auth_error)?;
-        service
-            .admission
-            .lock()
-            .expect("skin admission lock poisoned")
-            .unsettled
-            .insert(
-                capture.account_id().to_owned(),
-                ProfileMediaError::UncertainChange,
-            );
         let changed = if skin {
             service.provider.reset_skin(token, &profile.id).await
         } else {
@@ -1184,6 +1047,13 @@ fn account_error(error: AccountError) -> ProfileMediaError {
     }
 }
 
+fn refused(error: SpawnError) -> ProfileMediaError {
+    match error {
+        SpawnError::AtCapacity => ProfileMediaError::Busy,
+        SpawnError::Closed => ProfileMediaError::ShuttingDown,
+    }
+}
+
 fn auth_error(error: AuthError) -> ProfileMediaError {
     match error {
         AuthError::Account(error) => account_error(error),
@@ -1199,6 +1069,7 @@ fn auth_error(error: AuthError) -> ProfileMediaError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     fn selected_texture(service: &ProfileMedia) -> Option<String> {
         let capture = service.selected().unwrap();
@@ -1216,13 +1087,19 @@ mod tests {
             microsoft::{MinecraftCape, MinecraftSkin},
             model::{MicrosoftIdentity, microsoft_account_id},
         },
-        library::{LibraryLifecycle, LibraryOpenOutcome},
+        library::LibraryLifecycle,
         storage::MetadataStore,
     };
 
     const PROFILE_ID: &str = "12345678123442348234123456789abc";
     const FIRST_URL: &str = "https://textures.minecraft.net/texture/1111111111111111111111111111111111111111111111111111111111111111";
     const SECOND_URL: &str = "https://textures.minecraft.net/texture/2222222222222222222222222222222222222222222222222222222222222222";
+
+    async fn close(service: &Arc<ProfileMedia>) {
+        let _ = service.flush_pending().await;
+        let patience = Duration::from_secs(5);
+        service.tasks.shutdown(patience).await.unwrap();
+    }
 
     fn queue(service: &Arc<ProfileMedia>, key: &str) {
         let capture = service.selected().unwrap();
@@ -1284,10 +1161,7 @@ mod tests {
     ) {
         assert!(crate::accounts::microsoft::validate_profile(&initial).is_ok());
         let directory = tempfile::tempdir().unwrap();
-        let roots = match LibraryLifecycle::open(&directory.path().canonicalize().unwrap()) {
-            LibraryOpenOutcome::Ready(roots) => roots,
-            _ => panic!("isolated root"),
-        };
+        let roots = LibraryLifecycle::open(&directory.path().canonicalize().unwrap()).unwrap();
         let root = roots.admit().unwrap();
         let metadata = Arc::new(MetadataStore::in_memory().unwrap());
         let accounts = Arc::new(AccountDirectory::new(metadata.clone()).unwrap());
@@ -1322,7 +1196,7 @@ mod tests {
                 },
             )
             .unwrap();
-        let tasks = TaskOwner::new(32).unwrap();
+        let tasks = TaskOwner::new(32);
         let auth = Arc::new(AuthService::new(
             accounts.clone(),
             credentials.clone(),
@@ -1502,7 +1376,7 @@ mod tests {
                 .list_for_account(other.account_id())
                 .unwrap(),
         ];
-        service.shutdown().await.unwrap();
+        close(&service).await;
         assert_eq!(
             after, before,
             "stale profile save must preserve exact saved metadata and revisions"
@@ -1523,6 +1397,33 @@ mod tests {
     #[tokio::test]
     async fn stale_profile_save_cannot_publish_after_reselection() {
         assert_stale_profile_save_preserves_publication(true).await;
+    }
+
+    #[tokio::test]
+    async fn a_saved_skin_keeps_its_name_when_it_is_worn() {
+        let (_directory, service, capture, first, _) =
+            fixture("http://127.0.0.1:9", profile(Some(FIRST_URL), false)).await;
+        let before = service.library.get(&first).unwrap().unwrap().record;
+        let (account, revision) = (capture.account_id(), capture.selection_revision());
+        let saved = service
+            .save_profile(None, None, true, account, revision)
+            .await
+            .unwrap();
+        assert!(saved.applied_at.is_some());
+        assert_eq!((saved.name, saved.source), (before.name, before.source));
+        close(&service).await;
+    }
+
+    #[tokio::test]
+    async fn a_save_that_failed_is_no_change() {
+        let (_directory, service, capture, ..) =
+            fixture("http://127.0.0.1:9", profile(None, false)).await;
+        let changes = service.changes();
+        let (account, revision) = (capture.account_id(), capture.selection_revision());
+        let saved = service.save_profile(None, None, true, account, revision);
+        assert!(saved.await.is_err());
+        assert!(!changes.has_changed().unwrap());
+        close(&service).await;
     }
 
     #[tokio::test]
@@ -1560,7 +1461,7 @@ mod tests {
                 .filter(|skin| skin.texture_key != first)
                 .all(|skin| skin.applied_at.is_none())
         );
-        service.shutdown().await.unwrap();
+        close(&service).await;
     }
 
     #[tokio::test]
@@ -1596,7 +1497,7 @@ mod tests {
             SavedSkinDeleteResult::Deleted(record) if record.texture_key == first
         ));
         assert_eq!(service.list().unwrap().skins.len(), 1);
-        service.shutdown().await.unwrap();
+        close(&service).await;
     }
 
     fn change_ownership(
@@ -1650,7 +1551,7 @@ mod tests {
         refresh_account(&service, &capture, renewed.revision(), true);
         service.flush_account(capture.account_id()).await.unwrap();
         assert_eq!(selected_texture(&service).as_deref(), Some(FIRST_URL));
-        service.shutdown().await.unwrap();
+        close(&service).await;
         server.await.unwrap();
     }
 
@@ -1712,11 +1613,11 @@ mod tests {
                 .unwrap()
                 .owns_minecraft_java()
         );
-        service.shutdown().await.unwrap();
+        close(&service).await;
     }
 
     #[tokio::test]
-    async fn ownership_loss_during_upload_preserves_the_unsettled_effect() {
+    async fn an_upload_does_not_outlast_the_loss_of_ownership() {
         let (resume, paused) = oneshot::channel();
         let mut upload = Reply::json(profile(Some(FIRST_URL), true));
         upload.resume = Some(paused);
@@ -1732,10 +1633,6 @@ mod tests {
         let unowned = change_ownership(&service, &capture, false);
         resume.send(()).unwrap();
         assert_eq!(waiter.await.unwrap(), Err(ProfileMediaError::StaleIdentity));
-        assert_eq!(
-            service.shutdown().await,
-            Err(ProfileMediaError::UncertainChange)
-        );
         assert!(
             !service
                 .accounts
@@ -1759,7 +1656,7 @@ mod tests {
         let (_directory, service, capture, first, second) =
             fixture(&base, profile(None, false)).await;
         queue(&service, &first);
-        assert_eq!(service.flush_pending().await.unwrap(), 1);
+        service.flush_pending().await.unwrap();
         let records = service
             .library
             .list_for_account(capture.account_id())
@@ -1782,7 +1679,7 @@ mod tests {
         );
         assert_eq!(service.list().unwrap().skins, records);
         assert_eq!(selected_texture(&service).as_deref(), Some(FIRST_URL));
-        service.shutdown().await.unwrap();
+        close(&service).await;
         server.await.unwrap();
         assert!(requests.recv().await.unwrap().starts_with("GET /profile "));
         assert!(requests.recv().await.unwrap().starts_with("POST /skins "));
@@ -1822,9 +1719,7 @@ mod tests {
             service.pending.status(capture.account_id()).unwrap().phase,
             crate::skins::pending::PendingSkinPhase::Failed
         );
-        // The failed operation stays visible, but its fetched remote profile
-        // has settled locally, so it does not strand application shutdown.
-        service.shutdown().await.unwrap();
+        close(&service).await;
         server.await.unwrap();
         let mut sent = Vec::new();
         while let Ok(request) = requests.try_recv() {
@@ -1878,7 +1773,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failed_shutdown_reopens_commands_and_explicit_retry_settles_the_exact_intent() {
+    async fn an_uncertain_change_can_be_applied_again() {
         let (base, _, server) = server(vec![
             Reply::json(profile(None, false)),
             Reply {
@@ -1902,19 +1797,10 @@ mod tests {
             service.flush_account(capture.account_id()).await,
             Err(ProfileMediaError::UncertainChange)
         );
-        assert_eq!(
-            service.shutdown().await,
-            Err(ProfileMediaError::UncertainChange)
-        );
-        assert_eq!(
-            service.flush_pending().await,
-            Err(ProfileMediaError::UncertainChange)
-        );
-        // Admission is reopened on refusal, and a new explicit apply can first
-        // read the actual provider state and finish settlement.
+        // The next explicit apply first reads what the provider really has.
         queue(&service, &first);
         service.flush_account(capture.account_id()).await.unwrap();
-        service.shutdown().await.unwrap();
+        close(&service).await;
         assert!(matches!(
             service.delete_saved(&first).await,
             Err(SkinError::Profile(ProfileMediaError::ShuttingDown))
@@ -1967,7 +1853,7 @@ mod tests {
                 .await
                 .is_ok()
         );
-        service.shutdown().await.unwrap();
+        close(&service).await;
         assert!(matches!(
             service
                 .save_upload(
@@ -1988,7 +1874,9 @@ mod tests {
         let (base, _requests, server) = server(Vec::new()).await;
         let (_directory, service, _, first, _) = fixture(&base, profile(None, false)).await;
         queue(&service, &first);
-        service.tasks.try_close_idle().unwrap();
+        service.tasks.try_close().unwrap();
+        let patience = Duration::from_secs(1);
+        service.tasks.shutdown(patience).await.unwrap();
         server.await.unwrap();
     }
 
@@ -2037,7 +1925,7 @@ mod tests {
                 .is_some()
         );
         assert_eq!(selected_texture(&service).as_deref(), Some(SECOND_URL));
-        service.shutdown().await.unwrap();
+        close(&service).await;
         server.await.unwrap();
     }
 

@@ -135,7 +135,7 @@ pub fn open(
         }
         Failure::Unfit | Failure::Storage(StorageError::InvalidMigration(_)) => format!(
             "This profile was made by another version of Axial and cannot be opened.\n\nTo start fresh, close Axial, move this folder somewhere else and open Axial again:\n{}",
-            profile.root().display(),
+            shown(profile.root()),
         ),
         Failure::Storage(error) => error.trouble().to_string(),
         Failure::Other(message) => message,
@@ -302,6 +302,15 @@ fn salvage(damaged: &Path, tx: &Transaction<'_>) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// As the player knows it. Windows has a mark for complete paths that no other program shows.
+fn shown(path: &Path) -> String {
+    let path = path.display().to_string();
+    match path.strip_prefix(r"\\?\UNC\") {
+        Some(share) => format!(r"\\{share}"),
+        None => path.strip_prefix(r"\\?\").unwrap_or(&path).to_owned(),
+    }
+}
+
 fn report(salvaged: bool, adopted: &Adopted) -> Vec<String> {
     let mut warnings = Vec::new();
     if salvaged {
@@ -323,7 +332,8 @@ fn report(salvaged: bool, adopted: &Adopted) -> Vec<String> {
     }
     for folder in &adopted.unknown {
         warnings.push(format!(
-            "Axial lost the record of an instance and can't tell its game version. Its files are still in {folder}."
+            "Axial lost the record of an instance and can't tell its game version. Its files are still in {}.",
+            shown(folder)
         ));
     }
     warnings
@@ -334,7 +344,7 @@ mod tests {
     use super::*;
     use crate::{
         instances::model::{Instance, InstanceId},
-        library::{LibraryId, LibraryOpenOutcome},
+        library::LibraryId,
         settings::ConfigPatch,
     };
     use std::fs;
@@ -346,13 +356,9 @@ mod tests {
     fn opened<T>(root: &Path, use_records: impl FnOnce(Result<Records, String>) -> T) -> T {
         let profile = Profile::admit(root).unwrap();
         let id = LibraryId::parse(&profile.id().to_string()).unwrap();
-        let LibraryOpenOutcome::Ready(library) = LibraryLifecycle::open_with_id(root, id) else {
-            panic!("the test profile is in use");
-        };
+        let library = LibraryLifecycle::open_with_id(root, id).unwrap();
         profile.bind(&library).unwrap();
-        let result = use_records(open(&profile, &library, false));
-        library.try_preserve().unwrap();
-        result
+        use_records(open(&profile, &library, false))
     }
 
     fn instances(records: &Records) -> Vec<Instance> {

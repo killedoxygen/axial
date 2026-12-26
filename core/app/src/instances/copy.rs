@@ -10,7 +10,7 @@ use crate::{
     files::{PortableName, ScopedDirectory, StageCreateOutcome, StagedFile},
     tasks::CancellationToken,
 };
-use axial_fs::{EntryKind, FileTrouble, SyncMode};
+use axial_fs::{EntryKind, FileTrouble, LeafName, SourceFile, SyncMode};
 use axial_minecraft::{download::has_install_space, portable_path::PortablePathKey};
 use std::{
     collections::HashSet,
@@ -67,7 +67,8 @@ pub(crate) struct Room {
 /// cannot hold: refusing one stops the copy. Paths start at the copied folder.
 pub(crate) trait LeaveOut {
     fn skip(&mut self, path: &str, kind: EntryKind) -> bool;
-    fn link(&mut self, path: &str) -> InstanceResult<()>;
+    /// The file to copy in place of a link, if one comes along.
+    fn link(&mut self, path: &str) -> InstanceResult<Option<SourceFile>>;
     fn unusable_name(&mut self, path: &str) -> InstanceResult<()>;
     /// The copy fails because of this file.
     fn unreadable(&mut self, _path: &str) {}
@@ -190,14 +191,18 @@ impl<'a> Copier<'a> {
                     self.walk(&child, target.as_ref(), &path, depth + 1)?;
                 }
                 EntryKind::File => {
-                    self.found_file(source, entry, destination, &name).map_err(
-                        |error| match error {
-                            InstanceError::Files(trouble) => self.unreadable(&path, trouble),
-                            error => error,
-                        },
-                    )?;
+                    let leaf =
+                        LeafName::new(entry.name()).map_err(|_| InstanceError::InvalidInput)?;
+                    let file = source
+                        .open_source(&leaf)
+                        .map_err(|error| self.unreadable(&path, error.into()))?;
+                    self.found_file(&file, destination, &name, &path)?;
                 }
-                _ => self.leave_out.link(&path)?,
+                _ => {
+                    if let Some(file) = self.leave_out.link(&path)? {
+                        self.found_file(&file, destination, &name, &path)?;
+                    }
+                }
             }
         }
         source
@@ -212,17 +217,22 @@ impl<'a> Copier<'a> {
 
     fn found_file(
         &mut self,
-        source: &axial_fs::Directory,
-        entry: &axial_fs::DirectoryEntry,
+        file: &SourceFile,
         destination: Option<&ScopedDirectory>,
         name: &PortableName,
+        path: &str,
     ) -> InstanceResult<()> {
-        let leaf =
-            axial_fs::LeafName::new(entry.name()).map_err(|_| InstanceError::InvalidInput)?;
-        let file = source.open_source(&leaf)?;
-        if let Some(destination) = destination {
-            return self.write(&file, destination, name);
-        }
+        let taken = match destination {
+            Some(destination) => self.write(file, destination, name),
+            None => self.count(file),
+        };
+        taken.map_err(|error| match error {
+            InstanceError::Files(trouble) => self.unreadable(path, trouble),
+            error => error,
+        })
+    }
+
+    fn count(&mut self, file: &SourceFile) -> InstanceResult<()> {
         let size = file.revision()?.size();
         self.bytes = self
             .bytes
@@ -234,7 +244,7 @@ impl<'a> Copier<'a> {
 
     pub(crate) fn write(
         &mut self,
-        file: &axial_fs::SourceFile,
+        file: &SourceFile,
         destination: &ScopedDirectory,
         name: &PortableName,
     ) -> InstanceResult<()> {
@@ -275,7 +285,7 @@ impl<'a> Copier<'a> {
     fn read_into(
         &self,
         stage: &mut StagedFile,
-        file: &axial_fs::SourceFile,
+        file: &SourceFile,
         limit: u64,
     ) -> std::io::Result<()> {
         if let Some(room) = self.room {

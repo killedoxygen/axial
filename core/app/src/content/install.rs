@@ -6,14 +6,14 @@
 use super::{
     catalog::{ContentError, ContentResult, ContentService},
     change::{self, Change, Receipt, Report, Source, Work},
-    model::{CanonicalId, ContentDependency, ContentKind, FileRef, ProviderId},
+    model::{CanonicalId, ContentDependency, ContentKind, FileRef, ProviderId, VersionIdentity},
     packs::{LocalPacks, PackPlan, ResolvedPack, validate_download_url},
     provenance::{
         ContentManifest, LiveManagedContent, MANIFEST_FILE, MAX_MANIFEST_BYTES,
         ManagedContentFileName, ManifestEntry, PackInstallation, PackInstalledFile,
     },
-    recognise::{LocalFile, recognise},
-    resolve::{ContentPlanState, ExistingFile, ResolutionSelection, TargetedPlan},
+    recognise::{LocalFile, identities, recognise},
+    resolve::{ContentPlanState, ExistingFile, Refused, ResolutionSelection, TargetedPlan},
 };
 use crate::{
     files::{PortableName, ScopedDirectory, ScopedPath},
@@ -183,8 +183,8 @@ pub enum MutationError {
     Required,
     #[error("{0} is already in this instance.")]
     Duplicate(String),
-    #[error("This would stop the game from loading. {}", .0.join(" "))]
-    Incompatible(Vec<String>),
+    #[error("This would stop the game from loading. {}", reasons(.0))]
+    Incompatible(Vec<Refused>),
     #[error("This isn't in the instance anymore.")]
     NotFound,
     #[error("Axial installed this. Remove it from the instance's content instead.")]
@@ -205,6 +205,14 @@ pub enum MutationError {
     Content(#[from] ContentError),
     #[error(transparent)]
     Pack(#[from] super::packs::PackError),
+}
+
+pub(crate) fn reasons(refused: &[Refused]) -> String {
+    let reasons: Vec<_> = refused
+        .iter()
+        .map(|refused| refused.reason.as_str())
+        .collect();
+    reasons.join(" ")
 }
 
 impl From<rusqlite::Error> for MutationError {
@@ -276,7 +284,14 @@ impl Proof {
 pub(super) struct JarScreen {
     target: super::requirements::Target,
     installed: super::requirements::Inventory,
-    titles: HashMap<String, String>,
+    arriving: HashMap<String, Arriving>,
+}
+
+/// A new mod, and the version that stays if it cannot come.
+struct Arriving {
+    canonical_id: CanonicalId,
+    title: String,
+    replaces: Option<Vec<u8>>,
 }
 
 impl JarScreen {
@@ -284,28 +299,41 @@ impl JarScreen {
         use super::requirements::{Inventory, Jar, Target};
         let target =
             Target::of(&instance.record().instance.version_id).filter(Target::is_checked)?;
+        let game = instance.game_directory();
+        let before = ContentManifest::decode_managed(receipt.before_manifest.as_deref()).ok()?;
         let after = ContentManifest::decode_managed(Some(receipt.after_manifest())).ok()?;
-        let titles: HashMap<String, String> = receipt
+        let arriving: HashMap<String, Arriving> = receipt
             .changes
             .iter()
             .filter(|change| change.after.is_some())
             .filter(|change| matches!(change.source, Some(Source::Download(_))))
             .filter(|change| change.path.starts_with("mods/") && change.path.ends_with(".jar"))
-            .map(|change| {
-                let title = after
+            .filter_map(|change| {
+                let entry = after
                     .entries()
                     .iter()
-                    .find(|entry| entry_path(entry).is_ok_and(|path| path == change.path))
-                    .and_then(ManifestEntry::title)
-                    .unwrap_or(&change.path["mods/".len()..]);
-                (change.path.clone(), title.to_string())
+                    .find(|entry| entry_path(entry).is_ok_and(|path| path == change.path))?;
+                let old = before
+                    .find(entry.canonical_id())
+                    .and_then(|old| entry_path(old).ok());
+                let arriving = Arriving {
+                    canonical_id: entry.canonical_id().clone(),
+                    title: entry
+                        .title()
+                        .unwrap_or(&change.path["mods/".len()..])
+                        .into(),
+                    replaces: old
+                        .filter(|path| path.ends_with(".jar"))
+                        .and_then(|path| read_path(game, &path).ok()?),
+                };
+                Some((change.path.clone(), arriving))
             })
             .collect();
-        if titles.is_empty() {
+        if arriving.is_empty() {
             return None;
         }
         let mut installed = Inventory::new();
-        match crate::resources::mods::list_mods(instance.game_directory()) {
+        match crate::resources::mods::list_mods(game) {
             Ok(mods) => {
                 for name in mods.iter().map(|info| format!("mods/{}", info.name)) {
                     if !name.ends_with(".jar")
@@ -313,7 +341,7 @@ impl JarScreen {
                     {
                         continue;
                     }
-                    match read_path(instance.game_directory(), &name) {
+                    match read_path(game, &name) {
                         Ok(Some(bytes)) => installed.add(Jar::read(&target, &bytes)),
                         _ => installed.mark_incomplete(),
                     }
@@ -324,27 +352,53 @@ impl JarScreen {
         Some(Self {
             target,
             installed,
-            titles,
+            arriving,
         })
     }
 
-    /// `folder` holds the new files under the numbers of their changes.
-    pub(super) fn refusals(&self, receipt: &Receipt, folder: &Path) -> Vec<String> {
-        use super::requirements::Jar;
-        let candidates: Vec<_> = receipt
-            .changes
-            .iter()
-            .enumerate()
-            .filter_map(|(index, change)| {
-                let title = self.titles.get(&change.path)?;
-                let bytes = std::fs::read(folder.join(index.to_string())).ok()?;
-                match Jar::read(&self.target, &bytes) {
-                    Jar::Mod(declared) => Some((title.clone(), declared)),
-                    Jar::NotAMod | Jar::Unreadable => None,
+    /// Everything that has to stay out so that the rest loads. `folder` holds
+    /// the new files under the numbers of their changes.
+    pub(super) fn refused(&self, receipt: &Receipt, folder: &Path) -> Vec<Refused> {
+        use super::requirements::{Jar, refusals};
+        let mut coming = Vec::new();
+        let mut candidates = Vec::new();
+        for (index, change) in receipt.changes.iter().enumerate() {
+            if let Some(arriving) = self.arriving.get(&change.path)
+                && let Ok(bytes) = std::fs::read(folder.join(index.to_string()))
+                && let Jar::Mod(declared) = Jar::read(&self.target, &bytes)
+            {
+                coming.push(arriving);
+                candidates.push((arriving.title.clone(), declared));
+            }
+        }
+        let mut installed = self.installed.clone();
+        let mut refused = Vec::new();
+        // What stays in place of a refused mod can contradict others in turn.
+        loop {
+            let found = refusals(&self.target, &candidates, &installed);
+            let mut out: Vec<usize> = Vec::new();
+            for refusal in found {
+                let content = refusal.candidates.iter();
+                refused.push(Refused {
+                    reason: refusal.reason,
+                    content: content
+                        .map(|index| coming[*index].canonical_id.clone())
+                        .collect(),
+                });
+                out.extend(refusal.candidates);
+            }
+            if out.is_empty() {
+                return refused;
+            }
+            out.sort_unstable();
+            out.dedup();
+            for index in out.into_iter().rev() {
+                candidates.remove(index);
+                if let Some(old) = &coming.remove(index).replaces {
+                    installed.add(Jar::read(&self.target, old));
                 }
-            })
-            .collect();
-        super::requirements::refusals(&self.target, &candidates, &self.installed)
+            }
+        }
     }
 }
 
@@ -558,7 +612,14 @@ impl ContentMutations {
         }
         let files = plan.files().iter();
         let files: Vec<_> = files.map(|file| file.authenticated_file(cancel)).collect();
-        let files: Vec<_> = stream::iter(files).buffered(4).try_collect().await?;
+        let mut files: Vec<_> = stream::iter(files).buffered(4).try_collect().await?;
+        let hashes = files.iter().filter_map(|file| file.sha512.as_deref());
+        let identities = identities(service, hashes, cancel).await?;
+        // Some packs name a wrong size, so what the provider says counts more.
+        for file in &mut files {
+            let published = file.sha512.as_ref().and_then(|hash| identities.get(hash));
+            file.size = published.and_then(|published| published.size).or(file.size);
+        }
         let mut changes = Vec::new();
         for (member, file) in plan.files().iter().zip(&files) {
             changes.push(Change {
@@ -607,7 +668,8 @@ impl ContentMutations {
         let mut after = before.clone();
         after.try_upsert(entry)?;
         let members =
-            identify_pack_members(service, &plan, &changes, &canonical_id, cancel).await?;
+            identify_pack_members(service, &plan, &changes, &identities, &canonical_id, cancel)
+                .await?;
         after.try_upsert_batch(members)?;
         let mut relies_on = Vec::new();
         for (path, proof) in pack_stale_paths(&before, &after, &canonical_id)? {
@@ -735,7 +797,8 @@ impl ContentMutations {
         self.prepare_files(instance, before, raw, after, files, &[])
     }
 
-    pub fn has_unsettled_effects(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn has_unsettled_effects(&self) -> bool {
         self.directories
             .registry()
             .storage()
@@ -849,17 +912,76 @@ impl ContentMutations {
         instance: &RegisteredInstance,
         selections: &[ResolutionSelection],
     ) -> Result<TargetedPlan, MutationError> {
+        self.plan_beside(service, instance, selections, &HashSet::new())
+            .await
+    }
+
+    /// `staying` is installed and keeps its version.
+    async fn plan_beside(
+        &self,
+        service: &ContentService,
+        instance: &RegisteredInstance,
+        selections: &[ResolutionSelection],
+        staying: &HashSet<CanonicalId>,
+    ) -> Result<TargetedPlan, MutationError> {
         instance
             .validate_current()
             .map_err(|_| MutationError::Changed)?;
         let (manifest, live, _) = observe(instance.game_directory())?;
         let state = ContentPlanState::from_instance(instance.record(), &manifest, &live)
             .map_err(|_| MutationError::Changed)?;
-        let mut plan = TargetedPlan::resolve(service, state, selections, &manifest, &live)
+        let mut plan = TargetedPlan::resolve(service, state, selections, staying, &manifest, &live)
             .await
             .map_err(|_| MutationError::Unavailable)?;
         plan.set_existing_files(existing_files(instance.game_directory(), &manifest, &plan)?);
         Ok(plan)
+    }
+
+    /// Installs what was chosen. An update that contradicts the rest doesn't
+    /// stop it: that content keeps its version, and the player is told why.
+    pub(crate) async fn install_chosen(
+        &self,
+        service: &ContentService,
+        instance: &RegisteredInstance,
+        mut selections: Vec<ResolutionSelection>,
+        allow_incompatible: bool,
+        replace: &[String],
+    ) -> Result<Option<String>, MutationError> {
+        let (manifest, live, _) = observe(instance.game_directory())?;
+        let installed = |id: &CanonicalId| manifest.find(id).filter(|entry| live.contains(entry));
+        let id = |selection: &ResolutionSelection| CanonicalId(selection.canonical_id.clone());
+        let mut staying = HashSet::new();
+        let mut refused = Vec::new();
+        loop {
+            let plan = self
+                .plan_beside(service, instance, &selections, &staying)
+                .await?;
+            let checks_mods = plan.state().target().checks_mods();
+            let resolution = plan.resolution().clone();
+            let mut found = resolution.refused(allow_incompatible);
+            if found.is_empty() {
+                let replace = replace.to_vec();
+                let task =
+                    self.install_admitted(instance.clone(), plan, allow_incompatible, replace)?;
+                match task.join().await.map_err(|_| MutationError::Pending)? {
+                    Err(MutationError::Incompatible(refused)) => found = refused,
+                    result => return result.map(|_| waiting(&manifest, &staying, &refused)),
+                }
+            }
+            let is_missed = |id: &CanonicalId| !checks_mods || installed(id).is_none();
+            let out = resolution.left_out(&found, is_missed);
+            refused.extend(found);
+            // Only an update can wait, because something is there in its place.
+            let is_new =
+                |selection| out.contains(&id(selection)) && installed(&id(selection)).is_none();
+            let stops = selections.iter().any(is_new);
+            let known = staying.len();
+            staying.extend(out.into_iter().filter(|id| installed(id).is_some()));
+            selections.retain(|selection| !staying.contains(&id(selection)));
+            if stops || staying.len() == known || selections.is_empty() {
+                return Err(MutationError::Incompatible(refused));
+            }
+        }
     }
 
     pub fn install(
@@ -1491,12 +1613,28 @@ fn entries(files: &[PlannedFile]) -> ContentResult<Vec<ManifestEntry>> {
     files.iter().map(PlannedFile::entry).collect()
 }
 
+/// What the player reads about content that keeps its version for now.
+fn waiting(
+    manifest: &ContentManifest,
+    staying: &HashSet<CanonicalId>,
+    refused: &[Refused],
+) -> Option<String> {
+    let entries = manifest.entries().iter();
+    let mut names: Vec<_> = entries
+        .filter(|entry| staying.contains(entry.canonical_id()))
+        .map(|entry| entry.title().unwrap_or(entry.project_id()))
+        .collect();
+    names.sort_unstable();
+    let names = names.join(", ");
+    (!names.is_empty()).then(|| format!("Not updated: {names}. {}", reasons(refused)))
+}
+
 /// The content that stays in the instance and cannot be used together with `files`.
 fn obstacles(
     manifest: &ContentManifest,
     live: &LiveManagedContent,
     files: &[PlannedFile],
-) -> Vec<String> {
+) -> Vec<Refused> {
     use super::resolve::incompatible_dependency_matches as excludes;
     let staying = manifest.entries().iter().filter(|entry| {
         live.contains(entry)
@@ -1516,11 +1654,14 @@ fn obstacles(
                     .iter()
                     .any(|dependency| excludes(dependency, &file.project_id, &file.version_id));
             if excluded {
-                obstacles.push(format!(
-                    "{} can't be used with {}, which is in this instance.",
-                    file.title.as_deref().unwrap_or(&file.file.filename),
-                    entry.title().unwrap_or(entry.project_id()),
-                ));
+                obstacles.push(Refused {
+                    reason: format!(
+                        "{} can't be used with {}, which is in this instance.",
+                        file.title.as_deref().unwrap_or(&file.file.filename),
+                        entry.title().unwrap_or(entry.project_id()),
+                    ),
+                    content: vec![file.canonical_id.clone()],
+                });
             }
         }
     }
@@ -1532,6 +1673,7 @@ async fn identify_pack_members(
     service: &ContentService,
     plan: &PackPlan,
     changes: &[Change],
+    identities: &HashMap<String, VersionIdentity>,
     pack_id: &CanonicalId,
     cancel: &CancellationToken,
 ) -> Result<Vec<ManifestEntry>, MutationError> {
@@ -1547,7 +1689,7 @@ async fn identify_pack_members(
                 proof: change.after.clone()?,
             })
         });
-    let known = recognise(service, files.collect(), cancel).await?;
+    let known = recognise(service, files.collect(), identities, cancel).await?;
     let members = known.entries().iter();
     Ok(members
         .filter(|entry| entry.canonical_id() != pack_id)
@@ -1775,13 +1917,28 @@ pub(crate) mod tests {
             create::{CreateInstanceRequest, CreateTarget, InstanceService},
             directory::Registry,
         },
-        library::{LibraryLifecycle, LibraryOpenOutcome},
+        library::LibraryLifecycle,
         tasks::Exclusions,
     };
     use std::io::Write;
 
     fn catalog(_: &ContentMutations) -> ContentService {
         ContentService::default()
+    }
+
+    async fn pack_members(
+        service: &ContentService,
+        plan: &PackPlan,
+        receipt: &Receipt,
+        pack: &ResolvedPack,
+    ) -> Vec<ManifestEntry> {
+        let cancel = CancellationToken::new();
+        let files = plan.files().iter();
+        let hashes = files.filter_map(|file| file.sha512.as_deref());
+        let known = identities(service, hashes, &cancel).await.unwrap();
+        let (changes, id) = (&receipt.changes, &pack.canonical_id);
+        let members = identify_pack_members(service, plan, changes, &known, id, &cancel);
+        members.await.unwrap()
     }
 
     async fn identity_provider(hash: &str) -> (ContentService, tokio::task::JoinHandle<()>) {
@@ -1919,15 +2076,12 @@ pub(crate) mod tests {
         root: &std::path::Path,
         library_id: crate::library::LibraryId,
     ) -> ContentMutations {
-        let library = match LibraryLifecycle::open_with_id(root, library_id) {
-            LibraryOpenOutcome::Ready(library) => library,
-            other => panic!("content crash fixture root: {other:?}"),
-        };
+        let library = LibraryLifecycle::open_with_id(root, library_id).unwrap();
         let storage = Arc::new(MetadataStore::open(root.join("metadata.sqlite")).unwrap());
         storage.migrate(crate::storage::SCHEMA).unwrap();
         let directories =
             InstanceDirectories::new(Registry::new(storage.clone()), library, Exclusions::new());
-        ContentMutations::new(directories, TaskOwner::new(8).unwrap())
+        ContentMutations::new(directories, TaskOwner::new(8))
     }
 
     async fn fixture() -> (tempfile::TempDir, ContentMutations, InstanceId) {
@@ -2477,6 +2631,135 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn an_update_that_contradicts_the_others_stays_and_the_rest_is_installed() {
+        use crate::testing::{Reply, Server};
+        let (root, owner, id) = fixture_for(
+            CreateTarget::loader_for_tests(
+                axial_minecraft::LoaderComponentId::Fabric,
+                "1.21.4",
+                "0.19.3",
+            )
+            .unwrap(),
+        )
+        .await;
+        let game = root.path().join("instances").join(id.as_str());
+        let jar = |project: &str, version: &str, depends: serde_json::Value| {
+            let mut writer = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+            writer
+                .start_file("fabric.mod.json", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            let metadata = serde_json::json!({"schemaVersion":1, "id":project, "name":project,
+                "version":version, "depends":depends});
+            writer.write_all(metadata.to_string().as_bytes()).unwrap();
+            writer.finish().unwrap().into_inner()
+        };
+        // The new "pinned" doesn't know the newest engine yet.
+        let any = serde_json::json!({});
+        let mods = [
+            (
+                "engine",
+                jar("engine", "1.0.0", any.clone()),
+                jar("engine", "3.0.0", any.clone()),
+                2,
+            ),
+            (
+                "pinned",
+                jar("pinned", "1.0.0", any.clone()),
+                jar("pinned", "2.0.0", serde_json::json!({"engine":"2.0.0"})),
+                1,
+            ),
+            (
+                "other",
+                jar("other", "1.0.0", any.clone()),
+                jar("other", "2.0.0", any),
+                2,
+            ),
+        ];
+        std::fs::create_dir_all(game.join("mods")).unwrap();
+        let mut before = ContentManifest::default();
+        let (mut servers, mut lists, mut selections) = (Vec::new(), Vec::new(), Vec::new());
+        for (project, old, new, downloads) in &mods {
+            let filename = format!("{project}.jar");
+            std::fs::write(game.join("mods").join(&filename), old).unwrap();
+            let file = |bytes: &[u8], url: String| FileRef {
+                filename: filename.clone(),
+                url,
+                size: Some(bytes.len() as u64),
+                sha512: Some(Proof::bytes(bytes).sha512),
+                sha1: None,
+                primary: true,
+            };
+            before
+                .try_upsert(
+                    ManifestEntry::managed(
+                        CanonicalId::for_project(ProviderId::Modrinth, project),
+                        ProviderId::Modrinth,
+                        (*project).into(),
+                        "v1".into(),
+                        ContentKind::Mod,
+                        &file(old, "https://cdn.example.com/old.jar".into()),
+                        Vec::new(),
+                        Some((*project).into()),
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
+            let replies = std::iter::repeat_with(|| Reply::ok(new.clone()));
+            let server = Server::start(replies.take(*downloads).collect());
+            let new = file(new, server.url("/new.jar"));
+            servers.push(server);
+            lists.push(
+                serde_json::json!([{
+                    "project_id":project, "id":"v2", "name":"v2", "version_number":"v2",
+                    "version_type":"release", "loaders":["fabric"], "game_versions":["1.21.4"],
+                    "files":[{"filename":new.filename, "url":new.url, "size":new.size,
+                        "primary":true, "hashes":{"sha512":new.sha512}}], "dependencies":[],
+                }])
+                .to_string(),
+            );
+            selections.push(ResolutionSelection {
+                canonical_id: format!("modrinth:{project}"),
+                kind: ContentKind::Mod,
+                version_id: Some("v2".into()),
+            });
+        }
+        std::fs::write(game.join(MANIFEST_FILE), before.encode_managed().unwrap()).unwrap();
+        let projects = |names: &[&str]| {
+            let named = |name| serde_json::json!({"id":name, "title":name, "project_type":"mod"});
+            serde_json::Value::from_iter(names.iter().map(named)).to_string()
+        };
+        let (service, provider) = metadata_provider(vec![
+            projects(&["engine", "pinned", "other"]),
+            lists[0].clone(),
+            lists[1].clone(),
+            lists[2].clone(),
+            projects(&["engine", "other"]),
+            lists[0].clone(),
+            lists[2].clone(),
+        ])
+        .await;
+
+        let instance = owner.directories.admit(&id).unwrap();
+        let waiting = owner
+            .install_chosen(&service, &instance, selections, false, &[])
+            .await
+            .unwrap();
+
+        assert_eq!(
+            waiting.as_deref(),
+            Some("Not updated: pinned. pinned needs engine 2.0.0. This instance has 3.0.0.")
+        );
+        for (project, old, new, _) in &mods {
+            let installed = std::fs::read(game.join(format!("mods/{project}.jar"))).unwrap();
+            assert_eq!(&installed, if *project == "pinned" { old } else { new });
+        }
+        provider.await.unwrap();
+        for server in servers {
+            server.finish();
+        }
+    }
+
+    #[tokio::test]
     async fn staged_mods_needing_a_newer_loader_or_a_missing_mod_are_refused_before_publication() {
         let (root, owner, id) = fixture_for(
             CreateTarget::loader_for_tests(
@@ -2556,7 +2839,7 @@ pub(crate) mod tests {
             match refused.get(index) {
                 Some((_, reason)) => {
                     assert!(
-                        matches!(&result, Err(MutationError::Incompatible(reasons)) if reasons == &[reason.to_string()]),
+                        matches!(&result, Err(MutationError::Incompatible(refused)) if reasons(refused) == *reason),
                         "{result:?}"
                     );
                     assert!(!game.join("mods/extra.jar").exists());
@@ -3187,12 +3470,12 @@ pub(crate) mod tests {
         std::fs::write(directory.join("resourcepacks/rival.zip"), b"rival").unwrap();
         let instance = owner.directories.admit(&id).unwrap();
         let refused = selected_pack_receipt(&owner, &instance, &HashMap::new()).await;
-        let Err(MutationError::Incompatible(reasons)) = refused else {
+        let Err(MutationError::Incompatible(refused)) = refused else {
             panic!("the mod in the way was not found");
         };
         assert_eq!(
-            reasons,
-            ["Known pack member can't be used with Rival, which is in this instance."]
+            reasons(&refused),
+            "Known pack member can't be used with Rival, which is in this instance."
         );
     }
 
@@ -3329,6 +3612,37 @@ pub(crate) mod tests {
             b"user edit"
         );
         assert!(!owner.has_unsettled_effects());
+    }
+
+    #[tokio::test]
+    async fn a_pack_may_name_a_wrong_size_for_a_published_file() {
+        const CDN: &str = "https://cdn.example.com/known.zip";
+        let (root, owner, id) = fixture().await;
+        let hash = Proof::bytes(b"known").sha512;
+        let index = serde_json::json!({
+            "name":"Pack fixture", "dependencies":{"minecraft":"1.21.4"}, "files":[{
+                "path":"resourcepacks/known.zip", "fileSize":7, "hashes":{"sha512":hash},
+                "downloads":[CDN],
+            }],
+        });
+        let cdn = crate::testing::Server::start(vec![crate::testing::Reply::ok(b"known")]);
+        let owner = owner.with_transfer_fixture(CDN, cdn.url("/known.zip"));
+        let (service, provider) = identity_provider(&hash).await;
+        owner
+            .install_pack(&service, &id, pack_with_index(index, &[]), true)
+            .unwrap()
+            .join()
+            .await
+            .unwrap()
+            .unwrap();
+        cdn.finish();
+        provider.await.unwrap();
+        let game = root.path().join("instances").join(id.as_str());
+        let file = std::fs::read(game.join("resourcepacks/known.zip")).unwrap();
+        assert_eq!(file, b"known");
+        let known = CanonicalId::for_project(ProviderId::Modrinth, "known");
+        let manifest = owner.installed(&id).unwrap();
+        assert_eq!(manifest.find(&known).unwrap().size(), Some(5));
     }
 
     #[tokio::test]
@@ -3841,7 +4155,6 @@ pub(crate) mod tests {
                 .shutdown(std::time::Duration::from_secs(2))
                 .await
                 .unwrap();
-            owner.directories.library().try_preserve().unwrap();
         }
     }
 
@@ -3859,15 +4172,7 @@ pub(crate) mod tests {
         let plan = pack.archive.plan_all(true).unwrap();
         let mut receipt = pack_record(&instance, &pack);
         let (service, provider) = identity_provider(&Proof::bytes(b"known").sha512).await;
-        let entries = identify_pack_members(
-            &service,
-            &plan,
-            &receipt.changes,
-            &pack.canonical_id,
-            &CancellationToken::new(),
-        )
-        .await
-        .unwrap();
+        let entries = pack_members(&service, &plan, &receipt, &pack).await;
         provider.await.unwrap();
         assert_eq!(entries.len(), 1);
         let member = entries[0].canonical_id().clone();
@@ -3941,15 +4246,7 @@ pub(crate) mod tests {
             let plan = pack.archive.plan_all(true).unwrap();
             let mut receipt = pack_record(&instance, &pack);
             let (service, provider) = identity_provider(&Proof::bytes(b"known").sha512).await;
-            let members = identify_pack_members(
-                &service,
-                &plan,
-                &receipt.changes,
-                &pack.canonical_id,
-                &CancellationToken::new(),
-            )
-            .await
-            .unwrap();
+            let members = pack_members(&service, &plan, &receipt, &pack).await;
             provider.await.unwrap();
             let mut after =
                 ContentManifest::decode_managed(Some(receipt.after_manifest())).unwrap();
@@ -4081,11 +4378,7 @@ pub(crate) mod tests {
             let mut receipt = pack_record(&instance, &pack);
             let (service, provider) = identity_provider(&Proof::bytes(b"known").sha512).await;
             let cancel = CancellationToken::new();
-            let changes = &receipt.changes;
-            let members =
-                identify_pack_members(&service, &plan, changes, &pack.canonical_id, &cancel)
-                    .await
-                    .unwrap();
+            let members = pack_members(&service, &plan, &receipt, &pack).await;
             provider.await.unwrap();
             let mut after =
                 ContentManifest::decode_managed(Some(receipt.after_manifest())).unwrap();

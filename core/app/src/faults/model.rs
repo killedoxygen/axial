@@ -53,6 +53,8 @@ pub enum FaultState {
     },
     /// The files that the game left are read.
     Reading,
+    /// Files of the game itself are not the ones that were installed.
+    Damaged,
     /// Something that a mod needs is missing or does not fit.
     Needs {
         needs: Vec<MissingNeed>,
@@ -64,6 +66,12 @@ pub enum FaultState {
         mods: Vec<FaultMod>,
     },
     OutOfMemory,
+    /// This file crashed. It belongs to the system or to another program.
+    Outside {
+        file: String,
+        /// The game was drawing with it, so it is the graphics driver.
+        is_graphics: bool,
+    },
     /// A mod was made for a newer Java.
     OldJava {
         mods: Vec<FaultMod>,
@@ -100,6 +108,17 @@ pub enum FaultState {
     },
     /// The search could not go on.
     Stopped,
+}
+
+impl FaultState {
+    /// The game left nothing that proves a cause.
+    pub(super) fn is_guess(&self) -> bool {
+        match self {
+            Self::Unclear => true,
+            Self::Named { is_certain, .. } => !is_certain,
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, TS)]

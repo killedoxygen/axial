@@ -6,7 +6,7 @@ use super::{
     settings::window, version_file::VersionFile, world,
 };
 use axial_fs::EntryKind;
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 
 type Reader = fn(&Outside, &Notes) -> Option<Found>;
 /// A reader answers nothing when another launcher wrote the file.
@@ -209,8 +209,10 @@ fn technic(folder: &Outside) -> Option<Found> {
 }
 
 /// A game folder without a launcher's description. The game leaves traces in
-/// it: a world names the version it was last played with, and a loader writes
-/// its own version and the game's early in the log.
+/// it: a loader writes its own version and the game's early in the log, and a
+/// world names the version it was last played with. If they speak of a loader
+/// without naming it, the version stays unknown: a world with mods loses their
+/// blocks when it opens without them.
 pub(super) fn game(folder: &Outside, launcher: Launcher) -> Option<Found> {
     let mods = folder.folder("mods").ok();
     let played = mods.is_some() || folder.has_folder("saves") || folder.has_file("options.txt");
@@ -221,31 +223,58 @@ pub(super) fn game(folder: &Outside, launcher: Launcher) -> Option<Found> {
     found.last_played = last.last_played;
     let mods = mods.and_then(|mods| mods.names(EntryKind::File).ok());
     let mut mods = mods.unwrap_or_default().into_iter();
-    let (minecraft, loader) = if mods.any(|name| name.ends_with(".jar")) {
-        logged(folder).unzip()
-    } else {
-        (last.version, None)
+    let log = start_of_log(folder);
+    let is_modded = match log.as_deref() {
+        Some("") => last.modded,
+        Some(log) => has_loader(log),
+        None => true,
+    } || mods.any(|name| name.ends_with(".jar"));
+    let (minecraft, loader) = match log.as_deref().and_then(versions_in) {
+        Some((minecraft, loader)) => (Some(minecraft), Some(loader)),
+        None => (last.version.filter(|_| !is_modded), None),
     };
     found.uses(minecraft, loader);
     found.version = found.version.map_err(|_| Problem::Unknown);
     Some(found)
 }
 
-/// The versions that a loader writes early in the log.
-fn logged(folder: &Outside) -> Option<(String, Loader)> {
-    let log = folder.folder("logs").ok()?.file("latest.log").ok()?;
+/// Empty without a log, and nothing if it cannot be read.
+fn start_of_log(folder: &Outside) -> Option<String> {
+    let log = folder.folder("logs");
+    let log = match log.and_then(|logs| logs.file("latest.log")) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Some(String::new()),
+        log => log.ok()?,
+    };
     let mut start = Vec::new();
     let mut reader = log.reader(u64::MAX).ok()?.take(1 << 20);
     reader.read_to_end(&mut start).ok()?;
-    versions_in(&String::from_utf8_lossy(&start))
+    Some(String::from_utf8_lossy(&start).into_owned())
 }
 
+/// Whether a loader wrote this log, also if it is cut off before the versions.
+fn has_loader(log: &str) -> bool {
+    const MARKS: [&str; 7] = [
+        "fabricloader",
+        "fabric loader",
+        "quilt loader",
+        "modlauncher",
+        "fancymodloader",
+        ".fml.",
+        "[fml]",
+    ];
+    let log = log.to_lowercase();
+    MARKS.iter().any(|mark| log.contains(mark))
+}
+
+/// The versions that a loader writes early in the log.
 fn versions_in(log: &str) -> Option<(String, Loader)> {
-    const MARKS: [(&str, &str, &str); 5] = [
+    const MARKS: [(&str, &str, &str); 7] = [
         ("fabric", "Loading Minecraft ", " with Fabric Loader "),
         ("quilt", "Loading Minecraft ", " with Quilt Loader "),
         ("neoforge", "--fml.mcVersion, ", "--fml.neoForgeVersion, "),
+        ("neoforge", "\t\tMinecraft ", "\t\tNeoForge "),
         ("forge", "--fml.mcVersion, ", "--fml.forgeVersion, "),
+        ("forge", ", for MC ", "Forge mod loading, version "),
         ("forge", " for Minecraft ", "MinecraftForge v"),
     ];
     let after = |mark: &str| {
@@ -298,6 +327,18 @@ mod tests {
                 "1.20.1",
                 "forge",
                 "47.2.0",
+            ),
+            (
+                "[modloading-worker-0/INFO]: Forge mod loading, version 66.1.13, for MC 26.3 with MCP 20260918.230105\n",
+                "26.3",
+                "forge",
+                "66.1.13",
+            ),
+            (
+                "     Mod List:\n\t\tName Version (Mod Id)\n\n\t\tMinecraft 26.3 (minecraft)\n\t\tNeoForge 26.3.0.119 (neoforge)\n",
+                "26.3",
+                "neoforge",
+                "26.3.0.119",
             ),
             (
                 "[main/INFO]: Forge Mod Loader version 7.99.40.1614 for Minecraft 1.7.10 loading\n[Client thread/INFO]: MinecraftForge v10.13.4.1614 Initialized\n",

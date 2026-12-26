@@ -133,7 +133,7 @@
   overflow: hidden;
 }
 /* A tight cover shortens the loader's name; the version always shows whole. */
-.cp-cover .cp-chip:first-child {
+.cp-cover .cp-chip:first-child:not(:last-child) {
   flex: 0 1 auto;
   display: block;
   overflow: hidden;

@@ -195,7 +195,6 @@ impl LaunchCoordinator {
                 options.performance_mode,
                 &options.jvm_preset,
                 &runtime.probe,
-                runtime.managed.is_some(),
                 cancellation.cancelled(),
             )
             .await;

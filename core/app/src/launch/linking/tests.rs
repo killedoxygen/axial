@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     launch::{compiler::Output, start},
-    library::{LibraryLifecycle, LibraryOpenOutcome},
+    library::LibraryLifecycle,
 };
 use axial_minecraft::{launch::PATH_SEPARATOR, managed_path::ManagedLibraryTestAuthority};
 use std::{fs, path::Path};
@@ -273,9 +273,7 @@ fn anything_that_changed_leaves_the_command_as_it_was() {
     let mods = home.path().join("mods");
     fs::create_dir(&mods).unwrap();
     fs::write(mods.join("mod.jar"), "mod").unwrap();
-    let LibraryOpenOutcome::Ready(library) = LibraryLifecycle::open(home.path()) else {
-        panic!("the game folder cannot be opened")
-    };
+    let library = LibraryLifecycle::open(home.path()).unwrap();
     let pin = library.admit().unwrap();
     let game = ScopedDirectory::from_admitted(pin.directory().unwrap(), pin).unwrap();
     let mut linked = Linked {

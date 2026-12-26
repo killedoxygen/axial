@@ -143,9 +143,8 @@
   flex: none;
 }
 .cp-dl-why span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.4;
+  text-wrap: pretty;
 }
 .cp-dl-end {
   display: flex;

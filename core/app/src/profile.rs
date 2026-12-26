@@ -1,12 +1,7 @@
-//! The application profile: path admission, its identity marker and
-//! the unfinished changes that refuse a reset.
+//! The application profile: path admission and its identity marker.
 use crate::{
-    content::install::ContentMutations,
-    install::queue::InstallQueue,
-    instances::create::InstanceService,
     library::{GenerationPin, LibraryLifecycle},
     public::APPLICATION_ID,
-    resources::ResourceService,
 };
 use axial_fs::{Directory, FileCreateOutcome, FileCreateResolution, LeafName, Outcome, Resolution};
 use serde::{Deserialize, Serialize};
@@ -14,11 +9,14 @@ use std::{
     fs,
     io::{self, Read},
     path::{Component, Path, PathBuf},
-    sync::Arc,
 };
 use uuid::Uuid;
 
 pub const MARKER: &str = ".axial-profile";
+/// A development build leaves this file to start over with an empty profile.
+pub const RESET: &str = ".axial-reset";
+/// What Axial itself keeps at the top of a profile.
+const OWN: &str = ".axial-";
 const MARKER_LIMIT: u64 = 4096;
 const INVALID: &str = "Use an absolute profile directory.";
 const UNKNOWN: &str =
@@ -37,7 +35,7 @@ fn identity(marker: &[u8]) -> Option<Uuid> {
         .then_some(identity.profile_id)
 }
 
-pub fn marker_name() -> LeafName {
+fn marker_name() -> LeafName {
     LeafName::new(MARKER).expect("fixed profile marker")
 }
 
@@ -104,6 +102,27 @@ impl Profile {
         self.id
     }
 
+    /// Empties the profile if a development build asked for it. Nothing in it
+    /// may be open yet.
+    pub fn finish_reset(&self) -> io::Result<()> {
+        let request = self.root.join(RESET);
+        if !request.exists() {
+            return Ok(());
+        }
+        for entry in fs::read_dir(&self.root)? {
+            let entry = entry?;
+            if is_own(&entry) {
+                continue;
+            }
+            if entry.file_type()?.is_dir() {
+                fs::remove_dir_all(entry.path())?;
+            } else {
+                fs::remove_file(entry.path())?;
+            }
+        }
+        fs::remove_file(request)
+    }
+
     /// Bind the admitted identity through the opened root: an existing marker
     /// must be unchanged and a new one is published without replacement.
     pub fn bind(&self, library: &LibraryLifecycle) -> Result<(), &'static str> {
@@ -125,6 +144,13 @@ impl Profile {
     }
 }
 
+fn is_own(entry: &fs::DirEntry) -> bool {
+    entry
+        .file_name()
+        .to_str()
+        .is_some_and(|name| name.starts_with(OWN))
+}
+
 fn existing_marker(root: &Path) -> Result<Option<Vec<u8>>, &'static str> {
     if !fs::symlink_metadata(root).map_err(|_| UNKNOWN)?.is_dir() {
         return Err(UNKNOWN);
@@ -141,17 +167,16 @@ fn existing_marker(root: &Path) -> Result<Option<Vec<u8>>, &'static str> {
                 .ok_or(UNKNOWN)
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            match fs::read_dir(root).map_err(|_| UNKNOWN)?.next() {
-                None => Ok(None),
-                Some(_) => Err(UNKNOWN),
-            }
+            // The very first start can have ended before it wrote its marker.
+            let foreign = fs::read_dir(root)
+                .map_err(|_| UNKNOWN)?
+                .any(|entry| !entry.is_ok_and(|entry| is_own(&entry)));
+            (!foreign).then_some(None).ok_or(UNKNOWN)
         }
         _ => Err(UNKNOWN),
     }
 }
 
-/// Failed stages stay with the root's capability authority, which settles
-/// them when the retained library is preserved.
 fn publish_marker(root: &Directory, bytes: &[u8]) -> Result<(), &'static str> {
     let mut stage = match root.create_stage() {
         FileCreateOutcome::Created(stage) => stage,
@@ -175,32 +200,6 @@ fn publish_marker(root: &Directory, bytes: &[u8]) -> Result<(), &'static str> {
     }
 }
 
-/// Unsettled effects and recovery intents that a reset would strand. Each
-/// check reads its owner's current state.
-#[derive(Clone)]
-pub struct Recovery {
-    pub instances: Arc<InstanceService>,
-    pub installs: Arc<InstallQueue>,
-    pub content: Arc<ContentMutations>,
-    pub resources: Arc<ResourceService>,
-}
-
-impl Recovery {
-    /// A reset deletes the records by which an interrupted change finishes or
-    /// undoes itself. An update keeps them: the next start settles the change.
-    pub fn ensure_reset_allowed(&self) -> Result<(), &'static str> {
-        if self.instances.has_pending_intents()
-            || self.instances.has_unsettled_effects()
-            || self.content.has_unsettled_effects()
-            || self.resources.has_unsettled_effects()
-            || self.installs.has_unsettled_effects()
-        {
-            return Err("Reset is blocked while file changes still require recovery.");
-        }
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,10 +210,7 @@ mod tests {
 
     fn open(profile: &Profile) -> LibraryLifecycle {
         let id = crate::library::LibraryId::parse(&profile.id().to_string()).unwrap();
-        match LibraryLifecycle::open_with_id(profile.root(), id) {
-            crate::library::LibraryOpenOutcome::Ready(library) => library,
-            _ => panic!("fixture root acquisition failed"),
-        }
+        LibraryLifecycle::open_with_id(profile.root(), id).unwrap()
     }
 
     #[test]
@@ -224,7 +220,6 @@ mod tests {
         let first = Profile::admit(&isolated).unwrap();
         let library = open(&first);
         first.bind(&library).unwrap();
-        library.try_preserve().unwrap();
         drop(library);
         let written = fs::read(isolated.join(MARKER)).unwrap();
         let second = Profile::admit(&isolated).unwrap();
@@ -232,7 +227,20 @@ mod tests {
         let library = open(&second);
         second.bind(&library).unwrap();
         assert_eq!(marker(&library.admit().unwrap()).unwrap(), written);
-        library.try_preserve().unwrap();
+
+        fs::write(isolated.join("metadata.sqlite"), "old").unwrap();
+        fs::create_dir_all(isolated.join("instances/one")).unwrap();
+        second.finish_reset().unwrap();
+        assert!(isolated.join("metadata.sqlite").exists());
+        fs::write(isolated.join(RESET), "").unwrap();
+        second.finish_reset().unwrap();
+        assert!(!isolated.join("metadata.sqlite").exists());
+        assert!(!isolated.join("instances").exists() && !isolated.join(RESET).exists());
+        assert_eq!(Profile::admit(&isolated).unwrap().id(), first.id());
+
+        // An exit before the marker was written.
+        fs::remove_file(isolated.join(MARKER)).unwrap();
+        assert!(Profile::admit(&isolated).is_ok());
         drop(library);
 
         let unknown = temporary.path().join("unknown");
@@ -250,7 +258,6 @@ mod tests {
         let first = Profile::admit(&root).unwrap();
         let library = open(&first);
         first.bind(&library).unwrap();
-        library.try_preserve().unwrap();
         drop(library);
         let admitted = Profile::admit(&root).unwrap();
         let replaced = format!(
@@ -260,6 +267,5 @@ mod tests {
         fs::write(root.join(MARKER), replaced).unwrap();
         let library = open(&admitted);
         assert!(admitted.bind(&library).is_err());
-        library.try_preserve().unwrap();
     }
 }

@@ -543,7 +543,7 @@ impl Effect {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use crate::library::{LibraryLifecycle, LibraryOpenOutcome};
+    use crate::library::LibraryLifecycle;
     use axial_minecraft::portable_path::PortableRelativePath;
 
     const DIGEST: [u8; 20] = [
@@ -595,9 +595,7 @@ pub(super) mod tests {
         std::fs::create_dir_all(temporary.path().join("libraries/fml")).unwrap();
         std::fs::create_dir(temporary.path().join("game")).unwrap();
         std::fs::write(temporary.path().join("libraries/fml/source.jar"), b"abc").unwrap();
-        let LibraryOpenOutcome::Ready(library) = LibraryLifecycle::open(temporary.path()) else {
-            panic!("isolated library admission");
-        };
+        let library = LibraryLifecycle::open(temporary.path()).unwrap();
         let pin = library.admit().unwrap();
         let game = ScopedDirectory::from_admitted(
             pin.directory()

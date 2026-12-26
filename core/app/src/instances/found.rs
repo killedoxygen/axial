@@ -34,7 +34,7 @@ pub(crate) struct Folders {
 #[derive(Default)]
 pub(crate) struct Adopted {
     pub names: Vec<String>,
-    pub unknown: Vec<String>,
+    pub unknown: Vec<PathBuf>,
 }
 
 impl Folders {
@@ -94,7 +94,7 @@ impl Folders {
                 continue;
             }
             let Some(mut instance) = instance else {
-                adopted.unknown.push(game.display().to_string());
+                adopted.unknown.push(game);
                 continue;
             };
             let mut names = tx.prepare("SELECT name FROM instances")?;

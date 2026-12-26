@@ -486,13 +486,15 @@ impl PreviewFile {
         cancel: &CancellationToken,
     ) -> Result<PlannedFile, MutationError> {
         let identity = self.identity.ok_or(PackError::SelectionChanged)?;
+        let mut file = self.file.authenticated_file(cancel).await?;
+        file.size = identity.size.or(file.size);
         Ok(PlannedFile::new(
             CanonicalId::for_project(identity.provider, &identity.project_id),
             identity.provider,
             identity.project_id,
             identity.version_id,
             self.option.kind,
-            self.file.authenticated_file(cancel).await?,
+            file,
             identity.dependencies,
             Some(self.option.title),
         )?)

@@ -5,6 +5,7 @@ import java.lang.reflect.*;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.*;
 import java.util.concurrent.FutureTask;
 
@@ -250,13 +251,22 @@ public final class Knot {
         }
     }
 
-    private static void walk(Path root, Set<String> names) throws Exception {
-        if (!Files.isDirectory(root)) return;
-        try (java.util.stream.Stream<Path> files = Files.walk(root)) {
-            for (Path file : (Iterable<Path>) files::iterator) {
+    private static void walk(Path root, Set<String> names) throws IOException {
+        if (Files.isDirectory(root)) Files.walkFileTree(root, new SimpleFileVisitor<Path>() {
+            private boolean inside;
+
+            // Quilt gives the archive of the game an entry for its root. Java 8 lists that root inside of itself.
+            @Override public FileVisitResult preVisitDirectory(Path folder, BasicFileAttributes unused) {
+                if (inside && folder.equals(root)) return FileVisitResult.SKIP_SUBTREE;
+                inside = true;
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override public FileVisitResult visitFile(Path file, BasicFileAttributes unused) {
                 String name = root.relativize(file).toString().replace('\\', '/');
                 if (Link.code(name)) names.add(Link.type(name));
+                return FileVisitResult.CONTINUE;
             }
-        }
+        });
     }
 }

@@ -365,8 +365,9 @@ impl LaunchCoordinator {
         // The heap is decided against every other running game's reservation
         // and reserved for this session's life in the same step.
         let work = axial_resource::process_physical_work();
+        let mods = ModSet::count(&instance, admitted.game_directory()).await;
         let (activity, max_memory_mb) =
-            super::resources::reserve_heap(&work, effective.heap, &host)?;
+            super::resources::reserve_heap(&work, effective.heap, &host, mods);
         let mut options = launch_options(&effective, max_memory_mb)?;
         let library_operation = admitted
             .generation()

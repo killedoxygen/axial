@@ -436,9 +436,7 @@ pub(super) mod tests {
             credential_expires_at: None,
             telemetry: super::super::session::LaunchAttemptTelemetry::started(None, "vanilla"),
             stages: Vec::new(),
-            activity: axial_resource::process_physical_work()
-                .begin_activity(|_| Ok::<_, ()>(0), ())
-                .unwrap(),
+            activity: axial_resource::process_physical_work().begin_activity(|_| 0),
         };
         (root, Ok(prepared))
     }

@@ -10,7 +10,7 @@ use crate::{
         install::MutationError,
         model::ContentKind,
         provenance::MANIFEST_FILE,
-        recognise::{LocalFile, recognise},
+        recognise::{LocalFile, identities, recognise},
     },
     files::{PortableName, ScopedDirectory},
     instances::{
@@ -23,7 +23,7 @@ use crate::{
 use axial_fs::{EntryKind, SourceFile};
 use axial_minecraft::portable_path::{PortablePathKey, managed_content_name_key};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::{Arc, OnceLock, atomic::AtomicU64},
 };
 
@@ -236,7 +236,8 @@ impl Payload {
         files: Vec<LocalFile>,
         cancel: &CancellationToken,
     ) -> Result<usize, MutationError> {
-        let manifest = recognise(service, files, cancel).await?;
+        let identities = identities(service, files.iter().map(LocalFile::sha512), cancel).await?;
+        let manifest = recognise(service, files, &identities, cancel).await?;
         if !manifest.is_empty() {
             self.manifest = Some(Arc::new(manifest.encode_managed()?));
         }
@@ -259,6 +260,10 @@ impl Payload {
                 .iter()
                 .filter(|name| switched(name).1)
                 .filter_map(|name| key(name))
+                .collect(),
+            linked: SHARED_BY_ALL
+                .split_whitespace()
+                .filter_map(|name| Some((name, self.source.linked(name).ok()?)))
                 .collect(),
             survey: Survey::default(),
             unreadable: self.unreadable.clone(),
@@ -285,6 +290,9 @@ struct Choice {
     shared: Option<Shared>,
     with_mods: bool,
     switched_on: HashSet<PortablePathKey>,
+    /// The Modrinth App keeps the server list and other files of the game in one
+    /// place for all instances.
+    linked: HashMap<&'static str, SourceFile>,
     survey: Survey,
     unreadable: Arc<OnceLock<String>>,
 }
@@ -304,9 +312,12 @@ impl LeaveOut for Choice {
         skipped
     }
 
-    fn link(&mut self, path: &str) -> InstanceResult<()> {
-        self.survey.links.add(path);
-        Ok(())
+    fn link(&mut self, path: &str) -> InstanceResult<Option<SourceFile>> {
+        let file = self.linked.remove(path);
+        if file.is_none() {
+            self.survey.links.add(path);
+        }
+        Ok(file)
     }
 
     fn unusable_name(&mut self, path: &str) -> InstanceResult<()> {
@@ -416,6 +427,7 @@ mod tests {
             shared,
             with_mods,
             switched_on: HashSet::new(),
+            linked: HashMap::new(),
             survey: Survey::default(),
             unreadable: Arc::default(),
         }
