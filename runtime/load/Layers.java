@@ -152,6 +152,10 @@ public final class Layers {
                     }, loader != game, (name, bytes) -> signed(signatures, name, bytes));
                 }
             }
+            for (var loader : layers) {
+                Configuration modules = field(type, loader, "configuration");
+                Learned.fact(Modules.question(modules), Modules.answer(modules));
+            }
             Learned.mods(game);
             names();
             Archives.record();

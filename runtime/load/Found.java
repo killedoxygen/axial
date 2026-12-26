@@ -65,7 +65,7 @@ public final class Found {
             String others = System.getProperty("axial.others");
             if (others != null) {
                 facts.keySet().removeAll(Arrays.asList(SAME, FILES, "scripts"));
-                facts.keySet().removeIf(question -> question.startsWith("resource "));
+                facts.keySet().removeIf(question -> question.startsWith("resource ") || question.startsWith("modules "));
                 for (String other : Files.readAllLines(Paths.get(others))) if (other.endsWith(".jar")) facts.keySet().removeIf(question -> question.contains(" " + other));
             }
         } catch (IOException | RuntimeException unavailable) {

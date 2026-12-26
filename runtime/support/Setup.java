@@ -70,7 +70,6 @@ public final class Setup {
     public static Executor threads(Executor threads, Object listener, Class<?> models) {
         Preparation reload = Preparation.active;
         if (reload == null || threads == null) return threads;
-        reload.quads.workers = threads;
         if (models.isInstance(listener)) return new Models(reload.setup, threads);
         if (!listener.getClass().getName().matches("net\\.(minecraftforge|neoforged)\\..*\\.ClientModLoader\\W.*")) return threads;
         reload.setup.loader = listener;

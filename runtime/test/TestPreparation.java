@@ -8,7 +8,8 @@ import java.nio.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.Predicate;
+import java.util.function.*;
+import java.util.stream.IntStream;
 import java.util.zip.*;
 import javax.imageio.ImageIO;
 
@@ -357,7 +358,150 @@ public final class TestPreparation {
         Preparation.active = null;
     }
 
+    /** The game's own way to fill its two tables. A mod changes one model and wraps all of them. */
+    @SuppressWarnings("unchecked")
+    private static void baked() throws Exception {
+        var results = new ArrayList<Object>();
+        for (boolean later : new boolean[] {false, true}) {
+            var made = Collections.synchronizedList(new ArrayList<Object>());
+            Map<Object, Object> sources = new LinkedHashMap<>(), names = new HashMap<>(), states = new IdentityHashMap<>();
+            for (String name : List.of("oak", "birch", "broken", "self", "stone")) sources.put(name, name.length());
+            var missed = new LinkedHashMap<Object, Object>(Map.of("start", "no texture"));
+            if (later) {
+                names = (Map<Object, Object>) Baked.table(names);
+                states = (Map<Object, Object>) Baked.table(states);
+            }
+            Map<Object, Object> byName = names, byState = states;
+            Baked.each(sources, (BiConsumer<Object, Object>) (name, source) -> {
+                made.add(name);
+                if (name.equals("stone")) missed.put(name, "no texture");
+                if (!name.equals("broken")) byName.put(name, name + ":" + source + (name.equals("self") ? byName.get(name) : ""));
+            }, names);
+            var told = new ArrayList<Object>();
+            Baked.missing(missed, (BiConsumer<Object, Object>) (name, text) -> told.add(name));
+            assert told.contains("start") && made.isEmpty() == later;
+            assert names.put("birch", "own").equals("birch:5") && names.keySet().size() >= 4;
+            names.replaceAll((name, model) -> model + "+");
+            names.put("new", "added");
+            Baked.each(List.of("oak", "broken", "stone", "none"), (Consumer<Object>) state -> byState.put(state, byName.getOrDefault(state, "missing")), states);
+            // Several threads ask for the same model. It is made once.
+            var reads = new ArrayList<CompletableFuture<Object>>();
+            for (int i = 0; i < 64; i++) reads.add(CompletableFuture.supplyAsync(() -> byState.get("stone")));
+            for (var read : reads) assert read.get().equals("stone:5+") && read.get() == states.get("stone");
+            assert !later || made.equals(List.of("birch", "stone")) && told.equals(List.of("start", "stone")) : made + " " + told;
+            assert !names.containsKey("broken") && names.get("broken") == null && names.getOrDefault("broken", 1).equals(1);
+            assert names.remove("self").equals("self:4null+") && !names.containsKey("self");
+            var seen = new TreeMap<Object, Object>();
+            names.forEach((name, model) -> {
+                if (model != null) seen.put(name, model);
+            });
+            results.add(List.of(seen, states.get("broken"), states.get("none"), new HashSet<>(states.values()), Collections.frequency(made, "stone")));
+        }
+        assert results.get(0).equals(results.get(1)) : results;
+        // The code that makes one model waits for a thread that asks for another with several parts. That thread waits once.
+        var parts = (Map<Object, Object>) Baked.table(new HashMap<>());
+        Baked.each(List.of(0, 1, 2, 3, 4), (Consumer<Object>) part -> parts.put(part, part.equals(0) ? CompletableFuture.supplyAsync(() -> parts.get(1)).join()
+            : part.equals(4) ? "made" : parts.get((Integer) part + 1)), parts);
+        long asked = System.nanoTime();
+        assert parts.get(0).equals("made") && System.nanoTime() - asked < 9e9 : System.nanoTime() - asked;
+    }
+
+    /** A step that finishes a reload and the making of a model never overlap, and neither waits for ever for the other. */
+    @SuppressWarnings("unchecked")
+    private static void steps() throws Exception {
+        var game = Executors.newSingleThreadExecutor();
+        var pool = new ForkJoinPool(4);
+        Preparation.active = new Preparation();
+        assert game.submit(() -> Baked.steps(game)).get() == game;
+        Preparation.active = null;
+        var steps = Baked.steps(game);
+        var inside = new AtomicBoolean();
+        var overlaps = new ArrayList<Object>();
+        Consumer<Object> both = what -> {
+            if (!inside.compareAndSet(false, true)) overlaps.add(what);
+            Thread.onSpinWait();
+            inside.set(false);
+        };
+        var names = (Map<Object, Object>) Baked.table(new HashMap<>());
+        Baked.each(IntStream.range(0, 20_000).boxed().toList(), (Consumer<Object>) name -> {
+            both.accept(name);
+            names.put(name, "model " + name);
+        }, names);
+        var asked = pool.submit(() -> IntStream.range(0, 10_000).parallel().forEach(names::get));
+        for (int i = 0; i < 10_000; i++) {
+            Object own = 10_000 + i;
+            steps.execute(() -> {
+                both.accept(own);
+                if (!names.get(own).equals("model " + own)) overlaps.add(own);
+            });
+        }
+        asked.get();
+        CompletableFuture.runAsync(() -> {}, steps).get();
+        // Nobody passes a step that works, even if it takes longer than the pause below.
+        var works = new CountDownLatch(1);
+        steps.execute(() -> {
+            inside.set(true);
+            works.countDown();
+            for (long end = System.nanoTime() + 6_000_000_000L; System.nanoTime() < end; ) Thread.onSpinWait();
+            inside.set(false);
+        });
+        works.await();
+        Baked.each(List.of("late"), both, names);
+        pool.submit(() -> names.get("late")).get();
+        assert overlaps.isEmpty() : overlaps;
+        // A step waits for a helper that asks for several models. The helper goes on after one pause.
+        Baked.each(List.of("a", "b", "c"), (Consumer<Object>) name -> names.put(name, name), names);
+        long began = System.nanoTime();
+        assert CompletableFuture.supplyAsync(() -> pool.submit(() -> List.of(names.get("a"), names.get("b"), names.get("c"))).join(), steps).get().size() == 3;
+        assert System.nanoTime() - began < 9e9 : System.nanoTime() - began;
+        // A model waits for a later step. The steps go on after one pause, and those in between ask for models too.
+        var later = new CompletableFuture<Object>();
+        var making = new CountDownLatch(1);
+        Baked.each(List.of("slow", "d", "e"), (Consumer<Object>) name -> {
+            making.countDown();
+            names.put(name, name.equals("slow") ? later.join() : name);
+        }, names);
+        began = System.nanoTime();
+        var slow = pool.submit(() -> names.get("slow"));
+        making.await();
+        for (String name : List.of("d", "e")) steps.execute(() -> names.get(name));
+        steps.execute(() -> later.complete("made"));
+        assert slow.get().equals("made") && System.nanoTime() - began < 9e9 : System.nanoTime() - began;
+        game.shutdown();
+        pool.shutdown();
+    }
+
+    /** Newer games fill the table on all threads, copy it and then give each state without a model the missing one. */
+    @SuppressWarnings("unchecked")
+    private static void copied() {
+        for (boolean later : new boolean[] {false, true}) {
+            var made = new ArrayList<Object>();
+            var sources = Map.of("oak", 3, "broken", 0);
+            BiFunction<Object, Object, Object> block = (name, source) -> {
+                made.add(name);
+                return name.equals("broken") ? null : name + ":" + source;
+            };
+            Map<Object, Object> states = new HashMap<>();
+            if (later) states = (Map<Object, Object>) Baked.each(sources, block, Runnable::run).join();
+            else for (var entry : sources.entrySet()) if (block.apply(entry.getKey(), entry.getValue()) != null) states.put(entry.getKey(), block.apply(entry.getKey(), entry.getValue()));
+            var all = states;
+            var copy = Baked.copy(states);
+            var missing = new ArrayList<Object>();
+            for (String state : List.of("oak", "broken", "none")) Baked.each(List.of(state), (Consumer<Object>) key -> {
+                if (all.putIfAbsent(key, "missing") == null) missing.add(key);
+            }, states);
+            assert made.isEmpty() == later;
+            assert copy.get("oak").equals("oak:3") && copy.get("none") == null;
+            assert states.get("oak").equals("oak:3") && states.get("broken").equals("missing") && states.get("none").equals("missing");
+            assert new HashSet<>(missing).equals(Set.of("broken", "none")) : missing;
+            assert !later || made.equals(List.of("oak", "broken")) : made;
+        }
+    }
+
     public static void verify() throws Throwable {
+        baked();
+        steps();
+        copied();
         predicates();
         order();
         narration();

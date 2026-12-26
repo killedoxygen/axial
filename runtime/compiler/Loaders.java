@@ -52,6 +52,7 @@ final class Loaders {
         "org/quiltmc/loader/impl/game/minecraft/MinecraftGameProvider.class", Loaders::log));
 
     static {
+        OPTIONAL.put("net/neoforged/fml/loading/FMLLoader.class", type -> Library.modules(type, LOAD + "Modules"));
         for (String root : List.of("net/fabricmc/loader/impl/", "net/fabricmc/loader/", "org/quiltmc/loader/impl/"))
             for (String type : List.of("KnotClassLoader", "KnotCompatibilityClassLoader")) OPTIONAL.put(root + "launch/knot/" + type + ".class", Loaders::unlocked);
     }

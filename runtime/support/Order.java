@@ -51,7 +51,6 @@ public final class Order {
     public static Executor threads(Executor threads, Object listener, Class<?> models) {
         Preparation reload = Preparation.active;
         if (reload == null || threads == null) return threads;
-        reload.quads.workers = threads;
         reload.order.last = new Listener(reload.order.last);
         reload.order.listeners.put(listener, reload.order.last);
         return new Turn(reload.order, models.isInstance(listener) ? MODELS : OTHERS, threads);
