@@ -142,6 +142,10 @@ public final class Kept {
         say(key, in == null ? text(v, 0) : "#holder");
         if (v == null || in == null && (plain(v) || foreign(v.getClass().getName())) || seen.put(v, true) != null) return;
         if (in == null) { if (step < STEPS) next.add(new Object[]{v, step}); return; }
+        if (in.length > 2000 && v instanceof Map) for (Object x : in) {
+            Object[] pair = (Object[]) ((Object[]) x)[1];
+            if (pair[0] != null && plain(pair[0])) within(text(pair[0], 0), pair[1], 0);
+        }
         for (Object x : in) {
             Object[] deeper = x instanceof Object[] && ((Object[]) x).length == 2 && ((Object[]) x)[0] == PAIR ? (Object[]) ((Object[]) x)[1] : new Object[]{x};
             StringBuilder said = new StringBuilder();
@@ -153,6 +157,17 @@ public final class Kept {
                 else if (!plain(y) && !foreign(y.getClass().getName()) && seen.put(y, true) == null) next.add(new Object[]{y, step + 1});
             }
         }
+    }
+
+    /** How much a model of a mod holds, under the name of the model. One that was made before its mod was ready holds less. */
+    private static void within(String name, Object model, int deep) {
+        if (model == null || deep > 2 || plain(model) || foreign(model.getClass().getName()) || deep == 0 && model.getClass().getName().startsWith("net.minecraft.")) return;
+        for (Field f : fields(model.getClass())) try {
+            Object v = f.get(model);
+            Object[] in = parts(v);
+            if (in != null) say("#within " + f.getDeclaringClass().getName() + "." + f.getName(), name + " " + in.length);
+            else if (v != model) within(name, v, deep + 1);
+        } catch (Throwable t) { broke++; }
     }
 
     private static final Object PAIR = new Object();
