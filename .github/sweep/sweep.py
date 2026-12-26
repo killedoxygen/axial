@@ -115,15 +115,38 @@ def early(label,text):
     text=re.sub(r'(thread="[^"]*">)\s*\d*\s*<log4j:Message><!\[CDATA\[',r'\1 ',text); rows=[l.strip()[:300] for l in text.splitlines() if re.search(r'\[Prepare startup classes/|thread="Prepare startup classes"',l) and not hide.search(l)]
     if rows:emit('early',label=label,lines=len(rows),rows=rows[:10])
 REFUSED=r'Not beginning mod initialization phase|Incompatible mods found|Incompatible mod set|Missing or unsupported mandatory dependencies|broken mod state|Mod [Ll]oading has failed|Loading errors encountered|LoadingFailedException|ModLoadingException'
-limit=[400]; age={}
+limit=[400]; age={}; commands={}
+def alone(label,game):
+    """The same start without the launcher and without its entry point: whether a set really fails without Axial."""
+    if label not in commands:return
+    args=[x for x in commands[label] if not re.match(r'-XX:(?!HeapDumpPath)|-Dminecraft\.launcher|-Xbootclasspath/a:.*compiled|axial\.start\.Main$|-Dterminal\.jline',x)]
+    if any(re.search(r'axial\.(start|load|table)|^-javaagent|^-Xbootclasspath',x) for x in args):emit('alone',label=label,ended='not possible'); return
+    args[0]=args[0].removeprefix('\\\\?\\'); log=game/'logs/latest.log'; before=log.stat().st_mtime_ns if log.is_file() else 0; began=monotonic(); ended='crashed'; text=''; said=lab/f'alone-{label}.txt'; up=None
+    with said.open('wb') as f:
+        p=sp.Popen(args,cwd=game,stdout=f,stderr=sp.STDOUT,stdin=sp.DEVNULL,env={k:v for k,v in os.environ.items() if not k.startswith(('GITHUB_','ACTIONS_','RUNNER_'))})
+        while p.poll() is None:
+            sleep(.5)
+            try:
+                if log.stat().st_mtime_ns!=before:text=text_of(log)
+            except OSError:pass
+            if re.search(REFUSED,text):ended='refused'
+            elif re.search('has successfully loaded [0-9]+ mods' if number<13 else 'Created: .*atlas',text):up=up or monotonic(); ended='came up' if monotonic()-up>15 else ended
+            elif monotonic()-began>300:ended='hung'
+            if ended!='crashed':sleep(3); p.kill(); break
+        p.wait()
+    spoken=[l.strip()[:300] for l in said.read_text(encoding='utf8',errors='replace').splitlines() if re.search('Exception|Error|Caused by',l) and not hide.search(l)]; emit('alone',label=label,ended=ended,after=round(monotonic()-began),rows=spoken[:5])
 def play(iid,label,seconds=0):
     """One start through the launcher, to the title or for some time in the world."""
+    commands.pop(label,None)
     game=root/'instances'/iid; log=game/'logs/latest.log'; before=log.stat().st_mtime_ns if log.is_file() else 0
     req=dict(instance_id=iid,intent_key=str(uuid.uuid4()),client_started_at_ms=int(time.time()*1000))
     if seconds:req.update(version_id=app.instance(iid)['version_id'],quick_play=dict(kind='world',name='trial'))
     since=time.time(); began=monotonic(); now=lambda:round(monotonic()-began,1); s=app.api('launch','POST',req); sid=s['session_id']; pid=None; text=''; size=-1; seen={}; ended=None; stopped=0; again=0; mark=len(app.lines)
     while not s['view_model']['terminal']:
         pid=pid or s.get('pid')
+        if pid and label.startswith('plain') and label not in commands:
+            try:commands[label]=study.keep(study.command(pid),lab/f'natives-alone-{label}')
+            except Exception as e:commands[label]=[]
         try:
             st=log.stat()
             if st.st_mtime_ns!=before and st.st_size!=size:
@@ -181,6 +204,7 @@ def play(iid,label,seconds=0):
         blocks=re.split(r'\n(?=")',(out/f'{label}.stacks.txt').read_text(encoding='utf8')); said='\n'.join(b for b in blocks if re.match(r'"(Render thread|main|Server thread)"',b) or 'waiting to lock' in b or 'deadlock' in b)[:60000]
     (out/f'{label}.log.gz').write_bytes(gzip.compress('\n'.join(l[:500] for l in text_of(log).splitlines() if not hide.search(l)).encode('utf8')))
     rows=[l.strip()[:260] for l in said.splitlines() if (l.startswith('\tat ') if ended=='hung' else re.search('Exception|Error|Caused by|Description|Mixin apply|requires|incompatible|Requested by',l)) and not hide.search(l)]
+    if ended!='came up' and label.startswith('plain') and not seconds and commands.get(label):alone(label,game)
     marks=re.findall(r'ORDERCHECK (.*)',text)
     if os.environ.get('ONLY')=='order':
         emit('order',label=label,marks=marks,mods=[f.name for f in (game/'mods').iterdir()],own=(game/'ordercheck.txt').read_text().split('\n') if (game/'ordercheck.txt').is_file() else None)
