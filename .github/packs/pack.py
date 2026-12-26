@@ -130,9 +130,19 @@ def shared():
     emit('shared_classes',game=next((l.split('source:')[1].strip()[:40] for l in lines if 'client.main.Main ' in l),None),image=sum('shared objects file' in l for l in lines),archives=sum('source: file:' in l or 'source: jar:' in l for l in lines))
 
 taken=[]
+def asked(pid,label,after):
+    """A window that another process of the game opened and that waits for the player: it is recorded and closed without an answer."""
+    look=lambda s:sp.run(['powershell','-NoProfile','-NonInteractive','-Command','[Console]::OutputEncoding=[Text.Encoding]::UTF8;'+s],capture_output=True,timeout=60).stdout.decode('utf8','replace').strip()
+    rows=json.loads(look(f'ConvertTo-Json -Compress @(Get-CimInstance Win32_Process -Filter "ParentProcessId={pid}" | ForEach-Object {{ $p=Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue; @{{pid=$_.ProcessId;name=$_.Name;title=$p.MainWindowTitle;window=[int64]$p.MainWindowHandle}} }})') or '[]')
+    emit('asked',label=label,after=after,children=[dict(name=r['name'],title=r['title'],window=bool(r['window'])) for r in rows])
+    for r in rows:
+        if not r['window']:continue
+        try:emit('capture',label=label,size=host.shot(r['pid'],out/(label+'.asked.png')))
+        except Exception as e:emit('capture_error',message=str(e)[:160])
+        emit('closed',label=label,said=look(f"(Get-Process -Id {r['pid']}).CloseMainWindow()"))
 def direct(label,folder):
     """The same game without Axial: no launcher around it, with the settings of Java that the game's own launcher uses."""
-    args=[x for x in taken if not re.match(r'-XX:(?!HeapDumpPath)|-Xm[sx]|-Dminecraft\.launcher',x)]; own=[x for x in args if re.search(r'axial\.(start|load|table)|^-javaagent|^-Xbootclasspath|SharedArchive',x)]
+    args=[x for x in taken if not re.match(r'-XX:(?!HeapDumpPath)|-Xm[sx]|-Dminecraft\.launcher|-Xbootclasspath/a:.*compiled|axial\.start\.Main$|-Dterminal\.jline',x)]; own=[x for x in args if re.search(r'axial\.(start|load|table)|^-javaagent|^-Xbootclasspath|SharedArchive',x)]
     if own:raise RuntimeError(f'{len(own)} parts of Axial in an ordinary start')
     args[args.index('--gameDir')+1]=str(folder); args[1:1]='-Xmx6G -XX:+UnlockExperimentalVMOptions -XX:+UseG1GC -XX:G1NewSizePercent=20 -XX:G1ReservePercent=20 -XX:MaxGCPauseMillis=50 -XX:G1HeapRegionSize=32M'.split()
     log=folder/'logs/latest.log'; before=log.stat().st_mtime_ns if log.is_file() else 0; began=monotonic(); now=lambda:int(1000*(monotonic()-began)); seen={}; size=-1; text=''; since=time.time()
@@ -146,7 +156,8 @@ def direct(label,folder):
                     if n>seen.get('atlases',0):seen.update(atlases=n,last=now())
             except OSError:pass
             ready=seen.get('last') and min(max(seen['last'],seen['grew']),seen['last']+30000)
-            if ready and now()>=ready+15000 or now()>600000:
+            if not ready and 'asked' not in seen and now()>45000+seen.get('grew',0):seen['asked']=now(); asked(p.pid,label,now())
+            if ready and now()>=ready+15000 or now()>300000:
                 ended='came up' if ready else 'no title'
                 if not ready:emit('hang',label=label,after=now(),seen=seen,threads=host.stacks(p.pid,out/(label+'.stacks.txt')))
                 try:host.shot(p.pid,out/(label+'.png'))
@@ -205,7 +216,10 @@ def play(label,world=False,change=False):
         ready=seen.get('joined') if world else seen.get('last')
         if version in('1.7.10','1.8.9','1.12.2'):ready=seen.get('loaded')
         if ready:ready=min(max(ready,seen.get('grew',0)),ready+30000)
-        if not stopped and s['stop_allowed'] and ((ready and elapsed()>=ready+15000) or elapsed()>600000):
+        if os.environ.get('BOTH') and pid and not stopped and not ready and 'asked' not in seen and elapsed()>45000+seen.get('grew',0):
+            if not taken:taken.extend(study.keep(study.command(pid),root.parent/'taken'))
+            seen['asked']=elapsed(); asked(pid,label,elapsed())
+        if not stopped and s['stop_allowed'] and ((ready and elapsed()>=ready+15000) or elapsed()>(300000 if os.environ.get('BOTH') else 600000)):
             if pid and not ready:emit('hang',label=label,after=elapsed(),seen=seen,threads=host.stacks(pid,out/(label+'.stacks.txt')))
             if pid:
                 observe(pid,label)
