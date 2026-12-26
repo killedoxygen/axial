@@ -54,15 +54,15 @@ public final class Baked extends AbstractMap<Object, Object> {
 
     /**
      * The lock is held while code of a mod runs. If that code ever waits for a thread that needs the lock too, each would
-     * wait for the other. So a thread gives up after five seconds with a holder that waits, or thirty with one that
-     * works, and goes on without the lock. Until that holder gives it back, nobody waits for it again.
+     * wait for the other. So a thread gives up after five seconds with a holder that waits, or two minutes with one
+     * that works, and goes on without the lock. Until that holder gives it back, nobody waits for it again.
      */
     private static <T> T alone(Supplier<T> task) {
         boolean mine = false, woken = false;
-        for (int left = 60; left > 0 && !mine; ) try {
+        for (int left = 240; left > 0 && !mine; ) try {
             boolean given = turn == passed;
             mine = LOCK.tryLock(given ? 0 : 500, TimeUnit.MILLISECONDS);
-            left -= given ? left : holder.getState() == Thread.State.RUNNABLE ? 1 : 6;
+            left -= given ? left : holder.getState() == Thread.State.RUNNABLE ? 1 : 24;
         } catch (InterruptedException e) {
             woken = true;
         }
