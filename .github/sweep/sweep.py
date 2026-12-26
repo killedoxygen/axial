@@ -171,6 +171,11 @@ def play(iid,label,seconds=0):
             elif now()>(420 if seconds else limit[0]):
                 ended='hung'; emit('hang',label=label,after=now(),seen=seen,threads=host.stacks(pid,out/f'{label}.stacks.txt'))
             if ended:
+                if ended=='came up':
+                    # How much room Java has taken for its data about classes, in MB. Past a limit it collects.
+                    try:
+                        names,values=(l.split() for l in sp.run([states.java/('jstat'+states.end),'-gc',str(pid)],capture_output=True,text=True,timeout=20).stdout.splitlines()[:2]); emit('class_data',label=label,**{k:round(float(v)/1024) for k,v in zip(names,values) if k in('MC','MU')})
+                    except Exception as e:emit('class_data',label=label,error=repr(e)[:160])
                 if number<20 and ended=='came up':
                     try:kept[iid]=dict(args=study.keep(study.command(pid),lab/f'natives-{label}'),atlases=max(1,seen.get('atlases',1)))
                     except Exception as e:emit('not_kept',error=str(e)[:200])
