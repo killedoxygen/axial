@@ -452,7 +452,11 @@ def lacks(first=None,second='again',labels=('third','linked','later')):
         emit('lacks',label=label,missing=sum(r[0]=='missing' for r in rows),more=sum(r[0]=='more' for r in rows),fields=len({r[1] for r in rows if r[1][0]!='#'}),noisy=noisy,handlers=[r[2][:120] for r in rows if r[0]=='missing' and re.search('Event(Handler|Listener)',r[2])][:30],mods=sorted({r[1].rsplit('.',1)[0][:90] for r in rows if r[1][0]!='#' and not r[1].startswith(('net.minecraft.','com.mojang.','com.google.','org.apache.'))})[:40])
     for label in labels:
         if label not in held or label=='linked':continue
-        try:rows,seen=states.without(first,held[second],held[label]); (out/f'{label}.has.txt').write_text('\n'.join('\t'.join(r) for r in rows),encoding='utf8'); emit('members',label=label,classes=seen,missing=len(rows),rows=[' '.join(r)[:160] for r in rows][:12])
+        try:
+            rows,seen=states.without(first,held[second],held[label]); (out/f'{label}.has.txt').write_text('\n'.join('\t'.join(r) for r in rows),encoding='utf8'); emit('members',label=label,classes=seen,missing=len(rows),rows=[' '.join(r)[:160] for r in rows][:12])
+            # Why a class could not be read, for all starts of this comparison.
+            for k in(first,held[second],held[label]):
+                why=[l.rstrip('\n') for l in gzip.open(f'{k}.has.gz','rt',encoding='utf8',errors='replace') if l.startswith('#why')]; (out/f'{Path(k).name}.why.txt').write_text('\n'.join(why),encoding='utf8'); emit('unreadable',label=label,start=Path(k).name,count=len(why),rows=[w[:400] for w in why][:4])
         except Exception as e:emit('members',label=label,error=repr(e)[:300])
 def caches():
     """Two translations of the same mods in fresh folders, entry by entry."""

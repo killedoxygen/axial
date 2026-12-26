@@ -41,6 +41,9 @@ public final class Kept {
         List<Class<?>> all = new ArrayList<>();
         for (Class<?> c : inst.getAllLoadedClasses()) if (!c.isArray() && !c.isPrimitive() && !foreign(c.getName())) all.add(c);
         all.sort(Comparator.comparing(Class::getName));
+        // A class that is read here for the first time has to load as it does for the game's own threads.
+        ClassLoader mine = Thread.currentThread().getContextClassLoader();
+        for (Class<?> c : all) if (c.getName().startsWith("net.minecraft.") && c.getClassLoader() != null) { Thread.currentThread().setContextClassLoader(c.getClassLoader()); break; }
         int awake = 0;
         for (Class<?> c : all) try {
             say("#loaded", c.getName());
@@ -72,6 +75,7 @@ public final class Kept {
         forget();
         // This loads classes that the game itself has not asked for, so it comes last.
         if (!file.endsWith("linked.kept.gz")) members(all, file + ".has.gz");
+        Thread.currentThread().setContextClassLoader(mine);
     }
 
     /** What each class consists of: the classes above it, its methods and its fields. A change by a mod that did not happen is missing here. */
@@ -87,7 +91,12 @@ public final class Kept {
                     for (Class<?> i : c.getInterfaces()) one.append("\t<").append(i.getName());
                     for (Field f : c.getDeclaredFields()) one.append("\t.").append(f.getName());
                     for (Method m : c.getDeclaredMethods()) if (!m.getName().startsWith("lambda$")) one.append('\t').append(m.getName()).append('/').append(m.getParameterTypes().length);
-                } catch (Throwable t) { one.append("\t#broke"); }
+                } catch (Throwable t) {
+                    one.append("\t#broke");
+                    StringBuilder why = new StringBuilder("#why\t" + n);
+                    for (Throwable at = t; at != null && why.length() < 1500; at = at.getCause()) why.append("\t").append(at.toString().replace('\n', ' ').replace('\t', ' '));
+                    out.println(why);
+                }
                 out.println(one);
             }
         }
