@@ -18,12 +18,6 @@ impl ErrorResponse {
     }
 }
 
-/// What a completed command means to the person.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
-pub struct CommandSummary {
-    pub summary: &'static str,
-}
-
 /// How a view model reads at a glance. Every view model shares this vocabulary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]

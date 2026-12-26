@@ -37,11 +37,7 @@ use axial_app::{
     },
     runtime::model::JavaRuntimesResponse,
     settings::{ConfigPatch, ConfigView, FlagsResponse},
-    skins::{
-        library::SkinNormalizeResponse,
-        lookup::UsernameProfile,
-        view::{ProfileResetResponse, SkinApplyResponse, SkinCancelResponse, SkinFlushResponse},
-    },
+    skins::{library::SkinNormalizeResponse, lookup::UsernameProfile},
     system::SystemResourceResponse,
     update::{UpdateFlow, UpdateInfo, UpdateSnapshot},
 };
@@ -116,8 +112,7 @@ fn export(destination: &Path) -> Result<(), Box<dyn std::error::Error>> {
         LaunchRequest, SessionSnapshot, SessionLogsResponse,
         LaunchIntentView, Activity,
         // Accounts and skins
-        AccountListResponse, SkinNormalizeResponse, SkinApplyResponse,
-        SkinFlushResponse, SkinCancelResponse, ProfileResetResponse, UsernameProfile,
+        AccountListResponse, SkinNormalizeResponse, UsernameProfile,
     );
     Ok(())
 }

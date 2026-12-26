@@ -529,7 +529,7 @@ impl LaunchCoordinator {
             .map_err(|_| LaunchError::OnlineAccountUnavailable)?;
         // The game shows a new skin that settles soon. It never waits for more:
         // the change goes on beside it, and Skins shows how it went.
-        let settled = self.skins.flush_account(account.id.as_str());
+        let settled = self.skins.flush_account(&account.id);
         let _ = tokio::time::timeout(SKIN_WAIT, settled).await;
         let token = sign_in.game_token().to_owned();
         let auth = LaunchAuthContext {

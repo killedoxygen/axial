@@ -1,9 +1,6 @@
 //! Signing in, renewing a sign-in and everything else that needs one.
 
-use std::{
-    future::Future,
-    sync::{Arc, RwLock},
-};
+use std::{future::Future, sync::Arc};
 use tokio::sync::Mutex;
 
 use super::{
@@ -39,11 +36,8 @@ pub struct AuthService {
     tasks: TaskOwner,
     /// One renewal at a time: Microsoft replaces the token it renews.
     renewal: Arc<Mutex<()>>,
-    account_removed: Arc<RwLock<Option<Arc<AccountRemovedObserver>>>>,
     profile_client: microsoft::ProfileClient,
 }
-
-type AccountRemovedObserver = dyn Fn(&str) + Send + Sync;
 
 /// An account with its sign-in, as stored and as opened.
 struct SignedIn {
@@ -65,7 +59,6 @@ impl AuthService {
             seal,
             tasks,
             renewal: Arc::default(),
-            account_removed: Arc::default(),
             profile_client: microsoft::ProfileClient::default(),
         }
     }
@@ -81,27 +74,6 @@ impl AuthService {
     }
     pub fn task_owner(&self) -> &TaskOwner {
         &self.tasks
-    }
-
-    /// Composition supplies an infallible, in-memory invalidation callback.
-    /// Capture the consumer weakly to avoid an auth/profile-media owner cycle.
-    /// Durable account references must instead cascade in the metadata commit.
-    pub fn set_account_removed_observer(&self, observer: Arc<AccountRemovedObserver>) {
-        *self
-            .account_removed
-            .write()
-            .unwrap_or_else(|error| error.into_inner()) = Some(observer);
-    }
-
-    fn notify_account_removed(&self, id: &AccountId) {
-        let observer = self
-            .account_removed
-            .read()
-            .unwrap_or_else(|error| error.into_inner())
-            .clone();
-        if let Some(observer) = observer {
-            observer(id.as_str());
-        }
     }
 
     pub async fn begin_login(&self) -> Result<MicrosoftLoginFlow, AuthError> {
@@ -247,13 +219,7 @@ impl AuthService {
     }
 
     pub async fn remove(&self, id: AccountId) -> Result<(), AuthError> {
-        let service = self.clone();
-        self.change(move |accounts| {
-            accounts.remove(&id)?;
-            service.notify_account_removed(&id);
-            Ok(())
-        })
-        .await
+        self.change(move |accounts| accounts.remove(&id)).await
     }
 
     /// Changes the accounts, also when nobody waits for it any more.
@@ -551,28 +517,5 @@ mod tests {
         service.renewal_fixture(&account.id).await.unwrap();
         let (ready, _) = service.ready_sign_in(&account.id).await.unwrap();
         assert!(ready.owns_minecraft_java);
-    }
-
-    #[tokio::test]
-    async fn every_removed_account_is_reported_once_it_is_gone() {
-        let service = service();
-        let first = service.login_fixture(player(FIRST, "PlayerOne")).await;
-        let second = service.login_fixture(player(SECOND, "PlayerTwo")).await;
-        let removed = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let report = removed.clone();
-        let directory = Arc::downgrade(service.directory());
-        service.set_account_removed_observer(Arc::new(move |id| {
-            let accounts = directory.upgrade().unwrap().list().unwrap();
-            assert!(accounts.iter().all(|account| account.id.as_str() != id));
-            report.lock().unwrap().push(id.to_owned());
-        }));
-        for account in [&first, &second] {
-            service.remove(account.id.clone()).await.unwrap();
-        }
-        assert!(service.remove(first.id.clone()).await.is_err());
-        assert_eq!(
-            *removed.lock().unwrap(),
-            [first.id.as_str(), second.id.as_str()]
-        );
     }
 }

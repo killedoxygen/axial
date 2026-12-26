@@ -16,7 +16,6 @@ use axial_app::{
             validate_variant,
         },
         lookup::{ProfileMediaError, UsernameProfile},
-        view::{ProfileResetResponse, SkinApplyResponse, SkinCancelResponse, SkinFlushResponse},
     },
 };
 use axum::{
@@ -50,7 +49,7 @@ pub fn router(service: SkinState) -> Router {
         .route("/api/v1/skins/{texture_key}", delete(remove).put(update))
         .route("/api/v1/skins/{texture_key}/texture", put(replace))
         .route("/api/v1/skins/{texture_key}/file", get(saved_file))
-        .route("/api/v1/skins/{texture_key}/apply", post(apply))
+        .route("/api/v1/skins/{texture_key}/apply", post(choose))
         .route("/api/v1/skins/flush", post(flush))
         .with_state(service)
 }
@@ -90,27 +89,14 @@ struct ReplaceQuery {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ApplyQuery {
-    defer: Option<bool>,
-    account_id: AccountId,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct AccountQuery {
     account_id: AccountId,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PendingCommandQuery {
+struct ChoiceQuery {
     account_id: AccountId,
-    expected_generation: u64,
-}
-#[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FromProfile {
-    name: Option<String>,
-    variant: Option<String>,
-    mark_current: Option<bool>,
+    texture_key: String,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -245,19 +231,9 @@ async fn save(
 async fn save_profile(
     State(service): State<SkinState>,
     parameters: Result<Query<AccountQuery>, QueryRejection>,
-    body: Body,
 ) -> ApiResult<SavedSkinRecord> {
-    let parameters = query(parameters)?;
-    let request: FromProfile = json_body(body).await?;
-    let record = service
-        .save_profile(
-            request.name,
-            variant(request.variant.as_deref())?,
-            request.mark_current.unwrap_or(false),
-            &parameters.account_id,
-        )
-        .await?;
-    Ok(Json(record))
+    let account_id = query(parameters)?.account_id;
+    Ok(Json(service.save_profile(&account_id).await?))
 }
 
 async fn save_username(State(service): State<SkinState>, body: Body) -> ApiResult<SavedSkinRecord> {
@@ -335,65 +311,49 @@ async fn saved_file(State(service): State<SkinState>, Path(key): Path<String>) -
     Ok(image(png, true))
 }
 
-async fn apply(
+async fn choose(
     State(service): State<SkinState>,
     Path(key): Path<String>,
-    parameters: Result<Query<ApplyQuery>, QueryRejection>,
-) -> ApiResult<SkinApplyResponse> {
-    let parameters = query(parameters)?;
-    let accepted = service.queue(&key, &parameters.account_id)?;
-    if parameters.defer.unwrap_or(false) {
-        return Ok(Json(SkinApplyResponse::queued(key, accepted)));
-    }
-    service
-        .flush_generation(&accepted.account_id, accepted.generation)
-        .await?;
-    Ok(Json(SkinApplyResponse::applied(key)))
+    parameters: Result<Query<AccountQuery>, QueryRejection>,
+) -> ApiResult<StatusResponse> {
+    service.choose(&key, &query(parameters)?.account_id)?;
+    Ok(Json(StatusResponse::new("queued")))
 }
 
 async fn flush(
     State(service): State<SkinState>,
-    parameters: Result<Query<PendingCommandQuery>, QueryRejection>,
-) -> ApiResult<SkinFlushResponse> {
-    let parameters = query(parameters)?;
-    let account = parameters.account_id.as_str();
+    parameters: Result<Query<ChoiceQuery>, QueryRejection>,
+) -> ApiResult<StatusResponse> {
+    let choice = query(parameters)?;
     service
-        .flush_generation(account, parameters.expected_generation)
+        .flush(&choice.texture_key, &choice.account_id)
         .await?;
-    Ok(Json(SkinFlushResponse::new(1)))
+    Ok(Json(StatusResponse::new("applied")))
 }
 
 async fn cancel(
     State(service): State<SkinState>,
-    parameters: Result<Query<PendingCommandQuery>, QueryRejection>,
-) -> ApiResult<SkinCancelResponse> {
-    let parameters = query(parameters)?;
-    let cleared = service.cancel(&parameters.account_id, parameters.expected_generation)?;
-    Ok(Json(SkinCancelResponse::new(cleared)))
+    parameters: Result<Query<ChoiceQuery>, QueryRejection>,
+) -> ApiResult<StatusResponse> {
+    let choice = query(parameters)?;
+    service.cancel(&choice.texture_key, &choice.account_id)?;
+    Ok(Json(StatusResponse::new("cancelled")))
 }
 
 async fn reset_skin(
     State(service): State<SkinState>,
     parameters: Result<Query<AccountQuery>, QueryRejection>,
-) -> ApiResult<ProfileResetResponse> {
-    reset(service, parameters, true).await
+) -> ApiResult<StatusResponse> {
+    service.reset(true, &query(parameters)?.account_id).await?;
+    Ok(Json(StatusResponse::new("reset")))
 }
 
 async fn reset_cape(
     State(service): State<SkinState>,
     parameters: Result<Query<AccountQuery>, QueryRejection>,
-) -> ApiResult<ProfileResetResponse> {
-    reset(service, parameters, false).await
-}
-
-async fn reset(
-    service: SkinState,
-    parameters: Result<Query<AccountQuery>, QueryRejection>,
-    skin: bool,
-) -> ApiResult<ProfileResetResponse> {
-    let parameters = query(parameters)?;
-    service.reset(skin, &parameters.account_id).await?;
-    Ok(Json(ProfileResetResponse::new(skin)))
+) -> ApiResult<StatusResponse> {
+    service.reset(false, &query(parameters)?.account_id).await?;
+    Ok(Json(StatusResponse::new("reset")))
 }
 
 #[cfg(test)]
@@ -453,133 +413,69 @@ mod tests {
             self.profile.services.accounts.select(account).unwrap();
         }
 
-        /// The saved skins and the queued one, as the interface sees them.
-        async fn skins(&self) -> Value {
-            let mut skins = self.profile.api.state("skins").await;
-            // The countdown changes between reads; the queued choice does not.
-            if let Some(pending) = skins["pending"].as_object_mut() {
-                pending.remove("due_in_ms");
-            }
-            skins
-        }
-
+        /// The waiting skin, as the interface sees it.
         async fn pending(&self) -> Value {
-            self.skins().await["pending"].take()
+            self.profile.api.state("skins").await["pending"].take()
         }
 
         async fn request(&self, method: Method, path: &str) -> (StatusCode, Value) {
             self.profile.api.response(method, path, None).await
         }
 
-        fn apply_path(&self, account: &AccountId) -> String {
-            format!(
-                "/api/v1/skins/{}/apply?defer=true&account_id={account}",
-                self.key,
-            )
-        }
-
-        async fn queue(&self, account: &AccountId) -> u64 {
-            let (status, body) = self.request(Method::POST, &self.apply_path(account)).await;
+        async fn choose(&self, key: &str, account: &AccountId) {
+            let path = format!("/api/v1/skins/{key}/apply?account_id={account}");
+            let (status, body) = self.request(Method::POST, &path).await;
             assert_eq!(status, StatusCode::OK, "{body}");
-            assert_eq!(body["status"], "queued");
-            assert_eq!(body["view_model"], json!({"summary":"Skin queued."}));
-            assert_eq!(body["pending"]["account_id"], account.as_str());
-            assert_eq!(body["pending"]["texture_key"], self.key);
-            body["pending"]["generation"].as_u64().unwrap()
         }
-
-        async fn finish(self) {
-            let services = &self.profile.services;
-            for account in services.accounts.list().unwrap() {
-                services.skins.account_removed(account.id.as_str());
-            }
-            self.profile.close().await;
-        }
-    }
-
-    fn pending_path(route: &str, account: &AccountId, generation: u64) -> String {
-        format!("/api/v1/skins/{route}?account_id={account}&expected_generation={generation}")
     }
 
     #[tokio::test]
-    async fn skin_commands_reach_only_the_account_they_name() {
+    async fn skin_commands_reach_only_the_account_and_the_skin_they_name() {
         let fixture = Fixture::new().await;
         let first = fixture.add_account("12345678123442348234123456789abc", "PlayerOne");
         let second = fixture.add_account("22345678123442348234123456789abc", "PlayerTwo");
-        let generation = fixture.queue(&second).await;
+        fixture.choose(&fixture.key, &second).await;
         let waiting = fixture.pending().await;
-        assert_eq!(waiting["phase"], "queued");
+        assert_eq!(
+            waiting,
+            json!({
+                "account_id": second.as_str(),
+                "texture_key": fixture.key,
+                "phase": "queued",
+                "error": null,
+            })
+        );
         for route in ["/api/v1/skin/profile/reset", "/api/v1/skin/cape/reset"] {
             let (status, _) = fixture.request(Method::POST, route).await;
             assert_eq!(status, StatusCode::BAD_REQUEST);
-            fixture.queue(&first).await;
+            fixture.choose(&fixture.key, &first).await;
             // It cancels the waiting skin before the unreadable sign-in of the fixture refuses it.
             let reset = format!("{route}?account_id={first}");
             let (status, _) = fixture.request(Method::POST, &reset).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED);
             assert_eq!(fixture.pending().await, waiting);
             fixture.select(&first);
-            assert_eq!(fixture.pending().await["phase"], "idle");
+            assert!(fixture.pending().await.is_null());
             fixture.select(&second);
         }
-        let cancel = pending_path("pending", &first, generation);
-        let (status, _) = fixture.request(Method::DELETE, &cancel).await;
-        assert_eq!(status, StatusCode::CONFLICT);
-        assert_eq!(fixture.pending().await, waiting);
-        fixture.finish().await;
-    }
-
-    #[tokio::test]
-    async fn stale_pending_generation_cannot_cancel_or_flush_a_newer_choice() {
-        let fixture = Fixture::new().await;
-        let account = fixture.add_account("12345678123442348234123456789abc", "PlayerOne");
-        let old_generation = fixture.queue(&account).await;
-        let current_generation = fixture.queue(&account).await;
-        assert!(current_generation > old_generation);
-        let before = fixture.pending().await;
-        for (method, route) in [(Method::DELETE, "pending"), (Method::POST, "flush")] {
-            let (status, body) = fixture
-                .request(method, &pending_path(route, &account, old_generation))
-                .await;
-            assert_eq!(status, StatusCode::CONFLICT, "{body}");
-            assert_eq!(fixture.pending().await, before);
-        }
-        let (status, body) = fixture
-            .request(
-                Method::DELETE,
-                &pending_path("pending", &account, current_generation),
-            )
-            .await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(body["cleared"], true);
-        let after = fixture.pending().await;
-        assert_eq!(after["phase"], "idle");
-        assert!(after["texture_key"].is_null());
-        fixture.finish().await;
-    }
-
-    #[tokio::test]
-    async fn account_mutations_require_explicit_command_preconditions() {
-        let fixture = Fixture::new().await;
-        let account = fixture.add_account("12345678123442348234123456789abc", "PlayerOne");
-        for (method, path) in [
-            (
-                Method::POST,
-                format!("/api/v1/skins/{}/apply?defer=true", fixture.key),
-            ),
-            (Method::POST, "/api/v1/skins/flush".into()),
-            (Method::DELETE, "/api/v1/skins/pending".into()),
-            (
-                Method::DELETE,
-                format!("/api/v1/skins/pending?account_id={account}"),
-            ),
+        let choice = |account: &AccountId, key: &str| {
+            format!("/api/v1/skins/pending?account_id={account}&texture_key={key}")
+        };
+        for other in [
+            choice(&first, &fixture.key),
+            choice(&second, &"0".repeat(64)),
         ] {
-            assert_eq!(
-                fixture.request(method, &path).await.0,
-                StatusCode::BAD_REQUEST
-            );
+            let (status, _) = fixture.request(Method::DELETE, &other).await;
+            assert_eq!(status, StatusCode::CONFLICT);
+            let flush = other.replace("pending", "flush");
+            let (status, _) = fixture.request(Method::POST, &flush).await;
+            assert_eq!(status, StatusCode::CONFLICT);
+            assert_eq!(fixture.pending().await, waiting);
         }
+        let own = choice(&second, &fixture.key);
+        let (status, _) = fixture.request(Method::DELETE, &own).await;
+        assert_eq!(status, StatusCode::OK);
         assert!(fixture.pending().await.is_null());
-        fixture.finish().await;
+        fixture.profile.close().await;
     }
 }

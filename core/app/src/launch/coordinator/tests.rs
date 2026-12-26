@@ -32,7 +32,7 @@ fn managed_vanilla_uses_the_same_metadata_threshold_with_either_optimization_set
 
 #[cfg(unix)]
 async fn launch_fixture() -> (tempfile::TempDir, LaunchCoordinator, InstanceId) {
-    use crate::skins::{ProfileMedia, library::SavedSkinLibrary, store::SavedSkinStore};
+    use crate::skins::ProfileMedia;
     use std::os::unix::fs::PermissionsExt;
 
     let (root, directories, storage, request) = instance_fixture().await;
@@ -81,10 +81,7 @@ async fn launch_fixture() -> (tempfile::TempDir, LaunchCoordinator, InstanceId) 
     ));
     let root_pin = directories.library().admit().unwrap();
     let skins = ProfileMedia::new(
-        Arc::new(SavedSkinLibrary::new(
-            SavedSkinStore::new(storage.clone()),
-            root_pin.clone(),
-        )),
+        storage.clone(),
         accounts.clone(),
         auth.clone(),
         tasks.clone(),

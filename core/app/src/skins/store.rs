@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use crate::accounts::model::AccountId;
 use crate::media::{
     SKIN_PNG_MAX_BYTES, SkinVariant, is_valid_normalized_skin_cache_png, texture_key,
 };
@@ -9,14 +10,15 @@ use crate::storage::{MetadataStore, Migration, StorageError, rusqlite};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use super::library::{
-    SavedSkinDeleteResult, SavedSkinRecord, SavedSkinSnapshot, SkinLibraryError, portable_token,
-    validate_account_id, validate_cape_id, validate_name, validate_texture_key, validate_variant,
+    SavedSkinDeleteResult, SavedSkinRecord, SkinLibraryError, portable_token, validate_cape_id,
+    validate_name, validate_texture_key,
 };
 
 pub const MAX_SAVED_SKINS: usize = 32_768;
 pub const MAX_TOTAL_PNG_BYTES: u64 = 512 * 1024 * 1024;
 
-/// Never changes, so that saved skins outlive every other change.
+/// Never changes, so that saved skins outlive every other change. Nothing reads
+/// the revisions.
 pub const LIBRARY: Migration = Migration {
     id: "skins.library.v1",
     sql: r#"
@@ -48,7 +50,8 @@ CREATE INDEX saved_skin_accounts_texture ON saved_skin_accounts(texture_key);
 "#,
 };
 
-/// Which saved skin each account wears. It goes with its account.
+/// Which saved skin each account wears, and which one still has to be sent to
+/// Minecraft. Both go with the account and with the skin.
 pub const WORN: Migration = Migration {
     id: "skins.worn.v1",
     sql: r#"
@@ -59,11 +62,42 @@ CREATE TABLE worn_skins (
     applied_at TEXT NOT NULL
 );
 CREATE INDEX worn_skins_texture ON worn_skins(texture_key);
+CREATE TABLE chosen_skins (
+    account_id TEXT PRIMARY KEY NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
+    texture_key TEXT NOT NULL REFERENCES saved_skins(texture_key) ON DELETE CASCADE,
+    before_url TEXT,
+    before_variant TEXT NOT NULL CHECK (before_variant IN ('classic', 'slim')),
+    before_cape TEXT
+);
+CREATE INDEX chosen_skins_texture ON chosen_skins(texture_key);
 "#,
 };
 
+/// What an account wears at Minecraft.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct Worn {
+    pub url: Option<String>,
+    pub variant: SkinVariant,
+    pub cape: Option<String>,
+}
+
+/// A skin that Minecraft doesn't have yet.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct Chosen {
+    pub texture_key: String,
+    /// What the account wore when it was chosen, as far as Axial knew.
+    pub before: Worn,
+}
+
+pub(super) struct NewSkin<'a> {
+    pub name: String,
+    pub variant: SkinVariant,
+    pub source: &'a str,
+    pub cape_id: Option<String>,
+}
+
 #[derive(Clone)]
-pub struct SavedSkinStore {
+pub(super) struct SavedSkinStore {
     metadata: Arc<MetadataStore>,
 }
 
@@ -72,89 +106,85 @@ impl SavedSkinStore {
         Self { metadata }
     }
 
-    pub(super) fn list(
+    /// The marks say what this account wears.
+    pub fn list(
         &self,
-        account_id: Option<&str>,
+        account_id: Option<&AccountId>,
     ) -> Result<Vec<SavedSkinRecord>, SkinLibraryError> {
         self.metadata.read(|connection| {
             let mut statement = connection.prepare(
                 "SELECT s.texture_key, s.name, s.variant, s.source, s.cape_id,
                  s.created_at, s.updated_at,
-                 CASE WHEN ?1 IS NULL THEN
-                    (SELECT MAX(applied_at) FROM worn_skins a WHERE a.texture_key=s.texture_key)
-                 ELSE (SELECT applied_at FROM worn_skins a
-                       WHERE a.texture_key=s.texture_key AND a.account_id=?1) END,
-                 s.byte_size, s.revision
+                 (SELECT applied_at FROM worn_skins w
+                  WHERE w.texture_key = s.texture_key AND w.account_id = ?1),
+                 s.byte_size
                  FROM saved_skins s ORDER BY s.updated_at DESC, s.name, s.texture_key LIMIT 32769",
             )?;
-            let rows = statement.query_map(params![account_id], read_snapshot)?;
+            let rows = statement.query_map([account_id.map(AccountId::as_str)], read_record)?;
             let mut records = Vec::new();
             let mut total = 0_u64;
             for row in rows {
-                let snapshot = row?;
-                validate_record(&snapshot.record)?;
+                let record = row?;
+                validate_record(&record)?;
                 total = total
-                    .checked_add(snapshot.record.byte_size as u64)
+                    .checked_add(record.byte_size as u64)
                     .ok_or(SkinLibraryError::InvalidData)?;
                 if records.len() == MAX_SAVED_SKINS || total > MAX_TOTAL_PNG_BYTES {
                     return Err(SkinLibraryError::InvalidData);
                 }
-                records.push(snapshot.record);
+                records.push(record);
             }
             Ok(records)
         })
     }
 
-    pub(super) fn get(&self, key: &str) -> Result<Option<SavedSkinSnapshot>, SkinLibraryError> {
+    pub fn get(&self, key: &str) -> Result<Option<SavedSkinRecord>, SkinLibraryError> {
         self.metadata.read(|connection| get(connection, key))
     }
 
-    pub(super) fn read_png(&self, key: &str) -> Result<Option<Vec<u8>>, SkinLibraryError> {
+    pub fn read_png(&self, key: &str) -> Result<Option<Vec<u8>>, SkinLibraryError> {
         self.metadata.read(|connection| read_png(connection, key))
     }
 
-    pub(super) fn save(
+    pub fn save(&self, skin: NewSkin<'_>, png: &[u8]) -> Result<SavedSkinRecord, SkinLibraryError> {
+        self.metadata
+            .transaction(|transaction| save(transaction, skin, png))
+    }
+
+    /// Saves what the account wears. A skin that is already saved keeps its name,
+    /// and one that still has to be sent keeps the model and cape to send.
+    pub fn save_worn(
         &self,
-        name: String,
-        variant: SkinVariant,
-        source: &str,
-        cape_id: Option<String>,
+        account_id: &AccountId,
+        skin: NewSkin<'_>,
         png: &[u8],
     ) -> Result<SavedSkinRecord, SkinLibraryError> {
         let key = texture_key(png);
-        validate_png(&key, png)?;
         self.metadata.transaction(|transaction| {
-            let previous = get(transaction, &key)?;
-            if previous.is_some() {
-                require_identical_png(transaction, &key, png)?;
+            let saved = get(transaction, &key)?;
+            let waits: bool = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM chosen_skins WHERE texture_key = ?1)",
+                [&key],
+                |row| row.get(0),
+            )?;
+            if waits && let Some(saved) = saved {
+                return Ok(saved);
             }
-            let unchanged_profile = previous.as_ref().is_some_and(|previous| {
-                previous.record.variant == variant && previous.record.cape_id == cape_id
-            });
-            if !unchanged_profile {
-                clear_texture_accounts(transaction, &key)?;
-            }
-            let now = crate::timestamp::now();
-            let record = SavedSkinRecord {
-                texture_key: key.clone(),
-                name,
-                variant,
-                source: source.to_owned(),
-                cape_id,
-                created_at: previous
-                    .map(|previous| previous.record.created_at)
-                    .unwrap_or_else(|| now.clone()),
-                updated_at: now,
-                applied_at: None,
-                byte_size: png.len(),
+            let skin = match &saved {
+                Some(saved) => NewSkin {
+                    name: saved.name.clone(),
+                    source: &saved.source,
+                    ..skin
+                },
+                None => skin,
             };
-            write_record(transaction, &record, png)?;
-            enforce_capacity(transaction)?;
-            Ok(require_record(transaction, &key)?.record)
+            save(transaction, skin, png)?;
+            wear(transaction, account_id, &key)?;
+            require_record(transaction, &key)
         })
     }
 
-    pub(super) fn update_metadata(
+    pub fn update_metadata(
         &self,
         key: &str,
         name: Option<String>,
@@ -162,36 +192,41 @@ impl SavedSkinStore {
         cape_id: Option<Option<String>>,
     ) -> Result<Option<SavedSkinRecord>, SkinLibraryError> {
         self.metadata.transaction(|transaction| {
-            let Some(mut snapshot) = get(transaction, key)? else { return Ok(None) };
-            let changed_profile = variant.is_some_and(|variant| variant != snapshot.record.variant)
-                || cape_id.as_ref().is_some_and(|cape_id| cape_id != &snapshot.record.cape_id);
-            if let Some(name) = name { snapshot.record.name = name; }
-            if let Some(variant) = variant { snapshot.record.variant = variant; }
-            if let Some(cape_id) = cape_id { snapshot.record.cape_id = cape_id; }
-            if changed_profile {
-                clear_texture_accounts(transaction, key)?;
+            let Some(mut record) = get(transaction, key)? else {
+                return Ok(None);
+            };
+            let before = (record.variant, record.cape_id.clone());
+            record.name = name.unwrap_or(record.name);
+            record.variant = variant.unwrap_or(record.variant);
+            record.cape_id = cape_id.unwrap_or(record.cape_id);
+            if before != (record.variant, record.cape_id.clone()) {
+                worn_by_nobody(transaction, key)?;
             }
-            snapshot.record.updated_at = crate::timestamp::now();
-            validate_record(&snapshot.record)?;
-            let revision = next_revision(transaction)?;
-            write_one(
-                transaction,
-                "UPDATE saved_skins SET name=?2, variant=?3, cape_id=?4, updated_at=?5, revision=?6 WHERE texture_key=?1",
-                params![key, snapshot.record.name, snapshot.record.variant.as_str(), snapshot.record.cape_id,
-                    snapshot.record.updated_at, revision],
+            record.updated_at = crate::timestamp::now();
+            validate_record(&record)?;
+            transaction.execute(
+                "UPDATE saved_skins SET name = ?2, variant = ?3, cape_id = ?4, updated_at = ?5
+                 WHERE texture_key = ?1",
+                params![
+                    key,
+                    record.name,
+                    record.variant.as_str(),
+                    record.cape_id,
+                    record.updated_at
+                ],
             )?;
-            Ok(Some(require_record(transaction, key)?.record))
+            get(transaction, key)
         })
     }
 
-    pub(super) fn replace_texture(
+    pub fn replace_texture(
         &self,
         old_key: &str,
         name: Option<String>,
         variant: SkinVariant,
         cape_id: Option<Option<String>>,
         png: &[u8],
-    ) -> Result<Option<SavedSkinSnapshot>, SkinLibraryError> {
+    ) -> Result<Option<SavedSkinRecord>, SkinLibraryError> {
         let new_key = texture_key(png);
         validate_png(&new_key, png)?;
         self.metadata.transaction(|transaction| {
@@ -202,140 +237,200 @@ impl SavedSkinStore {
             if existing.is_some() {
                 require_identical_png(transaction, &new_key, png)?;
             }
-            let cape_id = cape_id.unwrap_or_else(|| old.record.cape_id.clone());
-            let compatible_existing = existing.as_ref().is_some_and(|existing| {
-                existing.record.variant == variant && existing.record.cape_id == cape_id
-            });
+            let cape_id = cape_id.unwrap_or_else(|| old.cape_id.clone());
+            let compatible_existing = existing
+                .as_ref()
+                .is_some_and(|existing| existing.variant == variant && existing.cape_id == cape_id);
             if !compatible_existing {
-                clear_texture_accounts(transaction, &new_key)?;
+                worn_by_nobody(transaction, &new_key)?;
             }
             let record = SavedSkinRecord {
                 texture_key: new_key.clone(),
-                name: name.unwrap_or(old.record.name),
+                name: name.unwrap_or(old.name),
                 variant,
-                source: old.record.source,
+                source: old.source,
                 cape_id,
-                created_at: old.record.created_at,
+                created_at: old.created_at,
                 updated_at: crate::timestamp::now(),
                 applied_at: None,
                 byte_size: png.len(),
             };
             write_record(transaction, &record, png)?;
             if old_key != new_key {
-                // A different texture does not change what was remotely applied.
-                // Pending intents are retargeted by the library's post-commit observer.
-                clear_texture_accounts(transaction, old_key)?;
+                // Whoever chose the old picture gets the new one.
+                transaction.execute(
+                    "UPDATE chosen_skins SET texture_key = ?2 WHERE texture_key = ?1",
+                    [old_key, &new_key],
+                )?;
                 delete_record(transaction, old_key)?;
             }
             enforce_capacity(transaction)?;
-            Ok(Some(require_record(transaction, &new_key)?))
+            get(transaction, &new_key)
         })
     }
 
-    pub(super) fn delete_unapplied(
-        &self,
-        key: &str,
-    ) -> Result<SavedSkinDeleteResult, SkinLibraryError> {
+    pub fn delete_unapplied(&self, key: &str) -> Result<SavedSkinDeleteResult, SkinLibraryError> {
         self.metadata.transaction(|transaction| {
-            let Some(snapshot) = get(transaction, key)? else {
+            let Some(record) = get(transaction, key)? else {
                 return Ok(SavedSkinDeleteResult::Missing);
             };
-            let applied: bool = transaction.query_row(
-                "SELECT EXISTS(SELECT 1 FROM worn_skins WHERE texture_key=?1)",
-                [key],
-                |row| row.get(0),
-            )?;
-            if applied {
+            if record.applied_at.is_some() {
                 return Ok(SavedSkinDeleteResult::Applied);
             }
             delete_record(transaction, key)?;
-            next_revision(transaction)?;
-            Ok(SavedSkinDeleteResult::Deleted(snapshot.record))
+            Ok(SavedSkinDeleteResult::Deleted(record))
         })
     }
 
-    pub(super) fn mark_applied(
+    /// Stores the choice, unless the skin is gone. A newer choice keeps what was
+    /// worn before the older one, because nothing was sent since.
+    pub fn choose(
         &self,
-        account_id: &str,
+        account_id: &AccountId,
         key: &str,
-        expected_revision: Option<u64>,
+        before: &Worn,
     ) -> Result<bool, SkinLibraryError> {
-        validate_account_id(account_id)?;
         self.metadata.transaction(|transaction| {
-            let Some(snapshot) = get(transaction, key)? else { return Ok(false) };
-            if expected_revision.is_some_and(|revision| revision != snapshot.revision) { return Ok(false); }
-            write_one(
-                transaction,
-                "INSERT INTO worn_skins(account_id,texture_key,applied_at) VALUES (?1,?2,?3)
-                 ON CONFLICT(account_id) DO UPDATE SET texture_key=excluded.texture_key,applied_at=excluded.applied_at",
-                params![account_id, key, crate::timestamp::now()],
+            let chosen = transaction.execute(
+                "INSERT INTO chosen_skins(account_id, texture_key, before_url, before_variant, before_cape)
+                 SELECT ?1, texture_key, ?3, ?4, ?5 FROM saved_skins WHERE texture_key = ?2
+                 ON CONFLICT(account_id) DO UPDATE SET texture_key = excluded.texture_key",
+                params![
+                    account_id.as_str(),
+                    key,
+                    before.url,
+                    before.variant.as_str(),
+                    before.cape
+                ],
             )?;
-            Ok(true)
+            Ok(chosen == 1)
         })
     }
 
-    pub(super) fn clear_applied(&self, account_id: &str) -> Result<(), SkinLibraryError> {
+    pub fn chosen(&self, account_id: &AccountId) -> Result<Option<Chosen>, SkinLibraryError> {
+        self.metadata.read(|connection| {
+            Ok(connection
+                .query_row(
+                    "SELECT texture_key, before_url, before_variant, before_cape
+                     FROM chosen_skins WHERE account_id = ?1",
+                    [account_id.as_str()],
+                    |row| {
+                        Ok(Chosen {
+                            texture_key: row.get(0)?,
+                            before: Worn {
+                                url: row.get(1)?,
+                                variant: read_variant(row, 2)?,
+                                cape: row.get(3)?,
+                            },
+                        })
+                    },
+                )
+                .optional()?)
+        })
+    }
+
+    /// The accounts whose choice still has to be sent.
+    pub fn waiting(&self) -> Result<Vec<AccountId>, SkinLibraryError> {
+        self.metadata.read(|connection| {
+            connection
+                .prepare("SELECT account_id FROM chosen_skins")?
+                .query_and_then([], |row| {
+                    AccountId::parse(&row.get::<_, String>(0)?)
+                        .map_err(|_| SkinLibraryError::InvalidData)
+                })?
+                .collect()
+        })
+    }
+
+    /// Whether this was the choice.
+    pub fn unchoose(&self, account_id: &AccountId, key: &str) -> Result<bool, SkinLibraryError> {
+        self.metadata
+            .transaction(|transaction| unchoose(transaction, account_id, key))
+    }
+
+    /// Stores what the account wears now. A sent skin whose model or cape is
+    /// another one by now is not worn and stays chosen, as does a newer choice.
+    pub fn settle(
+        &self,
+        account_id: &AccountId,
+        now: &Worn,
+        sent: Option<&SavedSkinRecord>,
+    ) -> Result<(), SkinLibraryError> {
         self.metadata.transaction(|transaction| {
-            transaction.execute("DELETE FROM worn_skins WHERE account_id=?1", [account_id])?;
+            clear_worn(transaction, account_id)?;
+            if let Some(sent) = sent
+                && get(transaction, &sent.texture_key)?.is_some_and(|skin| {
+                    skin.variant == sent.variant && skin.cape_id == sent.cape_id
+                })
+            {
+                wear(transaction, account_id, &sent.texture_key)?;
+                unchoose(transaction, account_id, &sent.texture_key)?;
+            }
+            transaction.execute(
+                "UPDATE chosen_skins SET before_url = ?2, before_variant = ?3, before_cape = ?4
+                 WHERE account_id = ?1",
+                params![account_id.as_str(), now.url, now.variant.as_str(), now.cape],
+            )?;
             Ok(())
         })
     }
+
+    pub fn clear_worn(&self, account_id: &AccountId) -> Result<(), SkinLibraryError> {
+        self.metadata
+            .transaction(|transaction| clear_worn(transaction, account_id))
+    }
 }
 
-fn get(connection: &Connection, key: &str) -> Result<Option<SavedSkinSnapshot>, SkinLibraryError> {
-    let snapshot = connection
+/// With the newest mark of any account.
+fn get(connection: &Connection, key: &str) -> Result<Option<SavedSkinRecord>, SkinLibraryError> {
+    let record = connection
         .query_row(
-            "SELECT s.texture_key,s.name,s.variant,s.source,s.cape_id,s.created_at,s.updated_at,
-         (SELECT MAX(applied_at) FROM worn_skins a WHERE a.texture_key=s.texture_key),
-         s.byte_size,s.revision
-         FROM saved_skins s WHERE texture_key=?1",
+            "SELECT s.texture_key, s.name, s.variant, s.source, s.cape_id, s.created_at, s.updated_at,
+             (SELECT MAX(applied_at) FROM worn_skins w WHERE w.texture_key = s.texture_key),
+             s.byte_size
+             FROM saved_skins s WHERE texture_key = ?1",
             [key],
-            read_snapshot,
+            read_record,
         )
         .optional()?;
-    if let Some(snapshot) = &snapshot {
-        validate_record(&snapshot.record)?;
+    if let Some(record) = &record {
+        validate_record(record)?;
     }
-    Ok(snapshot)
+    Ok(record)
 }
 
-fn require_record(
-    connection: &Connection,
-    key: &str,
-) -> Result<SavedSkinSnapshot, SkinLibraryError> {
+fn require_record(connection: &Connection, key: &str) -> Result<SavedSkinRecord, SkinLibraryError> {
     get(connection, key)?.ok_or(SkinLibraryError::InvalidData)
 }
 
-fn read_snapshot(row: &Row<'_>) -> rusqlite::Result<SavedSkinSnapshot> {
-    let variant: String = row.get(2)?;
-    let variant = match variant.as_str() {
-        "classic" => SkinVariant::Classic,
-        "slim" => SkinVariant::Slim,
-        _ => return Err(rusqlite::Error::InvalidQuery),
-    };
+fn read_record(row: &Row<'_>) -> rusqlite::Result<SavedSkinRecord> {
     let size: i64 = row.get(8)?;
-    let revision: i64 = row.get(9)?;
-    if size <= 0 || size > SKIN_PNG_MAX_BYTES as i64 || revision <= 0 {
+    if size <= 0 || size > SKIN_PNG_MAX_BYTES as i64 {
         return Err(rusqlite::Error::InvalidQuery);
     }
-    Ok(SavedSkinSnapshot {
-        record: SavedSkinRecord {
-            texture_key: row.get(0)?,
-            name: row.get(1)?,
-            variant,
-            source: row.get(3)?,
-            cape_id: row.get(4)?,
-            created_at: row.get(5)?,
-            updated_at: row.get(6)?,
-            applied_at: row.get(7)?,
-            byte_size: size as usize,
-        },
-        revision: revision as u64,
+    Ok(SavedSkinRecord {
+        texture_key: row.get(0)?,
+        name: row.get(1)?,
+        variant: read_variant(row, 2)?,
+        source: row.get(3)?,
+        cape_id: row.get(4)?,
+        created_at: row.get(5)?,
+        updated_at: row.get(6)?,
+        applied_at: row.get(7)?,
+        byte_size: size as usize,
     })
 }
 
+fn read_variant(row: &Row<'_>, column: usize) -> rusqlite::Result<SkinVariant> {
+    match row.get_ref(column)?.as_str()? {
+        "classic" => Ok(SkinVariant::Classic),
+        "slim" => Ok(SkinVariant::Slim),
+        _ => Err(rusqlite::Error::InvalidQuery),
+    }
+}
+
 fn read_png(connection: &Connection, key: &str) -> Result<Option<Vec<u8>>, SkinLibraryError> {
-    let Some(snapshot) = get(connection, key)? else {
+    let Some(record) = get(connection, key)? else {
         return Ok(None);
     };
     // Check SQLite's actual value length before copying the BLOB into Rust.
@@ -344,7 +439,7 @@ fn read_png(connection: &Connection, key: &str) -> Result<Option<Vec<u8>>, SkinL
         [key],
         |row| row.get(0),
     )?;
-    if length != snapshot.record.byte_size as i64 || length > SKIN_PNG_MAX_BYTES as i64 {
+    if length != record.byte_size as i64 || length > SKIN_PNG_MAX_BYTES as i64 {
         return Err(SkinLibraryError::InvalidData);
     }
     let png: Vec<u8> = connection.query_row(
@@ -368,23 +463,43 @@ fn require_identical_png(
     }
 }
 
-fn write_one(
+fn save(
     transaction: &Transaction<'_>,
-    sql: &str,
-    params: impl rusqlite::Params,
-) -> Result<(), SkinLibraryError> {
-    if transaction.execute(sql, params)? != 1 {
-        return Err(SkinLibraryError::InvalidData);
+    skin: NewSkin<'_>,
+    png: &[u8],
+) -> Result<SavedSkinRecord, SkinLibraryError> {
+    let key = texture_key(png);
+    validate_png(&key, png)?;
+    let previous = get(transaction, &key)?;
+    if previous.is_some() {
+        require_identical_png(transaction, &key, png)?;
     }
-    Ok(())
+    let looks_the_same = previous.as_ref().is_some_and(|previous| {
+        previous.variant == skin.variant && previous.cape_id == skin.cape_id
+    });
+    if !looks_the_same {
+        worn_by_nobody(transaction, &key)?;
+    }
+    let now = crate::timestamp::now();
+    let record = SavedSkinRecord {
+        texture_key: key.clone(),
+        name: skin.name,
+        variant: skin.variant,
+        source: skin.source.to_owned(),
+        cape_id: skin.cape_id,
+        created_at: previous.map_or_else(|| now.clone(), |previous| previous.created_at),
+        updated_at: now,
+        applied_at: None,
+        byte_size: png.len(),
+    };
+    write_record(transaction, &record, png)?;
+    enforce_capacity(transaction)?;
+    require_record(transaction, &key)
 }
 
 fn delete_record(transaction: &Transaction<'_>, key: &str) -> Result<(), SkinLibraryError> {
-    write_one(
-        transaction,
-        "DELETE FROM saved_skins WHERE texture_key=?1",
-        [key],
-    )
+    transaction.execute("DELETE FROM saved_skins WHERE texture_key=?1", [key])?;
+    Ok(())
 }
 
 fn write_record(
@@ -393,44 +508,59 @@ fn write_record(
     png: &[u8],
 ) -> Result<(), SkinLibraryError> {
     validate_record(record)?;
-    let revision = next_revision(transaction)?;
-    write_one(
-        transaction,
+    transaction.execute(
         "INSERT INTO saved_skins(texture_key,name,variant,source,cape_id,created_at,updated_at,byte_size,png,revision)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,1)
          ON CONFLICT(texture_key) DO UPDATE SET name=excluded.name,variant=excluded.variant,
          source=excluded.source,cape_id=excluded.cape_id,created_at=excluded.created_at,
          updated_at=excluded.updated_at,
-         byte_size=excluded.byte_size,png=excluded.png,revision=excluded.revision",
+         byte_size=excluded.byte_size,png=excluded.png",
         params![record.texture_key,record.name,record.variant.as_str(),record.source,record.cape_id,
-            record.created_at,record.updated_at,record.byte_size as i64,png,revision],
-    )
+            record.created_at,record.updated_at,record.byte_size as i64,png],
+    )?;
+    Ok(())
 }
 
-fn next_revision(transaction: &Transaction<'_>) -> Result<i64, SkinLibraryError> {
-    let previous: i64 = transaction.query_row(
-        "SELECT revision FROM skin_library_state WHERE singleton=1",
-        [],
-        |row| row.get(0),
-    )?;
-    let next = previous
-        .checked_add(1)
-        .filter(|revision| *revision > 0)
-        .ok_or(SkinLibraryError::InvalidData)?;
-    write_one(
-        transaction,
-        "UPDATE skin_library_state SET revision=?1 WHERE singleton=1",
-        [next],
-    )?;
-    Ok(next)
-}
-
-fn clear_texture_accounts(
+fn wear(
     transaction: &Transaction<'_>,
+    account_id: &AccountId,
     key: &str,
 ) -> Result<(), SkinLibraryError> {
+    transaction.execute(
+        "INSERT INTO worn_skins(account_id, texture_key, applied_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT(account_id) DO UPDATE SET
+         texture_key = excluded.texture_key, applied_at = excluded.applied_at",
+        params![account_id.as_str(), key, crate::timestamp::now()],
+    )?;
+    Ok(())
+}
+
+fn clear_worn(
+    transaction: &Transaction<'_>,
+    account_id: &AccountId,
+) -> Result<(), SkinLibraryError> {
+    transaction.execute(
+        "DELETE FROM worn_skins WHERE account_id = ?1",
+        [account_id.as_str()],
+    )?;
+    Ok(())
+}
+
+fn worn_by_nobody(transaction: &Transaction<'_>, key: &str) -> Result<(), SkinLibraryError> {
     transaction.execute("DELETE FROM worn_skins WHERE texture_key=?1", [key])?;
     Ok(())
+}
+
+fn unchoose(
+    transaction: &Transaction<'_>,
+    account_id: &AccountId,
+    key: &str,
+) -> Result<bool, SkinLibraryError> {
+    let forgotten = transaction.execute(
+        "DELETE FROM chosen_skins WHERE account_id = ?1 AND texture_key = ?2",
+        [account_id.as_str(), key],
+    )?;
+    Ok(forgotten == 1)
 }
 
 fn enforce_capacity(transaction: &Transaction<'_>) -> Result<(), SkinLibraryError> {
@@ -460,7 +590,6 @@ fn validate_record(record: &SavedSkinRecord) -> Result<(), SkinLibraryError> {
     let valid = validate_texture_key(&record.texture_key)
         .is_ok_and(|value| value == record.texture_key)
         && validate_name(&record.name).is_ok_and(|value| value == record.name)
-        && validate_variant(record.variant.as_str()).is_ok()
         && !record.source.is_empty()
         && record.source.len() <= 64
         && portable_token(&record.source)
@@ -515,14 +644,27 @@ impl From<StorageError> for SkinLibraryError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::accounts::{directory::AccountDirectory, model::AccountId};
+    use crate::accounts::directory::AccountDirectory;
     use crate::testing::Fixture;
 
-    fn alice() -> String {
-        AccountId::offline("Alice").to_string()
+    fn alice() -> AccountId {
+        AccountId::offline("Alice")
     }
-    fn bob() -> String {
-        AccountId::offline("Bob").to_string()
+    fn bob() -> AccountId {
+        AccountId::offline("Bob")
+    }
+
+    fn worn(url: &str) -> Worn {
+        Worn {
+            url: Some(url.into()),
+            variant: SkinVariant::Classic,
+            cape: None,
+        }
+    }
+
+    fn mark_worn(store: &SavedSkinStore, account: &AccountId, key: &str) {
+        let skin = store.get(key).unwrap().unwrap();
+        store.settle(account, &worn("now"), Some(&skin)).unwrap();
     }
 
     fn accounts(metadata: Arc<MetadataStore>) {
@@ -553,15 +695,13 @@ mod tests {
     }
 
     fn save(store: &SavedSkinStore, bytes: &[u8], name: &str) -> SavedSkinRecord {
-        store
-            .save(
-                name.into(),
-                SkinVariant::Classic,
-                "local_upload",
-                None,
-                bytes,
-            )
-            .unwrap()
+        let skin = NewSkin {
+            name: name.into(),
+            variant: SkinVariant::Classic,
+            source: "local_upload",
+            cape_id: None,
+        };
+        store.save(skin, bytes).unwrap()
     }
 
     #[test]
@@ -573,8 +713,8 @@ mod tests {
             let store = SavedSkinStore::new(fixture.storage.clone());
             let key = save(&store, &bytes, "A retained skin").texture_key;
             save(&store, &bytes, "Renamed without a duplicate");
-            store.mark_applied(&alice(), &key, None).unwrap();
-            let applied_at = store.get(&key).unwrap().unwrap().record.applied_at;
+            mark_worn(&store, &alice(), &key);
+            let applied_at = store.get(&key).unwrap().unwrap().applied_at;
             (key, applied_at)
         };
         let fixture = Fixture::builder().reopen(fixture);
@@ -584,136 +724,84 @@ mod tests {
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].name, "Renamed without a duplicate");
         assert_eq!(records[0].applied_at, applied_at);
-        assert_eq!(reopened.list(None).unwrap()[0].applied_at, applied_at);
-        assert_eq!(
-            reopened.get(&key).unwrap().unwrap().record.applied_at,
-            applied_at
-        );
         assert_eq!(reopened.read_png(&key).unwrap().unwrap(), bytes);
     }
 
     #[test]
-    fn applied_markers_are_account_bound_and_revision_fenced() {
+    fn a_worn_skin_belongs_to_its_account_and_cannot_be_deleted() {
         let (_, store) = store();
-        let first = save(&store, &png(11), "First");
-        let other = save(&store, &png(22), "Other");
-        let old_revision = store.get(&first.texture_key).unwrap().unwrap().revision;
-        store
-            .mark_applied(&alice(), &first.texture_key, Some(old_revision))
-            .unwrap();
-        store
-            .mark_applied(&bob(), &other.texture_key, None)
-            .unwrap();
-        let applied_at = store
-            .get(&first.texture_key)
-            .unwrap()
-            .unwrap()
-            .record
-            .applied_at;
-        let edited = store
-            .update_metadata(&first.texture_key, Some("Edited".into()), None, None)
+        let first = save(&store, &png(11), "First").texture_key;
+        let other = save(&store, &png(22), "Other").texture_key;
+        mark_worn(&store, &alice(), &first);
+        mark_worn(&store, &bob(), &other);
+        let worn_at = store.get(&first).unwrap().unwrap().applied_at;
+        let renamed = store
+            .update_metadata(&first, Some("Renamed".into()), None, None)
             .unwrap()
             .unwrap();
-        assert_eq!(edited.applied_at, applied_at);
-        assert!(
-            !store
-                .mark_applied(&alice(), &first.texture_key, Some(old_revision))
-                .unwrap()
-        );
+        assert_eq!(renamed.applied_at, worn_at);
         assert!(matches!(
-            store.delete_unapplied(&first.texture_key).unwrap(),
+            store.delete_unapplied(&first).unwrap(),
             SavedSkinDeleteResult::Applied
         ));
-        store.clear_applied(&alice()).unwrap();
+        store.clear_worn(&alice()).unwrap();
         assert!(matches!(
-            store.delete_unapplied(&first.texture_key).unwrap(),
+            store.delete_unapplied(&first).unwrap(),
             SavedSkinDeleteResult::Deleted(_)
         ));
         assert!(store.list(Some(&bob())).unwrap()[0].applied_at.is_some());
         assert!(store.list(Some(&alice())).unwrap()[0].applied_at.is_none());
-    }
-
-    fn ignore_write(metadata: &MetadataStore, operation: &str) {
-        metadata
-            .transaction(|tx| -> Result<(), StorageError> {
-                tx.execute_batch(&format!(
-                    "DROP TRIGGER IF EXISTS temp.ignore_write;
-                     CREATE TEMP TRIGGER ignore_write BEFORE {operation}
-                     BEGIN SELECT RAISE(IGNORE); END;"
-                ))?;
-                Ok(())
-            })
-            .unwrap();
+        assert!(store.list(None).unwrap()[0].applied_at.is_none());
     }
 
     #[test]
-    fn ignored_profile_writes_preserve_the_snapshot_and_account_markers() {
-        let (metadata, store) = store();
-        let bytes = png(11);
-        let key = save(&store, &bytes, "Original").texture_key;
-        assert!(store.mark_applied(&alice(), &key, None).unwrap());
-        let before = store.get(&key).unwrap().unwrap();
-        assert!(before.record.applied_at.is_some());
+    fn a_choice_follows_its_skin_and_goes_with_it() {
+        let (_, store) = store();
+        let first = save(&store, &png(11), "First").texture_key;
+        let second = save(&store, &png(22), "Second").texture_key;
+        assert!(
+            !store
+                .choose(&alice(), &"0".repeat(64), &worn("old"))
+                .unwrap()
+        );
+        assert!(store.choose(&alice(), &first, &worn("old")).unwrap());
+        assert!(store.choose(&bob(), &second, &worn("bob")).unwrap());
 
-        ignore_write(&metadata, "INSERT ON worn_skins");
-        assert_eq!(
-            store.mark_applied(&bob(), &key, Some(before.revision)),
-            Err(SkinLibraryError::InvalidData)
-        );
-        assert!(store.list(Some(&bob())).unwrap()[0].applied_at.is_none());
-        ignore_write(&metadata, "UPDATE ON saved_skins");
-        assert_eq!(
-            store.update_metadata(&key, None, Some(SkinVariant::Slim), None),
-            Err(SkinLibraryError::InvalidData)
-        );
-        let edited = store.save(
-            "Edited".into(),
-            SkinVariant::Slim,
-            "local_upload",
-            None,
-            &bytes,
-        );
-        assert_eq!(edited, Err(SkinLibraryError::InvalidData));
-        assert_eq!(store.get(&key).unwrap().unwrap(), before);
-        store.clear_applied(&alice()).unwrap();
-        store.clear_applied(&alice()).unwrap();
-        let next = save(&store, &png(22), "Next");
-        assert_eq!(
-            store.get(&next.texture_key).unwrap().unwrap().revision,
-            before.revision + 1
-        );
+        // Replaced by a picture that is saved already.
+        store
+            .replace_texture(&first, None, SkinVariant::Classic, None, &png(22))
+            .unwrap();
+        for account in [alice(), bob()] {
+            assert_eq!(store.chosen(&account).unwrap().unwrap().texture_key, second);
+        }
+
+        let third = save(&store, &png(33), "Third").texture_key;
+        store.choose(&alice(), &third, &worn("new")).unwrap();
+        let newer = store.chosen(&alice()).unwrap().unwrap();
+        assert_eq!((newer.texture_key, newer.before), (third, worn("old")));
+
+        store.delete_unapplied(&second).unwrap();
+        assert!(store.chosen(&bob()).unwrap().is_none());
+        assert_eq!(store.waiting().unwrap(), [alice()]);
     }
 
     #[test]
-    fn ignored_delete_or_revision_rolls_back_without_notifying_observers() {
-        use crate::skins::library::{ReplaceSkinOptions, SavedSkinLibrary};
-
-        let fixture = Fixture::new();
-        let store = SavedSkinStore::new(fixture.storage.clone());
-        let bytes = png(11);
-        let original = save(&store, &bytes, "Original");
-        let key = &original.texture_key;
-        let library = SavedSkinLibrary::new(store, fixture.library.admit().unwrap());
-        let (send, changes) = std::sync::mpsc::channel();
-        library
-            .set_change_observer(Arc::new(move |change| send.send(change.clone()).unwrap()))
+    fn a_skin_is_only_worn_as_it_was_sent() {
+        let (_, store) = store();
+        let first = save(&store, &png(11), "First");
+        let key = &first.texture_key;
+        store.choose(&alice(), key, &worn("old")).unwrap();
+        let slim = Some(SkinVariant::Slim);
+        let edited = store
+            .update_metadata(key, None, slim, None)
+            .unwrap()
             .unwrap();
-        ignore_write(&fixture.storage, "DELETE ON saved_skins");
-        let deleted = library.delete_unapplied(key);
-        let replaced = library.replace_texture(key, &png(22), ReplaceSkinOptions::default());
-        ignore_write(&fixture.storage, "UPDATE ON skin_library_state");
-        let revised = library.delete_unapplied(key);
-        let notification = changes.try_recv();
-        drop(library);
-
-        let fixture = Fixture::builder().reopen(fixture);
-        let reopened = SavedSkinStore::new(fixture.storage.clone());
-        assert_eq!(deleted, Err(SkinLibraryError::InvalidData));
-        assert_eq!(replaced, Err(SkinLibraryError::InvalidData));
-        assert_eq!(revised, Err(SkinLibraryError::InvalidData));
-        assert_eq!(notification, Err(std::sync::mpsc::TryRecvError::Empty));
-        assert_eq!(reopened.read_png(key).unwrap().unwrap(), bytes);
-        assert_eq!(reopened.list(None).unwrap(), [original]);
+        store.settle(&alice(), &worn("new"), Some(&first)).unwrap();
+        assert!(store.list(Some(&alice())).unwrap()[0].applied_at.is_none());
+        assert_eq!(store.chosen(&alice()).unwrap().unwrap().before, worn("new"));
+        store.settle(&alice(), &worn("new"), Some(&edited)).unwrap();
+        assert!(store.list(Some(&alice())).unwrap()[0].applied_at.is_some());
+        assert!(store.chosen(&alice()).unwrap().is_none());
     }
 
     #[test]
@@ -721,9 +809,7 @@ mod tests {
         let (metadata, store) = store();
         let bytes = png(11);
         let original = save(&store, &bytes, "Original");
-        store
-            .mark_applied(&alice(), &original.texture_key, None)
-            .unwrap();
+        mark_worn(&store, &alice(), &original.texture_key);
         metadata.transaction(|transaction| -> Result<(), StorageError> {
             transaction.execute_batch("CREATE TRIGGER reject_skin_replacement BEFORE DELETE ON saved_skins BEGIN SELECT RAISE(ABORT, 'injected replacement failure'); END;")?;
             Ok(())
@@ -773,10 +859,8 @@ mod tests {
     fn account_removal_cascades_its_marker_without_clearing_another_account() {
         let (metadata, store) = store();
         let skin = save(&store, &png(11), "Shared texture");
-        store
-            .mark_applied(&alice(), &skin.texture_key, None)
-            .unwrap();
-        store.mark_applied(&bob(), &skin.texture_key, None).unwrap();
+        mark_worn(&store, &alice(), &skin.texture_key);
+        mark_worn(&store, &bob(), &skin.texture_key);
         let directory = AccountDirectory::new(metadata).unwrap();
         directory.remove(&AccountId::offline("Alice")).unwrap();
         assert!(store.list(Some(&alice())).unwrap()[0].applied_at.is_none());

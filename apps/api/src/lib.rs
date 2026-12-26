@@ -36,7 +36,7 @@ use axial_app::{
     resources::ResourceService,
     runtime::discovery::RuntimeDiscovery,
     settings::SettingsStore,
-    skins::{ProfileMedia, library::SavedSkinLibrary, store::SavedSkinStore},
+    skins::ProfileMedia,
     tasks::{Exclusions, StillBusy, TaskOwner},
     telemetry::{CollectorConfig, Telemetry, TelemetryEnvironment, TelemetryEvent},
     update::UpdateService,
@@ -443,12 +443,8 @@ async fn start_profile_inner(
                 queue: installs.clone(),
             });
             let root_pin = library.admit().map_err(|error| error.to_string())?;
-            let skin_library = Arc::new(SavedSkinLibrary::new(
-                SavedSkinStore::new(metadata.clone()),
-                root_pin.clone(),
-            ));
             let skins = ProfileMedia::new(
-                skin_library,
+                metadata.clone(),
                 accounts.clone(),
                 auth.clone(),
                 tasks.clone(),

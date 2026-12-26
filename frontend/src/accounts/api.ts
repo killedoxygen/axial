@@ -2,13 +2,10 @@ import { apiFetch, apiResourceUrl, isApiError, request, send } from '../platform
 import type { DefaultSkin } from './default-skins';
 import type { AccountListResponse } from '../generated/AccountListResponse';
 import type { MinecraftCape } from '../generated/MinecraftCape';
-import type { ProfileResetResponse } from '../generated/ProfileResetResponse';
 import type { SavedSkinRecord } from '../generated/SavedSkinRecord';
-import type { SkinApplyResponse } from '../generated/SkinApplyResponse';
-import type { SkinCancelResponse } from '../generated/SkinCancelResponse';
-import type { SkinFlushResponse } from '../generated/SkinFlushResponse';
 import type { SkinNormalizeResponse } from '../generated/SkinNormalizeResponse';
 import type { SkinVariant } from '../generated/SkinVariant';
+import type { StatusResponse } from '../generated/StatusResponse';
 import type { UsernameProfile } from '../generated/UsernameProfile';
 import type { SavedSkinSort, StagedSkinUpload, UploadSkinVariant } from './types';
 
@@ -45,15 +42,15 @@ export function syncMinecraftProfile(id: string): Promise<AccountListResponse> {
   return request('POST', `${account(id)}/sync`);
 }
 
-export function applySavedSkinCommand(textureKey: string, query: URLSearchParams): Promise<SkinApplyResponse> {
+export function applySavedSkinCommand(textureKey: string, query: URLSearchParams): Promise<StatusResponse> {
   return request('POST', `${skin(textureKey)}/apply?${query}`);
 }
 
-export function flushPendingSkin(query: URLSearchParams): Promise<SkinFlushResponse> {
+export function flushPendingSkin(query: URLSearchParams): Promise<StatusResponse> {
   return request('POST', `/skins/flush?${query}`);
 }
 
-export function cancelPendingSkin(query: URLSearchParams): Promise<SkinCancelResponse> {
+export function cancelPendingSkin(query: URLSearchParams): Promise<StatusResponse> {
   return request('DELETE', `/skins/pending?${query}`);
 }
 
@@ -74,15 +71,15 @@ export function updateSavedSkin(
 
 /** Saves the selected account's current profile skin to the library. */
 export function saveProfileSkin(query: URLSearchParams): Promise<SavedSkinRecord> {
-  return request('POST', `/skins/from-profile?${query}`, { mark_current: true });
+  return request('POST', `/skins/from-profile?${query}`);
 }
 
-export function resetProfileSkinCommand(query: URLSearchParams): Promise<ProfileResetResponse> {
-  return request('POST', `/skin/profile/reset?${query}`, {});
+export function resetProfileSkinCommand(query: URLSearchParams): Promise<StatusResponse> {
+  return request('POST', `/skin/profile/reset?${query}`);
 }
 
-export function resetProfileCapeCommand(query: URLSearchParams): Promise<ProfileResetResponse> {
-  return request('POST', `/skin/cape/reset?${query}`, {});
+export function resetProfileCapeCommand(query: URLSearchParams): Promise<StatusResponse> {
+  return request('POST', `/skin/cape/reset?${query}`);
 }
 
 export function stagedSkinVariant(staged: StagedSkinUpload, selectedVariant: UploadSkinVariant): SkinVariant {

@@ -32,10 +32,8 @@ const skin = {
 function pending(overrides: Partial<PendingSkinStatus> = {}): PendingSkinStatus {
   return {
     account_id: accountA,
-    generation: 1,
     phase: 'queued',
     texture_key: skin.texture_key,
-    due_in_ms: 10_000,
     error: null,
     ...overrides,
   };
@@ -74,11 +72,11 @@ function nodes(tree: unknown): ViewNode[] {
 
 function harness(saveNativeSkinPng = async (_png: Blob, _name: string): Promise<boolean | undefined> => undefined) {
   const calls: [string, string][] = [];
-  const profileSaves: { path: string; body: string }[] = [];
+  const profileSaves: string[] = [];
   const notices: string[] = [];
   const preferences = new Map<string, string>();
   let accountRefreshes = 0;
-  let cancel = async (): Promise<unknown> => ({ status: 'cleared', view_model: { summary: 'Skin change canceled.' } });
+  let cancel = async (): Promise<unknown> => ({ status: 'cancelled' });
   let normalize: (body: unknown) => Promise<unknown> = async () => {
     throw new Error('Unexpected skin normalization');
   };
@@ -88,25 +86,22 @@ function harness(saveNativeSkinPng = async (_png: Blob, _name: string): Promise<
       calls.push([method, path]);
       const url = new URL(path, 'http://skin-fixture.invalid');
       if (method === 'POST' && url.pathname === '/skins/from-profile') {
-        profileSaves.push({ path, body: JSON.stringify(body) });
+        profileSaves.push(path);
         return skin;
       }
       if (method === 'POST' && url.pathname === '/skins/normalize') return normalize(body);
       assert.ok(url.searchParams.get('account_id'));
-      if (method === 'POST' && url.pathname.endsWith('/apply')) {
-        assert.equal(url.searchParams.get('defer'), 'true');
-        return { status: 'queued', view_model: { summary: 'Skin queued.' } };
-      }
+      if (method === 'POST' && url.pathname.endsWith('/apply')) return { status: 'queued' };
       if (method === 'POST' && url.pathname === '/skins/flush') {
-        assert.ok(url.searchParams.get('expected_generation'));
-        return { status: 'flushed', applied: 1, view_model: { summary: 'Skin applied.' } };
+        assert.ok(url.searchParams.get('texture_key'));
+        return { status: 'applied' };
       }
       if (method === 'DELETE' && url.pathname === '/skins/pending') {
-        assert.ok(url.searchParams.get('expected_generation'));
+        assert.ok(url.searchParams.get('texture_key'));
         return cancel();
       }
       if (method === 'POST' && (url.pathname === '/skin/profile/reset' || url.pathname === '/skin/cape/reset')) {
-        return { status: 'reset', profile_updated: true, view_model: { summary: 'Profile reset.' } };
+        return { status: 'reset' };
       }
       throw new Error(`Unexpected skin request: ${method} ${path}`);
     },
@@ -556,29 +551,34 @@ test('a late cancellation of the previous account says nothing', async () => {
   const cancelled = deferred<unknown>();
   h.setCancel(() => cancelled.promise);
   const operation = h.machine.cancelPendingApply();
-  await h.wear(context(accountB), { pending: pending({ account_id: accountB, generation: 2 }) });
-  cancelled.resolve({ status: 'cleared', view_model: { summary: 'Skin change canceled.' } });
+  await h.wear(context(accountB), { pending: pending({ account_id: accountB }) });
+  cancelled.resolve({ status: 'cancelled' });
   await operation;
   assert.equal(h.machine.wardrobeData.value.pendingApply?.account_id, accountB);
   assert.deepEqual(h.notices, []);
 });
 
-test('skin commands name their account, and queue commands the displayed generation', async () => {
+test('skin commands name their account, and queue commands the displayed skin', async () => {
   const h = harness();
   await h.wear();
   await h.machine.applySkin(skin.texture_key);
   await h.receive({ pending: pending() });
   await h.machine.flushPendingApply();
-  await h.receive({ pending: pending({ generation: 8 }) });
+  await h.receive({ pending: pending({ texture_key: 'texture-b' }) });
   await h.machine.cancelPendingApply();
-  const commands = h.calls;
-  assert.equal(commands.length, 3);
-  for (const [, path] of commands) {
-    const params = new URL(path, 'http://skin-fixture.invalid').searchParams;
-    assert.equal(params.get('account_id'), accountA);
-  }
-  assert.equal(new URL(commands[1][1], 'http://skin-fixture.invalid').searchParams.get('expected_generation'), '1');
-  assert.equal(new URL(commands[2][1], 'http://skin-fixture.invalid').searchParams.get('expected_generation'), '8');
+  const queries = h.calls.map(([, path]) => [...new URL(path, 'http://skin-fixture.invalid').searchParams]);
+  assert.deepEqual(queries, [
+    [['account_id', accountA]],
+    [
+      ['account_id', accountA],
+      ['texture_key', 'texture-a'],
+    ],
+    [
+      ['account_id', accountA],
+      ['texture_key', 'texture-b'],
+    ],
+  ]);
+  assert.deepEqual(h.notices, ['Skin queued.', 'Skin applied.', 'Skin change canceled.']);
 });
 
 test('another account in between invalidates a delayed apply', async () => {
@@ -614,11 +614,9 @@ test('automatic seeding and manual profile save name the displayed account', asy
   await h.wear(profileContext());
   const assertSaved = (label: string): void => {
     assert.equal(h.profileSaves.length, 1, label);
-    const { path, body } = h.profileSaves[0];
-    const url = new URL(path, 'http://skin-fixture.invalid');
+    const url = new URL(h.profileSaves[0], 'http://skin-fixture.invalid');
     assert.equal(url.pathname, '/skins/from-profile', label);
     assert.equal(url.searchParams.get('account_id'), accountA, label);
-    assert.deepEqual(JSON.parse(body), { mark_current: true }, label);
   };
   assertSaved('automatic');
   h.profileSaves.length = 0;
@@ -708,7 +706,6 @@ for (const missingTarget of [false, true]) {
     if (!missingTarget) {
       const url = new URL(seeds[0].path, 'http://skin-fixture.invalid');
       assert.equal(url.searchParams.get('account_id'), accountA);
-      assert.deepEqual(JSON.parse(seeds[0].body), { mark_current: true });
     }
     assert.deepEqual(patches, [
       {
@@ -741,7 +738,7 @@ test('cancelled or stale profile reset confirmations never send a reset', async 
   }
 });
 
-test('missing selection or pending generation refuses commands with a visible actionable error', async () => {
+test('missing selection or waiting skin refuses commands with a visible actionable error', async () => {
   const h = harness();
   await h.wear(context('fallback'));
   await h.machine.applySkin(skin.texture_key);

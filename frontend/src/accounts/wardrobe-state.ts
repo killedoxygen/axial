@@ -131,23 +131,27 @@ function requireCurrentWardrobeContext(capture: WardrobeCapture): void {
     throw new Error('The account changed. Select the skin again before applying it.');
 }
 
-function skinCommandQuery(capture: WardrobeCapture, generation?: number): URLSearchParams {
+function skinCommandQuery(capture: WardrobeCapture): URLSearchParams {
   requireCurrentWardrobeContext(capture);
   const { accountKey } = capture.context;
   if (accountKey === FALLBACK_SKIN_ACCOUNT_KEY) {
     throw new Error('Refresh the selected account before changing its skin.');
   }
-  const query = new URLSearchParams({ account_id: accountKey.slice('account:'.length) });
-  if (generation !== undefined) query.set('expected_generation', String(generation));
-  return query;
+  return new URLSearchParams({ account_id: accountKey.slice('account:'.length) });
 }
 
 function pendingSkinCommandQuery(capture: WardrobeCapture): URLSearchParams {
   const pending = wardrobeData.value.pendingApply;
-  if (!isPendingActive(pending) || launcherSkinAccountKey(pending.account_id) !== capture.context.accountKey) {
+  if (
+    !isPendingActive(pending) ||
+    !pending.texture_key ||
+    launcherSkinAccountKey(pending.account_id) !== capture.context.accountKey
+  ) {
     throw new Error('Refresh the queued skin change before trying again.');
   }
-  return skinCommandQuery(capture, pending.generation);
+  const query = skinCommandQuery(capture);
+  query.set('texture_key', pending.texture_key);
+  return query;
 }
 
 function profileSkinKey(account: AccountView | null): string | null {
@@ -316,12 +320,10 @@ export async function applySavedSkin(
   const capture = options.capture ?? captureWardrobeContext();
   requireCurrentWardrobeContext(capture);
   if (!capture.context.skinActionsEnabled) throw new Error('Online Minecraft account required.');
-  const query = skinCommandQuery(capture);
-  query.set('defer', 'true');
-  const response = await applySavedSkinCommand(textureKey, query);
+  await applySavedSkinCommand(textureKey, skinCommandQuery(capture));
   requireCurrentWardrobeContext(capture);
   if (options.select !== false) selectSavedSkin(textureKey);
-  toast(response.view_model.summary, 'info');
+  toast('Skin queued.', 'info');
 }
 
 export async function applySkin(textureKey: string): Promise<void> {
@@ -333,16 +335,16 @@ export async function applySkin(textureKey: string): Promise<void> {
 export async function flushPendingApply(): Promise<void> {
   const capture = captureWardrobeContext();
   await wardrobeAction({ kind: 'flush' }, 'Could not apply queued skin.', async () => {
-    const response = await flushPendingSkin(pendingSkinCommandQuery(capture));
-    return response.view_model.summary;
+    await flushPendingSkin(pendingSkinCommandQuery(capture));
+    return 'Skin applied.';
   });
 }
 
 export async function cancelPendingApply(): Promise<void> {
   const capture = captureWardrobeContext();
   await wardrobeAction({ kind: 'cancel-pending' }, 'Could not cancel queued skin apply.', async () => {
-    const response = await cancelPendingSkin(pendingSkinCommandQuery(capture));
-    return response.view_model.summary;
+    await cancelPendingSkin(pendingSkinCommandQuery(capture));
+    return 'Skin change canceled.';
   });
 }
 
@@ -435,10 +437,9 @@ export async function resetProfileSkin(): Promise<void> {
   );
   if (!ok) return;
   await wardrobeAction({ kind: 'reset-profile-skin' }, 'Could not reset Minecraft profile skin.', async () => {
-    const query = skinCommandQuery(capture);
-    const response = await resetProfileSkinCommand(query);
+    await resetProfileSkinCommand(skinCommandQuery(capture));
     void refreshAccountsData();
-    return response.view_model.summary;
+    return 'Profile skin reset.';
   });
 }
 
@@ -451,10 +452,9 @@ export async function resetProfileCape(): Promise<void> {
   );
   if (!ok) return;
   await wardrobeAction({ kind: 'reset-profile-cape' }, 'Could not reset Minecraft profile cape.', async () => {
-    const query = skinCommandQuery(capture);
-    const response = await resetProfileCapeCommand(query);
+    await resetProfileCapeCommand(skinCommandQuery(capture));
     void refreshAccountsData();
-    return response.view_model.summary;
+    return 'Cape reset.';
   });
 }
 
