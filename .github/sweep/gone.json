@@ -288,6 +288,9 @@
   "neoforge-26.4.1-x3": [
    "nuit-interop-neoforge-1.0.2+mc26.4.1.jar",
    "nuit-neoforge-1.0.0+mc26.4.jar"
+  ],
+  "forge-1.20.1-f1": [
+   "duckling-neoforge-1.20.4-4.0.0.jar"
   ]
  },
  "noworld": [
