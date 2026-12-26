@@ -1,22 +1,11 @@
 {
  "parallel": 8,
- "only": "",
+ "only": "third",
  "from": "51911695913",
  "sets": [
-  "forge-1.20.1-5",
-  "neoforge-1.21.1-1",
-  "fabric-1.16.5-3",
-  "quilt-1.20.1-1",
-  "forge-1.12.2-1",
-  "fabric-1.21.11-3"
+  "fabric-1.21.11-3",
+  "fabric-1.21.11-2"
  ],
- "turn": 7,
- "both": [
-  "forge-1.20.1-5",
-  "neoforge-1.21.1-1",
-  "fabric-1.16.5-3",
-  "quilt-1.20.1-1",
-  "forge-1.12.2-1",
-  "fabric-1.21.11-3"
- ]
+ "turn": 8,
+ "both": []
 }
