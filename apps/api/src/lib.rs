@@ -43,7 +43,6 @@ use axial_app::{
     telemetry::{CollectorConfig, Telemetry, TelemetryEnvironment, TelemetryEvent},
     update::UpdateService,
 };
-use axial_minecraft::ManagedRuntimeCache;
 use axum::Router;
 use std::{
     io,
@@ -75,7 +74,6 @@ const HTTP_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 pub struct StartupError {
     message: String,
     root: Option<LibraryOpenOutcome>,
-    runtime: Option<ManagedRuntimeCache>,
 }
 
 impl StartupError {
@@ -83,19 +81,10 @@ impl StartupError {
         Self {
             message,
             root: Some(LibraryOpenOutcome::Ready(library)),
-            runtime: None,
         }
     }
 
     pub fn try_preserve(mut self) -> Result<String, Self> {
-        if self
-            .runtime
-            .as_ref()
-            .is_some_and(|runtime| runtime.settle().is_err())
-        {
-            return Err(self);
-        }
-        self.runtime.take();
         match self.root.take() {
             None => Ok(self.message),
             Some(LibraryOpenOutcome::Unresolved(obligation)) => {
@@ -127,7 +116,6 @@ impl From<String> for StartupError {
         Self {
             message,
             root: None,
-            runtime: None,
         }
     }
 }
@@ -191,7 +179,6 @@ pub struct ServerHandle {
     skins: Arc<ProfileMedia>,
     content_mutations: Arc<ContentMutations>,
     resources: Arc<ResourceService>,
-    runtime_cache: ManagedRuntimeCache,
     shutdown: watch::Sender<bool>,
     serving: Mutex<ServerTask>,
     telemetry_worker: Mutex<ServerTask>,
@@ -317,7 +304,6 @@ impl ServerHandle {
             let setup = self.setup.clone();
             let resources = self.resources.clone();
             let installs = self.installs.clone();
-            let runtime = self.runtime_cache.clone();
             let library = self.library.clone();
             *pending = Some(tokio::task::spawn_blocking(move || {
                 if instances.settle_shutdown(&receipt).is_err() || resources.has_unsettled_effects()
@@ -333,10 +319,6 @@ impl ServerHandle {
                 })?;
                 installs.preserve_shutdown(&receipt).map_err(|_| {
                     "Installation publication has not settled. The local API remains available."
-                        .to_string()
-                })?;
-                runtime.settle().map_err(|_| {
-                    "Java runtime files have not settled. The local API remains available."
                         .to_string()
                 })?;
                 library.try_preserve().map_err(|_| {
@@ -523,7 +505,7 @@ async fn start_profile_inner(
         extra_origin,
     )?;
     let telemetry_for_init = telemetry.clone();
-    let (profile, library, metadata, settings, accounts, warnings, consent, identity, inspector_override, checkpoints) = tokio::task::spawn_blocking(move || {
+    let (profile, library, metadata, settings, accounts, warnings, consent, identity, inspector_override) = tokio::task::spawn_blocking(move || {
         let profile = Profile::admit(&profile_root)?;
         let library_id = LibraryId::parse(&profile.id().to_string()).map_err(|_| "The profile identity is invalid.")?;
         let library = match LibraryLifecycle::open_with_id(profile.root(), library_id) {
@@ -534,7 +516,6 @@ async fn start_profile_inner(
                 return Err(StartupError {
                     message: "Profile admission is unresolved. Startup is blocked while its filesystem obligations remain owned.".into(),
                     root: Some(LibraryOpenOutcome::Unresolved(obligation)),
-                    runtime: None,
                 });
             }
         };
@@ -549,8 +530,7 @@ async fn start_profile_inner(
         let identity = settings.telemetry_identity().map_err(|error| error.to_string())?;
         let inspector_override = settings.list_flags().map_err(|error| error.to_string())?.flags.iter()
             .any(|flag| flag.key == axial_app::settings::STATE_INSPECTOR_FLAG && flag.enabled != flag.default_enabled);
-        let checkpoints = axial_app::install::checkpoints::open(&profile, library.clone());
-        Ok::<_, String>((profile, library, metadata, settings, accounts, warnings, consent, identity, inspector_override, checkpoints))
+        Ok::<_, String>((profile, library, metadata, settings, accounts, warnings, consent, identity, inspector_override))
         })().map_err(|message| StartupError::with_library(message, retained_library))
     }).await.map_err(|_| "Profile initialization was interrupted.".to_string())??;
     // Recovery can commit real feature outcomes. It must observe the persisted
@@ -603,7 +583,6 @@ async fn start_profile_inner(
         let music_folder = profile.root().join("music");
         tokio::task::spawn_blocking(move || {
             let retained_library = library.clone();
-            let mut retained_runtime = None;
             (|| {
                 let exclusions = Exclusions::default();
                 let directories = InstanceDirectories::new(
@@ -618,11 +597,7 @@ async fn start_profile_inner(
                 sessions
                     .take_back(&directories)
                     .map_err(|error| error.to_string())?;
-                let runtime_cache = library
-                    .runtime_cache()
-                    .map_err(|error| error.to_string())?
-                    .with_checkpoints(checkpoints);
-                retained_runtime = Some(runtime_cache.clone());
+                let runtime_cache = library.runtime_cache().map_err(|error| error.to_string())?;
                 let instances = Arc::new(
                     InstanceService::new(directories.clone(), tasks.clone())
                         .with_telemetry(telemetry.clone()),
@@ -732,11 +707,7 @@ async fn start_profile_inner(
                     music,
                 ))
             })()
-            .map_err(|message| StartupError {
-                message,
-                root: Some(LibraryOpenOutcome::Ready(retained_library)),
-                runtime: retained_runtime,
-            })
+            .map_err(|message| StartupError::with_library(message, retained_library))
         })
         .await
         .map_err(|_| {
@@ -770,6 +741,7 @@ async fn start_profile_inner(
             "installation startup settlement remains unresolved; affected versions stay unavailable"
         );
     }
+    installs.clear_parts().await;
     if content_mutations.recover_interrupted().await.is_err() {
         tracing::warn!(
             "interrupted content changes could not all be settled; affected instances stay unavailable"
@@ -864,7 +836,6 @@ async fn start_profile_inner(
         sessions: sessions.clone(),
         skins: skins.clone(),
         shutdown,
-        runtime_cache: installs.runtime_cache().clone(),
         content_mutations: content_mutations.clone(),
         resources: resources.clone(),
         serving: Mutex::new(ServerTask {
@@ -1363,17 +1334,17 @@ mod tests {
             services.server.shutdown().await.unwrap();
             drop(services);
             while received.try_recv().is_ok() {}
-            fs::rename(root.join("runtime"), root.join("preserved-runtime")).unwrap();
-            let blocker = b"synthetic private startup blocker";
-            fs::write(root.join("runtime"), blocker).unwrap();
-            if corrupt {
-                fs::rename(
-                    root.join("metadata.sqlite"),
-                    root.join("preserved-metadata.sqlite"),
-                )
+            let records = root.join("metadata.sqlite");
+            let blocker = if corrupt {
+                fs::rename(&records, root.join("preserved-metadata.sqlite")).unwrap();
+                "PRAGMA application_id=1; CREATE TABLE private_startup_blocker(value)"
+            } else {
+                "DROP TABLE install_queue"
+            };
+            axial_app::storage::rusqlite::Connection::open(records)
+                .unwrap()
+                .execute_batch(blocker)
                 .unwrap();
-                fs::write(root.join("metadata.sqlite"), blocker).unwrap();
-            }
             let marker = fs::read(root.join(PROFILE_MARKER)).unwrap();
             let failure = start_profile(
                 root.clone(),
@@ -1383,9 +1354,8 @@ mod tests {
             )
             .await
             .err()
-            .expect("the real filesystem blocker must refuse startup");
+            .expect("records that do not fit must refuse startup");
             failure.try_preserve().unwrap();
-            assert_eq!(fs::read(root.join("runtime")).unwrap(), blocker);
             assert_eq!(fs::read(root.join(PROFILE_MARKER)).unwrap(), marker);
             observations.push((
                 enabled && configured && !corrupt,
@@ -1416,7 +1386,7 @@ mod tests {
                         {"type":"startup_failed", "value":"Application startup failed."}
                     ])
                 );
-                assert!(!batch.to_string().contains("private startup blocker"));
+                assert!(!batch.to_string().contains("install_queue"));
             }
         }
     }

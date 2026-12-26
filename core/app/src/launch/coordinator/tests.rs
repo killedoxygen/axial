@@ -325,20 +325,15 @@ async fn early_java_search_never_provisions_and_keeps_cancellation() {
     request.username = None;
     let native_retention = Mutex::new(None);
     let admitted = coordinator.instances.admit_to_play(&id).unwrap();
-    let libraries = Arc::new(super::super::libraries::Retention::new(
-        admitted.game_directory().clone(),
-    ));
     let result = coordinator
         .prepare(
             admitted,
             &request,
             &cancellation,
             &native_retention,
-            libraries.clone(),
             super::super::session::LaunchAttemptTelemetry::started(None, "vanilla"),
         )
         .await;
-    super::super::libraries::settle(libraries).await;
     assert!(matches!(
         result,
         Err(LaunchError::RuntimeFailure(JavaDiscoveryError::Cancelled))
@@ -485,16 +480,11 @@ async fn a_prepared_launch_ignores_what_others_put_into_the_versions_folder() {
         )
         .unwrap();
     let native_retention = Mutex::new(None);
-    let mut library_retention = None;
     let mut admitted_retention = None;
     let journey = std::panic::AssertUnwindSafe(async {
         std::fs::write(root.path().join("probe-release"), b"release").unwrap();
         let admitted = coordinator.instances.admit_to_play(&id).unwrap();
         admitted_retention = Some(admitted.clone());
-        let libraries = Arc::new(super::super::libraries::Retention::new(
-            admitted.game_directory().clone(),
-        ));
-        library_retention = Some(libraries.clone());
         let cancellation = CancellationToken::new();
         let mut request = request();
         request.instance_id = id.clone();
@@ -505,7 +495,6 @@ async fn a_prepared_launch_ignores_what_others_put_into_the_versions_folder() {
                 &request,
                 &cancellation,
                 &native_retention,
-                libraries.clone(),
                 super::super::session::LaunchAttemptTelemetry::started(None, "vanilla"),
             )
             .await
@@ -526,7 +515,6 @@ async fn a_prepared_launch_ignores_what_others_put_into_the_versions_folder() {
             "admission",
             "capture",
             "installation",
-            "game_libraries",
             "java_discovery",
             "delivery",
             "plan",
@@ -588,13 +576,6 @@ async fn a_prepared_launch_ignores_what_others_put_into_the_versions_folder() {
         std::panic::AssertUnwindSafe(super::super::prepare::try_settle_natives(natives))
             .catch_unwind()
             .await;
-    let library_cleanup = std::panic::AssertUnwindSafe(async {
-        if let Some(retained) = library_retention {
-            super::super::libraries::settle(retained).await;
-        }
-    })
-    .catch_unwind()
-    .await;
     drop(admitted_retention);
     let sessions =
         std::panic::AssertUnwindSafe(coordinator.sessions.shutdown(Duration::from_secs(3)))
@@ -608,10 +589,6 @@ async fn a_prepared_launch_ignores_what_others_put_into_the_versions_folder() {
         assert!(
             matches!(native_cleanup, Ok(true)),
             "native effects did not settle"
-        );
-        assert!(
-            library_cleanup.is_ok(),
-            "game-library effects did not settle"
         );
         assert!(matches!(sessions, Ok(Ok(()))), "sessions did not join");
         assert!(matches!(tasks, Ok(Ok(()))), "tasks did not join");
@@ -646,9 +623,6 @@ fn account_change_during_install_readiness_rejects_the_captured_launch() {
         std::fs::write(root.path().join("probe-release"), b"release").unwrap();
         let admitted = coordinator.instances.admit_to_play(&id).unwrap();
         let native_retention = Mutex::new(None);
-        let library_retention = Arc::new(super::super::libraries::Retention::new(
-            admitted.game_directory().clone(),
-        ));
         let cancellation = CancellationToken::new();
         let mut request = request();
         request.instance_id = id;
@@ -667,7 +641,6 @@ fn account_change_during_install_readiness_rejects_the_captured_launch() {
             &request,
             &cancellation,
             &native_retention,
-            library_retention.clone(),
             telemetry,
         );
         tokio::pin!(preparation);
@@ -694,7 +667,6 @@ fn account_change_during_install_readiness_rejects_the_captured_launch() {
             }
             Err(error) => Err(error),
         };
-        super::super::libraries::settle(library_retention).await;
         let sessions = coordinator.sessions.shutdown(Duration::from_secs(3)).await;
         let tasks = coordinator.tasks.shutdown(Duration::from_secs(3)).await;
 
@@ -769,152 +741,6 @@ pub(super) fn request() -> LaunchRequest {
         min_memory_mb: None,
         client_started_at_ms: None,
         intent_key: Some(uuid::Uuid::new_v4().to_string()),
-    }
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn pre_spawn_proof_waits_for_library_scratch_without_spawning() {
-    use super::super::{
-        libraries,
-        prepare::tests::{attach_game_libraries, fixture},
-        session::{SessionPhase, SessionSnapshot},
-    };
-    use axial_minecraft::portable_path::PortableRelativePath;
-    use axial_resource::{PhysicalWorkClass, process_physical_work};
-    use std::time::Duration;
-
-    if !crate::install::artifacts::tests::preparation_child(
-        "launch::coordinator::tests::pre_spawn_proof_waits_for_library_scratch_without_spawning",
-    )
-    .await
-    {
-        return;
-    }
-    let work = process_physical_work();
-    let idle = work.snapshot(PhysicalWorkClass::Foreground);
-    let mut outcomes = Vec::new();
-    let mut fixtures = Vec::new();
-    for release in [false, true] {
-        let (root, mut prepared) = fixture().await;
-        let source_path = root.path().join("libraries/fml/source.jar");
-        std::fs::create_dir_all(source_path.parent().unwrap()).unwrap();
-        std::fs::write(&source_path, b"abc").unwrap();
-        let source = prepared
-            .instance()
-            .generation()
-            .managed_library()
-            .unwrap()
-            .observe_file(&PortableRelativePath::new_exact("libraries/fml/source.jar").unwrap())
-            .unwrap()
-            .unwrap();
-        let game = prepared.instance().game_directory().clone();
-        attach_game_libraries(
-            &mut prepared,
-            libraries::tests::prepare_abc_copy(game, source),
-        );
-        let storage = Arc::new(MetadataStore::in_memory().unwrap());
-        storage.migrate(crate::storage::SCHEMA).unwrap();
-        // The command's library proof needs scratch that is held elsewhere.
-        let available = work
-            .snapshot(PhysicalWorkClass::Foreground)
-            .available_scratch_bytes;
-        let mut scratch = Some(work.try_reserve_scratch(available).unwrap());
-
-        let tasks = TaskOwner::new(2).unwrap();
-        let sessions = SessionManager::new(tasks.clone(), storage.clone()).unwrap();
-        let session_id = sessions.start(prepared, None).await.unwrap().session_id;
-        let mut changes = sessions.subscribe_by_session_id(&session_id).unwrap();
-        let until = |done: fn(&SessionSnapshot) -> bool,
-                     changes: &mut watch::Receiver<SessionSnapshot>| {
-            let mut changes = changes.clone();
-            async move {
-                tokio::time::timeout(Duration::from_secs(5), async move {
-                    loop {
-                        let snapshot = changes.borrow_and_update().clone();
-                        if done(&snapshot) {
-                            return Some(snapshot);
-                        }
-                        if changes.changed().await.is_err() {
-                            return None;
-                        }
-                    }
-                })
-                .await
-                .ok()
-                .flatten()
-            }
-        };
-        let waiting = tokio::time::timeout(
-            Duration::from_millis(300),
-            until(
-                |snapshot| snapshot.pid.is_some() || snapshot.phase != SessionPhase::Starting,
-                &mut changes,
-            ),
-        )
-        .await;
-        let current = sessions.snapshot_by_session_id(&session_id).unwrap();
-        let spawned = if release {
-            drop(scratch.take());
-            until(
-                |snapshot| snapshot.pid.is_some() || snapshot.phase == SessionPhase::Exited,
-                &mut changes,
-            )
-            .await
-        } else {
-            sessions.stop_by_session_id(&session_id).unwrap();
-            None
-        };
-        let terminal = until(
-            |snapshot| snapshot.phase == SessionPhase::Exited,
-            &mut changes,
-        );
-        let session_shutdown = sessions.shutdown(Duration::from_secs(5)).await;
-        let terminal = terminal.await;
-        let task_shutdown = tasks.shutdown(Duration::from_secs(5)).await;
-        drop(scratch);
-        let left: i64 = storage
-            .read(|db| -> crate::storage::StorageResult<_> {
-                Ok(db.query_row("SELECT count(*) FROM running_games", [], |row| row.get(0))?)
-            })
-            .unwrap();
-        outcomes.push((
-            release,
-            waiting.is_err(),
-            (current.phase, current.pid),
-            spawned.map(|snapshot| snapshot.pid.is_some()),
-            terminal.map(|snapshot| {
-                (
-                    snapshot.pid.is_some(),
-                    snapshot.process_alive,
-                    snapshot.tree_settled,
-                    snapshot.output_drained,
-                )
-            }),
-            session_shutdown.is_ok() && task_shutdown.is_ok(),
-            left,
-        ));
-        fixtures.push(root.keep());
-    }
-    let settled = work.snapshot(PhysicalWorkClass::Foreground);
-    eprintln!("pre-spawn diagnostic fixtures: {fixtures:?}");
-
-    // Held scratch keeps the accepted session waiting with no process: Stop
-    // settles it without a child, and releasing the scratch spawns the game,
-    // whose owner then stops it and joins its tree and output.
-    let (stopped, released) = (&outcomes[0], &outcomes[1]);
-    assert!(stopped.1, "no process appears while proof scratch is held");
-    assert_eq!(stopped.2, (SessionPhase::Starting, None));
-    assert_eq!(stopped.4, Some((false, false, true, true)));
-    assert_eq!((stopped.5, stopped.6), (true, 0));
-    assert!(released.1, "no process appears while proof scratch is held");
-    assert_eq!(released.2, (SessionPhase::Starting, None));
-    assert_eq!(released.3, Some(true));
-    assert_eq!(released.4, Some((true, false, true, true)));
-    assert_eq!((released.5, released.6), (true, 0));
-    assert_eq!(settled, idle);
-    for fixture in fixtures {
-        std::fs::remove_dir_all(fixture).unwrap();
     }
 }
 

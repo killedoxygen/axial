@@ -7,7 +7,7 @@ Axial is one desktop process: a Tauri shell hosts the Preact interface, which ta
 | `apps/desktop` | Tauri shell: windows, native sign-in, updater, Discord presence and process lifetime. |
 | `apps/api` | Authenticated loopback HTTP API; thin adapters over `core/app`. Also runs headless (`task dev:api`). |
 | `core/app` | Application features, one module per feature (`install`, `launch`, `instances`, `content`, `accounts`, `settings`, ...). Owns SQLite state, OS-keyring credentials, operation recovery and the public wire types. |
-| `core/minecraft` | Minecraft and loader domain: version metadata, downloads, Java runtimes, loader installers and processors, managed game-file publication. |
+| `core/minecraft` | Minecraft and loader domain: version metadata, downloads, Java runtimes, loader installers and processors, the installation of game files. |
 | `runtime` | [Compatibility compiler](RUNTIME.md), subsystem templates, local vanilla assembly and loader-native linking. Automatic activation is disabled during qualification. |
 | `core/fs` | Capability-scoped filesystem: root/lease admission, staged writes, atomic promotion, and observation windows. |
 | `core/resource` | Process-wide physical work admission (worker and I/O budgets). |
@@ -18,7 +18,7 @@ Axial is one desktop process: a Tauri shell hosts the Preact interface, which ta
 ## Key rules
 
 - Each behaviour, piece of state and wire contract has one owner module. HTTP routes do not contain product logic.
-- All game-file writes go through `core/fs` capabilities: stage, verify, then promote. Interrupted operations are settled on the next start from their durable records.
+- A game file is right when its hash is. An installation leaves what is right, downloads the rest beside the library and moves it to its place, and records the version last. An interrupted one goes on at the next start.
 - A durable record names an instance's folder by its ID. It never holds a disk or file number: a copy, a restored backup and sometimes a restart change those. Only caches may compare them, because they are rebuilt.
 - Wire types are generated from Rust; the frontend never hand-mirrors backend state.
 

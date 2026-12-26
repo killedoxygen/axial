@@ -1,7 +1,5 @@
 use super::MAX_VERSION_ID_BYTES;
-use super::types::{
-    LoaderBuildId, LoaderBuildRecord, LoaderComponentId, LoaderComponentRecord, LoaderError,
-};
+use super::types::{LoaderBuildId, LoaderComponentId, LoaderComponentRecord, LoaderError};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 
 const INSTALLED_VERSION_ID_PREFIX: &str = "loader-v2-";
@@ -276,30 +274,6 @@ fn component_from_tag(tag: u8) -> Option<LoaderComponentId> {
         4 => Some(LoaderComponentId::NeoForge),
         _ => None,
     }
-}
-
-pub fn validate_loader_build_record_identity(
-    record: &LoaderBuildRecord,
-) -> Result<(), LoaderError> {
-    if record.build_id
-        != build_id_for(
-            record.component_id,
-            &record.minecraft_version,
-            &record.loader_version,
-        )
-    {
-        return Err(invalid_identity("loader build id is not canonical"));
-    }
-    let installed_identity = decode_installed_version_id(&record.version_id)?;
-    if installed_identity.component_id() != record.component_id
-        || installed_identity.minecraft_version() != record.minecraft_version
-        || installed_identity.loader_version() != record.loader_version
-    {
-        return Err(invalid_identity(
-            "installed loader version id does not match the build identity",
-        ));
-    }
-    Ok(())
 }
 
 fn validate_identity_coordinate(value: &str, name: &str) -> Result<(), LoaderError> {

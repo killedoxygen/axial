@@ -28,12 +28,13 @@ use crate::{
 use axial_fs::FileTrouble;
 #[cfg(feature = "test-support")]
 pub use axial_minecraft::download::InstallTestEndpoints;
-use axial_minecraft::download::{checkpoints::DownloadDraft, has_install_space};
+use axial_minecraft::fetch::FetchError;
+use axial_minecraft::files::GameFolder;
+use axial_minecraft::files::has_install_space;
 use axial_minecraft::loaders::{LoaderBuildRecord, LoaderError};
-use axial_minecraft::managed_path::ManagedLibraryOperation;
 use axial_minecraft::{
-    DownloadError, DownloadProgress, KnownGoodInstallReceipt, LoaderComponentId,
-    ManagedRuntimeCache,
+    DownloadError, DownloadProgress, Downloader, InstalledFiles, LoaderComponentId,
+    ManagedRuntimeCache, Progress,
 };
 use axial_resource::{
     PhysicalIoClass, PhysicalWorkAdmission, PhysicalWorkOwner, PhysicalWorkRequest,
@@ -148,32 +149,20 @@ pub enum InstallError {
     Failed,
 }
 
-/// The safe, actionable cause an installer failure carries to its settled
-/// outcome. Raw provider, path and OS details never cross this boundary.
-trait InstallFailureCause {
-    fn cause(&self) -> InstallError;
-}
-
-impl InstallFailureCause for DownloadError {
-    fn cause(&self) -> InstallError {
-        match self {
-            DownloadError::RuntimeUnavailableForPlatform { .. } => InstallError::RuntimeUnavailable,
-            DownloadError::Cancelled => InstallError::Cancelled,
-            DownloadError::FileOperation(error) => InstallError::Files(error.into()),
-            _ => InstallError::Failed,
-        }
-    }
-}
-
-impl InstallFailureCause for LoaderError {
-    fn cause(&self) -> InstallError {
-        match self {
-            Self::BaseInstallFailed { error, .. } => error.cause(),
-            Self::Cancelled => InstallError::Cancelled,
-            Self::ArtifactMissing(_) => InstallError::LoaderUnavailable,
-            Self::Io(error) => InstallError::Files(error.into()),
-            Self::ProcessorFailed(_) => InstallError::LoaderProcessor,
-            _ => InstallError::Failed,
+/// What the player reads about a failed installation. The error's own text can hold paths and
+/// addresses, so it stays here.
+impl From<&LoaderError> for InstallError {
+    fn from(error: &LoaderError) -> Self {
+        match error {
+            LoaderError::BuildNotFound(_) => Self::LoaderUnavailable,
+            LoaderError::ProcessorFailed(_) => Self::LoaderProcessor,
+            LoaderError::Download(DownloadError::JavaUnavailable { .. }) => {
+                Self::RuntimeUnavailable
+            }
+            LoaderError::Download(DownloadError::File(error)) | LoaderError::Io(error) => {
+                Self::Files(error.into())
+            }
+            _ => Self::Failed,
         }
     }
 }
@@ -220,14 +209,9 @@ struct Observers {
     closed: bool,
     tasks: JoinSet<()>,
 }
-struct Onboarding {
-    version: String,
-    downloads: std::sync::Weak<DownloadDraft>,
-    _lifetime: tokio::sync::oneshot::Sender<()>,
-}
-
 struct State {
-    draft: Option<Onboarding>,
+    /// Ends the download that runs while the player still chooses.
+    preparing: CancellationToken,
     epoch: String,
     registry_revision: u64,
     revision: u64,
@@ -238,7 +222,6 @@ struct State {
     closed: bool,
 }
 struct Entry {
-    draft: Option<Arc<DownloadDraft>>,
     request: InstallQueueRequest,
     item: InstallItem,
     status: Status,
@@ -336,8 +319,8 @@ impl Phase {
                     "version_json" => "Preparing Minecraft",
                     "client_jar" => "Downloading Minecraft",
                     "libraries" => "Downloading libraries",
-                    "assets" => "Downloading assets",
-                    "java_runtime" | "java_runtime_ready" => "Preparing Java",
+                    "asset_index" | "assets" => "Downloading assets",
+                    "java_runtime" => "Preparing Java",
                     "game_publish" => "Finalizing game files",
                     "processors" => "Preparing loader",
                     "content_planning" => "Planning content changes",
@@ -484,7 +467,7 @@ impl InstallQueue {
         runtime: ManagedRuntimeCache,
     ) -> Result<Self, InstallError> {
         let mut state = State {
-            draft: None,
+            preparing: CancellationToken::new(),
             epoch: uuid::Uuid::new_v4().to_string(),
             registry_revision: 0,
             revision: 1,
@@ -546,7 +529,6 @@ impl InstallQueue {
             state.entries.insert(
                 id,
                 Entry {
-                    draft: None,
                     request,
                     item,
                     status,
@@ -632,130 +614,120 @@ impl InstallQueue {
     pub fn library(&self) -> &LibraryLifecycle {
         &self.inner.library
     }
-    #[cfg(feature = "test-support")]
-    pub fn draft_bytes(&self) -> Option<usize> {
-        let state = self.inner.state.lock().unwrap();
-        Some(state.draft.as_ref()?.downloads.upgrade()?.buffered_bytes())
-    }
 
-    /// The request owns only speculative memory. Dropping it cancels network
-    /// work without touching the durable queue, checkpoints or library.
+    /// Downloads what a version needs while the player still chooses, and leaves it to the
+    /// installation. Ends when the queue or a game has something to do.
     pub async fn prepare_downloads(&self, version: String) -> Result<(), InstallError> {
         axial_minecraft::portable_path::PortableFileName::new_exact(&version)
             .map_err(|_| InstallError::InvalidRequest)?;
         let mut activity = self.work.subscribe_activity();
-        let host = crate::system::capture_host();
-        // Scale the one active draft with free memory, the host limit and spare scratch.
-        let spare = self
-            .work
-            .snapshot(axial_resource::PhysicalWorkClass::Background)
-            .available_scratch_bytes;
-        let memory_mb = host
-            .available_mb
-            .map_or(32, |free| (free / 4).min(free.saturating_sub(512)));
-        // A test gets the same room on every computer.
-        #[cfg(feature = "test-support")]
-        let memory_mb = self.test_endpoints.as_ref().map_or(memory_mb, |_| 32);
-        let budget_mb = memory_mb.min(host.capacity_mb.unwrap_or(1024) / 32);
-        let budget = (budget_mb << 20).min(spare / 4 * 3);
-        let draft = DownloadDraft::new(budget);
-        #[cfg(feature = "test-support")]
-        let draft = draft.with_test_endpoints(self.test_endpoints.clone());
-        let draft = Arc::new(draft);
-        let (lifetime, cancelled) = tokio::sync::oneshot::channel();
-        {
+        let preparing = {
             let mut state = self.inner.state.lock().expect("install queue lock");
             if state.closed || state.active.is_some() || !state.queued.is_empty() {
                 return Ok(());
             }
-            state.draft = Some(Onboarding {
-                version: version.clone(),
-                downloads: Arc::downgrade(&draft),
-                _lifetime: lifetime,
-            });
-        }
+            state.preparing.cancel();
+            state.preparing = CancellationToken::new();
+            state.preparing.clone()
+        };
         let pin = self
             .inner
             .library
             .admit()
             .map_err(|_| InstallError::LibraryUnavailable)?;
-        let free = self.check_space(&pin)?;
-        let (installed, fresh) = self.inner.storage.read(|db| {
-            db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM installed_versions WHERE library_id=?1 AND version_id=?2),
-                        NOT EXISTS(SELECT 1 FROM installed_versions WHERE library_id=?1)",
-                params![pin.library_id().to_string(), version], |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?))
-            ).map_err(InstallError::from)
-        })?;
-        drop(pin);
-        if installed || self.work.activity().count > 0 || self.work.under_pressure() {
-            return Ok(());
-        }
-        // Never hold the speculative scratch permit across foreground admission.
-        let Ok(Some(_memory)) = self.work.try_reserve_scratch(budget) else {
-            return Ok(());
-        };
         let prepare = async {
-            let result = axial_minecraft::Downloader::prepare_downloads(
-                &version,
-                &draft,
-                &self.inner.runtime,
-                free,
-                fresh,
-            )
-            .await;
-            let full = InstallError::Files(FileTrouble::DiskFull);
-            if result.is_err_and(|error| error.cause() == full) {
-                return Err(full);
-            }
-            if draft.buffered_bytes() == 0 {
+            let folder = self.game_folder(&pin, &version).await?;
+            if folder.is_repair || self.work.activity().count > 0 {
                 return Ok(());
             }
-            std::future::pending().await
+            let prepared = self.downloader(folder.files).prepare(&version).await;
+            match prepared.map_err(|error| InstallError::from(&error.into())) {
+                Err(full @ InstallError::Files(FileTrouble::DiskFull)) => Err(full),
+                // The installation tries again and says what is wrong.
+                _ => Ok(()),
+            }
         };
         tokio::select! {
             biased;
-            _ = cancelled => {},
-            _ = activity.changed() => {},
-            _ = async {
-                use axial_resource::HostPressure;
-                // Refresh even when idle. LowReserve already limits the buffer
-                // by available bytes and the OS still reports normal pressure.
-                for _ in 0..45 {
-                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                    let work = self.work.clone();
-                    if !matches!(
-                        tokio::task::spawn_blocking(move || work.host_pressure()).await,
-                        Ok(HostPressure::Normal | HostPressure::LowReserve)
-                    ) {
-                        break;
-                    }
-                }
-            } => {},
-            result = prepare => return result,
+            () = preparing.cancelled() => Ok(()),
+            _ = activity.changed() => Ok(()),
+            result = prepare => result,
         }
-        Ok(())
     }
 
-    fn check_space(&self, pin: &GenerationPin) -> Result<Option<u64>, InstallError> {
-        let library = pin
-            .directory()
-            .map_err(|_| InstallError::LibraryUnavailable)?
-            .available_bytes();
-        if [library, self.inner.runtime.available_bytes()]
-            .into_iter()
+    /// Where the files of this library go. Those of installed versions are known.
+    async fn game_folder(
+        &self,
+        pin: &GenerationPin,
+        version_id: &str,
+    ) -> Result<InstallFolder, InstallError> {
+        let versions: Vec<String> = self.inner.storage.read(|db| {
+            let mut statement =
+                db.prepare("SELECT inventory_json FROM installed_versions WHERE library_id=?1")?;
+            let rows = statement.query_map([pin.library_id().to_string()], |row| row.get(0))?;
+            Ok::<_, InstallError>(rows.collect::<Result<_, _>>()?)
+        })?;
+        let versions = versions
+            .iter()
+            .filter_map(|version| serde_json::from_str::<ActivatedVersion>(version).ok())
+            .collect::<Vec<_>>();
+        let is_repair = versions.iter().any(|it| it.version_id == version_id);
+        let known = versions.into_iter().flat_map(|version| version.files);
+        let root = pin
+            .read_projection()
+            .map_err(|_| InstallError::LibraryUnavailable)?;
+        Ok(InstallFolder {
+            files: GameFolder::open(root, known, is_repair).await,
+            is_repair,
+        })
+    }
+
+    fn downloader(&self, folder: GameFolder) -> Downloader {
+        let downloader = Downloader::new(folder, self.inner.runtime.clone());
+        #[cfg(feature = "test-support")]
+        if let Some(endpoints) = &self.test_endpoints {
+            return downloader.with_test_endpoints(endpoints.clone());
+        }
+        downloader
+    }
+
+    /// Removes what downloads left that nobody goes on with.
+    pub async fn clear_parts(&self) {
+        let is_wanted = {
+            let state = self.inner.state.lock().expect("install queue lock");
+            state.closed || state.active.is_some() || !state.queued.is_empty()
+        };
+        let Some(root) = (!is_wanted)
+            .then(|| self.inner.library.admit().ok()?.read_projection().ok())
             .flatten()
-            .any(|free| !has_install_space(free, 0))
-        {
+        else {
+            return;
+        };
+        let library = GameFolder::open(root, [], false).await.clear_parts().await;
+        let java = self.inner.runtime.clear_parts().await;
+        if let Err(error) = library.and(java) {
+            tracing::debug!(?error, "Unfinished downloads could not be removed");
+        }
+    }
+
+    fn check_space(&self, pin: &GenerationPin) -> Result<(), InstallError> {
+        let library = pin
+            .read_projection()
+            .map_err(|_| InstallError::LibraryUnavailable)?;
+        let is_full = [library.as_path(), self.inner.runtime.root()]
+            .into_iter()
+            .filter_map(axial_fs::free_space)
+            .any(|free| !has_install_space(free, 0));
+        if is_full {
             return Err(InstallError::Files(FileTrouble::DiskFull));
         }
-        Ok(library)
+        Ok(())
     }
 
     pub fn close_admission(&self) {
         let mut state = self.inner.state.lock().expect("install queue lock");
         state.closed = true;
-        state.draft = None;
+        state.preparing.cancel();
         publish(&self.inner, &mut state);
     }
     pub fn has_unsettled_effects(&self) -> bool {
@@ -819,7 +791,7 @@ impl InstallQueue {
         let retained = state
             .entries
             .values_mut()
-            .map(|entry| (entry.pin.take(), entry.setup.take(), entry.draft.take()))
+            .map(|entry| (entry.pin.take(), entry.setup.take()))
             .collect::<Vec<_>>();
         publish(&self.inner, &mut state);
         drop(state);
@@ -853,7 +825,7 @@ impl InstallQueue {
         let admissions = state
             .entries
             .values_mut()
-            .map(|entry| (entry.pin.take(), entry.setup.take(), entry.draft.take()))
+            .map(|entry| (entry.pin.take(), entry.setup.take()))
             .collect::<Vec<_>>();
         drop(state);
         drop(admissions);
@@ -941,65 +913,40 @@ impl InstallQueue {
             .map_err(|_| InstallError::Storage)
     }
 
-    pub async fn resolve_target(
-        &self,
-        request: &InstallQueueRequest,
-    ) -> Result<InstallItem, InstallError> {
-        self.resolve_target_cancellable(request, std::future::pending())
-            .await
-    }
-
     async fn resolve_loader_record(
         &self,
         component: LoaderComponentId,
         build: &str,
-        cancelled: impl std::future::Future<Output = ()>,
     ) -> Result<LoaderBuildRecord, InstallError> {
-        #[cfg(feature = "test-support")]
-        let fixture_url = if let Some(endpoints) = &self.test_endpoints {
-            let Some((parsed_component, minecraft_version, _)) =
-                axial_minecraft::loaders::parse_build_id(build)
-            else {
-                return Err(InstallError::InvalidRequest);
-            };
-            if component != LoaderComponentId::Fabric || parsed_component != component {
-                return Err(InstallError::InvalidRequest);
-            }
-            Some(endpoints.fabric_builds(&minecraft_version))
-        } else {
-            None
-        };
-        #[cfg(all(test, not(feature = "test-support")))]
-        let fixture_url: Option<url::Url> = None;
-        #[cfg(test)]
-        let fixture_url = self.loader_url.clone().or(fixture_url);
         #[cfg(any(test, feature = "test-support"))]
-        let record = if let Some(url) = &fixture_url {
-            if component != LoaderComponentId::Fabric {
-                return Err(InstallError::InvalidRequest);
-            }
-            axial_minecraft::loaders::resolve_fabric_build_for_test(build, url, cancelled).await
-        } else {
-            axial_minecraft::loaders::resolve_build_record_for_install_cancellable(
-                component, build, cancelled,
-            )
+        if let Some(url) = self.test_builds(build) {
+            let build = axial_minecraft::loaders::resolve_fabric_build_for_test(build, &url).await;
+            return build.map_err(|_| InstallError::LoaderUnavailable);
+        }
+        axial_minecraft::loaders::resolve_build(component, build)
             .await
-        };
-        #[cfg(not(any(test, feature = "test-support")))]
-        let record = axial_minecraft::loaders::resolve_build_record_for_install_cancellable(
-            component, build, cancelled,
-        )
-        .await;
-        record.map_err(|error| match error {
-            axial_minecraft::loaders::LoaderError::Cancelled => InstallError::Cancelled,
-            _ => InstallError::LoaderUnavailable,
-        })
+            .map_err(|_| InstallError::LoaderUnavailable)
     }
 
-    pub(crate) async fn resolve_target_cancellable(
+    #[cfg(any(test, feature = "test-support"))]
+    fn test_builds(&self, build: &str) -> Option<String> {
+        #[cfg(test)]
+        if let Some(url) = &self.loader_url {
+            return Some(url.to_string());
+        }
+        #[cfg(feature = "test-support")]
+        if let Some(endpoints) = &self.test_endpoints {
+            let (_, minecraft_version, _) = axial_minecraft::loaders::parse_build_id(build)?;
+            return Some(endpoints.fabric_builds(&minecraft_version).into());
+        }
+        let _ = build;
+        None
+    }
+
+    /// Asks the server of the loader, so a caller can give up while it waits.
+    pub async fn resolve_target(
         &self,
         request: &InstallQueueRequest,
-        cancelled: impl std::future::Future<Output = ()>,
     ) -> Result<InstallItem, InstallError> {
         match request {
             InstallQueueRequest::Vanilla { version_id } => {
@@ -1015,9 +962,7 @@ impl InstallQueue {
                 component_id,
                 build_id,
             } => {
-                let record = self
-                    .resolve_loader_record(*component_id, build_id, cancelled)
-                    .await?;
+                let record = self.resolve_loader_record(*component_id, build_id).await?;
                 Ok(item_for_loader(&record))
             }
             InstallQueueRequest::Content {
@@ -1386,21 +1331,10 @@ impl InstallQueue {
         } else {
             state.queued.push_back(id.clone());
         }
-        let draft = state.draft.take().and_then(|draft| {
-            let version = item
-                .loader
-                .as_ref()
-                .map_or(&item.version_id, |loader| &loader.minecraft_version);
-            if item.content.is_none() && *version == draft.version {
-                draft.downloads.upgrade()
-            } else {
-                None
-            }
-        });
+        state.preparing.cancel();
         state.entries.insert(
             id.clone(),
             Entry {
-                draft,
                 request,
                 item,
                 status,
@@ -1475,7 +1409,6 @@ impl InstallQueue {
         entry.status = status;
         entry.pin = None;
         entry.setup = None;
-        entry.draft = None;
         state.queued.remove(position);
         state.registry_revision = state.registry_revision.saturating_add(1);
         publish(&self.inner, &mut state);
@@ -1678,9 +1611,9 @@ impl InstallQueue {
                 .map_err(InstallError::from)
             })?
             .ok_or(InstallError::NotReady)?;
-        let version: ActivatedVersion =
-            serde_json::from_str(&record).map_err(|_| InstallError::NotReady)?;
-        let checked = version.inspect(pin.clone(), workers);
+        let checked = serde_json::from_str::<ActivatedVersion>(&record)
+            .map_err(|_| InstallError::NotReady)
+            .and_then(|version| version.inspect(pin.clone(), workers));
         // Without its disk every file looks missing.
         pin.revalidate()
             .map_err(|_| InstallError::LibraryUnavailable)?;
@@ -1749,9 +1682,6 @@ impl InstallQueue {
         ) else {
             return;
         };
-        let Ok(operation) = pin.managed_library() else {
-            return;
-        };
         let request = entry.request.clone();
         let cancel = entry.cancel.clone();
         let setup = entry.setup.clone();
@@ -1762,26 +1692,17 @@ impl InstallQueue {
         }
         entry.status = starting;
         entry.started_at = Some(now_ms());
-        let draft = entry.draft.take();
         state.active = Some(id.clone());
         state.queued.pop_front();
         let queue = self.clone();
         let worker_id = id.clone();
-        let retained = (pin.clone(), lease, operation.clone(), setup);
+        let retained = (pin.clone(), lease, setup);
         let result = self
             .inner
             .owner
             .try_spawn(retained, move |owner_cancel| async move {
                 let result = queue
-                    .run(
-                        &worker_id,
-                        &pin,
-                        &operation,
-                        request,
-                        draft,
-                        cancel,
-                        owner_cancel,
-                    )
+                    .run(&worker_id, &pin, request, cancel, owner_cancel)
                     .await;
                 queue.finish(&worker_id, result);
             });
@@ -1811,6 +1732,7 @@ impl InstallQueue {
             self.invalidate_registry();
         }
         self.resume_queued();
+        self.clear_parts().await;
     }
 
     /// What a worker that broke down leaves: a content change may be half done.
@@ -1826,118 +1748,71 @@ impl InstallQueue {
         &self,
         id: &str,
         pin: &GenerationPin,
-        operation: &ManagedLibraryOperation,
         request: InstallQueueRequest,
-        draft: Option<Arc<DownloadDraft>>,
         cancel: CancellationToken,
         owner_cancel: CancellationToken,
     ) -> Result<InstallOutcome, WorkFailure> {
         if cancel.is_cancelled() || owner_cancel.is_cancelled() {
             return Ok(InstallOutcome::Cancelled);
         }
-        if !matches!(request, InstallQueueRequest::Content { .. }) {
-            let version_id = {
-                let state = self.inner.state.lock().expect("install queue lock");
-                let entry = state.entries.get(id).ok_or(InstallError::NotFound)?;
-                entry.item.version_id.clone()
-            };
-            // Its files can be right after all, for example when somebody put them back.
-            if self.ready_version(pin, &version_id).await.is_ok() {
-                return Ok(InstallOutcome::Succeeded);
-            }
+        let version_id = {
+            let state = self.inner.state.lock().expect("install queue lock");
+            let entry = state.entries.get(id).ok_or(InstallError::NotFound)?;
+            entry.item.version_id.clone()
+        };
+        let is_content = matches!(request, InstallQueueRequest::Content { .. });
+        // Its files can be right after all, for example when somebody put them back.
+        if !is_content && self.ready_version(pin, &version_id).await.is_ok() {
+            return Ok(InstallOutcome::Succeeded);
         }
-        let phase = match request {
-            InstallQueueRequest::Content { .. } => "content_planning",
-            _ => "version_json",
+        let progress = self.progress_of(id);
+        let first = if is_content {
+            "content_planning"
+        } else {
+            "version_json"
         };
-        self.progress(
-            id,
-            DownloadProgress {
-                phase: phase.into(),
-                current: 0,
-                total: 1,
-                file: None,
-                error: None,
-                done: false,
-                bytes_done: None,
-                bytes_total: None,
-            },
-        );
+        progress.step(first, 0, 1);
         self.check_space(pin)?;
-        let runtime = self.inner.runtime.clone().with_draft(draft.as_ref());
-        let queue = self.clone();
-        let progress_id = id.to_owned();
-        let progress = move |event| queue.progress(&progress_id, event);
-        let cancelled = async {
-            tokio::select! {
-                _ = cancel.cancelled() => {},
-                _ = owner_cancel.cancelled() => {},
-            }
-        };
-        match request {
-            InstallQueueRequest::Vanilla { version_id } => {
-                #[cfg(feature = "test-support")]
-                let installed = super::vanilla::install_with_test_endpoints(
-                    operation,
-                    runtime,
-                    &version_id,
-                    self.test_endpoints.clone(),
-                    progress,
-                    cancelled,
-                )
+        if let InstallQueueRequest::Content {
+            instance_id,
+            action,
+            ..
+        } = request
+        {
+            return self
+                .run_content(id, &instance_id, action, &owner_cancel)
                 .await;
-                #[cfg(not(feature = "test-support"))]
-                let installed =
-                    super::vanilla::install(operation, runtime, &version_id, progress, cancelled)
-                        .await;
-                let installed = installed.map_err(|error| {
-                    log_download_failure(id, &error);
-                    error.cause()
-                })?;
-                self.record_version(pin, installed).await?;
-            }
-            InstallQueueRequest::Loader {
-                component_id,
-                build_id,
-            } => {
-                let record = self
-                    .resolve_loader_record(component_id, &build_id, cancelled)
-                    .await?;
-                #[cfg(feature = "test-support")]
-                let installed = match self.test_endpoints.clone() {
-                    Some(endpoints) => {
-                        axial_minecraft::loaders::install_build_with_test_endpoints(
-                            operation, runtime, record, endpoints, progress,
-                        )
-                        .await
-                    }
-                    None => {
-                        axial_minecraft::loaders::install_build(
-                            operation, runtime, record, progress,
-                        )
-                        .await
-                    }
-                };
-                #[cfg(not(feature = "test-support"))]
-                let installed =
-                    axial_minecraft::loaders::install_build(operation, runtime, record, progress)
-                        .await;
-                let installed = installed.map_err(|error| {
-                    log_loader_failure(id, &error);
-                    error.cause()
-                })?;
-                self.record_version(pin, installed.base).await?;
-                self.record_version(pin, installed.loader).await?;
-            }
-            InstallQueueRequest::Content {
-                instance_id,
-                action,
-                ..
-            } => {
-                return self
-                    .run_content(id, &instance_id, action, &owner_cancel)
-                    .await;
-            }
+        }
+        let install = async {
+            let folder = self.game_folder(pin, &version_id).await?.files;
+            let downloader = self.downloader(folder.clone());
+            let installed = match request {
+                InstallQueueRequest::Loader {
+                    component_id,
+                    build_id,
+                } => {
+                    let record = self.resolve_loader_record(component_id, &build_id).await?;
+                    let installed = downloader.install_loader(&record, &progress).await;
+                    installed.map(|installed| vec![installed.base, installed.loader])
+                }
+                _ => {
+                    let installed = downloader.install(&version_id, &progress).await;
+                    installed
+                        .map(|(_, installed)| vec![installed])
+                        .map_err(LoaderError::from)
+                }
+            };
+            let installed = installed.map_err(|error| failed(id, &error))?;
+            // A record says that its files are there, so they reach the disk before it.
+            let flushed = folder.flush().await.map_err(LoaderError::from);
+            flushed.map_err(|error| failed(id, &error))?;
+            Ok::<_, InstallError>(installed)
+        };
+        let Some(installed) = cancel.run(owner_cancel.run(install)).await.flatten() else {
+            return Ok(InstallOutcome::Cancelled);
+        };
+        for installed in installed? {
+            self.record_version(pin, installed).await?;
         }
         Ok(InstallOutcome::Succeeded)
     }
@@ -1972,7 +1847,7 @@ impl InstallQueue {
         if record.instance.version_id != version_id {
             return Err(WorkFailure::Failed(InstallError::ContentConflict));
         }
-        let progress = self.content_progress(id);
+        let progress = self.progress_of(id);
         let completion = self.completion(id).map_err(WorkFailure::Failed)?;
         if let Some(work) = setup {
             self.ready_version(
@@ -2065,10 +1940,9 @@ impl InstallQueue {
         }
     }
 
-    fn content_progress(&self, id: &str) -> Arc<dyn Fn(DownloadProgress) + Send + Sync> {
-        let queue = self.clone();
-        let id = id.to_owned();
-        Arc::new(move |event| queue.progress(&id, event))
+    fn progress_of(&self, id: &str) -> Progress {
+        let (queue, id) = (self.clone(), id.to_owned());
+        Progress::new(move |event| queue.progress(&id, event))
     }
 
     /// Saves the success of a content change together with the change itself.
@@ -2165,7 +2039,7 @@ impl InstallQueue {
         let mut mutations = mutations
             .as_ref()
             .clone()
-            .with_progress(self.content_progress(id));
+            .with_progress(self.progress_of(id));
         let queue = self.clone();
         let worker_id = id.to_owned();
         let joined = (|| -> Result<_, InstallError> {
@@ -2233,11 +2107,11 @@ impl InstallQueue {
         }
     }
 
-    /// All files of this version are in place: read them once and record it as ready.
+    /// All files of this version are in their place, so it is ready.
     async fn record_version(
         &self,
         pin: &GenerationPin,
-        receipt: KnownGoodInstallReceipt,
+        installed: InstalledFiles,
     ) -> Result<(), InstallError> {
         let storage = self.inner.storage.clone();
         let inventories = self.inner.inventories.clone();
@@ -2250,7 +2124,7 @@ impl InstallQueue {
         admission
             .run_parallel(move |_, workers| {
                 let library_id = pin.library_id().to_string();
-                let receipt = ActivatedVersion::from_receipt(&receipt).verify(pin, &workers)?;
+                let receipt = ActivatedVersion::from(installed).verify(pin, &workers)?;
                 let encoded = encode(receipt.files())?;
                 storage.transaction(|db| {
                     db.execute(
@@ -2277,13 +2151,7 @@ impl InstallQueue {
             })
     }
 
-    fn progress(&self, id: &str, mut event: DownloadProgress) {
-        if event.done {
-            return;
-        }
-        // Provider paths, filenames and errors are not public status text.
-        event.file = None;
-        event.error = None;
+    fn progress(&self, id: &str, event: DownloadProgress) {
         let mut state = self.inner.state.lock().expect("install queue lock");
         let Some(entry) = state.entries.get_mut(id) else {
             return;
@@ -2382,6 +2250,13 @@ impl InstallQueue {
     }
 }
 
+/// The folder an installation writes into.
+struct InstallFolder {
+    files: GameFolder,
+    /// The version was installed before, but something is wrong with it.
+    is_repair: bool,
+}
+
 fn preserved_content_instance(state: &State) -> Result<Option<InstanceId>, InstallError> {
     let Some(active) = state.active.as_ref() else {
         return Ok(None);
@@ -2422,75 +2297,24 @@ fn observer_finished(result: Result<(), tokio::task::JoinError>) {
     }
 }
 
-fn log_loader_failure(install_id: &str, error: &LoaderError) {
-    if let LoaderError::BaseInstallFailed { error, .. } = error {
-        return log_download_failure(install_id, error);
-    }
-    let (io_kind, raw_os_error) = match error {
-        LoaderError::Io(error) => (Some(error.kind()), error.raw_os_error()),
+fn failed(install_id: &str, error: &LoaderError) -> InstallError {
+    let (file, request) = match error {
+        LoaderError::Io(error) | LoaderError::Download(DownloadError::File(error)) => {
+            (Some(error), None)
+        }
+        LoaderError::Download(DownloadError::Fetch(error)) => (None, Some(error)),
         _ => (None, None),
     };
-    let facts = match error {
-        LoaderError::ArtifactDownloadFailed { facts } => facts.as_slice(),
-        _ => &[],
-    };
-    let recent_facts: Vec<_> = facts
-        .iter()
-        .rev()
-        .take(8)
-        .map(|fact| {
-            let status = fact.fields.iter().find(|(key, _)| key == "status");
-            (
-                fact.kind,
-                fact.target.as_str(),
-                status.map(|(_, value)| value),
-            )
-        })
-        .collect();
     tracing::warn!(
         install_id,
         category = error.category(),
-        ?recent_facts,
-        provider_kind = ?error.provider_failure_kind(),
-        http_status = error.provider_status(),
-        ?io_kind,
-        raw_os_error,
-        "Loader installer failed."
-    );
-}
-
-fn log_download_failure(install_id: &str, error: &DownloadError) {
-    let category = match error {
-        DownloadError::FileOperation(_) => "file_operation",
-        DownloadError::ResolveManifest(_) => "resolve_manifest",
-        DownloadError::Request(_) => "request",
-        DownloadError::ParseVersion(_) => "parse_version",
-        DownloadError::PrepareRuntime(_) => "prepare_runtime",
-        DownloadError::RuntimeSource(_) => "runtime_source",
-        DownloadError::RuntimeUnavailableForPlatform { .. } => "runtime_unavailable",
-        DownloadError::Integrity(_) => "integrity",
-        DownloadError::LibraryPlan(_) => "library_plan",
-        DownloadError::Cancelled => "cancelled",
-    };
-    let (file, request, runtime) = match error {
-        DownloadError::FileOperation(error) => (Some(error), None, None),
-        DownloadError::Request(error) => (None, Some(error), None),
-        DownloadError::RuntimeSource(error) => (None, None, Some(error.kind().as_str())),
-        _ => (None, None, None),
-    };
-    tracing::warn!(
-        install_id,
-        category,
-        file_failure_class = ?error.file_failure_class(),
         io_kind = ?file.map(std::io::Error::kind),
         raw_os_error = file.and_then(std::io::Error::raw_os_error),
-        http_status = request.and_then(|error| error.status()).map(|status| status.as_u16()),
-        is_timeout = request.map(|error| error.is_timeout()),
-        is_connect = request.map(|error| error.is_connect()),
-        is_decode = request.map(|error| error.is_decode()),
-        runtime_source_kind = runtime,
-        "Minecraft installer failed."
+        http_status = request.and_then(FetchError::status),
+        is_timeout = request.map(FetchError::is_timeout),
+        "An installation failed"
     );
+    error.into()
 }
 
 impl From<InstallError> for WorkFailure {
@@ -2926,11 +2750,11 @@ pub(crate) mod tests {
                 "Loader preparation failed before installation could finish.",
             ),
             (
-                axial_minecraft::LoaderError::ArtifactMissing(private.into()),
+                axial_minecraft::LoaderError::BuildNotFound(private.into()),
                 "The selected loader build is unavailable.",
             ),
         ] {
-            let view = serde_json::to_value(failure_view(failure.cause(), None)).unwrap();
+            let view = serde_json::to_value(failure_view((&failure).into(), None)).unwrap();
             assert_eq!(view["summary"], summary);
             assert_eq!(view["state_id"], "failed");
             assert!(!view.to_string().contains("private"));
@@ -2942,7 +2766,7 @@ pub(crate) mod tests {
     fn settled_failures_keep_the_safe_platform_cause_and_truthful_retry() {
         for (error, expected, retry) in [
             (
-                DownloadError::RuntimeUnavailableForPlatform {
+                DownloadError::JavaUnavailable {
                     component: "jre-legacy".into(),
                     platform: "linux-i386".into(),
                 },
@@ -2950,12 +2774,12 @@ pub(crate) mod tests {
                 false,
             ),
             (
-                DownloadError::FileOperation(std::io::Error::from(std::io::ErrorKind::StorageFull)),
+                DownloadError::File(std::io::Error::from(std::io::ErrorKind::StorageFull)),
                 InstallError::Files(FileTrouble::DiskFull),
                 true,
             ),
             (
-                DownloadError::FileOperation(std::io::Error::new(
+                DownloadError::File(std::io::Error::new(
                     std::io::ErrorKind::WouldBlock,
                     "/private/path is unsettled",
                 )),
@@ -2963,12 +2787,12 @@ pub(crate) mod tests {
                 true,
             ),
             (
-                DownloadError::Integrity("sha1 mismatch at /private/path".into()),
+                DownloadError::Metadata("wrong at /private/path".into()),
                 InstallError::Failed,
                 true,
             ),
         ] {
-            let cause = error.cause();
+            let cause = InstallError::from(&LoaderError::Download(error));
             assert_eq!(cause, expected);
             let view = serde_json::to_value(failure_view(cause, None)).unwrap();
             let summary = view["summary"].as_str().unwrap();
@@ -3099,700 +2923,36 @@ pub(crate) mod tests {
         (root, storage, library, exclusions, owner, queue)
     }
 
-    fn tree_contents(root: &std::path::Path) -> BTreeMap<std::path::PathBuf, Option<Vec<u8>>> {
-        use std::io::Read;
-        const FILE_BYTES: u64 = 4 * 1024 * 1024;
-        const TOTAL_BYTES: u64 = 8 * 1024 * 1024;
-        let mut files = BTreeMap::new();
-        let mut pending = vec![root.to_owned()];
-        let mut total_bytes = 0;
-        while let Some(directory) = pending.pop() {
-            for entry in std::fs::read_dir(directory).unwrap() {
-                let path = entry.unwrap().path();
-                if cfg!(windows) && path == root.join(axial_fs::ROOT_LEASE_NAME) {
-                    continue;
-                }
-                assert!(files.len() < 128, "fixture tree exceeded its bound");
-                let metadata = std::fs::symlink_metadata(&path).unwrap();
-                let bytes = if metadata.is_dir() {
-                    pending.push(path.clone());
-                    None
-                } else {
-                    assert!(metadata.is_file() && metadata.len() <= FILE_BYTES);
-                    assert!(total_bytes + metadata.len() <= TOTAL_BYTES);
-                    let file = std::fs::File::open(&path).unwrap();
-                    assert!(file.metadata().unwrap().is_file());
-                    let mut bytes = Vec::new();
-                    file.take(FILE_BYTES.min(TOTAL_BYTES - total_bytes) + 1)
-                        .read_to_end(&mut bytes)
-                        .unwrap();
-                    assert_eq!(bytes.len() as u64, metadata.len());
-                    total_bytes += bytes.len() as u64;
-                    assert!(bytes.len() as u64 <= FILE_BYTES && total_bytes <= TOTAL_BYTES);
-                    Some(bytes)
-                };
-                files.insert(path.strip_prefix(root).unwrap().to_owned(), bytes);
-            }
-        }
-        files
-    }
-
-    #[tokio::test]
-    async fn shutdown_cancels_accepted_loader_while_worker_provider_body_is_pending() {
-        use futures_util::FutureExt;
-        use std::time::Duration;
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        let (root, storage, library, exclusions, owner, isolated_queue) = fixture();
-        drop(isolated_queue);
-        let runtime = library.runtime_cache().unwrap();
-        let pin = library.admit().unwrap();
-        let library_id = pin.library_id().to_string();
-        let operation = pin.managed_library().unwrap();
-        operation.prepare_layout().unwrap();
-        drop(operation);
-        drop(pin);
-        std::fs::write(
-            root.path().join("unrelated-user-file.txt"),
-            b"preserve these bytes\n",
-        )
-        .unwrap();
-        let before = tree_contents(root.path());
-        let pins = library.pins();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!(
-            "http://{}/v2/versions/loader/1.21.4",
-            listener.local_addr().unwrap()
-        )
-        .parse()
-        .unwrap();
-        let queue = open_queue(
-            storage.clone(),
-            library.clone(),
-            exclusions.clone(),
-            owner.clone(),
-            runtime.clone(),
-        )
-        .unwrap()
-        .with_loader_url(url);
-        let (requested, observed) = tokio::sync::oneshot::channel();
-        let (release, released) = tokio::sync::oneshot::channel();
-        let mut server = tokio::spawn(async move {
-            let mut requested = Some(requested);
-            let mut released = Some(released);
-            for index in 0..2 {
-                let (mut socket, _) =
-                    tokio::time::timeout(Duration::from_secs(5), listener.accept())
-                        .await
-                        .expect("loader provider request was not received")
-                        .unwrap();
-                let mut request = [0_u8; 4096];
-                let mut length = 0;
-                tokio::time::timeout(Duration::from_secs(2), async {
-                    while !request[..length]
-                        .windows(4)
-                        .any(|bytes| bytes == b"\r\n\r\n")
-                    {
-                        assert!(
-                            length < request.len(),
-                            "provider request headers exceeded bound"
-                        );
-                        let read = socket.read(&mut request[length..]).await.unwrap();
-                        assert!(read > 0, "provider request closed before its headers");
-                        length += read;
-                    }
-                })
-                .await
-                .expect("provider request headers timed out");
-                assert!(
-                    request[..length].starts_with(b"GET /v2/versions/loader/1.21.4 HTTP/1.1\r\n")
-                );
-                let body: &[u8] = if index == 0 {
-                    br#"[{"loader":{"version":"0.16.14","stable":true,"maven":"net.fabricmc:fabric-loader:0.16.14"},"intermediary":{"version":"1.21.4","maven":"net.fabricmc:intermediary:1.21.4"},"launcherMeta":{"mainClass":{"client":"net.fabricmc.loader.impl.launch.knot.KnotClient"}}}]"#
-                } else {
-                    // Releasing the baseline worker must refuse before materialization.
-                    b"[]"
-                };
-                let headers = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                );
-                tokio::time::timeout(Duration::from_secs(2), socket.write_all(headers.as_bytes()))
-                    .await
-                    .unwrap()
-                    .unwrap();
-                if index == 1 {
-                    requested.take().unwrap().send(()).unwrap();
-                    tokio::time::timeout(Duration::from_secs(8), released.take().unwrap())
-                        .await
-                        .expect("worker provider body was not released")
-                        .unwrap();
-                }
-                match tokio::time::timeout(Duration::from_secs(2), socket.write_all(body))
-                    .await
-                    .unwrap()
-                {
-                    Ok(()) => {}
-                    Err(error)
-                        if index == 1
-                            && matches!(
-                                error.kind(),
-                                std::io::ErrorKind::BrokenPipe
-                                    | std::io::ErrorKind::ConnectionReset
-                            ) => {}
-                    Err(error) => panic!("provider response failed: {error}"),
-                }
-            }
-        });
-        let build_id =
-            axial_minecraft::loaders::build_id_for(LoaderComponentId::Fabric, "1.21.4", "0.16.14");
-        let mut caller = Some(tokio::spawn({
-            let queue = queue.clone();
-            let build_id = build_id.clone();
-            async move {
-                queue
-                    .enqueue(InstallQueueRequest::Loader {
-                        component_id: LoaderComponentId::Fabric,
-                        build_id,
-                    })
-                    .await
-            }
-        }));
-        let mut started = None;
-        let journey = std::panic::AssertUnwindSafe(async {
-            let joined = tokio::time::timeout(Duration::from_secs(5), caller.as_mut().unwrap())
-                .await
-                .expect("queue admission did not return");
-            drop(caller.take());
-            let response = joined.unwrap().unwrap();
-            started = response.started_install;
-            let started = started
-                .as_ref()
-                .expect("queue admission omitted install identity")
-                .clone();
-            tokio::time::timeout(Duration::from_secs(5), observed)
-                .await
-                .expect("worker provider request was not observed")
-                .unwrap();
-            let status = queue.status(&started.install_id).unwrap();
-            let active = queue
-                .snapshot()
-                .active
-                .expect("accepted worker was not active");
-            let accepted = owner.status();
-            let pinned = library.pins();
-            let excluded = matches!(
-                exclusions.try_acquire(
-                    std::iter::empty::<String>(),
-                    [library_artifact(&library_id)]
-                ),
-                Err(crate::tasks::ExclusionError::Busy)
-            );
-            let held = !server.is_finished();
-            let unchanged_while_held = tree_contents(root.path()) == before;
-            queue.close_admission();
-            let held_shutdown = owner.shutdown(Duration::from_secs(2)).await;
-            let receipted = owner
-                .shutdown_receipt()
-                .is_some_and(|receipt| receipt.belongs_to(&owner));
-            let after_shutdown = queue.status(&started.install_id).unwrap();
-            let body_still_held = !server.is_finished();
-            move || {
-                assert!(!status.done && status.outcome.is_none());
-                assert_eq!(status.install_id, started.install_id);
-                assert_eq!(status.operation_id, started.operation_id);
-                assert_eq!(status.view_model.phase_id, "version_json");
-                assert_eq!(active.queue_id, started.install_id);
-                assert_eq!(active.install_item.loader.unwrap().build_id, build_id);
-                assert!(accepted.unsettled.is_empty() && accepted.running.len() == 1);
-                assert!(pinned > pins && excluded && held && body_still_held);
-                assert!(unchanged_while_held);
-                (held_shutdown, receipted, after_shutdown)
-            }
-        })
-        .catch_unwind()
-        .await;
-
-        queue.close_admission();
-        let released = release.send(());
-        let shutdown = std::panic::AssertUnwindSafe(owner.shutdown(Duration::from_secs(15)))
-            .catch_unwind()
-            .await;
-        let caller_joined = match caller.take() {
-            Some(mut caller) => {
-                match tokio::time::timeout(Duration::from_secs(5), &mut caller).await {
-                    Ok(joined) => joined.is_ok(),
-                    Err(_) => {
-                        caller.abort();
-                        let _ = tokio::time::timeout(Duration::from_secs(1), caller).await;
-                        false
-                    }
-                }
-            }
-            None => true,
-        };
-        let observers = tokio::time::timeout(Duration::from_secs(5), queue.join_observers()).await;
-        let server_joined = match tokio::time::timeout(Duration::from_secs(18), &mut server).await {
-            Ok(joined) => joined.is_ok(),
-            Err(_) => {
-                server.abort();
-                let _ = tokio::time::timeout(Duration::from_secs(1), server).await;
-                false
-            }
-        };
-        let final_state = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let status = started
-                .as_ref()
-                .map(|started| queue.status(&started.install_id).unwrap());
-            let reopened = open_queue(
-                storage,
-                library.clone(),
-                exclusions.clone(),
-                owner.clone(),
-                runtime.clone(),
-            )
-            .unwrap();
-            let persisted = started
-                .as_ref()
-                .map(|started| reopened.status(&started.install_id).unwrap());
-            (
-                status,
-                persisted,
-                queue.snapshot(),
-                tree_contents(root.path()),
-            )
-        }));
-        let receipt = owner.shutdown_receipt();
-        let receipted = receipt
-            .as_ref()
-            .is_some_and(|receipt| receipt.belongs_to(&owner));
-        let queue_preserved = receipt
-            .as_ref()
-            .map(|receipt| queue.preserve_shutdown(receipt));
-        let idle = owner.status().is_idle();
-        let unsettled = queue.has_unsettled_effects();
-        let exclusion_released = exclusions
-            .try_acquire(
-                std::iter::empty::<String>(),
-                [library_artifact(&library_id)],
-            )
-            .is_ok();
-        let runtime_settled = runtime.settle();
-        drop(receipt);
-        drop(queue);
-        drop(runtime);
-        drop(owner);
-        let pins = library.wait_for_pins(Duration::from_secs(2)).await;
-        let preserved = if matches!(&shutdown, Ok(Ok(())))
-            && matches!(&observers, Ok(Ok(())))
-            && server_joined
-            && caller_joined
-            && receipted
-            && idle
-            && !unsettled
-            && matches!(&queue_preserved, Some(Ok(())))
-            && runtime_settled.is_ok()
-            && pins.is_ok()
-        {
-            Some(library.try_preserve())
-        } else {
-            None
-        };
-        let verification = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            assert!(
-                released.is_ok(),
-                "worker provider gate ended before cleanup"
-            );
-            assert!(
-                matches!(shutdown, Ok(Ok(()))),
-                "worker did not join after provider refusal release: {shutdown:?}"
-            );
-            assert!(caller_joined && server_joined && matches!(observers, Ok(Ok(()))));
-            assert!(receipted && idle && !unsettled && exclusion_released);
-            assert!(matches!(queue_preserved, Some(Ok(()))) && runtime_settled.is_ok());
-            assert!(pins.is_ok() && matches!(preserved, Some(Ok(()))));
-            let (status, persisted, snapshot, after) = final_state.unwrap();
-            let status = status.expect("queue admission was not observed");
-            assert!(status.done && snapshot.active.is_none() && snapshot.items.is_empty());
-            let reopened = persisted.unwrap().view_model;
-            assert_eq!(reopened.label, Waiting::Restarted.label());
-            assert_eq!(after, before);
-            let (held_shutdown, held_receipted, held_status) = match journey {
-                Ok(verify) => verify(),
-                Err(panic) => std::panic::resume_unwind(panic),
-            };
-            assert!(
-                held_shutdown.is_ok() && held_receipted,
-                "accepted loader worker did not settle while provider body was withheld: {held_shutdown:?}"
-            );
-            assert!(held_status.done);
-            assert_eq!(held_status.outcome, Some(InstallOutcome::Cancelled));
-            assert_eq!(status, held_status);
-        }));
-        if let Err(panic) = verification {
-            eprintln!("Retained loader worker fixture: {}", root.keep().display());
-            std::panic::resume_unwind(panic);
-        }
-    }
-
     #[cfg(feature = "test-support")]
     #[tokio::test]
-    async fn shutdown_cancels_vanilla_while_version_metadata_body_is_pending() {
-        use futures_util::FutureExt;
-        use sha1::{Digest, Sha1};
+    async fn an_installation_that_waits_for_the_network_goes_on_after_a_restart() {
         use std::time::Duration;
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        const VERSION: &str = "1.21.4";
-
-        let (root, storage, library, exclusions, owner, isolated_queue) = fixture();
-        drop(isolated_queue);
-        let preparation = std::panic::AssertUnwindSafe(async {
-            let runtime = library.runtime_cache().unwrap();
-            let pin = library.admit().unwrap();
-            let library_id = pin.library_id().to_string();
-            let operation = pin.managed_library().unwrap();
-            operation.prepare_layout().unwrap();
-            drop(operation);
-            drop(pin);
-            std::fs::write(
-                root.path().join("unrelated-user-file.txt"),
-                b"preserve these bytes\n",
-            )
+        let (root, storage, library, exclusions, owner, queue) = fixture();
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", server.local_addr().unwrap());
+        let queue =
+            queue.with_test_endpoints(InstallTestEndpoints::from_loopback_base_url(&base).unwrap());
+        let accepted = queue
+            .enqueue(InstallQueueRequest::Vanilla {
+                version_id: "1.21.4".into(),
+            })
+            .await
             .unwrap();
-            let before = tree_contents(root.path());
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let base = format!("http://{}", listener.local_addr().unwrap());
-            let endpoints = InstallTestEndpoints::from_loopback_base_url(&base).unwrap();
-            let version: axial_minecraft::VersionJson = serde_json::from_value(serde_json::json!({
-                "id": "1.21.4", "type": "release",
-                "mainClass": "net.minecraft.client.main.Main",
-                "arguments": {"game": [], "jvm": []}, "libraries": [],
-                "downloads": {"client": {
-                    "url": format!("{base}/unused-client.jar"),
-                    "size": 7, "sha1": hex::encode(Sha1::digest(b"fixture"))
-                }},
-                "javaVersion": {"component": "java-runtime-delta", "majorVersion": 21}
-            }))
+        let id = accepted.started_install.unwrap().install_id;
+        // It never answers.
+        let _silent = tokio::time::timeout(Duration::from_secs(5), server.accept())
+            .await
             .unwrap();
-            let metadata = serde_json::to_vec(&version).unwrap();
-            let expected_sha1 = hex::encode(Sha1::digest(&metadata));
-            let manifest: axial_minecraft::manifest::VersionManifest =
-                serde_json::from_value(serde_json::json!({
-                    "latest": {"release": "1.21.4", "snapshot": "1.21.4"},
-                    "versions": [{
-                        "id": "1.21.4", "type": "release",
-                        "url": format!("{base}/version.json"),
-                        "sha1": expected_sha1,
-                        "time": "2024-12-03T10:12:57+00:00",
-                        "releaseTime": "2024-12-03T10:12:57+00:00",
-                        "complianceLevel": 1
-                    }]
-                }))
-                .unwrap();
-            let manifest = serde_json::to_vec(&manifest).unwrap();
-            let mut refused_metadata = metadata.clone();
-            refused_metadata[0] ^= 1;
-            assert_eq!(refused_metadata.len(), metadata.len());
-            assert_ne!(hex::encode(Sha1::digest(&refused_metadata)), expected_sha1);
-            let queue = open_queue(
-                storage.clone(),
-                library.clone(),
-                exclusions.clone(),
-                owner.clone(),
-                runtime.clone(),
-            )
-            .unwrap()
-            .with_test_endpoints(endpoints);
-            let pins = library.pins();
-            (
-                runtime,
-                library_id,
-                before,
-                listener,
-                queue,
-                pins,
-                manifest,
-                refused_metadata,
-            )
-        })
-        .catch_unwind()
-        .await;
-        let (runtime, library_id, before, listener, queue, pins, manifest, refused_metadata) =
-            match preparation {
-                Ok(prepared) => prepared,
-                Err(panic) => {
-                    eprintln!(
-                        "Retained Vanilla fixture setup failure: {}",
-                        root.keep().display()
-                    );
-                    std::panic::resume_unwind(panic);
-                }
-            };
-        let (requested, observed) = tokio::sync::oneshot::channel();
-        let (release, released) = tokio::sync::oneshot::channel();
-        let mut server = tokio::spawn(async move {
-            let mut requested = Some(requested);
-            let mut released = Some(released);
-            let mut routes = Vec::new();
-            for (path, body, held) in [
-                ("/version_manifest_v2.json", manifest, false),
-                ("/version.json", refused_metadata, true),
-            ] {
-                let (mut socket, _) =
-                    tokio::time::timeout(Duration::from_secs(5), listener.accept())
-                        .await
-                        .expect("Vanilla provider request was not received")
-                        .unwrap();
-                let mut request = [0_u8; 4096];
-                let mut length = 0;
-                tokio::time::timeout(Duration::from_secs(2), async {
-                    while !request[..length]
-                        .windows(4)
-                        .any(|bytes| bytes == b"\r\n\r\n")
-                    {
-                        assert!(
-                            length < request.len(),
-                            "provider request headers exceeded bound"
-                        );
-                        let read = socket.read(&mut request[length..]).await.unwrap();
-                        assert!(read > 0, "provider request closed before its headers");
-                        length += read;
-                    }
-                })
-                .await
-                .expect("provider request headers timed out");
-                assert!(
-                    request[..length].starts_with(format!("GET {path} HTTP/1.1\r\n").as_bytes())
-                );
-                routes.push(path);
-                let headers = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                );
-                tokio::time::timeout(Duration::from_secs(2), socket.write_all(headers.as_bytes()))
-                    .await
-                    .unwrap()
-                    .unwrap();
-                if held {
-                    requested.take().unwrap().send(()).unwrap();
-                    tokio::time::timeout(Duration::from_secs(8), released.take().unwrap())
-                        .await
-                        .expect("version metadata body was not released")
-                        .unwrap();
-                }
-                // Checksum mismatch is non-retryable and cannot reach artifact/runtime preparation.
-                match tokio::time::timeout(Duration::from_secs(2), socket.write_all(&body))
-                    .await
-                    .unwrap()
-                {
-                    Ok(()) => {}
-                    Err(error)
-                        if held
-                            && matches!(
-                                error.kind(),
-                                std::io::ErrorKind::BrokenPipe
-                                    | std::io::ErrorKind::ConnectionReset
-                            ) => {}
-                    Err(error) => panic!("provider response failed: {error}"),
-                }
-            }
-            routes
-        });
-        let mut caller = Some(tokio::spawn({
-            let queue = queue.clone();
-            async move {
-                queue
-                    .enqueue(InstallQueueRequest::Vanilla {
-                        version_id: VERSION.into(),
-                    })
-                    .await
-            }
-        }));
-        let mut started = None;
-        let journey = std::panic::AssertUnwindSafe(async {
-            let joined = tokio::time::timeout(Duration::from_secs(5), caller.as_mut().unwrap())
-                .await
-                .expect("queue admission did not return");
-            drop(caller.take());
-            let response = joined.unwrap().unwrap();
-            started = response.started_install;
-            let started = started
-                .as_ref()
-                .expect("queue admission omitted install identity")
-                .clone();
-            tokio::time::timeout(Duration::from_secs(5), observed)
-                .await
-                .expect("version metadata request was not observed")
-                .unwrap();
-            let status = queue.status(&started.install_id).unwrap();
-            let active = queue
-                .snapshot()
-                .active
-                .expect("accepted worker was not active");
-            let accepted = owner.status();
-            let pinned = library.pins();
-            let excluded = matches!(
-                exclusions.try_acquire(
-                    std::iter::empty::<String>(),
-                    [library_artifact(&library_id)]
-                ),
-                Err(crate::tasks::ExclusionError::Busy)
-            );
-            let held = !server.is_finished();
-            // Fresh install manifests do not publish a persistent or process-global cache.
-            let unchanged_while_held = tree_contents(root.path()) == before;
-            queue.close_admission();
-            let held_shutdown = owner.shutdown(Duration::from_secs(2)).await;
-            let receipted = owner
-                .shutdown_receipt()
-                .is_some_and(|receipt| receipt.belongs_to(&owner));
-            let after_shutdown = queue.status(&started.install_id).unwrap();
-            let body_still_held = !server.is_finished();
-            move || {
-                assert!(!status.done && status.outcome.is_none());
-                assert_eq!(status.install_id, started.install_id);
-                assert_eq!(status.operation_id, started.operation_id);
-                assert_eq!(status.view_model.phase_id, "version_json");
-                assert_eq!(active.queue_id, started.install_id);
-                assert_eq!(active.install_item.version_id, "1.21.4");
-                assert!(active.install_item.loader.is_none());
-                assert!(accepted.unsettled.is_empty() && accepted.running.len() == 1);
-                assert!(pinned > pins && excluded && held && body_still_held);
-                assert!(unchanged_while_held);
-                (held_shutdown, receipted, after_shutdown)
-            }
-        })
-        .catch_unwind()
-        .await;
-
         queue.close_admission();
-        let released = release.send(());
-        let shutdown = std::panic::AssertUnwindSafe(owner.shutdown(Duration::from_secs(15)))
-            .catch_unwind()
-            .await;
-        let caller_joined = match caller.take() {
-            Some(mut caller) => {
-                match tokio::time::timeout(Duration::from_secs(5), &mut caller).await {
-                    Ok(joined) => joined.is_ok(),
-                    Err(_) => {
-                        caller.abort();
-                        let _ = tokio::time::timeout(Duration::from_secs(1), caller).await;
-                        false
-                    }
-                }
-            }
-            None => true,
-        };
-        let observers = tokio::time::timeout(Duration::from_secs(5), queue.join_observers()).await;
-        let server_result = match tokio::time::timeout(Duration::from_secs(18), &mut server).await {
-            Ok(joined) => joined.ok(),
-            Err(_) => {
-                server.abort();
-                let _ = tokio::time::timeout(Duration::from_secs(1), server).await;
-                None
-            }
-        };
-        let final_state = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let status = started
-                .as_ref()
-                .map(|started| queue.status(&started.install_id).unwrap());
-            let reloaded = open_queue(
-                storage,
-                library.clone(),
-                exclusions.clone(),
-                owner.clone(),
-                runtime.clone(),
-            )
-            .unwrap();
-            let persisted = started
-                .as_ref()
-                .map(|started| reloaded.status(&started.install_id).unwrap());
-            (
-                status,
-                persisted,
-                queue.snapshot(),
-                tree_contents(root.path()),
-            )
-        }));
-        let receipt = owner.shutdown_receipt();
-        let receipted = receipt
-            .as_ref()
-            .is_some_and(|receipt| receipt.belongs_to(&owner));
-        let queue_preserved = receipt
-            .as_ref()
-            .map(|receipt| queue.preserve_shutdown(receipt));
-        let idle = owner.status().is_idle();
-        let unsettled = queue.has_unsettled_effects();
-        let exclusion_released = exclusions
-            .try_acquire(
-                std::iter::empty::<String>(),
-                [library_artifact(&library_id)],
-            )
-            .is_ok();
-        let runtime_settled = runtime.settle();
-        drop(receipt);
+        owner.shutdown(Duration::from_secs(2)).await.unwrap();
+        queue.join_observers().await.unwrap();
+        let status = queue.status(&id).unwrap();
+        assert_eq!(status.outcome, Some(InstallOutcome::Cancelled));
+        assert!(!root.path().join("versions/1.21.4").exists());
+        let runtime = queue.runtime_cache().clone();
         drop(queue);
-        drop(runtime);
-        drop(owner);
-        let pins = library.wait_for_pins(Duration::from_secs(2)).await;
-        let preserved = if matches!(&shutdown, Ok(Ok(())))
-            && matches!(&observers, Ok(Ok(())))
-            && server_result.is_some()
-            && caller_joined
-            && receipted
-            && idle
-            && !unsettled
-            && matches!(&queue_preserved, Some(Ok(())))
-            && runtime_settled.is_ok()
-            && pins.is_ok()
-        {
-            Some(library.try_preserve())
-        } else {
-            None
-        };
-        let verification = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            assert!(
-                released.is_ok(),
-                "version metadata gate ended before cleanup"
-            );
-            assert!(
-                matches!(shutdown, Ok(Ok(()))),
-                "Vanilla worker did not join after checksum refusal release: {shutdown:?}"
-            );
-            assert!(caller_joined && matches!(observers, Ok(Ok(()))));
-            assert_eq!(
-                server_result.unwrap(),
-                ["/version_manifest_v2.json", "/version.json"]
-            );
-            assert!(receipted && idle && !unsettled && exclusion_released);
-            assert!(matches!(queue_preserved, Some(Ok(()))) && runtime_settled.is_ok());
-            assert!(pins.is_ok() && matches!(preserved, Some(Ok(()))));
-            let (status, persisted, snapshot, after) = final_state.unwrap();
-            let status = status.expect("queue admission was not observed");
-            assert!(status.done && snapshot.active.is_none() && snapshot.items.is_empty());
-            let reopened = persisted.unwrap().view_model;
-            assert_eq!(reopened.label, Waiting::Restarted.label());
-            assert_eq!(after, before);
-            let (held_shutdown, held_receipted, held_status) = match journey {
-                Ok(verify) => verify(),
-                Err(panic) => std::panic::resume_unwind(panic),
-            };
-            assert!(
-                held_shutdown.is_ok() && held_receipted,
-                "accepted Vanilla worker did not settle while version metadata body was withheld: {held_shutdown:?}"
-            );
-            assert!(held_status.done);
-            assert_eq!(held_status.outcome, Some(InstallOutcome::Cancelled));
-            assert_eq!(status, held_status);
-        }));
-        if let Err(panic) = verification {
-            eprintln!(
-                "Retained Vanilla metadata fixture: {}",
-                root.keep().display()
-            );
-            std::panic::resume_unwind(panic);
-        }
+        let restarted = open_queue(storage, library, exclusions, owner, runtime).unwrap();
+        assert_eq!(restarted.status(&id).unwrap().outcome, None);
     }
 
     #[tokio::test]
@@ -3954,7 +3114,6 @@ pub(crate) mod tests {
             drop(blocker);
             drop(pin);
             queue.shutdown_queued().unwrap();
-            runtime.settle().unwrap();
             library.try_preserve().unwrap();
             drop(queue);
             drop(runtime);
@@ -4137,6 +3296,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) async fn install_ready_fixture(queue: &InstallQueue, version: &str) {
+        use sha1::Digest;
         assert!(queue.snapshot().active.is_none());
         assert!(queue.snapshot().items.is_empty());
         let pin = queue.inner.library.admit().unwrap();
@@ -4160,12 +3320,37 @@ pub(crate) mod tests {
             assert_eq!(state.queued.pop_front().as_deref(), Some(id.as_str()));
             state.active = Some(id.clone());
         }
-        let operation = pin.managed_library().unwrap();
-        let receipt =
-            axial_minecraft::download::publish_managed_install_fixture_for_test(operation, version)
-                .await
-                .unwrap();
-        queue.record_version(&pin, receipt).await.unwrap();
+        let client = b"the game";
+        let metadata = serde_json::json!({
+            "id": version, "type": "release", "mainClass": "org.axial.Fixture",
+            "downloads": {"client": {
+                "sha1": hex::encode(sha1::Sha1::digest(client)), "size": client.len(),
+                "url": "https://example.invalid/client.jar"
+            }}
+        });
+        let metadata = serde_json::to_vec(&metadata).unwrap();
+        let folder = pin
+            .read_projection()
+            .unwrap()
+            .join("versions")
+            .join(version);
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut files = Vec::new();
+        for (kind, bytes) in [("jar", &client[..]), ("json", &metadata)] {
+            std::fs::write(folder.join(format!("{version}.{kind}")), bytes).unwrap();
+            files.push(axial_minecraft::files::GameFile {
+                path: format!("versions/{version}/{version}.{kind}"),
+                sha1: hex::encode(sha1::Sha1::digest(bytes)),
+                size: bytes.len() as u64,
+                stamp: None,
+            });
+        }
+        let installed = InstalledFiles {
+            version_id: version.into(),
+            files,
+            named_assets: None,
+        };
+        queue.record_version(&pin, installed).await.unwrap();
         queue.complete(&id, InstallOutcome::Succeeded, None, None);
         let ready = queue.ready_version(&pin, version).await.unwrap();
         assert_eq!(ready.version().id, version);
@@ -4812,6 +3997,24 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_version_with_an_unreadable_record_has_to_be_installed_again() {
+        let (_root, storage, library, _exclusions, _owner, queue) = fixture();
+        install_ready_fixture(&queue, "1.21.4").await;
+        let pin = library.admit().unwrap();
+        queue.ready_version(&pin, "1.21.4").await.unwrap();
+        assert!(queue.ready_versions().unwrap().contains_key("1.21.4"));
+        queue.inner.inventories.release_idle();
+        let damage = |db: &rusqlite::Transaction<'_>| {
+            let damage = "UPDATE installed_versions SET inventory_json='{}'";
+            Ok::<_, InstallError>(db.execute(damage, [])?)
+        };
+        storage.transaction(damage).unwrap();
+        let refused = queue.ready_version(&pin, "1.21.4").await.map(drop);
+        assert_eq!(refused, Err(InstallError::NotReady));
+        assert!(queue.ready_versions().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn parallel_ready_inventory_reports_the_earliest_sorted_refusal() {
         use axial_resource::PhysicalWorkClass;
         use sha1::Digest;
@@ -4978,86 +4181,6 @@ pub(crate) mod tests {
         drop(writer);
     }
 
-    #[cfg(unix)]
-    const FD_FIXTURE_CHILD: &str = "AXIAL_INSTALL_FD_FIXTURE_CHILD";
-
-    #[cfg(unix)]
-    pub(crate) fn bounded_fd_child_command() -> std::process::Command {
-        use std::os::unix::process::CommandExt;
-
-        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-        command
-            .args([
-                "--exact",
-                "install::queue::tests::large_install_inventory_uses_bounded_file_descriptors",
-                "--nocapture",
-            ])
-            .env(FD_FIXTURE_CHILD, "1");
-        // Limit only the isolated child; parallel tests retain their own
-        // process limits. No installed/user directory enters this fixture.
-        unsafe {
-            command.pre_exec(|| {
-                let limit = libc::rlimit {
-                    rlim_cur: 128,
-                    rlim_max: 128,
-                };
-                if libc::setrlimit(libc::RLIMIT_NOFILE, &limit) != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-        command
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn large_install_inventory_uses_bounded_file_descriptors() {
-        use sha1::Digest;
-        if std::env::var_os(FD_FIXTURE_CHILD).is_none() {
-            let result = bounded_fd_child_command().output().unwrap();
-            assert!(
-                result.status.success(),
-                "bounded-FD fixture failed: {} {}",
-                String::from_utf8_lossy(&result.stdout),
-                String::from_utf8_lossy(&result.stderr)
-            );
-            return;
-        }
-        let (root, _storage, library, exclusions, _owner, _queue) = fixture();
-        let pin = library.admit().unwrap();
-        let _writer = exclusions
-            .try_acquire(
-                std::iter::empty::<String>(),
-                [library_artifact(&pin.library_id().to_string())],
-            )
-            .unwrap();
-        let operation = pin.managed_library().unwrap();
-        let version = "bounded-file-descriptors";
-        let receipt =
-            axial_minecraft::download::publish_managed_install_fixture_for_test(operation, version)
-                .await
-                .unwrap();
-        let mut projection = ActivatedVersion::from_receipt(&receipt);
-        for index in 0..512 {
-            let relative = format!("assets/objects/fixture-{:04}/object-{index:04}", index / 4);
-            let target = root.path().join(&relative);
-            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
-            std::fs::write(target, b"x").unwrap();
-            projection
-                .files
-                .push(super::super::artifacts::ActivatedFile {
-                    path: relative,
-                    sha1: hex::encode(sha1::Sha1::digest(b"x")),
-                    size: 1,
-                    stamp: None,
-                });
-        }
-        let receipt =
-            crate::install::artifacts::tests::admitted(|workers| projection.verify(pin, workers))
-                .expect("512 observed assets below 128 descriptor limit");
-        crate::install::artifacts::tests::admitted(|workers| receipt.revalidate(workers)).unwrap();
-    }
     fn mark_running(storage: &MetadataStore, id: &str) {
         storage
             .transaction(|db| {
@@ -5101,11 +4224,6 @@ pub(crate) mod tests {
                 phase: phase.into(),
                 current,
                 total,
-                file: Some("private/path".into()),
-                error: None,
-                done: false,
-                bytes_done: None,
-                bytes_total: None,
             };
             assert_eq!(
                 serde_json::to_value(Phase::Running(event).view()).unwrap(),

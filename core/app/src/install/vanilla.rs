@@ -1,24 +1,13 @@
-//! Vanilla materialization through the retained, capability-scoped Minecraft installer.
-//!
-//! The returned receipt proves the published payload, not application readiness. The
-//! queue must bind it to the durable publication evidence, persist its activation
-//! source, and acknowledge publication before exposing a ready installation.
+//! The native libraries of a version, unpacked where the game loads them.
 
 use super::artifacts::ActivatedVersion;
-use axial_minecraft::download::{
-    ExecutionDownloadFact, ExpectedIntegrity, LibraryVerificationIntegrity,
-    library_verification_plans_for,
-};
 use axial_minecraft::managed_path::{
     ManagedLibraryFile, ManagedLibraryOperation, ManagedNativeDirectory,
 };
 use axial_minecraft::portable_path::{PortableFileName, PortableRelativePath};
 use axial_minecraft::rules::Environment;
-use axial_minecraft::runtime::{JavaArchitecture, JavaRequirement, ManagedRuntimeCache};
-use axial_minecraft::{
-    DownloadError, DownloadProgress, Downloader, KnownGoodInstallReceipt, ResolvedLibrary,
-    VersionJson,
-};
+use axial_minecraft::runtime::{JavaArchitecture, JavaRequirement};
+use axial_minecraft::{ResolvedLibrary, VersionJson};
 use serde::Serialize;
 use sha1::{Digest, Sha1};
 use std::collections::{BTreeMap, BTreeSet};
@@ -646,12 +635,35 @@ pub(super) fn select_natives(
     select_native_sources(library_root, version, environment, files, libraries)
 }
 
+/// A version with every library of a test.
 #[cfg(test)]
-fn no_files() -> ActivatedVersion {
+fn installed_for_test(library_root: &Path) -> ActivatedVersion {
+    let mut files = Vec::new();
+    let mut folders = vec!["libraries".to_owned()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(library_root.join(&folder))
+            .into_iter()
+            .flatten()
+        {
+            let entry = entry.unwrap();
+            let path = format!("{folder}/{}", entry.file_name().to_str().unwrap());
+            if entry.file_type().unwrap().is_dir() {
+                folders.push(path);
+                continue;
+            }
+            files.push(axial_minecraft::files::GameFile {
+                sha1: axial_minecraft::files::read_sha1(&entry.path()).unwrap(),
+                size: entry.metadata().unwrap().len(),
+                path,
+                stamp: None,
+            });
+        }
+    }
+    files.sort_unstable_by(|left, right| left.path.cmp(&right.path));
     ActivatedVersion {
-        object_index: None,
         version_id: String::new(),
-        files: Vec::new(),
+        files,
+        named_assets: None,
         folders: BTreeMap::new(),
     }
 }
@@ -664,7 +676,12 @@ pub(crate) async fn prepare_natives_for_test(
     retention: Option<NativeRetention>,
 ) -> Result<Option<PreparedNatives>, NativePreparationError> {
     let environment = axial_minecraft::default_environment();
-    let selected = select_natives(library_root, version, &environment, &no_files())?;
+    let selected = select_natives(
+        library_root,
+        version,
+        &environment,
+        &installed_for_test(library_root),
+    )?;
     prepare_natives(
         library,
         library_root,
@@ -866,7 +883,8 @@ pub(super) struct SelectedNative {
     dispatch: Option<Dispatch>,
     library: ResolvedLibrary,
     relative: PortableRelativePath,
-    expected: ExpectedIntegrity,
+    sha1: String,
+    size: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -939,12 +957,6 @@ fn select_native_sources(
     if selected.len() > MAX_NATIVE_ENTRIES {
         return Err(NativePreparationError::Limit);
     }
-    let verification =
-        library_verification_plans_for(library_root, &version.libraries, environment)
-            .map_err(|_| NativePreparationError::Integrity)?
-            .into_iter()
-            .map(|plan| (plan.path, plan.integrity))
-            .collect::<BTreeMap<_, _>>();
     let resolve = |library: ResolvedLibrary| {
         let relative = library
             .abs_path
@@ -952,24 +964,14 @@ fn select_native_sources(
             .ok()
             .and_then(|path| PortableRelativePath::from_path(path).ok())
             .ok_or(NativePreparationError::Integrity)?;
-        let expected = match verification.get(&library.abs_path) {
-            Some(LibraryVerificationIntegrity::Sha1(expected)) => expected.clone(),
-            Some(LibraryVerificationIntegrity::MissingChecksum) => {
-                let file = files
-                    .file(relative.as_str())
-                    .ok_or(NativePreparationError::Integrity)?;
-                ExpectedIntegrity {
-                    size: Some(file.size),
-                    sha1: Some(file.sha1.clone()),
-                }
-            }
-            None => return Err(NativePreparationError::Integrity),
-        };
+        let file = files.file(relative.as_str());
+        let file = file.ok_or(NativePreparationError::Integrity)?;
         Ok(SelectedNative {
             dispatch: if library.is_native { None } else { dispatch },
             library,
             relative,
-            expected,
+            sha1: file.sha1.clone(),
+            size: file.size,
         })
     };
     let mut inputs = selected
@@ -992,8 +994,8 @@ fn native_key(selected: &[SelectedNative]) -> [u8; 32] {
         .map(|source| {
             (
                 source.relative.as_str(),
-                source.expected.sha1.as_deref().unwrap_or_default(),
-                source.expected.size.unwrap_or_default(),
+                source.sha1.as_str(),
+                source.size,
                 source.library.name.as_str(),
                 source.dispatch.map_or("", |dispatch| dispatch.entry),
             )
@@ -1078,16 +1080,7 @@ fn plan_native_extraction(
                 .map_err(|_| NativePreparationError::Changed)?;
             work.observe_io(file.size(), started.elapsed());
             let digest = hex::encode(Sha1::digest(&bytes));
-            if input
-                .expected
-                .size
-                .is_some_and(|size| size != bytes.len() as u64)
-                || !input
-                    .expected
-                    .sha1
-                    .as_ref()
-                    .is_some_and(|sha1| digest.eq_ignore_ascii_case(sha1))
-            {
+            if input.size != bytes.len() as u64 || input.sha1 != digest {
                 return Err(NativePreparationError::Integrity);
             }
             lwjgl |= part.extract(bytes, &digest, &input.library.name)?
@@ -1204,7 +1197,7 @@ impl<'a> NativePayload<'a> {
             .ok_or(NativePreparationError::Missing)?;
         let size = file.size();
         if size > MAX_NATIVE_ARCHIVE_BYTES.min(MAX_NATIVE_TOTAL_BYTES.saturating_sub(compressed))
-            || input.expected.size.is_some_and(|expected| size != expected)
+            || input.size != size
         {
             return Err(NativePreparationError::Limit);
         }
@@ -1212,12 +1205,7 @@ impl<'a> NativePayload<'a> {
             .read_bounded(size)
             .map_err(|_| NativePreparationError::Changed)?;
         let sha1 = hex::encode(Sha1::digest(&bytes));
-        if !input
-            .expected
-            .sha1
-            .as_ref()
-            .is_some_and(|digest| sha1.eq_ignore_ascii_case(digest))
-        {
+        if input.sha1 != sha1 {
             return Err(NativePreparationError::Integrity);
         }
         let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
@@ -1357,114 +1345,6 @@ impl<'a> NativePayload<'a> {
             self.files.insert(key, (filename, content));
         }
         Ok(())
-    }
-}
-
-/// Install a Vanilla version into the exact admitted library generation.
-///
-/// The retained installer fetches a fresh Mojang manifest and authenticates the
-/// selected version metadata itself. A catalog display record or caller-supplied
-/// URL is never substituted for that authority. It retains the existing client,
-/// logging, library, native, asset, and Java requirements. Launch preparation
-/// materializes any legacy asset tree the index names.
-///
-/// Cancellation governs metadata acquisition only.
-pub async fn install<F>(
-    library: &ManagedLibraryOperation,
-    runtime_cache: ManagedRuntimeCache,
-    version_id: &str,
-    send: F,
-    cancelled: impl std::future::Future<Output = ()>,
-) -> Result<KnownGoodInstallReceipt, DownloadError>
-where
-    F: FnMut(DownloadProgress),
-{
-    install_with_facts(library, runtime_cache, version_id, send, |_| {}, cancelled).await
-}
-
-/// Materialize Vanilla while retaining the installer's artifact evidence events.
-///
-/// Facts and errors are private diagnostics; the queue owns their public, bounded
-/// representation. In particular, provider diagnostics must not be sent directly
-/// to the UI. No terminal progress event is forwarded before settlement.
-pub async fn install_with_facts<F, G>(
-    library: &ManagedLibraryOperation,
-    runtime_cache: ManagedRuntimeCache,
-    version_id: &str,
-    send: F,
-    send_fact: G,
-    cancelled: impl std::future::Future<Output = ()>,
-) -> Result<KnownGoodInstallReceipt, DownloadError>
-where
-    F: FnMut(DownloadProgress),
-    G: FnMut(ExecutionDownloadFact),
-{
-    install_using_downloader(
-        library,
-        Downloader::new(library.clone(), runtime_cache),
-        version_id,
-        send,
-        send_fact,
-        cancelled,
-    )
-    .await
-}
-
-/// The acceptance seam changes provider endpoints, never manifests, verified
-/// payloads, runtime authority, or publication receipts. Absent endpoints use
-/// the exact same downloader construction as the production entry point.
-#[cfg(feature = "test-support")]
-pub(crate) async fn install_with_test_endpoints<F>(
-    library: &ManagedLibraryOperation,
-    runtime_cache: ManagedRuntimeCache,
-    version_id: &str,
-    endpoints: Option<axial_minecraft::download::InstallTestEndpoints>,
-    send: F,
-    cancelled: impl std::future::Future<Output = ()>,
-) -> Result<KnownGoodInstallReceipt, DownloadError>
-where
-    F: FnMut(DownloadProgress),
-{
-    let downloader = Downloader::new(library.clone(), runtime_cache);
-    let downloader = match endpoints {
-        Some(endpoints) => downloader.with_test_endpoints(endpoints),
-        None => downloader,
-    };
-    install_using_downloader(library, downloader, version_id, send, |_| {}, cancelled).await
-}
-
-async fn install_using_downloader<F, G>(
-    library: &ManagedLibraryOperation,
-    downloader: Downloader,
-    version_id: &str,
-    mut send: F,
-    send_fact: G,
-    cancelled: impl std::future::Future<Output = ()>,
-) -> Result<KnownGoodInstallReceipt, DownloadError>
-where
-    F: FnMut(DownloadProgress),
-    G: FnMut(ExecutionDownloadFact),
-{
-    library.revalidate().map_err(DownloadError::FileOperation)?;
-    downloader
-        .install_version_with_facts_cancellable(
-            version_id,
-            |progress| forward_pending_progress(progress, &mut send),
-            send_fact,
-            cancelled,
-        )
-        .await
-}
-
-fn forward_pending_progress<F>(progress: DownloadProgress, send: &mut F)
-where
-    F: FnMut(DownloadProgress),
-{
-    // The leaf's "done" means its publication returned a receipt. Metadata
-    // activation and durable acknowledgement are still owned by the queue.
-    // Likewise its error callback is not proof that concurrent effects settled.
-    if !progress.done {
-        send(progress);
     }
 }
 
@@ -1616,7 +1496,13 @@ mod tests {
         version.libraries.pop();
         let version = Arc::new(version);
         let prepare = async |version: &Arc<VersionJson>| {
-            let inputs = select_natives(fixture.root.path(), version, &env, &no_files()).unwrap();
+            let inputs = select_natives(
+                fixture.root.path(),
+                version,
+                &env,
+                &installed_for_test(fixture.root.path()),
+            )
+            .unwrap();
             prepare_natives(
                 &fixture.authority,
                 fixture.root.path(),
@@ -1669,7 +1555,13 @@ mod tests {
         let version = Arc::new(fixture.version(1));
         let warm = async || {
             let env = axial_minecraft::default_environment();
-            let inputs = select_natives(fixture.root.path(), &version, &env, &no_files()).unwrap();
+            let inputs = select_natives(
+                fixture.root.path(),
+                &version,
+                &env,
+                &installed_for_test(fixture.root.path()),
+            )
+            .unwrap();
             prepare_natives(
                 &fixture.authority,
                 fixture.root.path(),
@@ -2036,69 +1928,6 @@ mod tests {
 
     use axial_minecraft::managed_path::ManagedLibraryTestAuthority;
 
-    #[test]
-    fn publication_and_error_events_cannot_finish_the_queue() {
-        let mut observed = Vec::new();
-        let downloading = DownloadProgress {
-            phase: "assets".to_string(),
-            current: 2,
-            total: 3,
-            file: Some("asset".to_string()),
-            error: None,
-            done: false,
-            bytes_done: Some(20),
-            bytes_total: Some(30),
-        };
-        let published = DownloadProgress {
-            phase: "done".to_string(),
-            done: true,
-            ..downloading.clone()
-        };
-        let failed = DownloadProgress {
-            phase: "error".to_string(),
-            error: Some("private provider diagnostic".to_string()),
-            done: true,
-            ..downloading.clone()
-        };
-
-        for event in [downloading.clone(), published, failed] {
-            forward_pending_progress(event, &mut |event| observed.push(event));
-        }
-
-        assert_eq!(observed, vec![downloading]);
-    }
-
-    #[tokio::test]
-    async fn invalid_identity_has_no_payload_effect_or_terminal_progress() {
-        let root = tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap())
-            .expect("isolated library");
-        let authority = ManagedLibraryTestAuthority::open(root.path()).expect("admitted library");
-        let runtime = ManagedRuntimeCache::isolated_for_test().expect("isolated runtime");
-        let initial_entries = directory_entries(root.path());
-
-        for version_id in ["../escape", "/absolute", "", " leading", "trailing "] {
-            let mut events = Vec::new();
-            let mut facts = Vec::new();
-            let outcome = install_with_facts(
-                authority.operation(),
-                runtime.clone(),
-                version_id,
-                |event| events.push(event),
-                |fact| facts.push(fact),
-                std::future::ready(()),
-            )
-            .await;
-
-            assert!(matches!(outcome, Err(DownloadError::ResolveManifest(_))));
-            assert!(
-                events.is_empty(),
-                "invalid input must not start acquisition"
-            );
-            assert!(facts.is_empty(), "invalid input must not fetch artifacts");
-            assert_eq!(directory_entries(root.path()), initial_entries);
-        }
-    }
-
     #[tokio::test]
     async fn changed_native_source_settles_the_published_extraction_before_error() {
         let root = tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap())
@@ -2151,14 +1980,5 @@ mod tests {
             std::fs::read(root.path().join("libraries/native.jar")).unwrap(),
             b"changed archive"
         );
-    }
-
-    fn directory_entries(path: &std::path::Path) -> Vec<std::ffi::OsString> {
-        let mut entries = std::fs::read_dir(path)
-            .expect("read isolated library")
-            .map(|entry| entry.expect("library entry").file_name())
-            .collect::<Vec<_>>();
-        entries.sort();
-        entries
     }
 }

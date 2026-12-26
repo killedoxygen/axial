@@ -962,18 +962,6 @@ pub fn maven_to_path(coordinate: &str) -> PathBuf {
         .join(filename)
 }
 
-/// Reads one installed fixture version without inheritance resolution.
-#[cfg(test)]
-pub(crate) fn resolve_version(mc_dir: &Path, version_id: &str) -> std::io::Result<VersionJson> {
-    let path = mc_dir
-        .join("versions")
-        .join(version_id)
-        .join(format!("{version_id}.json"));
-    let mut version: VersionJson = serde_json::from_slice(&std::fs::read(path)?)?;
-    version.apply_launch_defaults(&crate::rules::default_environment());
-    Ok(version)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

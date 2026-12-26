@@ -1,7 +1,6 @@
 use crate::launch::JavaVersion;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use thiserror::Error;
 use ts_rs::TS;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,61 +60,6 @@ impl RuntimeSourceFailureKind {
             Self::PolicyRejected => "policy_rejected",
         }
     }
-
-    pub const fn is_retryable(self) -> bool {
-        matches!(self, Self::Unavailable)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RuntimeSourceFailure {
-    component: RuntimeId,
-    kind: RuntimeSourceFailureKind,
-    detail: String,
-}
-
-impl RuntimeSourceFailure {
-    pub fn new(
-        component: RuntimeId,
-        kind: RuntimeSourceFailureKind,
-        detail: impl Into<String>,
-    ) -> Self {
-        Self {
-            component,
-            kind,
-            detail: detail.into(),
-        }
-    }
-
-    pub fn component(&self) -> &RuntimeId {
-        &self.component
-    }
-
-    pub const fn kind(&self) -> RuntimeSourceFailureKind {
-        self.kind
-    }
-
-    pub fn detail(&self) -> &str {
-        &self.detail
-    }
-}
-
-impl std::fmt::Display for RuntimeSourceFailure {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.detail)
-    }
-}
-
-pub(super) fn runtime_source_failure(
-    component: &RuntimeId,
-    kind: RuntimeSourceFailureKind,
-    detail: impl Into<String>,
-) -> JavaRuntimeLookupError {
-    JavaRuntimeLookupError::RuntimeSource(RuntimeSourceFailure::new(
-        component.clone(),
-        kind,
-        detail,
-    ))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,43 +67,6 @@ pub enum RuntimeOverride {
     None,
     Component(RuntimeId),
     ExecutablePath(PathBuf),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RuntimeEnsureEvent {
-    DownloadingManagedRuntime {
-        component: String,
-    },
-    InstallingManagedRuntimeFiles {
-        component: String,
-        current: usize,
-        total: usize,
-        bytes_done: u64,
-        bytes_total: u64,
-    },
-    ManagedRuntimeReady {
-        component: String,
-    },
-}
-
-#[derive(Debug, Error)]
-pub enum JavaRuntimeLookupError {
-    #[error("not enough disk space for Java")]
-    StorageFull,
-    #[error("java runtime not found: {component} (Java {major}) not installed")]
-    NotFound { component: String, major: i32 },
-    #[error("failed to install java runtime: {0}")]
-    Install(String),
-    #[error("failed to acquire java runtime source: {0}")]
-    RuntimeSource(RuntimeSourceFailure),
-    #[error("java runtime {component} is not available for {platform}")]
-    UnsupportedPlatform { component: String, platform: String },
-    #[error("java runtime probe timed out")]
-    ProbeTimedOut,
-    #[error("failed to probe java runtime: {0}")]
-    Probe(String),
-    #[error("managed runtime mutation was refused before effects")]
-    ManagedMutationRefused,
 }
 
 /// Java 8 builds older than this update cannot run supported versions safely.

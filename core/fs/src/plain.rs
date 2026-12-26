@@ -14,15 +14,11 @@ pub fn replace(from: &Path, to: &Path) -> io::Result<()> {
     patiently(|| fs::rename(from, to))
 }
 
-/// Writes a file that does not exist yet. On Windows it is flushed at once, elsewhere
-/// `flush` does it for many files together.
+/// Writes a file that does not exist yet. The next `flush` makes it safe.
 pub fn create(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = File::create_new(path)?;
     file.write_all(bytes)?;
-    if cfg!(windows) {
-        file.sync_all()?;
-    }
-    Ok(())
+    hand_over(&file)
 }
 
 /// A reader sees the old bytes or the new ones, also after a power cut.
@@ -64,10 +60,21 @@ pub fn inside(root: &Path, relative: &str) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-/// Makes safe what was written so far to the disk that holds `path`. Windows has no such
-/// call for a player, so there each writer flushes its own file.
-pub fn flush(path: &Path) -> io::Result<()> {
-    platform::flush(path)
+/// Makes safe what was written so far to the disk that holds this folder, if each writer
+/// did `hand_over` its file.
+pub fn flush(folder: &Path) -> io::Result<()> {
+    platform::flush(folder)
+}
+
+/// Windows lets a player flush only one file. So each file goes to the disk first, and the
+/// flush of the last one empties the memory of the disk itself. Elsewhere it does nothing.
+pub fn hand_over(file: &File) -> io::Result<()> {
+    platform::hand_over(file)
+}
+
+/// The free space of the disk that holds this folder, if it tells.
+pub fn free_space(folder: &Path) -> Option<u64> {
+    platform::free_space(folder)
 }
 
 /// Virus scanners and indexers on Windows open a new file for a moment, and a folder is
@@ -103,6 +110,15 @@ mod platform {
             },
             moved => Ok(moved?),
         }
+    }
+
+    pub fn hand_over(_: &File) -> io::Result<()> {
+        Ok(())
+    }
+
+    pub fn free_space(folder: &Path) -> Option<u64> {
+        let disk = unix::statvfs(folder).ok()?;
+        disk.f_bavail.checked_mul(disk.f_frsize)
     }
 
     #[cfg(target_os = "macos")]
@@ -150,8 +166,36 @@ mod platform {
         }
     }
 
-    pub fn flush(_: &Path) -> io::Result<()> {
-        Ok(())
+    pub fn flush(folder: &Path) -> io::Result<()> {
+        let last = folder.join(".flush");
+        let flushed = File::create(&last).and_then(|file| file.sync_all());
+        let _ = fs::remove_file(last);
+        flushed
+    }
+
+    pub fn hand_over(file: &File) -> io::Result<()> {
+        use std::os::windows::io::AsRawHandle;
+        const FLUSH_FLAGS_NO_SYNC: u32 = 2;
+        let mut status = unsafe { std::mem::zeroed::<ntapi::ntioapi::IO_STATUS_BLOCK>() };
+        let flushed = unsafe {
+            ntapi::ntioapi::NtFlushBuffersFileEx(
+                file.as_raw_handle().cast(),
+                FLUSH_FLAGS_NO_SYNC,
+                std::ptr::null_mut(),
+                0,
+                &mut status,
+            )
+        };
+        // Only NTFS knows this call.
+        if flushed < 0 { file.sync_all() } else { Ok(()) }
+    }
+
+    pub fn free_space(folder: &Path) -> Option<u64> {
+        use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+        let folder: Vec<u16> = folder.as_os_str().encode_wide().chain([0]).collect();
+        let (mut free, none) = (0, std::ptr::null_mut());
+        let asked = unsafe { GetDiskFreeSpaceExW(folder.as_ptr(), &mut free, none, none) };
+        (asked != 0).then_some(free)
     }
 }
 

@@ -188,13 +188,16 @@ fn provider_routes(
     let java = source("/java-runtime/java", java);
     let helper = source("/java-runtime/fake_java.py", helper);
     let helper_path = java_relative_path().replace("/java", "/fake_java.py");
+    let mut files = json!({
+        (java_relative_path()):{"type":"file","executable":true,"downloads":{"raw":java}},
+        (helper_path):{"type":"file","downloads":{"raw":helper}}
+    });
+    for (end, _) in java_relative_path().match_indices('/') {
+        files[&java_relative_path()[..end]] = json!({"type":"directory"});
+    }
     let runtime = source(
         "/java-runtime/component.json",
-        serde_json::to_vec(&json!({"files":{
-            (java_relative_path()):{"type":"file","executable":true,"downloads":{"raw":java}},
-            (helper_path):{"type":"file","downloads":{"raw":helper}}
-        }}))
-        .unwrap(),
+        serde_json::to_vec(&json!({"files":files})).unwrap(),
     );
     source(
         "/java-runtime/all.json",
@@ -291,17 +294,23 @@ fn provider_routes(
                     .is_none()
             );
         }
-        routes.insert(
-            "GET /artifacts/fabric-loader.jar".to_owned(),
-            archive(
+        for (jar, name, bytes) in [
+            (
+                "fabric-loader",
                 "net/fabricmc/loader/impl/launch/knot/KnotClient.class",
-                b"fixture loader class",
+                b"fixture loader class".as_slice(),
             ),
-        );
-        routes.insert(
-            "GET /artifacts/intermediary.jar".to_owned(),
-            archive("fixture-intermediary.txt", b"fixture intermediary"),
-        );
+            (
+                "intermediary",
+                "fixture-intermediary.txt",
+                b"fixture intermediary",
+            ),
+        ] {
+            let bytes = archive(name, bytes);
+            let path = format!("GET /artifacts/{jar}.jar");
+            routes.insert(format!("{path}.sha1"), sha1(&bytes).into_bytes());
+            routes.insert(path, bytes);
+        }
     }
     routes
 }
@@ -329,20 +338,14 @@ impl Provider {
         open(profile, Some(self.endpoints())).await
     }
 
-    fn seed_catalog(
-        &self,
-        operation: &axial_minecraft::managed_path::ManagedLibraryOperation,
-    ) -> Vec<u8> {
+    fn seed_catalog(&self, library: &Path) -> Vec<u8> {
         // The catalog uses the production URL policy even with a loopback install provider.
         let mut manifest: Value =
             serde_json::from_slice(&self.state.routes["GET /version_manifest_v2.json"]).unwrap();
         manifest["versions"][0]["url"] =
             json!("https://piston-meta.mojang.com/axial-offline-fixture.json");
         let bytes = serde_json::to_vec(&manifest).unwrap();
-        axial_minecraft::manifest::persist_version_manifest_cache_fixture_for_test(
-            operation, &bytes,
-        )
-        .unwrap();
+        axial_minecraft::manifest::keep(library, &bytes).unwrap();
         bytes
     }
 
@@ -784,35 +787,16 @@ async fn play_brings_its_own_java_back_but_leaves_a_chosen_one_alone() {
     let executable = java.join(java_relative_path());
     let original = std::fs::read(&executable).unwrap();
     std::fs::remove_dir_all(&java).unwrap();
-    // One of the two Java files in the download cache is damaged as well.
-    let digest: [u8; 20] = Sha1::digest(&original).into();
-    let cache = journey.temporary.path().join("profile/downloads.sqlite");
-    let journey = {
-        let Journey {
-            provider,
-            temporary,
-            services,
-            _alone,
-            ..
-        } = journey;
-        close(services).await;
-        let cache = axial_app::storage::rusqlite::Connection::open(cache).unwrap();
-        let damage = "UPDATE blocks SET data=zeroblob(length(data)) WHERE digest=?1 AND offset=0";
-        assert_eq!(cache.execute(damage, [digest]).unwrap(), 1);
-        drop(cache);
-        let services = provider
-            .open_profile(&temporary.path().join("profile"))
-            .await;
-        Journey {
-            api: Api::new(&services),
-            services,
-            provider,
-            temporary,
-            _alone,
-        }
-    };
+    let journey = journey.reopen().await;
     let api = &journey.api;
+    journey.play_and_stop(&instance).await;
+    assert_eq!(std::fs::read(&executable).unwrap(), original);
+
     let before = journey.requests().len();
+    let mut changed = original.clone();
+    changed[0] ^= 1;
+    std::fs::remove_file(&executable).unwrap();
+    std::fs::write(&executable, &changed).unwrap();
     journey.play_and_stop(&instance).await;
     assert_eq!(std::fs::read(&executable).unwrap(), original);
     assert_eq!(
@@ -823,13 +807,6 @@ async fn play_brings_its_own_java_back_but_leaves_a_chosen_one_alone() {
             "GET /java-runtime/java",
         ]
     );
-
-    let mut changed = original.clone();
-    changed[0] ^= 1;
-    std::fs::remove_file(&executable).unwrap();
-    std::fs::write(&executable, &changed).unwrap();
-    journey.play_and_stop(&instance).await;
-    assert_eq!(std::fs::read(&executable).unwrap(), original);
 
     // From here on nothing may start, be loaded or be repaired.
     let requests = journey.requests();
@@ -982,11 +959,7 @@ async fn a_broken_foreign_version_stops_nothing_and_stays_as_it_is() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_instance_is_kept_when_its_installation_is_refused() {
     let journey = Journey::start(Provider::start().await).await;
-    let pin = journey.services.library.admit().unwrap();
-    journey
-        .provider
-        .seed_catalog(&pin.managed_library().unwrap());
-    drop(pin);
+    journey.provider.seed_catalog(&journey.library());
     journey.services.installs.close_admission();
     let created = journey
         .api
@@ -1011,9 +984,9 @@ async fn an_instance_is_kept_when_its_installation_is_refused() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn closing_waits_for_the_file_that_is_being_installed() {
+async fn an_installation_goes_on_after_axial_was_closed() {
     let journey = Journey::start(Provider::start().await).await;
-    let state = &journey.provider.state;
+    let state = journey.provider.state.clone();
     state.client_hold.send_replace(true);
     let accepted = journey
         .api
@@ -1025,16 +998,12 @@ async fn closing_waits_for_the_file_that_is_being_installed() {
     tokio::time::timeout(Duration::from_secs(10), state.client_held.notified())
         .await
         .unwrap();
-    let tasks = &journey.services.tasks;
-    assert!(tasks.shutdown(Duration::from_secs(2)).await.is_err());
+    let journey = journey.reopen().await;
     assert!(!journey.is_installed(VERSION).await);
     state.client_hold.send_replace(false);
     let terminal = finished_install(&journey.api, &accepted).await;
     assert_eq!(terminal["outcome"], "succeeded", "{terminal}");
-    let requests = journey.requests();
-    let journey = journey.reopen().await;
     assert!(journey.is_installed(VERSION).await);
-    assert_eq!(journey.requests(), requests);
     journey.close().await;
 }
 
@@ -1098,85 +1067,43 @@ async fn a_corrupted_client_is_never_installed() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn early_downloads_end_with_the_choice_and_are_used_by_create() {
+async fn create_uses_what_was_downloaded_while_the_player_chose() {
     let journey = Journey::start(Provider::start().await).await;
     let api = &journey.api;
-    let pin = journey.services.library.admit().unwrap();
-    journey
-        .provider
-        .seed_catalog(&pin.managed_library().unwrap());
-    drop(pin);
-    let downloads = journey.temporary.path().join("profile/downloads.sqlite");
-    let untouched = std::fs::read(&downloads).unwrap();
-    let payloads: Vec<_> = journey
-        .provider
-        .state
-        .routes
-        .iter()
-        .filter(|(path, _)| {
-            path.starts_with("GET /assets/objects/")
-                || path.ends_with(".jar")
-                || matches!(
-                    path.as_str(),
-                    "GET /java-runtime/java" | "GET /java-runtime/fake_java.py"
-                )
-        })
-        .collect();
-    let all = payloads.iter().map(|(_, bytes)| bytes.len()).sum();
-    let queue = &journey.services.installs;
-    let holds = |bytes| async move {
-        tokio::time::timeout(Duration::from_secs(8), async {
-            while queue.draft_bytes() != bytes {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
-    };
-    let prepare = || {
-        api.builder(reqwest::Method::POST, "/api/v1/install/prepare")
-            .json(VERSION)
-            .send()
-    };
-    for chooses_another in [false, true] {
-        let mut request = Box::pin(prepare());
-        tokio::select! {
-            () = holds(Some(all)) => {}
-            response = &mut request => panic!("ended too early: {response:?}"),
-        }
-        if chooses_another {
-            api.post("/api/v1/install/prepare", json!("another-version"))
-                .await;
-            assert!(request.await.unwrap().status().is_success());
-        } else {
-            drop(request);
-        }
-        holds(None).await;
-        assert_eq!(std::fs::read(&downloads).unwrap(), untouched);
-        assert!(!journey.library().join("versions").join(VERSION).exists());
-    }
-    let create = async {
-        holds(Some(all)).await;
-        api.post(
-            "/api/v1/instances",
-            json!({"name":"Progressive","selection_id":format!("vanilla|{VERSION}")}),
-        )
-        .await
-    };
-    let (draft, _) = tokio::join!(prepare(), create);
-    assert!(draft.unwrap().status().is_success());
+    journey.provider.seed_catalog(&journey.library());
+    let prepared = api.post("/api/v1/install/prepare", json!(VERSION)).await;
+    assert!(prepared.is_null());
+    assert!(!journey.library().join("versions").exists());
+    api.post(
+        "/api/v1/instances",
+        json!({"name":"Progressive","selection_id":format!("vanilla|{VERSION}")}),
+    )
+    .await;
     api.events()
         .await
         .until("installs", |installs| installs["active"].is_null())
         .await;
     assert!(journey.is_installed(VERSION).await);
-    assert_eq!(queue.draft_bytes(), None);
-    // Two early downloads were given up, and Create used the third.
     let requests = journey.requests();
-    for (path, _) in payloads {
+    let files = journey.provider.state.routes.keys().filter(|path| {
+        path.starts_with("GET /assets/objects/")
+            || path.ends_with(".jar")
+            || path.ends_with("/java")
+            || path.ends_with("/fake_java.py")
+    });
+    for path in files {
         let loaded = requests.iter().filter(|seen| *seen == path).count();
-        assert_eq!(loaded, 3, "{path}");
+        assert_eq!(loaded, 1, "{path}");
     }
+    // Nothing goes on with the downloads now, so they do not stay.
+    let parts = journey.library().join("downloads");
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while parts.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
     journey.close().await;
 }
 

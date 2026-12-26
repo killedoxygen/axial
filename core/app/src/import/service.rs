@@ -20,7 +20,7 @@ use crate::{
     library::GenerationPin,
     tasks::{CancellationToken, SpawnError, TaskHandle},
 };
-use axial_minecraft::download::has_install_space;
+use axial_minecraft::files::has_install_space;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeSet, HashMap},

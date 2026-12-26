@@ -39,6 +39,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
+    path::Path,
     sync::{Arc, Mutex},
 };
 use ts_rs::TS;
@@ -132,7 +133,7 @@ impl SetupWork {
     pub(crate) async fn execute(
         &self,
         cancel: &CancellationToken,
-        progress: Arc<dyn Fn(axial_minecraft::DownloadProgress) + Send + Sync>,
+        progress: axial_minecraft::Progress,
         completion: crate::content::install::Completion,
     ) -> InstanceResult<()> {
         if cancel.is_cancelled() {
@@ -708,7 +709,7 @@ impl SetupService {
     ) -> InstanceResult<(CreateTarget, InstallQueueRequest, GenerationPin)> {
         let parts: Vec<_> = selection_id.split('|').collect();
         let library = pin
-            .managed_library()
+            .read_projection()
             .map_err(|_| InstanceError::LibraryUnavailable)?;
         let mut verified_target = None;
         let request = match parts.as_slice() {
@@ -758,8 +759,7 @@ impl SetupService {
                     LoaderComponentId::parse(component).ok_or(InstanceError::InvalidInput)?;
                 let (builds, state) = self
                     .loader_build_catalog(&library, component_id, minecraft, &cancel)
-                    .await
-                    .map_err(loader_catalog_error)?;
+                    .await?;
                 let build = preferred_build(builds).ok_or(InstanceError::VersionUnavailable)?;
                 let target = loader_install_target(component_id, &build.build_id)?;
                 if target.version_id != build.version_id {
@@ -784,14 +784,12 @@ impl SetupService {
         };
         let resolved = match verified_target {
             Some(target) => target,
-            None => self
-                .installs
-                .resolve_target_cancellable(&request, cancel.cancelled())
-                .await
-                .map_err(|error| match error {
-                    InstallError::Cancelled => InstanceError::Cancelled,
-                    _ => InstanceError::VersionUnavailable,
-                })?,
+            None => {
+                let target = cancel.run(self.installs.resolve_target(&request)).await;
+                target
+                    .ok_or(InstanceError::Cancelled)?
+                    .map_err(|_| InstanceError::VersionUnavailable)?
+            }
         };
         let (minecraft_version, loader_key) = match resolved.loader {
             Some(loader) => (
@@ -899,7 +897,7 @@ impl SetupService {
         cancel: &CancellationToken,
     ) -> InstanceResult<Option<String>> {
         let library = pin
-            .managed_library()
+            .read_projection()
             .map_err(|_| InstanceError::LibraryUnavailable)?;
         let Some((component, version)) = loader else {
             let snapshot = self.catalog.snapshot(&library, cancel).await;
@@ -914,8 +912,7 @@ impl SetupService {
         };
         let (builds, state) = self
             .loader_build_catalog(&library, component, minecraft, cancel)
-            .await
-            .map_err(loader_catalog_error)?;
+            .await?;
         // Old Forge builds carry a branch that other launchers leave out.
         let branch = |build: &LoaderBuildRecord| {
             let rest = build.loader_version.strip_prefix(version);
@@ -964,57 +961,48 @@ impl SetupService {
 
     async fn loader_build_catalog(
         &self,
-        library: &axial_minecraft::managed_path::ManagedLibraryOperation,
+        library: &Path,
         component: LoaderComponentId,
         minecraft: &str,
         cancel: &CancellationToken,
-    ) -> Result<(Vec<LoaderBuildRecord>, loaders::LoaderCatalogState), loaders::LoaderError> {
+    ) -> InstanceResult<(Vec<LoaderBuildRecord>, loaders::LoaderCatalogState)> {
         #[cfg(test)]
         if let Some(url) = &self.loader_build_url {
             assert_eq!(component, LoaderComponentId::Fabric);
-            return loaders::fetch_fabric_builds_for_test(
-                library,
-                minecraft,
-                url,
-                cancel.cancelled(),
-            )
-            .await;
+            let builds = loaders::fetch_fabric_builds_for_test(library, minecraft, url.as_str());
+            return listed(cancel.run(builds).await);
         }
         #[cfg(test)]
         if let Some(fixture) = &self.loader_catalog_fixture {
             return Ok((fixture.builds.clone(), fixture.state.clone()));
         }
-        loaders::fetch_builds_cancellable(library, component, minecraft, cancel.cancelled()).await
+        let builds = loaders::fetch_builds(library, component, minecraft);
+        listed(cancel.run(builds).await)
     }
 
     async fn loader_version_catalog(
         &self,
-        library: &axial_minecraft::managed_path::ManagedLibraryOperation,
+        library: &Path,
         component: LoaderComponentId,
         cancel: &CancellationToken,
-    ) -> Result<
-        (
-            Vec<axial_minecraft::LoaderGameVersion>,
-            loaders::LoaderCatalogState,
-        ),
-        loaders::LoaderError,
-    > {
+    ) -> InstanceResult<(
+        Vec<axial_minecraft::LoaderGameVersion>,
+        loaders::LoaderCatalogState,
+    )> {
         #[cfg(test)]
         if let Some(url) = &self.loader_game_url {
             assert_eq!(component, LoaderComponentId::Fabric);
-            return loaders::fetch_fabric_game_versions_for_test(
-                library,
-                url,
-                self.loader_manifest_url.as_ref(),
-                cancel.cancelled(),
-            )
-            .await;
+            let manifest = self.loader_manifest_url.as_ref().map(|url| url.as_str());
+            let versions =
+                loaders::fetch_fabric_game_versions_for_test(library, url.as_str(), manifest);
+            return listed(cancel.run(versions).await);
         }
         #[cfg(test)]
         if let Some(fixture) = &self.loader_catalog_fixture {
             return Ok((fixture.versions.clone(), fixture.state.clone()));
         }
-        loaders::fetch_supported_versions_cancellable(library, component, cancel.cancelled()).await
+        let versions = loaders::fetch_supported_versions(library, component);
+        listed(cancel.run(versions).await)
     }
 
     /// Whether an instance can be played is what the last installation or check of its files
@@ -1154,15 +1142,14 @@ impl SetupService {
         cancel: CancellationToken,
     ) -> InstanceResult<CreateView> {
         let library = pin
-            .managed_library()
+            .read_projection()
             .map_err(|_| InstanceError::LibraryUnavailable)?;
         let ready = self.ready_versions()?;
         let mut notices = Vec::new();
         let versions = if let Some(component) = component {
             let (mut versions, state) = self
                 .loader_version_catalog(&library, component, &cancel)
-                .await
-                .map_err(loader_catalog_error)?;
+                .await?;
             let metadata = self
                 .catalog
                 .enrich_loader_versions(&library, &mut versions, &cancel)
@@ -1324,12 +1311,11 @@ impl SetupService {
         cancel: CancellationToken,
     ) -> InstanceResult<CreateLoaderBuildsView> {
         let library = pin
-            .managed_library()
+            .read_projection()
             .map_err(|_| InstanceError::LibraryUnavailable)?;
         let (builds, catalog) = self
             .loader_build_catalog(&library, component, minecraft, &cancel)
-            .await
-            .map_err(loader_catalog_error)?;
+            .await?;
         let ready = self.ready_versions()?;
         let fresh = catalog.availability.fresh && !catalog.availability.stale;
         let preferred = preferred_build(builds.clone());
@@ -1397,12 +1383,12 @@ fn nonempty(value: String) -> Option<String> {
     (!value.is_empty()).then_some(value)
 }
 
-fn loader_catalog_error(error: loaders::LoaderError) -> InstanceError {
-    match error {
-        loaders::LoaderError::Cancelled => InstanceError::Cancelled,
-        _ => InstanceError::VersionUnavailable,
-    }
+/// What a loader's list says, if nobody cancelled.
+fn listed<T>(list: Option<Result<T, loaders::LoaderError>>) -> InstanceResult<T> {
+    list.ok_or(InstanceError::Cancelled)?
+        .map_err(|_| InstanceError::VersionUnavailable)
 }
+
 fn display_name(id: &str, label: &str) -> String {
     if label.is_empty() { id } else { label }.to_owned()
 }
@@ -2173,7 +2159,7 @@ pub(crate) mod tests {
                 std::time::Duration::from_secs(1),
                 work.execute(
                     &CancellationToken::new(),
-                    Arc::new(|_| {}),
+                    axial_minecraft::Progress::new(|_| ()),
                     Arc::new(|_| Ok(())),
                 ),
             )

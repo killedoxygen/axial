@@ -1,15 +1,14 @@
 mod asset_index;
-mod cancellation;
 #[cfg(test)]
 mod test_fs;
+#[cfg(test)]
+mod test_server;
 #[cfg(test)]
 pub(crate) use test_fs::test_temp_root;
 
 pub mod download;
 pub mod fetch;
-pub mod http;
-pub mod known_good;
-mod known_good_libraries;
+pub mod files;
 pub mod launch;
 pub mod lifecycle;
 pub mod loaders;
@@ -33,18 +32,10 @@ pub mod paths;
 pub mod rules;
 pub mod runtime;
 pub mod types;
-pub mod version;
 pub mod version_meta;
 
-pub use asset_index::{
-    AssetIndexError, LegacyAssetFile, LegacyAssetLayout, LegacyAssets, legacy_assets,
-};
-#[cfg(feature = "test-support")]
-pub use download::publish_managed_install_fixture_for_test;
-pub use download::{DownloadError, DownloadFileFailureClass, DownloadProgress, Downloader};
-pub use known_good::KnownGoodInstallReceipt;
-#[cfg(feature = "test-support")]
-pub use known_good::managed_install_receipt_fixture_for_test;
+pub use asset_index::{LegacyAssetFile, LegacyAssetLayout, LegacyAssets, legacy_assets};
+pub use download::{DownloadError, DownloadProgress, Downloader, InstalledFiles, Progress};
 pub use launch::{
     JavaVersion, LaunchVars, ResolvedLibrary, VersionJson, build_classpath,
     effective_java_version_for, java_component_for_major, java_major_for_component, offline_uuid,
@@ -58,33 +49,20 @@ pub use loaders::{
     LoaderInstallStrategy, LoaderInstallability, LoaderPreOperationFailureKind,
     LoaderProviderFailureKind, LoaderSelectionMeta, LoaderSelectionReason, LoaderSelectionSource,
     LoaderTerm, LoaderTermEvidence, LoaderTermSource, LoaderVersionIndex,
-    MaterializedLoaderProfile, build_id_for, fetch_components, install_build,
-    installed_version_id_for, is_canonical_installed_loader_id, loader_components, parse_build_id,
-    resolve_build_record_for_install, validate_materialized_loader_profile,
+    MaterializedLoaderProfile, build_id_for, fetch_components, installed_version_id_for,
+    is_canonical_installed_loader_id, loader_components, parse_build_id,
+    validate_materialized_loader_profile,
 };
-#[cfg(feature = "test-support")]
-pub use loaders::{
-    fetch_cached_builds, persist_loader_build_cache_fixture_for_test,
-    persist_loader_supported_versions_cache_fixture_for_test,
-};
-#[cfg(feature = "test-support")]
-pub use manifest::persist_version_manifest_cache_fixture_for_test;
 pub use manifest::{ManifestEntry, VersionManifest};
 pub use paths::libraries_dir;
 pub use rules::default_environment;
-#[cfg(feature = "test-support")]
-pub use runtime::runtime_publication_lock_available_for_test;
 pub use runtime::{
     JavaArchitecture, JavaProbeError, JavaProbeReceipt, JavaRequirement, JavaRequirementRefusal,
-    JavaRuntimeInfo, JavaRuntimeLookupError, JavaRuntimeResult, ManagedRuntimeCache,
-    ManagedRuntimeCommitReceipt, ManagedRuntimeComponent, ManagedRuntimeFailureReceipt,
-    ManagedRuntimeLaunchReceipt, ManagedRuntimeMarkerState, ManagedRuntimeQuarantineObligation,
-    ManagedRuntimeQuarantineObservation, ManagedRuntimeRebuildError, RuntimeEnsureEvent, RuntimeId,
-    RuntimeOverride, RuntimeSourceFailure, RuntimeSourceFailureKind, is_known_runtime_component,
-    list_java_runtimes, parse_runtime_override, preferred_runtime_component, probe_java,
+    JavaRuntimeInfo, JavaRuntimeResult, ManagedRuntimeCache, ManagedRuntimeComponent,
+    ManagedRuntimeLaunchReceipt, RuntimeId, RuntimeOverride, RuntimeSourceFailureKind,
+    is_known_runtime_component, parse_runtime_override, preferred_runtime_component, probe_java,
 };
 pub use types::VersionSubjectKind;
-pub use version::VersionBundleReadGuard;
 pub use version_meta::{
     AnalyzedMinecraftVersion, MinecraftVersionMeta, ReleaseReference, analyze_minecraft_version,
     compare_version_like, enrich_loader_game_versions, manifest_release_entries,

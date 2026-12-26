@@ -63,12 +63,6 @@ impl LaunchCoordinator {
             ) else {
                 return;
             };
-            let Ok(operation) = pin.managed_library() else {
-                return;
-            };
-            let Ok(_bundle) = axial_minecraft::VersionBundleReadGuard::acquire(&operation) else {
-                return;
-            };
             let instance = &admitted.record().instance;
             let Ok(global) = coordinator.settings.current() else {
                 return;
@@ -93,7 +87,10 @@ impl LaunchCoordinator {
                 return;
             }
             let root = pin.read_projection();
-            let guards = (_bundle, _read, admitted);
+            let Ok(library) = pin.managed_library() else {
+                return;
+            };
+            let guards = (_read, admitted);
             let natives = if let Ok(root) = root {
                 // Publication is owned work. A lost warm request or a racing
                 // shutdown cannot detach a generated directory from settlement.
@@ -109,7 +106,7 @@ impl LaunchCoordinator {
                         }
                         if let Ok(Some(prepared)) = installed
                             .prepare_natives(
-                                &operation,
+                                &library,
                                 &root,
                                 &environment,
                                 Some(retention),

@@ -14,6 +14,7 @@ use axial_fs::{
     AbsoluteDirectoryOutsideRootAdmission, Directory, RootRevokeOutcome, RootSession,
     RootSessionAcquireObligation, RootSessionAcquireOutcome, RootSessionError,
 };
+use axial_minecraft::ManagedRuntimeCache;
 use axial_minecraft::managed_path::{ManagedLibraryOperation, ManagedLibraryRoot};
 use uuid::Uuid;
 
@@ -216,29 +217,11 @@ impl LibraryLifecycle {
         Ok(pin)
     }
 
-    /// Construct once in composition and share clones.
-    pub fn runtime_cache(
-        &self,
-    ) -> Result<axial_minecraft::runtime::ManagedRuntimeCache, LibraryError> {
+    /// Construct once in composition and share clones. They keep this folder in use.
+    pub fn runtime_cache(&self) -> Result<ManagedRuntimeCache, LibraryError> {
         let pin = self.admit()?;
-        let directory = {
-            let mut managed = lock(&self.root.managed);
-            if managed.is_none() {
-                *managed = Some(ManagedLibraryRoot::from_directory(pin.directory()?)?);
-            }
-            managed
-                .as_ref()
-                .expect("initialized application files")
-                .prepare_runtime_directory()?
-        };
-        let path = directory.project_from(&pin.directory()?, &pin.read_projection()?)?;
-        Ok(
-            axial_minecraft::runtime::ManagedRuntimeCache::from_directory_retaining(
-                directory,
-                path,
-                Arc::new(pin),
-            )?,
-        )
+        let root = pin.read_projection()?.join("runtime");
+        Ok(ManagedRuntimeCache::new(root, Arc::new(pin)))
     }
 
     /// Deletes the folders that an exit left on their way out. Blocking I/O
@@ -446,7 +429,7 @@ mod tests {
     fn preserved_startup_closes_and_releases_a_clean_root() {
         let application = temporary();
         let owner = open(application.path());
-        owner.runtime_cache().unwrap().settle().unwrap();
+        drop(owner.runtime_cache().unwrap());
         owner.try_preserve().unwrap();
         owner.try_preserve().unwrap();
         assert!(matches!(owner.admit(), Err(LibraryError::Closed)));
@@ -459,13 +442,11 @@ mod tests {
         let application = temporary();
         let owner = open(application.path());
         let cache = owner.runtime_cache().unwrap();
-        cache.settle().unwrap();
         owner.try_preserve().unwrap();
         assert!(matches!(
             owner.take_reset_session(),
             Err(LibraryError::RetirementPending)
         ));
-        cache.settle().unwrap();
         drop(cache);
         owner.try_preserve().unwrap();
         let reopened = open(application.path());

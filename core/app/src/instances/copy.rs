@@ -11,7 +11,7 @@ use crate::{
     tasks::CancellationToken,
 };
 use axial_fs::{EntryKind, FileTrouble, SyncMode};
-use axial_minecraft::{download::has_install_space, portable_path::PortablePathKey};
+use axial_minecraft::{files::has_install_space, portable_path::PortablePathKey};
 use std::{
     collections::HashSet,
     sync::atomic::{AtomicU64, Ordering},

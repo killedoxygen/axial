@@ -7,9 +7,10 @@
 
 use super::model::{JavaDiscoveryError, JavaRequirement, JavaRuntimesResponse};
 use crate::tasks::{CancellationToken, TaskOwner};
-use axial_minecraft::runtime::JavaAnswers;
+use axial_minecraft::fetch::FetchError;
+use axial_minecraft::runtime::{JavaAnswers, RuntimeSourceFailureKind};
 use axial_minecraft::{
-    JavaProbeReceipt, JavaVersion, ManagedRuntimeCache, ManagedRuntimeComponent,
+    DownloadError, JavaProbeReceipt, JavaVersion, ManagedRuntimeCache, ManagedRuntimeComponent,
     ManagedRuntimeLaunchReceipt, probe_java,
 };
 use axial_resource::{PhysicalIoClass, PhysicalWorkRequest, process_physical_work};
@@ -36,7 +37,7 @@ pub struct RuntimeDiscovery {
 /// A successful probe of one exact verified managed build.
 #[derive(Clone)]
 struct ProvenProbe {
-    manifest: [u8; 32],
+    build: [u8; 32],
     probe: JavaProbeReceipt,
     /// For how many sets of options the answers are stored.
     stored: Option<usize>,
@@ -125,7 +126,7 @@ impl RuntimeDiscovery {
 
     pub fn list(&self) -> JavaRuntimesResponse {
         JavaRuntimesResponse {
-            runtimes: axial_minecraft::runtime::list_java_runtimes(&self.cache),
+            runtimes: self.cache.list(),
         }
     }
 
@@ -149,122 +150,26 @@ impl RuntimeDiscovery {
         if !override_value.trim().is_empty() {
             return self.select(java, override_value, cancellation).await;
         }
-        let component = axial_minecraft::runtime::preferred_runtime_component(java);
-        if !axial_minecraft::runtime::is_known_runtime_component(&component) {
-            return Err(JavaDiscoveryError::ManagedNotReady);
+        let component = self.cache.component_for(java);
+        if component.is_some_and(|component| component.is_installed()) {
+            match self.select(java, "", cancellation).await {
+                // The installation replaces a damaged or old one.
+                Err(error) if error == JavaDiscoveryError::Replaced || outdated(&error) => (),
+                result => return result,
+            }
         }
-        if let Some(admitted) = self
-            .cache
-            .admit_component(&component)
-            .map_err(|_| JavaDiscoveryError::Replaced)?
-        {
-            let requirement = JavaRequirement::for_game(java)?;
-            let selected = self.select_managed(admitted, cancellation).await;
-            return match selected.and_then(|it| it.check(&requirement).map(|()| it)) {
-                // The rebuild owner replaces a damaged or old one from the current source.
-                Err(error) if error == JavaDiscoveryError::Replaced || outdated(&error) => {
-                    self.rebuild(java, cancellation).await?;
-                    self.select(java, override_value, cancellation).await
-                }
-                result => result,
-            };
-        }
-        let source = self.runtime_source(java, cancellation).await?;
-        let (cancel, mut control) = axial_minecraft::runtime::runtime_materialization_control();
-        let mut observer = |_| {};
-        let result = {
-            let producer = axial_minecraft::runtime::materialize_missing_runtime_source(
-                &self.cache,
-                java,
-                source,
-                &mut observer,
-                &mut control,
-            );
-            tokio::pin!(producer);
-            tokio::select! {
-                biased;
-                () = cancellation.cancelled() => {
-                    cancel.cancel_before_publication();
-                    producer.await
-                }
-                result = &mut producer => result,
-            }
-        };
-        let finished = control.finish();
-        let receipt = match result {
-            Err(axial_minecraft::ManagedRuntimeRebuildError::Preparation(error)) => {
-                return Err(provision_error(error));
-            }
-            // Missing-only publication cannot displace a runtime. Native effects
-            // remain cache-owned and are settled after all producers join.
-            Err(axial_minecraft::ManagedRuntimeRebuildError::Effect(_)) => {
-                return Err(JavaDiscoveryError::ManagedSettlementRequired);
-            }
-            Ok(Some(receipt)) if finished => receipt,
-            Ok(_) => return Err(JavaDiscoveryError::Cancelled),
-        };
-        if !receipt
-            .revalidate(&self.cache, &component.into())
+        #[cfg(any(test, feature = "test-support"))]
+        let catalog = self.test_endpoints.as_ref();
+        #[cfg(any(test, feature = "test-support"))]
+        let catalog = catalog.map(|endpoints| endpoints.runtime_catalog());
+        #[cfg(not(any(test, feature = "test-support")))]
+        let catalog = None;
+        cancellation
+            .run(self.cache.install(java, catalog, |_, _| ()))
             .await
-            .map_err(provision_error)?
-        {
-            return Err(JavaDiscoveryError::Replaced);
-        }
-        drop(receipt);
-        self.select(java, override_value, cancellation).await
-    }
-
-    async fn runtime_source(
-        &self,
-        java: &JavaVersion,
-        cancellation: &CancellationToken,
-    ) -> Result<axial_minecraft::runtime::RuntimeSourceReceipt, JavaDiscoveryError> {
-        tokio::select! {
-            biased;
-            () = cancellation.cancelled() => Err(JavaDiscoveryError::Cancelled),
-            source = async {
-                #[cfg(any(test, feature = "test-support"))]
-                if let Some(endpoints) = &self.test_endpoints {
-                    return axial_minecraft::runtime::acquire_preferred_runtime_source_at_test_endpoint(java, endpoints).await;
-                }
-                axial_minecraft::runtime::acquire_preferred_runtime_source(java).await
-            } => source.map_err(provision_error),
-        }
-    }
-
-    /// Replaces the preferred managed component when it does not match the
-    /// current source, through the existing verified rebuild owner.
-    async fn rebuild(
-        &self,
-        java: &JavaVersion,
-        cancellation: &CancellationToken,
-    ) -> Result<(), JavaDiscoveryError> {
-        let source = self.runtime_source(java, cancellation).await?;
-        let (cancel, mut control) = axial_minecraft::runtime::runtime_materialization_control();
-        let mut observer = |_| {};
-        let result = {
-            let producer = axial_minecraft::runtime::materialize_preferred_runtime_source(
-                &self.cache,
-                java,
-                source,
-                &mut observer,
-                &mut control,
-            );
-            tokio::pin!(producer);
-            tokio::select! {
-                biased;
-                () = cancellation.cancelled() => {
-                    cancel.cancel_before_publication();
-                    producer.await
-                }
-                result = &mut producer => result,
-            }
-        };
-        match (result, control.finish()) {
-            (Ok(Some(_)), true) => Ok(()),
-            (Ok(_), _) | (_, false) => Err(JavaDiscoveryError::Cancelled),
-            (Err(error), _) => Err(provision_error(error)),
-        }
+            .ok_or(JavaDiscoveryError::Cancelled)?
+            .map_err(provision_error)?;
+        self.select(java, "", cancellation).await
     }
 
     /// The installed managed runtime for a requirement that is only expected so far. Never
@@ -320,8 +225,8 @@ impl RuntimeDiscovery {
         let selected = if let Some(component) = managed_component(java, requested) {
             let admitted = self
                 .cache
-                .admit_component(&component)
-                .map_err(|_| JavaDiscoveryError::Replaced)?
+                .component(&component)
+                .filter(ManagedRuntimeComponent::is_installed)
                 .ok_or(JavaDiscoveryError::Missing)?;
             self.select_managed(admitted, cancellation).await?
         } else {
@@ -367,38 +272,33 @@ impl RuntimeDiscovery {
                 let mut proven = slot.lock().await;
                 let checked = admitted.clone();
                 let started = tracing::enabled!(tracing::Level::DEBUG).then(Instant::now);
-                let (verified, receipt) = process_physical_work()
-                    .admit(PhysicalWorkRequest::foreground(
-                        PhysicalIoClass::Read,
-                        ManagedRuntimeComponent::VERIFICATION_SCRATCH_BYTES,
-                    ))
+                let (build, receipt) = process_physical_work()
+                    .admit(PhysicalWorkRequest::foreground(PhysicalIoClass::Read, 0))
                     .await
                     .map_err(|_| JavaDiscoveryError::Failed)?
                     .run(move |_| {
-                        let verified = checked.verified_manifest()?;
-                        Some((verified, checked.launch_receipt().ok()?))
+                        let build = checked.verified()?;
+                        Some((build, checked.launch_receipt().ok()?))
                     })
                     .await
                     .map_err(|_| JavaDiscoveryError::Failed)?
-                    // A marker alone is insufficient: the manifest's complete tree must match.
                     .ok_or(JavaDiscoveryError::Replaced)?;
                 if let Some(started) = started {
                     tracing::debug!(
-                        stage = "runtime_observation", entries = verified.1,
+                        stage = "runtime_observation",
                         elapsed_us = %started.elapsed().as_micros(),
                         "Managed runtime tree observation completed."
                     );
                 }
-                let manifest = verified.0;
                 let path = admitted.java_executable_path();
                 let reusable = proven.as_ref().filter(|proven| {
-                    proven.manifest == manifest
+                    proven.build == build
                         && proven.probe.executable() == path
                         && proven.probe.revalidate().is_ok()
                 });
                 if reusable.is_none() {
                     *proven = None;
-                    let answers = admitted.answers(&manifest);
+                    let answers = admitted.answers(&build);
                     let stored = answers.as_ref().map(JavaAnswers::option_sets);
                     let probe = match answers {
                         Some(answers) => JavaProbeReceipt::remembered(&path, answers)?,
@@ -412,7 +312,7 @@ impl RuntimeDiscovery {
                         }
                     };
                     *proven = Some(ProvenProbe {
-                        manifest,
+                        build,
                         probe,
                         stored,
                     });
@@ -422,7 +322,7 @@ impl RuntimeDiscovery {
                 let answers = proven.probe.answers();
                 if proven.stored != Some(answers.option_sets()) {
                     proven.stored = Some(answers.option_sets());
-                    admitted.remember(&manifest, answers);
+                    admitted.remember(&build, answers);
                 }
                 let probe = proven.probe.clone();
                 receipt
@@ -461,13 +361,23 @@ fn managed_component(java: &JavaVersion, value: &str) -> Option<String> {
     }
 }
 
-fn provision_error(error: axial_minecraft::runtime::JavaRuntimeLookupError) -> JavaDiscoveryError {
-    use axial_minecraft::runtime::JavaRuntimeLookupError::*;
-    match error {
-        RuntimeSource(failure) => JavaDiscoveryError::ManagedSource(failure.kind()),
-        UnsupportedPlatform { .. } => JavaDiscoveryError::ManagedUnsupportedPlatform,
-        _ => JavaDiscoveryError::ManagedNotReady,
-    }
+fn provision_error(error: DownloadError) -> JavaDiscoveryError {
+    use RuntimeSourceFailureKind::*;
+    let kind = match error {
+        DownloadError::JavaUnavailable { .. } => {
+            return JavaDiscoveryError::ManagedUnsupportedPlatform;
+        }
+        DownloadError::File(_) => return JavaDiscoveryError::ManagedNotReady,
+        DownloadError::Fetch(FetchError::WrongHash | FetchError::WrongSize { .. }) => {
+            IntegrityMismatch
+        }
+        DownloadError::Fetch(FetchError::Refused) => PolicyRejected,
+        DownloadError::Fetch(FetchError::TooLarge { .. }) | DownloadError::Metadata(_) => {
+            MetadataInvalid
+        }
+        DownloadError::Fetch(_) => Unavailable,
+    };
+    JavaDiscoveryError::ManagedSource(kind)
 }
 
 #[cfg(all(test, windows))]
@@ -591,10 +501,8 @@ mod tests {
             .unwrap();
         let result = task.join().await;
         let shutdown = tasks.shutdown(Duration::from_secs(5)).await;
-        let settled = cache.settle();
         let (retained, checked, changed, refused, refusals) = result.unwrap().unwrap();
         shutdown.unwrap();
-        settled.unwrap();
         assert!(retained);
         assert!(refused);
         for change in checked.into_iter().chain([changed]) {
@@ -661,100 +569,48 @@ mod proof_tests {
     }
 
     #[tokio::test]
-    async fn missing_runtime_releases_publication_before_selection() {
-        if !crate::install::artifacts::tests::preparation_child(
-            "runtime::discovery::proof_tests::missing_runtime_releases_publication_before_selection",
-        ).await { return; }
+    async fn a_missing_runtime_is_installed_for_play() {
         use sha1::{Digest as _, Sha1};
         let (scratch, cache, tasks, discovery) = fixture();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let program = java(scratch.path(), 3, true);
+        let named = |name: &str, bytes: &[u8]| {
+            serde_json::json!({
+                "url": format!("{base}/{name}"),
+                "sha1": hex::encode(Sha1::digest(bytes)),
+                "size": bytes.len(),
+            })
+        };
+        let program = java(scratch.path(), 3, false);
         let path = if cfg!(target_os = "macos") {
             "jre.bundle/Contents/Home/bin/java"
         } else {
             "bin/java"
         };
-        let manifest = serde_json::to_vec(&serde_json::json!({"files":{(path):{
-            "type":"file", "executable":true,
-            "downloads":{"raw":{"url":format!("{base}/java"),
-                "sha1":hex::encode(Sha1::digest(&program)),"size":program.len()}}
+        let list = serde_json::to_vec(&serde_json::json!({"files": {(path): {
+            "type": "file",
+            "executable": true,
+            "downloads": {"raw": named("java", &program)},
         }}}))
         .unwrap();
-        let descriptor = serde_json::json!({"manifest":{"url":format!("{base}/manifest"),
-            "sha1":hex::encode(Sha1::digest(&manifest)),"size":manifest.len()}});
-        let catalog = ["mac-os-arm64", "mac-os", "linux", "linux-i386"]
-            .into_iter()
-            .map(|platform| {
-                (
-                    platform,
-                    serde_json::json!({(COMPONENT):[descriptor.clone()]}),
-                )
-            })
-            .collect::<std::collections::BTreeMap<_, _>>();
-        let bodies = Arc::new(HashMap::from([
-            (
-                "/java-runtime/all.json".to_owned(),
-                serde_json::to_vec(&catalog).unwrap(),
-            ),
-            ("/manifest".to_owned(), manifest),
-            ("/java".to_owned(), program),
-        ]));
-        let app = axum::Router::new().fallback(move |uri: axum::http::Uri| {
-            let body = bodies.get(uri.path()).cloned();
-            async move {
-                match body {
-                    Some(body) => (axum::http::StatusCode::OK, body),
-                    None => (axum::http::StatusCode::NOT_FOUND, Vec::new()),
-                }
-            }
-        });
-        let (stop, stopped) = tokio::sync::oneshot::channel();
-        let mut server = tokio::spawn(async move {
-            axum::serve(listener, app)
-                .with_graceful_shutdown(async {
-                    let _ = stopped.await;
-                })
-                .await
-        });
-        let discovery = discovery.with_test_endpoints(
-            axial_minecraft::download::InstallTestEndpoints::from_loopback_base_url(&base).unwrap(),
-        );
+        let offer = serde_json::json!({(COMPONENT): [{"manifest": named("list", &list)}]});
+        let platforms = ["mac-os-arm64", "mac-os", "linux", "linux-i386"];
+        let catalog = platforms.map(|platform| (platform, offer.clone()));
+        let catalog = serde_json::to_vec(&HashMap::from(catalog)).unwrap();
+        let serve = |bytes: Vec<u8>| axum::routing::get(async move || bytes);
+        let app = axum::Router::new()
+            .route("/java-runtime/all.json", serve(catalog))
+            .route("/list", serve(list))
+            .route("/java", serve(program));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let endpoints = axial_minecraft::download::InstallTestEndpoints::from_loopback_base_url;
+        let discovery = discovery.with_test_endpoints(endpoints(&base).unwrap());
         let cancel = CancellationToken::new();
-        let mut preparation = tokio::spawn({
-            let discovery = discovery.clone();
-            let cancel = cancel.clone();
-            async move { discovery.prepare_for_launch(&required(), "", &cancel).await }
-        });
-        let reached = probe_started(scratch.path()).await;
-        let publication_released =
-            axial_minecraft::runtime::runtime_publication_lock_available_for_test(
-                &cache,
-                &axial_minecraft::runtime::RuntimeId::from(COMPONENT),
-            );
-        let released = std::fs::write(scratch.path().join("probe-release"), b"release");
-        if reached.is_err() {
-            cancel.cancel();
-        }
-        let joined = tokio::time::timeout(Duration::from_secs(10), &mut preparation).await;
-        let shutdown = tasks.shutdown(Duration::from_secs(5)).await;
-        let _ = stop.send(());
-        let server_joined = tokio::time::timeout(Duration::from_secs(5), &mut server).await;
-        if joined.is_err()
-            || shutdown.is_err()
-            || !tasks.status().is_idle()
-            || !matches!(&server_joined, Ok(Ok(Ok(()))))
-        {
-            std::mem::forget((scratch, cache, tasks, discovery, preparation, server));
-            panic!("missing-runtime fixture has an unsettled owner; fixture retained");
-        }
-        reached.expect("real installed executable reached the selection probe");
-        released.expect("probe released");
-        assert!(
-            publication_released,
-            "selection must release the commit receipt and publication lease first"
-        );
-        assert_eq!(joined.unwrap().unwrap().unwrap().probe.info().major, 17);
+        let selected = discovery.prepare_for_launch(&required(), "", &cancel).await;
+        tasks.shutdown(Duration::from_secs(5)).await.unwrap();
+        server.abort();
+        assert_eq!(selected.unwrap().probe.info().major, 17);
+        assert!(cache.component(COMPONENT).unwrap().is_installed());
     }
 
     #[tokio::test]
@@ -763,10 +619,9 @@ mod proof_tests {
         let cancel = CancellationToken::new();
         let absent = discovery.compiler_host(&cancel).await;
         cache
-            .write_ready_component_for_test(
-                axial_minecraft::launch::JAVA_RUNTIME_GAMMA,
-                &java(scratch.path(), 3, false),
-            )
+            .component(axial_minecraft::launch::JAVA_RUNTIME_GAMMA)
+            .unwrap()
+            .write_for_test(&java(scratch.path(), 3, false))
             .unwrap();
         let host = discovery.compiler_host(&cancel).await;
         cancel.cancel();
@@ -792,7 +647,9 @@ esac
 "#,
         );
         cache
-            .write_ready_component_for_test(COMPONENT, &executable)
+            .component(COMPONENT)
+            .unwrap()
+            .write_for_test(&executable)
             .unwrap();
         let cancel = CancellationToken::new();
         let options = vec!["-XX:Tier4CompileThreshold=30000".to_owned()];
@@ -819,7 +676,9 @@ esac
 
         // A republished build with its own manifest is a new proof.
         cache
-            .write_ready_component_for_test(COMPONENT, &java(scratch.path(), 4, false))
+            .component(COMPONENT)
+            .unwrap()
+            .write_for_test(&java(scratch.path(), 4, false))
             .unwrap();
         let rebuilt = discovery.select(&required(), "", &cancel).await.unwrap();
         tasks.shutdown(Duration::from_secs(5)).await.unwrap();
@@ -840,7 +699,9 @@ esac
     async fn a_dropped_waiter_leaves_the_shared_probe_owned_to_completion() {
         let (scratch, cache, tasks, discovery) = fixture();
         cache
-            .write_ready_component_for_test(COMPONENT, &java(scratch.path(), 3, true))
+            .component(COMPONENT)
+            .unwrap()
+            .write_for_test(&java(scratch.path(), 3, true))
             .unwrap();
         let selection = async |owner: RuntimeDiscovery| {
             owner
@@ -869,9 +730,9 @@ esac
             major_version: 8,
         };
         cache
-            .write_ready_component_for_test(
-                "jre-legacy",
-                format!(
+            .component("jre-legacy")
+            .unwrap()
+            .write_for_test(format!(
                     "#!/bin/sh\nprintf 'java.version = 1.8.0_51\\nos.arch = {}\\njava.vendor = Oracle Corporation\\n' >&2\n",
                     std::env::consts::ARCH
                 )

@@ -5,7 +5,7 @@
 
 use super::{
     catalog::{ContentError, ContentResult, ContentService},
-    change::{self, Change, Receipt, Report, Source, Work},
+    change::{self, Change, Receipt, Source, Work},
     model::{CanonicalId, ContentDependency, ContentKind, FileRef, ProviderId, VersionIdentity},
     packs::{LocalPacks, PackPlan, ResolvedPack, validate_download_url},
     provenance::{
@@ -29,7 +29,7 @@ use crate::{
     tasks::{CancellationToken, TaskHandle, TaskOwner},
 };
 use axial_fs::FileTrouble;
-use axial_minecraft::{DownloadProgress, portable_path::managed_content_name_key};
+use axial_minecraft::{Progress, portable_path::managed_content_name_key};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha512};
@@ -418,7 +418,7 @@ pub(crate) type Completion =
 pub struct ContentMutations {
     directories: InstanceDirectories,
     tasks: TaskOwner,
-    progress: Report,
+    progress: Progress,
     completion: Option<Completion>,
     local_packs: LocalPacks,
     /// Serves one recorded address from this machine.
@@ -431,7 +431,7 @@ impl ContentMutations {
         Self {
             directories,
             tasks,
-            progress: Arc::new(|_| ()),
+            progress: Progress::new(|_| ()),
             completion: None,
             local_packs: LocalPacks::default(),
             #[cfg(test)]
@@ -440,11 +440,8 @@ impl ContentMutations {
     }
 
     /// Attach to an operation-local clone; the queue owns observable lifecycle.
-    pub(crate) fn with_progress(
-        mut self,
-        callback: Arc<dyn Fn(DownloadProgress) + Send + Sync>,
-    ) -> Self {
-        self.progress = callback;
+    pub(crate) fn with_progress(mut self, progress: Progress) -> Self {
+        self.progress = progress;
         self
     }
 
@@ -1473,7 +1470,7 @@ impl ContentMutations {
             payloads,
             pack,
             screen,
-            report: self.progress.clone(),
+            progress: self.progress.clone(),
             cancel,
         })
         .await;
@@ -1482,7 +1479,7 @@ impl ContentMutations {
             change::forget(&instance, &receipt).await;
         }
         result?;
-        change::tell_complete(&self.progress);
+        self.progress.step("content_commit", 1, 1);
         Ok(receipt.completed())
     }
 
@@ -3751,7 +3748,7 @@ pub(crate) mod tests {
         let (_root, owner, id) = fixture().await;
         let events = Arc::new(std::sync::Mutex::new(Vec::new()));
         let received = events.clone();
-        let reporting = owner.clone().with_progress(Arc::new(move |event| {
+        let reporting = owner.clone().with_progress(Progress::new(move |event| {
             received.lock().unwrap().push(event);
         }));
         let pack = pack(
@@ -3770,11 +3767,6 @@ pub(crate) mod tests {
             .unwrap()
             .unwrap();
         let captured = events.lock().unwrap().clone();
-        assert!(
-            captured
-                .iter()
-                .all(|event| !event.done && event.file.is_none() && event.error.is_none())
-        );
         let downloads = captured
             .iter()
             .filter(|event| event.phase == "content_download")
@@ -3786,18 +3778,7 @@ pub(crate) mod tests {
                 .collect::<Vec<_>>(),
             [0, 1, 2, 3]
         );
-        assert!(
-            downloads
-                .iter()
-                .all(|event| event.total == 3 && event.bytes_total == Some(13))
-        );
-        assert_eq!(downloads.first().unwrap().bytes_done, Some(0));
-        assert_eq!(downloads.last().unwrap().bytes_done, Some(13));
-        assert!(
-            downloads
-                .windows(2)
-                .all(|events| events[0].bytes_done <= events[1].bytes_done)
-        );
+        assert!(downloads.iter().all(|event| event.total == 3));
         let commits = captured
             .iter()
             .filter(|event| event.phase == "content_commit")
@@ -3835,7 +3816,7 @@ pub(crate) mod tests {
             let cancel_after_transfer = cancel.clone();
             let events = Arc::new(std::sync::Mutex::new(Vec::new()));
             let received = events.clone();
-            let owner = owner.with_progress(Arc::new(move |event| {
+            let owner = owner.with_progress(Progress::new(move |event| {
                 if cancelled && event.phase == "content_download" && event.current == 1 {
                     cancel_after_transfer.cancel();
                 }
@@ -3875,12 +3856,10 @@ pub(crate) mod tests {
             assert!(
                 captured
                     .iter()
-                    .all(|event| event.phase == "content_download" && !event.done)
+                    .all(|event| event.phase == "content_download")
             );
             let last = captured.last().unwrap();
             assert_eq!(last.current, i32::from(cancelled));
-            assert_eq!(last.bytes_done, Some(if cancelled { 8 } else { 0 }));
-            assert_eq!(last.bytes_total, Some(16));
             let directory = root.path().join("instances").join(id.as_str());
             assert!(!directory.join("config/downloaded/data.bin").exists());
             assert!(!directory.join("config/settings.txt").exists());
@@ -3914,7 +3893,7 @@ pub(crate) mod tests {
         let before = files(&game);
         let cancel = CancellationToken::new();
         let late = cancel.clone();
-        let owner = owner.with_progress(Arc::new(move |event| {
+        let owner = owner.with_progress(Progress::new(move |event| {
             if event.phase == "content_commit" {
                 late.cancel();
             }
@@ -4017,7 +3996,7 @@ pub(crate) mod tests {
                 .map_err(StorageError::from)
             })
             .unwrap();
-        let owner = owner.with_progress(Arc::new(move |event| {
+        let owner = owner.with_progress(Progress::new(move |event| {
             if event.phase != "content_commit" {
                 return;
             }

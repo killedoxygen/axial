@@ -19,17 +19,6 @@ pub(in crate::launch) fn install_read_error(error: InstallError) -> LaunchError 
     }
 }
 
-pub(super) fn game_libraries_error(
-    error: crate::install::artifacts::GameLibrariesError,
-) -> LaunchError {
-    use crate::install::artifacts::GameLibrariesError;
-
-    match error {
-        GameLibrariesError::Install(error) => install_read_error(error),
-        GameLibrariesError::Physical(error) => physical_work_error(error),
-    }
-}
-
 pub(in crate::launch) fn physical_work_error(
     error: axial_resource::PhysicalWorkError,
 ) -> LaunchError {

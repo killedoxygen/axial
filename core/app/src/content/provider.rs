@@ -613,9 +613,7 @@ pub(super) fn map_file(file: dto::VersionFile) -> ContentResult<FileRef> {
     })?;
     let admitted_scheme = url.scheme() == "https";
     #[cfg(any(test, feature = "test-support"))]
-    let admitted_scheme = admitted_scheme
-        || axial_minecraft::download::TransferOrigin::from_loopback_http_for_test_support(&url)
-            .is_ok();
+    let admitted_scheme = admitted_scheme || axial_minecraft::fetch::is_loopback(&url);
     if !admitted_scheme
         || url.host_str().is_none()
         || !url.username().is_empty()

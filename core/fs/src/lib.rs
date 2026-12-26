@@ -45,7 +45,9 @@ pub use moves::*;
 pub use names::*;
 pub use owner::*;
 pub use park::*;
-pub use plain::{create, flush, inside, move_new, remove_tree, replace, write};
+pub use plain::{
+    create, flush, free_space, hand_over, inside, move_new, remove_tree, replace, write,
+};
 use platform::Flush;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use platform::installation::InstalledImage;
