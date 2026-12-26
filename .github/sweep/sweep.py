@@ -224,6 +224,7 @@ def play(iid,label,seconds=0):
     rows=[l.strip()[:260] for l in said.splitlines() if (l.startswith('\tat ') if ended=='hung' else re.search('Exception|Error|Caused by|Description|Mixin apply|requires|incompatible|Requested by',l)) and not hide.search(l)]
     if ended!='came up' and label.startswith('plain') and not seconds and commands.get(label):alone(label,game)
     marks=re.findall(r'ORDERCHECK (.*)',text)
+    if (game/'longwait.txt').is_file():emit('wait',label=label,marks=(game/'longwait.txt').read_text().split('\n')); (game/'longwait.txt').unlink()
     if os.environ.get('ONLY')=='order':
         emit('order',label=label,marks=marks,mods=[f.name for f in (game/'mods').iterdir()],own=(game/'ordercheck.txt').read_text().split('\n') if (game/'ordercheck.txt').is_file() else None)
     if (s.get('exit_code') or 0)<-1 or 'A fatal error has been detected by the Java' in text:emit('java_crash',label=label,exit=s.get('exit_code'),dumps=[f.name for f in (out/'dumps').glob('*')])
@@ -232,7 +233,7 @@ def play(iid,label,seconds=0):
     emit('play',label=label,ended=ended,linked=how.get('result')!='original',selection=[how.get('result'),how.get('fallback_reason')],seen=seen,exit=s.get('exit_code'),again=again,**({} if ended=='came up' else dict(rows=rows[:12])))
     return dict(ended=ended,linked=how.get('result')!='original',text=said,rows=rows,up=seen.get('last',0))
 
-CHANGED=('before','out','in','set','added','cache'); kept={}; count=0; world=[]; look={'plain0','again','third','linked',*CHANGED,*(f'{x}-{y}' for x in CHANGED for y in 'ab')}; held={}
+marker=None; CHANGED=('before','out','in','set','added','cache'); kept={}; count=0; world=[]; look={'plain0','again','third','linked',*CHANGED,*(f'{x}-{y}' for x in CHANGED for y in 'ab')}; held={}
 def visit(iid,label):
     """Older versions cannot open a world by themselves. An observer on the class path of the same start does it."""
     os.environ.update(GAME=loader.replace('quilt','fabric')+'-'+version,MODE='before' if number<13 else 'scene',KINDS='run',ORDER='run'); (lab/'run').mkdir(exist_ok=True); (lab/'run/replay.json').write_text(json.dumps(kept[iid]),encoding='utf8')
@@ -259,7 +260,7 @@ def trial(files,linked,label,also_world=True,after=None):
     count+=1; iid=app.create(loader,version,auto_optimize=False,max_memory_mb=5120); app.install(iid,300); game=root/'instances'/iid; (game/'mods').mkdir(parents=True,exist_ok=True)
     try:
         for f in files:shutil.copyfile(jars/f,game/'mods'/f)
-        if os.environ.get('ONLY')=='order':shutil.copyfile(marker,game/'mods/ordercheck.jar')
+        if marker:shutil.copyfile(marker,game/'mods'/marker.name)
         if number>12:(game/'options.txt').write_text(PLAIN)
         def ready(label=label):
             mark=len(app.lines); began=monotonic(); there=translations(game); app.api('launch/prepare/'+iid,'POST'); done=settle(iid,mark)
@@ -467,6 +468,7 @@ try:
     del got; emit('begin',set=name,threads=os.cpu_count(),files=len(every),freeMB=shutil.disk_usage(root).free>>20)
     app.open(); files=sorted(every)
     if os.environ.get('ONLY')=='order':import order; marker=order.jar(loader,lab)
+    if os.environ.get('ONLY','').startswith('wait-'):import order; marker=order.wait(loader,lab,os.environ['ONLY'][5:])
     # First of all the game itself, so that the preparation of this machine doesn't count for the set.
     for n in range(12):
         r=trial(files,False,f'plain{n}',False)
@@ -489,10 +491,10 @@ try:
     if os.environ.get('ONLY')=='data':result['stayed']=trial(files,False,'off',True,lambda off:trial(files,True,'new',True,lambda new:stay(off,new)))['ended']; raise SystemExit
     if os.environ.get('ONLY')!='plain':
         look.add(f'plain{n}')
-        for label in('again','third') if os.environ.get('ONLY')=='third' else ('again',):result[label]=trial(files,False,label,False)['ended']
+        for label in('again','third') if os.environ.get('ONLY','').startswith(('third','wait-')) else ('again',):result[label]=trial(files,False,label,False)['ended']
     if os.environ.get('ONLY')=='plain':result['plain_world']=trial(files,False,'plain',True)['ended']; raise SystemExit
     if name in plan.get('both',[]) and version in MEASURED and world and world[0].result():trial(files,False,'ordinary',True,lambda iid:frames(iid,'ordinary'))
-    r=trial(files,True,'linked',os.environ.get('ONLY') not in('third','order')); lacks(); result.update(linked=r['ended'],was_linked=r['linked'],stage=r.get('stage','title')); found=[]
+    r=trial(files,True,'linked',os.environ.get('ONLY') not in('third','order','wait-common','wait-client')); lacks(); result.update(linked=r['ended'],was_linked=r['linked'],stage=r.get('stage','title')); found=[]
     if plan.get('change',{}).get(name,{}).get('before'):b=trial(files,True,'before'); emit('change',step='before',ended=b['ended'],linked=b['linked'],stage=b.get('stage','title'),rows=b['rows'][:6]); lacks(None,'again',('before','before-later'))
     if failed(r) and r.get('stage')=='world':
         p=trial(files,False,'plain-world'); result['plain_world']=p['ended']

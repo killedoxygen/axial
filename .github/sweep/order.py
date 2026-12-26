@@ -25,3 +25,27 @@ def jar(loader,lab):
         for f in (out/'ordercheck').glob('*.class'):z.write(f,'ordercheck/'+f.name)
         z.writestr('META-INF/'+k['toml'],'modLoader="javafml"\nloaderVersion="[1,)"\nlicense="none"\n[[mods]]\nmodId="ordercheck"\nversion="1"\ndisplayName="Order check"\n'); z.writestr('pack.mcmeta','{"pack":{"pack_format":15,"description":"order"}}')
     return to
+
+def wait(loader,lab,phase):
+    """A mod before all others that needs very long to set itself up. In an ordinary start only it is late. Where the mods take turns, all of them are, and the models are long made."""
+    k=KINDS[loader]; src=lab/'wait-src'; out=lab/'wait-out'; out.mkdir(parents=True); b=k['bus']; event=k['p']+'.fml.event.lifecycle.'+dict(common='FMLCommonSetupEvent',client='FMLClientSetupEvent')[phase]
+    def put(name,text):
+        pack,cls=name.rsplit('.',1); f=src/(name.replace('.','/')+'.java'); f.parent.mkdir(parents=True,exist_ok=True); f.write_text(f'package {pack};\n{text}')
+    put(b+'.Event','public class Event{}'); put(b+'.IEventBus',k['api']); put(b+'.EventPriority','public enum EventPriority{HIGHEST,HIGH,NORMAL,LOW,LOWEST}')
+    put(k['p']+'.fml.common.Mod','import java.lang.annotation.*; @Retention(RetentionPolicy.RUNTIME) @Target(ElementType.TYPE) public @interface Mod{String value();}')
+    put('net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext','public class FMLJavaModLoadingContext{public static FMLJavaModLoadingContext get(){return null;} public '+b+'.IEventBus getModEventBus(){return null;}}')
+    put(event,f'public class {event.rsplit(".",1)[1]} extends {b}.Event{{}}')
+    add=k['add'].replace('say("%s")','hold()')%event
+    put('longwait.LongWait',f'''import {b}.*;
+@{k["p"]}.fml.common.Mod("longwait") public class LongWait{{ {k["start"].replace("OrderCheck","LongWait")}{add}}} static void hold(){{say("begins");long from=System.nanoTime(),seen=from;String last="never";
+   try{{while(true){{Thread.sleep(250);long now=System.nanoTime();
+    for(StackTraceElement[] s:Thread.getAllStackTraces().values())for(StackTraceElement e:s)if(e.getClassName().endsWith(".ModelBakery")){{seen=now;last=""+java.lang.management.ManagementFactory.getRuntimeMXBean().getUptime();}}
+    if(now-from>20_000_000_000L&&now-seen>5_000_000_000L||now-from>120_000_000_000L)break;}}}}catch(InterruptedException e){{}}say("ends, models last made at "+last);}}
+   static void say(String what){{String s="LONGWAIT "+what+" "+java.lang.management.ManagementFactory.getRuntimeMXBean().getUptime()+" "+Thread.currentThread().getName();System.out.println(s);try(java.io.FileWriter w=new java.io.FileWriter("longwait.txt",true)){{w.write(s+"\\n");}}catch(java.io.IOException e){{}}}} }}''')
+    bin_=Path(os.environ['JAVA_HOME_21_X64'])/'bin'/('javac.exe' if os.name=='nt' else 'javac')
+    sp.run([bin_,'-nowarn','--release',k['java'],'-d',out,*src.rglob('*.java')],check=True)
+    to=lab/'000-longwait.jar'
+    with zipfile.ZipFile(to,'w') as z:
+        for f in (out/'longwait').glob('*.class'):z.write(f,'longwait/'+f.name)
+        z.writestr('META-INF/'+k['toml'],'modLoader="javafml"\nloaderVersion="[1,)"\nlicense="none"\n[[mods]]\nmodId="longwait"\nversion="1"\ndisplayName="Long wait"\n'); z.writestr('pack.mcmeta','{"pack":{"pack_format":15,"description":"wait"}}')
+    return to

@@ -9,6 +9,8 @@ MODELS = re.compile(r'L(net/minecraft/client/resources/model/(ModelBaker|ModelBa
 # These run after everything was prepared, in both orders.
 LAST = re.compile(r'\.(onResourceManagerReload|m_6213_|method_14491|apply|m_5787_|method_18788|func_195410_a|func_212853_a_)$')
 CHANGES = re.compile(r'\.(put|add|clear|putAll|addAll|computeIfAbsent|putIfAbsent|remove|register)$')
+# On Forge and NeoForge mods also set themselves up beside the first reload.
+SETUP = re.compile(r'L\S*/fml/event/lifecycle/(FMLCommonSetupEvent|FMLClientSetupEvent|FMLConstructModEvent|ParallelDispatchEvent|InterMod\w+Event);')
 HOLDS = re.compile(r'(Map|Set|List|Collection|Table|Cache|Queue|\[.*);?$')
 
 def reach(starts, methods, stop=None):
@@ -47,11 +49,13 @@ def look(m):
         if b'Lorg/spongepowered/asm/mixin/Mixin;' in b and re.search(rb'(ModelBakery|class_1088|ModelManager|class_1092)', b): mixins.add(own)
     loading = [k for k in methods if MANAGER.search(k[1].split(')')[0]) and not LAST.search(k[0]) and k[0].rsplit('.', 1)[0] not in mixins]
     making = [k for k in methods if MODELS.search(k[1].split(')')[0]) or k[0].rsplit('.', 1)[0] in mixins]
-    if not loading or not making: return dict(file=m['file'], sets=m['sets'], both=[])
-    _, writes = reach(loading, methods); reads, _ = reach(making, methods)
+    setup = [k for k in methods if SETUP.search(k[1].split(')')[0])]
+    if not making or not loading and not setup: return dict(file=m['file'], sets=m['sets'], both=[], setup=[])
+    _, writes = reach(loading, methods); reads, _ = reach(making, methods); _, early = reach(setup, methods)
     # What one object keeps for itself, such as its builder, is not a table that two sides share.
     both = [dict(field=f, filled=writes[f], asked=reads[f]) for f in sorted(writes.keys() & reads.keys()) if not f.endswith('.<init>')]
-    return dict(file=m['file'], sets=m['sets'], both=both)
+    table = [dict(field=f, filled=early[f], asked=reads[f]) for f in sorted(early.keys() & reads.keys()) if not early[f].endswith(('.<init>', '.<clinit>'))]
+    return dict(file=m['file'], sets=m['sets'], both=both, setup=table)
 
 if __name__ == '__main__':
     here = Path(__file__).resolve().parent; mods = {}
@@ -63,5 +67,5 @@ if __name__ == '__main__':
         for n, row in enumerate(pool.map(look, mods.values(), chunksize=4)):
             if n % 250 == 0: print(n, 'of', len(mods), flush=True)
             if 'error' in row: errors += 1; print('?', row)
-            elif row['both']: rows.append(row)
+            elif row['both'] or row['setup']: rows.append(row)
     (out / 'listeners.json').write_text(json.dumps(rows, indent=1)); print(len(mods), 'files,', errors, 'not read;', len(rows), 'fill a table while resources load and ask it while models are made')
