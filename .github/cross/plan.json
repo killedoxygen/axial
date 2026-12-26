@@ -1,6 +1,6 @@
 {
  "new": "3ed518b7546b68d7e02c3fa2c5aa601c3438fa18",
- "from": "",
+ "from": "51934551255",
  "rounds": 4,
  "seed": 22,
  "wait": 3,
@@ -9,14 +9,24 @@
  "rest": 0,
  "stand": 0,
  "capped": 0,
- "parallel": 4,
+ "parallel": 1,
  "visits": 40,
- "main": "51917156583",
+ "main": "51934551255",
  "crash": 180,
  "stay": 6,
  "stacks": 0,
  "jit": 0,
  "why": 0,
  "props": "",
- "jobs": []
+ "jobs": [
+  {
+   "os": "windows-2025",
+   "game": "forge-1.20.1",
+   "mode": "scene",
+   "tag": "t3",
+   "kinds": "off alt new",
+   "order": "off new alt",
+   "without": "pack=tinkers"
+  }
+ ]
 }
