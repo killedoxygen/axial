@@ -5811,5 +5811,181 @@
     ]
    }
   ]
+ },
+ {
+  "id": "forge-1.12.2-r3c",
+  "loader": "forge",
+  "minecraft": "1.12.2",
+  "asked": 1,
+  "mods": [
+   {
+    "file": "journeymap-forge-1.12.2-6.0.12.jar",
+    "version": "1.12.2-6.0.12+forge",
+    "sha1": "dde202407c8ea27f5ed21c0878fd02fefc22dca3",
+    "url": "https://cdn.modrinth.com/data/lfHFW1mp/versions/xtToyrqj/journeymap-forge-1.12.2-6.0.12.jar",
+    "slug": "journeymap",
+    "asked": true,
+    "ids": [
+     "journeymap"
+    ],
+    "inner": [],
+    "family": [
+     "journeymap-forge-1.12.2-6.0.12.jar"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "forge-1.12.2-r3d",
+  "loader": "forge",
+  "minecraft": "1.12.2",
+  "asked": 1,
+  "mods": [
+   {
+    "file": "BHMenu-Forge-1.12.2-2.4.9.jar",
+    "version": "2.4.9",
+    "sha1": "456ab9be1e10ef7ee6c2c5603bd6ae44ccbc7afb",
+    "url": "https://cdn.modrinth.com/data/yWSAtnfH/versions/wHJuqWLf/BHMenu-Forge-1.12.2-2.4.9.jar",
+    "slug": "bisect-mod",
+    "asked": true,
+    "ids": [
+     "bhmenu"
+    ],
+    "inner": [],
+    "family": [
+     "BHMenu-Forge-1.12.2-2.4.9.jar"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "forge-1.12.2-r3e",
+  "loader": "forge",
+  "minecraft": "1.12.2",
+  "asked": 7,
+  "mods": [
+   {
+    "file": "CraftPresence-2.7.1+1.12.2-forge.jar",
+    "version": "2.7.1+1.12.2-forge",
+    "sha1": "1c0955ade87d7f340a0b00eb5570ed42dd93019c",
+    "url": "https://cdn.modrinth.com/data/DFqQfIBR/versions/IjzBfkpi/CraftPresence-2.7.1%2B1.12.2-forge.jar",
+    "slug": "craftpresence",
+    "asked": true,
+    "ids": [
+     "craftpresence"
+    ],
+    "inner": [],
+    "family": [
+     "CraftPresence-2.7.1+1.12.2-forge.jar",
+     "UniLib-1.2.1+1.12.2-forge.jar"
+    ]
+   },
+   {
+    "file": "UniLib-1.2.1+1.12.2-forge.jar",
+    "version": "1.2.1+1.12.2-forge",
+    "sha1": "c09a8f8b0e191cddbe629d2e5b19bf571a3ccd18",
+    "url": "https://cdn.modrinth.com/data/nT86WUER/versions/uTDaGwk5/UniLib-1.2.1%2B1.12.2-forge.jar",
+    "slug": "unilib",
+    "asked": true,
+    "ids": [
+     "unilib"
+    ],
+    "inner": [],
+    "family": [
+     "UniLib-1.2.1+1.12.2-forge.jar"
+    ]
+   },
+   {
+    "file": "supermartijn642configlib-1.1.8.1-forge-mc1.12.jar",
+    "version": "1.1.8.1-forge-mc1.12",
+    "sha1": "b551071d04f80193032779f2716e360671e3adce",
+    "url": "https://cdn.modrinth.com/data/LN9BxssP/versions/Bm8a9ymQ/supermartijn642configlib-1.1.8.1-forge-mc1.12.jar",
+    "slug": "supermartijn642s-config-lib",
+    "asked": false,
+    "ids": [
+     "supermartijn642configlib"
+    ],
+    "inner": [],
+    "family": [
+     "supermartijn642configlib-1.1.8.1-forge-mc1.12.jar"
+    ]
+   },
+   {
+    "file": "durabilitytooltip-1.3.0-forge-mc1.12.jar",
+    "version": "1.3.0-forge-mc1.12",
+    "sha1": "adc76ceb4adcc115927b1e99d11f6b20e6dd46f0",
+    "url": "https://cdn.modrinth.com/data/smUP7V3r/versions/ey9OBdgg/durabilitytooltip-1.3.0-forge-mc1.12.jar",
+    "slug": "durability-tooltip",
+    "asked": true,
+    "ids": [
+     "durabilitytooltip"
+    ],
+    "inner": [],
+    "family": [
+     "durabilitytooltip-1.3.0-forge-mc1.12.jar",
+     "supermartijn642configlib-1.1.8.1-forge-mc1.12.jar"
+    ]
+   },
+   {
+    "file": "badwithernocookiereloaded-1.12.2-3.4.18.jar",
+    "version": "3.4.18",
+    "sha1": "11ab53b71d86a7da97e5fa1a1705b62aa8da2b9c",
+    "url": "https://cdn.modrinth.com/data/lL2MtE37/versions/3.4.18/badwithernocookiereloaded-1.12.2-3.4.18.jar",
+    "slug": "bad-wither-no-cookie",
+    "asked": true,
+    "ids": [
+     "badwithernocookiereloaded"
+    ],
+    "inner": [],
+    "family": [
+     "badwithernocookiereloaded-1.12.2-3.4.18.jar"
+    ]
+   },
+   {
+    "file": "Tips-1.12.2-1.0.9.jar",
+    "version": "1.0.9",
+    "sha1": "9790e6083bbeab78e045c027c964495133507efa",
+    "url": "https://cdn.modrinth.com/data/AMCbgyVw/versions/pPMwq1zD/Tips-1.12.2-1.0.9.jar",
+    "slug": "tips",
+    "asked": true,
+    "ids": [
+     "tips"
+    ],
+    "inner": [],
+    "family": [
+     "Tips-1.12.2-1.0.9.jar"
+    ]
+   },
+   {
+    "file": "LegendaryTooltips-1.12.2-1.1.11.jar",
+    "version": "1.1.11",
+    "sha1": "f174a9ccf33df0bc1594713ef40dc8c0fce32205",
+    "url": "https://cdn.modrinth.com/data/atHH8NyV/versions/8rjxinu8/LegendaryTooltips-1.12.2-1.1.11.jar",
+    "slug": "legendary-tooltips",
+    "asked": true,
+    "ids": [
+     "legendarytooltips"
+    ],
+    "inner": [],
+    "family": [
+     "LegendaryTooltips-1.12.2-1.1.11.jar"
+    ]
+   },
+   {
+    "file": "Neat+1.4-17.jar",
+    "version": "1.4-17",
+    "sha1": "831c286d99fe78503e966ef80ad27f54ae6a81cb",
+    "url": "https://cdn.modrinth.com/data/Ins7SzzR/versions/1.4-17/Neat%2B1.4-17.jar",
+    "slug": "neat",
+    "asked": true,
+    "ids": [
+     "neat"
+    ],
+    "inner": [],
+    "family": [
+     "Neat+1.4-17.jar"
+    ]
+   }
+  ]
  }
 ]

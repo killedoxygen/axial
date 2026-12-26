@@ -1,30 +1,14 @@
 {
- "parallel": 6,
+ "parallel": 3,
  "only": "",
  "sets": [
-  "forge-1.12.2-r1",
-  "forge-1.12.2-r2",
-  "forge-1.12.2-r5",
-  "forge-1.12.2-r3a",
-  "forge-1.12.2-r3b",
-  "forge-1.7.10-r2"
+  "forge-1.12.2-r3c",
+  "forge-1.12.2-r3d",
+  "forge-1.12.2-r3e"
  ],
- "turn": 93,
+ "turn": 94,
  "from": "51998894948",
  "both": [],
- "change": {
-  "forge-1.12.2-r1": {
-   "setting": "sodium"
-  },
-  "forge-1.12.2-r2": {
-   "setting": "sodium"
-  },
-  "forge-1.12.2-r5": {
-   "setting": "sodium"
-  },
-  "forge-1.7.10-r2": {
-   "setting": "sodium"
-  }
- },
+ "change": {},
  "plays": {}
 }
