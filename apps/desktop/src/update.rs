@@ -201,10 +201,7 @@ impl NativeUpdateAdapter for NativeUpdates {
                     .await
                     .map_err(|_| UpdateError::Failed(INTERRUPTED.into()))?,
                 Err(_) => {
-                    service.failed(
-                        attempt,
-                        "Update check is blocked while application shutdown is in progress.",
-                    );
+                    service.failed(attempt, "Axial is closing, so it can't look for updates.");
                     Err(UpdateError::Busy)
                 }
             }
@@ -236,7 +233,7 @@ impl NativeUpdateAdapter for NativeUpdates {
             if work.is_err() {
                 service.failed(
                     attempt,
-                    "Update download is blocked while application shutdown is in progress.",
+                    "Axial is closing, so it can't download the update.",
                 );
                 return Err(UpdateError::Busy);
             }

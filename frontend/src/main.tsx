@@ -52,7 +52,7 @@ function registerNativeCloseBlockedToast(): void {
     const message =
       typeof record.error === 'string' && record.error.trim()
         ? record.error.trim()
-        : 'Close is blocked while installs or launches are active.';
+        : "Axial can't close while a game or an installation is running.";
     toast(message, 'warn');
   }).catch((err: unknown) => {
     console.error('Failed to register native close guard listener', err);
