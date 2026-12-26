@@ -13,7 +13,7 @@ import java.util.zip.*;
 
 /** What a linking run finds out about archives, mods and the game. {@link Found} answers with it during Play. */
 final class Learned {
-    static final String OPENING = "opening";
+    static final String OPENING = "opening", PASSED = "passed";
     /** One of these is in the archive of every client. The older one has no other mark. */
     private static final String[] MARKS = {Contents.ROOT + ".mcassetsroot", Contents.ROOT + "minecraft/lang/en_US.lang"};
     private static final int LARGEST = 2 << 20;

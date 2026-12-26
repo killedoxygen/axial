@@ -32,9 +32,11 @@ public final class Table {
     static Throwable unknown;
     /** What the plugins of Mixin load before they answer, as the loader made it. Nothing else changes it afterwards. */
     static final Map<String, byte[]> early = new ConcurrentHashMap<>();
+    /** Those of them that Mixin came too late for in the run that links. */
+    static final Set<String> late = ConcurrentHashMap.newKeySet();
     /** What the loader defined while a link asked for another class. An edit happens once, so the first result counts. */
     static final Map<String, byte[]> defined = new ConcurrentHashMap<>();
-    private static volatile Set<String> opening = Collections.emptySet();
+    private static volatile Set<String> opening = Collections.emptySet(), passed = Collections.emptySet();
     /** Classes of the game that the loader defined before the table opened. */
     private static final Set<String> before = ConcurrentHashMap.newKeySet();
 
@@ -72,11 +74,22 @@ public final class Table {
     /** A class that no transformer sees. It needs no decision. */
     public static byte[] plain(String name) { return data == null || Configs.left(name) ? null : find(name, true); }
 
-    /** Mixin refuses to start once a class that it changes is loaded. A linked one already has the change. */
-    public static boolean missed(boolean loaded, String name) { return loaded && (state != SERVING || find(name, false) == null); }
+    /**
+     * Mixin refuses to start once a class that it changes is loaded. A linked one already has the change. Some plugins
+     * load a class only after Mixin has read its own, which then lets it pass without a change. Here it reads them later.
+     */
+    public static boolean missed(boolean loaded, String name) {
+        if (loaded && linking()) late.add(name);
+        return loaded && !passed.contains(name) && (state != SERVING || find(name, false) == null);
+    }
 
     /** Only a started Mixin can generate a class that no archive has. A lookup of an optional class must not start it. */
     public static boolean changes(boolean eligible, byte[] bytes) { return eligible && !Ahead.leaves(bytes != null) && (bytes != null || state != SERVING || Decisions.prepared()); }
+
+    private static Set<String> names(String question) {
+        ByteBuffer known = Found.about(question);
+        return known == null ? Collections.emptySet() : new HashSet<>(Arrays.asList(StandardCharsets.UTF_8.decode(known).toString().split("\n")));
+    }
 
     private static boolean open(String name) {
         if (!Decisions.ready()) return false;
@@ -96,8 +109,8 @@ public final class Table {
             if (!mine) Decisions.await();
             else if (linking()) Decisions.listen();
             else if (!Configs.others()) {
-                ByteBuffer known = Found.about(Learned.OPENING);
-                if (known != null) opening = new HashSet<>(Arrays.asList(StandardCharsets.UTF_8.decode(known).toString().split("\n")));
+                opening = names(Learned.OPENING);
+                passed = names(Learned.PASSED);
                 Decisions.repeat(part(1));
             }
         } catch (ReflectiveOperationException unsupported) { /* The first class tells. */ }

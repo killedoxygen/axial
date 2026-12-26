@@ -310,6 +310,9 @@ public final class Link {
         out.write(Table.answers);
         Learned.files(game);
         Learned.fact(Learned.OPENING, String.join("\n", opening).getBytes(StandardCharsets.UTF_8));
+        Set<String> passed = new TreeSet<>(Table.early.keySet());
+        passed.removeAll(Table.late);
+        Learned.fact(Learned.PASSED, String.join("\n", passed).getBytes(StandardCharsets.UTF_8));
         Learned.fact(Found.PROPERTIES, String.join("\n", new TreeSet<>(System.getProperties().stringPropertyNames())).getBytes(StandardCharsets.UTF_8));
         Learned.write(out);
         out.close();
