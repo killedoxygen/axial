@@ -2,23 +2,50 @@
  "parallel": 4,
  "only": "",
  "sets": [
-  "neoforge-26.4.1-1",
-  "neoforge-26.4.1-b1",
-  "neoforge-26.4.1-2",
-  "neoforge-26.4.1-b2",
-  "neoforge-1.21.1-0",
-  "neoforge-1.21.11-0",
-  "neoforge-1.21.4-0",
-  "neoforge-1.21.8-0",
-  "neoforge-26.4.1-0",
-  "neoforge-1.21.1-c2",
-  "neoforge-1.21.1-c4",
-  "neoforge-1.21.1-d2",
-  "neoforge-1.21.1-b4",
-  "neoforge-1.21.11-c1"
+  "fabric-1.21.1-1",
+  "fabric-1.16.5-1",
+  "quilt-1.18.2-1",
+  "quilt-1.18.2-2",
+  "neoforge-1.21.1-1",
+  "neoforge-1.21.11-1",
+  "neoforge-1.21.1-b5",
+  "quilt-1.19.2-2",
+  "neoforge-1.21.1-c3",
+  "neoforge-26.4.1-x1",
+  "neoforge-26.4.1-x2",
+  "neoforge-26.4.1-x3"
  ],
- "turn": 51,
+ "turn": 52,
  "from": "51956646799",
- "both": [],
- "change": {}
+ "both": [
+  "quilt-1.19.2-2",
+  "neoforge-1.21.1-c3"
+ ],
+ "change": {
+  "fabric-1.21.1-1": {
+   "setting": "lithium"
+  },
+  "fabric-1.16.5-1": {
+   "setting": "sodium"
+  },
+  "quilt-1.18.2-1": {
+   "setting": "lithium"
+  },
+  "quilt-1.18.2-2": {
+   "setting": "sodium"
+  },
+  "neoforge-1.21.1-1": {
+   "setting": "modernfix"
+  },
+  "neoforge-1.21.11-1": {
+   "setting": "lithium"
+  },
+  "neoforge-1.21.1-b5": {
+   "setting": "sodium"
+  }
+ },
+ "plays": {
+  "quilt-1.19.2-2": 3,
+  "neoforge-1.21.1-c3": 3
+ }
 }
