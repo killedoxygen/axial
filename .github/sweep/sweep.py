@@ -289,6 +289,9 @@ def trial(files,linked,label,also_world=True,after=None):
             except Exception as e:emit('change',error=repr(e)[:400])
         return r
     finally:
+        if os.environ.get('ONLY')=='caches':
+            for x in('.cache/connector','mods/.connector'):
+                if (game/x).is_dir():shutil.copytree(game/x,lab/'caches'/label/x)
         for f in (game/'mods').glob('*'):
             try:f.unlink()
             except OSError:pass
@@ -411,6 +414,27 @@ def lacks(first=None,second='again',labels=('third','linked','later')):
         if label not in held or label=='linked':continue
         try:rows,seen=states.without(first,held[second],held[label]); (out/f'{label}.has.txt').write_text('\n'.join('\t'.join(r) for r in rows),encoding='utf8'); emit('members',label=label,classes=seen,missing=len(rows),rows=[' '.join(r)[:160] for r in rows][:12])
         except Exception as e:emit('members',label=label,error=repr(e)[:300])
+def caches():
+    """Two translations of the same mods in fresh folders, entry by entry."""
+    def entries(data,at=''):
+        try:z=zipfile.ZipFile(io.BytesIO(data))
+        except zipfile.BadZipFile:return {at:hashlib.sha256(data).hexdigest()}
+        found={}
+        for i in z.infolist():
+            d=z.read(i); found.update(entries(d,f'{at}!{i.filename}') if i.filename.endswith('.jar') else {f'{at}!{i.filename}':hashlib.sha256(d).hexdigest()})
+        return found
+    sides=sorted((lab/'caches').glob('*')) if (lab/'caches').is_dir() else []; emit('caches',sides=[x.name for x in sides])
+    if len(sides)<2:return
+    a,b=({f.relative_to(x).as_posix():f.read_bytes() for f in x.rglob('*') if f.is_file()} for x in sides[:2]); emit('caches',files=len(a),only_first=sorted(a.keys()-b.keys())[:20],only_second=sorted(b.keys()-a.keys())[:20],equal=sum(a[f]==b[f] for f in a.keys()&b.keys()))
+    for f in sorted(a.keys()&b.keys()):
+        if a[f]==b[f]:continue
+        x,y=entries(a[f]),entries(b[f]); same=x.keys()&y.keys(); other=sorted(n for n in same if x[n]!=y[n]); order=dates=None
+        if zipfile.is_zipfile(io.BytesIO(a[f])):
+            i,j=(zipfile.ZipFile(io.BytesIO(d)).infolist() for d in(a[f],b[f])); order=[e.filename for e in i]==[e.filename for e in j]; dates={e.filename:e.date_time for e in i}=={e.filename:e.date_time for e in j}
+        emit('caches',file=f,entries=len(x),only_first=sorted(x.keys()-y.keys())[:6],only_second=sorted(y.keys()-x.keys())[:6],other_content=other[:12],others=len(other),same_order=order,same_dates=dates,sizes=[len(a[f]),len(b[f])])
+        for n in other[:3]:
+            if '!' in n and n.count('!')==1:
+                for side,d in zip('ab',(a[f],b[f])):(out/f"{re.sub(r'[^\\w.-]','_',f+n)[-120:]}.{side}").write_bytes(zipfile.ZipFile(io.BytesIO(d)).read(n[1:]))
 def left():return BUDGET-(monotonic()-start)
 def failed(r):return r['ended'] not in('came up','not prepared','not linked')
 def closed(files,without):
@@ -440,6 +464,7 @@ try:
         if not away or n==11:result.update(plain=r['ended']); raise SystemExit
         files=[f for f in files if f not in away]
     result.update(plain='came up',repairs=n,used=len(files),taken_out=sorted(set(every)-set(files)))
+    if os.environ.get('ONLY')=='caches':result['again']=trial(files,False,'again',False)['ended']; caches(); raise SystemExit
     # Some sets open no world by themselves, so only their start counts.
     if name not in told['noworld']:
         world.append(ThreadPoolExecutor(1).submit(new_world))
