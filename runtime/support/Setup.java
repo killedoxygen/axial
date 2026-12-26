@@ -1,6 +1,7 @@
 package axial.runtime;
 
 import java.lang.management.ManagementFactory;
+import java.util.*;
 import java.util.concurrent.*;
 
 /**
@@ -14,10 +15,30 @@ public final class Setup {
     /** Ends with it. */
     private volatile CompletableFuture<Void> done = CompletableFuture.completedFuture(null);
     private boolean limited;
+    private Steps steps;
 
     /** Finds classes like the thread that starts it. Those that Java makes itself only know the class path. */
     private static final class Worker extends ForkJoinWorkerThread {
         Worker(ForkJoinPool pool) { super(pool); }
+    }
+
+    /** Every mod's part of the setup in turn. Once the others wait too long for one of them, they go on without it. */
+    private static final class Steps extends ForkJoinPool {
+        private volatile ForkJoinPool others;
+
+        Steps() { super(1, Worker::new, null, true); }
+
+        @Override public void execute(Runnable step) {
+            super.execute(step);
+            if (others != null) share();
+        }
+
+        synchronized void share() {
+            if (others == null) others = new ForkJoinPool(1, Worker::new, null, true);
+            List<ForkJoinTask<?>> left = new ArrayList<>();
+            drainTasksTo(left);
+            for (ForkJoinTask<?> step : left) others.execute(step);
+        }
     }
 
     /** The threads of the listener that loads the models. It reads their files at once, but makes nothing of them yet. */
@@ -54,7 +75,7 @@ public final class Setup {
         if (!listener.getClass().getName().matches("net\\.(minecraftforge|neoforged)\\..*\\.ClientModLoader\\W.*")) return threads;
         reload.setup.loader = listener;
         reload.setup.done = new CompletableFuture<>();
-        return new ForkJoinPool(1, Worker::new, null, true);
+        return reload.setup.steps = new Steps();
     }
 
     /** A listener has prepared all it needs and waits for the others now. */
@@ -69,7 +90,7 @@ public final class Setup {
     /**
      * The game never waits for the setup, so after a while the models go on where they would be without this. That is
      * the way out for a mod that waits for them in its setup, and no time that a setup may take. On a slow computer it
-     * takes as much longer as the start did until here.
+     * takes as much longer as the start did until here. A model can also wait for a mod that stands behind that one.
      */
     private synchronized void limit() {
         if (limited) return;
@@ -78,7 +99,9 @@ public final class Setup {
             try {
                 return done.get(Math.max(10_000, ManagementFactory.getRuntimeMXBean().getUptime() / 2), TimeUnit.MILLISECONDS);
             } catch (TimeoutException late) {
-                return done.complete(null);
+                done.complete(null);
+                steps.share();
+                return null;
             }
         });
     }
