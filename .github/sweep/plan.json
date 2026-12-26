@@ -1,51 +1,18 @@
 {
- "parallel": 4,
- "only": "",
+ "parallel": 2,
+ "both": [],
+ "change": {},
+ "words": "#alive (mekanism|com\\.refinedmods|appeng|vazkii|fuzs|io\\.github\\.foundationgames|slimeknights)\\S*(Baked|Model|Tex|Book|Override)",
+ "from": "51977526614",
+ "only": "wait-common",
  "sets": [
-  "fabric-1.21.1-1",
-  "fabric-1.16.5-1",
-  "quilt-1.18.2-1",
-  "quilt-1.18.2-2",
-  "neoforge-1.21.1-1",
-  "neoforge-1.21.11-1",
-  "neoforge-1.21.1-b5",
-  "quilt-1.19.2-2",
-  "neoforge-1.21.1-c3",
-  "neoforge-26.4.1-x1",
-  "neoforge-26.4.1-x2",
-  "neoforge-26.4.1-x3"
+  "forge-1.20.1-b4",
+  "neoforge-1.21.1-d3"
  ],
- "turn": 52,
- "from": "51956646799",
- "both": [
-  "quilt-1.19.2-2",
-  "neoforge-1.21.1-c3"
+ "half": [
+  "forge-1.20.1-b4",
+  "neoforge-1.21.1-d3"
  ],
- "change": {
-  "fabric-1.21.1-1": {
-   "setting": "lithium"
-  },
-  "fabric-1.16.5-1": {
-   "setting": "sodium"
-  },
-  "quilt-1.18.2-1": {
-   "setting": "lithium"
-  },
-  "quilt-1.18.2-2": {
-   "setting": "sodium"
-  },
-  "neoforge-1.21.1-1": {
-   "setting": "modernfix"
-  },
-  "neoforge-1.21.11-1": {
-   "setting": "lithium"
-  },
-  "neoforge-1.21.1-b5": {
-   "setting": "sodium"
-  }
- },
- "plays": {
-  "quilt-1.19.2-2": 3,
-  "neoforge-1.21.1-c3": 3
- }
+ "turn": 61,
+ "hold": 0
 }
