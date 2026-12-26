@@ -314,7 +314,9 @@ def changes(iid,game,files,ready):
     def step(label,act,about,prepare=False):
         if left()<1300:emit('change',step=label,skipped='no time',**about); return None
         sleep(3); app.patch(iid,auto_optimize=True); was=ready(label); act()
-        if prepare:ready(label)
+        if prepare and not ready(label):
+            # A new mod that another one has to translate first: this start is an ordinary one, and the next is prepared.
+            first=play(iid,label+'-normal'); sleep(3); about=dict(about,normal=first['ended'],normal_linked=first['linked'],then=ready(label))
         r=play(iid,label); sleep(3); app.patch(iid,auto_optimize=False); own=[]
         for x in 'ab':own.append(play(iid,f'{label}-{x}')['ended']); sleep(3)
         emit('change',step=label,prepared=was,ended=r['ended'],linked=r['linked'],ordinary=own,rows=r['rows'][:6] if r['ended']!='came up' else [],**about)
@@ -323,7 +325,10 @@ def changes(iid,game,files,ready):
             if x in held:
                 for f in lab.glob(held.pop(x).name.replace('.kept.gz','.*')):f.unlink()
         return own==['came up']*2
-    if 'cache' in what:step('cache',lambda:shutil.rmtree(mods/'.connector'),dict(folder='mods/.connector'))
+    if 'cache' in what:
+        # Two starts in a row, and nothing in between.
+        sleep(3); app.patch(iid,auto_optimize=True); was=ready('same'); same=[play(iid,f'same{n}') for n in(1,2)]; emit('change',step='same',prepared=was,ended=[r['ended'] for r in same],linked=[r['linked'] for r in same])
+        step('cache',lambda:shutil.rmtree(mods/'.connector'),dict(folder='mods/.connector'))
     if 'added' in what:
         for m in what['added']:
             fetch(m); right=step('added',lambda:shutil.copyfile(jars/m['file'],mods/m['file']),dict(mod=m['file']),True); (mods/m['file']).unlink(missing_ok=True)
