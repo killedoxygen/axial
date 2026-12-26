@@ -45,6 +45,9 @@ public final class Jars {
 
     public static byte[] put(byte[] bytes, String name) { return Table.put(bytes, name); }
 
+    /** This loader also asks its transformers about a class that it does not have. */
+    public static boolean leaves(byte[] found) { return Ahead.leaves(found.length > 0); }
+
     /** A class whose package is known, with what the loader found out about its archive. */
     public static Map.Entry<byte[], CodeSource> entry(String name, String reason) {
         byte[] type = bytes(name, reason);

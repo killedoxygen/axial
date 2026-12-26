@@ -74,7 +74,7 @@ public final class Table {
     public static boolean missed(boolean loaded, String name) { return loaded && (state != SERVING || find(name, false) == null); }
 
     /** Only a started Mixin can generate a class that no archive has. A lookup of an optional class must not start it. */
-    public static boolean changes(boolean eligible, byte[] bytes) { return eligible && (bytes != null || state != SERVING || Decisions.prepared()); }
+    public static boolean changes(boolean eligible, byte[] bytes) { return eligible && !Ahead.leaves(bytes != null) && (bytes != null || state != SERVING || Decisions.prepared()); }
 
     private static boolean open(String name) {
         if (!Decisions.ready()) return false;

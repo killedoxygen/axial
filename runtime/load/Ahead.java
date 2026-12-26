@@ -9,6 +9,7 @@ import java.nio.ByteBuffer;
 final class Ahead {
     /** What loads the game, once the loader is about to enter it. */
     static volatile ClassLoader game;
+    private static final ThreadLocal<Boolean> here = new ThreadLocal<>();
     private static boolean started;
 
     private Ahead() {}
@@ -25,10 +26,24 @@ final class Ahead {
         }
     }
 
+    /**
+     * Whether this thread only loads ahead. Mods run code where a class takes the loader's own path, and only the game
+     * decides when. A linked class can need such a one for its superclass, a parameter or its verification. This then
+     * ends with an error, which nobody keeps, and the game asks for both again. If the loader were told that there is
+     * no such class, it could take the unchanged one from its parent.
+     */
+    static boolean leaves(boolean exists) {
+        if (here.get() == null) return false;
+        if (exists) throw new NoClassDefFoundError();
+        return true;
+    }
+
     private static Void load(ByteBuffer order, ClassLoader loader) {
+        here.set(true);
         for (String name : Found.text(order).split("\n")) if (Table.serves(name)) try {
             Class.forName(name, false, loader).getDeclaredConstructors();
-        } catch (ClassNotFoundException | LinkageError unavailable) { /* The game asks again and gets the error. */ }
+        } catch (ClassNotFoundException | LinkageError unavailable) { /* The game asks again. */ }
+        here.remove();
         return null;
     }
 }

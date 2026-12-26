@@ -36,7 +36,9 @@ public final class Layers {
             Table.enter(loader);
         }
         if (linking.get() && Decisions.ready() && linking.getAndSet(false)) link(loader);
-        return Table.get(name);
+        byte[] type = Table.get(name);
+        if (type == null) Ahead.leaves(true);
+        return type;
     }
 
     public static byte[] put(ClassLoader loader, byte[] bytes, String name) { return plain(loader) ? bytes : Table.put(bytes, name); }

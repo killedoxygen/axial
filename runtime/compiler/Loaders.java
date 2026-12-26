@@ -674,6 +674,8 @@ final class Loaders {
         else if (desc.equals("([B" + text + text + ")[B")) serve(type, transform.get(0), LOAD + "Jars", 2, new LdcInsnNode("classloading"), new VarInsnNode(ALOAD, 3),
             new MethodInsnNode(INVOKEVIRTUAL, "java/lang/Object", "equals", "(Ljava/lang/Object;)Z", false));
         else return false;
+        unless(transform.get(0).instructions, IFEQ, null, List.of(new VarInsnNode(ALOAD, 1), new MethodInsnNode(INVOKESTATIC, LOAD + "Jars", "leaves", "([B)Z", false)),
+            new VarInsnNode(ALOAD, 1), new InsnNode(ARETURN));
         return true;
     }
 
