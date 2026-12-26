@@ -1,6 +1,7 @@
 import type { ComponentChildren, JSX } from 'preact';
 import { allowMods, closeFault, isCrash, resetSettings, startSearch, stopSearch } from '../../../activity/state';
 import { navigate } from '../../../app/route';
+import { clearFilters, kind, query } from '../../../discover/state';
 import type { EnrichedInstance } from '../../../generated/EnrichedInstance';
 import type { Fault } from '../../../generated/Fault';
 import type { FaultMod } from '../../../generated/FaultMod';
@@ -21,7 +22,7 @@ import {
 } from '../mod-actions';
 import { versionLabel, versionText } from '../version-label';
 import type { EntryView } from './entries';
-import { faultWords, isMisfit, listed } from '../../../activity/fault-words';
+import { faultWords, isMisfit, listed, neededOf } from '../../../activity/fault-words';
 
 const nothing = (): void => {};
 /** A version as the list shows it. */
@@ -185,16 +186,23 @@ function FaultActions({
   };
   /** Installing a mod again brings what it needs. */
   const missing = (needs: MissingNeed[]): JSX.Element => {
-    const askers = needs.flatMap((need) => (need.asker && provenance?.entries.get(need.asker.file)) ?? []);
-    const versions = new Map(askers.map((entry) => [entry.canonical_id, entry]));
-    if (askers.length < needs.length) {
+    const askerOf = (need: MissingNeed) => need.asker && provenance?.entries.get(need.asker.file);
+    const versions = new Map(needs.flatMap((need) => askerOf(need) ?? []).map((entry) => [entry.canonical_id, entry]));
+    const unknown = needs.find((need) => !askerOf(need));
+    if (unknown) {
+      const name = neededOf(unknown);
       return (
         <Button
           size="sm"
           variant="soft"
           icon="compass"
-          title="Look for it in Discover"
-          onClick={() => navigate({ name: 'discover', target: inst.id })}
+          title={`Look for ${name} in Discover`}
+          onClick={() => {
+            clearFilters();
+            kind.value = 'mod';
+            query.value = name;
+            navigate({ name: 'discover', target: inst.id });
+          }}
         >
           Discover
         </Button>

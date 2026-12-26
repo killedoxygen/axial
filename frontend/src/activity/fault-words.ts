@@ -108,7 +108,7 @@ function since(changes: ModChange[]): string[] {
 }
 
 const askerOf = (need: MissingNeed): string => need.asker?.name ?? nameOf(need.asker_id);
-const neededOf = (need: MissingNeed): string => need.present?.name ?? nameOf(need.id);
+export const neededOf = (need: MissingNeed): string => need.present?.name ?? nameOf(need.id);
 /** It is there, in a version that the mod cannot use. */
 export const isMisfit = (need: MissingNeed): boolean => need.present !== null || need.present_version !== null;
 
