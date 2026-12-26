@@ -5290,5 +5290,800 @@
     ]
    }
   ]
+ },
+ {
+  "id": "neoforge-26.4.1-x3",
+  "loader": "neoforge",
+  "minecraft": "26.4.1",
+  "asked": 39,
+  "mods": [
+   {
+    "file": "jamlib-neoforge-2.3.3-26.4.x.jar",
+    "version": "2.3.3+26.4.x",
+    "sha1": "10f59aa0d55cad6fd6198c2b664d2788935f7b4c",
+    "url": "https://cdn.modrinth.com/data/IYY9Siz8/versions/WiwqoHnN/jamlib-neoforge-2.3.3-26.4.x.jar",
+    "slug": "jamlib",
+    "asked": true,
+    "ids": [
+     "jamlib"
+    ],
+    "inner": [],
+    "family": [
+     "jamlib-neoforge-2.3.3-26.4.x.jar"
+    ]
+   },
+   {
+    "file": "ukulib-neoforge-2.3.0+26.4.jar",
+    "version": "2.3.0+26.4-neoforge",
+    "sha1": "97b73c6c63f72d4d490a54ad5bf197b8f1884975",
+    "url": "https://cdn.modrinth.com/data/Y8uFrUil/versions/f00jg0yX/ukulib-neoforge-2.3.0%2B26.4.jar",
+    "slug": "ukulib",
+    "asked": true,
+    "ids": [
+     "ukulib"
+    ],
+    "inner": [],
+    "family": [
+     "ukulib-neoforge-2.3.0+26.4.jar"
+    ]
+   },
+   {
+    "file": "bhmenu-neoforge-26.4.1-3.0.0.jar",
+    "version": "3.0.0",
+    "sha1": "90b46c51e9f09f3152c2130364ec49ee67ab6fae",
+    "url": "https://cdn.modrinth.com/data/yWSAtnfH/versions/EjtCuCSt/bhmenu-neoforge-26.4.1-3.0.0.jar",
+    "slug": "bisect-mod",
+    "asked": true,
+    "ids": [
+     "bhmenu"
+    ],
+    "inner": [],
+    "family": [
+     "bhmenu-neoforge-26.4.1-3.0.0.jar"
+    ]
+   },
+   {
+    "file": "journeymap-neoforge-26.4.1-6.0.12.jar",
+    "version": "26.4.1-6.0.12+neoforge",
+    "sha1": "6c0e5936349651ece6a52cd40a98d6bca50e3d5b",
+    "url": "https://cdn.modrinth.com/data/lfHFW1mp/versions/8gCj0AcS/journeymap-neoforge-26.4.1-6.0.12.jar",
+    "slug": "journeymap",
+    "asked": true,
+    "ids": [
+     "journeymap"
+    ],
+    "inner": [
+     "commonnetworking",
+     "journeymap_api"
+    ],
+    "family": [
+     "journeymap-neoforge-26.4.1-6.0.12.jar"
+    ]
+   },
+   {
+    "file": "durabilitytooltip-1.3.0-neoforge-mc26.4.jar",
+    "version": "1.3.0-neoforge-mc26.4",
+    "sha1": "0454eb6f6fd3b52e6b4c807f90e2efe7997dbac8",
+    "url": "https://cdn.modrinth.com/data/smUP7V3r/versions/Wtl94cUT/durabilitytooltip-1.3.0-neoforge-mc26.4.jar",
+    "slug": "durability-tooltip",
+    "asked": true,
+    "ids": [
+     "durabilitytooltip"
+    ],
+    "inner": [],
+    "family": [
+     "durabilitytooltip-1.3.0-neoforge-mc26.4.jar",
+     "supermartijn642configlib-1.1.8-neoforge-mc26.4.jar"
+    ]
+   },
+   {
+    "file": "txnilib-2.1.1+26.4.1-neoforge.jar",
+    "version": "2.1.1+26.4.1-neoforge",
+    "sha1": "51299637124fe868e9495d8783caa6f5aa56e023",
+    "url": "https://cdn.modrinth.com/data/vBbPDuOs/versions/znav4YkD/txnilib-2.1.1%2B26.4.1-neoforge.jar",
+    "slug": "txnilib",
+    "asked": true,
+    "ids": [
+     "txnilib"
+    ],
+    "inner": [],
+    "family": [
+     "txnilib-2.1.1+26.4.1-neoforge.jar"
+    ]
+   },
+   {
+    "file": "Gamma-Utils-NeoForge-3.2.3+mc26.4.jar",
+    "version": "3.2.3+NeoForge",
+    "sha1": "ff86683cb887cc1101cbc158bfa0027c1e8264f6",
+    "url": "https://cdn.modrinth.com/data/wdLuzzEP/versions/esIJFzMN/Gamma-Utils-NeoForge-3.2.3%2Bmc26.4.jar",
+    "slug": "gamma-utils",
+    "asked": true,
+    "ids": [
+     "gammautils"
+    ],
+    "inner": [],
+    "family": [
+     "Gamma-Utils-NeoForge-3.2.3+mc26.4.jar",
+     "cloth-config-neoforge-26.4.173.jar"
+    ]
+   },
+   {
+    "file": "firstperson-neoforge-2.8.0-mc26.4.jar",
+    "version": "2.8.0",
+    "sha1": "d036151cb8dbf1581daec66cf538f93e2d146a38",
+    "url": "https://cdn.modrinth.com/data/H5XMjpHi/versions/Us9d1l5Y/firstperson-neoforge-2.8.0-mc26.4.jar",
+    "slug": "first-person-model",
+    "asked": true,
+    "ids": [
+     "firstperson"
+    ],
+    "inner": [
+     "transition",
+     "trender"
+    ],
+    "family": [
+     "firstperson-neoforge-2.8.0-mc26.4.jar",
+     "notenoughanimations-neoforge-1.12.8-mc26.4.jar"
+    ]
+   },
+   {
+    "file": "IMBlocker-7.3.4-neoforge-26.1+.jar",
+    "version": "7.3.4",
+    "sha1": "591c3523da4b74f7ba2248233e12addf5c9e28c2",
+    "url": "https://cdn.modrinth.com/data/WMDesFsZ/versions/orRJx1AB/IMBlocker-7.3.4-neoforge-26.1%2B.jar",
+    "slug": "imblocker-original",
+    "asked": true,
+    "ids": [
+     "imblocker"
+    ],
+    "inner": [],
+    "family": [
+     "IMBlocker-7.3.4-neoforge-26.1+.jar"
+    ]
+   },
+   {
+    "file": "Ping-Wheel-1.13.1-neoforge-26.4.1.jar",
+    "version": "1.13.1",
+    "sha1": "d1af0a1c403c223f0bb31d8c4c00ee39f5404489",
+    "url": "https://cdn.modrinth.com/data/QQXAdCzh/versions/yBxLmU4K/Ping-Wheel-1.13.1-neoforge-26.4.1.jar",
+    "slug": "ping-wheel",
+    "asked": true,
+    "ids": [
+     "pingwheel"
+    ],
+    "inner": [],
+    "family": [
+     "Ping-Wheel-1.13.1-neoforge-26.4.1.jar"
+    ]
+   },
+   {
+    "file": "nuit-neoforge-1.0.0+mc26.4.jar",
+    "version": "mc26.4-1.0.0+neoforge",
+    "sha1": "470e45f886e9d2296af7982004c07235fc20834c",
+    "url": "https://cdn.modrinth.com/data/YBz7DOs8/versions/gw4vaPIt/nuit-neoforge-1.0.0%2Bmc26.4.jar",
+    "slug": "nuit",
+    "asked": true,
+    "ids": [
+     "nuit"
+    ],
+    "inner": [],
+    "family": [
+     "nuit-neoforge-1.0.0+mc26.4.jar"
+    ]
+   },
+   {
+    "file": "PrickleMC-neoforge-MC26.4.1-26.4.1.1.jar",
+    "version": "26.4.1.1",
+    "sha1": "cda64e273503e266ce7943030bb7e001712c2022",
+    "url": "https://cdn.modrinth.com/data/aaRl8GiW/versions/ZyfSV8Ta/PrickleMC-neoforge-MC26.4.1-26.4.1.1.jar",
+    "slug": "prickle",
+    "asked": true,
+    "ids": [
+     "prickle"
+    ],
+    "inner": [],
+    "family": [
+     "PrickleMC-neoforge-MC26.4.1-26.4.1.1.jar"
+    ]
+   },
+   {
+    "file": "easymagic-v26.4.1-mc26.4.x+neoforge.jar",
+    "version": "26.4.1",
+    "sha1": "1698fea6e83cc2a5578c86c2ea8abbb4b6a71d59",
+    "url": "https://cdn.modrinth.com/data/9hx3AbJM/versions/DTLuGMfq/easymagic-v26.4.1-mc26.4.x%2Bneoforge.jar",
+    "slug": "easy-magic",
+    "asked": true,
+    "ids": [
+     "easymagic"
+    ],
+    "inner": [],
+    "family": [
+     "easymagic-v26.4.1-mc26.4.x+neoforge.jar",
+     "puzzleslib-v26.4.6-mc26.4.x+neoforge.jar"
+    ]
+   },
+   {
+    "file": "boatiview-neoforge-0.0.12-26.4.1.jar",
+    "version": "26.4.1-0.0.12-neoforge",
+    "sha1": "0cd2beb19d6e19f37a8dad11303c5f82f4734677",
+    "url": "https://cdn.modrinth.com/data/BdKIyOLe/versions/s3EGSVDy/boatiview-neoforge-0.0.12-26.4.1.jar",
+    "slug": "boat-item-view",
+    "asked": true,
+    "ids": [
+     "boatiview"
+    ],
+    "inner": [],
+    "family": [
+     "boatiview-neoforge-0.0.12-26.4.1.jar"
+    ]
+   },
+   {
+    "file": "guardvillagers-6.0.0-26.4.0.jar",
+    "version": "6.0.0",
+    "sha1": "28e6696e388c79d6564910271ddb0bc3a1f24a4b",
+    "url": "https://cdn.modrinth.com/data/H1sntfo8/versions/wToryInJ/guardvillagers-6.0.0-26.4.0.jar",
+    "slug": "guard-villagers",
+    "asked": true,
+    "ids": [
+     "guardvillagers"
+    ],
+    "inner": [],
+    "family": [
+     "guardvillagers-6.0.0-26.4.0.jar"
+    ]
+   },
+   {
+    "file": "CraftPresence-2.7.1+26.4-neoforge.jar",
+    "version": "2.7.1+26.4-neoforge",
+    "sha1": "b3f1a1b3b2f31c5baf2b9b6d8f5ddcd87926b8ff",
+    "url": "https://cdn.modrinth.com/data/DFqQfIBR/versions/5OPaZIhP/CraftPresence-2.7.1%2B26.4-neoforge.jar",
+    "slug": "craftpresence",
+    "asked": true,
+    "ids": [
+     "craftpresence"
+    ],
+    "inner": [],
+    "family": [
+     "CraftPresence-2.7.1+26.4-neoforge.jar",
+     "UniLib-1.2.1+26.4-neoforge.jar"
+    ]
+   },
+   {
+    "file": "make_bubbles_pop-0.4.0-beta.4-neoforge-mc26.2+.jar",
+    "version": "0.4.0-beta.4",
+    "sha1": "71984b9c74fa03ce46428a9fe3964c018303a642",
+    "url": "https://cdn.modrinth.com/data/gPCdW0Wr/versions/pDp9Wqxc/make_bubbles_pop-0.4.0-beta.4-neoforge-mc26.2%2B.jar",
+    "slug": "make_bubbles_pop",
+    "asked": true,
+    "ids": [
+     "make_bubbles_pop"
+    ],
+    "inner": [],
+    "family": [
+     "make_bubbles_pop-0.4.0-beta.4-neoforge-mc26.2+.jar"
+    ]
+   },
+   {
+    "file": "leavesbegone-v26.4.1-mc26.4.x+neoforge.jar",
+    "version": "26.4.1",
+    "sha1": "7a3961f5eefd751a0780dfd1871a3f980e7c6307",
+    "url": "https://cdn.modrinth.com/data/AVq17PqV/versions/YKVjXoOZ/leavesbegone-v26.4.1-mc26.4.x%2Bneoforge.jar",
+    "slug": "leaves-be-gone",
+    "asked": true,
+    "ids": [
+     "leavesbegone"
+    ],
+    "inner": [],
+    "family": [
+     "leavesbegone-v26.4.1-mc26.4.x+neoforge.jar",
+     "puzzleslib-v26.4.6-mc26.4.x+neoforge.jar"
+    ]
+   },
+   {
+    "file": "SubtleEffects-neoforge-26.4-1.15.3.jar",
+    "version": "1.15.3",
+    "sha1": "db4ec02c04346ef61e15abd8942078df0124b9b5",
+    "url": "https://cdn.modrinth.com/data/4q8UOK1d/versions/Vb9oew7a/SubtleEffects-neoforge-26.4-1.15.3.jar",
+    "slug": "subtle-effects",
+    "asked": true,
+    "ids": [
+     "subtle_effects"
+    ],
+    "inner": [],
+    "family": [
+     "KotlinLangForge-2.22.0-k2.5.0-3.1+neoforge.jar",
+     "SubtleEffects-neoforge-26.4-1.15.3.jar",
+     "fzzy_config-0.7.7+26.4+neoforge.jar"
+    ]
+   },
+   {
+    "file": "FallingTree-26.4.1-25.jar",
+    "version": "26.4.1-26.4.1.2",
+    "sha1": "6149f12c6fa4b1de1a0736051c37d31979a5ecfa",
+    "url": "https://cdn.modrinth.com/data/Fb4jn8m6/versions/PSRv4vFM/FallingTree-26.4.1-25.jar",
+    "slug": "fallingtree",
+    "asked": true,
+    "ids": [
+     "fallingtree"
+    ],
+    "inner": [],
+    "family": [
+     "FallingTree-26.4.1-25.jar"
+    ]
+   },
+   {
+    "file": "ShoulderSurfing-NeoForge-26.4.1-5.4.1.jar",
+    "version": "26.4.1-5.4.1+neoforge",
+    "sha1": "1477df7bc97fe2ec7da09bdd2159c64e2bee6d78",
+    "url": "https://cdn.modrinth.com/data/kepjj2sy/versions/fl1Lz279/ShoulderSurfing-NeoForge-26.4.1-5.4.1.jar",
+    "slug": "shoulder-surfing-reloaded",
+    "asked": true,
+    "ids": [
+     "shouldersurfing"
+    ],
+    "inner": [],
+    "family": [
+     "ShoulderSurfing-NeoForge-26.4.1-5.4.1.jar"
+    ]
+   },
+   {
+    "file": "sodium_extras-2.0.2+26.4.1-neoforge.jar",
+    "version": "2.0.2+26.4.1-neoforge",
+    "sha1": "545e46fcc1a749d8dfa0561f35a0e4bfae983eb9",
+    "url": "https://cdn.modrinth.com/data/vqqx0QiE/versions/og0zHVY9/sodium_extras-2.0.2%2B26.4.1-neoforge.jar",
+    "slug": "sodium-extras",
+    "asked": true,
+    "ids": [
+     "sodium_extras"
+    ],
+    "inner": [],
+    "family": [
+     "sodium_extras-2.0.2+26.4.1-neoforge.jar",
+     "sodium_options_api-2.2.0+26.4.1-neoforge.jar",
+     "txnilib-2.1.1+26.4.1-neoforge.jar"
+    ]
+   },
+   {
+    "file": "resourcepackoverrides-v26.4.1-mc26.4.x+neoforge.jar",
+    "version": "26.4.1",
+    "sha1": "4eaed8c05e8889f4e320b9418deae855fdb518fc",
+    "url": "https://cdn.modrinth.com/data/YsFycamt/versions/vZdIRYMJ/resourcepackoverrides-v26.4.1-mc26.4.x%2Bneoforge.jar",
+    "slug": "resource-pack-overrides",
+    "asked": true,
+    "ids": [
+     "resourcepackoverrides"
+    ],
+    "inner": [],
+    "family": [
+     "resourcepackoverrides-v26.4.1-mc26.4.x+neoforge.jar"
+    ]
+   },
+   {
+    "file": "gravestone-neoforge-1.0.43+26.4.1.jar",
+    "version": "neoforge-1.0.43+26.4.1",
+    "sha1": "afbe40b87df4f45be1c29ad6c650b5fd1d4d18d5",
+    "url": "https://cdn.modrinth.com/data/RYtXKJPr/versions/CToavU2H/gravestone-neoforge-1.0.43%2B26.4.1.jar",
+    "slug": "gravestone-mod",
+    "asked": true,
+    "ids": [
+     "gravestone"
+    ],
+    "inner": [],
+    "family": [
+     "gravestone-neoforge-1.0.43+26.4.1.jar"
+    ]
+   },
+   {
+    "file": "villagernames-26.4.1-9.0.jar",
+    "version": "26.4.1-9.0-fabric+forge+neo",
+    "sha1": "b06ea85937049793666c063085ef1d915cca7037",
+    "url": "https://cdn.modrinth.com/data/gqRXDo8B/versions/Igr7WLV9/villagernames-26.4.1-9.0.jar",
+    "slug": "villager-names-serilum",
+    "asked": true,
+    "ids": [
+     "villagernames"
+    ],
+    "inner": [],
+    "family": [
+     "collective-26.4.1-9.8.jar",
+     "villagernames-26.4.1-9.0.jar"
+    ]
+   },
+   {
+    "file": "azurelib-neo-26.4.1-4.1.16.jar",
+    "version": "4.1.16",
+    "sha1": "154ebac0401ea72eb1496f8e0ffd673b1d5e8bf2",
+    "url": "https://cdn.modrinth.com/data/7zlUOZvb/versions/mNIOuheO/azurelib-neo-26.4.1-4.1.16.jar",
+    "slug": "azurelib",
+    "asked": true,
+    "ids": [
+     "azurelib"
+    ],
+    "inner": [],
+    "family": [
+     "azurelib-neo-26.4.1-4.1.16.jar"
+    ]
+   },
+   {
+    "file": "diagonalfences-v26.4.1-mc26.4.x+neoforge.jar",
+    "version": "26.4.1",
+    "sha1": "883ed1e1803e6fb6f822c42fd67c46e66468070c",
+    "url": "https://cdn.modrinth.com/data/IKARgflD/versions/Y4LCBLfo/diagonalfences-v26.4.1-mc26.4.x%2Bneoforge.jar",
+    "slug": "diagonal-fences",
+    "asked": true,
+    "ids": [
+     "diagonalfences"
+    ],
+    "inner": [
+     "diagonalblocks"
+    ],
+    "family": [
+     "diagonalfences-v26.4.1-mc26.4.x+neoforge.jar",
+     "puzzleslib-v26.4.6-mc26.4.x+neoforge.jar"
+    ]
+   },
+   {
+    "file": "advancednetherite-neoforge-2.4.5-26.4.1.jar",
+    "version": "neoforge-2.4.5-mc26.4.1",
+    "sha1": "435021a85f5ca1a2647583782a0100e508edc7fb",
+    "url": "https://cdn.modrinth.com/data/CFX9ftUJ/versions/elzLyU0q/advancednetherite-neoforge-2.4.5-26.4.1.jar",
+    "slug": "advanced-netherite",
+    "asked": true,
+    "ids": [
+     "advancednetherite"
+    ],
+    "inner": [],
+    "family": [
+     "advancednetherite-neoforge-2.4.5-26.4.1.jar"
+    ]
+   },
+   {
+    "file": "inventoryhud.neoforge.26.4-3.4.38.jar",
+    "version": "3.4.38",
+    "sha1": "22e0149943015a158b306e5bf79ce5fb70d37b1b",
+    "url": "https://cdn.modrinth.com/data/Kp2uclYl/versions/7AcP6jcR/inventoryhud.neoforge.26.4-3.4.38.jar",
+    "slug": "inventoryhudplus",
+    "asked": true,
+    "ids": [
+     "inventoryhud"
+    ],
+    "inner": [],
+    "family": [
+     "inventoryhud.neoforge.26.4-3.4.38.jar"
+    ]
+   },
+   {
+    "file": "UniLib-1.2.1+26.4-neoforge.jar",
+    "version": "1.2.1+26.4-neoforge",
+    "sha1": "b52b1308f67d81b41044588aadb13c448163c911",
+    "url": "https://cdn.modrinth.com/data/nT86WUER/versions/pdNswFXs/UniLib-1.2.1%2B26.4-neoforge.jar",
+    "slug": "unilib",
+    "asked": true,
+    "ids": [
+     "unilib"
+    ],
+    "inner": [],
+    "family": [
+     "UniLib-1.2.1+26.4-neoforge.jar"
+    ]
+   },
+   {
+    "file": "cullleaves-neoforge-4.1.2+26.4.jar",
+    "version": "4.1.2+26.4-neoforge",
+    "sha1": "85b4c87ce775b2e064afe82140347b0934d6e134",
+    "url": "https://cdn.modrinth.com/data/GNxdLCoP/versions/UQaPPiWo/cullleaves-neoforge-4.1.2%2B26.4.jar",
+    "slug": "cull-leaves",
+    "asked": true,
+    "ids": [
+     "cullleaves"
+    ],
+    "inner": [],
+    "family": [
+     "cullleaves-neoforge-4.1.2+26.4.jar",
+     "midnightlib-neoforge-1.10.1+26.4.jar"
+    ]
+   },
+   {
+    "file": "ukus-armor-hud-neoforge-0.15.0+mc26.4.jar",
+    "version": "0.15.0+mc26.4-neoforge",
+    "sha1": "27ca09f21c02b01e3c915441103766fc0dbaaaef",
+    "url": "https://cdn.modrinth.com/data/wF189hn9/versions/iCWxAqoe/ukus-armor-hud-neoforge-0.15.0%2Bmc26.4.jar",
+    "slug": "ukus-armor-hud",
+    "asked": true,
+    "ids": [
+     "ukus_armor_hud"
+    ],
+    "inner": [],
+    "family": [
+     "ukulib-neoforge-2.3.0+26.4.jar",
+     "ukus-armor-hud-neoforge-0.15.0+mc26.4.jar"
+    ]
+   },
+   {
+    "file": "justzoom_neoforge_3.1.1_MC_26.4.jar",
+    "version": "3.1.1-26.4-neoforge",
+    "sha1": "dd5bda25ad4beda2faa1e6f64bec54d7cee5e4e0",
+    "url": "https://cdn.modrinth.com/data/iAiqcykM/versions/ihrsbfc4/justzoom_neoforge_3.1.1_MC_26.4.jar",
+    "slug": "just-zoom",
+    "asked": true,
+    "ids": [
+     "justzoom"
+    ],
+    "inner": [],
+    "family": [
+     "justzoom_neoforge_3.1.1_MC_26.4.jar",
+     "konkrete_neoforge_1.11.2_MC_26.4.jar"
+    ]
+   },
+   {
+    "file": "craftingtweaks-neoforge-26.4-26.4.0.1.jar",
+    "version": "26.4.0.1+neoforge-26.4",
+    "sha1": "f12b93f48034affe2c4e8916955ec824c613c7ad",
+    "url": "https://cdn.modrinth.com/data/DMu0oBKf/versions/Cbni98MM/craftingtweaks-neoforge-26.4-26.4.0.1.jar",
+    "slug": "crafting-tweaks",
+    "asked": true,
+    "ids": [
+     "craftingtweaks"
+    ],
+    "inner": [],
+    "family": [
+     "balm-neoforge-26.4-26.4.0.3.jar",
+     "craftingtweaks-neoforge-26.4-26.4.0.1.jar"
+    ]
+   },
+   {
+    "file": "starterkit-26.4.1-9.3.jar",
+    "version": "26.4.1-9.3-fabric+forge+neo",
+    "sha1": "0cdd16f4eab5a0753dd8eff017165601f7ff0a63",
+    "url": "https://cdn.modrinth.com/data/6L3ydNi8/versions/ncVAqzDV/starterkit-26.4.1-9.3.jar",
+    "slug": "starter-kit",
+    "asked": true,
+    "ids": [
+     "starterkit"
+    ],
+    "inner": [],
+    "family": [
+     "collective-26.4.1-9.8.jar",
+     "starterkit-26.4.1-9.3.jar"
+    ]
+   },
+   {
+    "file": "overflowingbars-v26.4.1-mc26.4.x+neoforge.jar",
+    "version": "26.4.1",
+    "sha1": "ae7a751b3f9098c12c51d70186a71fb5b5ee547d",
+    "url": "https://cdn.modrinth.com/data/XD7XOrAF/versions/ei7rfNSx/overflowingbars-v26.4.1-mc26.4.x%2Bneoforge.jar",
+    "slug": "overflowing-bars",
+    "asked": true,
+    "ids": [
+     "overflowingbars"
+    ],
+    "inner": [],
+    "family": [
+     "overflowingbars-v26.4.1-mc26.4.x+neoforge.jar",
+     "puzzleslib-v26.4.6-mc26.4.x+neoforge.jar"
+    ]
+   },
+   {
+    "file": "clienttweaks-neoforge-26.4-26.4.0.1.jar",
+    "version": "26.4.0.1+neoforge-26.4",
+    "sha1": "008f8de3a575ec5fa8a705fda3da177ddb394473",
+    "url": "https://cdn.modrinth.com/data/vPNqo58Q/versions/RmewExB8/clienttweaks-neoforge-26.4-26.4.0.1.jar",
+    "slug": "client-tweaks",
+    "asked": true,
+    "ids": [
+     "clienttweaks"
+    ],
+    "inner": [
+     "shogi_api"
+    ],
+    "family": [
+     "balm-neoforge-26.4-26.4.0.3.jar",
+     "clienttweaks-neoforge-26.4-26.4.0.1.jar"
+    ]
+   },
+   {
+    "file": "nuit-interop-neoforge-1.0.2+mc26.4.1.jar",
+    "version": "mc26.4.1-1.0.2+neoforge",
+    "sha1": "4a8de87cc5a98dc8ebb07f05be5e5f93e3e2971f",
+    "url": "https://cdn.modrinth.com/data/HpdHOPOp/versions/w6QU1Y8i/nuit-interop-neoforge-1.0.2%2Bmc26.4.1.jar",
+    "slug": "nuit-interop",
+    "asked": true,
+    "ids": [
+     "nuit_interop"
+    ],
+    "inner": [],
+    "family": [
+     "nuit-interop-neoforge-1.0.2+mc26.4.1.jar",
+     "nuit-neoforge-1.0.0+mc26.4.jar"
+    ]
+   },
+   {
+    "file": "stoneworks-v26.4.1-mc26.4.x+neoforge.jar",
+    "version": "26.4.1",
+    "sha1": "c9aef4d582a4b44578d32aca3796c5f9a73dee25",
+    "url": "https://cdn.modrinth.com/data/FzyTKtVF/versions/IK5hjP7w/stoneworks-v26.4.1-mc26.4.x%2Bneoforge.jar",
+    "slug": "stoneworks",
+    "asked": true,
+    "ids": [
+     "stoneworks"
+    ],
+    "inner": [],
+    "family": [
+     "puzzleslib-v26.4.6-mc26.4.x+neoforge.jar",
+     "stoneworks-v26.4.1-mc26.4.x+neoforge.jar"
+    ]
+   },
+   {
+    "file": "sodium_options_api-2.2.0+26.4.1-neoforge.jar",
+    "version": "2.2.0+26.4.1-neoforge",
+    "sha1": "f6b0e951cfca9c4d00cd90cb93ee9c077d033d1e",
+    "url": "https://cdn.modrinth.com/data/Es5v4eyq/versions/dWAy4rCU/sodium_options_api-2.2.0%2B26.4.1-neoforge.jar",
+    "slug": "Es5v4eyq",
+    "asked": false,
+    "ids": [
+     "sodium_options_api"
+    ],
+    "inner": [],
+    "family": [
+     "sodium_options_api-2.2.0+26.4.1-neoforge.jar"
+    ]
+   },
+   {
+    "file": "konkrete_neoforge_1.11.2_MC_26.4.jar",
+    "version": "1.11.2-26.4-neoforge",
+    "sha1": "989c21123acd388ad71ead93166eb7b70d9e7f6e",
+    "url": "https://cdn.modrinth.com/data/J81TRJWm/versions/dv21XPjD/konkrete_neoforge_1.11.2_MC_26.4.jar",
+    "slug": "J81TRJWm",
+    "asked": false,
+    "ids": [
+     "konkrete"
+    ],
+    "inner": [],
+    "family": [
+     "konkrete_neoforge_1.11.2_MC_26.4.jar"
+    ]
+   },
+   {
+    "file": "balm-neoforge-26.4-26.4.0.3.jar",
+    "version": "26.4.0.3+neoforge-26.4",
+    "sha1": "d95692a7cc738c7a62a1f65cbba5ec8df15e3ef4",
+    "url": "https://cdn.modrinth.com/data/MBAkmtvl/versions/I8V3DmaI/balm-neoforge-26.4-26.4.0.3.jar",
+    "slug": "MBAkmtvl",
+    "asked": false,
+    "ids": [
+     "balm"
+    ],
+    "inner": [
+     "kuma_api"
+    ],
+    "family": [
+     "balm-neoforge-26.4-26.4.0.3.jar"
+    ]
+   },
+   {
+    "file": "puzzleslib-v26.4.6-mc26.4.x+neoforge.jar",
+    "version": "26.4.6",
+    "sha1": "34c358ac4a8fb3e2a98baebe681140fc5a829ab8",
+    "url": "https://cdn.modrinth.com/data/QAGBst4M/versions/AdU3yiZD/puzzleslib-v26.4.6-mc26.4.x%2Bneoforge.jar",
+    "slug": "QAGBst4M",
+    "asked": false,
+    "ids": [
+     "puzzleslib"
+    ],
+    "inner": [],
+    "family": [
+     "puzzleslib-v26.4.6-mc26.4.x+neoforge.jar"
+    ]
+   },
+   {
+    "file": "fzzy_config-0.7.7+26.4+neoforge.jar",
+    "version": "0.7.7+26.4+neoforge",
+    "sha1": "d64b8e30d6db24cfeefafa223cd4ea1e49c4bf66",
+    "url": "https://cdn.modrinth.com/data/hYykXjDp/versions/JFuqSmSX/fzzy_config-0.7.7%2B26.4%2Bneoforge.jar",
+    "slug": "hYykXjDp",
+    "asked": false,
+    "ids": [
+     "fzzy_config"
+    ],
+    "inner": [],
+    "family": [
+     "KotlinLangForge-2.22.0-k2.5.0-3.1+neoforge.jar",
+     "fzzy_config-0.7.7+26.4+neoforge.jar"
+    ]
+   },
+   {
+    "file": "midnightlib-neoforge-1.10.1+26.4.jar",
+    "version": "1.10.1+26.4-neoforge",
+    "sha1": "bfccc61117899255084c2dfaa7c0705809aaebe7",
+    "url": "https://cdn.modrinth.com/data/codAaoxh/versions/rcbT5Dbg/midnightlib-neoforge-1.10.1%2B26.4.jar",
+    "slug": "codAaoxh",
+    "asked": false,
+    "ids": [
+     "midnightlib"
+    ],
+    "inner": [],
+    "family": [
+     "midnightlib-neoforge-1.10.1+26.4.jar"
+    ]
+   },
+   {
+    "file": "cloth-config-neoforge-26.4.173.jar",
+    "version": "26.4.173+neoforge",
+    "sha1": "5076cf06d20f80fdc7cb91500778005b84d19de2",
+    "url": "https://cdn.modrinth.com/data/9s6osm5g/versions/6W1CjOUZ/cloth-config-neoforge-26.4.173.jar",
+    "slug": "9s6osm5g",
+    "asked": false,
+    "ids": [
+     "cloth_config"
+    ],
+    "inner": [],
+    "family": [
+     "cloth-config-neoforge-26.4.173.jar"
+    ]
+   },
+   {
+    "file": "collective-26.4.1-9.8.jar",
+    "version": "26.4.1-9.8-fabric+forge+neo",
+    "sha1": "5a4bdcbed6e142067bb3ec9fce751ee46c44f4f5",
+    "url": "https://cdn.modrinth.com/data/e0M1UDsY/versions/UpLICQcr/collective-26.4.1-9.8.jar",
+    "slug": "e0M1UDsY",
+    "asked": false,
+    "ids": [
+     "collective"
+    ],
+    "inner": [],
+    "family": [
+     "collective-26.4.1-9.8.jar"
+    ]
+   },
+   {
+    "file": "notenoughanimations-neoforge-1.12.8-mc26.4.jar",
+    "version": "1.12.8",
+    "sha1": "23c9b4a047600dea2130d225aef35e430ea8a655",
+    "url": "https://cdn.modrinth.com/data/MPCX6s5C/versions/72lBRNKg/notenoughanimations-neoforge-1.12.8-mc26.4.jar",
+    "slug": "MPCX6s5C",
+    "asked": false,
+    "ids": [
+     "notenoughanimations"
+    ],
+    "inner": [
+     "transition",
+     "trender"
+    ],
+    "family": [
+     "notenoughanimations-neoforge-1.12.8-mc26.4.jar"
+    ]
+   },
+   {
+    "file": "supermartijn642configlib-1.1.8-neoforge-mc26.4.jar",
+    "version": "1.1.8-neoforge-mc26.4",
+    "sha1": "224811a065f681289c079fc0d62121bc9f5f1b60",
+    "url": "https://cdn.modrinth.com/data/LN9BxssP/versions/EamsxnUU/supermartijn642configlib-1.1.8-neoforge-mc26.4.jar",
+    "slug": "LN9BxssP",
+    "asked": false,
+    "ids": [
+     "supermartijn642configlib"
+    ],
+    "inner": [],
+    "family": [
+     "supermartijn642configlib-1.1.8-neoforge-mc26.4.jar"
+    ]
+   },
+   {
+    "file": "KotlinLangForge-2.22.0-k2.5.0-3.1+neoforge.jar",
+    "version": "2.22.0-k2.5.0-3.1+neoforge",
+    "sha1": "89910d1e8cc4906d8d3ba9a0141a3bcc8e4305a9",
+    "url": "https://cdn.modrinth.com/data/1vrSzlao/versions/WHtrygfi/KotlinLangForge-2.22.0-k2.5.0-3.1%2Bneoforge.jar",
+    "slug": "1vrSzlao",
+    "asked": false,
+    "ids": [
+     "klf"
+    ],
+    "inner": [],
+    "family": [
+     "KotlinLangForge-2.22.0-k2.5.0-3.1+neoforge.jar"
+    ]
+   }
+  ]
  }
 ]
