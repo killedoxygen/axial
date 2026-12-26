@@ -176,7 +176,7 @@ def play(iid,label,seconds=0):
                     try:
                         names,values=(l.split() for l in sp.run([states.java/('jstat'+states.end),'-gc',str(pid)],capture_output=True,text=True,timeout=20).stdout.splitlines()[:2]); emit('class_data',label=label,**{k:round(float(v)/1024) for k,v in zip(names,values) if k in('MC','MU')})
                     except Exception as e:emit('class_data',label=label,error=repr(e)[:160])
-                if ended=='came up' and (number<20 or os.environ.get('ONLY')=='data'):
+                if ended=='came up' and (number<20 or not label.startswith(('plain','again','third'))):
                     try:kept[iid]=dict(args=study.keep(study.command(pid),lab/f'natives-{label}'),atlases=max(1,seen.get('atlases',1)))
                     except Exception as e:emit('not_kept',error=str(e)[:200])
                 if ended=='came up' and label in look:
@@ -228,9 +228,9 @@ def play(iid,label,seconds=0):
 kept={}; count=0; world=[]; look={'plain0','again','third','linked'}; held={}
 def visit(iid,label):
     """Older versions cannot open a world by themselves. An observer on the class path of the same start does it."""
-    os.environ.update(GAME=loader.replace('quilt','fabric')+'-'+version,MODE='before' if number<13 else 'scene',KINDS='run',ORDER='run'); first=not (lab/'run').exists(); (lab/'run').mkdir(exist_ok=True); (lab/'run/replay.json').write_text(json.dumps(kept[iid]),encoding='utf8')
+    os.environ.update(GAME=loader.replace('quilt','fabric')+'-'+version,MODE='before' if number<13 else 'scene',KINDS='run',ORDER='run'); (lab/'run').mkdir(exist_ok=True); (lab/'run/replay.json').write_text(json.dumps(kept[iid]),encoding='utf8')
     import play as observer
-    if not first:observer.build=lambda:None
+    if (lab/'play/look.jar').exists():observer.build=lambda:None
     observer.prepare(); game=root/'instances'/iid; shutil.rmtree(game/'crash-reports',ignore_errors=True)
     ok,_,lines=observer.play('run',label,os.environ['MODE'],dict(studied=world[0].result()),dict(steps='join studied;sleep 60;stop'),420); marks=[l for _,l in lines]; said='\n'.join(marks); reports=sorted(game.glob('crash-reports/*.txt')); ended='came up' if ok else 'no world'
     if not ok and (reports or not any('WATCH' in l and 'playing' in l for l in marks[-400:])):ended='crashed' if reports or any(re.search('Exception in thread|Reported exception|Game crashed',l) for l in marks) else ended
@@ -274,6 +274,7 @@ def trial(files,linked,label,also_world=True,after=None):
                 try:w=visit(iid,label+'-world')
                 except Exception as e:emit('no_visit',error=repr(e)[:300]); w=dict(ended='no world',linked=False,text='',rows=[repr(e)[:200]])
             else:w=play(iid,label+'-world',60)
+            if w['ended']=='came up' and w['linked']:frames(iid,'prepared')
             w['stage']='world'; w['first']=r['linked']; return w
         return r
     finally:
@@ -283,21 +284,40 @@ def trial(files,linked,label,also_world=True,after=None):
         try:app.api('instances/'+iid,'DELETE')
         except Exception as e:emit('left',error=str(e)[:200])
 
+MEASURED=('1.16.5','1.18.2','1.19.2','1.20.1','1.21.1')
+def observer_for(**starts):
+    """The observer plays the same starts again. Each has its command from the launcher, without the world that it opens by itself."""
+    os.environ.update(GAME=loader.replace('quilt','fabric')+'-'+version,MODE='speed',KINDS=' '.join(starts),ORDER='')
+    for kind,iid in starts.items():
+        a=kept[iid]['args']; a=[x for n,x in enumerate(a) if not x.startswith('--quickPlay') and not (n and a[n-1].startswith('--quickPlay'))]; (lab/kind).mkdir(exist_ok=True); (lab/kind/'replay.json').write_text(json.dumps(dict(kept[iid],args=a)),encoding='utf8')
+    import play as observer
+    if (lab/'play/look.jar').exists():observer.build=lambda:None
+    observer.prepare(); return observer
+def recorded(tag):
+    """What a play says about the data about classes: how much there was, and how often Java collected because of it."""
+    rows=[json.loads(l) for l in gzip.open(out/f'{tag}.rows.gz','rt',encoding='utf8')]; notes=[r for r in rows if 'phase' in r]; at={r['phase']:r['at'] for r in notes}; found=next(r for r in rows if r.get('rows')=='frames'); frames=[]; now=0
+    for d,v in zip(found['at'],found['value']):now+=d; frames.append((now,v/1000))
+    stops=[round(float(m[1])-at['first']/1000) for l in (out/f'{tag}.gc').read_text(errors='replace').splitlines() if (m:=re.match(r'\[([\d.]+)s\] Safepoint "CollectForMetadataAllocation"',l))] if (out/f'{tag}.gc').exists() else []
+    part=lambda a,b:[v for s,v in frames if at[a]<s<=at[b]]
+    return dict(class_data={r['phase']:[r['meta']>>10,r['held']>>10] for r in notes if r['phase'] in('title','first','travel','stand','capped')},before=sum(x<0 for x in stops),in_world=[x for x in stops if x>=0],
+        **{f'{k}_{what}':round(f(part(*phases))) for k,phases in(('first',('first','travel')),('new_land',('travel','rest'))) for what,f in(('longest',lambda v:max(v,default=0)),('over_50',lambda v:sum(x-50 for x in v if x>50)))})
+def frames(iid,label):
+    """The first minute in the world and one over new land, with every frame."""
+    if version not in MEASURED:return
+    try:
+        observer=observer_for(**{label:iid}); ok,d,_=observer.play(label,label,'speed',dict(studied=world[0].result()),dict(y=observer.HEIGHT,speed=10.9,stacks=0,wait=3,first=60,travel=60,rest=0,stand=0,capped=0),600,env=dict(LP_NO_RAST='true'))
+        shutil.rmtree(d/'saves/studied',ignore_errors=True); emit('frames',label=label,ok=ok,**recorded(label))
+    except Exception as e:emit('frames',label=label,ok=False,error=repr(e)[:300])
 def stay(off,new):
     """Ten minutes in the world with the same starts: ordinary, prepared, and prepared with more room for the data about classes."""
-    os.environ.update(GAME=loader+'-'+version,MODE='speed',KINDS='off new',ORDER='off')
-    for kind,iid in(('off',off),('new',new)):(lab/kind).mkdir(); (lab/kind/'replay.json').write_text(json.dumps(kept[iid]),encoding='utf8')
-    import play as observer
-    observer.prepare(); order=['new','new:meta','off']; ended=[]
+    observer=observer_for(off=off,new=new); order=['new','new:meta','off']; ended=[]
     for n in range(int(os.environ.get('ROUNDS','2'))):
         for kind in order[n%3:]+order[:n%3]:
             if left()<840:break
             tag=f'{kind.replace(":","-")}.{n}'; extra=['-Xlog:gc+metaspace=trace:file=OUT.meta:uptime:filecount=0']+(['-XX:MetaspaceSize=512M'] if ':meta' in kind else [])
             ok,d,_=observer.play(kind.split(':')[0],tag,'speed',dict(studied=world[0].result()),dict(y=observer.HEIGHT,speed=10.9,stacks=0,wait=3,first=60,travel=60,rest=0,stand=480,capped=0),1150,env=dict(LP_NO_RAST='true'),extra=extra); ended.append(ok)
             shutil.rmtree(d/'saves/studied',ignore_errors=True)
-            try:
-                rows=[json.loads(l) for l in gzip.open(out/f'{tag}.rows.gz','rt',encoding='utf8')]; notes=[r for r in rows if 'phase' in r]; at={r['phase']:r['at'] for r in notes}; stops=[round(float(m[1])-at['first']/1000) for l in (out/f'{tag}.gc').read_text(errors='replace').splitlines() if (m:=re.match(r'\[([\d.]+)s\] Safepoint "CollectForMetadataAllocation"',l))]
-                emit('stayed',tag=tag,ok=ok,class_data={r['phase']:[r['meta']>>10,r['held']>>10] for r in notes if r['phase'] in('title','first','travel','stand','capped')},before=sum(x<0 for x in stops),in_world=[x for x in stops if x>=0],memory=json.loads((out/f'{tag}.samples.json').read_text())[-3][5:8])
+            try:emit('stayed',tag=tag,ok=ok,memory=json.loads((out/f'{tag}.samples.json').read_text())[-3][5:8],**recorded(tag))
             except Exception as e:emit('stayed',tag=tag,ok=ok,error=repr(e)[:300])
     return dict(ended='came up' if ended and all(ended) else 'no world',linked=True,text='',rows=[])
 
@@ -366,6 +386,7 @@ try:
         look.add(f'plain{n}')
         for label in('again','third') if os.environ.get('ONLY')=='third' else ('again',):result[label]=trial(files,False,label,False)['ended']
     if os.environ.get('ONLY')=='plain':result['plain_world']=trial(files,False,'plain',True)['ended']; raise SystemExit
+    if name in json.loads((here/'plan.json').read_text()).get('both',[]) and version in MEASURED and world and world[0].result():trial(files,False,'ordinary',True,lambda iid:frames(iid,'ordinary'))
     r=trial(files,True,'linked',os.environ.get('ONLY') not in('third','order')); lacks(); result.update(linked=r['ended'],was_linked=r['linked'],stage=r.get('stage','title')); found=[]
     if failed(r) and r.get('stage')=='world':
         p=trial(files,False,'plain-world'); result['plain_world']=p['ended']
