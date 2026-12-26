@@ -1,8 +1,22 @@
-{"new": "f3eef0e1b7de84122f5473a94eba4e12f8d05159", "from": "51863862116", "rounds": 5, "seed": 22, "wait": 3, "first": 60, "travel": 60, "rest": 0, "stand": 30, "capped": 0, "parallel": 5, "visits": 40, "main": "51863862116", "crash": 180, "stay": 6, "stacks": 0, "jit": 0, "why": 0, "props": "",
- "jobs": [
-  {"os": "windows-2025", "game": "forge-1.16.5", "mode": "speed", "tag": "m1", "kinds": "off new", "order": "off new new:meta"},
-  {"os": "windows-2025", "game": "forge-1.16.5", "mode": "speed", "tag": "m2", "kinds": "off new", "order": "new:meta off new"},
-  {"os": "windows-2025", "game": "forge-1.16.5", "mode": "speed", "tag": "m3", "kinds": "off new", "order": "new new:meta off"},
-  {"os": "windows-2025", "game": "forge-1.18.2", "mode": "speed", "tag": "m", "kinds": "off new", "order": "off new new:meta"},
-  {"os": "windows-2025", "game": "forge-1.20.1", "mode": "speed", "tag": "m", "kinds": "off new", "order": "new:meta off new"}
- ]}
+{
+ "new": "c7af410c9ac5643ee0ba585dff934914e0524591",
+ "from": "",
+ "rounds": 5,
+ "seed": 22,
+ "wait": 3,
+ "first": 60,
+ "travel": 60,
+ "rest": 0,
+ "stand": 30,
+ "capped": 0,
+ "parallel": 4,
+ "visits": 40,
+ "main": "51863862116",
+ "crash": 180,
+ "stay": 6,
+ "stacks": 0,
+ "jit": 0,
+ "why": 0,
+ "props": "",
+ "jobs": []
+}
