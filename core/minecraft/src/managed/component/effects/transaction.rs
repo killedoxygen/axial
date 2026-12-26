@@ -18,11 +18,10 @@ use crate::managed::component::table::{
 };
 use crate::managed::fault::{self, Fault};
 use crate::managed::fs::{
-    MAX_MANAGED_DIRECTORY_ENTRIES, ManagedCreateOnlyWriteFailure, ManagedDeferredDirectorySyncs,
-    ManagedDirectoryMoveFailure, ManagedFileGuard, ManagedGuardedFileMoveFailure,
+    ManagedCreateOnlyWriteFailure, ManagedDeferredDirectorySyncs, ManagedDirectoryMoveFailure,
+    ManagedFileGuard, ManagedFileIdentity, ManagedGuardedFileMoveFailure,
 };
 use crate::managed::publication::run_publication_blocking;
-use axial_fs::EntryKind;
 use sha2::{Digest as _, Sha256};
 use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -37,27 +36,12 @@ pub(crate) enum ComponentExecutionResult {
     RecoveryRequired(ComponentRecoveryRequired),
 }
 
-pub(crate) enum ComponentStartupRecoveryResult {
-    NoTransaction(ManagedRootPublicationLease),
-    Settled(ComponentSettledOutcome),
-    Transaction(ComponentExecutionResult),
-}
-
 pub(crate) enum ComponentIntentPublicationRecovery {
     Retry(Box<ComponentIntentCandidate>),
     Transaction(ComponentExecutionResult),
 }
 
 pub(crate) enum ComponentRecoveryRetryResult {
-    Settled(ComponentSettledOutcome),
-    RetryIntent(Box<ComponentIntentCandidate>),
-    Transaction(ComponentExecutionResult),
-    Retry(ComponentRecoveryRequired),
-}
-
-pub(crate) enum ComponentPriorRecoveryRetryResult {
-    NoTransaction(ManagedRootPublicationLease),
-    Settled(ComponentSettledOutcome),
     RetryIntent(Box<ComponentIntentCandidate>),
     Transaction(ComponentExecutionResult),
 }
@@ -70,7 +54,6 @@ pub(crate) enum ComponentSettlementResult {
 pub(crate) enum ComponentSettledOutcome {
     Committed(ManagedRootPublicationLease),
     RolledBack {
-        lease: ManagedRootPublicationLease,
         #[cfg(test)]
         effect: ComponentRollbackEffect,
     },
@@ -90,34 +73,10 @@ pub(crate) struct ComponentRecoveryRequired {
     authority: Box<ComponentRecoveryAuthority>,
 }
 
-#[cfg(test)]
-impl ComponentTransactionReceipt {
-    pub(crate) fn into_restart_seed(self) -> (ManagedRootPublicationLease, ManagedComponentKind) {
-        let component = self.context.manifest.component;
-        drop(self.outcome_guard);
-        (self.context.lease, component)
-    }
-}
-
-#[cfg(test)]
-impl ComponentRecoveryRequired {
-    pub(crate) fn into_restart_seed(self) -> (ManagedRootPublicationLease, ManagedComponentKind) {
-        let ComponentRecoveryAuthority::Published { context, .. } = *self.authority else {
-            panic!("test recovery authority was not a published intent")
-        };
-        (context.lease, context.manifest.component)
-    }
-}
-
 enum ComponentRecoveryAuthority {
     Published {
         context: Box<ComponentIntentPublished>,
         outcome_guard: Option<ManagedFileGuard>,
-    },
-    Preintent(Box<ComponentIntentCandidate>),
-    Restart {
-        lease: ManagedRootPublicationLease,
-        component: ManagedComponentKind,
     },
     IntentPromotionAttempted(ComponentIntentPublishFailure),
 }
@@ -130,7 +89,7 @@ struct ComponentSettlementAuthority {
     settlement_identity: Option<ManagedFileIdentity>,
 }
 
-struct ComponentRestartAdmission {
+struct ComponentIntentAdmission {
     lane: ComponentLane,
     manifest: ComponentIntentManifest,
     encoded_intent: Vec<u8>,
@@ -159,9 +118,7 @@ enum OutcomePublicationFailure {
 }
 
 enum BlockingDisposition {
-    NoTransaction,
     RetryIntent,
-    Settled(ComponentOutcomeRecord),
     Committed(ManagedFileGuard),
     RolledBack(ManagedFileGuard),
     RecoveryRequired(Option<ManagedFileGuard>),
@@ -179,17 +136,8 @@ enum SettlementDisposition {
     Retry,
 }
 
-enum RecoveryOwnerResult {
-    NoTransaction(ManagedRootPublicationLease, ManagedComponentKind),
-    Settled(ComponentSettledOutcome),
-    RetryIntent(Box<ComponentIntentCandidate>),
-    Transaction(ComponentExecutionResult),
-}
-
 enum RecoveryNormalization {
     Published,
-    NoTransaction,
-    Settled(ComponentOutcomeRecord),
     RetryIntent,
 }
 
@@ -262,26 +210,6 @@ pub(crate) async fn execute_component_intent(
     }
 }
 
-pub(crate) async fn recover_component_transaction(
-    lease: ManagedRootPublicationLease,
-    component: ManagedComponentKind,
-) -> ComponentStartupRecoveryResult {
-    match run_component_recovery(ComponentRecoveryAuthority::Restart { lease, component }).await {
-        RecoveryOwnerResult::NoTransaction(lease, _) => {
-            ComponentStartupRecoveryResult::NoTransaction(lease)
-        }
-        RecoveryOwnerResult::Settled(outcome) => ComponentStartupRecoveryResult::Settled(outcome),
-        RecoveryOwnerResult::Transaction(result) => {
-            ComponentStartupRecoveryResult::Transaction(result)
-        }
-        RecoveryOwnerResult::RetryIntent(candidate) => ComponentStartupRecoveryResult::Transaction(
-            ComponentExecutionResult::RecoveryRequired(ComponentRecoveryRequired {
-                authority: Box::new(ComponentRecoveryAuthority::Preintent(candidate)),
-            }),
-        ),
-    }
-}
-
 pub(crate) async fn recover_component_intent_publication(
     failure: ComponentIntentPublishFailure,
 ) -> Result<ComponentIntentPublicationRecovery, ComponentIntentPublishFailure> {
@@ -297,17 +225,11 @@ pub(crate) async fn recover_component_intent_publication(
         ))
         .await
         {
-            RecoveryOwnerResult::RetryIntent(candidate) => {
+            ComponentRecoveryRetryResult::RetryIntent(candidate) => {
                 ComponentIntentPublicationRecovery::Retry(candidate)
             }
-            RecoveryOwnerResult::Transaction(result) => {
+            ComponentRecoveryRetryResult::Transaction(result) => {
                 ComponentIntentPublicationRecovery::Transaction(result)
-            }
-            RecoveryOwnerResult::NoTransaction(_, _) => {
-                unreachable!("attempted publication recovery cannot lose its candidate")
-            }
-            RecoveryOwnerResult::Settled(_) => {
-                unreachable!("attempted publication recovery cannot settle a terminal transaction")
             }
         },
     )
@@ -316,39 +238,7 @@ pub(crate) async fn recover_component_intent_publication(
 pub(crate) async fn retry_component_recovery(
     recovery: ComponentRecoveryRequired,
 ) -> ComponentRecoveryRetryResult {
-    match run_component_recovery(*recovery.authority).await {
-        RecoveryOwnerResult::NoTransaction(lease, component) => {
-            ComponentRecoveryRetryResult::Retry(ComponentRecoveryRequired {
-                authority: Box::new(ComponentRecoveryAuthority::Restart { lease, component }),
-            })
-        }
-        RecoveryOwnerResult::Settled(outcome) => ComponentRecoveryRetryResult::Settled(outcome),
-        RecoveryOwnerResult::Transaction(result) => {
-            ComponentRecoveryRetryResult::Transaction(result)
-        }
-        RecoveryOwnerResult::RetryIntent(candidate) => {
-            ComponentRecoveryRetryResult::RetryIntent(candidate)
-        }
-    }
-}
-
-pub(crate) async fn retry_prior_component_recovery(
-    recovery: ComponentRecoveryRequired,
-) -> ComponentPriorRecoveryRetryResult {
-    match run_component_recovery(*recovery.authority).await {
-        RecoveryOwnerResult::NoTransaction(lease, _) => {
-            ComponentPriorRecoveryRetryResult::NoTransaction(lease)
-        }
-        RecoveryOwnerResult::Settled(outcome) => {
-            ComponentPriorRecoveryRetryResult::Settled(outcome)
-        }
-        RecoveryOwnerResult::Transaction(result) => {
-            ComponentPriorRecoveryRetryResult::Transaction(result)
-        }
-        RecoveryOwnerResult::RetryIntent(candidate) => {
-            ComponentPriorRecoveryRetryResult::RetryIntent(candidate)
-        }
-    }
+    run_component_recovery(*recovery.authority).await
 }
 
 pub(crate) async fn retry_component_settlement(
@@ -407,7 +297,9 @@ async fn run_component_settlement(
     }
 }
 
-async fn run_component_recovery(authority: ComponentRecoveryAuthority) -> RecoveryOwnerResult {
+async fn run_component_recovery(
+    authority: ComponentRecoveryAuthority,
+) -> ComponentRecoveryRetryResult {
     let shared = Arc::new(Mutex::new(Some(authority)));
     let owner_authority = Arc::clone(&shared);
     let owner = tokio::spawn(async move {
@@ -420,12 +312,6 @@ async fn run_component_recovery(authority: ComponentRecoveryAuthority) -> Recove
                 catch_unwind(AssertUnwindSafe(|| normalize_recovery_authority(&mut slot)));
             match normalized {
                 Ok(Ok(RecoveryNormalization::Published)) => {}
-                Ok(Ok(RecoveryNormalization::NoTransaction)) => {
-                    return BlockingDisposition::NoTransaction;
-                }
-                Ok(Ok(RecoveryNormalization::Settled(outcome))) => {
-                    return BlockingDisposition::Settled(outcome);
-                }
                 Ok(Ok(RecoveryNormalization::RetryIntent)) => {
                     return BlockingDisposition::RetryIntent;
                 }
@@ -463,19 +349,6 @@ fn normalize_recovery_authority(
         ComponentRecoveryAuthority::Published { .. } => {
             return Ok(RecoveryNormalization::Published);
         }
-        ComponentRecoveryAuthority::Preintent(_) => {
-            return Ok(RecoveryNormalization::RetryIntent);
-        }
-        ComponentRecoveryAuthority::Restart { lease, component } => {
-            remove_unfinished_files(lease, *component)?;
-            if let Some(outcome) = recover_restart_component_settlement(lease, *component)? {
-                return Ok(RecoveryNormalization::Settled(outcome));
-            }
-            match admit_restart_context(lease, *component, None, true)? {
-                Some(admission) => admission,
-                None => return Ok(RecoveryNormalization::NoTransaction),
-            }
-        }
         ComponentRecoveryAuthority::IntentPromotionAttempted(failure) => {
             let ComponentIntentPublishFailure::PromotionAttempted {
                 candidate,
@@ -485,11 +358,10 @@ fn normalize_recovery_authority(
             else {
                 return Err(ComponentTransactionError);
             };
-            let Some(admission) = admit_restart_context(
+            let Some(admission) = admit_attempted_intent(
                 &candidate.lease,
                 candidate.manifest.component,
                 intent_guard.as_ref(),
-                false,
             )?
             else {
                 let (current_summary, current_authority) = admit_component_preintent(
@@ -518,30 +390,15 @@ fn normalize_recovery_authority(
     let runtime_ancestors = match slot.as_ref().ok_or(ComponentTransactionError)? {
         ComponentRecoveryAuthority::IntentPromotionAttempted(
             ComponentIntentPublishFailure::PromotionAttempted { candidate, .. },
-        ) => Some(
-            ComponentRuntimeAncestorAuthority::new(candidate.summary.created_ancestors.len())
-                .map_err(tx)?,
-        ),
-        ComponentRecoveryAuthority::Restart { .. } => None,
+        ) => ComponentRuntimeAncestorAuthority::new(candidate.summary.created_ancestors.len())
+            .map_err(tx)?,
         ComponentRecoveryAuthority::Published { .. }
-        | ComponentRecoveryAuthority::Preintent(_)
         | ComponentRecoveryAuthority::IntentPromotionAttempted(
             ComponentIntentPublishFailure::BeforePromotion { .. },
         ) => return Err(ComponentTransactionError),
     };
     let authority = slot.take().ok_or(ComponentTransactionError)?;
     let context = match authority {
-        ComponentRecoveryAuthority::Restart {
-            lease,
-            component: _,
-        } => ComponentIntentPublished {
-            lane: admission.lane,
-            lease,
-            manifest: admission.manifest,
-            encoded_intent: admission.encoded_intent,
-            intent_guard: admission.intent_guard,
-            runtime_ancestors: None,
-        },
         ComponentRecoveryAuthority::IntentPromotionAttempted(
             ComponentIntentPublishFailure::PromotionAttempted { candidate, .. },
         ) => {
@@ -591,44 +448,11 @@ fn same_lane_identity(
             == right.ancestor_staging.identity().map_err(tx)?)
 }
 
-/// An exit in the middle of a write leaves the file under its temporary name. Only the holder
-/// of the lease writes to the lane, so nobody still needs these.
-fn remove_unfinished_files(
-    lease: &ManagedRootPublicationLease,
-    component: ManagedComponentKind,
-) -> Result<(), ComponentTransactionError> {
-    fn remove_below(directory: &ManagedDir) -> Result<(), LoaderError> {
-        for entry in directory.guarded_entries_bounded(MAX_MANAGED_DIRECTORY_ENTRIES)? {
-            let Some(name) = entry.utf8_name() else {
-                continue;
-            };
-            if entry.kind() == EntryKind::Directory {
-                remove_below(&directory.open_child(name)?)?;
-            } else if axial_fs::is_stage_name(name)
-                && let Some(guard) = directory.inspect_regular_file(name)?
-            {
-                directory.remove_guarded_file(name, &guard)?;
-            }
-        }
-        Ok(())
-    }
-    let publication = lease.publication_directory();
-    let lane = component_lane_name(component);
-    if publication
-        .has_portably_exact_child_name(lane)
-        .map_err(tx)?
-    {
-        remove_below(&publication.open_child(lane).map_err(tx)?).map_err(tx)?;
-    }
-    Ok(())
-}
-
-fn admit_restart_context(
+fn admit_attempted_intent(
     lease: &ManagedRootPublicationLease,
     component: ManagedComponentKind,
     retained_intent_guard: Option<&ManagedFileGuard>,
-    clean_marker_free_lane: bool,
-) -> Result<Option<ComponentRestartAdmission>, ComponentTransactionError> {
+) -> Result<Option<ComponentIntentAdmission>, ComponentTransactionError> {
     lease.revalidate().map_err(tx)?;
     let publication = lease.publication_directory();
     let lane_name = component_lane_name(component);
@@ -668,12 +492,7 @@ fn admit_restart_context(
             return Err(ComponentTransactionError);
         }
         drop(marker_lane);
-        if clean_marker_free_lane {
-            // An exit before the marker leaves copied files, but nothing was published yet.
-            ComponentLane::prepare_fresh(lease, component).map_err(tx)?;
-        } else {
-            validate_recovery_marker_lane(lease, component)?;
-        }
+        validate_recovery_marker_lane(lease, component)?;
         return Ok(None);
     }
     drop(marker_lane);
@@ -757,7 +576,7 @@ fn admit_restart_context(
         })
         .transpose()?;
     lease.revalidate().map_err(tx)?;
-    Ok(Some(ComponentRestartAdmission {
+    Ok(Some(ComponentIntentAdmission {
         lane,
         manifest,
         encoded_intent,
@@ -812,22 +631,11 @@ fn validate_recovery_marker_lane(
             COMPONENT_ANCESTOR_RECORDS_DIRECTORY.to_string(),
             COMPONENT_ANCESTOR_STAGING_DIRECTORY.to_string(),
         ])
+        || !exact_entry_names(&records, 1).map_err(tx)?.is_empty()
     {
         return Err(ComponentTransactionError);
     }
     ancestor_staging.revalidate().map_err(tx)?;
-    plan_directory_files(
-        &records,
-        MAX_COMPONENT_ANCESTOR_SHARDS,
-        MAX_COMPONENT_ANCESTOR_JOURNAL_SHARD_BYTES as u64,
-        |name| {
-            name.strip_suffix(COMPONENT_ANCESTOR_RECORD_FILE_SUFFIX)
-                .and_then(|index| parse_fixed_decimal(index, 6))
-                .and_then(|index| component_ancestor_bucket_name(index).ok().map(|_| index))
-                .is_some()
-        },
-    )
-    .map_err(tx)?;
     lease.revalidate().map_err(tx)
 }
 
@@ -938,7 +746,7 @@ fn recover_component_transaction_blocking(
         published,
         &ancestor_authority,
         &created_ancestors,
-        outcome.is_none() && published.runtime_ancestors.is_some(),
+        outcome.is_none(),
     ) {
         Ok(plan) => plan,
         Err(_) => {
@@ -947,10 +755,6 @@ fn recover_component_transaction_blocking(
     };
     let all_ancestors_committed = ancestor_plan.durable_shards == ancestor_authority.shard_count()
         && ancestor_plan.canonical_records == ancestor_authority.total_records();
-    let restart_recovery = published.runtime_ancestors.is_none();
-    if restart_recovery && ancestor_plan.canonical_records != 0 && !all_ancestors_committed {
-        return BlockingDisposition::RecoveryRequired(outcome.map(|(_, guard)| guard));
-    }
     if !all_ancestors_committed && !row_plan.all_pristine {
         return BlockingDisposition::RecoveryRequired(outcome.map(|(_, guard)| guard));
     }
@@ -1021,9 +825,6 @@ fn recover_component_transaction_blocking(
         };
     }
 
-    if restart_recovery && ancestor_plan.canonical_records != 0 {
-        return BlockingDisposition::RecoveryRequired(None);
-    }
     let rows_rolled_back = rollback_rows(published).is_ok()
         && matches!(plan_all_rows(published, true), Ok(plan) if plan.all_pristine);
     if !row_plan.rollback_reachable
@@ -1260,11 +1061,8 @@ fn retain_runtime_ancestor_bucket(
     shard_index: usize,
     bucket: &ManagedDir,
 ) -> Result<(), ComponentTransactionError> {
-    let authority = published
+    let retained = published
         .runtime_ancestors
-        .as_mut()
-        .ok_or(ComponentTransactionError)?;
-    let retained = authority
         .buckets
         .get_mut(shard_index)
         .ok_or(ComponentTransactionError)?;
@@ -1279,11 +1077,8 @@ fn retain_runtime_ancestor_entry(
     ordinal: usize,
     directory: &ManagedDir,
 ) -> Result<(), ComponentTransactionError> {
-    let authority = published
+    let retained = published
         .runtime_ancestors
-        .as_mut()
-        .ok_or(ComponentTransactionError)?;
-    let retained = authority
         .entries
         .get_mut(ordinal)
         .ok_or(ComponentTransactionError)?;
@@ -1297,13 +1092,10 @@ fn retain_runtime_ancestor_entry(
 }
 
 fn validate_runtime_ancestor_bucket(
-    authority: Option<&ComponentRuntimeAncestorAuthority>,
+    authority: &ComponentRuntimeAncestorAuthority,
     shard_index: usize,
     bucket: &ManagedDir,
 ) -> Result<(), ComponentTransactionError> {
-    let Some(authority) = authority else {
-        return Ok(());
-    };
     let expected = authority
         .buckets
         .get(shard_index)
@@ -1317,13 +1109,10 @@ fn validate_runtime_ancestor_bucket(
 }
 
 fn validate_runtime_ancestor_entry(
-    authority: Option<&ComponentRuntimeAncestorAuthority>,
+    authority: &ComponentRuntimeAncestorAuthority,
     ordinal: usize,
     directory: &ManagedDir,
 ) -> Result<(), ComponentTransactionError> {
-    let Some(authority) = authority else {
-        return Ok(());
-    };
     let expected = authority
         .entries
         .get(ordinal)
@@ -1882,11 +1671,7 @@ fn rollback_ancestors(
             .ancestor_staging
             .open_child(&bucket_name)
             .map_err(tx)?;
-        validate_runtime_ancestor_bucket(
-            published.runtime_ancestors.as_ref(),
-            shard_index,
-            &bucket,
-        )?;
+        validate_runtime_ancestor_bucket(&published.runtime_ancestors, shard_index, &bucket)?;
         for record in shard.records().iter().rev() {
             let row_in_shard = record.ordinal() % COMPONENT_ANCESTOR_RECORDS_PER_SHARD;
             let slot_name = component_slot_name(row_in_shard).map_err(tx)?;
@@ -1899,14 +1684,11 @@ fn rollback_ancestors(
                     return Err(ComponentTransactionError);
                 }
                 validate_runtime_ancestor_entry(
-                    published.runtime_ancestors.as_ref(),
+                    &published.runtime_ancestors,
                     record.ordinal(),
                     &slot,
                 )?;
                 continue;
-            }
-            if published.runtime_ancestors.is_none() {
-                return Err(ComponentTransactionError);
             }
             let (parent, name) = canonical_ancestor_parent(published, record.target())?;
             let canonical = parent.open_child(&name).map_err(tx)?;
@@ -1914,7 +1696,7 @@ fn rollback_ancestors(
                 return Err(ComponentTransactionError);
             }
             validate_runtime_ancestor_entry(
-                published.runtime_ancestors.as_ref(),
+                &published.runtime_ancestors,
                 record.ordinal(),
                 &canonical,
             )?;
@@ -1946,11 +1728,7 @@ fn prove_ancestors_committed(
             .ancestor_staging
             .open_child(&bucket_name)
             .map_err(tx)?;
-        validate_runtime_ancestor_bucket(
-            published.runtime_ancestors.as_ref(),
-            shard_index,
-            &bucket,
-        )?;
+        validate_runtime_ancestor_bucket(&published.runtime_ancestors, shard_index, &bucket)?;
         if !exact_entry_names(&bucket, COMPONENT_ANCESTOR_RECORDS_PER_SHARD + 1)
             .map_err(tx)?
             .is_empty()
@@ -1962,7 +1740,7 @@ fn prove_ancestors_committed(
             published.lane.component,
             shard.records(),
             ComponentTerminalOutcome::Committed,
-            published.runtime_ancestors.as_ref(),
+            &published.runtime_ancestors,
         )?;
     }
     if authority.total_records() != targets.len() {
@@ -1985,11 +1763,7 @@ fn prove_ancestors_rolled_back(
             .ancestor_staging
             .open_child(&bucket_name)
             .map_err(tx)?;
-        validate_runtime_ancestor_bucket(
-            published.runtime_ancestors.as_ref(),
-            shard_index,
-            &bucket,
-        )?;
+        validate_runtime_ancestor_bucket(&published.runtime_ancestors, shard_index, &bucket)?;
         let expected = shard
             .records()
             .iter()
@@ -2011,11 +1785,7 @@ fn prove_ancestors_rolled_back(
             if !slot.entries_bounded(1).map_err(tx)?.is_empty() {
                 return Err(ComponentTransactionError);
             }
-            validate_runtime_ancestor_entry(
-                published.runtime_ancestors.as_ref(),
-                record.ordinal(),
-                &slot,
-            )?;
+            validate_runtime_ancestor_entry(&published.runtime_ancestors, record.ordinal(), &slot)?;
         }
     }
     if authority.total_records() != targets.len() {
@@ -2094,11 +1864,7 @@ fn admit_ancestor_prefix(
             .ancestor_staging
             .open_child(&bucket_name)
             .map_err(tx)?;
-        validate_runtime_ancestor_bucket(
-            published.runtime_ancestors.as_ref(),
-            shard_index,
-            &bucket,
-        )?;
+        validate_runtime_ancestor_bucket(&published.runtime_ancestors, shard_index, &bucket)?;
         let limit = COMPONENT_ANCESTOR_RECORDS_PER_SHARD + 1;
         let staged_names = exact_entry_names(&bucket, limit).map_err(tx)?;
         let mut expected_staged = 0;
@@ -2118,7 +1884,7 @@ fn admit_ancestor_prefix(
             match (canonical, staged) {
                 (Some(canonical), None) if !staged_suffix_started => {
                     validate_runtime_ancestor_entry(
-                        published.runtime_ancestors.as_ref(),
+                        &published.runtime_ancestors,
                         record.ordinal(),
                         &canonical,
                     )?;
@@ -2128,7 +1894,7 @@ fn admit_ancestor_prefix(
                 }
                 (None, Some(staged)) if exact_entry_names(&staged, 1).map_err(tx)?.is_empty() => {
                     validate_runtime_ancestor_entry(
-                        published.runtime_ancestors.as_ref(),
+                        &published.runtime_ancestors,
                         record.ordinal(),
                         &staged,
                     )?;
@@ -2204,12 +1970,9 @@ fn admit_ancestor_recovery(
         }
         cleanup_unjournaled_ancestor_bucket(published, authority, targets, durable_shards)?;
     }
-    if published.runtime_ancestors.is_none() && parked_bucket.is_some() {
-        return Err(ComponentTransactionError);
-    }
     if let Some(parked) = parked_bucket {
         validate_runtime_ancestor_bucket(
-            published.runtime_ancestors.as_ref(),
+            &published.runtime_ancestors,
             durable_shards,
             &parked.directory,
         )?;
@@ -2297,7 +2060,7 @@ fn cleanup_unjournaled_ancestor_bucket(
         .ancestor_staging
         .open_child(&bucket_name)
         .map_err(tx)?;
-    validate_runtime_ancestor_bucket(published.runtime_ancestors.as_ref(), shard_index, &bucket)?;
+    validate_runtime_ancestor_bucket(&published.runtime_ancestors, shard_index, &bucket)?;
     let mut names = exact_entry_names(&bucket, expected_slots + 2).map_err(tx)?;
     let parked_slot = admit_empty_recovery_park(
         &bucket,
@@ -2322,18 +2085,14 @@ fn cleanup_unjournaled_ancestor_bucket(
         if !exact_entry_names(&slot, 1).map_err(tx)?.is_empty() {
             return Err(ComponentTransactionError);
         }
-        validate_runtime_ancestor_entry(published.runtime_ancestors.as_ref(), ordinal, &slot)?;
+        validate_runtime_ancestor_entry(&published.runtime_ancestors, ordinal, &slot)?;
         slots.push(slot);
     }
     if let Some(parked) = parked_slot {
         let ordinal = first
             .checked_add(slot_prefix)
             .ok_or(ComponentTransactionError)?;
-        validate_runtime_ancestor_entry(
-            published.runtime_ancestors.as_ref(),
-            ordinal,
-            &parked.directory,
-        )?;
+        validate_runtime_ancestor_entry(&published.runtime_ancestors, ordinal, &parked.directory)?;
         finish_empty_recovery_park(&bucket, parked)?;
     }
     cleanup_unjournaled_bucket(
@@ -2801,7 +2560,7 @@ fn settle_component_transaction_rows(
             &authority.context.lease,
             &settlement,
             &guard,
-            authority.context.runtime_ancestors.as_ref(),
+            &authority.context.runtime_ancestors,
         )?;
         return Ok(());
     }
@@ -2889,7 +2648,7 @@ fn settle_component_transaction_rows(
         &authority.context.lease,
         &settlement,
         &settlement_guard,
-        authority.context.runtime_ancestors.as_ref(),
+        &authority.context.runtime_ancestors,
     )
 }
 
@@ -2985,72 +2744,6 @@ fn read_component_settlement(
     Ok(Some((settlement, guard)))
 }
 
-fn recover_restart_component_settlement(
-    lease: &ManagedRootPublicationLease,
-    component: ManagedComponentKind,
-) -> Result<Option<ComponentOutcomeRecord>, ComponentTransactionError> {
-    lease.revalidate().map_err(tx)?;
-    let publication = lease.publication_directory();
-    let lane_name = component_lane_name(component);
-    if !publication
-        .has_portably_exact_child_name(lane_name)
-        .map_err(tx)?
-    {
-        return Ok(None);
-    }
-    let marker_lane = publication.open_child(lane_name).map_err(tx)?;
-    if !marker_lane
-        .has_portably_exact_child_name(COMPONENT_SETTLEMENT_FILE)
-        .map_err(tx)?
-    {
-        return Ok(None);
-    }
-    drop(marker_lane);
-    let lane = open_component_settlement_lane(lease, component)?;
-    let (settlement, guard) = read_component_settlement(&lane)?.ok_or(ComponentTransactionError)?;
-    if settlement.intent.component != component {
-        return Err(ComponentTransactionError);
-    }
-    cleanup_component_settlement(&lane, lease, &settlement, &guard, None)?;
-    Ok(Some(settlement.outcome))
-}
-
-fn open_component_settlement_lane(
-    lease: &ManagedRootPublicationLease,
-    component: ManagedComponentKind,
-) -> Result<ComponentLane, ComponentTransactionError> {
-    lease.revalidate().map_err(tx)?;
-    let lane = lease
-        .publication_directory()
-        .open_child(component_lane_name(component))
-        .map_err(tx)?;
-    let table = lane.open_child(COMPONENT_TABLE_DIRECTORY).map_err(tx)?;
-    let staging = lane.open_child(COMPONENT_STAGING_DIRECTORY).map_err(tx)?;
-    let quarantine = lane
-        .open_child(COMPONENT_QUARANTINE_DIRECTORY)
-        .map_err(tx)?;
-    let ancestors = lane.open_child(COMPONENT_ANCESTORS_DIRECTORY).map_err(tx)?;
-    let ancestor_records = ancestors
-        .open_child(COMPONENT_ANCESTOR_RECORDS_DIRECTORY)
-        .map_err(tx)?;
-    let ancestor_staging = ancestors
-        .open_child(COMPONENT_ANCESTOR_STAGING_DIRECTORY)
-        .map_err(tx)?;
-    let opened = ComponentLane {
-        component,
-        lane,
-        table,
-        staging,
-        quarantine,
-        ancestors,
-        ancestor_records,
-        ancestor_staging,
-    };
-    require_exact_ancestor_scaffold(&opened)?;
-    lease.revalidate().map_err(tx)?;
-    Ok(opened)
-}
-
 fn component_settled_outcome(
     lease: ManagedRootPublicationLease,
     outcome: ComponentOutcomeRecord,
@@ -3058,7 +2751,6 @@ fn component_settled_outcome(
     match outcome.terminal {
         ComponentTerminalOutcome::Committed => ComponentSettledOutcome::Committed(lease),
         ComponentTerminalOutcome::RolledBack => ComponentSettledOutcome::RolledBack {
-            lease,
             #[cfg(test)]
             effect: outcome.effect,
         },
@@ -3070,7 +2762,7 @@ fn cleanup_component_settlement(
     lease: &ManagedRootPublicationLease,
     settlement: &ComponentSettlementRecord,
     settlement_guard: &ManagedFileGuard,
-    runtime_ancestors: Option<&ComponentRuntimeAncestorAuthority>,
+    runtime_ancestors: &ComponentRuntimeAncestorAuthority,
 ) -> Result<(), ComponentTransactionError> {
     validate_settlement_marker_shape(lane, lease, settlement, settlement_guard)?;
 
@@ -3264,7 +2956,7 @@ fn admit_settlement_ancestors(
     lane: &ComponentLane,
     lease: &ManagedRootPublicationLease,
     settlement: &ComponentSettlementRecord,
-    runtime_ancestors: Option<&ComponentRuntimeAncestorAuthority>,
+    runtime_ancestors: &ComponentRuntimeAncestorAuthority,
 ) -> Result<SettlementAncestorPlan, ComponentTransactionError> {
     let record_names =
         exact_entry_names(&lane.ancestor_records, MAX_COMPONENT_ANCESTOR_SHARDS + 1).map_err(tx)?;
@@ -3289,7 +2981,6 @@ fn admit_settlement_ancestors(
     if bucket_count > record_count
         || bucket_count.saturating_add(1) < record_count
         || parked_bucket.is_some() && bucket_count.saturating_add(1) != record_count
-        || runtime_ancestors.is_none() && parked_bucket.is_some()
     {
         return Err(ComponentTransactionError);
     }
@@ -3376,9 +3067,6 @@ fn admit_settlement_ancestors(
                 {
                     return Err(ComponentTransactionError);
                 }
-                if runtime_ancestors.is_none() {
-                    return Err(ComponentTransactionError);
-                }
                 validate_runtime_ancestor_entry(
                     runtime_ancestors,
                     record.ordinal(),
@@ -3445,7 +3133,7 @@ fn cleanup_one_settlement_ancestor_shard(
     lease: &ManagedRootPublicationLease,
     settlement: &ComponentSettlementRecord,
     created_ancestors: &[ComponentCreatedAncestor],
-    runtime_ancestors: Option<&ComponentRuntimeAncestorAuthority>,
+    runtime_ancestors: &ComponentRuntimeAncestorAuthority,
     shard_index: usize,
 ) -> Result<(), ComponentTransactionError> {
     let authority =
@@ -3496,7 +3184,6 @@ fn cleanup_one_settlement_ancestor_shard(
     if bucket_count > shard_index + 1
         || bucket_count < shard_index
         || parked_bucket.is_some() && bucket_count != shard_index
-        || runtime_ancestors.is_none() && parked_bucket.is_some()
     {
         return Err(ComponentTransactionError);
     }
@@ -3529,9 +3216,6 @@ fn cleanup_one_settlement_ancestor_shard(
                 .map_err(tx)?
                 .is_empty()
             {
-                return Err(ComponentTransactionError);
-            }
-            if runtime_ancestors.is_none() {
                 return Err(ComponentTransactionError);
             }
             validate_runtime_ancestor_entry(
@@ -3620,7 +3304,7 @@ fn validate_terminal_ancestors(
     component: ManagedComponentKind,
     records: &[ComponentAncestorJournalRecord],
     terminal: ComponentTerminalOutcome,
-    runtime_ancestors: Option<&ComponentRuntimeAncestorAuthority>,
+    runtime_ancestors: &ComponentRuntimeAncestorAuthority,
 ) -> Result<(), ComponentTransactionError> {
     observe_ancestors(lease, component, |ancestors| {
         for record in records {
@@ -4091,7 +3775,7 @@ fn finish_disposition(
 fn finish_recovery_disposition(
     shared: &Mutex<Option<ComponentRecoveryAuthority>>,
     disposition: BlockingDisposition,
-) -> RecoveryOwnerResult {
+) -> ComponentRecoveryRetryResult {
     let authority = shared
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -4099,26 +3783,15 @@ fn finish_recovery_disposition(
         .expect("component recovery owner must retain its authority");
     match (disposition, authority) {
         (
-            BlockingDisposition::NoTransaction,
-            ComponentRecoveryAuthority::Restart { lease, component },
-        ) => RecoveryOwnerResult::NoTransaction(lease, component),
-        (
-            BlockingDisposition::Settled(outcome),
-            ComponentRecoveryAuthority::Restart { lease, .. },
-        ) => RecoveryOwnerResult::Settled(component_settled_outcome(lease, outcome)),
-        (
             BlockingDisposition::RetryIntent,
             ComponentRecoveryAuthority::IntentPromotionAttempted(
                 ComponentIntentPublishFailure::PromotionAttempted { candidate, .. },
             ),
-        ) => RecoveryOwnerResult::RetryIntent(candidate),
-        (BlockingDisposition::RetryIntent, ComponentRecoveryAuthority::Preintent(candidate)) => {
-            RecoveryOwnerResult::RetryIntent(candidate)
-        }
+        ) => ComponentRecoveryRetryResult::RetryIntent(candidate),
         (
             BlockingDisposition::Committed(outcome_guard),
             ComponentRecoveryAuthority::Published { context, .. },
-        ) => RecoveryOwnerResult::Transaction(ComponentExecutionResult::Committed(
+        ) => ComponentRecoveryRetryResult::Transaction(ComponentExecutionResult::Committed(
             ComponentTransactionReceipt {
                 context,
                 outcome_guard,
@@ -4128,7 +3801,7 @@ fn finish_recovery_disposition(
         (
             BlockingDisposition::RolledBack(outcome_guard),
             ComponentRecoveryAuthority::Published { context, .. },
-        ) => RecoveryOwnerResult::Transaction(ComponentExecutionResult::RolledBack(
+        ) => ComponentRecoveryRetryResult::Transaction(ComponentExecutionResult::RolledBack(
             ComponentTransactionReceipt {
                 context,
                 outcome_guard,
@@ -4146,13 +3819,13 @@ fn finish_recovery_disposition(
                 },
                 authority => authority,
             };
-            RecoveryOwnerResult::Transaction(ComponentExecutionResult::RecoveryRequired(
+            ComponentRecoveryRetryResult::Transaction(ComponentExecutionResult::RecoveryRequired(
                 ComponentRecoveryRequired {
                     authority: Box::new(authority),
                 },
             ))
         }
-        (_, authority) => RecoveryOwnerResult::Transaction(
+        (_, authority) => ComponentRecoveryRetryResult::Transaction(
             ComponentExecutionResult::RecoveryRequired(ComponentRecoveryRequired {
                 authority: Box::new(authority),
             }),

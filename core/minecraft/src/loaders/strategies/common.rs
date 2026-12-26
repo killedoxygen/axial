@@ -2708,7 +2708,7 @@ mod tests {
                 && entry.path().as_str()
                     == format!("objects/{}/{}", &asset_object_sha1[..2], asset_object_sha1)
         }));
-        assert_settled_loader_assets_lane(&root);
+        assert_loader_component_lane_absent(&root, "assets");
 
         assert_eq!(asset_index_server.request_count(), 1);
         assert_eq!(asset_object_server.request_count(), 1);
@@ -4892,49 +4892,11 @@ esac
             .expect("write base jar");
     }
 
-    fn assert_settled_loader_assets_lane(root: &Path) {
-        assert_settled_loader_component_lane(root, "assets", "Assets");
-    }
-
     fn assert_loader_component_lane_absent(root: &Path, lane_name: &str) {
         assert!(
             !root.join(".axial-publication").join(lane_name).exists(),
             "{lane_name} no-effect projection must not create a publication lane"
         );
-    }
-
-    fn assert_settled_loader_component_lane(root: &Path, lane_name: &str, label: &str) {
-        let lane = root.join(".axial-publication").join(lane_name);
-        let mut entries = fs::read_dir(&lane)
-            .unwrap_or_else(|_| panic!("settled loader {label} lane"))
-            .map(|entry| {
-                entry
-                    .unwrap_or_else(|_| panic!("loader {label} lane entry"))
-                    .file_name()
-                    .to_string_lossy()
-                    .into_owned()
-            })
-            .collect::<Vec<_>>();
-        entries.sort();
-        assert_eq!(entries, ["ancestors", "quarantine", "staging", "table"]);
-        for child in ["quarantine", "staging", "table"] {
-            assert!(
-                fs::read_dir(lane.join(child))
-                    .unwrap_or_else(|_| panic!("settled loader {label} child"))
-                    .next()
-                    .is_none(),
-                "settled loader {label} {child} must be empty"
-            );
-        }
-        for child in ["records", "staging"] {
-            assert!(
-                fs::read_dir(lane.join("ancestors").join(child))
-                    .unwrap_or_else(|_| panic!("settled loader {label} ancestor child"))
-                    .next()
-                    .is_none(),
-                "settled loader {label} ancestors/{child} must be empty"
-            );
-        }
     }
 
     fn add_test_base_log_config(root: &Path, version_id: &str, log_id: &str, bytes: &[u8]) {

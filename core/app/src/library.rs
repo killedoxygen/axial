@@ -234,6 +234,7 @@ impl LibraryLifecycle {
             root.join("runtime"),
             root.join("compiled"),
             root.join("cache/natives"),
+            root.join(".axial-publication"),
         ];
         for instance in subfolders(&root.join("instances")) {
             parents.push(instance.join("saves"));
