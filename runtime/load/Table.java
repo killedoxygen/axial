@@ -64,8 +64,9 @@ public final class Table {
 
     /** The final definition of a class, or null for the loader's own path. */
     public static byte[] get(String name) {
-        // One that came before the decision needs its helpers whatever that is.
-        return (state == SERVING ? !Configs.late(name) : opening.contains(source(name)) || state != CLOSED && open(name)) ? find(name, false) : null;
+        // Only a class from here asks for a helper, and it can have come before the decision.
+        boolean helper = !source(name).equals(name);
+        return helper || (state == SERVING ? !Configs.late(name) : state != CLOSED && (opening.contains(name) || open(name))) ? find(name, false) : null;
     }
 
     /** A class that no transformer sees. It needs no decision. */
