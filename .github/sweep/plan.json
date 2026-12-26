@@ -1,17 +1,27 @@
 {
- "parallel": 2,
- "both": [],
- "change": {},
- "words": "#alive (mekanism|com\\.refinedmods|appeng|vazkii|fuzs|io\\.github\\.foundationgames|slimeknights)\\S*(Baked|Model|Tex|Book|Override)",
- "from": "51977526614",
- "only": "third",
+ "parallel": 4,
+ "only": "",
  "sets": [
-  "forge-1.20.1-b4",
-  "neoforge-1.21.1-b4"
+  "forge-1.20.1-b5",
+  "forge-1.16.5-1",
+  "forge-1.20.1-2"
  ],
- "half": [
-  "forge-1.20.1-b4",
-  "neoforge-1.21.1-b4"
- ],
- "turn": 60
+ "turn": 55,
+ "from": "51969198753",
+ "both": [],
+ "change": {
+  "forge-1.20.1-b5": {
+   "setting": "sodium"
+  },
+  "forge-1.16.5-1": {
+   "setting": "modernfix"
+  },
+  "forge-1.20.1-2": {
+   "setting": "sodium"
+  }
+ },
+ "plays": {
+  "quilt-1.19.2-2": 3,
+  "neoforge-1.21.1-c3": 3
+ }
 }
