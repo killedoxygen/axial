@@ -57,7 +57,7 @@ def members(path):
         found={}
         for c,*its in(l.rstrip('\n').split('\t') for l in f):
             # Several classes without a name of their own can get the same one here, so their members go together.
-            found.setdefault(same(c),set()).update(re.sub(r'\$\w{3}\d{3}\$','$#$',re.sub(r'\bmd[0-9a-f]{6,}\$(.*)\$[0-9a-f]+/',r'\1/',re.sub(r'mixinextras\$bridge\$\S*?\$','',m))) for m in its)
+            found.setdefault(same(c),set()).update(re.sub(r'\$\w{3}\d{3}\$','$#$',re.sub(r'\bmd[0-9a-f]{6,}\$(.*)\$[0-9a-f]+/',r'\1/',re.sub(r'_\$md\$[0-9a-f]{6}\$[0-9a-f]+/','/',re.sub(r'mixinextras\$bridge\$\S*?\$','',m)))) for m in its)
         return found
 def without(a,b,other):
     """(class, member) that both plain starts have and the other one lacks, for classes that it has loaded."""
