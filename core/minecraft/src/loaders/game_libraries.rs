@@ -1,5 +1,5 @@
 //! Forge for Minecraft 1.3 to 1.5 downloads some libraries at its first start, from servers
-//! that are gone. Axial installs them, and Play puts them where Forge looks first.
+//! that are gone or slow. Axial installs them, and Play puts them where Forge looks first.
 
 use super::forge_installer::{Jar, invalid};
 use super::types::LoaderError;
@@ -84,6 +84,30 @@ const NAMES_1_5_1: Requirement = Requirement {
     url: "https://web.archive.org/web/20200830040255if_/http://files.minecraftforge.net/fmllibs/deobfuscation_data_1.5.1.zip",
 };
 
+const NAMES_1_5_2: Requirement = Requirement {
+    name: "deobfuscation_data_1.5.2.zip",
+    sha1: "446e55cd986582c70fcf12cb27bc00114c5adfd9",
+    size: 201_404,
+    url: "https://web.archive.org/web/20200830040255if_/http://files.minecraftforge.net/fmllibs/deobfuscation_data_1.5.2.zip",
+};
+
+impl Requirement {
+    fn wanted(&self) -> Wanted {
+        Wanted {
+            path: format!("{FOLDER}{}-{}", self.sha1, self.name),
+            url: self.url.to_owned(),
+            sha1: Some(self.sha1.to_owned()),
+            size: Some(self.size),
+            ..Wanted::default()
+        }
+    }
+}
+
+/// The installer for 1.5.2 brings every library except for the names.
+pub(super) fn not_in_installer(minecraft_version: &str) -> Option<Wanted> {
+    (minecraft_version == "1.5.2").then(|| NAMES_1_5_2.wanted())
+}
+
 /// What a class of Forge asks for. The class of 1.5 completes one name with the version.
 fn declared(sha256: &str, minecraft_version: &str) -> Option<&'static [Requirement]> {
     match (sha256, minecraft_version) {
@@ -123,14 +147,7 @@ pub(super) fn wanted(minecraft_version: &str, archive: &[u8]) -> Result<Vec<Want
     let class = hex::encode(Sha256::digest(class));
     let libraries = declared(&class, minecraft_version);
     let libraries = libraries.ok_or_else(|| invalid("this Forge needs unknown libraries"))?;
-    let libraries = libraries.iter().map(|library| Wanted {
-        path: format!("{FOLDER}{}-{}", library.sha1, library.name),
-        url: library.url.to_owned(),
-        sha1: Some(library.sha1.to_owned()),
-        size: Some(library.size),
-        ..Wanted::default()
-    });
-    Ok(libraries.collect())
+    Ok(libraries.iter().map(Requirement::wanted).collect())
 }
 
 /// The name that Forge has for this file of the library, if it asks for it.

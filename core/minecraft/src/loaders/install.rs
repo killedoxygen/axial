@@ -138,6 +138,9 @@ impl Downloader {
         let mut files = self
             .libraries(libraries, &installer.embedded, progress)
             .await?;
+        if let Some(names) = game_libraries::not_in_installer(&build.minecraft_version) {
+            files.extend(self.bring(vec![names], "game_libraries", progress).await?);
+        }
         if !installer.tools.is_empty() {
             let java = self.runtimes.component_for(&game.java_version);
             let java = java
