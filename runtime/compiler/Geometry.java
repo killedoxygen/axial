@@ -157,7 +157,7 @@ final class Geometry {
             for (var node : p.method(from).instructions) {
                 Symbol next = node instanceof MethodInsnNode call ? Symbol.of(call) : null;
                 if (node instanceof InvokeDynamicInsnNode site) for (Object argument : site.bsmArgs) if (argument instanceof Handle target) next = new Symbol(target.getOwner(), target.getName(), target.getDesc());
-                if (next == null || !p.contains(next.owner())) continue;
+                if (next == null || !p.game(next.owner())) continue;
                 // The block and its state answer for each other. Both can have an answer of their own.
                 String at = next.owner();
                 if (node.getOpcode() == INVOKEVIRTUAL) for (String own : List.of(type, state)) if (p.assignable(at, own)) at = own;
