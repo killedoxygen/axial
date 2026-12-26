@@ -164,6 +164,8 @@ def play(iid,label,seconds=0):
         blocks=re.split(r'\n(?=")',(out/f'{label}.stacks.txt').read_text(encoding='utf8')); said='\n'.join(b for b in blocks if re.match(r'"(Render thread|main|Server thread)"',b) or 'waiting to lock' in b or 'deadlock' in b)[:60000]
     if ended!='came up':(out/f'{label}.log').write_text('\n'.join(l[:500] for l in text.splitlines()[-6000:] if not hide.search(l)),encoding='utf8')
     rows=[l.strip()[:260] for l in said.splitlines() if (l.startswith('\tat ') if ended=='hung' else re.search('Exception|Error|Caused by|Description|Mixin apply|requires|incompatible|Requested by',l)) and not hide.search(l)]
+    marks=re.findall(r'ORDERCHECK (.*)',text)
+    if marks:emit('order',label=label,marks=marks)
     if ended=='came up' and 'Preparing crash report' in text:emit('false_crash',label=label)
     emit('play',label=label,ended=ended,linked=how.get('result')!='original',selection=[how.get('result'),how.get('fallback_reason')],seen=seen,exit=s.get('exit_code'),again=again,**({} if ended=='came up' else dict(rows=rows[:12])))
     return dict(ended=ended,linked=how.get('result')!='original',text=said,rows=rows,up=seen.get('last',0))
@@ -187,6 +189,7 @@ def trial(files,linked,label,also_world=True):
     count+=1; iid=app.create(loader,version,auto_optimize=False,max_memory_mb=5120); app.install(iid,300); game=root/'instances'/iid; (game/'mods').mkdir(parents=True,exist_ok=True)
     try:
         for f in files:shutil.copyfile(jars/f,game/'mods'/f)
+        if os.environ.get('ONLY')=='order':shutil.copyfile(marker,game/'mods/ordercheck.jar')
         if number>12:(game/'options.txt').write_text('onboardAccessibility:false\npauseOnLostFocus:false\ntutorialStep:none\nrenderDistance:6\nsimulationDistance:5\nskipMultiplayerWarning:true\n')
         def ready():
             mark=len(app.lines); began=monotonic(); app.api('launch/prepare/'+iid,'POST'); done=settle(iid,mark)
@@ -259,6 +262,7 @@ try:
         for i in m['inner']:ids.setdefault(i,{m['file']})
     del got; emit('begin',set=name,files=len(every),freeMB=shutil.disk_usage(root).free>>20)
     app.open(); files=sorted(every)
+    if os.environ.get('ONLY')=='order':import order; marker=order.jar(loader,lab)
     # First of all the game itself, so that the preparation of this machine doesn't count for the set.
     for n in range(12):
         r=trial(files,False,f'plain{n}',False)
@@ -281,7 +285,7 @@ try:
         look.add(f'plain{n}')
         for label in('again','third') if os.environ.get('ONLY')=='third' else ('again',):result[label]=trial(files,False,label,False)['ended']
     if os.environ.get('ONLY')=='plain':result['plain_world']=trial(files,False,'plain',True)['ended']; raise SystemExit
-    r=trial(files,True,'linked',os.environ.get('ONLY')!='third'); lacks(); result.update(linked=r['ended'],was_linked=r['linked'],stage=r.get('stage','title')); found=[]
+    r=trial(files,True,'linked',os.environ.get('ONLY') not in('third','order')); lacks(); result.update(linked=r['ended'],was_linked=r['linked'],stage=r.get('stage','title')); found=[]
     if failed(r) and r.get('stage')=='world':
         p=trial(files,False,'plain-world'); result['plain_world']=p['ended']
         if p['ended']!='came up':r=dict(r,ended='came up')

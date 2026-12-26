@@ -1,0 +1,27 @@
+"""A mod that only writes down when the loader asks for shaders and sounds, sends messages between mods and ends the loading."""
+from pathlib import Path
+import os, subprocess as sp, zipfile
+KINDS={
+ 'forge':dict(p='net.minecraftforge',bus='net.minecraftforge.eventbus.api',client='net.minecraftforge.client.event',java='17',toml='mods.toml',
+  start='public OrderCheck(){IEventBus bus=net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext.get().getModEventBus();',add='bus.addListener(EventPriority.LOWEST,false,%s.class,e->say("%s"));',
+  api='public interface IEventBus{<T extends Event>void addListener(EventPriority p,boolean c,Class<T> t,java.util.function.Consumer<T> f);}'),
+ 'neoforge':dict(p='net.neoforged',bus='net.neoforged.bus.api',client='net.neoforged.neoforge.client.event',java='21',toml='neoforge.mods.toml',
+  start='public OrderCheck(IEventBus bus){',add='bus.addListener(%s.class,e->say("%s"));',
+  api='public interface IEventBus{<T extends Event>void addListener(Class<T> t,java.util.function.Consumer<T> f);}')}
+def jar(loader,lab):
+    k=KINDS[loader]; src=lab/'order-src'; out=lab/'order-out'; out.mkdir(parents=True); own=[]
+    def put(name,text):
+        pack,cls=name.rsplit('.',1); f=src/(name.replace('.','/')+'.java'); f.parent.mkdir(parents=True,exist_ok=True); f.write_text(f'package {pack};\n{text}'); return f
+    b=k['bus']; put(b+'.Event','public class Event{}'); put(b+'.IEventBus',k['api']); put(b+'.EventPriority','public enum EventPriority{HIGHEST,HIGH,NORMAL,LOW,LOWEST}')
+    put(k['p']+'.fml.common.Mod','import java.lang.annotation.*; @Retention(RetentionPolicy.RUNTIME) @Target(ElementType.TYPE) public @interface Mod{String value();}')
+    put('net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext','public class FMLJavaModLoadingContext{public static FMLJavaModLoadingContext get(){return null;} public '+b+'.IEventBus getModEventBus(){return null;}}')
+    marks=[(k['p']+'.fml.event.lifecycle.'+n,n) for n in('FMLClientSetupEvent','InterModEnqueueEvent','InterModProcessEvent','FMLLoadCompleteEvent')]+[(k['client']+'.RegisterShadersEvent','RegisterShadersEvent'),(k['client']+'.sound.SoundEngineLoadEvent','SoundEngineLoadEvent')]
+    for name,_ in marks:put(name,f'public class {name.rsplit(".",1)[1]} extends {b}.Event{{}}')
+    main=put('ordercheck.OrderCheck',f'import {b}.*;\n@{k["p"]}.fml.common.Mod("ordercheck") public class OrderCheck{{ {k["start"]}'+''.join(k['add']%(n,s) for n,s in marks)+'} static void say(String what){System.out.println("ORDERCHECK "+what+" "+java.lang.management.ManagementFactory.getRuntimeMXBean().getUptime()+" "+Thread.currentThread().getName());} }')
+    bin_=Path(os.environ['JAVA_HOME_21_X64'])/'bin'/('javac.exe' if os.name=='nt' else 'javac')
+    sp.run([bin_,'-nowarn','--release',k['java'],'-d',out,*src.rglob('*.java')],check=True)
+    to=lab/'ordercheck.jar'
+    with zipfile.ZipFile(to,'w') as z:
+        for f in (out/'ordercheck').glob('*.class'):z.write(f,'ordercheck/'+f.name)
+        z.writestr('META-INF/'+k['toml'],'modLoader="javafml"\nloaderVersion="[1,)"\nlicense="none"\n[[mods]]\nmodId="ordercheck"\nversion="1"\ndisplayName="Order check"\n'); z.writestr('pack.mcmeta','{"pack":{"pack_format":15,"description":"order"}}')
+    return to
