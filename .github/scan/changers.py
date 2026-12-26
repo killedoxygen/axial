@@ -1,4 +1,4 @@
-"""Only reads the files of widely used mods: which of them change classes while the game loads, and which of those write something down on the way. The sets with the most of them are tried first."""
+"""Only reads the files of widely used mods: which of them change classes while the game loads, and which of those write something down on the way. The sets with the most of them are tried first. Read again for the sets that came later."""
 from pathlib import Path
 from concurrent.futures import ProcessPoolExecutor
 import hashlib, io, json, struct, urllib.request, zipfile
