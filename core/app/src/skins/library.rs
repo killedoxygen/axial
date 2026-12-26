@@ -254,13 +254,16 @@ impl SavedSkinLibrary {
         let normalized = normalize_skin_png(bytes)?;
         let variant = options.variant.unwrap_or(normalized.variant_suggestion);
         let _guard = self.lock()?;
-        let record = self.store.save(
-            name,
-            variant,
-            PROFILE_SKIN_SOURCE,
-            cape_id,
-            &normalized.png_bytes,
-        )?;
+        // A skin that is already saved keeps the player's name for it.
+        let saved = self
+            .store
+            .get(&crate::media::texture_key(&normalized.png_bytes))?;
+        let (name, source) = saved.map_or((name, PROFILE_SKIN_SOURCE.to_owned()), |saved| {
+            (saved.record.name, saved.record.source)
+        });
+        let record = self
+            .store
+            .save(name, variant, &source, cape_id, &normalized.png_bytes)?;
         let snapshot = self
             .store
             .get(&record.texture_key)?

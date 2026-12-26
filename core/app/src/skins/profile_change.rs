@@ -1397,6 +1397,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_saved_skin_keeps_its_name_when_it_is_worn() {
+        let (_directory, service, capture, first, _) =
+            fixture("http://127.0.0.1:9", profile(Some(FIRST_URL), false)).await;
+        let before = service.library.get(&first).unwrap().unwrap().record;
+        let (account, revision) = (capture.account_id(), capture.selection_revision());
+        let saved = service
+            .save_profile(None, None, true, account, revision)
+            .await
+            .unwrap();
+        assert!(saved.applied_at.is_some());
+        assert_eq!((saved.name, saved.source), (before.name, before.source));
+        close(&service).await;
+    }
+
+    #[tokio::test]
     async fn current_profile_save_publishes_its_texture_and_account_marker() {
         let (_directory, service, capture, first, second) =
             fixture("http://127.0.0.1:9", profile(Some(FIRST_URL), false)).await;
