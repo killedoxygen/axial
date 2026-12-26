@@ -64,6 +64,7 @@ public final class Link {
         else if (!text.startsWith("file:")) return;
         Path real = source.toRealPath();
         for (Path root : bound) if (real.startsWith(root)) {
+            Brought.learn(real);
             Learned.contents(real.toFile());
             return;
         }

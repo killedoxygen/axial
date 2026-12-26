@@ -182,6 +182,7 @@ final class Learned {
     }
 
     static synchronized void write(DataOutputStream out) throws IOException {
+        Brought.settle(facts);
         facts.values().removeIf(answer -> answer.length == 0);
         out.writeInt(facts.entrySet().stream().mapToInt(fact -> fact.getKey().getBytes(StandardCharsets.UTF_8).length + fact.getValue().length + 8).sum());
         for (Map.Entry<String, byte[]> fact : facts.entrySet()) {

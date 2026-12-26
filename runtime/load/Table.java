@@ -93,7 +93,10 @@ public final class Table {
         try {
             if (!mine) Decisions.await();
             else if (linking()) Decisions.listen();
-            else if (!Configs.others()) {
+            else if (!Brought.same()) {
+                System.err.println("Axial: a mod replaced itself since this launch was linked");
+                state = CLOSED;
+            } else if (!Configs.others()) {
                 ByteBuffer known = Found.about(Learned.OPENING);
                 if (known != null) opening = new HashSet<>(Arrays.asList(StandardCharsets.UTF_8.decode(known).toString().split("\n")));
                 Decisions.repeat(part(1));
