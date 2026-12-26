@@ -228,6 +228,7 @@ def play(iid,label,seconds=0):
     if ended!='came up' and label.startswith('plain') and not seconds and commands.get(label):alone(label,game)
     marks=re.findall(r'ORDERCHECK (.*)',text)
     if (game/'longwait.txt').is_file():emit('wait',label=label,marks=(game/'longwait.txt').read_text().split('\n')); (game/'longwait.txt').unlink()
+    if (game/'longwait-stacks.txt').is_file():(game/'longwait-stacks.txt').replace(out/f'{label}.waits.txt')
     if os.environ.get('ONLY')=='order':
         emit('order',label=label,marks=marks,mods=[f.name for f in (game/'mods').iterdir()],own=(game/'ordercheck.txt').read_text().split('\n') if (game/'ordercheck.txt').is_file() else None)
         (game/'ordercheck.txt').unlink(missing_ok=True); f=game/'ordercheck-setup.txt'

@@ -61,10 +61,14 @@ def wait(loader,lab,phase,seconds=0):
     put(event,f'public class {event.rsplit(".",1)[1]} extends {b}.Event{{}}')
     add=k['add'].replace('say("%s")','hold()')%event
     put('longwait.LongWait',f'''import {b}.*;
-@{k["p"]}.fml.common.Mod("longwait") public class LongWait{{ {k["start"].replace("OrderCheck","LongWait")}{add}}} static void hold(){{say("begins");long from=System.nanoTime(),seen=from;String last="never";int only={seconds};
-   try{{while(only==0){{Thread.sleep(250);long now=System.nanoTime();
-    for(java.util.Map.Entry<Thread,StackTraceElement[]> t:Thread.getAllStackTraces().entrySet())for(StackTraceElement e:t.getValue())if(e.getClassName().endsWith(".ModelBakery")){{seen=now;last=java.lang.management.ManagementFactory.getRuntimeMXBean().getUptime()+" "+t.getKey().getName();for(int i=0;i<t.getValue().length&&i<14;i++)last+=" < "+t.getValue()[i].getClassName()+"."+t.getValue()[i].getMethodName();break;}}
-    if(now-from>20_000_000_000L&&now-seen>5_000_000_000L||now-from>120_000_000_000L)break;}}if(only>0)Thread.sleep(only*1000L);}}catch(InterruptedException e){{}}say("ends, models last made at "+last);}}
+@{k["p"]}.fml.common.Mod("longwait") public class LongWait{{ {k["start"].replace("OrderCheck","LongWait")}{add}}} static void hold(){{say("begins");long from=System.nanoTime(),seen=from;String last="never";int only={seconds};boolean two=false;long parked=0;int dumps=0;
+   try{{while(only==0){{Thread.sleep(250);long now=System.nanoTime();int setups=0;boolean waits=false;
+    for(java.util.Map.Entry<Thread,StackTraceElement[]> t:Thread.getAllStackTraces().entrySet()){{if(t.getKey().getClass().getName().endsWith("Setup$Worker"))setups++;for(StackTraceElement e:t.getValue())if(e.getClassName().endsWith(".ModelBakery")){{if(t.getKey().getState()!=Thread.State.RUNNABLE)waits=true;seen=now;last=java.lang.management.ManagementFactory.getRuntimeMXBean().getUptime()+" "+t.getKey().getName();for(int i=0;i<t.getValue().length&&i<14;i++)last+=" < "+t.getValue()[i].getClassName()+"."+t.getValue()[i].getMethodName();break;}}}}
+    // A second thread of the setup, and where all stand when a model step waits long.
+    if(setups>1&&!two){{two=true;say("second setup thread");}}
+    if(!waits)parked=0;else if(parked==0)parked=now;
+    if(parked>0&&dumps<2&&now-parked>(25+10L*dumps)*1_000_000_000L){{dumps++;say("models stand still");try(java.io.FileWriter w=new java.io.FileWriter("longwait-stacks.txt",true)){{w.write("== "+java.lang.management.ManagementFactory.getRuntimeMXBean().getUptime()+"\\n");for(java.util.Map.Entry<Thread,StackTraceElement[]> t:Thread.getAllStackTraces().entrySet()){{w.write(t.getKey().getName()+" ["+t.getKey().getClass().getName()+"] "+t.getKey().getState()+"\\n");for(StackTraceElement e:t.getValue())w.write("    "+e+"\\n");}}}}catch(java.io.IOException e){{}}}}
+    if(now-from>45_000_000_000L&&now-seen>5_000_000_000L||now-from>120_000_000_000L)break;}}if(only>0)Thread.sleep(only*1000L);}}catch(InterruptedException e){{}}say("ends, models last made at "+last);}}
    static void say(String what){{String s="LONGWAIT "+what+" "+java.lang.management.ManagementFactory.getRuntimeMXBean().getUptime()+" "+Thread.currentThread().getName();System.out.println(s);try(java.io.FileWriter w=new java.io.FileWriter("longwait.txt",true)){{w.write(s+"\\n");}}catch(java.io.IOException e){{}}}} }}''')
     bin_=Path(os.environ['JAVA_HOME_21_X64'])/'bin'/('javac.exe' if os.name=='nt' else 'javac')
     sp.run([bin_,'-nowarn','--release',k['java'],'-d',out,*src.rglob('*.java')],check=True)
