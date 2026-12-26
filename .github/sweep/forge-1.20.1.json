@@ -19516,23 +19516,6 @@
     ]
    },
    {
-    "file": "continuity-3.0.0+1.20.1.forge.jar",
-    "version": "3.0.0+1.20.1.forge",
-    "sha1": "816c1bb15c3686f67143dabced87bd4811cc43d2",
-    "url": "https://cdn.modrinth.com/data/1IjD5062/versions/9KbAcWSO/continuity-3.0.0%2B1.20.1.forge.jar",
-    "slug": "continuity",
-    "asked": true,
-    "ids": [
-     "continuity"
-    ],
-    "inner": [],
-    "family": [
-     "Connector-1.0.0-beta.49+1.20.1.jar",
-     "continuity-3.0.0+1.20.1.forge.jar",
-     "fabric-api-0.92.6+1.11.15+1.20.1.jar"
-    ]
-   },
-   {
     "file": "geckolib-forge-1.20.1-4.8.6.jar",
     "version": "4.8.6",
     "sha1": "ca68c29d37e658d25e4281194b2b94d980268d89",
@@ -20237,21 +20220,6 @@
     "family": [
      "BetterPingDisplay-Fabric-1.20.1-1.1.1.jar"
     ]
-   },
-   {
-    "file": "inventive-inventory-1.3.5.jar",
-    "version": "1.3.5",
-    "sha1": "4d4c2095e9b2e721ec40d4efd69c4b957b72c423",
-    "url": "https://cdn.modrinth.com/data/bUHfVbsa/versions/ruFzSbYS/inventive-inventory-1.3.5.jar",
-    "slug": "inventive-inventory",
-    "asked": true,
-    "ids": [
-     "inventive-inventory"
-    ],
-    "inner": [],
-    "family": [
-     "inventive-inventory-1.3.5.jar"
-    ]
    }
   ]
  },
@@ -20484,21 +20452,6 @@
     "inner": [],
     "family": [
      "BetterPingDisplay-Fabric-1.20.1-1.1.1.jar"
-    ]
-   },
-   {
-    "file": "inventive-inventory-1.3.5.jar",
-    "version": "1.3.5",
-    "sha1": "4d4c2095e9b2e721ec40d4efd69c4b957b72c423",
-    "url": "https://cdn.modrinth.com/data/bUHfVbsa/versions/ruFzSbYS/inventive-inventory-1.3.5.jar",
-    "slug": "inventive-inventory",
-    "asked": true,
-    "ids": [
-     "inventive-inventory"
-    ],
-    "inner": [],
-    "family": [
-     "inventive-inventory-1.3.5.jar"
     ]
    },
    {

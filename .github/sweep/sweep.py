@@ -37,7 +37,7 @@ def index(file,data,deep=0):
         elif n.endswith('.jar') and deep<2:
             try:index(file,z.read(n),deep+1)
             except zipfile.BadZipFile:pass
-LIBRARIES=('fabric-api','fabric-language-kotlin','mixinextras','architectury','cloth-config','kotlinforforge','yet_another_config')
+LIBRARIES=('connector-1','fabric-api','fabric-language-kotlin','mixinextras','architectury','cloth-config','kotlinforforge','yet_another_config')
 def library(f):return any(l in f.lower() for l in LIBRARIES)
 def owner(cls):
     pack=cls
