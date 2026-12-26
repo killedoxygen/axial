@@ -494,7 +494,7 @@ try:
     # First of all the game itself, so that the preparation of this machine doesn't count for the set.
     for n in range(12):
         look.add(f'plain{n}'); r=trial(files,False,f'plain{n}',False)
-        if r['ended']=='came up':limit[0]=max(100,3*r['up']); break
+        if r['ended']=='came up':limit[0]=max(100,3*r['up'])+(130 if os.environ.get('ONLY','').startswith('wait-') else 0); break
         # Java itself broke in a library of the game. That says nothing about a mod, so the same start again.
         if 'Problematic frame' in r['text'] and n<4:emit('java_broke',rows=[l for l in r['text'].splitlines() if l.startswith('# C ') or l.startswith('j ')][:4]); continue
         away=refused(r['text'],files)
