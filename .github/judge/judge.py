@@ -5,9 +5,12 @@ from pathlib import Path
 here=Path(__file__).resolve().parent; plan=json.loads((here/'plan.json').read_text()); out=Path('results'); out.mkdir(); work=Path('work'); work.mkdir()
 def get(url):return urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'Launcher-compatibility-check/1.0'}),timeout=120).read()
 libs=[]
-for n in('asm','asm-tree','asm-analysis'):
+for n in('asm','asm-tree','asm-analysis','asm-commons','asm-util'):
     f=work/f'{n}.jar'; f.write_bytes(get(f'https://repo1.maven.org/maven2/org/ow2/asm/{n}/9.9.1/{n}-9.9.1.jar')); libs.append(str(f))
-path=':'.join(libs); sp.run(['javac','-nowarn','-cp',path,'-d','work/classes',str(here/'Judge.java'),'axial/runtime/compiler/Hooks.java'],check=True)
+source=work/'source/axial'; source.mkdir(parents=True)
+for f in Path('axial/runtime').rglob('*.java'):
+    if f.read_text().split('package ',1)[-1].startswith('axial;') and '/test/' not in f.as_posix():(source/f.name).write_bytes(f.read_bytes())
+path=':'.join(libs); sp.run(['javac','-nowarn','-cp',path,'-d','work/classes','-sourcepath','work/source',str(here/'Judge.java')],check=True)
 for version,mods in plan['mods'].items():
     d=work/version; d.mkdir()
     def one(m):
