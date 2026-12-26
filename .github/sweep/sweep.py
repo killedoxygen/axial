@@ -398,6 +398,17 @@ def stay(off,new):
             except Exception as e:emit('stayed',tag=tag,ok=ok,error=repr(e)[:300])
     return dict(ended='came up' if ended and all(ended) else 'no world',linked=True,text='',rows=[])
 
+def counted(off,new):
+    """The same two instances in turn, to the title only. For what happens by chance: how often in ordinary starts, and how often in prepared ones?"""
+    ended=[]
+    for n in range(plan.get('starts',8)):
+        for kind,iid in(('off',off),('new',new))[::1 if n%2 else -1]:
+            if left()<500:break
+            label=f'{kind}{n}'; look.add(label); r=play(iid,label); found={}
+            if label in held:
+                found={f'{k} {t}':n for k,row in states.read(held[label]).items() for t,n in row.items() if re.search(plan['words'],k+' '+t)}; held.pop(label).unlink(missing_ok=True)
+            ended.append(r['ended']=='came up'); emit('counted',kind=kind,label=label,ended=r['ended'],linked=r['linked'],up=r['up'],found=found)
+    return dict(ended='came up' if ended and all(ended) else 'not all came up',linked=True,text='',rows=[])
 def new_world():
     """The server of the same version makes the save. Its land goes away again, so that the game with the mods makes it."""
     get=lambda u:urllib.request.urlopen(u,timeout=120).read(); row=next(v for v in json.loads(get('https://piston-meta.mojang.com/mc/game/version_manifest_v2.json'))['versions'] if v['id']==version)
@@ -484,11 +495,12 @@ try:
     result.update(plain='came up',repairs=n,used=len(files),taken_out=sorted(set(every)-set(files)))
     if os.environ.get('ONLY')=='caches':result['again']=trial(files,False,'again',False)['ended']; caches(); raise SystemExit
     # Some sets open no world by themselves, so only their start counts.
-    if name not in told['noworld']:
+    if name not in told['noworld'] and os.environ.get('ONLY')!='count':
         world.append(ThreadPoolExecutor(1).submit(new_world))
         if not world[0].result():emit('no_world')
     # Two starts without the optimization show what differs by itself.
     if os.environ.get('ONLY')=='data':result['stayed']=trial(files,False,'off',True,lambda off:trial(files,True,'new',True,lambda new:stay(off,new)))['ended']; raise SystemExit
+    if os.environ.get('ONLY')=='count':result['counted']=trial(files,False,'off',True,lambda off:trial(files,True,'new',True,lambda new:counted(off,new)))['ended']; raise SystemExit
     if os.environ.get('ONLY')!='plain':
         look.add(f'plain{n}')
         for label in('again','third') if os.environ.get('ONLY','').startswith(('third','wait-')) else ('again',):result[label]=trial(files,False,label,False)['ended']
