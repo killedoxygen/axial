@@ -749,7 +749,7 @@ Every loader gets compiled game code. The compiler [changes the classes](../runt
 - **Late configs.** MixinBooter and UniMixins let mods add Mixin configs after the game started. [Configs](../runtime/load/Configs.java) sends their targets down the loader's own path.
 - **Generated classes.** Mixin and MixinExtras number their classes anew at each start. The table keeps its own copies under other names. A class with an added reference that nobody can resolve keeps the loader's path.
 - **Signed classes** get no generated neighbours, because those would have no signers. ModLauncher before it used modules checks the bytes of the archive. Later ones check the bytes that they define, so a class that a transformer or a remapper changed counts as unsigned there. The table also keeps the manifests and who signed which linked class. [Signatures](../runtime/load/Signatures.java) reads an archive again only when somebody asks for more.
-- **Failures.** A launch that fails to link twice is left alone until its inputs change. If only its image fails, it keeps the table. A linked game that never starts, crashes within five minutes or crashes on a missing class is not linked again.
+- **Failures.** A launch that fails to link twice is left alone until its inputs change. If only its image fails, it keeps the table. A linked game that never starts, crashes within five minutes or crashes on a missing class is not linked again. If a prepared game crashes before its title, the same Play starts it once more with the original command. That needs a crash report or an error in the output, so a game that somebody ends stays ended.
 
 #### Test starts
 

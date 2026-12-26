@@ -7,9 +7,9 @@
 
 use super::{
     logs::LogStream,
-    outcome::{FailureClass, SessionExitFacts, SessionExitReason, SessionOutcome},
+    outcome::{FailureClass, LaunchEvidence, SessionExitFacts, SessionExitReason, SessionOutcome},
     output::Output,
-    prepare::PreparedSession,
+    prepare::{Again, PreparedSession},
     session::{STARTUP_OBSERVATION_TIMEOUT, SessionEntry, SessionPhase, SettledProcess, now_ms},
     tool::blocking,
 };
@@ -47,37 +47,88 @@ impl Drop for SettlementSentinel {
     }
 }
 
+/// A start with prepared code that crashes before the title is followed by an ordinary one,
+/// once in each Play.
 pub(super) async fn run(
-    prepared: Arc<PreparedSession>,
+    mut prepared: Arc<PreparedSession>,
+    mut again: Option<Again>,
     entry: Arc<SessionEntry>,
     cancellation: CancellationToken,
 ) {
     let _sentinel = SettlementSentinel(Arc::clone(&entry));
-    let started = match start(&prepared, &entry, &cancellation).await {
-        Ok(started) => started,
-        Err(NotStarted { stopped }) => {
-            return finish_without_process(&entry, stopped, prepared.natives()).await;
+    loop {
+        let started = match start(&prepared, &entry, &cancellation).await {
+            Ok(started) => started,
+            Err(NotStarted { stopped }) => {
+                return finish_without_process(&entry, stopped, prepared.natives()).await;
+            }
+        };
+        let Started {
+            process,
+            output,
+            delivered,
+            linked,
+        } = started;
+        let runtime = match (delivered, linked) {
+            (false, false) => "original",
+            (true, false) => "composed",
+            (false, true) => "original_prelinked",
+            (true, true) => "composed_prelinked",
+        };
+        entry.process_started(&process, runtime).await;
+        let activity = &prepared.memory().activity;
+        activity.set_running(true);
+        let ended = supervise(process, output, &entry, prepared.natives(), &cancellation).await;
+        activity.set_running(false);
+        let Some(end) = ended else {
+            return;
+        };
+        let refused = refuse(&prepared, entry.storage(), delivered, linked, end.blame);
+        if refused.await.is_err() {
+            tracing::warn!("A failed launch could not be recorded");
         }
-    };
-    let runtime = match (started.delivered, started.linked) {
-        (false, false) => "original",
-        (true, false) => "composed",
-        (false, true) => "original_prelinked",
-        (true, true) => "composed_prelinked",
-    };
-    entry.process_started(&started.process, runtime).await;
-    prepared.mark_running();
-    let Started {
-        process,
-        output,
-        delivered,
-        linked,
-    } = started;
-    let blame = supervise(process, output, &entry, prepared.natives(), &cancellation).await;
-    let refused = refuse(prepared, entry.storage(), delivered, linked, blame);
-    if refused.await.is_err() {
-        tracing::warn!("A failed launch could not be recorded");
+        let again = again
+            .take()
+            .filter(|_| end.is_early_crash && (delivered || linked));
+        let second = match again {
+            Some(again) => prepare_again(again, &entry).await,
+            None => Err(NotStarted { stopped: false }),
+        };
+        prepared = match second {
+            Ok(second) => Arc::new(second),
+            Err(NotStarted { stopped: true }) => {
+                return finish_without_process(&entry, true, None).await;
+            }
+            // Without a second start the first one is what the player gets to know.
+            Err(NotStarted { stopped: false }) => return entry.finish(end.process).await,
+        };
     }
+}
+
+/// Leaves the session as the first start left it, unless there is another one to go on with.
+async fn prepare_again(again: Again, entry: &SessionEntry) -> Result<PreparedSession, NotStarted> {
+    let mut stop = entry.stop.subscribe();
+    let failed = NotStarted { stopped: false };
+    if *stop.borrow() {
+        return Err(failed);
+    }
+    entry.publish(|snapshot| {
+        snapshot.phase = SessionPhase::Starting;
+        snapshot.is_second_start = true;
+    });
+    let Ok(preparation) = again() else {
+        return Err(failed);
+    };
+    let stopped = stop.wait_for(|stopped| *stopped);
+    let Ok(Ok(mut prepared)) = preparation.join_or_stop(stopped).await else {
+        let stopped = *entry.stop.borrow();
+        return Err(NotStarted { stopped });
+    };
+    if entry.start_again(&mut prepared).await.is_err() {
+        super::prepare::settle_natives(prepared.natives()).await;
+        return Err(failed);
+    }
+    Ok(prepared)
 }
 
 /// Goes on with a game that an earlier Axial started.
@@ -89,7 +140,9 @@ pub(super) async fn take_over(
 ) {
     let _sentinel = SettlementSentinel(Arc::clone(&entry));
     // The next start removes its natives: only the Axial that made them knows them.
-    supervise(process, output, &entry, None, &cancellation).await;
+    if let Some(end) = supervise(process, output, &entry, None, &cancellation).await {
+        entry.finish(end.process).await;
+    }
 }
 
 struct Started {
@@ -226,7 +279,7 @@ pub(super) enum Blame {
 /// Whatever this launch had beside its original command must not fail the same way twice,
 /// and the next one looks into its files again.
 async fn refuse(
-    prepared: Arc<PreparedSession>,
+    prepared: &Arc<PreparedSession>,
     storage: Arc<MetadataStore>,
     delivered: bool,
     linked: bool,
@@ -239,6 +292,7 @@ async fn refuse(
     if let Some(newer) = newer.filter(|_| blame == Blame::Everything) {
         newer.refuse().await?;
     }
+    let prepared = Arc::clone(prepared);
     blocking(move || {
         let command = prepared.validated_command();
         if let Some(delivery) = command.delivery.as_ref().filter(|_| delivered) {
@@ -273,6 +327,27 @@ fn returns(outcome: &SessionOutcome, ran: Duration) -> bool {
 /// A slow disk takes longer, so nobody but the player ends a silent game.
 const HANGS: Duration = Duration::from_secs(45);
 
+/// Whether a start crashed on the way to the title. An exit code alone says nothing about
+/// that: a game that somebody ends from outside leaves one as well.
+fn is_early_crash(facts: &SessionExitFacts, evidence: &LaunchEvidence, report: &str) -> bool {
+    use super::bench::is_from_loading;
+    /// How Windows ends a program after Ctrl+C.
+    const CONTROL_C: i32 = 0xC000_013A_u32 as i32;
+    let is_meant = facts.stop_requested
+        || matches!(facts.exit_code, Some(0 | 130 | 137 | 143 | CONTROL_C))
+        || matches!(facts.signal, Some(2 | 9 | 15));
+    !is_meant
+        && (evidence.gave_up || !report.is_empty())
+        && (!evidence.has_loaded || is_from_loading(report))
+}
+
+/// What the end of a game says.
+pub(super) struct End {
+    pub(super) process: SettledProcess,
+    pub(super) blame: Blame,
+    pub(super) is_early_crash: bool,
+}
+
 /// How the live phase ended.
 #[derive(Clone, Copy, Default)]
 struct Ending {
@@ -281,16 +356,15 @@ struct Ending {
     hung: bool,
 }
 
-/// Follows a game to its end. Returns what is to blame if it failed in a way that
-/// comes back. When Axial closes, the game goes on and the next Axial takes it
-/// back.
+/// Follows a game to its end. When Axial closes, the game goes on without one, and the
+/// next Axial takes it back.
 pub(super) async fn supervise(
     mut process: OwnedProcess,
     mut output: Output,
     entry: &Arc<SessionEntry>,
     natives: Natives,
     cancellation: &CancellationToken,
-) -> Blame {
+) -> Option<End> {
     let mut stop = entry.stop.subscribe();
     let began = tokio::time::Instant::now();
     // A game that was taken back came up before.
@@ -307,7 +381,7 @@ pub(super) async fn supervise(
             };
         }
         if cancellation.is_cancelled() {
-            return Blame::Nothing;
+            return None;
         }
         output.read(entry).await;
         if !startup_observed {
@@ -356,11 +430,12 @@ pub(super) async fn supervise(
             () = tokio::time::sleep(poll) => {}
         }
     };
-    settle(process, output, entry, natives, startup_observed, ending).await
+    Some(settle(process, output, entry, natives, startup_observed, ending).await)
 }
 
 fn hangs(entry: &SessionEntry, output: &Output) -> bool {
-    !entry.start_is_over() && output.silence() >= HANGS
+    let evidence = entry.evidence();
+    !evidence.has_loaded && !evidence.gave_up && output.silence() >= HANGS
 }
 
 async fn record_recency(entry: &SessionEntry) {
@@ -380,8 +455,8 @@ async fn record_recency(entry: &SessionEntry) {
     }
 }
 
-/// Terminates and reaps the whole tree, reads the rest of the output, settles
-/// natives and keeps the outcome.
+/// Terminates and reaps the whole tree, reads the rest of the output and settles
+/// natives.
 async fn settle(
     mut process: OwnedProcess,
     mut output: Output,
@@ -389,7 +464,7 @@ async fn settle(
     natives: Natives,
     mut startup_observed: bool,
     ending: Ending,
-) -> Blame {
+) -> End {
     let settling_since = tokio::time::Instant::now();
     let mut retry = SETTLE_RETRY_FIRST;
     loop {
@@ -429,43 +504,46 @@ async fn settle(
                 .telemetry
                 .observe_startup(boot, has_output, settling_since.elapsed());
     }
-    entry
-        .telemetry
-        .failure((!ending.stop_requested).then_some(TelemetryErrorKind::LaunchStartupFailed));
     settle_natives(entry, natives).await;
     let status = process.status();
-    let outcome = entry
-        .finish(SettledProcess::ChildExited {
-            facts: SessionExitFacts {
-                exit_code: status.and_then(|status| status.code()),
-                signal: status.and_then(exit_signal),
-                stop_requested: ending.stop_requested,
-                was_running: startup_observed,
-                left_crash_report: status.is_none() && left_crash_report(entry).await,
-            },
-            startup_stalled: ending.hung,
-        })
-        .await;
-    if ending.hung {
+    let report = crash_report(entry).await;
+    let facts = SessionExitFacts {
+        exit_code: status.and_then(|status| status.code()),
+        signal: status.and_then(exit_signal),
+        stop_requested: ending.stop_requested,
+        was_running: startup_observed,
+        left_crash_report: status.is_none() && !report.is_empty(),
+    };
+    let process = SettledProcess::ChildExited {
+        facts,
+        startup_stalled: ending.hung,
+    };
+    let is_early_crash = !ending.hung && is_early_crash(&facts, &entry.evidence(), &report);
+    let blame = if ending.hung {
         Blame::Preparation
-    } else if !ending.stop_requested
-        && (!startup_observed || returns(&outcome, Duration::from_millis(ran)))
+    } else if is_early_crash
+        || !ending.stop_requested
+            && (!startup_observed || returns(&entry.outcome(&process), Duration::from_millis(ran)))
     {
         Blame::Everything
     } else {
         Blame::Nothing
+    };
+    End {
+        process,
+        blame,
+        is_early_crash,
     }
 }
 
-/// The only sign of a crash when the system does not tell how a game ended.
-async fn left_crash_report(entry: &SessionEntry) -> bool {
+/// What the game or its Java wrote about a crash.
+async fn crash_report(entry: &SessionEntry) -> String {
     let (Some(instance), Some(started)) = (entry.instance(), entry.current().started_at_ms) else {
-        return false;
+        return String::new();
     };
     let since = UNIX_EPOCH + Duration::from_millis(started);
-    blocking(move || super::bench::left_in(instance.game_directory(), since))
-        .await
-        .is_ok_and(|(_, report)| !report.is_empty())
+    let report = blocking(move || super::bench::report_in(instance.game_directory(), since));
+    report.await.unwrap_or_default()
 }
 
 async fn settle_natives(entry: &SessionEntry, natives: Natives) {
@@ -487,7 +565,6 @@ pub(super) async fn finish_without_process(
     stopped: bool,
     natives: Natives,
 ) {
-    entry.telemetry.failure(None);
     entry.output(LogStream::Stdout, None);
     entry.output(LogStream::Stderr, None);
     settle_natives(entry, natives).await;
@@ -502,4 +579,52 @@ fn exit_signal(status: ExitStatus) -> Option<i32> {
 #[cfg(not(unix))]
 fn exit_signal(_status: ExitStatus) -> Option<i32> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_crash_before_the_title_leads_to_a_second_start() {
+        const REPORT: &str = "---- Minecraft Crash Report ----\nDescription: Rendering overlay\n";
+        const RELOAD: &str = "-- Last reload --\n\tReload reason: initial\n\tFinished: No\n";
+        const NATIVE: &str = "# A fatal error has been detected by the Java Runtime Environment:";
+        const MAIN: &str = "Exception in thread \"main\" java.lang.VerifyError: Bad type on stack";
+        const LOADED: &str = "[Render thread/INFO]: Sound engine started";
+        let ended = |exit_code, signal, line: &str, report: &str| {
+            let mut evidence = LaunchEvidence::default();
+            line.lines().for_each(|line| evidence.observe_line(line));
+            let facts = SessionExitFacts {
+                exit_code,
+                signal,
+                ..Default::default()
+            };
+            is_early_crash(&facts, &evidence, report)
+        };
+        assert!(ended(Some(1), None, MAIN, ""));
+        assert!(ended(Some(-1), None, "", REPORT));
+        assert!(ended(None, Some(6), "", NATIVE));
+        assert!(ended(Some(-1), None, LOADED, RELOAD));
+        // The title was there, or somebody ended the game.
+        assert!(!ended(Some(-1), None, LOADED, REPORT));
+        assert!(!ended(Some(1), None, "", ""));
+        assert!(!ended(Some(0), None, MAIN, REPORT));
+        for code in [130, 137, 143, -1_073_741_510] {
+            assert!(!ended(Some(code), None, MAIN, REPORT), "exit {code}");
+        }
+        for signal in [2, 9, 15] {
+            assert!(!ended(None, Some(signal), MAIN, REPORT), "signal {signal}");
+        }
+        let stopped = SessionExitFacts {
+            exit_code: Some(1),
+            stop_requested: true,
+            ..Default::default()
+        };
+        assert!(!is_early_crash(
+            &stopped,
+            &LaunchEvidence::default(),
+            REPORT
+        ));
+    }
 }

@@ -170,6 +170,16 @@ impl<T> TaskHandle<T> {
     pub async fn join(self) -> Result<T, TaskCrashed> {
         self.result.await.unwrap_or(Err(TaskCrashed))
     }
+
+    /// The same, but the work is cancelled once `stop` is over.
+    pub async fn join_or_stop(mut self, stop: impl Future) -> Result<T, TaskCrashed> {
+        tokio::select! {
+            biased;
+            ended = &mut self.result => return ended.unwrap_or(Err(TaskCrashed)),
+            _ = stop => self.cancel(),
+        };
+        self.join().await
+    }
 }
 
 #[cfg(test)]
