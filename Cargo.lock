@@ -195,7 +195,6 @@ dependencies = [
  "hex",
  "keyring",
  "libc",
- "md5",
  "p256",
  "png 0.17.16",
  "rand 0.8.8",

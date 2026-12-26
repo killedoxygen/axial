@@ -41,13 +41,13 @@ function pending(overrides: Partial<PendingSkinStatus> = {}): PendingSkinStatus 
   };
 }
 
-function context(accountId = accountA, selectionRevision: number | null = 7): WardrobeContext {
-  return { accountKey: `account:${accountId}`, selectionRevision, skinActionsEnabled: true, account: null };
+function context(accountId = accountA): WardrobeContext {
+  return { accountKey: `account:${accountId}`, skinActionsEnabled: true, account: null };
 }
 
-function profileContext(selectionRevision = 7): WardrobeContext {
+function profileContext(): WardrobeContext {
   return {
-    ...context(accountA, selectionRevision),
+    ...context(),
     account: {
       account_id: accountA,
       display_name: 'Player',
@@ -92,8 +92,7 @@ function harness(saveNativeSkinPng = async (_png: Blob, _name: string): Promise<
         return skin;
       }
       if (method === 'POST' && url.pathname === '/skins/normalize') return normalize(body);
-      assert.ok(url.searchParams.get('expected_account_id'));
-      assert.ok(url.searchParams.get('expected_selection_revision'));
+      assert.ok(url.searchParams.get('account_id'));
       if (method === 'POST' && url.pathname.endsWith('/apply')) {
         assert.equal(url.searchParams.get('defer'), 'true');
         return { status: 'queued', view_model: { summary: 'Skin queued.' } };
@@ -564,7 +563,7 @@ test('a late cancellation of the previous account says nothing', async () => {
   assert.deepEqual(h.notices, []);
 });
 
-test('skin commands bind account and selection, and queue commands bind the displayed generation', async () => {
+test('skin commands name their account, and queue commands the displayed generation', async () => {
   const h = harness();
   await h.wear();
   await h.machine.applySkin(skin.texture_key);
@@ -576,23 +575,23 @@ test('skin commands bind account and selection, and queue commands bind the disp
   assert.equal(commands.length, 3);
   for (const [, path] of commands) {
     const params = new URL(path, 'http://skin-fixture.invalid').searchParams;
-    assert.equal(params.get('expected_account_id'), accountA);
-    assert.equal(params.get('expected_selection_revision'), '7');
+    assert.equal(params.get('account_id'), accountA);
   }
   assert.equal(new URL(commands[1][1], 'http://skin-fixture.invalid').searchParams.get('expected_generation'), '1');
   assert.equal(new URL(commands[2][1], 'http://skin-fixture.invalid').searchParams.get('expected_generation'), '8');
 });
 
-test('a changed selection revision invalidates delayed apply even when the selected account returns to A', async () => {
+test('another account in between invalidates a delayed apply', async () => {
   const h = harness();
   await h.wear();
   const capture = h.machine.captureWardrobeContext();
-  await h.wear(context(accountA, 9));
+  await h.wear(context(accountB));
+  await h.wear();
   await assert.rejects(h.machine.applySavedSkin(skin.texture_key, { capture }), /The account changed/);
   assert.equal(h.calls.length, 0);
 });
 
-test('profile reset commands bind the confirmed account and selection', async () => {
+test('profile reset commands name the confirmed account', async () => {
   for (const [action, route] of [
     ['resetProfileSkin', '/skin/profile/reset'],
     ['resetProfileCape', '/skin/cape/reset'],
@@ -605,13 +604,12 @@ test('profile reset commands bind the confirmed account and selection', async ()
     assert.equal(commands.length, 1);
     const url = new URL(commands[0][1], 'http://skin-fixture.invalid');
     assert.equal(url.pathname, route);
-    assert.equal(url.searchParams.get('expected_account_id'), accountA);
-    assert.equal(url.searchParams.get('expected_selection_revision'), '7');
+    assert.equal(url.searchParams.get('account_id'), accountA);
     assert.equal(h.machine.wardrobeNotice.value, null);
   }
 });
 
-test('automatic seeding and manual profile save serialize the displayed account and selection with the profile options', async () => {
+test('automatic seeding and manual profile save name the displayed account', async () => {
   const h = harness();
   await h.wear(profileContext());
   const assertSaved = (label: string): void => {
@@ -619,8 +617,7 @@ test('automatic seeding and manual profile save serialize the displayed account 
     const { path, body } = h.profileSaves[0];
     const url = new URL(path, 'http://skin-fixture.invalid');
     assert.equal(url.pathname, '/skins/from-profile', label);
-    assert.equal(url.searchParams.get('expected_account_id'), accountA, label);
-    assert.equal(url.searchParams.get('expected_selection_revision'), '7', label);
+    assert.equal(url.searchParams.get('account_id'), accountA, label);
     assert.deepEqual(JSON.parse(body), { mark_current: true }, label);
   };
   assertSaved('automatic');
@@ -637,7 +634,7 @@ test('onboarding keeps an existing offline look until the player explicitly choo
     'accounts/state': {
       accountsSnapshot: { value: { state: 'ready', accounts: [account] } },
       refreshAccountsData: async () => {},
-      selectAccount: async (target: unknown) => target === account,
+      createOfflineAccount: async (name: string) => name === account.display_name,
       activeAccount: () => account,
     },
     'accounts/player-skin': {
@@ -660,7 +657,7 @@ test('onboarding keeps an existing offline look until the player explicitly choo
 });
 
 for (const missingTarget of [false, true]) {
-  test(`onboarding profile seed ${missingTarget ? 'skips a missing target and completes' : 'keeps its pre-save selection while config is pending'}`, async () => {
+  test(`onboarding profile seed ${missingTarget ? 'skips a missing target and completes' : 'names the account from before the save'}`, async () => {
     const savedPreferences = deferred<void>();
     const savedConfig = deferred<void>();
     const calls: { method: string; path: string; body: string }[] = [];
@@ -668,7 +665,6 @@ for (const missingTarget of [false, true]) {
       value: {
         state: 'ready',
         accounts: missingTarget ? [] : [{ account_id: accountA, kind: 'microsoft', active: true }],
-        selection_revision: missingTarget ? null : Number.MAX_SAFE_INTEGER,
       },
     };
     const patches: unknown[] = [];
@@ -687,7 +683,7 @@ for (const missingTarget of [false, true]) {
             return savedConfig.promise;
           },
         },
-        'accounts/state': { accountsSnapshot },
+        'accounts/state': { activeAccount: () => accountsSnapshot.value.accounts[0] ?? null },
         'music/music': { Music: { applyConfig() {} } },
         'accounts/player-skin': { refreshAccountSkin() {} },
         'settings/state': { config: { value: null } },
@@ -704,7 +700,6 @@ for (const missingTarget of [false, true]) {
     accountsSnapshot.value = {
       ...accountsSnapshot.value,
       accounts: [{ account_id: accountB, kind: 'microsoft', active: true }],
-      selection_revision: 3,
     };
     savedConfig.resolve();
     await finished;
@@ -712,8 +707,7 @@ for (const missingTarget of [false, true]) {
     assert.equal(seeds.length, missingTarget ? 0 : 1);
     if (!missingTarget) {
       const url = new URL(seeds[0].path, 'http://skin-fixture.invalid');
-      assert.equal(url.searchParams.get('expected_account_id'), accountA);
-      assert.equal(url.searchParams.get('expected_selection_revision'), String(Number.MAX_SAFE_INTEGER));
+      assert.equal(url.searchParams.get('account_id'), accountA);
       assert.deepEqual(JSON.parse(seeds[0].body), { mark_current: true });
     }
     assert.deepEqual(patches, [
@@ -738,8 +732,8 @@ test('cancelled or stale profile reset confirmations never send a reset', async 
       const confirmation = deferred<boolean>();
       h.setConfirm(() => confirmation.promise);
       const resetting = h.machine[action]();
-      if (outcome !== 'cancel') h.machine.setWardrobeContext(context(accountB, 8));
-      if (outcome === 'reselect') h.machine.setWardrobeContext(profileContext(9));
+      if (outcome !== 'cancel') h.machine.setWardrobeContext(context(accountB));
+      if (outcome === 'reselect') h.machine.setWardrobeContext(profileContext());
       confirmation.resolve(outcome !== 'cancel');
       await resetting;
       assert.equal(h.calls.filter(([method, path]) => method === 'POST' && path.startsWith('/skin/')).length, 0);
@@ -749,7 +743,7 @@ test('cancelled or stale profile reset confirmations never send a reset', async 
 
 test('missing selection or pending generation refuses commands with a visible actionable error', async () => {
   const h = harness();
-  await h.wear(context(accountA, null));
+  await h.wear(context('fallback'));
   await h.machine.applySkin(skin.texture_key);
   assert.deepEqual(inlineErrors(h), ['Refresh the selected account before changing its skin.']);
   await h.wear();

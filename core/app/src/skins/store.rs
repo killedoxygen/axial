@@ -515,30 +515,20 @@ impl From<StorageError> for SkinLibraryError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::accounts::{directory::AccountDirectory, model::offline_uuid};
+    use crate::accounts::{directory::AccountDirectory, model::AccountId};
     use crate::testing::Fixture;
 
     fn alice() -> String {
-        format!("offline-{}", offline_uuid("Alice"))
+        AccountId::offline("Alice").to_string()
     }
     fn bob() -> String {
-        format!("offline-{}", offline_uuid("Bob"))
+        AccountId::offline("Bob").to_string()
     }
 
     fn accounts(metadata: Arc<MetadataStore>) {
         let accounts = AccountDirectory::new(metadata).unwrap();
-        accounts
-            .create_offline_with_preconditions(
-                "Alice",
-                crate::accounts::model::AccountPreconditions::default(),
-            )
-            .unwrap();
-        accounts
-            .create_offline_with_preconditions(
-                "Bob",
-                crate::accounts::model::AccountPreconditions::default(),
-            )
-            .unwrap();
+        accounts.add_offline("Alice").unwrap();
+        accounts.add_offline("Bob").unwrap();
     }
 
     fn png(red: u8) -> Vec<u8> {
@@ -788,14 +778,14 @@ mod tests {
             .unwrap();
         store.mark_applied(&bob(), &skin.texture_key, None).unwrap();
         let directory = AccountDirectory::new(metadata).unwrap();
-        directory.remove(&alice()).unwrap();
+        directory.remove(&AccountId::offline("Alice")).unwrap();
         assert!(store.list(Some(&alice())).unwrap()[0].applied_at.is_none());
         assert!(store.list(Some(&bob())).unwrap()[0].applied_at.is_some());
         assert!(matches!(
             store.delete_unapplied(&skin.texture_key).unwrap(),
             SavedSkinDeleteResult::Applied
         ));
-        directory.remove(&bob()).unwrap();
+        directory.remove(&AccountId::offline("Bob")).unwrap();
         assert!(matches!(
             store.delete_unapplied(&skin.texture_key).unwrap(),
             SavedSkinDeleteResult::Deleted(_)

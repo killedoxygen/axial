@@ -7,9 +7,7 @@ export const systemInfo = signal<SystemResourceResponse | null>(null);
 
 export function setConfig(c: ConfigView): boolean {
   const current = config.value;
-  if (current && (c.revision < current.revision || c.account_selection_revision < current.account_selection_revision)) {
-    return false;
-  }
+  if (current && c.revision < current.revision) return false;
   config.value = c;
   return true;
 }

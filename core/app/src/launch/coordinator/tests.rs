@@ -73,12 +73,7 @@ async fn launch_fixture() -> (tempfile::TempDir, LaunchCoordinator, InstanceId) 
         )
         .unwrap();
     let accounts = Arc::new(AccountDirectory::new(storage.clone()).unwrap());
-    accounts
-        .create_offline_with_preconditions(
-            "Preflight",
-            crate::accounts::model::AccountPreconditions::default(),
-        )
-        .unwrap();
+    accounts.add_offline("Preflight").unwrap();
     let auth = Arc::new(AuthService::new(
         accounts.clone(),
         crate::accounts::sign_in::Seal::in_memory(),
@@ -163,14 +158,6 @@ async fn assert_runtime_failure_keeps_safe_cause(missing: bool) {
     };
     let mut request = request();
     request.instance_id = id.clone();
-    request.username = Some(
-        coordinator
-            .accounts
-            .capture_selected()
-            .unwrap()
-            .display_name()
-            .to_owned(),
-    );
     let key = request.intent_key.clone().unwrap();
     let refusal = coordinator.launch(request.clone()).await.unwrap_err();
     coordinator
@@ -312,7 +299,6 @@ async fn early_java_search_never_provisions_and_keeps_cancellation() {
     );
     let mut request = request();
     request.instance_id = id.clone();
-    request.username = None;
     let native_retention = Mutex::new(None);
     let admitted = coordinator.instances.admit_to_play(&id).unwrap();
     let libraries = Arc::new(super::super::libraries::Retention::new(
@@ -364,35 +350,15 @@ fn a_runtime_failure_keeps_the_public_code() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn known_missing_ownership_refuses_the_launch_without_a_refresh() {
-    use crate::accounts::{microsoft::MinecraftProfile, model::MicrosoftIdentity};
-
-    let (_root, coordinator, _) = launch_fixture().await;
-    let profile = MinecraftProfile::fixture("12345678123442348234123456789abc", "UnownedPlayer");
-    let owner = coordinator.auth.login_fixture(profile.clone()).await;
-    let unowned = MicrosoftIdentity {
-        login_id: owner.login_id().unwrap().into(),
-        profile_id: profile.id.clone(),
-        display_name: profile.name.clone(),
-        profile,
-        owns_minecraft_java: false,
-    };
-    let unowned = coordinator
-        .accounts
-        .refresh_microsoft(&owner, unowned)
-        .unwrap();
-    // A refresh would be new work, and would change the account.
-    let mut work = coordinator.tasks.subscribe();
-    let refused = coordinator.prepare_auth(unowned.clone()).await;
-    assert!(matches!(
-        refused,
-        Err(LaunchError::OnlineAccountUnavailable)
-    ));
-    assert!(!work.has_changed().unwrap());
-    work.borrow_and_update();
-    coordinator.accounts.validate_capture(&unowned).unwrap();
-    let stale = coordinator.prepare_auth(owner).await;
-    assert!(matches!(stale, Err(LaunchError::AccountChanged)));
+async fn play_starts_nothing_until_an_account_is_chosen() {
+    let (_root, coordinator, id) = launch_fixture().await;
+    let preflight = crate::accounts::model::AccountId::offline("Preflight");
+    coordinator.accounts.remove(&preflight).unwrap();
+    let mut request = request();
+    request.instance_id = id;
+    let refused = coordinator.launch(request).await;
+    assert_eq!(refused.unwrap_err(), LaunchError::NoAccount);
+    assert!(coordinator.sessions.snapshots().is_empty());
     coordinator
         .tasks
         .shutdown(std::time::Duration::from_secs(3))
@@ -431,7 +397,6 @@ async fn a_prepared_launch_ignores_what_others_put_into_the_versions_folder() {
         let cancellation = CancellationToken::new();
         let mut request = request();
         request.instance_id = id.clone();
-        request.username = None;
         let prepared = coordinator
             .prepare(
                 admitted,
@@ -580,7 +545,6 @@ fn account_change_during_install_readiness_rejects_the_captured_launch() {
         let cancellation = CancellationToken::new();
         let mut request = request();
         request.instance_id = id;
-        request.username = None;
         let telemetry = super::super::session::LaunchAttemptTelemetry::started(None, "vanilla");
 
         let (entered, started) = tokio::sync::oneshot::channel();
@@ -604,10 +568,7 @@ fn account_change_during_install_readiness_rejects_the_captured_launch() {
         let first =
             std::future::poll_fn(|context| Poll::Ready(preparation.as_mut().poll(context))).await;
         let was_pending = first.is_pending();
-        let changed = coordinator.accounts.create_offline_with_preconditions(
-            "Elsewhere",
-            crate::accounts::model::AccountPreconditions::default(),
-        );
+        let changed = coordinator.accounts.add_offline("Elsewhere");
         let released = release.send(());
         let blocker = blocker.await;
         let result = match first {
@@ -637,62 +598,11 @@ fn account_change_during_install_readiness_rejects_the_captured_launch() {
     });
 }
 
-#[test]
-fn a_launch_outlasts_a_new_skin_but_not_another_sign_in() {
-    use crate::accounts::{microsoft::MinecraftProfile, model::MicrosoftIdentity};
-    let accounts = AccountDirectory::new(Arc::new(
-        crate::storage::MetadataStore::in_memory().unwrap(),
-    ))
-    .unwrap();
-    let profile_id = uuid::Uuid::new_v4().simple().to_string();
-    let mut identity = MicrosoftIdentity {
-        owns_minecraft_java: true,
-        login_id: uuid::Uuid::new_v4().to_string(),
-        profile_id: profile_id.clone(),
-        display_name: "PlayerOne".into(),
-        profile: MinecraftProfile {
-            id: profile_id,
-            name: "PlayerOne".into(),
-            skins: vec![],
-            capes: vec![],
-        },
-    };
-    let before = accounts
-        .commit_microsoft(
-            accounts.selection_revision().unwrap(),
-            identity.clone(),
-            b"sealed",
-        )
-        .unwrap();
-    identity.profile.name = "PlayerTwo".into();
-    identity.display_name = "PlayerTwo".into();
-    accounts
-        .refresh_account_microsoft(&before, identity.clone())
-        .unwrap();
-    let launch = CapturedSelection::from_account(before.clone());
-    launch.validate(&accounts).unwrap();
-    accounts
-        .create_offline_with_preconditions(
-            "Elsewhere",
-            crate::accounts::model::AccountPreconditions::default(),
-        )
-        .unwrap();
-    assert!(launch.validate(&accounts).is_err());
-    accounts.select(before.account_id()).unwrap();
-    launch.validate(&accounts).unwrap();
-    identity.login_id = uuid::Uuid::new_v4().to_string();
-    accounts
-        .commit_microsoft(accounts.selection_revision().unwrap(), identity, b"again")
-        .unwrap();
-    assert!(launch.validate(&accounts).is_err());
-}
-
 pub(super) fn request() -> LaunchRequest {
     LaunchRequest {
         instance_id: InstanceId::new(),
         quick_play: None,
         version_id: None,
-        username: Some("Player".into()),
         max_memory_mb: None,
         min_memory_mb: None,
         client_started_at_ms: None,

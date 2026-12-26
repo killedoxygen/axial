@@ -9,9 +9,9 @@ pub use flags::{
     FlagOverridePatch, FlagSource, FlagStage, FlagViewModel, FlagsResponse, STATE_INSPECTOR_FLAG,
 };
 pub use model::{
-    AUTOMATIC_HEAP_MB, ConfigJvmPreset, ConfigLaunchAuthMode, ConfigPatch, ConfigPerformanceMode,
-    ConfigView, EffectiveLaunchSettings, GLOBAL_HEAP_MAX_MB, HEAP_MAX_MB, HEAP_MIN_MB, HeapChoice,
-    INITIAL_HEAP_MIN_MB, InstanceSettings, validate_username,
+    AUTOMATIC_HEAP_MB, ConfigJvmPreset, ConfigPatch, ConfigPerformanceMode, ConfigView,
+    EffectiveLaunchSettings, GLOBAL_HEAP_MAX_MB, HEAP_MAX_MB, HEAP_MIN_MB, HeapChoice,
+    INITIAL_HEAP_MIN_MB, InstanceSettings,
 };
 pub use service::SettingsService;
 
@@ -177,22 +177,6 @@ impl SettingsStore {
             .read(|connection| Ok(required_document(connection)?.config))
     }
 
-    /// A cooperating owner may project its authoritative fields under the same
-    /// metadata read lock without a nested store access.
-    pub fn current_with_projection(
-        &self,
-        project: impl FnOnce(&rusqlite::Connection, &mut ConfigView) -> Result<(), SettingsError>,
-    ) -> Result<ConfigView, SettingsError> {
-        self.metadata.read(|connection| {
-            let transaction = connection.unchecked_transaction()?;
-            let mut config = required_document(&transaction)?.config;
-            project(&transaction, &mut config)?;
-            config.validate()?;
-            transaction.commit()?;
-            Ok(config)
-        })
-    }
-
     pub fn validate_revision(&self, revision: u64) -> Result<(), SettingsError> {
         if self.current()?.revision == revision {
             Ok(())
@@ -208,22 +192,12 @@ impl SettingsStore {
     }
 
     pub fn update(&self, patch: ConfigPatch) -> Result<ConfigView, SettingsError> {
-        self.commit_with_transaction(patch, |_, _| Ok(()))
-            .map(|commit| commit.config)
+        Ok(self.commit(patch)?.config)
     }
 
-    pub fn commit_with_transaction(
-        &self,
-        patch: ConfigPatch,
-        owner_update: impl FnOnce(
-            &rusqlite::Transaction<'_>,
-            &mut ConfigView,
-        ) -> Result<(), SettingsError>,
-    ) -> Result<SettingsCommit, SettingsError> {
-        self.mutate(|tx, document| {
+    pub fn commit(&self, patch: ConfigPatch) -> Result<SettingsCommit, SettingsError> {
+        self.mutate(|document| {
             patch.apply(&mut document.config)?;
-            owner_update(tx, &mut document.config)?;
-            document.config.validate()?;
             if document.config.telemetry_enabled && self.telemetry_identity_enabled {
                 document
                     .telemetry_install_id
@@ -310,7 +284,7 @@ impl SettingsStore {
         if !flags::flag_visible(key, development_build) {
             return Err(SettingsError::UnknownFlag);
         }
-        let document = self.mutate(|_, document| {
+        let document = self.mutate(|document| {
             if let Some(enabled) = patch.enabled {
                 document.feature_overrides.insert(key.into(), enabled);
             } else {
@@ -326,7 +300,7 @@ impl SettingsStore {
 
     fn mutate(
         &self,
-        apply: impl FnOnce(&rusqlite::Transaction<'_>, &mut Document) -> Result<(), SettingsError>,
+        apply: impl FnOnce(&mut Document) -> Result<(), SettingsError>,
     ) -> Result<Document, SettingsError> {
         let changes = self
             .changes
@@ -336,7 +310,7 @@ impl SettingsStore {
             .metadata
             .transaction(|tx| -> Result<_, SettingsError> {
                 let mut document = required_document(tx)?;
-                apply(tx, &mut document)?;
+                apply(&mut document)?;
                 write_updated_document(tx, &mut document)?;
                 Ok(document)
             })?;

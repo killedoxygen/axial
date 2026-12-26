@@ -1,41 +1,40 @@
-//! Persisted account commands. One SQLite transaction owns identity and selection.
+//! The accounts, their sealed sign-ins and who plays, in one table.
 
-use std::{collections::HashMap, sync::Arc};
-
-use crate::storage::{
-    MetadataStore, Migration,
-    rusqlite::{Connection, Transaction, params},
-};
+use std::sync::Arc;
 
 use tokio::sync::watch;
 
 use super::{
-    model::{
-        AccountError, AccountId, AccountKind, AccountPreconditions, AccountRecord, AccountSnapshot,
-        LaunchAuthMode, MicrosoftIdentity, microsoft_account_id, offline_uuid, validate_username,
-    },
-    selection::CapturedAccount,
+    microsoft::{MinecraftProfile, validate_profile},
+    model::{Account, AccountError, AccountId, AccountKind, validate_username},
+};
+use crate::storage::{
+    MetadataStore, Migration,
+    rusqlite::{Connection, OptionalExtension, Row, Transaction, params},
 };
 
+/// An offline account is its name, a Microsoft account its Minecraft profile.
 pub const MIGRATION: Migration = Migration {
     id: "accounts.v1",
     sql: "CREATE TABLE accounts (
         account_id TEXT PRIMARY KEY NOT NULL,
-        record_json TEXT NOT NULL CHECK(length(record_json) <= 262144),
-        owns_minecraft_java INTEGER NOT NULL CHECK(owns_minecraft_java IN (0, 1)),
-        sign_in BLOB
-    );
-    CREATE TABLE selected_account (
-        singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
-        revision INTEGER NOT NULL CHECK(revision >= 0),
-        active_account_id TEXT REFERENCES accounts(account_id) DEFERRABLE INITIALLY DEFERRED,
-        launch_auth_mode TEXT NOT NULL CHECK(launch_auth_mode IN ('offline', 'online'))
-    );
-    INSERT INTO selected_account VALUES(1, 0, NULL, 'offline');",
+        offline_name TEXT,
+        profile_json TEXT CHECK(length(profile_json) <= 262144),
+        owns_minecraft_java INTEGER NOT NULL DEFAULT 0 CHECK(owns_minecraft_java IN (0, 1)),
+        sign_in BLOB,
+        selected INTEGER UNIQUE CHECK(selected = 1),
+        CHECK((offline_name IS NULL) <> (profile_json IS NULL))
+    );",
 };
 
-const MAX_ACCOUNTS: usize = 256;
-const MAX_SAFE_REVISION: u64 = 9_007_199_254_740_991;
+/// Microsoft accounts first, each kind in the order it was added.
+const LIST: &str = "SELECT account_id, offline_name, profile_json, owns_minecraft_java,
+    selected IS NOT NULL, sign_in FROM accounts ORDER BY profile_json IS NULL, rowid";
+const ONE: &str = "SELECT account_id, offline_name, profile_json, owns_minecraft_java,
+    selected IS NOT NULL, sign_in FROM accounts WHERE account_id = ?1";
+
+/// An account and its sealed sign-in.
+pub(super) type Signed = (Account, Option<Vec<u8>>);
 
 #[derive(Clone)]
 pub struct AccountDirectory {
@@ -44,43 +43,14 @@ pub struct AccountDirectory {
 }
 
 impl AccountDirectory {
-    pub fn uses_metadata(&self, store: &Arc<MetadataStore>) -> bool {
-        Arc::ptr_eq(&self.store, store)
-    }
-
     pub fn new(store: Arc<MetadataStore>) -> Result<Self, AccountError> {
         store.migrate(&[MIGRATION])?;
         let directory = Self {
             store,
             changed: watch::Sender::new(()),
         };
-        directory.snapshot()?;
+        directory.list()?;
         Ok(directory)
-    }
-
-    pub fn snapshot(&self) -> Result<AccountSnapshot, AccountError> {
-        self.store.read(|connection| {
-            let transaction = connection.unchecked_transaction()?;
-            let snapshot = read_snapshot(&transaction)?;
-            transaction.commit()?;
-            Ok(snapshot)
-        })
-    }
-
-    /// The accounts and the sealed sign-ins that belong to them.
-    pub(super) fn signed(
-        &self,
-    ) -> Result<(AccountSnapshot, HashMap<String, Vec<u8>>), AccountError> {
-        self.store.read(|connection| {
-            let transaction = connection.unchecked_transaction()?;
-            let snapshot = read_snapshot(&transaction)?;
-            let mut sign_ins = transaction
-                .prepare("SELECT account_id, sign_in FROM accounts WHERE sign_in IS NOT NULL")?;
-            let sign_ins = sign_ins
-                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-                .collect::<Result<_, _>>()?;
-            Ok((snapshot, sign_ins))
-        })
     }
 
     /// Resolves when an account was added, changed, chosen or removed.
@@ -88,724 +58,283 @@ impl AccountDirectory {
         self.changed.subscribe()
     }
 
-    pub fn selection_revision(&self) -> Result<u64, AccountError> {
-        Ok(self.snapshot()?.selection_revision)
+    pub fn list(&self) -> Result<Vec<Account>, AccountError> {
+        let accounts = self.signed()?.into_iter();
+        Ok(accounts.map(|(account, _)| account).collect())
     }
 
-    pub fn capture_selected(&self) -> Result<CapturedAccount, AccountError> {
-        let snapshot = self.snapshot()?;
-        let id = snapshot
-            .active_account_id
-            .as_ref()
-            .ok_or(AccountError::NoSelection)?;
-        CapturedAccount::new(&snapshot, id.as_str())
-    }
-
-    /// Admit short in-memory work against the exact selection observed by its
-    /// caller. The metadata lock fences every account/selection writer, including
-    /// settings transactions. The callback must not reenter metadata or do I/O.
-    pub fn with_selected_account<T>(
-        &self,
-        expected_account_id: &str,
-        expected_selection_revision: u64,
-        admit: impl FnOnce(&CapturedAccount) -> T,
-    ) -> Result<T, AccountError> {
+    pub(super) fn signed(&self) -> Result<Vec<Signed>, AccountError> {
         self.store.read(|connection| {
-            let transaction = connection.unchecked_transaction()?;
-            let snapshot = read_snapshot(&transaction)?;
-            transaction.commit()?;
-            if snapshot.selection_revision != expected_selection_revision
-                || snapshot.active_account_id.as_ref().map(AccountId::as_str)
-                    != Some(expected_account_id)
-            {
-                return Err(AccountError::StaleCapture);
-            }
-            let capture = CapturedAccount::new(&snapshot, expected_account_id)?;
-            Ok(admit(&capture))
+            connection
+                .prepare(LIST)?
+                .query_and_then([], read)?
+                .collect()
         })
     }
 
-    pub fn capture(&self, account_id: &str) -> Result<CapturedAccount, AccountError> {
-        self.capture_expected(account_id, AccountPreconditions::default())
+    /// Who plays.
+    pub fn selected(&self) -> Result<Option<Account>, AccountError> {
+        Ok(self.list()?.into_iter().find(|account| account.selected))
     }
 
-    pub(super) fn capture_expected(
-        &self,
-        account_id: &str,
-        expected: AccountPreconditions,
-    ) -> Result<CapturedAccount, AccountError> {
-        let snapshot = self.snapshot()?;
-        let capture = CapturedAccount::new(&snapshot, account_id)?;
-        check_preconditions(&snapshot, Some(capture.identity()), expected)?;
-        Ok(capture)
+    pub fn get(&self, id: &AccountId) -> Result<Account, AccountError> {
+        Ok(self.get_signed(id)?.0)
     }
 
-    pub fn validate_capture(&self, capture: &CapturedAccount) -> Result<(), AccountError> {
-        capture.validate(&self.snapshot()?)
+    pub(super) fn get_signed(&self, id: &AccountId) -> Result<Signed, AccountError> {
+        self.store.read(|connection| one(connection, id))
     }
 
-    pub fn validate_account_capture(&self, capture: &CapturedAccount) -> Result<(), AccountError> {
-        capture.validate_account(&self.snapshot()?)
-    }
-
-    pub fn create_offline_with_preconditions(
-        &self,
-        username: &str,
-        expected: AccountPreconditions,
-    ) -> Result<AccountSnapshot, AccountError> {
-        let name = validate_username(username)?;
-        self.mutate(move |snapshot, revision| {
-            check_preconditions(snapshot, None, expected)?;
-            let uuid = offline_uuid(&name);
-            let id = AccountId::parse(&format!("offline-{uuid}"))?;
-            if !snapshot.accounts.iter().any(|a| a.account_id == id) {
-                check_capacity(snapshot)?;
-                let now = crate::timestamp::now();
-                snapshot.accounts.push(AccountRecord {
-                    account_id: id.clone(),
-                    kind: AccountKind::Offline,
-                    display_name: name,
-                    login_id: None,
-                    minecraft_profile_id: None,
-                    offline_uuid: Some(uuid),
-                    minecraft_profile: None,
-                    owns_minecraft_java: false,
-                    account_revision: revision,
-                    profile_revision: revision,
-                    created_revision: revision,
-                    created_at: now.clone(),
-                    updated_at: now,
-                });
-            }
-            select_identity(snapshot, Some(id));
-            Ok(())
-        })
-    }
-
-    pub fn rename_offline_with_preconditions(
-        &self,
-        account_id: &str,
-        username: &str,
-        expected: AccountPreconditions,
-    ) -> Result<AccountSnapshot, AccountError> {
-        let name = validate_username(username)?;
-        let id = AccountId::parse(account_id)?;
-        self.mutate(move |snapshot, revision| {
-            check_preconditions(snapshot, Some(&id), expected)?;
-            rename_offline(snapshot, revision, &id, name)
-        })
-    }
-
-    pub fn select(&self, account_id: &str) -> Result<AccountSnapshot, AccountError> {
-        self.select_with_preconditions(account_id, AccountPreconditions::default())
-    }
-
-    pub fn select_with_preconditions(
-        &self,
-        account_id: &str,
-        expected: AccountPreconditions,
-    ) -> Result<AccountSnapshot, AccountError> {
-        let id = AccountId::parse(account_id)?;
-        self.mutate(move |snapshot, _| {
-            check_preconditions(snapshot, Some(&id), expected)?;
-            position(snapshot, &id)?;
-            select_identity(snapshot, Some(id));
-            Ok(())
-        })
-    }
-
-    /// HTTP removal uses this for offline identities; Microsoft removal goes
-    /// through the authentication owner so that a renewal can't bring the account back.
-    pub fn remove(&self, account_id: &str) -> Result<AccountSnapshot, AccountError> {
-        self.remove_offline_with_preconditions(account_id, AccountPreconditions::default())
-    }
-
-    pub fn remove_offline_with_preconditions(
-        &self,
-        account_id: &str,
-        expected: AccountPreconditions,
-    ) -> Result<AccountSnapshot, AccountError> {
-        let id = AccountId::parse(account_id)?;
-        self.mutate(move |snapshot, _| {
-            check_preconditions(snapshot, Some(&id), expected)?;
-            let index = position(snapshot, &id)?;
-            if snapshot.accounts[index].kind != AccountKind::Offline {
-                return Err(AccountError::NotOffline);
-            }
-            remove_identity(snapshot, index);
-            Ok(())
-        })
-    }
-
-    /// Adds the account or signs it in again, and chooses it.
-    pub fn commit_microsoft(
-        &self,
-        expected_selection_revision: u64,
-        identity: MicrosoftIdentity,
-        sign_in: &[u8],
-    ) -> Result<CapturedAccount, AccountError> {
-        let id = validate_microsoft(&identity)?;
-        let change = |snapshot: &mut AccountSnapshot, revision| {
-            check_preconditions(
-                snapshot,
-                None,
-                AccountPreconditions {
-                    expected_selection_revision: Some(expected_selection_revision),
-                    expected_account_revision: None,
-                },
-            )?;
-            upsert_microsoft(snapshot, revision, id.clone(), identity)?;
-            select_identity(snapshot, Some(id.clone()));
-            Ok(())
-        };
-        let snapshot = self.mutate_and(change, |transaction| {
+    /// Adds the player, unless they are here already, and chooses them.
+    pub fn add_offline(&self, name: &str) -> Result<(), AccountError> {
+        let name = validate_username(name)?;
+        let id = AccountId::offline(name);
+        self.change(|transaction| {
             transaction.execute(
-                "UPDATE accounts SET sign_in = ?2 WHERE account_id = ?1",
-                params![id.as_str(), sign_in],
+                "INSERT INTO accounts(account_id, offline_name) VALUES(?1, ?2)
+                 ON CONFLICT DO NOTHING",
+                [id.as_str(), name],
+            )?;
+            choose(transaction, &id)
+        })
+    }
+
+    /// Another name is another player to Minecraft, so the account gets the id of it.
+    pub fn rename_offline(&self, id: &AccountId, name: &str) -> Result<(), AccountError> {
+        let name = validate_username(name)?;
+        let next = AccountId::offline(name);
+        if id.kind() != AccountKind::Offline {
+            return Err(AccountError::InvalidInput(
+                "This action requires an offline identity.",
+            ));
+        }
+        self.change(|transaction| {
+            if &next != id && exists(transaction, &next)? {
+                return Err(AccountError::AlreadyExists);
+            }
+            found(transaction.execute(
+                "UPDATE accounts SET account_id = ?2, offline_name = ?3 WHERE account_id = ?1",
+                [id.as_str(), next.as_str(), name],
+            )?)
+        })
+    }
+
+    pub fn select(&self, id: &AccountId) -> Result<(), AccountError> {
+        self.change(|transaction| choose(transaction, id))
+    }
+
+    /// When nobody plays any more, the first of the others does; an offline
+    /// account comes first because it never has to sign in again.
+    pub fn remove(&self, id: &AccountId) -> Result<(), AccountError> {
+        self.change(|transaction| {
+            found(transaction.execute(
+                "DELETE FROM accounts WHERE account_id = ?1",
+                [id.as_str()],
+            )?)?;
+            transaction.execute(
+                "UPDATE accounts SET selected = 1
+                 WHERE NOT EXISTS (SELECT 1 FROM accounts WHERE selected = 1)
+                 AND rowid = (SELECT rowid FROM accounts ORDER BY offline_name IS NULL, rowid LIMIT 1)",
+                [],
             )?;
             Ok(())
-        })?;
-        CapturedAccount::new(&snapshot, id.as_str())
+        })
     }
 
-    pub fn refresh_microsoft(
+    /// Adds the player who just signed in, or signs them in again, and chooses them.
+    pub fn sign_in(
         &self,
-        capture: &CapturedAccount,
-        identity: MicrosoftIdentity,
-    ) -> Result<CapturedAccount, AccountError> {
-        self.refresh(capture, identity, true, |_| Ok(()))
+        profile: &MinecraftProfile,
+        sealed: &[u8],
+    ) -> Result<Account, AccountError> {
+        let id = AccountId::microsoft(&profile.id)?;
+        let profile = encode(&id, profile)?;
+        self.change(|transaction| {
+            transaction.execute(
+                "INSERT INTO accounts(account_id, profile_json, owns_minecraft_java, sign_in)
+                 VALUES(?1, ?2, 1, ?3)
+                 ON CONFLICT(account_id) DO UPDATE SET profile_json = excluded.profile_json,
+                     owns_minecraft_java = excluded.owns_minecraft_java, sign_in = excluded.sign_in",
+                params![id.as_str(), profile, sealed],
+            )?;
+            choose(transaction, &id)?;
+            Ok(one(transaction, &id)?.0)
+        })
     }
 
-    pub fn refresh_account_microsoft(
-        &self,
-        capture: &CapturedAccount,
-        identity: MicrosoftIdentity,
-    ) -> Result<CapturedAccount, AccountError> {
-        self.refresh(capture, identity, false, |_| Ok(()))
-    }
-
-    /// Replaces exactly the sign-in that was renewed.
+    /// Replaces exactly the sign-in that was renewed, and with it what Minecraft
+    /// said about the player, as in `update_profile`.
     pub(super) fn renew(
         &self,
-        capture: &CapturedAccount,
-        identity: MicrosoftIdentity,
+        before: &Account,
         renewed: &[u8],
-        sign_in: &[u8],
-    ) -> Result<CapturedAccount, AccountError> {
-        self.refresh(capture, identity, false, |transaction| {
-            replace_sign_in(transaction, capture.account_id(), renewed, Some(sign_in))
+        sealed: &[u8],
+        profile: &MinecraftProfile,
+        owns_minecraft_java: bool,
+    ) -> Result<Account, AccountError> {
+        self.change(|transaction| {
+            let changed = transaction.execute(
+                "UPDATE accounts SET sign_in = ?3 WHERE account_id = ?1 AND sign_in = ?2",
+                params![before.id.as_str(), renewed, sealed],
+            )?;
+            if changed != 1 {
+                return Err(AccountError::Changed);
+            }
+            update_profile(transaction, before, profile, owns_minecraft_java)?;
+            Ok(one(transaction, &before.id)?.0)
         })
     }
 
     /// Microsoft refused this sign-in. The account stays, to sign in again.
     pub(super) fn forget_sign_in(
         &self,
-        account_id: &str,
+        id: &AccountId,
         refused: &[u8],
     ) -> Result<(), AccountError> {
-        self.store
-            .transaction(|transaction| replace_sign_in(transaction, account_id, refused, None))?;
-        self.changed.send_replace(());
-        Ok(())
-    }
-
-    fn refresh(
-        &self,
-        capture: &CapturedAccount,
-        identity: MicrosoftIdentity,
-        selection_bound: bool,
-        also: impl FnOnce(&Transaction<'_>) -> Result<(), AccountError>,
-    ) -> Result<CapturedAccount, AccountError> {
-        let id = validate_microsoft(&identity)?;
-        if capture.kind() != AccountKind::Microsoft {
-            return Err(AccountError::NotMicrosoft);
-        }
-        if capture.identity() != &id || capture.login_id() != Some(identity.login_id.as_str()) {
-            return Err(AccountError::StaleCapture);
-        }
-        let change = |snapshot: &mut AccountSnapshot, revision| {
-            if selection_bound {
-                capture.validate(snapshot)?;
-            } else {
-                capture.validate_account(snapshot)?;
-            }
-            upsert_microsoft(snapshot, revision, id.clone(), identity)
-        };
-        let snapshot = self.mutate_and(change, also)?;
-        CapturedAccount::new(&snapshot, id.as_str())
-    }
-
-    /// Logout/removal targets the captured account even if another identity has
-    /// been selected while the secure store acknowledges deletion.
-    pub fn remove_microsoft(
-        &self,
-        capture: &CapturedAccount,
-    ) -> Result<AccountSnapshot, AccountError> {
-        if capture.kind() != AccountKind::Microsoft {
-            return Err(AccountError::NotMicrosoft);
-        }
-        self.mutate(|snapshot, _| {
-            capture.validate_account(snapshot)?;
-            let index = position(snapshot, capture.identity())?;
-            remove_identity(snapshot, index);
+        self.change(|transaction| {
+            transaction.execute(
+                "UPDATE accounts SET sign_in = NULL WHERE account_id = ?1 AND sign_in = ?2",
+                params![id.as_str(), refused],
+            )?;
             Ok(())
         })
     }
 
-    /// Call within the caller's read transaction to project the authoritative
-    /// account username/mode into retained settings without duplicating state.
-    pub fn selection_in_transaction(
-        connection: &Connection,
-    ) -> Result<Option<(String, LaunchAuthMode)>, AccountError> {
-        Ok(read_snapshot(connection)?
-            .active_account()
-            .map(|a| (a.display_name.clone(), a.kind.launch_mode())))
-    }
-
-    pub fn selection_revision_in_transaction(connection: &Connection) -> Result<u64, AccountError> {
-        Ok(read_snapshot(connection)?.selection_revision)
-    }
-
-    fn mutate(
+    /// What Minecraft said about the player. It was asked before a skin change
+    /// that is stored by now, so that one stays.
+    pub(super) fn update_profile(
         &self,
-        mutation: impl FnOnce(&mut AccountSnapshot, u64) -> Result<(), AccountError>,
-    ) -> Result<AccountSnapshot, AccountError> {
-        self.mutate_and(mutation, |_| Ok(()))
+        before: &Account,
+        profile: &MinecraftProfile,
+        owns_minecraft_java: bool,
+    ) -> Result<(), AccountError> {
+        self.change(|transaction| update_profile(transaction, before, profile, owns_minecraft_java))
     }
 
-    fn mutate_and(
+    /// Minecraft's answer to a skin change.
+    pub fn set_profile(
         &self,
-        mutation: impl FnOnce(&mut AccountSnapshot, u64) -> Result<(), AccountError>,
-        also: impl FnOnce(&Transaction<'_>) -> Result<(), AccountError>,
-    ) -> Result<AccountSnapshot, AccountError> {
-        let snapshot = self.store.transaction(|transaction| {
-            let snapshot = mutate_transaction(transaction, mutation)?;
-            also(transaction)?;
-            Ok::<_, AccountError>(snapshot)
-        })?;
+        id: &AccountId,
+        profile: &MinecraftProfile,
+    ) -> Result<(), AccountError> {
+        let profile = encode(id, profile)?;
+        self.change(|transaction| {
+            found(transaction.execute(
+                "UPDATE accounts SET profile_json = ?2 WHERE account_id = ?1",
+                [id.as_str(), &profile],
+            )?)
+        })
+    }
+
+    fn change<T>(
+        &self,
+        apply: impl FnOnce(&Transaction<'_>) -> Result<T, AccountError>,
+    ) -> Result<T, AccountError> {
+        let done = self.store.transaction(apply)?;
         self.changed.send_replace(());
-        Ok(snapshot)
+        Ok(done)
     }
 }
 
-fn replace_sign_in(
+fn choose(transaction: &Transaction<'_>, id: &AccountId) -> Result<(), AccountError> {
+    transaction.execute("UPDATE accounts SET selected = NULL WHERE selected = 1", [])?;
+    found(transaction.execute(
+        "UPDATE accounts SET selected = 1 WHERE account_id = ?1",
+        [id.as_str()],
+    )?)
+}
+
+fn update_profile(
     transaction: &Transaction<'_>,
-    account_id: &str,
-    current: &[u8],
-    next: Option<&[u8]>,
+    before: &Account,
+    profile: &MinecraftProfile,
+    owns_minecraft_java: bool,
 ) -> Result<(), AccountError> {
-    let changed = transaction.execute(
-        "UPDATE accounts SET sign_in = ?3 WHERE account_id = ?1 AND sign_in = ?2",
-        params![account_id, current, next],
-    )?;
-    (changed == 1)
-        .then_some(())
-        .ok_or(AccountError::StaleCapture)
+    let known = before.profile.as_ref().ok_or(AccountError::Changed)?;
+    found(transaction.execute(
+        "UPDATE accounts SET owns_minecraft_java = ?4,
+         profile_json = CASE profile_json WHEN ?2 THEN ?3 ELSE profile_json END
+         WHERE account_id = ?1",
+        params![
+            before.id.as_str(),
+            encode(&before.id, known)?,
+            encode(&before.id, profile)?,
+            owns_minecraft_java
+        ],
+    )?)
 }
 
-fn mutate_transaction(
-    transaction: &Transaction<'_>,
-    mutation: impl FnOnce(&mut AccountSnapshot, u64) -> Result<(), AccountError>,
-) -> Result<AccountSnapshot, AccountError> {
-    let before = read_snapshot(transaction)?;
-    let mut next = before.clone();
-    let revision = before
-        .revision
-        .checked_add(1)
-        .filter(|value| *value <= MAX_SAFE_REVISION)
-        .ok_or(AccountError::InvalidStoredData)?;
-    mutation(&mut next, revision)?;
-    if next == before {
-        return Ok(before);
-    }
-    next.revision = revision;
-    next.selection_revision = revision;
-    sort_accounts(&mut next.accounts);
-    validate_snapshot(&next)?;
-    write_snapshot(transaction, &before, &next)?;
-    Ok(next)
+fn found(rows: usize) -> Result<(), AccountError> {
+    (rows == 1).then_some(()).ok_or(AccountError::NotFound)
 }
 
-fn rename_offline(
-    snapshot: &mut AccountSnapshot,
-    revision: u64,
-    id: &AccountId,
-    name: String,
-) -> Result<(), AccountError> {
-    let index = position(snapshot, id)?;
-    if snapshot.accounts[index].kind != AccountKind::Offline {
-        return Err(AccountError::NotOffline);
-    }
-    if snapshot.accounts[index].display_name == name {
-        return Ok(());
-    }
-    let uuid = offline_uuid(&name);
-    let next_id = AccountId::parse(&format!("offline-{uuid}"))?;
-    if snapshot.accounts.iter().any(|a| a.account_id == next_id) {
-        return Err(AccountError::AlreadyExists);
-    }
-    let account = &mut snapshot.accounts[index];
-    account.account_id = next_id.clone();
-    account.display_name = name;
-    account.offline_uuid = Some(uuid);
-    account.account_revision = revision;
-    account.profile_revision = revision;
-    account.updated_at = crate::timestamp::now();
-    if snapshot.active_account_id.as_ref() == Some(id) {
-        select_identity(snapshot, Some(next_id));
-    }
-    Ok(())
+fn exists(transaction: &Transaction<'_>, id: &AccountId) -> Result<bool, AccountError> {
+    Ok(transaction
+        .prepare("SELECT 1 FROM accounts WHERE account_id = ?1")?
+        .exists([id.as_str()])?)
 }
 
-fn read_snapshot(connection: &Connection) -> Result<AccountSnapshot, AccountError> {
-    let (revision, active, mode): (u64, Option<String>, String) = connection.query_row(
-        "SELECT revision, active_account_id, launch_auth_mode FROM selected_account WHERE singleton = 1", [],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
-    let mut statement = connection
-        .prepare("SELECT account_id, record_json, owns_minecraft_java FROM accounts LIMIT 257")?;
-    let records = statement.query_map([], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, i64>(2)?,
-        ))
-    })?;
-    let mut accounts = Vec::new();
-    for record in records {
-        let (id, json, owns_minecraft_java) = record?;
-        accounts.push(read_account(&id, &json, owns_minecraft_java)?);
-    }
-    sort_accounts(&mut accounts);
-    let snapshot = AccountSnapshot {
-        revision,
-        selection_revision: revision,
-        active_account_id: active
-            .as_deref()
-            .map(AccountId::parse)
-            .transpose()
-            .map_err(|_| AccountError::InvalidStoredData)?,
-        launch_auth_mode: match mode.as_str() {
-            "offline" => LaunchAuthMode::Offline,
-            "online" => LaunchAuthMode::Online,
-            _ => return Err(AccountError::InvalidStoredData),
-        },
-        accounts,
-    };
-    validate_snapshot(&snapshot)?;
-    Ok(snapshot)
+fn one(connection: &Connection, id: &AccountId) -> Result<Signed, AccountError> {
+    connection
+        .query_row(ONE, [id.as_str()], |row| Ok(read(row)))
+        .optional()?
+        .ok_or(AccountError::NotFound)?
 }
 
-fn read_account(
-    id: &str,
-    json: &str,
-    owns_minecraft_java: i64,
-) -> Result<AccountRecord, AccountError> {
-    if json.len() > 262_144 {
-        return Err(AccountError::InvalidStoredData);
-    }
-    let mut account: AccountRecord =
-        serde_json::from_str(json).map_err(|_| AccountError::InvalidStoredData)?;
-    account.owns_minecraft_java = match owns_minecraft_java {
-        0 => false,
-        1 => true,
+fn read(row: &Row<'_>) -> Result<Signed, AccountError> {
+    let id: String = row.get(0)?;
+    let invalid = |_| AccountError::InvalidStoredData;
+    let id = AccountId::parse(&id).map_err(invalid)?;
+    let profile = row
+        .get::<_, Option<String>>(2)?
+        .map(|json| decode(&id, &json))
+        .transpose()?;
+    let name = match (&profile, row.get::<_, Option<String>>(1)?) {
+        (Some(profile), None) => profile.name.clone(),
+        (None, Some(name)) if AccountId::offline(&name) == id => name,
         _ => return Err(AccountError::InvalidStoredData),
     };
-    if account.account_id.as_str() != id {
-        return Err(AccountError::InvalidStoredData);
-    }
-    Ok(account)
-}
-
-/// Removes the accounts that can't be read and selects one of the others if the
-/// selected one is lost.
-pub(crate) fn keep_readable(transaction: &Transaction<'_>) -> Result<(), AccountError> {
-    let mut statement =
-        transaction.prepare("SELECT account_id, record_json, owns_minecraft_java FROM accounts")?;
-    let rows = statement
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-        .collect::<Result<Vec<(String, String, i64)>, _>>()?;
-    let mut accounts = Vec::new();
-    for (id, json, owns_minecraft_java) in rows {
-        match read_account(&id, &json, owns_minecraft_java) {
-            Ok(account) if validate_account(&account).is_ok() => accounts.push(account),
-            _ => {
-                transaction.execute("DELETE FROM accounts WHERE account_id = ?1", [id])?;
-            }
-        }
-    }
-    if read_snapshot(transaction).is_ok() {
-        return Ok(());
-    }
-    sort_accounts(&mut accounts);
-    let revision = accounts.iter().map(|a| a.account_revision).max();
-    let selected = accounts.first();
-    let mode = selected.map(|a| a.kind.launch_mode()).unwrap_or_default();
-    transaction.execute(
-        "INSERT OR REPLACE INTO selected_account(singleton, revision, active_account_id, launch_auth_mode) VALUES(1, ?1, ?2, ?3)",
-        params![revision.unwrap_or_default(), selected.map(|a| a.account_id.as_str()), mode_name(mode)],
-    )?;
-    read_snapshot(transaction).map(|_| ())
-}
-
-fn mode_name(mode: LaunchAuthMode) -> &'static str {
-    match mode {
-        LaunchAuthMode::Offline => "offline",
-        LaunchAuthMode::Online => "online",
-    }
-}
-
-fn write_snapshot(
-    transaction: &Transaction<'_>,
-    before: &AccountSnapshot,
-    next: &AccountSnapshot,
-) -> Result<(), AccountError> {
-    for account in &before.accounts {
-        if !next
-            .accounts
-            .iter()
-            .any(|a| a.account_id == account.account_id)
-        {
-            transaction.execute(
-                "DELETE FROM accounts WHERE account_id = ?1",
-                [account.account_id.as_str()],
-            )?;
-        }
-    }
-    for account in &next.accounts {
-        if before.accounts.iter().any(|a| a == account) {
-            continue;
-        }
-        let json = serde_json::to_string(account).map_err(|_| AccountError::InvalidStoredData)?;
-        transaction.execute("INSERT INTO accounts(account_id, record_json, owns_minecraft_java) VALUES(?1, ?2, ?3) ON CONFLICT(account_id) DO UPDATE SET record_json = excluded.record_json, owns_minecraft_java = excluded.owns_minecraft_java", params![account.account_id.as_str(), json, account.owns_minecraft_java])?;
-    }
-    if transaction.execute("UPDATE selected_account SET revision = ?1, active_account_id = ?2, launch_auth_mode = ?3 WHERE singleton = 1",
-        params![next.revision, next.active_account_id.as_ref().map(AccountId::as_str), mode_name(next.launch_auth_mode)])? != 1
-        || read_snapshot(transaction)? != *next
-    {
-        return Err(AccountError::InvalidStoredData);
-    }
-    Ok(())
-}
-
-fn check_preconditions(
-    snapshot: &AccountSnapshot,
-    id: Option<&AccountId>,
-    expected: AccountPreconditions,
-) -> Result<(), AccountError> {
-    if expected
-        .expected_selection_revision
-        .is_some_and(|revision| revision != snapshot.selection_revision)
-    {
-        return Err(AccountError::StaleCapture);
-    }
-    if let Some(revision) = expected.expected_account_revision {
-        let id = id.ok_or(AccountError::InvalidInput(
-            "An account identity is required for this precondition.",
-        ))?;
-        if snapshot
-            .accounts
-            .get(position(snapshot, id)?)
-            .is_none_or(|a| a.account_revision != revision)
-        {
-            return Err(AccountError::StaleCapture);
-        }
-    }
-    Ok(())
-}
-
-fn position(snapshot: &AccountSnapshot, id: &AccountId) -> Result<usize, AccountError> {
-    snapshot
-        .accounts
-        .iter()
-        .position(|a| &a.account_id == id)
-        .ok_or(AccountError::NotFound)
-}
-
-fn check_capacity(snapshot: &AccountSnapshot) -> Result<(), AccountError> {
-    if snapshot.accounts.len() >= MAX_ACCOUNTS {
-        return Err(AccountError::InvalidInput(
-            "Remove an account before adding another.",
-        ));
-    }
-    Ok(())
-}
-
-fn select_identity(snapshot: &mut AccountSnapshot, id: Option<AccountId>) {
-    snapshot.launch_auth_mode = id
-        .as_ref()
-        .and_then(|id| snapshot.accounts.iter().find(|a| &a.account_id == id))
-        .map(|a| a.kind.launch_mode())
-        .unwrap_or_default();
-    snapshot.active_account_id = id;
-}
-
-fn remove_identity(snapshot: &mut AccountSnapshot, index: usize) {
-    let removed = snapshot.accounts.remove(index);
-    if snapshot.active_account_id.as_ref() == Some(&removed.account_id) {
-        let fallback = snapshot
-            .accounts
-            .iter()
-            .find(|a| a.kind == AccountKind::Offline)
-            .map(|a| a.account_id.clone());
-        select_identity(snapshot, fallback);
-    }
-}
-
-fn sort_accounts(accounts: &mut [AccountRecord]) {
-    accounts.sort_by(|a, b| {
-        let kind_order = |kind| match kind {
-            AccountKind::Microsoft => 0,
-            AccountKind::Offline => 1,
-        };
-        kind_order(a.kind)
-            .cmp(&kind_order(b.kind))
-            .then_with(|| a.created_at.cmp(&b.created_at))
-            .then_with(|| a.display_name.cmp(&b.display_name))
-            .then_with(|| a.account_id.as_str().cmp(b.account_id.as_str()))
-    });
-}
-
-fn validate_microsoft(identity: &MicrosoftIdentity) -> Result<AccountId, AccountError> {
-    let id = AccountId::parse(&microsoft_account_id(&identity.profile_id)?)?;
-    if uuid::Uuid::parse_str(&identity.login_id)
-        .ok()
-        .is_none_or(|id| id.is_nil())
-        || super::microsoft::validate_profile(&identity.profile).is_err()
-        || identity.profile.name != identity.display_name
-        || microsoft_account_id(&identity.profile.id)? != id.as_str()
-    {
-        return Err(AccountError::InvalidInput(
-            "Microsoft account identity is invalid.",
-        ));
-    }
-    Ok(id)
-}
-
-fn upsert_microsoft(
-    snapshot: &mut AccountSnapshot,
-    revision: u64,
-    id: AccountId,
-    identity: MicrosoftIdentity,
-) -> Result<(), AccountError> {
-    let existing = snapshot.accounts.iter().position(|a| a.account_id == id);
-    if existing.is_none() {
-        check_capacity(snapshot)?;
-    }
-    if snapshot
-        .accounts
-        .iter()
-        .any(|a| a.account_id != id && a.login_id.as_deref() == Some(&identity.login_id))
-    {
-        return Err(AccountError::AlreadyExists);
-    }
-    let prior = existing.map(|index| &snapshot.accounts[index]);
-    let now = crate::timestamp::now();
-    let profile_changed =
-        prior.is_none_or(|a| a.minecraft_profile.as_ref() != Some(&identity.profile));
-    let record = AccountRecord {
-        account_id: id,
-        kind: AccountKind::Microsoft,
-        display_name: identity.display_name,
-        login_id: Some(identity.login_id),
-        minecraft_profile_id: Some(
-            uuid::Uuid::parse_str(&identity.profile_id)
-                .map_err(|_| AccountError::InvalidStoredData)?
-                .simple()
-                .to_string(),
-        ),
-        offline_uuid: None,
-        minecraft_profile: Some(identity.profile),
-        owns_minecraft_java: identity.owns_minecraft_java,
-        account_revision: revision,
-        profile_revision: if profile_changed {
-            revision
-        } else {
-            prior.expect("existing unchanged profile").profile_revision
-        },
-        created_revision: prior.map(|a| a.created_revision).unwrap_or(revision),
-        created_at: prior
-            .map(|a| a.created_at.clone())
-            .unwrap_or_else(|| now.clone()),
-        updated_at: now,
+    let account = Account {
+        id,
+        name,
+        profile,
+        owns_minecraft_java: row.get(3)?,
+        selected: row.get(4)?,
     };
-    if let Some(index) = existing {
-        snapshot.accounts[index] = record;
-    } else {
-        snapshot.accounts.push(record);
-    }
-    Ok(())
+    Ok((account, row.get(5)?))
 }
 
-fn valid_timestamp(value: &str) -> bool {
-    value.len() <= 64 && crate::timestamp::parse(value).is_some()
+fn decode(id: &AccountId, json: &str) -> Result<MinecraftProfile, AccountError> {
+    serde_json::from_str(json)
+        .ok()
+        .filter(|profile| belongs(id, profile))
+        .ok_or(AccountError::InvalidStoredData)
 }
 
-fn validate_snapshot(snapshot: &AccountSnapshot) -> Result<(), AccountError> {
-    let invalid = || AccountError::InvalidStoredData;
-    if snapshot.accounts.len() > MAX_ACCOUNTS
-        || snapshot.revision > MAX_SAFE_REVISION
-        || snapshot.selection_revision != snapshot.revision
-    {
-        return Err(invalid());
+fn encode(id: &AccountId, profile: &MinecraftProfile) -> Result<String, AccountError> {
+    if !belongs(id, profile) {
+        return Err(AccountError::Changed);
     }
-    for account in &snapshot.accounts {
-        validate_account(account)?;
-        if account.account_revision > snapshot.revision {
-            return Err(invalid());
-        }
-    }
-    match (&snapshot.active_account_id, snapshot.active_account()) {
-        (Some(_), None) => Err(invalid()),
-        (_, Some(account)) if snapshot.launch_auth_mode != account.kind.launch_mode() => {
-            Err(invalid())
-        }
-        (None, _) if snapshot.launch_auth_mode != LaunchAuthMode::Offline => Err(invalid()),
-        _ => Ok(()),
-    }
+    serde_json::to_string(profile).map_err(|_| AccountError::InvalidStoredData)
 }
 
-/// What holds for an account whatever the other accounts are.
-fn validate_account(account: &AccountRecord) -> Result<(), AccountError> {
-    let invalid = || AccountError::InvalidStoredData;
-    if account.account_revision == 0
-        || account.profile_revision == 0
-        || account.profile_revision > account.account_revision
-        || account.created_revision == 0
-        || account.created_revision > account.account_revision
-        || !valid_timestamp(&account.created_at)
-        || !valid_timestamp(&account.updated_at)
-    {
-        return Err(invalid());
+fn belongs(id: &AccountId, profile: &MinecraftProfile) -> bool {
+    validate_profile(profile).is_ok() && AccountId::microsoft(&profile.id).is_ok_and(|of| of == *id)
+}
+
+/// Removes the accounts that can't be read. If the one who played is among them,
+/// nobody plays until the player chooses.
+pub(crate) fn keep_readable(transaction: &Transaction<'_>) -> Result<(), AccountError> {
+    let mut rows = transaction.prepare(LIST)?;
+    let mut rows = rows.query([])?;
+    let mut lost = Vec::new();
+    while let Some(row) = rows.next()? {
+        if read(row).is_err() {
+            lost.push(row.get::<_, String>(0)?);
+        }
     }
-    match account.kind {
-        AccountKind::Offline => {
-            let uuid = offline_uuid(&account.display_name);
-            if account.display_name
-                != validate_username(&account.display_name).map_err(|_| invalid())?
-                || account.account_id.as_str() != format!("offline-{uuid}")
-                || account.offline_uuid.as_deref() != Some(uuid.as_str())
-                || account.login_id.is_some()
-                || account.minecraft_profile_id.is_some()
-                || account.minecraft_profile.is_some()
-                || account.owns_minecraft_java
-            {
-                return Err(invalid());
-            }
-        }
-        AccountKind::Microsoft => {
-            let identity = MicrosoftIdentity {
-                login_id: account.login_id.clone().ok_or_else(invalid)?,
-                profile_id: account.minecraft_profile_id.clone().ok_or_else(invalid)?,
-                display_name: account.display_name.clone(),
-                profile: account.minecraft_profile.clone().ok_or_else(invalid)?,
-                owns_minecraft_java: account.owns_minecraft_java,
-            };
-            if validate_microsoft(&identity).map_err(|_| invalid())? != account.account_id
-                || account.offline_uuid.is_some()
-            {
-                return Err(invalid());
-            }
-        }
+    for id in lost {
+        transaction.execute("DELETE FROM accounts WHERE account_id = ?1", [id])?;
     }
     Ok(())
 }
@@ -814,141 +343,113 @@ fn validate_account(account: &AccountRecord) -> Result<(), AccountError> {
 mod tests {
     use super::*;
 
+    const PROFILE: &str = "12345678123442348234123456789abc";
+
     fn directory() -> AccountDirectory {
         AccountDirectory::new(Arc::new(MetadataStore::in_memory().unwrap())).unwrap()
     }
 
+    fn names(directory: &AccountDirectory) -> Vec<String> {
+        let accounts = directory.list().unwrap().into_iter();
+        accounts.map(|account| account.name).collect()
+    }
+
+    fn player(directory: &AccountDirectory) -> String {
+        directory.selected().unwrap().unwrap().name
+    }
+
     #[test]
-    fn offline_identity_changes_persist_and_invalidate_old_captures() {
+    fn a_renamed_player_is_another_one_and_survives_a_restart() {
         let root =
             tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
         let path = root.path().join("accounts.sqlite");
+        let open = || AccountDirectory::new(Arc::new(MetadataStore::open(&path).unwrap())).unwrap();
         let expected = {
-            let directory =
-                AccountDirectory::new(Arc::new(MetadataStore::open(&path).unwrap())).unwrap();
-            let created = directory
-                .create_offline_with_preconditions(
-                    "Steve",
-                    crate::accounts::model::AccountPreconditions::default(),
-                )
-                .unwrap();
-            let capture = directory.capture_selected().unwrap();
-            assert_eq!(capture.minecraft_uuid(), "5627dd98e6be3c21b8a8e92344183641");
-            assert_eq!(
-                directory
-                    .create_offline_with_preconditions(
-                        "Steve",
-                        crate::accounts::model::AccountPreconditions::default()
-                    )
-                    .unwrap(),
-                created
-            );
-            let renamed = directory
-                .rename_offline_with_preconditions(
-                    capture.account_id(),
-                    "Notch",
-                    crate::accounts::model::AccountPreconditions::default(),
-                )
-                .unwrap();
+            let directory = open();
+            directory.add_offline("Steve").unwrap();
+            directory.add_offline("Steve").unwrap();
+            let steve = directory.selected().unwrap().unwrap();
+            directory.rename_offline(&steve.id, "Notch").unwrap();
             assert!(matches!(
-                directory.validate_capture(&capture),
-                Err(AccountError::StaleCapture)
+                directory.get(&steve.id),
+                Err(AccountError::NotFound)
             ));
-            assert_eq!(
-                renamed.active_account().unwrap().minecraft_uuid(),
-                "b50ad385829d3141a2167e7d7539ba7f"
-            );
-            assert_eq!(renamed.launch_auth_mode, LaunchAuthMode::Offline);
-            renamed
+            directory.list().unwrap()
         };
-        let directory =
-            AccountDirectory::new(Arc::new(MetadataStore::open(&path).unwrap())).unwrap();
-        assert_eq!(directory.snapshot().unwrap(), expected);
-        let removed = directory
-            .remove(expected.active_account_id.as_ref().unwrap().as_str())
-            .unwrap();
-        assert!(removed.accounts.is_empty());
-        assert!(removed.active_account_id.is_none());
-        assert!(matches!(
-            directory.capture_selected(),
-            Err(AccountError::NoSelection)
-        ));
+        let directory = open();
+        assert_eq!(directory.list().unwrap(), expected);
+        let notch = directory.selected().unwrap().unwrap();
+        assert_eq!(notch.id, AccountId::offline("Notch"));
+        directory.remove(&notch.id).unwrap();
+        assert!(directory.list().unwrap().is_empty());
+        assert!(directory.selected().unwrap().is_none());
     }
 
     #[test]
-    fn stale_mutations_and_colliding_names_preserve_the_committed_snapshot() {
+    fn a_name_is_never_given_twice_and_somebody_else_plays_after_a_removal() {
         let directory = directory();
-        let first = directory
-            .create_offline_with_preconditions(
-                "Steve",
-                crate::accounts::model::AccountPreconditions::default(),
-            )
-            .unwrap();
-        let steve = first.active_account_id.as_ref().unwrap().as_str();
-        let current = directory
-            .create_offline_with_preconditions(
-                "Notch",
-                crate::accounts::model::AccountPreconditions::default(),
-            )
-            .unwrap();
+        for name in ["Steve", "Alex", "Notch"] {
+            directory.add_offline(name).unwrap();
+        }
+        let steve = AccountId::offline("Steve");
         assert!(matches!(
-            directory.select_with_preconditions(
-                steve,
-                AccountPreconditions {
-                    expected_selection_revision: Some(first.selection_revision),
-                    expected_account_revision: None,
-                }
-            ),
-            Err(AccountError::StaleCapture)
-        ));
-        assert!(matches!(
-            directory.rename_offline_with_preconditions(
-                steve,
-                "Notch",
-                crate::accounts::model::AccountPreconditions::default()
-            ),
+            directory.rename_offline(&steve, "Notch"),
             Err(AccountError::AlreadyExists)
         ));
-        assert_eq!(directory.snapshot().unwrap(), current);
-        let retained = directory.capture(steve).unwrap();
-        directory
-            .remove(current.active_account_id.as_ref().unwrap().as_str())
-            .unwrap();
-        assert!(directory.validate_account_capture(&retained).is_ok());
-        assert!(directory.validate_capture(&retained).is_err());
-        assert_eq!(directory.capture_selected().unwrap().account_id(), steve);
+        assert_eq!(player(&directory), "Notch");
+        directory.remove(&AccountId::offline("Alex")).unwrap();
+        assert_eq!(player(&directory), "Notch");
+        directory.remove(&AccountId::offline("Notch")).unwrap();
+        assert_eq!(player(&directory), "Steve");
+        assert!(matches!(
+            directory.select(&AccountId::offline("Alex")),
+            Err(AccountError::NotFound)
+        ));
+        assert_eq!(player(&directory), "Steve");
     }
 
     #[test]
-    fn malformed_persisted_identity_is_rejected_without_repair() {
+    fn what_minecraft_said_before_a_skin_change_does_not_undo_it() {
         let directory = directory();
-        let created = directory
-            .create_offline_with_preconditions(
-                "Steve",
-                crate::accounts::model::AccountPreconditions::default(),
-            )
-            .unwrap();
+        let named = |name| MinecraftProfile::fixture(PROFILE, name);
+        let before = directory.sign_in(&named("Before"), b"sealed").unwrap();
         directory
-            .store
-            .transaction(|tx| -> Result<(), AccountError> {
-                tx.execute("UPDATE accounts SET record_json = '{}'", [])?;
-                Ok(())
-            })
+            .update_profile(&before, &named("Asked"), false)
             .unwrap();
+        assert_eq!(names(&directory), ["Asked"]);
+        directory
+            .set_profile(&before.id, &named("Changed"))
+            .unwrap();
+        let renewed = directory.renew(&before, b"sealed", b"renewed", &named("Late"), true);
+        let renewed = renewed.unwrap();
+        assert_eq!(renewed.name, "Changed");
+        assert!(renewed.owns_minecraft_java);
         assert!(matches!(
-            directory.snapshot(),
+            directory.renew(&before, b"sealed", b"again", &named("Late"), true),
+            Err(AccountError::Changed)
+        ));
+        let other = MinecraftProfile::fixture("22345678123442348234123456789abc", "Other");
+        assert!(directory.set_profile(&before.id, &other).is_err());
+        let (_, sealed) = directory.get_signed(&before.id).unwrap();
+        assert_eq!(sealed.as_deref(), Some(b"renewed".as_slice()));
+    }
+
+    #[test]
+    fn an_unreadable_account_is_only_removed_from_damaged_records() {
+        let directory = directory();
+        directory.add_offline("Steve").unwrap();
+        directory.add_offline("Notch").unwrap();
+        let damage = "UPDATE accounts SET offline_name = 'Other' WHERE selected = 1";
+        let run = |change: &dyn Fn(&Transaction<'_>) -> Result<(), AccountError>| {
+            directory.store.transaction(change).unwrap()
+        };
+        run(&|transaction| Ok(transaction.execute_batch(damage)?));
+        assert!(matches!(
+            directory.list(),
             Err(AccountError::InvalidStoredData)
         ));
-        let count: usize = directory
-            .store
-            .read(|connection| -> Result<_, AccountError> {
-                Ok(connection.query_row(
-                    "SELECT count(*) FROM accounts WHERE record_json = '{}'",
-                    [],
-                    |row| row.get(0),
-                )?)
-            })
-            .unwrap();
-        assert_eq!(count, created.accounts.len());
+        run(&|transaction| keep_readable(transaction));
+        assert_eq!(names(&directory), ["Steve"]);
+        assert!(directory.selected().unwrap().is_none());
     }
 }

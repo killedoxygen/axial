@@ -20,8 +20,8 @@ export function AccountsView(): JSX.Element {
   }, []);
 
   useEffect(() => {
-    setWardrobeContext({ accountKey, selectionRevision: snapshot.selection_revision, skinActionsEnabled, account });
-  }, [accountKey, snapshot.selection_revision, skinActionsEnabled, account, wardrobeData.value]);
+    setWardrobeContext({ accountKey, skinActionsEnabled, account });
+  }, [accountKey, skinActionsEnabled, account, wardrobeData.value]);
 
   return (
     <div class="cp-view-page cp-accounts-page">

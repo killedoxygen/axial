@@ -315,7 +315,7 @@ fn sets_runtime_temp_directory(arg: &str) -> bool {
 
 fn valid_player_name(auth: &super::model::LaunchAuthContext) -> bool {
     if auth.is_offline() {
-        crate::settings::validate_username(&auth.player_name).is_ok()
+        crate::accounts::model::validate_username(&auth.player_name).is_ok()
     } else {
         // Microsoft accepts historical one- and two-character profile names.
         // Offline account creation retains the stricter local naming rule.

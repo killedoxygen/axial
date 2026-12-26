@@ -1,10 +1,7 @@
 import { apiFetch, apiResourceUrl, isApiError, request, send } from '../platform/transport';
 import type { DefaultSkin } from './default-skins';
-import type { AccountCommandResponse } from '../generated/AccountCommandResponse';
 import type { AccountListResponse } from '../generated/AccountListResponse';
-import type { AccountRemovedResponse } from '../generated/AccountRemovedResponse';
 import type { MinecraftCape } from '../generated/MinecraftCape';
-import type { ProfileRefreshResponse } from '../generated/ProfileRefreshResponse';
 import type { ProfileResetResponse } from '../generated/ProfileResetResponse';
 import type { SavedSkinRecord } from '../generated/SavedSkinRecord';
 import type { SkinApplyResponse } from '../generated/SkinApplyResponse';
@@ -17,12 +14,6 @@ import type { SavedSkinSort, StagedSkinUpload, UploadSkinVariant } from './types
 
 export const DEFAULT_SKIN_SOURCE = 'minecraft_default_skin';
 
-/** The revisions a command expects, so a stale view cannot change a newer selection. */
-export interface AccountFence {
-  expected_account_revision: number;
-  expected_selection_revision: number;
-}
-
 const account = (id: string): string => `/accounts/${encodeURIComponent(id)}`;
 const skin = (key: string): string => `/skins/${encodeURIComponent(key)}`;
 
@@ -30,42 +21,28 @@ export function listAccounts(): Promise<AccountListResponse> {
   return request('GET', '/accounts');
 }
 
-export function selectAccount(id: string, fence: AccountFence): Promise<AccountCommandResponse> {
-  return request('POST', `${account(id)}/select`, fence);
+export function selectAccount(id: string): Promise<AccountListResponse> {
+  return request('POST', `${account(id)}/select`);
 }
 
-export function createOfflineAccount(
-  username: string,
-  fence: Pick<AccountFence, 'expected_selection_revision'>,
-): Promise<AccountCommandResponse> {
-  return request('POST', '/accounts/offline', { username, ...fence });
+export function createOfflineAccount(username: string): Promise<AccountListResponse> {
+  return request('POST', '/accounts/offline', { username });
 }
 
-export function renameOfflineAccount(
-  id: string,
-  username: string,
-  fence: AccountFence,
-): Promise<AccountCommandResponse> {
-  return request('PATCH', account(id), { username, ...fence });
+export function renameOfflineAccount(id: string, username: string): Promise<AccountListResponse> {
+  return request('PATCH', account(id), { username });
 }
 
-export function removeAccount(id: string, fence: AccountFence): Promise<AccountRemovedResponse> {
-  const query = new URLSearchParams({
-    expected_account_revision: String(fence.expected_account_revision),
-    expected_selection_revision: String(fence.expected_selection_revision),
-  });
-  return request('DELETE', `${account(id)}?${query}`);
+export function removeAccount(id: string): Promise<AccountListResponse> {
+  return request('DELETE', account(id));
 }
 
-export function updateMicrosoftAccount(
-  kind: 'refresh-auth' | 'sync-profile',
-  id: string,
-  revision: number,
-): Promise<ProfileRefreshResponse> {
-  return request('POST', kind === 'refresh-auth' ? '/auth/refresh' : '/auth/profile/sync', {
-    expected_account_id: id,
-    expected_selection_revision: revision,
-  });
+export function refreshMicrosoftSignIn(id: string): Promise<AccountListResponse> {
+  return request('POST', `${account(id)}/refresh`);
+}
+
+export function syncMinecraftProfile(id: string): Promise<AccountListResponse> {
+  return request('POST', `${account(id)}/sync`);
 }
 
 export function applySavedSkinCommand(textureKey: string, query: URLSearchParams): Promise<SkinApplyResponse> {

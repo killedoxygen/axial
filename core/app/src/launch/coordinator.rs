@@ -36,8 +36,7 @@ use super::{
 use crate::{
     accounts::{
         directory::AccountDirectory,
-        model::{AccountKind, LaunchAuthMode},
-        selection::{CapturedAccount, CapturedSelection},
+        model::{Account, AccountKind},
         session::AuthService,
     },
     files::ScopedDirectory,
@@ -246,26 +245,16 @@ impl LaunchCoordinator {
         }
     }
 
-    /// Captures the account selection and effective settings.
+    /// Who plays, and the effective settings.
     fn capture(
         &self,
         instance: &crate::instances::model::Instance,
-        username: Option<&str>,
-    ) -> Result<(CapturedSelection, EffectiveLaunchSettings, String), LaunchError> {
-        let selection = CapturedSelection::capture(&self.accounts)
-            .map_err(|_| LaunchError::AccountUnavailable)?;
-        if let Some(account) = selection.account() {
-            if account.kind().launch_mode() != account.launch_auth_mode() {
-                return Err(LaunchError::OnlineAccountUnavailable);
-            }
-            if account.kind() == AccountKind::Offline
-                && username
-                    .filter(|value| !value.trim().is_empty())
-                    .is_some_and(|name| name.trim() != account.display_name())
-            {
-                return Err(LaunchError::AccountChanged);
-            }
-        }
+    ) -> Result<(Account, EffectiveLaunchSettings), LaunchError> {
+        let account = self
+            .accounts
+            .selected()
+            .map_err(|_| LaunchError::PreparationFailed)?
+            .ok_or(LaunchError::NoAccount)?;
         let global = self
             .settings
             .current()
@@ -276,19 +265,7 @@ impl LaunchCoordinator {
             .map_err(|_| LaunchError::PlanRejected)?;
         super::plan::split_extra_args(&settings.extra_jvm_args)
             .map_err(|_| LaunchError::PlanRejected)?;
-        let player_name = selection
-            .account()
-            .map_or_else(
-                || {
-                    username
-                        .map(str::trim)
-                        .filter(|value| !value.is_empty())
-                        .unwrap_or_else(|| global.offline_username())
-                },
-                CapturedAccount::display_name,
-            )
-            .to_owned();
-        Ok((selection, settings, player_name))
+        Ok((account, settings))
     }
 
     /// Prepares one accepted launch. Account work runs beside the installation
@@ -341,8 +318,8 @@ impl LaunchCoordinator {
         stages.record(telemetry.admission());
         let began = std::time::Instant::now();
         let host = super::resources::capture_host();
-        let (selection, mut effective, player_name) =
-            self.capture(&admitted.record().instance, request.username.as_deref())?;
+        let (account, mut effective) = self.capture(&admitted.record().instance)?;
+        let account_id = account.id.clone();
         if let Some(value) = request.max_memory_mb.filter(|value| *value > 0) {
             effective.heap = crate::settings::HeapChoice::Explicit(value);
         }
@@ -386,7 +363,7 @@ impl LaunchCoordinator {
                 _ => LaunchError::LibraryUnavailable,
             })?;
         stages.since("capture", "Settings and heap", began);
-        let account = stages.time("account", "Account", self.signed_in(selection, player_name));
+        let account = stages.time("account", "Account", self.signed_in(account));
         let preparing = Preparing {
             admitted: &admitted,
             settings: &effective,
@@ -414,7 +391,7 @@ impl LaunchCoordinator {
             newer,
             offer,
         } = java;
-        let (selection, auth, secrets, credential_expires_at) = account?;
+        let (auth, secrets, credential_expires_at) = account?;
         options.launcher_args = launcher_args;
         options.defer_metadata_gc = instance.loader_key == "vanilla"
             && super::resources::has_startup_headroom(&host, work.activity().reserved_mib);
@@ -503,7 +480,7 @@ impl LaunchCoordinator {
             instance.version_id,
             command,
             self.accounts.clone(),
-            selection,
+            account_id,
             self.settings.clone(),
             effective.global_config_revision,
             secrets,
@@ -540,78 +517,30 @@ impl LaunchCoordinator {
 
     async fn signed_in(
         &self,
-        selection: CapturedSelection,
-        player_name: String,
-    ) -> Result<
-        (
-            CapturedSelection,
-            LaunchAuthContext,
-            Vec<String>,
-            Option<u64>,
-        ),
-        LaunchError,
-    > {
-        let Some(account) = selection.account() else {
-            selection
-                .validate(&self.accounts)
-                .map_err(|_| LaunchError::AccountChanged)?;
-            let auth = LaunchAuthContext::offline(player_name);
-            return Ok((selection, auth, Vec::new(), None));
-        };
-        let (account, auth, secrets, expires) = self.prepare_auth(account.clone()).await?;
-        Ok((
-            CapturedSelection::from_account(account),
-            auth,
-            secrets,
-            expires,
-        ))
-    }
-
-    async fn prepare_auth(
-        &self,
-        mut capture: CapturedAccount,
-    ) -> Result<(CapturedAccount, LaunchAuthContext, Vec<String>, Option<u64>), LaunchError> {
-        self.accounts
-            .validate_capture(&capture)
-            .map_err(|_| LaunchError::AccountChanged)?;
-        if capture.launch_auth_mode() == LaunchAuthMode::Offline {
-            let auth = LaunchAuthContext::offline(capture.display_name());
-            if auth.uuid != capture.minecraft_uuid() {
-                return Err(LaunchError::AccountUnavailable);
-            }
-            return Ok((capture, auth, Vec::new(), None));
+        account: Account,
+    ) -> Result<(LaunchAuthContext, Vec<String>, Option<u64>), LaunchError> {
+        if account.id.kind() == AccountKind::Offline {
+            return Ok((LaunchAuthContext::offline(account.name), Vec::new(), None));
         }
-        if !capture.owns_minecraft_java() {
-            return Err(LaunchError::OnlineAccountUnavailable);
-        }
-        let sign_in = match self.auth.launch_sign_in(&capture).await {
-            Ok(sign_in) => sign_in,
-            Err(_) => {
-                capture = self
-                    .auth
-                    .refresh(capture)
-                    .await
-                    .map_err(|_| LaunchError::OnlineAccountUnavailable)?;
-                self.auth
-                    .launch_sign_in(&capture)
-                    .await
-                    .map_err(|_| LaunchError::OnlineAccountUnavailable)?
-            }
-        };
+        let (account, sign_in) = self
+            .auth
+            .ready_sign_in(&account.id)
+            .await
+            .map_err(|_| LaunchError::OnlineAccountUnavailable)?;
         // The game shows a new skin that settles soon. It never waits for more:
         // the change goes on beside it, and Skins shows how it went.
-        let settled = self.skins.flush_account(capture.account_id());
+        let settled = self.skins.flush_account(account.id.as_str());
         let _ = tokio::time::timeout(SKIN_WAIT, settled).await;
         let token = sign_in.game_token().to_owned();
         let auth = LaunchAuthContext {
-            player_name: capture.display_name().into(),
-            uuid: capture.minecraft_uuid().into(),
+            uuid: account.id.minecraft_uuid(),
+            player_name: account.name,
             access_token: token.clone(),
             client_id: String::new(),
             xuid: String::new(),
             user_type: "msa".into(),
         };
-        Ok((capture, auth, vec![token], Some(sign_in.game_expires_at())))
+        Ok((auth, vec![token], Some(sign_in.game_expires_at())))
     }
 }
 

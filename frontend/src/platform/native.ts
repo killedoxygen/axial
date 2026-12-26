@@ -52,13 +52,6 @@ export interface NativeDragDropPayload {
   error: string | null;
 }
 
-export interface NativeMicrosoftSignInResult {
-  status: 'authenticated' | 'cancelled';
-  login_id?: string | null;
-  profile_name?: string | null;
-  owns_minecraft_java?: boolean | null;
-}
-
 export function hasNativeDesktopRuntime(): boolean {
   return getTauriBinding() !== null;
 }
@@ -194,22 +187,14 @@ export async function getNativeApiTransportBootstrap(): Promise<NativeApiTranspo
   return { base_url: baseUrl, capability };
 }
 
-export async function signInWithMicrosoft(): Promise<NativeMicrosoftSignInResult | undefined> {
+/** Whether the player signed in; `false` when they closed the window. */
+export async function signInWithMicrosoft(): Promise<boolean> {
   const core = nativeCommands();
-  if (!core) return undefined;
-  const value = await core
+  if (!core) throw new Error('Microsoft sign-in is available in the desktop app.');
+  const signedIn = await core
     .invoke('microsoft_sign_in')
     .catch((reason: unknown) => rethrowNativeCommandError(reason, 'Microsoft sign-in could not be completed.'));
-  const { status, login_id, profile_name, owns_minecraft_java } = nativeRecord(value, 'Native Microsoft sign-in');
-  if (
-    (status !== 'authenticated' && status !== 'cancelled') ||
-    (login_id != null && typeof login_id !== 'string') ||
-    (profile_name != null && typeof profile_name !== 'string') ||
-    (owns_minecraft_java != null && typeof owns_minecraft_java !== 'boolean')
-  ) {
-    throw new Error('Native Microsoft sign-in response was invalid.');
-  }
-  return { status, login_id, profile_name, owns_minecraft_java };
+  return signedIn === true;
 }
 
 export async function requestNativeAppRestart(): Promise<boolean> {

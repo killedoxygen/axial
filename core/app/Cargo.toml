@@ -29,7 +29,6 @@ base64.workspace = true
 dirs.workspace = true
 flate2.workspace = true
 futures-util.workspace = true
-md5.workspace = true
 regex.workspace = true
 ring.workspace = true
 png.workspace = true

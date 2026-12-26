@@ -1,7 +1,6 @@
 //! Per-account last-intent queue. All locks are short and never cross I/O.
 
 use super::{library::SkinLibraryChange, lookup::ProfileMediaError};
-use crate::accounts::selection::CapturedAccount;
 use serde::Serialize;
 use std::{
     collections::HashMap,
@@ -67,12 +66,12 @@ pub struct PendingSkins {
 impl PendingSkins {
     pub(crate) fn queue(
         &self,
-        capture: &CapturedAccount,
+        account_id: &str,
         texture_key: String,
         skin_revision: u64,
     ) -> PendingSkin {
         self.insert(PendingSkin {
-            account_id: capture.account_id().to_owned(),
+            account_id: account_id.to_owned(),
             texture_key,
             skin_revision,
             generation: 0,

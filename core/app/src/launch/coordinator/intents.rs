@@ -13,8 +13,6 @@ pub struct LaunchRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quick_play: Option<crate::launch::QuickPlay>,
     #[serde(default)]
-    pub username: Option<String>,
-    #[serde(default)]
     pub max_memory_mb: Option<i32>,
     #[serde(default)]
     pub min_memory_mb: Option<i32>,
@@ -35,12 +33,6 @@ impl LaunchRequest {
         if let Some(key) = &self.intent_key {
             validate_intent_key(key)?;
         }
-        if let Some(name) = &self.username {
-            if !name.trim().is_empty() {
-                crate::settings::validate_username(name.trim())
-                    .map_err(|_| LaunchError::InvalidUsername)?;
-            }
-        }
         for memory in [self.max_memory_mb, self.min_memory_mb]
             .into_iter()
             .flatten()
@@ -59,7 +51,6 @@ impl LaunchRequest {
         self.instance_id == other.instance_id
             && self.version_id == other.version_id
             && self.quick_play == other.quick_play
-            && self.username == other.username
             && self.max_memory_mb == other.max_memory_mb
             && self.min_memory_mb == other.min_memory_mb
     }

@@ -1,18 +1,10 @@
 use super::error::{ApiError, ApiResult, Extracted, account_failure};
 use axial_app::accounts::{
-    model::AccountPreconditions,
-    selection::CapturedAccount,
-    session::AuthService,
-    view::{
-        AccountCommandResponse, AccountListResponse, AccountRemovedResponse, ProfileRefreshResponse,
-    },
+    model::AccountId, session::AuthError, session::AuthService, view::AccountListResponse,
 };
 use axum::{
     Json, Router,
-    extract::{
-        DefaultBodyLimit, Path, Query, State,
-        rejection::{JsonRejection, QueryRejection},
-    },
+    extract::{DefaultBodyLimit, Path, State, rejection::JsonRejection},
     http::StatusCode,
     routing::{get, patch, post},
 };
@@ -25,19 +17,27 @@ struct Accounts {
     sign_in_available: bool,
 }
 
+impl Accounts {
+    /// Every command answers with the accounts as it left them.
+    async fn after(&self, done: Result<(), AuthError>) -> ApiResult<AccountListResponse> {
+        done?;
+        Ok(Json(self.auth.account_list(self.sign_in_available).await?))
+    }
+}
+
 /// Mount inside the authenticated local API boundary. The native composition sets
 /// `sign_in_available` only after its sign-in window commands are registered.
 pub fn router(auth: Arc<AuthService>, sign_in_available: bool) -> Router {
     Router::new()
         .route("/api/v1/accounts", get(list))
-        .route("/api/v1/accounts/offline", post(create))
+        .route("/api/v1/accounts/offline", post(add_offline))
         .route(
             "/api/v1/accounts/{account_id}",
-            patch(rename).delete(remove),
+            patch(rename_offline).delete(remove),
         )
         .route("/api/v1/accounts/{account_id}/select", post(select))
-        .route("/api/v1/auth/refresh", post(refresh))
-        .route("/api/v1/auth/profile/sync", post(sync))
+        .route("/api/v1/accounts/{account_id}/refresh", post(refresh))
+        .route("/api/v1/accounts/{account_id}/sync", post(sync))
         .layer(DefaultBodyLimit::max(4096))
         .with_state(Accounts {
             auth,
@@ -47,20 +47,11 @@ pub fn router(auth: Arc<AuthService>, sign_in_available: bool) -> Router {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct OfflineAccountRequest {
+struct OfflinePlayer {
     username: String,
-    expected_selection_revision: Option<u64>,
-    expected_account_revision: Option<u64>,
 }
 
-impl OfflineAccountRequest {
-    fn expected(&self) -> AccountPreconditions {
-        AccountPreconditions {
-            expected_selection_revision: self.expected_selection_revision,
-            expected_account_revision: self.expected_account_revision,
-        }
-    }
-}
+type Player = Result<Json<OfflinePlayer>, JsonRejection>;
 
 fn invalid_request() -> ApiError {
     account_failure(
@@ -70,92 +61,65 @@ fn invalid_request() -> ApiError {
     )
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct SelectionQuery {
-    pub(super) expected_account_id: String,
-    pub(super) expected_selection_revision: u64,
-}
-
-type Selection = Result<Json<SelectionQuery>, JsonRejection>;
-
-fn selected(auth: &AuthService, request: Selection) -> Result<CapturedAccount, ApiError> {
-    let expected = request.or_refuse(invalid_request)?;
-    Ok(auth.directory().with_selected_account(
-        &expected.expected_account_id,
-        expected.expected_selection_revision,
-        Clone::clone,
-    )?)
-}
-
-async fn refresh(
-    State(Accounts { auth, .. }): State<Accounts>,
-    request: Selection,
-) -> ApiResult<ProfileRefreshResponse> {
-    let capture = auth.refresh(selected(&auth, request)?).await?;
-    Ok(Json(ProfileRefreshResponse::refreshed(&capture)))
-}
-
-async fn sync(
-    State(Accounts { auth, .. }): State<Accounts>,
-    request: Selection,
-) -> ApiResult<ProfileRefreshResponse> {
-    let capture = auth.sync_profile(selected(&auth, request)?).await?;
-    Ok(Json(ProfileRefreshResponse::synced(&capture)))
-}
-
 async fn list(State(state): State<Accounts>) -> ApiResult<AccountListResponse> {
-    Ok(Json(
-        state.auth.account_list(state.sign_in_available).await?,
-    ))
+    state.after(Ok(())).await
 }
 
-async fn create(
-    State(Accounts { auth, .. }): State<Accounts>,
-    request: Result<Json<OfflineAccountRequest>, JsonRejection>,
-) -> ApiResult<AccountCommandResponse> {
-    let request = request.or_refuse(invalid_request)?;
-    let expected = request.expected();
-    Ok(Json(
-        auth.create_offline(&request.username, expected).await?,
-    ))
+async fn add_offline(
+    State(state): State<Accounts>,
+    player: Player,
+) -> ApiResult<AccountListResponse> {
+    let name = player.or_refuse(invalid_request)?.username;
+    let added = state
+        .auth
+        .change(move |accounts| accounts.add_offline(&name));
+    state.after(added.await).await
 }
 
-async fn rename(
-    State(Accounts { auth, .. }): State<Accounts>,
+async fn rename_offline(
+    State(state): State<Accounts>,
     Path(id): Path<String>,
-    request: Result<Json<OfflineAccountRequest>, JsonRejection>,
-) -> ApiResult<AccountCommandResponse> {
-    let request = request.or_refuse(invalid_request)?;
-    let expected = request.expected();
-    Ok(Json(
-        auth.rename_offline(id, &request.username, expected).await?,
-    ))
+    player: Player,
+) -> ApiResult<AccountListResponse> {
+    let id = AccountId::parse(&id)?;
+    let name = player.or_refuse(invalid_request)?.username;
+    let renamed = state
+        .auth
+        .change(move |accounts| accounts.rename_offline(&id, &name));
+    state.after(renamed.await).await
 }
 
 async fn select(
-    State(Accounts { auth, .. }): State<Accounts>,
+    State(state): State<Accounts>,
     Path(id): Path<String>,
-    request: Result<Json<AccountPreconditions>, JsonRejection>,
-) -> ApiResult<AccountCommandResponse> {
-    let expected = request.or_refuse(invalid_request)?;
-    let snapshot = auth.select_account(id.clone(), expected).await?;
-    Ok(Json(AccountCommandResponse::new(
-        snapshot,
-        &id,
-        "account_selected",
-        "Account selected.",
-    )?))
+) -> ApiResult<AccountListResponse> {
+    let id = AccountId::parse(&id)?;
+    let selected = state.auth.change(move |accounts| accounts.select(&id));
+    state.after(selected.await).await
 }
 
 async fn remove(
-    State(Accounts { auth, .. }): State<Accounts>,
+    State(state): State<Accounts>,
     Path(id): Path<String>,
-    request: Result<Query<AccountPreconditions>, QueryRejection>,
-) -> ApiResult<AccountRemovedResponse> {
-    let expected = request.or_refuse(invalid_request)?;
-    let snapshot = auth.remove_account(id.clone(), expected).await?;
-    Ok(Json(AccountRemovedResponse::new(id, &snapshot)))
+) -> ApiResult<AccountListResponse> {
+    let removed = state.auth.remove(AccountId::parse(&id)?);
+    state.after(removed.await).await
+}
+
+async fn refresh(
+    State(state): State<Accounts>,
+    Path(id): Path<String>,
+) -> ApiResult<AccountListResponse> {
+    let refreshed = state.auth.ready_sign_in(&AccountId::parse(&id)?).await;
+    state.after(refreshed.map(drop)).await
+}
+
+async fn sync(
+    State(state): State<Accounts>,
+    Path(id): Path<String>,
+) -> ApiResult<AccountListResponse> {
+    let synced = state.auth.sync_profile(AccountId::parse(&id)?);
+    state.after(synced.await).await
 }
 
 #[cfg(test)]
@@ -165,80 +129,51 @@ mod tests {
     use serde_json::json;
 
     #[tokio::test]
-    async fn offline_journey_reports_renamed_identity_and_rejects_stale_selection() {
+    async fn offline_players_are_added_renamed_chosen_and_removed() {
         let profile = Profile::start().await;
         let api = &profile.api;
-        let created = api
-            .post(
-                "/api/v1/accounts/offline",
-                json!({"username":"Steve","expected_selection_revision":0}),
-            )
+        let list = api.get("/api/v1/accounts").await;
+        assert_eq!(list, json!({"sign_in_available":false,"accounts":[]}));
+        api.post("/api/v1/accounts/offline", json!({"username":"Alex"}))
             .await;
-        assert_eq!(created["status"], "account_created");
-        assert_eq!(
-            created["view_model"],
-            json!({"summary":"Offline identity created."})
-        );
-        let old_id = created["account"]["account_id"].as_str().unwrap();
+        let added = api
+            .post("/api/v1/accounts/offline", json!({"username":"Steve"}))
+            .await;
+        assert_eq!(added["accounts"][1]["display_name"], "Steve");
+        assert_eq!(added["accounts"][1]["active"], true);
+        let steve = added["accounts"][1]["account_id"].as_str().unwrap();
+        let steve = format!("/api/v1/accounts/{steve}");
         let renamed = api
-            .request(
-                Method::PATCH,
-                &format!("/api/v1/accounts/{old_id}"),
-                Some(json!({"username":"Notch","expected_selection_revision":1,"expected_account_revision":1})),
-            )
+            .request(Method::PATCH, &steve, Some(json!({"username":"Notch"})))
             .await;
-        let new_id = renamed["account"]["account_id"].as_str().unwrap();
-        assert_ne!(old_id, new_id);
+        let notch = &renamed["accounts"][1];
         assert_eq!(
-            renamed["account"]["offline_uuid"],
-            "b50ad385829d3141a2167e7d7539ba7f"
+            notch["account_id"],
+            "offline-b50ad385829d3141a2167e7d7539ba7f"
         );
-        let (status, stale) = api
-            .response(
-                Method::POST,
-                &format!("/api/v1/accounts/{new_id}/select"),
-                Some(json!({"expected_selection_revision":1})),
-            )
-            .await;
-        assert_eq!(status, StatusCode::CONFLICT);
-        assert_eq!(stale["status"], "account_changed");
-        let accounts = api.get("/api/v1/accounts").await;
-        assert_eq!(accounts["selection_revision"], 2);
-        assert_eq!(accounts["sign_in_available"], false);
-        assert_eq!(accounts["accounts"][0]["active"], true);
-        assert_eq!(accounts["accounts"][0]["display_name"], "Notch");
-        for path in ["/api/v1/auth/refresh", "/api/v1/auth/profile/sync"] {
-            for (id, revision) in [(old_id, 2), (new_id, 1)] {
-                let (status, error) = api
-                    .response(
-                        Method::POST,
-                        path,
-                        Some(json!({
-                            "expected_account_id": id, "expected_selection_revision": revision,
-                        })),
-                    )
-                    .await;
-                assert_eq!(status, StatusCode::CONFLICT);
-                assert_eq!(error["status"], "account_changed");
-            }
-            assert_eq!(
-                api.response(Method::POST, path, Some(json!({}))).await.0,
-                StatusCode::BAD_REQUEST
-            );
-        }
-        let removed = api
-            .request(
-                Method::DELETE,
-                &format!("/api/v1/accounts/{new_id}?expected_selection_revision=2&expected_account_revision=2"),
-                None,
-            )
-            .await;
+        assert_eq!(notch["active"], true);
         assert_eq!(
-            removed,
-            json!({"account_id":new_id,"selection_revision":3,"status":"account_removed",
-                "view_model":{"summary":"Account removed."}})
+            api.response(Method::POST, &format!("{steve}/select"), None)
+                .await
+                .0,
+            StatusCode::NOT_FOUND
         );
-        assert_eq!(api.get("/api/v1/accounts").await["accounts"], json!([]));
+        let alex = renamed["accounts"][0]["account_id"].as_str().unwrap();
+        let alex = format!("/api/v1/accounts/{alex}");
+        let chosen = api
+            .request(Method::POST, &format!("{alex}/select"), None)
+            .await;
+        assert_eq!(chosen["accounts"][0]["active"], true);
+        assert_eq!(chosen["accounts"][1]["active"], false);
+        let (status, error) = api
+            .response(Method::POST, &format!("{alex}/refresh"), None)
+            .await;
+        assert_eq!(status, StatusCode::PRECONDITION_FAILED);
+        assert_eq!(error["status"], "sign_in_required");
+        let left = api.request(Method::DELETE, &alex, None).await;
+        assert_eq!(left["accounts"].as_array().unwrap().len(), 1);
+        assert_eq!(left["accounts"][0]["display_name"], "Notch");
+        assert_eq!(left["accounts"][0]["active"], true);
         assert_eq!(
             api.response(
                 Method::POST,

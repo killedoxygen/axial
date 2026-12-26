@@ -1,9 +1,7 @@
 //! Export the public wire contract the frontend consumes, never runtime commands or credentials.
 
 use axial_app::{
-    accounts::view::{
-        AccountCommandResponse, AccountListResponse, AccountRemovedResponse, ProfileRefreshResponse,
-    },
+    accounts::view::AccountListResponse,
     content::{
         model::{ContentDetail, Page},
         packs::ModpackFilesPlan,
@@ -118,8 +116,7 @@ fn export(destination: &Path) -> Result<(), Box<dyn std::error::Error>> {
         LaunchRequest, SessionSnapshot, SessionLogsResponse,
         LaunchIntentView, Activity,
         // Accounts and skins
-        AccountListResponse, AccountCommandResponse, AccountRemovedResponse,
-        ProfileRefreshResponse, SkinNormalizeResponse, SkinApplyResponse,
+        AccountListResponse, SkinNormalizeResponse, SkinApplyResponse,
         SkinFlushResponse, SkinCancelResponse, ProfileResetResponse, UsernameProfile,
     );
     Ok(())

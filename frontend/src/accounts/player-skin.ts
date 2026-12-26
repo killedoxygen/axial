@@ -1,31 +1,22 @@
 import { computed, signal } from '@preact/signals';
 import { profileSkinFileUrl, savedSkinFileUrl } from './api';
 import { DEFAULT_SKINS } from './default-skins';
-import { accountsSnapshot, activeAccount } from './snapshot';
+import { activeAccount } from './snapshot';
 import { local, saveLocalState } from '../app/local-state';
-import { config } from '../settings/state';
 import type { AccountView } from '../generated/AccountView';
 import type { MinecraftCape } from '../generated/MinecraftCape';
 
 /** Bumped whenever a skin chosen in Axial changes; `local` itself is not observable. */
 const skinChoices = signal(0);
 
-/** Who is playing, as the shell shows them. Derived, so it can never fall behind the accounts or the choices. */
-const player = computed(() => {
+/** The skin of who is playing, as the shell shows it. Derived, so it never falls behind the accounts or the choices. */
+export const accountSkinSrc = computed(() => {
   skinChoices.value;
-  const fallbackName = config.value?.username?.trim() || 'Player';
-  const account = activeAccount(accountsSnapshot.value);
-  const profile = account?.kind === 'microsoft' ? account.minecraft_profile : null;
-  if (!account || (account.kind === 'microsoft' && !profile)) {
-    return { name: fallbackName, skin: selectedSkinTextureSrc(selectedSkinForAccount(FALLBACK_SKIN_ACCOUNT_KEY)) };
-  }
-  return {
-    name: profile?.name.trim() || account.display_name.trim() || fallbackName,
-    skin: accountSkinTextureSrc(account),
-  };
+  const account = activeAccount();
+  return account
+    ? accountSkinTextureSrc(account)
+    : selectedSkinTextureSrc(selectedSkinForAccount(FALLBACK_SKIN_ACCOUNT_KEY));
 });
-export const accountSkinSrc = computed(() => player.value.skin);
-export const accountDisplayName = computed(() => player.value.name);
 
 const DEFAULT_SELECTED_SKIN = 'default:steve';
 export const FALLBACK_SKIN_ACCOUNT_KEY = 'account:fallback';

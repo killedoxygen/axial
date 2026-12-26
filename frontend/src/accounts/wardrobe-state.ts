@@ -45,7 +45,6 @@ export type WardrobeSelection =
 
 export interface WardrobeContext {
   accountKey: string;
-  selectionRevision: number | null;
   skinActionsEnabled: boolean;
   /** The selected Microsoft account, whose Minecraft profile the wardrobe changes. */
   account: AccountView | null;
@@ -83,7 +82,6 @@ export interface WardrobeOp {
 
 export const wardrobeContext = signal<WardrobeContext>({
   accountKey: 'account:fallback',
-  selectionRevision: null,
   skinActionsEnabled: false,
   account: null,
 });
@@ -135,14 +133,11 @@ function requireCurrentWardrobeContext(capture: WardrobeCapture): void {
 
 function skinCommandQuery(capture: WardrobeCapture, generation?: number): URLSearchParams {
   requireCurrentWardrobeContext(capture);
-  const { accountKey, selectionRevision } = capture.context;
-  if (selectionRevision === null || accountKey === FALLBACK_SKIN_ACCOUNT_KEY || !accountKey.startsWith('account:')) {
+  const { accountKey } = capture.context;
+  if (accountKey === FALLBACK_SKIN_ACCOUNT_KEY) {
     throw new Error('Refresh the selected account before changing its skin.');
   }
-  const query = new URLSearchParams({
-    expected_account_id: accountKey.slice('account:'.length),
-    expected_selection_revision: String(selectionRevision),
-  });
+  const query = new URLSearchParams({ account_id: accountKey.slice('account:'.length) });
   if (generation !== undefined) query.set('expected_generation', String(generation));
   return query;
 }
@@ -176,7 +171,7 @@ export function savedDefaultSkin(skin: DefaultSkin, skins = wardrobeData.value.s
 /** Called whenever the account or its saved skins are other ones. */
 export function setWardrobeContext(next: WardrobeContext): void {
   const current = wardrobeContext.value;
-  const accountChanged = current.accountKey !== next.accountKey || current.selectionRevision !== next.selectionRevision;
+  const accountChanged = current.accountKey !== next.accountKey;
   if (
     accountChanged ||
     current.skinActionsEnabled !== next.skinActionsEnabled ||

@@ -2,20 +2,20 @@ import type { JSX } from 'preact';
 import {
   accountsOp,
   accountsSnapshot,
-  actionEnabled,
   actionUnavailableMessage,
   createOfflineAccount,
   microsoftSignInAvailable,
+  refreshMicrosoftSignIn,
   removeAccount,
   renameOfflineAccount,
   selectAccount,
   signInWithMicrosoftAccount,
-  updateMicrosoftAccount,
+  syncMinecraftProfile,
 } from './state';
 import { openContextMenu, type ContextMenuItem } from '../ui/ContextMenu';
 import { Icon } from '../ui/Icons';
 import { MicrosoftMark } from '../ui/MicrosoftMark';
-import { AccountHead, AccountKindChip, accountName } from './account-face';
+import { AccountHead, AccountKindChip } from './account-face';
 import type { AccountView } from '../generated/AccountView';
 
 export const SIGN_IN_UNAVAILABLE = 'Microsoft sign-in is available in the desktop app.';
@@ -23,11 +23,11 @@ export const ACCOUNTS_UNAVAILABLE = 'Accounts are unavailable. Check that the lo
 
 /** Whether the account can be switched to, and what to say when it cannot. */
 export function accountSwitch(account: AccountView): { ok: boolean; title: string } {
-  const ok = account.kind === 'offline' || actionEnabled(account.online_action);
+  const ok = account.kind === 'offline' || account.online_action.enabled;
   return {
     ok,
     title: ok
-      ? `Switch to ${accountName(account)}`
+      ? `Switch to ${account.display_name}`
       : actionUnavailableMessage(account.online_action, 'Account unavailable'),
   };
 }
@@ -41,20 +41,11 @@ export function accountMenuItems(account: AccountView): ContextMenuItem[] {
     ];
   }
   const items: ContextMenuItem[] = [];
-  const revision = accountsSnapshot.value.selection_revision;
-  if (account.active && actionEnabled(account.profile_sync_action)) {
-    items.push({
-      icon: 'refresh',
-      label: account.profile_sync_action.label || 'Sync Minecraft profile',
-      onSelect: () => void updateMicrosoftAccount('sync-profile', account, revision),
-    });
+  if (account.active && account.profile_sync_action.enabled) {
+    items.push({ icon: 'refresh', label: 'Sync profile', onSelect: () => void syncMinecraftProfile(account) });
   }
-  if (account.active && actionEnabled(account.refresh_action)) {
-    items.push({
-      icon: 'refresh',
-      label: account.refresh_action.label || 'Refresh Microsoft sign-in',
-      onSelect: () => void updateMicrosoftAccount('refresh-auth', account, revision),
-    });
+  if (account.active && account.refresh_action.enabled) {
+    items.push({ icon: 'refresh', label: 'Refresh sign-in', onSelect: () => void refreshMicrosoftSignIn(account) });
   }
   if (microsoftSignInAvailable()) {
     items.push({ icon: 'globe', label: 'Re-verify with Microsoft', onSelect: () => void signInWithMicrosoftAccount() });
@@ -99,7 +90,7 @@ export function AccountList({
             onContextMenu={(event) => openContextMenu(event, accountMenuItems(account))}
           >
             <AccountHead account={account} />
-            <strong>{accountName(account)}</strong>
+            <strong>{account.display_name}</strong>
             {account.active && <Icon name="check" size={14} stroke={2.6} />}
             <AccountKindChip account={account} />
           </button>

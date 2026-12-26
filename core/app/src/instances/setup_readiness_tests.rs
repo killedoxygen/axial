@@ -606,12 +606,7 @@ async fn accepted_setup_fixture() -> (tempfile::TempDir, SetupService, SetupWork
 
     let (root, mut service, accounts) = fixture();
     crate::install::queue::tests::install_ready_fixture(&service.installs, "1.21.4").await;
-    accounts
-        .create_offline_with_preconditions(
-            "FixturePlayer",
-            crate::accounts::model::AccountPreconditions::default(),
-        )
-        .unwrap();
+    accounts.add_offline("FixturePlayer").unwrap();
     let content = Arc::new(ContentService::default());
     let mutations = Arc::new(ContentMutations::new(
         service.instances.directories().clone(),

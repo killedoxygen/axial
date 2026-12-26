@@ -119,6 +119,15 @@ pub enum CapeUpdate {
     Set(String),
 }
 
+impl CapeUpdate {
+    pub(super) fn chosen(&self) -> Option<&str> {
+        match self {
+            Self::Set(id) => Some(id),
+            _ => None,
+        }
+    }
+}
+
 impl<'de> Deserialize<'de> for CapeUpdate {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         Option::<String>::deserialize(deserializer)
@@ -563,7 +572,7 @@ mod tests {
     #[test]
     fn replacing_into_an_existing_texture_preserves_both_accounts_pending_choices() {
         use crate::{
-            accounts::directory::AccountDirectory,
+            accounts::{directory::AccountDirectory, model::AccountId},
             library::LibraryLifecycle,
             skins::{
                 pending::PendingSkins,
@@ -576,20 +585,9 @@ mod tests {
         let roots = LibraryLifecycle::open(&directory.path().canonicalize().unwrap()).unwrap();
         let metadata = Arc::new(MetadataStore::in_memory().unwrap());
         let accounts = AccountDirectory::new(metadata.clone()).unwrap();
-        accounts
-            .create_offline_with_preconditions(
-                "Alice",
-                crate::accounts::model::AccountPreconditions::default(),
-            )
-            .unwrap();
-        let alice = accounts.capture_selected().unwrap();
-        accounts
-            .create_offline_with_preconditions(
-                "Bob",
-                crate::accounts::model::AccountPreconditions::default(),
-            )
-            .unwrap();
-        let bob = accounts.capture_selected().unwrap();
+        accounts.add_offline("Alice").unwrap();
+        accounts.add_offline("Bob").unwrap();
+        let [alice, bob] = ["Alice", "Bob"].map(|name| AccountId::offline(name).to_string());
         metadata.migrate(&[LIBRARY, WORN]).unwrap();
         let library = SavedSkinLibrary::new(SavedSkinStore::new(metadata), roots.admit().unwrap());
         let pending = Arc::new(PendingSkins::default());
@@ -631,8 +629,8 @@ mod tests {
             .replace_texture(&first.texture_key, &png(22), ReplaceSkinOptions::default())
             .unwrap();
         let updated = library.get(&second.texture_key).unwrap().unwrap();
-        for capture in [&alice, &bob] {
-            let intent = pending.claim(capture.account_id(), None).unwrap().unwrap();
+        for account in [&alice, &bob] {
+            let intent = pending.claim(account, None).unwrap().unwrap();
             assert_eq!(intent.texture_key, updated.record.texture_key);
             assert_eq!(intent.skin_revision, updated.revision);
         }

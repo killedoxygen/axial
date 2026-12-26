@@ -512,7 +512,6 @@ async fn start_profile_inner(
     };
     let settings_service = axial_app::settings::SettingsService::new(
         settings.clone(),
-        accounts.clone(),
         telemetry.clone(),
         tasks.clone(),
     )
@@ -797,7 +796,7 @@ mod tests {
         let account: serde_json::Value = client
             .post(format!("{}/api/v1/accounts/offline", bootstrap.base_url))
             .header(transport::CAPABILITY_HEADER, &bootstrap.capability)
-            .json(&serde_json::json!({"username":"FixturePlayer", "expected_selection_revision":0}))
+            .json(&serde_json::json!({"username":"FixturePlayer"}))
             .send()
             .await
             .unwrap()
@@ -806,8 +805,7 @@ mod tests {
             .json()
             .await
             .unwrap();
-        assert_eq!(account["status"], "account_created");
-        assert_eq!(account["selection_revision"], 1);
+        assert_eq!(account["accounts"][0]["active"], true);
         services.server.shutdown().await.unwrap();
         assert!(client.get(&url).send().await.is_err());
         drop(services);
@@ -816,7 +814,7 @@ mod tests {
         assert_eq!(reopened.settings.current().unwrap().revision, 1);
         assert_eq!(reopened.settings.current().unwrap().music_track, 1);
         assert_eq!(
-            reopened.accounts.capture_selected().unwrap().display_name(),
+            reopened.accounts.selected().unwrap().unwrap().name,
             "FixturePlayer"
         );
         reopened.server.shutdown().await.unwrap();
