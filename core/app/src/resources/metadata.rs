@@ -694,14 +694,11 @@ pub(crate) mod tests {
     }
 
     fn with_file(bytes: &[u8], test: impl FnOnce(&ScopedFile)) {
-        use crate::library::{LibraryLifecycle, LibraryOpenOutcome};
+        use crate::library::LibraryLifecycle;
         let directory = tempfile::tempdir().unwrap();
         let physical = directory.path().canonicalize().unwrap();
         std::fs::write(physical.join("file.jar"), bytes).unwrap();
-        let owner = match LibraryLifecycle::open(&physical) {
-            LibraryOpenOutcome::Ready(owner) => owner,
-            other => panic!("fixture acquisition failed: {other:?}"),
-        };
+        let owner = LibraryLifecycle::open(&physical).unwrap();
         let root = owner.admit().unwrap().files().unwrap();
         let file = root
             .open_file(&crate::files::PortableName::new_exact("file.jar").unwrap())
@@ -709,11 +706,6 @@ pub(crate) mod tests {
         test(&file);
         drop(file);
         drop(root);
-        owner.close_admission();
-        assert!(matches!(
-            owner.revoke_application_root().unwrap(),
-            axial_fs::RootRevokeOutcome::Revoked
-        ));
     }
 
     #[test]

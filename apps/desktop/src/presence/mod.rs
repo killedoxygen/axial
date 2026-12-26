@@ -12,89 +12,41 @@ use axial_app::{
 };
 use serde_json::Value;
 use std::{path::PathBuf, sync::Arc, time::Duration};
-use tokio::{
-    sync::{Mutex, watch},
-    task::JoinHandle,
-    time::Instant,
-};
+use tokio::{sync::watch, time::Instant};
 
-const SHUTDOWN_WAIT: Duration = Duration::from_secs(7);
 const INITIAL_BACKOFF: Duration = Duration::from_secs(2);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
 const REFRESH_INTERVAL: Duration = Duration::from_secs(15 * 60);
 
-/// Shutdown is monotonic. A worker that has not stopped in time stays
-/// retained, so the next attempt joins the same task.
-#[derive(Clone)]
-pub struct Presence {
-    stop: Arc<watch::Sender<bool>>,
-    worker: Arc<Mutex<Option<JoinHandle<()>>>>,
-}
-
-impl Presence {
-    pub fn start(
-        settings: &SettingsStore,
-        instances: Arc<InstanceService>,
-        sessions: SessionManager,
-    ) -> Self {
-        let mut settings_changes = settings.subscribe();
-        let (stop, mut stopping) = watch::channel(false);
-        let worker = configured_client_id().map(|client_id| {
-            let mut session_changes = sessions.subscribe_changes();
-            let initial = project(&settings_changes.borrow_and_update(), &instances, &sessions);
-            let (publish, snapshots) = watch::channel(initial);
-            let observe = async move {
-                loop {
-                    tokio::select! {
-                        biased;
-                        _ = stopping.wait_for(|stop| *stop) => break,
-                        changed = settings_changes.changed() => if changed.is_err() { break },
-                        changed = session_changes.changed() => if changed.is_err() { break },
-                    }
-                    let next =
-                        project(&settings_changes.borrow_and_update(), &instances, &sessions);
-                    publish.send_if_modified(|current| {
-                        let changed = *current != next;
-                        *current = next;
-                        changed
-                    });
-                }
-                // Dropping the publisher stops the worker once it clears Discord.
-            };
-            let run = run(client_id, ipc::candidates(), INITIAL_BACKOFF, snapshots);
-            tokio::spawn(async move {
-                tokio::join!(observe, run);
-            })
-        });
-        Self {
-            stop: Arc::new(stop),
-            worker: Arc::new(Mutex::new(worker)),
+/// Discord clears the activity itself when Axial ends.
+pub fn start(settings: &SettingsStore, instances: Arc<InstanceService>, sessions: SessionManager) {
+    let Some(client_id) = configured_client_id() else {
+        return;
+    };
+    let mut settings_changes = settings.subscribe();
+    let mut session_changes = sessions.subscribe_changes();
+    let initial = project(&settings_changes.borrow_and_update(), &instances, &sessions);
+    let (publish, snapshots) = watch::channel(initial);
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                changed = settings_changes.changed() => if changed.is_err() { break },
+                changed = session_changes.changed() => if changed.is_err() { break },
+            }
+            let next = project(&settings_changes.borrow_and_update(), &instances, &sessions);
+            publish.send_if_modified(|current| {
+                let changed = *current != next;
+                *current = next;
+                changed
+            });
         }
-    }
-
-    #[cfg(test)]
-    pub fn disabled() -> Self {
-        Self {
-            stop: Arc::new(watch::channel(false).0),
-            worker: Arc::new(Mutex::new(None)),
-        }
-    }
-
-    pub async fn shutdown(&self) -> Result<(), String> {
-        self.stop.send_replace(true);
-        let mut worker = self.worker.lock().await;
-        let Some(join) = worker.as_mut() else {
-            return Ok(());
-        };
-        let joined = tokio::time::timeout(SHUTDOWN_WAIT, join)
-            .await
-            .map_err(|_| "Desktop presence is still stopping. Try the same action again.")?;
-        worker.take();
-        if joined.is_err() {
-            tracing::warn!("Discord presence stopped unexpectedly");
-        }
-        Ok(())
-    }
+    });
+    tokio::spawn(run(
+        client_id,
+        ipc::candidates(),
+        INITIAL_BACKOFF,
+        snapshots,
+    ));
 }
 
 fn configured_client_id() -> Option<String> {

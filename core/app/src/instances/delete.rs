@@ -829,7 +829,7 @@ mod tests {
         );
         // Replacing only this test's closed task owner permits an explicit retry
         // using the original admission, not a fresh lease that would be Busy.
-        service.tasks = crate::tasks::TaskOwner::new(16).unwrap();
+        service.tasks = crate::tasks::TaskOwner::new(16);
         let recovered = service
             .delete(&instance.id, DeleteIntent::DeleteFiles, operation)
             .unwrap()

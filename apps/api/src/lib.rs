@@ -10,6 +10,7 @@ mod library_tests;
 mod offline_journey_tests;
 mod player_programs;
 pub mod routes;
+pub mod second_start;
 pub mod transport;
 
 pub use player_programs::open_link;
@@ -30,127 +31,56 @@ use axial_app::{
         setup::SetupService,
     },
     launch::{coordinator::LaunchCoordinator, reports::LaunchReportStore, session::SessionManager},
-    library::{LibraryId, LibraryLifecycle, LibraryOpenOutcome},
+    library::{LibraryId, LibraryLifecycle, OpenError},
     live::Live,
     music::MusicService,
-    profile::{Profile, Recovery},
+    profile::Profile,
     public::APPLICATION_ID,
     resources::ResourceService,
     runtime::discovery::RuntimeDiscovery,
     settings::SettingsStore,
     skins::{ProfileMedia, library::SavedSkinLibrary, store::SavedSkinStore},
-    tasks::{Exclusions, TaskOwner, retry_until_settled},
+    tasks::{Exclusions, StillBusy, TaskOwner},
     telemetry::{CollectorConfig, Telemetry, TelemetryEnvironment, TelemetryEvent},
     update::UpdateService,
 };
-use axial_minecraft::ManagedRuntimeCache;
 use axum::Router;
 use std::{
     io,
     path::PathBuf,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
+    sync::Arc,
+    time::{Duration, Instant},
 };
 use tokio::{
     net::TcpListener,
     sync::{Mutex, watch},
-    task::{JoinHandle, JoinSet},
+    task::JoinSet,
 };
 use transport::{ApiTransportBootstrap, LocalApiAuthority};
 
 #[cfg(test)]
 use {
-    axial_app::profile::MARKER as PROFILE_MARKER,
-    std::{fs, io::Write, path::Path},
+    std::{fs, path::Path},
+    tokio::task::JoinHandle,
 };
 
-const DOMAIN_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
-const HTTP_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long closing waits for running work, and then for the last answers.
+const PATIENCE: Duration = Duration::from_secs(3);
+/// Another Axial may still be on its way out, or not have its window yet.
+const OTHER: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 10 });
 
-/// A failed root acquisition can still own native filesystem obligations.
-/// The outer shell must keep this value until `try_preserve` returns `Ok`.
-pub struct StartupError {
-    message: String,
-    root: Option<LibraryOpenOutcome>,
-    runtime: Option<ManagedRuntimeCache>,
-}
-
-impl StartupError {
-    fn with_library(message: String, library: LibraryLifecycle) -> Self {
-        Self {
-            message,
-            root: Some(LibraryOpenOutcome::Ready(library)),
-            runtime: None,
-        }
-    }
-
-    pub fn try_preserve(mut self) -> Result<String, Self> {
-        if self
-            .runtime
-            .as_ref()
-            .is_some_and(|runtime| runtime.settle().is_err())
-        {
-            return Err(self);
-        }
-        self.runtime.take();
-        match self.root.take() {
-            None => Ok(self.message),
-            Some(LibraryOpenOutcome::Unresolved(obligation)) => {
-                match obligation.acknowledge_preserved() {
-                    Ok(()) => Ok(self.message),
-                    Err(obligation) => {
-                        self.root = Some(LibraryOpenOutcome::Unresolved(obligation));
-                        Err(self)
-                    }
-                }
-            }
-            Some(LibraryOpenOutcome::Ready(library)) => match library.try_preserve() {
-                Ok(()) => Ok(self.message),
-                Err(_) => {
-                    self.root = Some(LibraryOpenOutcome::Ready(library));
-                    Err(self)
-                }
-            },
-            Some(outcome) => {
-                self.root = Some(outcome);
-                Err(self)
-            }
-        }
-    }
+#[derive(Debug, PartialEq, Eq)]
+pub enum NotStarted {
+    /// An open Axial has shown its window instead.
+    Shown,
+    Failed(String),
 }
 
-impl From<String> for StartupError {
-    fn from(message: String) -> Self {
-        Self {
-            message,
-            root: None,
-            runtime: None,
-        }
+impl<T: Into<String>> From<T> for NotStarted {
+    fn from(reason: T) -> Self {
+        Self::Failed(reason.into())
     }
 }
-impl From<&str> for StartupError {
-    fn from(message: &str) -> Self {
-        message.to_owned().into()
-    }
-}
-impl std::fmt::Display for StartupError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.message)
-    }
-}
-impl std::fmt::Debug for StartupError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("StartupError")
-            .field("message", &self.message)
-            .field("retains_root", &self.root.is_some())
-            .finish()
-    }
-}
-impl std::error::Error for StartupError {}
 
 /// Explicit shell dependencies. Features receive their own narrow dependencies.
 pub struct DesktopServices {
@@ -167,36 +97,20 @@ pub struct DesktopServices {
     pub installs: Arc<InstallQueue>,
     pub sessions: SessionManager,
     pub skins: Arc<ProfileMedia>,
-    pub launch: Arc<LaunchCoordinator>,
     pub reports: LaunchReportStore,
     pub content_mutations: Arc<ContentMutations>,
     pub import: ImportService,
-    pub music: Arc<MusicService>,
 }
 
-struct ServerTask {
-    join: Option<JoinHandle<io::Result<()>>>,
-    result: Option<Result<(), String>>,
-}
-
-/// Owns HTTP connections until they finish, including when a caller stops waiting.
+/// Serves the interface, and ends all work when Axial closes.
 pub struct ServerHandle {
     authority: LocalApiAuthority,
     tasks: TaskOwner,
-    library: LibraryLifecycle,
-    instances: Arc<InstanceService>,
-    setup: Arc<SetupService>,
     installs: Arc<InstallQueue>,
-    sessions: SessionManager,
-    skins: Arc<ProfileMedia>,
-    content_mutations: Arc<ContentMutations>,
-    resources: Arc<ResourceService>,
-    runtime_cache: ManagedRuntimeCache,
-    shutdown: watch::Sender<bool>,
-    serving: Mutex<ServerTask>,
-    telemetry_worker: Mutex<ServerTask>,
-    file_settlement: Mutex<Option<JoinHandle<Result<(), String>>>>,
-    shutdown_settled: AtomicBool,
+    stop: watch::Sender<bool>,
+    serving: watch::Receiver<()>,
+    /// The local API and telemetry.
+    workers: Mutex<JoinSet<()>>,
 }
 
 impl ServerHandle {
@@ -204,162 +118,35 @@ impl ServerHandle {
         self.authority.bootstrap()
     }
 
-    pub fn is_shutdown_settled(&self) -> bool {
-        self.shutdown_settled.load(Ordering::Acquire)
+    /// Returns once the local API has stopped.
+    pub async fn wait(&self) {
+        let mut serving = self.serving.clone();
+        while serving.changed().await.is_ok() {}
     }
 
-    /// The recovery obligations that refuse an update.
-    pub fn recovery(&self) -> Recovery {
-        Recovery {
-            instances: self.instances.clone(),
-            installs: self.installs.clone(),
-            content: self.content_mutations.clone(),
-            resources: self.resources.clone(),
-        }
+    /// Ends all work. What takes too long is cut off by the end of the process,
+    /// and the next start goes on from there, as after a power cut.
+    pub async fn end_work(&self) -> Result<(), StillBusy> {
+        self.tasks.shutdown(PATIENCE).await
     }
 
-    /// Dropping this waiter retains the actual task handle for a later caller.
-    pub async fn wait(&self) -> Result<(), String> {
-        Self::join_owned(&self.serving, "The local API worker did not stop cleanly.").await
-    }
-
-    async fn join_owned(task: &Mutex<ServerTask>, failure: &'static str) -> Result<(), String> {
-        let mut serving = task.lock().await;
-        if let Some(result) = &serving.result {
-            return result.clone();
-        }
-        let result = match serving.join.as_mut() {
-            Some(join) => match join.await {
-                Ok(Ok(())) => Ok(()),
-                Ok(Err(_)) | Err(_) => Err(failure.into()),
-            },
-            None => Err(failure.into()),
-        };
-        serving.join.take();
-        serving.result = Some(result.clone());
-        result
-    }
-
-    /// Mutations settle before HTTP bodies are closed. A timeout never aborts
-    /// application work or discards the task owner's retained obligations.
-    pub async fn shutdown(&self) -> Result<(), String> {
-        self.installs.close_admission();
-        self.library.close_admission();
-        self.skins.shutdown().await.map_err(|_| {
-            "Profile media has not settled. The local API remains available.".to_string()
-        })?;
-        self.sessions
-            .shutdown(DOMAIN_SHUTDOWN_TIMEOUT)
-            .await
-            .map_err(|_| {
-                "Game processes have not settled. The local API remains available.".to_string()
-            })?;
-        self.tasks
-            .shutdown(DOMAIN_SHUTDOWN_TIMEOUT)
-            .await
-            .map_err(|_| {
-                "Application work has not settled. The local API remains available.".to_string()
-            })?;
-        // Sessions and their tasks have settled; release the native
-        // directories retained for reuse before file settlement.
+    /// Ends all work, then the local API.
+    pub async fn shutdown(&self) -> Result<(), StillBusy> {
+        let ended = self.end_work().await;
+        self.stop.send_replace(true);
         let installs = self.installs.clone();
-        if !matches!(
-            tokio::task::spawn_blocking(move || installs.settle_retained_natives()).await,
-            Ok(Ok(()))
-        ) {
-            return Err(
-                "Retained native libraries have not settled. The local API remains available."
-                    .into(),
-            );
-        }
-        if !matches!(
-            tokio::time::timeout(DOMAIN_SHUTDOWN_TIMEOUT, self.installs.join_observers()).await,
-            Ok(Ok(()))
-        ) {
-            return Err(
-                "Installation status workers have not joined. The local API remains available."
-                    .into(),
-            );
-        }
-        self.settle_files().await?;
-        self.shutdown.send_replace(true);
-        let http = self.wait().await;
-        let telemetry = Self::join_owned(
-            &self.telemetry_worker,
-            "The telemetry worker did not stop cleanly.",
-        )
-        .await;
-        self.shutdown_settled.store(true, Ordering::Release);
-        http.and(telemetry)
-    }
-
-    /// Retain owned work until shutdown settles. An error returned after
-    /// settlement is a worker failure that another attempt cannot change.
-    pub async fn shutdown_until_settled(&self) -> Result<(), String> {
-        retry_until_settled("Local API shutdown", || async {
-            match self.shutdown().await {
-                Err(error) if !self.is_shutdown_settled() => Err(error),
-                settled => Ok(settled),
-            }
+        let _ = tokio::time::timeout(PATIENCE, async {
+            // The next start removes what is left of them.
+            let _ = tokio::task::spawn_blocking(move || installs.settle_retained_natives()).await;
+            let mut workers = self.workers.lock().await;
+            while workers.join_next().await.is_some() {}
         })
-        .await
-    }
-
-    async fn settle_files(&self) -> Result<(), String> {
-        // A cancelled shell waiter leaves this blocking effect owner and its
-        // handle in place. A later shutdown joins the same attempt first.
-        let mut pending = self.file_settlement.lock().await;
-        if pending.is_none() {
-            let receipt = self.tasks.shutdown_receipt().ok_or_else(|| {
-                "Application work has not joined. The local API remains available.".to_string()
-            })?;
-            let instances = self.instances.clone();
-            let setup = self.setup.clone();
-            let resources = self.resources.clone();
-            let installs = self.installs.clone();
-            let runtime = self.runtime_cache.clone();
-            let library = self.library.clone();
-            *pending = Some(tokio::task::spawn_blocking(move || {
-                if instances.settle_shutdown(&receipt).is_err() || resources.has_unsettled_effects()
-                {
-                    return Err(
-                        "Filesystem changes have not settled. The local API remains available."
-                            .into(),
-                    );
-                }
-                setup.release_shutdown_admissions(&receipt).map_err(|_| {
-                    "Instance setup effects have not settled. The local API remains available."
-                        .to_string()
-                })?;
-                installs.preserve_shutdown(&receipt).map_err(|_| {
-                    "Installation publication has not settled. The local API remains available."
-                        .to_string()
-                })?;
-                runtime.settle().map_err(|_| {
-                    "Java runtime files have not settled. The local API remains available."
-                        .to_string()
-                })?;
-                library.try_preserve().map_err(|_| {
-                    "Managed files have not settled. The local API remains available.".to_string()
-                })
-            }));
-        }
-        let result = pending
-            .as_mut()
-            .expect("file settlement owner exists")
-            .await
-            .unwrap_or_else(|_| {
-                Err(
-                    "Filesystem settlement was interrupted. The local API remains available."
-                        .into(),
-                )
-            });
-        pending.take();
-        result
+        .await;
+        ended
     }
 }
 
-pub async fn start_desktop(extra_origin: Option<&str>) -> Result<DesktopServices, StartupError> {
+pub async fn start_desktop(extra_origin: Option<&str>) -> Result<DesktopServices, NotStarted> {
     start_profile(
         configured_profile("desktop")?,
         extra_origin,
@@ -369,7 +156,7 @@ pub async fn start_desktop(extra_origin: Option<&str>) -> Result<DesktopServices
     .await
 }
 
-pub async fn start_browser(extra_origin: Option<&str>) -> Result<DesktopServices, StartupError> {
+pub async fn start_browser(extra_origin: Option<&str>) -> Result<DesktopServices, NotStarted> {
     start_profile(
         configured_profile("api")?,
         extra_origin,
@@ -417,7 +204,7 @@ fn configured_telemetry() -> Option<CollectorConfig> {
 pub async fn start_in_profile(
     profile_root: PathBuf,
     extra_origin: Option<&str>,
-) -> Result<DesktopServices, StartupError> {
+) -> Result<DesktopServices, NotStarted> {
     start_profile(profile_root, extra_origin, false, None).await
 }
 
@@ -426,7 +213,7 @@ async fn start_profile(
     extra_origin: Option<&str>,
     native_login: bool,
     collector: Option<CollectorConfig>,
-) -> Result<DesktopServices, StartupError> {
+) -> Result<DesktopServices, NotStarted> {
     let telemetry = Arc::new(Telemetry::new(collector));
     let result = start_profile_inner(
         profile_root,
@@ -437,7 +224,7 @@ async fn start_profile(
         TestInputs::default(),
     )
     .await;
-    if result.is_err() && telemetry.report_startup_failure() {
+    if matches!(result, Err(NotStarted::Failed(_))) && telemetry.report_startup_failure() {
         telemetry.flush_once().await;
     }
     result
@@ -455,7 +242,7 @@ struct TestInputs {
 async fn start_profile_for_test(
     profile_root: PathBuf,
     inputs: TestInputs,
-) -> Result<DesktopServices, StartupError> {
+) -> Result<DesktopServices, NotStarted> {
     start_profile_inner(
         profile_root,
         None,
@@ -470,7 +257,7 @@ async fn start_profile_for_test(
 async fn start_profile_with_test_endpoints(
     profile_root: PathBuf,
     endpoints: axial_minecraft::download::InstallTestEndpoints,
-) -> Result<DesktopServices, StartupError> {
+) -> Result<DesktopServices, NotStarted> {
     let endpoints = Some(endpoints);
     start_profile_for_test(
         profile_root,
@@ -482,22 +269,21 @@ async fn start_profile_with_test_endpoints(
     .await
 }
 
-fn report_unresolved_profile_admission(error: &axial_fs::RootSessionError) {
-    use axial_fs::RootSessionError;
-
-    let (phase, cause) = match error {
-        RootSessionError::ProcessImage(cause) => ("process_image", Some(cause)),
-        RootSessionError::Create(cause) => ("create", Some(cause)),
-        RootSessionError::Open(cause) => ("open", Some(cause)),
-        RootSessionError::Busy => ("busy", None),
-        RootSessionError::Lease(cause) => ("lease", Some(cause)),
-    };
-    tracing::error!(
-        phase,
-        io_error_kind = ?cause.map(io::Error::kind),
-        native_code = ?cause.and_then(io::Error::raw_os_error),
-        "Profile admission remains unresolved"
-    );
+fn open_library(profile: &Profile) -> Result<LibraryLifecycle, NotStarted> {
+    let id = LibraryId::parse(&profile.id().to_string())
+        .map_err(|_| "The profile identity is invalid.")?;
+    let since = Instant::now();
+    loop {
+        match LibraryLifecycle::open_with_id(profile.root(), id) {
+            Err(OpenError::InUse) if since.elapsed() < OTHER => {
+                if second_start::ask(profile.root()) {
+                    return Err(NotStarted::Shown);
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            opened => return opened.map_err(|error| error.to_string().into()),
+        }
+    }
 }
 
 async fn start_profile_inner(
@@ -506,7 +292,7 @@ async fn start_profile_inner(
     native_login: bool,
     telemetry: Arc<Telemetry>,
     #[cfg(test)] inputs: TestInputs,
-) -> Result<DesktopServices, StartupError> {
+) -> Result<DesktopServices, NotStarted> {
     #[cfg(test)]
     let TestInputs {
         endpoints: test_endpoints,
@@ -523,48 +309,68 @@ async fn start_profile_inner(
         extra_origin,
     )?;
     let telemetry_for_init = telemetry.clone();
-    let (profile, library, metadata, settings, accounts, warnings, consent, identity, inspector_override, checkpoints) = tokio::task::spawn_blocking(move || {
+    let (
+        profile,
+        library,
+        metadata,
+        settings,
+        accounts,
+        warnings,
+        consent,
+        identity,
+        inspector_override,
+        checkpoints,
+    ) = tokio::task::spawn_blocking(move || {
         let profile = Profile::admit(&profile_root)?;
-        let library_id = LibraryId::parse(&profile.id().to_string()).map_err(|_| "The profile identity is invalid.")?;
-        let library = match LibraryLifecycle::open_with_id(profile.root(), library_id) {
-            LibraryOpenOutcome::Ready(library) => library,
-            LibraryOpenOutcome::NoEffect(_) => return Err("The profile is already open or unavailable. Existing files have been preserved.".into()),
-            LibraryOpenOutcome::Unresolved(obligation) => {
-                report_unresolved_profile_admission(obligation.error());
-                return Err(StartupError {
-                    message: "Profile admission is unresolved. Startup is blocked while its filesystem obligations remain owned.".into(),
-                    root: Some(LibraryOpenOutcome::Unresolved(obligation)),
-                    runtime: None,
-                });
-            }
-        };
-        if let Err(message) = profile.bind(&library) {
-            return Err(StartupError::with_library(message.into(), library));
-        }
-        let retained_library = library.clone();
-        (|| {
-        let axial_app::rescue::Records { metadata, settings, accounts, warnings } =
-            axial_app::rescue::open(&profile, &library, telemetry_for_init.export_configured())?;
-        let consent = settings.current().map_err(|error| error.to_string())?.telemetry_enabled;
-        let identity = settings.telemetry_identity().map_err(|error| error.to_string())?;
-        let inspector_override = settings.list_flags().map_err(|error| error.to_string())?.flags.iter()
-            .any(|flag| flag.key == axial_app::settings::STATE_INSPECTOR_FLAG && flag.enabled != flag.default_enabled);
+        let library = open_library(&profile)?;
+        #[cfg(debug_assertions)]
+        profile.finish_reset().map_err(|error| error.to_string())?;
+        profile.bind(&library)?;
+        let axial_app::rescue::Records {
+            metadata,
+            settings,
+            accounts,
+            warnings,
+        } = axial_app::rescue::open(&profile, &library, telemetry_for_init.export_configured())?;
+        let consent = settings
+            .current()
+            .map_err(|error| error.to_string())?
+            .telemetry_enabled;
+        let identity = settings
+            .telemetry_identity()
+            .map_err(|error| error.to_string())?;
+        let inspector_override = settings
+            .list_flags()
+            .map_err(|error| error.to_string())?
+            .flags
+            .iter()
+            .any(|flag| {
+                flag.key == axial_app::settings::STATE_INSPECTOR_FLAG
+                    && flag.enabled != flag.default_enabled
+            });
         let checkpoints = axial_app::install::checkpoints::open(&profile, library.clone());
-        Ok::<_, String>((profile, library, metadata, settings, accounts, warnings, consent, identity, inspector_override, checkpoints))
-        })().map_err(|message| StartupError::with_library(message, retained_library))
-    }).await.map_err(|_| "Profile initialization was interrupted.".to_string())??;
+        Ok::<_, NotStarted>((
+            profile,
+            library,
+            metadata,
+            settings,
+            accounts,
+            warnings,
+            consent,
+            identity,
+            inspector_override,
+            checkpoints,
+        ))
+    })
+    .await
+    .map_err(|_| "Profile initialization was interrupted.".to_string())??;
     // Recovery can commit real feature outcomes. It must observe the persisted
     // consent and identity loaded above, never the default startup state.
     telemetry
         .consent_change()
         .await
         .publish(consent, identity.as_deref());
-    let tasks = TaskOwner::new(64).map_err(|_| {
-        StartupError::with_library(
-            "Could not create the application task owner.".to_string(),
-            library.clone(),
-        )
-    })?;
+    let tasks = TaskOwner::new(64);
     #[cfg(not(test))]
     let credentials = Arc::new(CredentialStore::with_task_owner(
         profile.id(),
@@ -593,7 +399,6 @@ async fn start_profile_inner(
         resources,
         music,
     ) = {
-        let library_for_error = library.clone();
         let library = library.clone();
         let tasks = tasks.clone();
         let settings = settings.clone();
@@ -602,149 +407,134 @@ async fn start_profile_inner(
         let telemetry = telemetry.clone();
         let music_folder = profile.root().join("music");
         tokio::task::spawn_blocking(move || {
-            let retained_library = library.clone();
-            let mut retained_runtime = None;
-            (|| {
-                let exclusions = Exclusions::default();
-                let directories = InstanceDirectories::new(
-                    Registry::new(metadata.clone()),
-                    library.clone(),
-                    exclusions.clone(),
-                );
-                let reports =
-                    LaunchReportStore::new(metadata.clone()).map_err(|error| error.to_string())?;
-                let sessions = SessionManager::new(tasks.clone(), metadata.clone())
-                    .map_err(|error| error.to_string())?;
-                sessions
-                    .take_back(&directories)
-                    .map_err(|error| error.to_string())?;
-                let runtime_cache = library
-                    .runtime_cache()
-                    .map_err(|error| error.to_string())?
-                    .with_checkpoints(checkpoints);
-                retained_runtime = Some(runtime_cache.clone());
-                let instances = Arc::new(
-                    InstanceService::new(directories.clone(), tasks.clone())
-                        .with_telemetry(telemetry.clone()),
-                );
-                let runtimes = RuntimeDiscovery::new(runtime_cache.clone(), tasks.clone());
-                #[cfg(test)]
-                let runtimes = match test_endpoints.as_ref() {
-                    Some(endpoints) => runtimes.with_test_endpoints(endpoints.clone()),
-                    None => runtimes,
-                };
-                let installs = InstallQueue::new(
-                    metadata.clone(),
-                    library.clone(),
-                    exclusions,
-                    tasks.clone(),
-                    runtime_cache,
-                )
-                .map_err(|error| error.to_string())?
-                .with_telemetry(telemetry.clone());
-                #[cfg(test)]
-                let installs = match test_endpoints {
-                    Some(endpoints) => installs.with_test_endpoints(endpoints),
-                    None => installs,
-                };
-                let catalog = Arc::new(Catalog::default());
-                let content = ContentService::default();
-                #[cfg(test)]
-                let content = content_base_url.map_or(content, |url| ContentService::at(&url));
-                let content = Arc::new(content);
-                let content_mutations =
-                    Arc::new(ContentMutations::new(directories.clone(), tasks.clone()));
-                let installs =
-                    Arc::new(installs.with_content(content.clone(), content_mutations.clone()));
-                let resources = Arc::new(ResourceService::new(
-                    directories.clone(),
-                    content_mutations.as_ref().clone(),
-                    tasks.clone(),
-                ));
-                let music = Arc::new(MusicService::new(music_folder, tasks.clone()));
-                let content_routes = Arc::new(routes::content::ContentRoutes {
-                    service: content.as_ref().clone(),
-                    mutations: content_mutations.as_ref().clone(),
-                    queue: installs.clone(),
-                });
-                let root_pin = library.admit().map_err(|error| error.to_string())?;
-                let skin_library = Arc::new(SavedSkinLibrary::new(
-                    SavedSkinStore::new(metadata.clone()),
-                    root_pin.clone(),
-                ));
-                let skins = ProfileMedia::new(
-                    skin_library,
-                    accounts.clone(),
-                    auth.clone(),
-                    tasks.clone(),
-                    root_pin,
-                )
+            let exclusions = Exclusions::default();
+            let directories = InstanceDirectories::new(
+                Registry::new(metadata.clone()),
+                library.clone(),
+                exclusions.clone(),
+            );
+            let reports =
+                LaunchReportStore::new(metadata.clone()).map_err(|error| error.to_string())?;
+            let sessions = SessionManager::new(tasks.clone(), metadata.clone())
                 .map_err(|error| error.to_string())?;
-                let launch = Arc::new(
-                    LaunchCoordinator::new(
-                        directories.clone(),
-                        accounts.clone(),
-                        settings.clone(),
-                        installs.as_ref().clone(),
-                        runtimes.clone(),
-                        auth.clone(),
-                        skins.clone(),
-                        sessions.clone(),
-                        tasks.clone(),
-                    )
-                    .with_guard(Guard::new(metadata.clone(), content.as_ref().clone()))
+            sessions
+                .take_back(&directories)
+                .map_err(|error| error.to_string())?;
+            let runtime_cache = library
+                .runtime_cache()
+                .map_err(|error| error.to_string())?
+                .with_checkpoints(checkpoints);
+            let instances = Arc::new(
+                InstanceService::new(directories.clone(), tasks.clone())
                     .with_telemetry(telemetry.clone()),
-                );
-                let finder = Finder::new(
-                    directories,
-                    launch.as_ref().clone(),
+            );
+            let runtimes = RuntimeDiscovery::new(runtime_cache.clone(), tasks.clone());
+            #[cfg(test)]
+            let runtimes = match test_endpoints.as_ref() {
+                Some(endpoints) => runtimes.with_test_endpoints(endpoints.clone()),
+                None => runtimes,
+            };
+            let installs = InstallQueue::new(
+                metadata.clone(),
+                library.clone(),
+                exclusions,
+                tasks.clone(),
+                runtime_cache,
+            )
+            .map_err(|error| error.to_string())?
+            .with_telemetry(telemetry.clone());
+            #[cfg(test)]
+            let installs = match test_endpoints {
+                Some(endpoints) => installs.with_test_endpoints(endpoints),
+                None => installs,
+            };
+            let catalog = Arc::new(Catalog::default());
+            let content = ContentService::default();
+            #[cfg(test)]
+            let content = content_base_url.map_or(content, |url| ContentService::at(&url));
+            let content = Arc::new(content);
+            let content_mutations =
+                Arc::new(ContentMutations::new(directories.clone(), tasks.clone()));
+            let installs =
+                Arc::new(installs.with_content(content.clone(), content_mutations.clone()));
+            let resources = Arc::new(ResourceService::new(
+                directories.clone(),
+                content_mutations.as_ref().clone(),
+                tasks.clone(),
+            ));
+            let music = Arc::new(MusicService::new(music_folder, tasks.clone()));
+            let content_routes = Arc::new(routes::content::ContentRoutes {
+                service: content.as_ref().clone(),
+                mutations: content_mutations.as_ref().clone(),
+                queue: installs.clone(),
+            });
+            let root_pin = library.admit().map_err(|error| error.to_string())?;
+            let skin_library = Arc::new(SavedSkinLibrary::new(
+                SavedSkinStore::new(metadata.clone()),
+                root_pin.clone(),
+            ));
+            let skins = ProfileMedia::new(
+                skin_library,
+                accounts.clone(),
+                auth.clone(),
+                tasks.clone(),
+                root_pin,
+            )
+            .map_err(|error| error.to_string())?;
+            let launch = Arc::new(
+                LaunchCoordinator::new(
+                    directories.clone(),
+                    accounts.clone(),
+                    settings.clone(),
                     installs.as_ref().clone(),
-                    content.as_ref().clone(),
-                    content_mutations.as_ref().clone(),
+                    runtimes.clone(),
+                    auth.clone(),
+                    skins.clone(),
                     sessions.clone(),
-                    metadata,
-                    tasks,
-                );
-                let setup = Arc::new(
-                    SetupService::new(
-                        instances.clone(),
-                        catalog,
-                        installs.clone(),
-                        settings.clone(),
-                    )
-                    .with_content(content.clone(), content_mutations.clone()),
-                );
-                let import = ImportService::new(instances.clone(), setup.clone(), content);
-                Ok::<_, String>((
-                    instances,
-                    installs,
-                    runtimes,
-                    skins,
-                    reports,
-                    sessions,
-                    launch,
-                    finder,
-                    setup,
-                    import,
-                    content_mutations,
-                    content_routes,
-                    resources,
-                    music,
-                ))
-            })()
-            .map_err(|message| StartupError {
-                message,
-                root: Some(LibraryOpenOutcome::Ready(retained_library)),
-                runtime: retained_runtime,
-            })
+                    tasks.clone(),
+                )
+                .with_guard(Guard::new(metadata.clone(), content.as_ref().clone()))
+                .with_telemetry(telemetry.clone()),
+            );
+            let finder = Finder::new(
+                directories,
+                launch.as_ref().clone(),
+                installs.as_ref().clone(),
+                content.as_ref().clone(),
+                content_mutations.as_ref().clone(),
+                sessions.clone(),
+                metadata,
+                tasks,
+            );
+            let setup = Arc::new(
+                SetupService::new(
+                    instances.clone(),
+                    catalog,
+                    installs.clone(),
+                    settings.clone(),
+                )
+                .with_content(content.clone(), content_mutations.clone()),
+            );
+            let import = ImportService::new(instances.clone(), setup.clone(), content);
+            Ok::<_, String>((
+                instances,
+                installs,
+                runtimes,
+                skins,
+                reports,
+                sessions,
+                launch,
+                finder,
+                setup,
+                import,
+                content_mutations,
+                content_routes,
+                resources,
+                music,
+            ))
         })
         .await
-        .map_err(|_| {
-            StartupError::with_library(
-                "Feature initialization was interrupted.".to_string(),
-                library_for_error,
-            )
-        })??
+        .map_err(|_| "Feature initialization was interrupted.")??
     };
     let settings_service = axial_app::settings::SettingsService::new(
         settings.clone(),
@@ -752,7 +542,7 @@ async fn start_profile_inner(
         telemetry.clone(),
         tasks.clone(),
     )
-    .map_err(|error| StartupError::with_library(error.to_string(), library.clone()))?;
+    .map_err(|error| error.to_string())?;
     let leaving = library.clone();
     if !matches!(
         tokio::task::spawn_blocking(move || leaving.finish_removals()).await,
@@ -787,7 +577,7 @@ async fn start_profile_inner(
         std::env::consts::OS,
         std::env::consts::ARCH,
     );
-    let (shutdown, receiver) = watch::channel(false);
+    let (stop, receiver) = watch::channel(false);
     let live = Live {
         installs: installs.clone(),
         setup: setup.clone(),
@@ -838,45 +628,26 @@ async fn start_profile_inner(
     telemetry.emit(TelemetryEvent::AppStarted {
         state_inspector: inspector_override,
     });
-    let telemetry_worker = {
-        let telemetry = telemetry.clone();
-        let receiver = receiver.clone();
-        tokio::spawn(async move {
-            telemetry.run(receiver).await;
-            Ok(())
-        })
-    };
+    let mut workers = JoinSet::new();
+    let (serves, serving) = watch::channel(());
+    workers.spawn(telemetry.clone().run(receiver.clone()));
     let serving_telemetry = telemetry.clone();
-    let join = tokio::spawn(async move {
-        let result = serve(listener, router, receiver).await;
-        if result.is_err() && serving_telemetry.report_startup_failure() {
-            serving_telemetry.flush_once().await;
+    workers.spawn(async move {
+        if let Err(error) = serve(listener, router, receiver).await {
+            tracing::error!(%error, "The local API stopped.");
+            if serving_telemetry.report_startup_failure() {
+                serving_telemetry.flush_once().await;
+            }
         }
-        result
+        drop(serves);
     });
     let server = Arc::new(ServerHandle {
         authority,
         tasks: tasks.clone(),
-        library: library.clone(),
-        instances: instances.clone(),
-        setup: setup.clone(),
         installs: installs.clone(),
-        sessions: sessions.clone(),
-        skins: skins.clone(),
-        shutdown,
-        runtime_cache: installs.runtime_cache().clone(),
-        content_mutations: content_mutations.clone(),
-        resources: resources.clone(),
-        serving: Mutex::new(ServerTask {
-            join: Some(join),
-            result: None,
-        }),
-        telemetry_worker: Mutex::new(ServerTask {
-            join: Some(telemetry_worker),
-            result: None,
-        }),
-        shutdown_settled: AtomicBool::new(false),
-        file_settlement: Mutex::new(None),
+        stop,
+        serving,
+        workers: Mutex::new(workers),
     });
     installs.resume_queued();
     setup.resume_interrupted();
@@ -894,11 +665,9 @@ async fn start_profile_inner(
         installs,
         sessions,
         skins,
-        launch,
         reports,
         content_mutations,
         import,
-        music,
     })
 }
 
@@ -970,7 +739,7 @@ async fn serve(
                     connection.as_mut().graceful_shutdown();
                     // Domain effects are already settled. Only transport I/O
                     // may be dropped at this deadline, including idle SSE.
-                    let _ = tokio::time::timeout(HTTP_SHUTDOWN_TIMEOUT, &mut connection).await;
+                    let _ = tokio::time::timeout(PATIENCE, &mut connection).await;
                 });
             }
         }
@@ -980,27 +749,11 @@ async fn serve(
     Ok(())
 }
 
-/// Production admission for fixtures: creates or reopens a marked profile,
-/// then preserves and releases its root as a closed application would.
 #[cfg(test)]
-struct AdmittedProfile {
-    root: PathBuf,
-}
-
-#[cfg(test)]
-fn admit_profile(requested: &Path) -> Result<AdmittedProfile, String> {
-    let profile = Profile::admit(requested)?;
-    let id = LibraryId::parse(&profile.id().to_string()).map_err(|error| error.to_string())?;
-    let LibraryOpenOutcome::Ready(library) = LibraryLifecycle::open_with_id(profile.root(), id)
-    else {
-        return Err("The fixture profile root could not be acquired.".into());
-    };
-    let bound = profile.bind(&library).map_err(String::from);
-    library.try_preserve().map_err(|error| error.to_string())?;
-    bound?;
-    Ok(AdmittedProfile {
-        root: profile.root().to_owned(),
-    })
+fn new_profile(requested: &Path) -> PathBuf {
+    let profile = Profile::admit(requested).unwrap();
+    profile.bind(&open_library(&profile).unwrap()).unwrap();
+    profile.root().to_owned()
 }
 
 #[cfg(test)]
@@ -1014,70 +767,6 @@ mod tests {
             assert_ne!(profile_name(entrypoint, true), APPLICATION_ID);
         }
         assert_ne!(profile_name("api", true), profile_name("desktop", true));
-    }
-
-    #[test]
-    fn unresolved_profile_diagnostic_retains_safe_causes_without_error_payloads() {
-        use axial_fs::RootSessionError;
-
-        #[derive(Clone, Default)]
-        struct Capture(Arc<std::sync::Mutex<Vec<u8>>>);
-        impl Write for Capture {
-            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-                let mut output = self.0.lock().unwrap();
-                assert!(output.len() + bytes.len() <= 4096);
-                output.extend_from_slice(bytes);
-                Ok(bytes.len())
-            }
-            fn flush(&mut self) -> io::Result<()> {
-                Ok(())
-            }
-        }
-        let capture = Capture::default();
-        let writer = capture.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(move || writer.clone())
-            .with_ansi(false)
-            .without_time()
-            .finish();
-        let secret = "secret-credential-provider-path-command-payload";
-        let hidden = || io::Error::new(io::ErrorKind::PermissionDenied, secret);
-        let native = io::Error::from_raw_os_error(123456);
-        let native_kind = native.kind();
-        tracing::subscriber::with_default(subscriber, || {
-            for error in [
-                RootSessionError::ProcessImage(hidden()),
-                RootSessionError::Create(hidden()),
-                RootSessionError::Open(hidden()),
-                RootSessionError::Busy,
-                RootSessionError::Lease(hidden()),
-                RootSessionError::Lease(native),
-            ] {
-                report_unresolved_profile_admission(&error);
-            }
-        });
-        let output = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
-        assert!(!output.contains(secret));
-        let lines = output.lines().collect::<Vec<_>>();
-        assert_eq!(lines.len(), 6);
-        for (line, phase) in
-            lines
-                .iter()
-                .zip(["process_image", "create", "open", "busy", "lease", "lease"])
-        {
-            assert!(line.contains(&format!("phase=\"{phase}\"")), "{line}");
-        }
-        for line in [lines[0], lines[1], lines[2], lines[4]] {
-            assert!(
-                line.contains("io_error_kind=Some(PermissionDenied)"),
-                "{line}"
-            );
-            assert!(line.contains("native_code=None"), "{line}");
-        }
-        assert!(lines[3].contains("io_error_kind=None"));
-        assert!(lines[3].contains("native_code=None"));
-        assert!(lines[5].contains(&format!("io_error_kind=Some({native_kind:?})")));
-        assert!(lines[5].contains("native_code=Some(123456)"));
     }
 
     #[tokio::test]
@@ -1160,50 +849,43 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dropping_waiter_does_not_lose_the_http_join() {
+    async fn axial_waits_for_the_one_before_to_leave() {
         let temporary = tempfile::tempdir().unwrap();
-        let services = start_in_profile(temporary.path().join("replacement"), None)
-            .await
-            .unwrap();
-        assert!(
-            tokio::time::timeout(Duration::from_millis(5), services.server.wait())
-                .await
-                .is_err()
-        );
-        services.server.shutdown().await.unwrap();
-        services.server.wait().await.unwrap();
+        let root = temporary.path().join("profile");
+        let before = start_in_profile(root.clone(), None).await.unwrap();
+        let (next, ()) = tokio::join!(start_in_profile(root, None), async {
+            before.server.shutdown().await.unwrap();
+            drop(before);
+        });
+        next.unwrap();
     }
 
     #[tokio::test]
-    async fn cancelled_shutdown_keeps_http_available_until_domain_work_settles() {
+    async fn a_second_start_ends_quietly_only_if_the_open_axial_shows_its_window() {
         let temporary = tempfile::tempdir().unwrap();
-        let services = start_in_profile(temporary.path().join("replacement"), None)
-            .await
-            .unwrap();
-        let (release, released) = tokio::sync::oneshot::channel();
-        let work = services
-            .tasks
-            .try_spawn((), move |_| async move {
-                released.await.unwrap();
-            })
-            .unwrap();
-        assert!(
-            tokio::time::timeout(Duration::from_millis(5), services.server.shutdown())
-                .await
-                .is_err()
-        );
-        assert!(services.tasks.status().closing);
-        let bootstrap = services.server.bootstrap();
-        let response = reqwest::Client::new()
-            .get(format!("{}/api/v1/config", bootstrap.base_url))
-            .header(transport::CAPABILITY_HEADER, bootstrap.capability)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status(), reqwest::StatusCode::OK);
-        release.send(()).unwrap();
-        work.join().await.unwrap();
-        services.server.shutdown().await.unwrap();
+        let root = temporary.path().join("profile");
+        let open = start_in_profile(root.clone(), None).await.unwrap();
+        for hangs in [false, true] {
+            let profile = root.clone();
+            let listening = tokio::spawn(async move {
+                let show = || async move {
+                    if hangs {
+                        std::future::pending::<()>().await;
+                    }
+                    true
+                };
+                second_start::listen(&profile, show).await
+            });
+            match start_in_profile(root.clone(), None).await {
+                Err(NotStarted::Shown) => assert!(!hangs),
+                Err(NotStarted::Failed(reason)) => {
+                    assert!(hangs && reason.contains("already open"))
+                }
+                Ok(_) => panic!("the profile was open twice"),
+            }
+            listening.abort();
+        }
+        open.server.shutdown().await.unwrap();
     }
 
     #[tokio::test]
@@ -1231,7 +913,7 @@ mod tests {
             .await
             .unwrap();
         shutdown.send_replace(true);
-        tokio::time::timeout(HTTP_SHUTDOWN_TIMEOUT + Duration::from_secs(2), serving)
+        tokio::time::timeout(PATIENCE + Duration::from_secs(2), serving)
             .await
             .unwrap()
             .unwrap()
@@ -1326,99 +1008,6 @@ mod tests {
                 .flat_map(|batch| batch["batch"].as_array().unwrap())
                 .any(|event| event["event"] == "app_started")
         );
-    }
-
-    #[tokio::test]
-    async fn startup_failure_flushes_only_with_readable_saved_consent() {
-        let (host, mut received, stop, collecting) = telemetry_collector().await;
-        let collector = || {
-            Some(
-                CollectorConfig::new("phc_fixture_key", &host, TelemetryEnvironment::Test).unwrap(),
-            )
-        };
-        let mut observations = Vec::new();
-        for (enabled, configured, corrupt) in [
-            (false, true, false),
-            (true, true, false),
-            (true, false, false),
-            (true, true, true),
-        ] {
-            let temporary =
-                tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
-            let root = temporary.path().join("profile");
-            let services = start_profile(root.clone(), None, false, collector())
-                .await
-                .unwrap();
-            let bootstrap = services.server.bootstrap();
-            reqwest::Client::new()
-                .put(format!("{}/api/v1/config", bootstrap.base_url))
-                .header(transport::CAPABILITY_HEADER, bootstrap.capability)
-                .json(&serde_json::json!({"telemetry_enabled":enabled}))
-                .send()
-                .await
-                .unwrap()
-                .error_for_status()
-                .unwrap();
-            let identity = services.settings.telemetry_identity().unwrap();
-            services.server.shutdown().await.unwrap();
-            drop(services);
-            while received.try_recv().is_ok() {}
-            fs::rename(root.join("runtime"), root.join("preserved-runtime")).unwrap();
-            let blocker = b"synthetic private startup blocker";
-            fs::write(root.join("runtime"), blocker).unwrap();
-            if corrupt {
-                fs::rename(
-                    root.join("metadata.sqlite"),
-                    root.join("preserved-metadata.sqlite"),
-                )
-                .unwrap();
-                fs::write(root.join("metadata.sqlite"), blocker).unwrap();
-            }
-            let marker = fs::read(root.join(PROFILE_MARKER)).unwrap();
-            let failure = start_profile(
-                root.clone(),
-                None,
-                false,
-                configured.then(collector).flatten(),
-            )
-            .await
-            .err()
-            .expect("the real filesystem blocker must refuse startup");
-            failure.try_preserve().unwrap();
-            assert_eq!(fs::read(root.join("runtime")).unwrap(), blocker);
-            assert_eq!(fs::read(root.join(PROFILE_MARKER)).unwrap(), marker);
-            observations.push((
-                enabled && configured && !corrupt,
-                identity,
-                received.try_recv().ok(),
-            ));
-            assert!(received.try_recv().is_err());
-        }
-        stop.send_replace(true);
-        collecting.await.unwrap().unwrap();
-        for (expected, identity, batch) in observations {
-            assert_eq!(
-                batch.is_some(),
-                expected,
-                "post-consent startup failure must flush before returning"
-            );
-            if let Some(batch) = batch {
-                let events = batch["batch"].as_array().unwrap();
-                assert_eq!(events.len(), 1);
-                assert_eq!(events[0]["event"], "$exception");
-                let properties = &events[0]["properties"];
-                assert_eq!(properties["distinct_id"], identity.unwrap());
-                assert_eq!(properties["$exception_fingerprint"], "startup_failed");
-                assert_eq!(properties["area"], "startup");
-                assert_eq!(
-                    properties["$exception_list"],
-                    serde_json::json!([
-                        {"type":"startup_failed", "value":"Application startup failed."}
-                    ])
-                );
-                assert!(!batch.to_string().contains("private startup blocker"));
-            }
-        }
     }
 
     #[tokio::test]

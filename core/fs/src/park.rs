@@ -132,25 +132,6 @@ impl FileRemovalObligation {
         self.reconcile_admitted(parked, authority, operation)
     }
 
-    pub(crate) fn reconcile_with_recovery(
-        mut self,
-        permit: &DrainRecoveryPermit,
-    ) -> FileRemovalResolution {
-        let parked = self
-            .parked
-            .take()
-            .expect("removal obligation retains parked file");
-        let authority = match parked.authority() {
-            Ok(authority) => authority,
-            Err(_) => return self.retain(parked),
-        };
-        let operation = match authority.enter_file_park_recovery(permit, &parked.token) {
-            Ok(operation) => operation,
-            Err(_) => return self.retain(parked),
-        };
-        self.reconcile_admitted(parked, authority, operation)
-    }
-
     pub(crate) fn reconcile_admitted(
         mut self,
         mut parked: ParkedFile,
@@ -325,22 +306,6 @@ impl ParkedFile {
             }
         };
         let operation = match authority.enter_file_park(&self.token) {
-            Ok(operation) => operation,
-            Err(error) => {
-                return FileRemovalOutcome::NoEffect { error, item: self };
-            }
-        };
-        self.remove_admitted(authority, operation)
-    }
-
-    pub(crate) fn remove_with_recovery(self, permit: &DrainRecoveryPermit) -> FileRemovalOutcome {
-        let authority = match self.authority() {
-            Ok(authority) => authority,
-            Err(error) => {
-                return FileRemovalOutcome::NoEffect { error, item: self };
-            }
-        };
-        let operation = match authority.enter_file_park_recovery(permit, &self.token) {
             Ok(operation) => operation,
             Err(error) => {
                 return FileRemovalOutcome::NoEffect { error, item: self };
@@ -833,25 +798,6 @@ impl ParkedDirectory {
             }
         };
         let operation = match authority.enter_directory_park(&self.token) {
-            Ok(operation) => operation,
-            Err(error) => {
-                return DirectoryRemovalOutcome::NoEffect { error, item: self };
-            }
-        };
-        self.remove_empty_admitted(authority, operation)
-    }
-
-    pub(crate) fn remove_empty_with_recovery(
-        self,
-        permit: &DrainRecoveryPermit,
-    ) -> DirectoryRemovalOutcome {
-        let authority = match self.authority() {
-            Ok(authority) => authority,
-            Err(error) => {
-                return DirectoryRemovalOutcome::NoEffect { error, item: self };
-            }
-        };
-        let operation = match authority.enter_directory_park_recovery(permit, &self.token) {
             Ok(operation) => operation,
             Err(error) => {
                 return DirectoryRemovalOutcome::NoEffect { error, item: self };

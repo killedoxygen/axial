@@ -15,7 +15,7 @@ use crate::{
     files::ScopedDirectory,
     tasks::{CancellationToken, TaskHandle},
 };
-use axial_fs::EntryKind;
+use axial_fs::{EntryKind, SourceFile};
 use serde::{Deserialize, Serialize};
 
 impl InstanceService {
@@ -110,7 +110,7 @@ impl LeaveOut for Everything {
             || unfinished(path.rsplit('/').next().unwrap_or(path))
     }
 
-    fn link(&mut self, path: &str) -> InstanceResult<()> {
+    fn link(&mut self, path: &str) -> InstanceResult<Option<SourceFile>> {
         Err(InstanceError::NotCopyable(path.to_owned()))
     }
 

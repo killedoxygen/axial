@@ -1,17 +1,5 @@
 use super::*;
 
-const STAGE_PREFIX: &str = ".axial-stage-";
-
-/// Whether `name` is one that an unfinished file gets until it is complete.
-pub fn is_stage_name(name: &str) -> bool {
-    name.strip_prefix(STAGE_PREFIX).is_some_and(|nonce| {
-        nonce.len() == 32
-            && nonce
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-    })
-}
-
 /// A batch may order writes individually and finish with one full device flush.
 /// With `Before`, the caller must sync the named directory before reporting
 /// success. Other volumes and platforms without ordered writes sync in full.
@@ -173,30 +161,6 @@ impl DirectoryCreatePreservation {
         };
         authority
             .acknowledge_unclassified_directory_create(&operation, &mut self.token)
-            .map_err(|_| self)
-    }
-
-    pub(crate) fn acknowledge_preserved_with_recovery(
-        mut self,
-        permit: &DrainRecoveryPermit,
-    ) -> Result<(), Self> {
-        let Some(authority) = self.token.authority.upgrade() else {
-            return Err(self);
-        };
-        let Ok(operation) = authority.enter_directory_create_recovery(permit, &self.token) else {
-            return Err(self);
-        };
-        authority
-            .acknowledge_unclassified_directory_create(&operation, &mut self.token)
-            .map_err(|_| self)
-    }
-
-    pub(crate) fn transfer_to_reset(mut self, permit: &DrainRecoveryPermit) -> Result<(), Self> {
-        let Some(authority) = self.token.authority.upgrade() else {
-            return Err(self);
-        };
-        authority
-            .transfer_unclassified_directory_create_to_reset(permit, &mut self.token)
             .map_err(|_| self)
     }
 }
@@ -928,25 +892,6 @@ impl DirectoryRemovalObligation {
         self.reconcile_admitted(parked, authority, operation)
     }
 
-    pub(crate) fn reconcile_with_recovery(
-        mut self,
-        permit: &DrainRecoveryPermit,
-    ) -> DirectoryRemovalResolution {
-        let parked = self
-            .parked
-            .take()
-            .expect("removal obligation retains parked directory");
-        let authority = match parked.authority() {
-            Ok(authority) => authority,
-            Err(_) => return self.retain(parked),
-        };
-        let operation = match authority.enter_directory_park_recovery(permit, &parked.token) {
-            Ok(operation) => operation,
-            Err(_) => return self.retain(parked),
-        };
-        self.reconcile_admitted(parked, authority, operation)
-    }
-
     pub(crate) fn reconcile_admitted(
         mut self,
         mut parked: ParkedDirectory,
@@ -1167,19 +1112,6 @@ impl DirectoryRestoreObligation {
 impl_error_accessor!(DirectoryRestoreObligation);
 
 impl Directory {
-    pub(crate) fn is_managed_root_descendant(&self) -> bool {
-        let mut current = self;
-        loop {
-            if current.inner.absolute_ancestry().is_some() {
-                return false;
-            }
-            match current.inner.parent.as_ref() {
-                Some(parent) => current = &parent.directory,
-                None => return true,
-            }
-        }
-    }
-
     pub fn revision(&self) -> io::Result<DirectoryRevision> {
         let authority = self.authority()?;
         let operation = authority.enter_observation()?;
@@ -1591,7 +1523,7 @@ impl Directory {
         for _ in 0..MAX_STAGE_ATTEMPTS {
             let mut nonce = [0_u8; 16];
             rand::rngs::OsRng.fill_bytes(&mut nonce);
-            let name = format!("{STAGE_PREFIX}{}", hex::encode(nonce));
+            let name = format!(".axial-stage-{}", hex::encode(nonce));
             let name = LeafName::new(name).expect("generated stage leaf is valid");
             match create(&name) {
                 FileCreateOutcome::NoEffect(error)

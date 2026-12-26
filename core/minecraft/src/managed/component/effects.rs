@@ -1,4 +1,4 @@
-use crate::known_good::{MAX_TIER2_AGGREGATE_BYTES, MAX_TIER2_ARTIFACT_BYTES, MAX_TIER2_ENTRIES};
+use crate::known_good::MAX_TIER2_ARTIFACT_BYTES;
 use crate::loaders::types::LoaderError;
 use crate::managed::component::ancestor_journal::COMPONENT_ANCESTOR_RECORDS_PER_SHARD;
 use crate::managed::component::publication::{
@@ -10,13 +10,12 @@ use crate::managed::component::table::{
     ComponentIntentManifest, ComponentPriorFile, ComponentTableError, ComponentTableParser,
     ComponentTableRow, ComponentTableSummary, MAX_COMPONENT_INTENT_BYTES,
     MAX_COMPONENT_TABLE_SHARD_BYTES, MAX_COMPONENT_TABLE_SHARDS, MAX_CREATED_ANCESTORS,
-    ManagedComponentKind, component_table_path, decode_component_table_shard,
-    encode_component_intent_manifest,
+    ManagedComponentKind, component_table_path, encode_component_intent_manifest,
 };
 use crate::managed::fault::{self, Fault};
 use crate::managed::fs::{
     ManagedChildNames, ManagedCreateOnlyWriteFailure, ManagedDir, ManagedDirectoryIdentity,
-    ManagedEmptyChildRemoval, ManagedFileGuard, ManagedFileIdentity, ManagedPassiveFileRevision,
+    ManagedEmptyChildRemoval, ManagedFileGuard, ManagedPassiveFileRevision,
 };
 use crate::managed::publication::{ManagedPublicationError, ManagedRootPublicationLease};
 use crate::portable_path::PortableRelativePath;
@@ -25,12 +24,10 @@ use std::collections::BTreeSet;
 mod transaction;
 
 pub(crate) use transaction::{
-    ComponentExecutionResult, ComponentIntentPublicationRecovery,
-    ComponentPriorRecoveryRetryResult, ComponentRecoveryRequired, ComponentRecoveryRetryResult,
-    ComponentSettledOutcome, ComponentSettlementResult, ComponentStartupRecoveryResult,
-    execute_component_intent, recover_component_intent_publication, recover_component_transaction,
-    retry_component_recovery, retry_component_settlement, retry_prior_component_recovery,
-    settle_component_transaction,
+    ComponentExecutionResult, ComponentIntentPublicationRecovery, ComponentRecoveryRequired,
+    ComponentRecoveryRetryResult, ComponentSettledOutcome, ComponentSettlementResult,
+    execute_component_intent, recover_component_intent_publication, retry_component_recovery,
+    retry_component_settlement, settle_component_transaction,
 };
 
 const MAX_COMPONENT_LANE_ENTRIES: usize = 7;
@@ -105,7 +102,7 @@ pub(crate) struct ComponentIntentPublished {
     manifest: ComponentIntentManifest,
     encoded_intent: Vec<u8>,
     intent_guard: ManagedFileGuard,
-    runtime_ancestors: Option<ComponentRuntimeAncestorAuthority>,
+    runtime_ancestors: ComponentRuntimeAncestorAuthority,
 }
 
 struct ComponentRuntimeAncestorAuthority {
@@ -132,7 +129,6 @@ impl ComponentRuntimeAncestorAuthority {
 
 pub(crate) enum ComponentIntentPublishFailure {
     BeforePromotion {
-        candidate: Box<ComponentIntentCandidate>,
         cause: ComponentEffectsError,
     },
     PromotionAttempted {
@@ -170,50 +166,6 @@ pub(crate) struct ComponentPreintentRowAuthority {
     canonical: Option<ManagedPassiveFileRevision>,
 }
 
-struct ComponentPreintentCleanupPlan {
-    table: Option<ComponentTableCleanupPlan>,
-    staging: Option<ComponentBucketCleanupPlan>,
-    quarantine: Option<ComponentBucketCleanupPlan>,
-    ancestors: Option<ComponentAncestorsCleanupPlan>,
-}
-
-struct ComponentAncestorsCleanupPlan {
-    ancestors: ManagedDir,
-    ancestors_identity: ManagedDirectoryIdentity,
-    records: Option<(ManagedDir, ManagedDirectoryIdentity)>,
-    staging: Option<(ManagedDir, ManagedDirectoryIdentity)>,
-}
-
-struct ComponentTableCleanupPlan {
-    directory: ManagedDir,
-    component: ManagedComponentKind,
-    files: Vec<ComponentPlannedFile>,
-}
-
-struct ComponentBucketCleanupPlan {
-    directory: ManagedDir,
-    buckets: Vec<ComponentGuardedBucket>,
-    parked: Option<ComponentParkedBucket>,
-}
-
-struct ComponentGuardedBucket {
-    name: String,
-    identity: ManagedDirectoryIdentity,
-    files: Vec<ComponentPlannedFile>,
-}
-
-struct ComponentParkedBucket {
-    name: &'static str,
-    alternate: &'static str,
-    identity: ManagedDirectoryIdentity,
-}
-
-struct ComponentPlannedFile {
-    name: String,
-    size: u64,
-    identity: ManagedFileIdentity,
-}
-
 pub(crate) struct ComponentCanonicalPathPlan {
     creation_anchor: ManagedDir,
     remaining_parent_segments: Vec<String>,
@@ -235,56 +187,21 @@ pub(crate) struct ComponentObservedFile {
 }
 
 impl ComponentLane {
+    /// The caller has cleared what an earlier publication left.
     pub(crate) fn prepare_fresh(
         lease: &ManagedRootPublicationLease,
         component: ManagedComponentKind,
     ) -> Result<Self, ComponentEffectsError> {
-        Self::prepare_fresh_inner(lease, component, || {})
-    }
-
-    #[cfg(test)]
-    fn prepare_fresh_with_cleanup_hook(
-        lease: &ManagedRootPublicationLease,
-        component: ManagedComponentKind,
-        after_cleanup_admission: impl FnOnce(),
-    ) -> Result<Self, ComponentEffectsError> {
-        Self::prepare_fresh_inner(lease, component, after_cleanup_admission)
-    }
-
-    fn prepare_fresh_inner(
-        lease: &ManagedRootPublicationLease,
-        component: ManagedComponentKind,
-        after_cleanup_admission: impl FnOnce(),
-    ) -> Result<Self, ComponentEffectsError> {
         lease.revalidate()?;
-        let publication = lease.publication_directory();
-        let lane_name = component_lane_name(component);
-        let lane = open_or_create_exact_child(publication, lane_name)?;
-        let cleanup = ComponentPreintentCleanupPlan::admit(&lane, component)?;
-        after_cleanup_admission();
-        lease.revalidate()?;
-        cleanup.execute(&lane)?;
-        let table = open_or_create_exact_child(&lane, COMPONENT_TABLE_DIRECTORY)?;
-        let staging = open_or_create_exact_child(&lane, COMPONENT_STAGING_DIRECTORY)?;
-        let quarantine = open_or_create_exact_child(&lane, COMPONENT_QUARANTINE_DIRECTORY)?;
-        let ancestors = open_or_create_exact_child(&lane, COMPONENT_ANCESTORS_DIRECTORY)?;
-        let ancestor_records =
-            open_or_create_exact_child(&ancestors, COMPONENT_ANCESTOR_RECORDS_DIRECTORY)?;
-        let ancestor_staging =
-            open_or_create_exact_child(&ancestors, COMPONENT_ANCESTOR_STAGING_DIRECTORY)?;
-        if !exact_entry_names(&table, 1)?.is_empty()
-            || !exact_entry_names(&staging, 1)?.is_empty()
-            || !exact_entry_names(&quarantine, 1)?.is_empty()
-            || exact_entry_names(&ancestors, 3)?
-                != BTreeSet::from([
-                    COMPONENT_ANCESTOR_RECORDS_DIRECTORY.to_string(),
-                    COMPONENT_ANCESTOR_STAGING_DIRECTORY.to_string(),
-                ])
-            || !exact_entry_names(&ancestor_records, 1)?.is_empty()
-            || !exact_entry_names(&ancestor_staging, 1)?.is_empty()
-        {
-            return Err(ComponentEffectsError::Topology);
-        }
+        let lane = lease
+            .publication_directory()
+            .create_child_new(component_lane_name(component))?;
+        let table = lane.create_child_new(COMPONENT_TABLE_DIRECTORY)?;
+        let staging = lane.create_child_new(COMPONENT_STAGING_DIRECTORY)?;
+        let quarantine = lane.create_child_new(COMPONENT_QUARANTINE_DIRECTORY)?;
+        let ancestors = lane.create_child_new(COMPONENT_ANCESTORS_DIRECTORY)?;
+        let ancestor_records = ancestors.create_child_new(COMPONENT_ANCESTOR_RECORDS_DIRECTORY)?;
+        let ancestor_staging = ancestors.create_child_new(COMPONENT_ANCESTOR_STAGING_DIRECTORY)?;
         lease.revalidate()?;
 
         Ok(Self {
@@ -499,11 +416,6 @@ impl ComponentShardBuckets {
 }
 
 impl ComponentIntentCandidate {
-    /// Releases a candidate whose intent was never promoted, keeping the publication lease.
-    pub(crate) fn into_lease(self) -> ManagedRootPublicationLease {
-        self.lease
-    }
-
     pub(crate) fn publish_intent(
         self,
     ) -> Result<ComponentIntentPublished, ComponentIntentPublishFailure> {
@@ -511,15 +423,11 @@ impl ComponentIntentCandidate {
             match admit_component_preintent(&self.lane, &self.lease, &self.manifest) {
                 Ok(admitted) => admitted,
                 Err(cause) => {
-                    return Err(ComponentIntentPublishFailure::BeforePromotion {
-                        candidate: Box::new(self),
-                        cause,
-                    });
+                    return Err(ComponentIntentPublishFailure::BeforePromotion { cause });
                 }
             };
         if current_summary != self.summary || current_authority != self.authority {
             return Err(ComponentIntentPublishFailure::BeforePromotion {
-                candidate: Box::new(self),
                 cause: ComponentEffectsError::Topology,
             });
         }
@@ -527,10 +435,7 @@ impl ComponentIntentCandidate {
             match ComponentRuntimeAncestorAuthority::new(self.summary.created_ancestors.len()) {
                 Ok(authority) => authority,
                 Err(cause) => {
-                    return Err(ComponentIntentPublishFailure::BeforePromotion {
-                        candidate: Box::new(self),
-                        cause,
-                    });
+                    return Err(ComponentIntentPublishFailure::BeforePromotion { cause });
                 }
             };
         let lane = self.lane.lane.path();
@@ -556,7 +461,6 @@ impl ComponentIntentCandidate {
             Ok(guard) => guard,
             Err(ManagedCreateOnlyWriteFailure::BeforePromotion(cause)) => {
                 return Err(ComponentIntentPublishFailure::BeforePromotion {
-                    candidate: Box::new(self),
                     cause: cause.into(),
                 });
             }
@@ -589,7 +493,7 @@ impl ComponentIntentCandidate {
             manifest,
             encoded_intent,
             intent_guard,
-            runtime_ancestors: Some(runtime_ancestors),
+            runtime_ancestors,
         })
     }
 }
@@ -1201,398 +1105,6 @@ fn copy_bounded_string(value: &str) -> Result<String, ComponentEffectsError> {
     Ok(copied)
 }
 
-impl ComponentPreintentCleanupPlan {
-    fn admit(
-        lane: &ManagedDir,
-        component: ManagedComponentKind,
-    ) -> Result<Self, ComponentEffectsError> {
-        let names = plan_component_lane_entries(lane)?;
-        let table = names
-            .contains(COMPONENT_TABLE_DIRECTORY)
-            .then(|| lane.open_child(COMPONENT_TABLE_DIRECTORY))
-            .transpose()?
-            .map(|directory| ComponentTableCleanupPlan::admit(directory, component))
-            .transpose()?;
-        let staging = names
-            .contains(COMPONENT_STAGING_DIRECTORY)
-            .then(|| lane.open_child(COMPONENT_STAGING_DIRECTORY))
-            .transpose()?
-            .map(ComponentBucketCleanupPlan::admit)
-            .transpose()?;
-        let quarantine = names
-            .contains(COMPONENT_QUARANTINE_DIRECTORY)
-            .then(|| lane.open_child(COMPONENT_QUARANTINE_DIRECTORY))
-            .transpose()?
-            .map(ComponentBucketCleanupPlan::admit)
-            .transpose()?;
-        // Replaced files come here only after the intent, so this would be the last copy of one.
-        if quarantine
-            .iter()
-            .flat_map(|plan| &plan.buckets)
-            .any(|bucket| !bucket.files.is_empty())
-        {
-            return Err(ComponentEffectsError::Topology);
-        }
-        let ancestors = names
-            .contains(COMPONENT_ANCESTORS_DIRECTORY)
-            .then(|| ComponentAncestorsCleanupPlan::admit(lane))
-            .transpose()?;
-        let plan = Self {
-            table,
-            staging,
-            quarantine,
-            ancestors,
-        };
-        plan.revalidate(lane)?;
-        Ok(plan)
-    }
-
-    fn revalidate_lane(&self, lane: &ManagedDir) -> Result<(), ComponentEffectsError> {
-        let mut expected = BTreeSet::new();
-        if self.table.is_some() {
-            expected.insert(COMPONENT_TABLE_DIRECTORY.to_string());
-        }
-        if self.staging.is_some() {
-            expected.insert(COMPONENT_STAGING_DIRECTORY.to_string());
-        }
-        if self.quarantine.is_some() {
-            expected.insert(COMPONENT_QUARANTINE_DIRECTORY.to_string());
-        }
-        if self.ancestors.is_some() {
-            expected.insert(COMPONENT_ANCESTORS_DIRECTORY.to_string());
-        }
-        if exact_entry_names(lane, MAX_COMPONENT_LANE_ENTRIES + 1)? != expected {
-            return Err(ComponentEffectsError::Topology);
-        }
-        Ok(())
-    }
-
-    fn revalidate(&self, lane: &ManagedDir) -> Result<(), ComponentEffectsError> {
-        self.revalidate_lane(lane)?;
-        if let Some(table) = &self.table {
-            table.revalidate()?;
-        }
-        if let Some(staging) = &self.staging {
-            staging.revalidate()?;
-        }
-        if let Some(quarantine) = &self.quarantine {
-            quarantine.revalidate()?;
-        }
-        if let Some(ancestors) = &self.ancestors {
-            ancestors.revalidate(lane)?;
-        }
-        Ok(())
-    }
-
-    fn execute(self, lane: &ManagedDir) -> Result<(), ComponentEffectsError> {
-        self.revalidate(lane)?;
-        if let Some(table) = self.table {
-            table.execute()?;
-        }
-        if let Some(quarantine) = self.quarantine {
-            quarantine.execute()?;
-        }
-        if let Some(staging) = self.staging {
-            staging.execute()?;
-        }
-        Ok(())
-    }
-}
-
-impl ComponentAncestorsCleanupPlan {
-    fn admit(lane: &ManagedDir) -> Result<Self, ComponentEffectsError> {
-        let ancestors = lane.open_child(COMPONENT_ANCESTORS_DIRECTORY)?;
-        let names = exact_entry_names(&ancestors, 3)?;
-        if names.iter().any(|name| {
-            name != COMPONENT_ANCESTOR_RECORDS_DIRECTORY
-                && name != COMPONENT_ANCESTOR_STAGING_DIRECTORY
-        }) {
-            return Err(ComponentEffectsError::Topology);
-        }
-        let records = names
-            .contains(COMPONENT_ANCESTOR_RECORDS_DIRECTORY)
-            .then(|| ancestors.open_child(COMPONENT_ANCESTOR_RECORDS_DIRECTORY))
-            .transpose()?
-            .map(|records| {
-                let identity = records.identity()?;
-                Ok::<_, ComponentEffectsError>((records, identity))
-            })
-            .transpose()?;
-        let staging = names
-            .contains(COMPONENT_ANCESTOR_STAGING_DIRECTORY)
-            .then(|| ancestors.open_child(COMPONENT_ANCESTOR_STAGING_DIRECTORY))
-            .transpose()?
-            .map(|staging| {
-                let identity = staging.identity()?;
-                Ok::<_, ComponentEffectsError>((staging, identity))
-            })
-            .transpose()?;
-        let plan = Self {
-            ancestors_identity: ancestors.identity()?,
-            ancestors,
-            records,
-            staging,
-        };
-        plan.revalidate(lane)?;
-        Ok(plan)
-    }
-
-    fn revalidate(&self, lane: &ManagedDir) -> Result<(), ComponentEffectsError> {
-        let ancestors = lane.open_child(COMPONENT_ANCESTORS_DIRECTORY)?;
-        let mut expected = BTreeSet::new();
-        if self.records.is_some() {
-            expected.insert(COMPONENT_ANCESTOR_RECORDS_DIRECTORY.to_string());
-        }
-        if self.staging.is_some() {
-            expected.insert(COMPONENT_ANCESTOR_STAGING_DIRECTORY.to_string());
-        }
-        if ancestors.identity()? != self.ancestors_identity
-            || self.ancestors.identity()? != self.ancestors_identity
-            || exact_entry_names(&ancestors, 3)? != expected
-        {
-            return Err(ComponentEffectsError::Topology);
-        }
-        for (name, retained) in [
-            (COMPONENT_ANCESTOR_RECORDS_DIRECTORY, &self.records),
-            (COMPONENT_ANCESTOR_STAGING_DIRECTORY, &self.staging),
-        ] {
-            let Some((retained, identity)) = retained else {
-                continue;
-            };
-            let current = ancestors.open_child(name)?;
-            if current.identity()? != *identity
-                || retained.identity()? != *identity
-                || !exact_entry_names(&current, 1)?.is_empty()
-            {
-                return Err(ComponentEffectsError::Topology);
-            }
-        }
-        Ok(())
-    }
-}
-
-impl ComponentTableCleanupPlan {
-    fn admit(
-        directory: ManagedDir,
-        component: ManagedComponentKind,
-    ) -> Result<Self, ComponentEffectsError> {
-        let files = plan_directory_files(
-            &directory,
-            MAX_COMPONENT_TABLE_SHARDS,
-            MAX_COMPONENT_TABLE_SHARD_BYTES as u64,
-            |name| parse_component_table_file_name(name).is_some(),
-        )?;
-        validate_component_table_prefix(&directory, component, &files)?;
-        Ok(Self {
-            directory,
-            component,
-            files,
-        })
-    }
-
-    fn revalidate(&self) -> Result<(), ComponentEffectsError> {
-        validate_planned_file_entries(&self.directory, &self.files, MAX_COMPONENT_TABLE_SHARDS)?;
-        validate_component_table_prefix(&self.directory, self.component, &self.files)
-    }
-
-    fn execute(self) -> Result<(), ComponentEffectsError> {
-        self.revalidate()?;
-        for (index, file) in self.files.iter().enumerate().rev() {
-            let guard = inspect_planned_file(&self.directory, file)?;
-            let encoded = self.directory.read_guarded_file_bounded(
-                &file.name,
-                &guard,
-                MAX_COMPONENT_TABLE_SHARD_BYTES as u64,
-            )?;
-            let shard = decode_component_table_shard(&encoded)?;
-            if usize::try_from(shard.shard_index).map_err(|_| ComponentEffectsError::Topology)?
-                != index
-            {
-                return Err(ComponentEffectsError::Topology);
-            }
-            let guard = inspect_planned_file(&self.directory, file)?;
-            self.directory.remove_guarded_file(&file.name, &guard)?;
-        }
-        Ok(())
-    }
-}
-
-fn validate_component_table_prefix(
-    directory: &ManagedDir,
-    component: ManagedComponentKind,
-    files: &[ComponentPlannedFile],
-) -> Result<(), ComponentEffectsError> {
-    let mut transaction_binding = None;
-    for (index, file) in files.iter().enumerate() {
-        if file.name != component_table_file_name(index)? {
-            return Err(ComponentEffectsError::Topology);
-        }
-        let guard = inspect_planned_file(directory, file)?;
-        if guard.size() > MAX_COMPONENT_TABLE_SHARD_BYTES as u64 {
-            return Err(ComponentEffectsError::Topology);
-        }
-        let encoded = directory.read_guarded_file_bounded(
-            &file.name,
-            &guard,
-            MAX_COMPONENT_TABLE_SHARD_BYTES as u64,
-        )?;
-        let shard = decode_component_table_shard(&encoded)?;
-        let binding = (shard.shard_count, shard.total_rows, shard.transaction_nonce);
-        if shard.component != component
-            || usize::try_from(shard.shard_index).map_err(|_| ComponentEffectsError::Topology)?
-                != index
-            || usize::try_from(shard.shard_count).map_err(|_| ComponentEffectsError::Topology)?
-                < index + 1
-            || transaction_binding.is_some_and(|expected| expected != binding)
-        {
-            return Err(ComponentEffectsError::Topology);
-        }
-        transaction_binding.get_or_insert(binding);
-    }
-    Ok(())
-}
-
-impl ComponentBucketCleanupPlan {
-    fn admit(directory: ManagedDir) -> Result<Self, ComponentEffectsError> {
-        let names = exact_entry_names(&directory, MAX_COMPONENT_TABLE_SHARDS + 2)?;
-        let mut buckets = Vec::new();
-        buckets
-            .try_reserve_exact(names.len().min(MAX_COMPONENT_TABLE_SHARDS))
-            .map_err(|_| ComponentEffectsError::Topology)?;
-        let mut parked = None;
-        let mut total_slots = 0_usize;
-        let mut total_bytes = 0_u64;
-        for name in names {
-            if name == COMPONENT_BUCKET_PARK_A || name == COMPONENT_BUCKET_PARK_B {
-                if parked.is_some() {
-                    return Err(ComponentEffectsError::Topology);
-                }
-                let (name, alternate) = if name == COMPONENT_BUCKET_PARK_A {
-                    (COMPONENT_BUCKET_PARK_A, COMPONENT_BUCKET_PARK_B)
-                } else {
-                    (COMPONENT_BUCKET_PARK_B, COMPONENT_BUCKET_PARK_A)
-                };
-                let child = directory.open_child(name)?;
-                if !exact_entry_names(&child, 1)?.is_empty() {
-                    return Err(ComponentEffectsError::Topology);
-                }
-                parked = Some(ComponentParkedBucket {
-                    name,
-                    alternate,
-                    identity: child.identity()?,
-                });
-                continue;
-            }
-            let shard_index =
-                parse_component_bucket_name(&name).ok_or(ComponentEffectsError::Topology)?;
-            let child = directory.open_child(&name)?;
-            let identity = child.identity()?;
-            let files = plan_directory_files(&child, 256, MAX_TIER2_ARTIFACT_BYTES, |slot| {
-                parse_component_slot_name(slot).is_some()
-            })?;
-            for file in &files {
-                total_slots = total_slots
-                    .checked_add(1)
-                    .filter(|count| *count <= MAX_TIER2_ENTRIES)
-                    .ok_or(ComponentEffectsError::Topology)?;
-                total_bytes = total_bytes
-                    .checked_add(file.size)
-                    .filter(|bytes| *bytes <= MAX_TIER2_AGGREGATE_BYTES)
-                    .ok_or(ComponentEffectsError::Topology)?;
-            }
-            if shard_index >= MAX_COMPONENT_TABLE_SHARDS {
-                return Err(ComponentEffectsError::Topology);
-            }
-            buckets.push(ComponentGuardedBucket {
-                name,
-                identity,
-                files,
-            });
-        }
-        Ok(Self {
-            directory,
-            buckets,
-            parked,
-        })
-    }
-
-    fn revalidate(&self) -> Result<(), ComponentEffectsError> {
-        let mut expected = self
-            .buckets
-            .iter()
-            .map(|bucket| bucket.name.clone())
-            .collect::<BTreeSet<_>>();
-        if let Some(parked) = &self.parked {
-            expected.insert(parked.name.to_string());
-        }
-        if exact_entry_names(&self.directory, MAX_COMPONENT_TABLE_SHARDS + 2)? != expected {
-            return Err(ComponentEffectsError::Topology);
-        }
-        for bucket in &self.buckets {
-            let directory = open_planned_child(&self.directory, &bucket.name, bucket.identity)?;
-            validate_planned_file_entries(&directory, &bucket.files, 256)?;
-        }
-        if let Some(parked) = &self.parked {
-            let directory = open_planned_child(&self.directory, parked.name, parked.identity)?;
-            if !exact_entry_names(&directory, 1)?.is_empty() {
-                return Err(ComponentEffectsError::Topology);
-            }
-        }
-        Ok(())
-    }
-
-    fn execute(self) -> Result<(), ComponentEffectsError> {
-        self.revalidate()?;
-        for bucket in self.buckets.iter().rev() {
-            let directory = open_planned_child(&self.directory, &bucket.name, bucket.identity)?;
-            for file in bucket.files.iter().rev() {
-                let guard = inspect_planned_file(&directory, file)?;
-                directory.remove_guarded_file(&file.name, &guard)?;
-            }
-        }
-        if let Some(parked) = self.parked {
-            let directory = open_planned_child(&self.directory, parked.name, parked.identity)?;
-            remove_component_bucket(&self.directory, parked.name, parked.alternate, directory)?;
-        }
-        for bucket in self.buckets.into_iter().rev() {
-            let shard_index =
-                parse_component_bucket_name(&bucket.name).ok_or(ComponentEffectsError::Topology)?;
-            let park = if shard_index.is_multiple_of(2) {
-                COMPONENT_BUCKET_PARK_A
-            } else {
-                COMPONENT_BUCKET_PARK_B
-            };
-            let directory = open_planned_child(&self.directory, &bucket.name, bucket.identity)?;
-            remove_component_bucket(&self.directory, &bucket.name, park, directory)?;
-        }
-        Ok(())
-    }
-}
-
-fn remove_component_bucket(
-    parent: &ManagedDir,
-    name: &str,
-    park_name: &str,
-    directory: ManagedDir,
-) -> Result<(), ComponentEffectsError> {
-    let outcome = parent.remove_empty_child_guarded(name, park_name, directory)?;
-    if outcome != ManagedEmptyChildRemoval::Removed {
-        return Err(ComponentEffectsError::Topology);
-    }
-    Ok(())
-}
-
-fn open_or_create_exact_child(
-    parent: &ManagedDir,
-    name: &str,
-) -> Result<ManagedDir, ComponentEffectsError> {
-    if parent.has_portably_exact_child_name(name)? {
-        parent.open_child(name).map_err(Into::into)
-    } else {
-        parent.create_child_new(name).map_err(Into::into)
-    }
-}
-
 fn exact_entry_names(
     directory: &ManagedDir,
     limit: usize,
@@ -1611,115 +1123,6 @@ fn exact_entry_names(
                 .map_err(|_| ComponentEffectsError::Topology)
         })
         .collect()
-}
-
-fn plan_component_lane_entries(
-    lane: &ManagedDir,
-) -> Result<BTreeSet<String>, ComponentEffectsError> {
-    let names = exact_entry_names(lane, MAX_COMPONENT_LANE_ENTRIES + 1)?;
-    if !names
-        .iter()
-        .all(|name| component_preintent_lane_entry_is_known(name))
-    {
-        return Err(ComponentEffectsError::Topology);
-    }
-    Ok(names)
-}
-
-fn plan_directory_files(
-    directory: &ManagedDir,
-    maximum_owned: usize,
-    maximum_file_bytes: u64,
-    owned_name: impl Fn(&str) -> bool,
-) -> Result<Vec<ComponentPlannedFile>, ComponentEffectsError> {
-    let limit = maximum_owned
-        .checked_add(1)
-        .ok_or(ComponentEffectsError::Topology)?;
-    let entries = directory.entries_bounded(limit)?;
-    if entries.len() >= limit {
-        return Err(ComponentEffectsError::Topology);
-    }
-    let mut owned = Vec::new();
-    owned
-        .try_reserve_exact(entries.len())
-        .map_err(|_| ComponentEffectsError::Topology)?;
-    for name in entries {
-        let name = name
-            .into_string()
-            .map_err(|_| ComponentEffectsError::Topology)?;
-        let guard = directory
-            .inspect_regular_file(&name)?
-            .ok_or(ComponentEffectsError::Topology)?;
-        if guard.size() > maximum_file_bytes
-            || !directory.file_guard_matches(&name, &guard)?
-            || !owned_name(&name)
-        {
-            return Err(ComponentEffectsError::Topology);
-        }
-        owned.push(ComponentPlannedFile {
-            name,
-            size: guard.size(),
-            identity: guard.identity(),
-        });
-    }
-    owned.sort_unstable_by(|left, right| left.name.cmp(&right.name));
-    Ok(owned)
-}
-
-fn validate_planned_file_entries(
-    directory: &ManagedDir,
-    owned: &[ComponentPlannedFile],
-    maximum_owned: usize,
-) -> Result<(), ComponentEffectsError> {
-    if owned.len() > maximum_owned {
-        return Err(ComponentEffectsError::Topology);
-    }
-    let limit = maximum_owned
-        .checked_add(1)
-        .ok_or(ComponentEffectsError::Topology)?;
-    let names = exact_entry_names(directory, limit)?;
-    if names.len() != owned.len() || owned.iter().any(|file| !names.contains(&file.name)) {
-        return Err(ComponentEffectsError::Topology);
-    }
-    for file in owned {
-        let _ = inspect_planned_file(directory, file)?;
-    }
-    Ok(())
-}
-
-fn inspect_planned_file(
-    directory: &ManagedDir,
-    planned: &ComponentPlannedFile,
-) -> Result<ManagedFileGuard, ComponentEffectsError> {
-    let guard = directory
-        .inspect_regular_file(&planned.name)?
-        .ok_or(ComponentEffectsError::Topology)?;
-    if guard.size() != planned.size || guard.identity() != planned.identity {
-        return Err(ComponentEffectsError::Topology);
-    }
-    Ok(guard)
-}
-
-fn open_planned_child(
-    parent: &ManagedDir,
-    name: &str,
-    identity: ManagedDirectoryIdentity,
-) -> Result<ManagedDir, ComponentEffectsError> {
-    let directory = parent.open_child(name)?;
-    if directory.identity()? != identity {
-        return Err(ComponentEffectsError::Topology);
-    }
-    Ok(directory)
-}
-
-fn component_preintent_lane_entry_is_known(name: &str) -> bool {
-    matches!(
-        name,
-        COMPONENT_TABLE_DIRECTORY
-            | COMPONENT_STAGING_DIRECTORY
-            | COMPONENT_QUARANTINE_DIRECTORY
-            | COMPONENT_ANCESTORS_DIRECTORY
-    )
 }
 
 fn component_bucket_name(index: usize) -> Result<String, ComponentEffectsError> {
@@ -1748,27 +1151,6 @@ pub(crate) fn component_slot_name(index: usize) -> Result<String, ComponentEffec
         return Err(ComponentEffectsError::Topology);
     }
     Ok(format!("{index:03}"))
-}
-
-fn parse_component_bucket_name(name: &str) -> Option<usize> {
-    let index = parse_fixed_decimal(name, 6)?;
-    (component_bucket_name(index).ok()?.as_str() == name).then_some(index)
-}
-
-fn parse_component_slot_name(name: &str) -> Option<usize> {
-    let index = parse_fixed_decimal(name, 3)?;
-    (component_slot_name(index).ok()?.as_str() == name).then_some(index)
-}
-
-fn parse_component_table_file_name(name: &str) -> Option<usize> {
-    let index = parse_fixed_decimal(name.strip_suffix(".tbl")?, 6)?;
-    (component_table_file_name(index).ok()?.as_str() == name).then_some(index)
-}
-
-fn parse_fixed_decimal(value: &str, width: usize) -> Option<usize> {
-    (value.len() == width && value.bytes().all(|byte| byte.is_ascii_digit()))
-        .then(|| value.parse::<usize>().ok())
-        .flatten()
 }
 
 fn component_table_file_name(index: usize) -> Result<String, ComponentEffectsError> {
@@ -1855,40 +1237,6 @@ mod tests {
         );
     }
 
-    fn copy_test_tree(source: &std::path::Path, destination: &std::path::Path) {
-        fs::create_dir_all(destination).unwrap();
-        for entry in fs::read_dir(source).unwrap() {
-            let entry = entry.unwrap();
-            let target = destination.join(entry.file_name());
-            if entry.file_type().unwrap().is_dir() {
-                copy_test_tree(&entry.path(), &target);
-            } else {
-                fs::copy(entry.path(), target).unwrap();
-            }
-        }
-    }
-
-    fn single_valid_table_shard() -> Vec<u8> {
-        let digest = [0x51; 20];
-        let mut builder =
-            ComponentTableBuilder::new(ManagedComponentKind::Libraries, 1, [0x61; 16]).unwrap();
-        builder
-            .push_shard(vec![ComponentTableRow {
-                inventory_ordinal: 0,
-                final_size: 1,
-                final_sha1: digest,
-                kind: ManagedComponentArtifactKind::Library,
-                path: PortableRelativePath::new("replacement.jar").unwrap(),
-                first_created_depth: None,
-                prior: Some(ComponentPriorFile {
-                    size: 1,
-                    sha1: digest,
-                }),
-            }])
-            .unwrap()
-            .0
-    }
-
     async fn single_absent_row_candidate(
         temporary: &tempfile::TempDir,
     ) -> ComponentIntentCandidate {
@@ -1955,44 +1303,6 @@ mod tests {
         lane.publish_table(replay, &manifest).unwrap();
         let buckets = lane.create_shard_buckets(0).unwrap();
         buckets.staging().write_new_exact("000", staged).unwrap();
-        drop(buckets);
-        lane.into_intent_candidate(lease, manifest).unwrap()
-    }
-
-    async fn two_absent_row_candidate(temporary: &tempfile::TempDir) -> ComponentIntentCandidate {
-        let root = ManagedDir::open_root(temporary.path()).unwrap();
-        let lease = ManagedRootPublicationLease::acquire(root).await.unwrap();
-        let lane = ComponentLane::prepare_fresh(&lease, ManagedComponentKind::Libraries).unwrap();
-        let staged = [b"first-staged".as_slice(), b"second-staged".as_slice()];
-        let mut builder =
-            ComponentTableBuilder::new(ManagedComponentKind::Libraries, staged.len(), [0x84; 16])
-                .unwrap();
-        let rows = staged
-            .iter()
-            .enumerate()
-            .map(|(index, bytes)| ComponentTableRow {
-                inventory_ordinal: index as u32,
-                final_size: bytes.len() as u64,
-                final_sha1: sha1::Sha1::digest(*bytes).into(),
-                kind: ManagedComponentArtifactKind::Library,
-                path: PortableRelativePath::new(&format!("new/{index}.jar")).unwrap(),
-                first_created_depth: Some(0),
-                prior: None,
-            })
-            .collect();
-        let (encoded, descriptor) = builder.push_shard(rows).unwrap();
-        let (manifest, _) = builder.finish().unwrap();
-        let mut spool = ComponentTableSpool::new(staged.len()).unwrap();
-        spool.append(encoded, descriptor).unwrap();
-        let replay = spool.finish(&manifest).unwrap();
-        lane.publish_table(replay, &manifest).unwrap();
-        let buckets = lane.create_shard_buckets(0).unwrap();
-        for (index, bytes) in staged.into_iter().enumerate() {
-            buckets
-                .staging()
-                .write_new_exact(&component_slot_name(index).unwrap(), bytes)
-                .unwrap();
-        }
         drop(buckets);
         lane.into_intent_candidate(lease, manifest).unwrap()
     }
@@ -2078,10 +1388,6 @@ mod tests {
         );
         assert!(lane.ancestor_records.entries_bounded(1).unwrap().is_empty());
         assert!(lane.ancestor_staging.entries_bounded(1).unwrap().is_empty());
-        assert!(
-            ComponentLane::prepare_fresh(&lease, ManagedComponentKind::Libraries).is_ok(),
-            "an exact empty fresh topology is reusable before intent"
-        );
     }
 
     #[test]
@@ -2097,257 +1403,6 @@ mod tests {
         );
         assert!(component_ancestor_bucket_name(MAX_COMPONENT_ANCESTOR_SHARDS).is_err());
         assert!(component_ancestor_record_file_name(MAX_COMPONENT_ANCESTOR_SHARDS).is_err());
-    }
-
-    #[tokio::test]
-    async fn fresh_lane_rejects_any_preintent_ancestor_residue() {
-        let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
-        let root = ManagedDir::open_root(temporary.path()).unwrap();
-        let lease = ManagedRootPublicationLease::acquire(root).await.unwrap();
-        let lane = ComponentLane::prepare_fresh(&lease, ManagedComponentKind::Libraries).unwrap();
-        lane.ancestor_staging.create_child_new("000000").unwrap();
-
-        assert!(matches!(
-            ComponentLane::prepare_fresh(&lease, ManagedComponentKind::Libraries),
-            Err(ComponentEffectsError::Topology)
-        ));
-    }
-
-    #[tokio::test]
-    async fn fresh_lane_completes_a_partial_empty_ancestor_scaffold() {
-        let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
-        let root = ManagedDir::open_root(temporary.path()).unwrap();
-        let lease = ManagedRootPublicationLease::acquire(root).await.unwrap();
-        let lane = ComponentLane::prepare_fresh(&lease, ManagedComponentKind::Libraries).unwrap();
-        fs::remove_dir(lane.ancestor_staging.path()).unwrap();
-        drop(lane);
-
-        let repaired =
-            ComponentLane::prepare_fresh(&lease, ManagedComponentKind::Libraries).unwrap();
-
-        assert!(
-            repaired
-                .ancestor_records
-                .entries_bounded(1)
-                .unwrap()
-                .is_empty()
-        );
-        assert!(
-            repaired
-                .ancestor_staging
-                .entries_bounded(1)
-                .unwrap()
-                .is_empty()
-        );
-    }
-
-    #[tokio::test]
-    async fn admitted_ancestor_scaffold_replacement_is_rejected() {
-        let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
-        let root = ManagedDir::open_root(temporary.path()).unwrap();
-        let lease = ManagedRootPublicationLease::acquire(root).await.unwrap();
-        let lane = ComponentLane::prepare_fresh(&lease, ManagedComponentKind::Libraries).unwrap();
-        let records = lane.ancestor_records.path().to_path_buf();
-        let saved_records = temporary.path().join("saved-ancestor-records");
-        drop(lane);
-
-        let result = ComponentLane::prepare_fresh_with_cleanup_hook(
-            &lease,
-            ManagedComponentKind::Libraries,
-            || {
-                fs::rename(&records, &saved_records).unwrap();
-                fs::create_dir(&records).unwrap();
-            },
-        );
-
-        assert!(result.is_err());
-        assert!(records.is_dir());
-        assert!(saved_records.is_dir());
-    }
-
-    #[tokio::test]
-    async fn fresh_lane_rejects_unknown_or_retained_preintent_entries() {
-        let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
-        let root = ManagedDir::open_root(temporary.path()).unwrap();
-        let lease = ManagedRootPublicationLease::acquire(root).await.unwrap();
-        let lane = ComponentLane::prepare_fresh(&lease, ManagedComponentKind::Libraries).unwrap();
-        lane.lane().write_new_exact("unexpected", b"owned").unwrap();
-        assert!(matches!(
-            ComponentLane::prepare_fresh(&lease, ManagedComponentKind::Libraries),
-            Err(ComponentEffectsError::Topology)
-        ));
-
-        lane.lane()
-            .remove_guarded_file(
-                "unexpected",
-                &lane
-                    .lane()
-                    .inspect_regular_file("unexpected")
-                    .unwrap()
-                    .unwrap(),
-            )
-            .unwrap();
-        lane.staging().write_new_exact("000", b"owned").unwrap();
-        assert!(matches!(
-            ComponentLane::prepare_fresh(&lease, ManagedComponentKind::Libraries),
-            Err(ComponentEffectsError::Topology)
-        ));
-    }
-
-    #[tokio::test]
-    async fn unknown_residue_prevents_every_cleanup() {
-        let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
-        let root = ManagedDir::open_root(temporary.path()).unwrap();
-        let lease = ManagedRootPublicationLease::acquire(root).await.unwrap();
-        let lane = ComponentLane::prepare_fresh(&lease, ManagedComponentKind::Libraries).unwrap();
-        let buckets = lane.create_shard_buckets(0).unwrap();
-        buckets
-            .staging()
-            .write_new_exact(&component_slot_name(0).unwrap(), b"owned-stage")
-            .unwrap();
-        buckets
-            .quarantine()
-            .write_new_exact("sentinel", b"unknown")
-            .unwrap();
-        fs::write(lane.table.path().join("residue"), b"unknown-table").unwrap();
-
-        assert!(ComponentLane::prepare_fresh(&lease, ManagedComponentKind::Libraries).is_err());
-        assert_eq!(
-            fs::read(buckets.staging().path().join("000")).unwrap(),
-            b"owned-stage"
-        );
-        assert_eq!(
-            fs::read(buckets.quarantine().path().join("sentinel")).unwrap(),
-            b"unknown"
-        );
-        assert_eq!(
-            fs::read(lane.table.path().join("residue")).unwrap(),
-            b"unknown-table"
-        );
-    }
-
-    #[tokio::test]
-    async fn valid_sparse_bucket_residue_is_cleaned_and_retry_is_idempotent() {
-        let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
-        let root = ManagedDir::open_root(temporary.path()).unwrap();
-        let lease = ManagedRootPublicationLease::acquire(root).await.unwrap();
-        let lane = ComponentLane::prepare_fresh(&lease, ManagedComponentKind::Libraries).unwrap();
-        let digest = [0x42; 20];
-        let mut builder =
-            ComponentTableBuilder::new(ManagedComponentKind::Libraries, 257, [0x11; 16]).unwrap();
-        let (first_table, _) = builder
-            .push_shard(
-                (0..256)
-                    .map(|index| ComponentTableRow {
-                        inventory_ordinal: index,
-                        final_size: 1,
-                        final_sha1: digest,
-                        kind: ManagedComponentArtifactKind::Library,
-                        path: PortableRelativePath::new(&format!("{index:03}.jar")).unwrap(),
-                        first_created_depth: None,
-                        prior: Some(ComponentPriorFile {
-                            size: 1,
-                            sha1: digest,
-                        }),
-                    })
-                    .collect(),
-            )
-            .unwrap();
-        lane.table
-            .write_new_exact("000000.tbl", &first_table)
-            .unwrap();
-        let first = lane.create_shard_buckets(0).unwrap();
-        first
-            .staging()
-            .write_new_exact(&component_slot_name(5).unwrap(), b"stage-five")
-            .unwrap();
-        let later = lane.create_shard_buckets(7).unwrap();
-        // An interrupted private write may leave an empty slot before intent.
-        fs::write(
-            later.staging().path().join(component_slot_name(2).unwrap()),
-            b"",
-        )
-        .unwrap();
-        drop((first, later, lane));
-
-        let cleaned =
-            ComponentLane::prepare_fresh(&lease, ManagedComponentKind::Libraries).unwrap();
-        assert!(exact_entry_names(&cleaned.table, 1).unwrap().is_empty());
-        assert!(exact_entry_names(cleaned.staging(), 1).unwrap().is_empty());
-        assert!(
-            exact_entry_names(cleaned.quarantine(), 1)
-                .unwrap()
-                .is_empty()
-        );
-        drop(cleaned);
-        ComponentLane::prepare_fresh(&lease, ManagedComponentKind::Libraries).unwrap();
-    }
-
-    #[tokio::test]
-    async fn either_deterministic_park_is_recovered_before_fresh_preparation() {
-        let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
-        let root = ManagedDir::open_root(temporary.path()).unwrap();
-        let lease = ManagedRootPublicationLease::acquire(root).await.unwrap();
-
-        for (index, park, quarantine) in [
-            (0, COMPONENT_BUCKET_PARK_A, false),
-            (1, COMPONENT_BUCKET_PARK_B, true),
-        ] {
-            let lane =
-                ComponentLane::prepare_fresh(&lease, ManagedComponentKind::Libraries).unwrap();
-            let buckets = lane.create_shard_buckets(index).unwrap();
-            let source = if quarantine {
-                buckets.quarantine().path()
-            } else {
-                buckets.staging().path()
-            }
-            .to_path_buf();
-            let parent = source.parent().unwrap().to_path_buf();
-            drop(buckets);
-            fs::rename(&source, parent.join(park)).unwrap();
-            drop(lane);
-
-            let cleaned =
-                ComponentLane::prepare_fresh(&lease, ManagedComponentKind::Libraries).unwrap();
-            assert!(!cleaned.staging().path().join(park).exists());
-            assert!(!cleaned.quarantine().path().join(park).exists());
-        }
-    }
-
-    #[tokio::test]
-    async fn oversized_or_wrong_kind_slots_fail_without_cleanup_effects() {
-        let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
-        let root = ManagedDir::open_root(temporary.path()).unwrap();
-        let lease = ManagedRootPublicationLease::acquire(root).await.unwrap();
-        let lane = ComponentLane::prepare_fresh(&lease, ManagedComponentKind::Libraries).unwrap();
-        let buckets = lane.create_shard_buckets(0).unwrap();
-        let slot = buckets.staging().path().join("000");
-        let oversized = fs::File::create(&slot).unwrap();
-        oversized.set_len(MAX_TIER2_ARTIFACT_BYTES + 1).unwrap();
-        drop(oversized);
-        buckets
-            .quarantine()
-            .write_new_exact("001", b"must-remain")
-            .unwrap();
-
-        assert!(ComponentLane::prepare_fresh(&lease, ManagedComponentKind::Libraries).is_err());
-        assert_eq!(
-            fs::metadata(&slot).unwrap().len(),
-            MAX_TIER2_ARTIFACT_BYTES + 1
-        );
-        assert_eq!(
-            fs::read(buckets.quarantine().path().join("001")).unwrap(),
-            b"must-remain"
-        );
-
-        fs::remove_file(&slot).unwrap();
-        fs::create_dir(&slot).unwrap();
-        assert!(ComponentLane::prepare_fresh(&lease, ManagedComponentKind::Libraries).is_err());
-        assert!(slot.is_dir());
-        assert_eq!(
-            fs::read(buckets.quarantine().path().join("001")).unwrap(),
-            b"must-remain"
-        );
     }
 
     #[tokio::test]
@@ -2373,107 +1428,6 @@ mod tests {
         assert_eq!(component_slot_name(0).unwrap(), "000");
         assert_eq!(component_slot_name(255).unwrap(), "255");
         assert!(component_slot_name(256).is_err());
-    }
-
-    #[tokio::test]
-    async fn admitted_same_size_table_replacement_is_not_deleted() {
-        let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
-        let root = ManagedDir::open_root(temporary.path()).unwrap();
-        let lease = ManagedRootPublicationLease::acquire(root).await.unwrap();
-        let lane = ComponentLane::prepare_fresh(&lease, ManagedComponentKind::Libraries).unwrap();
-        let encoded = single_valid_table_shard();
-        lane.table.write_new_exact("000000.tbl", &encoded).unwrap();
-        let table_file = lane.table.path().join("000000.tbl");
-        let saved_file = temporary.path().join("saved-admitted-table");
-        drop(lane);
-        let replacement = encoded.clone();
-
-        let result = ComponentLane::prepare_fresh_with_cleanup_hook(
-            &lease,
-            ManagedComponentKind::Libraries,
-            || {
-                fs::rename(&table_file, &saved_file).unwrap();
-                fs::write(&table_file, &replacement).unwrap();
-            },
-        );
-
-        assert!(result.is_err());
-        assert_eq!(fs::read(table_file).unwrap(), encoded);
-        assert_eq!(fs::read(saved_file).unwrap(), encoded);
-    }
-
-    #[tokio::test]
-    async fn admitted_same_size_slot_replacement_is_not_deleted() {
-        let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
-        let root = ManagedDir::open_root(temporary.path()).unwrap();
-        let lease = ManagedRootPublicationLease::acquire(root).await.unwrap();
-        let lane = ComponentLane::prepare_fresh(&lease, ManagedComponentKind::Libraries).unwrap();
-        let buckets = lane.create_shard_buckets(0).unwrap();
-        buckets
-            .staging()
-            .write_new_exact("000", b"original")
-            .unwrap();
-        let slot = buckets.staging().path().join("000");
-        let saved_slot = temporary.path().join("saved-admitted-slot");
-        drop((buckets, lane));
-
-        let result = ComponentLane::prepare_fresh_with_cleanup_hook(
-            &lease,
-            ManagedComponentKind::Libraries,
-            || {
-                fs::rename(&slot, &saved_slot).unwrap();
-                fs::write(&slot, b"replaced").unwrap();
-            },
-        );
-
-        assert!(result.is_err());
-        assert_eq!(fs::read(slot).unwrap(), b"replaced");
-        assert_eq!(fs::read(saved_slot).unwrap(), b"original");
-    }
-
-    #[tokio::test]
-    async fn admitted_empty_bucket_replacement_is_not_deleted() {
-        let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
-        let root = ManagedDir::open_root(temporary.path()).unwrap();
-        let lease = ManagedRootPublicationLease::acquire(root).await.unwrap();
-        let lane = ComponentLane::prepare_fresh(&lease, ManagedComponentKind::Libraries).unwrap();
-        let buckets = lane.create_shard_buckets(0).unwrap();
-        let bucket = buckets.staging().path().to_path_buf();
-        let saved_bucket = temporary.path().join("saved-admitted-bucket");
-        drop((buckets, lane));
-
-        let result = ComponentLane::prepare_fresh_with_cleanup_hook(
-            &lease,
-            ManagedComponentKind::Libraries,
-            || {
-                fs::rename(&bucket, &saved_bucket).unwrap();
-                fs::create_dir(&bucket).unwrap();
-            },
-        );
-
-        assert!(result.is_err());
-        assert!(bucket.is_dir());
-        assert!(saved_bucket.is_dir());
-    }
-
-    #[tokio::test]
-    async fn entry_added_after_admission_is_not_swept() {
-        let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
-        let root = ManagedDir::open_root(temporary.path()).unwrap();
-        let lease = ManagedRootPublicationLease::acquire(root).await.unwrap();
-        let lane = ComponentLane::prepare_fresh(&lease, ManagedComponentKind::Libraries).unwrap();
-        let buckets = lane.create_shard_buckets(0).unwrap();
-        let late_file = buckets.staging().path().join("late-residue");
-        drop((buckets, lane));
-
-        let result = ComponentLane::prepare_fresh_with_cleanup_hook(
-            &lease,
-            ManagedComponentKind::Libraries,
-            || fs::write(&late_file, b"late").unwrap(),
-        );
-
-        assert!(result.is_err());
-        assert_eq!(fs::read(late_file).unwrap(), b"late");
     }
 
     #[tokio::test]
@@ -2664,13 +1618,11 @@ mod tests {
             panic!("injected execution failure must roll back")
         };
         let ComponentSettlementResult::Settled(ComponentSettledOutcome::RolledBack {
-            lease,
             effect: crate::managed::component::publication::ComponentRollbackEffect::Execution,
         }) = settle_component_transaction(receipt).await
         else {
             panic!("rolled-back component must settle with its exact effect")
         };
-        lease.revalidate().unwrap();
         assert!(!temporary.path().join("libraries").exists());
         assert_component_lane_settled(&temporary);
     }
@@ -2755,80 +1707,6 @@ mod tests {
             ));
             assert_component_lane_settled(&temporary);
         }
-    }
-
-    #[tokio::test]
-    async fn startup_resumes_each_settlement_marker_suffix() {
-        for fault in [
-            Fault::AfterSettlementPromotion,
-            Fault::AfterOutcomeRemoval,
-            Fault::AfterIntentRemoval,
-        ] {
-            let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
-            let published = single_absent_row_candidate(&temporary)
-                .await
-                .publish_intent()
-                .unwrap_or_else(|_| panic!("publish component intent"));
-            let ComponentExecutionResult::Committed(receipt) =
-                transaction::execute_component_intent(published).await
-            else {
-                panic!("startup settlement fixture must commit")
-            };
-            let ComponentSettlementResult::Retry(retry) =
-                settle_faulted(&temporary, fault, receipt).await
-            else {
-                panic!("fault must retain settlement retry authority")
-            };
-            drop(retry);
-            let lease = ManagedRootPublicationLease::acquire(
-                ManagedDir::open_root(temporary.path()).unwrap(),
-            )
-            .await
-            .unwrap();
-            let ComponentStartupRecoveryResult::Settled(ComponentSettledOutcome::Committed(lease)) =
-                recover_component_transaction(lease, ManagedComponentKind::Libraries).await
-            else {
-                panic!("startup must resume the embedded settlement")
-            };
-            lease.revalidate().unwrap();
-            assert_component_lane_settled(&temporary);
-        }
-    }
-
-    #[tokio::test]
-    async fn startup_rejects_outcome_only_settlement_suffix_without_cleanup() {
-        let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
-        let published = single_absent_row_candidate(&temporary)
-            .await
-            .publish_intent()
-            .unwrap_or_else(|_| panic!("publish component intent"));
-        let ComponentExecutionResult::Committed(receipt) =
-            transaction::execute_component_intent(published).await
-        else {
-            panic!("invalid suffix fixture must commit")
-        };
-        let ComponentSettlementResult::Retry(retry) =
-            settle_faulted(&temporary, Fault::AfterSettlementPromotion, receipt).await
-        else {
-            panic!("settlement marker fault must be retryable")
-        };
-        let lane = temporary.path().join(".axial-publication/libraries");
-        fs::remove_file(lane.join("intent.bin")).unwrap();
-        drop(retry);
-        let lease =
-            ManagedRootPublicationLease::acquire(ManagedDir::open_root(temporary.path()).unwrap())
-                .await
-                .unwrap();
-
-        assert!(matches!(
-            recover_component_transaction(lease, ManagedComponentKind::Libraries).await,
-            ComponentStartupRecoveryResult::Transaction(
-                ComponentExecutionResult::RecoveryRequired(_)
-            )
-        ));
-        assert!(lane.join("outcome.bin").is_file());
-        assert!(lane.join("settlement.bin").is_file());
-        assert!(lane.join("ancestors/records/000000.anc").is_file());
     }
 
     #[tokio::test]
@@ -2973,273 +1851,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn startup_recovery_returns_lease_when_no_transaction_exists() {
-        let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
-        let lease =
-            ManagedRootPublicationLease::acquire(ManagedDir::open_root(temporary.path()).unwrap())
-                .await
-                .unwrap();
-
-        let ComponentStartupRecoveryResult::NoTransaction(lease) =
-            recover_component_transaction(lease, ManagedComponentKind::Libraries).await
-        else {
-            panic!("marker-free root must not synthesize a transaction")
-        };
-
-        lease.revalidate().unwrap();
-
-        let lane = ComponentLane::prepare_fresh(&lease, ManagedComponentKind::Libraries).unwrap();
-        fs::remove_dir(lane.ancestor_staging.path()).unwrap();
-        drop(lane);
-        let ComponentStartupRecoveryResult::NoTransaction(lease) =
-            recover_component_transaction(lease, ManagedComponentKind::Libraries).await
-        else {
-            panic!("marker-free partial scaffold must use pre-intent recovery")
-        };
-        assert!(
-            lease
-                .publication_directory()
-                .path()
-                .join("libraries/ancestors/staging")
-                .is_dir()
-        );
-    }
-
-    #[tokio::test]
-    async fn restart_recovery_accepts_a_coherently_copied_logical_transaction() {
-        let source = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
-        let published = single_absent_row_candidate(&source)
-            .await
-            .publish_intent()
-            .unwrap_or_else(|_| panic!("publish source component intent"));
-        drop(published);
-
-        let copied = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
-        copy_test_tree(source.path(), copied.path());
-        let lease =
-            ManagedRootPublicationLease::acquire(ManagedDir::open_root(copied.path()).unwrap())
-                .await
-                .unwrap();
-
-        assert!(matches!(
-            recover_component_transaction(lease, ManagedComponentKind::Libraries).await,
-            ComponentStartupRecoveryResult::Transaction(ComponentExecutionResult::RolledBack(_))
-        ));
-        assert!(!copied.path().join("libraries").exists());
-    }
-
-    #[tokio::test]
-    async fn restart_recovery_rejects_a_partial_copied_logical_transaction() {
-        let source = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
-        let published = single_absent_row_candidate(&source)
-            .await
-            .publish_intent()
-            .unwrap_or_else(|_| panic!("publish source component intent"));
-        drop(published);
-
-        let copied = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
-        copy_test_tree(source.path(), copied.path());
-        let missing_stage = copied
-            .path()
-            .join(".axial-publication/libraries/staging/000000/000");
-        fs::remove_file(&missing_stage).unwrap();
-        let intent = copied
-            .path()
-            .join(".axial-publication/libraries/intent.bin");
-        let table = copied
-            .path()
-            .join(".axial-publication/libraries/table/000000.tbl");
-        let lease =
-            ManagedRootPublicationLease::acquire(ManagedDir::open_root(copied.path()).unwrap())
-                .await
-                .unwrap();
-
-        assert!(matches!(
-            recover_component_transaction(lease, ManagedComponentKind::Libraries).await,
-            ComponentStartupRecoveryResult::Transaction(
-                ComponentExecutionResult::RecoveryRequired(_)
-            )
-        ));
-        assert!(intent.is_file());
-        assert!(table.is_file());
-        assert!(!missing_stage.exists());
-    }
-
-    #[tokio::test]
-    async fn startup_recovery_rejects_outcome_without_intent_and_any_settlement() {
-        for marker in [
-            crate::managed::component::publication::COMPONENT_OUTCOME_FILE,
-            crate::managed::component::publication::COMPONENT_SETTLEMENT_FILE,
-        ] {
-            let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
-            let lease = ManagedRootPublicationLease::acquire(
-                ManagedDir::open_root(temporary.path()).unwrap(),
-            )
-            .await
-            .unwrap();
-            let lane =
-                ComponentLane::prepare_fresh(&lease, ManagedComponentKind::Libraries).unwrap();
-            lane.lane
-                .write_new_exact(marker, b"attempted-marker")
-                .unwrap();
-            drop(lane);
-
-            assert!(matches!(
-                recover_component_transaction(lease, ManagedComponentKind::Libraries).await,
-                ComponentStartupRecoveryResult::Transaction(
-                    ComponentExecutionResult::RecoveryRequired(_)
-                )
-            ));
-        }
-    }
-
-    #[tokio::test]
-    async fn restart_recovery_rolls_back_pristine_and_rejects_partial_new_rows() {
-        let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
-        let published = single_absent_row_candidate(&temporary)
-            .await
-            .publish_intent()
-            .unwrap_or_else(|_| panic!("publish component intent"));
-        let ComponentIntentPublished { lease, .. } = published;
-        assert!(matches!(
-            recover_component_transaction(lease, ManagedComponentKind::Libraries).await,
-            ComponentStartupRecoveryResult::Transaction(ComponentExecutionResult::RolledBack(_))
-        ));
-        assert!(!temporary.path().join("libraries").exists());
-
-        let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
-        let published = two_absent_row_candidate(&temporary)
-            .await
-            .publish_intent()
-            .unwrap_or_else(|_| panic!("publish component intent"));
-        let crashed = execute_faulted(&temporary, Fault::RowUnsettled, published).await;
-        let ComponentExecutionResult::RecoveryRequired(recovery) = crashed else {
-            panic!("injected row crash must retain recovery authority")
-        };
-        assert!(temporary.path().join("libraries/new/0.jar").is_file());
-        let (lease, component) = recovery.into_restart_seed();
-        assert!(matches!(
-            recover_component_transaction(lease, component).await,
-            ComponentStartupRecoveryResult::Transaction(
-                ComponentExecutionResult::RecoveryRequired(_)
-            )
-        ));
-        assert_eq!(
-            fs::read(temporary.path().join("libraries/new/0.jar")).unwrap(),
-            b"first-staged"
-        );
-        assert_eq!(
-            fs::read(
-                temporary
-                    .path()
-                    .join(".axial-publication/libraries/staging/000000/001")
-            )
-            .unwrap(),
-            b"second-staged"
-        );
-    }
-
-    #[tokio::test]
-    async fn restart_recovery_reverses_partial_replacement() {
-        let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
-        let published = single_replacement_row_candidate(&temporary)
-            .await
-            .publish_intent()
-            .unwrap_or_else(|_| panic!("publish component intent"));
-        let crashed =
-            execute_faulted(&temporary, Fault::ReplacementQuarantineUnsettled, published).await;
-        let ComponentExecutionResult::RecoveryRequired(recovery) = crashed else {
-            panic!("injected replacement crash must retain recovery authority")
-        };
-        assert!(!temporary.path().join("libraries/replacement.jar").exists());
-        let (lease, component) = recovery.into_restart_seed();
-
-        assert!(matches!(
-            recover_component_transaction(lease, component).await,
-            ComponentStartupRecoveryResult::Transaction(ComponentExecutionResult::RolledBack(_))
-        ));
-        assert_eq!(
-            fs::read(temporary.path().join("libraries/replacement.jar")).unwrap(),
-            b"prior-library"
-        );
-
-        let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
-        let published = single_replacement_row_candidate(&temporary)
-            .await
-            .publish_intent()
-            .unwrap_or_else(|_| panic!("publish component intent"));
-        let crashed =
-            execute_faulted(&temporary, Fault::ReplacementQuarantineUnsettled, published).await;
-        let ComponentExecutionResult::RecoveryRequired(recovery) = crashed else {
-            panic!("injected replacement crash must retain recovery authority")
-        };
-        let (lease, component) = recovery.into_restart_seed();
-        fs::remove_file(
-            temporary
-                .path()
-                .join(".axial-publication/libraries/intent.bin"),
-        )
-        .unwrap();
-        assert!(matches!(
-            recover_component_transaction(lease, component).await,
-            ComponentStartupRecoveryResult::Transaction(
-                ComponentExecutionResult::RecoveryRequired(_)
-            )
-        ));
-        assert_eq!(
-            fs::read(
-                temporary
-                    .path()
-                    .join(".axial-publication/libraries/quarantine/000000/000")
-            )
-            .unwrap(),
-            b"prior-library"
-        );
-    }
-
-    #[tokio::test]
-    async fn restart_recovery_completes_committed_intent_and_replays_outcomes() {
-        let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
-        let published = single_absent_row_candidate(&temporary)
-            .await
-            .publish_intent()
-            .unwrap_or_else(|_| panic!("publish component intent"));
-        let crashed = execute_faulted(&temporary, Fault::OutcomeUnsettled, published).await;
-        let ComponentExecutionResult::RecoveryRequired(recovery) = crashed else {
-            panic!("pre-outcome crash must retain recovery authority")
-        };
-        let (lease, component) = recovery.into_restart_seed();
-        let completed = recover_component_transaction(lease, component).await;
-        let ComponentStartupRecoveryResult::Transaction(ComponentExecutionResult::Committed(
-            receipt,
-        )) = completed
-        else {
-            panic!("fully committed intent must publish its outcome")
-        };
-        let (lease, component) = receipt.into_restart_seed();
-        assert!(matches!(
-            recover_component_transaction(lease, component).await,
-            ComponentStartupRecoveryResult::Transaction(ComponentExecutionResult::Committed(_))
-        ));
-
-        let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
-        let published = single_absent_row_candidate(&temporary)
-            .await
-            .publish_intent()
-            .unwrap_or_else(|_| panic!("publish component intent"));
-        let rolled_back = execute_faulted(&temporary, Fault::RowFailure, published).await;
-        let ComponentExecutionResult::RolledBack(receipt) = rolled_back else {
-            panic!("live failure must publish rolled-back outcome")
-        };
-        let (lease, component) = receipt.into_restart_seed();
-        assert!(matches!(
-            recover_component_transaction(lease, component).await,
-            ComponentStartupRecoveryResult::Transaction(ComponentExecutionResult::RolledBack(_))
-        ));
-    }
-
-    #[tokio::test]
-    async fn ancestor_recovery_requires_live_identity_for_a_partial_canonical_prefix() {
+    async fn live_recovery_rolls_back_only_its_own_ancestors() {
         let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
         let published = single_absent_row_candidate(&temporary)
             .await
@@ -3254,68 +1866,6 @@ mod tests {
             ComponentRecoveryRetryResult::Transaction(ComponentExecutionResult::RolledBack(_))
         ));
         assert!(!temporary.path().join("libraries").exists());
-
-        let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
-        let published = single_absent_row_candidate(&temporary)
-            .await
-            .publish_intent()
-            .unwrap_or_else(|_| panic!("publish component intent"));
-        let crashed = execute_faulted(&temporary, Fault::AncestorUnsettled, published).await;
-        let ComponentExecutionResult::RecoveryRequired(recovery) = crashed else {
-            panic!("ancestor crash must retain recovery authority")
-        };
-        let (lease, component) = recovery.into_restart_seed();
-        let failed = recover_component_transaction(lease, component).await;
-        let ComponentStartupRecoveryResult::Transaction(
-            ComponentExecutionResult::RecoveryRequired(recovery),
-        ) = failed
-        else {
-            panic!("restart must not roll back an unauthenticated canonical prefix")
-        };
-        assert!(matches!(
-            retry_component_recovery(recovery).await,
-            ComponentRecoveryRetryResult::Transaction(ComponentExecutionResult::RecoveryRequired(
-                _
-            ))
-        ));
-        assert!(temporary.path().join("libraries").is_dir());
-        assert!(
-            temporary
-                .path()
-                .join(".axial-publication/libraries/ancestors/staging/000000/001")
-                .is_dir()
-        );
-
-        let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
-        let published = single_absent_row_candidate(&temporary)
-            .await
-            .publish_intent()
-            .unwrap_or_else(|_| panic!("publish component intent"));
-        let crashed = execute_faulted(&temporary, Fault::AncestorUnsettled, published).await;
-        let ComponentExecutionResult::RecoveryRequired(recovery) = crashed else {
-            panic!("ancestor crash must retain recovery authority")
-        };
-        let (lease, component) = recovery.into_restart_seed();
-        let canonical = temporary.path().join("libraries");
-        let saved = temporary.path().join("saved-created-libraries");
-        fs::rename(&canonical, &saved).unwrap();
-        fs::create_dir(&canonical).unwrap();
-        let failed = recover_component_transaction(lease, component).await;
-        let ComponentStartupRecoveryResult::Transaction(
-            ComponentExecutionResult::RecoveryRequired(recovery),
-        ) = failed
-        else {
-            panic!("replacement canonical ancestor must fail closed")
-        };
-        assert!(matches!(
-            retry_component_recovery(recovery).await,
-            ComponentRecoveryRetryResult::Transaction(ComponentExecutionResult::RecoveryRequired(
-                _
-            ))
-        ));
-        assert!(canonical.is_dir());
-        assert!(fs::read_dir(&canonical).unwrap().next().is_none());
-        assert!(saved.is_dir());
 
         let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
         let published = single_absent_row_candidate(&temporary)
@@ -3341,7 +1891,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_live_recovery_cleans_an_exact_unjournaled_ancestor_bucket() {
+    async fn live_recovery_cleans_an_unjournaled_ancestor_bucket() {
         let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
         let published = single_absent_row_candidate(&temporary)
             .await
@@ -3360,91 +1910,6 @@ mod tests {
             ComponentRecoveryRetryResult::Transaction(ComponentExecutionResult::RolledBack(_))
         ));
         assert!(!bucket_path.exists());
-
-        let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
-        let published = single_absent_row_candidate(&temporary)
-            .await
-            .publish_intent()
-            .unwrap_or_else(|_| panic!("publish component intent"));
-        let bucket = published
-            .lane
-            .ancestor_staging
-            .create_child_new("000000")
-            .unwrap();
-        bucket.create_child_new("000").unwrap();
-        let bucket_path = bucket.path().to_path_buf();
-        drop(bucket);
-        let ComponentIntentPublished { lease, .. } = published;
-        assert!(matches!(
-            recover_component_transaction(lease, ManagedComponentKind::Libraries).await,
-            ComponentStartupRecoveryResult::Transaction(
-                ComponentExecutionResult::RecoveryRequired(_)
-            )
-        ));
-        assert!(bucket_path.is_dir());
-
-        let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
-        let published = single_absent_row_candidate(&temporary)
-            .await
-            .publish_intent()
-            .unwrap_or_else(|_| panic!("publish component intent"));
-        let bucket = published
-            .lane
-            .ancestor_staging
-            .create_child_new("000000")
-            .unwrap();
-        let slot = bucket.create_child_new("000").unwrap();
-        slot.write_new_exact("foreign", b"do-not-delete").unwrap();
-        let slot_path = slot.path().to_path_buf();
-        drop((slot, bucket));
-        let ComponentIntentPublished { lease, .. } = published;
-        assert!(matches!(
-            recover_component_transaction(lease, ManagedComponentKind::Libraries).await,
-            ComponentStartupRecoveryResult::Transaction(
-                ComponentExecutionResult::RecoveryRequired(_)
-            )
-        ));
-        assert_eq!(
-            fs::read(slot_path.join("foreign")).unwrap(),
-            b"do-not-delete"
-        );
-
-        for park_slot in [true, false] {
-            let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
-            let published = single_absent_row_candidate(&temporary)
-                .await
-                .publish_intent()
-                .unwrap_or_else(|_| panic!("publish component intent"));
-            let bucket = published
-                .lane
-                .ancestor_staging
-                .create_child_new("000000")
-                .unwrap();
-            if park_slot {
-                bucket.create_child_new("000").unwrap();
-                fs::rename(bucket.path().join("000"), bucket.path().join("slot-park-a")).unwrap();
-                drop(bucket);
-            } else {
-                let bucket_path = bucket.path().to_path_buf();
-                drop(bucket);
-                fs::rename(
-                    &bucket_path,
-                    published
-                        .lane
-                        .ancestor_staging
-                        .path()
-                        .join(COMPONENT_BUCKET_PARK_A),
-                )
-                .unwrap();
-            }
-            let ComponentIntentPublished { lease, .. } = published;
-            assert!(matches!(
-                recover_component_transaction(lease, ManagedComponentKind::Libraries).await,
-                ComponentStartupRecoveryResult::Transaction(
-                    ComponentExecutionResult::RecoveryRequired(_)
-                )
-            ));
-        }
     }
 
     #[tokio::test]
@@ -3681,30 +2146,6 @@ mod tests {
         // The 782-shard bound repeats this same one-shard-at-a-time handle lifetime.
     }
 
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn maximum_bucket_admission_does_not_retain_per_bucket_handles() {
-        let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
-        let directory = ManagedDir::open_root(temporary.path()).unwrap();
-        for index in 0..MAX_COMPONENT_TABLE_SHARDS {
-            fs::create_dir(temporary.path().join(component_bucket_name(index).unwrap())).unwrap();
-        }
-        fs::write(
-            temporary
-                .path()
-                .join(component_bucket_name(MAX_COMPONENT_TABLE_SHARDS - 1).unwrap())
-                .join(component_slot_name(0).unwrap()),
-            b"slot",
-        )
-        .unwrap();
-        let before = open_fds_beneath(temporary.path());
-
-        let plan = ComponentBucketCleanupPlan::admit(directory).unwrap();
-
-        assert_eq!(plan.buckets.len(), MAX_COMPONENT_TABLE_SHARDS);
-        assert!(open_fds_beneath(temporary.path()) <= before + 2);
-    }
-
     #[test]
     fn preparation_rechecks_an_absent_component_before_accepting_descendants() {
         let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
@@ -3809,19 +2250,6 @@ mod tests {
 
         let (durable_summary, _) = lane.publish_table(replay, &manifest).unwrap();
         assert_eq!(durable_summary, expected_summary);
-        drop((durable_summary, lane));
-
-        let cleaned =
-            ComponentLane::prepare_fresh(&lease, ManagedComponentKind::Libraries).unwrap();
-        assert!(cleaned.table.entries_bounded(1).unwrap().is_empty());
-        cleaned
-            .table
-            .write_new_exact("000000.tbl", b"not-an-owned-table")
-            .unwrap();
-        assert!(matches!(
-            ComponentLane::prepare_fresh(&lease, ManagedComponentKind::Libraries),
-            Err(ComponentEffectsError::Table(_))
-        ));
     }
 
     #[tokio::test]

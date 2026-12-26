@@ -299,7 +299,7 @@ export async function setModsEnabled(
     runBulkMutation({
       items: ordered,
       action: (mod) => updateModEnabled(inst, mod.name, enabled),
-      success: (count) => (enabled ? `${count} mods enabled` : `${count} mods disabled`),
+      success: (count) => `${count === 1 ? 'Mod' : `${count} mods`} ${enabled ? 'enabled' : 'disabled'}`,
       partial: (done, total, err) => partialFailureMessage('Update', done, total, err),
       onDone,
       onFailure,

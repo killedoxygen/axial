@@ -790,7 +790,7 @@ mod tests {
         ]);
         let mutations = ContentMutations::new(
             service.directories().clone(),
-            crate::tasks::TaskOwner::new(16).unwrap(),
+            crate::tasks::TaskOwner::new(16),
         )
         .with_transfer_fixture(CDN, cdn.url("/member.zip"));
         let (content, provider) =

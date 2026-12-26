@@ -117,7 +117,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let folder = root.path().join("music");
         let server = Server::start(vec![Reply::status(404, ""), Reply::ok("sound")]);
-        let tasks = TaskOwner::new(4).unwrap();
+        let tasks = TaskOwner::new(4);
         let music = MusicService::from(server.url("/"), folder.clone(), tasks);
         assert_eq!(music.track(Some(9)).await, Err(MusicError::DownloadFailed));
         assert!(!folder.exists());

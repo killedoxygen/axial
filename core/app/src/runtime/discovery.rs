@@ -541,7 +541,7 @@ mod tests {
         let cache = ManagedRuntimeCache::isolated_for_test().unwrap();
         let root = cache.root().join("java-runtime-gamma");
         copy_runtime(&source, &root).unwrap();
-        let tasks = TaskOwner::new(2).unwrap();
+        let tasks = TaskOwner::new(2);
         let discovery = RuntimeDiscovery::new(cache.clone(), tasks.clone());
         let task = tasks
             .try_spawn(cache.clone(), move |cancel| async move {
@@ -646,7 +646,7 @@ mod proof_tests {
         let scratch =
             tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
         let cache = ManagedRuntimeCache::isolated_for_test().unwrap();
-        let tasks = TaskOwner::new(8).unwrap();
+        let tasks = TaskOwner::new(8);
         let discovery = RuntimeDiscovery::new(cache.clone(), tasks.clone());
         (scratch, cache, tasks, discovery)
     }
@@ -742,7 +742,7 @@ mod proof_tests {
         let server_joined = tokio::time::timeout(Duration::from_secs(5), &mut server).await;
         if joined.is_err()
             || shutdown.is_err()
-            || !tasks.status().is_idle()
+            || !tasks.is_idle()
             || !matches!(&server_joined, Ok(Ok(Ok(()))))
         {
             std::mem::forget((scratch, cache, tasks, discovery, preparation, server));
@@ -851,7 +851,7 @@ esac
         let started = probe_started(scratch.path()).await;
         waiter.abort();
         let aborted = waiter.await.is_err_and(|error| error.is_cancelled());
-        let owned = !tasks.status().is_idle();
+        let owned = !tasks.is_idle();
         std::fs::write(scratch.path().join("probe-release"), b"release").unwrap();
         let later = selection(discovery.clone()).await;
         tasks.shutdown(Duration::from_secs(5)).await.unwrap();

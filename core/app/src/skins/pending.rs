@@ -284,17 +284,6 @@ impl PendingSkins {
         }
     }
 
-    pub(crate) fn queued_accounts(&self) -> Vec<String> {
-        self.state
-            .lock()
-            .expect("pending skin lock poisoned")
-            .accounts
-            .iter()
-            .filter(|(_, slot)| slot.queued.is_some())
-            .map(|(id, _)| id.clone())
-            .collect()
-    }
-
     pub(crate) fn active_intents(&self) -> Vec<(String, u64)> {
         self.state
             .lock()

@@ -316,7 +316,9 @@ impl LaunchCoordinator {
             .ok()?;
         let global = self.settings.current().ok()?;
         let settings = instance.settings.effective(&global).ok()?;
-        let heap = resources::decide_heap(settings.heap, resources::capture_host().capacity_mb, 0);
+        let capacity = resources::capture_host().capacity_mb;
+        let mods = ModSet::count(instance, game).await;
+        let heap = resources::decide_heap(settings.heap, capacity, 0, mods);
         let mut options = launch_options(&settings, heap).ok()?;
         let is_helped = !matches!(help, Help::None);
         if is_helped && !super::coordinator::optimizes(&settings, &options) {

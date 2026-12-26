@@ -6,8 +6,6 @@ pub(crate) const AUTHORITY_QUIESCING: u8 = 1;
 
 pub(crate) const AUTHORITY_DRAINING: u8 = 2;
 
-pub(crate) const AUTHORITY_RESETTING: u8 = 3;
-
 pub(crate) const AUTHORITY_REVOKED: u8 = 4;
 
 pub(crate) const MAX_EFFECT_OWNERS: usize = 256;
@@ -650,7 +648,6 @@ pub(crate) enum DirectoryCreateEffectPhase {
     CreatedUnclassified,
     UnclassifiedAbandoned,
     UnclassifiedRecovery,
-    CreatedUnclassifiedResetPending,
 }
 
 pub(crate) struct DirectoryCreateEffectRecord {
@@ -1522,139 +1519,6 @@ impl CapabilityAuthority {
         drop(state);
         self.validate_entry(true)?;
         Ok(operation)
-    }
-
-    pub(crate) fn enter_directory_create_recovery(
-        self: &Arc<Self>,
-        permit: &DrainRecoveryPermit,
-        token: &DirectoryCreateEffectToken,
-    ) -> io::Result<CapabilityOperation> {
-        let mut state = self.state()?;
-        let admitted = Arc::ptr_eq(self, &permit.authority)
-            && token.armed
-            && token.authority.as_ptr() == Arc::as_ptr(self)
-            && permit.park_token_id == DrainRecoveryParkId::DirectoryCreate(token.id)
-            && state
-                .directory_creations
-                .get(&token.id)
-                .is_some_and(|record| {
-                    record.phase == DirectoryCreateEffectPhase::UnclassifiedRecovery
-                });
-        if !admitted || state.phase != AUTHORITY_DRAINING {
-            return Err(stale_capability());
-        }
-        state.active = state
-            .active
-            .checked_add(1)
-            .ok_or_else(|| io::Error::other("filesystem capability operation count overflowed"))?;
-        let operation = CapabilityOperation {
-            authority: self.clone(),
-            windowed: false,
-            remembers_files: false,
-            window_effect: note_window_effect(self),
-        };
-        drop(state);
-        self.validate_entry(true)?;
-        Ok(operation)
-    }
-
-    pub(crate) fn transfer_unclassified_directory_create_to_reset(
-        self: &Arc<Self>,
-        permit: &DrainRecoveryPermit,
-        token: &mut DirectoryCreateEffectToken,
-    ) -> io::Result<()> {
-        let mut state = self.state()?;
-        let admitted = Arc::ptr_eq(self, &permit.authority)
-            && token.armed
-            && token.authority.as_ptr() == Arc::as_ptr(self)
-            && permit.park_token_id == DrainRecoveryParkId::DirectoryCreate(token.id);
-        if !admitted || state.phase != AUTHORITY_DRAINING {
-            return Err(stale_capability());
-        }
-        let record = state
-            .directory_creations
-            .get_mut(&token.id)
-            .filter(|record| record.phase == DirectoryCreateEffectPhase::UnclassifiedRecovery)
-            .ok_or_else(stale_capability)?;
-        if !record.parent.is_managed_root_descendant() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "external directory creation cannot transfer to app-root reset",
-            ));
-        }
-        record.phase = DirectoryCreateEffectPhase::CreatedUnclassifiedResetPending;
-        token.armed = false;
-        Ok(())
-    }
-
-    pub(crate) fn enter_reset_operation(self: &Arc<Self>) -> io::Result<CapabilityOperation> {
-        let mut state = self.state()?;
-        if state.phase != AUTHORITY_RESETTING || state.active != 0 {
-            return Err(stale_capability());
-        }
-        state.active = state
-            .active
-            .checked_add(1)
-            .ok_or_else(|| io::Error::other("filesystem capability operation count overflowed"))?;
-        let operation = CapabilityOperation {
-            authority: self.clone(),
-            windowed: false,
-            remembers_files: false,
-            window_effect: note_window_effect(self),
-        };
-        drop(state);
-        forget_window_files_or_fail(self);
-        Ok(operation)
-    }
-
-    pub(crate) fn has_reset_pending_directory_creates(&self) -> bool {
-        let state = self
-            .operations
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        state.directory_creations.values().any(|record| {
-            record.phase == DirectoryCreateEffectPhase::CreatedUnclassifiedResetPending
-        })
-    }
-
-    pub(crate) fn directory_create_is_external(&self, token: &DirectoryCreateEffectToken) -> bool {
-        let state = self
-            .operations
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        state
-            .directory_creations
-            .get(&token.id)
-            .is_some_and(|record| !record.parent.is_managed_root_descendant())
-    }
-
-    pub(crate) fn retire_reset_pending_directory_creates(
-        self: &Arc<Self>,
-        operation: &CapabilityOperation,
-    ) -> io::Result<()> {
-        if !Arc::ptr_eq(self, &operation.authority) {
-            return Err(stale_capability());
-        }
-        let mut state = self.state()?;
-        if state.phase != AUTHORITY_RESETTING || state.active == 0 {
-            return Err(stale_capability());
-        }
-        let ids = state
-            .directory_creations
-            .iter()
-            .filter_map(|(id, record)| {
-                (record.phase == DirectoryCreateEffectPhase::CreatedUnclassifiedResetPending)
-                    .then_some(*id)
-            })
-            .collect::<Vec<_>>();
-        for id in ids {
-            state
-                .directory_creations
-                .remove(&id)
-                .expect("reset-pending directory create remains registered");
-            state.release_effect(operation);
-        }
-        Ok(())
     }
 
     pub(crate) fn identity(&self, physical: platform::Identity) -> DirectoryIdentity {
@@ -3175,11 +3039,7 @@ impl CapabilityAuthority {
         }
     }
 
-    pub(crate) fn try_finish_terminal_drain(
-        self: &Arc<Self>,
-        terminal_phase: u8,
-        validate_owned_root: bool,
-    ) -> io::Result<SessionDrainSettlement> {
+    pub(crate) fn try_finish_drain(self: &Arc<Self>) -> io::Result<SessionDrainSettlement> {
         let (cleanup_ids, create_cleanup_ids, directory_create_cleanup_ids, transient_cleanup_ids) = {
             let state = self.state()?;
             if state.phase != AUTHORITY_DRAINING {
@@ -3228,11 +3088,6 @@ impl CapabilityAuthority {
                     .collect::<Vec<_>>(),
             )
         };
-        if validate_owned_root {
-            platform::validate_lease(&self.lease)?;
-            platform::validate_root(&self.root)?;
-            self.validate_retained_process_image_outside_root()?;
-        }
         for id in cleanup_ids {
             let _ = self.cleanup_stage(id);
         }
@@ -3253,12 +3108,10 @@ impl CapabilityAuthority {
             || !state.moves.is_empty()
             || !state.stages.is_empty()
             || !state.stage_creations.is_empty()
-            || state.directory_creations.values().any(|record| {
-                record.phase != DirectoryCreateEffectPhase::UnclassifiedAbandoned
-                    && !(terminal_phase == AUTHORITY_RESETTING
-                        && record.phase
-                            == DirectoryCreateEffectPhase::CreatedUnclassifiedResetPending)
-            })
+            || state
+                .directory_creations
+                .values()
+                .any(|record| record.phase != DirectoryCreateEffectPhase::UnclassifiedAbandoned)
             || transient_cleanup_blocked
             || !state.transients.is_empty()
         {
@@ -3366,63 +3219,20 @@ impl CapabilityAuthority {
                     files,
                     directories,
                     directory_create_preservations,
-                    file_removals: Vec::new(),
                     file_restores: Vec::new(),
-                    directory_removals: Vec::new(),
                     directory_restores: Vec::new(),
                 },
                 permits,
             });
         }
-        let reset_pending_count = state
-            .directory_creations
-            .values()
-            .filter(|record| {
-                record.phase == DirectoryCreateEffectPhase::CreatedUnclassifiedResetPending
-            })
-            .count();
-        let expected_outstanding = if terminal_phase == AUTHORITY_RESETTING {
-            reset_pending_count
-        } else {
-            0
-        };
-        if terminal_phase != AUTHORITY_RESETTING && state.outstanding_effects != 0 {
-            return Ok(SessionDrainSettlement::Pending);
-        }
-        if !state.file_parks.is_empty()
-            || !state.directory_parks.is_empty()
-            || !state.transients.is_empty()
-            || state.outstanding_effects != expected_outstanding
-        {
-            return Ok(SessionDrainSettlement::Pending);
-        }
-        drop(state);
-        if validate_owned_root {
-            self.validate_retained_process_image_outside_root()?;
-        }
-        let mut state = self.state()?;
-        if state.phase != AUTHORITY_DRAINING {
-            return Err(stale_capability());
-        }
-        let directory_creations_settled = state.directory_creations.is_empty()
-            || (terminal_phase == AUTHORITY_RESETTING
-                && state.directory_creations.len() == reset_pending_count
-                && state.directory_creations.values().all(|record| {
-                    record.phase == DirectoryCreateEffectPhase::CreatedUnclassifiedResetPending
-                }));
-        if state.active != 0
-            || state.outstanding_effects != expected_outstanding
-            || !state.moves.is_empty()
-            || !state.stages.is_empty()
-            || !state.stage_creations.is_empty()
-            || !directory_creations_settled
+        if state.outstanding_effects != 0
+            || !state.directory_creations.is_empty()
             || !state.file_parks.is_empty()
             || !state.directory_parks.is_empty()
-            || !state.transients.is_empty()
         {
             return Ok(SessionDrainSettlement::Pending);
         }
-        state.phase = terminal_phase;
+        state.phase = AUTHORITY_REVOKED;
         Ok(SessionDrainSettlement::Ready)
     }
 }

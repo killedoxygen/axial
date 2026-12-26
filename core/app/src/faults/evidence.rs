@@ -63,11 +63,20 @@ pub(super) enum Kind {
     Error,
 }
 
+/// Native code that crashed and that neither the game nor a mod brought along.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct Outside {
+    pub(super) file: String,
+    /// The game was drawing with it.
+    pub(super) is_graphics: bool,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct Reading {
     pub(super) kind: Option<Kind>,
     pub(super) needs: Vec<Need>,
     pub(super) points: Vec<Point>,
+    pub(super) outside: Option<Outside>,
     /// Two mods that change the same place, so the first one's change failed.
     pub(super) rivals: Option<(usize, usize)>,
     /// Classes that nobody had, with the mod that asked.
@@ -294,7 +303,7 @@ pub(super) fn read(left: &Left, pack: &Pack) -> Reading {
     if !reader.needs(&log, report, &both) && !reader.native(&both, report) {
         reader.error(&log, report);
     }
-    if reader.out.points.is_empty() {
+    if reader.out.points.is_empty() && reader.out.outside.is_none() {
         reader.last(&left.last);
     }
     reader.out
@@ -411,6 +420,48 @@ pattern!(
     r"^[jJ] +(?:\d+ +)?(?:c[12] +)?([\w.$/]+)\.([\w$<>]+)[(\s]"
 );
 pattern!(ADDRESS, r"0x\w+|\+\w+");
+pattern!(NATIVE_FILE, r"^C +\[(.+)\+0x\w+\]");
+// Whoever calls these with a bad address crashes in them.
+pattern!(
+    BASICS,
+    r"(?i)^(?:ntdll|kernel\w+|ucrtbase|msvc\w+|vcruntime\w+|user32|win32u|lib(?:c|m|pthread|stdc\+\+|gcc_s|system_\w+)|ld-[\w\-]+)\."
+);
+pattern!(
+    OF_SYSTEM,
+    r"(?i)\s(?:[a-z]:\\(?:windows|program files[^\\]*)\\|/(?:usr|lib\w*|opt|nix|System|Library)/)"
+);
+pattern!(DRAWS, r"^org\.lwjgl\.(?:opengl|opengles|egl|vulkan|glfw)\.");
+
+/// The file that crashed, if it belongs to the system or another program.
+fn outside(place: &str, text: &str) -> Option<Outside> {
+    let calls = text
+        .lines()
+        .skip_while(|line| !line.starts_with("Native frames:"));
+    let file = std::iter::once(place)
+        .chain(calls.skip(1))
+        .map_while(|line| line.starts_with('C').then(|| NATIVE_FILE.captures(line)))
+        .flatten()
+        .map(|found| found.extract::<1>().1[0])
+        .find(|file| !BASICS.is_match(file))?;
+    // Linux lists `libGL.so.0` as the `libGL.so.0.0.0` that it leads to.
+    let name = file.find(".so").map_or(file, |end| &file[..end + 3]);
+    let listed = text
+        .lines()
+        .skip_while(|line| !line.starts_with("Dynamic libraries:"));
+    let mut places = listed.filter(|line| {
+        let file = line.rsplit(['/', '\\']).next();
+        file.is_some_and(|file| file.starts_with(name))
+    });
+    OF_SYSTEM.is_match(places.next()?).then(|| Outside {
+        file: file.to_owned(),
+        is_graphics: text
+            .lines()
+            .filter_map(|line| JAVA_FRAME.captures(line))
+            .map(|frame| frame.extract::<2>().1[0])
+            .take_while(|class| class.starts_with("org.lwjgl."))
+            .any(|class| DRAWS.is_match(class)),
+    })
+}
 
 impl Reader<'_> {
     /// Java crashed and wrote its own report.
@@ -423,8 +474,9 @@ impl Reader<'_> {
         let text = if report.contains(FATAL) { report } else { both };
         let place = NATIVE_FRAME.captures(text);
         let place = place.map_or(String::new(), |m| m[1].trim().to_owned());
+        self.out.outside = outside(&place, text);
         for line in text.lines() {
-            if line.starts_with("VM Arguments") {
+            if line.starts_with("VM Arguments") || self.out.outside.is_some() {
                 break;
             }
             if let Some(m) = JAVA_FRAME.captures(line) {
@@ -727,6 +779,40 @@ mod tests {
             first("", report, &pack),
             Some(("culling".into(), How::Running))
         );
+    }
+
+    #[test]
+    fn a_crash_in_the_graphics_driver_names_no_mod() {
+        let pack = pack(&[("hud", "h.mixins.json", "net.hud")]);
+        let crash = |file: &str, place: &str| {
+            let report = format!(
+                "# A fatal error has been detected by the Java Runtime Environment:\n#\n\
+                 # Problematic frame:\n# C  [ntdll.dll+0x1b2]\n#\n\
+                 Native frames: (J=compiled Java code, C=native code)\n\
+                 C  [ntdll.dll+0x1b2]\nC  [{file}+0xcb53f1]\n\
+                 j  org.lwjgl.system.JNI.callPV(IIJJ)V+0\n\
+                 J 71 c2 org.lwjgl.opengl.GL11C.glDrawElements(IIIJ)V (9 bytes) @ 0x01\n\
+                 j  net.minecraft.class_1.method_2()V+4\n\
+                 j  net.hud.Main.draw()V+4\n\n\
+                 Dynamic libraries:\n0x01 - 0x02 \tC:\\WINDOWS\\SYSTEM32\\ntdll.dll\n\
+                 0x03 - 0x04 \t{place}\\{file}\n"
+            );
+            let left = Left {
+                report,
+                ..Left::default()
+            };
+            read(&left, &pack)
+        };
+        let driver = crash("nvoglv64.dll", "C:\\WINDOWS\\System32\\DriverStore\\nv.inf");
+        let outside = Outside {
+            file: "nvoglv64.dll".into(),
+            is_graphics: true,
+        };
+        assert_eq!(driver.outside, Some(outside));
+        assert!(driver.named().is_empty());
+        // One that a mod brought along says nothing against the driver.
+        let own = crash("hud.dll", "C:\\Users\\Alex\\AppData\\Local\\Temp\\hud");
+        assert_eq!((own.outside.clone(), own.named().len()), (None, 1));
     }
 
     #[test]

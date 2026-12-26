@@ -11,7 +11,11 @@ export type FaultState = { "kind": "dangerous", mods: Array<FaultMod>, signs: Ar
 /**
  * The site that they were downloaded from, if it is one and the browser noted it.
  */
-site: string | null, } | { "kind": "reading" } | { "kind": "damaged" } | { "kind": "needs", needs: Array<MissingNeed>, } | { "kind": "named", is_certain: boolean, reason: FaultReason, mods: Array<FaultMod>, } | { "kind": "out_of_memory" } | { "kind": "old_java", mods: Array<FaultMod>, } | { "kind": "unclear" } | { "kind": "searching", 
+site: string | null, } | { "kind": "reading" } | { "kind": "damaged" } | { "kind": "needs", needs: Array<MissingNeed>, } | { "kind": "named", is_certain: boolean, reason: FaultReason, mods: Array<FaultMod>, } | { "kind": "out_of_memory" } | { "kind": "outside", file: string, 
+/**
+ * The game was drawing with it, so it is the graphics driver.
+ */
+is_graphics: boolean, } | { "kind": "old_java", mods: Array<FaultMod>, } | { "kind": "unclear" } | { "kind": "searching", 
 /**
  * Files of the mods that can still be at fault.
  */

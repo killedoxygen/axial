@@ -22,7 +22,7 @@ use crate::{
         MetadataStore, Migration, StorageError,
         rusqlite::{self, OptionalExtension, params},
     },
-    tasks::{ArtifactKey, CancellationToken, Exclusions, ShutdownReceipt, TaskHandle, TaskOwner},
+    tasks::{ArtifactKey, CancellationToken, Exclusions, TaskHandle, TaskOwner},
     telemetry::{Telemetry, TelemetryErrorKind, TelemetryEvent},
 };
 use axial_fs::FileTrouble;
@@ -46,7 +46,7 @@ use std::{
     },
     time::{SystemTime, UNIX_EPOCH},
 };
-use tokio::{sync::watch, task::JoinSet};
+use tokio::sync::watch;
 
 /// Failures retained for display until dismissed or superseded.
 const RETAINED_FAILURES: usize = 8;
@@ -211,14 +211,8 @@ struct Inner {
     state: Mutex<State>,
     latest: watch::Sender<InstallQueueStateResponse>,
     scheduling: AtomicBool,
-    observers: Mutex<Observers>,
-    observer_join: tokio::sync::Mutex<()>,
     natives: super::vanilla::NativeRetention,
     inventories: InventoryRetention,
-}
-struct Observers {
-    closed: bool,
-    tasks: JoinSet<()>,
 }
 struct Onboarding {
     version: String,
@@ -235,7 +229,6 @@ struct State {
     active: Option<String>,
     entries: BTreeMap<String, Entry>,
     failures: VecDeque<InstallQueueFailureViewModel>,
-    closed: bool,
 }
 struct Entry {
     draft: Option<Arc<DownloadDraft>>,
@@ -492,7 +485,6 @@ impl InstallQueue {
             active: None,
             entries: BTreeMap::new(),
             failures: VecDeque::new(),
-            closed: false,
         };
         let pending: Vec<(String, String, String, String, String, String)> = storage.read(|db| {
             let mut statement = db.prepare("SELECT id, library_id, request_json, target_json, status_json, phase FROM install_queue WHERE phase != 'terminal' ORDER BY accepted_at, rowid")?;
@@ -570,11 +562,6 @@ impl InstallQueue {
                 state: Mutex::new(state),
                 latest,
                 scheduling: AtomicBool::new(false),
-                observers: Mutex::new(Observers {
-                    closed: false,
-                    tasks: JoinSet::new(),
-                }),
-                observer_join: tokio::sync::Mutex::new(()),
                 natives: super::vanilla::NativeRetention::default(),
                 inventories: InventoryRetention::default(),
             }),
@@ -665,7 +652,7 @@ impl InstallQueue {
         let (lifetime, cancelled) = tokio::sync::oneshot::channel();
         {
             let mut state = self.inner.state.lock().expect("install queue lock");
-            if state.closed || state.active.is_some() || !state.queued.is_empty() {
+            if self.inner.owner.is_closing() || state.active.is_some() || !state.queued.is_empty() {
                 return Ok(());
             }
             state.draft = Some(Onboarding {
@@ -752,113 +739,15 @@ impl InstallQueue {
         Ok(library)
     }
 
-    pub fn close_admission(&self) {
-        let mut state = self.inner.state.lock().expect("install queue lock");
-        state.closed = true;
-        state.draft = None;
-        publish(&self.inner, &mut state);
-    }
-    pub fn has_unsettled_effects(&self) -> bool {
-        self.inner
-            .state
-            .lock()
-            .expect("install queue lock")
-            .active
-            .is_some()
+    /// What the end of the process does to a queue.
+    #[cfg(test)]
+    pub(crate) fn end(&self) {
+        let mut state = self.inner.state.lock().unwrap();
+        state.queued.clear();
+        state.active = None;
+        state.entries.clear();
     }
 
-    /// Join notification and scheduling waiters after accepted work has joined.
-    /// Cancellation leaves their handles here for the next shutdown caller.
-    pub async fn join_observers(&self) -> Result<(), InstallError> {
-        let _joining = self.inner.observer_join.lock().await;
-        {
-            let state = self.inner.state.lock().expect("install queue lock");
-            if !state.closed || self.inner.owner.shutdown_receipt().is_none() {
-                return Err(InstallError::Busy);
-            }
-            self.inner
-                .observers
-                .lock()
-                .expect("install observers lock")
-                .closed = true;
-        }
-        std::future::poll_fn(|context| {
-            let mut observers = self.inner.observers.lock().expect("install observers lock");
-            loop {
-                match observers.tasks.poll_join_next(context) {
-                    std::task::Poll::Ready(Some(result)) => observer_finished(result),
-                    std::task::Poll::Ready(None) => return std::task::Poll::Ready(()),
-                    std::task::Poll::Pending => return std::task::Poll::Pending,
-                }
-            }
-        })
-        .await;
-        Ok(())
-    }
-
-    // Retain this guard through work acceptance and waiter registration so a
-    // just-completed worker cannot be missed by shutdown.
-    fn observers(&self) -> Result<std::sync::MutexGuard<'_, Observers>, InstallError> {
-        let mut observers = self.inner.observers.lock().expect("install observers lock");
-        if observers.closed {
-            return Err(InstallError::Closed);
-        }
-        while let Some(result) = observers.tasks.try_join_next() {
-            observer_finished(result);
-        }
-        Ok(observers)
-    }
-    /// Call after the shared task owner joins. Queued intents remain durable for
-    /// restart; their pins can be released because they never began effects.
-    pub fn shutdown_queued(&self) -> Result<(), InstallError> {
-        let mut state = self.inner.state.lock().expect("install queue lock");
-        state.closed = true;
-        if state.active.is_some() {
-            return Err(InstallError::SettlementRequired);
-        }
-        let retained = state
-            .entries
-            .values_mut()
-            .map(|entry| (entry.pin.take(), entry.setup.take(), entry.draft.take()))
-            .collect::<Vec<_>>();
-        publish(&self.inner, &mut state);
-        drop(state);
-        drop(retained);
-        Ok(())
-    }
-
-    /// An interrupted content change keeps its queue entry; the next start settles it.
-    pub fn preserve_shutdown(&self, receipt: &ShutdownReceipt) -> Result<(), InstallError> {
-        if !receipt.belongs_to(&self.inner.owner) {
-            return Err(InstallError::Busy);
-        }
-        let active = {
-            let state = self.inner.state.lock().expect("install queue lock");
-            let observers = self.inner.observers.lock().expect("install observers lock");
-            if !state.closed || !observers.closed || !observers.tasks.is_empty() {
-                return Err(InstallError::Busy);
-            }
-            preserved_content_instance(&state)?
-        };
-        let Some(instance) = active else {
-            return self.shutdown_queued();
-        };
-        if !crate::content::install::has_pending(&self.inner.storage, &instance)? {
-            return Err(InstallError::SettlementRequired);
-        }
-        let mut state = self.inner.state.lock().expect("install queue lock");
-        if preserved_content_instance(&state)?.as_ref() != Some(&instance) {
-            return Err(InstallError::SettlementRequired);
-        }
-        let admissions = state
-            .entries
-            .values_mut()
-            .map(|entry| (entry.pin.take(), entry.setup.take(), entry.draft.take()))
-            .collect::<Vec<_>>();
-        drop(state);
-        drop(admissions);
-        Ok(())
-    }
     pub fn snapshot(&self) -> InstallQueueStateResponse {
         project(&self.inner.state.lock().expect("install queue lock"))
     }
@@ -1106,7 +995,7 @@ impl InstallQueue {
     pub(crate) fn end_detached_setup(&self, id: &InstanceId) {
         let waiting = {
             let state = self.inner.state.lock().expect("install queue lock");
-            if state.closed {
+            if self.inner.owner.is_closing() {
                 return;
             }
             state
@@ -1330,7 +1219,7 @@ impl InstallQueue {
         }
         let id = uuid::Uuid::new_v4().to_string();
         let operation_id = OperationId::new();
-        if state.closed || self.inner.owner.status().closing {
+        if self.inner.owner.is_closing() {
             return Err(InstallError::Closed);
         }
         if let Some(existing_id) = state
@@ -1503,23 +1392,18 @@ impl InstallQueue {
         self.start_next();
         let needs_scheduler = {
             let state = self.inner.state.lock().expect("install queue lock");
-            !state.closed && state.active.is_none() && !state.queued.is_empty()
+            state.active.is_none() && !state.queued.is_empty()
         };
         if !needs_scheduler || self.inner.scheduling.swap(true, Ordering::AcqRel) {
             return;
         }
         let queue = self.clone();
         let mut queue_changes = self.inner.latest.subscribe();
-        let Ok(mut observers) = self.observers() else {
-            self.inner.scheduling.store(false, Ordering::Release);
-            return;
-        };
-        observers.tasks.spawn(async move {
+        tokio::spawn(async move {
             loop {
                 {
                     let state = queue.inner.state.lock().expect("install queue lock");
-                    if state.closed
-                        || queue.inner.owner.status().closing
+                    if queue.inner.owner.is_closing()
                         || state.active.is_some()
                         || state.queued.is_empty()
                     {
@@ -1717,12 +1601,9 @@ impl InstallQueue {
 
     fn start_next(&self) {
         let mut state = self.inner.state.lock().expect("install queue lock");
-        if state.closed || state.active.is_some() || self.inner.owner.status().closing {
+        if state.active.is_some() || self.inner.owner.is_closing() {
             return;
         }
-        let Ok(mut observers) = self.observers() else {
-            return;
-        };
         let Some(id) = state.queued.front().cloned() else {
             return;
         };
@@ -1787,11 +1668,8 @@ impl InstallQueue {
             });
         if let Ok(handle) = result {
             let queue = self.clone();
-            // This waiter owns no effects. Every new worker is accepted by the
-            // task owner only after the previous one has fully joined.
-            observers.tasks.spawn(async move {
-                queue.join_worker(&id, handle).await;
-            });
+            // The next one starts after this one has fully ended.
+            tokio::spawn(async move { queue.join_worker(&id, handle).await });
         } else {
             let entry = state.entries.get_mut(&id).expect("install exists");
             entry.status.phase = Phase::Queued(Waiting::Slot);
@@ -2107,6 +1985,9 @@ impl InstallQueue {
     }
 
     fn finish(&self, id: &str, result: Result<InstallOutcome, WorkFailure>) {
+        if self.was_cut_off(id, &result) {
+            return;
+        }
         let (outcome, error, detail) = match result {
             Ok(outcome) => (outcome, None, None),
             Err(WorkFailure::Failed(InstallError::Cancelled)) => {
@@ -2124,6 +2005,14 @@ impl InstallQueue {
             Err(WorkFailure::Unsettled) => return self.require_settlement(id),
         };
         self.complete(id, outcome, error, detail);
+    }
+
+    /// Closing Axial ended it. The next start goes on with it, as after a power cut.
+    fn was_cut_off(&self, id: &str, result: &Result<InstallOutcome, WorkFailure>) -> bool {
+        let state = self.inner.state.lock().expect("install queue lock");
+        self.inner.owner.is_closing()
+            && !matches!(result, Ok(InstallOutcome::Succeeded))
+            && (state.entries.get(id)).is_some_and(|entry| !entry.cancel.is_cancelled())
     }
 
     /// Settles an interrupted content change from its journal, then ends its request.
@@ -2172,7 +2061,6 @@ impl InstallQueue {
             if setup.is_none() {
                 mutations = mutations.with_completion(self.completion(id)?);
             }
-            let mut observers = self.observers()?;
             let task = self
                 .inner
                 .owner
@@ -2210,7 +2098,7 @@ impl InstallQueue {
             let queue = self.clone();
             let id = id.to_owned();
             let (sender, joined) = tokio::sync::oneshot::channel();
-            observers.tasks.spawn(async move {
+            tokio::spawn(async move {
                 queue.join_worker(&id, task).await;
                 drop(queue);
                 let _ = sender.send(());
@@ -2317,7 +2205,6 @@ impl InstallQueue {
         detail: Option<String>,
     ) {
         let mut state = self.inner.state.lock().expect("install queue lock");
-        let by_exit = state.closed && outcome == InstallOutcome::Cancelled;
         let Some(entry) = state.entries.get_mut(id) else {
             return;
         };
@@ -2325,10 +2212,7 @@ impl InstallQueue {
             return;
         }
         entry.status.finish(outcome, error, detail.clone());
-        // What only the exit cancelled goes on at the next start.
-        if (!by_exit || entry.cancel.is_cancelled())
-            && persist_status(&self.inner.storage, id, &entry.request, &entry.status).is_err()
-        {
+        if persist_status(&self.inner.storage, id, &entry.request, &entry.status).is_err() {
             // The next start finds the work unfinished and looks at it again.
             tracing::warn!("The end of an installation could not be stored.");
         }
@@ -2382,26 +2266,6 @@ impl InstallQueue {
     }
 }
 
-fn preserved_content_instance(state: &State) -> Result<Option<InstanceId>, InstallError> {
-    let Some(active) = state.active.as_ref() else {
-        return Ok(None);
-    };
-    let entry = state
-        .entries
-        .get(active)
-        .ok_or(InstallError::SettlementRequired)?;
-    if !entry.status.phase.is_settlement() {
-        return Err(InstallError::SettlementRequired);
-    }
-    match &entry.request {
-        InstallQueueRequest::Content { instance_id, .. } => instance_id
-            .parse()
-            .map(Some)
-            .map_err(|_| InstallError::InvalidRequest),
-        _ => Err(InstallError::SettlementRequired),
-    }
-}
-
 enum WorkFailure {
     Failed(InstallError),
     /// A refusal with a player-readable detail.
@@ -2410,16 +2274,6 @@ enum WorkFailure {
     Partly(String),
     /// The content journal still has to finish or undo the change.
     Unsettled,
-}
-
-fn observer_finished(result: Result<(), tokio::task::JoinError>) {
-    if let Err(error) = result {
-        tracing::warn!(
-            panicked = error.is_panic(),
-            cancelled = error.is_cancelled(),
-            "Install queue observer did not finish normally."
-        );
-    }
 }
 
 fn log_loader_failure(install_id: &str, error: &LoaderError) {
@@ -2977,7 +2831,6 @@ pub(crate) mod tests {
             assert_eq!(view["retry_action"]["enabled"], retry, "{summary}");
         }
     }
-    use crate::library::LibraryOpenOutcome;
 
     #[test]
     fn local_pack_ids_are_admitted_only_as_exact_archive_hashes_for_pack_actions() {
@@ -3079,14 +2932,11 @@ pub(crate) mod tests {
     ) {
         let root =
             tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
-        let library = match LibraryLifecycle::open(root.path()) {
-            LibraryOpenOutcome::Ready(library) => library,
-            _ => panic!("isolated library admission"),
-        };
+        let library = LibraryLifecycle::open(root.path()).unwrap();
         let storage = Arc::new(MetadataStore::in_memory().unwrap());
         storage.migrate(&[MIGRATION]).unwrap();
         let exclusions = Exclusions::new();
-        let owner = TaskOwner::new(4).unwrap();
+        let owner = TaskOwner::new(4);
         let runtime = ManagedRuntimeCache::isolated_for_test().unwrap();
         let queue = open_queue(
             storage.clone(),
@@ -3097,702 +2947,6 @@ pub(crate) mod tests {
         )
         .unwrap();
         (root, storage, library, exclusions, owner, queue)
-    }
-
-    fn tree_contents(root: &std::path::Path) -> BTreeMap<std::path::PathBuf, Option<Vec<u8>>> {
-        use std::io::Read;
-        const FILE_BYTES: u64 = 4 * 1024 * 1024;
-        const TOTAL_BYTES: u64 = 8 * 1024 * 1024;
-        let mut files = BTreeMap::new();
-        let mut pending = vec![root.to_owned()];
-        let mut total_bytes = 0;
-        while let Some(directory) = pending.pop() {
-            for entry in std::fs::read_dir(directory).unwrap() {
-                let path = entry.unwrap().path();
-                if cfg!(windows) && path == root.join(axial_fs::ROOT_LEASE_NAME) {
-                    continue;
-                }
-                assert!(files.len() < 128, "fixture tree exceeded its bound");
-                let metadata = std::fs::symlink_metadata(&path).unwrap();
-                let bytes = if metadata.is_dir() {
-                    pending.push(path.clone());
-                    None
-                } else {
-                    assert!(metadata.is_file() && metadata.len() <= FILE_BYTES);
-                    assert!(total_bytes + metadata.len() <= TOTAL_BYTES);
-                    let file = std::fs::File::open(&path).unwrap();
-                    assert!(file.metadata().unwrap().is_file());
-                    let mut bytes = Vec::new();
-                    file.take(FILE_BYTES.min(TOTAL_BYTES - total_bytes) + 1)
-                        .read_to_end(&mut bytes)
-                        .unwrap();
-                    assert_eq!(bytes.len() as u64, metadata.len());
-                    total_bytes += bytes.len() as u64;
-                    assert!(bytes.len() as u64 <= FILE_BYTES && total_bytes <= TOTAL_BYTES);
-                    Some(bytes)
-                };
-                files.insert(path.strip_prefix(root).unwrap().to_owned(), bytes);
-            }
-        }
-        files
-    }
-
-    #[tokio::test]
-    async fn shutdown_cancels_accepted_loader_while_worker_provider_body_is_pending() {
-        use futures_util::FutureExt;
-        use std::time::Duration;
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        let (root, storage, library, exclusions, owner, isolated_queue) = fixture();
-        drop(isolated_queue);
-        let runtime = library.runtime_cache().unwrap();
-        let pin = library.admit().unwrap();
-        let library_id = pin.library_id().to_string();
-        let operation = pin.managed_library().unwrap();
-        operation.prepare_layout().unwrap();
-        drop(operation);
-        drop(pin);
-        std::fs::write(
-            root.path().join("unrelated-user-file.txt"),
-            b"preserve these bytes\n",
-        )
-        .unwrap();
-        let before = tree_contents(root.path());
-        let pins = library.pins();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!(
-            "http://{}/v2/versions/loader/1.21.4",
-            listener.local_addr().unwrap()
-        )
-        .parse()
-        .unwrap();
-        let queue = open_queue(
-            storage.clone(),
-            library.clone(),
-            exclusions.clone(),
-            owner.clone(),
-            runtime.clone(),
-        )
-        .unwrap()
-        .with_loader_url(url);
-        let (requested, observed) = tokio::sync::oneshot::channel();
-        let (release, released) = tokio::sync::oneshot::channel();
-        let mut server = tokio::spawn(async move {
-            let mut requested = Some(requested);
-            let mut released = Some(released);
-            for index in 0..2 {
-                let (mut socket, _) =
-                    tokio::time::timeout(Duration::from_secs(5), listener.accept())
-                        .await
-                        .expect("loader provider request was not received")
-                        .unwrap();
-                let mut request = [0_u8; 4096];
-                let mut length = 0;
-                tokio::time::timeout(Duration::from_secs(2), async {
-                    while !request[..length]
-                        .windows(4)
-                        .any(|bytes| bytes == b"\r\n\r\n")
-                    {
-                        assert!(
-                            length < request.len(),
-                            "provider request headers exceeded bound"
-                        );
-                        let read = socket.read(&mut request[length..]).await.unwrap();
-                        assert!(read > 0, "provider request closed before its headers");
-                        length += read;
-                    }
-                })
-                .await
-                .expect("provider request headers timed out");
-                assert!(
-                    request[..length].starts_with(b"GET /v2/versions/loader/1.21.4 HTTP/1.1\r\n")
-                );
-                let body: &[u8] = if index == 0 {
-                    br#"[{"loader":{"version":"0.16.14","stable":true,"maven":"net.fabricmc:fabric-loader:0.16.14"},"intermediary":{"version":"1.21.4","maven":"net.fabricmc:intermediary:1.21.4"},"launcherMeta":{"mainClass":{"client":"net.fabricmc.loader.impl.launch.knot.KnotClient"}}}]"#
-                } else {
-                    // Releasing the baseline worker must refuse before materialization.
-                    b"[]"
-                };
-                let headers = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                );
-                tokio::time::timeout(Duration::from_secs(2), socket.write_all(headers.as_bytes()))
-                    .await
-                    .unwrap()
-                    .unwrap();
-                if index == 1 {
-                    requested.take().unwrap().send(()).unwrap();
-                    tokio::time::timeout(Duration::from_secs(8), released.take().unwrap())
-                        .await
-                        .expect("worker provider body was not released")
-                        .unwrap();
-                }
-                match tokio::time::timeout(Duration::from_secs(2), socket.write_all(body))
-                    .await
-                    .unwrap()
-                {
-                    Ok(()) => {}
-                    Err(error)
-                        if index == 1
-                            && matches!(
-                                error.kind(),
-                                std::io::ErrorKind::BrokenPipe
-                                    | std::io::ErrorKind::ConnectionReset
-                            ) => {}
-                    Err(error) => panic!("provider response failed: {error}"),
-                }
-            }
-        });
-        let build_id =
-            axial_minecraft::loaders::build_id_for(LoaderComponentId::Fabric, "1.21.4", "0.16.14");
-        let mut caller = Some(tokio::spawn({
-            let queue = queue.clone();
-            let build_id = build_id.clone();
-            async move {
-                queue
-                    .enqueue(InstallQueueRequest::Loader {
-                        component_id: LoaderComponentId::Fabric,
-                        build_id,
-                    })
-                    .await
-            }
-        }));
-        let mut started = None;
-        let journey = std::panic::AssertUnwindSafe(async {
-            let joined = tokio::time::timeout(Duration::from_secs(5), caller.as_mut().unwrap())
-                .await
-                .expect("queue admission did not return");
-            drop(caller.take());
-            let response = joined.unwrap().unwrap();
-            started = response.started_install;
-            let started = started
-                .as_ref()
-                .expect("queue admission omitted install identity")
-                .clone();
-            tokio::time::timeout(Duration::from_secs(5), observed)
-                .await
-                .expect("worker provider request was not observed")
-                .unwrap();
-            let status = queue.status(&started.install_id).unwrap();
-            let active = queue
-                .snapshot()
-                .active
-                .expect("accepted worker was not active");
-            let accepted = owner.status();
-            let pinned = library.pins();
-            let excluded = matches!(
-                exclusions.try_acquire(
-                    std::iter::empty::<String>(),
-                    [library_artifact(&library_id)]
-                ),
-                Err(crate::tasks::ExclusionError::Busy)
-            );
-            let held = !server.is_finished();
-            let unchanged_while_held = tree_contents(root.path()) == before;
-            queue.close_admission();
-            let held_shutdown = owner.shutdown(Duration::from_secs(2)).await;
-            let receipted = owner
-                .shutdown_receipt()
-                .is_some_and(|receipt| receipt.belongs_to(&owner));
-            let after_shutdown = queue.status(&started.install_id).unwrap();
-            let body_still_held = !server.is_finished();
-            move || {
-                assert!(!status.done && status.outcome.is_none());
-                assert_eq!(status.install_id, started.install_id);
-                assert_eq!(status.operation_id, started.operation_id);
-                assert_eq!(status.view_model.phase_id, "version_json");
-                assert_eq!(active.queue_id, started.install_id);
-                assert_eq!(active.install_item.loader.unwrap().build_id, build_id);
-                assert!(accepted.unsettled.is_empty() && accepted.running.len() == 1);
-                assert!(pinned > pins && excluded && held && body_still_held);
-                assert!(unchanged_while_held);
-                (held_shutdown, receipted, after_shutdown)
-            }
-        })
-        .catch_unwind()
-        .await;
-
-        queue.close_admission();
-        let released = release.send(());
-        let shutdown = std::panic::AssertUnwindSafe(owner.shutdown(Duration::from_secs(15)))
-            .catch_unwind()
-            .await;
-        let caller_joined = match caller.take() {
-            Some(mut caller) => {
-                match tokio::time::timeout(Duration::from_secs(5), &mut caller).await {
-                    Ok(joined) => joined.is_ok(),
-                    Err(_) => {
-                        caller.abort();
-                        let _ = tokio::time::timeout(Duration::from_secs(1), caller).await;
-                        false
-                    }
-                }
-            }
-            None => true,
-        };
-        let observers = tokio::time::timeout(Duration::from_secs(5), queue.join_observers()).await;
-        let server_joined = match tokio::time::timeout(Duration::from_secs(18), &mut server).await {
-            Ok(joined) => joined.is_ok(),
-            Err(_) => {
-                server.abort();
-                let _ = tokio::time::timeout(Duration::from_secs(1), server).await;
-                false
-            }
-        };
-        let final_state = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let status = started
-                .as_ref()
-                .map(|started| queue.status(&started.install_id).unwrap());
-            let reopened = open_queue(
-                storage,
-                library.clone(),
-                exclusions.clone(),
-                owner.clone(),
-                runtime.clone(),
-            )
-            .unwrap();
-            let persisted = started
-                .as_ref()
-                .map(|started| reopened.status(&started.install_id).unwrap());
-            (
-                status,
-                persisted,
-                queue.snapshot(),
-                tree_contents(root.path()),
-            )
-        }));
-        let receipt = owner.shutdown_receipt();
-        let receipted = receipt
-            .as_ref()
-            .is_some_and(|receipt| receipt.belongs_to(&owner));
-        let queue_preserved = receipt
-            .as_ref()
-            .map(|receipt| queue.preserve_shutdown(receipt));
-        let idle = owner.status().is_idle();
-        let unsettled = queue.has_unsettled_effects();
-        let exclusion_released = exclusions
-            .try_acquire(
-                std::iter::empty::<String>(),
-                [library_artifact(&library_id)],
-            )
-            .is_ok();
-        let runtime_settled = runtime.settle();
-        drop(receipt);
-        drop(queue);
-        drop(runtime);
-        drop(owner);
-        let pins = library.wait_for_pins(Duration::from_secs(2)).await;
-        let preserved = if matches!(&shutdown, Ok(Ok(())))
-            && matches!(&observers, Ok(Ok(())))
-            && server_joined
-            && caller_joined
-            && receipted
-            && idle
-            && !unsettled
-            && matches!(&queue_preserved, Some(Ok(())))
-            && runtime_settled.is_ok()
-            && pins.is_ok()
-        {
-            Some(library.try_preserve())
-        } else {
-            None
-        };
-        let verification = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            assert!(
-                released.is_ok(),
-                "worker provider gate ended before cleanup"
-            );
-            assert!(
-                matches!(shutdown, Ok(Ok(()))),
-                "worker did not join after provider refusal release: {shutdown:?}"
-            );
-            assert!(caller_joined && server_joined && matches!(observers, Ok(Ok(()))));
-            assert!(receipted && idle && !unsettled && exclusion_released);
-            assert!(matches!(queue_preserved, Some(Ok(()))) && runtime_settled.is_ok());
-            assert!(pins.is_ok() && matches!(preserved, Some(Ok(()))));
-            let (status, persisted, snapshot, after) = final_state.unwrap();
-            let status = status.expect("queue admission was not observed");
-            assert!(status.done && snapshot.active.is_none() && snapshot.items.is_empty());
-            let reopened = persisted.unwrap().view_model;
-            assert_eq!(reopened.label, Waiting::Restarted.label());
-            assert_eq!(after, before);
-            let (held_shutdown, held_receipted, held_status) = match journey {
-                Ok(verify) => verify(),
-                Err(panic) => std::panic::resume_unwind(panic),
-            };
-            assert!(
-                held_shutdown.is_ok() && held_receipted,
-                "accepted loader worker did not settle while provider body was withheld: {held_shutdown:?}"
-            );
-            assert!(held_status.done);
-            assert_eq!(held_status.outcome, Some(InstallOutcome::Cancelled));
-            assert_eq!(status, held_status);
-        }));
-        if let Err(panic) = verification {
-            eprintln!("Retained loader worker fixture: {}", root.keep().display());
-            std::panic::resume_unwind(panic);
-        }
-    }
-
-    #[cfg(feature = "test-support")]
-    #[tokio::test]
-    async fn shutdown_cancels_vanilla_while_version_metadata_body_is_pending() {
-        use futures_util::FutureExt;
-        use sha1::{Digest, Sha1};
-        use std::time::Duration;
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        const VERSION: &str = "1.21.4";
-
-        let (root, storage, library, exclusions, owner, isolated_queue) = fixture();
-        drop(isolated_queue);
-        let preparation = std::panic::AssertUnwindSafe(async {
-            let runtime = library.runtime_cache().unwrap();
-            let pin = library.admit().unwrap();
-            let library_id = pin.library_id().to_string();
-            let operation = pin.managed_library().unwrap();
-            operation.prepare_layout().unwrap();
-            drop(operation);
-            drop(pin);
-            std::fs::write(
-                root.path().join("unrelated-user-file.txt"),
-                b"preserve these bytes\n",
-            )
-            .unwrap();
-            let before = tree_contents(root.path());
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let base = format!("http://{}", listener.local_addr().unwrap());
-            let endpoints = InstallTestEndpoints::from_loopback_base_url(&base).unwrap();
-            let version: axial_minecraft::VersionJson = serde_json::from_value(serde_json::json!({
-                "id": "1.21.4", "type": "release",
-                "mainClass": "net.minecraft.client.main.Main",
-                "arguments": {"game": [], "jvm": []}, "libraries": [],
-                "downloads": {"client": {
-                    "url": format!("{base}/unused-client.jar"),
-                    "size": 7, "sha1": hex::encode(Sha1::digest(b"fixture"))
-                }},
-                "javaVersion": {"component": "java-runtime-delta", "majorVersion": 21}
-            }))
-            .unwrap();
-            let metadata = serde_json::to_vec(&version).unwrap();
-            let expected_sha1 = hex::encode(Sha1::digest(&metadata));
-            let manifest: axial_minecraft::manifest::VersionManifest =
-                serde_json::from_value(serde_json::json!({
-                    "latest": {"release": "1.21.4", "snapshot": "1.21.4"},
-                    "versions": [{
-                        "id": "1.21.4", "type": "release",
-                        "url": format!("{base}/version.json"),
-                        "sha1": expected_sha1,
-                        "time": "2024-12-03T10:12:57+00:00",
-                        "releaseTime": "2024-12-03T10:12:57+00:00",
-                        "complianceLevel": 1
-                    }]
-                }))
-                .unwrap();
-            let manifest = serde_json::to_vec(&manifest).unwrap();
-            let mut refused_metadata = metadata.clone();
-            refused_metadata[0] ^= 1;
-            assert_eq!(refused_metadata.len(), metadata.len());
-            assert_ne!(hex::encode(Sha1::digest(&refused_metadata)), expected_sha1);
-            let queue = open_queue(
-                storage.clone(),
-                library.clone(),
-                exclusions.clone(),
-                owner.clone(),
-                runtime.clone(),
-            )
-            .unwrap()
-            .with_test_endpoints(endpoints);
-            let pins = library.pins();
-            (
-                runtime,
-                library_id,
-                before,
-                listener,
-                queue,
-                pins,
-                manifest,
-                refused_metadata,
-            )
-        })
-        .catch_unwind()
-        .await;
-        let (runtime, library_id, before, listener, queue, pins, manifest, refused_metadata) =
-            match preparation {
-                Ok(prepared) => prepared,
-                Err(panic) => {
-                    eprintln!(
-                        "Retained Vanilla fixture setup failure: {}",
-                        root.keep().display()
-                    );
-                    std::panic::resume_unwind(panic);
-                }
-            };
-        let (requested, observed) = tokio::sync::oneshot::channel();
-        let (release, released) = tokio::sync::oneshot::channel();
-        let mut server = tokio::spawn(async move {
-            let mut requested = Some(requested);
-            let mut released = Some(released);
-            let mut routes = Vec::new();
-            for (path, body, held) in [
-                ("/version_manifest_v2.json", manifest, false),
-                ("/version.json", refused_metadata, true),
-            ] {
-                let (mut socket, _) =
-                    tokio::time::timeout(Duration::from_secs(5), listener.accept())
-                        .await
-                        .expect("Vanilla provider request was not received")
-                        .unwrap();
-                let mut request = [0_u8; 4096];
-                let mut length = 0;
-                tokio::time::timeout(Duration::from_secs(2), async {
-                    while !request[..length]
-                        .windows(4)
-                        .any(|bytes| bytes == b"\r\n\r\n")
-                    {
-                        assert!(
-                            length < request.len(),
-                            "provider request headers exceeded bound"
-                        );
-                        let read = socket.read(&mut request[length..]).await.unwrap();
-                        assert!(read > 0, "provider request closed before its headers");
-                        length += read;
-                    }
-                })
-                .await
-                .expect("provider request headers timed out");
-                assert!(
-                    request[..length].starts_with(format!("GET {path} HTTP/1.1\r\n").as_bytes())
-                );
-                routes.push(path);
-                let headers = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                );
-                tokio::time::timeout(Duration::from_secs(2), socket.write_all(headers.as_bytes()))
-                    .await
-                    .unwrap()
-                    .unwrap();
-                if held {
-                    requested.take().unwrap().send(()).unwrap();
-                    tokio::time::timeout(Duration::from_secs(8), released.take().unwrap())
-                        .await
-                        .expect("version metadata body was not released")
-                        .unwrap();
-                }
-                // Checksum mismatch is non-retryable and cannot reach artifact/runtime preparation.
-                match tokio::time::timeout(Duration::from_secs(2), socket.write_all(&body))
-                    .await
-                    .unwrap()
-                {
-                    Ok(()) => {}
-                    Err(error)
-                        if held
-                            && matches!(
-                                error.kind(),
-                                std::io::ErrorKind::BrokenPipe
-                                    | std::io::ErrorKind::ConnectionReset
-                            ) => {}
-                    Err(error) => panic!("provider response failed: {error}"),
-                }
-            }
-            routes
-        });
-        let mut caller = Some(tokio::spawn({
-            let queue = queue.clone();
-            async move {
-                queue
-                    .enqueue(InstallQueueRequest::Vanilla {
-                        version_id: VERSION.into(),
-                    })
-                    .await
-            }
-        }));
-        let mut started = None;
-        let journey = std::panic::AssertUnwindSafe(async {
-            let joined = tokio::time::timeout(Duration::from_secs(5), caller.as_mut().unwrap())
-                .await
-                .expect("queue admission did not return");
-            drop(caller.take());
-            let response = joined.unwrap().unwrap();
-            started = response.started_install;
-            let started = started
-                .as_ref()
-                .expect("queue admission omitted install identity")
-                .clone();
-            tokio::time::timeout(Duration::from_secs(5), observed)
-                .await
-                .expect("version metadata request was not observed")
-                .unwrap();
-            let status = queue.status(&started.install_id).unwrap();
-            let active = queue
-                .snapshot()
-                .active
-                .expect("accepted worker was not active");
-            let accepted = owner.status();
-            let pinned = library.pins();
-            let excluded = matches!(
-                exclusions.try_acquire(
-                    std::iter::empty::<String>(),
-                    [library_artifact(&library_id)]
-                ),
-                Err(crate::tasks::ExclusionError::Busy)
-            );
-            let held = !server.is_finished();
-            // Fresh install manifests do not publish a persistent or process-global cache.
-            let unchanged_while_held = tree_contents(root.path()) == before;
-            queue.close_admission();
-            let held_shutdown = owner.shutdown(Duration::from_secs(2)).await;
-            let receipted = owner
-                .shutdown_receipt()
-                .is_some_and(|receipt| receipt.belongs_to(&owner));
-            let after_shutdown = queue.status(&started.install_id).unwrap();
-            let body_still_held = !server.is_finished();
-            move || {
-                assert!(!status.done && status.outcome.is_none());
-                assert_eq!(status.install_id, started.install_id);
-                assert_eq!(status.operation_id, started.operation_id);
-                assert_eq!(status.view_model.phase_id, "version_json");
-                assert_eq!(active.queue_id, started.install_id);
-                assert_eq!(active.install_item.version_id, "1.21.4");
-                assert!(active.install_item.loader.is_none());
-                assert!(accepted.unsettled.is_empty() && accepted.running.len() == 1);
-                assert!(pinned > pins && excluded && held && body_still_held);
-                assert!(unchanged_while_held);
-                (held_shutdown, receipted, after_shutdown)
-            }
-        })
-        .catch_unwind()
-        .await;
-
-        queue.close_admission();
-        let released = release.send(());
-        let shutdown = std::panic::AssertUnwindSafe(owner.shutdown(Duration::from_secs(15)))
-            .catch_unwind()
-            .await;
-        let caller_joined = match caller.take() {
-            Some(mut caller) => {
-                match tokio::time::timeout(Duration::from_secs(5), &mut caller).await {
-                    Ok(joined) => joined.is_ok(),
-                    Err(_) => {
-                        caller.abort();
-                        let _ = tokio::time::timeout(Duration::from_secs(1), caller).await;
-                        false
-                    }
-                }
-            }
-            None => true,
-        };
-        let observers = tokio::time::timeout(Duration::from_secs(5), queue.join_observers()).await;
-        let server_result = match tokio::time::timeout(Duration::from_secs(18), &mut server).await {
-            Ok(joined) => joined.ok(),
-            Err(_) => {
-                server.abort();
-                let _ = tokio::time::timeout(Duration::from_secs(1), server).await;
-                None
-            }
-        };
-        let final_state = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let status = started
-                .as_ref()
-                .map(|started| queue.status(&started.install_id).unwrap());
-            let reloaded = open_queue(
-                storage,
-                library.clone(),
-                exclusions.clone(),
-                owner.clone(),
-                runtime.clone(),
-            )
-            .unwrap();
-            let persisted = started
-                .as_ref()
-                .map(|started| reloaded.status(&started.install_id).unwrap());
-            (
-                status,
-                persisted,
-                queue.snapshot(),
-                tree_contents(root.path()),
-            )
-        }));
-        let receipt = owner.shutdown_receipt();
-        let receipted = receipt
-            .as_ref()
-            .is_some_and(|receipt| receipt.belongs_to(&owner));
-        let queue_preserved = receipt
-            .as_ref()
-            .map(|receipt| queue.preserve_shutdown(receipt));
-        let idle = owner.status().is_idle();
-        let unsettled = queue.has_unsettled_effects();
-        let exclusion_released = exclusions
-            .try_acquire(
-                std::iter::empty::<String>(),
-                [library_artifact(&library_id)],
-            )
-            .is_ok();
-        let runtime_settled = runtime.settle();
-        drop(receipt);
-        drop(queue);
-        drop(runtime);
-        drop(owner);
-        let pins = library.wait_for_pins(Duration::from_secs(2)).await;
-        let preserved = if matches!(&shutdown, Ok(Ok(())))
-            && matches!(&observers, Ok(Ok(())))
-            && server_result.is_some()
-            && caller_joined
-            && receipted
-            && idle
-            && !unsettled
-            && matches!(&queue_preserved, Some(Ok(())))
-            && runtime_settled.is_ok()
-            && pins.is_ok()
-        {
-            Some(library.try_preserve())
-        } else {
-            None
-        };
-        let verification = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            assert!(
-                released.is_ok(),
-                "version metadata gate ended before cleanup"
-            );
-            assert!(
-                matches!(shutdown, Ok(Ok(()))),
-                "Vanilla worker did not join after checksum refusal release: {shutdown:?}"
-            );
-            assert!(caller_joined && matches!(observers, Ok(Ok(()))));
-            assert_eq!(
-                server_result.unwrap(),
-                ["/version_manifest_v2.json", "/version.json"]
-            );
-            assert!(receipted && idle && !unsettled && exclusion_released);
-            assert!(matches!(queue_preserved, Some(Ok(()))) && runtime_settled.is_ok());
-            assert!(pins.is_ok() && matches!(preserved, Some(Ok(()))));
-            let (status, persisted, snapshot, after) = final_state.unwrap();
-            let status = status.expect("queue admission was not observed");
-            assert!(status.done && snapshot.active.is_none() && snapshot.items.is_empty());
-            let reopened = persisted.unwrap().view_model;
-            assert_eq!(reopened.label, Waiting::Restarted.label());
-            assert_eq!(after, before);
-            let (held_shutdown, held_receipted, held_status) = match journey {
-                Ok(verify) => verify(),
-                Err(panic) => std::panic::resume_unwind(panic),
-            };
-            assert!(
-                held_shutdown.is_ok() && held_receipted,
-                "accepted Vanilla worker did not settle while version metadata body was withheld: {held_shutdown:?}"
-            );
-            assert!(held_status.done);
-            assert_eq!(held_status.outcome, Some(InstallOutcome::Cancelled));
-            assert_eq!(status, held_status);
-        }));
-        if let Err(panic) = verification {
-            eprintln!(
-                "Retained Vanilla metadata fixture: {}",
-                root.keep().display()
-            );
-            std::panic::resume_unwind(panic);
-        }
     }
 
     #[tokio::test]
@@ -3860,8 +3014,7 @@ pub(crate) mod tests {
             mark_running(&storage, id);
         }
         let runtime = queue.inner.runtime.clone();
-        queue.close_admission();
-        queue.shutdown_queued().unwrap();
+        queue.end();
         drop(queue);
         let restored =
             open_queue(storage, library.clone(), exclusions, owner.clone(), runtime).unwrap();
@@ -3876,95 +3029,6 @@ pub(crate) mod tests {
         }
         assert!(restored.status(&ids[0]).unwrap().done);
         assert_eq!(restored.active_count(), 2);
-        restored.close_admission();
-        owner
-            .shutdown(std::time::Duration::from_secs(1))
-            .await
-            .unwrap();
-        restored.join_observers().await.unwrap();
-        drop(restored);
-        library.try_preserve().unwrap();
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn queue_shutdown_releases_unpolled_observer_before_profile_reopen() {
-        for schedule_observer in [false, true] {
-            let (root, storage, library, exclusions, owner, isolated_queue) = fixture();
-            drop(isolated_queue);
-            let runtime = library.runtime_cache().unwrap();
-            let queue = open_queue(
-                storage,
-                library.clone(),
-                exclusions.clone(),
-                owner.clone(),
-                runtime.clone(),
-            )
-            .unwrap();
-            assert_eq!(queue.join_observers().await, Err(InstallError::Busy));
-            let pin = library.admit().unwrap();
-            let blocker = exclusions
-                .try_acquire(
-                    std::iter::empty::<String>(),
-                    [library_artifact(&pin.library_id().to_string())],
-                )
-                .unwrap();
-            if schedule_observer {
-                queue
-                    .enqueue(InstallQueueRequest::Vanilla {
-                        version_id: "1.21.4".into(),
-                    })
-                    .await
-                    .unwrap();
-                assert!(queue.inner.scheduling.load(Ordering::Acquire));
-            }
-            queue.close_admission();
-            library.close_admission();
-            assert_eq!(queue.join_observers().await, Err(InstallError::Busy));
-            owner
-                .shutdown(std::time::Duration::from_secs(1))
-                .await
-                .unwrap();
-            let receipt = owner.shutdown_receipt().unwrap();
-            let foreign = TaskOwner::new(1).unwrap();
-            foreign.try_close_idle().unwrap();
-            assert_eq!(
-                queue.preserve_shutdown(&foreign.shutdown_receipt().unwrap()),
-                Err(InstallError::Busy)
-            );
-            assert_eq!(queue.preserve_shutdown(&receipt), Err(InstallError::Busy));
-            assert!(owner.status().is_idle());
-            assert_eq!(
-                queue.inner.scheduling.load(Ordering::Acquire),
-                schedule_observer
-            );
-            if schedule_observer {
-                let mut first_join = Box::pin(queue.join_observers());
-                assert!(futures_util::poll!(&mut first_join).is_pending());
-                let mut second_join = Box::pin(queue.join_observers());
-                assert!(futures_util::poll!(&mut second_join).is_pending());
-                drop(first_join);
-                second_join.await.unwrap();
-            } else {
-                queue.join_observers().await.unwrap();
-            }
-            assert!(matches!(queue.observers(), Err(InstallError::Closed)));
-            assert!(queue.inner.observers.lock().unwrap().tasks.is_empty());
-            queue.preserve_shutdown(&receipt).unwrap();
-            queue.preserve_shutdown(&receipt).unwrap();
-            drop(blocker);
-            drop(pin);
-            queue.shutdown_queued().unwrap();
-            runtime.settle().unwrap();
-            library.try_preserve().unwrap();
-            drop(queue);
-            drop(runtime);
-            drop(library);
-            let reopened = LibraryLifecycle::open(root.path());
-            assert!(
-                matches!(reopened, LibraryOpenOutcome::Ready(_)),
-                "queue observer={schedule_observer}: {reopened:?}"
-            );
-        }
     }
 
     #[tokio::test]
@@ -4210,8 +3274,7 @@ pub(crate) mod tests {
                 Ok::<_, InstallError>(())
             })
             .unwrap();
-        queue.close_admission();
-        queue.shutdown_queued().unwrap();
+        queue.end();
         let restored = open_queue(
             queue.inner.storage.clone(),
             queue.inner.library.clone(),
@@ -4278,9 +3341,8 @@ pub(crate) mod tests {
         .unwrap();
         assert!(exclusions.try_acquire(["setup-target"], [artifact]).is_ok());
         waiter.await.unwrap();
-        assert!(owner.status().is_idle());
-        queue.close_admission();
-        queue.shutdown_queued().unwrap();
+        assert!(owner.is_idle());
+        queue.end();
     }
 
     #[tokio::test]
@@ -4325,8 +3387,7 @@ pub(crate) mod tests {
                 .collect::<Vec<_>>(),
             expected
         );
-        queue.close_admission();
-        queue.shutdown_queued().unwrap();
+        queue.end();
         let restarted = open_queue(
             storage,
             library,
@@ -4344,8 +3405,7 @@ pub(crate) mod tests {
                 .collect::<Vec<_>>(),
             expected
         );
-        restarted.close_admission();
-        restarted.shutdown_queued().unwrap();
+        restarted.end();
         drop(blocker);
         drop(pin);
         owner
@@ -4374,8 +3434,7 @@ pub(crate) mod tests {
                 .unwrap();
             ids.push(accepted.started_install.unwrap().install_id);
         }
-        queue.close_admission();
-        queue.shutdown_queued().unwrap();
+        queue.end();
         storage
             .transaction(|db| {
                 db.execute(
@@ -4399,8 +3458,7 @@ pub(crate) mod tests {
         assert_eq!(view.failures.len(), 1);
         assert_eq!(view.failures[0].install_item.version_id, "unreadable");
         assert_eq!(restarted.status(&ids[0]), Err(InstallError::NotFound));
-        restarted.close_admission();
-        restarted.shutdown_queued().unwrap();
+        restarted.end();
     }
 
     #[tokio::test]
@@ -4460,8 +3518,7 @@ pub(crate) mod tests {
                 .queue_id
                 .clone();
             queue.remove(&runtime_id).await.unwrap();
-            queue.close_admission();
-            queue.shutdown_queued().unwrap();
+            queue.end();
             let restarted = open_queue(
                 storage.clone(),
                 library,
@@ -4520,8 +3577,7 @@ pub(crate) mod tests {
                 assert!(!crate::instances::setup::has_pending(&storage, &instance_id).unwrap());
                 assert!(!directory.exists());
             }
-            restarted.close_admission();
-            restarted.shutdown_queued().unwrap();
+            restarted.end();
             drop(work);
             drop(blocker);
             owner
@@ -4578,8 +3634,7 @@ pub(crate) mod tests {
             db.execute("UPDATE install_queue SET request_json=?1,target_json=?2,phase='running' WHERE id=?3", params![serde_json::to_string(&request).unwrap(), serde_json::to_string(&item).unwrap(), id])?;
             Ok::<_, StorageError>(())
         }).unwrap();
-        queue.close_admission();
-        queue.shutdown_queued().unwrap();
+        queue.end();
         let content = Arc::new(ContentService::default());
         let mutations = Arc::new(ContentMutations::new(
             InstanceDirectories::new(
@@ -4634,8 +3689,7 @@ pub(crate) mod tests {
         );
         assert_eq!(restarted.snapshot().registry_revision, 2);
         assert!(restarted.snapshot().active.is_none());
-        restarted.close_admission();
-        restarted.shutdown_queued().unwrap();
+        restarted.end();
         drop(blocker);
         drop(pin);
         owner
@@ -4739,7 +3793,7 @@ pub(crate) mod tests {
             }
             queue.complete(&cancelled_id, InstallOutcome::Cancelled, None, None);
             assert_eq!(telemetry.queued_events_for_test(), expected);
-            queue.shutdown_queued().unwrap();
+            queue.end();
         }
     }
 
@@ -4749,12 +3803,12 @@ pub(crate) mod tests {
         let version = "retained-inventory-fixture";
         install_ready_fixture(&queue, version).await;
         let runtime = queue.runtime_cache().clone();
-        queue.shutdown_queued().unwrap();
+        queue.end();
         drop(queue);
         let queue =
             open_queue(storage, library.clone(), exclusions, owner.clone(), runtime).unwrap();
         let pin = library.admit().unwrap();
-        let activity = queue.work.begin_activity(|_| Ok::<_, ()>(1), ()).unwrap();
+        let activity = queue.work.begin_activity(|_| 1);
         assert!(queue.warm_version(&pin, version).await.is_none());
         drop(activity);
         let warmed = queue.warm_version(&pin, version).await.unwrap();
@@ -4798,7 +3852,7 @@ pub(crate) mod tests {
         .unwrap();
         let observed = queue.ready_version(&pin, version).await;
         let retained = queue.inner.inventories.len();
-        queue.shutdown_queued().unwrap();
+        queue.end();
         owner
             .shutdown(std::time::Duration::from_secs(1))
             .await
@@ -4873,7 +3927,7 @@ pub(crate) mod tests {
         std::fs::write(&client, &client_bytes).unwrap();
         let restored = queue.ready_version(&pin, version).await.map(drop);
         let settled = queue.work.snapshot(PhysicalWorkClass::Foreground);
-        queue.shutdown_queued().unwrap();
+        queue.end();
         owner
             .shutdown(std::time::Duration::from_secs(1))
             .await
@@ -4958,7 +4012,7 @@ pub(crate) mod tests {
             .unwrap();
         let interrupted = queue.snapshot().items[1].queue_id.clone();
         mark_running(&storage, &interrupted);
-        queue.shutdown_queued().unwrap();
+        queue.end();
         let restarted = open_queue(
             storage,
             library,
@@ -4968,14 +4022,43 @@ pub(crate) mod tests {
         )
         .unwrap();
         restarted.recover_interrupted().await.unwrap();
-        assert!(!restarted.has_unsettled_effects());
         let waiting = restarted.snapshot().items;
         assert_eq!(waiting.len(), 2);
         assert_eq!(waiting[0].queue_id, interrupted);
         assert_eq!(waiting[0].install_item.version_id, "interrupted");
         restarted.remove(&interrupted).await.unwrap();
-        restarted.shutdown_queued().unwrap();
+        restarted.end();
         drop(writer);
+    }
+
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn closing_cuts_an_installation_that_the_next_start_goes_on_with() {
+        let (_root, storage, library, exclusions, owner, queue) = fixture();
+        let server = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let base = format!("http://{}", server.local_addr().unwrap());
+        let endpoints = InstallTestEndpoints::from_loopback_base_url(&base).unwrap();
+        let queue = queue.with_test_endpoints(endpoints);
+        queue
+            .enqueue(InstallQueueRequest::Vanilla {
+                version_id: "1.21.4".into(),
+            })
+            .await
+            .unwrap();
+        let patience = std::time::Duration::from_secs(5);
+        let accepted = tokio::time::timeout(patience, server.accept()).await;
+        let _without_an_answer = accepted.unwrap().unwrap();
+        owner.shutdown(patience).await.unwrap();
+
+        let runtime = queue.runtime_cache().clone();
+        let next = open_queue(storage, library, exclusions, TaskOwner::new(4), runtime).unwrap();
+        let state = next.snapshot();
+        assert_eq!(state.items.len(), 1);
+        assert_eq!(state.items[0].install_item.version_id, "1.21.4");
+        assert!(state.failures.is_empty());
+        next.end();
     }
 
     #[cfg(unix)]

@@ -23,7 +23,7 @@ use crate::{
     },
     public::Tone,
     storage::{MetadataStore, StorageResult},
-    tasks::{CancellationToken, TaskOwner},
+    tasks::{CancellationToken, SpawnError, TaskOwner},
     telemetry::{
         Telemetry, TelemetryErrorKind, TelemetryEvent, TelemetryLaunchOutcome, TelemetryLoader,
     },
@@ -598,7 +598,6 @@ impl SessionEntry {
 }
 
 struct Registry {
-    closing: bool,
     current: BTreeMap<InstanceId, String>,
     sessions: BTreeMap<String, Arc<SessionEntry>>,
     retired: BTreeMap<String, SessionSnapshot>,
@@ -618,7 +617,6 @@ impl SessionManager {
         Ok(Self {
             tasks,
             registry: Arc::new(Mutex::new(Registry {
-                closing: false,
                 current: BTreeMap::new(),
                 sessions: BTreeMap::new(),
                 retired: BTreeMap::new(),
@@ -732,8 +730,7 @@ impl SessionManager {
         let library = instance.generation().read_projection();
         let output = Output::open(&library.map_err(|_| SessionError::Busy)?, &game.session_id);
         let heap = game.scenario.requested_memory_mb.unwrap_or(0).max(0) as u64;
-        let activity = axial_resource::process_physical_work()
-            .begin_activity(|_| Ok(heap), SessionError::AtCapacity)?;
+        let activity = axial_resource::process_physical_work().begin_activity(|_| heap);
         activity.mark_running();
         let entry = SessionEntry::new(
             game,
@@ -771,9 +768,6 @@ impl SessionManager {
     {
         let snapshot = entry.current();
         let mut registry = self.registry();
-        if registry.closing {
-            return Err(SessionError::Closing);
-        }
         if registry.sessions.len() + registry.retired.len() >= MAX_SESSION_IDENTITIES {
             return Err(SessionError::AtCapacity);
         }
@@ -788,7 +782,10 @@ impl SessionManager {
         let worker = Arc::clone(entry);
         self.tasks
             .try_spawn(retained, move |cancellation| work(worker, cancellation))
-            .map_err(|_| SessionError::AtCapacity)?;
+            .map_err(|error| match error {
+                SpawnError::AtCapacity => SessionError::AtCapacity,
+                SpawnError::Closed => SessionError::Closing,
+            })?;
         let session = snapshot.session_id.clone();
         registry
             .current
@@ -819,13 +816,10 @@ impl SessionManager {
     /// returned clone keeps its exclusion and generation pinned across Stop;
     /// terminal history itself must not keep those capabilities alive.
     pub(crate) fn running_instance(&self, instance_id: &InstanceId) -> Option<RegisteredInstance> {
-        if self.tasks.status().closing {
+        if self.tasks.is_closing() {
             return None;
         }
         let registry = self.registry();
-        if registry.closing {
-            return None;
-        }
         let entry = registry
             .current
             .get(instance_id)
@@ -923,40 +917,28 @@ impl SessionManager {
             .ok_or(SessionError::NotFound)
     }
 
-    pub async fn shutdown(&self, timeout: Duration) -> Result<(), Vec<SessionSnapshot>> {
+    #[cfg(all(test, unix))]
+    pub(super) async fn stop_all(&self) {
         let mut changes = self.subscribe_changes();
-        let entries = {
-            let mut registry = self.registry();
-            registry.closing = true;
-            registry.sessions.values().cloned().collect::<Vec<_>>()
-        };
+        let entries = self
+            .registry()
+            .sessions
+            .values()
+            .cloned()
+            .collect::<Vec<_>>();
         for entry in &entries {
             entry.stop();
         }
-        let settled = tokio::time::timeout(timeout, async {
-            loop {
-                if entries
-                    .iter()
-                    .all(|entry| entry.current().phase == SessionPhase::Exited)
-                {
-                    return;
-                }
-                if changes.changed().await.is_err() {
-                    return;
-                }
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while entries
+                .iter()
+                .any(|entry| entry.current().phase != SessionPhase::Exited)
+            {
+                changes.changed().await.unwrap();
             }
         })
-        .await;
-        let unresolved = entries
-            .iter()
-            .map(|entry| entry.current())
-            .filter(|snapshot| snapshot.phase != SessionPhase::Exited)
-            .collect::<Vec<_>>();
-        if settled.is_ok() && unresolved.is_empty() {
-            Ok(())
-        } else {
-            Err(unresolved)
-        }
+        .await
+        .expect("the games end");
     }
 
     fn registry(&self) -> std::sync::MutexGuard<'_, Registry> {
@@ -1021,7 +1003,7 @@ fn entry_for_instance(
     instance_id: InstanceId,
     instance: Option<RegisteredInstance>,
 ) -> Arc<SessionEntry> {
-    let manager = SessionManager::new(TaskOwner::new(1).unwrap(), storage).unwrap();
+    let manager = SessionManager::new(TaskOwner::new(1), storage).unwrap();
     let game = Game {
         session_id: uuid::Uuid::new_v4().to_string(),
         instance_id,
@@ -1383,45 +1365,23 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn startup_watchdog_settles_a_silent_process_tree_after_thirty_seconds() {
-        use super::super::outcome::{FailureClass, SessionExitReason};
+    async fn a_game_that_is_silent_for_minutes_may_still_come_up() {
+        use super::super::outcome::SessionExitReason;
         let root = tempfile::tempdir().unwrap();
-        let marker = root.path().join("descendant.pid");
+        let loaded = root.path().join("loaded");
         let entry = entry(None);
-        let script = "sleep 120 & printf '%s' \"$!\" > \"$1\"; wait";
-        let worker = play(&entry, script, Some(&marker), None).await;
-        let descendant = tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if let Ok(pid) = std::fs::read_to_string(&marker)
-                    && let Ok(pid) = pid.parse::<i32>()
-                {
-                    break pid;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
-        // SAFETY: this positive PID came from the fixture's child; zero only probes it.
-        assert_eq!(unsafe { libc::kill(descendant, 0) }, 0);
+        let script = "until [ -e \"$1\" ]; do sleep 0.05; done; echo 'Setting user: Player'";
+        let worker = play(&entry, script, Some(&loaded), None).await;
         tokio::time::pause();
-        tokio::time::advance(Duration::from_secs(29)).await;
+        tokio::time::advance(Duration::from_secs(180)).await;
         come_round().await;
         assert_eq!(entry.current().phase, SessionPhase::Starting);
-        assert!(!entry.current().view_model.playing);
-        tokio::time::advance(Duration::from_secs(2)).await;
+        assert!(entry.current().process_alive && entry.current().stop_allowed);
         tokio::time::resume();
-        finish_watchdog_fixture(&entry, worker, SessionExitReason::StartupStalled).await;
-        assert_eq!(
-            entry.current().outcome.unwrap().failure_class,
-            Some(FailureClass::StartupStalled),
-        );
-        assert!(entry.state.lock().unwrap().logs.entries().is_empty());
-        assert_eq!(unsafe { libc::kill(descendant, 0) }, -1);
-        assert_eq!(
-            std::io::Error::last_os_error().raw_os_error(),
-            Some(libc::ESRCH)
-        );
+        std::fs::write(&loaded, "").unwrap();
+        assert_eq!(worker.await.unwrap(), Blame::Nothing);
+        let outcome = entry.current().outcome.unwrap();
+        assert_eq!(outcome.reason, SessionExitReason::ExternalUserClosed);
     }
 
     #[tokio::test]
@@ -1520,17 +1480,15 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn startup_watchdog_and_stop_preserve_the_first_accepted_cause() {
-        use super::super::outcome::SessionExitReason::{
-            LauncherStopped, StartupFailed, StartupStalled,
-        };
-        for expected in [LauncherStopped, StartupStalled, StartupFailed] {
+        use super::super::outcome::SessionExitReason::{LauncherStopped, StartupFailed};
+        for expected in [LauncherStopped, StartupFailed] {
             let entry = entry(None);
             let worker = play(&entry, "exec sleep 120", None, None).await;
             tokio::time::pause();
             tokio::time::advance(Duration::from_secs(29)).await;
             if expected == LauncherStopped {
                 entry.stop();
-            } else if expected == StartupFailed {
+            } else {
                 let error = b"org.lwjgl.LWJGLException: Pixel format not accelerated\n";
                 entry.output(LogStream::Stderr, Some(error));
                 entry.output(LogStream::Stderr, Some(error));
@@ -1570,7 +1528,7 @@ pub(super) mod tests {
         SessionManager,
         tokio::task::JoinHandle<Blame>,
     ) {
-        let manager = SessionManager::new(TaskOwner::new(2).unwrap(), storage.clone()).unwrap();
+        let manager = SessionManager::new(TaskOwner::new(2), storage.clone()).unwrap();
         let id = instance.record().instance.id.clone();
         let mut entry = entry_for_instance(storage, None, id, Some(instance));
         Arc::get_mut(&mut entry).unwrap().changes = manager.changes.clone();
@@ -1607,7 +1565,7 @@ pub(super) mod tests {
         .await
         .unwrap();
         let launched_at = entry.current().launched_at;
-        manager.shutdown(Duration::from_secs(5)).await.unwrap();
+        manager.stop_all().await;
         worker.await.unwrap();
         drop((entry, manager, registry));
 
@@ -1638,7 +1596,7 @@ pub(super) mod tests {
             .await
             .unwrap()
             .unwrap();
-        manager.shutdown(Duration::from_secs(5)).await.unwrap();
+        manager.stop_all().await;
         assert!(!entry.current().boot_observed);
         drop((entry, manager));
 
@@ -1693,7 +1651,7 @@ pub(super) mod tests {
                 Ok(())
             })
             .unwrap();
-        manager.shutdown(Duration::from_secs(5)).await.unwrap();
+        manager.stop_all().await;
         worker.await.unwrap();
         let registry = Registry::new(storage);
         assert_eq!(registry.get_live(&before.instance.id).unwrap(), before);
@@ -1735,8 +1693,8 @@ pub(super) mod tests {
         std::thread::sleep(Duration::from_secs(60));
     }
 
-    /// Axial can go away before its games do. The next one goes on with those
-    /// that still run and forgets the others.
+    /// Axial can close before its games do. The next one goes on with those that
+    /// still run and forgets the others.
     #[tokio::test]
     async fn a_game_that_outlived_axial_is_taken_back_and_can_be_stopped() {
         let fixture = crate::testing::Fixture::new();
@@ -1786,9 +1744,15 @@ pub(super) mod tests {
         .unwrap();
         store.save(&ended).unwrap();
 
-        let tasks = TaskOwner::new(4).unwrap();
-        let sessions = SessionManager::new(tasks, fixture.storage.clone()).unwrap();
-        sessions.take_back(&fixture.directories).unwrap();
+        let follow = |tasks: &TaskOwner| {
+            let sessions = SessionManager::new(tasks.clone(), fixture.storage.clone()).unwrap();
+            sessions.take_back(&fixture.directories).unwrap();
+            sessions
+        };
+        let closing = TaskOwner::new(4);
+        assert_eq!(follow(&closing).snapshots().len(), 2);
+        closing.shutdown(Duration::from_secs(5)).await.unwrap();
+        let sessions = follow(&TaskOwner::new(4));
         assert_eq!(sessions.snapshots().len(), 2);
         for (game, pid) in &left {
             let session = sessions.snapshot(&game.instance_id).unwrap();
@@ -1811,7 +1775,7 @@ pub(super) mod tests {
                 .started_at_ms,
             Some(1)
         );
-        sessions.shutdown(Duration::from_secs(5)).await.unwrap();
+        sessions.stop_all().await;
         for (game, _) in &left {
             fixture.directories.admit(&game.instance_id).unwrap();
             let report = sessions.store.reports.get(&game.session_id).unwrap();

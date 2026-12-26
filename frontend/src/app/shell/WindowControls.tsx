@@ -68,7 +68,7 @@ export function WindowControls(): JSX.Element | null {
         class="cp-winctrl"
         data-close="true"
         aria-label="Close"
-        onClick={() => void closeWindow().catch(report)}
+        onClick={() => void closeWindow().catch((error: unknown) => void toast(errMessage(error), 'warn'))}
       >
         <Glyph name="close" />
       </button>

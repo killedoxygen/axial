@@ -797,7 +797,8 @@ impl ContentMutations {
         self.prepare_files(instance, before, raw, after, files, &[])
     }
 
-    pub fn has_unsettled_effects(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn has_unsettled_effects(&self) -> bool {
         self.directories
             .registry()
             .storage()
@@ -1916,7 +1917,7 @@ pub(crate) mod tests {
             create::{CreateInstanceRequest, CreateTarget, InstanceService},
             directory::Registry,
         },
-        library::{LibraryLifecycle, LibraryOpenOutcome},
+        library::LibraryLifecycle,
         tasks::Exclusions,
     };
     use std::io::Write;
@@ -2075,15 +2076,12 @@ pub(crate) mod tests {
         root: &std::path::Path,
         library_id: crate::library::LibraryId,
     ) -> ContentMutations {
-        let library = match LibraryLifecycle::open_with_id(root, library_id) {
-            LibraryOpenOutcome::Ready(library) => library,
-            other => panic!("content crash fixture root: {other:?}"),
-        };
+        let library = LibraryLifecycle::open_with_id(root, library_id).unwrap();
         let storage = Arc::new(MetadataStore::open(root.join("metadata.sqlite")).unwrap());
         storage.migrate(crate::storage::SCHEMA).unwrap();
         let directories =
             InstanceDirectories::new(Registry::new(storage.clone()), library, Exclusions::new());
-        ContentMutations::new(directories, TaskOwner::new(8).unwrap())
+        ContentMutations::new(directories, TaskOwner::new(8))
     }
 
     async fn fixture() -> (tempfile::TempDir, ContentMutations, InstanceId) {
@@ -4157,7 +4155,6 @@ pub(crate) mod tests {
                 .shutdown(std::time::Duration::from_secs(2))
                 .await
                 .unwrap();
-            owner.directories.library().try_preserve().unwrap();
         }
     }
 

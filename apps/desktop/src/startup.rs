@@ -1,20 +1,10 @@
 //! Says why Axial could not start. Closing it always works.
-use axial_api::StartupError;
 use tauri::{WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
-pub async fn report(context: tauri::Context<tauri::Wry>, error: StartupError) -> String {
-    let message = error.to_string();
+pub fn report(context: tauri::Context<tauri::Wry>, message: String) {
     tracing::error!(error = %message, "Desktop startup failed");
-    // What cannot be left in order now is up to the next start. It aborts the
-    // process when it is dropped, so it stays until the end.
-    tokio::task::spawn_blocking(move || {
-        if let Err(retained) = error.try_preserve() {
-            std::mem::forget(retained);
-        }
-    });
     let page = failure_page(&message);
-    let dialog = message.clone();
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .register_uri_scheme_protocol("axial-startup", move |_, _| {
@@ -41,7 +31,7 @@ pub async fn report(context: tauri::Context<tauri::Wry>, error: StartupError) ->
                 tracing::error!("Could not open the startup error window; using native error dialog");
                 let handle = app.handle().clone();
                 app.dialog()
-                    .message(dialog)
+                    .message(message)
                     .title("Axial could not start")
                     .kind(MessageDialogKind::Error)
                     .show(move |_| handle.exit(1));
@@ -55,7 +45,6 @@ pub async fn report(context: tauri::Context<tauri::Wry>, error: StartupError) ->
         }
         Err(_) => tracing::error!("Could not open the startup error window"),
     }
-    message
 }
 
 fn startup_navigation_allowed(url: &tauri::Url) -> bool {

@@ -87,13 +87,15 @@ export const wardrobeContext = signal<WardrobeContext>({
   skinActionsEnabled: false,
   account: null,
 });
+// The page sets the context again whenever the saved skins are other ones, so these follow only its account.
+const wardrobeAccountKey = computed(() => wardrobeContext.value.accountKey);
 const savedSkins = signal<SavedSkinsResponse | null>(null);
 /** The saved skins as the account in the wardrobe wears them. */
 export const wardrobeData = computed<WardrobeData>(() => {
   if (!savedSkins.value) return { state: 'loading', skins: [], pendingApply: null };
   const { account_id, skins, pending } = savedSkins.value;
   const key = account_id === null ? FALLBACK_SKIN_ACCOUNT_KEY : launcherSkinAccountKey(account_id);
-  if (key !== wardrobeContext.value.accountKey) return { state: 'loading', skins, pendingApply: null };
+  if (key !== wardrobeAccountKey.value) return { state: 'loading', skins, pendingApply: null };
   return { state: 'ready', skins, pendingApply: pending };
 });
 export const wardrobeSelection = signal<WardrobeSelection>({ kind: 'none' });

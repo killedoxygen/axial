@@ -112,7 +112,7 @@ export async function restartDesktopApp(): Promise<void> {
     return;
   }
   if (restartBlockedByActivity()) {
-    toast('Restart is blocked while downloads or launches are active.', 'warn');
+    toast("Axial can't restart while a game or an installation is running.", 'warn');
     return;
   }
   try {

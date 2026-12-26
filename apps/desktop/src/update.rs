@@ -201,10 +201,7 @@ impl NativeUpdateAdapter for NativeUpdates {
                     .await
                     .map_err(|_| UpdateError::Failed(INTERRUPTED.into()))?,
                 Err(_) => {
-                    service.failed(
-                        attempt,
-                        "Update check is blocked while application shutdown is in progress.",
-                    );
+                    service.failed(attempt, "Axial is closing, so it can't look for updates.");
                     Err(UpdateError::Busy)
                 }
             }
@@ -236,7 +233,7 @@ impl NativeUpdateAdapter for NativeUpdates {
             if work.is_err() {
                 service.failed(
                     attempt,
-                    "Update download is blocked while application shutdown is in progress.",
+                    "Axial is closing, so it can't download the update.",
                 );
                 return Err(UpdateError::Busy);
             }
@@ -263,28 +260,25 @@ impl NativeUpdateAdapter for NativeUpdates {
             #[cfg(windows)]
             let (accepted, response) = tokio::sync::oneshot::channel();
             let worker = tokio::spawn(async move {
-                if let Err(message) = native.lifecycle.prepare_update().await {
-                    native
-                        .state
-                        .lock()
-                        .expect("native update state poisoned")
-                        .applying = false;
-                    return Err(UpdateError::Failed(message));
-                }
-                let installation = InstallationSettlement(native.lifecycle.clone());
+                let installing = match native.lifecycle.prepare_update().await {
+                    Ok(installing) => installing,
+                    Err(message) => {
+                        native
+                            .state
+                            .lock()
+                            .expect("native update state poisoned")
+                            .applying = false;
+                        return Err(UpdateError::Failed(message));
+                    }
+                };
                 let attempt = service.begin_apply()?;
                 let guard = AttemptGuard::new(service.clone(), attempt);
                 #[cfg(windows)]
                 {
                     // The Windows plugin exits the process after spawning its
-                    // installer. Release the HTTP response first, then join that
-                    // server before permitting the native installation effect.
+                    // installer, so the page gets its answer before that.
                     let _ = accepted.send(());
-                    if let Err(message) = native.lifecycle.prepare_update_process_exit().await {
-                        let error = UpdateError::Failed(message);
-                        guard.finish(&Err::<(), _>(error.clone()));
-                        return Err(error);
-                    }
+                    native.lifecycle.stop_server().await;
                 }
                 let package = native
                     .state
@@ -309,7 +303,7 @@ impl NativeUpdateAdapter for NativeUpdates {
                     native.image.replace_bundle(&package.bytes, valid_bundle)
                 })
                 .await;
-                drop(installation);
+                drop(installing);
                 let result = match result {
                     Ok(result) => result.map_err(|_| UpdateError::Failed(INSTALL_FAILED.into())),
                     Err(_) => Err(UpdateError::Failed(INTERRUPTED.into())),
@@ -357,16 +351,6 @@ fn valid_bundle(path: &std::path::Path) -> bool {
             )
         })
         .is_ok()
-}
-
-/// Exit waits for an installation that shutdown was prepared for. Dropping this
-/// says that it is over: done, failed, crashed or never begun.
-struct InstallationSettlement(DesktopLifecycle);
-
-impl Drop for InstallationSettlement {
-    fn drop(&mut self) {
-        let _ = self.0.finish_update_settled();
-    }
 }
 
 fn validate_release(update: &Update, target: &str) -> Result<(), UpdateError> {
@@ -641,7 +625,7 @@ mod tests {
         let services = axial_api::start_in_profile(directory.path().join("profile"), None)
             .await
             .unwrap();
-        let lifecycle = DesktopLifecycle::for_test(&services);
+        let lifecycle = DesktopLifecycle::new(&services);
         (directory, lifecycle, services.tasks)
     }
 
@@ -752,7 +736,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn apply_rejection_before_installation_releases_the_shutdown_fence() {
+    async fn a_refused_installation_does_not_keep_axial_open() {
         let fixture = fixture(TARGET, "9.9.9", PAYLOAD, SIGNATURE).await;
         let update = fixture.updater.check().await.unwrap().unwrap();
         let (service, attempt) = download_service("9.9.9");
@@ -776,12 +760,8 @@ mod tests {
             })),
         };
         assert_eq!(native.apply(service).await, Err(UpdateError::NotReady));
-        // This only joins lifecycle work; it never requests a process restart.
-        lifecycle
-            .prepare_exit(crate::lifecycle::TerminalIntent::Restart)
-            .await
-            .unwrap();
-        assert!(!lifecycle.exit_allowed());
+        // Axial is not left waiting for it.
+        lifecycle.prepare_update().await.unwrap();
     }
 
     #[test]

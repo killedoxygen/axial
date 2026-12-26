@@ -108,7 +108,7 @@ function since(changes: ModChange[]): string[] {
 }
 
 const askerOf = (need: MissingNeed): string => need.asker?.name ?? nameOf(need.asker_id);
-const neededOf = (need: MissingNeed): string => need.present?.name ?? nameOf(need.id);
+export const neededOf = (need: MissingNeed): string => need.present?.name ?? nameOf(need.id);
 /** It is there, in a version that the mod cannot use. */
 export const isMisfit = (need: MissingNeed): boolean => need.present !== null || need.present_version !== null;
 
@@ -314,6 +314,15 @@ export function faultWords(fault: Fault, versionOf: (raw: string) => string): Fa
       return namedWords(fault, state);
     case 'out_of_memory':
       return broken('The game ran out of memory', ['It can have more in the settings of this instance.']);
+    case 'outside': {
+      const { file, is_graphics } = state;
+      return broken(is_graphics ? 'The graphics driver crashed' : 'Something outside the game crashed', [
+        is_graphics
+          ? `The crash is in ${file}, not in a mod. The newest driver for your graphics card can help.`
+          : `The crash is in ${file}, not in a mod. That file belongs to your system or to another program.`,
+        ...(fault.search ? ['If it goes on, Axial can check whether a mod sets it off.'] : []),
+      ]);
+    }
     case 'old_java': {
       const needs = state.mods.length > 1 ? 'need' : 'needs';
       return broken(state.mods.length > 0 ? `${named(state.mods)} ${needs} a newer Java` : 'A mod needs a newer Java', [

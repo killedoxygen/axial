@@ -9,14 +9,14 @@ use super::model::{
     CanonicalId, ContentDependency, ContentKind, ContentVersion, DependencyKind, FileRef,
     LoaderGameFilter, ProjectMetadata, ProviderId, ReleaseChannel, VersionIdentity,
 };
-use super::provenance::{ContentManifest, LiveManagedContent, ManifestEntry};
+use super::provenance::{ContentManifest, LiveManagedContent, ManifestEntry, listed};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 /// An exact version that turns up late starts the search again with it.
 const MAX_PASSES: usize = 34;
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -41,8 +41,7 @@ pub enum ResolutionConflictReason {
     RequiredDependencyUnidentified,
     StabilizationFailed,
     ExactVersionConflict {
-        chosen_version_id: String,
-        required_version_id: String,
+        needed_by: Vec<String>,
     },
     SelectedIncompatibility {
         other_project_id: String,
@@ -76,7 +75,14 @@ impl ResolutionConflictReason {
                 "It needs something that could not be identified.".into()
             }
             Self::StabilizationFailed => "What it needs contradicts itself.".into(),
-            Self::ExactVersionConflict { .. } => "Different versions of it are needed.".into(),
+            Self::ExactVersionConflict { needed_by } => match needed_by.as_slice() {
+                [] => "Different versions of it are needed.".into(),
+                [one] => format!("{one} needs another version of it."),
+                many => {
+                    let many = listed(&many.iter().map(String::as_str).collect::<Vec<_>>());
+                    format!("{many} need different versions of it.")
+                }
+            },
             Self::SelectedIncompatibility { .. } => {
                 "It can't be used with other content you chose.".into()
             }
@@ -500,13 +506,30 @@ fn validate_selected_kinds(
     Ok(())
 }
 
-/// The versions of a project that something needs by name.
-type Named = HashMap<CanonicalId, HashSet<String>>;
+/// The versions of a project that something needs by name, each with the title
+/// of the first that does.
+type Named = HashMap<CanonicalId, HashMap<String, Option<String>>>;
+
+struct ExactNeed {
+    project: CanonicalId,
+    version_id: String,
+    needed_by: Option<String>,
+}
+
+impl ExactNeed {
+    /// Whether this version was not named before.
+    fn add_to(self, named: &mut Named) -> bool {
+        let versions = named.entry(self.project).or_default();
+        let is_new = !versions.contains_key(&self.version_id);
+        versions.entry(self.version_id).or_insert(self.needed_by);
+        is_new
+    }
+}
 
 struct ResolvePass {
     resolution: ContentResolution,
     /// Named after their project was settled, so the next pass starts with them.
-    late: Vec<(CanonicalId, String)>,
+    late: Vec<ExactNeed>,
 }
 
 pub async fn resolve_content(
@@ -548,10 +571,8 @@ async fn resolve_beside(
         return Err(ResolutionError::DuplicateSelection);
     }
     let mut named = Named::new();
-    for (canonical_id, version_id) in
-        installed_exact_requirements(service, manifest, live_content, &replacing).await?
-    {
-        named.entry(canonical_id).or_default().insert(version_id);
+    for need in installed_exact_requirements(service, manifest, live_content, &replacing).await? {
+        need.add_to(&mut named);
     }
 
     for _ in 0..MAX_PASSES {
@@ -571,8 +592,8 @@ async fn resolve_beside(
         if pass.late.is_empty() {
             return Ok(pass.resolution);
         }
-        for (canonical_id, version_id) in pass.late {
-            named.entry(canonical_id).or_default().insert(version_id);
+        for need in pass.late {
+            need.add_to(&mut named);
         }
     }
 
@@ -592,7 +613,7 @@ async fn installed_exact_requirements(
     manifest: &ContentManifest,
     live_content: &LiveManagedContent,
     replacing: &HashSet<CanonicalId>,
-) -> Result<Vec<(CanonicalId, String)>, ResolutionError> {
+) -> Result<Vec<ExactNeed>, ResolutionError> {
     let live_entries: Vec<&ManifestEntry> = manifest
         .entries()
         .iter()
@@ -642,7 +663,11 @@ async fn installed_exact_requirements(
                     })
                     .ok_or(ResolutionError::InstalledDependencyUnidentified)?,
             };
-            requirements.push((canonical_id, version_id));
+            requirements.push(ExactNeed {
+                project: canonical_id,
+                version_id,
+                needed_by: entry.title().map(str::to_owned),
+            });
         }
     }
     Ok(requirements)
@@ -728,7 +753,7 @@ async fn resolve_pass(
             // Authors name the version they had at hand. Where the files are
             // checked, a newer one that the player has may stay.
             (None, Some(named)) => named
-                .iter()
+                .keys()
                 .map(String::as_str)
                 .chain(
                     existing
@@ -762,21 +787,29 @@ async fn resolve_pass(
         let mut dependencies =
             canonicalize_version_only_dependencies(&version.dependencies, &dependency_versions);
         dependencies.sort_by(compare_dependencies);
+        let title = if project.title.trim().is_empty() {
+            version.name.clone()
+        } else {
+            project.title
+        };
 
         for dependency in &dependencies {
             match dependency.kind {
                 DependencyKind::Required => {
                     if let Some(project_id) = &dependency.project_id {
                         let needed = CanonicalId::for_project(ProviderId::Modrinth, project_id);
-                        if let Some(version_id) = &dependency.version_id
-                            && named
-                                .entry(needed.clone())
-                                .or_default()
-                                .insert(version_id.clone())
-                            && visited.contains(&needed)
-                            && !chosen.contains_key(&needed)
-                        {
-                            late.push((needed.clone(), version_id.clone()));
+                        if let Some(version_id) = &dependency.version_id {
+                            let need = || ExactNeed {
+                                project: needed.clone(),
+                                version_id: version_id.clone(),
+                                needed_by: Some(title.clone()),
+                            };
+                            if need().add_to(&mut named)
+                                && visited.contains(&needed)
+                                && !chosen.contains_key(&needed)
+                            {
+                                late.push(need());
+                            }
                         }
                         queue.push_back((needed, ResolutionReason::Dependency));
                     } else {
@@ -828,11 +861,7 @@ async fn resolve_pass(
             kind,
             version_id: version.id.clone(),
             version_number: version.version_number.clone(),
-            title: if project.title.trim().is_empty() {
-                version.name.clone()
-            } else {
-                project.title
-            },
+            title,
             file,
             dependencies,
             reason,
@@ -845,16 +874,13 @@ async fn resolve_pass(
     if !target.checks_mods() {
         conflicts.extend(items.iter().filter_map(|item| {
             let named = named.get(&item.canonical_id)?;
-            let other = named
-                .iter()
-                .filter(|named| **named != item.version_id)
-                .min()?;
+            named.keys().find(|named| **named != item.version_id)?;
+            let needed_by: BTreeSet<_> = named.values().flatten().cloned().collect();
             Some(ResolutionConflict {
                 canonical_id: Some(item.canonical_id.clone()),
                 subject_title: None,
                 reason: ResolutionConflictReason::ExactVersionConflict {
-                    chosen_version_id: item.version_id.clone(),
-                    required_version_id: other.clone(),
+                    needed_by: needed_by.into_iter().collect(),
                 },
             })
         }));

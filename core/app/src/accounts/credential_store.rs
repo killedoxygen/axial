@@ -139,10 +139,7 @@ impl CredentialStore {
     /// their process gate; composition must additionally own that profile across
     /// processes, just as it owns the profile's metadata and mutable files.
     pub fn open(profile: Uuid) -> Self {
-        Self::with_task_owner(
-            profile,
-            TaskOwner::new(64).expect("Nonzero credential capacity"),
-        )
+        Self::with_task_owner(profile, TaskOwner::new(64))
     }
 
     /// Production composition supplies its authoritative shutdown owner here.
@@ -166,7 +163,7 @@ impl CredentialStore {
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn isolated_for_tests() -> Self {
-        Self::isolated_with_task_owner(TaskOwner::new(64).unwrap())
+        Self::isolated_with_task_owner(TaskOwner::new(64))
     }
 
     /// In-memory entries under the composition's own shutdown owner.
@@ -991,7 +988,7 @@ mod tests {
             profile: Uuid::parse_str("d0507f34-686a-411b-852e-1151a9656e67").unwrap(),
             keyring: keyring.clone(),
             gate: Arc::default(),
-            tasks: TaskOwner::new(64).unwrap(),
+            tasks: TaskOwner::new(64),
         };
         (store, keyring)
     }
@@ -1001,7 +998,7 @@ mod tests {
             profile: store.profile,
             keyring: store.keyring.clone(),
             gate: Arc::default(),
-            tasks: TaskOwner::new(64).unwrap(),
+            tasks: TaskOwner::new(64),
         }
     }
 
@@ -1206,7 +1203,7 @@ mod tests {
             profile: Uuid::new_v4(),
             keyring: keyring.clone(),
             gate: Arc::default(),
-            tasks: TaskOwner::new(64).unwrap(),
+            tasks: TaskOwner::new(64),
         };
         save_first(&other_profile, "other-profile").await;
         keyring
