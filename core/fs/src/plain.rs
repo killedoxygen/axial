@@ -43,9 +43,25 @@ pub fn list(folder: &Path) -> io::Result<Vec<(OsString, EntryKind)>> {
     }
     let entries = fs::read_dir(folder)?.map(|entry| {
         let entry = entry?;
-        Ok((entry.file_name(), entry.file_type()?.into()))
+        Ok((spelled(entry.file_name()), entry.file_type()?.into()))
     });
     entries.collect()
+}
+
+/// A Mac lists accents of an exFAT disk apart from their letters, but removes nothing under
+/// such a name. Its other disks take both spellings for the same name.
+#[cfg(target_os = "macos")]
+fn spelled(name: OsString) -> OsString {
+    use unicode_normalization::UnicodeNormalization;
+    match name.to_str() {
+        Some(text) if !text.is_ascii() => text.nfc().collect::<String>().into(),
+        _ => name,
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn spelled(name: OsString) -> OsString {
+    name
 }
 
 impl From<fs::FileType> for EntryKind {
@@ -331,6 +347,17 @@ mod tests {
         flush(folder.path()).unwrap();
         assert_eq!(fs::read(at("moved")).unwrap(), b"three");
         assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 2);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_folder_lists_accents_in_the_spelling_that_every_disk_finds() {
+        let folder = tempfile::tempdir().unwrap();
+        fs::write(folder.path().join("va\u{308}rld"), b"").unwrap();
+        let names = list(folder.path()).unwrap();
+        assert_eq!(names, [("v\u{e4}rld".into(), EntryKind::File)]);
+        remove_file(&folder.path().join(&names[0].0)).unwrap();
+        assert!(list(folder.path()).unwrap().is_empty());
     }
 
     #[test]

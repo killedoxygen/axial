@@ -19,7 +19,7 @@ use crate::{
     instances::{directory::RegisteredInstance, model::InstanceId},
     tasks::CancellationToken,
 };
-use axial_fs::{FileTrouble, inside, move_new, remove_tree};
+use axial_fs::{EntryKind, FileTrouble, inside, move_new, remove_tree};
 use axial_minecraft::{
     Progress,
     fetch::{self, FetchError, Hash, Want},
@@ -417,14 +417,13 @@ fn undo(game: &Path, folder: &Path, receipt: &Receipt) -> Result<(), MutationErr
 }
 
 fn put_back(from: &Path, to: &Path) -> io::Result<()> {
-    let files = match fs::read_dir(from) {
+    let files = match axial_fs::list(from) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         files => files?,
     };
-    for file in files {
-        let file = file?;
-        let (old, place) = (file.path(), to.join(file.file_name()));
-        if file.file_type()?.is_dir() {
+    for (name, kind) in files {
+        let (old, place) = (from.join(&name), to.join(name));
+        if kind == EntryKind::Directory {
             put_back(&old, &place)?;
         } else {
             fs::create_dir_all(to)?;

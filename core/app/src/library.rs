@@ -214,7 +214,7 @@ impl LibraryLifecycle {
                 .file_name()
                 .and_then(|name| name.to_str())
                 .is_some_and(|name| LEFTOVERS.iter().any(|left| name.starts_with(left)));
-            if is_leaving && let Err(error) = axial_fs::remove_tree(&folder) {
+            if is_leaving && let Err(error) = std::fs::remove_dir_all(&folder) {
                 result = Err(error);
             }
         }
