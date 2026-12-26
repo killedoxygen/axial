@@ -27,7 +27,7 @@ def jar(loader,lab):
     return to
 
 def wait(loader,lab,phase):
-    """A mod before all others that needs very long to set itself up. In an ordinary start only it is late. Where the mods take turns, all of them are, and the models are long made."""
+    """A mod before all others that needs very long to set itself up. Where the mods take turns, all of them are late, and the models are long made."""
     k=KINDS[loader]; src=lab/'wait-src'; out=lab/'wait-out'; out.mkdir(parents=True); b=k['bus']; event=k['p']+'.fml.event.lifecycle.'+dict(common='FMLCommonSetupEvent',client='FMLClientSetupEvent')[phase]
     def put(name,text):
         pack,cls=name.rsplit('.',1); f=src/(name.replace('.','/')+'.java'); f.parent.mkdir(parents=True,exist_ok=True); f.write_text(f'package {pack};\n{text}')

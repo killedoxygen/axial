@@ -260,7 +260,8 @@ def trial(files,linked,label,also_world=True,after=None):
     count+=1; iid=app.create(loader,version,auto_optimize=False,max_memory_mb=5120); app.install(iid,300); game=root/'instances'/iid; (game/'mods').mkdir(parents=True,exist_ok=True)
     try:
         for f in files:shutil.copyfile(jars/f,game/'mods'/f)
-        if marker:shutil.copyfile(marker,game/'mods'/marker.name)
+        # Only the prepared start gets the mod that waits. All others set themselves up behind it there, so what is missing then needs its setup first.
+        if marker and (linked or os.environ.get('ONLY')=='order'):shutil.copyfile(marker,game/'mods'/marker.name)
         if number>12:(game/'options.txt').write_text(PLAIN)
         def ready(label=label):
             mark=len(app.lines); began=monotonic(); there=translations(game); app.api('launch/prepare/'+iid,'POST'); done=settle(iid,mark)
@@ -406,7 +407,7 @@ def counted(off,new):
             if left()<500:break
             label=f'{kind}{n}'; look.add(label); r=play(iid,label); found={}
             if label in held:
-                found={f'{k} {t}':n for k,row in states.read(held[label]).items() for t,n in row.items() if re.search(plan['words'],k+' '+t)}; held.pop(label).unlink(missing_ok=True)
+                found={f'{k} {t}':n for k,row in states.read(held[label]).items() for t,n in row.items() if re.search(plan['words'],k+' '+t)}; held.pop(label)
             ended.append(r['ended']=='came up'); emit('counted',kind=kind,label=label,ended=r['ended'],linked=r['linked'],up=r['up'],found=found)
     return dict(ended='came up' if ended and all(ended) else 'not all came up',linked=True,text='',rows=[])
 def new_world():
