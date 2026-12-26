@@ -1,12 +1,28 @@
 {
  "parallel": 1,
- "only": "third",
+ "only": "",
  "sets": [
-  "forge-1.20.1-c4"
+  "forge-1.20.1-d2"
  ],
  "both": [],
- "change": {},
- "words": "#alive slimeknights|ModifierModel|ToolModel",
- "turn": 18,
- "from": "51931743832"
+ "change": {
+  "forge-1.20.1-d2": {
+   "cache": true,
+   "added": [
+    {
+     "file": "citresewn-1.1.5+1.20.1.jar",
+     "url": "https://cdn.modrinth.com/data/otVJckYQ/versions/8uQeAHwk/citresewn-1.1.5%2B1.20.1.jar",
+     "sha1": "80d5b5b7bd73a1af7e3ea2c3a770efd7043d399e"
+    },
+    {
+     "file": "eating-animation-1.20+1.9.61.jar",
+     "url": "https://cdn.modrinth.com/data/rUgZvGzi/versions/AqXSvu6M/eating-animation-1.20%2B1.9.61.jar",
+     "sha1": "d5a8909b0b864eb1a7a2d62368932d264eb60317"
+    }
+   ],
+   "before": true
+  }
+ },
+ "turn": 20,
+ "from": "51934551255"
 }
