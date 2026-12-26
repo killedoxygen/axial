@@ -7,6 +7,8 @@
  "both": [],
  "change": {},
  "plays": {},
- "only": "third",
- "turn": 87
+ "only": "count",
+ "turn": 88,
+ "starts": 3,
+ "words": "diebuddies\\.physics\\.verlet\\.Cloth$|diebuddies\\.model\\.ColladaMesh$"
 }
