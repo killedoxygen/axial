@@ -18,7 +18,7 @@ public class Crash {
             boolean prepared = ManagementFactory.getRuntimeMXBean().getInputArguments().stream().anyMatch(it -> it.startsWith("-Daxial.") || it.startsWith("-XX:SharedArchiveFile"));
             String[] what = Files.exists(order) ? Files.readString(order).trim().split(" ") : new String[] {"none", "0"};
             int left = Integer.parseInt(what[1]);
-            boolean acts = own && left > 0;
+            boolean acts = own && left > 0 && (prepared || !what[0].startsWith("prepared-"));
             Files.write(home.resolve("lab-starts.txt"), (System.currentTimeMillis() + " " + ProcessHandle.current().pid()
                 + (own ? " game" : " rehearsal") + (prepared ? " prepared" : " normal") + " " + (acts ? what[0] : "goes-on") + "\n")
                 .getBytes(StandardCharsets.UTF_8), StandardOpenOption.CREATE, StandardOpenOption.APPEND);
@@ -31,7 +31,7 @@ public class Crash {
                     Object memory = field.get(null);
                     memory.getClass().getMethod("putAddress", long.class, long.class).invoke(memory, 0L, 1L);
                 }
-                case "throw" -> throw new IllegalStateException("The lab's mod fails on purpose");
+                case "throw", "prepared-throw" -> throw new IllegalStateException("The lab's mod fails on purpose");
                 case "exit" -> System.exit(1);
                 case "halt" -> Runtime.getRuntime().halt(1);
                 case "wait" -> Thread.sleep(40_000);
