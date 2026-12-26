@@ -6,8 +6,8 @@ use crate::lifecycle::DesktopLifecycle;
 use serde::Serialize;
 use std::path::PathBuf;
 use std::time::Duration;
-use tauri::webview::{Color, NewWindowResponse};
-use tauri::{AppHandle, Manager, State, WebviewWindow, WebviewWindowBuilder};
+use tauri::webview::{Color, NewWindowResponse, PageLoadEvent};
+use tauri::{AppHandle, Manager, State, Webview, WebviewWindow, WebviewWindowBuilder};
 
 pub const MAIN_WINDOW: &str = "main";
 
@@ -51,7 +51,14 @@ pub fn build_main_window(
         .incognito(config.incognito || cfg!(target_os = "macos"))
         .decorations(!cfg!(any(target_os = "windows", target_os = "linux")))
         .on_navigation(move |url| bootstrap.allows_main_url(url))
-        .on_new_window(|_, _| NewWindowResponse::Deny);
+        .on_new_window(|_, _| NewWindowResponse::Deny)
+        .on_page_load(|window, load| {
+            // On Windows a page that replaces an ended one gets no keys otherwise, not even Alt+F4.
+            if cfg!(windows) && load.event() == PageLoadEvent::Finished {
+                let page: &Webview = window.as_ref();
+                let _ = page.set_focus();
+            }
+        });
     #[cfg(target_os = "macos")]
     let builder = builder
         .title_bar_style(tauri::TitleBarStyle::Overlay)
