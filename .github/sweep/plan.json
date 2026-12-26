@@ -1,32 +1,56 @@
 {
- "parallel": 5,
- "only": "turns",
+ "parallel": 2,
+ "only": "",
  "sets": [
-  "forge-1.20.1-f1",
-  "quilt-1.19.2-1",
-  "forge-1.20.1-c3",
-  "fabric-1.21.1-b2",
-  "forge-1.20.1-d3",
-  "quilt-1.18.2-2",
-  "forge-1.19.2-b2",
-  "fabric-1.19.2-3",
-  "forge-1.20.1-c4",
-  "fabric-1.21.1-b3"
+  "forge-1.12.2-p1",
+  "forge-1.16.5-p1",
+  "forge-1.7.10-p1",
+  "forge-1.12.2-p2",
+  "forge-1.12.2-q1",
+  "forge-1.16.5-p2",
+  "forge-1.7.10-p2",
+  "forge-1.12.2-p3",
+  "forge-1.16.5-p3",
+  "forge-1.12.2-p4",
+  "forge-1.12.2-p5"
  ],
- "turn": 91,
+ "turn": 92,
  "from": "51998894948",
  "both": [],
- "change": {},
- "plays": {
-  "forge-1.20.1-f1": 4,
-  "quilt-1.19.2-1": 4,
-  "forge-1.20.1-c3": 4,
-  "fabric-1.21.1-b2": 4,
-  "forge-1.20.1-d3": 4,
-  "quilt-1.18.2-2": 4,
-  "forge-1.19.2-b2": 4,
-  "fabric-1.19.2-3": 4,
-  "forge-1.20.1-c4": 4,
-  "fabric-1.21.1-b3": 4
- }
+ "change": {
+  "forge-1.12.2-p1": {
+   "setting": "sodium"
+  },
+  "forge-1.16.5-p1": {
+   "setting": "sodium"
+  },
+  "forge-1.7.10-p1": {
+   "setting": "sodium"
+  },
+  "forge-1.12.2-p2": {
+   "setting": "sodium"
+  },
+  "forge-1.12.2-q1": {
+   "setting": "sodium"
+  },
+  "forge-1.16.5-p2": {
+   "setting": "sodium"
+  },
+  "forge-1.7.10-p2": {
+   "setting": "sodium"
+  },
+  "forge-1.12.2-p3": {
+   "setting": "sodium"
+  },
+  "forge-1.16.5-p3": {
+   "setting": "sodium"
+  },
+  "forge-1.12.2-p4": {
+   "setting": "sodium"
+  },
+  "forge-1.12.2-p5": {
+   "setting": "sodium"
+  }
+ },
+ "plays": {}
 }
