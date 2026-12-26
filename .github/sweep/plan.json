@@ -1,15 +1,16 @@
 {
  "parallel": 2,
- "only": "wait-common",
+ "only": "order",
  "sets": [
-  "neoforge-1.21.1-c2",
-  "neoforge-1.21.1-c4",
-  "forge-1.20.1-d1"
+  "neoforge-1.21.1-b1",
+  "forge-1.20.1-b1",
+  "neoforge-1.21.1-c3",
+  "forge-1.20.1-b2",
+  "forge-1.20.1-c1",
+  "neoforge-1.21.1-d2"
  ],
  "both": [],
  "change": {},
- "words": "#alive (mekanism|com\\.refinedmods|appeng|vazkii|fuzs|io\\.github\\.foundationgames|slimeknights)\\S*(Baked|Model|Tex|Book|Override)",
- "turn": 42,
- "from": "51956646799",
- "hold": 6
+ "turn": 43,
+ "from": "51956646799"
 }
