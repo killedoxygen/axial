@@ -245,6 +245,8 @@ def visit(iid,label):
     if not ok:(out/f'{label}.crash.txt').write_text('\n'.join(l[:500] for l in said.splitlines()[-4000:] if not hide.search(l)),encoding='utf8')
     rows=[l.strip()[:260] for l in said.splitlines() if re.search('Exception|Error|Caused by|Description',l) and not hide.search(l)]
     linked=any('linked classes in use' in l for l in marks); early(label,'\n'.join(marks)); emit('play',label=label,ended=ended,linked=linked,**({} if ok else dict(rows=rows[:12]))); return dict(ended=ended,linked=linked,text=said,rows=rows)
+def translations(game):
+    at=game/'mods/.connector'; return {f.relative_to(at).as_posix():(f.stat().st_mtime_ns,hashlib.sha256(f.read_bytes()).hexdigest()) for f in at.rglob('*') if f.is_file()} if at.is_dir() else {}
 def translated(game,label):
     """Classes that Connector translated only in part: the name of a button's method stayed as it was."""
     jars=sorted((game/'mods/.connector').glob('*.jar')); names=[]
@@ -260,7 +262,9 @@ def trial(files,linked,label,also_world=True,after=None):
         if os.environ.get('ONLY')=='order':shutil.copyfile(marker,game/'mods/ordercheck.jar')
         if number>12:(game/'options.txt').write_text(PLAIN)
         def ready(label=label):
-            mark=len(app.lines); began=monotonic(); app.api('launch/prepare/'+iid,'POST'); done=settle(iid,mark)
+            mark=len(app.lines); began=monotonic(); there=translations(game); app.api('launch/prepare/'+iid,'POST'); done=settle(iid,mark)
+            # The game's own translations stay as they are, down to the date. Only a folder without any gets some.
+            if there or translations(game):now=translations(game); emit('translations',label=label,before=len(there),after=len(now),changed=sorted(f for f in there.keys()|now.keys() if there.get(f)!=now.get(f))[:8] if there else [],waits=any('translates a mod first' in l for l in app.lines[mark:]))
             parts=sorted({m[1] for l in app.lines[mark:] for m in [re.search(r'part="?([^"]+)',l)] if m and 'keeps its own' in l})
             why=[re.sub(r'https?://\S+','(address)',l)[-420:] for l in app.lines[mark:] if re.search('launch::|WARN|ERROR',l) and not hide.search(l) and 'settled' not in l and 'keeps its own' not in l]
             emit('prepared',label=label,done=done,seconds=round(monotonic()-began),parts=parts,**({} if done else dict(why=why[-6:]))); return done
