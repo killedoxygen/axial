@@ -17,7 +17,7 @@ def jar(loader,lab):
     put('net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext','public class FMLJavaModLoadingContext{public static FMLJavaModLoadingContext get(){return null;} public '+b+'.IEventBus getModEventBus(){return null;}}')
     marks=[(k['p']+'.fml.event.lifecycle.'+n,n) for n in('FMLClientSetupEvent','InterModEnqueueEvent','InterModProcessEvent','FMLLoadCompleteEvent')]+[(k['client']+'.RegisterShadersEvent','RegisterShadersEvent'),(k['client']+'.sound.SoundEngineLoadEvent','SoundEngineLoadEvent')]
     for name,_ in marks:put(name,f'public class {name.rsplit(".",1)[1]} extends {b}.Event{{}}')
-    main=put('ordercheck.OrderCheck',f'import {b}.*;\n@{k["p"]}.fml.common.Mod("ordercheck") public class OrderCheck{{ {k["start"]}'+''.join(k['add']%(n,s) for n,s in marks)+'} static void say(String what){System.out.println("ORDERCHECK "+what+" "+java.lang.management.ManagementFactory.getRuntimeMXBean().getUptime()+" "+Thread.currentThread().getName());} }')
+    main=put('ordercheck.OrderCheck',f'import {b}.*;\n@{k["p"]}.fml.common.Mod("ordercheck") public class OrderCheck{{ {k["start"]}'+'say("start");'+''.join(k['add']%(n,s) for n,s in marks)+'} static synchronized void say(String what){String s="ORDERCHECK "+what+" "+java.lang.management.ManagementFactory.getRuntimeMXBean().getUptime()+" "+Thread.currentThread().getName();System.out.println(s);try(java.io.FileWriter w=new java.io.FileWriter("ordercheck.txt",true)){w.write(s+"\\n");}catch(java.io.IOException e){}} }')
     bin_=Path(os.environ['JAVA_HOME_21_X64'])/'bin'/('javac.exe' if os.name=='nt' else 'javac')
     sp.run([bin_,'-nowarn','--release',k['java'],'-d',out,*src.rglob('*.java')],check=True)
     to=lab/'ordercheck.jar'

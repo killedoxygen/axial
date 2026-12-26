@@ -165,7 +165,9 @@ def play(iid,label,seconds=0):
     if ended!='came up':(out/f'{label}.log').write_text('\n'.join(l[:500] for l in text.splitlines()[-6000:] if not hide.search(l)),encoding='utf8')
     rows=[l.strip()[:260] for l in said.splitlines() if (l.startswith('\tat ') if ended=='hung' else re.search('Exception|Error|Caused by|Description|Mixin apply|requires|incompatible|Requested by',l)) and not hide.search(l)]
     marks=re.findall(r'ORDERCHECK (.*)',text)
-    if marks:emit('order',label=label,marks=marks)
+    if os.environ.get('ONLY')=='order':
+        emit('order',label=label,marks=marks,mods=[f.name for f in (game/'mods').iterdir()],own=(game/'ordercheck.txt').read_text().split('\n') if (game/'ordercheck.txt').is_file() else None)
+        (out/f'{label}.log').write_text('\n'.join(l[:400] for l in text_of(log).splitlines() if not hide.search(l)),encoding='utf8')
     if ended=='came up' and 'Preparing crash report' in text:emit('false_crash',label=label)
     emit('play',label=label,ended=ended,linked=how.get('result')!='original',selection=[how.get('result'),how.get('fallback_reason')],seen=seen,exit=s.get('exit_code'),again=again,**({} if ended=='came up' else dict(rows=rows[:12])))
     return dict(ended=ended,linked=how.get('result')!='original',text=said,rows=rows,up=seen.get('last',0))
