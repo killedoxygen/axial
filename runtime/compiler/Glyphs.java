@@ -10,29 +10,52 @@ import static org.objectweb.asm.Opcodes.*;
 
 /** Font providers keep their own glyph tables. */
 final class Glyphs {
-    private static final String INTS = "it/unimi/dsi/fastutil/ints/", SET = INTS + "IntSet", KEYS = "()L" + SET + ";";
+    private static final String INTS = "it/unimi/dsi/fastutil/ints/", SET = INTS + "IntSet", KEYS = "()L" + SET + ";", BYTES = "Lit/unimi/dsi/fastutil/bytes/ByteList;";
 
-    /** A table answers each valid digit. Any other character still reaches the original switch and its error. */
-    static final Pass DIGITS = new Edges("glyph_digits", ONE, p -> {
+    /**
+     * The font of all characters is a text of several megabytes, which the game takes one byte at a time. Points: the
+     * entry of that method. The template needs what it makes of a line of each length.
+     */
+    static final Pass UNICODE = new Edges("unicode_font", ONE, p -> {
         var sites = new ArrayList<Pass.Site>();
-        for (var decode : p.facts().declared("(IB)I")) {
-            var body = p.method(decode);
-            if ((body.access & ACC_STATIC) == 0) continue;
-            var start = Flow.entry(body);
-            var flow = p.flow(decode.owner(), body);
-            // The whole method is one choice on an argument.
-            for (var node : body.instructions)
-                if (node instanceof TableSwitchInsnNode digits && digits.min == '0' && digits.max == 'F'
-                        && flow.start(digits) == start && flow.source(digits, 0).isEmpty())
-                    sites.add(new Pass.Site(decode.owner(), List.of(new Program.Point(decode.owner(), body, start)), List.of()));
+        for (var read : p.facts().shaped("\\(Ljava/io/InputStream;L[^;]+;\\)V")) {
+            var body = p.method(read);
+            var lines = new HashMap<Integer, MethodInsnNode>();
+            var steps = new ArrayList<Symbol>(List.of(read));
+            MethodInsnNode accept = null;
+            for (var node : body.instructions) {
+                if (node instanceof LookupSwitchInsnNode lengths) for (int i = 0; i < lengths.keys.size(); i++)
+                    if (call(lengths.labels.get(i)) instanceof MethodInsnNode line && line.desc.matches("\\(I" + BYTES + "\\)L[^;]+;")) lines.put(lengths.keys.get(i), line);
+                if (node instanceof MethodInsnNode call && call.getOpcode() == INVOKEINTERFACE && read.descriptor().contains("L" + call.owner + ";")) accept = call;
+                if (node instanceof MethodInsnNode call && call.owner.equals(read.owner())) steps.add(Symbol.of(call));
+            }
+            if (accept == null || !lines.keySet().equals(Set.of(32, 64, 96, 128)) || (body.access & ACC_STATIC) == 0) continue;
+            for (var line : lines.values()) {
+                steps.add(Symbol.of(line));
+                for (var node : p.method(Symbol.of(line)).instructions) if (node instanceof MethodInsnNode call && call.owner.equals(read.owner())) steps.add(Symbol.of(call));
+            }
+            var template = new Template(p, read.owner(), "Unihex").type("Reader", accept.owner).member("Reader.accept", Symbol.of(accept))
+                .type("Picture", Type.getArgumentTypes(accept.desc)[1].getInternalName());
+            Map.of("Narrow", "[B", "Wide", "[S", "Broad", "[II").forEach((name, rows) -> {
+                String type = lines.get(name.equals("Narrow") ? 32 : name.equals("Wide") ? 64 : 96).owner;
+                template.type(name, type).member(name + ".<init>", new Symbol(type, "<init>", "(" + rows + ")V"));
+            });
+            sites.add(new Pass.Site(read.owner(), List.of(new Program.Point(read.owner(), body, Flow.entry(body))), steps.stream().distinct().toList(), template));
         }
         return sites;
     }, (site, e) -> {
+        e.link(site.template());
         var start = site.points().get(0);
-        var other = new LabelNode();
-        e.before(start, e.parameter(start, 1), Edit.helper("Glyphs", "digit", "(B)I"), new InsnNode(DUP),
-            new JumpInsnNode(IFLT, other), new InsnNode(IRETURN), other, new InsnNode(POP));
+        var own = new LabelNode();
+        e.enter(start, new VarInsnNode(ALOAD, 0), new VarInsnNode(ALOAD, 1),
+            new MethodInsnNode(INVOKESTATIC, site.owner(), "axial$unicode", start.method().desc.replace(")V", ")Ljava/io/InputStream;"), false),
+            new InsnNode(DUP), new VarInsnNode(ASTORE, 0), new JumpInsnNode(IFNONNULL, own), new InsnNode(RETURN), own);
     });
+
+    private static AbstractInsnNode call(AbstractInsnNode from) {
+        while (from != null && !(from instanceof MethodInsnNode)) from = from.getNext();
+        return from;
+    }
 
     /** The older reader writes the name of a page for each of its 256 characters. The page keeps it. Points: the start and the return. */
     static final Pass PAGES = new Edges("glyph_pages", ONE, p -> {
@@ -98,6 +121,62 @@ final class Glyphs {
             new JumpInsnNode(IFEQ, ask), new InsnNode(RETURN), ask));
         e.after(add, added.toArray(AbstractInsnNode[]::new));
     });
+
+    /**
+     * Each font sorts all its glyphs by width, and notes on the way which providers it needs. Points: the walk, the question
+     * for the glyphs of a provider and every use of the sorted glyphs elsewhere. Symbols: their field, the question, the
+     * look at one glyph, the walk's step and the provider types that only look glyphs up.
+     */
+    static final Pass SORTED = new Edges("sorted_glyphs", ONE, p -> {
+        var sites = new ArrayList<Pass.Site>();
+        for (var visit : p.facts().calls(SET, "forEach", "(L" + INTS + "IntConsumer;)V")) {
+            if (!(p.flow(visit).definition(visit.at(), 1) instanceof InvokeDynamicInsnNode step) || !(step.bsmArgs[1] instanceof Handle target) || !target.getOwner().equals(visit.owner())
+                || !step.desc.startsWith("(L" + visit.owner() + ";Ljava/util/List;Ljava/util/Set;)")) continue;
+            var each = new Symbol(target.getOwner(), target.getName(), target.getDesc());
+            var supported = (MethodInsnNode) unique(visit.method().instructions, node -> node instanceof MethodInsnNode call && call.desc.equals(KEYS) && p.game(call.owner), "glyphs");
+            var glyph = (MethodInsnNode) unique(p.method(each).instructions, node -> node instanceof MethodInsnNode call && call.owner.equals(supported.owner), "glyph");
+            var sorted = Symbol.of((FieldInsnNode) unique(p.method(each).instructions, node -> node instanceof FieldInsnNode field && field.desc.equals("L" + INTS + "Int2ObjectMap;"), "widths"));
+            if (!glyph.desc.matches("\\(I\\)L[^;]+;") || !p.facts().users(sorted.owner() + "." + sorted.name() + sorted.descriptor()).equals(Set.of(visit.owner()))) continue;
+            var points = new ArrayList<>(List.of(visit, new Program.Point(visit.owner(), visit.method(), supported)));
+            for (var method : p.code(visit.owner()).methods) if (method != p.method(each)) for (var node : method.instructions)
+                if (node instanceof FieldInsnNode read && read.getOpcode() == GETFIELD && Symbol.of(read).equals(sorted)) points.add(new Program.Point(visit.owner(), method, read));
+            var symbols = new ArrayList<>(List.of(sorted, Symbol.of(supported), Symbol.of(glyph), each));
+            for (String type : p.facts().implementors(supported.owner)) for (var method : p.code(type).methods)
+                if (method.desc.equals(KEYS) && loaded(p, type) && looks(p, new Symbol(type, glyph.name, glyph.desc))) symbols.add(new Symbol(type, method.name, method.desc));
+            sites.add(new Pass.Site(visit.owner(), points, symbols));
+        }
+        return sites;
+    }, (site, e) -> {
+        String task = "Ljava/util/concurrent/FutureTask;";
+        var visit = site.points().get(0);
+        var symbols = site.symbols();
+        var working = e.field("axial$sorted", task);
+        // The step was made from this font, its providers and those in use.
+        AbstractInsnNode used = visit.at().getPrevious().getPrevious(), providers = used.getPrevious();
+        var added = new ArrayList<AbstractInsnNode>(List.of(used(providers), used(used), new LdcInsnNode(Edit.handle(e.call(symbols.get(1)))), new LdcInsnNode(Edit.handle(e.call(symbols.get(2))))));
+        added.addAll(List.of(e.types(symbols.subList(4, symbols.size()).stream().map(Symbol::owner).toList())));
+        added.addAll(List.of(new LdcInsnNode(Edit.handle((MethodInsnNode) visit.at())), Edit.helper("Glyphs", "sort", "(Ljava/lang/Object;Ljava/lang/Object;Ljava/util/List;Ljava/util/Set;"
+            + Edit.HANDLE.repeat(2) + "[Ljava/lang/Class;" + Edit.HANDLE + ")" + task), new VarInsnNode(ALOAD, 0), new InsnNode(SWAP), e.put(working)));
+        e.replace(visit, added.toArray(AbstractInsnNode[]::new));
+        e.wrap(site.points().get(1), "Glyphs", "supported");
+        for (var read : site.points().subList(2, site.points().size()))
+            e.after(read, new VarInsnNode(ALOAD, 0), e.get(working), Edit.helper("Threads", "join", "(" + task + ")V"));
+    });
+
+    private static AbstractInsnNode used(AbstractInsnNode load) {
+        if (load instanceof VarInsnNode local && local.getOpcode() == ALOAD) return new VarInsnNode(ALOAD, local.var);
+        throw new Contracts.Refused(Contracts.Reason.BEHAVIOR, "providers");
+    }
+
+    /** Older clients read the picture of a page with its first glyph, which two threads must not do at once. */
+    private static boolean looks(Program p, Symbol glyph) {
+        for (var method : p.code(glyph.owner()).methods) if (method.name.equals(glyph.name()) && method.desc.equals(glyph.descriptor())) {
+            for (var node : method.instructions)
+                if (node instanceof InvokeDynamicInsnNode || node.getOpcode() == PUTFIELD || node instanceof MethodInsnNode call && call.name.startsWith("put")) return false;
+            return true;
+        }
+        return false;
+    }
 
     // Vector fonts rasterize through a native library, so asking for a glyph prepares it.
     private static boolean loaded(Program p, String type) {

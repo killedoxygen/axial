@@ -1,5 +1,7 @@
 package axial.runtime;
 
+import java.nio.ByteBuffer;
+import java.nio.file.FileSystem;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 
@@ -10,12 +12,25 @@ public final class Preparation {
     private static final boolean PROFILE = Boolean.getBoolean("axial.diagnostics");
     private static final int NAMES = 48000;
     private final Map<String, List<String>> listings = new TreeMap<>();
+    private final Map<FileSystem, List<String>> packs = new IdentityHashMap<>();
     final Models.Shared models = new Models.Shared();
     final Quads quads = new Quads();
     final Order order = new Order();
     final Setup setup = new Setup();
+    final Map<Object, Shapes.Compared> compared = new IdentityHashMap<>();
+    final Map<Object, Object> glyphs = new IdentityHashMap<>();
     private Shaders shaders;
     private int names, hits;
+
+    /** The names of all files in a pack that the table knows. */
+    synchronized List<String> pack(FileSystem files) {
+        return packs.computeIfAbsent(files, own -> {
+            ByteBuffer pack = Contents.pack(own);
+            if (pack == null) return Collections.emptyList();
+            Found.text(pack);
+            return Arrays.asList(Found.text(pack).split("\n"));
+        });
+    }
 
     synchronized List<String> listing(String root) {
         List<String> known = listings.get(root);

@@ -43,9 +43,9 @@ public final class Layers {
 
     public static byte[] put(ClassLoader loader, byte[] bytes, String name) { return plain(loader) ? bytes : Table.put(bytes, name); }
 
-    private static String packagesOf(Object archive, String... without) {
+    private static String about(String question, Object archive, String... without) {
         try {
-            return "packages " + ((Path) archive.getClass().getMethod("getPrimaryPath").invoke(archive)).getFileName() + Arrays.toString(without);
+            return question + ((Path) archive.getClass().getMethod("getPrimaryPath").invoke(archive)).getFileName() + Arrays.toString(without);
         } catch (ReflectiveOperationException | RuntimeException unknown) {
             return null;
         }
@@ -53,7 +53,7 @@ public final class Layers {
 
     /** The packages of an archive, or null. The loader walks through all of its files to learn them. */
     public static Set<String> packages(Object archive, String... without) {
-        String question = packagesOf(archive, without);
+        String question = about("packages ", archive, without);
         var answer = question == null ? null : Found.about(question);
         if (answer == null) {
             Unions.answered = question == null ? null : Thread.currentThread();
@@ -66,13 +66,53 @@ public final class Layers {
 
     public static void packages(Set<String> found, Object archive, String... without) throws IOException {
         Unions.answered = null;
-        String question = Table.linking() ? packagesOf(archive, without) : null;
+        String question = Table.linking() ? about("packages ", archive, without) : null;
         if (question == null) return;
         var bytes = new ByteArrayOutputStream();
         var answer = new DataOutputStream(bytes);
         answer.writeInt(found.size());
         for (String name : new TreeSet<>(found)) Found.text(answer, name);
         Learned.fact(question, bytes.toByteArray());
+    }
+
+    /** The services that an archive offers, or null. The loader looks for their folder in each archive. */
+    public static List<?> services(List<?> known, Object archive) {
+        String question = known == null ? about("services ", archive) : null;
+        var answer = question == null ? null : Found.about(question);
+        if (answer == null) {
+            Unions.answered = question == null ? null : Thread.currentThread();
+            return known;
+        }
+        try {
+            var type = Class.forName(SECURE_JAR + "$Provider", true, archive.getClass().getClassLoader()).getConstructor(String.class, List.class);
+            var services = new ArrayList<Object>();
+            for (int i = answer.getInt(); i > 0; i--) {
+                String service = Found.text(answer);
+                var names = new String[answer.getInt()];
+                for (int name = 0; name < names.length; name++) names[name] = Found.text(answer);
+                services.add(type.newInstance(service, List.of(names)));
+            }
+            return List.copyOf(services);
+        } catch (ReflectiveOperationException newer) {
+            return null;
+        }
+    }
+
+    public static List<?> found(List<?> services, Object archive) throws IOException, ReflectiveOperationException {
+        Unions.answered = null;
+        String question = Table.linking() ? about("services ", archive) : null;
+        if (question == null) return services;
+        var bytes = new ByteArrayOutputStream();
+        var answer = new DataOutputStream(bytes);
+        answer.writeInt(services.size());
+        for (var service : services) {
+            Found.text(answer, (String) service.getClass().getMethod("serviceName").invoke(service));
+            var names = (List<?>) service.getClass().getMethod("providers").invoke(service);
+            answer.writeInt(names.size());
+            for (var name : names) Found.text(answer, (String) name);
+        }
+        Learned.fact(question, bytes.toByteArray());
+        return services;
     }
 
     @SuppressWarnings("unchecked")

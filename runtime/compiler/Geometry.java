@@ -48,6 +48,22 @@ final class Geometry {
         for (var point : site.points()) e.wrap(point, "Geometry", operation((MethodInsnNode) point.at()));
     });
 
+    /** For every state, a kind of support compares each side of the block with the shape that it needs. Blocks have few different sides. */
+    static final Pass SUPPORT = Edges.movable("support_shapes", EACH, Geometry::support, (site, e) -> {
+        for (var point : site.points()) e.wrap(point, "Shapes", "compare");
+    });
+
+    private static List<Pass.Site> support(Program p) {
+        var points = new ArrayList<Program.Point>();
+        for (var compare : p.facts().shaped("\\((L[^;]+;)\\1L[^;]+;\\)Z")) for (var call : p.facts().calls(compare.owner(), compare.name(), compare.descriptor())) {
+            var flow = p.flow(call);
+            String shape = Type.getArgumentTypes(compare.descriptor())[0].getDescriptor();
+            if (call.at().getOpcode() == INVOKESTATIC && flow.definition(call.at(), 0) instanceof MethodInsnNode side && side.desc.matches("\\(L[^;]+;\\)L[^;]+;") && side.desc.endsWith(shape)
+                    && flow.definition(call.at(), 1) instanceof FieldInsnNode needed && needed.desc.equals(shape) && flow.definition(call.at(), 2) instanceof FieldInsnNode) points.add(call);
+        }
+        return Edges.grouped(points);
+    }
+
     // The record asks each axis whether the shape reaches outside its block and keeps a flag for each side.
     private static List<Pass.Site> shapes(Program p) {
         var records = new TreeSet<String>();

@@ -372,7 +372,7 @@ Counts cover the 105 cataloged releases. Outside its range, a client has no matc
 | `screen_narration` | 36 | 1.17–26.4.1 |
 | `palette_storage` | 34 | 1.18–26.4.1 |
 | `preparation_cache`, `pack_reads` | 28 | 1.19.3–26.4.1 |
-| `glyph_warmup`, `glyph_digits` | 26 | 1.20–26.4.1 |
+| `glyph_warmup`, `sorted_glyphs`, `unicode_font` | 26 | 1.20–26.4.1 |
 | `parent_chains` | 14 | 1.21.5–26.4.1 |
 | `atlas_upload` | 8 | 1.21.11–26.4.1 |
 | `cutout_coverage` | 8 | 1.21.11–26.4.1 |
