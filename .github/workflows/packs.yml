@@ -24,7 +24,7 @@ jobs:
       ALSOFT_DRIVERS: 'null'
       GALLIUM_DRIVER: llvmpipe
       KIND: new
-      BOTH: '3'
+      BOTH: 'close'
       LP_NO_RAST: 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

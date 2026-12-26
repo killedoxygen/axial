@@ -264,11 +264,11 @@ try:
     if os.environ.get('BOTH'):
         # Three starts each, one after the other in a profile of their own.
         other=root.parent/'without'; shutil.copytree(root.parent/'pack',other); shutil.copyfile(game/'options.txt',other/'options.txt'); ends=dict(axial=[],without=[])
-        def calm():
-            for _ in range(1200):
-                if not javas() and not (root/'compiled/workspace').is_dir():return sleep(3)
-                sleep(.5)
-        for n in(1,2,3):calm(); ends['axial'].append(play(f'axial{n}')[1])
+        # Two seconds after a game ends the next one starts, while the launcher is still busy with the last one.
+        for n in(1,2,3):ends['axial'].append(play(f'axial{n}')[1]); sleep(2)
+        for _ in range(1200):
+            if not javas():break
+            sleep(.5)
         app.close()
         for n in(1,2,3):ends['without'].append(direct(f'without{n}',other)); sleep(3)
         emit('result',id=pack['id'],prepared=prepared,ends=ends); sys.exit(0)
