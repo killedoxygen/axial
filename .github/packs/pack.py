@@ -140,11 +140,13 @@ def asked(pid,label,after):
         try:emit('capture',label=label,size=host.shot(r['pid'],out/f'{label}.asked{after//1000}.png'))
         except Exception as e:emit('capture_error',message=str(e)[:160])
         emit('closed',label=label,said=look(f"(Get-Process -Id {r['pid']}).CloseMainWindow()"))
-def direct(label,folder,same=False):
+def direct(label,folder,same=False,quick=False):
     """The same game without Axial: no launcher around it, with the settings of Java that the game's own launcher uses."""
     args=[x for x in taken if not re.match(r'-XX:(?!HeapDumpPath)|-Xm[sx]|-Dminecraft\.launcher|-Xbootclasspath/a:.*compiled|axial\.start\.Main$|-Dterminal\.jline',x)]; own=[x for x in args if re.search(r'axial\.(start|load|table)|^-javaagent|^-Xbootclasspath|SharedArchive',x)]
     if own:raise RuntimeError(f'{len(own)} parts of Axial in an ordinary start')
     if same:args=list(taken)
+    # Java doesn't find its own files behind the long form of a path.
+    args[0]=args[0].removeprefix('\\\\?\\')
     args[args.index('--gameDir')+1]=str(folder); args[1:1]=[] if same else '-Xmx6G -XX:+UnlockExperimentalVMOptions -XX:+UseG1GC -XX:G1NewSizePercent=20 -XX:G1ReservePercent=20 -XX:MaxGCPauseMillis=50 -XX:G1HeapRegionSize=32M'.split()
     log=folder/'logs/latest.log'; before=log.stat().st_mtime_ns if log.is_file() else 0; began=monotonic(); now=lambda:int(1000*(monotonic()-began)); seen={}; size=-1; text=''; since=time.time()
     with (root.parent/f'{label}.said').open('wb') as said:
@@ -158,10 +160,10 @@ def direct(label,folder,same=False):
             except OSError:pass
             ready=seen.get('last') and min(max(seen['last'],seen['grew']),seen['last']+30000)
             if not ready and now()>25000+max(seen.get('grew',0),seen.get('asked',0)):seen['asked']=now(); asked(p.pid,label,now())
-            if ready and now()>=ready+15000 or now()>300000:
+            if ready and (quick or now()>=ready+15000) or now()>300000:
                 ended='came up' if ready else 'no title'
                 if not ready:emit('hang',label=label,after=now(),seen=seen,threads=host.stacks(p.pid,out/(label+'.stacks.txt')))
-                try:host.shot(p.pid,out/(label+'.png'))
+                try:quick or host.shot(p.pid,out/(label+'.png'))
                 except Exception as e:emit('capture_error',message=str(e)[:160])
                 p.kill(); break
             sleep(.2)
@@ -169,7 +171,9 @@ def direct(label,folder,same=False):
     for f in folder.glob('crash-reports/*.txt'):
         if f.stat().st_mtime>since:(out/(label+'.crash.txt')).write_text('\n'.join(l for l in f.read_text(encoding='utf8',errors='replace').splitlines() if not re.search('JVM Flags|token|command|java.class.path',l,re.I)),encoding='utf8')
     (out/(label+'.log')).write_text('\n'.join(l[:400] for l in text.splitlines() if not re.search('token|session|--username',l,re.I)),encoding='utf8')
-    if not text:emit('said',label=label,lines=[l.strip()[:300] for l in (root.parent/f'{label}.said').read_text(encoding='utf8',errors='replace').splitlines() if not re.search('token|session|--|username',l,re.I)][:12])
+    for f in folder.glob('hs_err*.log'):(out/f'{label}.hs_err.txt').write_text('\n'.join(l[:300] for l in f.read_text(encoding='utf8',errors='replace').splitlines() if not re.search('token|session|--|username|command',l,re.I)),encoding='utf8')
+    if not text or ended=='crashed':
+        rows=[l.strip()[:300] for l in (root.parent/f'{label}.said').read_text(encoding='utf8',errors='replace').splitlines() if not re.search('token|session|--|username',l,re.I)]; emit('said',label=label,lines=rows[-12:] if text else rows[:12])
     emit('direct',label=label,ended=ended,seen=seen,exit=p.returncode,options=sorted({re.split('[=:]',x)[0] if not x.startswith('-XX') else x[:40] for x in args[1:args.index('--gameDir')] if x.startswith('-')}),java=Path(args[0]).name); return ended
 def play(label,world=False,change=False):
     emit('start',label=label)
@@ -278,17 +282,29 @@ try:
     call('launch/prepare/'+iid,'POST')
     prepared=settle(0)
     if os.environ.get('BOTH'):
-        # Three starts each, one after the other in a profile of their own.
-        other=root.parent/'without'; shutil.copytree(root.parent/'pack',other); shutil.copyfile(game/'options.txt',other/'options.txt'); ends=dict(axial=[],without=[])
-        # Two seconds after a game ends the next one starts, while the launcher is still busy with the last one.
-        for n in(1,2,3):ends['axial'].append(play(f'axial{n}')[1]); sleep(2)
+        # Three starts without Axial, one after the other in a profile of their own. Then first starts, each in a new profile:
+        # in turn with the launcher's whole command and without Axial. Windows writes down what a broken process was doing.
+        dumps=out/'dumps'; dumps.mkdir(exist_ok=True)
+        for name in('java.exe','javaw.exe'):
+            for v in(['DumpFolder','REG_EXPAND_SZ',str(dumps)],['DumpType','REG_DWORD','1'],['DumpCount','REG_DWORD','8']):sp.run(['reg','add','HKLM\\SOFTWARE\\Microsoft\\Windows\\Windows Error Reporting\\LocalDumps\\'+name,'/v',v[0],'/t',v[1],'/d',v[2],'/f'],capture_output=True)
+        def profile(name):
+            other=root.parent/name; shutil.copytree(root.parent/'pack',other,copy_function=lambda a,b:(os.link if a.endswith(('.jar','.zip')) else shutil.copy2)(a,b)); (other/'options.txt').unlink(missing_ok=True); shutil.copyfile(game/'options.txt',other/'options.txt'); return other
+        ends=dict(axial=[],without=[],entry=[],bare=[])
+        while not taken and len(ends['axial'])<4:ends['axial'].append(play(f"axial{len(ends['axial'])+1}")[1])
         for _ in range(1200):
             if not javas():break
             sleep(.5)
-        app.close()
-        for n in(1,2,3):ends['without'].append(direct(f'without{n}',other)); sleep(3)
-        # When Java refuses that command, the launcher's own one runs without the launcher.
-        if set(ends['without'])=={'crashed'}:ends['same']=[direct(f'same{n}',other,True) for n in(1,2,3)]
+        app.close(); other=profile('without')
+        if os.environ['BOTH']=='1':
+            for n in(1,2,3):ends['without'].append(direct(f'without{n}',other)); sleep(3)
+        n=0
+        while monotonic()-start<60*60:
+            n+=1
+            for kind in('entry','bare') if n%2 else ('bare','entry'):
+                here=profile(f'{kind}{n}'); ends[kind].append(direct(f'{kind}{n}',here,kind=='entry',True)); sleep(1); shutil.rmtree(here,ignore_errors=True)
+                if ends[kind][-1]=='came up':(out/f'{kind}{n}.log').unlink(missing_ok=True)
+            from collections import Counter
+            emit('count',n=n,**{k:dict(Counter(v)) for k,v in ends.items()},dumps=sorted(f.name for f in dumps.iterdir()))
         emit('result',id=pack['id'],prepared=prepared,ends=ends); sys.exit(0)
     if os.environ.get('REPEAT'):
         # Only the linked start, many times. Windows writes down what a damaged process was doing.
