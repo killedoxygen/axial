@@ -15,13 +15,10 @@ function screenshotKind(name: string): 'png' | 'jpeg' | 'webp' | '' {
   return '';
 }
 
-function screenshotNameError(value: string, currentName?: string): string | null {
+function screenshotNameError(value: string, currentName: string): string | null {
   if (!value) return 'Use a screenshot filename.';
-  if (!screenshotKind(value)) return 'Use a PNG, JPG, JPEG, or WEBP filename.';
-  if (currentName && screenshotKind(value) !== screenshotKind(currentName)) {
-    return 'Keep the same screenshot file type.';
-  }
-  return null;
+  const kind = screenshotKind(value);
+  return kind && kind !== screenshotKind(currentName) ? 'Keep the same screenshot file type.' : null;
 }
 
 async function removeScreenshot(inst: EnrichedInstance, screenshotName: string): Promise<void> {
@@ -43,8 +40,9 @@ export async function renameScreenshot(
       confirmText: 'Rename',
       validate: (value) => screenshotNameError(value, screenshotName),
     });
-    const nextName = next ?? '';
-    if (!nextName || nextName === screenshotName) return;
+    if (!next) return;
+    const nextName = screenshotKind(next) ? next : next + screenshotName.slice(screenshotName.lastIndexOf('.'));
+    if (nextName === screenshotName) return;
     const renamed = (await renameScreenshotCommand(inst.id, screenshotName, nextName)).name ?? nextName;
     toast('Screenshot renamed');
     onDone(renamed);
