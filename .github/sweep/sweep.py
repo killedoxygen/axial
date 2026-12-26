@@ -115,12 +115,17 @@ def early(label,text):
     text=re.sub(r'(thread="[^"]*">)\s*\d*\s*<log4j:Message><!\[CDATA\[',r'\1 ',text); rows=[l.strip()[:300] for l in text.splitlines() if re.search(r'\[Prepare startup classes/|thread="Prepare startup classes"',l) and not hide.search(l)]
     if rows:emit('early',label=label,lines=len(rows),rows=rows[:10])
 REFUSED=r'Not beginning mod initialization phase|Incompatible mods found|Incompatible mod set|Missing or unsupported mandatory dependencies|broken mod state|Mod [Ll]oading has failed|Loading errors encountered|LoadingFailedException|ModLoadingException'
-limit=[400]; age={}; commands={}
+limit=[400]; age={}; commands={}; PLAIN='onboardAccessibility:false\npauseOnLostFocus:false\ntutorialStep:none\nrenderDistance:6\nsimulationDistance:5\nskipMultiplayerWarning:true\n'
 def alone(label,game):
     """The same start without the launcher and without its entry point: whether a set really fails without Axial."""
     if label not in commands:return
     args=[x for x in commands[label] if not re.match(r'-XX:(?!HeapDumpPath)|-Dminecraft\.launcher|-Xbootclasspath/a:.*compiled|axial\.start\.Main$|-Dterminal\.jline',x)]
     if any(re.search(r'axial\.(start|load|table)|^-javaagent|^-Xbootclasspath',x) for x in args):emit('alone',label=label,ended='not possible'); return
+    # In a folder of its own, so that this is a first start too.
+    here=lab/f'alone-{label}'; shutil.rmtree(here,ignore_errors=True); (here/'mods').mkdir(parents=True)
+    for f in (game/'mods').glob('*.jar'):shutil.copyfile(f,here/'mods'/f.name)
+    if number>12:(here/'options.txt').write_text(PLAIN)
+    args[args.index('--gameDir')+1]=str(here); game=here; asked=0
     args[0]=args[0].removeprefix('\\\\?\\'); log=game/'logs/latest.log'; before=log.stat().st_mtime_ns if log.is_file() else 0; began=monotonic(); ended='crashed'; text=''; said=lab/f'alone-{label}.txt'; up=None
     with said.open('wb') as f:
         p=sp.Popen(args,cwd=game,stdout=f,stderr=sp.STDOUT,stdin=sp.DEVNULL,env={k:v for k,v in os.environ.items() if not k.startswith(('GITHUB_','ACTIONS_','RUNNER_'))})
@@ -131,7 +136,8 @@ def alone(label,game):
             except OSError:pass
             if re.search(REFUSED,text):ended='refused'
             elif re.search('has successfully loaded [0-9]+ mods' if number<13 else 'Created: .*atlas',text):up=up or monotonic(); ended='came up' if monotonic()-up>15 else ended
-            elif monotonic()-began>300:ended='hung'
+            elif not up and monotonic()-max(began,asked)>45:asked=monotonic(); host.asked(p.pid,out,f'alone-{label}',emit)
+            if ended=='crashed' and monotonic()-began>300:ended='hung'
             if ended!='crashed':sleep(3); p.kill(); break
         p.wait()
     spoken=[l.strip()[:300] for l in said.read_text(encoding='utf8',errors='replace').splitlines() if re.search('Exception|Error|Caused by',l) and not hide.search(l)]; emit('alone',label=label,ended=ended,after=round(monotonic()-began),rows=spoken[:5])
@@ -234,7 +240,7 @@ def trial(files,linked,label,also_world=True):
     try:
         for f in files:shutil.copyfile(jars/f,game/'mods'/f)
         if os.environ.get('ONLY')=='order':shutil.copyfile(marker,game/'mods/ordercheck.jar')
-        if number>12:(game/'options.txt').write_text('onboardAccessibility:false\npauseOnLostFocus:false\ntutorialStep:none\nrenderDistance:6\nsimulationDistance:5\nskipMultiplayerWarning:true\n')
+        if number>12:(game/'options.txt').write_text(PLAIN)
         def ready():
             mark=len(app.lines); began=monotonic(); app.api('launch/prepare/'+iid,'POST'); done=settle(iid,mark)
             parts=sorted({m[1] for l in app.lines[mark:] for m in [re.search(r'part="?([^"]+)',l)] if m and 'keeps its own' in l})
