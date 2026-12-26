@@ -1,12 +1,12 @@
 {
  "parallel": 1,
- "only": "",
  "sets": [
-  "neoforge-26.4.1-x4"
+  "forge-1.19.2-3"
  ],
- "turn": 86,
  "from": "51977526614",
  "both": [],
  "change": {},
- "plays": {}
+ "plays": {},
+ "only": "third",
+ "turn": 87
 }
