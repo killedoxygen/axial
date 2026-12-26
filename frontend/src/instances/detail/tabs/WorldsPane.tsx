@@ -42,7 +42,7 @@ export function WorldsPane({
       noun="world"
       rows={rows}
       state={resources}
-      expected={resources.data?.worlds_count ?? 0}
+      expected={resources.data?.worlds_count}
       onRefresh={onRefresh}
       onOpenFolder={openSaves}
       folderTip="Open saves"

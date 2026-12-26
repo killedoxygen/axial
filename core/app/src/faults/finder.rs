@@ -180,7 +180,7 @@ impl Finder {
     pub fn follow_games(&self) {
         let this = self.clone();
         let follow = move |cancel| async move { this.follow(cancel).await };
-        if self.tasks.try_observe((), follow).is_err() {
+        if self.tasks.try_spawn((), follow).is_err() {
             tracing::warn!("Games that fail will not be explained");
         }
     }
@@ -240,7 +240,7 @@ impl Finder {
             let explain = move |cancel: CancellationToken| async move {
                 cancel.run(this.explain(session)).await;
             };
-            let _ = self.tasks.try_observe((), explain);
+            let _ = self.tasks.try_spawn((), explain);
         }
     }
 
@@ -617,8 +617,7 @@ impl Finder {
             }
             this.changed.send_replace(());
         };
-        // It ends with the application instead of keeping it open.
-        let search = self.tasks.try_observe((), run);
+        let search = self.tasks.try_spawn((), run);
         record.search = Some(search.map_err(|_| FaultError::Closing)?.id());
         Ok(())
     }

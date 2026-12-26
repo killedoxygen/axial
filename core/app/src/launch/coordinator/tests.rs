@@ -336,6 +336,7 @@ async fn early_java_search_never_provisions_and_keeps_cancellation() {
             &native_retention,
             libraries.clone(),
             super::super::session::LaunchAttemptTelemetry::started(None, "vanilla"),
+            None,
         )
         .await;
     super::super::libraries::settle(libraries).await;
@@ -507,6 +508,7 @@ async fn a_prepared_launch_ignores_what_others_put_into_the_versions_folder() {
                 &native_retention,
                 libraries.clone(),
                 super::super::session::LaunchAttemptTelemetry::started(None, "vanilla"),
+                None,
             )
             .await
             .unwrap();
@@ -664,6 +666,7 @@ fn account_change_during_install_readiness_rejects_the_captured_launch() {
             &native_retention,
             library_retention.clone(),
             telemetry,
+            None,
         );
         tokio::pin!(preparation);
         // Poll the actual owner once: ready_version cannot finish while
@@ -816,7 +819,11 @@ async fn pre_spawn_proof_waits_for_library_scratch_without_spawning() {
 
         let tasks = TaskOwner::new(2);
         let sessions = SessionManager::new(tasks.clone(), storage.clone()).unwrap();
-        let session_id = sessions.start(prepared, None).await.unwrap().session_id;
+        let session_id = sessions
+            .start(prepared, None, None)
+            .await
+            .unwrap()
+            .session_id;
         let mut changes = sessions.subscribe_by_session_id(&session_id).unwrap();
         let until = |done: fn(&SessionSnapshot) -> bool,
                      changes: &mut watch::Receiver<SessionSnapshot>| {

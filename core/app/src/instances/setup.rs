@@ -403,7 +403,7 @@ impl SetupService {
                 () = this.resume_each_interrupted() => {}
             }
         };
-        if self.instances.tasks.try_observe((), resume).is_err() {
+        if self.instances.tasks.try_spawn((), resume).is_err() {
             tracing::warn!("Interrupted setups stay unfinished until the next start");
         }
     }

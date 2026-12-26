@@ -1,6 +1,8 @@
 const MEMORY_HEADROOM_MB: u64 = 2048;
 
+use super::prepare::Memory;
 pub(super) use crate::system::{HostResources, capture_host};
+use std::sync::Arc;
 
 /// The heap an Automatic choice aims for when the host has room.
 const AUTOMATIC_HEAP_TARGET_MB: u64 = 4096;
@@ -63,13 +65,16 @@ pub(super) fn reserve_heap(
     choice: crate::settings::HeapChoice,
     host: &HostResources,
     mods: usize,
-) -> (axial_resource::ActivityLease, i32) {
+) -> Memory {
     let mut heap = 0;
     let lease = work.begin_activity(|ledger| {
         heap = decide_heap(choice, host.capacity_mb, ledger.reserved_mib, mods);
         heap.max(0) as u64
     });
-    (lease, heap)
+    Memory {
+        activity: Arc::new(lease),
+        heap,
+    }
 }
 
 /// The load of the last minute.
@@ -275,14 +280,12 @@ mod tests {
         let host = HostResources::sample(9728, 0, None);
         let work = axial_resource::PhysicalWorkOwner::isolated_for_test();
         let automatic = crate::settings::HeapChoice::Automatic;
-        let (first, a) = reserve_heap(&work, automatic, &host, 0);
-        let (second, b) = reserve_heap(&work, automatic, &host, 0);
-        assert_eq!((a, b), (4096, 4096));
-        let (third, c) = reserve_heap(&work, automatic, &host, 0);
-        assert_eq!(c, 512, "the third start sees both earlier reservations");
+        let first = reserve_heap(&work, automatic, &host, 0);
+        let second = reserve_heap(&work, automatic, &host, 0);
+        assert_eq!((first.heap, second.heap), (4096, 4096));
+        let third = reserve_heap(&work, automatic, &host, 0);
+        assert_eq!(third.heap, 512, "it sees both earlier reservations");
         assert_eq!(work.activity().reserved_mib, 4096 + 4096 + 512);
-        drop(third);
-        drop((first, second));
     }
 
     #[test]

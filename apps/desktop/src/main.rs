@@ -20,9 +20,7 @@ mod window;
 use axial_api::{DesktopServices, NotStarted};
 use bootstrap::DesktopBootstrap;
 use lifecycle::{DesktopLifecycle, Ending};
-use tauri::{Emitter, Manager, RunEvent, WindowEvent};
-
-const CLOSE_BLOCKED_EVENT: &str = "axial:desktop:close-blocked";
+use tauri::{Manager, RunEvent, WindowEvent};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "linux")]
@@ -243,7 +241,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 return;
             }
             #[cfg(target_os = "macos")]
-            termination::answer(true);
+            termination::answer();
         }
     });
     #[cfg(target_os = "macos")]
@@ -276,15 +274,5 @@ fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 fn request_close(app: tauri::AppHandle, lifecycle: DesktopLifecycle) {
-    tokio::spawn(async move {
-        if let Err(error) = lifecycle.end(app.clone(), Ending::Close).await {
-            let _ = app.emit_to(
-                window::MAIN_WINDOW,
-                CLOSE_BLOCKED_EVENT,
-                serde_json::json!({ "error": error }),
-            );
-            #[cfg(target_os = "macos")]
-            let _ = app.run_on_main_thread(|| termination::answer(false));
-        }
-    });
+    tokio::spawn(async move { lifecycle.end(app, Ending::Close).await });
 }

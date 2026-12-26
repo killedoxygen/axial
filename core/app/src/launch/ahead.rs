@@ -144,7 +144,7 @@ impl LaunchCoordinator {
         let this = self.clone();
         if self
             .tasks
-            .try_observe(
+            .try_spawn(
                 (),
                 move |cancel| async move { this.look_ahead(cancel).await },
             )
