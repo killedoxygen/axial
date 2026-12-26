@@ -15,7 +15,7 @@ use crate::{
         create::InstanceService,
         directory::{InstanceDirectories, Registry},
     },
-    library::{LibraryId, LibraryLifecycle, LibraryOpenOutcome},
+    library::{LibraryId, LibraryLifecycle},
     storage::{MetadataStore, Migration, SCHEMA, StorageLimits},
     tasks::{Exclusions, TaskOwner},
 };
@@ -131,10 +131,7 @@ impl Builder {
         InstanceDirectories,
         TaskOwner,
     ) {
-        let library = match LibraryLifecycle::open_with_id(root, id) {
-            LibraryOpenOutcome::Ready(library) => library,
-            other => panic!("isolated test library did not open: {other:?}"),
-        };
+        let library = LibraryLifecycle::open_with_id(root, id).unwrap();
         let storage = if self.memory {
             MetadataStore::in_memory_with_limits(self.limits)
         } else {
@@ -147,12 +144,7 @@ impl Builder {
             library.clone(),
             Exclusions::new(),
         );
-        (
-            library,
-            storage,
-            directories,
-            TaskOwner::new(self.tasks).unwrap(),
-        )
+        (library, storage, directories, TaskOwner::new(self.tasks))
     }
 }
 

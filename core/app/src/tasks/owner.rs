@@ -1,114 +1,42 @@
 use super::CancellationToken;
 use std::{
     collections::BTreeMap,
-    fmt,
     future::Future,
-    sync::{
-        Arc, Mutex, MutexGuard,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
 use tokio::sync::{oneshot, watch};
 
-static NEXT_TASK_ID: AtomicU64 = AtomicU64::new(1);
-
-/// An in-process incarnation identity. It is not a durable domain operation ID.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct TaskId(u64);
 
-impl fmt::Display for TaskId {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(formatter)
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum SpawnError {
-    InvalidCapacity,
+    #[error("too much work runs at the same time")]
     AtCapacity,
+    #[error("the app is closing")]
     Closed,
-    NoRuntime,
-    IdentityExhausted,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum TaskJoinError {
-    Panicked,
-    Interrupted,
-    OwnerLost,
-}
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("the work crashed")]
+pub struct TaskCrashed;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct OwnerSnapshot {
-    pub closing: bool,
-    pub running: Vec<TaskId>,
-    /// A panic or runtime interruption cannot prove domain settlement.
-    pub unsettled: Vec<TaskId>,
-}
-
-impl OwnerSnapshot {
-    pub fn is_idle(&self) -> bool {
-        self.running.is_empty() && self.unsettled.is_empty()
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct OwnerBusy {
-    pub work: OwnerSnapshot,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ShutdownError {
-    pub work: OwnerSnapshot,
-}
-
-macro_rules! debug_error {
-    ($($name:ty),+ $(,)?) => {
-        $(impl fmt::Display for $name {
-            fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                write!(formatter, "{self:?}")
-            }
-        }
-        impl std::error::Error for $name {})+
-    };
-}
-
-debug_error!(SpawnError, TaskJoinError, OwnerBusy, ShutdownError);
-
-#[derive(PartialEq)]
-enum Activity {
-    Work,
-    Observation,
-    Unsettled,
-}
+/// Work still runs that the player waits for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("work is still running")]
+pub struct StillBusy;
 
 struct Record {
     cancellation: CancellationToken,
-    activity: Activity,
-    // Held outside the user's future: even unwinding that future cannot revoke
-    // its library generation or exclusion while settlement is unknown.
-    retained: Option<Box<dyn Send>>,
+    keeps_open: bool,
 }
 
 #[derive(Default)]
 struct State {
     closing: bool,
+    last_id: u64,
     tasks: BTreeMap<TaskId, Record>,
-}
-
-impl State {
-    fn snapshot(&self) -> OwnerSnapshot {
-        let (unsettled, running) = self
-            .tasks
-            .iter()
-            .partition::<Vec<_>, _>(|(_, record)| record.activity == Activity::Unsettled);
-        OwnerSnapshot {
-            closing: self.closing,
-            running: running.into_iter().map(|(id, _)| *id).collect(),
-            unsettled: unsettled.into_iter().map(|(id, _)| *id).collect(),
-        }
-    }
 }
 
 struct Inner {
@@ -121,116 +49,54 @@ impl Inner {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().expect("task owner lock poisoned")
     }
-
-    fn mark_unsettled(&self, id: TaskId) {
-        if let Some(record) = self.state().tasks.get_mut(&id) {
-            record.activity = Activity::Unsettled;
-        }
-    }
 }
 
-// Constructed before spawning so even a runtime that never polls the supervisor
-// cannot discard accepted work without reporting its unknown settlement.
-struct Supervisor<T> {
-    inner: Arc<Inner>,
-    id: TaskId,
-    result: Option<oneshot::Sender<Result<T, TaskJoinError>>>,
-}
-
-impl<T> Drop for Supervisor<T> {
-    fn drop(&mut self) {
-        if let Some(sender) = self.result.take() {
-            self.inner.mark_unsettled(self.id);
-            self.inner.changed.send_replace(());
-            let _ = sender.send(Err(TaskJoinError::Interrupted));
-        }
-    }
-}
-
-/// Bounded owner of accepted work. There is no unbounded internal queue.
+/// Owns accepted work. Nobody has to wait for it, and closing the app ends it.
 #[derive(Clone)]
 pub struct TaskOwner {
     inner: Arc<Inner>,
 }
 
-/// Proof that one exact task owner is permanently closed and fully joined.
-/// Reset composition must check this against its authoritative shared owner.
-#[derive(Clone)]
-pub struct ShutdownReceipt {
-    owner: Arc<Inner>,
-}
-
-impl ShutdownReceipt {
-    pub fn belongs_to(&self, owner: &TaskOwner) -> bool {
-        Arc::ptr_eq(&self.owner, &owner.inner)
-    }
-}
-
-impl fmt::Debug for ShutdownReceipt {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("ShutdownReceipt")
-            .finish_non_exhaustive()
-    }
-}
-
-impl fmt::Debug for TaskOwner {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("TaskOwner")
-            .field("work", &self.status())
-            .finish()
-    }
-}
-
 impl TaskOwner {
-    pub fn new(max_active: usize) -> Result<Self, SpawnError> {
-        if max_active == 0 {
-            return Err(SpawnError::InvalidCapacity);
-        }
-        Ok(Self {
+    pub fn new(max_active: usize) -> Self {
+        Self {
             inner: Arc::new(Inner {
                 capacity: max_active,
                 state: Mutex::default(),
                 changed: watch::channel(()).0,
             }),
-        })
+        }
     }
 
-    /// Acceptance is synchronous and atomic with admission closure. `retained`
-    /// normally contains the library pin and complete exclusion lease. The
-    /// future must not spawn detached effects that outlive these guards.
-    pub fn try_spawn<G, F, Fut, T>(&self, retained: G, work: F) -> Result<TaskHandle<T>, SpawnError>
+    /// `guards` normally holds the library pin and the exclusion lease. The
+    /// work must not start anything that goes on without them.
+    pub fn try_spawn<G, F, Fut, T>(&self, guards: G, work: F) -> Result<TaskHandle<T>, SpawnError>
     where
         G: Send + 'static,
         F: FnOnce(CancellationToken) -> Fut + Send + 'static,
         Fut: Future<Output = T> + Send + 'static,
         T: Send + 'static,
     {
-        self.spawn(Activity::Work, retained, work)
+        self.spawn(true, guards, work)
     }
 
-    /// Such work never keeps the app open: it drains during shutdown. Its guards and capacity
-    /// remain owned until the worker joins, even after its waiter disappears.
+    /// Such work never keeps the app open.
     pub(crate) fn try_observe<T: Send + 'static, Fut: Future<Output = T> + Send + 'static>(
         &self,
-        retained: impl Send + 'static,
+        guards: impl Send + 'static,
         work: impl FnOnce(CancellationToken) -> Fut + Send + 'static,
     ) -> Result<TaskHandle<T>, SpawnError> {
-        self.spawn(Activity::Observation, retained, work)
+        self.spawn(false, guards, work)
     }
 
     fn spawn<T: Send + 'static, Fut: Future<Output = T> + Send + 'static>(
         &self,
-        activity: Activity,
-        retained: impl Send + 'static,
+        keeps_open: bool,
+        guards: impl Send + 'static,
         work: impl FnOnce(CancellationToken) -> Fut + Send + 'static,
     ) -> Result<TaskHandle<T>, SpawnError> {
-        let runtime = tokio::runtime::Handle::try_current().map_err(|_| SpawnError::NoRuntime)?;
         let cancellation = CancellationToken::new();
-        let (sender, result) = oneshot::channel();
-        let id;
-        {
+        let id = {
             let mut state = self.inner.state();
             if state.closing {
                 return Err(SpawnError::Closed);
@@ -238,61 +104,35 @@ impl TaskOwner {
             if state.tasks.len() >= self.inner.capacity {
                 return Err(SpawnError::AtCapacity);
             }
-            id = TaskId(
-                NEXT_TASK_ID
-                    .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
-                    .map_err(|_| SpawnError::IdentityExhausted)?,
-            );
+            state.last_id += 1;
+            let id = TaskId(state.last_id);
+            let cancellation = cancellation.clone();
             state.tasks.insert(
                 id,
                 Record {
-                    cancellation: cancellation.clone(),
-                    activity,
-                    retained: Some(Box::new(retained)),
+                    cancellation,
+                    keeps_open,
                 },
             );
-        }
+            id
+        };
         self.inner.changed.send_replace(());
 
-        let worker_cancellation = cancellation.clone();
-        let mut supervisor = Supervisor {
-            inner: Arc::clone(&self.inner),
-            id,
-            result: Some(sender),
-        };
-        // The supervisor keeps ownership after every request/handle is dropped.
-        // The inner join catches panics, including panics constructing `work`.
-        runtime.spawn(async move {
-            let outcome = tokio::spawn(async move { work(worker_cancellation).await }).await;
-            let inner = &supervisor.inner;
-            let outcome = match outcome {
-                Ok(value) => {
-                    let retained = inner
-                        .state()
-                        .tasks
-                        .get_mut(&id)
-                        .and_then(|record| record.retained.take());
-                    // Do not report idle until resource destructors complete.
-                    // Resource release itself runs outside the memory mutex.
-                    drop(retained);
-                    inner.state().tasks.remove(&id);
-                    Ok(value)
-                }
-                Err(error) => {
-                    inner.mark_unsettled(id);
-                    Err(if error.is_panic() {
-                        TaskJoinError::Panicked
-                    } else {
-                        TaskJoinError::Interrupted
-                    })
-                }
-            };
-            inner.changed.send_replace(());
-            if let Some(sender) = supervisor.result.take() {
-                let _ = sender.send(outcome);
+        let (sender, result) = oneshot::channel();
+        let inner = Arc::clone(&self.inner);
+        let cancelled = cancellation.clone();
+        tokio::spawn(async move {
+            let ended = tokio::spawn(async move { work(cancelled).await }).await;
+            match ended {
+                Ok(_) => drop(guards),
+                // It can have left something half done. That stays locked until
+                // the next start has cleaned it up.
+                Err(_) => std::mem::forget(guards),
             }
+            inner.state().tasks.remove(&id);
+            inner.changed.send_replace(());
+            let _ = sender.send(ended.map_err(|_| TaskCrashed));
         });
-
         Ok(TaskHandle {
             id,
             cancellation,
@@ -300,46 +140,30 @@ impl TaskOwner {
         })
     }
 
-    pub fn status(&self) -> OwnerSnapshot {
-        self.inner.state().snapshot()
+    pub fn is_closing(&self) -> bool {
+        self.inner.state().closing
     }
 
-    /// Subscribe before checking admission or status to avoid a missed wakeup.
-    /// Notifications are coalesced hints; retry the authoritative admission
-    /// operation after a change, since another consumer may take the free slot.
+    pub fn is_idle(&self) -> bool {
+        self.inner.state().tasks.is_empty()
+    }
+
+    /// Changes when work begins or ends. Subscribe before looking.
     pub fn subscribe(&self) -> watch::Receiver<()> {
         self.inner.changed.subscribe()
     }
 
-    pub fn shutdown_receipt(&self) -> Option<ShutdownReceipt> {
-        let state = self.inner.state();
-        (state.closing && state.tasks.is_empty()).then(|| ShutdownReceipt {
-            owner: Arc::clone(&self.inner),
-        })
+    pub fn cancel(&self, id: TaskId) {
+        if let Some(record) = self.inner.state().tasks.get(&id) {
+            record.cancellation.cancel();
+        }
     }
 
-    pub fn cancel(&self, id: TaskId) -> bool {
-        let token = self
-            .inner
-            .state()
-            .tasks
-            .get(&id)
-            .map(|record| record.cancellation.clone());
-        token.is_some_and(|token| token.cancel())
-    }
-
-    /// Seal admission atomically unless active work forbids it. Shutdown must
-    /// still cancel and join every observation.
-    pub fn try_close_idle(&self) -> Result<(), OwnerBusy> {
+    /// Accepts no more work, unless something runs that the player waits for.
+    pub fn try_close(&self) -> Result<(), StillBusy> {
         let mut state = self.inner.state();
-        if state
-            .tasks
-            .values()
-            .any(|record| record.activity == Activity::Work)
-        {
-            return Err(OwnerBusy {
-                work: state.snapshot(),
-            });
+        if !state.closing && state.tasks.values().any(|record| record.keeps_open) {
+            return Err(StillBusy);
         }
         state.closing = true;
         drop(state);
@@ -347,54 +171,33 @@ impl TaskOwner {
         Ok(())
     }
 
-    /// Reset closes admission before its retained shutdown worker requests
-    /// cancellation and joins accepted work. Existing guards remain owned.
-    pub fn close_admission(&self) {
-        self.inner.state().closing = true;
-        self.inner.changed.send_replace(());
-    }
-
-    /// Close admission, request cooperative cancellation and join all accepted
-    /// work. Timeouts keep work and guards alive. Calling again safely retries.
-    /// Panicked tasks stay visibly unsettled; generic code cannot clear them.
-    pub async fn shutdown(&self, timeout: Duration) -> Result<(), ShutdownError> {
-        let mut changes = self.inner.changed.subscribe();
-        let tokens = {
+    /// Accepts no more work, cancels what runs and waits for its end.
+    pub async fn shutdown(&self, patience: Duration) -> Result<(), StillBusy> {
+        let mut changes = self.subscribe();
+        {
             let mut state = self.inner.state();
             state.closing = true;
-            state
-                .tasks
-                .values()
-                .map(|record| record.cancellation.clone())
-                .collect::<Vec<_>>()
+            for record in state.tasks.values() {
+                record.cancellation.cancel();
+            }
+        }
+        self.inner.changed.send_replace(());
+        let ended = async {
+            while !self.is_idle() {
+                let _ = changes.changed().await;
+            }
         };
-        for token in tokens {
-            token.cancel();
-        }
-        let deadline = tokio::time::sleep(timeout);
-        tokio::pin!(deadline);
-        let mut finished = false;
-        loop {
-            let work = self.status();
-            if work.is_idle() {
-                return Ok(());
-            }
-            if finished || work.running.is_empty() {
-                return Err(ShutdownError { work });
-            }
-            finished = tokio::select! {
-                _ = &mut deadline => true,
-                changed = changes.changed() => changed.is_err(),
-            };
-        }
+        tokio::time::timeout(patience, ended)
+            .await
+            .map_err(|_| StillBusy)
     }
 }
 
-/// A disposable waiter. Explicit cancellation is separate from dropping it.
+/// Waits for the work. Dropping it neither ends nor cancels the work.
 pub struct TaskHandle<T> {
     id: TaskId,
     cancellation: CancellationToken,
-    result: oneshot::Receiver<Result<T, TaskJoinError>>,
+    result: oneshot::Receiver<Result<T, TaskCrashed>>,
 }
 
 impl<T> TaskHandle<T> {
@@ -406,10 +209,65 @@ impl<T> TaskHandle<T> {
         self.cancellation.cancel()
     }
 
-    pub async fn join(self) -> Result<T, TaskJoinError> {
-        self.result.await.unwrap_or(Err(TaskJoinError::OwnerLost))
+    pub async fn join(self) -> Result<T, TaskCrashed> {
+        self.result.await.unwrap_or(Err(TaskCrashed))
     }
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    use super::*;
+    use crate::tasks::Exclusions;
+
+    #[tokio::test]
+    async fn closing_waits_for_what_the_player_waits_for_and_for_nothing_else() {
+        let owner = TaskOwner::new(2);
+        let observing = owner
+            .try_observe((), |cancel| async move { cancel.cancelled().await })
+            .unwrap();
+        let (done, waiting) = oneshot::channel::<()>();
+        let work = owner
+            .try_spawn((), |_| async move { waiting.await.unwrap() })
+            .unwrap();
+        assert_eq!(
+            owner.try_spawn((), |_| async {}).err(),
+            Some(SpawnError::AtCapacity)
+        );
+        assert_eq!(owner.try_close(), Err(StillBusy));
+        assert!(!owner.is_closing());
+
+        done.send(()).unwrap();
+        work.join().await.unwrap();
+        owner.try_close().unwrap();
+        assert_eq!(
+            owner.try_spawn((), |_| async {}).err(),
+            Some(SpawnError::Closed)
+        );
+        owner.shutdown(Duration::from_secs(5)).await.unwrap();
+        observing.join().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn nothing_keeps_the_app_open_for_good() {
+        let owner = TaskOwner::new(1);
+        let _stuck = owner
+            .try_spawn((), |_| std::future::pending::<()>())
+            .unwrap();
+        let ended = owner.shutdown(Duration::from_millis(10)).await;
+        assert_eq!(ended, Err(StillBusy));
+        owner.try_close().unwrap();
+    }
+
+    #[tokio::test]
+    async fn what_crashed_work_held_stays_locked_until_the_next_start() {
+        let owner = TaskOwner::new(1);
+        let exclusions = Exclusions::new();
+        let lease = exclusions.try_acquire(["instance"], []).unwrap();
+        let work = owner
+            .try_spawn(lease, |_| async { panic!("crashed on purpose") })
+            .unwrap();
+        assert_eq!(work.join().await, Err::<(), _>(TaskCrashed));
+        assert!(exclusions.try_acquire(["instance"], []).is_err());
+        owner.try_close().unwrap();
+    }
+}

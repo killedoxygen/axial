@@ -17,12 +17,12 @@ mod termination;
 mod update;
 mod window;
 
+use axial_api::DesktopServices;
 use bootstrap::DesktopBootstrap;
-use lifecycle::DesktopLifecycle;
+use lifecycle::{DesktopLifecycle, Ending};
 use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 
 const CLOSE_BLOCKED_EVENT: &str = "axial:desktop:close-blocked";
-const API_STOPPED_EVENT: &str = "axial:desktop:api-stopped";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "linux")]
@@ -41,10 +41,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .enable_all()
         .thread_stack_size(8 * 1024 * 1024)
         .build()?;
-    let result = runtime.block_on(run());
-    // Dropping it would wait for blocking work, however long that takes.
-    runtime.shutdown_background();
-    result
+    runtime.block_on(run())
 }
 
 fn app_context() -> tauri::Context<tauri::Wry> {
@@ -93,47 +90,35 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let services = match axial_api::start_desktop(dev_origin.as_deref()).await {
         Ok(services) => services,
         Err(error) => {
-            let message = startup::report(context, error).await;
-            return Err(std::io::Error::other(message).into());
+            startup::report(context, error);
+            std::process::exit(1);
         }
     };
-    let presence = presence::Presence::start(
+    presence::start(
         &services.settings,
         services.instances.clone(),
         services.sessions.clone(),
     );
     let skin_files = native_skin::NativeSkinFiles::default();
     let content_files = native_content::NativeContentFiles::default();
-    let lifecycle = DesktopLifecycle::new(&services, presence);
-    #[cfg(debug_assertions)]
-    let reset = reset::NativeReset::new(services.library.clone());
+    let lifecycle = DesktopLifecycle::new(&services);
     let transport = services.server.bootstrap();
     if let Err(error) = bootstrap::confine_content_policy(context.config_mut(), &transport.base_url)
     {
-        tracing::error!(%error, "Desktop transport policy failed; settling application services");
-        services.telemetry.report_startup_failure();
-        shut_down(&lifecycle).await;
-        return Err(error.into());
+        return give_up(&services, &error).await;
     }
     let bootstrap = match DesktopBootstrap::new(transport, dev_origin.as_deref()) {
         Ok(bootstrap) => bootstrap,
         Err(error) => {
-            tracing::error!(%error, "Desktop bootstrap failed; settling application services");
-            services.telemetry.report_startup_failure();
-            shut_down(&lifecycle).await;
-            return Err(std::io::Error::other(error).into());
+            return give_up(&services, &error).await;
         }
     };
     let webview_directory = services.profile_root.join("webview");
     if let Err(error) = tokio::fs::create_dir_all(&webview_directory).await {
-        tracing::error!(%error, "Could not prepare desktop storage; settling application services");
-        services.telemetry.report_startup_failure();
-        shut_down(&lifecycle).await;
-        return Err(error.into());
+        return give_up(&services, &error).await;
     }
 
     let setup_bootstrap = bootstrap.clone();
-    let setup_server = services.server.clone();
     let setup_lifecycle = lifecycle.clone();
     let setup_updates = services.updates.clone();
     let setup_tasks = services.tasks.clone();
@@ -142,8 +127,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let event_bootstrap = bootstrap.clone();
     let event_skin_files = skin_files.clone();
     let event_content_files = content_files.clone();
-    let api_observer = std::sync::Arc::new(std::sync::Mutex::new(None));
-    let setup_api_observer = api_observer.clone();
     let builder = tauri::Builder::default()
         .manage(auth::NativeSignIn::new(
             services.auth.clone(),
@@ -177,10 +160,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             reset::app_reset,
         ]);
     #[cfg(debug_assertions)]
-    let builder = builder.manage(reset.clone());
+    let builder = builder.manage(reset::Request(
+        services.profile_root.join(axial_app::profile::RESET),
+    ));
     let app = builder
         .on_window_event(move |window, event| {
-            if window.label() != crate::window::MAIN_WINDOW || event_lifecycle.exit_allowed() {
+            if window.label() != crate::window::MAIN_WINDOW || event_lifecycle.may_exit() {
                 return;
             }
             if let WindowEvent::CloseRequested { api, .. } = event {
@@ -227,50 +212,29 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             )
             .is_err()
             {
-                // Tauri panics if setup returns Err. Preserve application work
-                // in this event loop while native error UI reports the failure.
                 setup_telemetry.report_startup_failure();
                 lifecycle::report_window_startup_failure(app.handle().clone(), setup_lifecycle);
                 return Ok(());
             }
-            let handle = app.handle().clone();
-            let observer = tokio::spawn(async move {
-                if setup_server.wait().await.is_err() {
-                    tracing::error!("The embedded API stopped unexpectedly.");
-                }
-                let _ = handle.emit_to(
-                    window::MAIN_WINDOW,
-                    API_STOPPED_EVENT,
-                    serde_json::json!({}),
-                );
-            });
-            *lock(&setup_api_observer) = Some(observer);
             Ok(())
         })
         .build(context);
     let app = match app {
         Ok(app) => app,
         Err(error) => {
-            tracing::error!(%error, "Could not build the desktop shell; settling application services");
-            services.telemetry.report_startup_failure();
-            shut_down(&lifecycle).await;
-            return Err(error.into());
+            return give_up(&services, &error).await;
         }
     };
     #[cfg(target_os = "macos")]
     let termination = match termination::install(app.handle()) {
         Ok(guard) => guard,
-        Err(error) => {
-            services.telemetry.report_startup_failure();
-            shut_down(&lifecycle).await;
-            return Err(error.into());
-        }
+        Err(error) => return give_up(&services, &error).await,
     };
     let restart_environment = app.env();
     let exit_lifecycle = lifecycle.clone();
     let exit_code = app.run_return(move |app, event| {
         if let RunEvent::ExitRequested { api, .. } = event {
-            if !exit_lifecycle.exit_allowed() {
+            if !exit_lifecycle.may_exit() {
                 api.prevent_exit();
                 request_close(app.clone(), exit_lifecycle.clone());
                 return;
@@ -283,47 +247,24 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     drop(termination);
     if exit_code != 0 {
         services.telemetry.report_startup_failure();
+        lifecycle.stop_server().await;
     }
-    let settled = lifecycle.shutdown_after_event_loop().await;
-    let restart_after_exit = lifecycle.restart_after_exit();
-    if !settled {
-        if restart_after_exit {
-            tauri::process::restart(&restart_environment);
-        }
-        std::process::exit(exit_code);
-    }
-    let observer = lock(&api_observer).take();
-    if let Some(observer) = observer {
-        let _ = observer.await;
-    }
-    if let Err(error) = lifecycle.release_services_after_exit() {
-        tracing::warn!(%error, "Native services end with the process");
-    }
-    // Managed native facades may outlive the event loop. Their shared service
-    // references are now released; drop main's remaining owners before reset.
-    drop(lifecycle);
-    drop(services);
-    #[cfg(debug_assertions)]
-    if reset.clear_if_accepted().await {
+    if lifecycle.restarts() {
         tauri::process::restart(&restart_environment);
     }
-    if exit_code != 0 {
-        return Err(std::io::Error::other(
-            "The desktop shell could not start. Application work has settled.",
-        )
-        .into());
-    }
-    if restart_after_exit {
-        tauri::process::restart(&restart_environment);
-    }
-    Ok(())
+    // Nothing is taken apart first: the next start copes with that anyway.
+    std::process::exit(exit_code)
 }
 
-/// Ends the process here if work did not end in time; its owners must not be dropped.
-async fn shut_down(lifecycle: &DesktopLifecycle) {
-    if !lifecycle.shutdown_after_event_loop().await {
-        std::process::exit(1);
-    }
+/// Axial has its services, but no window.
+async fn give_up(
+    services: &DesktopServices,
+    error: &dyn std::fmt::Display,
+) -> Result<(), Box<dyn std::error::Error>> {
+    tracing::error!(%error, "Axial could not start");
+    services.telemetry.report_startup_failure();
+    let _ = services.server.shutdown().await;
+    std::process::exit(1)
 }
 
 /// Poisoning never discards retained ownership; the guarded state stays authoritative.
@@ -333,7 +274,7 @@ fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 fn request_close(app: tauri::AppHandle, lifecycle: DesktopLifecycle) {
     tokio::spawn(async move {
-        if let Err(error) = lifecycle::request_window_close(app.clone(), lifecycle).await {
+        if let Err(error) = lifecycle.end(app.clone(), Ending::Close).await {
             let _ = app.emit_to(
                 window::MAIN_WINDOW,
                 CLOSE_BLOCKED_EVENT,

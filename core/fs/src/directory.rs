@@ -175,30 +175,6 @@ impl DirectoryCreatePreservation {
             .acknowledge_unclassified_directory_create(&operation, &mut self.token)
             .map_err(|_| self)
     }
-
-    pub(crate) fn acknowledge_preserved_with_recovery(
-        mut self,
-        permit: &DrainRecoveryPermit,
-    ) -> Result<(), Self> {
-        let Some(authority) = self.token.authority.upgrade() else {
-            return Err(self);
-        };
-        let Ok(operation) = authority.enter_directory_create_recovery(permit, &self.token) else {
-            return Err(self);
-        };
-        authority
-            .acknowledge_unclassified_directory_create(&operation, &mut self.token)
-            .map_err(|_| self)
-    }
-
-    pub(crate) fn transfer_to_reset(mut self, permit: &DrainRecoveryPermit) -> Result<(), Self> {
-        let Some(authority) = self.token.authority.upgrade() else {
-            return Err(self);
-        };
-        authority
-            .transfer_unclassified_directory_create_to_reset(permit, &mut self.token)
-            .map_err(|_| self)
-    }
 }
 
 #[must_use = "directory create obligations must be reconciled"]
@@ -928,25 +904,6 @@ impl DirectoryRemovalObligation {
         self.reconcile_admitted(parked, authority, operation)
     }
 
-    pub(crate) fn reconcile_with_recovery(
-        mut self,
-        permit: &DrainRecoveryPermit,
-    ) -> DirectoryRemovalResolution {
-        let parked = self
-            .parked
-            .take()
-            .expect("removal obligation retains parked directory");
-        let authority = match parked.authority() {
-            Ok(authority) => authority,
-            Err(_) => return self.retain(parked),
-        };
-        let operation = match authority.enter_directory_park_recovery(permit, &parked.token) {
-            Ok(operation) => operation,
-            Err(_) => return self.retain(parked),
-        };
-        self.reconcile_admitted(parked, authority, operation)
-    }
-
     pub(crate) fn reconcile_admitted(
         mut self,
         mut parked: ParkedDirectory,
@@ -1167,19 +1124,6 @@ impl DirectoryRestoreObligation {
 impl_error_accessor!(DirectoryRestoreObligation);
 
 impl Directory {
-    pub(crate) fn is_managed_root_descendant(&self) -> bool {
-        let mut current = self;
-        loop {
-            if current.inner.absolute_ancestry().is_some() {
-                return false;
-            }
-            match current.inner.parent.as_ref() {
-                Some(parent) => current = &parent.directory,
-                None => return true,
-            }
-        }
-    }
-
     pub fn revision(&self) -> io::Result<DirectoryRevision> {
         let authority = self.authority()?;
         let operation = authority.enter_observation()?;

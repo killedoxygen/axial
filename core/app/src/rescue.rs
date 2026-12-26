@@ -344,7 +344,7 @@ mod tests {
     use super::*;
     use crate::{
         instances::model::{Instance, InstanceId},
-        library::{LibraryId, LibraryOpenOutcome},
+        library::LibraryId,
         settings::ConfigPatch,
     };
     use std::fs;
@@ -356,13 +356,9 @@ mod tests {
     fn opened<T>(root: &Path, use_records: impl FnOnce(Result<Records, String>) -> T) -> T {
         let profile = Profile::admit(root).unwrap();
         let id = LibraryId::parse(&profile.id().to_string()).unwrap();
-        let LibraryOpenOutcome::Ready(library) = LibraryLifecycle::open_with_id(root, id) else {
-            panic!("the test profile is in use");
-        };
+        let library = LibraryLifecycle::open_with_id(root, id).unwrap();
         profile.bind(&library).unwrap();
-        let result = use_records(open(&profile, &library, false));
-        library.try_preserve().unwrap();
-        result
+        use_records(open(&profile, &library, false))
     }
 
     fn instances(records: &Records) -> Vec<Instance> {

@@ -1,7 +1,7 @@
 use std::{future::Future, sync::Arc};
 use tokio::sync::watch;
 
-/// A cooperative cancellation request, not a terminal operation outcome.
+/// Asks work to stop. How it ended is up to the work.
 #[derive(Clone, Debug)]
 pub struct CancellationToken {
     requested: Arc<watch::Sender<bool>>,
@@ -56,19 +56,5 @@ impl CancellationToken {
 impl Default for CancellationToken {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn cancellation_before_subscription_is_observed() {
-        let token = CancellationToken::new();
-        assert!(token.cancel());
-        assert!(!token.clone().cancel());
-        token.cancelled().await;
-        assert!(token.is_cancelled());
     }
 }

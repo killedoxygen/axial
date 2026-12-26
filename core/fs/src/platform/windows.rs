@@ -1259,32 +1259,7 @@ pub(crate) fn validate_root_handle(root: &RootGuard) -> io::Result<()> {
     }
 }
 
-pub(crate) fn clear_root_children(
-    root: &RootGuard,
-    lease: &LeaseHandle,
-    lease_name: &OsStr,
-    preserved: &[(&OsStr, Identity)],
-) -> io::Result<()> {
-    validate_windows_lease_binding(
-        root,
-        lease_name,
-        &lease.handle,
-        lease.identity,
-        &lease.name_class_revision,
-    )?;
-    let anchors: Vec<_> = std::iter::once((lease_name, lease.identity))
-        .chain(preserved.iter().copied())
-        .collect();
-    prove_root_anchors(root, &anchors)?;
-    clear_directory_children(&root.handle, &anchors)?;
-    sync_directory(&root.handle)?;
-    prove_root_children_cleared(root, lease, &anchors)
-}
-
-fn clear_directory_children(
-    root: &DirectoryHandle,
-    preserved_root_entries: &[(&OsStr, Identity)],
-) -> io::Result<()> {
+fn clear_directory_children(root: &DirectoryHandle) -> io::Result<()> {
     struct ClearFrame {
         directory: DirectoryHandle,
         entries: Vec<(OsString, EntryKind)>,
@@ -1312,17 +1287,6 @@ fn clear_directory_children(
     }];
     while let Some(frame) = stack.last_mut() {
         if let Some((name, kind)) = frame.entries.pop() {
-            if let Some((_, identity)) = preserved_root_entries.iter().find(|(preserved, _)| {
-                frame.depth == 0 && super::leaf_names_equal(&name, preserved)
-            }) {
-                if kind != EntryKind::File
-                    || entry_observation(&frame.directory, &name)?
-                        != Some((EntryKind::File, *identity))
-                {
-                    return Err(binding_changed("preserved directory tree entry changed"));
-                }
-                continue;
-            }
             let (observed_kind, observed_identity) = entry_observation(&frame.directory, &name)?
                 .ok_or_else(|| {
                     binding_changed("directory tree entry disappeared before admission")
@@ -1432,29 +1396,6 @@ fn remove_tree_entry(
         return Err(binding_changed(
             "directory tree entry deletion was not exact",
         ));
-    }
-    Ok(())
-}
-
-fn prove_root_children_cleared(
-    root: &RootGuard,
-    lease: &LeaseHandle,
-    anchors: &[(&OsStr, Identity)],
-) -> io::Result<()> {
-    let listing = entries(&root.handle, anchors.len() + 1)?;
-    if !listing.complete || listing.entries.len() != anchors.len() {
-        return Err(binding_changed("reset root final listing is incomplete"));
-    }
-    prove_root_anchors(root, anchors)?;
-    validate_root(root)?;
-    validate_lease(lease)
-}
-
-fn prove_root_anchors(root: &RootGuard, anchors: &[(&OsStr, Identity)]) -> io::Result<()> {
-    for (name, identity) in anchors {
-        if entry_observation(&root.handle, name)? != Some((EntryKind::File, *identity)) {
-            return Err(binding_changed("reset preserved entry changed"));
-        }
     }
     Ok(())
 }
@@ -2808,7 +2749,7 @@ pub(crate) fn remove_parked_directory_tree(
             "parked directory tree changed before removal",
         ));
     }
-    clear_directory_children(&parked.observation, &[])?;
+    clear_directory_children(&parked.observation)?;
     if directory_identity(&parked.observation)? != expected
         || directory_binding_state(parent, park_name, expected)? != BindingState::Exact
     {
