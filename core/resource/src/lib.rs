@@ -124,13 +124,14 @@ pub struct ActivityLease {
 
 impl ActivityLease {
     /// Startup may itself need the link and workers. Quiet other work only
-    /// once the process exists, for the remaining lifetime of its reservation.
-    pub fn mark_running(&self) {
-        if !self.running.swap(true, Ordering::Relaxed) {
-            self.owner
-                .running_activities
-                .fetch_add(1, Ordering::Relaxed);
-        }
+    /// while the process exists.
+    pub fn set_running(&self, running: bool) {
+        let count = &self.owner.running_activities;
+        match (self.running.swap(running, Ordering::Relaxed), running) {
+            (false, true) => count.fetch_add(1, Ordering::Relaxed),
+            (true, false) => count.fetch_sub(1, Ordering::Relaxed),
+            _ => return,
+        };
     }
 
     pub fn reserved_mib(&self) -> u64 {
@@ -1005,8 +1006,8 @@ mod tests {
         let snapshot = owner.activity();
         assert_eq!((snapshot.count, snapshot.reserved_mib), (2, 4608));
         assert!(!owner.has_running_activity());
-        first.mark_running();
-        first.mark_running();
+        first.set_running(true);
+        first.set_running(true);
         assert!(owner.has_running_activity());
         drop(first);
         assert!(!owner.has_running_activity());
@@ -1039,7 +1040,7 @@ mod tests {
         let deferred = owner.try_admit_idle_read().is_err();
         let archive = width(PhysicalWorkRequest::foreground(PhysicalIoClass::Heavy, 0));
         let game = owner.begin_activity(|_| 1);
-        game.mark_running();
+        game.set_running(true);
         let playing = width(read);
         drop(game);
         owner.observe_io(128, Duration::from_millis(100));

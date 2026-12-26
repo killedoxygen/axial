@@ -55,7 +55,8 @@ static FATAL: LazyLock<Regex> = LazyLock::new(|| {
          ModLoadingException|A fatal error has been detected|Incompatible mods? (?:set )?found|\
          Error loading mods|MissingModsException|DuplicateModsFoundException|\
          This is not a supported|Mod loading has failed|Loading errors encountered|\
-         FormattedException|requires mod(?: version)?s \\[[^\\]]*\\] to be available",
+         FormattedException|requires mod(?: version)?s \\[[^\\]]*\\] to be available|\
+         Exception in thread \"(?:main|Render thread|Client thread|Minecraft main thread)\"",
     )
     .unwrap()
 });
@@ -94,10 +95,17 @@ pub(crate) fn is_fatal(log: &str) -> bool {
     FATAL.is_match(log)
 }
 
-/// Whether a start is over with this line: the game has loaded, or it gives up.
-pub(super) fn ends_start(line: &str) -> bool {
+/// Whether the game has loaded with this line, as far as its log tells.
+pub(super) fn has_loaded(line: &str) -> bool {
     // Before 1.7 the sound is the last sign on the way to the title.
-    Stage::shown(line) == Stage::Loaded || is_fatal(line) || line.trim() == "OpenAL initialized."
+    Stage::shown(line) == Stage::Loaded || line.trim() == "OpenAL initialized."
+}
+
+/// Whether this crash report comes from a game that had not finished loading. Its log can
+/// already have said so, because textures and sounds come before the rest.
+pub(super) fn is_from_loading(report: &str) -> bool {
+    report.contains("Description: Initializing game")
+        || report.contains("Reload reason: initial") && report.contains("Finished: No")
 }
 
 /// What one start gets.
@@ -306,18 +314,26 @@ pub(crate) fn left_in(game: &ScopedDirectory, since: SystemTime) -> io::Result<(
     Ok(left(&game.read_projection()?, Some(since)))
 }
 
+/// The crash report alone, of the game or of Java.
+pub(super) fn report_in(game: &ScopedDirectory, since: SystemTime) -> io::Result<String> {
+    Ok(report(&game.read_projection()?, Some(since)))
+}
+
 fn left(game: &Path, since: Option<SystemTime>) -> (String, String) {
+    let log = newest(&game.join("logs"), since, |name| name == "latest.log");
+    (log, report(game, since))
+}
+
+fn report(game: &Path, since: Option<SystemTime>) -> String {
     let report = newest(&game.join("crash-reports"), since, |name| {
         name.ends_with(".txt")
     });
-    let native = |name: &str| name.starts_with(NATIVE_REPORT) && name.ends_with(".log");
-    let report = if report.is_empty() {
-        newest(game, since, native)
-    } else {
-        report
-    };
-    let log = newest(&game.join("logs"), since, |name| name == "latest.log");
-    (log, report)
+    if !report.is_empty() {
+        return report;
+    }
+    newest(game, since, |name| {
+        name.starts_with(NATIVE_REPORT) && name.ends_with(".log")
+    })
 }
 
 fn has_report(game: &Path) -> bool {

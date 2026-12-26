@@ -12,10 +12,10 @@ import {
   hasVisibleUpdate,
   openUpdateAction,
   openUpdateNotes,
-  restartBlockedByActivity,
   restartDesktopApp,
   updateFlow,
   updateRestartRequested,
+  updateWaits,
 } from './updater';
 import type { UpdateFlow } from '../generated/UpdateFlow';
 import { formatBytes } from '../ui/format';
@@ -70,7 +70,6 @@ function UpdateCard({ latest, onClose }: { latest: string; onClose: () => void }
   const flow = updateFlow.value;
   const { phase } = flow;
   const inApp = canInstallUpdateInApp();
-  const restartBlocked = restartBlockedByActivity();
   const restartRequested = updateRestartRequested.value;
   const restartRequired = phase === 'failed' && flow.can_restart;
   const version = bareVersion(latest);
@@ -96,7 +95,7 @@ function UpdateCard({ latest, onClose }: { latest: string; onClose: () => void }
     const sub = failed
       ? flow.message || 'Something went wrong while installing.'
       : staged
-        ? restartBlocked
+        ? updateWaits()
           ? 'Waiting for downloads and games to finish.'
           : null
         : info?.current_version
@@ -174,25 +173,13 @@ function UpdateCard({ latest, onClose }: { latest: string; onClose: () => void }
       )}
 
       {phase === 'ready' && (
-        <Button
-          variant="primary"
-          icon="refresh"
-          full
-          disabled={restartBlocked}
-          onClick={() => void applyUpdateAndRestart()}
-        >
+        <Button variant="primary" icon="refresh" full onClick={() => void applyUpdateAndRestart()}>
           Restart now
         </Button>
       )}
 
       {(phase === 'restart-pending' || restartRequired) && !restartRequested && (
-        <Button
-          variant="primary"
-          icon="refresh"
-          full
-          disabled={restartBlocked}
-          onClick={() => void restartDesktopApp()}
-        >
+        <Button variant="primary" icon="refresh" full onClick={() => void restartDesktopApp()}>
           Restart now
         </Button>
       )}

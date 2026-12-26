@@ -179,15 +179,9 @@ const busy: Record<string, (h: ReturnType<typeof harness>, active: boolean) => v
 };
 
 for (const [activity, set] of Object.entries(busy)) {
-  test(`an update is not installed during a ${activity}, but once after it when asked for`, async () => {
+  test(`an update does not install itself during a ${activity}, but once after it`, async () => {
     const h = harness();
     set(h, true);
-    h.receive(flow('ready'));
-    await h.updater.applyUpdateAndRestart();
-    assert.deepEqual(h.calls, []);
-    assert.match(h.notices[h.notices.length - 1]!, /Finish downloads and close running games/);
-
-    h.receive(flow('idle'));
     await h.updater.downloadAndInstallUpdate();
     h.receive(flow('downloading'));
     h.receive(flow('ready'));

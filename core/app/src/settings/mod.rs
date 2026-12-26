@@ -39,7 +39,7 @@ pub const SETTINGS_MIGRATION: Migration = Migration {
 
 /// What the interface remembers for itself, such as its theme and the open page. Only the interface reads it, so it
 /// stays the JSON it sent.
-const INTERFACE_MIGRATION: Migration = Migration {
+pub(crate) const INTERFACE_MIGRATION: Migration = Migration {
     id: "settings_interface_v1",
     sql: "CREATE TABLE settings_interface (
         singleton INTEGER PRIMARY KEY CHECK(singleton = 1),

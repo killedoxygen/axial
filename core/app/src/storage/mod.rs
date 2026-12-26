@@ -35,6 +35,7 @@ pub struct Migration {
 /// apply this one list; feature constructors may re-apply their own entries.
 pub const SCHEMA: &[Migration] = &[
     crate::settings::SETTINGS_MIGRATION,
+    crate::settings::INTERFACE_MIGRATION,
     crate::accounts::directory::MIGRATION,
     crate::instances::directory::MIGRATION,
     crate::instances::delete::MIGRATION,
@@ -359,6 +360,21 @@ impl MetadataStore {
             }
         }
         self.transaction(|transaction| Self::migrate_in(transaction, migrations))
+    }
+
+    /// Applies what is new in the application schema. A database that already holds more comes
+    /// from a newer Axial, whose tables this one could misread.
+    pub(crate) fn upgrade(&self) -> StorageResult<()> {
+        self.transaction(|transaction| {
+            let mut applied = transaction.prepare("SELECT id FROM _axial_schema_migrations")?;
+            for id in applied.query_map([], |row| row.get::<_, String>(0))? {
+                let id = id?;
+                if !SCHEMA.iter().any(|known| known.id == id) {
+                    return Err(StorageError::InvalidMigration(id));
+                }
+            }
+            Self::migrate_in(transaction, SCHEMA)
+        })
     }
 
     /// No schema was ever applied.

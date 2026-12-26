@@ -260,6 +260,12 @@ impl RegisteredInstance {
         self.validate_current()
     }
 
+    /// The same admission, with the record as it is now.
+    pub(crate) fn with_current_record(self) -> InstanceResult<Self> {
+        let record = self.registry.get_live(&self.record.instance.id)?;
+        Ok(Self { record, ..self })
+    }
+
     /// The session calls this only after observing successful startup, while
     /// retaining the same admission that was validated before process spawn.
     pub(crate) fn record_successful_launch(&self, launched_at: &str) -> InstanceResult<()> {

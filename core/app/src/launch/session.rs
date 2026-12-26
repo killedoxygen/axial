@@ -8,11 +8,11 @@ use super::{
     games::{Game, GameProcess, GameStore},
     logs::{LogCollector, LogEntry, LogStream, Redactor},
     outcome::{
-        FailureClass, SessionExitFacts, SessionOutcome, SessionOutcomeKind,
+        FailureClass, LaunchEvidence, SessionExitFacts, SessionOutcome, SessionOutcomeKind,
         classify_session_outcome,
     },
     output::{self, Output},
-    prepare::PreparedSession,
+    prepare::{Again, PreparedSession},
     reports::{LaunchProofRecord, LaunchReportStore, ReportError, SessionReportInput},
     tool::blocking,
 };
@@ -169,6 +169,10 @@ pub struct SessionSnapshot {
     pub outcome: Option<SessionOutcome>,
     pub notice: Option<SessionNotice>,
     pub view_model: SessionViewModel,
+    /// The first start of this Play crashed.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub(super) is_second_start: bool,
 }
 
 impl SessionSnapshot {
@@ -198,6 +202,7 @@ impl SessionSnapshot {
                 process_live: false,
                 can_stop: true,
             },
+            is_second_start: false,
         };
         snapshot.project();
         snapshot
@@ -230,9 +235,14 @@ impl SessionSnapshot {
         } else {
             None
         };
+        let starting = if self.is_second_start {
+            "Starting Minecraft the normal way"
+        } else {
+            "Starting Minecraft"
+        };
         let (state, label, progress) = match self.phase {
-            SessionPhase::Starting if self.process_alive => ("starting", "Starting Minecraft", 65),
-            SessionPhase::Starting => ("starting", "Starting Minecraft", 25),
+            SessionPhase::Starting if self.process_alive => ("starting", starting, 65),
+            SessionPhase::Starting => ("starting", starting, 25),
             SessionPhase::Running => ("running", "Running", 100),
             SessionPhase::Stopping => ("stopping", "Stopping Minecraft", 100),
             SessionPhase::Settling => ("stopping", "Finishing session", 100),
@@ -268,6 +278,7 @@ pub enum SessionError {
 pub(super) struct EntryState {
     snapshot: SessionSnapshot,
     pub(super) logs: LogCollector,
+    stages: Vec<super::reports::LaunchProofStage>,
     milestones: Vec<super::reports::LaunchProofStage>,
     process_started: Option<tokio::time::Instant>,
     boot_duration_ms: Option<u64>,
@@ -283,7 +294,6 @@ pub(super) struct SessionEntry {
     pub(super) stop: watch::Sender<bool>,
     changes: watch::Sender<u64>,
     store: SessionStore,
-    stages: Vec<super::reports::LaunchProofStage>,
     pub(super) telemetry: Arc<LaunchAttemptTelemetry>,
 }
 
@@ -292,6 +302,17 @@ struct SessionStore {
     metadata: Arc<MetadataStore>,
     reports: LaunchReportStore,
     games: GameStore,
+}
+
+impl SessionStore {
+    async fn record(&self, game: Game) -> Result<(), FileTrouble> {
+        let games = self.games.clone();
+        tokio::task::spawn_blocking(move || games.save(&game))
+            .await
+            .map_or(Err(FileTrouble::Unknown), |saved| {
+                saved.map_err(|error| error.trouble())
+            })
+    }
 }
 
 /// Known only after native cleanup and either verified child/tree/output
@@ -354,6 +375,7 @@ impl SessionEntry {
             state: Mutex::new(EntryState {
                 snapshot,
                 logs: LogCollector::for_version(secrets, &game.version_id),
+                stages,
                 milestones: Vec::new(),
                 process_started: None,
                 boot_duration_ms: None,
@@ -364,17 +386,52 @@ impl SessionEntry {
             stop: watch::channel(false).0,
             changes,
             store,
-            stages,
             telemetry,
         })
     }
 
-    /// Ends the session: keeps its report and releases the instance.
-    pub(super) async fn finish(self: &Arc<Self>, process: SettledProcess) -> SessionOutcome {
-        let outcome = {
-            let state = self.lock();
-            process.outcome(&state.game.version_id, &state.logs)
+    /// The first start crashed, and the session goes on with another one. Nothing of the
+    /// first says anything about it.
+    pub(super) async fn start_again(
+        &self,
+        prepared: &mut PreparedSession,
+    ) -> Result<(), FileTrouble> {
+        let game = {
+            let mut state = self.lock();
+            let version = state.game.version_id.clone();
+            state.logs = LogCollector::for_version(prepared.take_secrets(), &version);
+            state.stages = prepared.stages().to_vec();
+            state.milestones.clear();
+            state.process_started = None;
+            state.boot_duration_ms = None;
+            state.instance = Some(prepared.instance().clone());
+            state.game.process = None;
+            state.game.clone()
         };
+        self.publish(|snapshot| {
+            snapshot.pid = None;
+            snapshot.exit_code = None;
+            snapshot.tree_settled = false;
+            snapshot.output_drained = false;
+            snapshot.boot_observed = false;
+        });
+        self.store.record(game).await
+    }
+
+    pub(super) fn outcome(&self, process: &SettledProcess) -> SessionOutcome {
+        let state = self.lock();
+        process.outcome(&state.game.version_id, &state.logs)
+    }
+
+    /// Ends the session: keeps its report and releases the instance.
+    pub(super) async fn finish(self: &Arc<Self>, process: SettledProcess) {
+        let outcome = self.outcome(&process);
+        self.telemetry.failure(match process {
+            SettledProcess::ChildExited { facts, .. } if !facts.stop_requested => {
+                Some(TelemetryErrorKind::LaunchStartupFailed)
+            }
+            _ => None,
+        });
         let (entry, result) = (Arc::clone(self), outcome.clone());
         let is_kept = blocking(move || Ok(entry.keep(&result))).await;
         {
@@ -389,9 +446,8 @@ impl SessionEntry {
             snapshot.process_alive = false;
             snapshot.tree_settled = true;
             snapshot.output_drained = true;
-            snapshot.outcome = Some(outcome.clone());
+            snapshot.outcome = Some(outcome);
         });
-        outcome
     }
 
     /// Whether the report was saved. Nothing here holds the instance back: the
@@ -454,7 +510,7 @@ impl SessionEntry {
             logs_dropped: state.logs.dropped_entries(),
         });
         report.scenario = game.scenario.clone();
-        report.stages = self.stages.clone();
+        report.stages = state.stages.clone();
         let runtime = game.process.as_ref().and_then(|it| it.runtime.clone());
         if let Some(stage) = report
             .stages
@@ -520,12 +576,7 @@ impl SessionEntry {
             snapshot.process_alive = true;
             snapshot.started_at_ms = Some(started_at_ms);
         });
-        let games = self.store.games.clone();
-        if game.process.is_some()
-            && blocking(move || games.save(&game).map_err(std::io::Error::other))
-                .await
-                .is_err()
-        {
+        if game.process.is_some() && self.store.record(game).await.is_err() {
             tracing::warn!("The process of a game could not be recorded");
         }
     }
@@ -571,9 +622,8 @@ impl SessionEntry {
         Some((evidence.boot_observed, state.logs.has_entries()))
     }
 
-    /// Whether the game has loaded, or told that it gives up.
-    pub(super) fn start_is_over(&self) -> bool {
-        self.lock().logs.evidence().start_is_over
+    pub(super) fn evidence(&self) -> LaunchEvidence {
+        self.lock().logs.evidence().clone()
     }
 
     pub(super) fn current(&self) -> SessionSnapshot {
@@ -635,6 +685,7 @@ impl SessionManager {
         &self,
         mut prepared: PreparedSession,
         quick_play: Option<QuickPlay>,
+        again: Option<Again>,
     ) -> Result<SessionSnapshot, SessionError> {
         let game = Game {
             session_id: uuid::Uuid::new_v4().to_string(),
@@ -648,13 +699,8 @@ impl SessionManager {
         let session = game.session_id.clone();
         // The record comes before the process, so that no game is ever forgotten.
         let began = std::time::Instant::now();
-        let (games, record) = (self.store.games.clone(), game.clone());
-        tokio::task::spawn_blocking(move || games.save(&record))
-            .await
-            .map_or(Err(FileTrouble::Unknown), |saved| {
-                saved.map_err(|error| error.trouble())
-            })
-            .map_err(SessionError::Unrecorded)?;
+        let recorded = self.store.record(game.clone()).await;
+        recorded.map_err(SessionError::Unrecorded)?;
         prepared.record(super::reports::since("acceptance", "Launch record", began));
         let entry = SessionEntry::new(
             game,
@@ -668,7 +714,7 @@ impl SessionManager {
         let prepared = Arc::new(prepared);
         // The task owner retains a separate preparation reference across a panic.
         let started = self.own(&entry, Arc::clone(&prepared), |entry, cancel| {
-            super::supervise::run(prepared, entry, cancel)
+            super::supervise::run(prepared, again, entry, cancel)
         });
         if started.is_err() {
             let games = self.store.games.clone();
@@ -731,7 +777,7 @@ impl SessionManager {
         let output = Output::open(&library.map_err(|_| SessionError::Busy)?, &game.session_id);
         let heap = game.scenario.requested_memory_mb.unwrap_or(0).max(0) as u64;
         let activity = axial_resource::process_physical_work().begin_activity(|_| heap);
-        activity.mark_running();
+        activity.set_running(true);
         let entry = SessionEntry::new(
             game,
             // Lines with anything like a token stay hidden without knowing it.
@@ -1237,6 +1283,19 @@ pub(super) mod tests {
         entry_for_instance(storage, telemetry, InstanceId::new(), None)
     }
 
+    async fn follow(
+        process: OwnedProcess,
+        output: Output,
+        entry: &Arc<SessionEntry>,
+        natives: Option<Arc<crate::install::vanilla::PreparedNatives>>,
+    ) -> Blame {
+        let token = CancellationToken::new();
+        let end = supervise(process, output, entry, natives, &token).await;
+        let end = end.expect("nobody closes Axial");
+        entry.finish(end.process).await;
+        end.blame
+    }
+
     /// Plays a script as the game. The task tells what is to blame for that start.
     async fn play(
         entry: &Arc<SessionEntry>,
@@ -1255,8 +1314,7 @@ pub(super) mod tests {
         entry.process_started(&process, "original").await;
         let entry = entry.clone();
         let worker = tokio::spawn(async move {
-            let token = CancellationToken::new();
-            let blame = supervise(process, output, &entry, natives, &token).await;
+            let blame = follow(process, output, &entry, natives).await;
             let left = std::fs::read_dir(library.path().join("output")).unwrap();
             assert_eq!(left.count(), 0, "the printed files go with the session");
             blame
@@ -1446,7 +1504,7 @@ pub(super) mod tests {
         entry.process_started(&process, "original").await;
         let worker = tokio::spawn({
             let entry = entry.clone();
-            async move { supervise(process, output, &entry, None, &CancellationToken::new()).await }
+            async move { follow(process, output, &entry, None).await }
         });
         come_round().await;
         tokio::time::pause();

@@ -440,7 +440,6 @@ mod tests {
         })
         .await
         .expect("denied secure storage must return without interaction");
-        tasks.try_close().unwrap();
         tasks.shutdown(Duration::from_secs(2)).await.unwrap();
 
         assert!(matches!(

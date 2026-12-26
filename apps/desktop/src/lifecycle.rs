@@ -3,13 +3,13 @@
 //! power cut.
 use crate::bootstrap::DesktopBootstrap;
 use axial_api::{DesktopServices, ServerHandle};
-use axial_app::{skins::ProfileMedia, tasks::TaskOwner};
+use axial_app::skins::ProfileMedia;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, State, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tokio::sync::{Mutex, Notify, OwnedMutexGuard};
 
@@ -24,24 +24,12 @@ const SKIN_PATIENCE: Duration = Duration::from_secs(5);
 pub enum Ending {
     Close,
     Restart,
-    Update,
-}
-
-impl Ending {
-    fn refusal(self) -> &'static str {
-        match self {
-            Self::Close => "Axial can't close while a game or an installation is running.",
-            Self::Restart => "Axial can't restart while a game or an installation is running.",
-            Self::Update => "Axial can't update while a game or an installation is running.",
-        }
-    }
 }
 
 #[derive(Clone)]
 pub struct DesktopLifecycle(Arc<Inner>);
 
 struct Inner {
-    tasks: TaskOwner,
     server: Arc<ServerHandle>,
     skins: Arc<ProfileMedia>,
     edits_saved: Notify,
@@ -54,7 +42,6 @@ struct Inner {
 impl DesktopLifecycle {
     pub fn new(services: &DesktopServices) -> Self {
         Self(Arc::new(Inner {
-            tasks: services.tasks.clone(),
             server: services.server.clone(),
             skins: services.skins.clone(),
             edits_saved: Notify::new(),
@@ -81,35 +68,23 @@ impl DesktopLifecycle {
         self.0.restarts.load(Ordering::Acquire)
     }
 
-    /// Whether Axial may end while something runs that the player waits for: a
-    /// game, an installation, a copy. Nothing else decides this. Without the
-    /// refusal, games go on and everything else goes on after the next start.
-    fn stop_accepting(&self, ending: Ending) -> Result<(), String> {
-        self.0
-            .tasks
-            .try_close()
-            .map_err(|_| ending.refusal().to_string())
-    }
-
-    async fn prepare(&self, ending: Ending) -> Result<(), String> {
-        // It is new work, so it comes first.
+    /// A skin change is new work, so it is sent before the rest ends.
+    async fn send_skin(&self) {
         match tokio::time::timeout(SKIN_PATIENCE, self.0.skins.flush_pending()).await {
             Ok(Ok(())) => {}
             Ok(Err(error)) => tracing::warn!(%error, "Going on without a pending skin change"),
             Err(_) => tracing::warn!("Going on without a pending skin change"),
         }
-        self.stop_accepting(ending)
     }
 
-    /// Everything is over once this returns `Ok`, and the process may end.
-    async fn finish(&self, ending: Ending) -> Result<(), String> {
-        self.prepare(ending).await?;
+    /// Everything is over once this returns, and the process may end.
+    async fn finish(&self, ending: Ending) {
+        self.send_skin().await;
         self.stop_server().await;
         self.0
             .restarts
             .store(ending == Ending::Restart, Ordering::Release);
         self.allow_exit();
-        Ok(())
     }
 
     pub async fn stop_server(&self) {
@@ -118,33 +93,34 @@ impl DesktopLifecycle {
         }
     }
 
-    /// Ends the process, or says why it goes on.
-    pub async fn end(&self, app: AppHandle, ending: Ending) -> Result<(), String> {
+    /// Ends the process, whatever runs.
+    pub async fn end(&self, app: AppHandle, ending: Ending) {
         let lifecycle = self.clone();
         // It goes on when nobody waits for the answer any more.
         let ending = tokio::spawn(async move {
             let turn = lifecycle.0.turn.lock().await;
             lifecycle.save_edits(&app).await;
-            lifecycle.finish(ending).await?;
+            // The player is done with Axial, even if work needs a moment to end.
+            if let Some(window) = app.get_webview_window(crate::window::MAIN_WINDOW) {
+                let _ = window.hide();
+            }
+            lifecycle.finish(ending).await;
             app.exit(0);
             // Until the process is gone, nobody else begins.
             std::mem::forget(turn);
-            Ok(())
         });
-        ending
-            .await
-            .unwrap_or_else(|_| Err("Axial could not close. Try again.".into()))
+        let _ = ending.await;
     }
 
     /// Ends all work for an update. The page still gets answers, and Axial stays
     /// open until the guard is dropped.
-    pub async fn prepare_update(&self) -> Result<OwnedMutexGuard<()>, String> {
+    pub async fn prepare_update(&self) -> OwnedMutexGuard<()> {
         let turn = self.0.turn.clone().lock_owned().await;
-        self.prepare(Ending::Update).await?;
+        self.send_skin().await;
         if self.0.server.end_work().await.is_err() {
             tracing::warn!("Going on before all work has ended");
         }
-        Ok(turn)
+        turn
     }
 
     /// A page that does not answer, such as one that is still loading, has nothing to save.
@@ -195,7 +171,8 @@ pub async fn window_close(
     lifecycle: State<'_, DesktopLifecycle>,
 ) -> Result<(), String> {
     crate::window::require_main_window(&window, &bootstrap)?;
-    lifecycle.end(app, Ending::Close).await
+    lifecycle.end(app, Ending::Close).await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -206,7 +183,8 @@ pub async fn app_restart(
     lifecycle: State<'_, DesktopLifecycle>,
 ) -> Result<(), String> {
     crate::window::require_main_window(&window, &bootstrap)?;
-    lifecycle.end(app, Ending::Restart).await
+    lifecycle.end(app, Ending::Restart).await;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -229,23 +207,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn running_work_keeps_axial_open_until_it_has_ended() {
+    async fn axial_ends_whatever_runs() {
         let (_directory, services, lifecycle) = fixture().await;
-        let (done, waiting) = tokio::sync::oneshot::channel::<()>();
         let work = services
             .tasks
-            .try_spawn((), |_| async move { waiting.await.unwrap() })
+            .try_spawn((), |cancel| async move { cancel.cancelled().await })
             .unwrap();
-        for ending in [Ending::Close, Ending::Restart] {
-            let refused = lifecycle.finish(ending).await;
-            assert_eq!(refused, Err(ending.refusal().into()));
-        }
-        assert!(lifecycle.prepare_update().await.is_err());
-        assert!(!lifecycle.may_exit() && !lifecycle.restarts());
-        assert!(!services.tasks.is_closing() && answers(&services).await);
-        done.send(()).unwrap();
+        lifecycle.finish(Ending::Restart).await;
         work.join().await.unwrap();
-        lifecycle.finish(Ending::Restart).await.unwrap();
         assert!(lifecycle.may_exit() && lifecycle.restarts());
         assert!(services.tasks.is_closing() && !answers(&services).await);
     }
@@ -253,12 +222,12 @@ mod tests {
     #[tokio::test]
     async fn an_update_is_not_cut_off_and_axial_can_close_after_it() {
         let (_directory, services, lifecycle) = fixture().await;
-        let replacing = lifecycle.prepare_update().await.unwrap();
+        let replacing = lifecycle.prepare_update().await;
         assert!(services.tasks.is_closing() && answers(&services).await);
         assert!(lifecycle.0.turn.try_lock().is_err());
         drop(replacing);
         assert!(lifecycle.0.turn.try_lock().is_ok());
-        lifecycle.finish(Ending::Close).await.unwrap();
+        lifecycle.finish(Ending::Close).await;
         assert!(lifecycle.may_exit() && !lifecycle.restarts());
     }
 }
