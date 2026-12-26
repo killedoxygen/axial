@@ -9,9 +9,6 @@ pub const MAX_PORTABLE_RELATIVE_PATH_BYTES: usize = 512;
 pub const MAX_PORTABLE_RELATIVE_PATH_UTF16_UNITS: usize = 512;
 
 const DISABLED_SUFFIX: &str = ".disabled";
-const MANAGED_CONTENT_EXACT_NAMES: [&str; 2] = ["axial.content.json", ".axial-publication"];
-const MANAGED_CONTENT_PREFIXES: [&str; 3] =
-    [".axial-content-", ".axial-pack-", ".axial-replacement-"];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PortablePathError {
@@ -162,13 +159,10 @@ impl std::fmt::Display for PortablePathKey {
     }
 }
 
+/// Whether Axial gives this name to something of its own in the folder of an instance.
 pub fn managed_content_name_is_reserved(name: &PortableFileName) -> bool {
     let key = managed_content_name_key(name);
-    let base = key.as_str();
-    MANAGED_CONTENT_EXACT_NAMES.contains(&base)
-        || MANAGED_CONTENT_PREFIXES
-            .iter()
-            .any(|prefix| base.starts_with(prefix))
+    key.as_str() == "axial.content.json" || key.as_str().starts_with(".axial-")
 }
 
 pub fn managed_content_name_key(name: &PortableFileName) -> PortablePathKey {
@@ -383,11 +377,8 @@ mod tests {
         for value in [
             "axial.content.json",
             "AXIAL.CONTENT.JSON.disabled",
-            ".axial-publication",
-            ".axial-publication.DISABLED",
             ".axial-content-stage",
-            ".axial-pack-123",
-            ".axial-replacement-file.disabled",
+            ".axial-removed-123",
             ".axial-pack-file.DISABLED.disabled",
         ] {
             let name = PortableFileName::new(value).unwrap();
@@ -396,11 +387,7 @@ mod tests {
                 "not reserved: {value}"
             );
         }
-        for value in [
-            ".axial-user-file",
-            "config/axial.content.json",
-            "my-axial-pack",
-        ] {
+        for value in ["config/axial.content.json", "my-axial-pack"] {
             if let Ok(name) = PortableFileName::new(value) {
                 assert!(
                     !managed_content_name_is_reserved(&name),
