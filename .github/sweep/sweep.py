@@ -382,10 +382,15 @@ def recorded(tag):
 def frames(iid,label):
     """The first minute in the world and one over new land, with every frame."""
     if version not in MEASURED:return
-    try:
-        observer=observer_for(**{label:iid}); ok,d,_=observer.play(label,label,'speed',dict(studied=world[0].result()),dict(y=observer.HEIGHT,speed=10.9,stacks=0,wait=3,first=60,travel=60,rest=0,stand=0,capped=0),600,env=dict(LP_NO_RAST='true'))
-        shutil.rmtree(d/'saves/studied',ignore_errors=True); emit('frames',label=label,ok=ok,**recorded(label))
-    except Exception as e:emit('frames',label=label,ok=False,error=repr(e)[:300])
+    try:observer=observer_for(**{label:iid})
+    except Exception as e:emit('frames',label=label,ok=False,error=repr(e)[:300]); return
+    # One long frame can be chance, so a set that had one is played more often.
+    for n in range(plan.get('plays',{}).get(name,1)):
+        tag=label if not n else f'{label}-{n+1}'
+        try:
+            ok,d,_=observer.play(label,tag,'speed',dict(studied=world[0].result()),dict(y=observer.HEIGHT,speed=10.9,stacks=0,wait=3,first=60,travel=60,rest=0,stand=0,capped=0),600,env=dict(LP_NO_RAST='true'))
+            shutil.rmtree(d/'saves/studied',ignore_errors=True); emit('frames',label=tag,ok=ok,**recorded(tag))
+        except Exception as e:emit('frames',label=tag,ok=False,error=repr(e)[:300])
 def stay(off,new):
     """Ten minutes in the world with the same starts: ordinary, prepared, and prepared with more room for the data about classes."""
     observer=observer_for(off=off,new=new); order=['new','new:meta','off']; ended=[]
