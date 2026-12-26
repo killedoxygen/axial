@@ -16,6 +16,8 @@ WATCH=r"""
   try{for(int n=0;!ended&&System.nanoTime()-from<600_000_000_000L;n++){long at=java.lang.management.ManagementFactory.getRuntimeMXBean().getUptime();int c=g.enumerate(some,true);boolean now=false;
    for(int i=0;i<c;i++)if(some[i].getName().equals("Wait for mods"))for(StackTraceElement e:some[i].getStackTrace())if(e.getClassName().equals("java.util.concurrent.CompletableFuture"))now=true;
    if(now!=waits){waits=now;say(now?"models-wait":"models-go-on");}
+   // What the thread of the game does all that time.
+   if(n%80==0)for(int i=0;i<c;i++)if(some[i].getName().equals("Render thread")){StackTraceElement[] r=some[i].getStackTrace();all.append("#").append(at).append(" game ").append(some[i].getState());for(int k=0;k<r.length&&k<45;k++)all.append(" < ").append(r[k].getClassName()).append('.').append(r[k].getMethodName());all.append('\n');}
    if(n%5==0)for(int i=0;i<c;i++){String name=some[i].getName();boolean game=name.equals("Render thread")||name.equals("main");if(!game&&!name.startsWith("modloading-worker")&&!name.startsWith("ForkJoinPool-"))continue;name+=" #"+some[i].getId();
     StackTraceElement[] s=some[i].getStackTrace();String key=whose(s,game);if(!key.equals(last.getOrDefault(name,""))){last.put(name,key);since.put(name,at);all.append(at).append('\t').append(name).append('\t').append(key).append('\n');}
     // Where a step stands that takes more than a second.
