@@ -29,7 +29,7 @@ final class Hooks {
     private static final Pattern READS = Pattern.compile("((get(?!And)|is|has|contains|find|values|entry|key|value|name|map|flatMap|filter|any|all|none|first|last|optional|orElse|to|compareTo|equals)([A-Z0-9].*)?"
         + "|size|length|iterator|listIterator|next|(parallelS|s)tream|hashCode|forEach|ordinal|clone|collect|count|matche[sr]|peek|sub(List|Map|Set|string|Sequence)|(starts|ends)With|charAt|indexOf|lastIndexOf)");
     /** Code that this cannot follow, and what leaves the game. */
-    private static final Pattern UNKNOWN = Pattern.compile("java/lang/(reflect/.*\\.(invoke|newInstance|set).*|invoke/.*|Class\\.newInstance|Thread.*|Runtime\\..*|ProcessBuilder.*|System\\.(set|clear|load|exit).*)"
+    private static final Pattern UNKNOWN = Pattern.compile("java/lang/(reflect/.*\\.(invoke|newInstance|set).*|invoke/.*|Class\\.newInstance|Thread(?!\\.(currentThread|getContextClassLoader)).*|Runtime\\..*|ProcessBuilder.*|System\\.(set|clear|load|exit).*)"
         + "|(sun/misc|jdk/internal/misc)/Unsafe\\..*|java/util/ServiceLoader.*|java/util/concurrent/(Executor|CompletableFuture|ForkJoin).*|java/net/.*"
         + "|java/nio/file/Files\\.(write|create|delete|move|copy|new.*(Writer|Out).*|set).*|java/io/(File(OutputStream|Writer)|RandomAccessFile|PrintWriter)\\.<init>.*|java/io/File\\.(create|delete|mk|rename|set).*");
     private static final Pattern CHANGES = Pattern.compile("java/util/(Collections|Arrays)\\.(addAll|sort|fill|reverse|shuffle|swap|setAll|rotate|copy).*|java/lang/System\\.arraycopy.*");
@@ -50,16 +50,20 @@ final class Hooks {
 
     private final Map<String, byte[]> classes;
     private final Map<String, Set<String>> children;
+    /** Every property that is set, or null where that is unknown. */
+    private final Set<String> properties;
     private final Map<String, ClassNode> nodes = new HashMap<>();
+    private final Map<String, Set<String>> switches = new HashMap<>();
     /** Every class with those inside it. Only they can use what is private there. */
     private final Map<String, List<String>> nests;
     /** Every type that a lambda of the game has. */
     private Set<String> lambdas;
 
     /** The classes of a game with the direct subtypes of each. */
-    Hooks(Map<String, byte[]> classes, Map<String, Set<String>> children) {
+    Hooks(Map<String, byte[]> classes, Map<String, Set<String>> children, Set<String> properties) {
         this.classes = classes;
         this.children = children;
+        this.properties = properties;
         nests = classes.keySet().stream().collect(Collectors.groupingBy(Hooks::outermost));
     }
 
@@ -90,8 +94,47 @@ final class Hooks {
         return nodes.computeIfAbsent(name, key -> {
             var node = new ClassNode();
             new ClassReader(classes.get(key)).accept(node, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+            for (var method : node.methods) for (var code : method.instructions.toArray())
+                if (code instanceof FieldInsnNode field && field.getNext() instanceof JumpInsnNode jump && switches(field.owner).contains(field.name)) skip(method.instructions, field, jump);
             return node;
         });
+    }
+
+    /** Leaves out the code behind a switch that is off. */
+    private static void skip(InsnList code, FieldInsnNode field, JumpInsnNode jump) {
+        boolean instance = field.getOpcode() == GETFIELD;
+        if (!instance && field.getOpcode() != GETSTATIC || instance && !(field.getPrevious() instanceof VarInsnNode) || jump.getOpcode() != IFEQ && jump.getOpcode() != IFNE) return;
+        if (instance) code.remove(field.getPrevious());
+        code.remove(field);
+        if (jump.getOpcode() == IFEQ) code.set(jump, new JumpInsnNode(GOTO, jump.label));
+        else code.remove(jump);
+    }
+
+    /** The fields of a class that only a property turns on, as long as nobody sets that one. */
+    private Set<String> switches(String type) {
+        return switches.computeIfAbsent(type, key -> {
+            if (properties == null || !own(type)) return Set.of();
+            var node = new ClassNode();
+            new ClassReader(classes.get(type)).accept(node, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+            var writes = node.methods.stream().flatMap(method -> Arrays.stream(method.instructions.toArray())).filter(code -> code.getOpcode() == PUTSTATIC || code.getOpcode() == PUTFIELD)
+                .map(FieldInsnNode.class::cast).filter(write -> write.owner.equals(type)).collect(Collectors.groupingBy(write -> write.name));
+            return node.fields.stream().filter(field -> (field.access & ACC_FINAL) != 0 && field.desc.equals("Z") && writes.getOrDefault(field.name, List.of()).size() == 1
+                && off(writes.get(field.name).get(0))).map(field -> field.name).collect(Collectors.toSet());
+        });
+    }
+
+    /** Whether this stores what {@code Boolean.getBoolean} or a comparison with null says about a property that is not set. */
+    private boolean off(FieldInsnNode write) {
+        var value = write.getPrevious();
+        String asks = "java/lang/Boolean.getBoolean";
+        if (value instanceof LabelNode end && end.getPrevious().getOpcode() == ICONST_0 && end.getPrevious().getPrevious() instanceof LabelNode none
+            && none.getPrevious() instanceof JumpInsnNode over && over.getOpcode() == GOTO && over.label == end
+            && over.getPrevious() != null && over.getPrevious().getOpcode() == ICONST_1 && over.getPrevious().getPrevious() instanceof JumpInsnNode test && test.getOpcode() == IFNULL && test.label == none) {
+            value = test.getPrevious();
+            asks = "java/lang/System.getProperty";
+        }
+        return value instanceof MethodInsnNode call && asks.equals(call.owner + "." + call.name) && call.desc.startsWith("(Ljava/lang/String;)")
+            && call.getPrevious() instanceof LdcInsnNode property && !properties.contains(property.cst);
     }
 
     /** Every method that creates an object of a type. None where others can, too. */
@@ -312,6 +355,7 @@ final class Hooks {
 
         @Override public Value naryOperation(AbstractInsnNode node, List<? extends Value> values) {
             if (node instanceof MethodInsnNode call) {
+                if (restores(call)) return null;
                 boolean instance = call.getOpcode() != INVOKESTATIC;
                 return invoke(call.owner, call.name, call.desc, instance, instance && call.getOpcode() != INVOKESPECIAL, List.copyOf(values));
             }
@@ -322,6 +366,29 @@ final class Hooks {
             String mark = "lambda " + System.identityHashCode(node);
             callbacks.put(mark, any -> lambda(target, List.copyOf(values), any));
             return new Value(1, Set.of(mark));
+        }
+
+        /** Whether this gives the thread another class loader, and each way on from here gives it the old one back. */
+        private boolean restores(MethodInsnNode call) {
+            if (!call.owner.equals("java/lang/Thread") || !call.name.equals("setContextClassLoader")) return false;
+            var code = at.method.instructions;
+            var flow = new Flow(at.owner, at.method);
+            var ways = Graph.paths(at.method, null, true);
+            var seen = new BitSet();
+            for (var pending = new ArrayDeque<>(List.of(code.indexOf(call))); !pending.isEmpty();) {
+                var node = code.get(pending.poll());
+                int op = node.getOpcode();
+                if (op == ATHROW || op >= IRETURN && op <= RETURN) return false;
+                if (node instanceof MethodInsnNode set && set.owner.equals(call.owner) && set.name.equals(call.name)) {
+                    if (!(flow.definition(set, 0) instanceof MethodInsnNode thread) || !thread.name.equals("currentThread")) return false;
+                    if (flow.definition(set, 1) instanceof MethodInsnNode old && old.owner.equals(call.owner) && old.name.equals("getContextClassLoader") && flow.dominates(old, call)) continue;
+                }
+                ways.successors.get(code.indexOf(node)).stream().filter(next -> !seen.get(next)).forEach(next -> {
+                    seen.set(next);
+                    pending.add(next);
+                });
+            }
+            return true;
         }
 
         private static Set<String> from(Collection<? extends Value> values) {
@@ -358,8 +425,8 @@ final class Hooks {
                 enter(body, values.toArray(new Value[0]));
                 from.addAll(returned.getOrDefault(body, Set.of()));
             }
-            // A mod can extend a transformer of the loader.
-            if (instance && !virtual && NAMES.contains(name) && LIBRARY.matcher(owner).matches()) return value(result, Set.of());
+            // A mod can extend a transformer of the loader, or stand before another one, which has its own verdict.
+            if (instance && NAMES.contains(name) && (virtual ? TRANSFORMERS.contains(owner) : LIBRARY.matcher(owner).matches())) return value(result, Set.of());
             boolean open = virtual && (open(owner) || owner.startsWith("java/util/function/"));
             if (!bodies.isEmpty() && !open) return value(result, from);
             String member = owner + "." + name;

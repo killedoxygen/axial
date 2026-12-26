@@ -308,6 +308,7 @@ public final class Link {
         out.write(Table.answers);
         Learned.files(game);
         Learned.fact(Learned.OPENING, String.join("\n", opening).getBytes(StandardCharsets.UTF_8));
+        Learned.fact(Found.PROPERTIES, String.join("\n", new TreeSet<>(System.getProperties().stringPropertyNames())).getBytes(StandardCharsets.UTF_8));
         Learned.write(out);
         out.close();
         new File("axial-lookups:" + target + ".lookups").exists();

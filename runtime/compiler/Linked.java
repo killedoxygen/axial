@@ -67,7 +67,8 @@ final class Linked {
             }
             if (in.read() != -1 || classes.isEmpty()) throw new IOException("INVALID_RECORD");
         }
-        hooks(new Hooks(classes, children), dropped);
+        byte[] properties = facts.remove(Found.PROPERTIES);
+        hooks(new Hooks(classes, children, properties == null ? null : new String(properties, StandardCharsets.UTF_8).lines().collect(Collectors.toSet())), dropped);
         classes.keySet().removeAll(aside);
         accessors();
         classes.keySet().removeAll(dropped);

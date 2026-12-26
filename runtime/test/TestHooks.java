@@ -1,5 +1,6 @@
 package axial;
 
+import cpw.mods.modlauncher.serviceapi.ILaunchPluginService;
 import java.io.*;
 import java.util.*;
 import java.util.function.Consumer;
@@ -133,10 +134,47 @@ final class TestHooks {
         public void preApply(String name, ClassNode node, String mixin, Object info) { for (var entry : all.entrySet()) entry.getValue().add(name); }
     }
 
+    /** Notes something only in tests of its own. */
+    static final class Tests {
+        static final boolean ENABLED = System.getProperty("tests") != null;
+        private final boolean more = Boolean.getBoolean("more");
+        public void preApply(String name, ClassNode node, String mixin, Object info) { if (more || ENABLED) names.add(name); }
+    }
+
+    /** Stands before another transformer and lets that one see the loader of the game. */
+    static final class Before implements ILaunchPluginService {
+        private final ILaunchPluginService next;
+        private final ClassLoader game = Thread.currentThread().getContextClassLoader();
+        Before(ILaunchPluginService next) { this.next = next; }
+        @Override public String name() { return next.name(); }
+        @Override public EnumSet<Phase> handlesClass(Type type, boolean empty) { return next.handlesClass(type, empty); }
+        @Override public int processClassWithFlags(Phase phase, ClassNode node, Type type, String reason) {
+            var thread = Thread.currentThread();
+            var old = thread.getContextClassLoader();
+            try {
+                thread.setContextClassLoader(game);
+                return next.processClassWithFlags(phase, node, type, reason);
+            } finally {
+                thread.setContextClassLoader(old);
+            }
+        }
+    }
+
+    /** Gives the old loader back only sometimes. */
+    static final class Forgets {
+        private final ClassLoader game = Thread.currentThread().getContextClassLoader();
+        public void preApply(String name, ClassNode node, String mixin, Object info) {
+            var old = Thread.currentThread().getContextClassLoader();
+            Thread.currentThread().setContextClassLoader(game);
+            if (node.fields.isEmpty()) return;
+            Thread.currentThread().setContextClassLoader(old);
+        }
+    }
+
     static void verify() throws IOException {
         var classes = new HashMap<String, byte[]>();
         var children = new HashMap<String, Set<String>>();
-        for (String name : List.of("", "$Changes", "$Changes$1", "$Between", "$Read", "$Static", "$Counts", "$Elsewhere", "$Visits", "$Visits$Visitor", "$Unknown", "$Holds", "$Keeps", "$Makes", "$Step", "$Known", "$Steps", "$Later", "$Nested"))
+        for (String name : List.of("", "$Changes", "$Changes$1", "$Between", "$Read", "$Static", "$Counts", "$Elsewhere", "$Visits", "$Visits$Visitor", "$Unknown", "$Holds", "$Keeps", "$Makes", "$Step", "$Known", "$Steps", "$Later", "$Nested", "$Tests", "$Before", "$Forgets"))
             try (var in = TestHooks.class.getResourceAsStream("TestHooks" + name + ".class")) {
                 byte[] bytes = in.readAllBytes();
                 classes.put("axial/TestHooks" + name, bytes);
@@ -144,9 +182,10 @@ final class TestHooks {
                 for (String parent : reader.getInterfaces()) children.computeIfAbsent(parent, key -> new HashSet<>()).add("axial/TestHooks" + name);
                 children.computeIfAbsent(reader.getSuperName(), key -> new HashSet<>()).add("axial/TestHooks" + name);
             }
-        var hooks = new Hooks(classes, children);
-        for (String name : List.of("Changes", "Between", "Holds")) assert hooks.beyond("axial/TestHooks$" + name).isEmpty() : hooks.beyond("axial/TestHooks$" + name);
-        for (String name : List.of("Read", "Static", "Counts", "Elsewhere", "Visits", "Unknown", "Keeps", "Steps", "Later", "Nested", "Absent"))
+        var hooks = new Hooks(classes, children, Set.of("any"));
+        for (String name : List.of("tests", "more")) assert !new Hooks(classes, children, Set.of(name)).beyond("axial/TestHooks$Tests").isEmpty() : name;
+        for (String name : List.of("Changes", "Between", "Holds", "Tests", "Before")) assert hooks.beyond("axial/TestHooks$" + name).isEmpty() : hooks.beyond("axial/TestHooks$" + name);
+        for (String name : List.of("Read", "Static", "Counts", "Elsewhere", "Visits", "Unknown", "Keeps", "Steps", "Later", "Nested", "Forgets", "Absent"))
             assert !hooks.beyond("axial/TestHooks$" + name).isEmpty() : name;
     }
 }

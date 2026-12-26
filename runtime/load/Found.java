@@ -19,6 +19,8 @@ public final class Found {
     public static final String FILES = "files";
     /** The code of mods that Mixin runs with each class, and those classes. Only the compiler asks. */
     public static final String HOOKS = "hooks";
+    /** The name of every property that is set. Only the compiler asks. */
+    public static final String PROPERTIES = "properties";
     private static final Map<String, ByteBuffer> facts = read(System.getProperty("axial.table"));
 
     private Found() {}
