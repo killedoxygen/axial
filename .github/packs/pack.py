@@ -130,16 +130,6 @@ def shared():
     emit('shared_classes',game=next((l.split('source:')[1].strip()[:40] for l in lines if 'client.main.Main ' in l),None),image=sum('shared objects file' in l for l in lines),archives=sum('source: file:' in l or 'source: jar:' in l for l in lines))
 
 taken=[]
-def asked(pid,label,after):
-    """A window that another process of the game opened and that waits for the player: it is recorded and closed without an answer."""
-    look=lambda s:sp.run(['powershell','-NoProfile','-NonInteractive','-Command','[Console]::OutputEncoding=[Text.Encoding]::UTF8;'+s],capture_output=True,timeout=60).stdout.decode('utf8','replace').strip()
-    rows=json.loads(look(f'ConvertTo-Json -Compress @(Get-CimInstance Win32_Process -Filter "ParentProcessId={pid}" | ForEach-Object {{ $p=Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue; @{{pid=$_.ProcessId;name=$_.Name;title=$p.MainWindowTitle;window=[int64]$p.MainWindowHandle}} }})') or '[]')
-    emit('asked',label=label,after=after,children=[dict(name=r['name'],title=r['title'],window=bool(r['window'])) for r in rows])
-    for r in rows:
-        if not r['window']:continue
-        try:emit('capture',label=label,size=host.shot(r['pid'],out/f'{label}.asked{after//1000}.png'))
-        except Exception as e:emit('capture_error',message=str(e)[:160])
-        emit('closed',label=label,said=look(f"(Get-Process -Id {r['pid']}).CloseMainWindow()"))
 def direct(label,folder,same=False,quick=False):
     """The same game without Axial: no launcher around it, with the settings of Java that the game's own launcher uses."""
     args=[x for x in taken if not re.match(r'-XX:(?!HeapDumpPath)|-Xm[sx]|-Dminecraft\.launcher|-Xbootclasspath/a:.*compiled|axial\.start\.Main$|-Dterminal\.jline',x)]; own=[x for x in args if re.search(r'axial\.(start|load|table)|^-javaagent|^-Xbootclasspath|SharedArchive',x)]
@@ -160,7 +150,7 @@ def direct(label,folder,same=False,quick=False):
                     if n>seen.get('atlases',0):seen.update(atlases=n,last=now())
             except OSError:pass
             ready=seen.get('last') and min(max(seen['last'],seen['grew']),seen['last']+30000)
-            if not ready and now()>25000+max(seen.get('grew',0),seen.get('asked',0)):seen['asked']=now(); asked(p.pid,label,now())
+            if not ready and now()>25000+max(seen.get('grew',0),seen.get('asked',0)):seen['asked']=now(); host.asked(p.pid,out,label,emit)
             if ready and (quick or now()>=ready+15000) or now()>300000:
                 ended='came up' if ready else 'no title'
                 if not ready:emit('hang',label=label,after=now(),seen=seen,threads=host.stacks(p.pid,out/(label+'.stacks.txt')))
@@ -225,7 +215,7 @@ def play(label,world=False,change=False):
         if ready:ready=min(max(ready,seen.get('grew',0)),ready+30000)
         if os.environ.get('BOTH') and pid and not stopped and not ready and elapsed()>25000+max(seen.get('grew',0),seen.get('asked',0)):
             if not taken:taken.extend(study.keep(study.command(pid),root.parent/'taken'))
-            seen['asked']=elapsed(); asked(pid,label,elapsed())
+            seen['asked']=elapsed(); host.asked(pid,out,label,emit)
         if not stopped and s['stop_allowed'] and ((ready and elapsed()>=ready+15000) or elapsed()>(300000 if os.environ.get('BOTH') else 600000)):
             if pid and not ready:emit('hang',label=label,after=elapsed(),seen=seen,threads=host.stacks(pid,out/(label+'.stacks.txt')))
             if pid:

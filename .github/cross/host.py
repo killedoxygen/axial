@@ -98,6 +98,20 @@ def window(pid):
     u.EnumWindows(visit,0)
     return max(found,default=(0,0,0,0))[1:]
 
+def asked(pid,out,label,emit,own=False):
+    """A window of another process of a game that waits for the player, such as the update question of Essential. It is recorded and closed without an answer."""
+    if not win:return 0
+    look=lambda s:sp.run(['powershell','-NoProfile','-NonInteractive','-Command','[Console]::OutputEncoding=[Text.Encoding]::UTF8;'+s],capture_output=True,timeout=60).stdout.decode('utf8','replace').strip()
+    which=f'ParentProcessId={pid}'+(f' or ProcessId={pid}' if own else '')
+    try:rows=[r for r in json.loads(look(f'ConvertTo-Json -Compress @(Get-CimInstance Win32_Process -Filter "{which}" | ForEach-Object {{ $p=Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue; @{{pid=$_.ProcessId;name=$_.Name;title=$p.MainWindowTitle;window=[int64]$p.MainWindowHandle}} }})') or '[]') if r['window']]
+    except (ValueError,OSError,sp.TimeoutExpired):return 0
+    for r in rows:
+        n=len(list(Path(out).glob(f'{label}.asked*.png')))
+        try:shot(r['pid'],Path(out)/f'{label}.asked{n}.png')
+        except Exception:pass
+        emit('asked',label=label,name=r['name'],title=r['title'],closed=look(f"(Get-Process -Id {r['pid']}).CloseMainWindow()"))
+    return len(rows)
+
 def shot(pid,path):
     if win:
         hwnd,W,H=window(pid)

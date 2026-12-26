@@ -14,6 +14,11 @@ exe=Path('bin-new').resolve()/('axial-api'+('.exe' if host.win else '')); start=
 def emit(event,**details):
     row=json.dumps(dict(t=round(monotonic()-start,1),event=event,**details),ensure_ascii=False); print(row[:1500],flush=True)
     with (out/'sweep.jsonl').open('a',encoding='utf8') as f:f.write(row+'\n')
+if host.win:
+    # Windows writes down what Java was doing when Java itself broke.
+    (out/'dumps').mkdir(exist_ok=True)
+    for exe_ in('java.exe','javaw.exe'):
+        for v in(['DumpFolder','REG_EXPAND_SZ',str(out/'dumps')],['DumpType','REG_DWORD','1'],['DumpCount','REG_DWORD','4']):sp.run(['reg','add','HKLM\\SOFTWARE\\Microsoft\\Windows\\Windows Error Reporting\\LocalDumps\\'+exe_,'/v',v[0],'/t',v[1],'/d',v[2],'/f'],capture_output=True)
 def fetch(m):
     for n in range(4):
         try:
@@ -78,7 +83,7 @@ def text_of(log):
 hide=re.compile(r'JVM Flags|token|command|java\.class\.path|session|--username|password',re.I)
 told_why={}
 def settle(iid,mark,limit=1300):
-    began=monotonic(); no=None; told=False; work=root/'compiled/workspace/game'
+    began=monotonic(); no=None; told=False; looked=0; work=root/'compiled/workspace/game'
     while monotonic()-began<limit:
         # Why a loader could not be prepared. The file goes away with the rest of the preparation.
         try:
@@ -93,6 +98,10 @@ def settle(iid,mark,limit=1300):
         if monotonic()-began>200 and not told:
             told=True
             for pid in app.javas()[:2]:emit('slow_preparation',threads=host.stacks(pid,out/f'preparation-{pid}.stacks.txt'))
+        # A preparation belongs to nobody who could answer a question.
+        if monotonic()-began>30 and monotonic()-looked>20:
+            looked=monotonic()
+            for pid in app.javas()[:4]:host.asked(pid,out,'preparation',emit,True)
         for line in app.lines[mark:]:
             if 'Launch preparation settled' in line and iid in line:
                 if 'prepared=true' in line:sleep(1); return True
@@ -129,6 +138,7 @@ def play(iid,label,seconds=0):
             if seen.get('refused') and now()>seen['refused']+4:ended='refused'
             elif seconds and seen.get('joined') and now()>seen['joined']+seconds:ended='came up'
             elif not seconds and calm:ended='came up'
+            elif not up and now()>20+max(seen.get('grew',0),seen.get('asked',0)):seen['asked']=now(); host.asked(pid,out,label,emit)
             elif now()>(420 if seconds else limit[0]):
                 ended='hung'; emit('hang',label=label,after=now(),seen=seen,threads=host.stacks(pid,out/f'{label}.stacks.txt'))
             if ended:
@@ -171,6 +181,7 @@ def play(iid,label,seconds=0):
     marks=re.findall(r'ORDERCHECK (.*)',text)
     if os.environ.get('ONLY')=='order':
         emit('order',label=label,marks=marks,mods=[f.name for f in (game/'mods').iterdir()],own=(game/'ordercheck.txt').read_text().split('\n') if (game/'ordercheck.txt').is_file() else None)
+    if (s.get('exit_code') or 0)<-1 or 'A fatal error has been detected by the Java' in text:emit('java_crash',label=label,exit=s.get('exit_code'),dumps=[f.name for f in (out/'dumps').glob('*')])
     if ended=='came up' and 'Preparing crash report' in text:emit('false_crash',label=label)
     early(label,text)
     emit('play',label=label,ended=ended,linked=how.get('result')!='original',selection=[how.get('result'),how.get('fallback_reason')],seen=seen,exit=s.get('exit_code'),again=again,**({} if ended=='came up' else dict(rows=rows[:12])))
