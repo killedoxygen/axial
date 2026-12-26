@@ -30,7 +30,9 @@ final class Library {
         new Part("net/minecraftforge/accesstransformer/parser/AccessTransformerList", "Accesses", Library::accesses),
         new Part("net/neoforged/accesstransformer/parser/AccessTransformerList", "Accesses", Library::accesses),
         new Part("net/minecraftforge/fml/loading/FMLConfig", null, Library::settings),
-        new Part("net/neoforged/fml/loading/FMLConfig", null, Library::settings));
+        new Part("net/neoforged/fml/loading/FMLConfig", null, Library::settings),
+        new Part("net/minecraftforge/fml/ModWorkManager", null, Library::turns),
+        new Part("net/minecraftforge/fml/ModWorkManager$LazyInit", null, Library::turns));
 
     private Library() {}
 
@@ -39,7 +41,9 @@ final class Library {
         var edited = new HashMap<String, String>();
         for (var part : PARTS) {
             byte[] original = classes.get(part.type);
-            if (original == null || !plain.contains(part.type)) continue;
+            // Forge 1.16.5 creates its mods with a class that its game loads. No helper has a place there.
+            boolean own = plain.contains(part.type);
+            if (original == null || !own && part.helper != null) continue;
             String folder = part.type.substring(0, part.type.lastIndexOf('/') + 1), prefix = folder + "Axial";
             var type = new ClassNode();
             new ClassReader(original).accept(type, 0);
@@ -51,18 +55,18 @@ final class Library {
             // No other package of a loader is open to its helpers.
             var helpers = new ArrayDeque<>(part.helper == null ? List.of() : List.of(LOAD + part.helper));
             while (!helpers.isEmpty()) {
-                String helper = helpers.pop(), own = prefix + helper.substring(LOAD.length());
-                if (classes.containsKey(own)) continue;
+                String helper = helpers.pop(), copy = prefix + helper.substring(LOAD.length());
+                if (classes.containsKey(copy)) continue;
                 try (var source = Library.class.getResourceAsStream("/" + helper + ".class")) {
                     byte[] bytes = source.readAllBytes();
-                    classes.put(own, renamed(bytes, prefix));
+                    classes.put(copy, renamed(bytes, prefix));
                     helpers.addAll(Loaders.helpers(bytes));
                 }
-                plain.add(own);
-                neighbor.ifPresent(name -> edited.put(own, name));
+                plain.add(copy);
+                neighbor.ifPresent(name -> edited.put(copy, name));
             }
             classes.put(part.type, writer.toByteArray());
-            neighbor.ifPresent(name -> edited.put(part.type, name));
+            if (own) neighbor.ifPresent(name -> edited.put(part.type, name));
         }
         return edited;
     }
@@ -183,6 +187,21 @@ final class Library {
         method.visitInsn(RETURN);
         type.methods.add(method);
         return true;
+    }
+
+    /**
+     * Forge creates all mods at once, also one that asks to come after another. Two of them can then write to the same
+     * plain table, and a prepared start brings them closer together. They take turns here, as with one thread in the
+     * settings of the loader. NeoForge lets a mod wait for those that it depends on.
+     */
+    private static boolean turns(ClassNode type, String helper) {
+        for (var method : type.methods) for (var node : method.instructions)
+            if (node instanceof TypeInsnNode made && made.getOpcode() == NEW && made.desc.equals("java/util/concurrent/ForkJoinPool")
+                && made.getNext().getOpcode() == DUP && made.getNext().getNext() instanceof VarInsnNode threads && threads.getOpcode() == ILOAD) {
+                method.instructions.set(threads, new InsnNode(ICONST_1));
+                return true;
+            }
+        return false;
     }
 
     /** Leave a method when a helper says so. */
