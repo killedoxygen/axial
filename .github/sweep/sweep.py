@@ -133,7 +133,9 @@ def play(iid,label,seconds=0):
                     except Exception as e:emit('not_kept',error=str(e)[:200])
                 if ended=='came up' and label in look:
                     # Mods also do things some time after the start, such as asking for news. So all starts are read at the same age.
-                    while now()<age.get('kept',0) and not app.session(sid,iid)['view_model']['terminal']:sleep(.5)
+                    while now()<age.get('kept',0) and s['session_id']==sid and not s['view_model']['terminal']:sleep(.5); s=app.session(sid,iid)
+                    if s['session_id']!=sid:again+=1; sid=s['session_id']; pid=s.get('pid'); ended=None; continue
+                    if s['view_model']['terminal']:ended=None; break
                     age.setdefault('kept',now())
                     try:emit('kept',label=label,**states.write(pid,lab/f'{label}.kept.gz',lab)); held[label]=lab/f'{label}.kept.gz'
                     except Exception as e:emit('kept',label=label,error=repr(e)[:400])
