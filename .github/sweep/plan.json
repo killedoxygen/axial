@@ -1,14 +1,23 @@
 {
- "parallel": 1,
+ "parallel": 5,
+ "only": "turns",
  "sets": [
-  "forge-1.19.2-3"
+  "neoforge-1.21.1-1",
+  "neoforge-1.21.1-5",
+  "neoforge-1.21.1-b2",
+  "neoforge-1.21.1-c2",
+  "neoforge-1.21.1-d2"
  ],
+ "turn": 89,
  "from": "51977526614",
  "both": [],
  "change": {},
- "plays": {},
- "only": "count",
- "turn": 88,
- "starts": 3,
- "words": "diebuddies\\.physics\\.verlet\\.Cloth$|diebuddies\\.model\\.ColladaMesh$"
+ "plays": {
+  "neoforge-1.21.1-1": 5,
+  "neoforge-1.21.1-5": 5,
+  "neoforge-1.21.1-b2": 5,
+  "neoforge-1.21.1-c2": 5,
+  "neoforge-1.21.1-d2": 5
+ },
+ "shallow": true
 }
