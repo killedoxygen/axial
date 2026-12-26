@@ -6,7 +6,7 @@ import java.util.*;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.GZIPOutputStream;
 
-/** Writes down what the classes of a running game have collected: every static field, and what lies within a few steps of it. It knows no names of the game, so it works for every version and every mod. The game is ended right after. */
+/** Writes down what the classes of a running game have collected: every static field, and what lies within a few steps of it. It knows no names of the game, so it works for every version and every mod. A second look can follow a little later, then the game is ended. */
 public final class Kept {
     private static final int STEPS = 6, WIDE = 50000, SAID = 200000;
     private static Instrumentation inst;
@@ -23,6 +23,7 @@ public final class Kept {
     public static void agentmain(String file, Instrumentation own) throws Throwable {
         long began = System.nanoTime();
         inst = own;
+        forget();
         boolean modules = true;
         try { moduleOf = Class.class.getMethod("getModule"); } catch (NoSuchMethodException old) { modules = false; }
         if (modules) {
@@ -68,6 +69,15 @@ public final class Kept {
             for (Map.Entry<String, Map<String, int[]>> row : rows.entrySet()) for (Map.Entry<String, int[]> said : row.getValue().entrySet())
                 out.println(row.getKey() + "\t" + said.getKey() + "\t" + said.getValue()[0]);
         }
+        forget();
+    }
+
+    /** The game can be read once more a little later. */
+    private static void forget() {
+        rows.clear();
+        seen.clear();
+        next.clear();
+        broke = 0;
     }
 
     private static boolean foreign(String n) {

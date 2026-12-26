@@ -187,6 +187,11 @@ def play(iid,label,seconds=0):
                     age.setdefault('kept',now())
                     try:emit('kept',label=label,**states.write(pid,lab/f'{label}.kept.gz',lab)); held[label]=lab/f'{label}.kept.gz'
                     except Exception as e:emit('kept',label=label,error=repr(e)[:400])
+                    if label=='linked':
+                        # What a mod downloads while it starts may only be late. What is still missing half a minute later is missing.
+                        sleep(30)
+                        try:emit('kept',label='later',**states.write(pid,lab/'later.kept.gz',lab)); held['later']=lab/'later.kept.gz'
+                        except Exception as e:emit('kept',label='later',error=repr(e)[:400])
                 try:host.shot(pid,out/f'{label}.png'); (out/f'{label}.screen.png').unlink(missing_ok=True)
                 except Exception as e:emit('capture_error',message=str(e)[:160])
                 stopped=now(); app.api('launch/'+sid+'/kill','POST')
@@ -343,7 +348,7 @@ def lacks():
     first=next((held[x] for x in held if x.startswith('plain')),None)
     if not first or 'again' not in held or 'linked' not in held:emit('lacks',error='a start was not read',read=sorted(held)); return
     a,b=states.read(first),states.read(held['again'])
-    for label in('third','linked'):
+    for label in('third','linked','later'):
         if label not in held:continue
         rows,noisy=states.compare(a,b,states.read(held[label])); (out/f'{label}.lacks.txt').write_text('\n'.join('\t'.join(map(str,r)) for r in rows),encoding='utf8')
         emit('lacks',label=label,missing=sum(r[0]=='missing' for r in rows),more=sum(r[0]=='more' for r in rows),fields=len({r[1] for r in rows if r[1][0]!='#'}),noisy=noisy,handlers=[r[2][:120] for r in rows if r[0]=='missing' and re.search('Event(Handler|Listener)',r[2])][:30],mods=sorted({r[1].rsplit('.',1)[0][:90] for r in rows if r[1][0]!='#' and not r[1].startswith(('net.minecraft.','com.mojang.','com.google.','org.apache.'))})[:40])
