@@ -181,7 +181,7 @@ public final class Kept {
             // The event buses know which method a handler belongs to.
             if ((t.startsWith("net.minecraftforge.") || t.startsWith("net.neoforged.") || t.startsWith("cpw.mods.")) && t.endsWith("EventHandler") || t.endsWith("EventListener")) try { t += " " + v; } catch (Throwable odd) { broke++; }
         }
-        if (t.length() > 240) t = t.substring(0, 240);
+        if (t.length() > 600) t = t.substring(0, 600);
         StringBuilder clean = null;
         for (int i = 0; i < t.length(); i++) if (t.charAt(i) < ' ') { if (clean == null) clean = new StringBuilder(t); clean.setCharAt(i, ' '); }
         return clean == null ? t : clean.toString();
