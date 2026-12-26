@@ -4,15 +4,14 @@
  "change": {},
  "words": "#alive (mekanism|com\\.refinedmods|appeng|vazkii|fuzs|io\\.github\\.foundationgames|slimeknights)\\S*(Baked|Model|Tex|Book|Override)",
  "from": "51977526614",
- "only": "wait-common",
+ "only": "third",
  "sets": [
   "forge-1.20.1-b4",
-  "neoforge-1.21.1-d3"
+  "neoforge-1.21.1-b4"
  ],
  "half": [
   "forge-1.20.1-b4",
-  "neoforge-1.21.1-d3"
+  "neoforge-1.21.1-b4"
  ],
- "turn": 61,
- "hold": 0
+ "turn": 60
 }
