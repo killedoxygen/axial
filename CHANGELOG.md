@@ -8,15 +8,16 @@ bullets. `## [Unreleased]` collects work that has not shipped yet.
 
 ## [Unreleased]
 
-## [0.4.0-rc.8] - 2026-12-24
+## [0.4.0-rc.8] - 2026-12-27
 
 This candidate covers everything since rc.6. The rc.7 build was never published. Profiles of earlier candidates don't open in this one: Axial leaves the files as they are and names the folder to move away for a fresh start
 
 ### Launch speed
 - With mods, Minecraft starts two to five times as fast, and without mods two to three times, from the first Play on and also on slow computers. After an install or a change of mods, Axial does the loader's work once in the background, and Play reads the finished result
-- Measured on a rented Windows computer with two processor cores and no graphics card, from Play until everything is loaded, always on the same computer for both numbers: Fabric 1.21.1 with 13 mods in about 3 s instead of 11 to 16 s, Forge 1.20.1 with 12 mods in 3.7 s instead of 14 to 15 s, NeoForge 1.21.1 with 12 mods in 4.4 s instead of 17 to 18 s, Fabric 1.21.1 with 38 mods in about 10 s instead of 24 to 33 s, and Forge 1.20.1 with 39 mods in about 20 s instead of 41 to 48 s. A slower computer of the same kind needed up to 1.6 times as long
-- With mods, Forge for 1.7.10 and 1.12.2 starts the ordinary way
-- Changing mods, settings or files that matter prepares the game again. Until that is done, and after a prepared start that hung, Play starts the game the ordinary way
+- Measured on a rented Windows computer with two processor cores and no graphics card, from Play until everything is loaded, always on the same computer for both numbers: Fabric 1.21.1 with 13 mods in about 3 s instead of 11 to 16 s, Forge 1.20.1 with 12 mods in 3.7 s instead of 14 to 15 s, NeoForge 1.21.1 with 12 mods in 4.4 s instead of 17 to 18 s, Fabric 1.21.1 with 38 mods in about 10 s instead of 24 to 33 s, and Forge 1.20.1 with 39 mods in about 20 s instead of 41 to 48 s. A slower computer of the same kind needed up to 1.6 times as long. On a computer whose disk was slowed down to the speed of a hard disk, with a fast processor and right after switching it on, NeoForge 1.21.1 with 12 mods took 17 s instead of 76 s and Forge 1.20.1 with 39 mods 44 s instead of 158 s
+- Worlds with mods also opened faster in our tests, by 4.5 s in the median of 15 packs
+- With mods, most packs for Forge 1.7.10 and 1.12.2 start the ordinary way, and so do packs with a few mods whose code Axial can't prepare safely
+- Changing mods, settings or files that matter prepares the game again. Many packs write settings in their first game, so Axial prepares them once more after it. Until that is done, and after a prepared start that hung, Play starts the game the ordinary way
 - If a prepared start crashes before the title, or Forge or NeoForge shows its error page, Axial starts the game once more the ordinary way by itself. It never does that after Stop or when you end the game
 - Axial itself needs less time before the game opens. Game files that were checked once are read again only when they have changed, and the first Play of versions up to 1.7.2 no longer spends seconds on copying and checking sounds
 
