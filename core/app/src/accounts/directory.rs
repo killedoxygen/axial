@@ -123,21 +123,11 @@ impl AccountDirectory {
         self.change(|transaction| choose(transaction, id))
     }
 
-    /// When nobody plays any more, the first of the others does; an offline
-    /// account comes first because it never has to sign in again.
+    /// Removing the chosen account chooses nobody else: another player has
+    /// another inventory.
     pub fn remove(&self, id: &AccountId) -> Result<(), AccountError> {
         self.change(|transaction| {
-            found(transaction.execute(
-                "DELETE FROM accounts WHERE account_id = ?1",
-                [id.as_str()],
-            )?)?;
-            transaction.execute(
-                "UPDATE accounts SET selected = 1
-                 WHERE NOT EXISTS (SELECT 1 FROM accounts WHERE selected = 1)
-                 AND rowid = (SELECT rowid FROM accounts ORDER BY offline_name IS NULL, rowid LIMIT 1)",
-                [],
-            )?;
-            Ok(())
+            found(transaction.execute("DELETE FROM accounts WHERE account_id = ?1", [id.as_str()])?)
         })
     }
 
@@ -386,7 +376,7 @@ mod tests {
     }
 
     #[test]
-    fn a_name_is_never_given_twice_and_somebody_else_plays_after_a_removal() {
+    fn a_name_is_never_given_twice_and_nobody_else_plays_after_a_removal() {
         let directory = directory();
         for name in ["Steve", "Alex", "Notch"] {
             directory.add_offline(name).unwrap();
@@ -399,13 +389,13 @@ mod tests {
         assert_eq!(player(&directory), "Notch");
         directory.remove(&AccountId::offline("Alex")).unwrap();
         assert_eq!(player(&directory), "Notch");
-        directory.remove(&AccountId::offline("Notch")).unwrap();
-        assert_eq!(player(&directory), "Steve");
         assert!(matches!(
             directory.select(&AccountId::offline("Alex")),
             Err(AccountError::NotFound)
         ));
-        assert_eq!(player(&directory), "Steve");
+        assert_eq!(player(&directory), "Notch");
+        directory.remove(&AccountId::offline("Notch")).unwrap();
+        assert!(directory.selected().unwrap().is_none());
     }
 
     #[test]

@@ -173,7 +173,7 @@ mod tests {
         let left = api.request(Method::DELETE, &alex, None).await;
         assert_eq!(left["accounts"].as_array().unwrap().len(), 1);
         assert_eq!(left["accounts"][0]["display_name"], "Notch");
-        assert_eq!(left["accounts"][0]["active"], true);
+        assert_eq!(left["accounts"][0]["active"], false);
         assert_eq!(
             api.response(
                 Method::POST,
