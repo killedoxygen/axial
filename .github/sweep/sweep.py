@@ -121,7 +121,7 @@ def alone(label,game):
     """The same start without the launcher and without its entry point: whether a set really fails without Axial."""
     if label not in commands:return
     args=[x for x in commands[label] if not re.match(r'-XX:(?!HeapDumpPath)|-Dminecraft\.launcher|-Xbootclasspath/a:.*compiled|axial\.start\.Main$|-Dterminal\.jline',x)]
-    if any(re.search(r'axial\.(start|load|table)|^-javaagent|^-Xbootclasspath',x) for x in args):emit('alone',label=label,ended='not possible'); return
+    if '--gameDir' not in args or any(re.search(r'axial\.(start|load|table)|^-javaagent|^-Xbootclasspath',x) for x in args):emit('alone',label=label,ended='not possible'); return
     # In a folder of its own, so that this is a first start too.
     here=lab/f'alone-{label}'; shutil.rmtree(here,ignore_errors=True); (here/'mods').mkdir(parents=True)
     for f in (game/'mods').glob('*.jar'):shutil.copyfile(f,here/'mods'/f.name)
