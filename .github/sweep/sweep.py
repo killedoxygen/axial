@@ -101,6 +101,10 @@ def settle(iid,mark,limit=1300):
         if not no and monotonic()-began>240 and not app.javas() and not (root/'compiled/workspace').is_dir():return False
         sleep(.25)
     return False
+def early(label,text):
+    """Code of mods, or Mixin, on the thread that loads classes ahead. None of it belongs there."""
+    text=re.sub(r'(thread="[^"]*">)\s*\d*\s*<log4j:Message><!\[CDATA\[',r'\1 ',text); rows=[l.strip()[:300] for l in text.splitlines() if re.search(r'\[Prepare startup classes/|thread="Prepare startup classes"',l) and not hide.search(l)]
+    if rows:emit('early',label=label,lines=len(rows),rows=rows[:10])
 REFUSED=r'Not beginning mod initialization phase|Incompatible mods found|Incompatible mod set|Missing or unsupported mandatory dependencies|broken mod state|Mod [Ll]oading has failed|Loading errors encountered|LoadingFailedException|ModLoadingException'
 limit=[400]; age={}
 def play(iid,label,seconds=0):
@@ -169,6 +173,7 @@ def play(iid,label,seconds=0):
         emit('order',label=label,marks=marks,mods=[f.name for f in (game/'mods').iterdir()],own=(game/'ordercheck.txt').read_text().split('\n') if (game/'ordercheck.txt').is_file() else None)
         (out/f'{label}.log').write_text('\n'.join(l[:400] for l in text_of(log).splitlines() if not hide.search(l)),encoding='utf8')
     if ended=='came up' and 'Preparing crash report' in text:emit('false_crash',label=label)
+    early(label,text)
     emit('play',label=label,ended=ended,linked=how.get('result')!='original',selection=[how.get('result'),how.get('fallback_reason')],seen=seen,exit=s.get('exit_code'),again=again,**({} if ended=='came up' else dict(rows=rows[:12])))
     return dict(ended=ended,linked=how.get('result')!='original',text=said,rows=rows,up=seen.get('last',0))
 
@@ -184,7 +189,7 @@ def visit(iid,label):
     if reports:said=reports[-1].read_text(encoding='utf8',errors='replace')
     if not ok:(out/f'{label}.crash.txt').write_text('\n'.join(l[:500] for l in said.splitlines()[-4000:] if not hide.search(l)),encoding='utf8')
     rows=[l.strip()[:260] for l in said.splitlines() if re.search('Exception|Error|Caused by|Description',l) and not hide.search(l)]
-    linked=any('linked classes in use' in l for l in marks); emit('play',label=label,ended=ended,linked=linked,**({} if ok else dict(rows=rows[:12]))); return dict(ended=ended,linked=linked,text=said,rows=rows)
+    linked=any('linked classes in use' in l for l in marks); early(label,'\n'.join(marks)); emit('play',label=label,ended=ended,linked=linked,**({} if ok else dict(rows=rows[:12]))); return dict(ended=ended,linked=linked,text=said,rows=rows)
 def trial(files,linked,label,also_world=True):
     """A new instance as a player makes it: mods, no settings yet."""
     global count
@@ -262,7 +267,7 @@ try:
         for i in m['ids']:ids.setdefault(i,set()).add(m['file'])
     for m in chosen['mods']:
         for i in m['inner']:ids.setdefault(i,{m['file']})
-    del got; emit('begin',set=name,files=len(every),freeMB=shutil.disk_usage(root).free>>20)
+    del got; emit('begin',set=name,threads=os.cpu_count(),files=len(every),freeMB=shutil.disk_usage(root).free>>20)
     app.open(); files=sorted(every)
     if os.environ.get('ONLY')=='order':import order; marker=order.jar(loader,lab)
     # First of all the game itself, so that the preparation of this machine doesn't count for the set.
