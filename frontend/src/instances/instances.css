@@ -162,11 +162,9 @@
   color: var(--text);
 }
 
-/* The table: the one place in the library with a header row, since five columns need naming. */
+/* The table: the one place in the library with a header row, since four columns need naming. */
 .cp-library-table {
-  grid-template-columns:
-    minmax(200px, 3fr) minmax(130px, 1.5fr) minmax(84px, 1fr) minmax(120px, 1.3fr) minmax(110px, 1.2fr)
-    max-content;
+  grid-template-columns: minmax(200px, 3fr) minmax(130px, 1.5fr) minmax(84px, 1fr) minmax(110px, 1.2fr) max-content;
 }
 .cp-library-table > .cp-tr:not(.cp-th) {
   min-height: 44px;
