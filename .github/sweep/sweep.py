@@ -431,44 +431,30 @@ def worlds(off,new):
             save=root/'instances'/iid/'saves/trial'; shutil.rmtree(save,ignore_errors=True); shutil.copytree(world[0].result(),save); sleep(3); r=play(iid,f'{kind}{n}-world',60); ended.append(r['ended']=='came up'); emit('opened',kind=kind,n=n,ended=r['ended'],linked=r['linked'])
     return dict(ended='came up' if ended and all(ended) else 'not all came up',linked=True,text='',rows=[])
 def turns(off,new):
-    """The same world opened by the ordinary and the prepared start in turn, its land made anew each time. The last round is recorded, to see what the time goes into."""
+    """The same world opened by the ordinary and the prepared start in turn, its land made anew each time. In one more round Java writes down what it compiled and which classes it loaded."""
     # A mod that changes its settings in every start makes the launcher prepare again. It does that only while none of its own games runs, and it does not know of these.
     app.close()
     for _ in range(60):
         if not app.javas():break
         sleep(1)
     emit('quiet',left=app.javas())
-    observer=observer_for(off=off,new=new); many=plan.get('plays',{}).get(name,3); ended=[]
-    for n in range(many+(not plan.get('shallow'))):
-        for kind in('off','new')[::1 if n%2==0 else -1]:
+    observer=observer_for(off=off,new=new); many=plan.get('plays',{}).get(name,3); ended=[]; ways=plan.get('ways',{}).get(name,['off','new']); opened=[]
+    for n in range(many+1):
+        # Each kind comes first, second and so on about equally often. The third kind is prepared too, but opens the world only when the ordinary start would do it.
+        turn=ways[n%len(ways):]+ways[:n%len(ways)]
+        for kind in turn if n//len(ways)%2==0 or len(ways)==2 else turn[::-1]:
             if left()<700:break
-            tag=f'{kind}.{n}'+('.deep' if n==many else ''); extra=['-XX:StartFlightRecording=settings=profile','-XX:FlightRecorderOptions=stackdepth=96,maxchunksize=4m,repository=OUT.repo'] if n==many else []
+            tag=f'{kind}.{n}'+('.rec' if n==many else ''); extra=[f'-Xlog:{what}:file=OUT.{end}:uptime:filecount=0' for what,end in(('jit+compilation=debug','jit'),('class+load=info','load'))] if n==many else []; late=dict(notbefore=sorted(opened)[len(opened)//2]) if kind=='late' and opened else {}
             try:
-                ok,d,_=observer.play(kind,tag,'speed',dict(studied=world[0].result()),dict(y=observer.HEIGHT,speed=10.9,stacks=0,wait=3,first=60,travel=60,rest=0,stand=0,capped=0),600,env=dict(LP_NO_RAST='true'),extra=extra)
-                ended.append(ok); shutil.rmtree(d/'saves/studied',ignore_errors=True); emit('turn',tag=tag,ok=ok,**recorded(tag))
-                if n==many:flight(tag)
+                ok,d,_=observer.play('new' if kind=='late' else kind,tag,'speed',dict(studied=world[0].result()),dict(y=observer.HEIGHT,speed=10.9,stacks=0,wait=3,first=60,travel=60,rest=0,stand=0,capped=0,**late),600,env=dict(LP_NO_RAST='true'),extra=extra)
+                ended.append(ok); shutil.rmtree(d/'saves/studied',ignore_errors=True); emit('turn',tag=tag,ok=ok,**late,**recorded(tag))
+                if kind=='off':opened.append(next(int(t.rsplit('@',1)[1]) for t in (m[1] for m in json.loads((out/'play.jsonl').read_text(encoding='utf8').splitlines()[-1])['marks']) if t.startswith('open ')))
+                for end in('jit','load') if n==many else ():
+                    f=out/f'{tag}.{end}'
+                    with f.open('rb') as a,gzip.open(f'{f}.gz','wb') as b:shutil.copyfileobj(a,b)
+                    f.unlink()
             except Exception as e:emit('turn',tag=tag,ok=False,error=repr(e)[:300])
     return dict(ended='came up' if ended and all(ended) else 'no world',linked=True,text='',rows=[])
-def flight(tag):
-    """What the threads did between opening the world and playing."""
-    # The play ends its game at once, so the recording is put together from the parts that were already on disk.
-    file=lab/f'{tag}.jfr'; row=next(r for r in map(json.loads,(out/'play.jsonl').read_text(encoding='utf8').splitlines()) if r.get('event')=='play' and r.get('tag')==tag)
-    at=lambda word:next(int(m[1])/1000 for _,t in row['marks'] if t.startswith(word) and (m:=re.search(r'@(\d+)$',t))); tool=Path(os.environ['JAVA_HOME_21_X64'])/'bin'/('jfr.exe' if host.win else 'jfr')
-    repo=out/f'{tag}.repo'; put=sp.run([tool,'assemble',next(x for x in repo.iterdir() if x.is_dir()),file],capture_output=True,text=True); shutil.rmtree(repo,ignore_errors=True)
-    if not file.exists():emit('flight',tag=tag,error=(put.stdout+put.stderr)[:300]); return
-    clock=lambda t:sum(float(x)*y for x,y in zip(t.split(':'),(3600,60,1)))
-    told=lambda events:sp.run([tool,'print','--stack-depth','96','--events',events,file],capture_output=True,text=True,encoding='utf8',errors='replace').stdout
-    born=clock(re.search(r'jvmStartTime = ([\d:.]+)',told('jdk.JVMInformation'))[1]); a,b=at('open'),at('playing'); groups={}
-    for e in told('jdk.ExecutionSample,jdk.NativeMethodSample').split('\njdk.')[0:]:
-        t=re.search(r'startTime = ([\d:.]+)',e); w=re.search(r'sampledThread = "([^"]*)"',e)
-        if not t or not w or not a<=(clock(t[1])-born)%86400<=b:continue
-        frames=[m[1] for m in re.finditer(r'^\s+([\w.$/<>~-]+)\(.*line:',e,re.M)]; g=groups.setdefault(('native ' if e.lstrip().startswith(('NativeMethod','jdk.NativeMethod')) else '')+re.sub(r'[-#]?\d+','',w[1]),[0,{},{}]); g[0]+=1
-        first=next((f for f in frames if not f.startswith(('java.','jdk.','sun.','it.unimi','com.google'))),frames[0] if frames else '?'); g[1][first]=g[1].get(first,0)+1
-        for f in set(frames):g[2][f]=g[2].get(f,0)+1
-    lines=[f'open {a} playing {b}']
-    for k,(n,own,whole) in sorted(groups.items(),key=lambda x:-x[1][0]):
-        lines.append(f'== {k} {n}'); lines+=[f'own {v} {f}' for f,v in sorted(own.items(),key=lambda x:-x[1])[:40]]+[f'in {v} {f}' for f,v in sorted(whole.items(),key=lambda x:-x[1])[:80]]
-    (out/f'{tag}.flight.txt').write_text('\n'.join(lines),encoding='utf8'); emit('flight',tag=tag,groups={k:v[0] for k,v in groups.items()}); file.unlink()
 def new_world():
     """The server of the same version makes the save. Its land goes away again, so that the game with the mods makes it."""
     get=lambda u:urllib.request.urlopen(u,timeout=120).read(); row=next(v for v in json.loads(get('https://piston-meta.mojang.com/mc/game/version_manifest_v2.json'))['versions'] if v['id']==version)

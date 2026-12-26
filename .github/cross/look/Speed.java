@@ -130,6 +130,8 @@ final class Speed extends World {
         recorder.start();
         account("title");
         Thread.sleep((long) (1000 * number("wait")));
+        // A start that was quicker can wait at the title until another one would have been there.
+        while (Look.ms() < Integer.parseInt(Look.plan.getProperty("notbefore", "0"))) Thread.sleep(5);
         account("open");
         join("studied");
         start = System.nanoTime();
