@@ -423,6 +423,12 @@ def counted(off,new):
     return dict(ended='came up' if ended and all(ended) else 'not all came up',linked=True,text='',rows=[])
 def turns(off,new):
     """The same world opened by the ordinary and the prepared start in turn, its land made anew each time. The last round is recorded, to see what the time goes into."""
+    # A mod that changes its settings in every start makes the launcher prepare again. It does that only while none of its own games runs, and it does not know of these.
+    app.close()
+    for _ in range(60):
+        if not app.javas():break
+        sleep(1)
+    emit('quiet',left=app.javas())
     observer=observer_for(off=off,new=new); many=plan.get('plays',{}).get(name,3); ended=[]
     for n in range(many+1):
         for kind in('off','new')[::1 if n%2==0 else -1]:
