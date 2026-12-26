@@ -6,6 +6,7 @@
 //! owned and visible until it settles.
 
 use super::{
+    bench::{is_from_loading, is_loader_page},
     logs::LogStream,
     outcome::{FailureClass, LaunchEvidence, SessionExitFacts, SessionExitReason, SessionOutcome},
     output::Output,
@@ -78,7 +79,9 @@ pub(super) async fn run(
         entry.process_started(&process, runtime).await;
         let activity = &prepared.memory().activity;
         activity.set_running(true);
-        let ended = supervise(process, output, &entry, prepared.natives(), &cancellation).await;
+        let is_prepared = delivered || linked;
+        let natives = prepared.natives();
+        let ended = supervise(process, output, &entry, natives, &cancellation, is_prepared).await;
         activity.set_running(false);
         let Some(end) = ended else {
             return;
@@ -87,9 +90,7 @@ pub(super) async fn run(
         if refused.await.is_err() {
             tracing::warn!("A failed launch could not be recorded");
         }
-        let again = again
-            .take()
-            .filter(|_| end.is_early_crash && (delivered || linked));
+        let again = again.take().filter(|_| end.is_early_crash && is_prepared);
         let second = match again {
             Some(again) => prepare_again(again, &entry).await,
             None => Err(NotStarted { stopped: false }),
@@ -140,7 +141,7 @@ pub(super) async fn take_over(
 ) {
     let _sentinel = SettlementSentinel(Arc::clone(&entry));
     // The next start removes its natives: only the Axial that made them knows them.
-    if let Some(end) = supervise(process, output, &entry, None, &cancellation).await {
+    if let Some(end) = supervise(process, output, &entry, None, &cancellation, false).await {
         entry.finish(end.process).await;
     }
 }
@@ -328,17 +329,23 @@ fn returns(outcome: &SessionOutcome, ran: Duration) -> bool {
 const HANGS: Duration = Duration::from_secs(45);
 
 /// Whether a start crashed on the way to the title. An exit code alone says nothing about
-/// that: a game that somebody ends from outside leaves one as well.
-fn is_early_crash(facts: &SessionExitFacts, evidence: &LaunchEvidence, report: &str) -> bool {
-    use super::bench::is_from_loading;
+/// that: a game that somebody ends from outside leaves one as well. At its page about failed
+/// mods a loader has given up, although the game ends in order and may say that it has loaded.
+fn is_early_crash(
+    facts: &SessionExitFacts,
+    evidence: &LaunchEvidence,
+    report: &str,
+    at_loader_page: bool,
+) -> bool {
     /// How Windows ends a program after Ctrl+C.
     const CONTROL_C: i32 = 0xC000_013A_u32 as i32;
     let is_meant = facts.stop_requested
-        || matches!(facts.exit_code, Some(0 | 130 | 137 | 143 | CONTROL_C))
+        || facts.exit_code == Some(0) && !at_loader_page
+        || matches!(facts.exit_code, Some(130 | 137 | 143 | CONTROL_C))
         || matches!(facts.signal, Some(2 | 9 | 15));
     !is_meant
         && (evidence.gave_up || !report.is_empty())
-        && (!evidence.has_loaded || is_from_loading(report))
+        && (!evidence.has_loaded || at_loader_page || is_from_loading(report))
 }
 
 /// What the end of a game says.
@@ -354,6 +361,8 @@ struct Ending {
     stop_requested: bool,
     /// The player ended a start that hung, here or from outside.
     hung: bool,
+    /// Axial ended a prepared start whose loader had given up.
+    gave_up: bool,
 }
 
 /// Follows a game to its end. When Axial closes, the game goes on without one, and the
@@ -364,6 +373,7 @@ pub(super) async fn supervise(
     entry: &Arc<SessionEntry>,
     natives: Natives,
     cancellation: &CancellationToken,
+    is_prepared: bool,
 ) -> Option<End> {
     let mut stop = entry.stop.subscribe();
     let began = tokio::time::Instant::now();
@@ -378,12 +388,23 @@ pub(super) async fn supervise(
             break Ending {
                 stop_requested: true,
                 hung: !is_back && hangs(entry, &output),
+                ..Default::default()
             };
         }
         if cancellation.is_cancelled() {
             return None;
         }
         output.read(entry).await;
+        if is_prepared
+            && entry.evidence().names_loader_report
+            && is_loader_page(&crash_report(entry).await)
+        {
+            // The loader only waits for the player now, and an ordinary start can take over.
+            break Ending {
+                gave_up: true,
+                ..Default::default()
+            };
+        }
         if !startup_observed {
             match entry.startup_evidence() {
                 // Without a log nobody knows better than that the game still runs.
@@ -430,7 +451,16 @@ pub(super) async fn supervise(
             () = tokio::time::sleep(poll) => {}
         }
     };
-    Some(settle(process, output, entry, natives, startup_observed, ending).await)
+    let end = settle(
+        process,
+        output,
+        entry,
+        natives,
+        startup_observed,
+        is_prepared,
+        ending,
+    );
+    Some(end.await)
 }
 
 fn hangs(entry: &SessionEntry, output: &Output) -> bool {
@@ -463,6 +493,7 @@ async fn settle(
     entry: &Arc<SessionEntry>,
     natives: Natives,
     mut startup_observed: bool,
+    is_prepared: bool,
     ending: Ending,
 ) -> End {
     let settling_since = tokio::time::Instant::now();
@@ -518,10 +549,13 @@ async fn settle(
         facts,
         startup_stalled: ending.hung,
     };
-    let is_early_crash = !ending.hung && is_early_crash(&facts, &entry.evidence(), &report);
+    let at_loader_page = is_prepared && is_loader_page(&report);
+    let is_early_crash = ending.gave_up
+        || !ending.hung && is_early_crash(&facts, &entry.evidence(), &report, at_loader_page);
     let blame = if ending.hung {
         Blame::Preparation
     } else if is_early_crash
+        || at_loader_page
         || !ending.stop_requested
             && (!startup_observed || returns(&entry.outcome(&process), Duration::from_millis(ran)))
     {
@@ -592,6 +626,8 @@ mod tests {
         const NATIVE: &str = "# A fatal error has been detected by the Java Runtime Environment:";
         const MAIN: &str = "Exception in thread \"main\" java.lang.VerifyError: Bad type on stack";
         const LOADED: &str = "[Render thread/INFO]: Sound engine started";
+        const FORGE: &str = "Description: Mod loading error has occurred\n\njava.lang.Exception: Mod Loading has failed";
+        const NEOFORGE: &str = "ModLoadingCrashException: Mod loading has failed";
         let ended = |exit_code, signal, line: &str, report: &str| {
             let mut evidence = LaunchEvidence::default();
             line.lines().for_each(|line| evidence.observe_line(line));
@@ -600,12 +636,23 @@ mod tests {
                 signal,
                 ..Default::default()
             };
-            is_early_crash(&facts, &evidence, report)
+            is_early_crash(&facts, &evidence, report, is_loader_page(report))
         };
         assert!(ended(Some(1), None, MAIN, ""));
         assert!(ended(Some(-1), None, "", REPORT));
         assert!(ended(None, Some(6), "", NATIVE));
         assert!(ended(Some(-1), None, LOADED, RELOAD));
+        // The player closed the page that a loader shows instead of the title.
+        assert!(ended(Some(0), None, LOADED, FORGE));
+        assert!(ended(Some(0), None, LOADED, NEOFORGE));
+        for line in [
+            "[Render thread/FATAL]: Crash report saved to /game/crash-reports/crash-1-fml.txt",
+            "<![CDATA[Crash report saved to C:\\game\\crash-1-fml.txt]]></log4j:Message>\r",
+        ] {
+            let mut evidence = LaunchEvidence::default();
+            evidence.observe_line(line);
+            assert!(evidence.names_loader_report, "{line}");
+        }
         // The title was there, or somebody ended the game.
         assert!(!ended(Some(-1), None, LOADED, REPORT));
         assert!(!ended(Some(1), None, "", ""));
@@ -615,16 +662,17 @@ mod tests {
         }
         for signal in [2, 9, 15] {
             assert!(!ended(None, Some(signal), MAIN, REPORT), "signal {signal}");
+            assert!(!ended(None, Some(signal), LOADED, FORGE), "signal {signal}");
         }
         let stopped = SessionExitFacts {
             exit_code: Some(1),
             stop_requested: true,
             ..Default::default()
         };
-        assert!(!is_early_crash(
-            &stopped,
-            &LaunchEvidence::default(),
-            REPORT
-        ));
+        for report in [REPORT, FORGE] {
+            let evidence = LaunchEvidence::default();
+            let at_loader_page = is_loader_page(report);
+            assert!(!is_early_crash(&stopped, &evidence, report, at_loader_page));
+        }
     }
 }

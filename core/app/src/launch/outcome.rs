@@ -81,6 +81,8 @@ pub struct LaunchEvidence {
     pub(super) has_loaded: bool,
     /// The loader or the game told before that it gives up.
     pub(super) gave_up: bool,
+    /// Forge or NeoForge told where its report about failed mods is.
+    pub(super) names_loader_report: bool,
     pub failure_classes: Vec<FailureClass>,
     pub(super) graphics_api_unavailable: bool,
     pub(super) graphics_window_creation_failed: bool,
@@ -94,6 +96,8 @@ impl LaunchEvidence {
             self.has_loaded = super::bench::has_loaded(line);
             self.gave_up |= super::bench::is_fatal(line);
         }
+        self.names_loader_report |=
+            line.contains("Crash report saved to ") && line.contains("-fml.txt");
         self.observe_failure(classify_startup_failure_text(line));
         self.graphics_api_unavailable |= line.trim() == "[LWJGL] GLFW_API_UNAVAILABLE error";
         self.graphics_window_creation_failed |= is_uncaught_glfw_window_failure(line);

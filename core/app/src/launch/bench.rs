@@ -108,6 +108,12 @@ pub(super) fn is_from_loading(report: &str) -> bool {
         || report.contains("Reload reason: initial") && report.contains("Finished: No")
 }
 
+/// Whether Forge or NeoForge wrote this report. The loader then stays open with a page about
+/// the mods that failed, and closing that page is an ordinary end of the game.
+pub(super) fn is_loader_page(report: &str) -> bool {
+    report.contains("Mod Loading has failed") || report.contains("Mod loading has failed")
+}
+
 /// What one start gets.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Contents {

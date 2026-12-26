@@ -1290,7 +1290,7 @@ pub(super) mod tests {
         natives: Option<Arc<crate::install::vanilla::PreparedNatives>>,
     ) -> Blame {
         let token = CancellationToken::new();
-        let end = supervise(process, output, entry, natives, &token).await;
+        let end = supervise(process, output, entry, natives, &token, false).await;
         let end = end.expect("nobody closes Axial");
         entry.finish(end.process).await;
         end.blame
