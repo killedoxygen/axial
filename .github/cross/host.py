@@ -69,6 +69,21 @@ def inspect(pid):
     return dict(executable=str(exe),component=vm.name, version=versions,
                 mapped=sorted(n for n in names if n.lower().endswith(('.jsa','.tab','gallium_wgl.dll','opengl32.dll','swrast_dri.so'))))
 
+def stacks(pid,path):
+    """What each thread of a game does that doesn't get on: twice, so that a wait shows as one."""
+    tool=next(Path(os.environ[n])/'bin'/('jstack.exe' if win else 'jstack') for n in('JAVA_HOME_21_X64','JAVA_HOME_17_X64') if n in os.environ); said=[]
+    for turn in range(2):
+        if turn:time.sleep(6)
+        try:r=sp.run([str(tool),'-l',str(pid)],capture_output=True,timeout=60); said.append((r.stdout or r.stderr).decode(errors='replace'))
+        except (OSError,sp.TimeoutExpired) as e:said.append(repr(e))
+    Path(path).write_text('\n\n==== 6 seconds later ====\n\n'.join(said),encoding='utf8')
+    # The threads that wait for each other or for a lock, without the many that are idle.
+    rows=[]; name=''
+    for l in said[-1].splitlines():
+        if l.startswith('"'):name=l.split('"')[1]
+        if name in('Render thread','main','Server thread') and l.startswith('\tat ') or 'deadlock' in l.lower() or 'waiting to lock' in l:rows.append(f'{name}: {l.strip()}'[:200])
+    return rows[:40]
+
 def window(pid):
     found=[]
     @c.WINFUNCTYPE(w.BOOL,w.HWND,w.LPARAM)
@@ -82,6 +97,20 @@ def window(pid):
         return True
     u.EnumWindows(visit,0)
     return max(found,default=(0,0,0,0))[1:]
+
+def asked(pid,out,label,emit,own=False):
+    """A window of another process of a game that waits for the player, such as the update question of Essential. It is recorded and closed without an answer."""
+    if not win:return 0
+    look=lambda s:sp.run(['powershell','-NoProfile','-NonInteractive','-Command','[Console]::OutputEncoding=[Text.Encoding]::UTF8;'+s],capture_output=True,timeout=60).stdout.decode('utf8','replace').strip()
+    which=f'ParentProcessId={pid}'+(f' or ProcessId={pid}' if own else '')
+    try:rows=[r for r in json.loads(look(f'ConvertTo-Json -Compress @(Get-CimInstance Win32_Process -Filter "{which}" | ForEach-Object {{ $p=Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue; @{{pid=$_.ProcessId;name=$_.Name;title=$p.MainWindowTitle;window=[int64]$p.MainWindowHandle}} }})') or '[]') if r['window']]
+    except (ValueError,OSError,sp.TimeoutExpired):return 0
+    for r in rows:
+        n=len(list(Path(out).glob(f'{label}.asked*.png')))
+        try:shot(r['pid'],Path(out)/f'{label}.asked{n}.png')
+        except Exception:pass
+        emit('asked',label=label,name=r['name'],title=r['title'],closed=look(f"(Get-Process -Id {r['pid']}).CloseMainWindow()"))
+    return len(rows)
 
 def shot(pid,path):
     if win:

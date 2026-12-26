@@ -1,0 +1,118 @@
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.function.*;
+
+/** Opens worlds and gives commands. */
+class World {
+    Object game;
+
+    interface Work<T> { T run() throws Exception; }
+
+    /** Runs in the thread of the game or of its server. */
+    static <T> T on(Object where, Work<T> work) throws Exception {
+        CompletableFuture<T> done = new CompletableFuture<>();
+        ((Executor) where).execute(() -> {
+            try { done.complete(work.run()); }
+            catch (Throwable t) { done.completeExceptionally(t); }
+        });
+        return done.get(600, TimeUnit.SECONDS);
+    }
+
+    Object screen() throws Exception { return G.get(game, "Minecraft.screen"); }
+    Object server() throws Exception { return G.get(game, "Minecraft.singleplayerServer"); }
+
+    void title() throws Exception {
+        while ((game = G.get(null, "Minecraft.instance")) == null) Thread.sleep(20);
+        // A mod may put another screen before the title.
+        for (long since = System.nanoTime(); G.get(game, "Minecraft.overlay") != null || !(System.nanoTime() - since > 60000000000L ? screen() != null : G.is(screen(), "TitleScreen"));) Thread.sleep(20);
+        Look.say("title " + screen().getClass().getName());
+    }
+
+    void open(String name) throws Exception {
+        on(game, () -> {
+            if (G.has("Minecraft.loadLevel")) G.call(game, "Minecraft.loadLevel", name);
+            else {
+                Object flows = G.call(game, "Minecraft.createWorldOpenFlows");
+                if (G.has("WorldOpenFlows.openWorld")) G.call(flows, "WorldOpenFlows.openWorld", name, (Runnable) () -> Look.say("refused " + name));
+                else G.call(flows, "WorldOpenFlows.loadLevel", null, name);
+            }
+            return null;
+        });
+    }
+
+    /** Waits until the player can see the world. Answers questions like a player who wants to play. */
+    void join(String name) throws Exception {
+        Look.say("open " + name);
+        // Opening can take the whole time in the thread of the game.
+        Thread opening = new Thread(() -> { try { open(name); } catch (Throwable t) { Look.say("open failed " + t); } }, "Look open");
+        opening.setDaemon(true);
+        opening.start();
+        boolean joined = false;
+        String last = "";
+        while (true) {
+            Object screen = screen();
+            boolean there = G.get(game, "Minecraft.level") != null && G.get(game, "Minecraft.player") != null;
+            if (there && !joined) { joined = true; Look.say("joined"); }
+            if (there && screen == null) break;
+            if (screen != null && !screen.getClass().getName().equals(last)) Look.say("screen " + (last = screen.getClass().getName()));
+            if (G.is(screen, "ConfirmScreen")) {
+                Look.say("confirm " + G.any(screen, "Screen.getTitle"));
+                on(game, () -> { answer(G.get(screen, "ConfirmScreen.callback")); return null; });
+                Thread.sleep(200);
+            } else if (G.is(screen, "BackupConfirmScreen")) {
+                Look.say("backup " + G.any(screen, "Screen.getTitle"));
+                on(game, () -> {
+                    Object ready = G.any(screen, "BackupConfirmScreen.onProceed", "BackupConfirmScreen.listener");
+                    for (java.lang.reflect.Method m : ready.getClass().getMethods())
+                        if (m.getParameterCount() == 2 && m.getParameterTypes()[0] == boolean.class) { m.setAccessible(true); m.invoke(ready, false, false); break; }
+                    return null;
+                });
+                Thread.sleep(200);
+            }
+            Thread.sleep(5);
+        }
+        Look.say("playing");
+    }
+
+    @SuppressWarnings("unchecked") private static void answer(Object callback) { ((Consumer<Boolean>) callback).accept(true); }
+
+    void command(String... lines) throws Exception {
+        Object server = server();
+        for (String line : lines) on(server, () -> {
+            Object commands = G.call(server, "MinecraftServer.getCommands"), source = G.call(server, "MinecraftServer.createCommandSourceStack");
+            G.call(commands, G.has("Commands.performPrefixedCommand") ? "Commands.performPrefixedCommand" : "Commands.performCommand", source, line);
+            return null;
+        });
+    }
+
+    void place(double x, double y, double z, float yaw, float pitch) throws Exception {
+        Object player = G.get(game, "Minecraft.player");
+        if (player == null) return;
+        Object abilities = G.get(player, "Player.abilities");
+        G.f("Abilities.mayfly").setBoolean(abilities, true);
+        G.f("Abilities.flying").setBoolean(abilities, true);
+        G.f("Entity.yRot").setFloat(player, yaw);
+        G.f("Entity.xRot").setFloat(player, pitch);
+        G.call(player, "Entity.setPos", x, y, z);
+        G.call(player, "Entity.setDeltaMovement", 0d, 0d, 0d);
+    }
+
+    static double number(String key) { return Double.parseDouble(Look.plan.getProperty(key)); }
+}
+
+/** Gives a world its start: the player in the air above its middle, and rules. */
+final class Prime extends World {
+    void run() throws Exception {
+        title();
+        Thread.sleep(1500);
+        join("source");
+        Thread.sleep(2000);
+        command(Look.plan.getProperty("commands").split(";"));
+        double y = number("y");
+        for (int i = 0; i < 20; i++) { on(game, () -> { place(32, y, 0, 0, 25); return null; }); Thread.sleep(200); }
+        Thread.sleep(4000);
+        on(game, () -> { G.call(game, "Minecraft.stop"); return null; });
+        Look.say("stopping");
+        Thread.sleep(60000);
+    }
+}

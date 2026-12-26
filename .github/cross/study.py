@@ -52,9 +52,9 @@ class Usage:
         return r
 
 MARKS=dict(user='Setting user|--username|Loading Minecraft',backend='Backend library|LWJGL [Vv]ersion',reload='Reloading ResourceManager',sound='Sound engine started')
-def run(tag,args,atlases,out,emit,jcmd=None,limit=90,after=None,env=None):
+def run(tag,args,atlases,out,emit,jcmd=None,limit=90,after=None):
     cwd=args[args.index('--gameDir')+1]; began=time.monotonic(); lines=[]; seen={}; count=[0]; ready=threading.Event()
-    p=sp.Popen(args,cwd=cwd,stdout=sp.PIPE,stderr=sp.STDOUT,stdin=sp.DEVNULL,env=dict(os.environ,**(env or {})))
+    p=sp.Popen(args,cwd=cwd,stdout=sp.PIPE,stderr=sp.STDOUT,stdin=sp.DEVNULL)
     use=Usage(p); base=use.now()
     def read():
         for raw in p.stdout:
@@ -103,7 +103,7 @@ def forget():
         value=c.c_int(what); states.append(c.WinDLL('ntdll').NtSetSystemInformation(80,c.byref(value),4))
     return states
 
-MAINS=('axial.start.Main','net.minecraft.client.main.Main','net.fabricmc.loader.impl.launch.knot.KnotClient','cpw.mods.bootstraplauncher.BootstrapLauncher')
+MAINS=('axial.start.Main','net.minecraft.client.main.Main','net.fabricmc.loader.impl.launch.knot.KnotClient','org.quiltmc.loader.impl.launch.knot.KnotClient','cpw.mods.bootstraplauncher.BootstrapLauncher','net.minecraft.launchwrapper.Launch')
 def world(java,folder,emit):
     """The server of the same version makes the test world."""
     get=lambda u:urllib.request.urlopen(u,timeout=60).read()
@@ -145,29 +145,15 @@ def main():
              defender=sp.run(['powershell','-NoProfile','-Command','Get-MpComputerStatus|Select-Object AMServiceEnabled,RealTimeProtectionEnabled|ConvertTo-Json -Compress; (Get-MpPreference).ExclusionPath -join ";"'],capture_output=True).stdout.decode(errors='replace').strip())
     else:emit('machine',cpu=sp.run('lscpu | grep -E "Model name|Core|Thread|MHz"',shell=True,capture_output=True).stdout.decode())
     kinds={}
-    for kind in ('two',):
+    for kind in ('one','two'):
         value=json.loads((lab/kind/'replay.json').read_text(encoding='utf8')); value['args'][0]=re.sub(r'^\\\\\?\\','',value['args'][0]); kinds[kind]=value
-    old=kinds['two']; kinds={'one':old,'two':dict(old,args=old['args'][:1]+['-Daxial.many=2000000000']+old['args'][1:])}
-    def cores(mask):
-        """The game inherits the processors that this process may use."""
-        if host.win:k.GetCurrentProcess.restype=w.HANDLE; k.SetProcessAffinityMask(w.HANDLE(k.GetCurrentProcess()),c.c_size_t(mask or (1<<os.cpu_count())-1))
-    large='+' in os.environ['GAME']; limit=300 if large else 90
-    for n in range(-1,4 if large else 8):
-        for kind,value in kinds.items():run(f'{kind}{n}',value['args'],value['atlases'],out,emit,limit=limit)
-        if n<0:continue
-        cores(5)
-        for kind,value in kinds.items():run(f'half-{kind}{n}',value['args'],value['atlases'],out,emit,limit=limit)
-        cores(None)
-    if large:return
-    tool=next((str(p) for p in (Path(os.environ.get('JAVA_HOME_21_X64','.'))/'bin').glob('jcmd*')),None)
-    for n in range(4):
-        for kind,value in kinds.items():run(f'cpu-{kind}{n}',value['args'],value['atlases'],out,emit,jcmd=tool)
-    value=kinds['three']; args=value['args']
+    for n in range(-1,8):
+        for kind,value in kinds.items():run(f'{kind}{n}',value['args'],value['atlases'],out,emit)
+    value=kinds['two']; args=value['args']
     run('classes',args[:1]+['-Xlog:class+load=info:file='+str(out/'classes.txt').replace('\\','/').replace('C:','').replace('D:','')+':uptime','-Xlog:cds=info,class+path=info:file='+str(out/'cds.txt').replace('\\','/').replace('C:','').replace('D:','')+':uptime']+args[1:],value['atlases'],out,emit)
-    a=list(args); i=next(n for n,v in enumerate(a) if v in('-cp','-classpath')); parts=a[i+1].split(os.pathsep); parts.append(str(Path(__file__).resolve().with_name('stacks.jar'))); a[i+1]=os.pathsep.join(parts)
-    if 'axial.start.Main' not in args:return
+    a=list(args); i=next(n for n,v in enumerate(a) if v in('-cp','-classpath')); parts=a[i+1].split(os.pathsep); parts[-1:-1]=[str(Path(__file__).resolve().with_name('stacks.jar'))]; a[i+1]=os.pathsep.join(parts)
     m=a.index('axial.start.Main')+1; a[m:m]=['Stacks']
-    for n in range(4):run(f'stacks{n}',a[:1]+['-Dstacks='+str(out/f'stacks{n}.txt')]+a[1:],value['atlases'],out,emit)
+    for n in range(6):run(f'stacks{n}',a[:1]+['-Dstacks='+str(out/f'stacks{n}.txt')]+a[1:],value['atlases'],out,emit)
 
 if __name__=='__main__':
     if sys.argv[1:]==['defender']:

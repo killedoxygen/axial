@@ -1,7 +1,7 @@
 from pathlib import Path
 import json, os, re, shutil, subprocess as sp, sys, threading, time, urllib.error, urllib.parse, urllib.request, uuid
 from time import sleep, monotonic
-import fixtures, host, study
+import fixtures, host, launcher, study
 
 case=sys.argv[1]
 unicode_path=case.startswith('wide-')
@@ -12,196 +12,40 @@ out=Path('results').resolve()/kind
 out.mkdir(exist_ok=True,parents=True)
 root=Path(os.environ['RUNNER_TEMP']).resolve()/('Größe Spiele' if unicode_path else 'Game Files' if spaced else 'Lab')/kind/'game'
 root.mkdir(parents=True)
-exe=Path('bin-'+('two' if kind=='off' else kind)).resolve()/('axial-api'+('.exe' if host.win else ''))
+exe=Path('bin-'+kind).resolve()/('axial-api'+('.exe' if host.win else ''))
 start=monotonic()
 def emit(kind,**details):
     row=json.dumps(dict(t=round(monotonic()-start,3),event=kind,**details),ensure_ascii=False)
-    print(row[:550],flush=True)
+    print(row[:2400 if kind=='stuck' else 550],flush=True)
     with (out/'run.jsonl').open('a',encoding='utf8') as f:f.write(row+'\n')
 
 emit('begin',case=case,unicode=unicode_path,host=sys.platform,freeMB=shutil.disk_usage(root).free>>20)
 
-loader,version=case.split('+')[0].split('-')
-large='+' in case
-pack=json.loads(Path(__file__).with_name('packs.json').read_text()).get(case,{}) if large else {}
+PLAIN=('off','alt'); loader,version=case.split('-'); heavy=os.environ.get('WITHOUT','').startswith('pack=')
 source=dict(vanilla='vanilla',forge='net.minecraftforge',neoforge='net.neoforged',fabric='net.fabricmc.fabric-loader',quilt='org.quiltmc.quilt-loader')[loader]
 if not (root.parent/'verified').exists():fixtures.mods(case,root.parent/'verified',emit)
-initial=set(host.inventory())
-def javas():return sorted(set(host.inventory())-initial)
+def javas():return app.javas()
 def files():return sorted(p.relative_to(root/'compiled').as_posix() for p in (root/'compiled').rglob('*') if p.is_file() and 'workspace' not in p.parts)
-def clean(line):
-    return re.sub(r'\x1b\[[0-9;]*m','',line.strip())[:500]
-class Launcher:
-    def __init__(self):
-        self.lines=[]
-        self.base=None
-        self.cap=None
-        self.proc=None
-    def open(self):
-        self.base=self.cap=None
-        env={k:v for k,v in os.environ.items() if not re.search('TOKEN|SECRET|PASSWORD|ACTIONS_|GITHUB_|^INPUT_|^RUNNER_|^JAVA_HOME|^JDK_',k,re.I)}
-        env.update(AXIAL_PROFILE=str(root),NO_COLOR='1',RUST_LOG='axial_api=info,axial_app=debug,axial_minecraft=info')
-        opts={}
-        if host.win:
-            si=sp.STARTUPINFO()
-            si.dwFlags|=sp.STARTF_USESHOWWINDOW
-            opts.update(creationflags=sp.CREATE_NEW_CONSOLE,startupinfo=si)
-        command=[sys.executable,host.__file__,'console',exe] if host.win else [exe]
-        self.proc=sp.Popen(command,stdin=sp.PIPE if host.win else sp.DEVNULL,stderr=sp.STDOUT,stdout=sp.PIPE,env=env,**opts)
-        def output():
-            for raw in self.proc.stdout:
-                line=clean(raw.decode('utf8','replace'))
-                match=re.search(r'http://127\.0\.0\.1:\d+',line)
-                if match and not self.base:self.base=match[0]
-                self.lines.append(line)
-                if re.search('launch::(ahead|linking|tool)|prepared=|original classes|WARN|ERROR|panicked|blocked|newer Java|rejected',line) and ('PROBE' in line or not re.search('capability|password|token|command.line|://|bearer',line,re.I)):
-                    emit('api',line=line)
-        self.reader=threading.Thread(target=output,daemon=True)
-        self.reader.start()
-        for _ in range(500):
-            if self.base or self.proc.poll()!=None:break
-            sleep(.1)
-        if not self.base:raise RuntimeError('No listener, exit '+str(self.proc.poll()))
-        self.cap=self.api('transport/bootstrap','POST')['capability']
-        self.follow()
-        if self.api('status').get('setup_required'):self.api('setup/init','POST',{})
-        acc=self.api('accounts')
-        if not acc['accounts']:self.api('accounts/offline','POST',dict(username='LabUser',expected_selection_revision=acc['selection_revision']))
-        cfg=self.api('config')
-        if not cfg['onboarding_done']:self.api('config','PUT',dict(**({} if self.live else dict(expected_revision=cfg['revision'])),onboarding_done=True,music_enabled=False,discord_rpc_enabled=False,telemetry_enabled=False))
-        emit('ready')
-    def close(self):
-        if not self.proc:return
-        t=monotonic()
-        try:
-            if self.proc.poll()==None:host.interrupt(self.proc)
-            self.proc.wait(timeout=45)
-        finally:
-            if self.proc.poll()==None:
-                emit('interruption')
-                self.proc.kill()
-                self.proc.wait()
-            self.reader.join(5)
-            elapsed=round(monotonic()-t,3)
-            emit('exit',code=self.proc.returncode,seconds=elapsed,java=javas())
-            self.proc=None
-    def follow(self):
-        # Newer builds tell everything that changes through one stream. Older ones answer each question.
-        self.live={}
-        req=urllib.request.Request(self.base+'/api/v1/events',headers={'Origin':self.base,'X-Axial-Capability':self.cap})
-        try:stream=urllib.request.urlopen(req,timeout=150)
-        except urllib.error.HTTPError as err:
-            if err.code==404:return
-            raise
-        live=self.live
-        def read():
-            try:
-                for raw in stream:
-                    if raw.startswith(b'data:'):
-                        change=json.loads(raw[5:])
-                        if change['part']=='library':
-                            for i in change['value']['instances']:
-                                action=i['launch_action']
-                                action['launchable']=action['state_id']=='ready' and action['primary_action']=='launch'
-                                i.update(status_detail=action['label'],java_major=None,mods_count=None)
-                        live[change['part']]=change['value']
-            except (OSError,ValueError):pass
-        threading.Thread(target=read,daemon=True).start()
-        for _ in range(300):
-            if {'installs','library','sessions'}<=set(live):return
-            sleep(.05)
-        raise RuntimeError('No events')
-    def known(self,path):
-        parts=path.split('/')
-        if path=='install/queue':return self.live['installs']
-        if parts[0]=='launch' and parts[-1]=='status':return next(s for s in self.live['sessions'] if s['session_id']==parts[1])
-        if path=='instances':return self.live['library']
-        if parts[0]=='instances' and len(parts)==2 and '?' not in path and parts[1]!='create-view':return next(i for i in self.live['library']['instances'] if i['id']==parts[1])
-    def api(self,path,method='GET',data=None):
-        if method=='GET' and getattr(self,'live',None):
-            for _ in range(200):
-                try:found=self.known(path)
-                except StopIteration:sleep(.05)
-                else:break
-            else:raise RuntimeError('unknown '+path)
-            if found is not None:return found
-        headers={'Origin':self.base,'Content-Type':'application/json'}
-        if self.cap:headers['X-Axial-Capability']=self.cap
-        req=urllib.request.Request(self.base+'/api/v1/'+path,method=method,headers=headers,data=None if data is None else json.dumps(data).encode())
-        try:
-            with urllib.request.urlopen(req,timeout=150) as r:
-                body=r.read()
-                return json.loads(body) if body and 'json' in r.headers.get('Content-Type','') else None
-        except urllib.error.HTTPError as err:
-            msg=err.read().decode(errors='replace')[:320]
-            raise RuntimeError(f'{method} {path} {err.code} {msg}') from None
-
-app=Launcher()
+app=launcher.Launcher(exe,root,emit); call=app.api; clean=launcher.clean
 replay={}
-def call(*args):
-    try:return app.api(*args)
-    except (ConnectionError,urllib.error.URLError):
-        if len(args)!=1:raise
-        sleep(.3)
-        return app.api(*args)
-def current():return call('instances/'+iid)
-def patch(**settings):
-    call('instances/'+iid,'PUT',dict(**({} if app.live else dict(expected_revision=current()['revision'])),**settings))
-    emit('settings',**settings)
+def current():return app.instance(iid)
+def patch(**settings):app.patch(iid,**settings)
 
 def create():
     global iid, game
-    for attempt in range(3):
-        try:
-            view=call('instances/create-view?source='+source)
-            row=next((v for v in view['versions'] if v['minecraft_version_id']==version),None)
-            if not row or not row['create_enabled']:raise ValueError('version unavailable')
-            sel=row['selection_id']
-            if loader!='vanilla':
-                builds=call('instances/create-view/loader-builds?source='+source+'&minecraft_version='+version)['builds']
-                build=next((b for b in builds if pack.get('build') and b['label'].endswith(pack['build']) or not pack.get('build') and b.get('recommended')),builds[0])
-                emit('build',label=build['label'])
-                sel=build['selection_id']
-            break
-        except Exception as e:
-            emit('catalog',error=str(e))
-            if attempt==2:raise
-            sleep(6)
-    result=call('instances','POST',dict(name='Trial',selection_id=sel,icon='stack',auto_optimize=kind!='off',**({} if app.live else dict(accent=''))))
-    iid=result['id']
+    iid=app.create(loader,version,auto_optimize=kind not in PLAIN,**({'max_memory_mb':6144} if heavy else {}))
     game=root/'instances'/iid
     game.mkdir(exist_ok=True,parents=True)
     mods=root.parent/'verified'
-    if mods.exists():shutil.copytree(mods,game if case.endswith('+large') else game/'mods',dirs_exist_ok=True)
+    if mods.exists():shutil.copytree(mods,game/'mods',dirs_exist_ok=True)
+    if os.environ.get('MODE')=='scene':fixtures.extras(game,version,emit)
     if version in ('1.20.1','1.21.1','26.4.1'):
         data={'1.20.1':3465,'1.21.1':3955,'26.4.1':3955}[version]
-        own=(game/'options.txt').read_text(encoding='utf8').splitlines() if case.endswith('+large') else []
-        if own:(game/'options.txt').write_text('\n'.join([l for l in own if not re.match('onboardAccessibility|pauseOnLostFocus|tutorialStep|fullscreen',l)]+['onboardAccessibility:false','pauseOnLostFocus:false','tutorialStep:none','fullscreen:false',''] ),encoding='utf8')
-        else:(game/'options.txt').write_text(f'version:{data}\nonboardAccessibility:false\nrenderDistance:5\nsimulationDistance:5\npauseOnLostFocus:false\ntutorialStep:none\n')
-    for attempt in range(3):
-        sleep(1)
-        for n in range(720):
-            q=call('install/queue')
-            if not q.get('active') and not q.get('items'):break
-            if n%30==0:emit('queue',label=(q.get('active') or {}).get('label'))
-            sleep(1)
-        else:raise TimeoutError('installation')
-        i=current()
-        for _ in range(60):
-            if i['launch_action']['state_id']!='blocked':break
-            sleep(1)
-            i=current()
-        emit('installation',launchable=i['launch_action']['launchable'],detail=i['status_detail'],major=i['java_major'],mods=i['mods_count'],action=i['launch_action'])
-        if i['launch_action']['launchable']:return
-        stage=root/'cache/assets'
-        emit('install_failed',failures=[f['failure_view_model'] for f in q.get('failures',[])],canonical=(root/'assets').exists(),staged=sum(1 for f in stage.glob('objects/*/*')),indexes=[f.name for f in stage.glob('indexes/*')])
-        t=i.get('install_target')
-        if attempt==2 or not t:raise ValueError('not installed')
-        sleep(20)
-        body=dict(kind='loader',component_id=t['loader']['component_id'],build_id=t['loader']['build_id']) if t.get('loader') else dict(kind='vanilla',version_id=t['version_id'])
-        call('install/queue','POST',body)
+        (game/'options.txt').write_text(f'version:{data}\nonboardAccessibility:false\nrenderDistance:5\nsimulationDistance:5\npauseOnLostFocus:false\ntutorialStep:none\n')
+    app.install(iid,240)
 
 def settle(mark,limit=300):
+    if heavy:limit*=4
     start=monotonic()
     first_false=None
     while monotonic()-start<limit:
@@ -212,8 +56,8 @@ def settle(mark,limit=300):
                     emit('settled',prepared=True,files=files())
                     return True
                 first_false=first_false or monotonic()
-        if first_false and monotonic()-first_false>(90 if large else 15) and not javas():break
-        if not first_false and monotonic()-start>(400 if large else 110) and not javas() and not (root/'compiled/workspace').is_dir():break
+        if first_false and monotonic()-first_false>15 and not javas():break
+        if not first_false and monotonic()-start>110 and not javas() and not (root/'compiled/workspace').is_dir():break
         sleep(.25)
     emit('settled',prepared=False,files=files(),java=javas())
     return False
@@ -274,13 +118,13 @@ def play(label,world=False,change=False):
     except RuntimeError as err:
         emit('refusal',label=label,message=str(err))
         return len(app.lines)
-    session='launch/'+s['session_id']
+    sid=s['session_id']; session='launch/'+sid
     pid=None
     seen={}
     last_size=-1
     text=''
     mark=len(app.lines)
-    stopped=False
+    stopped=arrived=False
     early=[]
     warnings_at=0
     while not s['view_model']['terminal']:
@@ -304,14 +148,15 @@ def play(label,world=False,change=False):
                 if count>seen.get('atlases',0):seen.update(atlases=count,last=n)
         except OSError:pass
         ready=seen.get('joined') if world else seen.get('last')
-        if not world and not ready and 'boot' in seen:
+        if not world and not ready and 'boot' in seen and not heavy:
             if version=='1.6.4':ready=seen['boot']+5000
-            elif 'sound' in seen:ready=seen['sound']+(20000 if large else 6500)
-            else:ready=seen['boot']+(150000 if large else 45000)
-        if not stopped and s['stop_allowed'] and ((ready and elapsed()>=ready+(4000 if world else 20000 if large else 6800)) or elapsed()>(150000 if world else 240000 if large else 120000)):
+            elif 'sound' in seen:ready=seen['sound']+6500
+            else:ready=seen['boot']+45000
+        if not stopped and s['stop_allowed'] and ((ready and elapsed()>=ready+(4000 if world else 6800)) or elapsed()>(400000 if heavy else 150000 if world else 120000)):
+            if pid and not ready:emit('hang',label=label,after=elapsed(),seen=seen,threads=host.stacks(pid,out/(label+'.stacks.txt')))
             if pid:
                 observe(pid,label)
-                if label=='second':replay.update(args=study.keep(study.command(pid),root.parent/'replay'),atlases=seen.get('atlases',1))
+                if label!='first':replay.update(args=study.keep(study.command(pid),root.parent/'replay'),atlases=seen.get('atlases',1))
                 try:emit('screenshot',label=label,size=host.shot(pid,out/(label+'.png')))
                 except Exception as e:emit('capture_error',message=str(e)[:160])
             if change:
@@ -321,16 +166,16 @@ def play(label,world=False,change=False):
                 try:call('launch/prepare/'+iid,'POST')
                 except Exception as e:emit('warm_request',result=str(e))
                 sleep(3)
-                emit('changed_live',old=old,during=files(),before_stop=call(session+'/status')['process_alive'])
+                emit('changed_live',old=old,during=files(),before_stop=app.session(sid)['process_alive'])
             mark=len(app.lines)
             emit('stop',label=label,elapsed=elapsed(),seen=seen)
-            stopped=True
+            stopped=True; arrived=bool(ready)
             try:call(session+'/kill','POST')
             except (ConnectionError,urllib.error.URLError) as e:
                 emit('stop_response_lost',error=str(e))
-        if elapsed()>(400000 if large else 230000):raise TimeoutError('session did not settle')
+        if elapsed()>(500000 if heavy else 230000):raise TimeoutError('session did not settle')
         sleep(.05 if not stopped else .2)
-        s=call(session+'/status')
+        s=app.session(sid)
     for _ in range(40):
         try:
             report=call('launch/reports/'+s['session_id'])
@@ -345,19 +190,30 @@ def play(label,world=False,change=False):
     report['early']=selected(early)
     report['game']=selected(text.splitlines())
     (out/(label+'.json')).write_text(json.dumps(report,indent=2),encoding='utf8')
-    if (game/'crash-reports').is_dir():shutil.copytree(game/'crash-reports',out/'crash-reports',dirs_exist_ok=True)
     stages={x['stage']:[x['result'],x['duration_ms'],x['fallback_reason']] for x in report.get('stages',[])}
     emit('play',label=label,seen=seen,selection=stages.get('runtime_selection'),game_files=stages.get('game_files'),exit=s.get('exit_code'),outcome=s.get('outcome'),tree=s.get('tree_settled'),drained=s.get('output_drained'),java=javas())
+    if not stopped:
+        # What the game wrote about its end, without anything of the account.
+        reports=sorted([*game.glob('crash-reports/*.txt'),*game.glob('hs_err*.log')],key=lambda f:f.stat().st_mtime); said=reports[-1].read_text(encoding='utf8',errors='replace') if reports else text
+        rows=[l.strip()[:300] for l in said.splitlines() if re.search('Exception|Error|Caused by|Description|Problematic|Mixin apply|requires',l) and not re.search('token|session|--username',l,re.I)]
+        again=app.quiet(iid); emit('crash',again=again,label=label,exit=s.get('exit_code'),report=reports[-1].name if reports else None,rows=rows[:14])
+        (out/(label+'.crash.txt')).write_text('\n'.join(l for l in said.splitlines() if not re.search('JVM Flags|token|command|java.class.path|session|--username',l,re.I)),encoding='utf8')
+    global linked
+    linked=(stages.get('runtime_selection') or ['?'])[0]!='original' and arrived
     if version=='1.6.4':assets(label)
     return mark
 
 try:
     app.open()
     create()
-    if kind!='off':settle(0,1500 if large else 300)
+    if kind not in PLAIN:settle(0)
     mark=play('first')
-    if kind!='off':settle(mark,900 if large else 240)
-    play('second')
+    if kind not in PLAIN:settle(mark,240)
+    mark=play('second')
+    # The first start with mods writes their settings, so the next one can still be on its way. The comparison needs a linked start.
+    for label in('third','fourth') if kind not in PLAIN and not linked else ():
+        sleep(5); settle(mark,300); mark=play(label)
+        if linked:break
     app.close()
     (root.parent/'replay.json').write_text(json.dumps(replay),encoding='utf8')
 except Exception as e:

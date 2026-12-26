@@ -1,0 +1,22 @@
+{
+ "new": "d756624d355f54d3fc2dc2d75881513e0bc91a67",
+ "from": "",
+ "rounds": 4,
+ "seed": 22,
+ "wait": 3,
+ "first": 40,
+ "travel": 60,
+ "rest": 0,
+ "stand": 0,
+ "capped": 0,
+ "parallel": 4,
+ "visits": 40,
+ "main": "51917156583",
+ "crash": 180,
+ "stay": 6,
+ "stacks": 0,
+ "jit": 0,
+ "why": 0,
+ "props": "",
+ "jobs": []
+}

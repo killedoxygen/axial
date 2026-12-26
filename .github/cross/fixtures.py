@@ -1,8 +1,6 @@
 from pathlib import Path
 import gzip
-import io
-import zipfile
-from concurrent.futures import ThreadPoolExecutor
+import os
 import json
 import hashlib
 import time
@@ -21,35 +19,13 @@ def download(url):
             if attempt==2 or getattr(err,'code',0)==404:raise
             time.sleep(3)
 
-def whole(pack,folder,emit):
-    """A complete pack as a game folder."""
-    body=download(pack['url'])
-    assert hashlib.sha1(body).hexdigest()==pack['sha1']
-    archive=zipfile.ZipFile(io.BytesIO(body))
-    files=json.loads(archive.read('modrinth.index.json'))['files']
-    def target(name):
-        path=(folder/name).resolve()
-        assert path.is_relative_to(folder.resolve())
-        path.parent.mkdir(parents=True,exist_ok=True)
-        return path
-    def one(item):
-        if item.get('env',{}).get('client')=='unsupported':return
-        url=item['downloads'][0]
-        assert url.startswith('https://cdn.modrinth.com/')
-        body=download(url)
-        assert hashlib.sha512(body).hexdigest()==item['hashes']['sha512']
-        target(item['path']).write_bytes(body)
-    with ThreadPoolExecutor(4) as pool:list(pool.map(one,files))
-    for side in('overrides/','client-overrides/'):
-        for name in archive.namelist():
-            if name.startswith(side) and not name.endswith('/'):target(name[len(side):]).write_bytes(archive.read(name))
-    emit('mods',verified=sorted(p.name for p in (folder/'mods').iterdir()),expected=len(files))
-
 def mods(case,folder,emit):
-    pack=json.loads(Path(__file__).with_name('packs.json').read_text()).get(case,{})
+    chosen=os.environ.get('WITHOUT','')
+    pack=json.loads(Path(__file__).with_name('packs.json').read_text()).get(chosen[5:] if chosen.startswith('pack=') else case,{})
+    if chosen.startswith('pack='):os.environ['WITHOUT']=''; os.environ['HEAVY']='1'; os.environ['PACK']=chosen[5:]
+    pack={name:digest for name,digest in pack.items() if not any(part and part in name.lower() for part in os.environ.get('WITHOUT','').split(' '))}
     if not pack:return
     folder.mkdir()
-    if 'url' in pack:return whole(pack,folder,emit)
     for name,digest in pack.items():
         try:
             data=json.loads(download('https://api.modrinth.com/v2/version_file/'+digest+'?algorithm=sha1'))
@@ -62,3 +38,10 @@ def mods(case,folder,emit):
             emit('mod_unavailable',name=name,sha1=digest,error=type(e).__name__,status=getattr(e,'code',None))
         time.sleep(.45)
     emit('mods',verified=sorted(p.name for p in folder.iterdir()),expected=len(pack))
+
+SHADER=('a9c8a6e6282baa102002a59a848430346ea81996','makeup')
+def extras(folder,version,emit):
+    """The resource pack and the shader pack that a player added."""
+    import scene
+    data=json.loads(download('https://api.modrinth.com/v2/version_file/'+SHADER[0]+'?algorithm=sha1')); body=download(next(f['url'] for f in data['files'] if f['hashes']['sha1']==SHADER[0])); assert hashlib.sha1(body).hexdigest()==SHADER[0]
+    scene.files(folder,version,body); emit('extras',files=sorted(p.relative_to(folder).as_posix() for part in('resourcepacks','shaderpacks') for p in (folder/part).iterdir()))
