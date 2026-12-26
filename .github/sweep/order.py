@@ -26,7 +26,7 @@ def jar(loader,lab):
         z.writestr('META-INF/'+k['toml'],'modLoader="javafml"\nloaderVersion="[1,)"\nlicense="none"\n[[mods]]\nmodId="ordercheck"\nversion="1"\ndisplayName="Order check"\n'); z.writestr('pack.mcmeta','{"pack":{"pack_format":15,"description":"order"}}')
     return to
 
-def wait(loader,lab,phase):
+def wait(loader,lab,phase,seconds=0):
     """A mod before all others that needs very long to set itself up. Where the mods take turns, all of them are late, and the models are long made."""
     k=KINDS[loader]; src=lab/'wait-src'; out=lab/'wait-out'; out.mkdir(parents=True); b=k['bus']; event=k['p']+'.fml.event.lifecycle.'+dict(common='FMLCommonSetupEvent',client='FMLClientSetupEvent')[phase]
     def put(name,text):
@@ -37,10 +37,10 @@ def wait(loader,lab,phase):
     put(event,f'public class {event.rsplit(".",1)[1]} extends {b}.Event{{}}')
     add=k['add'].replace('say("%s")','hold()')%event
     put('longwait.LongWait',f'''import {b}.*;
-@{k["p"]}.fml.common.Mod("longwait") public class LongWait{{ {k["start"].replace("OrderCheck","LongWait")}{add}}} static void hold(){{say("begins");long from=System.nanoTime(),seen=from;String last="never";
-   try{{while(true){{Thread.sleep(250);long now=System.nanoTime();
+@{k["p"]}.fml.common.Mod("longwait") public class LongWait{{ {k["start"].replace("OrderCheck","LongWait")}{add}}} static void hold(){{say("begins");long from=System.nanoTime(),seen=from;String last="never";int only={seconds};
+   try{{while(only==0){{Thread.sleep(250);long now=System.nanoTime();
     for(StackTraceElement[] s:Thread.getAllStackTraces().values())for(StackTraceElement e:s)if(e.getClassName().endsWith(".ModelBakery")){{seen=now;last=""+java.lang.management.ManagementFactory.getRuntimeMXBean().getUptime();}}
-    if(now-from>20_000_000_000L&&now-seen>5_000_000_000L||now-from>120_000_000_000L)break;}}}}catch(InterruptedException e){{}}say("ends, models last made at "+last);}}
+    if(now-from>20_000_000_000L&&now-seen>5_000_000_000L||now-from>120_000_000_000L)break;}}if(only>0)Thread.sleep(only*1000L);}}catch(InterruptedException e){{}}say("ends, models last made at "+last);}}
    static void say(String what){{String s="LONGWAIT "+what+" "+java.lang.management.ManagementFactory.getRuntimeMXBean().getUptime()+" "+Thread.currentThread().getName();System.out.println(s);try(java.io.FileWriter w=new java.io.FileWriter("longwait.txt",true)){{w.write(s+"\\n");}}catch(java.io.IOException e){{}}}} }}''')
     bin_=Path(os.environ['JAVA_HOME_21_X64'])/'bin'/('javac.exe' if os.name=='nt' else 'javac')
     sp.run([bin_,'-nowarn','--release',k['java'],'-d',out,*src.rglob('*.java')],check=True)

@@ -485,7 +485,7 @@ try:
     del got; emit('begin',set=name,threads=os.cpu_count(),files=len(every),freeMB=shutil.disk_usage(root).free>>20)
     app.open(); files=sorted(every)
     if os.environ.get('ONLY')=='order':import order; marker=order.jar(loader,lab)
-    if os.environ.get('ONLY','').startswith('wait-'):import order; marker=order.wait(loader,lab,os.environ['ONLY'][5:])
+    if os.environ.get('ONLY','').startswith('wait-'):import order; marker=order.wait(loader,lab,os.environ['ONLY'][5:],plan.get('hold',0))
     # First of all the game itself, so that the preparation of this machine doesn't count for the set.
     for n in range(12):
         r=trial(files,False,f'plain{n}',False)
