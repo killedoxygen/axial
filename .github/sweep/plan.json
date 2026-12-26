@@ -1,12 +1,10 @@
 {
- "parallel": 2,
+ "parallel": 1,
  "only": "",
  "sets": [
-  "forge-1.20.1-f6",
-  "forge-1.19.2-3",
-  "forge-1.19.2-b3"
+  "neoforge-26.4.1-x4"
  ],
- "turn": 84,
+ "turn": 85,
  "from": "51977526614",
  "both": [],
  "change": {},
