@@ -257,7 +257,14 @@ impl Copy {
                     if LEFT.contains(&name) {
                         copy.left.insert(name.to_owned());
                     } else {
-                        copy.add_folder(&source, name, &game.open_directory(&leaf)?)?;
+                        let folder = game.open_directory(&leaf)?;
+                        let size = size(&source.join(name), &folder);
+                        if name == "mods" || size.is_some_and(|size| size <= MAX_FOLDER) {
+                            copy.add_all(&source, name, &folder)?;
+                        } else {
+                            let mut room = MAX_FOLDER;
+                            copy.add_folder(&source, name, &folder, &mut room)?;
+                        }
                     }
                 }
                 _ => {}
@@ -269,19 +276,16 @@ impl Copy {
         Ok(copy)
     }
 
-    /// A large folder can have settings beside its data. Then its own files and its
-    /// smaller folders come along, as long as there is room for them.
+    /// A large folder can have settings beside its data, at any depth. What is small comes
+    /// along first, as long as there is room.
     fn add_folder(
         &mut self,
         source: &Path,
         name: &str,
         folder: &ScopedDirectory,
+        room: &mut u64,
     ) -> io::Result<()> {
-        if name == "mods" || size(&source.join(name), folder).is_some_and(|size| size <= MAX_FOLDER)
-        {
-            return self.add_all(source, name, folder);
-        }
-        let mut room = MAX_FOLDER;
+        let mut parts = Vec::new();
         let listing = folder.entries(axial_fs::MAX_DIRECTORY_LIST_ENTRIES)?;
         for entry in listing.entries() {
             let Some(leaf) = entry.utf8_name().filter(|leaf| !leaf.starts_with('.')) else {
@@ -291,28 +295,37 @@ impl Copy {
             let Ok(leaf) = PortableName::new_exact(leaf) else {
                 continue;
             };
-            let inner = match entry.kind() {
-                axial_fs::EntryKind::File => None,
+            let (inner, size) = match entry.kind() {
+                axial_fs::EntryKind::File => (None, Some(fs::metadata(source.join(&path))?.len())),
                 axial_fs::EntryKind::Directory => {
                     fs::create_dir(self.folder.join(&path))?;
-                    Some(folder.open_directory(&leaf)?)
+                    let inner = folder.open_directory(&leaf)?;
+                    let size = size(&source.join(&path), &inner);
+                    (Some(inner), size)
                 }
                 _ => continue,
             };
-            let size = match &inner {
-                Some(inner) => size(&source.join(&path), inner),
-                None => {
-                    Some(fs::metadata(source.join(&path))?.len()).filter(|&size| size <= MAX_FILE)
-                }
-            };
-            let Some(rest) = size.and_then(|size| room.checked_sub(size)) else {
-                self.left.insert(path);
-                continue;
-            };
-            room = rest;
+            parts.push((size.unwrap_or(u64::MAX), path, leaf, inner));
+        }
+        parts.sort_by_key(|(size, ..)| *size);
+        for (size, path, leaf, inner) in parts {
             match inner {
-                Some(inner) => self.add_all(source, &path, &inner)?,
-                None => self.add(source, path, folder, &leaf)?,
+                Some(inner) if size <= *room => {
+                    *room -= size;
+                    self.add_all(source, &path, &inner)?;
+                }
+                Some(inner) if size < u64::MAX => self.add_folder(source, &path, &inner, room)?,
+                None if size <= MAX_FILE.min(*room) => {
+                    *room -= size;
+                    self.add(source, path, folder, &leaf)?;
+                }
+                inner => {
+                    if inner.is_none() {
+                        // Its name is still there for a loader that lists the folder.
+                        fs::File::create(self.folder.join(&path))?;
+                    }
+                    self.left.insert(path);
+                }
             }
         }
         Ok(())
@@ -629,7 +642,13 @@ mod tests {
 
     #[test]
     fn a_loader_cannot_depend_on_what_the_copy_left_out() {
-        let known = ["psaves", "nconfig", "pconfig/media", "rconfig/read.toml"];
+        let known = [
+            "psaves",
+            "nconfig",
+            "nconfig/media",
+            "rconfig/read.toml",
+            "rconfig/media/film.toml",
+        ];
         linked_settings(
             false,
             |_| {},
@@ -638,7 +657,7 @@ mod tests {
                 assert!(settings.is_ok());
             },
         );
-        for left in ["rsaves/world/level.dat", "rconfig/media/film.toml"] {
+        for left in ["rsaves/world/level.dat", "rconfig/media/film"] {
             linked_settings(
                 false,
                 |_| {},
