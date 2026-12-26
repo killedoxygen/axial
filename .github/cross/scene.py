@@ -58,12 +58,12 @@ def commands(version):
     return rows
 
 TOOLS='pickaxe sledge_hammer vein_hammer mattock pickadze excavator hand_axe broad_axe kama scythe dagger sword cleaver javelin battlesign flint_and_brick sky_staff earth_staff ichor_staff ender_staff swasher longbow crossbow melting_pan war_pick fishing_rod minotaur_axe plate_helmet plate_chestplate plate_leggings plate_boots travelers_shield'.split()
-def tools():return os.environ.get('PACK')=='tinkers'
+def tools():return 'tinkers' in(os.environ.get('PACK'),os.environ.get('WITHOUT','')[5:])
 
 def spots(name):
     """The same views each time: all of it, the fronts, the beings, the things in frames, and through the glass from behind."""
     views=dict(all=(X+6,Y+4,Z-8,0,18),walls=(X+2,Y+2,Z+6.5,0,0),walls2=(X+13,Y+2,Z+6.5,0,0),beings=(X+4,Y+1.2,Z-1,0,10),frames=(X-8.5,Y+1.2,Z,90,0),behind=(X+4,Y+3,Z+17,180,10))
-    if tools():views.update(tools=(X-9.3,Y+4.4,Z-4,90,0),tools2=(X-9.3,Y+4.4,Z+4,90,0))
+    if tools():views=dict(tools=(X-9.3,Y+4.4,Z-4,90,0),tools2=(X-9.3,Y+4.4,Z+4,90,0))
     return [s for k,(x,y,z,yaw,pitch) in views.items() for s in(f'at {x} {y} {z} {yaw} {pitch}','sleep 1',f'picture {name}-{k}')]
 
 def before(version):

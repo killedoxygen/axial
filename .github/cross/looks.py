@@ -149,10 +149,17 @@ def played(p,java,plan,order,tag,base,steps,finish,plain):
     import scene
     look=dict(renderClouds='"false"' if p.version in('1.20.1','1.21.1') else 'false',entityShadows='false',maxFps=30,overrideWidth=960,overrideHeight=540)
     studied=p.primed(plain,['gamemode creative @a',*STILL],java); file=p.work/'scene.txt'; file.write_text('\n'.join(STILL+scene.commands(p.version)),encoding='utf8')
+    near=f'at {scene.X+6} {scene.Y+4} {scene.Z-8} 0 18'
+    if scene.tools():
+        # Only the tools in their frames, before and after loading everything again with F3+T.
+        for kind in order:
+            t=tag(kind,'scene'); ok,d,_=p.play(base(kind),t,'scene',dict(studied=studied),steps('join studied','sleep 3',near,'command kill @e[type=!player]',f'file {file.as_posix()}','sleep 6',*scene.spots('first'),'reload',*scene.spots('reloaded'),'stop'),1500,env=RASTER,settings=look,variant=kind.split(':')[1:])
+            finish(kind,d,'studied',t)
+        return
     before,version='1.15.2' if p.version=='1.16.5' else '1.16.5',p.version; p.version=before
     try:old=p.world(p.work/'old',f'level-seed={plan["seed"]}\n',['gamerule doWeatherCycle false','weather clear 1000000',*p.AREA,'save-all flush'],java)
     finally:p.version=version
-    H=p.HEIGHT; near=f'at {scene.X+6} {scene.Y+4} {scene.Z-8} 0 18'
+    H=p.HEIGHT
     for kind in order:
         t=tag(kind,'scene'); ok,d,_=p.play(base(kind),t,'scene',dict(studied=studied),steps('title','join studied','sleep 3',near,'command kill @e[type=!player]',f'file {file.as_posix()}','sleep 6',*scene.spots('first'),
             'reload','digest reloaded',*scene.spots('reloaded'),'pack look on','digest pack',*scene.spots('pack'),'shader on',*scene.spots('shader'),'reload',*scene.spots('shader-reloaded'),'shader off','pack look off',*scene.spots('plain'),
