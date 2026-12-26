@@ -1,25 +1,13 @@
 {
- "parallel": 4,
+ "parallel": 2,
  "only": "",
  "sets": [
-  "forge-1.16.5-2",
-  "forge-1.7.10-m",
-  "fabric-1.21.4-1",
-  "forge-1.18.2-b2",
-  "neoforge-1.21.11-b3",
-  "fabric-1.21.11-2",
-  "fabric-1.21.8-1",
-  "forge-1.16.5-b1",
-  "neoforge-1.21.1-b4",
-  "fabric-1.18.2-1",
-  "forge-1.12.2-3",
-  "neoforge-1.21.8-1",
-  "fabric-1.19.2-3",
-  "fabric-26.4.1-b3",
-  "fabric-1.18.2-2"
+  "neoforge-1.21.1-d3",
+  "forge-1.20.1-c4"
  ],
- "turn": 34,
- "from": "51934551255",
  "both": [],
- "change": {}
+ "change": {},
+ "words": "#alive (mekanism|com\\.refinedmods|appeng|vazkii|io\\.github\\.foundationgames|slimeknights)\\S*(Baked|Model|Tex|Book)",
+ "turn": 40,
+ "from": "51956646799"
 }
