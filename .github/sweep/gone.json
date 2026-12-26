@@ -278,6 +278,16 @@
   ],
   "forge-1.20.1-d1": [
    "logfilter-1.2.1.jar"
+  ],
+  "neoforge-26.4.1-x1": [
+   "reeses-sodium-options-neoforge-2.2.9+mc26.4.jar"
+  ],
+  "neoforge-26.4.1-x2": [
+   "ParticleEffects-2.0.1+26.4+neoforge.jar"
+  ],
+  "neoforge-26.4.1-x3": [
+   "nuit-interop-neoforge-1.0.2+mc26.4.1.jar",
+   "nuit-neoforge-1.0.0+mc26.4.jar"
   ]
  },
  "noworld": [
