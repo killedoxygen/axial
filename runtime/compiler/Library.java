@@ -26,6 +26,7 @@ final class Library {
         new Part("net/minecraftforge/fml/loading/moddiscovery/Scanner", "Scans", Library::scanner),
         new Part("net/neoforged/fml/loading/BackgroundWaiter", "Waits", Library::waits),
         new Part("net/minecraftforge/fml/loading/BackgroundWaiter", "Waits", Library::waits),
+        new Part("cpw/mods/modlauncher/ModuleLayerHandler", "Modules", Library::modules),
         new Part("net/minecraftforge/coremod/CoreModEngine", "Scripts", Library::scripts),
         new Part("net/minecraftforge/accesstransformer/parser/AccessTransformerList", "Accesses", Library::accesses),
         new Part("net/neoforged/accesstransformer/parser/AccessTransformerList", "Accesses", Library::accesses),
@@ -110,6 +111,17 @@ final class Library {
             }
         }
         return false;
+    }
+
+    /** It asks Java once which module reads which. */
+    static boolean modules(ClassNode type, String helper) {
+        int asks = 0;
+        for (var method : type.methods) for (var node : method.instructions)
+            if (node instanceof MethodInsnNode call && call.owner.equals("java/lang/module/Configuration") && call.name.equals("resolveAndBind") && call.getOpcode() == INVOKESTATIC) {
+                call.owner = helper;
+                asks++;
+            }
+        return asks == 1;
     }
 
     private static boolean scripts(ClassNode type, String helper) {
