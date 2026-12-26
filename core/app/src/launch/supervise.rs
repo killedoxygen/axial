@@ -268,15 +268,15 @@ fn returns(outcome: &SessionOutcome, ran: Duration) -> bool {
         && (ran < STARTS || outcome.failure_class == Some(FailureClass::ClasspathModuleConflict))
 }
 
-/// A start that has printed nothing for this long hangs. In more than 6,000 starts that came to
-/// their title the longest silence was 17 s, in a large pack on Windows, and once 30 s.
+/// A start that somebody ends after this much silence was hanging. In more than 6,000 starts that
+/// came to their title the longest silence was 17 s, in a large pack on Windows, and once 30 s.
+/// A slow disk takes longer, so nobody but the player ends a silent game.
 const HANGS: Duration = Duration::from_secs(45);
 
 /// How the live phase ended.
 #[derive(Clone, Copy, Default)]
 struct Ending {
     stop_requested: bool,
-    startup_stalled: bool,
     /// The player ended a start that hung, here or from outside.
     hung: bool,
 }
@@ -293,7 +293,6 @@ pub(super) async fn supervise(
 ) -> Blame {
     let mut stop = entry.stop.subscribe();
     let began = tokio::time::Instant::now();
-    let startup_deadline = began + STARTUP_OBSERVATION_TIMEOUT;
     // A game that was taken back came up before.
     let is_back = entry.current().phase == SessionPhase::Running;
     let mut startup_observed = is_back;
@@ -305,7 +304,6 @@ pub(super) async fn supervise(
             break Ending {
                 stop_requested: true,
                 hung: !is_back && hangs(entry, &output),
-                ..Default::default()
             };
         }
         if cancellation.is_cancelled() {
@@ -313,7 +311,6 @@ pub(super) async fn supervise(
         }
         output.read(entry).await;
         if !startup_observed {
-            let deadline_passed = tokio::time::Instant::now() >= startup_deadline;
             match entry.startup_evidence() {
                 // Without a log nobody knows better than that the game still runs.
                 Some((boot, printed))
@@ -326,12 +323,9 @@ pub(super) async fn supervise(
                     startup_observed = true;
                     record_recency(entry).await;
                 }
-                None if deadline_passed => break Ending::default(),
-                Some((false, false)) if deadline_passed => {
-                    break Ending {
-                        startup_stalled: true,
-                        ..Default::default()
-                    };
+                // The game told that it cannot draw, and its window stays open.
+                None if began.elapsed() >= STARTUP_OBSERVATION_TIMEOUT => {
+                    break Ending::default();
                 }
                 _ => {}
             }
@@ -427,7 +421,7 @@ async fn settle(
         .current()
         .started_at_ms
         .map_or(0, |started| now_ms().saturating_sub(started));
-    if !startup_observed && !ending.stop_requested && !ending.startup_stalled {
+    if !startup_observed && !ending.stop_requested {
         // The boot marker may have come with the last output.
         let (boot, has_output) = entry.startup_evidence().unwrap_or_default();
         startup_observed = boot
@@ -449,7 +443,7 @@ async fn settle(
                 was_running: startup_observed,
                 left_crash_report: status.is_none() && left_crash_report(entry).await,
             },
-            startup_stalled: ending.startup_stalled || ending.hung,
+            startup_stalled: ending.hung,
         })
         .await;
     if ending.hung {

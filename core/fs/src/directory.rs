@@ -1,7 +1,5 @@
 use super::*;
 
-const STAGE_PREFIX: &str = ".axial-stage-";
-
 /// A batch may order writes individually and finish with one full device flush.
 /// With `Before`, the caller must sync the named directory before reporting
 /// success. Other volumes and platforms without ordered writes sync in full.
@@ -1414,7 +1412,7 @@ impl Directory {
         for _ in 0..MAX_STAGE_ATTEMPTS {
             let mut nonce = [0_u8; 16];
             rand::rngs::OsRng.fill_bytes(&mut nonce);
-            let name = format!("{STAGE_PREFIX}{}", hex::encode(nonce));
+            let name = format!(".axial-stage-{}", hex::encode(nonce));
             let name = LeafName::new(name).expect("generated stage leaf is valid");
             match create(&name) {
                 FileCreateOutcome::NoEffect(error)

@@ -677,7 +677,10 @@ impl ProfileMedia {
         self.tasks
             .try_observe(self.root.clone(), move |_| async move {
                 let outcome = apply(service.clone()).await;
-                service.changed.send_replace(());
+                // The interface saves the worn skin after every change, so a save that failed is none.
+                if outcome.is_ok() {
+                    service.changed.send_replace(());
+                }
                 outcome
             })
             .map_err(refused)?
@@ -1408,6 +1411,18 @@ mod tests {
             .unwrap();
         assert!(saved.applied_at.is_some());
         assert_eq!((saved.name, saved.source), (before.name, before.source));
+        close(&service).await;
+    }
+
+    #[tokio::test]
+    async fn a_save_that_failed_is_no_change() {
+        let (_directory, service, capture, ..) =
+            fixture("http://127.0.0.1:9", profile(None, false)).await;
+        let changes = service.changes();
+        let (account, revision) = (capture.account_id(), capture.selection_revision());
+        let saved = service.save_profile(None, None, true, account, revision);
+        assert!(saved.await.is_err());
+        assert!(!changes.has_changed().unwrap());
         close(&service).await;
     }
 
