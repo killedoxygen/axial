@@ -14,7 +14,7 @@ def extract(folder):
     for name, digest in json.loads(Path(__file__).with_name('msys.json').read_text()).items():
         package = folder / 'pkg'
         print(name, flush=True)
-        sp.run(['curl', '-fsSL', '--retry', '3', '--max-time', '90', '-o', package,
+        sp.run(['curl', '-fsSL', '--retry', '6', '--retry-delay', '10', '--retry-all-errors', '--max-time', '90', '-o', package,
                 'https://repo.msys2.org/mingw/mingw64/' + name], check=True)
         assert hashlib.sha256(package.read_bytes()).hexdigest() == digest
         if sys.version_info < (3, 14):
