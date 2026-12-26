@@ -2,16 +2,18 @@
  "parallel": 4,
  "only": "",
  "sets": [
-  "forge-1.20.1-f1",
-  "forge-1.20.1-f2",
-  "forge-1.20.1-f3",
-  "forge-1.20.1-f4",
-  "forge-1.19.2-b2",
-  "forge-1.20.1-f5"
+  "neoforge-1.21.11-1",
+  "neoforge-1.21.11-c2",
+  "neoforge-1.21.1-b5",
+  "neoforge-26.4.1-x1",
+  "neoforge-26.4.1-x2",
+  "neoforge-26.4.1-x3"
  ],
- "turn": 70,
- "both": [],
+ "turn": 90,
+ "from": "51956646799",
+ "both": [
+  "neoforge-1.21.1-b5"
+ ],
  "change": {},
- "plays": {},
- "from": "51977526614"
+ "plays": {}
 }
