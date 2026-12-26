@@ -8606,8 +8606,9 @@ mod managed_tree_lifecycle_tests {
             max_depth: MAX_MANAGED_TREE_OPERATION_DEPTH,
         };
 
-        let failure = copy_tree_contents(&source.directory, &target.directory, &mut budget, &|| false)
-            .expect_err("over-depth source must be refused");
+        let failure =
+            copy_tree_contents(&source.directory, &target.directory, &mut budget, &|| false)
+                .expect_err("over-depth source must be refused");
         assert!(matches!(failure, ManagedTreeCopyFailure::DepthLimit));
         let mut copied = tree_path.join("target");
         for _ in 0..MAX_MANAGED_TREE_OPERATION_DEPTH {

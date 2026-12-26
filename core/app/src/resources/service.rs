@@ -826,14 +826,13 @@ impl ResourceService {
                             .map(|attempt| worlds::backup_name(&name, &timestamp, attempt))
                             .collect::<Vec<_>>();
                         // The next start removes what an exit leaves under this name.
-                        let stage = axial_minecraft::portable_path::PortableFileName::new_exact(
-                            &format!(
+                        let stage =
+                            axial_minecraft::portable_path::PortableFileName::new_exact(&format!(
                                 "{}{}",
                                 axial_fs::PARKED_DIRECTORY_PREFIX,
                                 uuid::Uuid::new_v4()
-                            ),
-                        )
-                        .map_err(|_| ResourceError::InvalidName)?;
+                            ))
+                            .map_err(|_| ResourceError::InvalidName)?;
                         let limits = ManagedTreeCopyLimits {
                             max_depth: worlds::WORLD_BACKUP_MAX_DEPTH,
                             max_entries: worlds::WORLD_BACKUP_MAX_ENTRIES,
