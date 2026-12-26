@@ -1,7 +1,7 @@
 """One set of widely used mods: does it come up without the optimization, does its first start with it come up too, and can a new world be played? When only the optimized start fails, the mod is looked for."""
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
-import gzip, hashlib, io, json, os, re, shutil, subprocess as sp, sys, time, urllib.request, uuid, zipfile
+import gzip, hashlib, io, json, os, re, shutil, subprocess as sp, sys, time, urllib.parse, urllib.request, uuid, zipfile
 from time import sleep, monotonic
 here=Path(__file__).resolve().parent; sys.path.insert(0,str(here.parent/'cross'))
 import host, launcher, study
@@ -28,9 +28,10 @@ def fetch(m):
     raise RuntimeError('download '+m['file'])
 
 # Which file a name in a report belongs to.
-packages={}; configs={}; ids={}
+packages={}; configs={}; ids={}; mixes={}; plan=json.loads((here/'plan.json').read_text())
 def index(file,data,deep=0):
     z=zipfile.ZipFile(io.BytesIO(data))
+    if not deep:mixes[file]=sum('mixin' in n.lower() for n in z.namelist())
     for n in z.namelist():
         if n.endswith('.class') and '/' in n and not n.startswith(('META-INF','org/spongepowered')):packages.setdefault(n.rsplit('/',1)[0].replace('/','.'),set()).add(file)
         elif n.endswith('.json') and '/' not in n and 'mixin' in n.lower():configs.setdefault(n,set()).add(file)
@@ -187,11 +188,12 @@ def play(iid,label,seconds=0):
                     age.setdefault('kept',now())
                     try:emit('kept',label=label,**states.write(pid,lab/f'{label}.kept.gz',lab)); held[label]=lab/f'{label}.kept.gz'
                     except Exception as e:emit('kept',label=label,error=repr(e)[:400])
-                    if label=='linked':
+                    if label=='linked' or label in CHANGED:
+                        late='later' if label=='linked' else label+'-later'
                         # What a mod downloads while it starts may only be late. What is still missing half a minute later is missing.
                         sleep(30)
-                        try:emit('kept',label='later',**states.write(pid,lab/'later.kept.gz',lab)); held['later']=lab/'later.kept.gz'
-                        except Exception as e:emit('kept',label='later',error=repr(e)[:400])
+                        try:emit('kept',label=late,**states.write(pid,lab/f'{late}.kept.gz',lab)); held[late]=lab/f'{late}.kept.gz'
+                        except Exception as e:emit('kept',label=late,error=repr(e)[:400])
                 try:host.shot(pid,out/f'{label}.png'); (out/f'{label}.screen.png').unlink(missing_ok=True)
                 except Exception as e:emit('capture_error',message=str(e)[:160])
                 stopped=now(); app.api('launch/'+sid+'/kill','POST')
@@ -230,7 +232,7 @@ def play(iid,label,seconds=0):
     emit('play',label=label,ended=ended,linked=how.get('result')!='original',selection=[how.get('result'),how.get('fallback_reason')],seen=seen,exit=s.get('exit_code'),again=again,**({} if ended=='came up' else dict(rows=rows[:12])))
     return dict(ended=ended,linked=how.get('result')!='original',text=said,rows=rows,up=seen.get('last',0))
 
-kept={}; count=0; world=[]; look={'plain0','again','third','linked'}; held={}
+CHANGED=('before','out','in','set','added','cache'); kept={}; count=0; world=[]; look={'plain0','again','third','linked',*CHANGED,*(f'{x}-{y}' for x in CHANGED for y in 'ab')}; held={}
 def visit(iid,label):
     """Older versions cannot open a world by themselves. An observer on the class path of the same start does it."""
     os.environ.update(GAME=loader.replace('quilt','fabric')+'-'+version,MODE='before' if number<13 else 'scene',KINDS='run',ORDER='run'); (lab/'run').mkdir(exist_ok=True); (lab/'run/replay.json').write_text(json.dumps(kept[iid]),encoding='utf8')
@@ -251,12 +253,13 @@ def trial(files,linked,label,also_world=True,after=None):
         for f in files:shutil.copyfile(jars/f,game/'mods'/f)
         if os.environ.get('ONLY')=='order':shutil.copyfile(marker,game/'mods/ordercheck.jar')
         if number>12:(game/'options.txt').write_text(PLAIN)
-        def ready():
+        def ready(label=label):
             mark=len(app.lines); began=monotonic(); app.api('launch/prepare/'+iid,'POST'); done=settle(iid,mark)
             parts=sorted({m[1] for l in app.lines[mark:] for m in [re.search(r'part="?([^"]+)',l)] if m and 'keeps its own' in l})
             why=[re.sub(r'https?://\S+','(address)',l)[-420:] for l in app.lines[mark:] if re.search('launch::|WARN|ERROR',l) and not hide.search(l) and 'settled' not in l and 'keeps its own' not in l]
             emit('prepared',label=label,done=done,seconds=round(monotonic()-began),parts=parts,**({} if done else dict(why=why[-6:]))); return done
         if linked:
+            if label=='before' and play(iid,'before-first')['ended']!='came up':return dict(ended='not prepared',linked=False,text='',rows=[])
             app.patch(iid,auto_optimize=True); done=ready()
             if not done:
                 # As for a player: this start is a normal one, and the game is prepared again after it.
@@ -279,8 +282,11 @@ def trial(files,linked,label,also_world=True,after=None):
                 try:w=visit(iid,label+'-world')
                 except Exception as e:emit('no_visit',error=repr(e)[:300]); w=dict(ended='no world',linked=False,text='',rows=[repr(e)[:200]])
             else:w=play(iid,label+'-world',60)
-            if w['ended']=='came up' and w['linked']:frames(iid,'prepared')
-            w['stage']='world'; w['first']=r['linked']; return w
+            if w['ended']=='came up' and w['linked'] and label!='before':frames(iid,'prepared')
+            w['stage']='world'; w['first']=r['linked']; r=w
+        if label=='linked' and linked and r['ended']=='came up' and name in plan.get('change',{}):
+            try:changes(iid,game,files,ready)
+            except Exception as e:emit('change',error=repr(e)[:400])
         return r
     finally:
         for f in (game/'mods').glob('*'):
@@ -288,6 +294,52 @@ def trial(files,linked,label,also_world=True,after=None):
             except OSError:pass
         try:app.api('instances/'+iid,'DELETE')
         except Exception as e:emit('left',error=str(e)[:200])
+
+SETTINGS=dict(lithium=(('lithium.properties','canary.properties','radium.properties'),'mixin.ai=false'),modernfix=(('modernfix-mixins.properties',),'mixin.perf.faster_texture_stitching=false'),sodium=(('sodium-mixins.properties','embeddium-mixins.properties','rubidium-mixins.properties'),'mixin.features=false'))
+def another(f):
+    """The next older version of a mod for the same game, or nothing."""
+    m=re.search(r'/data/(\w+)/versions/(\w+)/',every[f]['url'])
+    if not m:return None
+    q=urllib.parse.urlencode(dict(loaders=json.dumps([loader.replace('quilt','fabric')]),game_versions=json.dumps([version]))); rows=json.loads(urllib.request.urlopen(urllib.request.Request(f'https://api.modrinth.com/v2/project/{m[1]}/version?{q}',headers={'User-Agent':'Launcher-compatibility-check/1.0'}),timeout=60).read())
+    rows.sort(key=lambda r:r['date_published'],reverse=True); at=next((n for n,r in enumerate(rows) if r['id']==m[2]),None)
+    for r in rows[at+1:] if at is not None else []:
+        x=next((x for x in r['files'] if x['primary']),r['files'][0])
+        if x['filename']!=f and x['filename'].endswith('.jar'):fetch(dict(file=x['filename'],url=x['url'],sha1=x['hashes']['sha1'])); return x['filename']
+def changes(iid,game,files,ready):
+    """What players do with a set that is prepared: they take a mod out, put it back, and change a setting. Two ordinary starts in the same folder show what is right."""
+    what=plan['change'][name]; mods=game/'mods'
+    def step(label,act,about,prepare=False):
+        if left()<1300:emit('change',step=label,skipped='no time',**about); return None
+        sleep(3); app.patch(iid,auto_optimize=True); was=ready(label); act()
+        if prepare:ready(label)
+        r=play(iid,label); sleep(3); app.patch(iid,auto_optimize=False); own=[]
+        for x in 'ab':own.append(play(iid,f'{label}-{x}')['ended']); sleep(3)
+        emit('change',step=label,prepared=was,ended=r['ended'],linked=r['linked'],ordinary=own,rows=r['rows'][:6] if r['ended']!='came up' else [],**about)
+        if r['ended']=='came up' and own==['came up']*2:lacks(f'{label}-a',f'{label}-b',(label,f'{label}-later'))
+        for x in(label,f'{label}-later',f'{label}-a',f'{label}-b'):
+            if x in held:
+                for f in lab.glob(held.pop(x).name.replace('.kept.gz','.*')):f.unlink()
+        return own==['came up']*2
+    if 'cache' in what:step('cache',lambda:shutil.rmtree(mods/'.connector'),dict(folder='mods/.connector'))
+    if 'added' in what:
+        for m in what['added']:
+            fetch(m); right=step('added',lambda:shutil.copyfile(jars/m['file'],mods/m['file']),dict(mod=m['file']),True); (mods/m['file']).unlink(missing_ok=True)
+            if right is not False:break
+    if 'setting' in what:
+        some=[f for f in files if every[f]['asked'] and dependants(f,files)=={f} and mixes.get(f) and not library(f) and not re.match('lithium|canary|radium|modernfix|sodium|embeddium|rubidium',f.lower())]; some.sort(key=lambda f:-mixes[f]); emit('may_go',mods=[(f,mixes[f]) for f in some[:8]])
+        for f in some[:3]:
+            if step('out',lambda:(mods/f).unlink(),dict(mod=f,mixins=mixes[f])) is not False:break
+            shutil.copyfile(jars/f,mods/f)
+        try:back=another(f)
+        except Exception as e:emit('no_other_version',mod=f,error=repr(e)[:200]); back=None
+        for g in dict.fromkeys((back or f,f)):
+            if step('in',lambda:shutil.copyfile(jars/g,mods/g),dict(mod=g,instead_of=f)) is not False:break
+            (mods/g).unlink()
+        there,line=SETTINGS[what['setting']]; at=next((game/'config'/x for x in there if (game/'config'/x).is_file()),None)
+        if not at:emit('change',step='set',skipped='no such file',files=[x.name for x in (game/'config').glob('*.properties')][:30]); return
+        def write():at.write_text(at.read_text(encoding='utf8').rstrip('\n')+'\n'+line+'\n',encoding='utf8')
+        step('set',write,dict(file=at.name,line=line),True)
+        emit('setting_read',rows=[l[:200] for x in('set','set-a') for l in gzip.open(out/f'{x}.log.gz','rt',encoding='utf8') if re.search(r'(?i)overrid|options available|mixin\.(ai|features|perf\.faster_tex)',l)][:12])
 
 MEASURED=('1.16.5','1.18.2','1.19.2','1.20.1','1.21.1')
 def observer_for(**starts):
@@ -343,21 +395,21 @@ def new_world():
         d=gzip.decompress(save.read_bytes()); head=b'\x0a\x00\x04Data'; key=b'confirmedExperimentalSettings'; save.write_bytes(gzip.compress(d.replace(head,head+b'\x01\x00'+bytes([len(key)])+key+b'\x01',1)))
     return folder/'world' if save.exists() else None
 
-def lacks():
+def lacks(first=None,second='again',labels=('third','linked','later')):
     """What the first optimized start has not collected, or has collected twice."""
-    first=next((held[x] for x in held if x.startswith('plain')),None)
-    if not first or 'again' not in held or 'linked' not in held:emit('lacks',error='a start was not read',read=sorted(held)); return
-    a,b=states.read(first),states.read(held['again']); words=json.loads((here/'plan.json').read_text()).get('words')
+    first=held.get(first) if first else next((held[x] for x in held if x.startswith('plain')),None)
+    if not first or second not in held or not any(l in held for l in labels):emit('lacks',error='a start was not read',labels=labels,read=sorted(held)); return
+    a,b=states.read(first),states.read(held[second]); words=plan.get('words')
     if words:
         # Everything that the starts say about one thing.
         for label,path in held.items():(out/f'{label}.words.txt').write_text('\n'.join(sorted(f'{k}\t{t}\t{n}' for k,row in states.read(path).items() for t,n in row.items() if re.search(words,k+' '+t))),encoding='utf8')
-    for label in('third','linked','later'):
+    for label in labels:
         if label not in held:continue
         rows,noisy=states.compare(a,b,states.read(held[label])); (out/f'{label}.lacks.txt').write_text('\n'.join('\t'.join(map(str,r)) for r in rows),encoding='utf8')
         emit('lacks',label=label,missing=sum(r[0]=='missing' for r in rows),more=sum(r[0]=='more' for r in rows),fields=len({r[1] for r in rows if r[1][0]!='#'}),noisy=noisy,handlers=[r[2][:120] for r in rows if r[0]=='missing' and re.search('Event(Handler|Listener)',r[2])][:30],mods=sorted({r[1].rsplit('.',1)[0][:90] for r in rows if r[1][0]!='#' and not r[1].startswith(('net.minecraft.','com.mojang.','com.google.','org.apache.'))})[:40])
-    for label in('third','later'):
-        if label not in held:continue
-        try:rows,seen=states.without(first,held['again'],held[label]); (out/f'{label}.has.txt').write_text('\n'.join('\t'.join(r) for r in rows),encoding='utf8'); emit('members',label=label,classes=seen,missing=len(rows),rows=[' '.join(r)[:160] for r in rows][:12])
+    for label in labels:
+        if label not in held or label=='linked':continue
+        try:rows,seen=states.without(first,held[second],held[label]); (out/f'{label}.has.txt').write_text('\n'.join('\t'.join(r) for r in rows),encoding='utf8'); emit('members',label=label,classes=seen,missing=len(rows),rows=[' '.join(r)[:160] for r in rows][:12])
         except Exception as e:emit('members',label=label,error=repr(e)[:300])
 def left():return BUDGET-(monotonic()-start)
 def failed(r):return r['ended'] not in('came up','not prepared','not linked')
@@ -398,8 +450,9 @@ try:
         look.add(f'plain{n}')
         for label in('again','third') if os.environ.get('ONLY')=='third' else ('again',):result[label]=trial(files,False,label,False)['ended']
     if os.environ.get('ONLY')=='plain':result['plain_world']=trial(files,False,'plain',True)['ended']; raise SystemExit
-    if name in json.loads((here/'plan.json').read_text()).get('both',[]) and version in MEASURED and world and world[0].result():trial(files,False,'ordinary',True,lambda iid:frames(iid,'ordinary'))
+    if name in plan.get('both',[]) and version in MEASURED and world and world[0].result():trial(files,False,'ordinary',True,lambda iid:frames(iid,'ordinary'))
     r=trial(files,True,'linked',os.environ.get('ONLY') not in('third','order')); lacks(); result.update(linked=r['ended'],was_linked=r['linked'],stage=r.get('stage','title')); found=[]
+    if plan.get('change',{}).get(name,{}).get('before'):b=trial(files,True,'before'); emit('change',step='before',ended=b['ended'],linked=b['linked'],stage=b.get('stage','title'),rows=b['rows'][:6]); lacks(None,'again',('before','before-later'))
     if failed(r) and r.get('stage')=='world':
         p=trial(files,False,'plain-world'); result['plain_world']=p['ended']
         if p['ended']!='came up':r=dict(r,ended='came up')
