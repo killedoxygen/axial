@@ -347,7 +347,10 @@ def lacks():
     """What the first optimized start has not collected, or has collected twice."""
     first=next((held[x] for x in held if x.startswith('plain')),None)
     if not first or 'again' not in held or 'linked' not in held:emit('lacks',error='a start was not read',read=sorted(held)); return
-    a,b=states.read(first),states.read(held['again'])
+    a,b=states.read(first),states.read(held['again']); words=json.loads((here/'plan.json').read_text()).get('words')
+    if words:
+        # Everything that the starts say about one thing.
+        for label,path in held.items():(out/f'{label}.words.txt').write_text('\n'.join(sorted(f'{k}\t{t}\t{n}' for k,row in states.read(path).items() for t,n in row.items() if re.search(words,k+' '+t))),encoding='utf8')
     for label in('third','linked','later'):
         if label not in held:continue
         rows,noisy=states.compare(a,b,states.read(held[label])); (out/f'{label}.lacks.txt').write_text('\n'.join('\t'.join(map(str,r)) for r in rows),encoding='utf8')
