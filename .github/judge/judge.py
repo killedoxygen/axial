@@ -7,9 +7,13 @@ def get(url):return urllib.request.urlopen(urllib.request.Request(url,headers={'
 libs=[]
 for n in('asm','asm-tree','asm-analysis','asm-commons','asm-util'):
     f=work/f'{n}.jar'; f.write_bytes(get(f'https://repo1.maven.org/maven2/org/ow2/asm/{n}/9.9.1/{n}-9.9.1.jar')); libs.append(str(f))
-source=work/'source/axial'; source.mkdir(parents=True)
 for f in Path('axial/runtime').rglob('*.java'):
-    if f.read_text().split('package ',1)[-1].startswith('axial;') and '/test/' not in f.as_posix():(source/f.name).write_bytes(f.read_bytes())
+    if '/test/' in f.as_posix() or '/start/' in f.as_posix():continue
+    package=next((l[8:].strip(' ;') for l in f.read_text().splitlines() if l.startswith('package ')),''); d=work/'source'/package.replace('.','/'); d.mkdir(parents=True,exist_ok=True); (d/f.name).write_bytes(f.read_bytes())
+for n in('Contents','Found','Threads'):
+    d=work/'source/axial/runtime'; d.mkdir(parents=True,exist_ok=True); (d/f'{n}.java').write_text((work/f'source/axial/load/{n}.java').read_text().replace('package axial.load;','package axial.runtime;'))
+for n,u in(('gson','https://repo1.maven.org/maven2/com/google/code/gson/gson/2.13.2/gson-2.13.2.jar'),('launchwrapper','https://libraries.minecraft.net/net/minecraft/launchwrapper/1.12/launchwrapper-1.12.jar'),('modlauncher','https://maven.neoforged.net/releases/cpw/mods/modlauncher/10.0.9/modlauncher-10.0.9.jar')):
+    f=work/f'{n}.jar'; f.write_bytes(get(u)); libs.append(str(f))
 path=':'.join(libs); sp.run(['javac','-nowarn','-cp',path,'-d','work/classes','-sourcepath','work/source',str(here/'Judge.java')],check=True)
 for version,mods in plan['mods'].items():
     d=work/version; d.mkdir()
