@@ -84,7 +84,8 @@ app=launcher.Launcher(exe,root,emit)
 def text_of(log):
     try:return log.read_text(encoding='utf8',errors='replace')[-900000:]
     except OSError:return ''
-hide=re.compile(r'JVM Flags|token|command|java\.class\.path|session|--username|password',re.I)
+# A line of a stack holds only names from the code, so it stays.
+hide=re.compile(r'^(?!\s*at [^\s(]+\().*(?:JVM Flags|token|command(?!s\b)|java\.class\.path|session|--username|password)',re.I)
 told_why={}
 def settle(iid,mark,limit=1300):
     began=monotonic(); no=None; told=False; looked=0; work=root/'compiled/workspace/game'
