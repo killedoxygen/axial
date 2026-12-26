@@ -26,7 +26,7 @@ This candidate covers everything since rc.6. The rc.7 build was never published.
 ### Closing, crashes and power cuts
 - A running game goes on when Axial crashes or is ended, now also on Windows. The next start shows it again with Stop, its log and its play time
 - Installations, new instances and mod changes that were cut off finish or undo themselves at the next start, and no longer block the instance, other installations or updates
-- Axial closes within a few seconds instead of hanging, opens again right away, and no longer stops a logout on the Mac
+- Axial closes within a few seconds instead of hanging, and opens again right away
 - Damaged records no longer keep Axial from starting. It keeps what can still be read, brings instances back from their folders and names those it could not bring back
 
 ### Moving in and mods
