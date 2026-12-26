@@ -218,7 +218,7 @@ def play(iid,label,seconds=0):
         else:
             at=[m.start() for m in re.finditer(r'(?m)^.*(?:/ERROR\]|/FATAL\]|Exception)',text)]; said=text[at[0] if len(at)<40 else at[-40]:] if at else text[-20000:]
             # What Java itself says before the game has a log of its own.
-            spoken=[l.get('text','')[:400] for l in report.get('logs',[]) if not l.get('text','').lstrip().startswith('<log4j') and not hide.search(l.get('text',''))][-60:]
+            spoken=[l.get('text','')[:400] for l in report.get('logs',[]) if not l.get('text','').lstrip().startswith('<log4j') and not hide.search(l.get('text',''))][-400:]; (out/f'{label}.java.txt').write_text('\n'.join(spoken),encoding='utf8'); spoken=spoken[-60:]
             if any('Exception' in l or 'Error' in l for l in spoken):said='\n'.join(spoken)+'\n'+said; emit('java_said',label=label,lines=[l for l in spoken if re.search('Exception|Error|Caused',l)][:6])
     if ended=='hung':
         # The threads that matter, as if it were a report.
@@ -421,6 +421,14 @@ def counted(off,new):
                 found={f'{k} {t}':n for k,row in states.read(held[label]).items() for t,n in row.items() if re.search(plan['words'],k+' '+t)}; held.pop(label)
             ended.append(r['ended']=='came up'); emit('counted',kind=kind,label=label,ended=r['ended'],linked=r['linked'],up=r['up'],found=found)
     return dict(ended='came up' if ended and all(ended) else 'not all came up',linked=True,text='',rows=[])
+def worlds(off,new):
+    """The same two instances in turn, each time for a minute in a new world. For a game that ends itself: how often in ordinary starts, and how often in prepared ones?"""
+    ended=[]
+    for n in range(plan.get('starts',4)):
+        for kind,iid in(('off',off),('new',new))[::1 if n%2 else -1]:
+            if left()<500:break
+            save=root/'instances'/iid/'saves/trial'; shutil.rmtree(save,ignore_errors=True); shutil.copytree(world[0].result(),save); sleep(3); r=play(iid,f'{kind}{n}-world',60); ended.append(r['ended']=='came up'); emit('opened',kind=kind,n=n,ended=r['ended'],linked=r['linked'])
+    return dict(ended='came up' if ended and all(ended) else 'not all came up',linked=True,text='',rows=[])
 def turns(off,new):
     """The same world opened by the ordinary and the prepared start in turn, its land made anew each time. The last round is recorded, to see what the time goes into."""
     # A mod that changes its settings in every start makes the launcher prepare again. It does that only while none of its own games runs, and it does not know of these.
@@ -556,6 +564,7 @@ try:
     # Two starts without the optimization show what differs by itself.
     if os.environ.get('ONLY')=='data':result['stayed']=trial(files,False,'off',True,lambda off:trial(files,True,'new',True,lambda new:stay(off,new)))['ended']; raise SystemExit
     if os.environ.get('ONLY')=='turns':result['turns']=trial(files,False,'off',True,lambda off:trial(files,True,'new',True,lambda new:turns(off,new)))['ended']; raise SystemExit
+    if os.environ.get('ONLY')=='worlds':result['worlds']=trial(files,False,'off',True,lambda off:trial(files,True,'new',True,lambda new:worlds(off,new)))['ended']; raise SystemExit
     if os.environ.get('ONLY')=='count':result['counted']=trial(files,False,'off',True,lambda off:trial(files,True,'new',True,lambda new:counted(off,new)))['ended']; raise SystemExit
     if os.environ.get('ONLY')!='plain':
         for label in('again','third') if os.environ.get('ONLY','').startswith(('third','wait-')) else () if os.environ.get('ONLY')=='order' else ('again',):result[label]=trial(files,False,label,False)['ended']
