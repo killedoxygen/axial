@@ -1,0 +1,1 @@
+{"schemaVersion":1,"id":"labcrash","version":"1.0","name":"Lab Crash","environment":"*","entrypoints":{"client":["lab.Start"]},"depends":{"fabricloader":">=0.14"}}

@@ -10,13 +10,12 @@ import java.nio.file.StandardOpenOption;
  * For the lab only. Writes down every start, and ends the start in the way that a file in the home
  * folder asks for: "native 1" crashes one start for real, "native 2" the next two.
  */
-public class Crash implements net.fabricmc.api.ClientModInitializer {
-    public void onInitializeClient() {
+public class Crash {
+    static void run() {
         try {
             Path home = Path.of(System.getProperty("user.home")), order = home.resolve("lab-crash.txt");
             boolean own = Path.of("").toAbsolutePath().toString().replace('\\', '/').contains("/instances/");
-            boolean prepared = System.getProperty("axial.table") != null
-                || ManagementFactory.getRuntimeMXBean().getInputArguments().stream().anyMatch(it -> it.startsWith("-XX:SharedArchiveFile"));
+            boolean prepared = ManagementFactory.getRuntimeMXBean().getInputArguments().stream().anyMatch(it -> it.startsWith("-Daxial.") || it.startsWith("-XX:SharedArchiveFile"));
             String[] what = Files.exists(order) ? Files.readString(order).trim().split(" ") : new String[] {"none", "0"};
             int left = Integer.parseInt(what[1]);
             boolean acts = own && left > 0;
@@ -29,7 +28,8 @@ public class Crash implements net.fabricmc.api.ClientModInitializer {
                 case "native" -> {
                     var field = Class.forName("sun.misc.Unsafe").getDeclaredField("theUnsafe");
                     field.setAccessible(true);
-                    ((sun.misc.Unsafe) field.get(null)).putInt(8L, 1);
+                    Object memory = field.get(null);
+                    memory.getClass().getMethod("putAddress", long.class, long.class).invoke(memory, 0L, 1L);
                 }
                 case "throw" -> throw new IllegalStateException("The lab's mod fails on purpose");
                 case "exit" -> System.exit(1);

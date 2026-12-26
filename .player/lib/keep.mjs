@@ -1,6 +1,6 @@
 // Games that outlive Axial: what the reopened Axial shows about them, and what Axial costs while a game runs.
 import { execSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as ui from './ui.mjs';
 import * as g from './play.mjs';
@@ -56,12 +56,13 @@ export async function end(st, label) { const before = games().map((j) => j.pid);
 export const gone = async (limit = 60) => { const t = Date.now(); while (games().length && Date.now() - t < limit * 1000) await wait(250); return games().length ? 'still runs' : ((Date.now() - t) / 1000).toFixed(1) + ' s'; };
 /** A second Play, asked for the way the window asks. */
 export const again = (p, i) => p.api('launch', 'POST', { instance_id: i.id }).then((s) => 'STARTED ' + s.session_id.slice(0, 8), (e) => 'refused: ' + e.message.slice(0, 160));
-/** Builds one of the lab's small mods on this machine and puts it into the mods folder of an instance. */
-export function helper(i, kind = 'helper', version = '1.0') {
-  const src = join(process.env.PLAYER, kind), out = join(process.env.RUNNER_TEMP, `${kind}-${version}`), find = win ? `dir /s /b "${ui.profile}\\fabric-loader-*.jar"` : `find '${ui.profile}' -name 'fabric-loader-*.jar'`;
-  const loader = execSync(find).toString().trim().split(/\r?\n/)[0], home = process.env.JAVA_HOME_21_X64 ?? process.env.JAVA_HOME_17_X64 ?? process.env.JAVA_HOME, bin = (n) => `"${join(home, 'bin', n)}"`;
-  execSync(`${bin('javac')} --release 17 -cp "${loader}" -d "${out}" "${join(src, 'lab', kind[0].toUpperCase() + kind.slice(1) + '.java')}"`); writeFileSync(join(out, 'fabric.mod.json'), readFileSync(join(src, 'fabric.mod.json'), 'utf8').replace('"1.0"', `"${version}"`));
-  execSync(`${bin('jar')} --create --file "${join(g.folder(i), 'mods', `lab${kind}-1.0.jar`)}" -C "${out}" .`);
+/** Builds the lab's helper (or, with a loader, its crashing mod) on this machine and puts it into the mods folder of an instance. */
+export function helper(i, loader, version = '1.0') {
+  const src = join(process.env.PLAYER, loader ? 'crash' : 'helper'), out = join(process.env.RUNNER_TEMP, `lab-${loader ?? 'helper'}-${version}`), stubs = out + '-stubs', home = process.env.JAVA_HOME_21_X64 ?? process.env.JAVA_HOME_17_X64 ?? process.env.JAVA_HOME, bin = (n) => `"${join(home, 'bin', n)}"`;
+  const own = loader ?? 'fabric', all = (d) => readdirSync(d, { recursive: true }).filter((f) => /\.java$/.test(f)).map((f) => `"${join(d, f)}"`).join(' ');
+  execSync(`${bin('javac')} --release 17 -d "${stubs}" ${all(join(process.env.PLAYER, 'crash', own, 'stub'))}`); execSync(`${bin('javac')} --release 17 -cp "${stubs}" -d "${out}" ${all(join(src, 'lab'))} ${loader ? `"${join(src, loader, 'Start.java')}"` : ''}`);
+  const data = loader ? join(src, loader, 'mod') : src; for (const f of readdirSync(data, { recursive: true }).filter((f) => /\.(json|toml|mcmeta)$/.test(f))) { mkdirSync(join(out, f, '..'), { recursive: true }); writeFileSync(join(out, f), readFileSync(join(data, f), 'utf8').replace('"1.0"', `"${version}"`)); }
+  mkdirSync(join(g.folder(i), 'mods'), { recursive: true }); execSync(`${bin('jar')} --create --file "${join(g.folder(i), 'mods', loader ? 'labcrash-1.0.jar' : 'labhelper-1.0.jar')}" -C "${out}" .`);
 }
 /** The harmless programs that the lab's mod started. */
 export const children = () => (win ? execSync('tasklist /FI "IMAGENAME eq ping.exe" /NH').toString().split('\n').filter((l) => /^ping/i.test(l)).map((l) => +l.trim().split(/\s+/)[1]) : execSync("ps -C sleep -o pid=,args= || true").toString().split('\n').filter((l) => /sleep 1500/.test(l)).map((l) => +l.trim().split(' ')[0]));

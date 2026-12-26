@@ -1,0 +1,44 @@
+name: Native checks
+# Temporary. Machines that run command files from this branch.
+on:
+  push:
+    branches: [check/player]
+    paths: ['.player/session.json']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      session: ${{ steps.read.outputs.session }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false, sparse-checkout: .player }
+      - id: read
+        run: echo "session=$(jq -c . .player/session.json)" >> "$GITHUB_OUTPUT"
+  machine:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: ${{ fromJSON(needs.plan.outputs.session).machines }}
+    name: ${{ matrix.machine }}
+    runs-on: ${{ startsWith(matrix.machine, 'w') && 'windows-2025' || startsWith(matrix.machine, 'u') && 'ubuntu-22.04' || 'ubuntu-24.04' }}
+    timeout-minutes: 340
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false, sparse-checkout: .player }
+      - shell: bash
+        run: |
+          npm install --no-audit --no-fund --prefix .player/driver @actions/artifact@6.2.1
+      - if: runner.os == 'Linux'
+        run: bash .player/lib/linux.sh
+      - if: runner.os == 'Windows'
+        run: python -B .player/lib/mesa.py
+      - uses: ./.player/driver
+        with:
+          machine: ${{ matrix.machine }}
+          token: ${{ github.token }}

@@ -1,0 +1,7 @@
+modLoader="javafml"
+loaderVersion="[1,)"
+license="MIT"
+[[mods]]
+modId="labcrash"
+version="1.0"
+displayName="Lab Crash"
