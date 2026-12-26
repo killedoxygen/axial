@@ -224,7 +224,7 @@ def speed(order,rounds,java,plan,old=False):
         turn=order[n%len(order):]+order[:n%len(order)]
         for i,kind in enumerate(turn if n//len(order)%2==0 else turn[::-1]):
             base=kind.split(':')[0]; env=dict(LP_NO_RAST=None if ':full' in kind else 'true',GALLIUM_NOOP='true' if ':noop' in kind else None)
-            extra=(['-XX:+UnlockExperimentalVMOptions','-XX:+TrustFinalNonStaticFields'] if ':trust' in kind else [])+(['-XX:+UnlockDiagnosticVMOptions','-XX:+LogCompilation','-XX:LogFile=OUT.vm'] if plan.get('why') else [])+(['-Xlog:jit+compilation=debug:file=OUT.jit:uptime:filecount=0'] if plan.get('jit') and (kinds[base]['java']>8 or 'newer' in kind) else []); tag=f'{kind.replace(":","-")}.{n}'
+            extra=(['-XX:+UnlockExperimentalVMOptions','-XX:+TrustFinalNonStaticFields'] if ':trust' in kind else [])+(['-XX:MetaspaceSize=256M'] if ':meta' in kind else [])+(['-XX:+UnlockDiagnosticVMOptions','-XX:+LogCompilation','-XX:LogFile=OUT.vm'] if plan.get('why') else [])+(['-Xlog:jit+compilation=debug:file=OUT.jit:uptime:filecount=0'] if plan.get('jit') and (kinds[base]['java']>8 or 'newer' in kind) else []); tag=f'{kind.replace(":","-")}.{n}'
             play(base,tag,'speed',dict(studied=save),times,limit,env=env,variant=kind.split(':')[1:],extra=extra)
             if (out/f'{tag}.jit').exists():compiled(tag,n)
             if plan.get('why'):reasons(tag,n)
