@@ -75,6 +75,8 @@ def play(kind,tag,mode,saves,plan,limit=900,distance=8,extra=(),env=None,setting
     value=dict(kinds[kind]); a=list(value['args'])
     # Without the entry point that holds the thorough compiler back, or with a copy of it that stops at another level.
     if {'free','three','two','raise','once'}&set(variant):a.remove('axial.start.Main')
+    # What goes with that entry point goes as well.
+    if 'free' in variant:a=[x for x in a if x not in('-XX:SpecTrapLimitExtraEntries=0','-XX:+WhiteBoxAPI','-XX:-DisplayVMOutput')]
     if 'three' in variant:a[1:1]=['-Dlook.hold=3']
     for how in {'two','raise','once'}&set(variant):a[1:1]=['-Dlook.hold=2','-Dlook.how='+how]
     if 'room' in variant:a[1:1]=['-XX:+UnlockExperimentalVMOptions','-XX:SpecTrapLimitExtraEntries=0']
