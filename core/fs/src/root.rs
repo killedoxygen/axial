@@ -22,14 +22,6 @@ pub enum RootSessionAcquireOutcome {
     AppliedUnverified(RootSessionAcquireObligation),
 }
 
-#[must_use = "absolute directory admission outcome must be handled"]
-#[derive(Debug)]
-pub enum AbsoluteDirectoryOutsideRootAdmission {
-    Admitted(AdmittedAbsoluteDirectory),
-    InsideRoot,
-    Unavailable(io::Error),
-}
-
 #[must_use = "partial root construction must be reconciled, cleaned up, or preserved"]
 pub struct RootSessionAcquireObligation {
     pub(crate) error: RootSessionError,
@@ -225,103 +217,6 @@ impl SessionDrainRecoveryState {
     pub(crate) fn file_count(&self) -> usize {
         self.files.len().saturating_add(self.file_restores.len())
     }
-
-    pub(crate) fn directory_count(&self) -> usize {
-        self.directories
-            .len()
-            .saturating_add(self.directory_restores.len())
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.files.is_empty()
-            && self.directories.is_empty()
-            && self.directory_create_preservations.is_empty()
-            && self.file_restores.is_empty()
-            && self.directory_restores.is_empty()
-    }
-
-    pub(crate) fn restore(&mut self, permits: &[DrainRecoveryPermit]) {
-        let permit_by_park = permits
-            .iter()
-            .map(|permit| (permit.park_token_id, permit))
-            .collect::<HashMap<_, _>>();
-
-        for obligation in std::mem::take(&mut self.file_restores) {
-            let token_id = obligation
-                .parked
-                .as_ref()
-                .expect("file restore recovery retains parked file")
-                .token
-                .id;
-            let Some(permit) = permit_by_park.get(&DrainRecoveryParkId::File(token_id)) else {
-                self.file_restores.push(obligation);
-                continue;
-            };
-            match obligation.reconcile_with_recovery(permit) {
-                FileRestoreResolution::Applied(_) => {}
-                FileRestoreResolution::NoEffect(parked) => {
-                    self.files.push(parked);
-                }
-                FileRestoreResolution::Indeterminate(obligation) => {
-                    self.file_restores.push(obligation);
-                }
-            };
-        }
-
-        for parked in std::mem::take(&mut self.files) {
-            let Some(permit) = permit_by_park.get(&DrainRecoveryParkId::File(parked.token.id))
-            else {
-                self.files.push(parked);
-                continue;
-            };
-            match parked.restore_with_recovery(permit) {
-                FileRestoreOutcome::Applied(_) => {}
-                FileRestoreOutcome::NoEffect { item: parked, .. } => self.files.push(parked),
-                FileRestoreOutcome::AppliedUnverified(obligation) => {
-                    self.file_restores.push(obligation);
-                }
-            }
-        }
-
-        for obligation in std::mem::take(&mut self.directory_restores) {
-            let token_id = obligation
-                .parked
-                .as_ref()
-                .expect("directory restore recovery retains parked directory")
-                .token
-                .id;
-            let Some(permit) = permit_by_park.get(&DrainRecoveryParkId::Directory(token_id)) else {
-                self.directory_restores.push(obligation);
-                continue;
-            };
-            match obligation.reconcile_with_recovery(permit) {
-                DirectoryRestoreResolution::Applied(_) => {}
-                DirectoryRestoreResolution::NoEffect(parked) => {
-                    self.directories.push(parked);
-                }
-                DirectoryRestoreResolution::Indeterminate(obligation) => {
-                    self.directory_restores.push(obligation);
-                }
-            };
-        }
-
-        for parked in std::mem::take(&mut self.directories) {
-            let Some(permit) = permit_by_park.get(&DrainRecoveryParkId::Directory(parked.token.id))
-            else {
-                self.directories.push(parked);
-                continue;
-            };
-            match parked.restore_with_recovery(permit) {
-                DirectoryRestoreOutcome::Applied(_) => {}
-                DirectoryRestoreOutcome::NoEffect { item: parked, .. } => {
-                    self.directories.push(parked);
-                }
-                DirectoryRestoreOutcome::AppliedUnverified(obligation) => {
-                    self.directory_restores.push(obligation);
-                }
-            }
-        }
-    }
 }
 
 impl_redacted_debug!(RootSession);
@@ -352,24 +247,6 @@ impl RootSession {
                 }
             }
         }
-    }
-
-    pub(crate) fn acquire_absolute_directory_guard(
-        guard: &platform::AbsoluteDirectoryGuard,
-    ) -> RootSessionAcquireOutcome {
-        let process_image = match capture_process_image_ancestry() {
-            Ok(process_image) => process_image,
-            Err(error) => {
-                return RootSessionAcquireOutcome::NoEffect(RootSessionError::ProcessImage(error));
-            }
-        };
-        let construction = match platform::root_construction_from_absolute_directory_guard(guard) {
-            Ok(construction) => construction,
-            Err(error) => {
-                return RootSessionAcquireOutcome::NoEffect(RootSessionError::Open(error));
-            }
-        };
-        try_acquire_lease_and_finish_root(construction, process_image)
     }
 
     pub fn identity(&self) -> DirectoryIdentity {
@@ -403,40 +280,6 @@ impl RootSession {
             ));
         }
         Ok(())
-    }
-
-    pub(crate) fn admit_absolute_directory_authority(
-        &self,
-        path: &Path,
-    ) -> io::Result<AdmittedAbsoluteDirectory> {
-        let directory = self.admit_absolute_directory_capability(path)?;
-        let admitted = AdmittedAbsoluteDirectory {
-            inner: Arc::new(AdmittedAbsoluteDirectoryInner { directory }),
-        };
-        admitted.revalidate()?;
-        Ok(admitted)
-    }
-
-    pub fn admit_absolute_directory_authority_outside_root(
-        &self,
-        path: &Path,
-    ) -> AbsoluteDirectoryOutsideRootAdmission {
-        let admitted = match self.admit_absolute_directory_authority(path) {
-            Ok(admitted) => admitted,
-            Err(error) => {
-                return AbsoluteDirectoryOutsideRootAdmission::Unavailable(error);
-            }
-        };
-        let Some(guard) = admitted.inner.directory.inner.absolute_ancestry() else {
-            return AbsoluteDirectoryOutsideRootAdmission::Unavailable(io::Error::other(
-                "absolute directory admission lost its ancestry",
-            ));
-        };
-        match platform::absolute_directory_is_outside_root(guard, &self.authority.root) {
-            Ok(true) => AbsoluteDirectoryOutsideRootAdmission::Admitted(admitted),
-            Ok(false) => AbsoluteDirectoryOutsideRootAdmission::InsideRoot,
-            Err(error) => AbsoluteDirectoryOutsideRootAdmission::Unavailable(error),
-        }
     }
 
     pub fn admit_absolute_directory(&self, path: &Path) -> io::Result<Directory> {
@@ -594,7 +437,6 @@ pub(crate) fn finish_root_session(
                 directory_creations: HashMap::new(),
                 file_parks: HashMap::new(),
                 directory_parks: HashMap::new(),
-                transients: HashMap::new(),
             }),
             #[cfg(test)]
             directory_open_pause: Mutex::new(None),
@@ -632,7 +474,6 @@ impl Drop for RootSession {
             || !state.directory_creations.is_empty()
             || !state.file_parks.is_empty()
             || !state.directory_parks.is_empty()
-            || !state.transients.is_empty()
             || !state.active_effect_owners.is_empty()
             || matches!(state.phase, AUTHORITY_LIVE | AUTHORITY_QUIESCING)
         {
@@ -659,7 +500,7 @@ pub struct RootRevokeDrain {
 impl_redacted_debug!(RootRevokeDrain);
 
 impl RootRevokeDrain {
-    pub fn try_settle(mut self) -> RootRevokeOutcome {
+    pub(crate) fn try_settle(mut self) -> RootRevokeOutcome {
         let session = self.session.take().expect("revoke drain retains session");
         let authority = session.authority.clone();
         let settlement = authority.try_finish_drain();
@@ -699,23 +540,6 @@ impl_redacted_debug!(RootRevokeRecovery);
 impl RootRevokeRecovery {
     pub fn file_count(&self) -> usize {
         self.recovery.file_count()
-    }
-
-    pub fn directory_count(&self) -> usize {
-        self.recovery.directory_count()
-    }
-
-    pub fn restore_all(mut self) -> RootRevokeOutcome {
-        self.recovery.restore(&self.permits);
-        self.finish()
-    }
-
-    pub(crate) fn finish(self) -> RootRevokeOutcome {
-        if self.recovery.is_empty() {
-            self.drain.try_settle()
-        } else {
-            RootRevokeOutcome::Recovery { recovery: self }
-        }
     }
 }
 

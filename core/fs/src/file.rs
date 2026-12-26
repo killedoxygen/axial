@@ -70,125 +70,6 @@ impl std::hash::Hash for FileRevisionObservation {
     }
 }
 
-#[must_use = "file revision readers must be explicitly finished or cancelled"]
-pub struct FileRevisionReader {
-    pub(crate) state: Option<FileRevisionReaderState>,
-}
-
-pub(crate) struct FileRevisionReaderState {
-    pub(crate) file: FileCapability,
-    pub(crate) expected: FileRevision,
-    pub(crate) position: u64,
-    pub(crate) operation: CapabilityOperation,
-}
-
-impl_redacted_debug!(FileRevisionReader);
-
-#[must_use = "file revision reader start failures retain the file and revision and must be retried or unpacked"]
-pub struct FileRevisionReaderStartFailure {
-    pub(crate) error: Option<io::Error>,
-    pub(crate) file: Option<FileCapability>,
-    pub(crate) expected: Option<FileRevision>,
-    pub(crate) max_bytes: u64,
-}
-
-impl_redacted_debug!(FileRevisionReaderStartFailure);
-
-impl FileRevisionReaderStartFailure {
-    pub(crate) fn new(
-        error: io::Error,
-        file: FileCapability,
-        expected: FileRevision,
-        max_bytes: u64,
-    ) -> Self {
-        Self {
-            error: Some(error),
-            file: Some(file),
-            expected: Some(expected),
-            max_bytes,
-        }
-    }
-
-    pub fn error(&self) -> &io::Error {
-        self.error
-            .as_ref()
-            .expect("reader start failure retains its error")
-    }
-
-    pub fn retry(mut self) -> Result<FileRevisionReader, Self> {
-        let file = self
-            .file
-            .take()
-            .expect("reader start failure retains its file");
-        let expected = self
-            .expected
-            .take()
-            .expect("reader start failure retains its revision");
-        file.into_revision_reader(expected, self.max_bytes)
-    }
-
-    pub fn into_parts(mut self) -> (io::Error, FileCapability, FileRevision, u64) {
-        let error = self
-            .error
-            .take()
-            .expect("reader start failure retains its error");
-        let file = self
-            .file
-            .take()
-            .expect("reader start failure retains its file");
-        let expected = self
-            .expected
-            .take()
-            .expect("reader start failure retains its revision");
-        (error, file, expected, self.max_bytes)
-    }
-}
-
-impl Drop for FileRevisionReaderStartFailure {
-    fn drop(&mut self) {
-        if self.file.is_some() || self.expected.is_some() {
-            std::process::abort();
-        }
-    }
-}
-
-#[must_use = "file revision reader finish failures retain the armed reader and must be retried or unpacked"]
-pub struct FileRevisionReaderFinishFailure {
-    pub(crate) error: Option<io::Error>,
-    pub(crate) reader: Option<FileRevisionReader>,
-}
-
-impl_redacted_debug!(FileRevisionReaderFinishFailure);
-
-impl FileRevisionReaderFinishFailure {
-    pub fn error(&self) -> &io::Error {
-        self.error
-            .as_ref()
-            .expect("reader finish failure retains its error")
-    }
-
-    pub fn retry(mut self) -> Result<FileCapability, Self> {
-        self.reader
-            .take()
-            .expect("reader finish failure retains its reader")
-            .finish()
-    }
-
-    pub fn into_reader(mut self) -> FileRevisionReader {
-        self.reader
-            .take()
-            .expect("reader finish failure retains its reader")
-    }
-}
-
-impl Drop for FileRevisionReaderFinishFailure {
-    fn drop(&mut self) {
-        if self.reader.is_some() {
-            std::process::abort();
-        }
-    }
-}
-
 impl_redacted_debug!(FileRevision);
 
 impl_redacted_debug!(FileRevisionObservation);
@@ -214,10 +95,6 @@ impl FileRevision {
 
     pub fn size(&self) -> u64 {
         self.size
-    }
-
-    pub fn modified_at_ns(&self) -> io::Result<u64> {
-        platform::file_modified_at_ns(self.stamp)
     }
 
     pub fn has_same_rename_stable_metadata(&self, other: &Self) -> bool {
@@ -303,14 +180,6 @@ impl FileParkRequest {
 impl_redacted_debug!(FileCapability);
 
 impl FileCapability {
-    /// Order an interrupted private write before its tree's final flush.
-    #[cfg(unix)]
-    pub fn sync_revision(&self, revision: &FileRevision, sync: SyncMode<'_>) -> io::Result<()> {
-        self.validate_revision(revision)?;
-        sync.sync_file(self)?;
-        self.validate_revision(revision)
-    }
-
     /// Asks the system for the whole file at once. A program that reads it soon
     /// after then rarely waits for the disk.
     pub fn read_ahead(&self) -> io::Result<()> {
@@ -320,25 +189,6 @@ impl FileCapability {
     pub fn validate_within(&self, anchor: &Directory) -> io::Result<()> {
         self.parent.validate_within(anchor)?;
         self.revision().map(|_| ())
-    }
-
-    #[cfg(unix)]
-    pub fn make_executable(&self) -> io::Result<()> {
-        let authority = self.parent.authority()?;
-        let operation = authority.enter()?;
-        self.validate(&operation)?;
-        platform::make_file_executable(&self.handle)?;
-        self.validate(&operation)
-    }
-
-    #[cfg(unix)]
-    pub fn is_executable(&self) -> io::Result<bool> {
-        let authority = self.parent.authority()?;
-        let operation = authority.enter_observation()?;
-        self.validate(&operation)?;
-        let executable = platform::file_is_executable(&self.handle)?;
-        self.validate(&operation)?;
-        Ok(executable)
     }
 
     /// A negative filter using captured identities, not validation or authority.
@@ -489,21 +339,6 @@ impl FileCapability {
         })
     }
 
-    /// Comparison evidence for a freshly admitted file, never filesystem authority.
-    /// Includes physical identity, size and revision, but not the root session.
-    pub fn revision_witness(&self) -> io::Result<[u8; 32]> {
-        let authority = self.parent.authority()?;
-        let operation = authority.enter()?;
-        self.validate(&operation)?;
-        let (size, stamp) = platform::file_receipt_fields(&self.handle)?;
-        let witness = revision_witness(self.identity, size, stamp)?;
-        if platform::file_receipt_fields(&self.handle)? != (size, stamp) {
-            return Err(identity_changed("file revision changed"));
-        }
-        self.validate(&operation)?;
-        Ok(witness)
-    }
-
     pub fn park_request(self, expected: ExpectedFileContent) -> FileParkRequest {
         FileParkRequest {
             file: self,
@@ -559,15 +394,6 @@ impl FileCapability {
         }
         self.validate_content_revision_in(operation, &expected.revision)?;
         self.validate(operation)
-    }
-
-    pub fn validate_revision_observation(
-        &self,
-        expected: &FileRevisionObservation,
-    ) -> io::Result<()> {
-        let authority = self.parent.authority()?;
-        let operation = authority.enter_observation()?;
-        self.validate_revision_observation_in(&operation, expected)
     }
 
     pub(crate) fn validate_revision_observation_in(
@@ -626,125 +452,13 @@ impl FileCapability {
         Ok(())
     }
 
-    pub fn read_range_bounded(
-        &self,
-        expected: &FileRevision,
-        offset: u64,
-        length: usize,
-    ) -> io::Result<Vec<u8>> {
-        if length > MAX_FILE_RANGE_BYTES {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "file range exceeds the supported bound",
-            ));
-        }
-        let length_u64 = u64::try_from(length)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "file range is too large"))?;
-        let end = offset
-            .checked_add(length_u64)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "file range overflowed"))?;
-        if end > expected.size {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "file range exceeds its expected revision",
-            ));
-        }
-
-        let authority = self.parent.authority()?;
-        let operation = authority.enter_observation()?;
-        self.validate(&operation)?;
-        self.validate_revision_in(&operation, expected)?;
-        let mut bytes = vec![0_u8; length];
-        let mut cursor = offset;
-        let mut written = 0_usize;
-        while cursor < end {
-            let read = platform::read_at(&self.handle, &mut bytes[written..], cursor)?;
-            if read == 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "file ended before the requested range completed",
-                ));
-            }
-            cursor = cursor
-                .checked_add(u64::try_from(read).map_err(|_| {
-                    io::Error::new(io::ErrorKind::InvalidData, "file read count is too large")
-                })?)
-                .ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::InvalidData, "file cursor overflowed")
-                })?;
-            written = written.checked_add(read).ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidData, "file result length overflowed")
-            })?;
-        }
-        if cursor != end || bytes.len() != length || written != length {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "file range did not complete exactly",
-            ));
-        }
-        self.validate_revision_in(&operation, expected)?;
-        self.validate(&operation)?;
-        Ok(bytes)
-    }
-
-    pub fn into_revision_reader(
-        self,
-        expected: FileRevision,
-        max_bytes: u64,
-    ) -> Result<FileRevisionReader, FileRevisionReaderStartFailure> {
-        if expected.size > max_bytes {
-            return Err(FileRevisionReaderStartFailure::new(
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "file revision exceeds its reader bound",
-                ),
-                self,
-                expected,
-                max_bytes,
-            ));
-        }
-        let authority = match self.parent.authority() {
-            Ok(authority) => authority,
-            Err(error) => {
-                return Err(FileRevisionReaderStartFailure::new(
-                    error, self, expected, max_bytes,
-                ));
-            }
-        };
-        let operation = match authority.enter() {
-            Ok(operation) => operation,
-            Err(error) => {
-                return Err(FileRevisionReaderStartFailure::new(
-                    error, self, expected, max_bytes,
-                ));
-            }
-        };
-        if let Err(error) = self
-            .validate(&operation)
-            .and_then(|_| self.validate_revision_in(&operation, &expected))
-        {
-            drop(operation);
-            return Err(FileRevisionReaderStartFailure::new(
-                error, self, expected, max_bytes,
-            ));
-        }
-        Ok(FileRevisionReader {
-            state: Some(FileRevisionReaderState {
-                file: self,
-                expected,
-                position: 0,
-                operation,
-            }),
-        })
-    }
-
     pub fn reader(&self, max_bytes: u64) -> io::Result<FileReader<'_>> {
         let authority = self.parent.authority()?;
         let operation = authority.enter_observation()?;
         self.validate(&operation)?;
         Ok(FileReader {
             handle: &self.handle,
-            binding: ReaderBinding::File(self),
+            file: self,
             operation,
             position: 0,
             max_bytes,
@@ -867,150 +581,13 @@ impl FileCapability {
     }
 }
 
-impl Read for FileRevisionReader {
-    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
-        let state = self
-            .state
-            .as_mut()
-            .expect("file revision reader retains armed state");
-        state.file.validate(&state.operation)?;
-        state
-            .file
-            .validate_revision_in(&state.operation, &state.expected)?;
-        if bytes.is_empty() || state.position == state.expected.size {
-            return Ok(0);
-        }
-        let remaining = state
-            .expected
-            .size
-            .checked_sub(state.position)
-            .ok_or_else(|| io::Error::other("file revision reader position overflowed"))?;
-        let allowed = usize::try_from(remaining.min(bytes.len() as u64)).map_err(|_| {
-            io::Error::other("file revision read length does not fit this platform")
-        })?;
-        let read = platform::read_at(&state.file.handle, &mut bytes[..allowed], state.position)?;
-        if read == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "file ended before its admitted revision",
-            ));
-        }
-        let position = state
-            .position
-            .checked_add(read as u64)
-            .ok_or_else(|| io::Error::other("file revision reader position overflowed"))?;
-        state
-            .file
-            .validate_revision_in(&state.operation, &state.expected)?;
-        state.file.validate(&state.operation)?;
-        state.position = position;
-        Ok(read)
-    }
-}
-
-impl Seek for FileRevisionReader {
-    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
-        let state = self
-            .state
-            .as_mut()
-            .expect("file revision reader retains armed state");
-        state.file.validate(&state.operation)?;
-        state
-            .file
-            .validate_revision_in(&state.operation, &state.expected)?;
-        let next = match position {
-            SeekFrom::Start(position) => i128::from(position),
-            SeekFrom::End(delta) => i128::from(state.expected.size) + i128::from(delta),
-            SeekFrom::Current(delta) => i128::from(state.position) + i128::from(delta),
-        };
-        if !(0..=i128::from(state.expected.size)).contains(&next) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "file revision reader seek escaped its admitted range",
-            ));
-        }
-        let position = u64::try_from(next)
-            .map_err(|_| io::Error::other("file revision reader position overflowed"))?;
-        state
-            .file
-            .validate_revision_in(&state.operation, &state.expected)?;
-        state.file.validate(&state.operation)?;
-        state.position = position;
-        Ok(position)
-    }
-}
-
-impl FileRevisionReader {
-    pub fn finish(mut self) -> Result<FileCapability, FileRevisionReaderFinishFailure> {
-        let validation = {
-            let state = self
-                .state
-                .as_ref()
-                .expect("file revision reader retains armed state");
-            state
-                .file
-                .validate(&state.operation)
-                .and_then(|_| {
-                    state
-                        .file
-                        .validate_revision_in(&state.operation, &state.expected)
-                })
-                .and_then(|_| state.file.validate(&state.operation))
-        };
-        if let Err(error) = validation {
-            return Err(FileRevisionReaderFinishFailure {
-                error: Some(error),
-                reader: Some(self),
-            });
-        }
-        let FileRevisionReaderState {
-            file,
-            expected: _,
-            position: _,
-            operation,
-        } = self
-            .state
-            .take()
-            .expect("file revision reader retains armed state");
-        drop(operation);
-        Ok(file)
-    }
-
-    pub fn cancel(mut self) -> (FileCapability, FileRevision) {
-        let FileRevisionReaderState {
-            file,
-            expected,
-            position: _,
-            operation,
-        } = self
-            .state
-            .take()
-            .expect("file revision reader retains armed state");
-        drop(operation);
-        (file, expected)
-    }
-}
-
-impl Drop for FileRevisionReader {
-    fn drop(&mut self) {
-        if self.state.is_some() {
-            std::process::abort();
-        }
-    }
-}
-
 #[must_use = "file readers must call finish to prove EOF and final binding; Drop only cancels the read"]
 pub struct FileReader<'a> {
     pub(crate) handle: &'a File,
-    pub(crate) binding: ReaderBinding<'a>,
+    pub(crate) file: &'a FileCapability,
     pub(crate) operation: CapabilityOperation,
     pub(crate) position: u64,
     pub(crate) max_bytes: u64,
-}
-
-pub(crate) enum ReaderBinding<'a> {
-    File(&'a FileCapability),
-    Source(&'a SourceFile),
 }
 
 impl fmt::Debug for FileReader<'_> {
@@ -1035,10 +612,7 @@ impl FileReader<'_> {
                 "file capability was not read to completion",
             ));
         }
-        match self.binding {
-            ReaderBinding::File(file) => file.validate(&self.operation),
-            ReaderBinding::Source(source) => source.state(&self.operation).map(|_| ()),
-        }
+        self.file.validate(&self.operation)
     }
 }
 

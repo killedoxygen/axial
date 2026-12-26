@@ -20,11 +20,9 @@ pub mod managed_path {
     #[cfg(feature = "test-support")]
     pub use crate::managed::fs::ManagedLibraryTestAuthority;
     pub use crate::managed::fs::{
-        ManagedInputRevision, ManagedLibraryBinding, ManagedLibraryFile, ManagedLibraryFileBatch,
-        ManagedLibraryOperation, ManagedLibraryRoot, ManagedLibraryWitness, ManagedNativeDirectory,
-        ManagedNativePublicationFailure, ManagedTreeCopyFailure, ManagedTreeCopyLimits,
-        ManagedTreeCopyOutcome, ManagedTreeDirectory, ManagedTreeOperation, ManagedTreeRoot,
-        ManagedWorkspace, PublishedUse,
+        ManagedInputRevision, ManagedLibraryFile, ManagedLibraryFileBatch, ManagedLibraryOperation,
+        ManagedLibraryRoot, ManagedLibraryWitness, ManagedNativeDirectory,
+        ManagedNativePublicationFailure, ManagedWorkspace, PublishedUse,
     };
 }
 pub mod manifest;

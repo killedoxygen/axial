@@ -31,8 +31,6 @@ pub(crate) const MAX_MANAGED_DIRECTORY_ENTRIES: usize = 4096;
 const MAX_MANAGED_READ_BYTES: u64 = 512 << 20;
 const MAX_MANAGED_GUARDED_REMOVAL_BYTES: u64 = 1 << 30;
 const MAX_MANAGED_TREE_OPERATION_ENTRIES: usize = 100_000;
-const MAX_MANAGED_TREE_OPERATION_DEPTH: usize = 64;
-const MAX_MANAGED_TREE_NAME_CANDIDATES: usize = 100;
 const MAX_MANAGED_EFFECT_CONTINUATIONS: usize = 256;
 
 #[derive(Clone)]
@@ -178,17 +176,6 @@ impl ManagedChildNames {
             Some(Some(actual)) if actual == name => Ok(true),
             _ => Err(refused("managed directory contains a portable path alias")),
         }
-    }
-}
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub struct ManagedLibraryBinding(axial_fs::DirectoryFilesystemIdentity);
-
-impl std::fmt::Debug for ManagedLibraryBinding {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("ManagedLibraryBinding")
-            .finish_non_exhaustive()
     }
 }
 
@@ -825,15 +812,6 @@ fn retain_parked_file_removal_locked(transition: &ManagedEffectTransition<'_>, p
 }
 
 impl ManagedDirDescriptor {
-    fn capture(directory: &ManagedDir) -> Self {
-        Self {
-            directory: directory.inner.directory.clone(),
-            identity: directory.inner.identity,
-            path: directory.inner.path.clone(),
-            is_root: directory.inner.is_root,
-        }
-    }
-
     fn restore(&self, root: &Arc<ManagedRoot>) -> ManagedDir {
         self.restore_with(self.directory.clone(), root)
     }
@@ -1201,27 +1179,6 @@ impl ManagedDir {
         }
     }
 
-    pub(crate) fn open_observed_child(&self, entry: &DirectoryEntry) -> Result<Self, LoaderError> {
-        self.observe(|| {
-            self.revalidate()?;
-            let (name, directory) = self.open_observed_child_parts(entry)?;
-            self.child_from_directory(name, directory)
-        })
-    }
-
-    fn open_observed_child_parts<'a>(
-        &self,
-        entry: &'a DirectoryEntry,
-    ) -> Result<(&'a str, Directory), LoaderError> {
-        let name = entry
-            .utf8_name()
-            .ok_or_else(|| refused("managed directory contains a non-UTF-8 name".to_string()))?;
-        PortableFileName::new_exact(name)
-            .map_err(|_| refused("managed directory contains a non-portable name".to_string()))?;
-        let directory = self.inner.directory.open_observed_directory(entry)?;
-        Ok((name, directory))
-    }
-
     pub(crate) fn open_or_create_child(&self, name: &str) -> Result<Self, LoaderError> {
         self.create_child(name, true, SyncMode::Full)
     }
@@ -1366,13 +1323,6 @@ impl ManagedDir {
                 .or_insert(Some(name));
         }
         Ok(ManagedChildNames(names))
-    }
-
-    pub(crate) fn has_portably_exact_child_name(
-        &self,
-        expected: &str,
-    ) -> Result<bool, LoaderError> {
-        Ok(self.exact_entry_kind(expected)?.is_some())
     }
 
     fn exact_entry_kind_locked(
@@ -1883,10 +1833,6 @@ impl ManagedDir {
                 "managed create-only publication could not be classified",
             )),
         }
-    }
-
-    pub(crate) fn write_new_exact(&self, name: &str, bytes: &[u8]) -> Result<(), LoaderError> {
-        self.write_new_exact_guarded(name, bytes).map(drop)
     }
 
     pub(crate) fn rename_guarded_file_no_replace(
@@ -2673,26 +2619,8 @@ impl ManagedLibraryRoot {
         self.authority.root.settle().map_err(loader_io)
     }
 
-    /// The application lifecycle uses the retained create/settlement protocol
-    /// for its fixed runtime cache, independently from selected library work.
-    pub fn prepare_runtime_directory(&self) -> io::Result<Directory> {
-        self.revalidate()?;
-        let runtime = self
-            .authority
-            .root
-            .open_or_create_child("runtime")
-            .map_err(loader_io)?;
-        self.revalidate()?;
-        Ok(runtime.inner.directory.clone())
-    }
-
     pub fn revalidate(&self) -> io::Result<()> {
         self.authority.revalidate()
-    }
-
-    pub fn binding(&self) -> io::Result<ManagedLibraryBinding> {
-        self.revalidate()?;
-        self.authority.admission_binding()
     }
 }
 
@@ -2750,19 +2678,11 @@ impl ManagedLibraryAuthority {
         }
         self.admission.verify()
     }
-
-    fn admission_binding(&self) -> io::Result<ManagedLibraryBinding> {
-        self.admission.binding().map(ManagedLibraryBinding)
-    }
 }
 
 impl ManagedLibraryAdmissionVerifier {
     fn verify(&self) -> io::Result<()> {
         self.current.revalidate(self.root_identity)
-    }
-
-    fn binding(&self) -> io::Result<axial_fs::DirectoryFilesystemIdentity> {
-        self.current.filesystem_identity()
     }
 }
 
@@ -3130,20 +3050,6 @@ impl ManagedLibraryOperation {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn prepare_layout(&self) -> io::Result<()> {
-        let root = self.managed_directory().map_err(loader_io)?;
-        for name in ["versions", "libraries", "assets"] {
-            root.open_or_create_child(name).map_err(loader_io)?;
-        }
-        root.open_or_create_child("cache")
-            .and_then(|cache| cache.open_or_create_child("loaders"))
-            .and_then(|loaders| loaders.open_or_create_child("catalog"))
-            .map_err(loader_io)?;
-        root.sync().map_err(loader_io)?;
-        self.revalidate()
-    }
-
     pub fn revalidate(&self) -> io::Result<()> {
         self.authority.revalidate()
     }
@@ -3402,7 +3308,7 @@ impl ManagedLibraryFileBatch {
 
     /// Adjacent siblings share the parent and namespace checks. Each leaf still
     /// opens against its own original revision inside the directory fence.
-    pub fn validate_revisions<'a>(
+    pub(crate) fn validate_revisions<'a>(
         &mut self,
         files: impl Iterator<
             Item = (
@@ -3450,7 +3356,7 @@ impl ManagedLibraryFileBatch {
 
     /// Hash through the observation's open file only when its size matches
     /// the requested bound.
-    pub fn observe_file_sha1(
+    pub(crate) fn observe_file_sha1(
         &mut self,
         relative: &PortableRelativePath,
         hash_size: Option<u64>,
@@ -3986,617 +3892,6 @@ impl ManagedLibraryAdmission {
         }
         Ok(())
     }
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct ManagedTreeCopyLimits {
-    pub max_depth: usize,
-    pub max_entries: usize,
-    pub max_bytes: u64,
-}
-
-#[derive(Debug)]
-pub enum ManagedTreeCopyFailure {
-    Io(io::Error),
-    UnsupportedEntry,
-    DepthLimit,
-    EntryLimit,
-    ByteLimit,
-}
-
-impl From<io::Error> for ManagedTreeCopyFailure {
-    fn from(error: io::Error) -> Self {
-        Self::Io(error)
-    }
-}
-
-impl From<LoaderError> for ManagedTreeCopyFailure {
-    fn from(error: LoaderError) -> Self {
-        match error {
-            LoaderError::Io(error) => Self::Io(error),
-            error => Self::Io(io::Error::new(
-                io::ErrorKind::InvalidData,
-                error.to_string(),
-            )),
-        }
-    }
-}
-
-#[derive(Debug)]
-pub enum ManagedTreeCopyOutcome {
-    Applied(PortableFileName),
-    RefusedBeforeMove(ManagedTreeCopyFailure),
-    CleanupRetained {
-        cause: ManagedTreeCopyFailure,
-        cleanup: io::Error,
-    },
-    Indeterminate(io::Error),
-}
-
-#[must_use = "managed tree roots retain the tree's effect settlement authority"]
-pub struct ManagedTreeRoot {
-    authority: Arc<ManagedTreeAuthority>,
-}
-
-struct ManagedTreeAuthority {
-    root: ManagedDir,
-    lifecycle: Arc<ManagedAuthorityLifecycle>,
-}
-
-#[derive(Clone)]
-pub struct ManagedTreeOperation {
-    authority: Arc<ManagedTreeAuthority>,
-    pin: Arc<ManagedOperationPin>,
-}
-
-impl std::fmt::Debug for ManagedTreeRoot {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("ManagedTreeRoot")
-            .finish_non_exhaustive()
-    }
-}
-
-impl std::fmt::Debug for ManagedTreeOperation {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("ManagedTreeOperation")
-            .finish_non_exhaustive()
-    }
-}
-
-impl Drop for ManagedTreeRoot {
-    fn drop(&mut self) {
-        self.authority.lifecycle.close();
-    }
-}
-
-impl ManagedTreeRoot {
-    pub fn from_directory(directory: Directory, effects: EffectOwner) -> io::Result<Self> {
-        let root = ManagedDir::from_directory(directory, effects).map_err(loader_io)?;
-        Self::finish_construction(root)
-    }
-
-    fn finish_construction(root: ManagedDir) -> io::Result<Self> {
-        root.settle().map_err(loader_io)?;
-        let managed = Self {
-            authority: Arc::new(ManagedTreeAuthority {
-                root,
-                lifecycle: ManagedAuthorityLifecycle::new(),
-            }),
-        };
-        managed.revalidate()?;
-        Ok(managed)
-    }
-
-    pub fn try_acquire(&self) -> io::Result<ManagedTreeOperation> {
-        self.authority.try_acquire()
-    }
-
-    fn revalidate(&self) -> io::Result<()> {
-        self.authority.revalidate()
-    }
-}
-
-impl ManagedTreeAuthority {
-    fn try_acquire(self: &Arc<Self>) -> io::Result<ManagedTreeOperation> {
-        self.root.settle().map_err(loader_io)?;
-        self.revalidate()?;
-        let operation = ManagedTreeOperation {
-            authority: Arc::clone(self),
-            pin: self.lifecycle.acquire_pin(None)?,
-        };
-        operation.revalidate()?;
-        Ok(operation)
-    }
-
-    fn revalidate(&self) -> io::Result<()> {
-        self.root.revalidate().map_err(loader_io)
-    }
-}
-
-impl ManagedTreeOperation {
-    pub fn directory(&self) -> io::Result<ManagedTreeDirectory> {
-        self.revalidate()?;
-        let directory = self
-            .authority
-            .root
-            .with_operation_pin(Arc::clone(&self.pin));
-        directory.revalidate().map_err(loader_io)?;
-        Ok(ManagedTreeDirectory { directory })
-    }
-
-    fn revalidate(&self) -> io::Result<()> {
-        self.pin.verify_admission()?;
-        self.authority.revalidate()?;
-        self.pin.verify_admission()
-    }
-}
-
-#[derive(Clone)]
-pub struct ManagedTreeDirectory {
-    directory: ManagedDir,
-}
-
-impl std::fmt::Debug for ManagedTreeDirectory {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("ManagedTreeDirectory")
-            .finish_non_exhaustive()
-    }
-}
-
-struct ManagedTreeBudget {
-    remaining_entries: usize,
-    remaining_bytes: u64,
-    max_depth: usize,
-}
-
-impl ManagedTreeBudget {
-    fn enter(&self, depth: usize) -> Result<(), ManagedTreeCopyFailure> {
-        if depth > self.max_depth {
-            Err(ManagedTreeCopyFailure::DepthLimit)
-        } else {
-            Ok(())
-        }
-    }
-
-    fn reserve_entry(&mut self) -> Result<(), ManagedTreeCopyFailure> {
-        self.remaining_entries = self
-            .remaining_entries
-            .checked_sub(1)
-            .ok_or(ManagedTreeCopyFailure::EntryLimit)?;
-        Ok(())
-    }
-
-    fn reserve_bytes(&mut self, bytes: u64) -> Result<(), ManagedTreeCopyFailure> {
-        self.remaining_bytes = self
-            .remaining_bytes
-            .checked_sub(bytes)
-            .ok_or(ManagedTreeCopyFailure::ByteLimit)?;
-        Ok(())
-    }
-}
-
-impl ManagedTreeDirectory {
-    pub fn settle(&self) -> io::Result<()> {
-        self.directory.settle().map_err(loader_io)
-    }
-
-    pub fn open_child(&self, name: &str) -> io::Result<Option<Self>> {
-        PortableFileName::new_exact(name).map_err(|_| invalid_name())?;
-        match self.directory.open_child(name) {
-            Ok(directory) => Ok(Some(Self { directory })),
-            Err(LoaderError::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(loader_io(error)),
-        }
-    }
-
-    pub fn open_or_create_child(&self, name: &str) -> io::Result<Self> {
-        PortableFileName::new_exact(name).map_err(|_| invalid_name())?;
-        self.directory
-            .open_or_create_child(name)
-            .map(|directory| Self { directory })
-            .map_err(loader_io)
-    }
-
-    pub fn copy_tree_no_replace(
-        &self,
-        source: &Self,
-        final_names: &[PortableFileName],
-        stage_names: &[PortableFileName],
-        limits: ManagedTreeCopyLimits,
-    ) -> ManagedTreeCopyOutcome {
-        self.copy_tree_no_replace_inner(
-            source,
-            final_names,
-            stage_names,
-            limits,
-            #[cfg(any(test, feature = "test-support"))]
-            None,
-        )
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn copy_tree_no_replace_with_copy_hook<Hook>(
-        &self,
-        source: &Self,
-        final_names: &[PortableFileName],
-        stage_names: &[PortableFileName],
-        limits: ManagedTreeCopyLimits,
-        after_copy: Hook,
-    ) -> ManagedTreeCopyOutcome
-    where
-        Hook: FnOnce() -> io::Result<()> + 'static,
-    {
-        self.copy_tree_no_replace_inner(
-            source,
-            final_names,
-            stage_names,
-            limits,
-            Some(Box::new(after_copy)),
-        )
-    }
-
-    fn copy_tree_no_replace_inner(
-        &self,
-        source: &Self,
-        final_names: &[PortableFileName],
-        stage_names: &[PortableFileName],
-        limits: ManagedTreeCopyLimits,
-        #[cfg(any(test, feature = "test-support"))] after_copy: Option<
-            Box<dyn FnOnce() -> io::Result<()>>,
-        >,
-    ) -> ManagedTreeCopyOutcome {
-        if final_names.is_empty()
-            || stage_names.is_empty()
-            || limits.max_entries == 0
-            || limits.max_entries > MAX_MANAGED_TREE_OPERATION_ENTRIES
-            || limits.max_depth > MAX_MANAGED_TREE_OPERATION_DEPTH
-            || final_names.len() > MAX_MANAGED_TREE_NAME_CANDIDATES
-            || stage_names.len() > MAX_MANAGED_TREE_NAME_CANDIDATES
-        {
-            return ManagedTreeCopyOutcome::RefusedBeforeMove(invalid_plan().into());
-        }
-        let final_keys = final_names
-            .iter()
-            .map(PortableFileName::key)
-            .collect::<BTreeSet<_>>();
-        let stage_keys = stage_names
-            .iter()
-            .map(PortableFileName::key)
-            .collect::<BTreeSet<_>>();
-        if final_keys.len() != final_names.len()
-            || stage_keys.len() != stage_names.len()
-            || !final_keys.is_disjoint(&stage_keys)
-        {
-            return ManagedTreeCopyOutcome::RefusedBeforeMove(invalid_plan().into());
-        }
-        if let Err(error) = self
-            .directory
-            .inner
-            .root
-            .settle()
-            .and_then(|_| source.directory.revalidate())
-            .and_then(|_| self.directory.revalidate())
-        {
-            return ManagedTreeCopyOutcome::RefusedBeforeMove(error.into());
-        }
-        let final_name = match choose_absent_name(&self.directory, final_names) {
-            Ok(name) => name,
-            Err(error) => return ManagedTreeCopyOutcome::RefusedBeforeMove(error.into()),
-        };
-        let (stage_name, stage) = match create_stage_directory(&self.directory, stage_names) {
-            Ok(stage) => stage,
-            Err(error) => return ManagedTreeCopyOutcome::RefusedBeforeMove(error.into()),
-        };
-        let source_revision = match source.directory.inner.directory.revision() {
-            Ok(revision) => revision,
-            Err(error) => {
-                return cleanup_tree_failure(&self.directory, &stage_name, stage, error.into());
-            }
-        };
-        let mut budget = ManagedTreeBudget {
-            remaining_entries: limits.max_entries,
-            remaining_bytes: limits.max_bytes,
-            max_depth: limits.max_depth,
-        };
-        if let Err(cause) = copy_tree_contents(&source.directory, &stage, &mut budget) {
-            return cleanup_tree_failure(&self.directory, &stage_name, stage, cause);
-        }
-        if source
-            .directory
-            .inner
-            .directory
-            .validate_revision(&source_revision)
-            .is_err()
-        {
-            return cleanup_tree_failure(
-                &self.directory,
-                &stage_name,
-                stage,
-                world_source_revision_drift(),
-            );
-        }
-        if let Err(error) = stage.sync() {
-            return cleanup_tree_failure(&self.directory, &stage_name, stage, error.into());
-        }
-        #[cfg(any(test, feature = "test-support"))]
-        if let Some(after_copy) = after_copy
-            && let Err(error) = after_copy()
-        {
-            return cleanup_tree_failure(&self.directory, &stage_name, stage, error.into());
-        }
-        let final_leaf = match leaf(final_name.as_str()) {
-            Ok(name) => name,
-            Err(error) => {
-                return cleanup_tree_failure(&self.directory, &stage_name, stage, error.into());
-            }
-        };
-        let root = self.directory.inner.root.clone();
-        let transition = root.transition();
-        if let Err(error) = root
-            .settle_locked(&transition)
-            .and_then(|()| self.directory.revalidate_locked(&transition))
-            .and_then(|()| stage.revalidate_locked(&transition))
-        {
-            drop(transition);
-            return cleanup_tree_failure(&self.directory, &stage_name, stage, error.into());
-        }
-        match stage
-            .inner
-            .directory
-            .clone()
-            .move_no_replace(&self.directory.inner.directory, &final_leaf)
-        {
-            DirectoryMoveOutcome::Applied(directory) => {
-                drop(directory);
-                ManagedTreeCopyOutcome::Applied(final_name)
-            }
-            DirectoryMoveOutcome::NoEffect {
-                error,
-                item: directory,
-            } => {
-                drop(directory);
-                drop(transition);
-                cleanup_tree_failure(&self.directory, &stage_name, stage, error.into())
-            }
-            DirectoryMoveOutcome::AppliedUnverified(obligation) => {
-                let receipt = root.retain_linear_locked(
-                    &transition,
-                    obligation,
-                    EffectOwner::retain_directory_move,
-                );
-                let _settlement = root.effects.settle();
-                match receipt.claim() {
-                    DirectoryMoveReceiptOutcome::Applied(directory) => {
-                        drop(directory);
-                        if let Err(error) = root.settle_locked(&transition) {
-                            return ManagedTreeCopyOutcome::Indeterminate(loader_io(error));
-                        }
-                        ManagedTreeCopyOutcome::Applied(final_name)
-                    }
-                    DirectoryMoveReceiptOutcome::NoEffect(directory) => {
-                        drop(directory);
-                        let cause = ManagedTreeCopyFailure::Io(io::Error::other(
-                            "world backup publication had no effect",
-                        ));
-                        let cleanup = retain_tree_cleanup(
-                            &transition,
-                            ManagedDirDescriptor::capture(&self.directory),
-                            stage_name.clone(),
-                            ManagedDirDescriptor::capture(&stage),
-                        );
-                        match cleanup {
-                            None => ManagedTreeCopyOutcome::RefusedBeforeMove(cause),
-                            Some(cleanup) => {
-                                root.retain_continuation_locked(&transition, cleanup);
-                                ManagedTreeCopyOutcome::CleanupRetained {
-                                    cause,
-                                    cleanup: io::Error::new(
-                                        io::ErrorKind::WouldBlock,
-                                        "world backup cleanup remains retained",
-                                    ),
-                                }
-                            }
-                        }
-                    }
-                    DirectoryMoveReceiptOutcome::Pending(receipt) => {
-                        root.retain_continuation_locked(
-                            &transition,
-                            ManagedEffectContinuation::TreeDirectoryMove {
-                                receipt,
-                                parent: ManagedDirDescriptor::capture(&self.directory),
-                                stage_name,
-                                stage: ManagedDirDescriptor::capture(&stage),
-                            },
-                        );
-                        ManagedTreeCopyOutcome::Indeterminate(io::Error::other(
-                            "world backup publication remains unsettled",
-                        ))
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn world_source_revision_drift() -> ManagedTreeCopyFailure {
-    ManagedTreeCopyFailure::Io(io::Error::new(
-        io::ErrorKind::WouldBlock,
-        "world source changed during backup",
-    ))
-}
-
-fn choose_absent_name(
-    directory: &ManagedDir,
-    names: &[PortableFileName],
-) -> Result<PortableFileName, LoaderError> {
-    for name in names {
-        if !directory.has_portably_exact_child_name(name.as_str())? {
-            return Ok(name.clone());
-        }
-    }
-    Err(LoaderError::Io(io::Error::new(
-        io::ErrorKind::AlreadyExists,
-        "managed tree has no absent destination name",
-    )))
-}
-
-fn create_stage_directory(
-    parent: &ManagedDir,
-    names: &[PortableFileName],
-) -> Result<(PortableFileName, ManagedDir), LoaderError> {
-    for name in names {
-        if parent.has_portably_exact_child_name(name.as_str())? {
-            continue;
-        }
-        match parent.create_child_new(name.as_str()) {
-            Ok(directory) => return Ok((name.clone(), directory)),
-            Err(LoaderError::Io(error)) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Err(LoaderError::Io(io::Error::new(
-        io::ErrorKind::AlreadyExists,
-        "managed tree has no absent stage name",
-    )))
-}
-
-fn copy_tree_contents(
-    source: &ManagedDir,
-    target: &ManagedDir,
-    budget: &mut ManagedTreeBudget,
-) -> Result<(), ManagedTreeCopyFailure> {
-    struct Frame {
-        source: ManagedDir,
-        target: ManagedDir,
-        source_revision: DirectoryRevision,
-        entries: Vec<DirectoryEntry>,
-        next_entry: usize,
-    }
-
-    impl Frame {
-        fn enter(source: ManagedDir, target: ManagedDir) -> Result<Self, ManagedTreeCopyFailure> {
-            let source_revision = source.inner.directory.revision()?;
-            let entries = source.listing(MAX_MANAGED_TREE_OPERATION_ENTRIES)?;
-            Ok(Self {
-                source,
-                target,
-                source_revision,
-                entries,
-                next_entry: 0,
-            })
-        }
-    }
-
-    budget.enter(0)?;
-    if budget.max_depth > MAX_MANAGED_TREE_OPERATION_DEPTH {
-        return Err(ManagedTreeCopyFailure::DepthLimit);
-    }
-    let frame_capacity = budget
-        .max_depth
-        .checked_add(1)
-        .ok_or(ManagedTreeCopyFailure::DepthLimit)?;
-    let mut frames = Vec::with_capacity(frame_capacity);
-    frames.push(Frame::enter(source.clone(), target.clone())?);
-
-    loop {
-        let child_depth = frames.len();
-        let Some(frame) = frames.last_mut() else {
-            break;
-        };
-        let Some(entry) = frame.entries.get(frame.next_entry).cloned() else {
-            let frame = frames.pop().expect("copy frame remains present");
-            frame
-                .source
-                .inner
-                .directory
-                .validate_revision(&frame.source_revision)
-                .map_err(ManagedTreeCopyFailure::Io)?;
-            if !frames.is_empty() {
-                frame.target.sync()?;
-            }
-            continue;
-        };
-        frame.next_entry += 1;
-        budget.reserve_entry()?;
-        let name = entry
-            .utf8_name()
-            .ok_or(ManagedTreeCopyFailure::UnsupportedEntry)?;
-        PortableFileName::new_exact(name).map_err(|_| ManagedTreeCopyFailure::UnsupportedEntry)?;
-        match entry.kind() {
-            EntryKind::File => {
-                let guard = frame
-                    .source
-                    .inspect_regular_file(name)?
-                    .ok_or(ManagedTreeCopyFailure::UnsupportedEntry)?;
-                budget.reserve_bytes(guard.size())?;
-                let bytes = frame
-                    .source
-                    .read_guarded_file_bounded(name, &guard, guard.size())?;
-                frame.target.write_new_exact(name, &bytes)?;
-            }
-            EntryKind::Directory => {
-                if child_depth >= frame_capacity {
-                    return Err(ManagedTreeCopyFailure::DepthLimit);
-                }
-                budget.enter(child_depth)?;
-                let child_source = frame.source.open_observed_child(&entry)?;
-                let child_target = frame.target.create_child_new(name)?;
-                frames.push(Frame::enter(child_source, child_target)?);
-            }
-            EntryKind::Link | EntryKind::Other => {
-                return Err(ManagedTreeCopyFailure::UnsupportedEntry);
-            }
-        }
-    }
-    Ok(())
-}
-
-fn cleanup_tree_failure(
-    parent: &ManagedDir,
-    stage_name: &PortableFileName,
-    stage: ManagedDir,
-    cause: ManagedTreeCopyFailure,
-) -> ManagedTreeCopyOutcome {
-    let root = parent.inner.root.clone();
-    let transition = root.transition();
-    let parent = ManagedDirDescriptor::capture(parent);
-    let stage = ManagedDirDescriptor::capture(&stage);
-    let cleanup = if root.settle_locked(&transition).is_ok() {
-        retain_tree_cleanup(&transition, parent, stage_name.clone(), stage)
-    } else {
-        Some(ManagedEffectContinuation::TreeCleanup {
-            parent,
-            stage_name: stage_name.clone(),
-            stage,
-        })
-    };
-    match cleanup {
-        None => ManagedTreeCopyOutcome::RefusedBeforeMove(cause),
-        Some(cleanup) => {
-            root.retain_continuation_locked(&transition, cleanup);
-            ManagedTreeCopyOutcome::CleanupRetained {
-                cause,
-                cleanup: io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    format!("{} cleanup remains retained", stage_name.as_str()),
-                ),
-            }
-        }
-    }
-}
-
-fn invalid_name() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, "managed leaf name is invalid")
-}
-
-fn invalid_plan() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::InvalidInput,
-        "managed tree copy plan is invalid",
-    )
 }
 
 fn loader_io(error: LoaderError) -> io::Error {
@@ -5933,7 +5228,7 @@ mod library_lifecycle_tests {
     }
 
     #[tokio::test]
-    async fn retained_root_refuses_displaced_bindings_and_clears_what_is_left() {
+    async fn retained_root_refuses_displaced_bindings() {
         for ancestor in [false, true] {
             let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
             let parent = temporary.path().join("parent");
@@ -5970,25 +5265,8 @@ mod library_lifecycle_tests {
             }
             root.revalidate().unwrap();
             assert_eq!(file.sha1_bounded(8).unwrap(), digest);
-            let directory = operation.managed_directory().unwrap();
-            let stage = directory.create_child_new("stage").unwrap();
-            let owner = &directory.inner.root;
-            {
-                let transition = owner.transition();
-                owner.retain_continuation_locked(
-                    &transition,
-                    ManagedEffectContinuation::TreeCleanup {
-                        parent: ManagedDirDescriptor::capture(&directory),
-                        stage_name: PortableFileName::new_exact("stage").unwrap(),
-                        stage: ManagedDirDescriptor::capture(&stage),
-                    },
-                );
-            }
-            root.revalidate().unwrap();
-            operation.revalidate().unwrap();
-            assert!(!path.join("stage").exists());
             let witness = root.witness();
-            drop((stage, directory, file, operation));
+            drop((file, operation));
             root.settle().unwrap();
             drop(root);
             assert!(witness.try_acquire().is_err());
@@ -6012,24 +5290,6 @@ mod library_lifecycle_tests {
         let witness = root.witness();
         drop(root);
         assert!(witness.try_acquire().is_err());
-    }
-
-    #[test]
-    fn library_root_owns_the_effect_owner_for_its_admitted_binding() {
-        let (_temporary, root) = managed_library("owner-binding");
-        assert!(
-            root.authority
-                .root
-                .inner
-                .root
-                .effects
-                .anchor_identity()
-                .same_filesystem_object(root.authority.root.inner.identity)
-        );
-        assert_eq!(
-            root.binding().expect("root binding"),
-            ManagedLibraryBinding(root.authority.root.inner.identity.filesystem_identity())
-        );
     }
 
     #[test]
@@ -6134,248 +5394,6 @@ mod library_lifecycle_tests {
             assert!(sibling.is_dir());
         }
     }
-
-    #[tokio::test]
-    async fn pinless_tree_cleanup_continuation_settles_with_the_library() {
-        let (_temporary, root) = managed_library("tree-continuation");
-        let operation = root.try_acquire().expect("operation");
-        let directory = operation.managed_directory().expect("managed directory");
-        let stage = directory.create_child_new("stage").expect("create stage");
-        let owner = directory.inner.root.clone();
-        {
-            let transition = owner.transition();
-            owner.retain_continuation_locked(
-                &transition,
-                ManagedEffectContinuation::TreeCleanup {
-                    parent: ManagedDirDescriptor::capture(&directory),
-                    stage_name: PortableFileName::new_exact("stage").expect("stage name"),
-                    stage: ManagedDirDescriptor::capture(&stage),
-                },
-            );
-        }
-        drop(stage);
-        drop(directory);
-        drop(operation);
-        root.settle().expect("tree cleanup settled");
-    }
-}
-
-#[cfg(test)]
-mod managed_tree_lifecycle_tests {
-    use super::*;
-
-    fn managed_tree(prefix: &str) -> (tempfile::TempDir, RootSession, PathBuf, ManagedTreeRoot) {
-        let temporary = tempfile::Builder::new()
-            .prefix(&format!("axial-managed-tree-{prefix}-"))
-            .tempdir_in(crate::test_temp_root())
-            .expect("temporary managed tree parent");
-        let authority_path = temporary.path().join("authority");
-        let tree_path = authority_path.join("tree");
-        std::fs::create_dir_all(&tree_path).expect("managed tree directory");
-        let session = acquire_root_session(&authority_path).expect("parent root session");
-        let parent = session.root().expect("parent directory");
-        let tree = parent
-            .open_directory(&LeafName::new("tree").expect("tree leaf"))
-            .expect("bound tree directory");
-        let effects = tree.create_effect_owner().expect("tree effect owner");
-        let root = ManagedTreeRoot::from_directory(tree, effects).expect("managed tree root");
-        (temporary, session, tree_path, root)
-    }
-
-    #[test]
-    fn operation_revalidates_the_retained_parent_name_binding() {
-        let (temporary, _session, tree_path, root) = managed_tree("parent-binding");
-        let operation = root.try_acquire().expect("tree operation");
-        let directory = operation.directory().expect("operation directory");
-        let displaced = temporary.path().join("displaced-tree");
-        std::fs::rename(&tree_path, &displaced).expect("displace bound tree");
-        std::fs::create_dir(&tree_path).expect("replace bound tree");
-        std::fs::write(tree_path.join("replacement-marker"), b"replacement")
-            .expect("write replacement marker");
-        assert!(operation.revalidate().is_err());
-        assert!(directory.open_or_create_child("must-not-appear").is_err());
-        drop((directory, operation));
-        assert!(root.try_acquire().is_err());
-        assert_eq!(
-            std::fs::read(tree_path.join("replacement-marker"))
-                .expect("replacement remains readable"),
-            b"replacement",
-            "acquisition must not settle effects against a lexical replacement",
-        );
-        assert!(!tree_path.join("must-not-appear").exists());
-    }
-
-    #[test]
-    fn new_acquisition_recovers_retained_tree_cleanup() {
-        let (_temporary, _session, tree_path, root) = managed_tree("acquire-recovery");
-        let directory = &root.authority.root;
-        let stage = directory.create_child_new("stage").expect("create stage");
-        let managed_root = directory.inner.root.clone();
-        {
-            let transition = managed_root.transition();
-            managed_root.retain_continuation_locked(
-                &transition,
-                ManagedEffectContinuation::TreeCleanup {
-                    parent: ManagedDirDescriptor::capture(directory),
-                    stage_name: PortableFileName::new_exact("stage").expect("stage name"),
-                    stage: ManagedDirDescriptor::capture(&stage),
-                },
-            );
-        }
-        drop(stage);
-
-        let operation = root
-            .try_acquire()
-            .expect("new acquisition recovers retained cleanup");
-        assert!(!tree_path.join("stage").exists());
-        managed_root
-            .require_settled()
-            .expect("managed root settled");
-        drop(operation);
-    }
-
-    #[test]
-    fn iterative_tree_copy_completes_child_frames_and_resumes_parent_order() {
-        let (_temporary, _session, tree_path, root) = managed_tree("iterative-copy");
-        let operation = root.try_acquire().expect("tree operation");
-        let directory = operation.directory().expect("operation directory");
-        let source = directory
-            .open_or_create_child("source")
-            .expect("source directory");
-        let target = directory
-            .open_or_create_child("target")
-            .expect("target directory");
-        source
-            .directory
-            .write_new_exact("level.dat", b"level")
-            .expect("root file");
-        let first_child = source.open_or_create_child("first").expect("first child");
-        first_child
-            .directory
-            .write_new_exact("one.dat", b"one")
-            .expect("first child file");
-        let second_child = source.open_or_create_child("second").expect("second child");
-        second_child
-            .directory
-            .write_new_exact("two.dat", b"two")
-            .expect("second child file");
-        drop((first_child, second_child));
-
-        let outcome = target.copy_tree_no_replace(
-            &source,
-            &[PortableFileName::new_exact("backup").expect("final name")],
-            &[PortableFileName::new_exact("stage").expect("stage name")],
-            ManagedTreeCopyLimits {
-                max_depth: MAX_MANAGED_TREE_OPERATION_DEPTH,
-                max_entries: 8,
-                max_bytes: 32,
-            },
-        );
-        assert!(matches!(
-            outcome,
-            ManagedTreeCopyOutcome::Applied(ref name) if name.as_str() == "backup"
-        ));
-        let backup = tree_path.join("target").join("backup");
-        assert_eq!(
-            std::fs::read(backup.join("level.dat")).expect("copied root file"),
-            b"level"
-        );
-        assert_eq!(
-            std::fs::read(backup.join("first").join("one.dat")).expect("copied first child"),
-            b"one"
-        );
-        assert_eq!(
-            std::fs::read(backup.join("second").join("two.dat")).expect("copied second child"),
-            b"two"
-        );
-        assert!(!tree_path.join("target").join("stage").exists());
-
-        drop((target, source, directory, operation));
-    }
-
-    #[test]
-    fn iterative_tree_copy_refuses_depth_before_creating_the_forbidden_child() {
-        let (_temporary, _session, tree_path, root) = managed_tree("iterative-depth");
-        let operation = root.try_acquire().expect("tree operation");
-        let directory = operation.directory().expect("operation directory");
-        let source = directory
-            .open_or_create_child("source")
-            .expect("source directory");
-        let target = directory
-            .open_or_create_child("target")
-            .expect("target directory");
-        let mut nested = source.clone();
-        for _ in 0..=MAX_MANAGED_TREE_OPERATION_DEPTH {
-            nested = nested.open_or_create_child("d").expect("nested source");
-        }
-        drop(nested);
-        let mut budget = ManagedTreeBudget {
-            remaining_entries: MAX_MANAGED_TREE_OPERATION_DEPTH + 1,
-            remaining_bytes: 0,
-            max_depth: MAX_MANAGED_TREE_OPERATION_DEPTH,
-        };
-
-        let failure = copy_tree_contents(&source.directory, &target.directory, &mut budget)
-            .expect_err("over-depth source must be refused");
-        assert!(matches!(failure, ManagedTreeCopyFailure::DepthLimit));
-        let mut copied = tree_path.join("target");
-        for _ in 0..MAX_MANAGED_TREE_OPERATION_DEPTH {
-            copied.push("d");
-            assert!(copied.is_dir(), "admitted depth was not copied");
-        }
-        assert!(
-            !copied.join("d").exists(),
-            "forbidden child was created before the depth refusal"
-        );
-
-        drop((target, source, directory, operation));
-    }
-
-    #[test]
-    fn iterative_tree_cleanup_removes_failed_copy_stage() {
-        let (_temporary, _session, tree_path, root) = managed_tree("iterative-failed-copy");
-        let operation = root.try_acquire().expect("tree operation");
-        let directory = operation.directory().expect("operation directory");
-        let source = directory
-            .open_or_create_child("source")
-            .expect("source directory");
-        let target = directory
-            .open_or_create_child("target")
-            .expect("target directory");
-        let mut nested = source.clone();
-        for _ in 0..=MAX_MANAGED_TREE_OPERATION_DEPTH {
-            nested = nested.open_or_create_child("d").expect("nested source");
-        }
-        drop(nested);
-
-        let outcome = target.copy_tree_no_replace(
-            &source,
-            &[PortableFileName::new_exact("backup").expect("final name")],
-            &[PortableFileName::new_exact("stage").expect("stage name")],
-            ManagedTreeCopyLimits {
-                max_depth: MAX_MANAGED_TREE_OPERATION_DEPTH,
-                max_entries: MAX_MANAGED_TREE_OPERATION_DEPTH + 1,
-                max_bytes: 0,
-            },
-        );
-        assert!(matches!(
-            outcome,
-            ManagedTreeCopyOutcome::RefusedBeforeMove(ManagedTreeCopyFailure::DepthLimit)
-        ));
-        assert!(!tree_path.join("target").join("stage").exists());
-        assert!(!tree_path.join("target").join("backup").exists());
-        target.settle().expect("cleanup effects settled");
-
-        drop((target, source, directory, operation));
-    }
-
-    #[test]
-    fn source_revision_drift_is_a_retryable_conflict() {
-        let ManagedTreeCopyFailure::Io(error) = world_source_revision_drift() else {
-            panic!("source revision drift was not an I/O failure");
-        };
-        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
-    }
 }
 
 #[cfg(test)]
@@ -6429,98 +5447,6 @@ mod effect_transition_tests {
         );
         holder.join().expect("transition holder");
         observer.join().expect("transition observer");
-    }
-
-    #[test]
-    fn tree_cleanup_retry_removes_only_the_exact_stage_binding() {
-        let (_temporary, root) = managed_test_root("tree-cleanup");
-        let parent = root.create_child_new("parent").expect("create parent");
-        let stage = parent.create_child_new("stage").expect("create stage");
-        stage
-            .write_new_exact("payload.bin", b"payload")
-            .expect("write stage payload");
-        let root_owner = root.inner.root.clone();
-        let transition = root_owner.transition();
-        let cleanup = retain_tree_cleanup(
-            &transition,
-            ManagedDirDescriptor::capture(&parent),
-            PortableFileName::new_exact("stage").expect("stage name"),
-            ManagedDirDescriptor::capture(&stage),
-        );
-        assert!(cleanup.is_none(), "exact stage cleanup did not settle");
-        drop(transition);
-        assert!(parent.open_child("stage").is_err_and(|error| {
-            matches!(error, LoaderError::Io(error) if error.kind() == io::ErrorKind::NotFound)
-        }));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn private_tree_cleanup_removes_unsupported_entries_without_following_them() {
-        use std::os::unix::fs::symlink;
-
-        let (temporary, root) = managed_test_root("cleanup-retention");
-        let parent = root.create_child_new("parent").expect("create parent");
-        let stage = parent.create_child_new("stage").expect("create stage");
-        let link = temporary.path().join("parent/stage/unsupported-link");
-        symlink("missing-target", &link).expect("create unsupported stage entry");
-        let outcome = cleanup_tree_failure(
-            &parent,
-            &PortableFileName::new_exact("stage").expect("stage name"),
-            stage,
-            ManagedTreeCopyFailure::UnsupportedEntry,
-        );
-        assert!(matches!(
-            outcome,
-            ManagedTreeCopyOutcome::RefusedBeforeMove(_)
-        ));
-        assert_eq!(
-            root.inner
-                .root
-                .continuations
-                .lock()
-                .expect("continuation registry")
-                .receipts
-                .len(),
-            0
-        );
-        assert!(parent.open_child("stage").is_err_and(|error| {
-            matches!(error, LoaderError::Io(error) if error.kind() == io::ErrorKind::NotFound)
-        }));
-    }
-
-    #[test]
-    fn retained_tree_owner_retries_after_request_handles_drop() {
-        let (_temporary, root) = managed_test_root("retained-tree-owner");
-        let tree_owner = ManagedTreeDirectory {
-            directory: root.clone(),
-        };
-        let stage = root.create_child_new("stage").expect("create stage");
-        let owner = root.inner.root.clone();
-        {
-            let transition = owner.transition();
-            owner.retain_continuation_locked(
-                &transition,
-                ManagedEffectContinuation::TreeCleanup {
-                    parent: ManagedDirDescriptor::capture(&root),
-                    stage_name: PortableFileName::new_exact("stage").expect("stage name"),
-                    stage: ManagedDirDescriptor::capture(&stage),
-                },
-            );
-        }
-        drop(stage);
-        drop(root);
-        drop(owner);
-
-        tree_owner
-            .settle()
-            .expect("retained tree owner settles cleanup");
-        assert!(
-            tree_owner
-                .open_child("stage")
-                .expect("inspect settled stage")
-                .is_none()
-        );
     }
 
     #[test]

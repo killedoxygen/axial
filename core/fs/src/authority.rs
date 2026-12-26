@@ -379,7 +379,6 @@ pub(crate) fn validate_terminal_registry_state(state: &OperationState) -> io::Re
         .and_then(|count| count.checked_add(state.file_parks.len()))
         .and_then(|count| count.checked_add(state.directory_parks.len()))
         .and_then(|count| count.checked_add(state.moves.len()))
-        .and_then(|count| count.checked_add(state.transients.len()))
         .ok_or_else(|| io::Error::other("filesystem effect registry count overflowed"))?;
     if state.outstanding_effects != registered_effects {
         return Err(io::Error::other(
@@ -406,25 +405,24 @@ pub(crate) fn validate_terminal_registry_state(state: &OperationState) -> io::Re
             "filesystem session still has an externally owned park obligation",
         ));
     }
-    if state.stages.iter().any(|(id, record)| {
-        record.carrier != StageCarrierState::Abandoned
-            && !transient::stage_retained_for_drain(state, *id)
-    }) || state.stage_creations.values().any(|record| {
-        !matches!(
-            record.phase,
-            StageCreatePhase::Abandoned | StageCreatePhase::CleanupAttempted
-        )
-    }) || state.directory_creations.values().any(|record| {
-        !matches!(
-            record.phase,
-            DirectoryCreateEffectPhase::Abandoned
-                | DirectoryCreateEffectPhase::CleanupAttempted
-                | DirectoryCreateEffectPhase::UnclassifiedAbandoned
-        )
-    }) || state
-        .transients
+    if state
+        .stages
         .values()
-        .any(|record| record.phase != transient::TransientEffectPhase::Abandoned)
+        .any(|record| record.carrier != StageCarrierState::Abandoned)
+        || state.stage_creations.values().any(|record| {
+            !matches!(
+                record.phase,
+                StageCreatePhase::Abandoned | StageCreatePhase::CleanupAttempted
+            )
+        })
+        || state.directory_creations.values().any(|record| {
+            !matches!(
+                record.phase,
+                DirectoryCreateEffectPhase::Abandoned
+                    | DirectoryCreateEffectPhase::CleanupAttempted
+                    | DirectoryCreateEffectPhase::UnclassifiedAbandoned
+            )
+        })
     {
         return Err(io::Error::new(
             io::ErrorKind::WouldBlock,
@@ -1426,38 +1424,6 @@ impl CapabilityAuthority {
         Ok(operation)
     }
 
-    pub(crate) fn enter_file_park_recovery(
-        self: &Arc<Self>,
-        permit: &DrainRecoveryPermit,
-        token: &FileParkRegistryToken,
-    ) -> io::Result<CapabilityOperation> {
-        let mut state = self.state()?;
-        let admitted = Arc::ptr_eq(self, &permit.authority)
-            && token.armed
-            && token.authority.as_ptr() == Arc::as_ptr(self)
-            && permit.park_token_id == DrainRecoveryParkId::File(token.id)
-            && state
-                .file_parks
-                .get(&token.id)
-                .is_some_and(|record| record.phase == FileParkRegistryPhase::Live);
-        if !admitted || state.phase != AUTHORITY_DRAINING {
-            return Err(stale_capability());
-        }
-        state.active = state
-            .active
-            .checked_add(1)
-            .ok_or_else(|| io::Error::other("filesystem capability operation count overflowed"))?;
-        let operation = CapabilityOperation {
-            authority: self.clone(),
-            windowed: false,
-            remembers_files: false,
-            window_effect: note_window_effect(self),
-        };
-        drop(state);
-        self.validate_entry(false)?;
-        Ok(operation)
-    }
-
     pub(crate) fn enter_directory_park(
         self: &Arc<Self>,
         token: &DirectoryParkRegistryToken,
@@ -1472,38 +1438,6 @@ impl CapabilityAuthority {
         let phase_admitted = state.phase == AUTHORITY_LIVE
             || (state.phase == AUTHORITY_QUIESCING && terminal_effect_settlement_admits(self));
         if !admitted || !phase_admitted {
-            return Err(stale_capability());
-        }
-        state.active = state
-            .active
-            .checked_add(1)
-            .ok_or_else(|| io::Error::other("filesystem capability operation count overflowed"))?;
-        let operation = CapabilityOperation {
-            authority: self.clone(),
-            windowed: false,
-            remembers_files: false,
-            window_effect: note_window_effect(self),
-        };
-        drop(state);
-        self.validate_entry(true)?;
-        Ok(operation)
-    }
-
-    pub(crate) fn enter_directory_park_recovery(
-        self: &Arc<Self>,
-        permit: &DrainRecoveryPermit,
-        token: &DirectoryParkRegistryToken,
-    ) -> io::Result<CapabilityOperation> {
-        let mut state = self.state()?;
-        let admitted = Arc::ptr_eq(self, &permit.authority)
-            && token.armed
-            && token.authority.as_ptr() == Arc::as_ptr(self)
-            && permit.park_token_id == DrainRecoveryParkId::Directory(token.id)
-            && state
-                .directory_parks
-                .get(&token.id)
-                .is_some_and(|record| record.phase == DirectoryParkRegistryPhase::Live);
-        if !admitted || state.phase != AUTHORITY_DRAINING {
             return Err(stale_capability());
         }
         state.active = state
@@ -1593,20 +1527,6 @@ impl CapabilityAuthority {
         Ok(())
     }
 
-    #[cfg(unix)]
-    pub(crate) fn ensure_leaf_not_transient_reserved(
-        self: &Arc<Self>,
-        operation: &CapabilityOperation,
-        parent: &Directory,
-        name: &LeafName,
-    ) -> io::Result<()> {
-        if !Arc::ptr_eq(self, &operation.authority) {
-            return Err(stale_capability());
-        }
-        self.state()?
-            .ensure_leaf_not_transient_reserved(parent, name)
-    }
-
     pub(crate) fn ensure_leaf_readable(
         self: &Arc<Self>,
         operation: &CapabilityOperation,
@@ -1618,8 +1538,7 @@ impl CapabilityAuthority {
         }
         let state = self.state()?;
         state.ensure_leaf_not_root_control(parent, name)?;
-        state.ensure_leaf_not_directory_create_reserved(parent, name)?;
-        state.ensure_leaf_not_transient_reserved(parent, name)
+        state.ensure_leaf_not_directory_create_reserved(parent, name)
     }
 
     pub(crate) fn ensure_leaf_not_root_control(
@@ -2197,33 +2116,6 @@ impl CapabilityAuthority {
         })
     }
 
-    pub(crate) fn rollback_directory_park_registration(
-        self: &Arc<Self>,
-        operation: &CapabilityOperation,
-        token: &mut DirectoryParkRegistryToken,
-    ) -> io::Result<()> {
-        if !token.armed
-            || !Arc::ptr_eq(self, &operation.authority)
-            || token.authority.as_ptr() != Arc::as_ptr(self)
-        {
-            return Err(stale_capability());
-        }
-        let mut state = self.state()?;
-        let record = state.directory_parks.remove(&token.id).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::NotFound, "directory park record is absent")
-        })?;
-        if record.cleanup.is_none() {
-            state.directory_parks.insert(token.id, record);
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "directory park authority is not available for rollback",
-            ));
-        }
-        state.release_effect(operation);
-        token.armed = false;
-        Ok(())
-    }
-
     pub(crate) fn abandon_file_park(&self, id: u64) {
         let mut state = self
             .operations
@@ -2320,8 +2212,6 @@ impl CapabilityAuthority {
         if state.namespace_footprint_is_reserved(FootprintQuery {
             leaves: &[(&destination, &name)],
             excluded_file_park_original: displaced_park_id,
-            #[cfg(not(target_os = "linux"))]
-            excluded_stage: Some(id),
             ..FootprintQuery::default()
         }) {
             return Err(io::Error::new(
@@ -3040,7 +2930,7 @@ impl CapabilityAuthority {
     }
 
     pub(crate) fn try_finish_drain(self: &Arc<Self>) -> io::Result<SessionDrainSettlement> {
-        let (cleanup_ids, create_cleanup_ids, directory_create_cleanup_ids, transient_cleanup_ids) = {
+        let (cleanup_ids, create_cleanup_ids, directory_create_cleanup_ids) = {
             let state = self.state()?;
             if state.phase != AUTHORITY_DRAINING {
                 return Err(stale_capability());
@@ -3079,13 +2969,6 @@ impl CapabilityAuthority {
                         .then_some(*id)
                     })
                     .collect::<Vec<_>>(),
-                state
-                    .transients
-                    .iter()
-                    .filter_map(|(id, record)| {
-                        (record.phase == transient::TransientEffectPhase::Abandoned).then_some(*id)
-                    })
-                    .collect::<Vec<_>>(),
             )
         };
         for id in cleanup_ids {
@@ -3097,12 +2980,6 @@ impl CapabilityAuthority {
         for id in directory_create_cleanup_ids {
             let _ = self.cleanup_abandoned_directory_create(id);
         }
-        let mut transient_cleanup_blocked = false;
-        for id in transient_cleanup_ids {
-            if self.cleanup_abandoned_transient(id).is_err() {
-                transient_cleanup_blocked = true;
-            }
-        }
         let mut state = self.state()?;
         if state.active != 0
             || !state.moves.is_empty()
@@ -3112,8 +2989,6 @@ impl CapabilityAuthority {
                 .directory_creations
                 .values()
                 .any(|record| record.phase != DirectoryCreateEffectPhase::UnclassifiedAbandoned)
-            || transient_cleanup_blocked
-            || !state.transients.is_empty()
         {
             return Ok(SessionDrainSettlement::Pending);
         }
@@ -3246,8 +3121,6 @@ pub(crate) struct FootprintQuery<'a> {
     pub(crate) file: Option<platform::Identity>,
     pub(crate) excluded_file_park_original: Option<u64>,
     pub(crate) excluded_stage_create: Option<u64>,
-    #[cfg(not(target_os = "linux"))]
-    pub(crate) excluded_stage: Option<u64>,
 }
 
 impl<'a> FootprintQuery<'a> {
@@ -3273,7 +3146,6 @@ pub(crate) struct OperationState {
     pub(crate) directory_creations: HashMap<u64, DirectoryCreateEffectRecord>,
     pub(crate) file_parks: HashMap<u64, FileParkRegistryRecord>,
     pub(crate) directory_parks: HashMap<u64, DirectoryParkRegistryRecord>,
-    pub(crate) transients: HashMap<u64, transient::TransientEffectRecord>,
 }
 
 impl OperationState {
@@ -3301,20 +3173,6 @@ impl OperationState {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "directory name is reserved by an unsettled creation",
-            ));
-        }
-        Ok(())
-    }
-
-    fn ensure_leaf_not_transient_reserved(
-        &self,
-        parent: &Directory,
-        name: &LeafName,
-    ) -> io::Result<()> {
-        if transient::transient_leaf_is_reserved(self, parent, name) {
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "file name is reserved by an unsettled transient effect",
             ));
         }
         Ok(())
@@ -3376,8 +3234,6 @@ impl OperationState {
             file: candidate_file,
             excluded_file_park_original,
             excluded_stage_create,
-            #[cfg(not(target_os = "linux"))]
-            excluded_stage,
         } = query;
         if candidate_leaves.iter().any(|(directory, name)| {
             directory.inner.identity.physical == self.root_identity
@@ -3421,21 +3277,6 @@ impl OperationState {
                 || movement.moved_directory.is_some_and(|identity| {
                     candidate_conflicts_with_subtree(identity, &movement.source.parent)
                 })
-        }) || self.transients.values().any(|record| {
-            // The named transient's original reservation is handed to only
-            // its exact registered stage. No reservation is removed between
-            // validation and native no-replace promotion.
-            #[cfg(not(target_os = "linux"))]
-            if record.stage_id.is_some()
-                && record.stage_id == excluded_stage
-                && candidate_file.is_none()
-                && candidate_subtree.is_none()
-            {
-                return false;
-            }
-            // Its name is enough. The file can be gone already while this record stays, and Linux
-            // gives the number of a file that is gone to the next one.
-            candidate_conflicts_with_name(&record.directory, record.destination.as_os_str())
         }) || self.directory_creations.values().any(|record| {
             candidate_conflicts_with_name(&record.parent, record.name.as_os_str())
                 || record.identity.is_some_and(|identity| {
