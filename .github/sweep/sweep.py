@@ -176,7 +176,7 @@ def play(iid,label,seconds=0):
                     try:
                         names,values=(l.split() for l in sp.run([states.java/('jstat'+states.end),'-gc',str(pid)],capture_output=True,text=True,timeout=20).stdout.splitlines()[:2]); emit('class_data',label=label,**{k:round(float(v)/1024) for k,v in zip(names,values) if k in('MC','MU')})
                     except Exception as e:emit('class_data',label=label,error=repr(e)[:160])
-                if number<20 and ended=='came up':
+                if ended=='came up' and (number<20 or os.environ.get('ONLY')=='data'):
                     try:kept[iid]=dict(args=study.keep(study.command(pid),lab/f'natives-{label}'),atlases=max(1,seen.get('atlases',1)))
                     except Exception as e:emit('not_kept',error=str(e)[:200])
                 if ended=='came up' and label in look:
@@ -238,7 +238,7 @@ def visit(iid,label):
     if not ok:(out/f'{label}.crash.txt').write_text('\n'.join(l[:500] for l in said.splitlines()[-4000:] if not hide.search(l)),encoding='utf8')
     rows=[l.strip()[:260] for l in said.splitlines() if re.search('Exception|Error|Caused by|Description',l) and not hide.search(l)]
     linked=any('linked classes in use' in l for l in marks); early(label,'\n'.join(marks)); emit('play',label=label,ended=ended,linked=linked,**({} if ok else dict(rows=rows[:12]))); return dict(ended=ended,linked=linked,text=said,rows=rows)
-def trial(files,linked,label,also_world=True):
+def trial(files,linked,label,also_world=True,after=None):
     """A new instance as a player makes it: mods, no settings yet."""
     global count
     count+=1; iid=app.create(loader,version,auto_optimize=False,max_memory_mb=5120); app.install(iid,300); game=root/'instances'/iid; (game/'mods').mkdir(parents=True,exist_ok=True)
@@ -261,6 +261,9 @@ def trial(files,linked,label,also_world=True):
         # Prepared, and yet the original start: the launcher went back to it by itself.
         if linked and r['ended']=='came up' and not r['linked']:r['ended']='not linked'
         if r['ended']!='came up' or not also_world:return r
+        if after:
+            if linked:sleep(3); ready(); r=play(iid,label+'-again')
+            return after(iid)
         if world and world[0].result():
             if number>19:shutil.copytree(world[0].result(),game/'saves/trial')
             if linked:sleep(3); ready()
@@ -279,6 +282,24 @@ def trial(files,linked,label,also_world=True):
             except OSError:pass
         try:app.api('instances/'+iid,'DELETE')
         except Exception as e:emit('left',error=str(e)[:200])
+
+def stay(off,new):
+    """Ten minutes in the world with the same starts: ordinary, prepared, and prepared with more room for the data about classes."""
+    os.environ.update(GAME=loader+'-'+version,MODE='speed',KINDS='off new',ORDER='off')
+    for kind,iid in(('off',off),('new',new)):(lab/kind).mkdir(); (lab/kind/'replay.json').write_text(json.dumps(kept[iid]),encoding='utf8')
+    import play as observer
+    observer.prepare(); order=['new','new:meta','off']; ended=[]
+    for n in range(int(os.environ.get('ROUNDS','2'))):
+        for kind in order[n%3:]+order[:n%3]:
+            if left()<840:break
+            tag=f'{kind.replace(":","-")}.{n}'; extra=['-Xlog:gc+metaspace=trace:file=OUT.meta:uptime:filecount=0']+(['-XX:MetaspaceSize=512M'] if ':meta' in kind else [])
+            ok,d,_=observer.play(kind.split(':')[0],tag,'speed',dict(studied=world[0].result()),dict(y=observer.HEIGHT,speed=10.9,stacks=0,wait=3,first=60,travel=60,rest=0,stand=480,capped=0),1150,env=dict(LP_NO_RAST='true'),extra=extra); ended.append(ok)
+            shutil.rmtree(d/'saves/studied',ignore_errors=True)
+            try:
+                rows=[json.loads(l) for l in gzip.open(out/f'{tag}.rows.gz','rt',encoding='utf8')]; notes=[r for r in rows if 'phase' in r]; at={r['phase']:r['at'] for r in notes}; stops=[round(float(m[1])-at['first']/1000) for l in (out/f'{tag}.gc').read_text(errors='replace').splitlines() if (m:=re.match(r'\[([\d.]+)s\] Safepoint "CollectForMetadataAllocation"',l))]
+                emit('stayed',tag=tag,ok=ok,class_data={r['phase']:[r['meta']>>10,r['held']>>10] for r in notes if r['phase'] in('title','first','travel','stand','capped')},before=sum(x<0 for x in stops),in_world=[x for x in stops if x>=0],memory=json.loads((out/f'{tag}.samples.json').read_text())[-3][5:8])
+            except Exception as e:emit('stayed',tag=tag,ok=ok,error=repr(e)[:300])
+    return dict(ended='came up' if ended and all(ended) else 'no world',linked=True,text='',rows=[])
 
 def new_world():
     """The server of the same version makes the save. Its land goes away again, so that the game with the mods makes it."""
@@ -340,6 +361,7 @@ try:
         world.append(ThreadPoolExecutor(1).submit(new_world))
         if not world[0].result():emit('no_world')
     # Two starts without the optimization show what differs by itself.
+    if os.environ.get('ONLY')=='data':result['stayed']=trial(files,False,'off',True,lambda off:trial(files,True,'new',True,lambda new:stay(off,new)))['ended']; raise SystemExit
     if os.environ.get('ONLY')!='plain':
         look.add(f'plain{n}')
         for label in('again','third') if os.environ.get('ONLY')=='third' else ('again',):result[label]=trial(files,False,label,False)['ended']

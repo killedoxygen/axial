@@ -38,11 +38,14 @@ final class Speed extends World {
         if (!phase.startsWith("in travel")) for (Map.Entry<Thread, StackTraceElement[]> thread : Thread.getAllStackTraces().entrySet()) for (StackTraceElement frame : thread.getValue())
             if (frame.getClassName().startsWith("axial.")) { own.add(thread.getKey().getName() + " in " + frame.getClassName() + "." + frame.getMethodName() + " " + thread.getKey().getState() + " " + Math.max(0, threads.getThreadCpuTime(thread.getKey().getId())) / 1000000 + " ms"); break; }
         MemoryUsage heap = ManagementFactory.getMemoryMXBean().getHeapMemoryUsage(), other = ManagementFactory.getMemoryMXBean().getNonHeapMemoryUsage();
+        long meta = 0, held = 0;
+        for (MemoryPoolMXBean pool : ManagementFactory.getMemoryPoolMXBeans()) if (pool.getName().equals("Metaspace")) { meta = pool.getUsage().getUsed(); held = pool.getUsage().getCommitted(); }
         long gc = 0, count = 0;
         for (GarbageCollectorMXBean c : collectors) { gc += c.getCollectionTime(); count += c.getCollectionCount(); }
         notes.add("{\"at\":" + Look.ms() + ",\"phase\":\"" + phase + "\",\"cpu\":" + ((com.sun.management.OperatingSystemMXBean) os).getProcessCpuTime() / 1000000
             + ",\"compile\":" + ManagementFactory.getCompilationMXBean().getTotalCompilationTime() + ",\"gc\":" + gc + ",\"gcs\":" + count
             + ",\"heap\":" + (heap.getUsed() >> 10) + ",\"committed\":" + (heap.getCommitted() >> 10) + ",\"other\":" + (other.getUsed() >> 10)
+            + ",\"meta\":" + (meta >> 10) + ",\"held\":" + (held >> 10)
             + ",\"classes\":" + ManagementFactory.getClassLoadingMXBean().getTotalLoadedClassCount()
             + ",\"own\":\"" + String.join("; ", own).replaceAll("[\\\\\"]", "") + "\",\"threads\":" + json(used) + "}");
     }

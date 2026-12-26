@@ -1,11 +1,11 @@
 {
  "parallel": 3,
- "only": "",
+ "only": "data",
  "from": "51863862116",
  "sets": [
-  "forge-1.20.1-d2",
-  "neoforge-1.21.1-d2",
-  "fabric-1.20.1-4"
+  "forge-1.20.1-5",
+  "fabric-1.21.1-2",
+  "neoforge-1.21.1-1"
  ],
- "turn": 3
+ "turn": 4
 }
