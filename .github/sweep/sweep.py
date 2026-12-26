@@ -102,7 +102,7 @@ def settle(iid,mark,limit=1300):
         sleep(.25)
     return False
 REFUSED=r'Not beginning mod initialization phase|Incompatible mods found|Incompatible mod set|Missing or unsupported mandatory dependencies|broken mod state|Mod [Ll]oading has failed|Loading errors encountered|LoadingFailedException|ModLoadingException'
-limit=[400]
+limit=[400]; age={}
 def play(iid,label,seconds=0):
     """One start through the launcher, to the title or for some time in the world."""
     game=root/'instances'/iid; log=game/'logs/latest.log'; before=log.stat().st_mtime_ns if log.is_file() else 0
@@ -132,6 +132,9 @@ def play(iid,label,seconds=0):
                     try:kept[iid]=dict(args=study.keep(study.command(pid),lab/f'natives-{label}'),atlases=max(1,seen.get('atlases',1)))
                     except Exception as e:emit('not_kept',error=str(e)[:200])
                 if ended=='came up' and label in look:
+                    # Mods also do things some time after the start, such as asking for news. So all starts are read at the same age.
+                    while now()<age.get('kept',0) and not app.session(sid,iid)['view_model']['terminal']:sleep(.5)
+                    age.setdefault('kept',now())
                     try:emit('kept',label=label,**states.write(pid,lab/f'{label}.kept.gz',lab)); held[label]=lab/f'{label}.kept.gz'
                     except Exception as e:emit('kept',label=label,error=repr(e)[:400])
                 try:host.shot(pid,out/f'{label}.png'); (out/f'{label}.screen.png').unlink(missing_ok=True)
