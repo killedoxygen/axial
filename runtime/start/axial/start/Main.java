@@ -14,7 +14,7 @@ import java.util.Arrays;
  * It belongs to the classes of Java itself. The class path stays the one of the game, and no archive there opens for this.
  */
 public final class Main extends Thread {
-    private static final int QUICK = 2, THOROUGH = 4;
+    private static final int QUICK = Integer.getInteger("axial.quick", 2), THOROUGH = 4;
     /** Milliseconds between two looks, and how many classes still make no news there. */
     private static final int LOOK = 100, FEW = 4;
     /** Milliseconds without news before the thorough compiler may work, and before the game counts as loaded. */

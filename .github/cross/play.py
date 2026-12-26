@@ -78,6 +78,7 @@ def play(kind,tag,mode,saves,plan,limit=900,distance=8,extra=(),env=None,setting
     if 'three' in variant:a[1:1]=['-Dlook.hold=3']
     for how in {'two','raise','once'}&set(variant):a[1:1]=['-Dlook.hold=2','-Dlook.how='+how]
     if 'late' in variant:a[1:1]=['-Daxial.many=2000000000']
+    if 'count' in variant:a[1:1]=['-Daxial.many=2000000000','-Daxial.quick=3']
     if 'room' in variant:a[1:1]=['-XX:+UnlockExperimentalVMOptions','-XX:SpecTrapLimitExtraEntries=0']
     if 'newer' in variant:
         # The original start on the Java that Axial would choose.
