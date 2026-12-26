@@ -148,9 +148,10 @@ def direct(label,folder,same=False,quick=False):
     # Java doesn't find its own files behind the long form of a path.
     args[0]=args[0].removeprefix('\\\\?\\')
     args[args.index('--gameDir')+1]=str(folder); args[1:1]=[] if same else '-Xmx6G -XX:+UnlockExperimentalVMOptions -XX:+UseG1GC -XX:G1NewSizePercent=20 -XX:G1ReservePercent=20 -XX:MaxGCPauseMillis=50 -XX:G1HeapRegionSize=32M'.split()
+    args[1:1]=[f'-XX:ErrorFile={out/(label+".hs_err.txt")}']; env={k:v for k,v in os.environ.items() if not k.startswith(('GITHUB_','ACTIONS_','RUNNER_'))}
     log=folder/'logs/latest.log'; before=log.stat().st_mtime_ns if log.is_file() else 0; began=monotonic(); now=lambda:int(1000*(monotonic()-began)); seen={}; size=-1; text=''; since=time.time()
     with (root.parent/f'{label}.said').open('wb') as said:
-        p=sp.Popen(args,cwd=folder,stdout=said,stderr=sp.STDOUT,stdin=sp.DEVNULL); ended='crashed'
+        p=sp.Popen(args,cwd=folder,stdout=said,stderr=sp.STDOUT,stdin=sp.DEVNULL,env=env); ended='crashed'
         while p.poll() is None:
             try:
                 st=log.stat()
@@ -171,7 +172,7 @@ def direct(label,folder,same=False,quick=False):
     for f in folder.glob('crash-reports/*.txt'):
         if f.stat().st_mtime>since:(out/(label+'.crash.txt')).write_text('\n'.join(l for l in f.read_text(encoding='utf8',errors='replace').splitlines() if not re.search('JVM Flags|token|command|java.class.path',l,re.I)),encoding='utf8')
     (out/(label+'.log')).write_text('\n'.join(l[:400] for l in text.splitlines() if not re.search('token|session|--username',l,re.I)),encoding='utf8')
-    for f in folder.glob('hs_err*.log'):(out/f'{label}.hs_err.txt').write_text('\n'.join(l[:300] for l in f.read_text(encoding='utf8',errors='replace').splitlines() if not re.search('token|session|--|username|command',l,re.I)),encoding='utf8')
+    for f in out.glob(label+'.hs_err.txt'):f.write_text('\n'.join(l[:300] for l in f.read_text(encoding='utf8',errors='replace').splitlines() if not re.search('token|session|--|username|command',l,re.I)),encoding='utf8')
     if not text or ended=='crashed':
         rows=[l.strip()[:300] for l in (root.parent/f'{label}.said').read_text(encoding='utf8',errors='replace').splitlines() if not re.search('token|session|--|username',l,re.I)]; emit('said',label=label,lines=rows[-12:] if text else rows[:12])
     emit('direct',label=label,ended=ended,seen=seen,exit=p.returncode,options=sorted({re.split('[=:]',x)[0] if not x.startswith('-XX') else x[:40] for x in args[1:args.index('--gameDir')] if x.startswith('-')}),java=Path(args[0]).name); return ended
@@ -284,9 +285,9 @@ try:
     if os.environ.get('BOTH'):
         # Three starts without Axial, one after the other in a profile of their own. Then first starts, each in a new profile:
         # in turn with the launcher's whole command and without Axial. Windows writes down what a broken process was doing.
-        dumps=out/'dumps'; dumps.mkdir(exist_ok=True)
+        dumps=root.parent/'dumps'; dumps.mkdir(exist_ok=True); emit('debugger',found=[str(f) for f in Path('C:/Program Files (x86)/Windows Kits/10/Debuggers').rglob('cdb.exe')])
         for name in('java.exe','javaw.exe'):
-            for v in(['DumpFolder','REG_EXPAND_SZ',str(dumps)],['DumpType','REG_DWORD','1'],['DumpCount','REG_DWORD','8']):sp.run(['reg','add','HKLM\\SOFTWARE\\Microsoft\\Windows\\Windows Error Reporting\\LocalDumps\\'+name,'/v',v[0],'/t',v[1],'/d',v[2],'/f'],capture_output=True)
+            for v in(['DumpFolder','REG_EXPAND_SZ',str(dumps)],['DumpType','REG_DWORD','2'],['DumpCount','REG_DWORD','4']):sp.run(['reg','add','HKLM\\SOFTWARE\\Microsoft\\Windows\\Windows Error Reporting\\LocalDumps\\'+name,'/v',v[0],'/t',v[1],'/d',v[2],'/f'],capture_output=True)
         def profile(name):
             other=root.parent/name; shutil.copytree(root.parent/'pack',other,copy_function=lambda a,b:(os.link if a.endswith(('.jar','.zip')) else shutil.copy2)(a,b)); (other/'options.txt').unlink(missing_ok=True); shutil.copyfile(game/'options.txt',other/'options.txt'); return other
         ends=dict(axial=[],without=[],entry=[],bare=[])
@@ -298,7 +299,7 @@ try:
         if os.environ['BOTH']=='1':
             for n in(1,2,3):ends['without'].append(direct(f'without{n}',other)); sleep(3)
         n=0
-        while monotonic()-start<60*60:
+        while monotonic()-start<45*60:
             n+=1
             for kind in('entry','bare') if n%2 else ('bare','entry'):
                 here=profile(f'{kind}{n}'); ends[kind].append(direct(f'{kind}{n}',here,kind=='entry',True)); sleep(1); shutil.rmtree(here,ignore_errors=True)
