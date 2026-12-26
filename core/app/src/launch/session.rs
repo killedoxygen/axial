@@ -1365,45 +1365,23 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn startup_watchdog_settles_a_silent_process_tree_after_thirty_seconds() {
-        use super::super::outcome::{FailureClass, SessionExitReason};
+    async fn a_game_that_is_silent_for_minutes_may_still_come_up() {
+        use super::super::outcome::SessionExitReason;
         let root = tempfile::tempdir().unwrap();
-        let marker = root.path().join("descendant.pid");
+        let loaded = root.path().join("loaded");
         let entry = entry(None);
-        let script = "sleep 120 & printf '%s' \"$!\" > \"$1\"; wait";
-        let worker = play(&entry, script, Some(&marker), None).await;
-        let descendant = tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if let Ok(pid) = std::fs::read_to_string(&marker)
-                    && let Ok(pid) = pid.parse::<i32>()
-                {
-                    break pid;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
-        // SAFETY: this positive PID came from the fixture's child; zero only probes it.
-        assert_eq!(unsafe { libc::kill(descendant, 0) }, 0);
+        let script = "until [ -e \"$1\" ]; do sleep 0.05; done; echo 'Setting user: Player'";
+        let worker = play(&entry, script, Some(&loaded), None).await;
         tokio::time::pause();
-        tokio::time::advance(Duration::from_secs(29)).await;
+        tokio::time::advance(Duration::from_secs(180)).await;
         come_round().await;
         assert_eq!(entry.current().phase, SessionPhase::Starting);
-        assert!(!entry.current().view_model.playing);
-        tokio::time::advance(Duration::from_secs(2)).await;
+        assert!(entry.current().process_alive && entry.current().stop_allowed);
         tokio::time::resume();
-        finish_watchdog_fixture(&entry, worker, SessionExitReason::StartupStalled).await;
-        assert_eq!(
-            entry.current().outcome.unwrap().failure_class,
-            Some(FailureClass::StartupStalled),
-        );
-        assert!(entry.state.lock().unwrap().logs.entries().is_empty());
-        assert_eq!(unsafe { libc::kill(descendant, 0) }, -1);
-        assert_eq!(
-            std::io::Error::last_os_error().raw_os_error(),
-            Some(libc::ESRCH)
-        );
+        std::fs::write(&loaded, "").unwrap();
+        assert_eq!(worker.await.unwrap(), Blame::Nothing);
+        let outcome = entry.current().outcome.unwrap();
+        assert_eq!(outcome.reason, SessionExitReason::ExternalUserClosed);
     }
 
     #[tokio::test]
@@ -1502,17 +1480,15 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn startup_watchdog_and_stop_preserve_the_first_accepted_cause() {
-        use super::super::outcome::SessionExitReason::{
-            LauncherStopped, StartupFailed, StartupStalled,
-        };
-        for expected in [LauncherStopped, StartupStalled, StartupFailed] {
+        use super::super::outcome::SessionExitReason::{LauncherStopped, StartupFailed};
+        for expected in [LauncherStopped, StartupFailed] {
             let entry = entry(None);
             let worker = play(&entry, "exec sleep 120", None, None).await;
             tokio::time::pause();
             tokio::time::advance(Duration::from_secs(29)).await;
             if expected == LauncherStopped {
                 entry.stop();
-            } else if expected == StartupFailed {
+            } else {
                 let error = b"org.lwjgl.LWJGLException: Pixel format not accelerated\n";
                 entry.output(LogStream::Stderr, Some(error));
                 entry.output(LogStream::Stderr, Some(error));
