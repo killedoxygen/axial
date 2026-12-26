@@ -117,7 +117,7 @@ class Launcher:
                 self.emit('catalog',error=str(e))
                 if attempt==2:raise
                 sleep(6)
-        return self.api('instances','POST',dict(name='Trial',selection_id=sel,icon='stack',**settings))['id']
+        return self.api('instances','POST',dict(name=f'Trial {monotonic()}',selection_id=sel,icon='stack',**settings))['id']
     def install(self,iid,limit):
         for attempt in range(3):
             sleep(1)
