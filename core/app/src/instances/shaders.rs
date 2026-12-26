@@ -1,39 +1,24 @@
 //! Starts a new instance with the shader pack it was set up with. Iris leaves
 //! an installed pack off until its own settings name one.
 
-use super::{
-    create::InstanceService,
-    model::{InstanceError, InstanceResult},
-};
-use crate::{
-    content::{install::PlannedFile, model::ContentKind},
-    files::{PortableName, ScopedDirectory},
-};
+use crate::content::{install::PlannedFile, model::ContentKind};
+use std::path::Path;
 
 const IRIS: &str = "modrinth:YL57xq9U";
 
-/// Settings the player already has win, and a pack that stays off is still
-/// installed, so only an unresolved file effect can stop the setup.
-pub(super) fn start_with_pack(
-    service: &InstanceService,
-    instance: &ScopedDirectory,
-    artifacts: &[PlannedFile],
-) -> InstanceResult<()> {
+/// Settings the player already has win, and a pack that stays off is still installed.
+pub(super) fn start_with_pack(game: &Path, artifacts: &[PlannedFile]) {
     let Some(settings) = settings(artifacts) else {
-        return Ok(());
+        return;
     };
-    let name = |name| PortableName::new_exact(name).expect("fixed portable name");
-    let file = name("iris.properties");
-    let Ok(config) = instance.open_directory(&name("config")) else {
-        return Ok(());
-    };
-    match config.open_file(&file) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        _ => return Ok(()),
-    }
-    match super::copy::write_file(service, &config, &file, settings.as_bytes()) {
-        Err(InstanceError::SettlementRequired) => Err(InstanceError::SettlementRequired),
-        _ => Ok(()),
+    let written = axial_fs::inside(game, "config/iris.properties").and_then(|file| {
+        if file.try_exists()? {
+            return Ok(());
+        }
+        axial_fs::write(&file, settings.as_bytes())
+    });
+    if let Err(error) = written {
+        tracing::warn!(kind = ?error.kind(), "the shader pack stays off");
     }
 }
 
@@ -123,17 +108,16 @@ mod tests {
             artifact("YL57xq9U", ContentKind::Mod, "iris.jar"),
             artifact("light", ContentKind::ShaderPack, "light.zip"),
         ];
-        start_with_pack(&service, admitted.game_directory(), &artifacts).unwrap();
+        start_with_pack(admitted.folder(), &artifacts);
         assert_eq!(
             std::fs::read_to_string(&written).unwrap(),
             "enableShaders=true\nshaderPack=light.zip\n"
         );
         std::fs::write(&written, "enableShaders=false\n").unwrap();
-        start_with_pack(&service, admitted.game_directory(), &artifacts).unwrap();
+        start_with_pack(admitted.folder(), &artifacts);
         assert_eq!(
             std::fs::read_to_string(&written).unwrap(),
             "enableShaders=false\n"
         );
-        assert!(!service.has_unsettled_effects());
     }
 }

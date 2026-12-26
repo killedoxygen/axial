@@ -1,17 +1,69 @@
 //! Plain files. What a power cut must not take is flushed before it gets its name.
 
+use crate::EntryKind;
+use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+
+/// Begins the name of a folder that is still being filled. The next start removes it.
+pub const UNFINISHED: &str = ".axial-new-";
+/// Begins the name of a folder that has left its place. The next start removes it too.
+pub const REMOVED: &str = ".axial-removed-";
 
 /// Gives a file or folder another name on the same disk. Nothing may have it yet.
 pub fn move_new(from: &Path, to: &Path) -> io::Result<()> {
-    patiently(|| platform::move_new(from, to))
+    patiently(|| platform::move_new(from, to)).map_err(|error| match error.raw_os_error() {
+        // Windows says this when a program has something open in the folder.
+        Some(5) if cfg!(windows) => io::ErrorKind::ResourceBusy.into(),
+        _ => error,
+    })
+}
+
+/// What lies in a folder. A link to a folder is not one.
+pub fn list(folder: &Path) -> io::Result<Vec<(OsString, EntryKind)>> {
+    if fs::symlink_metadata(folder)?.is_symlink() {
+        return Err(io::ErrorKind::NotADirectory.into());
+    }
+    let entries = fs::read_dir(folder)?.map(|entry| {
+        let entry = entry?;
+        Ok((entry.file_name(), entry.file_type()?.into()))
+    });
+    entries.collect()
+}
+
+impl From<fs::FileType> for EntryKind {
+    fn from(kind: fs::FileType) -> Self {
+        match kind {
+            kind if kind.is_symlink() => Self::Link,
+            kind if kind.is_dir() => Self::Directory,
+            kind if kind.is_file() => Self::File,
+            _ => Self::Other,
+        }
+    }
 }
 
 /// Puts a file in the place of the one that may be there.
 pub fn replace(from: &Path, to: &Path) -> io::Result<()> {
     patiently(|| fs::rename(from, to))
+}
+
+/// Opens a file, and nothing else that has its name.
+pub fn open(path: &Path) -> io::Result<File> {
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    File::open(path)
+}
+
+/// Reads a file that has at most `limit` bytes.
+pub fn read(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    open(path)?.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(io::ErrorKind::FileTooLarge.into());
+    }
+    Ok(bytes)
 }
 
 /// Writes a file that does not exist yet. The next `flush` makes it safe.

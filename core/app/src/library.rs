@@ -211,8 +211,8 @@ impl LibraryLifecycle {
         Ok(ManagedRuntimeCache::new(root, Arc::new(pin)))
     }
 
-    /// Deletes the folders that an exit left on their way out. Blocking I/O
-    /// for startup, before anything else removes folders.
+    /// Deletes the folders that an exit left unfinished or on their way out.
+    /// For startup, before anything else makes or removes folders.
     pub fn finish_removals(&self) -> io::Result<()> {
         let root = self.admit()?.read_projection()?;
         let mut parents = vec![
@@ -221,7 +221,7 @@ impl LibraryLifecycle {
             root.join("cache/natives"),
         ];
         for instance in subfolders(&root.join("instances")) {
-            parents.push(instance.join("saves"));
+            parents.push(instance.join("backups/worlds"));
             parents.push(instance);
         }
         let mut result = Ok(());
@@ -229,8 +229,8 @@ impl LibraryLifecycle {
             let is_leaving = folder
                 .file_name()
                 .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with(axial_fs::PARKED_DIRECTORY_PREFIX));
-            if is_leaving && let Err(error) = std::fs::remove_dir_all(folder) {
+                .is_some_and(|name| LEFTOVERS.iter().any(|left| name.starts_with(left)));
+            if is_leaving && let Err(error) = axial_fs::remove_tree(&folder) {
                 result = Err(error);
             }
         }
@@ -252,6 +252,13 @@ impl From<&RootSessionError> for OpenError {
     }
 }
 
+/// How the names of Axial's own folders begin that no start needs again.
+const LEFTOVERS: [&str; 3] = [
+    axial_fs::UNFINISHED,
+    axial_fs::REMOVED,
+    axial_fs::PARKED_DIRECTORY_PREFIX,
+];
+
 fn subfolders(folder: &Path) -> impl Iterator<Item = PathBuf> {
     let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
     entries
@@ -272,29 +279,28 @@ mod tests {
     }
 
     #[test]
-    fn a_start_ends_the_removals_that_an_exit_interrupted() {
+    fn a_start_removes_what_an_exit_left_unfinished_or_leaving() {
         let profile = temporary();
-        let folder = |path: &str| profile.path().join(path);
         let parents = [
             "runtime",
             "compiled",
             "cache/natives",
             "instances/one",
-            "instances/one/saves",
+            "instances/one/backups/worlds",
         ];
-        for parent in parents {
-            for name in [".axial-dir-park-0a1b/inner", "stays"] {
-                std::fs::create_dir_all(folder(parent).join(name)).unwrap();
-                std::fs::write(folder(parent).join(name).join("file"), b"content").unwrap();
+        let parents = parents.map(|parent| profile.path().join(parent));
+        let left = LEFTOVERS.map(|begins| format!("{begins}0a1b"));
+        for parent in &parents {
+            for name in left.iter().map(String::as_str).chain(["stays"]) {
+                std::fs::create_dir_all(parent.join(name).join("inner")).unwrap();
+                std::fs::write(parent.join(name).join("inner/file"), b"content").unwrap();
             }
         }
-        LibraryLifecycle::open(profile.path())
-            .unwrap()
-            .finish_removals()
-            .unwrap();
-        for parent in parents {
-            assert!(!folder(parent).join(".axial-dir-park-0a1b").exists());
-            assert!(folder(parent).join("stays/file").exists());
+        let library = LibraryLifecycle::open(profile.path()).unwrap();
+        library.finish_removals().unwrap();
+        for parent in &parents {
+            assert!(left.iter().all(|name| !parent.join(name).exists()));
+            assert!(parent.join("stays/inner/file").exists());
         }
     }
 

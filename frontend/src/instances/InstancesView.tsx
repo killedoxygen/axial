@@ -17,7 +17,6 @@ import { instanceMenuItems } from './detail/instance-menu';
 import { deleteInstancesFlow } from './detail/instance-actions';
 import { fmtRelative } from '../ui/format';
 import type { EnrichedInstance } from '../generated/EnrichedInstance';
-import { PendingRemovalsNotice } from './PendingRemovalsNotice';
 import { settleChildren } from '../ui/motion';
 
 function ListRow({
@@ -106,7 +105,6 @@ export function InstancesView(): JSX.Element {
         </Button>
       </header>
 
-      <PendingRemovalsNotice />
       {filtered.length === 0 ? (
         <Empty
           title={q ? 'No matches' : 'No instances yet'}

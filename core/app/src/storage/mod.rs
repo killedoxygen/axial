@@ -37,7 +37,6 @@ pub const SCHEMA: &[Migration] = &[
     crate::settings::SETTINGS_MIGRATION,
     crate::accounts::directory::MIGRATION,
     crate::instances::directory::MIGRATION,
-    crate::instances::delete::MIGRATION,
     crate::instances::create::MIGRATION,
     crate::install::queue::MIGRATION,
     crate::content::install::MIGRATION,

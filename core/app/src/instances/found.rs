@@ -65,8 +65,7 @@ impl Folders {
         })
     }
 
-    /// Registers every folder again that no record knows. The player told Axial
-    /// to forget the ones with a deletion.
+    /// Registers every folder again that no record knows.
     pub(crate) fn adopt(
         self,
         registry: &Registry,
@@ -85,8 +84,7 @@ impl Folders {
                 let _ = clear_changes(&game);
             }
             let known: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM instances WHERE id = ?1)
-                     OR EXISTS(SELECT 1 FROM instance_deletions WHERE instance_id = ?1)",
+                "SELECT EXISTS(SELECT 1 FROM instances WHERE id = ?1)",
                 params![id.as_str()],
                 |row| row.get(0),
             )?;

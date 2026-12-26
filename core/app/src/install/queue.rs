@@ -1252,26 +1252,25 @@ impl InstallQueue {
         let Some(work) = setup else {
             return self.remove_queued(id);
         };
-        let operation_id = uuid::Uuid::parse_str(id).map_err(|_| InstallError::InvalidRequest)?;
         let queue = self.clone();
         let id = id.to_owned();
         self.inner
             .owner
             .try_spawn(work.clone(), move |_| async move {
                 queue.remove_queued(&id)?;
-                let result = work.remove(operation_id).await;
+                let result = work.remove().await;
                 let mut state = queue.inner.state.lock().expect("install queue lock");
                 state.registry_revision = state.registry_revision.saturating_add(1);
                 publish(&queue.inner, &mut state);
                 let mut response = project(&state);
                 match result {
                     Ok(removed) => response.removed_instance_id = removed.map(|id| id.to_string()),
-                    Err(_) => {
+                    Err(error) => {
                         response.notice = Some(InstallQueueNoticeViewModel {
-                            state_id: "removed_cleanup_pending".into(),
+                            state_id: "instance_stays".into(),
                             tone: Tone::Warn,
-                            message: "Removed from queue. Instance cleanup is incomplete.".into(),
-                            detail: Some("The instance may need deletion to be resumed.".into()),
+                            message: "Removed from queue. Its instance is still there.".into(),
+                            detail: Some(error.to_string()),
                         })
                     }
                 }
@@ -2787,7 +2786,6 @@ pub(crate) mod tests {
             .migrate(&[
                 crate::instances::directory::MIGRATION,
                 crate::instances::create::MIGRATION,
-                crate::instances::delete::MIGRATION,
                 crate::content::install::MIGRATION,
             ])
             .unwrap();
@@ -3325,7 +3323,6 @@ pub(crate) mod tests {
                 .migrate(&[
                     crate::instances::directory::MIGRATION,
                     crate::instances::create::MIGRATION,
-                    crate::instances::delete::MIGRATION,
                     crate::content::install::MIGRATION,
                 ])
                 .unwrap();

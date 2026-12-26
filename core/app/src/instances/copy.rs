@@ -3,11 +3,11 @@
 //! bytes, also when the original has several names (hard links).
 
 use super::{
-    create::{INITIAL_DIRECTORIES, InstanceService, NativeEffect},
+    create::{INITIAL_DIRECTORIES, InstanceService},
     model::{InstanceError, InstanceResult},
 };
 use crate::{
-    files::{PortableName, ScopedDirectory, StageCreateOutcome, StagedFile},
+    files::{PortableName, ScopedDirectory, StagedFile},
     tasks::CancellationToken,
 };
 use axial_fs::{EntryKind, FileTrouble, SyncMode};
@@ -81,11 +81,10 @@ pub(crate) fn check_cancel(cancel: &CancellationToken) -> InstanceResult<()> {
     }
 }
 
-/// Copies files below an unpublished instance. The creation journal removes the
-/// whole tree unless every copy succeeded. A copy keeps the date of its original
+/// Copies files into a folder that has no name yet. It goes as a whole unless
+/// every copy succeeded. A copy keeps the date of its original
 /// and shares its blocks where the file system can.
 pub(crate) struct Copier<'a> {
-    service: &'a InstanceService,
     cancel: &'a CancellationToken,
     entries: usize,
     bytes: u64,
@@ -96,12 +95,11 @@ pub(crate) struct Copier<'a> {
 
 impl<'a> Copier<'a> {
     pub(crate) fn new(
-        service: &'a InstanceService,
+        _service: &'a InstanceService,
         cancel: &'a CancellationToken,
         leave_out: &'a mut dyn LeaveOut,
     ) -> Self {
         Self {
-            service,
             cancel,
             entries: MAX_ENTRIES,
             bytes: MAX_BYTES,
@@ -123,7 +121,7 @@ impl<'a> Copier<'a> {
             match stage.open_directory(&name) {
                 Ok(_) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    self.service.fresh_directory(stage, &name)?;
+                    fresh_directory(stage, &name)?;
                 }
                 Err(error) => return Err(error.into()),
             }
@@ -185,7 +183,7 @@ impl<'a> Copier<'a> {
                         .open_observed_directory(entry)
                         .map_err(|error| self.unreadable(&path, error.into()))?;
                     let target = destination
-                        .map(|parent| self.service.fresh_directory(parent, &name))
+                        .map(|parent| fresh_directory(parent, &name))
                         .transpose()?;
                     self.walk(&child, target.as_ref(), &path, depth + 1)?;
                 }
@@ -238,14 +236,13 @@ impl<'a> Copier<'a> {
         destination: &ScopedDirectory,
         name: &PortableName,
     ) -> InstanceResult<()> {
-        let service = self.service;
         let cancel = self.cancel;
         let revision = file.revision()?;
         let limit = self.bytes.min(MAX_FILE_BYTES);
         if revision.size() > limit {
             return Err(FileTrouble::Unknown.into());
         }
-        let mut stage = created_stage(service, destination.stage_copy_in_build(name, file))?;
+        let mut stage = destination.stage_copy_in_build(name, file)?;
         let filled = if stage.is_clone() {
             if let Some(copied) = self.copied {
                 copied.fetch_add(revision.size(), Ordering::Relaxed);
@@ -264,10 +261,10 @@ impl<'a> Copier<'a> {
                     Err(error) if !cancel.is_cancelled() => error.into(),
                     _ => InstanceError::Cancelled,
                 };
-                return Err(discarded(service, stage).unwrap_or(problem));
+                return Err(discarded(stage).unwrap_or(problem));
             }
         };
-        publish(service, stage, SyncMode::Never)?;
+        publish(stage, SyncMode::Never)?;
         self.bytes -= revision.size();
         Ok(())
     }
@@ -313,58 +310,54 @@ fn usable_name(
     taken.insert(name.key()).then_some(name)
 }
 
-fn created_stage(
-    service: &InstanceService,
-    created: StageCreateOutcome,
-) -> InstanceResult<StagedFile> {
-    match created {
-        StageCreateOutcome::Created(stage) => Ok(stage),
-        StageCreateOutcome::NoEffect(error) => Err(error.into()),
-        unresolved => {
-            service.retain(NativeEffect::StageCreate(unresolved));
-            Err(InstanceError::SettlementRequired)
+/// Nobody can say what became of this change until Axial starts again.
+fn unsettled(effect: impl Sized) -> InstanceError {
+    std::mem::forget(effect);
+    InstanceError::SettlementRequired
+}
+
+fn fresh_directory(
+    parent: &ScopedDirectory,
+    name: &PortableName,
+) -> InstanceResult<ScopedDirectory> {
+    let (outcome, pin) = parent.create_directory(name).into_parts();
+    match outcome {
+        axial_fs::DirectoryCreateOutcome::Created(directory) => {
+            Ok(ScopedDirectory::from_admitted(directory, pin)?)
         }
+        axial_fs::DirectoryCreateOutcome::NoEffect(error) => Err(error.into()),
+        unresolved => Err(unsettled((unresolved, pin))),
     }
 }
 
 pub(crate) fn write_file(
-    service: &InstanceService,
+    _service: &InstanceService,
     destination: &ScopedDirectory,
     name: &PortableName,
     bytes: &[u8],
 ) -> InstanceResult<()> {
-    let mut stage = created_stage(service, destination.stage_in_build(name))?;
+    let mut stage = destination.stage_in_build(name)?;
     if let Err(error) = stage.write_all(bytes) {
-        return Err(discarded(service, stage).unwrap_or(error.into()));
+        return Err(discarded(stage).unwrap_or(error.into()));
     }
-    publish(service, stage, SyncMode::Full)
+    publish(stage, SyncMode::Never)
 }
 
 /// Removes an unfinished file, and says when that is not certain.
-fn discarded(service: &InstanceService, stage: StagedFile) -> Option<InstanceError> {
+fn discarded(stage: StagedFile) -> Option<InstanceError> {
     let (discard, pin) = stage.discard().into_parts();
     if matches!(discard, axial_fs::StageDiscardOutcome::Discarded) {
         return None;
     }
-    service.retain(NativeEffect::StageDiscard(discard, pin));
-    Some(InstanceError::SettlementRequired)
+    Some(unsettled((discard, pin)))
 }
 
-fn publish(service: &InstanceService, stage: StagedFile, sync: SyncMode<'_>) -> InstanceResult<()> {
-    let sealed = match stage.seal(sync) {
-        Ok(sealed) => sealed,
-        Err(error) => {
-            service.retain(NativeEffect::StageSeal(error));
-            return Err(InstanceError::SettlementRequired);
-        }
-    };
+fn publish(stage: StagedFile, sync: SyncMode<'_>) -> InstanceResult<()> {
+    let sealed = stage.seal(sync).map_err(unsettled)?;
     let (outcome, pin) = sealed.publish(sync).into_parts();
     match outcome {
         axial_fs::FilePromotionOutcome::Applied(_) => Ok(()),
-        unresolved => {
-            service.retain(NativeEffect::FilePublish(unresolved, pin));
-            Err(InstanceError::SettlementRequired)
-        }
+        unresolved => Err(unsettled((unresolved, pin))),
     }
 }
 

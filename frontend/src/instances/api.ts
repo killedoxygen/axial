@@ -1,5 +1,4 @@
 import { apiResourceUrl, request, send } from '../platform/transport';
-import type { DeletionSnapshot } from '../generated/DeletionSnapshot';
 import type { EnrichedInstance } from '../generated/EnrichedInstance';
 import type { InstanceLogTailResponse } from '../generated/InstanceLogTailResponse';
 import type { InstanceModMetadata } from '../generated/InstanceModMetadata';
@@ -28,15 +27,8 @@ export function resumeSetup(id: string): Promise<CreateInstanceResponse> {
   return request('POST', `${instance(id)}/setup/resume`, {});
 }
 
-export type Removal = Pick<DeletionSnapshot, 'operation_id' | 'instance_id' | 'intent'>;
-
-export function deleteInstance({ operation_id, instance_id, intent }: Removal): Promise<DeletionSnapshot> {
-  const query = new URLSearchParams({ operation_id, keep_files: String(intent === 'keep_files') });
-  return request('DELETE', `${instance(instance_id)}?${query}`);
-}
-
-export function deletionStatus(operationId: string): Promise<DeletionSnapshot> {
-  return request('GET', `/instances/deletions/${encodeURIComponent(operationId)}`);
+export function deleteInstance(id: string, keepFiles: boolean): Promise<void> {
+  return request('DELETE', `${instance(id)}?keep_files=${keepFiles}`);
 }
 
 export function openFolder(id: string, sub?: string): Promise<StatusResponse> {

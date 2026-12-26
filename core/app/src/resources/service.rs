@@ -1005,7 +1005,6 @@ pub(super) mod tests {
             .migrate(&[
                 crate::instances::directory::MIGRATION,
                 crate::instances::create::MIGRATION,
-                crate::instances::delete::MIGRATION,
                 crate::content::install::MIGRATION,
             ])
             .unwrap();
@@ -1622,7 +1621,7 @@ pub(super) mod tests {
         let record = registry.get_live(&id).unwrap();
         registry
             .storage()
-            .transaction(|tx| registry.mark_deleting(tx, &id, record.revision))
+            .transaction(|tx| registry.remove(tx, &record))
             .unwrap();
         assert!(read.validate_current().is_err());
         assert!(matches!(
@@ -1714,8 +1713,7 @@ pub(super) mod tests {
             MetadataStore::open(root.join("metadata.sqlite")).unwrap(),
         );
         let instances = InstanceService::new(service.directories.clone(), service.tasks.clone());
-        instances.recover_pending().await.unwrap();
-        assert!(!instances.has_pending_intents());
+        instances.recover().unwrap();
         service
     }
 

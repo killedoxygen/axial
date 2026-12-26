@@ -15,7 +15,10 @@ use crate::{
     tasks::{ExclusionLease, Exclusions},
 };
 use axial_fs::FileTrouble;
-use std::sync::Arc;
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 /// Sole issuer of registered instance file authority. Mutations reserve the
 /// opaque target; reads retain and recheck its exact binding.
@@ -55,11 +58,11 @@ impl InstanceDirectories {
             .admit()
             .map_err(|_| InstanceError::LibraryUnavailable)?;
         let record = self.registry.get_live(id)?;
-        let directory = open_registered_directory(&record, &pin)?;
         let admitted = ReadInstance {
             registry: self.registry.clone(),
+            directory: open_registered_directory(&record, &pin)?,
+            folder: instances_folder(&pin)?.join(record.instance.id.as_str()),
             record,
-            directory,
         };
         admitted.validate_current()?;
         Ok(admitted)
@@ -140,11 +143,11 @@ impl InstanceDirectories {
         pin: GenerationPin,
         exclusion: ExclusionLease,
     ) -> InstanceResult<RegisteredInstance> {
-        let directory = open_registered_directory(&record, &pin)?;
         Ok(RegisteredInstance {
             registry,
+            directory: open_registered_directory(&record, &pin)?,
+            folder: instances_folder(&pin)?.join(record.instance.id.as_str()),
             record,
-            directory,
             pin,
             exclusion,
         })
@@ -169,6 +172,7 @@ pub(crate) struct ReadInstance {
     registry: Registry,
     record: InstanceRecord,
     directory: ScopedDirectory,
+    folder: PathBuf,
 }
 
 impl ReadInstance {
@@ -178,6 +182,10 @@ impl ReadInstance {
 
     pub(crate) fn game_directory(&self) -> &ScopedDirectory {
         &self.directory
+    }
+
+    pub(crate) fn folder(&self) -> &Path {
+        &self.folder
     }
 
     pub(crate) fn validate_current(&self) -> InstanceResult<InstanceRecord> {
@@ -213,6 +221,9 @@ fn validate_live_binding(
     Ok(current)
 }
 
+/// The revision of a record that nothing has changed since its instance was made.
+pub(super) const CREATED_REVISION: u64 = 2;
+
 /// Retain this value through all work, including process output drainage and
 /// persistence. A clone transfers the same admission, not a new operation.
 #[derive(Clone)]
@@ -220,6 +231,7 @@ pub struct RegisteredInstance {
     registry: Registry,
     record: InstanceRecord,
     directory: ScopedDirectory,
+    folder: PathBuf,
     pin: GenerationPin,
     exclusion: ExclusionLease,
 }
@@ -233,6 +245,10 @@ impl RegisteredInstance {
     }
     pub(crate) fn game_directory(&self) -> &ScopedDirectory {
         &self.directory
+    }
+
+    pub(crate) fn folder(&self) -> &Path {
+        &self.folder
     }
     pub fn generation(&self) -> &GenerationPin {
         &self.pin
@@ -269,6 +285,12 @@ impl RegisteredInstance {
     }
 }
 
+pub(crate) fn instances_folder(pin: &GenerationPin) -> InstanceResult<PathBuf> {
+    let root = pin.read_projection();
+    let root = root.map_err(|_| InstanceError::LibraryUnavailable)?;
+    Ok(root.join("instances"))
+}
+
 pub(crate) fn instances_parent(pin: &GenerationPin) -> InstanceResult<ScopedDirectory> {
     let root = pin.files().map_err(|_| InstanceError::LibraryUnavailable)?;
     Ok(root.open_directory(&PortableName::new_exact("instances").expect("fixed portable name"))?)
@@ -280,7 +302,7 @@ pub const MIGRATION: Migration = Migration {
         id TEXT PRIMARY KEY NOT NULL,
         name TEXT NOT NULL UNIQUE,
         revision INTEGER NOT NULL CHECK(revision > 0),
-        lifecycle TEXT NOT NULL CHECK(lifecycle IN ('reserved','live','deleting')),
+        lifecycle TEXT NOT NULL CHECK(lifecycle IN ('reserved','live')),
         library_id TEXT NOT NULL,
         directory_name TEXT NOT NULL,
         record_json TEXT NOT NULL,
@@ -491,7 +513,7 @@ impl Registry {
         self.reserve(tx, instance, library_id)
     }
 
-    /// Files must be verified by their owner before this registry command.
+    /// Its folder has its name.
     pub fn commit_reserved(
         &self,
         tx: &Transaction<'_>,
@@ -519,35 +541,9 @@ impl Registry {
         Ok(())
     }
 
-    pub fn mark_deleting(
-        &self,
-        tx: &Transaction<'_>,
-        id: &InstanceId,
-        expected_revision: u64,
-    ) -> InstanceResult<InstanceRecord> {
-        let mut record = get_in(tx, id)?;
-        require(&record, expected_revision, InstanceLifecycle::Live)?;
-        record.lifecycle = InstanceLifecycle::Deleting;
-        advance(&mut record)?;
-        write(tx, &record)?;
-        Ok(record)
-    }
-
-    pub fn restore_live(
-        &self,
-        tx: &Transaction<'_>,
-        expected: &InstanceRecord,
-    ) -> InstanceResult<()> {
-        let mut record = get_in(tx, &expected.instance.id)?;
-        require_exact(&record, expected, InstanceLifecycle::Deleting)?;
-        record.lifecycle = InstanceLifecycle::Live;
-        advance(&mut record)?;
-        write(tx, &record)
-    }
-
     pub fn remove(&self, tx: &Transaction<'_>, expected: &InstanceRecord) -> InstanceResult<()> {
         let record = get_in(tx, &expected.instance.id)?;
-        require_exact(&record, expected, InstanceLifecycle::Deleting)?;
+        require_exact(&record, expected, InstanceLifecycle::Live)?;
         tx.execute(
             "DELETE FROM instances WHERE id = ?1",
             [record.instance.id.as_str()],
@@ -822,7 +818,7 @@ mod tests {
                         )?;
                     } else {
                         tx.execute(
-                            "UPDATE instances SET lifecycle='deleting' WHERE id=?1",
+                            "UPDATE instances SET lifecycle='reserved' WHERE id=?1",
                             [current.instance.id.as_str()],
                         )?;
                     }
@@ -898,34 +894,21 @@ mod tests {
     }
 
     #[test]
-    fn deletion_transition_and_domain_error_are_atomic() {
+    fn a_removal_takes_its_transaction_along_and_needs_the_newest_record() {
         let registry = memory();
         let current = publish(&registry, "Survival");
-        let result: InstanceResult<()> = registry.storage().transaction(|tx| {
-            registry.mark_deleting(tx, &current.instance.id, current.revision)?;
-            Err(InstanceError::Conflict)
-        });
-        assert!(matches!(result, Err(InstanceError::Conflict)));
+        let remove = |record: &InstanceRecord, end: InstanceResult<()>| {
+            let storage = registry.storage();
+            storage.transaction(|tx| registry.remove(tx, record).and(end))
+        };
+        assert!(remove(&current, Err(InstanceError::Closed)).is_err());
         assert_eq!(registry.get_live(&current.instance.id).unwrap(), current);
-        let deleting = registry
-            .storage()
-            .transaction(|tx| registry.mark_deleting(tx, &current.instance.id, current.revision))
-            .unwrap();
-        assert!(registry.list().unwrap().is_empty());
+        let changed = registry.update(&current.instance.id, InstancePatch::default());
         assert!(matches!(
-            registry.update(&current.instance.id, InstancePatch::default()),
-            Err(InstanceError::Busy)
-        ));
-        registry
-            .storage()
-            .transaction(|tx| registry.restore_live(tx, &deleting))
-            .unwrap();
-        assert!(matches!(
-            registry
-                .storage()
-                .transaction(|tx| registry.remove(tx, &deleting)),
+            remove(&current, Ok(())),
             Err(InstanceError::Conflict)
         ));
-        assert_eq!(registry.list().unwrap().len(), 1);
+        remove(&changed.unwrap(), Ok(())).unwrap();
+        assert!(registry.list().unwrap().is_empty());
     }
 }

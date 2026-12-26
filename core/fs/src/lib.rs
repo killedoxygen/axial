@@ -45,7 +45,8 @@ pub use names::*;
 pub use owner::*;
 pub use park::*;
 pub use plain::{
-    create, flush, free_space, hand_over, inside, move_new, remove_tree, replace, write,
+    REMOVED, UNFINISHED, create, flush, free_space, hand_over, inside, list, move_new, open, read,
+    remove_tree, replace, write,
 };
 use platform::Flush;
 #[cfg(any(target_os = "linux", target_os = "macos"))]

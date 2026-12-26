@@ -2,7 +2,7 @@
 //! provider summary. Queue admission remains with installation coordination.
 
 use super::{
-    create::{CreateInstanceRequest, CreateTarget, InstanceService, NativeEffect, SetupIntent},
+    create::{CreateInstanceRequest, CreateTarget, SetupIntent},
     directory::RegisteredInstance,
     model::{Instance, InstanceError, InstanceResult},
     setup::{CreateInstanceResponse, CreateResultView, SetupService, StoredSetupIntent},
@@ -14,23 +14,18 @@ use crate::content::packs::{
     MAX_PACK_ARCHIVE_BYTES, PackArchive, PackError, PackIndex, PackPlan, PackResult, PackVersion,
     ResolvedPack, read_local_pack, resolve_pack_version,
 };
-use crate::files::PortableName;
 use crate::install::model::{InstallQueueContentActionRequest, InstallQueueRequest};
 use crate::public::Tone;
 use crate::tasks::CancellationToken;
 use axial_minecraft::loaders::{build_id_for, installed_version_id_for};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256, Sha512};
+use sha2::{Digest, Sha512};
 use std::sync::Arc;
 use ts_rs::TS;
 
 /// The reserved launcher name of a file-imported pack archive kept in the
 /// instance until its setup settles. Pack destinations can never use it.
-const STORED_ARCHIVE: &str = ".axial-pack-setup.mrpack";
-
-pub(super) fn stored_archive_name() -> PortableName {
-    PortableName::new_exact(STORED_ARCHIVE).expect("fixed portable name")
-}
+pub(super) const STORED_ARCHIVE: &str = ".axial-pack-setup.mrpack";
 
 #[derive(Clone, Debug, Serialize, TS)]
 pub struct ModpackTarget {
@@ -371,7 +366,6 @@ impl StoredPackSetup {
     pub(super) async fn install(
         &self,
         admitted: &RegisteredInstance,
-        instances: &InstanceService,
         content: &ContentService,
         mutations: &ContentMutations,
         prepared: Option<PreparedPackCreation>,
@@ -428,68 +422,20 @@ impl StoredPackSetup {
                 .await?;
         }
         if self.local() {
-            remove_stored_archive(instances, admitted)?;
+            match std::fs::remove_file(admitted.folder().join(STORED_ARCHIVE)) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                removed => removed?,
+            }
         }
         Ok(())
     }
 }
 
-/// The stored copy must be the exact archive this setup accepted.
+/// The caller checks that this is the archive the setup accepted.
 fn read_stored_archive(admitted: &RegisteredInstance) -> InstanceResult<ResolvedPack> {
-    let file = admitted
-        .game_directory()
-        .open_file(&stored_archive_name())?;
-    let revision = file.revision()?;
-    let bytes = file.read_bounded(MAX_PACK_ARCHIVE_BYTES)?;
-    file.validate_revision(&revision)
-        .map_err(|_| InstanceError::Conflict)?;
+    let archive = admitted.folder().join(STORED_ARCHIVE);
+    let bytes = axial_fs::read(&archive, MAX_PACK_ARCHIVE_BYTES)?;
     Ok(read_local_pack(bytes)?)
-}
-
-/// Settling the setup retires its stored copy. Only the exact bytes observed
-/// here are removed; unresolved effects stay with the instance owner.
-fn remove_stored_archive(
-    instances: &InstanceService,
-    admitted: &RegisteredInstance,
-) -> InstanceResult<()> {
-    let root = admitted.game_directory();
-    let file = match root.open_file(&stored_archive_name()) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error.into()),
-    };
-    let digest = (|| {
-        let revision = file.revision()?;
-        let mut reader = file.reader(MAX_PACK_ARCHIVE_BYTES)?;
-        let mut digest = Sha256::new();
-        let mut buffer = [0; 8192];
-        loop {
-            let count = std::io::Read::read(&mut reader, &mut buffer)?;
-            if count == 0 {
-                break;
-            }
-            digest.update(&buffer[..count]);
-        }
-        reader.finish()?;
-        file.validate_revision(&revision)?;
-        std::io::Result::Ok(axial_fs::ExpectedFileContent::new(
-            revision,
-            digest.finalize().into(),
-        ))
-    })()?;
-    let owner = instances.for_operation(admitted.record().instance.id.clone());
-    let (outcome, pin) = file.park(digest, root).into_parts();
-    let effect = match outcome {
-        axial_fs::FileParkOutcome::Parked(parked) => match parked.remove() {
-            axial_fs::FileRemovalOutcome::Applied(()) => return Ok(()),
-            outcome => NativeEffect::FileRemove(outcome, pin),
-        },
-        axial_fs::FileParkOutcome::NoEffect { .. }
-        | axial_fs::FileParkOutcome::Preserved { .. } => return Err(InstanceError::Conflict),
-        outcome => NativeEffect::FilePark(outcome, pin),
-    };
-    owner.retain(effect);
-    Err(InstanceError::SettlementRequired)
 }
 
 pub(super) fn pack_setup_result(success: bool) -> CreateResultView {
@@ -803,7 +749,6 @@ mod tests {
             stored
                 .install(
                     &admitted,
-                    &service,
                     &content,
                     &mutations,
                     None,
@@ -846,45 +791,6 @@ mod tests {
         );
         // The settled setup is idempotent without its stored copy.
         install().await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn a_stored_archive_keeps_an_untouched_setup_removable() {
-        let (_root, service) = super::super::create::tests::fixture();
-        let admitted = service
-            .create_admitted(
-                CreateInstanceRequest {
-                    name: "Abandoned pack".into(),
-                    selection_id: "vanilla|1.21.4".into(),
-                    ..Default::default()
-                },
-                target(),
-                service.directories().library().admit().unwrap(),
-                SetupIntent {
-                    plan_id: uuid::Uuid::new_v4().to_string(),
-                    request_json: "{}".into(),
-                    archive: Some(Arc::from(b"archive".as_slice())),
-                },
-            )
-            .unwrap()
-            .join()
-            .await
-            .unwrap()
-            .unwrap();
-        let id = admitted.record().instance.id.clone();
-        let snapshot = service
-            .delete_pristine_setup_admitted(admitted, uuid::Uuid::new_v4())
-            .unwrap()
-            .join()
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            snapshot.status,
-            super::super::delete::DeletionStatus::Removed
-        );
-        assert!(!super::super::create::tests::payload_path(&service, &id).exists());
     }
 
     #[test]

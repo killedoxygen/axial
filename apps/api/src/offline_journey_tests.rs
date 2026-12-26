@@ -846,7 +846,8 @@ async fn settings_changed_while_playing_count_from_the_next_start() {
     assert!(!renamed["last_played_at"].as_str().unwrap().is_empty());
     let edited = api.put(&path, json!({"max_memory_mb":1024})).await;
     assert_eq!(edited["last_played_at"], renamed["last_played_at"]);
-    let (deletion, _) = api.response(reqwest::Method::DELETE, &path, None).await;
+    let removal = format!("{path}?keep_files=false");
+    let (deletion, _) = api.response(reqwest::Method::DELETE, &removal, None).await;
     assert_eq!(deletion, StatusCode::CONFLICT);
     assert_eq!(
         game(&api.state("sessions").await, &first)["phase"],

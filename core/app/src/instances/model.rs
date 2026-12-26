@@ -130,7 +130,6 @@ pub enum LaunchPrimaryAction {
 pub enum InstanceLifecycle {
     Reserved,
     Live,
-    Deleting,
 }
 
 impl InstanceLifecycle {
@@ -138,7 +137,6 @@ impl InstanceLifecycle {
         match self {
             Self::Reserved => "reserved",
             Self::Live => "live",
-            Self::Deleting => "deleting",
         }
     }
 }

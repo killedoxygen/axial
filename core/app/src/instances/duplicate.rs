@@ -6,8 +6,8 @@
 use std::collections::HashSet;
 
 use super::{
-    copy::{Copier, LeaveOut, flush, made_again, unfinished},
-    create::{Contents, InstanceService},
+    copy::{Copier, LeaveOut, made_again, unfinished},
+    create::{Contents, InstanceService, public_instance},
     directory::{InstanceDirectories, RegisteredInstance},
     model::{Instance, InstanceError, InstanceId, InstanceResult},
 };
@@ -24,26 +24,10 @@ impl InstanceService {
         id: &InstanceId,
         request: DuplicateRequest,
     ) -> InstanceResult<TaskHandle<InstanceResult<Instance>>> {
-        let pin = self
-            .directories
-            .library()
-            .admit()
-            .map_err(|_| InstanceError::LibraryUnavailable)?;
-        let new_id = InstanceId::new();
-        let source_lease = self
-            .directories
-            .exclusions()
-            .try_acquire([id.as_str()], [])
-            .map_err(|_| InstanceError::Busy)?;
-        let lease = self
-            .directories
-            .exclusions()
-            .try_acquire([new_id.as_str()], [])
-            .map_err(|_| InstanceError::Busy)?;
-        if crate::content::install::has_pending(self.registry().storage(), id)? {
-            return Err(InstanceError::Busy);
-        }
-        if super::setup::has_pending(self.registry().storage(), id)? {
+        let (pin, source_lease) = self.reserve(id)?;
+        if crate::content::install::has_pending(self.registry().storage(), id)?
+            || super::setup::has_pending(self.registry().storage(), id)?
+        {
             return Err(InstanceError::Busy);
         }
         let source = InstanceDirectories::admit_record(
@@ -60,27 +44,17 @@ impl InstanceService {
             .map(|record| record.instance.name)
             .collect::<Vec<_>>();
         let mut instance = source.record().instance.clone();
-        instance.id = new_id;
+        instance.id = InstanceId::new();
         instance.name = choose_duplicate_name(&instance.name, &names, request.name.as_deref())
             .map_err(|_| InstanceError::NameConflict)?;
-        let service = self.for_operation(instance.id.clone());
+        let (_, lease) = self.reserve(&instance.id)?;
+        let service = self.clone();
         self.tasks
-            .try_spawn(
-                (pin.clone(), lease.clone(), source.clone()),
-                move |cancel| async move {
-                    tokio::task::spawn_blocking(move || {
-                        let contents = Contents::Duplicate(source);
-                        service.publish_instance(instance, pin, lease, contents, None, cancel)
-                    })
-                    .await
-                    .unwrap_or_else(|error| {
-                        if error.is_panic() {
-                            std::panic::resume_unwind(error.into_panic());
-                        }
-                        Err(InstanceError::Cancelled)
-                    })
-                },
-            )
+            .try_spawn_blocking((pin.clone(), lease, source.clone()), move |cancel| {
+                let contents = Contents::Duplicate(source);
+                let record = service.publish(instance, &pin, contents, None, &cancel)?;
+                Ok(public_instance(record.instance))
+            })
             .map_err(|_| InstanceError::Closed)
     }
 }
@@ -94,20 +68,14 @@ pub(crate) fn copy_payload(
     cancel: &CancellationToken,
 ) -> InstanceResult<()> {
     Copier::new(service, cancel, &mut Everything)
-        .game_folder(source.directory().capability(), destination)?;
-    flush(destination)
+        .game_folder(source.directory().capability(), destination)
 }
 
 struct Everything;
 
 impl LeaveOut for Everything {
     fn skip(&mut self, path: &str, kind: EntryKind) -> bool {
-        let interrupted_backup = path
-            .strip_prefix("backups/worlds/stage-")
-            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok());
-        made_again(path, kind)
-            || interrupted_backup
-            || unfinished(path.rsplit('/').next().unwrap_or(path))
+        made_again(path, kind) || unfinished(path.rsplit('/').next().unwrap_or(path))
     }
 
     fn link(&mut self, path: &str) -> InstanceResult<()> {
@@ -167,12 +135,7 @@ fn numbered(base: &str, occupied: &HashSet<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        files::PortableName,
-        instances::create::tests::{create, fixture, payload_path},
-        storage::rusqlite::params,
-        testing::Fixture,
-    };
+    use crate::instances::create::tests::{create, fixture, payload_path};
     use std::{collections::BTreeMap, path::Path};
 
     fn tree_bytes(root: &Path) -> BTreeMap<std::path::PathBuf, Vec<u8>> {
@@ -198,56 +161,6 @@ mod tests {
         files
     }
 
-    fn interrupted(service: &InstanceService, source: &InstanceId, phase: &str) -> InstanceId {
-        let source = service.directories.admit(source).unwrap();
-        let pin = service.directories.library().admit().unwrap();
-        let id = InstanceId::new();
-        let stage_name = format!("stage-{id}");
-        let record = service.registry().storage().transaction(|tx| -> InstanceResult<_> {
-            let record = service.registry().reserve_duplicate(
-                tx,
-                source.record(),
-                id.clone(),
-                None,
-                &pin.library_id().to_string(),
-            )?;
-            tx.execute(
-                "INSERT INTO instance_creations(instance_id,record_json,stage_name,phase) VALUES(?1,?2,?3,'building')",
-                params![id.as_str(), serde_json::to_string(&record).unwrap(), stage_name],
-            )?;
-            Ok(record)
-        }).unwrap();
-        let parent = service.ensure_parent(&pin).unwrap();
-        let stage = service
-            .fresh_directory(&parent, &PortableName::new_exact(&stage_name).unwrap())
-            .unwrap();
-        copy_payload(service, &source, &stage, &CancellationToken::new()).unwrap();
-        service
-            .registry()
-            .storage()
-            .transaction(|tx| -> InstanceResult<()> {
-                tx.execute(
-                    "UPDATE instance_creations SET phase=?2 WHERE instance_id=?1",
-                    params![id.as_str(), phase],
-                )?;
-                Ok(())
-            })
-            .unwrap();
-        if phase == "published" {
-            let (outcome, _) = stage
-                .move_no_replace(
-                    &parent,
-                    &PortableName::new_exact(&record.directory_name).unwrap(),
-                )
-                .into_parts();
-            assert!(matches!(
-                outcome,
-                axial_fs::DirectoryMoveOutcome::Applied(_)
-            ));
-        }
-        id
-    }
-
     #[tokio::test]
     async fn accepted_duplicate_cancellation_preserves_source_and_releases_admission() {
         let (_root, service) = fixture();
@@ -265,8 +178,6 @@ mod tests {
         ));
         assert_eq!(service.registry().list().unwrap().len(), 1);
         assert!(service.registry().pending().unwrap().is_empty());
-        assert!(service.pending().unwrap().is_empty());
-        assert!(!service.has_unsettled_effects());
         assert_eq!(tree_bytes(&source_path), before);
         service
             .directories
@@ -274,53 +185,6 @@ mod tests {
             .unwrap()
             .validate_current()
             .unwrap();
-    }
-
-    #[tokio::test]
-    async fn duplicate_restart_cancels_building_and_finishes_publication() {
-        for phase in ["building", "ready", "published"] {
-            let fixture = Fixture::new();
-            let service = fixture.instances();
-            let source = create(&service, "Source").await;
-            let source_path = payload_path(&service, &source.id);
-            std::fs::write(source_path.join("mods/mod.jar"), b"mod").unwrap();
-            std::fs::create_dir_all(source_path.join("journeymap/data")).unwrap();
-            std::fs::write(source_path.join("journeymap/data/waypoint"), b"home").unwrap();
-            std::fs::write(source_path.join("axial.content.json"), b"origins").unwrap();
-            let before = tree_bytes(&source_path);
-            let id = interrupted(&service, &source.id, phase);
-            assert_eq!(service.registry().list().unwrap().len(), 1);
-            drop(service);
-
-            let fixture = Fixture::builder().reopen(fixture);
-            let service = fixture.instances();
-            let recovered = service
-                .recover_creation(&id)
-                .unwrap()
-                .join()
-                .await
-                .unwrap()
-                .unwrap();
-            if phase == "building" {
-                assert!(recovered.is_none());
-                assert!(
-                    !source_path
-                        .parent()
-                        .unwrap()
-                        .join(format!("stage-{id}"))
-                        .exists()
-                );
-                assert!(!payload_path(&service, &id).exists());
-                assert_eq!(service.registry().list().unwrap().len(), 1);
-            } else {
-                assert_eq!(recovered.unwrap().id, id);
-                assert_eq!(tree_bytes(&payload_path(&service, &id)), before);
-                assert_eq!(service.registry().list().unwrap().len(), 2);
-            }
-            assert_eq!(tree_bytes(&source_path), before);
-            assert!(service.pending().unwrap().is_empty());
-            assert!(!service.has_unsettled_effects());
-        }
     }
 
     #[test]

@@ -527,9 +527,13 @@ async fn start_profile_inner(
     ) {
         tracing::warn!("some deleted folders are still in use; the next start removes them");
     }
-    if instances.recover_pending().await.is_err() {
+    let interrupted = instances.clone();
+    if !matches!(
+        tokio::task::spawn_blocking(move || interrupted.recover()).await,
+        Ok(Ok(()))
+    ) {
         tracing::warn!(
-            "instance startup settlement remains unresolved; affected instances stay unavailable"
+            "an interrupted change to the instances isn't finished; the next start tries again"
         );
     }
     if installs.recover_interrupted().await.is_err() {

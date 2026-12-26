@@ -363,7 +363,8 @@ async fn automatic_resolution_keeps_the_freshly_selected_provider_build() {
         drop(pin);
         std::fs::write(&canary, b"preserve unrelated user bytes\n").unwrap();
         let instances_before = service.instances.registry().list().unwrap();
-        let pending_before = serde_json::to_value(service.instances.pending().unwrap()).unwrap();
+        let pending_before =
+            serde_json::to_value(service.instances.registry().pending().unwrap()).unwrap();
         let queue_before = service.installs.snapshot();
         caller = Some(tokio::spawn({
             let service = service.clone();
@@ -459,7 +460,7 @@ async fn automatic_resolution_keeps_the_freshly_selected_provider_build() {
     let final_state = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         (
             service.instances.registry().list().unwrap(),
-            service.instances.pending().unwrap(),
+            service.instances.registry().pending().unwrap(),
             service.installs.snapshot(),
         )
     }));

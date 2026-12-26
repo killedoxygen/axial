@@ -71,8 +71,6 @@ pub struct SetupService {
 #[derive(Clone, Debug, PartialEq, Serialize, TS)]
 pub struct LibraryView {
     pub instances: Vec<EnrichedInstance>,
-    /// Removals that still have to finish or to be undone.
-    pub deletions: Vec<super::delete::DeletionSnapshot>,
     /// What the install queue had completed before the instances were checked.
     pub registry_revision: u64,
 }
@@ -105,27 +103,12 @@ impl SetupWork {
         self.stored.prerequisite().clone()
     }
 
-    pub(crate) async fn remove(
-        &self,
-        operation_id: uuid::Uuid,
-    ) -> InstanceResult<Option<InstanceId>> {
-        use super::delete::DeletionStatus;
-        let snapshot = self
-            .instances
-            .delete_pristine_setup_admitted(self.admitted.clone(), operation_id)
-            .map_err(|_| InstanceError::SettlementRequired)?
-            .join()
-            .await
-            .map_err(|_| InstanceError::SettlementRequired)?
-            .map_err(|_| InstanceError::SettlementRequired)?;
-        match snapshot {
-            Some(snapshot) if snapshot.status == DeletionStatus::Removed => {
-                Ok(Some(snapshot.instance_id))
-            }
-            Some(snapshot) if snapshot.status == DeletionStatus::Aborted => Ok(None),
-            None => Ok(None),
-            Some(_) => Err(InstanceError::SettlementRequired),
-        }
+    /// Removes the instance too, unless the player has changed it already.
+    pub(crate) async fn remove(&self) -> InstanceResult<Option<InstanceId>> {
+        let removed = self.instances.delete_untouched(self.admitted.clone())?;
+        let removed = removed.join().await;
+        let removed = removed.unwrap_or(Err(InstanceError::SettlementRequired))?;
+        Ok(removed.then(|| self.admitted.record().instance.id.clone()))
     }
 
     /// The queue verifies the exact runtime prerequisite before entering this
@@ -165,17 +148,12 @@ impl SetupWork {
                         .await
                         .map_err(|_| InstanceError::SettlementRequired)??;
                 }
-                super::shaders::start_with_pack(
-                    &self.instances,
-                    self.admitted.game_directory(),
-                    &stored.artifacts,
-                )?;
+                super::shaders::start_with_pack(self.admitted.folder(), &stored.artifacts);
             }
             StoredSetupIntent::Modpack(stored) => {
                 stored
                     .install(
                         &self.admitted,
-                        &self.instances,
                         &content,
                         &mutations,
                         self.prepared_pack.clone(),
@@ -1006,10 +984,6 @@ impl SetupService {
                 .into_iter()
                 .map(|record| self.view_with(record.instance, &ready))
                 .collect::<InstanceResult<_>>()?,
-            deletions: self
-                .instances
-                .unfinished_deletions()
-                .map_err(|_| InstanceError::VersionUnavailable)?,
             registry_revision,
         })
     }

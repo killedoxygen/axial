@@ -80,6 +80,20 @@ impl TaskOwner {
         self.spawn(true, guards, work)
     }
 
+    /// Work that waits for the disk. It runs beside the async workers.
+    pub(crate) fn try_spawn_blocking<T: Send + 'static>(
+        &self,
+        guards: impl Send + 'static,
+        work: impl FnOnce(CancellationToken) -> T + Send + 'static,
+    ) -> Result<TaskHandle<T>, SpawnError> {
+        self.try_spawn(guards, |cancel| async move {
+            match tokio::task::spawn_blocking(move || work(cancel)).await {
+                Ok(done) => done,
+                Err(error) => std::panic::resume_unwind(error.into_panic()),
+            }
+        })
+    }
+
     /// Such work never keeps the app open.
     pub(crate) fn try_observe<T: Send + 'static, Fut: Future<Output = T> + Send + 'static>(
         &self,

@@ -5,12 +5,9 @@
 //! Native effect outcomes are deliberately retained in full: callers must keep
 //! their returned generation pin with every escaped capability or obligation.
 
-mod park;
-
 pub(crate) use axial_minecraft::portable_path::{
     PortableFileName as PortableName, PortableRelativePath as ScopedPath,
 };
-pub(crate) use park::RecoveredDirectoryPark;
 
 use crate::library::GenerationPin;
 use axial_fs::{Directory, DirectoryRevision, FileCapability, FileRevision, LeafName};
@@ -148,8 +145,8 @@ impl ScopedDirectory {
         Retained::new(self.directory.park(), self.pin)
     }
 
-    /// Only for an unpublished tree whose creation journal owns crash recovery.
-    pub(crate) fn stage_in_build(&self, name: &PortableName) -> StageCreateOutcome {
+    /// Only for a tree that goes as a whole after an exit.
+    pub(crate) fn stage_in_build(&self, name: &PortableName) -> io::Result<StagedFile> {
         self.stage(name, self.directory.create_stage(), false)
     }
 
@@ -158,7 +155,7 @@ impl ScopedDirectory {
         &self,
         name: &PortableName,
         source: &axial_fs::SourceFile,
-    ) -> StageCreateOutcome {
+    ) -> io::Result<StagedFile> {
         let (created, cloned) = self.directory.create_stage_from(source);
         self.stage(name, created, cloned)
     }
@@ -168,23 +165,18 @@ impl ScopedDirectory {
         name: &PortableName,
         created: axial_fs::FileCreateOutcome,
         written: bool,
-    ) -> StageCreateOutcome {
+    ) -> io::Result<StagedFile> {
         match created {
-            axial_fs::FileCreateOutcome::Created(stage) => {
-                StageCreateOutcome::Created(StagedFile {
-                    stage,
-                    parent: self.clone(),
-                    destination: name.clone(),
-                    started: written,
-                })
-            }
-            axial_fs::FileCreateOutcome::NoEffect(error) => StageCreateOutcome::NoEffect(error),
+            axial_fs::FileCreateOutcome::Created(stage) => Ok(StagedFile {
+                stage,
+                parent: self.clone(),
+                destination: name.clone(),
+                started: written,
+            }),
+            axial_fs::FileCreateOutcome::NoEffect(error) => Err(error),
             axial_fs::FileCreateOutcome::AppliedUnverified(obligation) => {
-                StageCreateOutcome::Unresolved {
-                    obligation: Retained::new(obligation, self.pin.clone()),
-                    parent: self.clone(),
-                    destination: name.clone(),
-                }
+                std::mem::forget((obligation, self.pin.clone()));
+                Err(io::Error::other("a new file could not be checked"))
             }
         }
     }
@@ -308,18 +300,6 @@ impl ScopedFile {
     }
 }
 
-#[must_use = "staging effects must be retained or settled"]
-#[derive(Debug)]
-pub(crate) enum StageCreateOutcome {
-    Created(StagedFile),
-    NoEffect(io::Error),
-    Unresolved {
-        obligation: Retained<axial_fs::FileCreateObligation>,
-        parent: ScopedDirectory,
-        destination: PortableName,
-    },
-}
-
 #[must_use = "a stage must be sealed, discarded, or retained"]
 #[derive(Debug)]
 pub(crate) struct StagedFile {
@@ -371,43 +351,22 @@ impl StagedFile {
         self.stage.keep_date(source)
     }
 
-    pub(crate) fn seal(self, sync: axial_fs::SyncMode<'_>) -> Result<SealedFile, StageSealFailure> {
+    pub(crate) fn seal(
+        self,
+        sync: axial_fs::SyncMode<'_>,
+    ) -> Result<SealedFile, Retained<axial_fs::StageSealFailure>> {
         match self.stage.seal_with_sync(sync) {
             Ok(stage) => Ok(SealedFile {
                 stage,
                 parent: self.parent,
                 destination: self.destination,
             }),
-            Err(error) => Err(StageSealFailure {
-                error,
-                parent: self.parent,
-                destination: self.destination,
-                started: self.started,
-            }),
+            Err(error) => Err(Retained::new(error, self.parent.pin)),
         }
     }
 
     pub(crate) fn discard(self) -> Retained<axial_fs::StageDiscardOutcome> {
         Retained::new(self.stage.discard(), self.parent.pin)
-    }
-}
-
-#[derive(Debug)]
-pub(crate) struct StageSealFailure {
-    error: axial_fs::StageSealFailure,
-    parent: ScopedDirectory,
-    destination: PortableName,
-    started: bool,
-}
-
-impl StageSealFailure {
-    pub(crate) fn into_staged(self) -> StagedFile {
-        StagedFile {
-            stage: self.error.into_staged(),
-            parent: self.parent,
-            destination: self.destination,
-            started: self.started,
-        }
     }
 }
 
