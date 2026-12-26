@@ -378,7 +378,7 @@ Counts cover the 105 cataloged releases. Outside its range, a client has no matc
 | `cutout_coverage` | 8 | 1.21.11–26.4.1 |
 | `shader_stages` | 2 | 26.4–26.4.1 |
 
-`model_roots` holds all edits of the block models. Each one applies where a release has its code: conditions of multipart models and model dependencies (1.14–1.21.4), materials (1.14–1.19.2), variants, states and their colours (1.14–1.21.4), and [models on demand](../runtime/README.md#models-on-demand) (1.19.3–26.4.1).
+`model_roots` holds all edits of the block models. Each one applies where a release has its code: conditions of multipart models and model dependencies (1.14–1.21.4), materials (1.14–1.19.2), variants, states and their colours (1.14–1.21.4), and [models on demand](../runtime/README.md#models-on-demand) (1.19.3–26.4.1). In those releases `model_priority` also locks the steps of later reloads.
 
 #### Added in the second stage
 

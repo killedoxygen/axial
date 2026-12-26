@@ -58,7 +58,7 @@ final class Families {
         edge(Presentation.TITLE, "splash_exit"),
         shared(StateLink.CONSTRUCTION, StateLink.TRANSITIONS),
         edge(Reload.LIFETIME),
-        edge(Reload.ORDER, "first_reload"),
+        new Family("model_priority", List.of("first_reload"), List.of(Reload.ORDER, Models.STEPS)),
         edge(Reload.FRAMES, "first_reload"),
         edge(Reload.ALONE, "model_priority"),
         edge(Edges.PACK_LISTING, "first_reload"),

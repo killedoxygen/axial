@@ -9,6 +9,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.*;
+import java.util.stream.IntStream;
 import java.util.zip.*;
 import javax.imageio.ImageIO;
 
@@ -402,6 +403,71 @@ public final class TestPreparation {
         assert parts.get(0).equals("made") && System.nanoTime() - asked < 9e9 : System.nanoTime() - asked;
     }
 
+    /** A step that finishes a reload and the making of a model never overlap, and neither waits for ever for the other. */
+    @SuppressWarnings("unchecked")
+    private static void steps() throws Exception {
+        var game = Executors.newSingleThreadExecutor();
+        var pool = new ForkJoinPool(4);
+        Preparation.active = new Preparation();
+        assert game.submit(() -> Baked.steps(game)).get() == game;
+        Preparation.active = null;
+        var steps = Baked.steps(game);
+        var inside = new AtomicBoolean();
+        var overlaps = new ArrayList<Object>();
+        Consumer<Object> both = what -> {
+            if (!inside.compareAndSet(false, true)) overlaps.add(what);
+            Thread.onSpinWait();
+            inside.set(false);
+        };
+        var names = (Map<Object, Object>) Baked.table(new HashMap<>());
+        Baked.each(IntStream.range(0, 20_000).boxed().toList(), (Consumer<Object>) name -> {
+            both.accept(name);
+            names.put(name, "model " + name);
+        }, names);
+        var asked = pool.submit(() -> IntStream.range(0, 10_000).parallel().forEach(names::get));
+        for (int i = 0; i < 10_000; i++) {
+            Object own = 10_000 + i;
+            steps.execute(() -> {
+                both.accept(own);
+                if (!names.get(own).equals("model " + own)) overlaps.add(own);
+            });
+        }
+        asked.get();
+        CompletableFuture.runAsync(() -> {}, steps).get();
+        // Nobody passes a step that works, even if it takes longer than the pause below.
+        var works = new CountDownLatch(1);
+        steps.execute(() -> {
+            inside.set(true);
+            works.countDown();
+            for (long end = System.nanoTime() + 6_000_000_000L; System.nanoTime() < end; ) Thread.onSpinWait();
+            inside.set(false);
+        });
+        works.await();
+        Baked.each(List.of("late"), both, names);
+        pool.submit(() -> names.get("late")).get();
+        assert overlaps.isEmpty() : overlaps;
+        // A step waits for a helper that asks for several models. The helper goes on after one pause.
+        Baked.each(List.of("a", "b", "c"), (Consumer<Object>) name -> names.put(name, name), names);
+        long began = System.nanoTime();
+        assert CompletableFuture.supplyAsync(() -> pool.submit(() -> List.of(names.get("a"), names.get("b"), names.get("c"))).join(), steps).get().size() == 3;
+        assert System.nanoTime() - began < 9e9 : System.nanoTime() - began;
+        // A model waits for a later step. The steps go on after one pause, and those in between ask for models too.
+        var later = new CompletableFuture<Object>();
+        var making = new CountDownLatch(1);
+        Baked.each(List.of("slow", "d", "e"), (Consumer<Object>) name -> {
+            making.countDown();
+            names.put(name, name.equals("slow") ? later.join() : name);
+        }, names);
+        began = System.nanoTime();
+        var slow = pool.submit(() -> names.get("slow"));
+        making.await();
+        for (String name : List.of("d", "e")) steps.execute(() -> names.get(name));
+        steps.execute(() -> later.complete("made"));
+        assert slow.get().equals("made") && System.nanoTime() - began < 9e9 : System.nanoTime() - began;
+        game.shutdown();
+        pool.shutdown();
+    }
+
     /** Newer games fill the table on all threads, copy it and then give each state without a model the missing one. */
     @SuppressWarnings("unchecked")
     private static void copied() {
@@ -431,6 +497,7 @@ public final class TestPreparation {
 
     public static void verify() throws Throwable {
         baked();
+        steps();
         copied();
         predicates();
         order();

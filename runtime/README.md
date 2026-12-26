@@ -136,7 +136,7 @@ The game bakes a model for every item and every state of every block before its 
 
 - **Files are read as before.** So a broken or missing file still shows up in the log at the start. The line about a model that cannot be baked, and the list of textures that it misses, come when that model is made.
 - **Mods see the whole table.** Walking the keys makes nothing. Asking for a value, an entry or whether a key is there makes that one model. What a mod puts there stays, and what it does to all models happens to each one when it is made.
-- **Threads.** Whoever asks first makes the model under one lock, because a model can ask for others. Everybody gets the same object. A model that is there is read without the lock. If the code of a mod holds the lock and waits for a thread that asks for a model, that thread goes on without the lock after five seconds.
+- **Threads.** Whoever asks first makes the model under one lock, because a model can ask for others. Everybody gets the same object. A model that is there is read without the lock. The game used to make its models before its own thread finishes a reload, and there mods empty the tables that their models fill. So in a world each of these finishing steps takes the lock too. If the holder waits for a thread that asks for a model, that thread goes on without the lock after five seconds. A holder that works may take 30, because the longest step took 7.2 on slow cores.
 - **Another reload** fills new tables. The old ones leave with the game's own references to them.
 
 ### First reload

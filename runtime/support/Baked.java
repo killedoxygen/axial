@@ -10,8 +10,13 @@ import java.util.function.*;
  * for every name or state. That block stays as the game and its mods made it, and runs later, for one entry.
  */
 public final class Baked extends AbstractMap<Object, Object> {
-    /** A state asks for the model of its name, and a model asks for others. So one lock serves all tables. */
-    private static final ReentrantLock LOCK = new ReentrantLock();
+    /** A state asks for the model of its name, and a model asks for others. So one lock serves all tables, in the order in which threads come. */
+    private static final ReentrantLock LOCK = new ReentrantLock(true);
+    /** How often the lock was taken, and the time that somebody waited for in vain. */
+    private static volatile int turn, passed = -1;
+    private static volatile Thread holder = Thread.currentThread();
+    /** The one that draws the game and starts its first reload. */
+    private static volatile Thread game;
     /** What this thread makes now. */
     private static final ThreadLocal<Making> NOW = new ThreadLocal<>();
     /** The table that the game filled last. */
@@ -48,23 +53,49 @@ public final class Baked extends AbstractMap<Object, Object> {
     private Baked(Map<Object, Object> own) { this.own = own; }
 
     /**
-     * The lock is held while code of a mod runs. If that code ever waits for a thread that asks for a model here, each
-     * would wait for the other. So a thread goes on without the lock after it found it taken this often, and it does not
-     * wait again until the model that it asked for is made.
+     * The lock is held while code of a mod runs. If that code ever waits for a thread that needs the lock too, each would
+     * wait for the other. So a thread gives up after five seconds with a holder that waits, or thirty with one that
+     * works, and goes on without the lock. Until that holder gives it back, nobody waits for it again.
      */
     private static <T> T alone(Supplier<T> task) {
-        boolean mine = LOCK.tryLock(), woken = false;
-        for (int i = NOW.get() == null ? 10 : 0; i > 0 && !mine; i--) try {
-            mine = LOCK.tryLock(500, TimeUnit.MILLISECONDS);
+        boolean mine = false, woken = false;
+        for (int left = 60; left > 0 && !mine; ) try {
+            boolean given = turn == passed;
+            mine = LOCK.tryLock(given ? 0 : 500, TimeUnit.MILLISECONDS);
+            left -= given ? left : holder.getState() == Thread.State.RUNNABLE ? 1 : 6;
         } catch (InterruptedException e) {
             woken = true;
         }
         if (woken) Thread.currentThread().interrupt();
+        if (!mine) passed = turn;
+        else if (LOCK.getHoldCount() == 1) {
+            holder = Thread.currentThread();
+            turn++;
+        }
         try {
             return task.get();
         } finally {
             if (mine) LOCK.unlock();
         }
+    }
+
+    /**
+     * The game makes its models before its own thread finishes a reload, and there mods empty the tables that their
+     * models fill. In a world other threads ask for models at any time, so each step takes the lock. During the first
+     * reload nobody else asks yet, and the data of a world has no models.
+     */
+    public static Executor steps(Executor threads) {
+        if (Preparation.active != null) {
+            game = Thread.currentThread();
+            return threads;
+        }
+        return step -> threads.execute(() -> {
+            if (Thread.currentThread() != game) step.run();
+            else alone(() -> {
+                step.run();
+                return null;
+            });
+        });
     }
 
     /** In place of a table that the game is about to fill. */

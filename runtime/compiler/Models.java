@@ -134,7 +134,7 @@ final class Models {
      * models beside the first thread, and those collect what the models miss.
      */
     static final Pass DEMAND = Edges.movable("models_on_demand", EACH, p -> {
-        if (missed(p).isEmpty()) return List.of();
+        if (missed(p).isEmpty() || steps(p).isEmpty()) return List.of();
         var blocks = new LinkedHashSet<>(bakes(p));
         for (var site : LOCATIONS.match(p)) for (var named : site.points()) {
             blocks.add(new Symbol(named.owner(), named.method().name, named.method().desc));
@@ -160,7 +160,7 @@ final class Models {
     }
 
     /** Newer games make the models of all states on all threads. Points: the call that does it. */
-    static final Pass THREADED = Edges.movable("models_on_demand_threaded", ONE, p -> bakes(p).stream().flatMap(block -> uses(p, block)).filter(use -> use.at() instanceof MethodInsnNode call
+    static final Pass THREADED = Edges.movable("models_on_demand_threaded", ONE, p -> steps(p).isEmpty() ? List.of() : bakes(p).stream().flatMap(block -> uses(p, block)).filter(use -> use.at() instanceof MethodInsnNode call
         && call.getOpcode() == INVOKESTATIC && call.desc.equals(THREADS)).map(use -> new Pass.Site(use.owner(), List.of(use), List.of())).toList(),
         (site, e) -> e.replace(site.points().get(0), Edit.helper("Baked", "each", THREADS)));
 
@@ -229,6 +229,15 @@ final class Models {
     /** The game lists the textures that its models miss once all of them are made. Points: each such list. */
     static final Pass MISSING = Edges.movable("missing_textures", ONE, p -> DEMAND.match(p).isEmpty() && THREADED.match(p).isEmpty() ? List.of() : missed(p),
         (site, e) -> site.points().forEach(list -> e.replace(list, Edit.helper("Baked", "missing", "(L" + MAP + ";" + EACH_PAIR.substring(1)))));
+
+    /** Points: where a reload gives the thread of the game to a listener, which finishes with it. */
+    static final Pass STEPS = Edges.movable("reload_steps", EACH, p -> DEMAND.match(p).isEmpty() && THREADED.match(p).isEmpty() ? List.of() : steps(p),
+        (site, e) -> e.before(site.points().get(0), Edit.helper("Baked", "steps", "(" + Reload.EXECUTOR + ")" + Reload.EXECUTOR)));
+
+    private static List<Pass.Site> steps(Program p) {
+        return Reload.listeners(p).keySet().stream().flatMap(run -> p.facts().calls(run.owner(), run.name(), run.descriptor()).stream().filter(call -> !Reload.listens(p, call.owner(), run.owner())))
+            .filter(call -> call.at().getPrevious() instanceof VarInsnNode).map(call -> new Pass.Site(call.owner(), List.of(call), List.of())).toList();
+    }
 
     private static List<Pass.Site> missed(Program p) {
         return Edges.grouped(p.facts().literal("Missing textures in model ").stream().flatMap(owner -> p.facts().calls(MAP, "forEach", EACH_PAIR).stream().filter(call -> call.owner().equals(owner)
