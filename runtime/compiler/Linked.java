@@ -174,7 +174,7 @@ final class Linked {
         Compiler.Result result;
         try {
             result = Compiler.run(new Inputs(java, classes, originals, name -> !plain.contains(name) && own.contains(origins.get(name))
-                && (name.startsWith("net/minecraft/") || name.startsWith("com/mojang/"))).behind(archives), Families.ALL);
+                && (name.startsWith("net/minecraft/") || name.startsWith("com/mojang/"))).behind(archives), Families.LOADED);
         } catch (Exception failure) {
             // The game works without them.
             System.out.println("UNCHANGED " + failure);
