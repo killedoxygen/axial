@@ -89,6 +89,20 @@ final class Plugins {
         return new ArrayList<Object>((List<?>) Decisions.field(processor, "pendingConfigs"));
     }
 
+    /**
+     * Lets Mixin read the classes of the chosen configs now, as it does for the class that makes it choose them. A plugin
+     * can start threads, and with one of those as the first the next plugin would not find its own files.
+     */
+    private static void read(Object environment, Object processor) throws ReflectiveOperationException {
+        Method read = processor.getClass().getDeclaredMethod("checkSelect", environment.getClass());
+        read.setAccessible(true);
+        try {
+            read.invoke(processor, environment);
+        } catch (InvocationTargetException failure) {
+            throw Plugins.<RuntimeException>unchecked(failure.getCause());
+        }
+    }
+
     @SuppressWarnings("unchecked")
     private static <T extends Throwable> T unchecked(Throwable failure) throws T { throw (T) failure; }
 
@@ -129,6 +143,7 @@ final class Plugins {
                 Class<?> type = Class.forName(INTERFACE, false, owner.getClass().getClassLoader());
                 set(owner, Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type}, (proxy, method, arguments) -> ask(config, plugin, method, arguments)));
             }
+            read(environment, processor);
             return true;
         });
     }
@@ -220,35 +235,41 @@ final class Plugins {
         return answers.length > 0 && locked(environment, processor, () -> {
             List<?> selected = select(environment, processor);
             if (selected == null) return false;
-            try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(answers))) {
-                if (!texts(in).equals(Decisions.transformers) || !texts(in).equals(names(selected))) return false;
-                Class<?> type = Class.forName(INTERFACE, false, processor.getClass().getClassLoader());
-                Method applies = type.getMethod("shouldApplyMixin", String.class, String.class), brings = type.getMethod("getMixins"), accepts = type.getMethod("acceptTargets", Set.class, Set.class);
-                List<Answers> plugins = new ArrayList<>();
-                for (Object config : selected) plugins.add(new Answers(owner(config)));
-                for (int i = in.readInt(); i > 0; i--) {
-                    Answers plugin = plugins.get(in.readInt());
-                    switch (in.readByte()) {
-                        case APPLIES:
-                            if (!plugin.ask(applies, in.readUTF(), in.readUTF()).equals(in.readBoolean())) return false;
-                            break;
-                        case BRINGS:
-                            if (!Objects.equals(plugin.ask(brings), in.readBoolean() ? texts(in) : null)) return false;
-                            break;
-                        default:
-                            Targets mine = new Targets(new HashSet<>()), others = new Targets(new HashSet<>());
-                            plugin.ask(accepts, mine, others);
-                            if (mine.read || others.read) {
-                                // Only Mixin can answer that one.
-                                plugin.given.remove(accepts.getName());
-                                return false;
-                            }
-                    }
-                }
-                return true;
-            } catch (IOException invalid) {
-                return false;
-            }
+            boolean same = same(selected, processor, answers);
+            if (!same) read(environment, processor);
+            return same;
         });
+    }
+
+    private static boolean same(List<?> selected, Object processor, byte[] answers) throws ReflectiveOperationException {
+        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(answers))) {
+            if (!texts(in).equals(Decisions.transformers) || !texts(in).equals(names(selected))) return false;
+            Class<?> type = Class.forName(INTERFACE, false, processor.getClass().getClassLoader());
+            Method applies = type.getMethod("shouldApplyMixin", String.class, String.class), brings = type.getMethod("getMixins"), accepts = type.getMethod("acceptTargets", Set.class, Set.class);
+            List<Answers> plugins = new ArrayList<>();
+            for (Object config : selected) plugins.add(new Answers(owner(config)));
+            for (int i = in.readInt(); i > 0; i--) {
+                Answers plugin = plugins.get(in.readInt());
+                switch (in.readByte()) {
+                    case APPLIES:
+                        if (!plugin.ask(applies, in.readUTF(), in.readUTF()).equals(in.readBoolean())) return false;
+                        break;
+                    case BRINGS:
+                        if (!Objects.equals(plugin.ask(brings), in.readBoolean() ? texts(in) : null)) return false;
+                        break;
+                    default:
+                        Targets mine = new Targets(new HashSet<>()), others = new Targets(new HashSet<>());
+                        plugin.ask(accepts, mine, others);
+                        if (mine.read || others.read) {
+                            // Only Mixin can answer that one.
+                            plugin.given.remove(accepts.getName());
+                            return false;
+                        }
+                }
+            }
+            return true;
+        } catch (IOException | InvocationTargetException unknown) {
+            return false;
+        }
     }
 }
