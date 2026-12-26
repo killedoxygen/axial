@@ -1,5 +1,6 @@
 package axial.runtime;
 
+import java.lang.management.ManagementFactory;
 import java.util.concurrent.*;
 
 /**
@@ -66,15 +67,16 @@ public final class Setup {
     static Executor images(Executor threads) { return threads instanceof Models ? ((Models) threads).threads : threads; }
 
     /**
-     * The game never waits for the setup, so after ten seconds the models go on where they would be without this. That
-     * is the way out for a mod that waits for them in its setup, and no time that a setup may take.
+     * The game never waits for the setup, so after a while the models go on where they would be without this. That is
+     * the way out for a mod that waits for them in its setup, and no time that a setup may take. On a slow computer it
+     * takes as much longer as the start did until here.
      */
     private synchronized void limit() {
         if (limited) return;
         limited = true;
         Threads.start("Wait for mods", () -> {
             try {
-                return done.get(10, TimeUnit.SECONDS);
+                return done.get(Math.max(10_000, ManagementFactory.getRuntimeMXBean().getUptime() / 2), TimeUnit.MILLISECONDS);
             } catch (TimeoutException late) {
                 return done.complete(null);
             }
