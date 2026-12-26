@@ -469,7 +469,7 @@ impl ProfileMedia {
         // Reserve bounded execution before changing the user's previous choice.
         let handle = self
             .tasks
-            .try_observe(self.root.clone(), move |cancel| async move {
+            .try_spawn(self.root.clone(), move |cancel| async move {
                 if let Ok(Some(pending)) = receive.await {
                     service.run_scheduled(&pending, &cancel).await;
                     service.finished_worker(&pending);
@@ -630,7 +630,7 @@ impl ProfileMedia {
             })
         };
         self.tasks
-            .try_observe(self.root.clone(), work)
+            .try_spawn(self.root.clone(), work)
             .map_err(refused)?;
         admission.active.insert(generation);
         Ok(())
@@ -675,7 +675,7 @@ impl ProfileMedia {
             .revalidate()
             .map_err(|_| ProfileMediaError::ShuttingDown)?;
         self.tasks
-            .try_observe(self.root.clone(), move |_| async move {
+            .try_spawn(self.root.clone(), move |_| async move {
                 let outcome = apply(service.clone()).await;
                 // The interface saves the worn skin after every change, so a save that failed is none.
                 if outcome.is_ok() {
@@ -947,7 +947,7 @@ impl ProfileMedia {
             let (send, receive) = oneshot::channel::<CapturedAccount>();
             let handle = self
                 .tasks
-                .try_observe(self.root.clone(), move |_| async move {
+                .try_spawn(self.root.clone(), move |_| async move {
                     let capture = receive.await.map_err(|_| ProfileMediaError::Cancelled)?;
                     let outcome = service.reset_account(&capture, skin).await;
                     service.changed.send_replace(());
@@ -1870,11 +1870,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_waiting_skin_change_does_not_keep_the_app_open() {
+    async fn a_waiting_skin_change_ends_with_the_app() {
         let (base, _requests, server) = server(Vec::new()).await;
         let (_directory, service, _, first, _) = fixture(&base, profile(None, false)).await;
         queue(&service, &first);
-        service.tasks.try_close().unwrap();
         let patience = Duration::from_secs(1);
         service.tasks.shutdown(patience).await.unwrap();
         server.await.unwrap();

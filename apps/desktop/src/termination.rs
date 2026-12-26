@@ -69,12 +69,12 @@ extern "C" fn should_terminate(
     NSApplicationTerminateReply::TerminateLater
 }
 
-/// Tells the system whether Axial quits, if it has asked. AppKit then ends the
-/// process itself, so `true` needs a finished cleanup.
-pub fn answer(quits: bool) {
+/// Tells the system that Axial quits, if it has asked. AppKit then ends the
+/// process itself, so this needs a finished cleanup.
+pub fn answer() {
     if ASKED.replace(false)
         && let Some(main_thread) = MainThreadMarker::new()
     {
-        NSApplication::sharedApplication(main_thread).replyToApplicationShouldTerminate(quits);
+        NSApplication::sharedApplication(main_thread).replyToApplicationShouldTerminate(true);
     }
 }

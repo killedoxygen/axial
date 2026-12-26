@@ -263,12 +263,11 @@ impl ImportService {
             None => {}
         }
         let inner = self.0.clone();
-        // A search has no effects, so it may end with the application.
         let task = self
             .0
             .instances
             .tasks
-            .try_observe((), move |cancel| async move {
+            .try_spawn((), move |cancel| async move {
                 let _working = Working(inner.clone());
                 let search = {
                     let (inner, pin, cancel) = (inner.clone(), pin.clone(), cancel.clone());

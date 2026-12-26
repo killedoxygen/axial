@@ -226,8 +226,8 @@ impl LibraryLifecycle {
         )
     }
 
-    /// Deletes the folders that an exit left on their way out. Blocking I/O
-    /// for startup, before anything else removes folders.
+    /// Deletes the folders that an exit left on their way out, and unfinished
+    /// backups. Blocking I/O for startup, before anything else removes folders.
     pub fn finish_removals(&self) -> io::Result<()> {
         let root = self.admit()?.read_projection()?;
         let mut parents = vec![
@@ -238,6 +238,7 @@ impl LibraryLifecycle {
         ];
         for instance in subfolders(&root.join("instances")) {
             parents.push(instance.join("saves"));
+            parents.push(instance.join("backups/worlds"));
             parents.push(instance);
         }
         let mut result = Ok(());
@@ -297,6 +298,7 @@ mod tests {
             "cache/natives",
             "instances/one",
             "instances/one/saves",
+            "instances/one/backups/worlds",
         ];
         for parent in parents {
             for name in [".axial-dir-park-0a1b/inner", "stays"] {

@@ -33,7 +33,7 @@ export const updateFlow = signal<UpdateFlow>({
 export const updateCheckState = signal<'idle' | 'checking' | 'error'>('idle');
 export const updateRestartRequested = signal(false);
 
-/** Set by "Update and restart": the update installs as soon as it is here and nothing runs. */
+/** Set by "Update and restart": the update installs as soon as it is here, but not in the middle of a game. */
 const installWhenReady = signal(false);
 let autoCheckFailures = 0;
 let pendingCheck: Promise<UpdateInfo | null> | null = null;
@@ -97,7 +97,7 @@ export async function openUpdateChecksum(): Promise<void> {
   }
 }
 
-export function restartBlockedByActivity(): boolean {
+function isBusy(): boolean {
   return (
     activeDownload.value !== null ||
     downloadQueue.value.view_model.queued_count > 0 ||
@@ -106,13 +106,14 @@ export function restartBlockedByActivity(): boolean {
   );
 }
 
+/** Whether the downloaded update installs by itself once downloads and games finish. */
+export function updateWaits(): boolean {
+  return installWhenReady.value && updateFlow.value.phase === 'ready' && isBusy();
+}
+
 export async function restartDesktopApp(): Promise<void> {
   if (!hasNativeDesktopRuntime()) {
     toast('Restart is only available in the desktop app', 'err');
-    return;
-  }
-  if (restartBlockedByActivity()) {
-    toast("Axial can't restart while a game or an installation is running.", 'warn');
     return;
   }
   try {
@@ -142,7 +143,7 @@ export function receiveUpdate({ info, flow }: UpdateSnapshot): void {
     Sound.ui('affirm');
     if (!installWhenReady.value) {
       toast(`Update ${displayVersion(flow.version)} downloaded. Restart to install.`);
-    } else if (restartBlockedByActivity()) {
+    } else if (isBusy()) {
       toast(`Update ${displayVersion(flow.version)} ready. It installs once downloads and games finish.`);
     }
   }
@@ -150,7 +151,7 @@ export function receiveUpdate({ info, flow }: UpdateSnapshot): void {
 }
 
 effect(() => {
-  if (!installWhenReady.value || updateFlow.value.phase !== 'ready' || restartBlockedByActivity()) return;
+  if (!installWhenReady.value || updateFlow.value.phase !== 'ready' || isBusy()) return;
   installWhenReady.value = false;
   void applyUpdateAndRestart();
 });
@@ -177,10 +178,6 @@ export async function downloadAndInstallUpdate(): Promise<void> {
 }
 
 export async function applyUpdateAndRestart(): Promise<void> {
-  if (restartBlockedByActivity()) {
-    toast('Finish downloads and close running games before updating.', 'warn');
-    return;
-  }
   await order(applyUpdate());
 }
 
@@ -220,7 +217,7 @@ export function scheduleAutoUpdateCheck(): void {
 
 async function runAutoUpdateCheck(): Promise<void> {
   const { phase, can_check } = updateFlow.value;
-  if (phase === 'downloading' || phase === 'applying' || restartBlockedByActivity()) {
+  if (phase === 'downloading' || phase === 'applying' || isBusy()) {
     queueAutoUpdateCheck(AUTO_CHECK_RETRY_MS);
   } else if (!can_check || (await checkForUpdates({ silent: true }))) {
     queueAutoUpdateCheck(AUTO_CHECK_INTERVAL_MS);

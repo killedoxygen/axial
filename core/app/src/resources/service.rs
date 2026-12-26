@@ -825,8 +825,13 @@ impl ResourceService {
                         let final_names = (1..=worlds::BACKUP_NAME_ATTEMPTS)
                             .map(|attempt| worlds::backup_name(&name, &timestamp, attempt))
                             .collect::<Vec<_>>();
+                        // The next start removes what an exit leaves under this name.
                         let stage = axial_minecraft::portable_path::PortableFileName::new_exact(
-                            &format!("stage-{}", uuid::Uuid::new_v4()),
+                            &format!(
+                                "{}{}",
+                                axial_fs::PARKED_DIRECTORY_PREFIX,
+                                uuid::Uuid::new_v4()
+                            ),
                         )
                         .map_err(|_| ResourceError::InvalidName)?;
                         let limits = ManagedTreeCopyLimits {
@@ -834,12 +839,14 @@ impl ResourceService {
                             max_entries: worlds::WORLD_BACKUP_MAX_ENTRIES,
                             max_bytes: worlds::WORLD_BACKUP_MAX_BYTES,
                         };
+                        let cancelled = || cancel.is_cancelled();
                         let copy = || {
                             destination.copy_tree_no_replace(
                                 &source,
                                 &final_names,
                                 std::slice::from_ref(&stage),
                                 limits,
+                                &cancelled,
                             )
                         };
                         #[cfg(test)]
@@ -849,6 +856,7 @@ impl ResourceService {
                                 &final_names,
                                 std::slice::from_ref(&stage),
                                 limits,
+                                &cancelled,
                                 after_copy,
                             ),
                             None => copy(),
@@ -1709,8 +1717,10 @@ pub(super) mod tests {
         library_id: crate::library::LibraryId,
     ) -> ResourceService {
         assert_eq!(root.canonicalize().unwrap(), root);
+        let library = LibraryLifecycle::open_with_id(root, library_id).unwrap();
+        library.finish_removals().unwrap();
         let service = compose_fixture(
-            LibraryLifecycle::open_with_id(root, library_id).unwrap(),
+            library,
             MetadataStore::open(root.join("metadata.sqlite")).unwrap(),
         );
         let instances = InstanceService::new(service.directories.clone(), service.tasks.clone());
@@ -1805,7 +1815,7 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn interrupted_world_backup_preserves_stage_and_allows_independent_backup_after_reopen() {
+    async fn the_next_start_removes_an_interrupted_world_backup() {
         use std::io::{Read, Seek, SeekFrom};
 
         let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
@@ -1866,46 +1876,18 @@ pub(super) mod tests {
         assert!(completed && status.code() == Some(42), "{status}: {tail}");
 
         let backups = game.join("backups/worlds");
-        let stages = std::fs::read_dir(&backups)
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .collect::<Vec<_>>();
-        assert_eq!(stages.len(), 1);
-        let stage = &stages[0];
-        assert_eq!(backup_tree(stage), source);
-        let interrupted = backup_tree(&backups);
-        let mut published = None;
-        for reopen in 0..2 {
-            let service = open_backup_fixture(root.path(), library_id).await;
-            assert_eq!(service.directories.registry().list().unwrap(), records);
-            assert_eq!(backup_tree(&game.join("saves")), protected);
-            assert_eq!(backup_tree(stage), source);
-            assert!(service.tasks.is_idle());
-            if reopen == 0 {
-                assert_eq!(backup_tree(&backups), interrupted);
-                let result = service
-                    .backup_world(&id, "Original")
-                    .unwrap()
-                    .join()
-                    .await
-                    .unwrap()
-                    .unwrap();
-                assert_eq!(result.status, "ok");
-                let copy = game.join(result.location.unwrap());
-                assert_ne!(&copy, stage);
-                assert_eq!(result.backup.as_deref(), copy.file_name().unwrap().to_str());
-                assert_eq!(backup_tree(&copy), source);
-                assert_eq!(backup_tree(stage), source);
-                assert_eq!(std::fs::read_dir(&backups).unwrap().count(), 2);
-                published = Some(backup_tree(&backups));
-            }
-            assert_eq!(backup_tree(&backups), *published.as_ref().unwrap());
-            assert_eq!(backup_tree(&game.join("saves")), protected);
-            assert_eq!(service.directories.registry().list().unwrap(), records);
-            close_backup_fixture(service).await;
-            assert_eq!(backup_tree(&backups), *published.as_ref().unwrap());
-            assert_eq!(backup_tree(&game.join("saves")), protected);
-        }
+        let left = std::fs::read_dir(&backups).unwrap().next().unwrap();
+        assert_eq!(backup_tree(&left.unwrap().path()), source);
+
+        let service = open_backup_fixture(root.path(), library_id).await;
+        assert_eq!(std::fs::read_dir(&backups).unwrap().count(), 0);
+        assert_eq!(backup_tree(&game.join("saves")), protected);
+        assert_eq!(service.directories.registry().list().unwrap(), records);
+        let result = service.backup_world(&id, "Original").unwrap();
+        let result = result.join().await.unwrap().unwrap();
+        assert_eq!(backup_tree(&game.join(result.location.unwrap())), source);
+        assert_eq!(std::fs::read_dir(&backups).unwrap().count(), 1);
+        close_backup_fixture(service).await;
     }
 
     #[tokio::test]
