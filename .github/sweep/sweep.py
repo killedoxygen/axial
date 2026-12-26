@@ -440,13 +440,13 @@ def turns(off,new):
     emit('quiet',left=app.javas())
     observer=observer_for(off=off,new=new); many=plan.get('plays',{}).get(name,3); ended=[]; ways=plan.get('ways',{}).get(name,['off','new']); opened=[]
     for n in range(many+1):
-        # Each kind comes first, second and so on about equally often. The third kind is prepared too, but opens the world only when the ordinary start would do it.
+        # Each kind comes first, second and so on about equally often. The third kind is prepared too, but opens the world only when the ordinary start would do it. The fourth is prepared, without the entry point that holds the thorough compiler back.
         turn=ways[n%len(ways):]+ways[:n%len(ways)]
         for kind in turn if n//len(ways)%2==0 or len(ways)==2 else turn[::-1]:
             if left()<700:break
             tag=f'{kind}.{n}'+('.rec' if n==many else ''); extra=[f'-Xlog:{what}:file=OUT.{end}:uptime:filecount=0' for what,end in(('jit+compilation=debug','jit'),('class+load=info','load'))] if n==many else []; late=dict(notbefore=sorted(opened)[len(opened)//2]) if kind=='late' and opened else {}
             try:
-                ok,d,_=observer.play('new' if kind=='late' else kind,tag,'speed',dict(studied=world[0].result()),dict(y=observer.HEIGHT,speed=10.9,stacks=0,wait=3,first=60,travel=60,rest=0,stand=0,capped=0,**late),600,env=dict(LP_NO_RAST='true'),extra=extra)
+                ok,d,_=observer.play('new' if kind in('late','free') else kind,tag,'speed',dict(studied=world[0].result()),dict(y=observer.HEIGHT,speed=10.9,stacks=0,wait=3,first=60,travel=60,rest=0,stand=0,capped=0,**late),600,env=dict(LP_NO_RAST='true'),extra=extra,variant=('free',) if kind=='free' else ())
                 ended.append(ok); shutil.rmtree(d/'saves/studied',ignore_errors=True); emit('turn',tag=tag,ok=ok,**late,**recorded(tag))
                 if kind=='off':opened.append(next(int(t.rsplit('@',1)[1]) for t in (m[1] for m in json.loads((out/'play.jsonl').read_text(encoding='utf8').splitlines()[-1])['marks']) if t.startswith('open ')))
                 for end in('jit','load') if n==many else ():
