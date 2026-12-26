@@ -1,11 +1,16 @@
 {
  "parallel": 1,
- "only": "third",
+ "only": "",
  "sets": [
-  "forge-1.20.1-5"
+  "neoforge-1.21.1-b2",
+  "forge-1.20.1-k1",
+  "neoforge-1.21.1-c2"
  ],
- "words": "dev\\.emi\\.emi",
- "both": [],
- "turn": 12,
+ "both": [
+  "neoforge-1.21.1-b2",
+  "forge-1.20.1-k1",
+  "neoforge-1.21.1-c2"
+ ],
+ "turn": 13,
  "from": "51917156583"
 }
