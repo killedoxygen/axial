@@ -1602,5 +1602,239 @@
     ]
    }
   ]
+ },
+ {
+  "id": "forge-1.7.10-r2",
+  "loader": "forge",
+  "minecraft": "1.7.10",
+  "asked": 15,
+  "mods": [
+   {
+    "file": "FpsReducer-mc1.7.10-1.10.3.jar",
+    "version": "1.7.10-1.10.3",
+    "sha1": "05782dc663eec3a38c920400f96c43e8c8be6dcb",
+    "url": "https://cdn.modrinth.com/data/iZ10HXDj/versions/KkQ36LBj/FpsReducer-mc1.7.10-1.10.3.jar",
+    "slug": "fps-reducer",
+    "asked": true,
+    "ids": [
+     "FpsReducer"
+    ],
+    "inner": [],
+    "family": [
+     "FpsReducer-mc1.7.10-1.10.3.jar"
+    ]
+   },
+   {
+    "file": "weaponmaster_ydm-forge-1.7.10-4.2.4.jar",
+    "version": "1.7.10+forge+4.2.4",
+    "sha1": "cfd7ea9fa305d376d0023d491ce3bf60abfac4d8",
+    "url": "https://cdn.modrinth.com/data/qi1sj2da/versions/6rFP2ziB/weaponmaster_ydm-forge-1.7.10-4.2.4.jar",
+    "slug": "weaponmaster",
+    "asked": true,
+    "ids": [
+     "weaponmaster_ydm"
+    ],
+    "inner": [],
+    "family": [
+     "weaponmaster_ydm-forge-1.7.10-4.2.4.jar"
+    ]
+   },
+   {
+    "file": "InGameAccountSwitcher-Forge-1.7-8.0.1.jar",
+    "version": "8.0.1-forge1.7",
+    "sha1": "893c2002616c1f9fe1ed18f5b8ad3123de45bb1d",
+    "url": "https://cdn.modrinth.com/data/cudtvDnd/versions/IEcVEZWR/InGameAccountSwitcher-Forge-1.7-8.0.1.jar",
+    "slug": "in-game-account-switcher",
+    "asked": true,
+    "ids": [
+     "ias"
+    ],
+    "inner": [],
+    "family": [
+     "InGameAccountSwitcher-Forge-1.7-8.0.1.jar"
+    ]
+   },
+   {
+    "file": "searchonmcmod-forge-1.7.10-0.1.2.jar",
+    "version": "0.1.2",
+    "sha1": "f6ac244d8ea54f86f85ae098ee4eca85be0dc3a7",
+    "url": "https://cdn.modrinth.com/data/cPF7RWdR/versions/8QxyTkAm/searchonmcmod-forge-1.7.10-0.1.2.jar",
+    "slug": "search-on-mcmod",
+    "asked": true,
+    "ids": [
+     "searchonmcmod"
+    ],
+    "inner": [],
+    "family": [
+     "searchonmcmod-forge-1.7.10-0.1.2.jar"
+    ]
+   },
+   {
+    "file": "StorageDrawers-1.7.10-1.10.9.jar",
+    "version": "1.10.9",
+    "sha1": "5bdf2f085625ed799789a89e163297444f014940",
+    "url": "https://cdn.modrinth.com/data/guitPqEi/versions/zpJRdLGW/StorageDrawers-1.7.10-1.10.9.jar",
+    "slug": "storagedrawers",
+    "asked": true,
+    "ids": [
+     "StorageDrawers"
+    ],
+    "inner": [],
+    "family": [
+     "StorageDrawers-1.7.10-1.10.9.jar"
+    ]
+   },
+   {
+    "file": "CraftTweaker-1.7.10-3.1.0-legacy.jar",
+    "version": "3.1.0",
+    "sha1": "ecd735d334578d127b75fc4a680a2a8043e0f5d5",
+    "url": "https://cdn.modrinth.com/data/Xg35A4rS/versions/Hz9R6dqB/CraftTweaker-1.7.10-3.1.0-legacy.jar",
+    "slug": "crafttweaker",
+    "asked": true,
+    "ids": [
+     "MineTweaker3"
+    ],
+    "inner": [],
+    "family": [
+     "CraftTweaker-1.7.10-3.1.0-legacy.jar"
+    ]
+   },
+   {
+    "file": "TConstruct-1.7.10-1.8.8.jar",
+    "version": "1.8.8",
+    "sha1": "f41c91344ad8ed5de74b3bbba8c055594887785a",
+    "url": "https://cdn.modrinth.com/data/rxIIYO6c/versions/qTJGiuCo/TConstruct-1.7.10-1.8.8.jar",
+    "slug": "tinkers-construct",
+    "asked": true,
+    "ids": [
+     "TConstruct"
+    ],
+    "inner": [],
+    "family": [
+     "Mantle-1.7.10-0.3.2b.jar",
+     "TConstruct-1.7.10-1.8.8.jar"
+    ]
+   },
+   {
+    "file": "Mantle-1.7.10-0.3.2b.jar",
+    "version": "0.3.2b",
+    "sha1": "56552968dc8df9a3ad0f909024d086f3748844dc",
+    "url": "https://cdn.modrinth.com/data/Cg6Uc79H/versions/QIPKIINd/Mantle-1.7.10-0.3.2b.jar",
+    "slug": "mantle",
+    "asked": true,
+    "ids": [
+     "Mantle"
+    ],
+    "inner": [],
+    "family": [
+     "Mantle-1.7.10-0.3.2b.jar"
+    ]
+   },
+   {
+    "file": "itemscroller-1.7.10-0.12.0-alpha.1.jar",
+    "version": "0.12.0-alpha.1",
+    "sha1": "626d973375e460bb5494f3df097f611877b4dbd4",
+    "url": "https://cdn.modrinth.com/data/JygyCSA4/versions/Di1n67dW/itemscroller-1.7.10-0.12.0-alpha.1.jar",
+    "slug": "item-scroller",
+    "asked": true,
+    "ids": [
+     "itemscroller"
+    ],
+    "inner": [],
+    "family": [
+     "itemscroller-1.7.10-0.12.0-alpha.1.jar"
+    ]
+   },
+   {
+    "file": "FriendlyFire-1.7.10-1.0.0.jar",
+    "version": "1.0.0",
+    "sha1": "ab536aac43f69cc79bf0c9a6c195f9fc5c738dcf",
+    "url": "https://cdn.modrinth.com/data/FTaA4pRW/versions/TUPqAQqZ/FriendlyFire-1.7.10-1.0.0.jar",
+    "slug": "friendly-fire",
+    "asked": true,
+    "ids": [
+     "examplemod"
+    ],
+    "inner": [],
+    "family": [
+     "FriendlyFire-1.7.10-1.0.0.jar"
+    ]
+   },
+   {
+    "file": "BetterPingDisplay-1.7.10-1.0.jar",
+    "version": "1.7.10-1.0",
+    "sha1": "06369ef456eecced08b2651ce95c88b7fa8bd299",
+    "url": "https://cdn.modrinth.com/data/ZvaHbwoZ/versions/1.7.10-1.0/BetterPingDisplay-1.7.10-1.0.jar",
+    "slug": "better-ping-display",
+    "asked": true,
+    "ids": [
+     "BetterPing"
+    ],
+    "inner": [],
+    "family": [
+     "BetterPingDisplay-1.7.10-1.0.jar"
+    ]
+   },
+   {
+    "file": "Decocraft-2.4.2_1.7.10.jar",
+    "version": "2.4.2",
+    "sha1": "c938c6ed83627ef2160bc77b94a766e3d570e077",
+    "url": "https://cdn.modrinth.com/data/IZJSgKZe/versions/2.4.2/Decocraft-2.4.2_1.7.10.jar",
+    "slug": "decocraft",
+    "asked": true,
+    "ids": [
+     "props"
+    ],
+    "inner": [],
+    "family": [
+     "Decocraft-2.4.2_1.7.10.jar"
+    ]
+   },
+   {
+    "file": "voxelmap-forge-1.7.10-1.17.1.jar",
+    "version": "1.7.10-1.17.1",
+    "sha1": "96f917332c2c70fc088dc97acae7f156ff5c7ac7",
+    "url": "https://cdn.modrinth.com/data/wkzK5379/versions/4jjen8QV/voxelmap-forge-1.7.10-1.17.1.jar",
+    "slug": "voxelmap-updated",
+    "asked": true,
+    "ids": [
+     "voxelmap"
+    ],
+    "inner": [],
+    "family": [
+     "voxelmap-forge-1.7.10-1.17.1.jar"
+    ]
+   },
+   {
+    "file": "BadMobs-1.0.1-1.7.10.jar",
+    "version": "1.7.10",
+    "sha1": "c08b60de246ed17321ab6c76b178567f8a819871",
+    "url": "https://cdn.modrinth.com/data/2NEKo1EX/versions/atwtQ416/BadMobs-1.0.1-1.7.10.jar",
+    "slug": "bad-mobs",
+    "asked": true,
+    "ids": [
+     "badmobs"
+    ],
+    "inner": [],
+    "family": [
+     "BadMobs-1.0.1-1.7.10.jar"
+    ]
+   },
+   {
+    "file": "auto_third_person-forge-1.7.10-2.0.3.jar",
+    "version": "2.0.3-forge-1.7.10",
+    "sha1": "954e77ca488d7fc7a53ff1dbc159f9370437133e",
+    "url": "https://cdn.modrinth.com/data/ANu8FMzT/versions/dtdHfhnx/auto_third_person-forge-1.7.10-2.0.3.jar",
+    "slug": "auto-third-person",
+    "asked": true,
+    "ids": [
+     "auto_third_person"
+    ],
+    "inner": [],
+    "family": [
+     "auto_third_person-forge-1.7.10-2.0.3.jar"
+    ]
+   }
+  ]
  }
 ]
