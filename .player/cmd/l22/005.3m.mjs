@@ -1,0 +1,5 @@
+const { pathToFileURL } = await import('node:url'); const L = (f) => import(pathToFileURL(process.env.PLAYER + '/lib/' + f).href); const ui = await L('ui.mjs'), g = await L('play.mjs'), st = await L('stop.mjs');
+const fs = await import('node:fs'), { join } = await import('node:path');
+const root = join(ui.profile, 'instances');
+for (const d of fs.readdirSync(root)) { const cr = join(root, d, 'crash-reports'); if (!fs.existsSync(cr)) continue; const list = fs.readdirSync(cr).filter((f) => f.endsWith('.txt')).sort(); const own = list.filter((f) => /The lab's mod fails on purpose/.test(fs.readFileSync(join(cr, f), 'utf8'))); if (!own.length) continue; console.log('=====', d, list.length, 'reports, last', own.at(-1)); console.log(fs.readFileSync(join(cr, own.at(-1)), 'utf8').split('\n').slice(0, 24).join('\n')); const log = fs.readFileSync(join(root, d, 'logs/latest.log'), 'utf8').split('\n'); console.log('----- log'); log.forEach((l, n) => { if (/ERROR|FATAL|crash|fail|Sound engine|Setting user|Reloading Res|Created: /i.test(l)) console.log(n + ': ' + l.slice(0, 260)); }); }
+process.exit(0);
