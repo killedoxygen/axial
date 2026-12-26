@@ -26,26 +26,53 @@ impl ModSet {
             .ok()?
     }
 
+    /// How many mods this launch loads, by their names alone.
+    pub(super) async fn count(instance: &Instance, game: &ScopedDirectory) -> usize {
+        if instance.loader_key == "vanilla" {
+            return 0;
+        }
+        let game = game.clone();
+        let count = tokio::task::spawn_blocking(move || {
+            let mut count = 0;
+            Self::walk(&game, &mut |path, _, _| {
+                count += usize::from(path.ends_with(".jar"));
+                Ok(())
+            })
+            .map(|()| count)
+        });
+        count.await.ok().and_then(Result::ok).unwrap_or(0)
+    }
+
     pub(crate) fn observe(game: &ScopedDirectory) -> io::Result<Self> {
+        let mut files = BTreeMap::new();
+        Self::walk(game, &mut |path, dir, name| {
+            let revision = dir.open_file(name)?.revision()?;
+            files.insert(path.into(), hex::encode(revision.observation().witness()?));
+            Ok(())
+        })?;
+        Ok(Self {
+            game: game.clone(),
+            files,
+        })
+    }
+
+    /// Visits what is switched on in the mod folder.
+    fn walk(
+        game: &ScopedDirectory,
+        visit: &mut dyn FnMut(&str, &ScopedDirectory, &PortableName) -> io::Result<()>,
+    ) -> io::Result<()> {
         let name = PortableName::new_exact("mods")
             .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
-        let mut files = BTreeMap::new();
         match game.open_directory(&name) {
             Ok(dir) => dir.walk(4096, &mut |path, dir, name| {
                 if path.ends_with(".disabled") {
                     return Ok(());
                 }
-                let revision = dir.open_file(name)?.revision()?;
-                files.insert(path.into(), hex::encode(revision.observation().witness()?));
-                Ok(())
-            })?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+                visit(path, dir, name)
+            }),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
         }
-        Ok(Self {
-            game: game.clone(),
-            files,
-        })
     }
 
     pub(super) fn digest(&self) -> [u8; 32] {
