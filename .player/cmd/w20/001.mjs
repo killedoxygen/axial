@@ -1,0 +1,5 @@
+const { pathToFileURL } = await import('node:url'); const L = (f) => import(pathToFileURL(process.env.PLAYER + '/lib/' + f).href); const ui = await L('ui.mjs'), g = await L('play.mjs'), m = await L('keep.mjs'), x = await L('last.mjs'), r = await L('round.mjs'); const fs = await import('node:fs'), { join } = await import('node:path'), { execSync } = await import('node:child_process');
+const i = { id: 'labtest' }; for (const l of [undefined, 'fabric', 'neoforge', 'forge']) { m.helper(i, l, '1.7'); const f = join(g.folder(i), 'mods', l ? 'labcrash-1.0.jar' : 'labhelper-1.0.jar'); console.log(l, fs.statSync(f).size, execSync(`tar -tf "${f}" 2>&1 || unzip -l "${f}"`).toString().replace(/\r?\n/g, ' ')); }
+console.log(process.env.LOCALAPPDATA, ui.profile); fs.rmSync(ui.profile, { recursive: true, force: true });
+try { console.log(execSync(ui.win ? 'powershell -NoProfile -Command "Get-PSDrive C,D | % { $_.Name + \' \' + [int]($_.Free/1GB) }"' : 'df -h / | tail -1').toString()); } catch (e) { console.log(e.message.slice(0, 200)); }
+process.exit(0);
