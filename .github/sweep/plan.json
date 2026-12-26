@@ -1,18 +1,13 @@
 {
- "parallel": 3,
- "only": "turns",
+ "parallel": 2,
+ "only": "",
  "sets": [
-  "fabric-1.20.1-4",
-  "quilt-1.20.1-4",
-  "forge-1.20.1-3"
+  "forge-1.20.1-f1",
+  "forge-1.20.1-f6"
  ],
- "turn": 100,
+ "turn": 81,
  "from": "51977526614",
  "both": [],
  "change": {},
- "plays": {
-  "fabric-1.20.1-4": 3,
-  "quilt-1.20.1-4": 3,
-  "forge-1.20.1-3": 3
- }
+ "plays": {}
 }
