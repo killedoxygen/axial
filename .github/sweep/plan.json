@@ -1,20 +1,12 @@
 {
- "parallel": 3,
- "only": "",
+ "parallel": 1,
+ "only": "third",
  "sets": [
-  "fabric-1.20.1-b3",
-  "quilt-1.20.1-b3",
-  "fabric-1.20.1-1"
+  "forge-1.20.1-b1"
  ],
- "both": [
-  "fabric-1.20.1-b3",
-  "quilt-1.20.1-b3"
- ],
- "change": {
-  "fabric-1.20.1-1": {
-   "setting": "modernfix"
-  }
- },
- "turn": 15,
+ "both": [],
+ "change": {},
+ "words": "Music|SoundInstance|Toast|PlaySound|SoundEngine|SoundManager|AetherTags.SoundEvents",
+ "turn": 16,
  "from": "51931743832"
 }
