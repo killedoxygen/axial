@@ -17,7 +17,7 @@ mod termination;
 mod update;
 mod window;
 
-use axial_api::DesktopServices;
+use axial_api::{DesktopServices, NotStarted};
 use bootstrap::DesktopBootstrap;
 use lifecycle::{DesktopLifecycle, Ending};
 use tauri::{Emitter, Manager, RunEvent, WindowEvent};
@@ -89,7 +89,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let services = match axial_api::start_desktop(dev_origin.as_deref()).await {
         Ok(services) => services,
-        Err(error) => {
+        Err(NotStarted::Shown) => std::process::exit(0),
+        Err(NotStarted::Failed(error)) => {
             startup::report(context, error);
             std::process::exit(1);
         }
@@ -120,6 +121,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let setup_bootstrap = bootstrap.clone();
     let setup_lifecycle = lifecycle.clone();
+    let profile_root = services.profile_root.clone();
     let setup_updates = services.updates.clone();
     let setup_tasks = services.tasks.clone();
     let setup_telemetry = services.telemetry.clone();
@@ -216,6 +218,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 lifecycle::report_window_startup_failure(app.handle().clone(), setup_lifecycle);
                 return Ok(());
             }
+            window::answer_later_starts(app.handle().clone(), profile_root, setup_lifecycle);
             Ok(())
         })
         .build(context);

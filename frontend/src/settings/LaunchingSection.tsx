@@ -60,7 +60,7 @@ export function LaunchingSection(): JSX.Element {
     <SettingsSection>
       <SettingRow
         title="Automatic memory"
-        description={`Axial sizes the JVM heap at each launch based on memory limits and other running games, up to ${fmtMem(AUTOMATIC_MEMORY_TARGET_MB / 1024)}.`}
+        description={`Axial sizes the JVM heap at each launch based on memory limits and other running games, up to ${fmtMem(AUTOMATIC_MEMORY_TARGET_MB / 1024)}, or ${fmtMem(6)} with more than 100 mods.`}
         control={
           <Toggle
             on={automaticMemory}

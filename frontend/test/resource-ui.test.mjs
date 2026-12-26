@@ -299,13 +299,13 @@ test('successful bulk deletion submits exact encoded names and clears selection 
   assert.equal(actions.resourceMutationState(instance.id).status, 'idle');
 });
 
-test('screenshot rename uses the backend name and retains file-kind validation', async () => {
+test('screenshot rename uses the backend name and keeps the file type', async () => {
   /** @type {((value: string) => string | null) | undefined} */
   let validation;
   const { actions, io } = setup({
     prompt: async (_message, _name, options) => {
       validation = options?.validate;
-      return 'draft.jpeg';
+      return 'draft';
     },
     api: async (...args) => {
       io.calls.push(args);
@@ -320,12 +320,9 @@ test('screenshot rename uses the backend name and retains file-kind validation',
   assert.ok(validation);
   assert.equal(validation('photo.jpeg'), null);
   const changedFileType = validation('photo.png');
-  const unsupportedFileType = validation('photo.txt');
   assert.ok(changedFileType);
-  assert.ok(unsupportedFileType);
   assert.match(changedFileType, /same screenshot file type/);
-  assert.match(unsupportedFileType, /PNG, JPG, JPEG, or WEBP/);
-  assert.deepEqual(io.calls[0], ['PUT', '/instances/instance%20A/screenshots/old.jpg', { name: 'draft.jpeg' }]);
+  assert.deepEqual(io.calls[0], ['PUT', '/instances/instance%20A/screenshots/old.jpg', { name: 'draft.jpg' }]);
 });
 
 test('world backup reports where its receipt says the backup went', async () => {

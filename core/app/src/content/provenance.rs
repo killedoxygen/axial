@@ -363,6 +363,18 @@ impl ManifestEntry {
     }
 }
 
+/// Names in a sentence, at most three of them.
+pub(super) fn listed(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [only] => (*only).into(),
+        [first, second, third, more @ ..] if !more.is_empty() => {
+            format!("{first}, {second}, {third} and {} more", more.len())
+        }
+        [init @ .., last] => format!("{} and {last}", init.join(", ")),
+    }
+}
+
 /// Public refusal naming the enabled content that still needs the target.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, ts_rs::TS)]
 pub struct RequiredRefusal {
@@ -388,13 +400,7 @@ impl RequiredRefusal {
                 .unwrap_or(&entry.project_id)
         }
         fn names(entries: &[&ManifestEntry]) -> String {
-            let shown: Vec<&str> = entries.iter().take(3).map(|entry| name(entry)).collect();
-            match (shown.as_slice(), entries.len()) {
-                ([only], 1) => (*only).to_string(),
-                (_, count) if count > 3 => format!("{} and {} more", shown.join(", "), count - 3),
-                ([init @ .., last], _) => format!("{} and {last}", init.join(", ")),
-                ([], _) => String::new(),
-            }
+            listed(&entries.iter().map(|entry| name(entry)).collect::<Vec<_>>())
         }
         let verb = if dependents.len() == 1 {
             "needs"
