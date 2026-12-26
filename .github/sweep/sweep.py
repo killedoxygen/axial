@@ -247,7 +247,7 @@ def visit(iid,label):
     import play as observer
     if (lab/'play/look.jar').exists():observer.build=lambda:None
     observer.prepare(); game=root/'instances'/iid; shutil.rmtree(game/'crash-reports',ignore_errors=True)
-    ok,_,lines=observer.play('run',label,os.environ['MODE'],dict(studied=world[0].result()),dict(steps='join studied;sleep 60;stop'),420); marks=[l for _,l in lines]; said='\n'.join(marks); reports=sorted(game.glob('crash-reports/*.txt')); ended='came up' if ok else 'no world'
+    ok,_,lines=observer.play('run',label,os.environ['MODE'],dict(studied=world[0].result()),dict(steps='join studied;sleep 120;stop'),540); marks=[l for _,l in lines]; said='\n'.join(marks); reports=sorted(game.glob('crash-reports/*.txt')); ended='came up' if ok else 'no world'
     if not ok and (reports or not any('WATCH' in l and 'playing' in l for l in marks[-400:])):ended='crashed' if reports or any(re.search('Exception in thread|Reported exception|Game crashed',l) for l in marks) else ended
     if reports:said=reports[-1].read_text(encoding='utf8',errors='replace')
     if not ok:(out/f'{label}.crash.txt').write_text('\n'.join(l[:500] for l in said.splitlines()[-4000:] if not hide.search(l)),encoding='utf8')
@@ -354,7 +354,7 @@ def changes(iid,game,files,ready):
             fetch(m); right=step('added',lambda:shutil.copyfile(jars/m['file'],mods/m['file']),dict(mod=m['file']),True); (mods/m['file']).unlink(missing_ok=True)
             if right is not False:break
     if 'setting' in what:
-        some=[f for f in files if every[f]['asked'] and dependants(f,files)=={f} and mixes.get(f) and not library(f) and not re.match('lithium|canary|radium|modernfix|sodium|embeddium|rubidium',f.lower())]; some.sort(key=lambda f:-mixes[f]); emit('may_go',mods=[(f,mixes[f]) for f in some[:8]])
+        some=[f for f in files if every[f]['asked'] and dependants(f,files)=={f} and (mixes.get(f) or number<16) and not library(f) and not re.match('lithium|canary|radium|modernfix|sodium|embeddium|rubidium',f.lower())]; some.sort(key=lambda f:-mixes[f]); emit('may_go',mods=[(f,mixes[f]) for f in some[:8]])
         for f in some[:3]:
             if step('out',lambda:(mods/f).unlink(),dict(mod=f,mixins=mixes[f])) is not False:break
             shutil.copyfile(jars/f,mods/f)
