@@ -1,0 +1,12 @@
+const PACK='packages20';
+const { pathToFileURL } = await import('node:url'); const L = (f) => import(pathToFileURL(process.env.PLAYER + '/lib/' + f).href); const ui = await L('ui.mjs'), g = await L('play.mjs'), st = await L('stop.mjs');
+const r = await L('round.mjs'), m = await L('keep.mjs'), c = await L('close.mjs'), x = await L('last.mjs'), fs = await import('node:fs'), { join } = await import('node:path');
+const name = 'Journey'; r.install(PACK); let i;
+await r.step('install and sign in', async () => { await r.welcome(); if (ui.win) { await r.p.click('With mods'); await ui.wait(1200); await r.pic('with mods'); } await r.p.click('Not now', { limit: 4000 }).catch(() => {}); await ui.wait(1500); });
+await r.step('a Fabric instance with mods from Discover', async () => { await r.make(name, 'Fabric', '1.21.1'); await r.discover(name, 'Mods'); for (const mod of ['Sodium', 'Lithium', 'Mod Menu']) { await g.add(r.p, mod).catch((e) => console.log('  ', e.message.slice(0, 200))); await ui.wait(2500); await r.done(180); } i = await g.find(r.p, name); console.log('   mods', r.names(i).join(', ')); await m.go(r.p, name); await r.pic('with its mods'); });
+await r.step('play and make a world', async () => { i = await r.play(name, { world: true, single: 116, end: 'leave' }); await m.look(r.p, name, 'while it runs'); });
+await r.step('save and quit in the game', async () => { await x.quitGame(i, true); });
+await r.step('play again, the same world', async () => { await g.ready(r.p, name, 200); await m.go(r.p, name); await r.p.click('Worlds'); await ui.wait(1500); await r.pic('worlds'); const from = Date.now(); await r.p.click('css:.cp-row-more'); await ui.wait(700); await r.p.click('Play world'); console.log('   in the world after', await g.said(i, /joined the game/, from, 180), 's; Axial says', x.runtimes(1).join()); await ui.wait(7000); r.screen('the world again'); await x.quitGame(i, true); });
+await r.step('the list of instances', x.columns);
+await r.step('close, open again, close', async () => { await x.leave(); await x.back(4000); console.log(await st.states(r.p)); await r.say(300); await x.leave(); });
+for (const j of m.games()) try { process.kill(j.pid, 'SIGKILL'); } catch {} st.kill(); process.exit(0);
