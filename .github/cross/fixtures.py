@@ -22,7 +22,7 @@ def download(url):
 def mods(case,folder,emit):
     chosen=os.environ.get('WITHOUT','')
     pack=json.loads(Path(__file__).with_name('packs.json').read_text()).get(chosen[5:] if chosen.startswith('pack=') else case,{})
-    if chosen.startswith('pack='):os.environ['WITHOUT']=''; os.environ['HEAVY']='1'
+    if chosen.startswith('pack='):os.environ['WITHOUT']=''; os.environ['HEAVY']='1'; os.environ['PACK']=chosen[5:]
     pack={name:digest for name,digest in pack.items() if not any(part and part in name.lower() for part in os.environ.get('WITHOUT','').split(' '))}
     if not pack:return
     folder.mkdir()

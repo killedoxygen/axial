@@ -1,5 +1,5 @@
 """What a player with mods looks at: a small built scene, a resource pack with connected textures and other models, a shader pack."""
-import io, json, struct, zipfile, zlib
+import io, json, os, struct, zipfile, zlib
 from pathlib import Path
 
 def png(w,h,at):
@@ -52,11 +52,18 @@ def commands(version):
     rows.append(fill((-14,0,-8),(-14,6,8),'stone')); count='count:1' if version=='1.21.1' else 'Count:1b'
     items='iron_sword diamond_sword shield trident crossbow bow potion splash_potion lingering_potion tipped_arrow player_head creeper_head chest ender_chest red_shulker_box red_banner red_bed oak_fence cobblestone_wall glass_pane iron_bars stone grass_block oak_leaves spawner leather_chestplate elytra filled_map map book writable_book apple fishing_rod carrot_on_a_stick spyglass goat_horn lead cake cauldron conduit decorated_pot sculk_sensor bundle brush amethyst_cluster light barrier lodestone'.split()
     for n,i in enumerate(items):rows.append(f'summon minecraft:item_frame {X-13} {Y+n//16+1} {Z+n%16-8} {{Facing:5b,Fixed:1b,Invulnerable:1b,Item:{{id:"minecraft:{i}",{count}}}}}')
+    # The pictures of modifiers lie over the tool, so only a tool with some shows whether they are there.
+    if tools():
+        for n,i in enumerate(TOOLS):rows.append(f'summon minecraft:item_frame {X-13} {Y+n//16+5} {Z+n%16-8} {{Facing:5b,Fixed:1b,Invulnerable:1b,Item:{{id:"tconstruct:{i}",Count:1b,tag:{{tic_materials:["tconstruct:iron","tconstruct:wood","tconstruct:iron","tconstruct:wood"],tic_upgrades:[{{name:"tconstruct:diamond",level:1}},{{name:"tconstruct:emerald",level:1}}]}}}}}}')
     return rows
+
+TOOLS='pickaxe sledge_hammer vein_hammer mattock pickadze excavator hand_axe broad_axe kama scythe dagger sword cleaver javelin battlesign flint_and_brick sky_staff earth_staff ichor_staff ender_staff swasher longbow crossbow melting_pan war_pick fishing_rod minotaur_axe plate_helmet plate_chestplate plate_leggings plate_boots travelers_shield'.split()
+def tools():return os.environ.get('PACK')=='tinkers'
 
 def spots(name):
     """The same views each time: all of it, the fronts, the beings, the things in frames, and through the glass from behind."""
     views=dict(all=(X+6,Y+4,Z-8,0,18),walls=(X+2,Y+2,Z+6.5,0,0),walls2=(X+13,Y+2,Z+6.5,0,0),beings=(X+4,Y+1.2,Z-1,0,10),frames=(X-8.5,Y+1.2,Z,90,0),behind=(X+4,Y+3,Z+17,180,10))
+    if tools():views.update(tools=(X-9.3,Y+4.4,Z-4,90,0),tools2=(X-9.3,Y+4.4,Z+4,90,0))
     return [s for k,(x,y,z,yaw,pitch) in views.items() for s in(f'at {x} {y} {z} {yaw} {pitch}','sleep 1',f'picture {name}-{k}')]
 
 def before(version):
