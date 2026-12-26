@@ -11,13 +11,15 @@ KINDS={
 # When the models begin to wait for the mods and when they go on, and whose code runs in the setup, every 40 ms.
 WATCH=r"""
  static volatile boolean ended;
- static void watch(){Thread t=new Thread(()->{StringBuilder all=new StringBuilder();boolean waits=false;java.util.Map<String,String> last=new java.util.HashMap<>();ThreadGroup g=Thread.currentThread().getThreadGroup();while(g.getParent()!=null)g=g.getParent();
+ static void watch(){Thread t=new Thread(()->{StringBuilder all=new StringBuilder();boolean waits=false;java.util.Map<String,String> last=new java.util.HashMap<>();java.util.Map<String,Long> since=new java.util.HashMap<>();ThreadGroup g=Thread.currentThread().getThreadGroup();while(g.getParent()!=null)g=g.getParent();
   long from=System.nanoTime();Thread[] some=new Thread[600];
   try{for(int n=0;!ended&&System.nanoTime()-from<600_000_000_000L;n++){long at=java.lang.management.ManagementFactory.getRuntimeMXBean().getUptime();int c=g.enumerate(some,true);boolean now=false;
    for(int i=0;i<c;i++)if(some[i].getName().equals("Wait for mods"))for(StackTraceElement e:some[i].getStackTrace())if(e.getClassName().equals("java.util.concurrent.CompletableFuture"))now=true;
    if(now!=waits){waits=now;say(now?"models-wait":"models-go-on");}
    if(n%5==0)for(int i=0;i<c;i++){String name=some[i].getName();boolean game=name.equals("Render thread")||name.equals("main");if(!game&&!name.startsWith("modloading-worker")&&!name.startsWith("ForkJoinPool-"))continue;name+=" #"+some[i].getId();
-    String key=whose(some[i].getStackTrace(),game);if(!key.equals(last.getOrDefault(name,""))){last.put(name,key);all.append(at).append('\t').append(name).append('\t').append(key).append('\n');}}
+    StackTraceElement[] s=some[i].getStackTrace();String key=whose(s,game);if(!key.equals(last.getOrDefault(name,""))){last.put(name,key);since.put(name,at);all.append(at).append('\t').append(name).append('\t').append(key).append('\n');}
+    // Where a step stands that takes more than a second.
+    else if(!key.isEmpty()&&at-since.get(name)>1000){since.put(name,Long.MAX_VALUE/2);all.append("#").append(at).append(' ').append(name).append(' ').append(some[i].getState());for(int k=0;k<s.length&&k<60;k++)all.append(" < ").append(s[k].getClassName()).append('.').append(s[k].getMethodName());all.append('\n');}}
    Thread.sleep(8);}}catch(InterruptedException e){}
   try(java.io.FileWriter w=new java.io.FileWriter("ordercheck-setup.txt")){w.write(all.toString());}catch(java.io.IOException e){}},"Order check");t.setDaemon(true);t.start();}
  static String whose(StackTraceElement[] s,boolean game){boolean loader=false;

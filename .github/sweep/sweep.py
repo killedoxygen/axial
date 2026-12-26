@@ -513,7 +513,7 @@ try:
     if os.environ.get('ONLY')=='data':result['stayed']=trial(files,False,'off',True,lambda off:trial(files,True,'new',True,lambda new:stay(off,new)))['ended']; raise SystemExit
     if os.environ.get('ONLY')=='count':result['counted']=trial(files,False,'off',True,lambda off:trial(files,True,'new',True,lambda new:counted(off,new)))['ended']; raise SystemExit
     if os.environ.get('ONLY')!='plain':
-        for label in('again','third') if os.environ.get('ONLY','').startswith(('third','wait-')) else ('again',):result[label]=trial(files,False,label,False)['ended']
+        for label in('again','third') if os.environ.get('ONLY','').startswith(('third','wait-')) else () if os.environ.get('ONLY')=='order' else ('again',):result[label]=trial(files,False,label,False)['ended']
     if os.environ.get('ONLY')=='plain':result['plain_world']=trial(files,False,'plain',True)['ended']; raise SystemExit
     if name in plan.get('both',[]) and version in MEASURED and world and world[0].result():trial(files,False,'ordinary',True,lambda iid:frames(iid,'ordinary'))
     r=trial(files,True,'linked',os.environ.get('ONLY') not in('third','order','wait-common','wait-client')); lacks(); result.update(linked=r['ended'],was_linked=r['linked'],stage=r.get('stage','title')); found=[]
