@@ -1,9 +1,14 @@
 {
  "parallel": 2,
- "only": "order",
+ "only": "third",
  "from": "51863862116",
  "sets": [
-  "forge-1.20.1-0",
-  "neoforge-1.21.1-0"
+  "forge-1.18.2-2",
+  "forge-1.19.2-2",
+  "neoforge-1.21.1-c2",
+  "fabric-1.21.1-b2",
+  "forge-1.20.1-2",
+  "fabric-26.4.1-2",
+  "fabric-1.16.5-1"
  ]
 }
