@@ -30,8 +30,8 @@ const BLOCK: usize = 256 << 10;
 pub fn builder() -> reqwest::ClientBuilder {
     Client::builder()
         .user_agent(USER_AGENT)
-        .connect_timeout(Duration::from_secs(20))
-        .read_timeout(Duration::from_secs(60))
+        .connect_timeout(Duration::from_secs(10))
+        .read_timeout(Duration::from_secs(30))
         .pool_max_idle_per_host(DOWNLOADS as usize)
         .pool_idle_timeout(Duration::from_secs(120))
         .tcp_keepalive(Duration::from_secs(60))
