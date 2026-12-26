@@ -592,6 +592,9 @@ async fn an_instance_comes_along_complete_and_its_mods_are_recognised() {
     {
         std::os::unix::fs::symlink("/etc/hosts", game.join("config/link.txt")).unwrap();
         std::os::unix::fs::symlink(home.path("elsewhere"), game.join("resourcepacks")).unwrap();
+        // The Modrinth App keeps one server list for all instances.
+        std::fs::rename(game.join("servers.dat"), home.path("all servers.dat")).unwrap();
+        std::os::unix::fs::symlink(home.path("all servers.dat"), game.join("servers.dat")).unwrap();
     }
     // Prism can copy an instance with hard links, so two instances share these files.
     std::fs::hard_link(game.join("mods/known.jar"), home.path("shared mod")).unwrap();

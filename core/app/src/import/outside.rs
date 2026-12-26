@@ -103,6 +103,15 @@ impl Outside {
         self.directory.open_source(&leaf(name)?)
     }
 
+    /// The file that a link in this folder stands for.
+    pub(super) fn linked(&self, name: &str) -> io::Result<SourceFile> {
+        let file = self.path.join(name).canonicalize()?;
+        let name = file.file_name().and_then(|name| name.to_str());
+        let place = file.parent().zip(name);
+        let (folder, name) = place.ok_or(io::ErrorKind::InvalidInput)?;
+        Self::reopen(&self.root, folder)?.file(name)
+    }
+
     pub(super) fn read(&self, name: &str, limit: u64) -> io::Result<Vec<u8>> {
         self.file(name)?.read_bounded(limit)
     }
