@@ -311,7 +311,7 @@ def frames(iid,label):
 def stay(off,new):
     """Ten minutes in the world with the same starts: ordinary, prepared, and prepared with more room for the data about classes."""
     observer=observer_for(off=off,new=new); order=['new','new:meta','off']; ended=[]
-    for n in range(int(os.environ.get('ROUNDS','2'))):
+    for n in range(int(os.environ.get('ROUNDS','1'))):
         for kind in order[n%3:]+order[:n%3]:
             if left()<840:break
             tag=f'{kind.replace(":","-")}.{n}'; extra=['-Xlog:gc+metaspace=trace:file=OUT.meta:uptime:filecount=0']+(['-XX:MetaspaceSize=512M'] if ':meta' in kind else [])
