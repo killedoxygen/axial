@@ -76,9 +76,15 @@ def text_of(log):
     try:return log.read_text(encoding='utf8',errors='replace')[-900000:]
     except OSError:return ''
 hide=re.compile(r'JVM Flags|token|command|java\.class\.path|session|--username|password',re.I)
+told_why={}
 def settle(iid,mark,limit=1300):
     began=monotonic(); no=None; told=False; work=root/'compiled/workspace/game'
     while monotonic()-began<limit:
+        # Why a loader could not be prepared. The file goes away with the rest of the preparation.
+        try:
+            said=(root/'compiled/workspace/record.log').read_text(encoding='utf8',errors='replace')
+            if said.strip() and said!=told_why.get('text'):told_why['text']=said; (out/f'refused-{len(list(out.glob("refused-*")))}.txt').write_text('\n'.join(l for l in said.splitlines() if not hide.search(l)),encoding='utf8')
+        except OSError:pass
         # What a tool leaves when Java itself breaks, and what it does when it takes unusually long.
         for f in work.glob('hs_err*.log') if work.is_dir() else ():
             try:said=f.read_text(encoding='utf8',errors='replace')
@@ -153,6 +159,7 @@ def play(iid,label,seconds=0):
         blocks=re.split(r'\n(?=")',(out/f'{label}.stacks.txt').read_text(encoding='utf8')); said='\n'.join(b for b in blocks if re.match(r'"(Render thread|main|Server thread)"',b) or 'waiting to lock' in b or 'deadlock' in b)[:60000]
     if ended!='came up':(out/f'{label}.log').write_text('\n'.join(l[:500] for l in text.splitlines()[-6000:] if not hide.search(l)),encoding='utf8')
     rows=[l.strip()[:260] for l in said.splitlines() if (l.startswith('\tat ') if ended=='hung' else re.search('Exception|Error|Caused by|Description|Mixin apply|requires|incompatible|Requested by',l)) and not hide.search(l)]
+    if ended=='came up' and 'Preparing crash report' in text:emit('false_crash',label=label)
     emit('play',label=label,ended=ended,linked=how.get('result')!='original',selection=[how.get('result'),how.get('fallback_reason')],seen=seen,exit=s.get('exit_code'),again=again,**({} if ended=='came up' else dict(rows=rows[:12])))
     return dict(ended=ended,linked=how.get('result')!='original',text=said,rows=rows,up=seen.get('last',0))
 
