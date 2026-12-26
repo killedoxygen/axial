@@ -47,16 +47,36 @@ final class Models {
 
     private static List<String> owners(Pass.Site site) { return site.symbols().stream().map(Symbol::owner).toList(); }
 
-    /** The models that bake whatever their selectors choose. */
-    private static Set<String> multiple(Program p) {
-        var owners = new LinkedHashSet<String>();
-        for (var selector : selectors(p)) {
-            var compile = selector.points().get(0).method();
-            for (var use : p.facts().calls(selector.owner(), compile.name, compile.desc)) for (var node : use.method().instructions)
-                if (node instanceof MethodInsnNode bake && bake.getOpcode() == INVOKEVIRTUAL && bake.desc.matches("\\(L[^;]+;Ljava/util/function/Function;L[^;]+;(L[^;]+;)?\\)L[^;]+;")
-                        && p.flow(use).definition(bake, 0) instanceof MethodInsnNode part && part.owner.equals(selector.owner()) && part.desc.equals("()L" + bake.owner + ";")) owners.add(use.owner());
+    /**
+     * A mod can replace the code of a model. Its version serves as well when it still gives the same answer each time,
+     * and the edit then only names the class.
+     */
+    private static List<Symbol> steady(Program p, List<Symbol> own) {
+        return own.stream().map(symbol -> !p.same(symbol.owner(), symbol.name() + symbol.descriptor()) && reads(p, symbol, own, new HashSet<>())
+            ? new Symbol(symbol.owner(), "", "") : symbol).toList();
+    }
+
+    /** Whether a method only reads and asks. All it writes to is what it made itself. */
+    static boolean reads(Program p, Symbol method, List<Symbol> own, Set<Symbol> known) {
+        if (!known.add(method)) return true;
+        if (!p.declares(method.owner(), method.name(), method.descriptor())) return false;
+        var body = p.method(method);
+        if ((body.access & ACC_NATIVE) != 0) return false;
+        var flow = p.flow(method.owner(), body);
+        for (var node : body.instructions) {
+            int code = node.getOpcode();
+            if (node instanceof InvokeDynamicInsnNode || node instanceof FieldInsnNode && code != GETFIELD || code >= IASTORE && code <= SASTORE || code == MONITORENTER) return false;
+            if (!(node instanceof MethodInsnNode call)) continue;
+            var asked = new Symbol(call.owner, call.name, call.desc);
+            // Another model, or the function that finds one.
+            if (own.stream().anyMatch(model -> model.name().equals(call.name) && model.descriptor().equals(call.desc) && (model.owner().equals(call.owner) || p.type(model.owner()).interfaces().contains(call.owner)))
+                || call.owner.equals("java/util/function/Function") && call.name.equals("apply") && flow.source(call, 0).isEmpty()) continue;
+            if (p.game(call.owner) ? p.type(call.owner).isInterface() || !p.facts().subclasses(call.owner).isEmpty() || !reads(p, asked, own, known) : !call.owner.matches("java/util/\\w+|(it/unimi/dsi/fastutil|com/google/common/collect)/.*")) return false;
+            if (p.game(call.owner) || call.name.matches("<init>|size|isEmpty|contains|get|iterator") || code == INVOKESTATIC && call.name.matches("of|copyOf|singleton|singletonList|empty.*|new.*")) continue;
+            var made = flow.definition(call, 0);
+            if (!(made != null && made.getOpcode() == NEW && call.name.matches("add|addAll") || made instanceof MethodInsnNode walk && walk.name.equals("iterator") && call.name.matches("hasNext|next"))) return false;
         }
-        return owners;
+        return true;
     }
 
     /** The bakery loads what a model names, once more for each state that shares the model. Symbols: how each model names it. */
@@ -72,12 +92,15 @@ final class Models {
     private static Pass asked(String id, String helper, String desc, boolean nested) {
         return Edges.movable(id, nested ? EACH : ONE, p -> {
             var sites = new ArrayList<Pass.Site>();
-            for (String owner : multiple(p)) for (String root : p.code(owner).interfaces) if (p.game(root)) for (var method : p.code(root).methods) {
-                if (!method.desc.equals(desc)) continue;
-                var own = declared(p, root, method.name, desc);
-                var calls = Stream.concat(Stream.of(root), nested ? own.stream().map(Symbol::owner) : Stream.of()).flatMap(type -> p.facts().calls(type, method.name, desc).stream())
+            var questions = new LinkedHashSet<Symbol>();
+            for (String bakery : p.facts().literal("Unable to bake model: ")) for (var method : p.code(bakery).methods) for (var node : method.instructions)
+                if (node instanceof MethodInsnNode call && call.getOpcode() == INVOKEINTERFACE && call.desc.equals(desc) && p.game(call.owner)
+                        && p.code(call.owner).methods.stream().anyMatch(bake -> bake.desc.contains("Ljava/util/function/Function;"))) questions.add(Symbol.of(call));
+            for (var question : questions) {
+                var own = declared(p, question.owner(), question.name(), desc);
+                var calls = Stream.concat(Stream.of(question.owner()), nested ? own.stream().map(Symbol::owner) : Stream.of()).flatMap(type -> p.facts().calls(type, question.name(), desc).stream())
                     .filter(call -> nested == own.stream().anyMatch(symbol -> symbol.owner().equals(call.owner()))).toList();
-                for (var site : Edges.grouped(calls)) sites.add(new Pass.Site(site.owner(), site.points(), own));
+                for (var site : Edges.grouped(calls)) sites.add(new Pass.Site(site.owner(), site.points(), steady(p, own)));
             }
             return sites;
         }, (site, e) -> site.points().forEach(point -> {
@@ -269,7 +292,7 @@ final class Models {
             var owners = resolve == null ? List.<String>of() : p.facts().implementors(root).stream()
                 .filter(type -> p.declares(type, resolve.name, resolve.desc)).toList();
             if (!owners.isEmpty()) sites.add(new Pass.Site(walk.owner(), List.of(walk),
-                owners.stream().map(type -> new Symbol(type, resolve.name, resolve.desc)).toList()));
+                steady(p, owners.stream().map(type -> new Symbol(type, resolve.name, resolve.desc)).toList())));
         }
         return sites;
     }, (site, e) -> {
