@@ -235,7 +235,8 @@ final class Plugins {
         return answers.length > 0 && locked(environment, processor, () -> {
             List<?> selected = select(environment, processor);
             if (selected == null) return false;
-            boolean same = same(selected, processor, answers);
+            // A plugin can be what replaces its mod.
+            boolean same = same(selected, processor, answers) && Brought.same();
             if (!same) read(environment, processor);
             return same;
         });

@@ -9,8 +9,8 @@ import java.util.zip.*;
 
 /**
  * Archives that a mod puts into the folder of the game while it starts. Axial looks at that folder before, so such a mod
- * can have another version of itself by the time the game loads. Its classes serve once that proves wrong, and nobody
- * remembers anything else about it.
+ * can have another version of itself by the time the game loads. The table therefore has nothing of these archives, and it
+ * serves the classes that their mixins change only while they are the same.
  */
 final class Brought {
     private static final String QUESTION = "brought";
@@ -38,7 +38,14 @@ final class Brought {
         if (own != null) known.put(own, archive);
     }
 
-    /** Leaves these archives out of what a linking run found out, and keeps how to tell them from others. */
+    /** Every class in them. */
+    static synchronized Set<String> classes() throws IOException {
+        Set<String> all = new HashSet<>();
+        for (Path archive : known.values()) Link.archive(archive.toFile(), all);
+        return all;
+    }
+
+    /** Leaves out what a linking run found out about these archives, and keeps how to tell them from others. */
     static synchronized void settle(Map<String, byte[]> facts) throws IOException {
         StringBuilder all = new StringBuilder();
         for (Map.Entry<String, Path> archive : known.entrySet()) {
@@ -52,13 +59,14 @@ final class Brought {
         if (all.length() > 0) facts.put(QUESTION, all.toString().getBytes(StandardCharsets.UTF_8));
     }
 
-    /** Whether each of them is still the one that was linked. */
+    /** Whether none of them is another one now. Some mods add themselves later, and then their mixins count as late ones. */
     static boolean same() {
         ByteBuffer all = Found.about(QUESTION);
         if (all != null) for (String line : StandardCharsets.UTF_8.decode(all).toString().split("\n")) try {
             int end = line.indexOf(' ');
-            if (!mark(game.resolve(line.substring(end + 1))).equals(line.substring(0, end))) return false;
-        } catch (IOException gone) {
+            Path archive = game.resolve(line.substring(end + 1));
+            if (Files.exists(archive) && !mark(archive).equals(line.substring(0, end))) return false;
+        } catch (IOException unknown) {
             return false;
         }
         return true;

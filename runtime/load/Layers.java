@@ -105,7 +105,7 @@ public final class Layers {
                 var module = own instanceof ModuleReference reference ? reference : Layers.<ModuleReference>field(own.getClass(), own, "moduleReference");
                 var signatures = signatures(module);
                 try (var reader = module.open()) {
-                    for (var entry : entries(module, reader, loader == game)) if (Link.code(entry)) link.add(Link.type(entry), name -> {
+                    for (var entry : entries(module, reader)) if (Link.code(entry)) link.add(Link.type(entry), name -> {
                         var bytes = own == module ? read.invoke(loader, reader, module, name) : read.invoke(null, own, name);
                         link.original = (byte[]) bytes;
                         return (byte[]) transform.invoke(loader, bytes, name, null);
@@ -133,7 +133,7 @@ public final class Layers {
     }
 
     /** Nothing for a module without an archive of its own, such as one of the platform. */
-    private static List<String> entries(ModuleReference module, ModuleReader reader, boolean decided) throws Exception {
+    private static List<String> entries(ModuleReference module, ModuleReader reader) throws Exception {
         Object jar = jar(module);
         if (jar == null) {
             if (!module.getClass().getName().equals("net.neoforged.fml.classloading.JarContentsModuleReference")) return List.of();
@@ -156,8 +156,6 @@ public final class Layers {
             default -> (Path) method(files.getClass(), "getTarget").invoke(files);
         };
         Link.requireBound(source);
-        // The table gives a plain class before anyone can tell whether a mod replaced itself.
-        if (!decided && Brought.is(source)) return List.of();
         try (var files = Files.walk(root)) {
             return files.map(file -> root.relativize(file).toString()).toList();
         }

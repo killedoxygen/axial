@@ -64,7 +64,8 @@ public final class Table {
 
     /** The final definition of a class, or null for the loader's own path. */
     public static byte[] get(String name) {
-        return (state == SERVING ? !Configs.late(name) : state != CLOSED && (opening.contains(source(name)) || open(name))) ? find(name, false) : null;
+        // One that came before the decision needs its helpers whatever that is.
+        return (state == SERVING ? !Configs.late(name) : opening.contains(source(name)) || state != CLOSED && open(name)) ? find(name, false) : null;
     }
 
     /** A class that no transformer sees. It needs no decision. */
@@ -93,10 +94,7 @@ public final class Table {
         try {
             if (!mine) Decisions.await();
             else if (linking()) Decisions.listen();
-            else if (!Brought.same()) {
-                System.err.println("Axial: a mod replaced itself since this launch was linked");
-                state = CLOSED;
-            } else if (!Configs.others()) {
+            else if (!Configs.others()) {
                 ByteBuffer known = Found.about(Learned.OPENING);
                 if (known != null) opening = new HashSet<>(Arrays.asList(StandardCharsets.UTF_8.decode(known).toString().split("\n")));
                 Decisions.repeat(part(1));
@@ -130,13 +128,13 @@ public final class Table {
             byte[] seen = Decisions.choices();
             // This class started no transformer. The next one takes the same path.
             if (seen == null) state = WAITING;
-            else if (!linking() && (Arrays.equals(seen, part(0)) || Configs.leave(seen, part(0)))) serve();
+            else if (!linking() && Brought.same() && (Arrays.equals(seen, part(0)) || Configs.leave(seen, part(0)))) serve();
             else {
                 if (linking()) {
                     answers = Decisions.plugins.answers();
                     decisions = seen;
                     opened = bytes;
-                } else System.err.println("Axial: the transformers changed since this launch was linked");
+                } else System.err.println("Axial: the mods or their transformers changed since this launch was linked");
                 state = CLOSED;
             }
         } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {

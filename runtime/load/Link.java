@@ -300,6 +300,7 @@ public final class Link {
         // Quilt starts Mixin with a class of its own, which it hides afterwards.
         if (Table.opened != null && names.add(Table.first)) record(Table.first, Table.opened, 0);
         incomplete(game);
+        dropped.addAll(Brought.classes());
         out.writeShort(0);
         out.writeInt(dropped.size());
         for (String name : dropped) out.writeUTF(name);
