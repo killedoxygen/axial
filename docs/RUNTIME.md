@@ -885,6 +885,7 @@ Turning with a real mouse on 1.0–1.5.2 is untested, because those versions rea
 - A linked instance takes 350–600 MB, most of it the class image. The 268-mod pack takes 1.1 GB. All tables and images together may use 8 GB, and the launches played last keep theirs. Linking needs 3 GB of free space.
 - Preparation takes 15–40 s of background work, and 40 s for the large pack. Linking that pack again after a change took 16 s. Preparation stops when a game starts or an install needs the disk, and the application quits within 0.3 s meanwhile.
 - The first Play after a new image reads it from disk, which takes 200–250 ms longer.
+- With an image, Java holds so little class data outside it that a game first reaches the usual limit in the world. The collection there made the longest frame of Forge 1.16.5 on new land 252 ms instead of 151 ms. A start with an image therefore gets a limit of 256 MB, which takes no memory, and the frame takes 148 ms.
 - Prepared files leave once no instance uses them: after its deletion, after a change of its mods, or with a new compiler. The owner of the work ahead of Play removes them between two preparations. Files that a launch or running game names stay for a later pass, and Play never waits for this. On a used test profile, 247 of 251 files left, about 170 MB.
 
 #### Open points for M9
