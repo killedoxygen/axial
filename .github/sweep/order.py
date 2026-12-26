@@ -16,7 +16,7 @@ WATCH=r"""
   try{for(int n=0;!ended&&System.nanoTime()-from<600_000_000_000L;n++){long at=java.lang.management.ManagementFactory.getRuntimeMXBean().getUptime();int c=g.enumerate(some,true);boolean now=false;
    for(int i=0;i<c;i++)if(some[i].getName().equals("Wait for mods"))for(StackTraceElement e:some[i].getStackTrace())if(e.getClassName().equals("java.util.concurrent.CompletableFuture"))now=true;
    if(now!=waits){waits=now;say(now?"models-wait":"models-go-on");}
-   if(n%5==0)for(int i=0;i<c;i++){String name=some[i].getName();boolean game=name.equals("Render thread")||name.equals("main");if(!game&&!name.startsWith("modloading-worker")&&!name.startsWith("ForkJoinPool-"))continue;
+   if(n%5==0)for(int i=0;i<c;i++){String name=some[i].getName();boolean game=name.equals("Render thread")||name.equals("main");if(!game&&!name.startsWith("modloading-worker")&&!name.startsWith("ForkJoinPool-"))continue;name+=" #"+some[i].getId();
     String key=whose(some[i].getStackTrace(),game);if(!key.equals(last.getOrDefault(name,""))){last.put(name,key);all.append(at).append('\t').append(name).append('\t').append(key).append('\n');}}
    Thread.sleep(8);}}catch(InterruptedException e){}
   try(java.io.FileWriter w=new java.io.FileWriter("ordercheck-setup.txt")){w.write(all.toString());}catch(java.io.IOException e){}},"Order check");t.setDaemon(true);t.start();}
