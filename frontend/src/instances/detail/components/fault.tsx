@@ -283,6 +283,8 @@ function FaultActions({
           {state.mods.length > 0 && <Disable inst={inst} mods={state.mods} />}
         </>
       );
+    case 'outside':
+      return search('Find the mod');
     case 'unclear':
     case 'stopped':
       return search('Find the mod') ?? <>{undo()}</>;
