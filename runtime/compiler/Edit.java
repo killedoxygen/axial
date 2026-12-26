@@ -15,7 +15,7 @@ final class Edit {
     private final Map<MethodNode, AbstractInsnNode[]> copies = new IdentityHashMap<>();
     private final Map<MethodNode, Set<AbstractInsnNode>> changed = new IdentityHashMap<>(), movable = new IdentityHashMap<>();
     private final Set<MethodNode> entered = Collections.newSetFromMap(new IdentityHashMap<>());
-    private final Program program;
+    final Program program;
     private final ClassNode pristine;
 
     Edit(Program program, ClassNode pristine, byte[] bytes) {
