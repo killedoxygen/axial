@@ -74,4 +74,8 @@ final class Families {
         edge(Models.PARENTS),
         edge(Palettes.PACK)
     );
+
+    /** The same with a loader, where mods can rely on the order in which the game loads. */
+    static final List<Family> LOADED = ALL.stream().filter(family -> !family.id().equals("reload_barrier"))
+        .map(family -> family.id().equals("model_priority") ? new Family(family.id(), family.requires(), List.of(Reload.MODS, Models.STEPS)) : family).toList();
 }

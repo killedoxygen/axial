@@ -5,6 +5,7 @@ use super::{
     arguments::{archives, class_path, module_paths, own_classes, replace},
     records::{Classes, Image, Record, Store},
     refused, settings,
+    translated::{self, Translated, Untranslated, waits_for_start},
 };
 use crate::{
     files::ScopedDirectory,
@@ -55,7 +56,7 @@ const PLAIN_ORIGINS: [&str; 2] = [
     "-Djava.system.class.loader=axial.Origins",
 ];
 /// Loaders remap the game and foreign mods into these folders on a first launch.
-pub(in crate::launch) const LOADER_CACHES: [&str; 3] = [".fabric", ".cache", "mods/.connector"];
+pub(in crate::launch) const LOADER_CACHES: [&str; 3] = [".fabric", ".cache", translated::FOLDER];
 /// Room for one large pack and for everything else on the disk.
 const HEADROOM: u64 = 3 << 30;
 
@@ -295,6 +296,7 @@ impl Preparation {
                     io::ErrorKind::StorageFull | io::ErrorKind::Interrupted
                 )
                 && !has_other_java(error)
+                && !waits_for_start(error)
             {
                 store.put(&launch.inputs, failures + 1, None)?;
             }
@@ -461,11 +463,13 @@ impl Preparation {
         let opens_window = ["securejarhandler", "securemodules", "fancymodloader"]
             .iter()
             .any(|loader| launch.loaders[0].contains(loader));
-        let (copy, digests) = blocking(move || {
+        let (copy, there, copied, digests) = blocking(move || {
+            let there = Translated::of(&source.0.game)?;
             let copy = settings::Copy::of(&source.0.game, target, opens_window)?;
+            let copied = Translated::of(&settings::copied(&source.0.game)?)?;
             let digest = |jar| io::Result::Ok(hex::encode(Sha256::digest(fs::read(jar)?)));
             let digests: io::Result<Vec<_>> = source.1.loaders.iter().map(digest).collect();
-            Ok((copy, digests?))
+            Ok((copy, there, copied, digests?))
         })
         .await?;
 
@@ -546,11 +550,15 @@ impl Preparation {
         }
         let source = this.clone();
         let lookups = folder.join("record.lookups");
-        let settings = blocking(move || {
+        let (settings, there, made) = blocking(move || {
             if source.0.mods.as_ref().is_some_and(|mods| !mods.valid()) {
                 return Err(io::ErrorKind::Interrupted.into());
             }
-            copy.settle(&source.0.game, &lookups)
+            let made = Translated::of(&settings::copied(&source.0.game)?)?;
+            if !there.is_empty() && made != copied {
+                return Err(io::Error::other(Untranslated));
+            }
+            Ok((copy.settle(&source.0.game, &lookups)?, there, made))
         })
         .await?;
 
@@ -570,10 +578,11 @@ impl Preparation {
         blocking(move || {
             let (sha, file) = workspace.publish("table", "tab")?;
             fs::remove_file(folder.join("record"))?;
-            source.0.keep_loader_cache(&workspace)?;
+            let translated = source.0.keep_loader_caches(&workspace, there, &made)?;
             let mods = source.0.mods.as_ref();
             Ok(Classes {
                 mods: mods.map_or_else(Default::default, |mods| mods.files().clone()),
+                translated,
                 loaders,
                 table: Output::of(sha, &file)?,
                 settings,
@@ -582,8 +591,14 @@ impl Preparation {
         .await
     }
 
-    /// The loader did this work already.
-    fn keep_loader_cache(&self, workspace: &ManagedWorkspace) -> io::Result<()> {
+    /// The loader did this work already. Returns the translated mods that Play will find.
+    fn keep_loader_caches(
+        &self,
+        workspace: &ManagedWorkspace,
+        there: Translated,
+        made: &Translated,
+    ) -> io::Result<Translated> {
+        let mut kept = there;
         let game = self.game.read_projection()?;
         let game = game
             .strip_prefix(&self.command.library_dir)
@@ -591,12 +606,19 @@ impl Preparation {
         let relative = |path: &Path| PortableRelativePath::from_path(path).map_err(|_| refused());
         for cache in LOADER_CACHES {
             // An instance that has one keeps it.
-            let _ = workspace.release(
+            let moved = workspace.release(
                 &relative(&Path::new("game").join(cache))?,
                 &relative(&game.join(cache))?,
             );
+            if cache == translated::FOLDER && moved.is_ok() {
+                kept = Translated::of(&self.game)?;
+            }
         }
-        Ok(())
+        // No other translation fits these classes.
+        if kept.is_empty() != made.is_empty() || Translated::of(&self.game)? != kept {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        Ok(kept)
     }
 
     async fn dump(

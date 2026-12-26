@@ -1,6 +1,6 @@
 //! The launches that are linked, and the files that belong to them.
 
-use super::{Launch, prepare::Dump, refused, settings::Settings};
+use super::{Launch, prepare::Dump, refused, settings::Settings, translated::Translated};
 use crate::{
     files::ScopedDirectory,
     launch::{
@@ -46,6 +46,7 @@ pub(super) enum Image {
 pub(super) struct Classes {
     /// The mods that were there.
     pub(super) mods: BTreeMap<String, String>,
+    pub(super) translated: Translated,
     pub(super) loaders: Vec<Output>,
     pub(super) table: Output,
     pub(super) settings: Settings,
@@ -86,10 +87,12 @@ impl Record {
         (dump.inputs == *inputs).then_some(outputs)
     }
 
-    /// Whether the settings still are what its classes were made with.
+    /// Whether the settings and the translated mods still are what its classes were made with.
     pub(super) fn holds(&self, game: &ScopedDirectory) -> bool {
-        let classes = self.classes.as_ref();
-        classes.is_none_or(|classes| classes.settings.hold(game))
+        self.classes.as_ref().is_none_or(|classes| {
+            classes.settings.hold(game)
+                && Translated::of(game).is_ok_and(|now| now == classes.translated)
+        })
     }
 
     pub(super) fn open(&self, op: &ManagedLibraryOperation) -> io::Result<Vec<ManagedLibraryFile>> {

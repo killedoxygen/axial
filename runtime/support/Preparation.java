@@ -12,6 +12,7 @@ public final class Preparation {
     private final Map<String, List<String>> listings = new TreeMap<>();
     final Models.Shared models = new Models.Shared();
     final Order order = new Order();
+    final Setup setup = new Setup();
     private Shaders shaders;
     private int names, hits;
 
