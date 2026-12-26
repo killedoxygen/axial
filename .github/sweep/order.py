@@ -8,6 +8,24 @@ KINDS={
  'neoforge':dict(p='net.neoforged',bus='net.neoforged.bus.api',client='net.neoforged.neoforge.client.event',java='21',toml='neoforge.mods.toml',
   start='public OrderCheck(IEventBus bus){',add='bus.addListener(%s.class,e->say("%s"));',
   api='public interface IEventBus{<T extends Event>void addListener(Class<T> t,java.util.function.Consumer<T> f);}')}
+# When the models begin to wait for the mods and when they go on, and whose code runs in the setup, every 40 ms.
+WATCH=r"""
+ static volatile boolean ended;
+ static void watch(){Thread t=new Thread(()->{StringBuilder all=new StringBuilder();boolean waits=false;java.util.Map<String,String> last=new java.util.HashMap<>();ThreadGroup g=Thread.currentThread().getThreadGroup();while(g.getParent()!=null)g=g.getParent();
+  long from=System.nanoTime();Thread[] some=new Thread[600];
+  try{for(int n=0;!ended&&System.nanoTime()-from<600_000_000_000L;n++){long at=java.lang.management.ManagementFactory.getRuntimeMXBean().getUptime();int c=g.enumerate(some,true);boolean now=false;
+   for(int i=0;i<c;i++)if(some[i].getName().equals("Wait for mods"))for(StackTraceElement e:some[i].getStackTrace())if(e.getClassName().equals("java.util.concurrent.CompletableFuture"))now=true;
+   if(now!=waits){waits=now;say(now?"models-wait":"models-go-on");}
+   if(n%5==0)for(int i=0;i<c;i++){String name=some[i].getName();boolean game=name.equals("Render thread")||name.equals("main");if(!game&&!name.startsWith("modloading-worker")&&!name.startsWith("ForkJoinPool-"))continue;
+    String key=whose(some[i].getStackTrace(),game);if(!key.equals(last.getOrDefault(name,""))){last.put(name,key);all.append(at).append('\t').append(name).append('\t').append(key).append('\n');}}
+   Thread.sleep(8);}}catch(InterruptedException e){}
+  try(java.io.FileWriter w=new java.io.FileWriter("ordercheck-setup.txt")){w.write(all.toString());}catch(java.io.IOException e){}},"Order check");t.setDaemon(true);t.start();}
+ static String whose(StackTraceElement[] s,boolean game){boolean loader=false;
+  for(int i=s.length-1;i>=0;i--){String c=s[i].getClassName();if(c.endsWith("DeferredWorkQueue")||!game&&(c.startsWith("net.minecraftforge.fml.")||c.startsWith("net.neoforged.fml."))){loader=true;continue;}
+   if(!loader||c.matches("(java|jdk|sun|kotlin|net\\.minecraftforge|net\\.neoforged|net\\.minecraft|com\\.mojang|com\\.google|it\\.unimi|org\\.spongepowered|thedarkcolour)\\..*"))continue;
+   String[] p=c.split("\\.");return String.join(".",java.util.Arrays.copyOf(p,Math.min(p.length,4)));}
+  return loader?"loader":"";}
+"""
 def jar(loader,lab):
     k=KINDS[loader]; src=lab/'order-src'; out=lab/'order-out'; out.mkdir(parents=True); own=[]
     def put(name,text):
@@ -19,7 +37,7 @@ def jar(loader,lab):
     for name,_ in marks:put(name,f'public class {name.rsplit(".",1)[1]} extends {b}.Event{{}}')
     # When the finished models are handed to the mods.
     put(k['client']+'.ModelEvent',f'public class ModelEvent extends {b}.Event{{public static class ModifyBakingResult extends {b}.Event{{}}}}'); marks.append((k['client']+'.ModelEvent.ModifyBakingResult','ModifyBakingResult'))
-    main=put('ordercheck.OrderCheck',f'import {b}.*;\n@{k["p"]}.fml.common.Mod("ordercheck") public class OrderCheck{{ {k["start"]}'+'say("start");'+''.join(k['add']%(n,s) for n,s in marks)+'} static synchronized void say(String what){String s="ORDERCHECK "+what+" "+java.lang.management.ManagementFactory.getRuntimeMXBean().getUptime()+" "+Thread.currentThread().getName();System.out.println(s);try(java.io.FileWriter w=new java.io.FileWriter("ordercheck.txt",true)){w.write(s+"\\n");}catch(java.io.IOException e){}} }')
+    main=put('ordercheck.OrderCheck',f'import {b}.*;\n@{k["p"]}.fml.common.Mod("ordercheck") public class OrderCheck{{ {k["start"]}'+'say("start");watch();'+''.join(k['add']%(n,s) for n,s in marks)+'} '+WATCH+' static synchronized void say(String what){if(what.equals("FMLLoadCompleteEvent"))ended=true;String s="ORDERCHECK "+what+" "+java.lang.management.ManagementFactory.getRuntimeMXBean().getUptime()+" "+Thread.currentThread().getName();System.out.println(s);try(java.io.FileWriter w=new java.io.FileWriter("ordercheck.txt",true)){w.write(s+"\\n");}catch(java.io.IOException e){}} }')
     bin_=Path(os.environ['JAVA_HOME_21_X64'])/'bin'/('javac.exe' if os.name=='nt' else 'javac')
     sp.run([bin_,'-nowarn','--release',k['java'],'-d',out,*src.rglob('*.java')],check=True)
     to=lab/'ordercheck.jar'

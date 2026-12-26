@@ -29,6 +29,9 @@ def fetch(m):
 
 # Which file a name in a report belongs to.
 packages={}; configs={}; ids={}; mixes={}; plan=json.loads((here/'plan.json').read_text())
+if name in plan.get('half',[]):
+    # Two processors for the launcher and all that it starts stand for a slow computer.
+    study.k.GetCurrentProcess.restype=study.w.HANDLE; study.k.SetProcessAffinityMask(study.w.HANDLE(study.k.GetCurrentProcess()),study.c.c_size_t(5))
 def index(file,data,deep=0):
     z=zipfile.ZipFile(io.BytesIO(data))
     if not deep:mixes[file]=sum('mixin' in n.lower() for n in z.namelist())
@@ -227,6 +230,8 @@ def play(iid,label,seconds=0):
     if (game/'longwait.txt').is_file():emit('wait',label=label,marks=(game/'longwait.txt').read_text().split('\n')); (game/'longwait.txt').unlink()
     if os.environ.get('ONLY')=='order':
         emit('order',label=label,marks=marks,mods=[f.name for f in (game/'mods').iterdir()],own=(game/'ordercheck.txt').read_text().split('\n') if (game/'ordercheck.txt').is_file() else None)
+        (game/'ordercheck.txt').unlink(missing_ok=True); f=game/'ordercheck-setup.txt'
+        if f.is_file():shutil.copyfile(f,out/f'{label}.setup.txt'); f.unlink()
     if (s.get('exit_code') or 0)<-1 or 'A fatal error has been detected by the Java' in text:emit('java_crash',label=label,exit=s.get('exit_code'),dumps=[f.name for f in (out/'dumps').glob('*')])
     if ended=='came up' and 'Preparing crash report' in text:emit('false_crash',label=label)
     early(label,text)
