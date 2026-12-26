@@ -1,7 +1,7 @@
 """One set of widely used mods: does it come up without the optimization, does its first start with it come up too, and can a new world be played? When only the optimized start fails, the mod is looked for."""
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
-import hashlib, io, json, os, re, shutil, subprocess as sp, sys, time, urllib.request, uuid, zipfile
+import gzip, hashlib, io, json, os, re, shutil, subprocess as sp, sys, time, urllib.request, uuid, zipfile
 from time import sleep, monotonic
 here=Path(__file__).resolve().parent; sys.path.insert(0,str(here.parent/'cross'))
 import host, launcher, study
@@ -166,12 +166,11 @@ def play(iid,label,seconds=0):
     if ended=='hung':
         # The threads that matter, as if it were a report.
         blocks=re.split(r'\n(?=")',(out/f'{label}.stacks.txt').read_text(encoding='utf8')); said='\n'.join(b for b in blocks if re.match(r'"(Render thread|main|Server thread)"',b) or 'waiting to lock' in b or 'deadlock' in b)[:60000]
-    if ended!='came up':(out/f'{label}.log').write_text('\n'.join(l[:500] for l in text.splitlines()[-6000:] if not hide.search(l)),encoding='utf8')
+    (out/f'{label}.log.gz').write_bytes(gzip.compress('\n'.join(l[:500] for l in text_of(log).splitlines() if not hide.search(l)).encode('utf8')))
     rows=[l.strip()[:260] for l in said.splitlines() if (l.startswith('\tat ') if ended=='hung' else re.search('Exception|Error|Caused by|Description|Mixin apply|requires|incompatible|Requested by',l)) and not hide.search(l)]
     marks=re.findall(r'ORDERCHECK (.*)',text)
     if os.environ.get('ONLY')=='order':
         emit('order',label=label,marks=marks,mods=[f.name for f in (game/'mods').iterdir()],own=(game/'ordercheck.txt').read_text().split('\n') if (game/'ordercheck.txt').is_file() else None)
-        (out/f'{label}.log').write_text('\n'.join(l[:400] for l in text_of(log).splitlines() if not hide.search(l)),encoding='utf8')
     if ended=='came up' and 'Preparing crash report' in text:emit('false_crash',label=label)
     early(label,text)
     emit('play',label=label,ended=ended,linked=how.get('result')!='original',selection=[how.get('result'),how.get('fallback_reason')],seen=seen,exit=s.get('exit_code'),again=again,**({} if ended=='came up' else dict(rows=rows[:12])))
