@@ -192,11 +192,18 @@ impl Guard {
         let Ok((mut hashes, record)) = read.await else {
             return Vec::new();
         };
-        // Axial notes what it has downloaded from there itself.
+        // Axial notes what it has downloaded from there itself. A pack can bring
+        // files that nobody has published on their own.
         let from_there = record.entries().iter();
         let from_there = from_there.filter(|entry| entry.provider() == ProviderId::Modrinth);
         let mut files: Vec<_> = from_there
-            .filter_map(|entry| hashes.remove(entry.sha512()?))
+            .flat_map(|entry| {
+                let pack = entry.pack_installation().into_iter();
+                let pack = pack.flat_map(|pack| &pack.files);
+                let pack = pack.map(|file| file.sha512.as_str());
+                entry.sha512().into_iter().chain(pack)
+            })
+            .filter_map(|hash| hashes.remove(hash))
             .collect();
         let asked: Vec<_> = hashes.keys().cloned().collect();
         if !asked.is_empty()
@@ -226,37 +233,79 @@ mod tests {
     use crate::{
         content::{
             model::{CanonicalId, ContentKind},
-            provenance::{MANIFEST_FILE, ManagedContentFileName},
+            provenance::{
+                MANIFEST_FILE, ManagedContentFileName, PackInstallation, PackInstalledFile,
+            },
         },
         faults::pack::tests::jar,
         files::ScopedDirectory,
         library::LibraryLifecycle,
     };
-    use std::fs;
+    use std::{fs, path::Path};
+
+    fn game(home: &Path) -> ScopedDirectory {
+        let library = LibraryLifecycle::open(home).unwrap();
+        let pin = library.admit().unwrap();
+        fs::create_dir(home.join("mods")).unwrap();
+        ScopedDirectory::from_admitted(pin.directory().unwrap(), pin).unwrap()
+    }
+
+    /// One that remembers nothing yet and that nobody answers, like without a network.
+    fn guard() -> Guard {
+        let storage = Arc::new(MetadataStore::in_memory().unwrap());
+        storage.migrate(&[MIGRATION]).unwrap();
+        Guard::new(storage, ContentService::at("http://127.0.0.1:9/"))
+    }
+
+    fn bad(more: &[u8]) -> Vec<u8> {
+        let hook = "https://discord.com/api/webhooks/123456789012345678/abc";
+        let class = look::tests::class(&[hook], &[], &[]);
+        jar(&[("a/Fake.class", &class), ("a/more", more)])
+    }
+
+    #[tokio::test]
+    async fn what_a_pack_from_modrinth_brings_is_known_until_it_changes() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let game = game(&home);
+        let id = InstanceId::new();
+        let mods = || ModSet::observe(&game).unwrap();
+        let file = bad(b"");
+        for (provider, is_known) in [(ProviderId::Modrinth, true), (ProviderId::Local, false)] {
+            fs::write(home.join("mods/bad.jar"), &file).unwrap();
+            let pack = CanonicalId::for_project(provider, "pack");
+            let entry = ManifestEntry::provenance(pack, provider, "pack".into(), "v1".into(), None);
+            let mut entry = entry.unwrap();
+            let files = vec![PackInstalledFile {
+                path: "mods/bad.jar".into(),
+                size: file.len() as u64,
+                sha512: hex::encode(Sha512::digest(&file)),
+            }];
+            let fingerprint = "0".repeat(64);
+            let installation = PackInstallation { fingerprint, files };
+            entry.record_pack_installation(installation).unwrap();
+            let mut manifest = ContentManifest::default();
+            manifest.try_upsert(entry).unwrap();
+            fs::write(home.join(MANIFEST_FILE), manifest.encode_managed().unwrap()).unwrap();
+            let guard = guard();
+            assert_eq!(guard.admits(&id, &mods()).await, is_known);
+            fs::write(home.join("mods/bad.jar"), bad(b"changed")).unwrap();
+            assert!(!guard.admits(&id, &mods()).await);
+        }
+    }
 
     #[tokio::test]
     async fn a_dangerous_mod_waits_for_the_player_until_it_is_off_or_known() {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path().canonicalize().unwrap();
-        let library = LibraryLifecycle::open(&home).unwrap();
-        let pin = library.admit().unwrap();
-        let game = ScopedDirectory::from_admitted(pin.directory().unwrap(), pin).unwrap();
-        // Nobody answers there, like without a network.
-        let content = ContentService::at("http://127.0.0.1:9/");
-        let guard = || {
-            let storage = Arc::new(MetadataStore::in_memory().unwrap());
-            storage.migrate(&[MIGRATION]).unwrap();
-            Guard::new(storage, content.clone())
-        };
+        let game = game(&home);
         let id = InstanceId::new();
         let mods = || ModSet::observe(&game).unwrap();
-        let hook = "https://discord.com/api/webhooks/123456789012345678/abc";
-        let bad = jar(&[("a/Fake.class", &look::tests::class(&[hook], &[], &[]))]);
+        let bad = bad(b"");
         let (on, off) = (
             home.join("mods/bad.jar"),
             home.join("mods/bad.jar.disabled"),
         );
-        fs::create_dir(home.join("mods")).unwrap();
         fs::write(&on, &bad).unwrap();
 
         let first = guard();
