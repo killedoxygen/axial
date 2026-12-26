@@ -242,7 +242,11 @@ def new_world():
         if b'Done (' in l:p.stdin.write(b'save-all flush\nstop\n'); p.stdin.flush()
     p.wait()
     for d in('region','entities','poi','DIM-1','DIM1','playerdata','stats','advancements'):shutil.rmtree(folder/'world'/d,ignore_errors=True)
-    (folder/'world/session.lock').unlink(missing_ok=True); return folder/'world' if (folder/'world/level.dat').exists() else None
+    (folder/'world/session.lock').unlink(missing_ok=True); save=folder/'world/level.dat'
+    if loader in('forge','neoforge') and save.exists():
+        # Mods with dimensions of their own make these loaders ask before the world opens. The answer is kept in the save.
+        d=gzip.decompress(save.read_bytes()); head=b'\x0a\x00\x04Data'; key=b'confirmedExperimentalSettings'; save.write_bytes(gzip.compress(d.replace(head,head+b'\x01\x00'+bytes([len(key)])+key+b'\x01',1)))
+    return folder/'world' if save.exists() else None
 
 def lacks():
     """What the first optimized start has not collected, or has collected twice."""

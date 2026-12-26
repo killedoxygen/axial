@@ -40,12 +40,106 @@
   ],
   "neoforge-1.21.11-2": [
    "InventoryProfilesNext-neoforge-1.21.11-2.2.5.jar"
+  ],
+  "fabric-1.21.11-2": [
+   "InventoryProfilesNext-fabric-1.21.11-2.2.6.jar"
+  ],
+  "fabric-1.21.8-2": [
+   "InventoryProfilesNext-fabric-1.21.6-2.2.4.jar"
+  ],
+  "fabric-1.20.1-b5": [
+   "nvidium-0.2.6-beta.jar",
+   "nyfsspiders-fabric-1.20.1-3.0.2.jar"
+  ],
+  "fabric-1.21.1-b1": [
+   "bclib-21.0.13.jar",
+   "better-nether-21.0.11.jar",
+   "worldweaver-21.0.13.jar"
+  ],
+  "fabric-1.20.1-b1": [
+   "bclib-3.0.18.jar",
+   "better-nether-9.0.13.jar"
+  ],
+  "fabric-26.4.1-b1": [
+   "bclib-26.401.4-fabric.jar",
+   "better-end-26.401.4-fabric.jar",
+   "worldweaver-26.401.4-fabric.jar"
+  ],
+  "fabric-26.4.1-b2": [
+   "bclib-26.401.4-fabric.jar",
+   "better-nether-26.401.4-fabric.jar",
+   "worldweaver-26.401.4-fabric.jar"
+  ],
+  "forge-1.16.5-1": [
+   "DistantHorizons-3.5.0-1.16.5-fabric-forge.jar"
+  ],
+  "forge-1.16.5-3": [
+   "jecharacters-1.16.5-forge-5.1.0.jar"
+  ],
+  "forge-1.16.5-b1": [
+   "azurelib-forge-1.16.5-3.0.14.jar"
+  ],
+  "forge-1.16.5-b2": [
+   "valkyrienskies-116-2.0.0-alpha6.jar"
+  ],
+  "forge-1.20.1-b3": [
+   "GeckoLibOculusCompat-Forge-1.0.1.jar"
+  ],
+  "forge-1.20.1-c2": [
+   "rubidium-mc1.20.1-0.7.1.jar"
+  ],
+  "forge-1.20.1-c4": [
+   "Create-DnDesire-1.20.1-0.1b.Release-Early-Dev.jar",
+   "fallingtrees-forge-1.0.0+1.20.1-dev-shadow.jar",
+   "pandalib-forge-1.0.0+1.20.1-dev-shadow.jar"
+  ],
+  "forge-1.12.2-m": [
+   "Botania+r1.10-364.4.jar"
+  ],
+  "forge-1.12.2-3": [
+   "Botania+r1.10-364.4.jar",
+   "Pixelmon-1.12.2-8.4.3-universal.jar"
+  ],
+  "forge-1.19.2-3": [
+   "drippyloadingscreen_forge_3.2.1_MC_1.19.2.jar",
+   "fancymenu_forge_3.11.2_MC_1.19.2.jar"
+  ],
+  "neoforge-1.21.1-b3": [
+   "embeddium-1.0.15+mc1.21.1.jar",
+   "rubidium-extra-0.5.7e+mc1.21-build.132.jar"
+  ],
+  "neoforge-1.21.1-b2": [
+   "XaeroZoomout-NeoForge-1.21-2.0.0.jar"
+  ],
+  "neoforge-1.21.8-1": [
+   "fzzy_config-0.7.7+1.21.7+neoforge-sources.jar"
+  ],
+  "neoforge-26.4.1-1": [
+   "reeses-sodium-options-neoforge-2.2.9+mc26.4.jar"
+  ],
+  "neoforge-26.4.1-b1": [
+   "nuit-interop-neoforge-1.0.2+mc26.4.1.jar",
+   "nuit-neoforge-1.0.0+mc26.4.jar"
+  ],
+  "neoforge-26.4.1-2": [
+   "betterstats-5.11.0+fn-26.4.jar",
+   "tcdcommons-5.11.0+fn-26.4.jar"
+  ],
+  "neoforge-26.4.1-b2": [
+   "ParticleEffects-2.0.1+26.4+neoforge.jar"
+  ],
+  "neoforge-1.21.11-b1": [
+   "citadel-2.7.1-1.21.1.jar"
+  ],
+  "neoforge-1.21.4-2": [
+   "embeddium-1.0.12-beta.9999+mc1.21.4.jar",
+   "puzzle-neoforge-2.3.0+1.21.4.jar"
   ]
  },
  "noworld": [
+  "fabric-1.20.1-5",
   "fabric-1.21.1-5",
   "forge-1.20.1-4",
-  "neoforge-1.21.8-2",
   "forge-1.20.1-r1"
  ]
 }
