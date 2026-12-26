@@ -128,6 +128,7 @@ public final class Link {
             Throwable cause = failure instanceof InvocationTargetException ? failure.getCause() : failure;
             if (!(cause instanceof ClassNotFoundException)) {
                 refused.add(name);
+                Table.refuse(name);
                 return;
             }
         }

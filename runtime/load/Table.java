@@ -25,6 +25,8 @@ public final class Table {
     private static final AtomicReferenceArray<Object> origins = new AtomicReferenceArray<>(data == null ? 0 : data.getInt(24));
     private static volatile int state = data == null && RECORD == null ? CLOSED : WAITING;
     static String first;
+    /** In place of the first class while linking: the loader gave nobody that one, so the next class takes its place. */
+    private static final String REFUSED = "";
     /** What the transformers decided when they started with the first class, and what they made of it. */
     static byte[] decisions, answers, opened;
     static Throwable unknown;
@@ -79,6 +81,10 @@ public final class Table {
         boolean mine;
         synchronized (Table.class) {
             mine = state == WAITING;
+            if (state == OPENING && REFUSED.equals(first)) {
+                first = name;
+                return false;
+            }
             if (mine) {
                 first = null;
                 state = OPENING;
@@ -97,6 +103,9 @@ public final class Table {
         if (mine) first = name;
         return state == SERVING;
     }
+
+    /** The loader gives nobody this class, such as a mixin. If it asked first, the next one tells what the transformers do. */
+    static synchronized void refuse(String name) { if (state == OPENING && name.equals(first)) first = REFUSED; }
 
     /** Reports what the loader's own path returned. */
     public static byte[] put(byte[] bytes, String name) {
