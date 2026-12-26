@@ -16,7 +16,6 @@ use super::{
     provenance::MANIFEST_FILE,
 };
 use crate::{
-    files::ScopedDirectory,
     instances::{directory::RegisteredInstance, model::InstanceId},
     tasks::CancellationToken,
 };
@@ -157,12 +156,12 @@ impl From<FetchError> for MutationError {
 /// next start.
 pub(super) async fn apply(work: Work<'_>) -> Result<(), MutationError> {
     let (instance, receipt) = (work.instance.clone(), work.receipt.clone());
-    let game = instance.game_directory().read_projection()?;
+    let game = instance.folder().to_owned();
     let folder = private_folder(&game, &receipt);
     let ready = prepare(work, &game, &folder).await;
     blocking(move || {
         let swapped = ready.and_then(|()| {
-            preflight(instance.game_directory(), &receipt)?;
+            preflight(&game, &receipt)?;
             swap(&game, &folder, &receipt)
         });
         if swapped.is_err() {
@@ -180,22 +179,20 @@ pub(super) fn settle(
     instance: &RegisteredInstance,
     receipt: &Receipt,
 ) -> Result<bool, MutationError> {
-    let game = instance.game_directory().read_projection()?;
-    let folder = private_folder(&game, receipt);
+    let game = instance.folder();
+    let folder = private_folder(game, receipt);
     let complete = is_complete(&folder)?;
     if !complete {
-        undo(&game, &folder, receipt)?;
+        undo(game, &folder, receipt)?;
     }
-    axial_fs::flush(&game)?;
+    axial_fs::flush(game)?;
     Ok(complete)
 }
 
 /// Removes what a change that has ended leaves, once its record is gone.
 pub(super) async fn forget(instance: &RegisteredInstance, receipt: &Receipt) {
-    if let Ok(game) = instance.game_directory().read_projection() {
-        let folder = private_folder(&game, receipt);
-        let _ = tokio::task::spawn_blocking(move || discard(&folder)).await;
-    }
+    let folder = private_folder(instance.folder(), receipt);
+    let _ = tokio::task::spawn_blocking(move || discard(&folder)).await;
 }
 
 /// Clears what changes without a record left. If one of them is not complete, its folder
@@ -250,11 +247,7 @@ async fn prepare(mut work: Work<'_>, game: &Path, folder: &Path) -> Result<(), M
         files: sizes().count(),
         done: AtomicUsize::new(0),
     });
-    let free = work
-        .instance
-        .game_directory()
-        .capability()
-        .available_bytes();
+    let free = axial_fs::free_space(game);
     if bytes > 0 && free.is_some_and(|free| !has_install_space(free, bytes)) {
         return Err(MutationError::Files(FileTrouble::DiskFull));
     }
@@ -355,7 +348,7 @@ fn bring(
 }
 
 /// The player may have changed something while files arrived.
-pub(super) fn preflight(game: &ScopedDirectory, receipt: &Receipt) -> Result<(), MutationError> {
+pub(super) fn preflight(game: &Path, receipt: &Receipt) -> Result<(), MutationError> {
     if read_path(game, MANIFEST_FILE)? != receipt.before_manifest {
         return Err(MutationError::Changed);
     }
@@ -442,21 +435,12 @@ fn put_back(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 fn restore(old: &Path, place: &Path) -> io::Result<()> {
-    let mut to = place.to_owned();
-    for number in 1.. {
-        match move_new(old, &to) {
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                let mut name = place.as_os_str().to_owned();
-                name.push(".old");
-                if number > 1 {
-                    name.push(number.to_string());
-                }
-                to = name.into();
-            }
-            restored => return restored,
+    match move_new(old, place) {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            axial_fs::move_beside(old, place)
         }
+        restored => restored,
     }
-    unreachable!("some name is free")
 }
 
 /// Counts the new files that are here.

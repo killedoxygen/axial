@@ -5,14 +5,13 @@
 
 use super::{
     copy::check_cancel,
-    directory::{InstanceDirectories, Registry, instances_folder},
+    directory::{InstanceDirectories, Registry, bring_back, instances_folder},
     model::{
         Instance, InstanceError, InstanceId, InstanceRecord, InstanceResult, JavaSelection,
         validate_label, validate_name,
     },
 };
 use crate::{
-    files::ScopedPath,
     library::GenerationPin,
     settings::InstanceSettings,
     storage::{Migration, rusqlite::params},
@@ -215,7 +214,7 @@ impl InstanceService {
                 remove_tree(&folder)
             } else if let Some(id) = name.strip_prefix(REMOVED) {
                 match id.parse().and_then(|id| self.registry().get_record(&id)) {
-                    Ok(_) => move_new(&folder, &instances.join(id)),
+                    Ok(record) => bring_back(&instances, &record.instance.id),
                     Err(InstanceError::NotFound) => remove_tree(&folder),
                     Err(error) => return Err(error),
                 }
@@ -373,12 +372,18 @@ impl InstanceService {
         let named = fs::create_dir_all(&unfinished)
             .map_err(InstanceError::from)
             .and_then(|()| match contents {
-                Contents::New => new_folder(&unfinished, &record, setup.as_ref()),
+                Contents::New => first_files(&unfinished, &record, setup.as_ref()),
                 Contents::Duplicate(source) => {
-                    super::duplicate::copy_payload(self, &source, &scoped(pin, id)?, cancel)?;
+                    super::duplicate::copy_game(source.folder(), &unfinished, cancel)?;
                     source.validate_current()
                 }
-                Contents::Import(payload) => payload.fill(self, &scoped(pin, id)?, cancel),
+                Contents::Import(payload) => payload.fill(&unfinished, cancel),
+            })
+            .and_then(|()| {
+                for name in INITIAL_DIRECTORIES {
+                    fs::create_dir_all(unfinished.join(name))?;
+                }
+                Ok(())
             })
             .and_then(|()| {
                 check_cancel(cancel)?;
@@ -425,14 +430,11 @@ impl InstanceService {
     }
 }
 
-fn new_folder(
+fn first_files(
     game: &Path,
     record: &InstanceRecord,
     setup: Option<&SetupIntent>,
 ) -> InstanceResult<()> {
-    for name in INITIAL_DIRECTORIES {
-        fs::create_dir(game.join(name))?;
-    }
     if let Some(setup) = setup {
         if let Some(archive) = &setup.archive {
             axial_fs::create(&game.join(super::from_pack::STORED_ARCHIVE), archive)?;
@@ -450,13 +452,6 @@ fn new_folder(
         &game.join("options.txt"),
         options.as_bytes(),
     )?)
-}
-
-/// The unfinished folder, for copying into it.
-fn scoped(pin: &GenerationPin, id: &InstanceId) -> InstanceResult<crate::files::ScopedDirectory> {
-    let path = ScopedPath::new_exact(&format!("instances/{UNFINISHED}{id}"))
-        .map_err(|_| InstanceError::InvalidId)?;
-    Ok(pin.files()?.directory(&path)?)
 }
 
 /// Runtime overrides may contain local paths or credentials. Keep them in the
@@ -1122,5 +1117,9 @@ pub(crate) mod tests {
             let options = instances.join(returns.as_str()).join("options.txt");
             assert_eq!(fs::read(options).unwrap(), b"mine");
         }
+        // A program that holds something open at the start delays it to the next use.
+        fs::rename(instances.join(returns.as_str()), leaving(&returns)).unwrap();
+        drop(service.directories.admit(&returns).unwrap());
+        assert!(!leaving(&returns).exists());
     }
 }

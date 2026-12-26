@@ -20,6 +20,22 @@ pub fn move_new(from: &Path, to: &Path) -> io::Result<()> {
     })
 }
 
+/// Gives a file or folder the first free name beside a place: `name.old`, `name.old2`.
+pub fn move_beside(from: &Path, place: &Path) -> io::Result<()> {
+    for number in 1.. {
+        let mut name = place.as_os_str().to_owned();
+        name.push(".old");
+        if number > 1 {
+            name.push(number.to_string());
+        }
+        match move_new(from, Path::new(&name)) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            moved => return moved,
+        }
+    }
+    unreachable!("some name is free")
+}
+
 /// What lies in a folder. A link to a folder is not one.
 pub fn list(folder: &Path) -> io::Result<Vec<(OsString, EntryKind)>> {
     if fs::symlink_metadata(folder)?.is_symlink() {
@@ -73,6 +89,12 @@ pub fn create(path: &Path, bytes: &[u8]) -> io::Result<()> {
     hand_over(&file)
 }
 
+/// Makes a new file for the content of another one. Says whether it is already in there:
+/// some disks let two files share what they hold until one of them changes.
+pub fn create_clone(from: &File, to: &Path) -> io::Result<(File, bool)> {
+    platform::create_clone(from, to)
+}
+
 /// A reader sees the old bytes or the new ones, also after a power cut.
 pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut part = path.file_name().unwrap_or_default().to_owned();
@@ -85,6 +107,11 @@ pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(&part);
     }
     written
+}
+
+/// Removes a file, or a link and not what it leads to.
+pub fn remove_file(path: &Path) -> io::Result<()> {
+    patiently(|| fs::remove_file(path))
 }
 
 /// Removes a folder with all that is in it. A link goes, what it leads to stays.
@@ -174,6 +201,36 @@ mod platform {
     }
 
     #[cfg(target_os = "macos")]
+    pub fn create_clone(from: &File, to: &Path) -> io::Result<(File, bool)> {
+        use std::os::{macos::fs::MetadataExt, unix::fs::PermissionsExt};
+        /// The content is still in iCloud. Reading the file fetches it.
+        const SF_DATALESS: u32 = 0x4000_0000;
+        // A clone keeps these flags, and a locked file can't be moved or removed.
+        const UNSUITED: u32 = libc::UF_IMMUTABLE
+            | libc::UF_APPEND
+            | libc::SF_IMMUTABLE
+            | libc::SF_APPEND
+            | SF_DATALESS;
+        let found = from.metadata()?;
+        if found.st_flags() & UNSUITED != 0
+            || unix::fclonefileat(from, unix::CWD, to, unix::CloneFlags::empty()).is_err()
+        {
+            return Ok((File::create_new(to)?, false));
+        }
+        // It keeps the permissions too, and the original may be read-only.
+        let mode = found.permissions().mode() | 0o600;
+        fs::set_permissions(to, fs::Permissions::from_mode(mode))?;
+        Ok((File::options().write(true).open(to)?, true))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn create_clone(from: &File, to: &Path) -> io::Result<(File, bool)> {
+        let file = File::create_new(to)?;
+        let is_whole = unix::ioctl_ficlone(&file, from).is_ok();
+        Ok((file, is_whole))
+    }
+
+    #[cfg(target_os = "macos")]
     pub fn flush(path: &Path) -> io::Result<()> {
         use std::os::unix::ffi::OsStrExt;
         unsafe extern "C" {
@@ -216,6 +273,11 @@ mod platform {
             0 => Err(io::Error::last_os_error()),
             _ => Ok(()),
         }
+    }
+
+    /// Only ReFS could share it.
+    pub fn create_clone(_: &File, to: &Path) -> io::Result<(File, bool)> {
+        Ok((File::create_new(to)?, false))
     }
 
     pub fn flush(folder: &Path) -> io::Result<()> {

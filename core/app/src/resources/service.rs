@@ -1,21 +1,30 @@
-//! Registered-instance resource commands and retained native effect ownership.
+//! What the player does with the mods, worlds, screenshots, packs and logs of an instance.
 
 use super::{metadata, mods, packs, screenshots, worlds};
 use crate::{
     content::{
-        install::{ContentMutations, MutationError},
+        install::{ContentMutations, MutationError, recorded},
         provenance::RequiredRefusal,
     },
-    files::{PortableName, ScopedDirectory, ScopedPath},
-    instances::{directory::InstanceDirectories, model::InstanceId},
-    tasks::{TaskHandle, TaskOwner},
+    files::PortableName,
+    instances::{
+        directory::{InstanceDirectories, RegisteredInstance},
+        model::InstanceId,
+    },
+    tasks::{CancellationToken, TaskHandle, TaskOwner},
 };
 use axial_fs::FileTrouble;
 use axial_minecraft::portable_path::managed_content_name_key;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::io;
+use std::{
+    io::{self, Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+};
 use ts_rs::TS;
+
+const MODS: &str = "mods";
+const LOGS: &str = "logs";
 
 #[derive(Debug, thiserror::Error)]
 pub enum ResourceError {
@@ -108,6 +117,9 @@ pub struct ResourceService {
     tasks: TaskOwner,
 }
 
+/// The page waits for one of these.
+type Command = Result<TaskHandle<Result<ResourceCommand, ResourceError>>, ResourceError>;
+
 impl ResourceService {
     pub fn new(
         directories: InstanceDirectories,
@@ -121,18 +133,12 @@ impl ResourceService {
         }
     }
 
-    /// It stays as it is until Axial ends, and the next start looks at the files again.
-    fn retain(&self, obligation: impl Send + 'static) -> ResourceError {
-        std::mem::forget(obligation);
-        ResourceError::Pending
-    }
-
     pub fn resources(&self, id: &InstanceId) -> Result<InstanceResourcesResponse, ResourceError> {
-        self.read_list(id, |game| {
+        self.read(id, |game| {
             let worlds = worlds::list_worlds(game)?;
             let (mods, mods_error) = match mods::list_mods(game) {
                 Ok(mods) => (mods, None),
-                Err(error) => (Vec::new(), Some(ResourceError::from(error).to_string())),
+                Err(error) => (Vec::new(), Some(error.to_string())),
             };
             let screenshots = screenshots::list_screenshots(game)?;
             let logs = list_logs(game)?;
@@ -151,34 +157,35 @@ impl ResourceService {
     }
 
     pub fn mods(&self, id: &InstanceId) -> Result<Vec<mods::InstanceModInfo>, ResourceError> {
-        self.read_list(id, |game| Ok(mods::list_mods(game)?))
+        self.read(id, mods::list_mods)
     }
 
     pub fn worlds(&self, id: &InstanceId) -> Result<Vec<worlds::InstanceWorldInfo>, ResourceError> {
-        self.read_list(id, |game| Ok(worlds::list_worlds(game)?))
+        self.read(id, worlds::list_worlds)
     }
 
     pub fn screenshots(
         &self,
         id: &InstanceId,
     ) -> Result<Vec<screenshots::InstanceScreenshotInfo>, ResourceError> {
-        self.read_list(id, |game| Ok(screenshots::list_screenshots(game)?))
+        self.read(id, screenshots::list_screenshots)
     }
 
     pub fn logs(&self, id: &InstanceId) -> Result<Vec<InstanceLogInfo>, ResourceError> {
-        self.read_list(id, list_logs)
+        self.read(id, list_logs)
     }
 
-    fn read_list<T>(
+    /// Reads from the game folder, also while the game runs.
+    fn read<T>(
         &self,
         id: &InstanceId,
-        scan: impl FnOnce(&ScopedDirectory) -> Result<T, ResourceError>,
+        read: impl FnOnce(&Path) -> Result<T, ResourceError>,
     ) -> Result<T, ResourceError> {
         let instance = self
             .directories
             .admit_read(id)
             .map_err(|_| ResourceError::Busy)?;
-        let result = scan(instance.game_directory())?;
+        let result = read(instance.folder())?;
         instance
             .validate_current()
             .map_err(|_| ResourceError::Busy)?;
@@ -190,15 +197,7 @@ impl ResourceService {
         id: &InstanceId,
         name: &str,
     ) -> Result<screenshots::ScreenshotMedia, ResourceError> {
-        let instance = self
-            .directories
-            .admit_read(id)
-            .map_err(|_| ResourceError::Busy)?;
-        let media = screenshots::screenshot_media(instance.game_directory(), name)?;
-        instance
-            .validate_current()
-            .map_err(|_| ResourceError::Busy)?;
-        Ok(media)
+        self.read(id, |game| screenshots::screenshot_media(game, name))
     }
 
     /// Display metadata for listed mod jars. Unreadable jars are undescribed.
@@ -206,41 +205,24 @@ impl ResourceService {
         &self,
         id: &InstanceId,
     ) -> Result<Vec<mods::InstanceModMetadata>, ResourceError> {
-        self.read_list(id, |game| {
-            let listed = mods::list_mods(game)?;
-            if listed.is_empty() {
-                return Ok(Vec::new());
-            }
-            let folder = child(game, "mods")?;
+        self.read(id, |game| {
             let mut budget = metadata::ReadBudget::listing();
-            Ok(listed
-                .into_iter()
-                .map(|listed| {
-                    let metadata = portable(&listed.name)
-                        .ok()
-                        .and_then(|name| folder.open_file(&name).ok())
-                        .map(|file| {
-                            metadata::archive_metadata(
-                                &file,
-                                metadata::ArchiveKind::Mod,
-                                &mut budget,
-                            )
-                        })
-                        .unwrap_or_default();
-                    mods::InstanceModMetadata {
-                        name: listed.name,
-                        metadata,
-                    }
-                })
-                .collect())
+            let described = mods::list_mods(game)?.into_iter().map(|listed| {
+                let file = game.join(MODS).join(&listed.name);
+                let kind = metadata::ArchiveKind::Mod;
+                mods::InstanceModMetadata {
+                    metadata: metadata::archive_metadata(&file, kind, &mut budget),
+                    name: listed.name,
+                }
+            });
+            Ok(described.collect())
         })
     }
 
     pub fn mod_icon(&self, id: &InstanceId, name: &str) -> Result<Vec<u8>, ResourceError> {
-        mods::validate_mod_filename(name).map_err(|_| ResourceError::InvalidName)?;
-        let name = portable(name)?;
-        self.read_list(id, |game| {
-            let file = child(game, "mods")?.open_file(&name).map_err(read_error)?;
+        mods::validate_mod_filename(name)?;
+        self.read(id, |game| {
+            let file = at(game, MODS, name)?;
             metadata::archive_icon(&file, metadata::ArchiveKind::Mod).ok_or(ResourceError::NotFound)
         })
     }
@@ -250,22 +232,30 @@ impl ResourceService {
         id: &InstanceId,
         folder: packs::PackFolder,
     ) -> Result<Vec<packs::InstancePackInfo>, ResourceError> {
-        self.read_list(id, |game| packs::list_packs(game, folder))
+        self.read(id, |game| packs::list_packs(game, folder))
     }
 
     pub fn pack_icon(&self, id: &InstanceId, name: &str) -> Result<Vec<u8>, ResourceError> {
-        self.read_list(id, |game| packs::pack_icon(game, name))
+        self.read(id, |game| packs::pack_icon(game, name))
     }
 
     /// Deletes an unmanaged pack archive; managed packs leave through content operations.
-    pub fn delete_pack(
-        &self,
-        id: &InstanceId,
-        folder: packs::PackFolder,
-        name: &str,
-    ) -> Result<TaskHandle<Result<ResourceCommand, ResourceError>>, ResourceError> {
+    pub fn delete_pack(&self, id: &InstanceId, folder: packs::PackFolder, name: &str) -> Command {
         let name = packs::archive_name(name)?;
-        self.delete_file(id, folder.directory(), name)
+        self.change(id, move |instance, _| {
+            let game = instance.folder();
+            let recorded = recorded(game).map_err(mutation_error)?;
+            let key = managed_content_name_key(&name);
+            let is_managed = recorded.entries().iter().any(|entry| {
+                let file = entry.managed_filename();
+                entry.kind() == folder.content_kind() && file.is_some_and(|file| file.key() == key)
+            });
+            if is_managed {
+                return Err(ResourceError::Managed);
+            }
+            axial_fs::remove_file(&at(game, folder.directory(), name.as_str())?)?;
+            Ok(ResourceCommand::ok(None))
+        })
     }
 
     pub fn world_icon(
@@ -273,16 +263,7 @@ impl ResourceService {
         id: &InstanceId,
         name: &str,
     ) -> Result<worlds::WorldIcon, ResourceError> {
-        let instance = self
-            .directories
-            .admit_read(id)
-            .map_err(|_| ResourceError::Busy)?;
-        let icon = worlds::world_icon(instance.game_directory(), name)
-            .map_err(|_| ResourceError::NotFound)?;
-        instance
-            .validate_current()
-            .map_err(|_| ResourceError::Busy)?;
-        Ok(icon)
+        self.read(id, |game| worlds::world_icon(game, name))
     }
 
     pub fn log(
@@ -290,57 +271,41 @@ impl ResourceService {
         id: &InstanceId,
         name: &str,
     ) -> Result<InstanceLogTailResponse, ResourceError> {
-        let name = log_name(name)?;
-        let instance = self
-            .directories
-            .admit_read(id)
-            .map_err(|_| ResourceError::Busy)?;
-        let logs = child(instance.game_directory(), "logs")?;
-        let file = logs.open_file(&name).map_err(read_error)?;
-        let revision = file.revision().map_err(read_error)?;
-        let size = revision.size();
         const LIMIT: u64 = 128 * 1024;
-        let length = size.min(LIMIT) as usize;
-        let bytes = file
-            .capability()
-            .read_range_bounded(&revision, size.saturating_sub(LIMIT), length)
-            .map_err(read_error)?;
-        let truncated = size > LIMIT;
-        let redactor = crate::launch::logs::Redactor::new(Vec::new());
-        let text = String::from_utf8_lossy(&bytes)
-            .lines()
-            .map(|line| redactor.redact_line(line))
-            .collect::<Vec<_>>()
-            .join("\n");
-        instance
-            .validate_current()
-            .map_err(|_| ResourceError::Busy)?;
-        Ok(InstanceLogTailResponse {
-            name: name.as_str().into(),
-            size,
-            truncated,
-            text,
+        let name = log_name(name)?;
+        self.read(id, |game| {
+            let mut file = axial_fs::open(&at(game, LOGS, name.as_str())?)?;
+            let size = file.metadata()?.len();
+            file.seek(SeekFrom::Start(size.saturating_sub(LIMIT)))?;
+            let mut bytes = Vec::new();
+            file.take(LIMIT).read_to_end(&mut bytes)?;
+            let redactor = crate::launch::logs::Redactor::new(Vec::new());
+            let text = String::from_utf8_lossy(&bytes);
+            let lines = text.lines().map(|line| redactor.redact_line(line));
+            Ok(InstanceLogTailResponse {
+                name: name.as_str().into(),
+                size,
+                truncated: size > LIMIT,
+                text: lines.collect::<Vec<_>>().join("\n"),
+            })
         })
     }
 
-    pub fn rename_screenshot(
-        &self,
-        id: &InstanceId,
-        from: &str,
-        to: &str,
-    ) -> Result<TaskHandle<Result<ResourceCommand, ResourceError>>, ResourceError> {
-        let (from, to) =
-            screenshots::validate_rename(from, to).map_err(|_| ResourceError::InvalidName)?;
-        self.move_file(id, "screenshots", from, to, None)
+    pub fn rename_screenshot(&self, id: &InstanceId, from: &str, to: &str) -> Command {
+        let (from, to) = screenshots::validate_rename(from, to)?;
+        self.change(id, move |instance, _| {
+            rename(instance.folder(), screenshots::FOLDER, &from, &to)?;
+            Ok(ResourceCommand::ok(Some(to.as_str().into())))
+        })
     }
 
-    pub fn delete_screenshot(
-        &self,
-        id: &InstanceId,
-        name: &str,
-    ) -> Result<TaskHandle<Result<ResourceCommand, ResourceError>>, ResourceError> {
-        let name = screenshots::screenshot_name(name).map_err(|_| ResourceError::InvalidName)?;
-        self.delete_file(id, "screenshots", name)
+    pub fn delete_screenshot(&self, id: &InstanceId, name: &str) -> Command {
+        let name = screenshots::screenshot_name(name)?;
+        self.change(id, move |instance, _| {
+            let file = at(instance.folder(), screenshots::FOLDER, name.as_str())?;
+            axial_fs::remove_file(&file)?;
+            Ok(ResourceCommand::ok(None))
+        })
     }
 
     /// Disabling a managed mod other enabled content needs is refused with
@@ -357,8 +322,8 @@ impl ResourceService {
             .directories
             .admit_read(id)
             .map_err(|_| ResourceError::Busy)?;
-        let (manifest, live, _) = crate::content::install::observe(read.game_directory())
-            .map_err(|_| ResourceError::Busy)?;
+        let (manifest, live, _) =
+            crate::content::install::observe(read.folder()).map_err(|_| ResourceError::Busy)?;
         read.validate_current().map_err(|_| ResourceError::Busy)?;
         let key = managed_content_name_key(&portable(name)?);
         if let Some(entry) = manifest.entries().iter().find(|entry| {
@@ -395,19 +360,8 @@ impl ResourceService {
             return self
                 .tasks
                 .try_spawn((), move |_cancel| async move {
-                    work.join()
-                        .await
-                        .map_err(|_| ResourceError::Pending)?
-                        .map_err(|error| match error {
-                            MutationError::Changed
-                            | MutationError::Conflict
-                            | MutationError::NotFound
-                            | MutationError::Required => ResourceError::Conflict,
-                            MutationError::Unavailable => ResourceError::Busy,
-                            MutationError::Pending => ResourceError::Pending,
-                            MutationError::Files(trouble) => ResourceError::Files(trouble),
-                            _ => ResourceError::Files(FileTrouble::Unknown),
-                        })?;
+                    let done = work.join().await.map_err(|_| ResourceError::Pending)?;
+                    done.map_err(mutation_error)?;
                     let mut result = ResourceCommand::ok(Some(name));
                     result.enabled = Some(enabled);
                     Ok(result)
@@ -424,7 +378,7 @@ impl ResourceService {
             from.with_suffix(".disabled")
                 .map_err(|_| ResourceError::InvalidName)?
         };
-        self.move_file(id, "mods", from, to, Some(enabled))
+        self.change_mod(id, from, Some(to))
     }
 
     /// Add jars as untracked local mods through the content transaction owner.
@@ -477,456 +431,150 @@ impl ResourceService {
             .map_err(|_| ModImportError::Busy)
     }
 
-    pub fn delete_mod(
-        &self,
-        id: &InstanceId,
-        name: &str,
-    ) -> Result<TaskHandle<Result<ResourceCommand, ResourceError>>, ResourceError> {
-        mods::validate_mod_filename(name).map_err(|_| ResourceError::InvalidName)?;
-        self.delete_file(id, "mods", portable(name)?)
+    pub fn delete_mod(&self, id: &InstanceId, name: &str) -> Command {
+        mods::validate_mod_filename(name)?;
+        self.change_mod(id, portable(name)?, None)
     }
 
-    fn move_file(
+    /// Renames a mod that Axial did not install, or removes it.
+    fn change_mod(&self, id: &InstanceId, from: PortableName, to: Option<PortableName>) -> Command {
+        let content = self.content.clone();
+        self.change(id, move |instance, cancel| {
+            let recorded =
+                content.change_local_mod_admitted(instance.clone(), &from, to.as_ref(), cancel);
+            let is_done = tokio::runtime::Handle::current()
+                .block_on(recorded)
+                .map_err(mutation_error)?;
+            let game = instance.folder();
+            match &to {
+                _ if is_done => {}
+                Some(to) => rename(game, MODS, &from, to)?,
+                None => axial_fs::remove_file(&at(game, MODS, from.as_str())?)?,
+            }
+            let enabled = to
+                .as_ref()
+                .map(|to| !to.key().as_str().ends_with(".disabled"));
+            let mut result = ResourceCommand::ok(to.map(|to| to.as_str().into()));
+            result.enabled = enabled;
+            Ok(result)
+        })
+    }
+
+    /// Changes files of an instance that nothing else uses meanwhile.
+    fn change(
         &self,
         id: &InstanceId,
-        folder: &'static str,
-        from: PortableName,
-        to: PortableName,
-        enabled: Option<bool>,
-    ) -> Result<TaskHandle<Result<ResourceCommand, ResourceError>>, ResourceError> {
+        change: impl FnOnce(
+            &RegisteredInstance,
+            &CancellationToken,
+        ) -> Result<ResourceCommand, ResourceError>
+        + Send
+        + 'static,
+    ) -> Command {
         let instance = self
             .directories
             .admit(id)
             .map_err(|_| ResourceError::Busy)?;
-        let owner = self.clone();
         self.tasks
-            .try_spawn(instance.clone(), move |cancel| async move {
+            .try_spawn_blocking((), move |cancel| {
                 if cancel.is_cancelled() {
                     return Err(ResourceError::Busy);
                 }
-                let parent = child(instance.game_directory(), folder)?;
-                if folder == "mods" {
-                    if owner
-                        .content
-                        .change_local_mod_admitted(instance.clone(), &from, Some(&to), &cancel)
-                        .await
-                        .map_err(mod_mutation_error)?
-                    {
-                        let mut result = ResourceCommand::ok(Some(to.as_str().into()));
-                        result.enabled = enabled;
-                        return Ok(result);
-                    }
-                }
-                let file = parent.open_file(&from).map_err(read_error)?;
-                if from != to {
-                    let outcome = file.move_no_replace(&parent, &to);
-                    if !matches!(outcome.value(), axial_fs::FileMoveOutcome::Applied(_)) {
-                        if let axial_fs::FileMoveOutcome::NoEffect { error, .. } = outcome.value() {
-                            return Err(read_error(io::Error::new(
-                                error.kind(),
-                                "resource move refused",
-                            )));
-                        }
-                        return Err(owner.retain((instance, outcome)));
-                    }
-                }
-                let mut result = ResourceCommand::ok(Some(to.as_str().into()));
-                result.enabled = enabled;
-                Ok(result)
+                change(&instance, &cancel)
             })
             .map_err(|_| ResourceError::Busy)
     }
 
-    fn delete_file(
-        &self,
-        id: &InstanceId,
-        folder: &'static str,
-        name: PortableName,
-    ) -> Result<TaskHandle<Result<ResourceCommand, ResourceError>>, ResourceError> {
-        let instance = self
-            .directories
-            .admit(id)
-            .map_err(|_| ResourceError::Busy)?;
-        let owner = self.clone();
-        self.tasks
-            .try_spawn(instance.clone(), move |cancel| async move {
-                if cancel.is_cancelled() {
-                    return Err(ResourceError::Busy);
-                }
-                if folder == "mods" {
-                    if owner
-                        .content
-                        .change_local_mod_admitted(instance.clone(), &name, None, &cancel)
-                        .await
-                        .map_err(mod_mutation_error)?
-                    {
-                        return Ok(ResourceCommand::ok(None));
-                    }
-                }
-                if let Some(kind) = managed_kind(folder) {
-                    let (manifest, _, _) =
-                        crate::content::install::observe(instance.game_directory())
-                            .map_err(|_| ResourceError::Busy)?;
-                    let key = managed_content_name_key(&name);
-                    if manifest.entries().iter().any(|entry| {
-                        entry.kind() == kind
-                            && entry
-                                .managed_filename()
-                                .is_some_and(|filename| filename.key() == key)
-                    }) {
-                        return Err(ResourceError::Managed);
-                    }
-                }
-                let parent = child(instance.game_directory(), folder)?;
-                let file = parent.open_file(&name).map_err(read_error)?;
-                let revision = file.revision().map_err(read_error)?;
-                let mut reader = file
-                    .reader(if folder == "screenshots" {
-                        screenshots::SCREENSHOT_FILE_MAX_BYTES
-                    } else {
-                        512 * 1024 * 1024
-                    })
-                    .map_err(read_error)?;
-                let mut digest = Sha256::new();
-                let mut buffer = [0_u8; 64 * 1024];
-                loop {
-                    let read = io::Read::read(&mut reader, &mut buffer).map_err(read_error)?;
-                    if read == 0 {
-                        break;
-                    }
-                    digest.update(&buffer[..read]);
-                }
-                reader.finish().map_err(read_error)?;
-                file.validate_revision(&revision).map_err(read_error)?;
-                let (outcome, pin) = file
-                    .park(
-                        axial_fs::ExpectedFileContent::new(revision, digest.finalize().into()),
-                        &parent,
-                    )
-                    .into_parts();
-                match outcome {
-                    axial_fs::FileParkOutcome::Parked(parked) => match parked.remove() {
-                        axial_fs::FileRemovalOutcome::Applied(()) => Ok(ResourceCommand::ok(None)),
-                        outcome => Err(owner.retain((instance, pin, outcome))),
-                    },
-                    axial_fs::FileParkOutcome::NoEffect { .. }
-                    | axial_fs::FileParkOutcome::Preserved { .. } => Err(ResourceError::Conflict),
-                    outcome => Err(owner.retain((instance, pin, outcome))),
-                }
-            })
-            .map_err(|_| ResourceError::Busy)
-    }
-
-    pub fn rename_world(
-        &self,
-        id: &InstanceId,
-        from: &str,
-        to: &str,
-    ) -> Result<TaskHandle<Result<ResourceCommand, ResourceError>>, ResourceError> {
-        let from = worlds::world_name(from).map_err(|_| ResourceError::InvalidName)?;
-        let to = worlds::world_name(to).map_err(|_| ResourceError::InvalidName)?;
-        let instance = self
-            .directories
-            .admit(id)
-            .map_err(|_| ResourceError::Busy)?;
-        let owner = self.clone();
-        self.tasks
-            .try_spawn(instance.clone(), move |cancel| async move {
-                if cancel.is_cancelled() {
-                    return Err(ResourceError::Busy);
-                }
-                let saves = child(instance.game_directory(), "saves")?;
-                let source = saves.open_directory(&from).map_err(read_error)?;
-                if from != to {
-                    let outcome = source.move_no_replace(&saves, &to);
-                    match outcome.value() {
-                        axial_fs::DirectoryMoveOutcome::Applied(_) => (),
-                        axial_fs::DirectoryMoveOutcome::NoEffect { error, .. } => {
-                            return Err(read_error(io::Error::new(
-                                error.kind(),
-                                "resource move refused",
-                            )));
-                        }
-                        _ => return Err(owner.retain((instance, outcome))),
-                    }
-                }
-                Ok(ResourceCommand::ok(Some(to.as_str().into())))
-            })
-            .map_err(|_| ResourceError::Busy)
+    pub fn rename_world(&self, id: &InstanceId, from: &str, to: &str) -> Command {
+        let (from, to) = (worlds::world_name(from)?, worlds::world_name(to)?);
+        self.change(id, move |instance, _| {
+            worlds::rename(instance.folder(), &from, &to)?;
+            Ok(ResourceCommand::ok(Some(to.as_str().into())))
+        })
     }
 
     /// Puts settings aside, so the game writes fresh ones. The old ones stay
     /// next to them, under a name that no game reads.
-    pub fn set_aside(
-        &self,
-        id: &InstanceId,
-        paths: Vec<String>,
-    ) -> Result<TaskHandle<Result<ResourceCommand, ResourceError>>, ResourceError> {
-        let instance = self
-            .directories
-            .admit(id)
-            .map_err(|_| ResourceError::Busy)?;
-        let owner = self.clone();
-        self.tasks
-            .try_spawn(instance.clone(), move |_| async move {
-                for path in paths {
-                    let game = instance.game_directory();
-                    let (parent, name) = match path.rsplit_once('/') {
-                        Some((folder, name)) => {
-                            let path = ScopedPath::new_exact(folder);
-                            let path = path.map_err(|_| ResourceError::InvalidName)?;
-                            (game.directory(&path).map_err(read_error)?, name)
-                        }
-                        None => (game.clone(), path.as_str()),
-                    };
-                    let listing = parent.entries(4096).map_err(read_error)?.into_entries();
-                    let kind_of = |name: &str| {
-                        let mut entries = listing.iter();
-                        let entry = entries.find(|entry| entry.utf8_name() == Some(name));
-                        entry.map(|entry| entry.kind())
-                    };
-                    let free = (1..100)
-                        .map(|n| match n {
-                            1 => format!("{name}.old"),
-                            n => format!("{name}.old{n}"),
-                        })
-                        .find(|name| kind_of(name).is_none())
-                        .ok_or(ResourceError::Conflict)?;
-                    let (from, to) = (portable(name)?, portable(&free)?);
-                    let refused = |error: &io::Error| {
-                        read_error(io::Error::new(error.kind(), "resource move refused"))
-                    };
-                    match kind_of(name) {
-                        Some(axial_fs::EntryKind::File) => {
-                            let file = parent.open_file(&from).map_err(read_error)?;
-                            let outcome = file.move_no_replace(&parent, &to);
-                            match outcome.value() {
-                                axial_fs::FileMoveOutcome::Applied(_) => (),
-                                axial_fs::FileMoveOutcome::NoEffect { error, .. } => {
-                                    return Err(refused(error));
-                                }
-                                _ => return Err(owner.retain((instance, outcome))),
-                            }
-                        }
-                        Some(axial_fs::EntryKind::Directory) => {
-                            let folder = parent.open_directory(&from).map_err(read_error)?;
-                            let outcome = folder.move_no_replace(&parent, &to);
-                            match outcome.value() {
-                                axial_fs::DirectoryMoveOutcome::Applied(_) => (),
-                                axial_fs::DirectoryMoveOutcome::NoEffect { error, .. } => {
-                                    return Err(refused(error));
-                                }
-                                _ => return Err(owner.retain((instance, outcome))),
-                            }
-                        }
-                        _ => (),
-                    }
+    pub fn set_aside(&self, id: &InstanceId, paths: Vec<String>) -> Command {
+        self.change(id, move |instance, _| {
+            for path in paths {
+                let path = axial_fs::inside(instance.folder(), &path)?;
+                match axial_fs::move_beside(&path, &path) {
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    moved => moved?,
                 }
-                Ok(ResourceCommand::ok(None))
-            })
-            .map_err(|_| ResourceError::Busy)
+            }
+            Ok(ResourceCommand::ok(None))
+        })
     }
 
-    pub fn delete_world(
-        &self,
-        id: &InstanceId,
-        name: &str,
-    ) -> Result<TaskHandle<Result<ResourceCommand, ResourceError>>, ResourceError> {
-        let name = worlds::world_name(name).map_err(|_| ResourceError::InvalidName)?;
-        let instance = self
-            .directories
-            .admit(id)
-            .map_err(|_| ResourceError::Busy)?;
-        let owner = self.clone();
-        self.tasks
-            .try_spawn(instance.clone(), move |cancel| async move {
-                if cancel.is_cancelled() {
-                    return Err(ResourceError::Busy);
-                }
-                let saves = child(instance.game_directory(), "saves")?;
-                let source = saves.open_directory(&name).map_err(read_error)?;
-                let (outcome, pin) = source.park().into_parts();
-                match outcome {
-                    axial_fs::DirectoryParkOutcome::Applied(parked) => match parked.remove_tree() {
-                        axial_fs::DirectoryTreeRemovalOutcome::Removed => {
-                            Ok(ResourceCommand::ok(None))
-                        }
-                        outcome => Err(owner.retain((instance, pin, outcome))),
-                    },
-                    axial_fs::DirectoryParkOutcome::NoEffect { .. } => Err(ResourceError::Conflict),
-                    outcome => Err(owner.retain((instance, pin, outcome))),
-                }
-            })
-            .map_err(|_| ResourceError::Busy)
+    pub fn delete_world(&self, id: &InstanceId, name: &str) -> Command {
+        let name = worlds::world_name(name)?;
+        self.change(id, move |instance, _| {
+            worlds::delete(instance.folder(), &name)?;
+            Ok(ResourceCommand::ok(None))
+        })
     }
 
-    pub fn backup_world(
-        &self,
-        id: &InstanceId,
-        name: &str,
-    ) -> Result<TaskHandle<Result<ResourceCommand, ResourceError>>, ResourceError> {
-        self.backup_world_inner(
-            id,
-            name,
-            #[cfg(test)]
-            None,
-        )
-    }
-
-    fn backup_world_inner(
-        &self,
-        id: &InstanceId,
-        name: &str,
-        #[cfg(test)] after_copy: Option<Box<dyn FnOnce() -> io::Result<()> + Send + 'static>>,
-    ) -> Result<TaskHandle<Result<ResourceCommand, ResourceError>>, ResourceError> {
-        use axial_minecraft::managed_path::{
-            ManagedTreeCopyFailure, ManagedTreeCopyLimits, ManagedTreeCopyOutcome, ManagedTreeRoot,
-        };
-        let name = worlds::world_name(name).map_err(|_| ResourceError::InvalidName)?;
-        let instance = self
-            .directories
-            .admit(id)
-            .map_err(|_| ResourceError::Busy)?;
-        let owner = self.clone();
-        self.tasks
-            .try_spawn(instance.clone(), move |cancel| async move {
-                tokio::task::spawn_blocking(move || {
-                    if cancel.is_cancelled() {
-                        return Err(ResourceError::Busy);
-                    }
-                    let native = instance.game_directory().capability();
-                    let effects = native.create_effect_owner().map_err(read_error)?;
-                    let root =
-                        match ManagedTreeRoot::from_directory(native.clone(), effects.clone()) {
-                            Ok(root) => root,
-                            Err(error) if !effects.has_pending() => return Err(read_error(error)),
-                            Err(_) => return Err(owner.retain((instance, effects))),
-                        };
-                    let operation = root.try_acquire().map_err(read_error)?;
-                    let result = (|| {
-                        let game = operation.directory().map_err(read_error)?;
-                        let source = game
-                            .open_child("saves")
-                            .map_err(read_error)?
-                            .ok_or(ResourceError::NotFound)?
-                            .open_child(name.as_str())
-                            .map_err(read_error)?
-                            .ok_or(ResourceError::NotFound)?;
-                        let destination = game
-                            .open_or_create_child("backups")
-                            .map_err(read_error)?
-                            .open_or_create_child("worlds")
-                            .map_err(read_error)?;
-                        let timestamp = time::UtcDateTime::now()
-                            .format(time::macros::format_description!(
-                                "[year][month][day]T[hour][minute][second]Z"
-                            ))
-                            .map_err(|_| ResourceError::InvalidName)?;
-                        let final_names = (1..=worlds::BACKUP_NAME_ATTEMPTS)
-                            .map(|attempt| worlds::backup_name(&name, &timestamp, attempt))
-                            .collect::<Vec<_>>();
-                        let stage = axial_minecraft::portable_path::PortableFileName::new_exact(
-                            &format!("stage-{}", uuid::Uuid::new_v4()),
-                        )
-                        .map_err(|_| ResourceError::InvalidName)?;
-                        let limits = ManagedTreeCopyLimits {
-                            max_depth: worlds::WORLD_BACKUP_MAX_DEPTH,
-                            max_entries: worlds::WORLD_BACKUP_MAX_ENTRIES,
-                            max_bytes: worlds::WORLD_BACKUP_MAX_BYTES,
-                        };
-                        let copy = || {
-                            destination.copy_tree_no_replace(
-                                &source,
-                                &final_names,
-                                std::slice::from_ref(&stage),
-                                limits,
-                            )
-                        };
-                        #[cfg(test)]
-                        let outcome = match after_copy {
-                            Some(after_copy) => destination.copy_tree_no_replace_with_copy_hook(
-                                &source,
-                                &final_names,
-                                std::slice::from_ref(&stage),
-                                limits,
-                                after_copy,
-                            ),
-                            None => copy(),
-                        };
-                        #[cfg(not(test))]
-                        let outcome = copy();
-                        match outcome {
-                            ManagedTreeCopyOutcome::Applied(name) => {
-                                let mut result = ResourceCommand::ok(None);
-                                result.backup = Some(name.as_str().into());
-                                result.location = Some(format!("backups/worlds/{}", name.as_str()));
-                                Ok(result)
-                            }
-                            ManagedTreeCopyOutcome::RefusedBeforeMove(cause) => Err(match cause {
-                                ManagedTreeCopyFailure::Io(error) => {
-                                    ResourceError::Files(error.into())
-                                }
-                                ManagedTreeCopyFailure::UnsupportedEntry => {
-                                    ResourceError::Unsupported
-                                }
-                                ManagedTreeCopyFailure::DepthLimit
-                                | ManagedTreeCopyFailure::EntryLimit
-                                | ManagedTreeCopyFailure::ByteLimit => ResourceError::Limit,
-                            }),
-                            _ => Err(ResourceError::Pending),
-                        }
-                    })();
-                    if effects.has_pending() || matches!(result, Err(ResourceError::Pending)) {
-                        return Err(owner.retain((instance, root, operation, effects)));
-                    }
-                    result
-                })
-                .await
-                .unwrap_or_else(|error| {
-                    if error.is_panic() {
-                        std::panic::resume_unwind(error.into_panic());
-                    }
-                    Err(ResourceError::Busy)
-                })
-            })
-            .map_err(|_| ResourceError::Busy)
+    pub fn backup_world(&self, id: &InstanceId, name: &str) -> Command {
+        let name = worlds::world_name(name)?;
+        self.change(id, move |instance, cancel| {
+            let backup = worlds::back_up(instance.folder(), &name, cancel)?;
+            let mut result = ResourceCommand::ok(None);
+            result.location = Some(format!("{}/{backup}", worlds::BACKUPS));
+            result.backup = Some(backup);
+            Ok(result)
+        })
     }
 }
 
-fn managed_kind(folder: &str) -> Option<crate::content::model::ContentKind> {
-    [
-        packs::PackFolder::ResourcePacks,
-        packs::PackFolder::ShaderPacks,
-    ]
-    .into_iter()
-    .find(|pack| pack.directory() == folder)
-    .map(packs::PackFolder::content_kind)
-}
 fn portable(name: &str) -> Result<PortableName, ResourceError> {
     PortableName::new_exact(name).map_err(|_| ResourceError::InvalidName)
 }
-fn mod_mutation_error(error: MutationError) -> ResourceError {
+
+/// Where a file lies in one of the folders of a game.
+fn at(game: &Path, folder: &str, name: &str) -> io::Result<PathBuf> {
+    axial_fs::inside(game, &format!("{folder}/{name}"))
+}
+
+fn rename(game: &Path, folder: &str, from: &PortableName, to: &PortableName) -> io::Result<()> {
+    let (old, new) = (
+        at(game, folder, from.as_str())?,
+        at(game, folder, to.as_str())?,
+    );
+    if from == to {
+        return std::fs::symlink_metadata(old).map(|_| ());
+    }
+    axial_fs::move_new(&old, &new)
+}
+
+fn mutation_error(error: MutationError) -> ResourceError {
     match error {
         MutationError::Unavailable | MutationError::Cancelled => ResourceError::Busy,
         MutationError::Managed => ResourceError::Managed,
         MutationError::Pending => ResourceError::Pending,
         MutationError::NotFound => ResourceError::NotFound,
         MutationError::Capacity => ResourceError::Limit,
-        MutationError::Changed | MutationError::Conflict => ResourceError::Conflict,
+        MutationError::Changed | MutationError::Conflict | MutationError::Required => {
+            ResourceError::Conflict
+        }
         MutationError::Files(trouble) => ResourceError::Files(trouble),
         _ => ResourceError::Files(FileTrouble::Unknown),
     }
 }
-fn child(game: &ScopedDirectory, name: &str) -> Result<ScopedDirectory, ResourceError> {
-    game.open_directory(&portable(name)?).map_err(read_error)
-}
-fn read_error(error: io::Error) -> ResourceError {
-    match error.kind() {
-        io::ErrorKind::NotFound => ResourceError::NotFound,
-        io::ErrorKind::AlreadyExists | io::ErrorKind::InvalidData => ResourceError::Conflict,
-        _ => ResourceError::Files(error.into()),
+
+impl From<io::Error> for ResourceError {
+    fn from(error: io::Error) -> Self {
+        match error.kind() {
+            io::ErrorKind::NotFound => Self::NotFound,
+            io::ErrorKind::AlreadyExists => Self::Conflict,
+            io::ErrorKind::FileTooLarge => Self::Limit,
+            io::ErrorKind::InvalidInput | io::ErrorKind::NotADirectory => Self::Unsupported,
+            _ => Self::Files(error.into()),
+        }
     }
 }
+
 fn log_name(name: &str) -> Result<PortableName, ResourceError> {
     let name = portable(name)?;
     if !name.key().as_str().ends_with(".log") && !name.key().as_str().ends_with(".log.gz") {
@@ -934,45 +582,15 @@ fn log_name(name: &str) -> Result<PortableName, ResourceError> {
     }
     Ok(name)
 }
-fn list_logs(game: &ScopedDirectory) -> Result<Vec<InstanceLogInfo>, ResourceError> {
-    let logs = match child(game, "logs") {
-        Ok(logs) => logs,
-        Err(ResourceError::NotFound) => return Ok(Vec::new()),
-        Err(error) => return Err(error),
-    };
-    let listing = logs.entries(50_000).map_err(read_error)?;
-    if listing.state() != axial_fs::DirectoryListingState::Complete {
-        return Err(ResourceError::Limit);
-    }
-    let mut result = Vec::new();
-    for entry in listing.entries() {
-        if entry.kind() != axial_fs::EntryKind::File {
-            continue;
-        }
-        let Some(name) = entry.utf8_name().and_then(|name| log_name(name).ok()) else {
-            continue;
-        };
-        let revision = logs
-            .open_file(&name)
-            .map_err(read_error)?
-            .revision()
-            .map_err(read_error)?;
-        result.push(InstanceLogInfo {
-            name: name.as_str().into(),
-            size: revision.size(),
-            modified_at: revision
-                .modified_at_ns()
-                .ok()
-                .map(super::timestamp)
-                .unwrap_or_default(),
-        });
-    }
-    result.sort_by(|a, b| {
-        b.modified_at
-            .cmp(&a.modified_at)
-            .then_with(|| a.name.cmp(&b.name))
+
+fn list_logs(game: &Path) -> Result<Vec<InstanceLogInfo>, ResourceError> {
+    let files = super::files(game, LOGS, log_name)?;
+    let files = files.into_iter().map(|file| InstanceLogInfo {
+        name: file.name,
+        size: file.size,
+        modified_at: file.modified_at,
     });
-    Ok(result)
+    Ok(files.collect())
 }
 
 #[cfg(test)]
@@ -1089,11 +707,11 @@ pub(super) mod tests {
         std::os::unix::fs::symlink(&outside, game.join("screenshots")).unwrap();
         assert!(matches!(
             service.screenshots(&id),
-            Err(ResourceError::Files(_))
+            Err(ResourceError::Unsupported)
         ));
         assert!(matches!(
             service.resources(&id),
-            Err(ResourceError::Files(_))
+            Err(ResourceError::Unsupported)
         ));
         assert_eq!(service.mods(&id).unwrap()[0].name, "local.jar");
         assert_eq!(service.logs(&id).unwrap()[0].size, 12);
@@ -1616,7 +1234,7 @@ pub(super) mod tests {
         let game = root.path().join("instances").join(id.as_str());
         std::fs::write(game.join("screenshots/shot.png"), b"original").unwrap();
         let read = service.directories.admit_read(&id).unwrap();
-        let observed = screenshots::screenshot_media(read.game_directory(), "shot.png").unwrap();
+        let observed = screenshots::screenshot_media(read.folder(), "shot.png").unwrap();
         let registry = service.directories.registry();
         let record = registry.get_live(&id).unwrap();
         registry
@@ -1641,7 +1259,7 @@ pub(super) mod tests {
         let game = root.path().join("instances").join(id.as_str());
         std::fs::write(game.join("screenshots/shot.png"), b"original").unwrap();
         let read = service.directories.admit_read(&id).unwrap();
-        let observed = screenshots::screenshot_media(read.game_directory(), "shot.png").unwrap();
+        let observed = screenshots::screenshot_media(read.folder(), "shot.png").unwrap();
         let preserved = root.path().join("preserved-instance");
         std::fs::rename(&game, &preserved).unwrap();
         std::fs::create_dir_all(game.join("screenshots")).unwrap();
@@ -1697,212 +1315,6 @@ pub(super) mod tests {
                 })
                 .unwrap();
             read.validate_current().unwrap();
-        }
-    }
-
-    const BACKUP_CRASH_ROOT: &str = "AXIAL_WORLD_BACKUP_CRASH_ROOT";
-    const BACKUP_CRASH_LIBRARY: &str = "AXIAL_WORLD_BACKUP_CRASH_LIBRARY";
-
-    async fn open_backup_fixture(
-        root: &std::path::Path,
-        library_id: crate::library::LibraryId,
-    ) -> ResourceService {
-        assert_eq!(root.canonicalize().unwrap(), root);
-        let service = compose_fixture(
-            LibraryLifecycle::open_with_id(root, library_id).unwrap(),
-            MetadataStore::open(root.join("metadata.sqlite")).unwrap(),
-        );
-        let instances = InstanceService::new(service.directories.clone(), service.tasks.clone());
-        instances.recover().unwrap();
-        service
-    }
-
-    async fn close_backup_fixture(service: ResourceService) {
-        service
-            .tasks
-            .shutdown(std::time::Duration::from_secs(5))
-            .await
-            .unwrap();
-        assert!(!service.content.has_unsettled_effects());
-    }
-
-    fn backup_tree(
-        root: &std::path::Path,
-    ) -> std::collections::BTreeMap<std::path::PathBuf, Option<Vec<u8>>> {
-        use std::io::Read;
-
-        assert!(std::fs::symlink_metadata(root).unwrap().is_dir());
-        let mut result = std::collections::BTreeMap::new();
-        let mut pending = vec![root.to_path_buf()];
-        let mut total = 0;
-        while let Some(directory) = pending.pop() {
-            for entry in std::fs::read_dir(directory).unwrap() {
-                let path = entry.unwrap().path();
-                let relative = path.strip_prefix(root).unwrap().to_path_buf();
-                assert!(result.len() < 16 && relative.components().count() <= 4);
-                let metadata = std::fs::symlink_metadata(&path).unwrap();
-                let bytes = if metadata.is_dir() {
-                    pending.push(path);
-                    None
-                } else {
-                    assert!(metadata.is_file() && metadata.len() <= 4096);
-                    let mut bytes = Vec::new();
-                    std::fs::File::open(path)
-                        .unwrap()
-                        .take(4097)
-                        .read_to_end(&mut bytes)
-                        .unwrap();
-                    assert_eq!(bytes.len() as u64, metadata.len());
-                    total += bytes.len();
-                    assert!(total <= 16 * 1024);
-                    Some(bytes)
-                };
-                result.insert(relative, bytes);
-            }
-        }
-        result
-    }
-
-    #[tokio::test]
-    #[ignore = "subprocess helper for the interrupted world backup test"]
-    async fn world_backup_exit_after_copy_helper() {
-        let Some(root) = std::env::var_os(BACKUP_CRASH_ROOT) else {
-            return;
-        };
-        let root = std::path::PathBuf::from(root);
-        let library_id =
-            crate::library::LibraryId::parse(&std::env::var(BACKUP_CRASH_LIBRARY).unwrap())
-                .unwrap();
-        let service = open_backup_fixture(&root, library_id).await;
-        let records = service.directories.registry().list().unwrap();
-        assert_eq!(records.len(), 1);
-        let id = records[0].instance.id.clone();
-        let game = root.join("instances").join(&records[0].directory_name);
-        let source = backup_tree(&game.join("saves/Original"));
-        let protected = backup_tree(&game.join("saves"));
-        assert_eq!(source.len(), 3);
-        let result = service
-            .backup_world_inner(
-                &id,
-                "Original",
-                Some(Box::new(move || {
-                    let copies = std::fs::read_dir(game.join("backups/worlds"))
-                        .unwrap()
-                        .map(|entry| entry.unwrap().path())
-                        .collect::<Vec<_>>();
-                    assert_eq!(copies.len(), 1);
-                    assert_eq!(backup_tree(&copies[0]), source);
-                    assert_eq!(backup_tree(&game.join("saves")), protected);
-                    std::process::exit(42);
-                })),
-            )
-            .unwrap()
-            .join()
-            .await;
-        panic!("backup returned before its crash boundary: {result:?}");
-    }
-
-    #[tokio::test]
-    async fn interrupted_world_backup_preserves_stage_and_allows_independent_backup_after_reopen() {
-        use std::io::{Read, Seek, SeekFrom};
-
-        let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
-        let library_id = crate::library::LibraryId::new();
-        let service = open_backup_fixture(root.path(), library_id).await;
-        let id = create_fixture_instance(&service).await;
-        let records = service.directories.registry().list().unwrap();
-        let game = root
-            .path()
-            .join("instances")
-            .join(&records[0].directory_name);
-        std::fs::create_dir_all(game.join("saves/Original/region")).unwrap();
-        std::fs::write(game.join("saves/Original/level.dat"), b"world metadata").unwrap();
-        std::fs::write(
-            game.join("saves/Original/region/r.0.0.mca"),
-            b"world region",
-        )
-        .unwrap();
-        std::fs::create_dir(game.join("saves/Other")).unwrap();
-        std::fs::write(game.join("saves/Other/level.dat"), b"unrelated world").unwrap();
-        let protected = backup_tree(&game.join("saves"));
-        let source = backup_tree(&game.join("saves/Original"));
-        assert!(!game.join("backups").exists());
-        close_backup_fixture(service).await;
-
-        let mut output = tempfile::tempfile().unwrap();
-        let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "resources::service::tests::world_backup_exit_after_copy_helper",
-                "--ignored",
-                "--nocapture",
-            ])
-            .env(BACKUP_CRASH_ROOT, root.path())
-            .env(BACKUP_CRASH_LIBRARY, library_id.to_string())
-            .stdin(std::process::Stdio::null())
-            .stdout(output.try_clone().unwrap())
-            .stderr(output.try_clone().unwrap())
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
-        let result = tokio::time::timeout(std::time::Duration::from_secs(20), child.wait()).await;
-        let completed = matches!(result, Ok(Ok(_)));
-        let status = match result {
-            Ok(Ok(status)) => status,
-            _ => {
-                child.kill().await.unwrap();
-                child.wait().await.unwrap()
-            }
-        };
-        output
-            .seek(SeekFrom::Start(
-                output.metadata().unwrap().len().saturating_sub(4096),
-            ))
-            .unwrap();
-        let mut tail = String::new();
-        output.read_to_string(&mut tail).unwrap();
-        assert!(completed && status.code() == Some(42), "{status}: {tail}");
-
-        let backups = game.join("backups/worlds");
-        let stages = std::fs::read_dir(&backups)
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .collect::<Vec<_>>();
-        assert_eq!(stages.len(), 1);
-        let stage = &stages[0];
-        assert_eq!(backup_tree(stage), source);
-        let interrupted = backup_tree(&backups);
-        let mut published = None;
-        for reopen in 0..2 {
-            let service = open_backup_fixture(root.path(), library_id).await;
-            assert_eq!(service.directories.registry().list().unwrap(), records);
-            assert_eq!(backup_tree(&game.join("saves")), protected);
-            assert_eq!(backup_tree(stage), source);
-            assert!(service.tasks.is_idle());
-            if reopen == 0 {
-                assert_eq!(backup_tree(&backups), interrupted);
-                let result = service
-                    .backup_world(&id, "Original")
-                    .unwrap()
-                    .join()
-                    .await
-                    .unwrap()
-                    .unwrap();
-                assert_eq!(result.status, "ok");
-                let copy = game.join(result.location.unwrap());
-                assert_ne!(&copy, stage);
-                assert_eq!(result.backup.as_deref(), copy.file_name().unwrap().to_str());
-                assert_eq!(backup_tree(&copy), source);
-                assert_eq!(backup_tree(stage), source);
-                assert_eq!(std::fs::read_dir(&backups).unwrap().count(), 2);
-                published = Some(backup_tree(&backups));
-            }
-            assert_eq!(backup_tree(&backups), *published.as_ref().unwrap());
-            assert_eq!(backup_tree(&game.join("saves")), protected);
-            assert_eq!(service.directories.registry().list().unwrap(), records);
-            close_backup_fixture(service).await;
-            assert_eq!(backup_tree(&backups), *published.as_ref().unwrap());
-            assert_eq!(backup_tree(&game.join("saves")), protected);
         }
     }
 

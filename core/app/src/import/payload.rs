@@ -12,18 +12,20 @@ use crate::{
         provenance::MANIFEST_FILE,
         recognise::{LocalFile, identities, recognise},
     },
-    files::{PortableName, ScopedDirectory},
+    files::PortableName,
     instances::{
-        copy::{Copier, LeaveOut, Room, check_cancel, flush, made_again, unfinished, write_file},
-        create::InstanceService,
-        model::{InstanceError, InstanceResult},
+        copy::{Copier, LeaveOut, Room, below, check_cancel, made_again, unfinished},
+        model::InstanceResult,
     },
     tasks::CancellationToken,
 };
-use axial_fs::{EntryKind, SourceFile};
+use axial_fs::EntryKind;
 use axial_minecraft::portable_path::{PortablePathKey, managed_content_name_key};
 use std::{
     collections::{HashMap, HashSet},
+    ffi::{OsStr, OsString},
+    fs, io,
+    path::{Path, PathBuf},
     sync::{Arc, OnceLock, atomic::AtomicU64},
 };
 
@@ -129,21 +131,11 @@ impl Payload {
     }
 
     /// The walk of `fill` without writing anything.
-    pub(super) fn survey(
-        &self,
-        service: &InstanceService,
-        cancel: &CancellationToken,
-    ) -> InstanceResult<Survey> {
+    pub(super) fn survey(&self, cancel: &CancellationToken) -> InstanceResult<Survey> {
         let mut choice = self.choice();
-        let source = self.source.directory();
-        let mut bytes = source
-            .observe_validated(|| Copier::new(service, cancel, &mut choice).measure(source))
-            .map_err(|_| InstanceError::Conflict)??;
-        for (_, name) in self.switched_off(&mut choice) {
-            let file = self
-                .kept_apart(name.as_str())
-                .and_then(|file| file.revision());
-            bytes += file.map_or(0, |revision| revision.size());
+        let mut bytes = Copier::new(cancel, &mut choice).measure(self.source.path())?;
+        for (file, _) in self.switched_off(&mut choice) {
+            bytes += fs::metadata(file).map_or(0, |file| file.len());
         }
         Ok(Survey {
             bytes,
@@ -151,34 +143,27 @@ impl Payload {
         })
     }
 
-    pub(crate) fn fill(
-        &self,
-        service: &InstanceService,
-        stage: &ScopedDirectory,
-        cancel: &CancellationToken,
-    ) -> InstanceResult<()> {
+    pub(crate) fn fill(&self, game: &Path, cancel: &CancellationToken) -> InstanceResult<()> {
         let mut choice = self.choice();
         let switched_off = self.switched_off(&mut choice);
-        let mut copier = Copier::new(service, cancel, &mut choice);
+        let mut copier = Copier::new(cancel, &mut choice);
         copier.copied = Some(&self.copied);
         copier.room = self.room;
-        copier.game_folder(self.source.directory(), stage)?;
-        for (folder, name) in switched_off {
-            let file = self.kept_apart(name.as_str());
-            let folder = stage.open_directory(&folder);
-            let (file, folder) = file.and_then(|file| Ok((file, folder?)))?;
-            copier.write(&file, &folder, &name)?;
+        copier.folder(self.source.path(), game)?;
+        for (file, place) in switched_off {
+            let place = axial_fs::inside(game, &place)?;
+            fs::create_dir_all(place.parent().expect("it lies in a folder"))?;
+            copier.file(&file, &place)?;
         }
         if let Some(manifest) = &self.manifest {
-            let name = PortableName::new_exact(MANIFEST_FILE).expect("fixed portable name");
-            write_file(service, stage, &name, manifest)?;
+            axial_fs::create(&game.join(MANIFEST_FILE), manifest)?;
         }
-        flush(stage)
+        Ok(())
     }
 
-    /// What ATLauncher keeps apart, with the folder and the name it gets here:
+    /// What ATLauncher keeps apart, and the place it gets here:
     /// `disabledmods/a.jar` becomes `mods/a.jar.disabled`.
-    fn switched_off(&self, choice: &mut Choice) -> Vec<(PortableName, PortableName)> {
+    fn switched_off(&self, choice: &mut Choice) -> Vec<(PathBuf, String)> {
         let folder = self.source.folder(SWITCHED_OFF);
         let names = folder.and_then(|folder| folder.names(EntryKind::File));
         let names = names.unwrap_or_default();
@@ -188,22 +173,20 @@ impl Payload {
             } else {
                 "mods"
             };
-            let new = format!("{name}.disabled");
-            let portable = |name: &str| PortableName::new_exact(name).ok();
-            let Some(place) = portable(folder).zip(portable(&new)) else {
+            let place = format!("{folder}/{name}.disabled");
+            if PortableName::new_exact(&format!("{name}.disabled")).is_err() {
                 let path = format!("{SWITCHED_OFF}/{name}");
                 choice.survey.unusable_names.add(&path);
                 return None;
-            };
-            let skipped = choice.skip(&format!("{folder}/{new}"), EntryKind::File);
-            (!skipped).then_some(place)
+            }
+            let file = self.kept_apart(name).ok()?;
+            (!choice.skip(&place, EntryKind::File)).then_some((file, place))
         });
         new.collect()
     }
 
-    fn kept_apart(&self, name: &str) -> std::io::Result<SourceFile> {
-        let folder = self.source.folder(SWITCHED_OFF)?;
-        folder.file(switched(name).0)
+    fn kept_apart(&self, name: &str) -> io::Result<PathBuf> {
+        self.source.folder(SWITCHED_OFF)?.file(name)
     }
 
     /// Mods and packs of this instance, hashed for `recognise`. One that cannot
@@ -265,6 +248,7 @@ impl Payload {
                 .split_whitespace()
                 .filter_map(|name| Some((name, self.source.linked(name).ok()?)))
                 .collect(),
+            taken: HashSet::new(),
             survey: Survey::default(),
             unreadable: self.unreadable.clone(),
         }
@@ -292,7 +276,10 @@ struct Choice {
     switched_on: HashSet<PortablePathKey>,
     /// The Modrinth App keeps the server list and other files of the game in one
     /// place for all instances.
-    linked: HashMap<&'static str, SourceFile>,
+    linked: HashMap<&'static str, PathBuf>,
+    /// Where the copy already has a file or folder. Some disks make no difference between
+    /// upper and lower case.
+    taken: HashSet<(String, PortablePathKey)>,
     survey: Survey,
     unreadable: Arc<OnceLock<String>>,
 }
@@ -312,7 +299,7 @@ impl LeaveOut for Choice {
         skipped
     }
 
-    fn link(&mut self, path: &str) -> InstanceResult<Option<SourceFile>> {
+    fn link(&mut self, path: &str) -> InstanceResult<Option<PathBuf>> {
         let file = self.linked.remove(path);
         if file.is_none() {
             self.survey.links.add(path);
@@ -320,9 +307,15 @@ impl LeaveOut for Choice {
         Ok(file)
     }
 
-    fn unusable_name(&mut self, path: &str) -> InstanceResult<()> {
-        self.survey.unusable_names.add(path);
-        Ok(())
+    fn name(&mut self, folder: &str, name: &OsStr) -> Option<OsString> {
+        let usable = name
+            .to_str()
+            .and_then(|name| PortableName::new(name).ok())
+            .filter(|name| self.taken.insert((folder.to_owned(), name.key())));
+        if usable.is_none() {
+            self.survey.unusable_names.add(&below(folder, name));
+        }
+        usable.map(|name| name.as_str().into())
     }
 
     fn unreadable(&mut self, path: &str) {
@@ -428,6 +421,7 @@ mod tests {
             with_mods,
             switched_on: HashSet::new(),
             linked: HashMap::new(),
+            taken: HashSet::new(),
             survey: Survey::default(),
             unreadable: Arc::default(),
         }

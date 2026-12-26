@@ -14,7 +14,7 @@ use crate::{
     library::{GenerationPin, LibraryLifecycle},
     tasks::{ExclusionLease, Exclusions},
 };
-use axial_fs::FileTrouble;
+use axial_fs::{FileTrouble, REMOVED};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -143,10 +143,12 @@ impl InstanceDirectories {
         pin: GenerationPin,
         exclusion: ExclusionLease,
     ) -> InstanceResult<RegisteredInstance> {
+        let instances = instances_folder(&pin)?;
+        bring_back(&instances, &record.instance.id)?;
         Ok(RegisteredInstance {
             registry,
             directory: open_registered_directory(&record, &pin)?,
-            folder: instances_folder(&pin)?.join(record.instance.id.as_str()),
+            folder: instances.join(record.instance.id.as_str()),
             record,
             pin,
             exclusion,
@@ -240,9 +242,6 @@ impl RegisteredInstance {
     pub fn record(&self) -> &InstanceRecord {
         &self.record
     }
-    pub(crate) fn directory(&self) -> &ScopedDirectory {
-        &self.directory
-    }
     pub(crate) fn game_directory(&self) -> &ScopedDirectory {
         &self.directory
     }
@@ -283,6 +282,17 @@ impl RegisteredInstance {
         self.registry
             .record_successful_launch(&self.record, launched_at)
     }
+}
+
+/// Ends a removal that an exit stopped while the record was still there. The start
+/// can't do it while a program holds something open in the folder.
+pub(super) fn bring_back(instances: &Path, id: &InstanceId) -> std::io::Result<()> {
+    let game = instances.join(id.as_str());
+    let leaving = instances.join(format!("{REMOVED}{id}"));
+    if game.exists() || !leaving.exists() {
+        return Ok(());
+    }
+    axial_fs::move_new(&leaving, &game)
 }
 
 pub(crate) fn instances_folder(pin: &GenerationPin) -> InstanceResult<PathBuf> {

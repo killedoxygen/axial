@@ -266,7 +266,7 @@ impl Runner {
                 let files = blocking(move || {
                     let admitted = finder.instances.admit_read(&id);
                     let admitted = admitted.map_err(io::Error::other)?;
-                    Ok(folder::settings_of(admitted.game_directory(), &pack, one))
+                    Ok(folder::settings_of(admitted.folder(), &pack, one))
                 });
                 contents.without = files.await?.into_iter().collect();
                 if contents.without.is_empty() {

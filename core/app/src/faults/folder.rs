@@ -6,50 +6,53 @@ use super::{
 };
 use crate::{
     content::{install::recorded, model::ContentKind},
-    files::{PortableName, ScopedDirectory, ScopedPath},
     launch::{bench::Stage, tool::several},
 };
+use axial_fs::EntryKind;
 use regex::Regex;
 use std::{
     collections::HashMap,
     io,
+    path::Path,
     sync::LazyLock,
     time::{Duration, SystemTime},
 };
 
 const MAX_MOD: u64 = 512 << 20;
-const MAX_ENTRIES: usize = 4096;
 /// The settings of the game itself and of all its mods.
 pub(super) const GAME_SETTINGS: [&str; 2] = ["options.txt", "config"];
 
-fn open(game: &ScopedDirectory, name: &str) -> io::Result<ScopedDirectory> {
-    let name = PortableName::new_exact(name);
-    game.open_directory(&name.map_err(|_| io::ErrorKind::InvalidInput)?)
-}
-
-/// The archives in the mods folder, with their paths from there.
-pub(super) fn jars(game: &ScopedDirectory) -> io::Result<Vec<String>> {
+/// The archives in the mods folder and its folders, with their paths from there.
+pub(super) fn jars(game: &Path) -> io::Result<Vec<String>> {
     let mut found = Vec::new();
-    open(game, "mods")?.walk(MAX_ENTRIES, &mut |path, _, _| {
-        if path.ends_with(".jar") {
-            found.push(path.to_owned());
+    let mut folders = vec![String::new()];
+    while let Some(folder) = folders.pop() {
+        for (name, kind) in axial_fs::list(&game.join("mods").join(&folder))? {
+            let Some(name) = name.to_str() else { continue };
+            match kind {
+                // Sinytra Connector unpacks into a hidden folder.
+                EntryKind::Directory if !name.starts_with('.') => {
+                    folders.push(format!("{folder}{name}/"))
+                }
+                EntryKind::File if name.ends_with(".jar") => found.push(format!("{folder}{name}")),
+                _ => {}
+            }
         }
-        Ok(())
-    })?;
+    }
+    found.sort_unstable();
     Ok(found)
 }
 
-pub(super) fn read_pack(game: &ScopedDirectory, loader: &str) -> io::Result<Pack> {
+pub(super) fn read_pack(game: &Path, loader: &str) -> io::Result<Pack> {
     let mods = several(jars(game)?, |file| {
-        let path = ScopedPath::new_exact(&format!("mods/{file}")).ok()?;
-        let bytes = game.read_bounded(&path, MAX_MOD).ok()?;
+        let bytes = axial_fs::read(&game.join("mods").join(&file), MAX_MOD).ok()?;
         Some(Mod::read(loader, file, &bytes))
     });
     Ok(Pack::of(loader, mods.into_iter().flatten().collect()))
 }
 
 /// The files that Axial installed, with their versions.
-pub(super) fn known_versions(game: &ScopedDirectory) -> HashMap<String, ModVersion> {
+pub(super) fn known_versions(game: &Path) -> HashMap<String, ModVersion> {
     let Ok(manifest) = recorded(game) else {
         return HashMap::new();
     };
@@ -69,7 +72,7 @@ pub(super) fn known_versions(game: &ScopedDirectory) -> HashMap<String, ModVersi
 }
 
 /// Where the game was when it ended.
-pub(super) fn place(game: &ScopedDirectory, log: &str, since: SystemTime) -> FaultPlace {
+pub(super) fn place(game: &Path, log: &str, since: SystemTime) -> FaultPlace {
     static REMOTE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"\[Server Connector #\d+/INFO\][^\n]*Connecting to").unwrap());
     let opened = log.rfind("Starting integrated minecraft server");
@@ -134,9 +137,8 @@ pub(super) fn pace(mods: usize, log: &str) -> Duration {
 }
 
 /// The folder of the world that was opened last.
-fn last_world(game: &ScopedDirectory, since: SystemTime) -> Option<String> {
-    let saves = game.read_projection().ok()?.join("saves");
-    let worlds = std::fs::read_dir(saves)
+fn last_world(game: &Path, since: SystemTime) -> Option<String> {
+    let worlds = std::fs::read_dir(game.join("saves"))
         .ok()?
         .flatten()
         .filter_map(|world| {
@@ -149,7 +151,7 @@ fn last_world(game: &ScopedDirectory, since: SystemTime) -> Option<String> {
 }
 
 /// The files in the settings folder that carry the name of this mod.
-pub(super) fn settings_of(game: &ScopedDirectory, pack: &Pack, who: usize) -> Vec<String> {
+pub(super) fn settings_of(game: &Path, pack: &Pack, who: usize) -> Vec<String> {
     let plain = |text: &str| text.to_lowercase().replace(['_', ' '], "-");
     let names = |name: &str, id: &str| {
         let rest = name.strip_prefix(id);
@@ -164,11 +166,8 @@ pub(super) fn settings_of(game: &ScopedDirectory, pack: &Pack, who: usize) -> Ve
             .max_by_key(|(_, found)| found.id().len())
             .map(|(i, _)| i)
     };
-    let listing = open(game, "config").and_then(|dir| dir.entries(MAX_ENTRIES));
-    let entries = listing
-        .map(|listing| listing.into_entries())
-        .unwrap_or_default();
-    let names = entries.iter().filter_map(|entry| entry.utf8_name());
+    let entries = axial_fs::list(&game.join("config")).unwrap_or_default();
+    let names = entries.iter().filter_map(|(name, _)| name.to_str());
     let own = names.filter(|name| !name.ends_with(".old") && owner(name) == Some(who));
     own.map(|name| format!("config/{name}")).collect()
 }
@@ -189,10 +188,9 @@ mod tests {
             "fabric",
             ["sodium", "sodium-extra"].map(mod_with).into_iter(),
         );
-        let fixture = crate::testing::Fixture::new();
-        let pin = fixture.library.admit().unwrap();
-        let game = ScopedDirectory::from_admitted(pin.directory().unwrap(), pin).unwrap();
-        let config = game.read_projection().unwrap().join("config");
+        let folder = tempfile::tempdir().unwrap();
+        let game = folder.path();
+        let config = game.join("config");
         std::fs::create_dir_all(config.join("sodium")).unwrap();
         for name in [
             "sodium-options.json",
@@ -202,10 +200,10 @@ mod tests {
         ] {
             std::fs::write(config.join(name), "").unwrap();
         }
-        let mut own = settings_of(&game, &pack, 0);
+        let mut own = settings_of(game, &pack, 0);
         own.sort();
         assert_eq!(own, ["config/sodium", "config/sodium-options.json"]);
-        assert_eq!(settings_of(&game, &pack, 1), ["config/sodium_extra.json"]);
+        assert_eq!(settings_of(game, &pack, 1), ["config/sodium_extra.json"]);
     }
 
     #[test]

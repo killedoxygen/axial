@@ -5,7 +5,7 @@
 
 use super::{
     create::{INITIAL_DIRECTORIES, InstanceService},
-    directory::{CREATED_REVISION, RegisteredInstance, instances_folder},
+    directory::{CREATED_REVISION, RegisteredInstance, bring_back, instances_folder},
     model::{InstanceError, InstanceId, InstanceRecord, InstanceResult},
 };
 use crate::{library::GenerationPin, tasks::TaskHandle};
@@ -26,6 +26,7 @@ impl InstanceService {
         let service = self.clone();
         self.tasks
             .try_spawn_blocking((pin.clone(), lease), move |cancel| {
+                bring_back(&instances_folder(&pin)?, &record.instance.id)?;
                 if cancel.is_cancelled() {
                     Err(InstanceError::Cancelled)
                 } else if keep_files {

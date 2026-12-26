@@ -7,14 +7,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use axial_fs::{
-    AbsoluteDirectoryOutsideRootAdmission, Directory, FileTrouble, RootRevokeOutcome, RootSession,
-    RootSessionAcquireOutcome, RootSessionError,
+    Directory, EntryKind, FileTrouble, RootRevokeOutcome, RootSession, RootSessionAcquireOutcome,
+    RootSessionError,
 };
 use axial_minecraft::ManagedRuntimeCache;
 use axial_minecraft::managed_path::{ManagedLibraryOperation, ManagedLibraryRoot};
 use uuid::Uuid;
 
-use crate::files::ScopedDirectory;
+use crate::{files::ScopedDirectory, resources::worlds::BACKUPS};
 
 /// Metadata identity, never a substitute for an admitted filesystem capability.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -141,22 +141,6 @@ impl GenerationPin {
             .expect("initialized managed library")
             .try_acquire_retaining(Arc::new(self.clone()))
     }
-
-    /// Read access to a folder of another program. The path must contain no
-    /// links, and Axial's own folder is refused.
-    pub(crate) fn admit_foreign_directory(&self, path: &Path) -> io::Result<Directory> {
-        let session = self.root.session()?;
-        match session.admit_absolute_directory_authority_outside_root(path) {
-            AbsoluteDirectoryOutsideRootAdmission::Admitted(_) => {
-                session.admit_absolute_directory(path)
-            }
-            AbsoluteDirectoryOutsideRootAdmission::InsideRoot => Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "the folder belongs to this application",
-            )),
-            AbsoluteDirectoryOutsideRootAdmission::Unavailable(error) => Err(error),
-        }
-    }
 }
 
 impl fmt::Debug for LibraryLifecycle {
@@ -221,7 +205,7 @@ impl LibraryLifecycle {
             root.join("cache/natives"),
         ];
         for instance in subfolders(&root.join("instances")) {
-            parents.push(instance.join("backups/worlds"));
+            parents.extend(axial_fs::inside(&instance, BACKUPS));
             parents.push(instance);
         }
         let mut result = Ok(());
@@ -260,10 +244,10 @@ const LEFTOVERS: [&str; 3] = [
 ];
 
 fn subfolders(folder: &Path) -> impl Iterator<Item = PathBuf> {
-    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    let entries = axial_fs::list(folder).unwrap_or_default().into_iter();
     entries
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-        .map(|entry| entry.path())
+        .filter(|(_, kind)| *kind == EntryKind::Directory)
+        .map(|(name, _)| folder.join(name))
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

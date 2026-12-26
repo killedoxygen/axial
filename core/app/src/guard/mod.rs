@@ -132,7 +132,7 @@ impl Guard {
             .collect();
         let record = match new.is_empty() {
             true => ContentManifest::default(),
-            false => recorded(mods.game()).unwrap_or_default(),
+            false => recorded(&mods.game().read_projection()?).unwrap_or_default(),
         };
         let seen = several(new, |(file, revision)| {
             let bytes = std::fs::read(folder.join(file)).ok()?;
@@ -187,7 +187,10 @@ impl Guard {
             };
             let hashes = files.into_iter().map(hash);
             let hashes = hashes.collect::<io::Result<HashMap<_, _>>>()?;
-            Ok((hashes, recorded(set.game()).unwrap_or_default()))
+            Ok((
+                hashes,
+                recorded(&set.game().read_projection()?).unwrap_or_default(),
+            ))
         });
         let Ok((mut hashes, record)) = read.await else {
             return Vec::new();

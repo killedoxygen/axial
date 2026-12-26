@@ -3,19 +3,15 @@
 //! Display names are metadata, never directory authority. The source remains
 //! unchanged.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, path::Path};
 
 use super::{
-    copy::{Copier, LeaveOut, made_again, unfinished},
+    copy::{Copier, Everything, made_again, unfinished},
     create::{Contents, InstanceService, public_instance},
-    directory::{InstanceDirectories, RegisteredInstance},
+    directory::InstanceDirectories,
     model::{Instance, InstanceError, InstanceId, InstanceResult},
 };
-use crate::{
-    files::ScopedDirectory,
-    tasks::{CancellationToken, TaskHandle},
-};
-use axial_fs::{EntryKind, SourceFile};
+use crate::tasks::{CancellationToken, TaskHandle};
 use serde::{Deserialize, Serialize};
 
 impl InstanceService {
@@ -59,32 +55,16 @@ impl InstanceService {
     }
 }
 
-/// Everything comes along that the game does not make again. What an instance
-/// cannot hold is named and stops the copy, so nothing is missing unnoticed.
-pub(crate) fn copy_payload(
-    service: &InstanceService,
-    source: &RegisteredInstance,
-    destination: &ScopedDirectory,
+/// Everything comes along that the game does not make again.
+pub(super) fn copy_game(
+    source: &Path,
+    target: &Path,
     cancel: &CancellationToken,
 ) -> InstanceResult<()> {
-    Copier::new(service, cancel, &mut Everything)
-        .game_folder(source.directory().capability(), destination)
-}
-
-struct Everything;
-
-impl LeaveOut for Everything {
-    fn skip(&mut self, path: &str, kind: EntryKind) -> bool {
+    let mut rest = Everything(|path, kind| {
         made_again(path, kind) || unfinished(path.rsplit('/').next().unwrap_or(path))
-    }
-
-    fn link(&mut self, path: &str) -> InstanceResult<Option<SourceFile>> {
-        Err(InstanceError::NotCopyable(path.to_owned()))
-    }
-
-    fn unusable_name(&mut self, path: &str) -> InstanceResult<()> {
-        Err(InstanceError::NotCopyable(path.to_owned()))
-    }
+    });
+    Copier::new(cancel, &mut rest).folder(source, target)
 }
 
 /// Retained API input: omitting the body or a blank name chooses a suffix.
@@ -136,7 +116,7 @@ fn numbered(base: &str, occupied: &HashSet<&str>) -> String {
 mod tests {
     use super::*;
     use crate::instances::create::tests::{create, fixture, payload_path};
-    use std::{collections::BTreeMap, path::Path};
+    use std::collections::BTreeMap;
 
     fn tree_bytes(root: &Path) -> BTreeMap<std::path::PathBuf, Vec<u8>> {
         fn collect(

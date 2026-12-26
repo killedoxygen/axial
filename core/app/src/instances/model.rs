@@ -242,9 +242,7 @@ pub enum InstanceError {
     LibraryUnavailable,
     #[error(transparent)]
     Files(#[from] FileTrouble),
-    #[error(
-        "\"{0}\" only points to another place or has a name that doesn't work on every system. Move or rename it, then try again."
-    )]
+    #[error("\"{0}\" only points to another place. Move it out of the instance, then try again.")]
     NotCopyable(String),
     #[error("An earlier change to this instance isn't finished. Restart Axial to finish it.")]
     SettlementRequired,
