@@ -36,6 +36,9 @@ final class Linked {
 
     private Linked(Path record) throws IOException {
         var generated = new HashMap<String, String>();
+        var children = new HashMap<String, Set<String>>();
+        var aside = new HashSet<String>();
+        var dropped = new HashSet<String>();
         try (var in = new DataInputStream(new BufferedInputStream(Files.newInputStream(record), 1 << 20))) {
             for (int length; (length = in.readUnsignedShort()) != 0;) {
                 String name = new String(in.readNBytes(length), StandardCharsets.ISO_8859_1).replace('.', '/');
@@ -43,15 +46,18 @@ final class Linked {
                 if ((kind & 1) != 0) plain.add(name);
                 if ((kind & 2) != 0) signed.add(name);
                 if ((kind & 4) != 0) generated.put(name, name + "$axial$linked");
+                if ((kind & 16) != 0) aside.add(name);
                 origins.put(name, in.readUnsignedShort());
                 byte[] bytes = in.readNBytes(in.readInt()), original = (kind & 8) != 0 ? in.readNBytes(in.readInt()) : null;
                 if ((kind & 8) != 0) originals.putIfAbsent(name, original.length == 0 ? null : original);
                 // Some archives keep a class under another name. No loader can define it.
-                if (new ClassReader(bytes).getClassName().equals(name) && classes.putIfAbsent(name, bytes) != null) throw new IOException("INVALID_RECORD");
+                var reader = new ClassReader(bytes);
+                if (!reader.getClassName().equals(name)) continue;
+                if (classes.putIfAbsent(name, bytes) != null) throw new IOException("INVALID_RECORD");
+                for (String parent : reader.getInterfaces()) children.computeIfAbsent(parent, key -> new HashSet<>()).add(name);
+                if (reader.getSuperName() != null && !reader.getSuperName().equals("java/lang/Object")) children.computeIfAbsent(reader.getSuperName(), key -> new HashSet<>()).add(name);
             }
-            accessors();
-            for (int i = in.readInt(); i > 0; i--) classes.remove(in.readUTF().replace('.', '/'));
-            for (var group : groups.values()) if (!classes.keySet().containsAll(group)) classes.keySet().removeAll(group);
+            for (int i = in.readInt(); i > 0; i--) dropped.add(in.readUTF().replace('.', '/'));
             decisions = in.readNBytes(in.readInt());
             answers = in.readNBytes(in.readInt());
             for (int left = in.readInt(); left > 0;) {
@@ -61,7 +67,33 @@ final class Linked {
             }
             if (in.read() != -1 || classes.isEmpty()) throw new IOException("INVALID_RECORD");
         }
+        hooks(new Hooks(classes, children), dropped);
+        classes.keySet().removeAll(aside);
+        accessors();
+        classes.keySet().removeAll(dropped);
+        for (var group : groups.values()) if (!classes.keySet().containsAll(group)) classes.keySet().removeAll(group);
         if (!generated.isEmpty()) separate(generated);
+    }
+
+    /** A mod can note something down when a class loads. That class then takes the path of the loader, or the whole game does. */
+    private void hooks(Hooks hooks, Set<String> dropped) throws IOException {
+        var named = new ArrayList<String>();
+        try (var in = new DataInputStream(new ByteArrayInputStream(decisions))) {
+            for (int i = in.readInt(); i > 0; i--) named.add(in.readUTF().replace('.', '/').replaceFirst("^\\$wrapper/", ""));
+        }
+        // Mods with one archive for every loader bring such classes to Fabric as well, where nothing runs them.
+        for (String name : hooks.transformers(named, facts.containsKey(Found.SAME))) if (notes(hooks, name)) throw new IOException("TRANSFORMER_NOTES_DOWN");
+        byte[] plugins = facts.remove(Found.HOOKS);
+        if (plugins != null) new String(plugins, StandardCharsets.UTF_8).lines().forEach(line -> {
+            var names = List.of(line.replace('.', '/').split(" "));
+            if (notes(hooks, names.get(0))) dropped.addAll(names.subList(1, names.size()));
+        });
+    }
+
+    private static boolean notes(Hooks hooks, String type) {
+        var beyond = hooks.beyond(type);
+        if (!beyond.isEmpty()) System.out.println(type + " Refusal[code=NOTES_DOWN, symbol=" + beyond + "]");
+        return !beyond.isEmpty();
     }
 
     /** An interface of Mixin can call a method that it added to a class of the game, under the name of that run. */

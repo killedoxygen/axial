@@ -12,6 +12,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.*;
 import java.util.jar.*;
+import java.util.logging.Logger;
 import java.util.zip.*;
 import net.minecraft.launchwrapper.*;
 import org.objectweb.asm.*;
@@ -44,16 +45,16 @@ final class TestLoading {
 
     // What follows runs inside the small game.
 
-    /** A transformer that counts what it sees. */
+    /** A transformer that logs what it sees. */
     public static class Rename implements IClassTransformer {
-        static int seen;
+        static final Logger log = Logger.getLogger("seen");
 
         String from() { return "original"; }
         String to() { return "modified"; }
 
         @Override public byte[] transform(String name, String transformed, byte[] bytes) {
             if (bytes == null || !name.startsWith(GAME)) return bytes;
-            seen++;
+            log.info(name);
             return new String(bytes, StandardCharsets.ISO_8859_1).replace(from(), to()).getBytes(StandardCharsets.ISO_8859_1);
         }
     }
@@ -66,6 +67,8 @@ final class TestLoading {
     /** Starts the small game: its archive, a folder, transformers before the game and one after it began. */
     public static final class Start {
         public static void main(String[] args) throws Exception {
+            var seen = new AtomicInteger();
+            Rename.log.setFilter(record -> seen.incrementAndGet() < 0);
             var loader = new LaunchClassLoader(new URL[]{Path.of(args[0]).toUri().toURL()});
             loader.addClassLoaderExclusion("axial.");
             for (String name : args[2].split(",")) loader.registerTransformer(name);
@@ -75,7 +78,7 @@ final class TestLoading {
             for (String name : List.of("First", "Second", "Third"))
                 System.out.print(loader.loadClass(GAME + name).getMethod("name").invoke(null) + " ");
             if (!Table.missed(true, GAME + "Unknown") || Table.missed(false, GAME + "Unknown")) throw new AssertionError();
-            System.out.println(Rename.seen + (Table.missed(true, GAME + "First") ? " original" : " linked"));
+            System.out.println(seen + (Table.missed(true, GAME + "First") ? " original" : " linked"));
         }
 
         private static void look(Path folder) throws Exception {
@@ -219,6 +222,7 @@ final class TestLoading {
             }
             out.writeShort(0);
             out.writeInt(0);
+            out.writeInt(4);
             out.writeInt(0);
             out.writeInt(0);
             out.writeInt(0);
@@ -451,8 +455,12 @@ final class TestLoading {
         for (int i = 0; i < 4; i++) assert java(List.of(), knot, "Edit", knot.toString()).equals(same) : log;
         Watch.write(Path.of(System.getProperty("java.home")), watch);
         String rename = "axial.TestLoading$Rename", later = "axial.TestLoading$Later";
+        Path mods = Files.createDirectory(folder.resolve("mods"));
+        try (var in = Rename.class.getResourceAsStream("TestLoading$Rename.class")) {
+            Files.write(mods.resolve("rename.jar"), zip(Map.of("axial/TestLoading$Rename.class", in.readAllBytes())));
+        }
         var start = List.of(game.toString(), files.toString(), rename);
-        var link = List.of("-Xshare:off", "-Daxial.link=" + record, "--patch-module=java.base=" + watch, "-Daxial.sources=" + game);
+        var link = List.of("-Xshare:off", "-Daxial.link=" + record, "--patch-module=java.base=" + watch, "-Daxial.mods=" + mods, "-Daxial.sources=" + game + File.pathSeparator + mods);
 
         // Code from a place that nobody watches could change without notice.
         java(link.subList(0, 3), loader, "Start", start.toArray(String[]::new));

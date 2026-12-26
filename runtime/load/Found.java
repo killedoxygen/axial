@@ -13,10 +13,12 @@ import java.util.*;
  */
 public final class Found {
     static final int HEADER = 28, FACTS = 20;
-    /** Whether every archive is one that was linked. */
-    static final String SAME = "same";
+    /** Whether every archive is one that was linked. Only Forge and NeoForge ask. */
+    public static final String SAME = "same";
     /** The address before the names of the game's own files, and those names. */
     public static final String FILES = "files";
+    /** The code of mods that Mixin runs with each class, and those classes. Only the compiler asks. */
+    public static final String HOOKS = "hooks";
     private static final Map<String, ByteBuffer> facts = read(System.getProperty("axial.table"));
 
     private Found() {}

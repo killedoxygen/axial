@@ -28,6 +28,14 @@ final class Learned {
         if (prior != null && !Arrays.equals(prior, answer)) facts.put(question, new byte[0]);
     }
 
+    /** The code of mods that Mixin runs with each class. */
+    static synchronized Set<String> plugins() {
+        Set<String> names = new HashSet<>();
+        byte[] hooks = facts.get(Found.HOOKS);
+        if (hooks != null) for (String line : new String(hooks, StandardCharsets.UTF_8).split("\n")) names.add(line.split(" ")[0]);
+        return names;
+    }
+
     /** Large packs have more than anyone reads at a start. What does not fit stays in its archive. */
     static synchronized void contents(File archive) throws IOException {
         if (!archive.getName().endsWith(".jar") || !archive.isFile()) return;

@@ -111,6 +111,12 @@ final class Plugins {
         return plugin == null || Class.forName(INTERFACE, false, config.getClass().getClassLoader()).isInstance(plugin) ? config : plugin;
     }
 
+    /** The plugin of a mod, also while this listens to it. */
+    Object of(Object config) throws ReflectiveOperationException {
+        Object owner = owner(config);
+        return replaced.getOrDefault(owner, Decisions.field(owner, "plugin"));
+    }
+
     void listen(Object environment, Object processor) throws ReflectiveOperationException {
         locked(environment, processor, () -> {
             List<?> selected = select(environment, processor);
