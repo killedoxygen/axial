@@ -1,22 +1,41 @@
 {
  "new": "c7af410c9ac5643ee0ba585dff934914e0524591",
- "from": "",
- "rounds": 5,
+ "from": "51911695913",
+ "rounds": 4,
  "seed": 22,
  "wait": 3,
- "first": 60,
+ "first": 40,
  "travel": 60,
  "rest": 0,
- "stand": 30,
+ "stand": 0,
  "capped": 0,
- "parallel": 4,
+ "parallel": 2,
  "visits": 40,
- "main": "51863862116",
+ "main": "51911695913",
  "crash": 180,
  "stay": 6,
  "stacks": 0,
  "jit": 0,
  "why": 0,
  "props": "",
- "jobs": []
+ "jobs": [
+  {
+   "os": "windows-2025",
+   "game": "neoforge-1.21.1",
+   "mode": "scene",
+   "tag": "f1",
+   "kinds": "off alt new",
+   "order": "off new alt",
+   "without": "pack=core-neo"
+  },
+  {
+   "os": "windows-2025",
+   "game": "forge-1.12.2",
+   "mode": "before",
+   "tag": "f1",
+   "kinds": "off alt new",
+   "order": "off new alt",
+   "without": "pack=mixin-1122"
+  }
+ ]
 }
