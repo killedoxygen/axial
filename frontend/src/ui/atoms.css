@@ -214,6 +214,14 @@
 .cp-split-cap:hover:not(:disabled) {
   background: oklch(from var(--accent-fill-hover) calc(l - 0.06) c h);
 }
+.cp-split--secondary > .cp-split-cap {
+  background: var(--fill-2);
+  color: var(--text-dim);
+}
+.cp-split--secondary > .cp-split-cap:hover:not(:disabled) {
+  background: var(--fill-3);
+  color: var(--text);
+}
 .cp-split-cap:disabled {
   cursor: not-allowed;
 }

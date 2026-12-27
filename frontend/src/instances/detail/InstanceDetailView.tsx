@@ -261,6 +261,8 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
               )
             : (recovery ?? (
                 <LaunchSplitButton
+                  // Axial refuses to start a dangerous mod, so starting is not the step to take.
+                  quiet={fault?.state.kind === 'dangerous'}
                   launchAction={launchAction}
                   installQueued={installQueued}
                   installQueuedView={installQueuedView}

@@ -236,16 +236,15 @@ function FaultActions({
     case 'dangerous':
       return (
         <>
+          <Disable inst={inst} mods={state.mods} />
           <Button
             size="sm"
-            variant="soft"
-            icon="check"
-            title={`Start the game with ${state.mods.length > 1 ? 'them' : 'it'} anyway`}
+            variant="ghost"
+            title={`Let the game start with ${state.mods.length > 1 ? 'them' : 'it'}`}
             onClick={() => void allowMods(inst.id)}
           >
             Allow
           </Button>
-          <Disable inst={inst} mods={state.mods} />
         </>
       );
     case 'needs': {

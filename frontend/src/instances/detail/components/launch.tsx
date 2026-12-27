@@ -24,6 +24,7 @@ export function LaunchOutcomeNotice({ inst, notice }: { inst: EnrichedInstance; 
 }
 
 export function LaunchSplitButton({
+  quiet,
   launchAction,
   installQueued,
   installQueuedView,
@@ -34,6 +35,7 @@ export function LaunchSplitButton({
   onOpenSettings,
   preparing,
 }: {
+  quiet: boolean;
   launchAction: LaunchAction;
   installQueued: boolean;
   installQueuedView?: InstallQueuedItemViewModel;
@@ -55,6 +57,7 @@ export function LaunchSplitButton({
   return (
     <SplitButton
       size="lg"
+      variant={quiet ? 'secondary' : 'primary'}
       label="Instance actions"
       menuLabel="Instance options"
       icon={icon}
