@@ -21,6 +21,9 @@ tauri-plugin-dialog.workspace = true
 tauri-plugin-updater.workspace = true
 uuid.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.4", features = ["process"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "=0.10.1"
 security-framework = "=3.7.0"

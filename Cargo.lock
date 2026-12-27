@@ -238,6 +238,7 @@ dependencies = [
  "objc2",
  "objc2-app-kit",
  "png 0.17.16",
+ "rustix",
  "security-framework 3.7.0",
  "semver",
  "serde",

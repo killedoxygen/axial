@@ -23,6 +23,8 @@ use lifecycle::{DesktopLifecycle, Ending};
 use tauri::{Manager, RunEvent, WindowEvent};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(unix)]
+    allow_more_open_files();
     #[cfg(target_os = "linux")]
     {
         use std::env::{var, var_os};
@@ -40,6 +42,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .thread_stack_size(8 * 1024 * 1024)
         .build()?;
     runtime.block_on(run())
+}
+
+/// An installation needs more than the 256 open files macOS gives an app opened from the Finder.
+#[cfg(unix)]
+fn allow_more_open_files() {
+    use rustix::process::{Resource, getrlimit, setrlimit};
+
+    let mut limit = getrlimit(Resource::Nofile);
+    let wanted = limit.maximum.unwrap_or(u64::MAX).min(10_240);
+    if limit.current.is_some_and(|current| current < wanted) {
+        limit.current = Some(wanted);
+        let _ = setrlimit(Resource::Nofile, limit);
+    }
 }
 
 fn app_context() -> tauri::Context<tauri::Wry> {
