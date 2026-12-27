@@ -74,6 +74,7 @@ export function SplitButton({
   menuLabel,
   onMenu,
   size = 'md',
+  variant = 'primary',
   busy,
   ...button
 }: {
@@ -83,14 +84,20 @@ export function SplitButton({
   menuLabel: string;
   onMenu: (e: MouseEvent) => void;
   size?: BtnSize;
+  variant?: 'primary' | 'secondary';
   busy?: boolean;
 } & Pick<
   Parameters<typeof Button>[0],
   'icon' | 'progress' | 'trailing' | 'disabled' | 'sound' | 'onClick'
 >): JSX.Element {
   return (
-    <div class={`cp-split cp-split--${size}`} role="group" aria-label={label} data-busy={busy || undefined}>
-      <Button size={size} busy={busy} buttonRef={(main) => settleWidth(main)} {...button}>
+    <div
+      class={`cp-split cp-split--${size} cp-split--${variant}`}
+      role="group"
+      aria-label={label}
+      data-busy={busy || undefined}
+    >
+      <Button size={size} variant={variant} busy={busy} buttonRef={(main) => settleWidth(main)} {...button}>
         {children}
       </Button>
       <button

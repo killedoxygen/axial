@@ -11,7 +11,6 @@ import type { SessionNotice } from '../../../generated/SessionNotice';
 import type { EnrichedInstance } from '../../../generated/EnrichedInstance';
 import type { InstallQueuedItemViewModel } from '../../../generated/InstallQueuedItemViewModel';
 import { launchActionPresentation } from '../../../launch/presenters';
-import { openInstanceFolder } from '../instance-actions';
 
 export function LaunchOutcomeNotice({ inst, notice }: { inst: EnrichedInstance; notice: SessionNotice }): JSX.Element {
   return (
@@ -25,7 +24,7 @@ export function LaunchOutcomeNotice({ inst, notice }: { inst: EnrichedInstance; 
 }
 
 export function LaunchSplitButton({
-  inst,
+  quiet,
   launchAction,
   installQueued,
   installQueuedView,
@@ -36,7 +35,7 @@ export function LaunchSplitButton({
   onOpenSettings,
   preparing,
 }: {
-  inst: EnrichedInstance;
+  quiet: boolean;
   launchAction: LaunchAction;
   installQueued: boolean;
   installQueuedView?: InstallQueuedItemViewModel;
@@ -58,6 +57,7 @@ export function LaunchSplitButton({
   return (
     <SplitButton
       size="lg"
+      variant={quiet ? 'secondary' : 'primary'}
       label="Instance actions"
       menuLabel="Instance options"
       icon={icon}
@@ -72,18 +72,6 @@ export function LaunchSplitButton({
         openContextMenu(e, [
           { icon: 'settings', label: 'Launch settings', onSelect: onOpenSettings },
           { icon: 'terminal', label: 'View launch logs', onSelect: onOpenLogs },
-          { label: '', onSelect: () => {}, divider: true },
-          { icon: 'folder', label: 'Open instance folder', onSelect: () => void openInstanceFolder(inst.id) },
-          {
-            icon: 'folder',
-            label: 'Open resource packs folder',
-            onSelect: () => void openInstanceFolder(inst.id, 'resourcepacks'),
-          },
-          {
-            icon: 'folder',
-            label: 'Open shader packs folder',
-            onSelect: () => void openInstanceFolder(inst.id, 'shaderpacks'),
-          },
         ])
       }
     >

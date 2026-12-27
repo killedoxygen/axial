@@ -56,12 +56,11 @@
   font-weight: 500;
 }
 .cp-cmd-list {
+  --fade: 44px;
+  scroll-padding-block: var(--fade);
   max-height: min(420px, 86vh - 120px);
   overflow-y: auto;
   scrollbar-width: none;
-}
-.cp-cmd-list[data-more='true'] {
-  mask-image: linear-gradient(to bottom, #000 calc(100% - 44px), transparent);
 }
 .cp-cmd-group {
   padding: 10px 16px 4px 46px;
@@ -138,6 +137,10 @@
   gap: 6px;
   color: var(--text-mute);
   font-size: var(--type-small);
+}
+/* An instance keeps the room for its actions, so its name is as long in hand as it was before. */
+.cp-cmd-item:not([data-active='true']) :is(.cp-cmd-verb, .cp-btn) {
+  visibility: hidden;
 }
 .cp-cmd-verb .cp-kbd {
   color: var(--text-mute);

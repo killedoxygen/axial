@@ -33,7 +33,7 @@ export function PerformanceSection(): JSX.Element {
 
   return (
     <SettingsSection>
-      <SettingRow title="Mode">
+      <SettingRow title="Performance mode">
         <OptionTiles<ConfigPerformanceMode>
           value={performanceMode}
           options={PERFORMANCE_OPTIONS}

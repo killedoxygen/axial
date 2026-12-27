@@ -8,6 +8,7 @@ export interface ContextMenuItem {
   label: string;
   onSelect: () => void;
   danger?: boolean;
+  disabled?: boolean;
   divider?: boolean;
 }
 
@@ -48,6 +49,7 @@ export function ContextMenuHost(): JSX.Element | null {
             key={i}
             class={`cp-menu-item${it.danger ? ' cp-menu-item--danger' : ''}`}
             role="menuitem"
+            disabled={it.disabled}
             onClick={() => {
               closeContextMenu();
               it.onSelect();

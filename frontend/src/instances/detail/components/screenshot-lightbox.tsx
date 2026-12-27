@@ -5,7 +5,6 @@ import { Chip, IconButton } from '../../../ui/Atoms';
 import { formatBytes, fmtRelative } from '../../../ui/format';
 import type { EnrichedInstance } from '../../../generated/EnrichedInstance';
 import type { InstanceScreenshotInfo } from '../../../generated/InstanceScreenshotInfo';
-import { openInstanceFolder } from '../instance-actions';
 import { deleteScreenshots, renameScreenshot, screenshotFileUrl } from '../screenshot-actions';
 import { resourceMutationState } from '../bulk-actions';
 import { ResourceMutationStatus } from './resource-bits';
@@ -85,12 +84,6 @@ export function ScreenshotLightbox({
               {index + 1} of {shots.length}
             </Chip>
             <IconButton icon="edit" tooltip="Rename" disabled={busy} onClick={rename} />
-            <IconButton
-              icon="folder"
-
-              tooltip="Open screenshots folder"
-              onClick={() => void openInstanceFolder(inst.id, 'screenshots')}
-            />
             <IconButton icon="trash" danger tooltip="Delete" disabled={busy} onClick={remove} />
             <IconButton icon="x" tooltip="Close" onClick={onClose} />
           </div>

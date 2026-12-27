@@ -31,7 +31,8 @@
 /* Pulled left by the first letter's side bearing, so its stem shares the chips' edge. */
 .cp-instance-name {
   max-width: 100%;
-  margin: 0 0 0 -2px;
+  margin: 0 0 -0.12em -2px;
+  padding-bottom: 0.12em;
   overflow: hidden;
   color: var(--text);
   font-size: 40px;
@@ -40,6 +41,15 @@
   line-height: 46px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* Seven tabs with their counts stay on one line in a small window without the icons. */
+@media (min-width: 641px) and (max-width: 1100px) {
+  .cp-instance > .cp-tabs .cp-tab-icon {
+    display: none;
+  }
+  .cp-instance > .cp-tabs button {
+    padding-left: 14px;
+  }
 }
 .cp-instance-head .cp-status {
   margin-right: 5px;

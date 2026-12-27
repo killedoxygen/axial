@@ -3,26 +3,10 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { Button } from '../ui/Atoms';
 import { Icon } from '../ui/Icons';
 import { Slider } from '../ui/Slider';
-import { ThemeTiles } from '../ui/SettingsSheet';
-import { applyTheme, resetThemeToDefault, setThemeMode, themeModeUnavailable, type ThemeMode } from '../app/theme';
+import { applyTheme, resetThemeToDefault } from '../app/theme';
 import { defaults, local } from '../app/local-state';
 import { PRESET_HUES } from '../app/tokens';
 import { useTheme } from '../app/use-theme';
-
-export function ThemeChoice(): JSX.Element {
-  const mode: ThemeMode = useTheme().dark ? 'dark' : 'light';
-  return (
-    <ThemeTiles<ThemeMode>
-      value={mode}
-      ariaLabel="Theme mode"
-      onChange={(next) => void setThemeMode(next)}
-      options={[
-        { value: 'dark', label: 'Dark', disabledReason: themeModeUnavailable('dark') ?? undefined },
-        { value: 'light', label: 'Light', disabledReason: themeModeUnavailable('light') ?? undefined },
-      ]}
-    />
-  );
-}
 
 export function AccentField({
   compact = false,

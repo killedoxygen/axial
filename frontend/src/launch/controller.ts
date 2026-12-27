@@ -166,9 +166,9 @@ async function requestLaunch(request: LaunchRequest & { intent_key: string }, on
   }
 }
 
-export async function killGame(): Promise<void> {
-  const instance = selectedInstance.value;
-  const session = instance && launchSessions.value[instance.id];
+export async function killGame(instanceId: string): Promise<void> {
+  selectInstance(instanceId);
+  const session = launchSessions.value[instanceId];
   if (!session?.view_model.can_stop || session.phase === 'stopping') return;
   try {
     await stopSession(session.session_id);

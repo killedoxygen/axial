@@ -229,9 +229,14 @@ export function HomeView(): JSX.Element {
         ) : (
           <h1>No instances yet</h1>
         )}
-        <Button size="lg" icon="plus" onClick={openCreate}>
-          New instance
-        </Button>
+        <div class="cp-home-start">
+          <Button size="lg" icon="plus" onClick={openCreate}>
+            New instance
+          </Button>
+          <Button size="lg" variant="secondary" icon="copy" onClick={() => navigate({ name: 'import' })}>
+            Bring in from another launcher
+          </Button>
+        </div>
       </div>
     );
   }
