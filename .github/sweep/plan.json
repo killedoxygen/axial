@@ -1,15 +1,21 @@
 {
- "parallel": 5,
- "only": "visits",
+ "parallel": 1,
+ "only": "each",
  "sets": [
-  "forge-1.7.10-r2",
-  "forge-1.7.10-p1",
-  "forge-1.7.10-0",
-  "forge-1.12.2-r2",
-  "forge-1.12.2-0"
+  "forge-1.12.2-r3e"
  ],
- "turn": 98,
- "starts": 16,
+ "turn": 99,
+ "groups": {
+  "forge-1.12.2-r3e": [
+   [
+    "craftpresence",
+    "unilib"
+   ],
+   [
+    "unilib"
+   ]
+  ]
+ },
  "both": [],
  "change": {},
  "plays": {},

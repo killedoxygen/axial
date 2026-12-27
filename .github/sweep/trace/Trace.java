@@ -1,10 +1,12 @@
 import java.io.*;
-import java.lang.reflect.*;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
 import org.objectweb.asm.*;
-import org.objectweb.asm.commons.*;
+import org.objectweb.asm.commons.ClassRemapper;
+import org.objectweb.asm.commons.SimpleRemapper;
 
 /** Runs one step of Axial's compiler again and says where it gives up, and which of the recorded classes ASM cannot take. */
 public class Trace {
