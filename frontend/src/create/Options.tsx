@@ -74,7 +74,7 @@ export function Options({
             <Chip>{options.windowSize}</Chip>
           </div>
 
-          <span class="cp-cr-key">Profile</span>
+          <span class="cp-cr-key">JVM preset</span>
           <div title={presetOption?.detail}>
             <SelectField
               value={presetOption?.id ?? ''}
@@ -83,7 +83,7 @@ export function Options({
                 value: option.id,
                 label: option.label,
               }))}
-              ariaLabel="Performance profile"
+              ariaLabel="JVM preset"
               placeholder="Loading"
               disabled={options.presetOptions.length === 0}
             />

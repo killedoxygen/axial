@@ -254,7 +254,7 @@ function InstanceSettingsPane({ inst }: { inst: EnrichedInstance }): JSX.Element
         </SettingRow>
 
         <SettingRow
-          title="Launch profile"
+          title="Performance mode"
           description={modeOptions.find((option) => option.value === mode)?.note}
           aside={mode !== '' && <OverrideChip onReset={() => changeMode('')} />}
           control={
