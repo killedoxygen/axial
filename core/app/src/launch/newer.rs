@@ -4,22 +4,19 @@
 
 use super::{
     compiler::{self, java_home, java_path},
+    coordinator::LaunchCoordinator,
     delivery::{Answer, Slot},
     model::LaunchOptions,
     mods::ModSet,
     tool::{self, Stop, blocking},
 };
 use crate::{
-    install::artifacts::InstalledVersionReceipt,
-    instances::model::Instance,
-    runtime::discovery::{RuntimeDiscovery, SelectedRuntime},
-    settings::ConfigPerformanceMode,
-    storage::MetadataStore,
-    tasks::CancellationToken,
+    install::artifacts::InstalledVersionReceipt, instances::model::Instance,
+    runtime::discovery::SelectedRuntime, settings::ConfigPerformanceMode, tasks::CancellationToken,
 };
 use axial_minecraft::{JavaRequirement, JavaVersion, VersionJson, launch::JAVA_RUNTIME_GAMMA};
 use sha2::Digest;
-use std::{io, path::Path, sync::Arc};
+use std::{io, path::Path};
 
 pub(super) fn version() -> JavaVersion {
     JavaVersion {
@@ -80,13 +77,14 @@ pub(crate) struct NewerJava {
 }
 
 impl NewerJava {
+    /// A preparation `installs` Java 17. Play takes it only where it already is.
     pub(super) async fn find(
-        runtimes: &RuntimeDiscovery,
-        storage: &Arc<MetadataStore>,
+        launches: &LaunchCoordinator,
         installed: &InstalledVersionReceipt,
         instance: &Instance,
         options: &LaunchOptions,
         mods: Option<&ModSet>,
+        installs: bool,
         cancel: &CancellationToken,
     ) -> Option<Self> {
         let version = installed.version();
@@ -99,14 +97,20 @@ impl NewerJava {
         {
             return None;
         }
-        let runtime = runtimes.select(&self::version(), "", cancel).await.ok()?;
+        let (java, runtimes) = (self::version(), &launches.runtimes);
+        let runtime = if installs {
+            Box::pin(runtimes.prepare_for_launch(&java, "", cancel)).await
+        } else {
+            runtimes.select(&java, "", cancel).await
+        }
+        .ok()?;
         // The libraries of the release are for one processor.
         let old = JavaRequirement::for_game(&version.java_for(&instance.minecraft_version)).ok()?;
         if runtime.managed.is_none() || runtime.probe.architecture() != old.architecture {
             return None;
         }
         let key = compiler::key("newer java", installed, mods);
-        let slot = Slot::new(storage, key.finalize().into());
+        let slot = Slot::new(&launches.storage, key.finalize().into());
         let known = slot.clone();
         let runs = blocking(move || known.get()).await.ok()?;
         Some(Self {

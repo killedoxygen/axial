@@ -578,26 +578,6 @@ impl LaunchCoordinator {
         Ok(prepared)
     }
 
-    pub(super) async fn newer_java(
-        &self,
-        options: &LaunchOptions,
-        instance: &crate::instances::model::Instance,
-        installed: &crate::install::artifacts::InstalledVersionReceipt,
-        mods: Option<&ModSet>,
-        cancellation: &CancellationToken,
-    ) -> Option<NewerJava> {
-        let find = NewerJava::find(
-            &self.runtimes,
-            &self.storage,
-            installed,
-            instance,
-            options,
-            mods,
-            cancellation,
-        );
-        Box::pin(find).await
-    }
-
     async fn signed_in(
         &self,
         selection: CapturedSelection,
