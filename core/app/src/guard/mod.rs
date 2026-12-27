@@ -228,7 +228,7 @@ impl Guard {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{
         content::{
@@ -257,7 +257,7 @@ mod tests {
         Guard::new(storage, ContentService::at("http://127.0.0.1:9/"))
     }
 
-    fn bad(more: &[u8]) -> Vec<u8> {
+    pub(crate) fn bad(more: &[u8]) -> Vec<u8> {
         let hook = "https://discord.com/api/webhooks/123456789012345678/abc";
         let class = look::tests::class(&[hook], &[], &[]);
         jar(&[("a/Fake.class", &class), ("a/more", more)])

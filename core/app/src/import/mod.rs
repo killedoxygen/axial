@@ -6,6 +6,7 @@
 //! sign-ins are never opened. What is read there is untrusted.
 
 mod described;
+mod downloads;
 mod minecraft;
 mod modrinth;
 mod notes;
