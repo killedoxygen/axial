@@ -4,6 +4,7 @@ import {
   FALLBACK_SKIN_ACCOUNT_KEY,
   hasSelectedSkinForAccount,
   launcherSkinAccountKey,
+  moveSavedSkin,
   resetSelectedSkin,
   selectedSkinForAccount,
   setSelectedSkin,
@@ -365,9 +366,8 @@ export async function deleteSavedSkin(skin: SavedSkinRecord): Promise<void> {
   if (!ok) return;
   await wardrobeAction({ kind: 'delete', key: skin.texture_key }, 'Could not delete skin.', async () => {
     await deleteSavedSkinRecord(skin.texture_key);
+    moveSavedSkin(skin.texture_key);
     if (!isWardrobeContextCurrent(capture)) return null;
-    const accountKey = capture.context.accountKey;
-    if (selectedSkinForAccount(accountKey) === `saved:${skin.texture_key}`) resetSelectedSkin(accountKey);
     if (wardrobeSelection.value.kind === 'saved' && wardrobeSelection.value.key === skin.texture_key) {
       wardrobeSelection.value = { kind: 'none' };
     }

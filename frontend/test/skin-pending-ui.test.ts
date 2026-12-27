@@ -446,6 +446,7 @@ test('an edit replacement adopts only its current detected model and a closed ed
     'accounts/use-saved-skin-edit-workflow.ts',
     {
       ...f.stubs,
+      'accounts/player-skin': { moveSavedSkin() {} },
       'app/toast': { toast() {} },
       'ui/Dialog': { showConfirm: async () => true },
     },
