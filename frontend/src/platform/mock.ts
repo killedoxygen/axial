@@ -1202,6 +1202,8 @@ const handlers: Record<string, Handler> = {
   'GET /status': (): ApplicationStatus => ({
     version: 'mock-dev',
     dev_mode: true,
+    discord: true,
+    telemetry: true,
     warnings: [],
   }),
   'GET /system': (): SystemResourceResponse => ({

@@ -19,10 +19,12 @@ const MAX_BACKOFF: Duration = Duration::from_secs(60);
 const REFRESH_INTERVAL: Duration = Duration::from_secs(15 * 60);
 
 /// Discord clears the activity itself when Axial ends.
-pub fn start(settings: &SettingsStore, instances: Arc<InstanceService>, sessions: SessionManager) {
-    let Some(client_id) = configured_client_id() else {
-        return;
-    };
+pub fn start(
+    client_id: String,
+    settings: &SettingsStore,
+    instances: Arc<InstanceService>,
+    sessions: SessionManager,
+) {
     let mut settings_changes = settings.subscribe();
     let mut session_changes = sessions.subscribe_changes();
     let initial = project(&settings_changes.borrow_and_update(), &instances, &sessions);
@@ -49,7 +51,8 @@ pub fn start(settings: &SettingsStore, instances: Arc<InstanceService>, sessions
     ));
 }
 
-fn configured_client_id() -> Option<String> {
+/// Only a build that was given Discord's number can show activity there.
+pub fn configured_client_id() -> Option<String> {
     let value = sanitize_client_id(option_env!("AXIAL_DISCORD_APPLICATION_ID")?);
     if value.is_none() {
         tracing::warn!("Discord application ID is invalid; presence is inactive");

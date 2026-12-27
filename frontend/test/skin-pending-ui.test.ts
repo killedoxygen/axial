@@ -647,6 +647,7 @@ test('onboarding keeps an existing offline look until the player explicitly choo
     },
     'accounts/api': {},
     'app/local-state': { flushLocalState: async () => {} },
+    'app/store': { offers: { value: { discord: true, telemetry: true } } },
     'settings/autosave': { saveConfigPatch: async () => {} },
     'settings/state': { config: { value: null } },
     'music/music': { Music: { applyConfig() {} } },
@@ -681,6 +682,7 @@ for (const missingTarget of [false, true]) {
       'onboarding/finish.ts',
       {
         'app/local-state': { flushLocalState: () => savedPreferences.promise },
+        'app/store': { offers: { value: { discord: true, telemetry: true } } },
         'accounts/default-skins': { DEFAULT_SKINS: [{ id: 'steve' }] },
         'settings/autosave': {
           saveConfigPatch: (patch: unknown) => {
