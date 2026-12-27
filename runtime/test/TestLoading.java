@@ -396,6 +396,11 @@ final class TestLoading {
         run(other, "-Xshare:dump", "-XX:SharedClassListFile=classes.lst", "-XX:SharedArchiveFile=image", "-cp", "loader.jar");
         run(other, "-Xbootclasspath/a:start.jar", "-XX:SharedArchiveFile=image", "-XX:ArchiveClassesAtExit=second", "-cp", "loader.jar", "axial.load.Image", "linked.jar", "second.lst");
         assert Files.size(other.resolve("second")) > 0 : log;
+
+        // Without a loader one run takes everything.
+        Path plain = Files.createDirectory(folder.resolve("no-loader"));
+        Linked.image(folder.resolve("absent"), plain, path, path, false);
+        assert Files.readString(plain.resolve("classes.lst")).contains("library/Type ") && !Files.exists(plain.resolve("second.lst"));
     }
 
     private String run(Path folder, String... options) throws Exception {
