@@ -10,7 +10,7 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
 };
-use tauri::{AppHandle, State, WebviewWindow};
+use tauri::{AppHandle, Manager, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 use tokio::sync::oneshot;
 
@@ -57,13 +57,21 @@ pub async fn save_skin_png(
         .try_lock()
         .map_err(|_| "The skin file dialog is already open.")?;
     let (sender, receiver) = oneshot::channel();
-    app.dialog()
+    let mut dialog = app
+        .dialog()
         .file()
         .add_filter("PNG skin", &["png"])
-        .set_file_name(name)
-        .save_file(move |file| {
-            let _ = sender.send(file);
-        });
+        .set_file_name(name);
+    // An AppImage works inside its own read-only folder, and the dialog would start there.
+    let own = [app.path().picture_dir(), app.path().home_dir()];
+    if cfg!(target_os = "linux")
+        && let Some(folder) = own.into_iter().flatten().find(|folder| folder.is_dir())
+    {
+        dialog = dialog.set_directory(folder);
+    }
+    dialog.save_file(move |file| {
+        let _ = sender.send(file);
+    });
     let file = receiver
         .await
         .map_err(|_| "Native save dialog stopped before selecting a destination.")?;
