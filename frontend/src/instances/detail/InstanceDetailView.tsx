@@ -5,18 +5,17 @@ import { Button, Chip, Empty, IconButton, Status, Tabs, type TabItem } from '../
 import { Vista } from '../../vista/Vista';
 import { openContextMenu } from '../../ui/ContextMenu';
 import { contentRevision } from '../../content/activity';
-import { instances, selectInstance } from '../state';
+import { instances } from '../state';
+import { installInstance } from '../action';
 import { launchNotices, launchSessions, launchState } from '../../launch/state';
 import { navigate, resetViewScroll } from '../../app/route';
 import { launchActionOf } from '../../launch/action';
 import { launchGame, killGame, warmGame } from '../../launch/controller';
-import { handleInstallClick } from '../../install/queue';
 import { PlayClock } from '../../launch/PlayClock';
 import { RetryInstall } from '../../install/DownloadFailureNotice';
 import { errMessage } from '../../app/toast';
 import { fmtRelative } from '../../ui/format';
 import { instanceInstallStatus } from '../../install/status';
-import { resumeInstanceSetup } from '../setup';
 import {
   launchActionPresentation,
   launchSessionActivityLabel,
@@ -202,20 +201,6 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
     <Status tone="err">{fault.state.kind === 'dangerous' ? 'Dangerous mod' : 'Crashed'}</Status>
   ) : null;
 
-  const onInstall = (): void => {
-    if (launchAction.state_id === 'setup_pending') {
-      void resumeInstanceSetup(inst.id);
-      return;
-    }
-    if (!installStatus.item) return;
-    selectInstance(inst.id);
-    handleInstallClick(installStatus.item);
-  };
-  const onStop = (): void => {
-    selectInstance(inst.id);
-    void killGame();
-  };
-
   const tabCount = (t: Tab): number | undefined => {
     if (t === 'mods') {
       if (!showModsTab) return undefined;
@@ -269,7 +254,7 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
                   variant="secondary"
                   icon="stop"
                   disabled={session?.phase === 'stopping'}
-                  onClick={onStop}
+                  onClick={() => void killGame(inst.id)}
                 >
                   Stop
                 </Button>
@@ -282,7 +267,7 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
                   installQueuedView={installQueuedView}
                   installProgress={installProgress}
                   onLaunch={() => void launchGame(inst.id)}
-                  onInstall={onInstall}
+                  onInstall={() => installInstance(inst)}
                   onOpenLogs={() => selectTab('logs')}
                   onOpenSettings={() => selectTab('settings')}
                   preparing={preparing}
