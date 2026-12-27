@@ -148,7 +148,6 @@ pub(crate) struct Linked {
     /// The table holds the classes as exactly these mods changed them.
     mods: Option<ModSet>,
     files: Arc<Vec<ManagedLibraryFile>>,
-    largest: PathBuf,
     /// The game reads these files for as long as it runs.
     _published: PublishedUse,
 }
@@ -222,7 +221,6 @@ pub(super) async fn lend(
         let (mods, lacks, record) =
             found.min_by_key(|(shared, lacks, _)| (Reverse(shared.len()), *lacks))?;
         let linked = Linked::of(&record, store, launch, None, &op, &library)?;
-        linked.read_ahead();
         Some(Lent {
             linked,
             mods,
@@ -284,8 +282,6 @@ impl Linked {
         let names = record.outputs().map(|(output, kind)| output.name(kind));
         let published = op.use_published(names).ok()?;
         let files = Arc::new(record.open(op).ok()?);
-        let (largest, kind) = record.outputs().max_by_key(|(output, _)| output.size)?;
-        let largest = largest.path(library, kind).ok()?.into();
         let image = record.image(&launch, library);
         let mut properties = Vec::new();
         let mut loaders = Vec::new();
@@ -324,30 +320,16 @@ impl Linked {
             properties,
             mods,
             files,
-            largest,
             _published: published,
         })
     }
 
-    /// The game asks for most of both in small pieces, which takes a disk with
-    /// moving parts half a minute. The image comes last and is needed first.
-    pub(super) fn read_ahead(&self) {
-        let files = self.files.clone();
-        tokio::task::spawn_blocking(move || {
-            for file in files.iter().rev() {
-                let _ = file.read_ahead();
-            }
-        });
+    pub(super) fn files(&self) -> Arc<Vec<ManagedLibraryFile>> {
+        self.files.clone()
     }
 
     pub(super) fn size(&self) -> u64 {
         self.files.iter().map(|file| file.size()).sum()
-    }
-
-    pub(super) async fn is_far(&self) -> bool {
-        let largest = self.largest.clone();
-        let asked = tokio::task::spawn_blocking(move || axial_fs::is_far(&largest));
-        matches!(asked.await, Ok(Ok(true)))
     }
 
     /// Called once in the admitted spawn section. Anything that changed leaves the command as it was.

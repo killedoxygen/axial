@@ -3,6 +3,7 @@ mod assets;
 mod compiler;
 pub mod coordinator;
 pub(crate) mod delivery;
+mod disk;
 mod games;
 pub(crate) mod jvm;
 mod libraries;

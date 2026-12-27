@@ -226,6 +226,7 @@ pub(crate) fn build(request: LaunchPlanRequest) -> Result<ValidatedLaunchCommand
         delivery,
         natives,
         linked: None,
+        disk: super::disk::Disk::of(&request.installed),
         start: None,
         quick_play: request.quick_play,
         program: request.runtime.executable().to_owned(),

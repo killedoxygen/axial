@@ -541,11 +541,9 @@ impl LaunchCoordinator {
                 if let Some(linked) = &command.linked {
                     let reserved = work.activity().reserved_mib;
                     let crowded = super::resources::crowds_out(&host, reserved, linked.size());
-                    if crowded && linked.is_far().await {
+                    if crowded && command.disk.is_far().await {
                         command.linked = None;
                         fallback = "little_memory";
-                    } else {
-                        linked.read_ahead();
                     }
                 }
                 Ok::<_, LaunchError>(command)

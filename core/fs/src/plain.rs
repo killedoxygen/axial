@@ -61,6 +61,11 @@ pub fn is_far(path: &Path) -> io::Result<bool> {
     Ok(slow > 3)
 }
 
+/// Asks for a whole file before somebody needs its parts.
+pub fn read_ahead(path: &Path) -> io::Result<()> {
+    crate::platform::read_ahead(&File::open(path)?)
+}
+
 /// Removes a folder with all that is in it. A link goes, what it leads to stays.
 pub fn remove_tree(path: &Path) -> io::Result<()> {
     patiently(|| match fs::remove_dir_all(path) {
