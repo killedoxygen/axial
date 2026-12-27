@@ -16,6 +16,10 @@ public final class Lookups {
     private static final String KINDS = "prn";
     private static final Map<String, Character> seen = new ConcurrentHashMap<>();
 
+    static {
+        new End().start();
+    }
+
     private Lookups() {}
 
     public static void check(Object path) {

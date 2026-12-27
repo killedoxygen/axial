@@ -49,6 +49,15 @@ impl InstanceDirectories {
         self.admit_checked(id, true, true)
     }
 
+    /// Where the folders of all instances lie, also those that a removal kept.
+    pub(crate) fn parent(&self) -> InstanceResult<ScopedDirectory> {
+        let pin = self
+            .library
+            .admit()
+            .map_err(|_| InstanceError::LibraryUnavailable)?;
+        instances_parent(&pin)
+    }
+
     pub(crate) fn admit_read(&self, id: &InstanceId) -> InstanceResult<ReadInstance> {
         let pin = self
             .library

@@ -73,6 +73,7 @@ function harness() {
     'app/toast': {
       errMessage: (error: Error) => error.message,
       toast: (message: string) => toasts.push(message),
+      toastFolder: (message: string, detail: string) => toasts.push(`${message} ${detail}`),
     },
     'ui/Dialog': {
       showChoice: async (question: string) => {
@@ -114,6 +115,7 @@ test('an instance is removed once with the chosen handling of its files', async 
     [['a', 'keep_files']],
   );
   assert.equal(h.done, 1);
+  assert.match(h.toasts[0]!, /instances\/a/);
 
   h.choice = null;
   await h.remove('a');

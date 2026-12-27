@@ -3,6 +3,7 @@
     "targets": ["app", "dmg"],
     "createUpdaterArtifacts": true,
     "macOS": {
+      "minimumSystemVersion": "13.3",
       "signingIdentity": "-"
     }
   }

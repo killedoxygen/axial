@@ -35,7 +35,7 @@ use axial_app::{
     live::Live,
     music::MusicService,
     profile::Profile,
-    public::APPLICATION_ID,
+    public::{APPLICATION_ID, ApplicationStatus},
     resources::ResourceService,
     runtime::discovery::RuntimeDiscovery,
     settings::SettingsStore,
@@ -146,11 +146,16 @@ impl ServerHandle {
     }
 }
 
-pub async fn start_desktop(extra_origin: Option<&str>) -> Result<DesktopServices, NotStarted> {
+/// `discord` says whether the shell can show Discord activity.
+pub async fn start_desktop(
+    extra_origin: Option<&str>,
+    discord: bool,
+) -> Result<DesktopServices, NotStarted> {
     start_profile(
         configured_profile("desktop")?,
         extra_origin,
         true,
+        discord,
         configured_telemetry(),
     )
     .await
@@ -160,6 +165,7 @@ pub async fn start_browser(extra_origin: Option<&str>) -> Result<DesktopServices
     start_profile(
         configured_profile("api")?,
         extra_origin,
+        false,
         false,
         configured_telemetry(),
     )
@@ -183,7 +189,7 @@ fn profile_name(entrypoint: &str, development: bool) -> String {
 }
 
 fn configured_telemetry() -> Option<CollectorConfig> {
-    let key = std::env::var("AXIAL_TELEMETRY_API_KEY").ok()?;
+    let key = option_env!("AXIAL_TELEMETRY_API_KEY")?;
     let environment = std::env::var("AXIAL_TELEMETRY_ENVIRONMENT")
         .ok()
         .and_then(|label| TelemetryEnvironment::from_label(&label))
@@ -193,8 +199,8 @@ fn configured_telemetry() -> Option<CollectorConfig> {
             TelemetryEnvironment::Production
         });
     match std::env::var("AXIAL_TELEMETRY_HOST") {
-        Ok(host) => CollectorConfig::new(&key, &host, environment).ok(),
-        Err(std::env::VarError::NotPresent) => CollectorConfig::posthog(&key, environment).ok(),
+        Ok(host) => CollectorConfig::new(key, &host, environment).ok(),
+        Err(std::env::VarError::NotPresent) => CollectorConfig::posthog(key, environment).ok(),
         Err(std::env::VarError::NotUnicode(_)) => None,
     }
 }
@@ -205,13 +211,14 @@ pub async fn start_in_profile(
     profile_root: PathBuf,
     extra_origin: Option<&str>,
 ) -> Result<DesktopServices, NotStarted> {
-    start_profile(profile_root, extra_origin, false, None).await
+    start_profile(profile_root, extra_origin, false, false, None).await
 }
 
 async fn start_profile(
     profile_root: PathBuf,
     extra_origin: Option<&str>,
     native_login: bool,
+    discord: bool,
     collector: Option<CollectorConfig>,
 ) -> Result<DesktopServices, NotStarted> {
     let telemetry = Arc::new(Telemetry::new(collector));
@@ -219,6 +226,7 @@ async fn start_profile(
         profile_root,
         extra_origin,
         native_login,
+        discord,
         telemetry.clone(),
         #[cfg(test)]
         TestInputs::default(),
@@ -246,6 +254,7 @@ async fn start_profile_for_test(
     start_profile_inner(
         profile_root,
         None,
+        false,
         false,
         Arc::new(Telemetry::new(None)),
         inputs,
@@ -290,6 +299,7 @@ async fn start_profile_inner(
     profile_root: PathBuf,
     extra_origin: Option<&str>,
     native_login: bool,
+    discord: bool,
     telemetry: Arc<Telemetry>,
     #[cfg(test)] inputs: TestInputs,
 ) -> Result<DesktopServices, NotStarted> {
@@ -481,6 +491,7 @@ async fn start_profile_inner(
                 root_pin,
             )
             .map_err(|error| error.to_string())?;
+            let guard = Guard::new(metadata.clone(), content.as_ref().clone());
             let launch = Arc::new(
                 LaunchCoordinator::new(
                     directories.clone(),
@@ -493,7 +504,7 @@ async fn start_profile_inner(
                     sessions.clone(),
                     tasks.clone(),
                 )
-                .with_guard(Guard::new(metadata.clone(), content.as_ref().clone()))
+                .with_guard(guard.clone())
                 .with_telemetry(telemetry.clone()),
             );
             let finder = Finder::new(
@@ -515,7 +526,7 @@ async fn start_profile_inner(
                 )
                 .with_content(content.clone(), content_mutations.clone()),
             );
-            let import = ImportService::new(instances.clone(), setup.clone(), content);
+            let import = ImportService::new(instances.clone(), setup.clone(), content, guard);
             Ok::<_, String>((
                 instances,
                 installs,
@@ -589,7 +600,13 @@ async fn start_profile_inner(
         accounts: accounts.clone(),
     };
     let router = Router::new()
-        .merge(routes::status_router(warnings))
+        .merge(routes::status_router(ApplicationStatus {
+            version: env!("CARGO_PKG_VERSION"),
+            dev_mode: cfg!(debug_assertions),
+            discord,
+            telemetry: telemetry.export_configured(),
+            warnings,
+        }))
         .merge(routes::events::router(live, receiver.clone()))
         .merge(routes::settings::router(settings_service))
         .merge(routes::accounts::router(auth.clone(), native_login))
@@ -960,7 +977,7 @@ mod tests {
         };
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path().join("replacement");
-        let services = start_profile(root.clone(), None, false, collector())
+        let services = start_profile(root.clone(), None, false, false, collector())
             .await
             .unwrap();
         assert!(!services.telemetry.report_startup_failure());
@@ -982,7 +999,9 @@ mod tests {
         let first_batches: Vec<_> = std::iter::from_fn(|| received.try_recv().ok()).collect();
         // The initial launch occurred without consent. The reopened launch
         // must observe persisted consent before publishing its startup event.
-        let reopened = start_profile(root, None, false, collector()).await.unwrap();
+        let reopened = start_profile(root, None, false, false, collector())
+            .await
+            .unwrap();
         assert_eq!(
             reopened.settings.telemetry_identity().unwrap().as_deref(),
             Some(identity.as_str())

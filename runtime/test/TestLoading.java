@@ -11,6 +11,7 @@ import java.util.*;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.*;
 import java.util.jar.*;
 import java.util.logging.Logger;
@@ -141,6 +142,14 @@ final class TestLoading {
             // Java makes a set for each module. The answer has every set once.
             var last = layers.get(2);
             System.out.println(text + (last.findModule("mod1").get().reads() == last.findModule("other1").get().reads() ? "kept" : "java"));
+        }
+    }
+
+    /** A loader that fails and leaves a thread behind. */
+    public static final class Fail {
+        public static void main(String[] args) {
+            new Thread(LockSupport::park).start();
+            throw new IllegalStateException();
         }
     }
 
@@ -519,6 +528,9 @@ final class TestLoading {
         java(link.subList(0, 3), loader, "Start", start.toArray(String[]::new));
         assert status == 1 && !Files.exists(record);
         assert Files.readString(Path.of(record + ".log")).contains("UNBOUND_SOURCE game.jar");
+
+        java(link, loader, "Fail");
+        assert status == 1 && log.contains("IllegalStateException") : log;
 
         String random = java(link, loader, "Start", start.toArray(String[]::new));
         assert status == 0 : log;

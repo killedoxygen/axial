@@ -199,7 +199,7 @@ function harness(saveNativeSkinPng = async (_png: Blob, _name: string): Promise<
       return accountRefreshes;
     },
     view() {
-      return nodes(Wardrobe({ skinActionDisabledReason: '' }));
+      return nodes(Wardrobe());
     },
   };
 }
@@ -446,6 +446,7 @@ test('an edit replacement adopts only its current detected model and a closed ed
     'accounts/use-saved-skin-edit-workflow.ts',
     {
       ...f.stubs,
+      'accounts/player-skin': { moveSavedSkin() {} },
       'app/toast': { toast() {} },
       'ui/Dialog': { showConfirm: async () => true },
     },
@@ -646,6 +647,7 @@ test('onboarding keeps an existing offline look until the player explicitly choo
     },
     'accounts/api': {},
     'app/local-state': { flushLocalState: async () => {} },
+    'app/store': { offers: { value: { discord: true, telemetry: true } } },
     'settings/autosave': { saveConfigPatch: async () => {} },
     'settings/state': { config: { value: null } },
     'music/music': { Music: { applyConfig() {} } },
@@ -680,6 +682,7 @@ for (const missingTarget of [false, true]) {
       'onboarding/finish.ts',
       {
         'app/local-state': { flushLocalState: () => savedPreferences.promise },
+        'app/store': { offers: { value: { discord: true, telemetry: true } } },
         'accounts/default-skins': { DEFAULT_SKINS: [{ id: 'steve' }] },
         'settings/autosave': {
           saveConfigPatch: (patch: unknown) => {

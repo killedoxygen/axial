@@ -1,6 +1,6 @@
 import type { RefObject } from 'preact';
-import { useEffect } from 'preact/hooks';
-import { resultInHand, results } from './state';
+import { useLayoutEffect } from 'preact/hooks';
+import { loadedSearchKey, resultInHand, results } from './state';
 
 /** The result in hand: the one last taken while it is still listed, else the first that still has an action. */
 export function inHandResult(): string | null {
@@ -17,13 +17,16 @@ export function inHandResult(): string | null {
 export function useResultKeys({
   listRef,
   searchRef,
+  searchKey,
   onOpen,
 }: {
   listRef: RefObject<HTMLElement>;
   searchRef: RefObject<HTMLInputElement>;
+  /** The search the page asks for now. */
+  searchKey: string;
   onOpen: (canonicalId: string) => void;
 }): void {
-  useEffect(() => {
+  useLayoutEffect(() => {
     const row = (id: string): HTMLElement | null =>
       listRef.current?.querySelector<HTMLElement>(`[data-result="${CSS.escape(id)}"]`) ?? null;
 
@@ -63,6 +66,8 @@ export function useResultKeys({
         // A focused button answers Enter itself.
         if (!loose && !inSearch && !(onRow && !target?.closest('button, a'))) return;
         event.preventDefault();
+        // Until the search answers, the rows still belong to the one before it.
+        if (loadedSearchKey.value !== searchKey) return;
         row(held)?.querySelector<HTMLElement>('.cp-discover-act button:not(:disabled)')?.click();
       } else if (event.key === 'ArrowRight' && (loose || onRow)) {
         event.preventDefault();
@@ -73,5 +78,5 @@ export function useResultKeys({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [searchKey]);
 }

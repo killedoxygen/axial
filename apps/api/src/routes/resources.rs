@@ -28,7 +28,7 @@ use axum::{
     routing::{MethodFilter, MethodRouter, get, on, post, put},
 };
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 
 type Resources = Arc<ResourceService>;
 type Command = Result<TaskHandle<Result<ResourceCommand, ResourceError>>, ResourceError>;
@@ -249,6 +249,7 @@ async fn import_mod(
 
 pub fn folders_router(state: Arc<InstanceService>) -> Router {
     Router::new()
+        .route("/api/v1/instances/open-folder", post(open_library))
         .route("/api/v1/instances/{id}/open-folder", post(open_folder))
         .with_state(state)
 }
@@ -266,10 +267,19 @@ async fn open_folder(
 ) -> ApiResult<StatusResponse> {
     let query = query.or_refuse(|| FolderError::InvalidFolder)?;
     let id = id(&raw)?;
-    let folder =
-        tokio::task::spawn_blocking(move || folders::folder(&state, &id, query.sub.as_deref()))
-            .await
-            .map_err(|_| FolderError::Prepare(FileTrouble::Unknown))??;
+    show(move || folders::folder(&state, &id, query.sub.as_deref())).await
+}
+
+async fn open_library(State(state): State<Arc<InstanceService>>) -> ApiResult<StatusResponse> {
+    show(move || folders::library(&state)).await
+}
+
+async fn show(
+    find: impl FnOnce() -> Result<PathBuf, FolderError> + Send + 'static,
+) -> ApiResult<StatusResponse> {
+    let folder = tokio::task::spawn_blocking(find)
+        .await
+        .map_err(|_| FolderError::Prepare(FileTrouble::Unknown))??;
     crate::player_programs::open_folder(folder).await?;
     Ok(Json(StatusResponse::OK))
 }

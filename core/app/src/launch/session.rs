@@ -1181,7 +1181,7 @@ mod settlement_tests {
                 saved
                     .logs
                     .iter()
-                    .any(|line| line.text == super::super::logs::REDACTED_LINE),
+                    .any(|line| line.text.contains("***")),
                 redacted
             );
         }

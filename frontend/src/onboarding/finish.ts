@@ -1,6 +1,7 @@
 import { DEFAULT_SKINS } from '../accounts/default-skins';
 import { saveConfigPatch } from '../settings/autosave';
 import { flushLocalState } from '../app/local-state';
+import { offers } from '../app/store';
 import {
   accountsNotice,
   accountsSnapshot,
@@ -67,9 +68,8 @@ export async function finishOnboarding(choice: Choice, preferences: Preferences)
     onboarding_done: true,
     music_enabled: preferences.music,
     music_volume: MUSIC_VOLUME,
-    telemetry_enabled: preferences.telemetry,
-    discord_rpc_enabled: preferences.discord,
-    discord_rpc_onboarding_seen: true,
+    ...(offers.value.telemetry && { telemetry_enabled: preferences.telemetry }),
+    ...(offers.value.discord && { discord_rpc_enabled: preferences.discord, discord_rpc_onboarding_seen: true }),
   };
   try {
     await saveConfigPatch(patch);
