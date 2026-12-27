@@ -61,13 +61,13 @@
   width: 14px;
   height: 14px;
 }
-.cp-menu-item:is(:hover, [data-highlighted]) {
+.cp-menu-item:is(:hover, [data-highlighted]):not(:disabled) {
   background: var(--fill-3);
 }
 .cp-menu-item:focus-visible {
   outline-offset: -1.5px;
 }
-.cp-menu-item[data-disabled] {
+.cp-menu-item:is(:disabled, [data-disabled]) {
   opacity: 0.38;
   cursor: not-allowed;
 }

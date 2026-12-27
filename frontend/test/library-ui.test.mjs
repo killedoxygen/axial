@@ -147,7 +147,7 @@ function instance(id, overrides = {}) {
       quick_play: false,
       state_id: 'ready',
       primary_action: 'launch',
-      label: 'Launch game',
+      label: 'Play',
       ...overrides.launch_action,
     },
   });
@@ -300,10 +300,20 @@ function libraryHarness(initialInstances = [], recent = []) {
   const { HomeView } = /** @type {typeof import('../src/home/HomeView')} */ (
     loadSource('src/home/HomeView.tsx', imports)
   );
+  const action = loadSource('src/instances/action.ts', {
+    ...imports,
+    'install/queue': {},
+    'instances/setup': {},
+    'launch/presenters': presenters,
+  });
   const { InstancesView } = /** @type {typeof import('../src/instances/InstancesView')} */ (
     loadSource('src/instances/InstancesView.tsx', {
       ...imports,
-      'instances/InstanceAction': loadSource('src/instances/InstanceAction.tsx', imports),
+      'instances/action': action,
+      'instances/InstanceAction': loadSource('src/instances/InstanceAction.tsx', {
+        ...imports,
+        'instances/action': action,
+      }),
     })
   );
   return {

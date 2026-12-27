@@ -214,6 +214,14 @@
 .cp-split-cap:hover:not(:disabled) {
   background: oklch(from var(--accent-fill-hover) calc(l - 0.06) c h);
 }
+.cp-split--secondary > .cp-split-cap {
+  background: var(--fill-2);
+  color: var(--text-dim);
+}
+.cp-split--secondary > .cp-split-cap:hover:not(:disabled) {
+  background: var(--fill-3);
+  color: var(--text);
+}
 .cp-split-cap:disabled {
   cursor: not-allowed;
 }
@@ -1181,7 +1189,21 @@
 /* ── Press: whatever can be pressed gives a little under the hand, tiles by their holder ── */
 :is(.cp-account, .cp-option, .cp-swatch, .cp-topbar-search):active:not(:disabled),
 .cp-wear:active:not(:disabled) .cp-wear-holder,
-.cp-theme:active:not(:disabled) .cp-theme-art,
 .cp-cover:active .cp-cover-art {
   scale: 0.97;
+}
+
+/* ── A scrolling list fades at the edge that has more behind it (`useScrollEdges`), except under the keyboard ── */
+.cp-fades {
+  --above: #000;
+  --below: #000;
+}
+.cp-fades:is([data-more-above], [data-more-below]):not(:has(:focus-visible)) {
+  mask-image: linear-gradient(to bottom, var(--above), #000 var(--fade), #000 calc(100% - var(--fade)), var(--below));
+}
+.cp-fades[data-more-above] {
+  --above: transparent;
+}
+.cp-fades[data-more-below] {
+  --below: transparent;
 }

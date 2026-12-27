@@ -1969,7 +1969,7 @@ function instanceFixture(
       input.version_display ?? versionDisplay('vanilla', 'Vanilla', input.version_id, '', 'Vanilla', false),
     launch_action: {
       state_id: 'ready',
-      label: 'Launch',
+      label: 'Play',
       primary_action: 'launch',
       quick_play: false,
     },
