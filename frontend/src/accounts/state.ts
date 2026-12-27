@@ -190,7 +190,8 @@ export function createOfflineAccount(username?: string): Promise<boolean> {
       if (!name) return null;
       const response = await accountsApi.createOfflineAccount(name, fence);
       created = commandAccount(response, 'account_created').account_id;
-      return response.view_model.summary;
+      const known = accountsSnapshot.value.accounts.some((account) => account.account_id === created);
+      return known ? 'You already had this identity. It is selected now.' : response.view_model.summary;
     },
     'Could not reach the local backend to create offline identity.',
     (snapshot) => activeAccount(snapshot)?.account_id === created,
