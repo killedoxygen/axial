@@ -14,12 +14,13 @@ macOS asks the player before an app may look into Documents. Axial therefore onl
 
 ## Prism Launcher, MultiMC and their relatives
 
-Sources: [`Application.cpp`](https://github.com/PrismLauncher/PrismLauncher/blob/40dc36e3/launcher/Application.cpp), [`BaseInstance.cpp`](https://github.com/PrismLauncher/PrismLauncher/blob/40dc36e3/launcher/BaseInstance.cpp), [`MinecraftInstance.cpp`](https://github.com/PrismLauncher/PrismLauncher/blob/40dc36e3/launcher/minecraft/MinecraftInstance.cpp), [`PackProfile.cpp`](https://github.com/PrismLauncher/PrismLauncher/blob/40dc36e3/launcher/minecraft/PackProfile.cpp), [`INIFile.cpp`](https://github.com/PrismLauncher/PrismLauncher/blob/40dc36e3/launcher/settings/INIFile.cpp).
+Sources: [`Application.cpp`](https://github.com/PrismLauncher/PrismLauncher/blob/40dc36e3/launcher/Application.cpp), [`BaseInstance.cpp`](https://github.com/PrismLauncher/PrismLauncher/blob/40dc36e3/launcher/BaseInstance.cpp), [`MinecraftInstance.cpp`](https://github.com/PrismLauncher/PrismLauncher/blob/40dc36e3/launcher/minecraft/MinecraftInstance.cpp), [`PackProfile.cpp`](https://github.com/PrismLauncher/PrismLauncher/blob/40dc36e3/launcher/minecraft/PackProfile.cpp), [`INIFile.cpp`](https://github.com/PrismLauncher/PrismLauncher/blob/40dc36e3/launcher/settings/INIFile.cpp), [`Packwiz.cpp`](https://github.com/PrismLauncher/PrismLauncher/blob/40dc36e3/launcher/modplatform/packwiz/Packwiz.cpp).
 
 - PolyMC, UltimMC, ElyPrismLauncher, Freesm Launcher and Fjord Launcher write the same files. The settings file in the data folder tells them apart: `prismlauncher.cfg`, `multimc.cfg`, `polymc.cfg` and so on. `InstanceDir` (default `instances`) and `AdditionalInstanceDirs` (a JSON list) name the instance folders and may be absolute. `IconsDir` defaults to `icons`; `iconKey` of an instance is a file name in it without its ending.
 - An instance is a folder with `instance.cfg`, `mmc-pack.json` and the game folder `minecraft`, or `.minecraft` when `minecraft` does not exist.
 - `instance.cfg` is a QSettings INI file with `ConfigVersion`, or an older list of `key=value` lines without one. A setting counts only when its switch is on: `OverrideMemory`, `OverrideJavaArgs`, `OverrideWindow`.
 - `mmc-pack.json` lists components: `net.minecraft`, `net.fabricmc.fabric-loader`, `org.quiltmc.quilt-loader`, `net.minecraftforge`, `net.neoforged`. LiteLoader, `patches/` and `jarmods/` change the game in ways Axial cannot reproduce.
+- `mods/.index/*.pw.toml` describes every mod the launcher downloaded. One from CurseForge has `[update.curseforge]` and its SHA-1 in `[download]`.
 - `accounts.json` in the data folder holds sign-ins.
 
 ## Modrinth App
@@ -47,6 +48,7 @@ Sources: [`dirs.rs`](https://github.com/modrinth/code/blob/40db6f53/packages/app
 | Technic Launcher | `bin/version.json` | the same folder | [`ModpackModel.java`](https://github.com/TechnicPack/LauncherV3/blob/354e62ee/src/main/java/net/technicpack/launchercore/modpacks/ModpackModel.java) |
 
 - CurseForge names a loader `forge-36.2.22`, `neoforge-21.1.266`, `neoforge-1.20.1-47.1.106`, `fabric-0.16.9-1.21.1` or `quilt-0.26.0-1.20.1`. A `lastPlayed` of the year 1 means never.
+- `installedAddons[].installedFile` in CurseForge has the `downloadUrl` of a mod and, since the middle of 2023, its SHA-1 and MD5 in `hashes`.
 - ATLauncher moves everything that is switched off to `disabledmods`. In Axial it lies in `mods` or `resourcepacks` as `<name>.disabled`.
 - The FTB App writes a window size and the pack's Java arguments into every instance, and QuantumLauncher 2048 MB of memory, so none of these counts as the player's choice.
 - Technic keeps a pack's name and picture in `assets/packs/<folder>`.
@@ -77,7 +79,7 @@ Axial takes a folder with `mods`, `saves` or `options.txt` for a game folder. Th
 | Everything in the game folder | Copied, except logs, crash reports, caches, symbolic links and files with sign-ins |
 | OptiFine | Left out: Axial does not install it. The version comes along without it |
 | Mods, resource packs and shader packs that Modrinth knows by hash | Managed content that can be updated |
-| Other mods | Copied; Axial cannot update them |
+| Other mods | Copied; Axial cannot update them. One that CurseForge or Prism Launcher downloaded from CurseForge, and that did not change since, counts as known in the check for dangerous mods |
 | Memory, window size | The same, only when set for this instance |
 | Java arguments | Left out unless the player asks for them; Axial sets its own. Ones Axial would refuse always stay behind |
 | Last played | Last played |
