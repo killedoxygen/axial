@@ -32,7 +32,7 @@ export function InstanceCard({
 }): JSX.Element {
   const session = launchSessions.value[inst.id];
   const install = instanceInstallStatus(inst);
-  const installLabel = install.state === 'queued' ? install.queuedItem?.title || install.label : 'Installing';
+  const installLabel = install.state === 'queued' ? 'Queued' : 'Installing';
   const action = launchActionOf(inst).primary_action;
   const open = (): void => navigate({ name: 'instance', id: inst.id });
   const hue = useTileHue(inst);

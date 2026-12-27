@@ -1,5 +1,5 @@
 import type { ComponentChildren, JSX } from 'preact';
-import { Button, Chip, Empty, Meter, Ring } from '../ui/Atoms';
+import { Button, Empty, Meter } from '../ui/Atoms';
 import { formatFailureTime, RetryInstall } from './DownloadFailureNotice';
 import { Face } from '../ui/Face';
 import { Icon } from '../ui/Icons';
@@ -31,11 +31,6 @@ function formatElapsedTime(startedAt: number, now: number): string {
   return `${hours}h ${remainingMinutes.toString().padStart(2, '0')}m elapsed`;
 }
 
-function stepRatio(current: number | undefined, total: number | undefined): string {
-  if (typeof current !== 'number' || typeof total !== 'number' || total <= 0) return '';
-  return `${current}/${total}`;
-}
-
 /** What is being installed: the loader's mark for a game install, the content kind for content. */
 function Lead({ item }: { item: InstallItem }): JSX.Element {
   const content = item.content?.action;
@@ -57,39 +52,41 @@ function Lead({ item }: { item: InstallItem }): JSX.Element {
   );
 }
 
-/** Where it goes: the target instance for content, the Minecraft version for a loader. */
-function Target({ item }: { item: InstallItem }): JSX.Element | null {
+/** The instance it goes into, unless that is what the entry is called. */
+function Target({ item, title }: { item: InstallItem; title: string }): JSX.Element | null {
   const instanceId = item.content?.instance_id;
-  if (instanceId) {
-    const instance = instances.value.find((entry) => entry.id === instanceId);
-    return (
-      <span class="cp-chip cp-dl-into">
-        {instance && <InstanceTile inst={instance} />}
-        {instance?.name ?? 'A removed instance'}
-      </span>
-    );
-  }
-  return item.loader ? <Chip>{item.loader.minecraft_version}</Chip> : null;
+  if (!instanceId) return null;
+  const instance = instances.value.find((entry) => entry.id === instanceId);
+  if (instance?.name === title) return null;
+  return (
+    <span class="cp-chip cp-dl-into">
+      {instance && <InstanceTile inst={instance} />}
+      {instance?.name ?? 'A removed instance'}
+    </span>
+  );
 }
 
 function Row({
   item,
   title,
+  lead = <Lead item={item} />,
   children,
   end,
 }: {
   item: InstallItem;
   title: string;
+  /** What stands for it: what is installed, or how it ended. */
+  lead?: JSX.Element;
   children?: ComponentChildren;
   end: ComponentChildren;
 }): JSX.Element {
   return (
     <div class="cp-row cp-dl-row">
-      <Lead item={item} />
+      {lead}
       <div class="cp-dl-id">
         <div class="cp-dl-top">
           <strong>{title}</strong>
-          <Target item={item} />
+          <Target item={item} title={title} />
         </div>
         {children}
       </div>
@@ -105,6 +102,11 @@ function FailureRow({ failure }: { failure: DownloadFailure }): JSX.Element {
   return (
     <Row
       item={failure.item}
+      lead={
+        <span class="cp-dl-lead" data-face>
+          <Face tone={view.tone} size={32} />
+        </span>
+      }
       title={failure.displayName || view.title || 'Install failed'}
       end={
         <>
@@ -122,10 +124,7 @@ function FailureRow({ failure }: { failure: DownloadFailure }): JSX.Element {
         </>
       }
     >
-      <div class="cp-dl-why">
-        <Face tone={view.tone} size={24} />
-        <span>{reasons.join(' ')}</span>
-      </div>
+      <p class="cp-dl-why">{reasons.join(' ')}</p>
     </Row>
   );
 }
@@ -138,8 +137,6 @@ export function DownloadsView(): JSX.Element {
 
   const title = active ? active.displayName || active.item.version_id : '';
   const pct = active?.pct ?? 0;
-  const step = active?.activeStep ?? null;
-  const ratio = step ? stepRatio(step.current, step.total) : '';
 
   if (!active && failures.length === 0 && queue.length === 0) {
     return (
@@ -170,21 +167,16 @@ export function DownloadsView(): JSX.Element {
             <div class="cp-dl-id">
               <div class="cp-dl-top">
                 <strong>{title}</strong>
-                <Target item={active.item} />
+                <Target item={active.item} title={title} />
               </div>
               <div class="cp-dl-step">
-                <Ring progress={step ? step.progress_pct : null} size={14} />
-                <span>{step?.label ?? active.label}</span>
-                {ratio && <Chip>{ratio}</Chip>}
+                <strong>{pct}%</strong>
+                <span>{active.activeStep?.label ?? active.label}</span>
                 {active.startedAt !== null && (
                   <span class="cp-dl-elapsed">{formatElapsedTime(active.startedAt, now)}</span>
                 )}
               </div>
             </div>
-            <span class="cp-dl-pct" title="Estimated install progress">
-              {pct}
-              <small>%</small>
-            </span>
           </div>
           <Meter value={pct} height={6} ariaLabel={`Estimated install progress for ${title}`} />
         </section>
