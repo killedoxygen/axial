@@ -23,3 +23,8 @@ export const accountsSnapshot = signal<AccountsSnapshot>({
 export function activeAccount(snapshot = accountsSnapshot.value): AccountView | null {
   return snapshot.accounts.find((account) => account.active) ?? null;
 }
+
+/** Nobody is signed in with Microsoft, so a skin chosen here never reaches the game. */
+export function playsOffline(snapshot = accountsSnapshot.value): boolean {
+  return snapshot.state === 'ready' && activeAccount(snapshot)?.kind !== 'microsoft';
+}

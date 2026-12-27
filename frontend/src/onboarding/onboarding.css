@@ -402,6 +402,7 @@
   }
 }
 .cp-ob-help {
+  position: relative;
   gap: 6px;
   height: 32px;
   display: flex;
@@ -430,8 +431,19 @@
 .cp-ob-flip[data-to='Next'] {
   left: calc(100% + 14px);
 }
-.cp-ob-look-name {
+.cp-ob-look-name,
+.cp-ob-look-note {
   animation: cp-enter var(--t-pop) var(--ease-out) backwards;
+}
+/* It hangs under the name, so nothing makes room for it. */
+.cp-ob-look-note {
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  translate: -50% 0;
+  width: max-content;
+  max-width: calc(100vw - 48px);
+  font-size: 12.5px;
 }
 /* The last step: the face moves up to make room, and the choices take the window. */
 .cp-ob[data-step='game'] .cp-ob-layout {

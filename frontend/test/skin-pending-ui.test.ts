@@ -199,7 +199,7 @@ function harness(saveNativeSkinPng = async (_png: Blob, _name: string): Promise<
       return accountRefreshes;
     },
     view() {
-      return nodes(Wardrobe({ skinActionDisabledReason: '' }));
+      return nodes(Wardrobe());
     },
   };
 }

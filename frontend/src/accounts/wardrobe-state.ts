@@ -280,12 +280,6 @@ export function returnFromProfilePreview(): void {
   reconcileWardrobeSelection();
 }
 
-export function resetWardrobePreview(): void {
-  wardrobeNotice.value = null;
-  resetSelectedSkin(wardrobeContext.value.accountKey);
-  wardrobeSelection.value = { kind: 'default', id: 'steve' };
-}
-
 export async function runWardrobeOp<T>(op: WardrobeOp, task: () => Promise<T>): Promise<T | undefined> {
   if (wardrobeOp.value) return undefined;
   wardrobeOp.value = op;
