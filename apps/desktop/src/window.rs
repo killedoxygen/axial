@@ -1,5 +1,10 @@
+#[cfg(target_os = "macos")]
+mod front;
 #[cfg(any(target_os = "linux", windows))]
 mod page;
+
+#[cfg(target_os = "macos")]
+pub use front::bring_games_to_front;
 
 use crate::bootstrap::DesktopBootstrap;
 use crate::lifecycle::DesktopLifecycle;
