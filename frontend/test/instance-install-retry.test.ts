@@ -201,7 +201,6 @@ function detailHarness(inst: EnrichedInstance) {
       'launch/state': launchState,
       'app/toast': {},
       'launch/presenters': launchPresenters,
-      'instances/detail/instance-actions': {},
     },
   );
   const view = loadSource<typeof import('../src/instances/detail/InstanceDetailView')>(

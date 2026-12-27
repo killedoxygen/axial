@@ -3,7 +3,6 @@ import { prompt } from '../../ui/Dialog';
 import type { ContextMenuItem } from '../../ui/ContextMenu';
 import type { EnrichedInstance } from '../../generated/EnrichedInstance';
 import type { InstanceScreenshotInfo } from '../../generated/InstanceScreenshotInfo';
-import { openInstanceFolder } from './instance-actions';
 import { confirmDeleteItems, partialFailureMessage, runBulkMutation, runResourceMutation } from './bulk-actions';
 import { deleteScreenshot, renameScreenshot as renameScreenshotCommand, screenshotUrl } from '../api';
 
@@ -95,11 +94,6 @@ export function screenshotMenuItems({
     { divider: true, label: '', onSelect: () => undefined },
     { icon: 'image', label: 'View', onSelect: onView },
     { icon: 'edit', label: 'Rename', onSelect: () => void renameScreenshot(inst, shot.name, onRefresh) },
-    {
-      icon: 'folder',
-      label: 'Open screenshots folder',
-      onSelect: () => void openInstanceFolder(inst.id, 'screenshots'),
-    },
     { divider: true, label: '', onSelect: () => undefined },
     {
       icon: 'trash',

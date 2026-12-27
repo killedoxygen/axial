@@ -17,7 +17,6 @@ import type { InstalledEntry } from '../../generated/InstalledEntry';
 import type { EnrichedInstance } from '../../generated/EnrichedInstance';
 import type { InstanceModInfo } from '../../generated/InstanceModInfo';
 import type { ResolutionSelection } from '../../generated/ResolutionSelection';
-import { openInstanceFolder } from './instance-actions';
 import { confirmDeleteItems, partialFailureMessage, runBulkMutation, runResourceMutation } from './bulk-actions';
 import {
   beginModProvenanceRefresh,
@@ -388,7 +387,6 @@ export function modMenuItems(
     });
   }
   items.push(
-    { icon: 'folder', label: 'Open mods folder', onSelect: () => void openInstanceFolder(inst.id, 'mods') },
     { icon: 'refresh', label: 'Refresh list', onSelect: onRefresh },
     { divider: true, label: '', onSelect: () => undefined },
     entry

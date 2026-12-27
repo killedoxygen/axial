@@ -261,7 +261,6 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
               )
             : (recovery ?? (
                 <LaunchSplitButton
-                  inst={inst}
                   launchAction={launchAction}
                   installQueued={installQueued}
                   installQueuedView={installQueuedView}
@@ -283,16 +282,6 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
                   ? [{ icon: 'download' as const, label: 'Downloads', onSelect: () => navigate({ name: 'downloads' }) }]
                   : []),
                 { icon: 'folder', label: 'Open folder', onSelect: () => void openInstanceFolder(inst.id) },
-                {
-                  icon: 'folder',
-                  label: 'Open resource packs folder',
-                  onSelect: () => void openInstanceFolder(inst.id, 'resourcepacks'),
-                },
-                {
-                  icon: 'folder',
-                  label: 'Open shader packs folder',
-                  onSelect: () => void openInstanceFolder(inst.id, 'shaderpacks'),
-                },
                 { icon: 'copy', label: 'Duplicate', onSelect: () => void duplicateInstance(inst) },
                 { icon: 'edit', label: 'Rename', onSelect: () => void renameInstance(inst) },
                 { label: '', onSelect: () => {}, divider: true },
