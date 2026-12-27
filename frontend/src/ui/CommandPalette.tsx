@@ -10,7 +10,6 @@ import { Sound } from '../app/sound';
 import { local, saveLocalState } from '../app/local-state';
 import { instances } from '../instances/state';
 import { launchSessions } from '../launch/state';
-import { setThemeMode, themeModeUnavailable, type ThemeMode } from '../app/theme';
 import type { EnrichedInstance } from '../generated/EnrichedInstance';
 import { commandPaletteOpen, navigate, openAccountSwitcher, openCreate, quickCreate } from '../app/route';
 import type { InterfaceRoute } from '../app/local-state';
@@ -70,7 +69,6 @@ function buildCommands(): Command[] {
     close();
   };
   const sessions = launchSessions.value;
-  const otherMode: ThemeMode = local.lightness < 50 ? 'light' : 'dark';
 
   return [
     ...instances.value.slice(0, INSTANCE_LIMIT).map((instance): Command => {
@@ -131,20 +129,6 @@ function buildCommands(): Command[] {
       keys: shortcutKeys('open-settings'),
       perform: go({ name: 'settings' }),
     },
-    ...(themeModeUnavailable(otherMode)
-      ? []
-      : [
-          {
-            id: 'action:mode',
-            group: 'action',
-            icon: 'palette',
-            label: otherMode === 'light' ? 'Switch to light mode' : 'Switch to dark mode',
-            perform: () => {
-              setThemeMode(otherMode);
-              close();
-            },
-          } satisfies Command,
-        ]),
     {
       id: 'action:music',
       group: 'action',
