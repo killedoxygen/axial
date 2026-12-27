@@ -1,4 +1,4 @@
-//! Java 17 for releases that were made for Java 8. It starts from a class
+//! Java 17 for releases that were made for Java 8 or 16. It starts from a class
 //! image and compiles better code. The release, its loader and every mod have
 //! to be known to run on it; everything else keeps the Java of its release.
 
@@ -29,9 +29,11 @@ pub(super) fn version() -> JavaVersion {
 fn supports(version: &VersionJson, minecraft: &str, loader: &str) -> bool {
     let mut numbers = minecraft.split('.').map(str::parse::<u32>);
     let known = version.kind == "release"
-        && version.java_for(minecraft).major_version == 8
         && numbers.next() == Some(Ok(1))
-        && matches!(numbers.next(), Some(Ok(13..=16)));
+        && matches!(
+            (numbers.next(), version.java_for(minecraft).major_version),
+            (Some(Ok(13..=16)), 8) | (Some(Ok(17)), 16)
+        );
     known
         && match (loader, version.main_class.as_str()) {
             ("vanilla", "net.minecraft.client.main.Main")
@@ -44,6 +46,14 @@ fn supports(version: &VersionJson, minecraft: &str, loader: &str) -> bool {
                     let mut values = arguments.jvm.iter().flat_map(|arg| &arg.value);
                     values.any(|value| value == opened)
                 })
+            }
+            // Forge 37.0.60 is the first for 1.17.1 whose scripts run there.
+            ("forge", "cpw.mods.bootstraplauncher.BootstrapLauncher") => {
+                let scripts = "org.openjdk.nashorn:nashorn-core:15.3";
+                version
+                    .libraries
+                    .iter()
+                    .any(|library| library.name == scripts)
             }
             _ => false,
         }
@@ -176,20 +186,16 @@ mod tests {
 
     #[test]
     fn only_known_releases_and_loaders_get_a_newer_java() {
-        let release = |id: &str, main: &str| -> VersionJson {
+        let made_for = |java: i32, id: &str, main: &str| -> VersionJson {
             serde_json::from_value(serde_json::json!({
                 "id": id, "type": "release", "mainClass": main,
-                "javaVersion": { "component": "jre-legacy", "majorVersion": 8 }
+                "javaVersion": { "component": "java", "majorVersion": java }
             }))
             .unwrap()
         };
-        let vanilla = |id| {
-            supports(
-                &release(id, "net.minecraft.client.main.Main"),
-                id,
-                "vanilla",
-            )
-        };
+        let release = |id: &str, main: &str| made_for(8, id, main);
+        let game = "net.minecraft.client.main.Main";
+        let vanilla = |id| supports(&release(id, game), id, "vanilla");
         for id in ["1.13", "1.14.4", "1.16.5"] {
             assert!(vanilla(id), "{id}");
         }
@@ -208,5 +214,26 @@ mod tests {
         assert!(supports(&forge, "1.16.5", "forge"));
         forge.kind = "snapshot".into();
         assert!(!supports(&forge, "1.16.5", "forge"));
+
+        for (java, id, runs) in [
+            (16, "1.17", true),
+            (16, "1.17.1", true),
+            (17, "1.17.1", false),
+            (17, "1.18.2", false),
+        ] {
+            assert_eq!(
+                supports(&made_for(java, id, game), id, "vanilla"),
+                runs,
+                "{id}"
+            );
+        }
+        let mut forge = made_for(16, "forge", "cpw.mods.bootstraplauncher.BootstrapLauncher");
+        for (scripts, runs) in [("15.2", false), ("15.3", true)] {
+            forge.libraries = serde_json::from_value(serde_json::json!([
+                { "name": format!("org.openjdk.nashorn:nashorn-core:{scripts}") }
+            ]))
+            .unwrap();
+            assert_eq!(supports(&forge, "1.17.1", "forge"), runs, "{scripts}");
+        }
     }
 }
