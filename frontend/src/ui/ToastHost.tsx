@@ -15,7 +15,9 @@ export function ToastHost(): JSX.Element {
   const { current: owners } = useRef<number[]>([]);
   // The welcome pages answer for themselves. Over them only a warning shows, such as lost records.
   const wanted = showOnboardingOverlay.value ? toasts.value.filter(({ tone }) => tone === 'warn') : toasts.value;
-  const visible = wanted.slice(0, edges.length);
+  // Those that stay until they are closed make room for the others.
+  const stays = (item: ToastItem): number => Number(item.duration === Infinity);
+  const visible = [...wanted].sort((a, b) => stays(a) - stays(b)).slice(0, edges.length);
   // Only new arrivals claim a free edge. A card keeps its pose as the stack moves.
   for (const { id } of visible) {
     if (owners.includes(id)) continue;
