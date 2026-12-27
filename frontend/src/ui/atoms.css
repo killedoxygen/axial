@@ -1192,3 +1192,18 @@
 .cp-cover:active .cp-cover-art {
   scale: 0.97;
 }
+
+/* ── A scrolling list fades at the edge that has more behind it (`useScrollEdges`), except under the keyboard ── */
+.cp-fades {
+  --above: #000;
+  --below: #000;
+}
+.cp-fades:is([data-more-above], [data-more-below]):not(:has(:focus-visible)) {
+  mask-image: linear-gradient(to bottom, var(--above), #000 var(--fade), #000 calc(100% - var(--fade)), var(--below));
+}
+.cp-fades[data-more-above] {
+  --above: transparent;
+}
+.cp-fades[data-more-below] {
+  --below: transparent;
+}
