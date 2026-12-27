@@ -105,18 +105,20 @@ public final class Layers {
             var transform = method(type, "maybeTransformClassBytes", byte[].class, String.class, String.class);
             var any = method(type, "getMaybeTransformedClassBytes", String.class, String.class);
             var link = new Link();
+            // The loader checks the signers of a mod while it scans it, before the game asks for the first class.
+            Learned.mods(game);
             for (var loader : layers) for (var own : Layers.<Map<String, ?>>field(type, loader, fields.get(1)).values()) {
                 var module = own instanceof ModuleReference reference ? reference : Layers.<ModuleReference>field(own.getClass(), own, "moduleReference");
-                var signatures = signatures(module);
+                var jar = jar(module);
+                var signatures = signatures(jar);
                 try (var reader = module.open()) {
                     for (var entry : entries(module, reader)) if (Link.code(entry)) link.add(Link.type(entry), name -> {
                         var bytes = own == module ? read.invoke(loader, reader, module, name) : read.invoke(null, own, name);
                         link.original = (byte[]) bytes;
                         return (byte[]) transform.invoke(loader, bytes, name, null);
-                    }, loader != game, (name, bytes) -> signed(signatures, name, bytes));
+                    }, loader != game, signatures == null ? Link.UNSIGNED : (name, bytes) -> keep(jar, name, signed(signatures, name, bytes)));
                 }
             }
-            Learned.mods(game);
             names();
             Archives.record();
             link.finish(name -> ClassLoader.getPlatformClassLoader().getResource(name.replace('.', '/') + ".class") != null ? null : (byte[]) any.invoke(game, name, null), game);
@@ -165,8 +167,7 @@ public final class Layers {
         }
     }
 
-    private static Manifest signatures(ModuleReference module) throws ReflectiveOperationException {
-        Object jar = jar(module);
+    private static Manifest signatures(Object jar) throws ReflectiveOperationException {
         if (jar == null || !(boolean) secure("hasSecurityData", jar)) return null;
         try {
             return (Manifest) secure("getManifest", jar);
@@ -185,8 +186,20 @@ public final class Layers {
                     MessageDigest.getInstance(key.substring(0, key.length() - 7)).digest(bytes))) return false;
             }
         } catch (NoSuchAlgorithmException | IllegalArgumentException unknown) { /* It can still hold. */ }
-        if (promised != null) Signatures.kept.add(name.replace('.', '/') + ".class");
         return promised != null;
+    }
+
+    /** What the loader found while it scanned a mod stays its answer, whatever changes the class later. */
+    private static boolean keep(Object jar, String name, boolean signed) {
+        String file = name.replace('.', '/') + ".class";
+        try {
+            String found = Class.forName(SECURE_JAR).getMethod("getFileStatus", String.class).invoke(jar, file).toString();
+            boolean asked = !found.equals("NONE");
+            if (asked ? found.equals("VERIFIED") : signed) Signatures.kept.put(file, asked);
+            return signed;
+        } catch (ReflectiveOperationException changed) {
+            throw new IllegalStateException(changed);
+        }
     }
 
     private static Object jar(ModuleReference module) throws ReflectiveOperationException {
