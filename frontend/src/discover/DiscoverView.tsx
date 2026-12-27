@@ -205,6 +205,8 @@ export function DiscoverView(): JSX.Element {
         inputRef={searchRef}
         value={query.value}
         onChange={(value) => {
+          // A new search starts with what fits it best.
+          if (!query.value.trim() && value.trim()) sort.value = 'relevance';
           query.value = value;
         }}
         icon="search"

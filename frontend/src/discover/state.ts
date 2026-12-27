@@ -1,4 +1,4 @@
-import { computed, signal } from '@preact/signals';
+import { computed, effect, signal } from '@preact/signals';
 import { instances } from '../instances/state';
 import { route } from '../app/route';
 import type { ContentKind } from '../generated/ContentKind';
@@ -14,6 +14,10 @@ export const loader = signal('');
 export const gameVersion = signal('');
 export const category = signal('');
 export const sort = signal<ContentSort>('relevance');
+// An order belongs to one visit; the next one starts with what fits best.
+effect(() => {
+  if (route.value.name !== 'discover' && route.value.name !== 'content') sort.value = 'relevance';
+});
 /**
  * Whether browsing is narrowed to what the picks run on. Unset, it follows them: a staged pack fixes its loader
  * and version, so it narrows; picks alone can still land on several versions, so they do not.
