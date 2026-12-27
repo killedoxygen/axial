@@ -110,12 +110,14 @@ export function JavaPathField({
             aria-label="Custom Java path"
             onInput={(event) => {
               edited.current = true;
+              setCustomOpen(true);
               onChange((event.currentTarget as HTMLInputElement).value);
             }}
             onBlur={() => {
               if (!edited.current) return;
               edited.current = false;
-              onCommit?.(value.trim());
+              if (!trimmed) setCustomOpen(false);
+              onCommit?.(trimmed);
             }}
             onKeyDown={(event) => {
               if (event.key === 'Enter') (event.currentTarget as HTMLInputElement).blur();
