@@ -142,6 +142,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let setup_updates = services.updates.clone();
     let setup_tasks = services.tasks.clone();
     let setup_telemetry = services.telemetry.clone();
+    #[cfg(target_os = "macos")]
+    let setup_sessions = services.sessions.clone();
     let event_lifecycle = lifecycle.clone();
     let event_bootstrap = bootstrap.clone();
     let event_skin_files = skin_files.clone();
@@ -236,6 +238,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 return Ok(());
             }
             window::answer_later_starts(app.handle().clone(), profile_root, setup_lifecycle);
+            #[cfg(target_os = "macos")]
+            window::bring_games_to_front(setup_sessions);
             Ok(())
         })
         .build(context);

@@ -1077,6 +1077,7 @@ mod tests {
         profile_texture(profile).ok().map(str::to_owned)
     }
     use crate::skins::{
+        library::{DEFAULT_SKIN_SOURCE, LOCAL_UPLOAD_SOURCE},
         store::{MIGRATION, SavedSkinStore},
         tests::{Reply, png, server},
     };
@@ -1411,6 +1412,34 @@ mod tests {
             .unwrap();
         assert!(saved.applied_at.is_some());
         assert_eq!((saved.name, saved.source), (before.name, before.source));
+        close(&service).await;
+    }
+
+    #[tokio::test]
+    async fn a_saved_skin_keeps_its_name_when_it_is_saved_again() {
+        let (_directory, service, _, first, _) =
+            fixture("http://127.0.0.1:9", profile(None, false)).await;
+        let library = &service.library;
+        let save = |png: &[u8], name: &str, source| {
+            let name = name.into();
+            let options = SaveSkinOptions {
+                name,
+                ..Default::default()
+            };
+            let saved = library.save_upload(png, options, source).unwrap();
+            (saved.name, saved.source)
+        };
+        let png = library.read_png(&first).unwrap().unwrap();
+        let before = library.get(&first).unwrap().unwrap().record;
+        let default = Some(DEFAULT_SKIN_SOURCE);
+        for source in [None, default] {
+            let saved = save(&png, "Again", source);
+            assert_eq!(saved, (before.name.clone(), before.source.clone()));
+        }
+        let alex = crate::skins::tests::png(33);
+        assert_eq!(save(&alex, "Alex", default).0, "Alex");
+        let own = ("Mine".to_owned(), LOCAL_UPLOAD_SOURCE.to_owned());
+        assert_eq!(save(&alex, "Mine", None), own);
         close(&service).await;
     }
 
