@@ -172,12 +172,6 @@
   padding: 3px;
 }
 
-/* A figure after a button's words, such as how far it has got. */
-.cp-btn-note {
-  font-variant-numeric: tabular-nums;
-  opacity: 0.8;
-}
-
 /* ── Split button: the one solid action, its menu joined on as a darker cap ── */
 .cp-split {
   --cap: 30px;

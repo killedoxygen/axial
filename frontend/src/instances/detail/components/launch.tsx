@@ -27,7 +27,7 @@ export function LaunchSplitButton({
   quiet,
   launchAction,
   installQueued,
-  installProgress,
+  installing,
   onLaunch,
   onInstall,
   onOpenLogs,
@@ -37,17 +37,17 @@ export function LaunchSplitButton({
   quiet: boolean;
   launchAction: LaunchAction;
   installQueued: boolean;
-  installProgress: { pct: number; label: string } | null;
+  installing: boolean;
   onLaunch: () => void;
   onInstall: () => void;
   onOpenLogs: () => void;
   onOpenSettings: () => void;
   preparing: Extract<LaunchState, { status: 'preparing' }> | null;
 }): JSX.Element {
-  const { progress, usesInstallAction, label, icon, pct, disabled } = launchActionPresentation({
+  const { usesInstallAction, label, icon, disabled } = launchActionPresentation({
     launchAction,
     installQueued,
-    installProgress,
+    installing,
     preparing,
   });
   const primaryAction = usesInstallAction ? onInstall : onLaunch;
@@ -58,10 +58,7 @@ export function LaunchSplitButton({
       label="Instance actions"
       menuLabel="Instance options"
       icon={icon}
-      busy={Boolean(progress)}
-      progress={progress?.determinate ? pct : null}
-      // A launch being prepared reports a measured figure; an install's fill is an estimate, so it has no number.
-      trailing={preparing && progress?.determinate && <span class="cp-btn-note">{Math.round(pct)}%</span>}
+      busy={Boolean(preparing)}
       disabled={disabled}
       sound={usesInstallAction ? 'bright' : 'launchPress'}
       onClick={primaryAction}
@@ -100,10 +97,11 @@ export function InstallBarrierPane({
     );
   }
 
-  // The Launch button already names the step and how far it is; this says why the tabs are away, and shows it.
   const pct = installProgress ? Math.max(0, Math.min(100, Math.round(installProgress.pct))) : 0;
   const targetLabel = installLabel || installTarget;
-  const heading = installQueued ? installQueuedView?.title || installLabel : 'Installing required files';
+  const heading = installQueued
+    ? installQueuedView?.title || installLabel
+    : installProgress?.label || 'Installing required files';
   const body = installProgress
     ? ''
     : installQueued

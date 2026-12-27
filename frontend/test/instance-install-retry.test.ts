@@ -356,7 +356,7 @@ test('the real instance header follows installation and backend readiness instea
     startedAt: 1,
   };
   assert.equal(status(), undefined);
-  assert.equal(h.primaryLabel(), 'Preparing Minecraft');
+  assert.equal(h.primaryLabel(), 'Installing');
   h.downloads.activeDownload.value = null;
   h.downloads.downloadQueue.value.items = [{ ...queued(installTarget), title: 'Queued install' }];
   assert.equal(status(), undefined);

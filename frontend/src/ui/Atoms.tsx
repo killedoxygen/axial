@@ -25,7 +25,6 @@ export function Button({
   sound,
   pressed,
   busy,
-  progress,
   type = 'button',
 }: {
   children?: ComponentChildren;
@@ -41,9 +40,8 @@ export function Button({
   buttonRef?: { current: HTMLButtonElement | null } | ((button: HTMLButtonElement | null) => void);
   sound?: SoundKind | false;
   pressed?: boolean;
-  /** Still working: the ring stands in for the icon, and with `progress` (0 to 100) shows how far. */
+  /** Still working: the ring stands in for the icon. */
   busy?: boolean;
-  progress?: number | null;
   type?: 'button' | 'submit';
 }): JSX.Element {
   const cls = `cp-btn cp-btn--${size} cp-btn--${variant}${full ? ' cp-btn--full' : ''}`;
@@ -60,7 +58,7 @@ export function Button({
       data-sound={sound || undefined}
       data-sound-silent={sound === false ? 'true' : undefined}
     >
-      {busy ? <Ring progress={progress} /> : icon && <Icon name={icon} size={16} stroke={1.8} />}
+      {busy ? <Ring /> : icon && <Icon name={icon} size={16} stroke={1.8} />}
       {children != null && <span>{children}</span>}
       {trailing}
     </button>
@@ -86,10 +84,7 @@ export function SplitButton({
   size?: BtnSize;
   variant?: 'primary' | 'secondary';
   busy?: boolean;
-} & Pick<
-  Parameters<typeof Button>[0],
-  'icon' | 'progress' | 'trailing' | 'disabled' | 'sound' | 'onClick'
->): JSX.Element {
+} & Pick<Parameters<typeof Button>[0], 'icon' | 'disabled' | 'sound' | 'onClick'>): JSX.Element {
   return (
     <div
       class={`cp-split cp-split--${size} cp-split--${variant}`}
@@ -105,7 +100,7 @@ export function SplitButton({
         class="cp-split-cap"
         aria-label={menuLabel}
         aria-haspopup="menu"
-        disabled={busy}
+        disabled={button.disabled}
         onClick={onMenu}
       >
         <Icon name="chevron-down" size={14} stroke={2.3} />

@@ -17,7 +17,6 @@ import { errMessage } from '../../app/toast';
 import { fmtRelative } from '../../ui/format';
 import { instanceInstallStatus } from '../../install/status';
 import {
-  launchActionPresentation,
   launchSessionActivityLabel,
   launchSessionCanStop,
   launchSessionHasLiveProcess,
@@ -178,14 +177,8 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
   const installLabel = installStatus.label;
   const installLocked =
     launchAction.primary_action === 'install' && (installStatus.installing || Boolean(matchingInstallFailure));
-  const launchPresentation = launchActionPresentation({
-    launchAction,
-    installQueued,
-    installProgress,
-    preparing,
-  });
   const recovery =
-    installLocked && matchingInstallFailure && !launchPresentation.progress ? (
+    installLocked && matchingInstallFailure && !preparing ? (
       <RetryInstall failure={matchingInstallFailure} size="lg" />
     ) : null;
   const fault = faultOf(inst.id);
@@ -228,7 +221,7 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
             {loader.loader_version_label ? ` ${loader.loader_version_label}` : ''}
           </Chip>
           <Chip>{loader.minecraft_label}</Chip>
-          {inst.last_played_at && (
+          {!session && inst.last_played_at && (
             <Chip icon="clock" title={`Last played ${fmtRelative(inst.last_played_at)}`}>
               {fmtRelative(inst.last_played_at)}
             </Chip>
@@ -254,7 +247,7 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
                   quiet={fault?.state.kind === 'dangerous'}
                   launchAction={launchAction}
                   installQueued={installQueued}
-                  installProgress={installProgress}
+                  installing={installProgress !== null}
                   onLaunch={() => void launchGame(inst.id)}
                   onInstall={() => installInstance(inst)}
                   onOpenLogs={() => selectTab('logs')}
