@@ -236,7 +236,7 @@ pub enum InstanceError {
     Conflict,
     #[error("An instance with this name already exists.")]
     NameConflict,
-    #[error("The instance is busy. Wait for the current operation to finish.")]
+    #[error("The instance is in use. Close its game or wait for the current change to finish.")]
     Busy,
     #[error(
         "Axial can't open its own folder. Check that its disk is connected, then restart Axial."
