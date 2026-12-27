@@ -30,7 +30,7 @@ import type { CreateOption } from '../generated/CreateOption';
 import type { CreateView } from '../generated/CreateView';
 import type { CreateVersionRow } from '../generated/CreateVersionRow';
 import { heapGuidance, isAutomaticMemory } from '../settings/memory';
-import { instancePresets } from '../launch/jvm-presets';
+import { offeredPresets } from '../launch/jvm-presets';
 import { buildWindowPresets } from '../ui/screen-presets';
 import {
   defaultIconFor,
@@ -88,10 +88,6 @@ export function useCreateForm() {
   const memoryGB = memoryOverride ?? guidance.initialMb / 1024;
   const [paletteSeedOverride, setPaletteSeedOverride] = useState<number | null>(null);
   const [jvmPreset, setJvmPreset] = useState('');
-  const presetOptions = instancePresets(
-    backendView?.preset_options ?? [],
-    config.value?.jvm_preset ?? backendView?.defaults.jvm_preset_id,
-  );
   const [optimizeChoice, setOptimizeChoice] = useState<boolean | null>(null);
   const [loaderChoice, setLoaderChoice] = useState<string | null>(null);
   const [loaderBuilds, setLoaderBuilds] = useState<CreateLoaderBuildsView | null>(null);
@@ -388,6 +384,10 @@ export function useCreateForm() {
     : defaults?.window_width
       ? `Global (${defaults.window_width} × ${defaults.window_height})`
       : 'Game default';
+  const presetOptions = offeredPresets(backendView, {
+    version: mcVersionId ?? undefined,
+    global: config.value?.jvm_preset ?? backendView?.defaults.jvm_preset_id,
+  });
   const presetOption =
     presetOptions.find((option) => option.id === jvmPreset) ?? presetOptions.find((option) => option.default) ?? null;
 
@@ -440,7 +440,7 @@ export function useCreateForm() {
           ...(memoryOverride !== null ? { max_memory_mb: Math.round(memoryOverride * 1024) } : {}),
           art_seed: previewSeed,
           ...(windowPreset.w ? { window_width: windowPreset.w, window_height: windowPreset.h } : {}),
-          ...(jvmPreset ? { jvm_preset_id: jvmPreset } : {}),
+          ...(presetOption?.id ? { jvm_preset_id: presetOption.id } : {}),
           ...(optimizeOption ? { auto_optimize: autoOptimize } : {}),
         },
       });
@@ -581,7 +581,6 @@ export function useCreateForm() {
       setWindowPresetId,
       presetOptions,
       presetOption,
-      jvmPreset,
       setJvmPreset,
       optimizeOption,
       autoOptimize,

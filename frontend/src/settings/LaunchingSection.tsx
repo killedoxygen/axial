@@ -8,7 +8,7 @@ import { SettingRow, SettingsSection } from '../ui/SettingsSheet';
 import { MemoryField } from '../ui/MemoryField';
 import { WindowField } from '../ui/WindowField';
 import { JavaPathField } from '../launch/RuntimeFields';
-import { useJvmPresets, normalizeJvmPreset } from '../launch/jvm-presets';
+import { useJvmPresets } from '../launch/jvm-presets';
 import { saveConfigPatch, useAutoSave } from './autosave';
 import { fmtMem } from '../ui/format';
 import type { ConfigJvmPreset } from '../generated/ConfigJvmPreset';
@@ -52,10 +52,9 @@ export function LaunchingSection(): JSX.Element {
   const width = cfg?.window_width && cfg.window_width > 0 ? cfg.window_width : 854;
   const height = cfg?.window_height && cfg.window_height > 0 ? cfg.window_height : 480;
 
-  const presetOptions = useJvmPresets();
-  const jvmPreset = normalizeJvmPreset(cfg?.jvm_preset, presetOptions);
-  const selectedPreset =
-    presetOptions.find((option) => option.id === jvmPreset) ?? presetOptions.find((option) => option.default) ?? null;
+  const jvmPreset = cfg?.jvm_preset ?? '';
+  const presetOptions = useJvmPresets({ saved: jvmPreset });
+  const selectedPreset = presetOptions.find((option) => option.id === jvmPreset);
 
   return (
     <SettingsSection>
