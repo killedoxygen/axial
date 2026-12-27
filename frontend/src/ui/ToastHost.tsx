@@ -60,7 +60,7 @@ function Toast({ item, edge }: { item: ToastItem; edge: (typeof edges)[number] }
     remaining.current = item.duration ?? (item.actions || item.detail ? 10000 : brief);
   }, [item]);
   useLayoutEffect(() => {
-    if (held) return;
+    if (held || remaining.current === Infinity) return;
     const start = performance.now();
     const timer = setTimeout(() => dismissToast(item.id), remaining.current);
     return () => {
