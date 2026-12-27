@@ -1,14 +1,36 @@
 {
- "parallel": 2,
- "only": "count",
- "starts": 6,
+ "parallel": 1,
+ "only": "each",
  "sets": [
-  "neoforge-1.21.1-c2",
-  "forge-1.20.1-d1"
+  "forge-1.12.2-r3e"
  ],
+ "turn": 97,
+ "groups": {
+  "forge-1.12.2-r3e": [
+   [
+    "craftpresence",
+    "unilib"
+   ],
+   [
+    "supermartijn642s-config-lib",
+    "durability-tooltip"
+   ],
+   [
+    "bad-wither-no-cookie"
+   ],
+   [
+    "tips"
+   ],
+   [
+    "legendary-tooltips"
+   ],
+   [
+    "neat"
+   ]
+  ]
+ },
  "both": [],
  "change": {},
- "words": "#alive (mekanism|com\\.refinedmods|appeng|vazkii|fuzs|io\\.github\\.foundationgames|slimeknights)\\S*(Baked|Model|Tex|Book|Override)",
- "turn": 96,
+ "plays": {},
  "from": "51998894948"
 }

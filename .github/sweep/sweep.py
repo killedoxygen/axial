@@ -422,13 +422,48 @@ def counted(off,new):
                 found={f'{k} {t}':n for k,row in states.read(held[label]).items() for t,n in row.items() if re.search(plan['words'],k+' '+t)}; held.pop(label)
             ended.append(r['ended']=='came up'); emit('counted',kind=kind,label=label,ended=r['ended'],linked=r['linked'],up=r['up'],found=found)
     return dict(ended='came up' if ended and all(ended) else 'not all came up',linked=True,text='',rows=[])
+def each(files):
+    """Every group of mods is only prepared, not started. Where that is refused, the same step runs again and says where it gave up."""
+    from threading import Thread
+    for n,group in enumerate(plan['groups'][name]):
+        some=sorted(f for f in files if any(m['file']==f and m['slug'] in group for m in chosen['mods'])); iid=app.create(loader,version,auto_optimize=False,max_memory_mb=5120); app.install(iid,300); game=root/'instances'/iid; (game/'mods').mkdir(parents=True,exist_ok=True); kept_record=lab/f'record{n}'; done=[]
+        for f in some:shutil.copyfile(jars/f,game/'mods'/f)
+        def hold():
+            # The launcher clears its folder at once. A second name keeps the file, also while it still grows.
+            while not done:
+                try:
+                    if not kept_record.exists():os.link(root/'compiled/workspace/record',kept_record)
+                except OSError:pass
+                sleep(.03)
+        watch=Thread(target=hold); watch.start(); mark=len(app.lines); app.patch(iid,auto_optimize=True); app.api('launch/prepare/'+iid,'POST'); fine=settle(iid,mark,600); done.append(1); watch.join()
+        said=[l[-160:] for l in app.lines[mark:] if 'tool failed' in l or 'Linking ended' in l]; emit('each',group=group,files=some,prepared=fine,said=said[-3:])
+        if not fine and kept_record.exists():
+            java=Path(os.environ['JAVA_HOME_25_X64'] if 'JAVA_HOME_25_X64' in os.environ else os.environ['JAVA_HOME_21_X64'])/'bin'; jar=next(j for j in (root/'compiled').glob('*.jar') if 'axial/Compiler.class' in zipfile.ZipFile(j).namelist()); at=lab/'trace'; at.mkdir(exist_ok=True)
+            made=sp.run([str(java/'javac'),'-d',str(at),'-cp',str(jar),str(Path(__file__).parent/'trace/Trace.java')],capture_output=True,text=True); r=sp.run([str(java/'java'),'-Xmx3g',f'-Daxial.java={8 if number<17 else 17}','-cp',os.pathsep.join([str(jar),str(at)]),'Trace','table',str(kept_record),str(lab/f'table{n}'),''],capture_output=True,text=True,errors='replace',timeout=600)
+            (out/f'trace{n}.txt').write_text(made.stderr+r.stderr[-60000:]+'\n--- printed\n'+r.stdout[-6000:],encoding='utf8')
+        kept_record.unlink(missing_ok=True); app.api('instances/'+iid,'DELETE')
+    return dict(ended='came up',linked=True,text='',rows=[])
+def saved(iid,label):
+    """What is in the world after the game closed: which chunks were written after the word to stop, and whether the files are whole."""
+    text=gzip.open(out/f'{label}.log.gz','rt',encoding='utf8',errors='replace').read(); events=re.findall(r'timestamp="(\d+)"[^\n]*\n[^\n]*WATCH stopping',text)
+    if not events:return dict(error='no time')
+    stop=int(events[-1])/1000; at=root/'instances'/iid/'saves/studied'; row=dict(late={},all={},broken=0)
+    for f in at.rglob('*.mca'):
+        d=f.parent.parent.name; b=f.read_bytes(); late=every_one=0
+        for i in range(1024):
+            where=int.from_bytes(b[i*4:i*4+3],'big'); long=b[i*4+3]
+            if not where:continue
+            every_one+=1; late+=int.from_bytes(b[4096+i*4:4100+i*4],'big')>=int(stop); size=int.from_bytes(b[where*4096:where*4096+4],'big')
+            if where*4096+4+size>len(b) or not 0<size<=long*4096:row['broken']+=1
+        for k,v in(('late',late),('all',every_one)):row[k][d]=row[k].get(d,0)+v
+    age=lambda f:round(f.stat().st_mtime-stop,2) if f.exists() else None; row.update(level=age(at/'level.dat'),players=[age(f) for f in (at/'playerdata').glob('*.dat')]); return row
 def visits(off,new):
     """An older version, ordinary and prepared in turn: into the world, half a minute there, and closed. What does it say at the end?"""
     ended=[]
     for n in range(plan.get('starts',6)):
         for kind,iid in(('off',off),('new',new))[::1 if n%2 else -1]:
             if left()<500:break
-            r=visit(iid,f'{kind}.{n}',30); ended.append(r['ended']=='came up'); last=[l.strip()[:300] for l in gzip.open(out/f'{kind}.{n}.log.gz','rt',encoding='utf8',errors='replace').read().split('WATCH stopping')[-1].splitlines() if re.search('Exception|Error',l)]; emit('visited',kind=kind,n=n,ended=r['ended'],linked=r['linked'],closing=last[:12])
+            r=visit(iid,f'{kind}.{n}',30); ended.append(r['ended']=='came up'); last=[l.strip()[:300] for l in gzip.open(out/f'{kind}.{n}.log.gz','rt',encoding='utf8',errors='replace').read().split('WATCH stopping')[-1].splitlines() if re.search('Exception|Error',l)]; emit('visited',kind=kind,n=n,ended=r['ended'],linked=r['linked'],closing=last[:12],saved=saved(iid,f'{kind}.{n}'))
     return dict(ended='came up' if ended and all(ended) else 'not all came up',linked=True,text='',rows=[])
 def worlds(off,new):
     """The same two instances in turn, each time for a minute in a new world. For a game that ends itself: how often in ordinary starts, and how often in prepared ones?"""
@@ -556,6 +591,7 @@ try:
     if name not in told['noworld'] and os.environ.get('ONLY')!='count':
         world.append(ThreadPoolExecutor(1).submit(new_world))
         if not world[0].result():emit('no_world')
+    if os.environ.get('ONLY')=='each':result['each']=each(files)['ended']; raise SystemExit
     # Two starts without the optimization show what differs by itself.
     if os.environ.get('ONLY')=='data':result['stayed']=trial(files,False,'off',True,lambda off:trial(files,True,'new',True,lambda new:stay(off,new)))['ended']; raise SystemExit
     if os.environ.get('ONLY')=='turns':result['turns']=trial(files,False,'off',True,lambda off:trial(files,True,'new',True,lambda new:turns(off,new)))['ended']; raise SystemExit
