@@ -116,7 +116,7 @@ export function JavaPathField({
             onBlur={() => {
               if (!edited.current) return;
               edited.current = false;
-              if (!trimmed) setCustomOpen(false);
+              setCustomOpen(false);
               onCommit?.(trimmed);
             }}
             onKeyDown={(event) => {
