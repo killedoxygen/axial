@@ -41,7 +41,11 @@ public final class Layers {
         return type;
     }
 
-    public static byte[] put(ClassLoader loader, byte[] bytes, String name) { return plain(loader) ? bytes : Table.put(bytes, name); }
+    public static byte[] put(ClassLoader loader, byte[] bytes, String name) {
+        if (!plain(loader)) return Table.put(bytes, name);
+        if (Table.linking() && bytes != null) Table.given.putIfAbsent(name, Link.mark(bytes));
+        return bytes;
+    }
 
     private static String packagesOf(Object archive, String... without) {
         try {
