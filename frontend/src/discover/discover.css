@@ -76,9 +76,15 @@
   margin-left: -2px;
 }
 
-/* On these tabs a count is what has been picked of that kind, so it takes the accent. */
-.cp-discover-what .cp-count {
-  color: var(--accent);
+/* Asks where content goes, so it reads as an action and not as an empty field. */
+.cp-discover-into {
+  display: inline-flex;
+}
+.cp-discover-into .cp-select-placeholder {
+  color: inherit;
+}
+.cp-discover-what > .cp-discover-into {
+  margin-left: auto;
 }
 
 .cp-discover-count {
@@ -107,14 +113,13 @@
 .cp-discover-refine > .cp-select-trigger--ghost {
   margin-right: -8px;
 }
-/* Browsing narrowed to what the picks run on: pressed while it holds, with the loader and version it means. */
+/* Browsing narrowed to what the picks run on: pressed while it holds. */
 .cp-discover-fit {
-  --chip-bg: var(--fill-2);
   display: inline-flex;
   align-items: center;
   gap: 6px;
   height: var(--h-sm);
-  padding: 0 5px 0 10px;
+  padding: 0 11px 0 10px;
   border: 0;
   border-radius: var(--rad-ctl);
   background: var(--fill);
@@ -128,7 +133,6 @@
     color var(--t-quick) var(--ease-out);
 }
 .cp-discover-fit:hover {
-  --chip-bg: var(--fill-3);
   background: var(--fill-2);
   color: var(--text);
 }
@@ -142,12 +146,6 @@
 .cp-discover-fit[aria-pressed='true'] > svg {
   color: var(--accent);
   opacity: 1;
-}
-.cp-discover-fit .cp-chip:first-of-type {
-  margin-left: 2px;
-}
-.cp-discover-fit[aria-pressed='false'] {
-  padding-right: 11px;
 }
 .cp-discover-cats {
   display: flex;
@@ -252,6 +250,15 @@
 .cp-discover-row:is(:hover, [data-active='true']) .cp-discover-cover > img {
   scale: 1.04;
 }
+.cp-discover-cover.cp-tile-ground {
+  background: var(--cp-tile-wash);
+}
+.cp-discover-cover.cp-tile-ground .cp-art {
+  color: var(--cp-tile-ink);
+}
+.cp-discover-cover.cp-tile-ground .cp-art:not(:has(img)) {
+  background: none;
+}
 .cp-discover-cover[data-shown='true'] .cp-art {
   position: absolute;
   bottom: 6px;
@@ -331,7 +338,7 @@
 .cp-discover-act .cp-btn--sm {
   min-width: 84px;
 }
-.cp-discover-installed {
+.cp-discover-standing {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -341,7 +348,7 @@
   font-size: var(--type-body);
   font-weight: 600;
 }
-.cp-discover-installed svg {
+.cp-discover-standing :is(svg, .cp-ring) {
   color: var(--accent);
 }
 

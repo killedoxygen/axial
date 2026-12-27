@@ -136,7 +136,7 @@ export function ContentDetailView(): JSX.Element {
           ) : (
             detail.kind !== 'modpack' && (
               <InstanceTargetPicker
-                placeholder="Add to an instance…"
+                fits={(target) => versions.some((version) => versionFits(version, detail.kind, target))}
                 onPick={(id) => navigate({ name: 'content', id: detail.canonical_id, target: id })}
               />
             )

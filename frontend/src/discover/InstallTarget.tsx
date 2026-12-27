@@ -16,7 +16,7 @@ export function InstallTarget({ instance, facts }: { instance: EnrichedInstance;
   };
   return (
     <div class="cp-discover-target" role="status">
-      Installing into
+      Install into
       <span class="cp-discover-target-pill">
         <button
           type="button"

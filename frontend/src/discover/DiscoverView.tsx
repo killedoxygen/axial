@@ -6,7 +6,6 @@ import { Icon } from '../ui/Icons';
 import { InstanceFacts } from '../ui/InstanceFacts';
 import { SelectField } from '../ui/Select';
 import { searchContent, type ContentSearchInput } from '../content/api';
-import { contentRevision } from '../content/activity';
 import { cachedView, listViews } from '../create/catalog';
 import { instances } from '../instances/state';
 import type { ContentKind } from '../generated/ContentKind';
@@ -18,13 +17,14 @@ import { staging } from './fit';
 import { InstallConflictSheet, useInstallFlow } from './install-flow';
 import { InstallTarget } from './InstallTarget';
 import { ResultGhost, ResultRow } from './ResultRow';
-import { FitFacts, KIND_TABS, tagLabel, usesLoaderFilter } from './shared';
+import { InstanceTargetPicker, KIND_TABS, tagLabel, usesLoaderFilter } from './shared';
 import {
   category,
   clearFilters,
   fitOnly,
   gameVersion,
   kind,
+  listed,
   loader,
   loading,
   loadingMore,
@@ -44,14 +44,14 @@ import { inHandResult, useResultKeys } from './use-result-keys';
 
 const PAGE_SIZE = 40;
 const SEARCH_DEBOUNCE_MS = 220;
-const QUICK_CATEGORIES = 5;
+const QUICK_CATEGORIES = 4;
 /** Where looks are what is being chosen, a result shows its screenshot. */
 const COVER_KINDS: ReadonlySet<ContentKind> = new Set(['modpack', 'resource_pack', 'shader_pack']);
 
 /** The categories the results carry most, as one-click refinements. */
 function commonCategories(): string[] {
   const counts = new Map<string, number>();
-  for (const item of results.value) {
+  for (const item of listed.value) {
     for (const slug of item.categories) counts.set(slug, (counts.get(slug) ?? 0) + 1);
   }
   return [...counts]
@@ -94,15 +94,12 @@ export function DiscoverView(): JSX.Element {
       ? fit.gameVersion
       : gameVersion.value;
 
-  const picks = tray.value;
   const tabs = useMemo(
     () =>
-      KIND_TABS.map((tab) => {
-        const picked = instance ? 0 : picks.filter((item) => item.kind === tab.id).length;
-        if (modless && tab.id === 'mod') return { ...tab, disabled: true, title: `${instance.name} has no mod loader` };
-        return picked > 0 ? { ...tab, count: picked, title: `${tab.label}: ${picked} picked` } : tab;
-      }),
-    [instance, modless, picks],
+      KIND_TABS.map((tab) =>
+        modless && tab.id === 'mod' ? { ...tab, disabled: true, title: `${instance.name} has no mod loader` } : tab,
+      ),
+    [instance, modless],
   );
   useEffect(() => {
     if (modless && kind.value === 'mod') kind.value = 'resource_pack';
@@ -128,14 +125,7 @@ export function DiscoverView(): JSX.Element {
     limit: PAGE_SIZE,
     instanceId: instance?.id,
   };
-  const context = [
-    currentKind,
-    activeLoader,
-    activeVersion,
-    currentCategory,
-    instance?.id ?? '',
-    contentRevision.value,
-  ];
+  const context = [currentKind, activeLoader, activeVersion, currentCategory, instance?.id ?? ''];
   const searchKey = JSON.stringify([...context, trimmedQuery, sort.value]);
   const previous = useRef<{ query: string; attempt: number } | null>(null);
 
@@ -166,7 +156,8 @@ export function DiscoverView(): JSX.Element {
     category.value = '';
   };
 
-  const items = results.value;
+  const items = listed.value;
+  const found = total.value - (results.value.length - items.length);
   const isLoading = loading.value;
   const error = searchError.value;
   const inHand = inHandResult();
@@ -195,7 +186,18 @@ export function DiscoverView(): JSX.Element {
     <div class="cp-view-page cp-discover">
       <div class="cp-discover-what">
         <Tabs tabs={tabs} active={currentKind} onSelect={changeKind} label="Content type" lead />
-        {instance && <InstallTarget instance={instance} />}
+        {instance ? (
+          <InstallTarget instance={instance} />
+        ) : (
+          // The picks ask the same in their own bar, and a modpack becomes an instance of its own.
+          tray.value.length === 0 &&
+          currentKind !== 'modpack' && (
+            <InstanceTargetPicker
+              fits={(target) => currentKind !== 'mod' || target.version_display.supports_mods}
+              onPick={(id) => navigate({ name: 'discover', target: id })}
+            />
+          )
+        )}
       </div>
 
       <Input
@@ -214,9 +216,9 @@ export function DiscoverView(): JSX.Element {
               <Ring size={14} />
             ) : (
               !error &&
-              total.value > 0 && (
+              found > 0 && (
                 <span class="cp-discover-count" aria-live="polite">
-                  {total.value.toLocaleString()} {kindLabel}
+                  {found.toLocaleString()} {kindLabel}
                 </span>
               )
             )}
@@ -258,7 +260,6 @@ export function DiscoverView(): JSX.Element {
               >
                 <Icon name="check" size={12} stroke={2.6} />
                 Fits your picks
-                {fitting && <FitFacts fit={fit} />}
               </button>
             )}
             {!fitting && usesLoaderFilter(currentKind) && (
@@ -394,7 +395,7 @@ export function DiscoverView(): JSX.Element {
               />
             ))}
           </div>
-          {items.length < total.value && (
+          {results.value.length < total.value && (
             <Button
               variant="secondary"
               busy={loadingMore.value}
@@ -402,7 +403,7 @@ export function DiscoverView(): JSX.Element {
               onClick={() =>
                 requestMoreDiscoverResults({
                   key: searchKey,
-                  input: { ...searchInput, offset: items.length },
+                  input: { ...searchInput, offset: results.value.length },
                   search: searchContent,
                 })
               }

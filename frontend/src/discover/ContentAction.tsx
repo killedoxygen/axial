@@ -1,12 +1,14 @@
 import type { JSX } from 'preact';
 import { useState } from 'preact/hooks';
-import { Button, Chip, Kbd } from '../ui/Atoms';
+import { Button, Chip, Kbd, Ring } from '../ui/Atoms';
 import { Icon } from '../ui/Icons';
 import type { ContentKind } from '../generated/ContentKind';
 import type { ContentVersion } from '../generated/ContentVersion';
 import type { InstallState } from '../generated/InstallState';
 import type { EnrichedInstance } from '../generated/EnrichedInstance';
+import { standing } from './in-instance';
 import type { InstallFlow } from './install-flow';
+import { createFromPack } from './make';
 import { ModpackPicker } from './ModpackPicker';
 import { isStaged, stageContent, stagedItem, unstage } from './state';
 
@@ -20,16 +22,16 @@ export interface Actionable {
 
 /** What Enter does to this item, for the list's key legend. */
 export function actionVerb(item: Actionable, instance: EnrichedInstance | null): string | null {
-  if (item.install_state === 'installed') return null;
-  if (!instance) return isStaged(item.canonical_id) ? 'remove' : 'add';
+  if (standing(instance, item)) return null;
+  if (!instance) return isStaged(item.canonical_id) ? 'remove pick' : 'pick';
   if (item.kind === 'modpack') return 'choose files';
-  return item.kind === 'mod' && !instance.version_display.supports_mods ? null : 'add';
+  return item.kind === 'mod' && !instance.version_display.supports_mods ? null : 'install';
 }
 
 /**
- * The one thing to do with a piece of content, wherever it is listed. With a target instance it is added there
- * (a modpack opens to choose which of its files); with none it joins the picks, a modpack included, and the picks
- * become an instance from the bar. `version` pins all of these to one version.
+ * The one thing to do with a piece of content, wherever it is listed, and then how far it is. With a target instance
+ * it is installed there (a modpack opens to choose which of its files). With none it joins the picks, and the bar
+ * asks where they go. `creates` turns a modpack straight into an instance. `version` pins all of these to one version.
  */
 export function ContentAction({
   item,
@@ -39,6 +41,7 @@ export function ContentAction({
   unfit,
   lead = false,
   inHand = false,
+  creates = false,
 }: {
   item: Actionable;
   version?: ContentVersion;
@@ -50,6 +53,8 @@ export function ContentAction({
   lead?: boolean;
   /** Enter runs it: solid, with the key. */
   inHand?: boolean;
+  /** A modpack becomes an instance here instead of joining the picks. */
+  creates?: boolean;
 }): JSX.Element {
   const [busy, setBusy] = useState(false);
   const [picking, setPicking] = useState(false);
@@ -59,12 +64,34 @@ export function ContentAction({
     trailing: inHand ? <Kbd>↵</Kbd> : undefined,
   };
 
-  if (item.install_state === 'installed' && !version) {
+  const stands = standing(instance, item, version?.id);
+  if (instance && stands) {
     return (
-      <span class="cp-discover-installed" title="Already in this instance">
-        <Icon name="check" size={13} stroke={2.6} />
-        Installed
+      <span class="cp-discover-standing" title={stands === 'installed' ? `Already in ${instance.name}` : undefined}>
+        {stands === 'installing' ? (
+          <Ring size={13} />
+        ) : (
+          <Icon name={stands === 'installed' ? 'check' : 'clock'} size={13} stroke={stands === 'installed' ? 2.6 : 2} />
+        )}
+        {{ installing: 'Installing', queued: 'Queued', installed: 'Installed' }[stands]}
       </span>
+    );
+  }
+
+  if (!instance && creates) {
+    return (
+      <Button
+        {...look}
+        icon="plus"
+        busy={busy}
+        title={version ? `Create an instance with ${version.version_number}` : undefined}
+        onClick={() => {
+          setBusy(true);
+          void createFromPack(item, version?.id).finally(() => setBusy(false));
+        }}
+      >
+        {lead ? 'Create instance' : 'Create'}
+      </Button>
     );
   }
 
@@ -82,14 +109,14 @@ export function ContentAction({
             ? 'Remove from your picks'
             : version && stagedEntry
               ? `Switch your pick to ${version.version_number}`
-              : 'Add to your picks'
+              : 'Pick it, then choose where your picks go'
         }
         onClick={() => {
           if (staged) unstage(item.canonical_id);
           else stageContent(item, version);
         }}
       >
-        {staged ? 'Added' : 'Add'}
+        {staged ? 'Picked' : 'Pick'}
       </Button>
     );
   }
@@ -126,7 +153,7 @@ export function ContentAction({
       icon="plus"
       busy={busy}
       disabled={busy || flow.busy}
-      title={`Add ${label} to ${instance.name}`}
+      title={`Install ${label} into ${instance.name}`}
       onClick={() => {
         setBusy(true);
         void flow
@@ -137,7 +164,7 @@ export function ContentAction({
           .finally(() => setBusy(false));
       }}
     >
-      Add
+      Install
     </Button>
   );
 }
