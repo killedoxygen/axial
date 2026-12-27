@@ -252,13 +252,12 @@ function CreateCard(): JSX.Element {
             <Button
               variant="ghost"
               icon="copy"
-              title="Bring instances over from the launcher you use now"
               onClick={() => {
                 closeCreate();
                 navigate({ name: 'import' });
               }}
             >
-              From another launcher
+              Bring in from another launcher
             </Button>
           </>
         )}
@@ -270,7 +269,7 @@ function CreateCard(): JSX.Element {
           sound="affirm"
           onClick={() => void form.submit()}
         >
-          {pack ? 'Create and install' : 'Create instance'}
+          {pack ? 'Create and install' : 'Create'}
         </Button>
       </footer>
 

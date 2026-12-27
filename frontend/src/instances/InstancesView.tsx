@@ -122,13 +122,13 @@ export function InstancesView(): JSX.Element {
                   New instance
                 </Button>
                 <Button variant="secondary" icon="copy" onClick={() => navigate({ name: 'import' })}>
-                  Bring instances over
+                  Bring in from another launcher
                 </Button>
               </>
             )
           }
         >
-          {q ? 'Try a different search term.' : 'Create one, or bring yours over from another launcher.'}
+          {q ? 'Try a different search term.' : undefined}
         </Empty>
       ) : view === 'grid' ? (
         <div class="cp-covers" data-settles ref={(list) => settleChildren(list)}>

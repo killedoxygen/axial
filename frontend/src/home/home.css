@@ -121,6 +121,12 @@
   --enter-y: -8px;
   animation-delay: 205ms;
 }
-.cp-home-welcome + .cp-btn {
+/* The way in, then the quieter one for someone who has played elsewhere. */
+.cp-home-start {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cp-home-welcome + .cp-home-start {
   animation-delay: 245ms;
 }
