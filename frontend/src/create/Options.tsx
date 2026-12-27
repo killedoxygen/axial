@@ -69,9 +69,7 @@ export function Options({
               ariaLabel="Window size"
               value={windowPreset.id}
               onChange={options.setWindowPresetId}
-              options={[...options.windowPresets]
-                .sort((a, b) => Number(b.id === 'default') - Number(a.id === 'default'))
-                .map((preset) => ({ value: preset.id, label: preset.label }))}
+              options={options.windowPresets.map((preset) => ({ value: preset.id, label: preset.label }))}
             />
             <Chip>{options.windowSize}</Chip>
           </div>
