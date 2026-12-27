@@ -3,6 +3,7 @@ import { nextArtSeed } from '../ui/InstanceVisual';
 import { harmoniousTilePalette, seedForTileHue } from '../ui/look-guardian';
 import { useTheme } from '../app/use-theme';
 import { config, systemInfo } from '../settings/state';
+import { instances } from '../instances/state';
 import {
   beginCreateIntent,
   closeCreate,
@@ -35,6 +36,7 @@ import { buildWindowPresets } from '../ui/screen-presets';
 import {
   defaultIconFor,
   defaultNameFor,
+  freeName,
   LOADER_LABELS,
   loaderKeyFromWire,
   type Channel,
@@ -272,9 +274,12 @@ export function useCreateForm() {
   const draftDropped = useMemo(() => new Set(draftDrops.map((drop) => drop.canonical_id)), [draftDrops]);
 
   const suggestedName = useMemo(() => {
-    if (pack) return pack.name;
-    if (!mcVersionId) return '';
-    return defaultNameFor(sourceKey, mcVersionId);
+    if (!pack && !mcVersionId) return '';
+    const base = pack ? pack.name : defaultNameFor(sourceKey, mcVersionId!);
+    return freeName(
+      base,
+      instances.peek().map((inst) => inst.name),
+    );
   }, [pack, sourceKey, mcVersionId]);
 
   const name = nameOverride ?? suggestedName;
