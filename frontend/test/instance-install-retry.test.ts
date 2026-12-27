@@ -256,6 +256,7 @@ function detailHarness(inst: EnrichedInstance) {
       'launch/presenters': launchPresenters,
       'instances/api': instanceApi,
       'instances/detail/listing-cache': { lastListing: () => null, readListing: () => () => undefined },
+      'instances/detail/listings': { useListing: () => ({ data: null }) },
       'instances/detail/logs': { LOG_RESOURCE_POLL_MS: 2500 },
       'instances/detail/instance-actions': {},
       ...Object.fromEntries(

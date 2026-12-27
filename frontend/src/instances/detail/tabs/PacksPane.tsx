@@ -1,11 +1,12 @@
 import type { JSX } from 'preact';
-import { useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useState } from 'preact/hooks';
 import { mediaTicketEpoch } from '../../../platform/transport';
 import { Button } from '../../../ui/Atoms';
 import { navigate } from '../../../app/route';
 import type { EnrichedInstance } from '../../../generated/EnrichedInstance';
-import { packs as fetchPacks, fileArtUrl, type PackFolder } from '../../api';
-import { useListing, useModProvenance } from '../listings';
+import { fileArtUrl, type PackFolder } from '../../api';
+import { useModProvenance, type useListing } from '../listings';
+import type { InstancePackInfo } from '../../../generated/InstancePackInfo';
 import { openInstanceFolder } from '../instance-actions';
 import { EntryPane, compareEntries, fileDisplayName, type EntryView } from '../components/entries';
 import { packMembership } from '../components/pack-origin';
@@ -23,10 +24,19 @@ const EMPTY_HINT: Record<PackFolder, string> = {
     'Find shaders in Discover, or drop .zip files into the folder. Shaders need a shader loader such as Iris.',
 };
 
-export function PacksPane({ inst, folder }: { inst: EnrichedInstance; folder: PackFolder }): JSX.Element {
+export function PacksPane({
+  inst,
+  folder,
+  listing,
+}: {
+  inst: EnrichedInstance;
+  folder: PackFolder;
+  listing: ReturnType<typeof useListing<InstancePackInfo[]>>;
+}): JSX.Element {
   const noun = PACK_NOUN[folder];
   const [stamp, setStamp] = useState(0);
-  const listing = useListing(inst.id, folder, () => fetchPacks(inst.id, folder));
+  // Read again when the tab opens: files may have been put into the folder since the page did.
+  useEffect(() => listing.refresh(), []);
   const { provenance } = useModProvenance(inst.id, stamp);
   const busy = resourceMutationState(inst.id).status === 'pending';
 
