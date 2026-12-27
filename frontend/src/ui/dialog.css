@@ -32,14 +32,14 @@
   align-items: center;
   gap: 10px;
   margin: 0;
-  font-size: 15px;
+  font-size: var(--type-title);
   font-weight: 650;
   letter-spacing: -0.005em;
 }
 .cp-dialog-body {
   margin: 0;
   color: var(--text-dim);
-  font-size: 13px;
+  font-size: var(--type-body);
   line-height: 1.5;
   white-space: pre-wrap;
 }
@@ -62,6 +62,6 @@
 .cp-dialog-error {
   margin-top: -6px;
   color: var(--err-text);
-  font-size: 12px;
+  font-size: var(--type-small);
   font-weight: 500;
 }

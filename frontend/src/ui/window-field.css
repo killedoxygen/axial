@@ -14,7 +14,7 @@
 .cp-winfield-dims label + label::before {
   content: '×';
   color: var(--text-mute);
-  font-size: 13px;
+  font-size: var(--type-body);
   font-weight: 500;
 }
 .cp-winfield-dims label {

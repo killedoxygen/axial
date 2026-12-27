@@ -12,7 +12,7 @@
   background: var(--fill);
   color: var(--text-dim);
   font: inherit;
-  font-size: 12.5px;
+  font-size: var(--type-body);
   font-weight: 600;
   cursor: pointer;
   transition:

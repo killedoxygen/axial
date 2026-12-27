@@ -47,7 +47,7 @@
 }
 .cp-floating-tray-label {
   padding: 0 8px 0 14px;
-  font-size: 12.5px;
+  font-size: var(--type-body);
   font-weight: 650;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;

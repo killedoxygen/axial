@@ -222,7 +222,7 @@
   height: 36px;
   margin-bottom: 4px;
   padding: 0 8px 0 6px;
-  font-size: 13px;
+  font-size: var(--type-body);
 }
 .cp-userm-me strong {
   flex: 1;
@@ -257,7 +257,7 @@
   max-width: calc(50% - var(--cp-rail-w) / 2 - 120px - 16px - 68px);
   overflow: hidden;
   color: var(--text-dim);
-  font-size: 13px;
+  font-size: var(--type-body);
   white-space: nowrap;
 }
 .cp-topbar-crumbs > svg {
@@ -298,7 +298,7 @@
   background: var(--tile);
   color: var(--text-mute);
   font-family: inherit;
-  font-size: 12.5px;
+  font-size: var(--type-body);
   font-weight: 500;
   cursor: pointer;
   transition:
@@ -440,7 +440,7 @@
   );
   color: var(--accent);
   font-family: inherit;
-  font-size: 12.5px;
+  font-size: var(--type-body);
   font-weight: 600;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
@@ -552,15 +552,15 @@
   transition: transform var(--t-move) var(--ease-out);
 }
 .cp-boot-label {
-  font-size: 13px;
+  font-size: var(--type-body);
   color: var(--text-dim);
 }
 .cp-boot-error-title {
-  font-size: 15px;
+  font-size: var(--type-title);
   font-weight: 600;
 }
 .cp-boot-error-msg {
-  font-size: 13px;
+  font-size: var(--type-body);
   color: var(--text-dim);
   text-align: center;
   line-height: 1.5;

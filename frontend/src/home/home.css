@@ -27,7 +27,7 @@
   min-height: var(--h-lg);
   margin: 0;
   color: var(--text-dim);
-  font-size: 15px;
+  font-size: var(--type-title);
   font-weight: 600;
   letter-spacing: -0.005em;
 }
@@ -93,7 +93,7 @@
 }
 .cp-home--empty h1 {
   margin: 12px 0 16px;
-  font-size: 13.5px;
+  font-size: var(--type-strong);
   font-weight: 600;
   line-height: 20px;
 }

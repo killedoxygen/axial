@@ -13,7 +13,7 @@
   background: transparent;
   color: var(--text-dim);
   font-family: inherit;
-  font-size: 12.5px;
+  font-size: var(--type-body);
   font-weight: 600;
   overflow: hidden;
   isolation: isolate;
@@ -213,7 +213,7 @@
   margin: 0;
   padding: 6px 8px;
   color: var(--text-dim);
-  font-size: 12.5px;
+  font-size: var(--type-body);
   line-height: 1.45;
   text-wrap: pretty;
 }
