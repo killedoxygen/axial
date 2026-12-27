@@ -291,21 +291,24 @@
   flex: 0 1 auto;
   min-width: 0;
   margin: 0;
-  overflow: hidden;
   font-size: var(--type-strong);
   font-weight: 650;
   line-height: 22px;
   letter-spacing: -0.005em;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
+/* WebKit ends only a box's own text in an ellipsis, not a button within it. */
 .cp-discover-row-name h3 button {
+  display: block;
+  max-width: 100%;
   padding: 0;
+  overflow: hidden;
   border: 0;
   background: none;
   color: inherit;
   font: inherit;
   letter-spacing: inherit;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   cursor: pointer;
 }
 .cp-discover-by {
