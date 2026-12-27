@@ -1,39 +1,71 @@
 import type { JSX } from 'preact';
 import { useState } from 'preact/hooks';
-import { Count } from '../ui/Atoms';
+import { IconButton } from '../ui/Atoms';
 import { Modal, ModalContent } from '../ui/Modal';
 import type { GalleryImage } from '../generated/GalleryImage';
 
-/** The project's screenshots; one opens at full size. */
+const SHOWN = 4;
+
+const nameOf = (images: GalleryImage[], index: number): string =>
+  images[index]?.title ?? `Picture ${index + 1} of ${images.length}`;
+
+/** The project's first pictures. One opens at full size, and from there all of them can be gone through. */
 export function Gallery({ images }: { images: GalleryImage[] }): JSX.Element {
-  const [open, setOpen] = useState<GalleryImage | null>(null);
+  const [open, setOpen] = useState<number | null>(null);
+  const shown = images.slice(0, SHOWN);
+  const image = open === null ? undefined : images[open];
+  const step = (by: number): void => {
+    if (open !== null && images[open + by]) setOpen(open + by);
+  };
   return (
-    <section class="cp-content-section">
-      <div class="cp-head">
-        <h2>Gallery</h2>
-        <Count>{images.length}</Count>
-      </div>
-      <div class="cp-content-gallery">
-        {images.map((image, index) => (
-          <button
-            key={image.url}
-            type="button"
-            aria-label={image.title ?? `Screenshot ${index + 1}`}
-            title={image.title}
-            onClick={() => setOpen(image)}
-          >
-            <img src={image.url} alt="" loading="lazy" decoding="async" />
-          </button>
-        ))}
-      </div>
-      {open && (
+    <div class="cp-content-gallery" style={{ '--n': shown.length }}>
+      {shown.map((one, index) => (
+        <button
+          key={one.url}
+          type="button"
+          aria-label={nameOf(images, index)}
+          title={one.title}
+          onClick={() => setOpen(index)}
+        >
+          <img src={one.url} alt="" loading="lazy" decoding="async" />
+          {index === SHOWN - 1 && images.length > SHOWN && <span>+{images.length - SHOWN}</span>}
+        </button>
+      ))}
+      {open !== null && image && (
         <Modal open onOpenChange={(next) => !next && setOpen(null)}>
-          <ModalContent className="cp-content-lightbox" aria-label={open.title ?? 'Screenshot'}>
-            <img src={open.url} alt={open.title ?? ''} />
-            {open.title && <p>{open.title}</p>}
+          <ModalContent
+            className="cp-content-lightbox"
+            aria-label={nameOf(images, open)}
+            onKeyDown={(event: KeyboardEvent) => {
+              if (event.key === 'ArrowLeft') step(-1);
+              if (event.key === 'ArrowRight') step(1);
+            }}
+          >
+            <img key={image.url} src={image.url} alt={image.title ?? ''} />
+            {open > 0 && (
+              <IconButton
+                class="cp-content-lightbox-prev"
+                icon="chevron-left"
+                variant="overlay"
+                size={36}
+                tooltip="Previous"
+                onClick={() => step(-1)}
+              />
+            )}
+            {open < images.length - 1 && (
+              <IconButton
+                class="cp-content-lightbox-next"
+                icon="chevron-right"
+                variant="overlay"
+                size={36}
+                tooltip="Next"
+                onClick={() => step(1)}
+              />
+            )}
+            {image.title && <p>{image.title}</p>}
           </ModalContent>
         </Modal>
       )}
-    </section>
+    </div>
   );
 }

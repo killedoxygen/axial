@@ -78,7 +78,7 @@ export function VersionsTable({
   const older = filtered.length - shown.length;
 
   return (
-    <section class="cp-content-section">
+    <section class="cp-content-section" aria-label="Versions">
       <div class="cp-head">
         <h2>Versions</h2>
         <Count label={plural(filtered.length, 'version', 'versions')}>{filtered.length}</Count>
@@ -89,7 +89,7 @@ export function VersionsTable({
         {options.loader.length > 2 && (
           <SelectField value={loader} onChange={setLoader} options={options.loader} ariaLabel="Loader" />
         )}
-        {options.minecraft.length > 1 && (
+        {options.minecraft.length > 2 && (
           <SelectField
             value={minecraft}
             onChange={setMinecraft}
@@ -102,9 +102,15 @@ export function VersionsTable({
         <div class="cp-tr cp-th" role="row">
           <span role="columnheader">Version</span>
           <span role="columnheader">Supports</span>
-          <span role="columnheader">Published</span>
-          <span role="columnheader">Downloads</span>
-          <span role="columnheader">Size</span>
+          <span role="columnheader" data-extra>
+            Published
+          </span>
+          <span role="columnheader" data-extra>
+            Downloads
+          </span>
+          <span role="columnheader" data-extra>
+            Size
+          </span>
           <span />
         </div>
         {shown.map((version) => {
@@ -130,15 +136,22 @@ export function VersionsTable({
                   <Chip title={version.game_versions.slice(GAME_VERSIONS_SHOWN).join(', ')}>+{hidden}</Chip>
                 )}
               </span>
-              <span role="cell">{formatDate(version.published)}</span>
-              <span role="cell">{formatCount(version.downloads)}</span>
-              <span role="cell">{file?.size ? formatBytes(file.size) : ''}</span>
+              <span role="cell" data-extra>
+                {formatDate(version.published)}
+              </span>
+              <span role="cell" data-extra>
+                {formatCount(version.downloads)}
+              </span>
+              <span role="cell" data-extra>
+                {file?.size ? formatBytes(file.size) : ''}
+              </span>
               <span class="cp-discover-act" role="cell">
                 <ContentAction
                   item={detail}
                   version={version}
                   instance={instance}
                   flow={flow}
+                  creates={detail.kind === 'modpack'}
                   unfit={instance && !fits ? `Does not fit ${instance.version_display.summary_label}` : undefined}
                 />
               </span>

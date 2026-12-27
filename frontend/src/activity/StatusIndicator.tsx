@@ -1,8 +1,8 @@
 import type { JSX } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { route } from '../app/route';
+import { navigate, route } from '../app/route';
 import { PlayClock } from '../launch/PlayClock';
-import { Chip } from '../ui/Atoms';
+import { Button, Chip } from '../ui/Atoms';
 import { Face } from '../ui/Face';
 import { InstanceTile } from '../ui/InstanceVisual';
 import { Popover } from '../ui/Popover';
@@ -86,10 +86,11 @@ export function StatusIndicator(): JSX.Element {
   const quiet = all.find((item) => item.isQuiet);
   const stage = useQuietStage(quiet?.key);
   const items = stage === 'new' ? all.filter((item) => item !== quiet) : all;
-  const item = items.find((one) => !one.isHere) ?? items[0];
+  const elsewhere = items.filter((one) => !one.isHere);
+  const item = elsewhere[0] ?? items[0];
   const tells = item !== undefined && !item.isHere && !(item.isQuiet && stage === 'known');
   const label = useSettledLabel(item?.label ?? '');
-  const others = items.length - 1;
+  const others = elsewhere.length - 1;
 
   const [isOpen, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
@@ -158,6 +159,20 @@ export function StatusIndicator(): JSX.Element {
             </div>
           ) : (
             <p>Nothing is going on. Downloads, games and what Axial does in the background show up here.</p>
+          )}
+          {route.value.name !== 'downloads' && (
+            <Button
+              variant="secondary"
+              size="sm"
+              icon="download"
+              full
+              onClick={() => {
+                setOpen(false);
+                navigate({ name: 'downloads' });
+              }}
+            >
+              Open downloads
+            </Button>
           )}
         </Popover>
       )}

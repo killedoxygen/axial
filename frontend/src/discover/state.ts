@@ -1,4 +1,4 @@
-import { computed, signal } from '@preact/signals';
+import { computed, effect, signal } from '@preact/signals';
 import { instances } from '../instances/state';
 import { route } from '../app/route';
 import type { ContentKind } from '../generated/ContentKind';
@@ -14,6 +14,10 @@ export const loader = signal('');
 export const gameVersion = signal('');
 export const category = signal('');
 export const sort = signal<ContentSort>('relevance');
+// An order belongs to one visit; the next one starts with what fits best.
+effect(() => {
+  if (route.value.name !== 'discover' && route.value.name !== 'content') sort.value = 'relevance';
+});
 /**
  * Whether browsing is narrowed to what the picks run on. Unset, it follows them: a staged pack fixes its loader
  * and version, so it narrows; picks alone can still land on several versions, so they do not.
@@ -21,6 +25,16 @@ export const sort = signal<ContentSort>('relevance');
 export const fitOnly = signal<boolean | null>(null);
 
 export const results = signal<SearchItem[]>([]);
+const isOverview = signal(true);
+/**
+ * The results on the page. A mod that is only a library comes along with the mods that need it, so nobody picks it
+ * from the overview; a search or its category still lists it.
+ */
+export const listed = computed<SearchItem[]>(() =>
+  isOverview.value
+    ? results.value.filter(({ categories }) => categories.length !== 1 || categories[0] !== 'library')
+    : results.value,
+);
 /** The result the pointer or the arrow keys last took; kept across a visit to its details. */
 export const resultInHand = signal<string | null>(null);
 export const total = signal(0);
@@ -38,6 +52,7 @@ const discoverSearchLifecycle = createDiscoverSearchLifecycle({
     loadedContextKey: loadedContextKey.value,
     loadedAt: loadedAt.value,
     results: results.value,
+    isOverview: isOverview.value,
     total: total.value,
     loading: loading.value,
     loadingMore: loadingMore.value,
@@ -48,6 +63,7 @@ const discoverSearchLifecycle = createDiscoverSearchLifecycle({
     if (patch.loadedContextKey !== undefined) loadedContextKey.value = patch.loadedContextKey;
     if (patch.loadedAt !== undefined) loadedAt.value = patch.loadedAt;
     if (patch.results !== undefined) results.value = patch.results;
+    if (patch.isOverview !== undefined) isOverview.value = patch.isOverview;
     if (patch.total !== undefined) total.value = patch.total;
     if (patch.loading !== undefined) loading.value = patch.loading;
     if (patch.loadingMore !== undefined) loadingMore.value = patch.loadingMore;
@@ -135,7 +151,7 @@ export function unstageAll(taken: readonly ResolutionSelection[]): void {
   );
 }
 
-export function selectionOf(item: TrayItem): ResolutionSelection {
+export function selectionOf(item: Pick<TrayItem, 'canonical_id' | 'kind' | 'version_id'>): ResolutionSelection {
   return {
     canonical_id: item.canonical_id,
     kind: item.kind,

@@ -58,7 +58,7 @@ function harness() {
     'install/item': installItems,
     'install/presenters': installPresenters,
   });
-  const atoms = { Button: 'Button', Chip: 'Chip', Empty: 'Empty', Meter: 'Meter', Notice: 'Notice', Ring: 'Ring' };
+  const atoms = { Button: 'Button', Empty: 'Empty', Meter: 'Meter', Notice: 'Notice' };
   const { DownloadsView } = loadSource<typeof import('../src/install/DownloadsView')>('install/DownloadsView.tsx', {
     'preact/jsx-runtime': jsx,
     'ui/Atoms': atoms,
@@ -120,7 +120,6 @@ test('Downloads shows names instead of identities, and removes exactly the chose
   const shows = (type: string, value: unknown) =>
     view.filter((node) => node.type === type && node.props.children === value).length;
   assert.equal(shows('strong', label), 2);
-  assert.ok(shows('Chip', '1.20.1') > 0 && shows('Chip', '0/1') > 0);
   assert.equal(view.find((node) => node.type === 'Meter')?.props.value, 80);
   assert.ok(view.every((node) => node.props.children !== loader.version_id));
   await h.click(view.find((node) => node.props['aria-label'] === 'Remove from queue'));

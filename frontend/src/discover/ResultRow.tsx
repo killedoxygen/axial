@@ -2,6 +2,9 @@ import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { Chip } from '../ui/Atoms';
 import { Art } from '../ui/Art';
+import { hashStr } from '../app/tokens';
+import { useTheme } from '../app/use-theme';
+import { resolveTileHue } from '../ui/look-guardian';
 import type { ContentKind } from '../generated/ContentKind';
 import type { SearchItem } from '../generated/SearchItem';
 import type { EnrichedInstance } from '../generated/EnrichedInstance';
@@ -15,14 +18,20 @@ const PREFETCH_FOCUS_MS = 250;
 
 /**
  * Where looks are what is being chosen, a result leads with the screenshot its author chose, its own art in the
- * corner. With no screenshot the art stands alone in the same holder, so the names still share one edge.
+ * corner. With no screenshot the art stands alone, on a ground of its own colours or, without art, of its name's.
  */
 function Cover({ item }: { item?: SearchItem }): JSX.Element {
   const [failed, setFailed] = useState<string | null>(null);
+  const theme = useTheme();
   const url = item?.cover_url;
   const shown = url !== undefined && failed !== url;
   return (
-    <span class="cp-discover-cover" data-shown={shown} aria-hidden="true">
+    <span
+      class={item && !shown ? 'cp-discover-cover cp-tile-ground' : 'cp-discover-cover'}
+      data-shown={shown}
+      style={item && !shown ? { '--cp-tile-h': resolveTileHue(hashStr(item.title) % 360, theme) } : undefined}
+      aria-hidden="true"
+    >
       {shown && (
         <img
           src={url}
@@ -36,7 +45,7 @@ function Cover({ item }: { item?: SearchItem }): JSX.Element {
           onError={() => setFailed(url)}
         />
       )}
-      {item && <Art url={item.icon_url} icon={KIND_ICON[item.kind]} size={shown ? 28 : 40} />}
+      {item && <Art url={item.icon_url} icon={KIND_ICON[item.kind]} size={shown ? 28 : 52} />}
     </span>
   );
 }

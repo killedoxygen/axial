@@ -133,17 +133,9 @@ function InstanceLogsPane({ inst, resources, processLive, onRefresh }: LogsPaneP
               ariaLabel="Log file"
               options={[
                 ...(sessionLog ? [{ value: sessionLog, label: 'Session output' }] : []),
-                ...sortedLogs.map((log) => ({
-                  value: log.name,
-                  label: isCurrentLog(log.name) ? `${log.name} (latest)` : log.name,
-                })),
+                ...sortedLogs.map((log) => ({ value: log.name, label: log.name })),
               ]}
             />
-            {isLive && (
-              <Chip tone="accent" icon="play">
-                Live
-              </Chip>
-            )}
             <Segmented<LogFilter>
               role="tablist"
               ariaLabel="Filter log lines"

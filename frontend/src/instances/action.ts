@@ -12,7 +12,7 @@ import { selectInstance } from './state';
 /** What an instance waits for before it can be played, or null when nothing of it is installing. */
 export function pendingInstall(inst: EnrichedInstance): string | null {
   const install = instanceInstallStatus(inst);
-  if (install.state === 'queued') return install.queuedItem?.title || install.label;
+  if (install.state === 'queued') return 'Queued';
   // Just after an install the row is still as it was before it; it stays busy until it is re-read.
   return install.installing || (install.settling && inst.launch_action.primary_action === 'install')
     ? 'Installing'

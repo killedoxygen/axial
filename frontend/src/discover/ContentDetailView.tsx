@@ -3,13 +3,16 @@ import { useEffect, useState } from 'preact/hooks';
 import { Chip, Empty } from '../ui/Atoms';
 import { Art } from '../ui/Art';
 import { Icon } from '../ui/Icons';
-import { formatAge } from '../ui/format';
+import { Segmented } from '../ui/Segmented';
+import { formatAge, formatDate } from '../ui/format';
 import type { ContentDetail } from '../generated/ContentDetail';
+import type { EnrichedInstance } from '../generated/EnrichedInstance';
 import { navigate, route } from '../app/route';
 import { errMessage } from '../app/toast';
 import { ContentAction } from './ContentAction';
 import { cachedDetail, loadDetail } from './detail-cache';
 import { Gallery } from './Gallery';
+import { standing } from './in-instance';
 import { InstallConflictSheet, useInstallFlow } from './install-flow';
 import { InstallTarget } from './InstallTarget';
 import { ExternalLink, ProjectBody } from './markdown';
@@ -22,9 +25,12 @@ import {
   tagLabel,
   versionFits,
 } from './shared';
-import { targetInstance } from './state';
+import { contentTargets, targetInstance, tray } from './state';
 import { Tray } from './Tray';
 import { VersionsTable } from './VersionsTable';
+
+/** What a narrow page shows one of; a wide one shows both side by side. */
+type Part = 'about' | 'versions';
 
 interface Loaded {
   canonicalId: string;
@@ -32,7 +38,7 @@ interface Loaded {
   error: string | null;
 }
 
-/** One project, in one flow: what it is with its action, what it does, its screenshots, its versions. */
+/** One project: what it is with its action, how it looks, then what its author says next to its versions. */
 export function ContentDetailView(): JSX.Element {
   const current = route.value;
   const canonicalId = current.name === 'content' ? current.id : '';
@@ -43,6 +49,8 @@ export function ContentDetailView(): JSX.Element {
     detail: cachedDetail(canonicalId) ?? null,
     error: null,
   }));
+
+  const [part, setPart] = useState<Part>('about');
 
   useEffect(() => {
     const cached = cachedDetail(canonicalId) ?? null;
@@ -86,21 +94,26 @@ export function ContentDetailView(): JSX.Element {
   const versions = detail.versions ?? [];
   const gallery = detail.gallery ?? [];
   const body = detail.body?.trim();
-  const candidate = instance ? installCandidate(versions, detail.kind, instance) : versions[0];
   const unfit =
     instance && versions.length > 0 && !versions.some((version) => versionFits(version, detail.kind, instance))
       ? `No version supports ${instance.version_display.summary_label}`
       : undefined;
 
+  const candidate = instance && !standing(instance, detail) && installCandidate(versions, detail.kind, instance);
+  const isPack = detail.kind === 'modpack';
+  const fits = (target: EnrichedInstance): boolean =>
+    versions.some((version) => versionFits(version, detail.kind, target));
+
   return (
     <div class="cp-view-page cp-content">
       <header class="cp-content-id">
-        <Art url={detail.icon_url} icon={KIND_ICON[detail.kind]} size={56} />
+        <Art url={detail.icon_url} icon={KIND_ICON[detail.kind]} size={72} />
         <div class="cp-content-copy">
           <div class="cp-content-name">
             <h1 class="cp-h1">{detail.title}</h1>
             {detail.author && <span class="cp-discover-by">by {detail.author}</span>}
           </div>
+          <p>{detail.summary}</p>
           <div class="cp-content-meta">
             <span class="cp-chips">
               <Chip>{tagLabel(KIND_NOUN[detail.kind])}</Chip>
@@ -110,16 +123,13 @@ export function ContentDetailView(): JSX.Element {
             </span>
             <ContentStats downloads={detail.downloads} follows={detail.follows} />
             {detail.updated && (
-              <Chip tone="bare" icon="clock">
-                Updated {formatAge(detail.updated)}
+              <Chip tone="bare" icon="clock" title={`Updated ${formatDate(detail.updated)}`}>
+                {formatAge(detail.updated)}
               </Chip>
             )}
             {candidate && (
-              <Chip
-                tone="bare"
-                title={instance ? `${candidate.version_number} would be added to ${instance.name}` : undefined}
-              >
-                {instance ? 'Adds' : 'Latest'} <b>{candidate.version_number}</b>
+              <Chip tone="bare" icon="check" title={`What goes into ${instance.name}`}>
+                {candidate.version_number} fits
               </Chip>
             )}
             {detail.slug && (
@@ -134,22 +144,42 @@ export function ContentDetailView(): JSX.Element {
           {instance ? (
             <InstallTarget instance={instance} facts />
           ) : (
-            detail.kind !== 'modpack' && (
+            !isPack &&
+            tray.value.length === 0 &&
+            (contentTargets.value.some(fits) ? (
               <InstanceTargetPicker
-                placeholder="Add to an instance…"
+                fits={fits}
                 onPick={(id) => navigate({ name: 'content', id: detail.canonical_id, target: id })}
               />
-            )
+            ) : (
+              contentTargets.value.length > 0 && <span class="cp-discover-by">Fits none of your instances</span>
+            ))
           )}
-          <ContentAction item={detail} instance={instance} flow={flow} unfit={unfit} lead />
+          <ContentAction item={detail} instance={instance} flow={flow} unfit={unfit} creates={isPack} lead />
         </div>
       </header>
 
-      {body ? <ProjectBody body={body} /> : <p class="cp-content-body">{detail.summary}</p>}
-      {gallery.length > 0 && <Gallery images={gallery} />}
-      {versions.length > 0 && (
-        <VersionsTable key={instance?.id ?? ''} detail={detail} instance={instance} flow={flow} />
-      )}
+      <div class="cp-content-frame">
+        <div class="cp-content-parts" data-part={part}>
+          {gallery.length > 0 && <Gallery images={gallery} />}
+          {body && versions.length > 0 && (
+            <Segmented<Part>
+              role="tablist"
+              ariaLabel="About this project"
+              value={part}
+              onChange={setPart}
+              options={[
+                { value: 'about', label: 'About' },
+                { value: 'versions', label: 'Versions' },
+              ]}
+            />
+          )}
+          {body && <ProjectBody body={body} title={detail.title} />}
+          {versions.length > 0 && (
+            <VersionsTable key={instance?.id ?? ''} detail={detail} instance={instance} flow={flow} />
+          )}
+        </div>
+      </div>
 
       <InstallConflictSheet flow={flow} />
       <Tray />

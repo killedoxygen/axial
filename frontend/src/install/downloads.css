@@ -4,7 +4,7 @@
   min-height: 100%;
 }
 
-/* The one running install: what, into where, which step, how far; its bar runs across the page. */
+/* The one running install: what, into where, how far and which step; its bar runs across the page. */
 .cp-dl-now {
   display: grid;
   gap: 14px;
@@ -33,11 +33,13 @@
   color: var(--text-dim);
   font-size: var(--type-body);
 }
-.cp-dl-step .cp-ring {
+.cp-dl-step > strong {
   flex: none;
-  color: var(--accent);
+  color: var(--text);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
 }
-.cp-dl-step > span:not(.cp-chip) {
+.cp-dl-step > span {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -46,20 +48,6 @@
 .cp-dl-elapsed {
   color: var(--text-mute);
   font-variant-numeric: tabular-nums;
-}
-.cp-dl-pct {
-  flex: none;
-  color: var(--text);
-  font-size: var(--type-head);
-  font-weight: 700;
-  letter-spacing: -0.01em;
-  font-variant-numeric: tabular-nums;
-}
-.cp-dl-pct small {
-  margin-left: 1px;
-  color: var(--text-dim);
-  font-size: var(--type-body);
-  font-weight: 600;
 }
 .cp-dl-now .cp-meter {
   border-radius: 3px;
@@ -91,6 +79,9 @@
   border-radius: var(--hold-sm);
   background: var(--tile);
   color: var(--text-dim);
+}
+.cp-dl-lead[data-face] {
+  background: none;
 }
 .cp-dl-logo {
   background-color: currentColor;
@@ -132,17 +123,9 @@
   height: 8px;
 }
 .cp-dl-why {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
+  margin: 0;
   color: var(--text-dim);
   font-size: var(--type-body);
-}
-.cp-dl-why .cp-face {
-  flex: none;
-}
-.cp-dl-why span {
   line-height: 1.4;
   text-wrap: pretty;
 }

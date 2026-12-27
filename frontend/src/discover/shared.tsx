@@ -104,25 +104,22 @@ export function ContentStats({ downloads, follows }: { downloads: number; follow
   );
 }
 
-/** The instances content can be added to, as a select; nothing when none fit. */
+/** The instances content can be installed into, as a select; nothing when none fit. */
 export function InstanceTargetPicker({
-  placeholder,
+  fits,
   onPick,
 }: {
-  placeholder: string;
+  fits: (instance: EnrichedInstance) => boolean;
   onPick: (instanceId: string) => void;
 }): JSX.Element | null {
-  const options = contentTargets.value.map((instance) => ({
+  const options = contentTargets.value.filter(fits).map((instance) => ({
     value: instance.id,
     label: `${instance.name} (${instance.version_display.summary_label})`,
   }));
   if (options.length === 0) return null;
   return (
-    <SelectField
-      value=""
-      onChange={onPick}
-      options={[{ value: '', label: placeholder }, ...options]}
-      ariaLabel={placeholder}
-    />
+    <span class="cp-discover-into">
+      <SelectField value="" onChange={onPick} options={options} placeholder="Install into…" ariaLabel="Install into" />
+    </span>
   );
 }

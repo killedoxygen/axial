@@ -83,14 +83,6 @@
   color: var(--text);
 }
 
-/* The chosen tile carries the check in its corner. */
-.cp-choice-mark {
-  position: absolute;
-  top: 14px;
-  right: 14px;
-  pointer-events: none;
-}
-
 /* ── Option tiles ── */
 .cp-options {
   display: grid;
@@ -132,7 +124,6 @@
   font-weight: 450;
 }
 .cp-option > strong {
-  padding-right: 24px;
   color: var(--text);
   font-size: var(--type-strong);
   font-weight: 600;

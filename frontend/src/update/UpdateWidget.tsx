@@ -84,7 +84,7 @@ function UpdateCard({ latest, onClose }: { latest: string; onClose: () => void }
         : `Downloading ${version}`;
     head = (
       <div class="cp-update-card-head">
-        <Ring />
+        {(phase !== 'downloading' || pct == null) && <Ring />}
         <strong>{title}</strong>
       </div>
     );
