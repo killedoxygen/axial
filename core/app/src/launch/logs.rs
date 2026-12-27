@@ -52,6 +52,17 @@ static HOME: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!("(?i){own}{other}")).unwrap()
 });
 
+static EVENT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"^\s*<log4j:Event .*timestamp="(\d+)" level="(\w+)" thread="([^"]*)">\s*$"#)
+        .unwrap()
+});
+static EVENT_PART: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^\s*<log4j:(?:Message|Throwable)><!\[CDATA\[|\]\]></log4j:(?:Message|Throwable)>\s*$|^\s*</log4j:Event>\s*$",
+    )
+    .unwrap()
+});
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum LogStream {
@@ -127,8 +138,24 @@ impl Redactor {
 struct PendingLine {
     bytes: Vec<u8>,
     gl_check: GlCheck,
+    /// When and where the event happened whose text comes next.
+    event: String,
     discarding: bool,
     finished: bool,
+}
+
+impl PendingLine {
+    /// Newer games print each event as XML. It is shown the way they write it into their own
+    /// log, and lines that hold nothing else are left out.
+    fn plain(&mut self, line: &str) -> Option<String> {
+        if let Some(found) = EVENT.captures(line) {
+            let time = found[1].parse().ok().and_then(crate::timestamp::clock)?;
+            self.event = format!("[{time}] [{}/{}]: ", &found[3], &found[2]);
+            return None;
+        }
+        let text = EVENT_PART.replace_all(line, "");
+        (!text.is_empty()).then(|| std::mem::take(&mut self.event) + &text)
+    }
 }
 
 /// Create one collector per accepted session incarnation. The session actor fences
@@ -276,7 +303,8 @@ impl LogCollector {
             return Some(self.publish(stream, REDACTED_LINE.to_owned(), false));
         };
         self.evidence.observe_line(line);
-        let text = self.redactor.redact_line(line);
+        let line = self.pending(stream).plain(line)?;
+        let text = self.redactor.redact_line(&line);
         let truncated = line.chars().count() > MAX_LOG_LINE_CHARS;
         Some(self.publish(stream, text, truncated))
     }
@@ -434,6 +462,22 @@ mod tests {
                 .redact_line(&own.to_string_lossy())
                 .starts_with('~')
         );
+    }
+
+    #[test]
+    fn an_event_reads_like_a_line_of_the_games_own_log() {
+        let mut collector = LogCollector::new(Vec::new());
+        let events = collector.push(
+            LogStream::Stdout,
+            b"  <log4j:Event logger=\"a.B\" timestamp=\"1798337953649\" level=\"WARN\" thread=\"Render thread\">\n\
+              \x20   <log4j:Message><![CDATA[Two\nlines]]></log4j:Message>\n\
+              \x20   <log4j:Throwable><![CDATA[java.lang.Error: x\n\tat a.B.c(B.java:1)\n]]></log4j:Throwable>\n\
+              \x20 </log4j:Event>\nplain\n",
+        );
+        let shown: Vec<_> = events.iter().map(|entry| entry.text.as_str()).collect();
+        assert_eq!(shown[0][9..], *"] [Render thread/WARN]: Two");
+        let rest = ["lines", "java.lang.Error: x", "at a.B.c(B.java:1)", "plain"];
+        assert_eq!(shown[1..], rest);
     }
 
     #[test]
