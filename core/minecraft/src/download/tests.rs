@@ -740,6 +740,7 @@ async fn asset_sources_do_not_prewrite_while_the_shared_lease_is_held() {
             .is_cancelled()
     );
     drop(held_lease);
+    let versions = root.join("versions").join(version_id);
     timeout(DURABLE_OPERATION_TIMEOUT, async {
         loop {
             let object_matches = fs::read(asset_object_path(&root, &fixture.object_hash))
@@ -751,6 +752,8 @@ async fn asset_sources_do_not_prewrite_while_the_shared_lease_is_held() {
                 && asset_object_path(&root, &fixture.empty_hash).is_file()
                 && assets_lane_is_settled(&root)
                 && !root.join(".axial-publication/libraries").exists()
+                && versions.join(format!("{version_id}.json")).is_file()
+                && versions.join(format!("{version_id}.jar")).is_file()
                 && version_bundle_lane_is_settled(&root)
             {
                 break;
