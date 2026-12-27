@@ -378,11 +378,11 @@ test('the real instance header follows installation and backend readiness instea
   store.instances.value = [
     {
       ...inst,
-      launch_action: { quick_play: false, state_id: 'ready', primary_action: 'launch', label: 'Launch' },
+      launch_action: { quick_play: false, state_id: 'ready', primary_action: 'launch', label: 'Play' },
     },
   ];
   assert.equal(status(), undefined);
-  assert.equal(h.primaryLabel(), 'Launch');
+  assert.equal(h.primaryLabel(), 'Play');
   store.launchState.value = { status: 'preparing', instanceId: inst.id, label: 'Preparing launch' };
   assert.equal(status(), undefined);
   assert.equal(h.primaryLabel(), 'Preparing launch');
@@ -412,7 +412,7 @@ test('instance details reread resources once setup releases the instance', async
   };
   const ready: EnrichedInstance = {
     ...pending,
-    launch_action: { quick_play: false, state_id: 'ready', primary_action: 'launch', label: 'Launch' },
+    launch_action: { quick_play: false, state_id: 'ready', primary_action: 'launch', label: 'Play' },
   };
   const h = detailHarness(settling);
   h.mount();

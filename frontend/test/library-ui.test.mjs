@@ -147,7 +147,7 @@ function instance(id, overrides = {}) {
       quick_play: false,
       state_id: 'ready',
       primary_action: 'launch',
-      label: 'Launch game',
+      label: 'Play',
       ...overrides.launch_action,
     },
   });

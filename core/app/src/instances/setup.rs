@@ -1064,7 +1064,7 @@ impl SetupService {
                     None => ("setup_pending", "Resume setup", Install, None),
                 }
             } else if quick_play.is_some() {
-                ("ready", "Launch", Launch, Some(item))
+                ("ready", "Play", Launch, Some(item))
             } else {
                 ("install", "Install", Install, Some(item))
             };

@@ -35,14 +35,14 @@ test('launch action presentation follows backend launch, install, queued, and pr
       launchAction: {
         quick_play: false,
         state_id: 'launch_ready',
-        label: 'Launch',
+        label: 'Play',
         primary_action: 'launch',
       },
     }),
     {
       progress: null,
       usesInstallAction: false,
-      label: 'Launch',
+      label: 'Play',
       icon: 'play',
       pct: 0,
       disabled: false,
@@ -83,7 +83,7 @@ test('launch action presentation follows backend launch, install, queued, and pr
     launchAction: {
       quick_play: false,
       state_id: 'launch_ready',
-      label: 'Launch',
+      label: 'Play',
       primary_action: 'launch',
     },
     preparing: {

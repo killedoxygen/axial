@@ -320,7 +320,7 @@ function FaultActions({
       if (undone) return <>{undone}</>;
       return (
         <Button size="sm" variant="soft" icon="play" onClick={() => void launchGame(inst.id)}>
-          Launch
+          Play
         </Button>
       );
     }
