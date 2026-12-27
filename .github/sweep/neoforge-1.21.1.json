@@ -23650,5 +23650,180 @@
     ]
    }
   ]
+ },
+ {
+  "id": "neoforge-1.21.1-scala1",
+  "loader": "neoforge",
+  "minecraft": "1.21.1",
+  "asked": 8,
+  "mods": [
+   {
+    "file": "appleskin-neoforge-mc1.21-3.0.9.jar",
+    "version": "3.0.9+mc1.21",
+    "sha1": "81cf0e668f991f83ac8820c386fbd6c9c3602246",
+    "url": "https://cdn.modrinth.com/data/EsAfCjCV/versions/uAKA6Laj/appleskin-neoforge-mc1.21-3.0.9.jar",
+    "slug": "appleskin",
+    "asked": true,
+    "ids": [
+     "appleskin"
+    ],
+    "inner": [],
+    "family": [
+     "appleskin-neoforge-mc1.21-3.0.9.jar"
+    ]
+   },
+   {
+    "file": "jei-1.21.1-neoforge-19.76.1.484.jar",
+    "version": "19.76.1.484",
+    "sha1": "fddcd847175d82282d6f406c9efa3ff1a95b71de",
+    "url": "https://cdn.modrinth.com/data/u6dRKJwZ/versions/Eynzc0hl/jei-1.21.1-neoforge-19.76.1.484.jar",
+    "slug": "jei",
+    "asked": true,
+    "ids": [
+     "jei"
+    ],
+    "inner": [],
+    "family": [
+     "jei-1.21.1-neoforge-19.76.1.484.jar",
+     "mezz_config-1.21.1-neoforge-0.7.6-standalone.jar"
+    ]
+   },
+   {
+    "file": "Jade-1.21.1-NeoForge-15.10.6.jar",
+    "version": "15.10.6+neoforge",
+    "sha1": "88ee316e68900080b017f60c12162e2731924cf8",
+    "url": "https://cdn.modrinth.com/data/nvQzSEkH/versions/eYz2YBGT/Jade-1.21.1-NeoForge-15.10.6.jar",
+    "slug": "jade",
+    "asked": true,
+    "ids": [
+     "jade"
+    ],
+    "inner": [],
+    "family": [
+     "Jade-1.21.1-NeoForge-15.10.6.jar"
+    ]
+   },
+   {
+    "file": "MouseTweaks-neoforge-mc1.21-2.26.1.jar",
+    "version": "1.21-2.26.1-neoforge",
+    "sha1": "6dae57f4f50f7808d2ed9a18f6cd1c0d4640c6bc",
+    "url": "https://cdn.modrinth.com/data/aC3cM3Vq/versions/9I21YYxf/MouseTweaks-neoforge-mc1.21-2.26.1.jar",
+    "slug": "mouse-tweaks",
+    "asked": true,
+    "ids": [
+     "mousetweaks"
+    ],
+    "inner": [],
+    "family": [
+     "MouseTweaks-neoforge-mc1.21-2.26.1.jar"
+    ]
+   },
+   {
+    "file": "Controlling-neoforge-1.21.1-19.0.7.jar",
+    "version": "19.0.7",
+    "sha1": "64b06920d5af018ae39f95fb32543e25f620e093",
+    "url": "https://cdn.modrinth.com/data/xv94TkTM/versions/oxEkNE0l/Controlling-neoforge-1.21.1-19.0.7.jar",
+    "slug": "controlling",
+    "asked": true,
+    "ids": [
+     "controlling"
+    ],
+    "inner": [],
+    "family": [
+     "Controlling-neoforge-1.21.1-19.0.7.jar",
+     "Searchables-neoforge-1.21.1-1.0.2.jar"
+    ]
+   },
+   {
+    "file": "CraftPresence-2.7.1+1.21.1-neoforge.jar",
+    "version": "2.7.1+1.21.1-neoforge",
+    "sha1": "a0629a26ec41099fad1c0f6143d15b5b2c4f3ab2",
+    "url": "https://cdn.modrinth.com/data/DFqQfIBR/versions/tjZKI2uh/CraftPresence-2.7.1%2B1.21.1-neoforge.jar",
+    "slug": "craftpresence",
+    "asked": true,
+    "ids": [
+     "craftpresence"
+    ],
+    "inner": [],
+    "family": [
+     "CraftPresence-2.7.1+1.21.1-neoforge.jar",
+     "UniLib-1.2.1+1.21.1-neoforge.jar"
+    ]
+   },
+   {
+    "file": "UniLib-1.2.1+1.21.1-neoforge.jar",
+    "version": "1.2.1+1.21.1-neoforge",
+    "sha1": "4833a5685125ece15fed1108a5a7064527dc9d69",
+    "url": "https://cdn.modrinth.com/data/nT86WUER/versions/ClsEQJGw/UniLib-1.2.1%2B1.21.1-neoforge.jar",
+    "slug": "unilib",
+    "asked": true,
+    "ids": [
+     "unilib"
+    ],
+    "inner": [],
+    "family": [
+     "UniLib-1.2.1+1.21.1-neoforge.jar"
+    ]
+   },
+   {
+    "file": "ScalableCatsForce-NeoForge-3.7.1-build-11-with-library.jar",
+    "version": "3.7.1-build-11",
+    "sha1": "b96d133a016dde480458d6102d66353c7eeacf6a",
+    "url": "https://cdn.modrinth.com/data/zr0QMQMo/versions/WG1FLeZM/ScalableCatsForce-NeoForge-3.7.1-build-11-with-library.jar",
+    "slug": "scalable-cats-force",
+    "asked": false,
+    "ids": [],
+    "inner": [],
+    "family": [
+     "ScalableCatsForce-NeoForge-3.7.1-build-11-with-library.jar"
+    ]
+   },
+   {
+    "file": "AdditionalEnchantedMiner-1.21.1-neoforge-21.1.171.jar",
+    "version": "21.1.171",
+    "sha1": "955b07a01e76c7607687cb141e1d0c6449eda312",
+    "url": "https://cdn.modrinth.com/data/jhxX1zVW/versions/MbZ6fFih/AdditionalEnchantedMiner-1.21.1-neoforge-21.1.171.jar",
+    "slug": "additional-enchanted-miner",
+    "asked": true,
+    "ids": [
+     "quarryplus"
+    ],
+    "inner": [],
+    "family": [
+     "AdditionalEnchantedMiner-1.21.1-neoforge-21.1.171.jar",
+     "ScalableCatsForce-NeoForge-3.7.1-build-11-with-library.jar"
+    ]
+   },
+   {
+    "file": "mezz_config-1.21.1-neoforge-0.7.6-standalone.jar",
+    "version": "0.7.6",
+    "sha1": "1253984011719f6b2f34836b68c0fd0bfbba96dd",
+    "url": "https://cdn.modrinth.com/data/7tEfOcA7/versions/SRjy4ICI/mezz_config-1.21.1-neoforge-0.7.6-standalone.jar",
+    "slug": "7tEfOcA7",
+    "asked": false,
+    "ids": [
+     "mezz_config"
+    ],
+    "inner": [],
+    "family": [
+     "mezz_config-1.21.1-neoforge-0.7.6-standalone.jar"
+    ]
+   },
+   {
+    "file": "Searchables-neoforge-1.21.1-1.0.2.jar",
+    "version": "1.0.2",
+    "sha1": "5b8a0b43a474c066371b2e16f9bfb88622552a74",
+    "url": "https://cdn.modrinth.com/data/fuuu3xnx/versions/iEE85X0w/Searchables-neoforge-1.21.1-1.0.2.jar",
+    "slug": "fuuu3xnx",
+    "asked": false,
+    "ids": [
+     "searchables"
+    ],
+    "inner": [],
+    "family": [
+     "Searchables-neoforge-1.21.1-1.0.2.jar"
+    ]
+   }
+  ]
  }
 ]

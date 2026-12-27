@@ -5987,5 +5987,202 @@
     ]
    }
   ]
+ },
+ {
+  "id": "forge-1.12.2-scala1",
+  "loader": "forge",
+  "minecraft": "1.12.2",
+  "asked": 9,
+  "mods": [
+   {
+    "file": "AppleSkin-mc1.12-1.0.14.jar",
+    "version": "1.0.14+mc1.12",
+    "sha1": "d798af79de48be0f00c772943e5ec5a2fb5659fa",
+    "url": "https://cdn.modrinth.com/data/EsAfCjCV/versions/Tsz4BT2X/AppleSkin-mc1.12-1.0.14.jar",
+    "slug": "appleskin",
+    "asked": true,
+    "ids": [
+     "appleskin"
+    ],
+    "inner": [],
+    "family": [
+     "AppleSkin-mc1.12-1.0.14.jar"
+    ]
+   },
+   {
+    "file": "jei_1.12.2-4.24.0.1043.jar",
+    "version": "4.24.0.1043",
+    "sha1": "3f9004fbcb8697935afd18e7d8f8ca27468ee630",
+    "url": "https://cdn.modrinth.com/data/u6dRKJwZ/versions/fngRPeT1/jei_1.12.2-4.24.0.1043.jar",
+    "slug": "jei",
+    "asked": true,
+    "ids": [
+     "jei"
+    ],
+    "inner": [],
+    "family": [
+     "jei_1.12.2-4.24.0.1043.jar"
+    ]
+   },
+   {
+    "file": "Controlling-3.0.12.2.jar",
+    "version": "3.0.12.2",
+    "sha1": "64e791db7eaf3577223a708df0325f07762bd059",
+    "url": "https://cdn.modrinth.com/data/xv94TkTM/versions/buGCYKY1/Controlling-3.0.12.2.jar",
+    "slug": "controlling",
+    "asked": true,
+    "ids": [
+     "controlling"
+    ],
+    "inner": [],
+    "family": [
+     "Controlling-3.0.12.2.jar"
+    ]
+   },
+   {
+    "file": "journeymap-forge-1.12.2-6.0.12.jar",
+    "version": "1.12.2-6.0.12+forge",
+    "sha1": "dde202407c8ea27f5ed21c0878fd02fefc22dca3",
+    "url": "https://cdn.modrinth.com/data/lfHFW1mp/versions/xtToyrqj/journeymap-forge-1.12.2-6.0.12.jar",
+    "slug": "journeymap",
+    "asked": true,
+    "ids": [
+     "journeymap"
+    ],
+    "inner": [],
+    "family": [
+     "journeymap-forge-1.12.2-6.0.12.jar"
+    ]
+   },
+   {
+    "file": "CraftPresence-2.7.1+1.12.2-forge.jar",
+    "version": "2.7.1+1.12.2-forge",
+    "sha1": "1c0955ade87d7f340a0b00eb5570ed42dd93019c",
+    "url": "https://cdn.modrinth.com/data/DFqQfIBR/versions/IjzBfkpi/CraftPresence-2.7.1%2B1.12.2-forge.jar",
+    "slug": "craftpresence",
+    "asked": true,
+    "ids": [
+     "craftpresence"
+    ],
+    "inner": [],
+    "family": [
+     "CraftPresence-2.7.1+1.12.2-forge.jar",
+     "UniLib-1.2.1+1.12.2-forge.jar"
+    ]
+   },
+   {
+    "file": "Tips-1.12.2-1.0.9.jar",
+    "version": "1.0.9",
+    "sha1": "9790e6083bbeab78e045c027c964495133507efa",
+    "url": "https://cdn.modrinth.com/data/AMCbgyVw/versions/pPMwq1zD/Tips-1.12.2-1.0.9.jar",
+    "slug": "tips",
+    "asked": true,
+    "ids": [
+     "tips"
+    ],
+    "inner": [],
+    "family": [
+     "Tips-1.12.2-1.0.9.jar"
+    ]
+   },
+   {
+    "file": "UniLib-1.2.1+1.12.2-forge.jar",
+    "version": "1.2.1+1.12.2-forge",
+    "sha1": "c09a8f8b0e191cddbe629d2e5b19bf571a3ccd18",
+    "url": "https://cdn.modrinth.com/data/nT86WUER/versions/uTDaGwk5/UniLib-1.2.1%2B1.12.2-forge.jar",
+    "slug": "unilib",
+    "asked": true,
+    "ids": [
+     "unilib"
+    ],
+    "inner": [],
+    "family": [
+     "UniLib-1.2.1+1.12.2-forge.jar"
+    ]
+   },
+   {
+    "file": "Neat+1.4-17.jar",
+    "version": "1.4-17",
+    "sha1": "831c286d99fe78503e966ef80ad27f54ae6a81cb",
+    "url": "https://cdn.modrinth.com/data/Ins7SzzR/versions/1.4-17/Neat%2B1.4-17.jar",
+    "slug": "neat",
+    "asked": true,
+    "ids": [
+     "neat"
+    ],
+    "inner": [],
+    "family": [
+     "Neat+1.4-17.jar"
+    ]
+   },
+   {
+    "file": "AdditionalEnchantedMiner-1.12.2-12.5.7.jar",
+    "version": "12.5.7",
+    "sha1": "bfe474f9e836324fe965abac9eb80cb05269fc47",
+    "url": "https://cdn.modrinth.com/data/jhxX1zVW/versions/kp5ymDWS/AdditionalEnchantedMiner-1.12.2-12.5.7.jar",
+    "slug": "additional-enchanted-miner",
+    "asked": true,
+    "ids": [
+     "quarryplus"
+    ],
+    "inner": [],
+    "family": [
+     "AdditionalEnchantedMiner-1.12.2-12.5.7.jar"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "forge-1.12.2-scala2",
+  "loader": "forge",
+  "minecraft": "1.12.2",
+  "asked": 3,
+  "mods": [
+   {
+    "file": "AppleSkin-mc1.12-1.0.14.jar",
+    "version": "1.0.14+mc1.12",
+    "sha1": "d798af79de48be0f00c772943e5ec5a2fb5659fa",
+    "url": "https://cdn.modrinth.com/data/EsAfCjCV/versions/Tsz4BT2X/AppleSkin-mc1.12-1.0.14.jar",
+    "slug": "appleskin",
+    "asked": true,
+    "ids": [
+     "appleskin"
+    ],
+    "inner": [],
+    "family": [
+     "AppleSkin-mc1.12-1.0.14.jar"
+    ]
+   },
+   {
+    "file": "jei_1.12.2-4.24.0.1043.jar",
+    "version": "4.24.0.1043",
+    "sha1": "3f9004fbcb8697935afd18e7d8f8ca27468ee630",
+    "url": "https://cdn.modrinth.com/data/u6dRKJwZ/versions/fngRPeT1/jei_1.12.2-4.24.0.1043.jar",
+    "slug": "jei",
+    "asked": true,
+    "ids": [
+     "jei"
+    ],
+    "inner": [],
+    "family": [
+     "jei_1.12.2-4.24.0.1043.jar"
+    ]
+   },
+   {
+    "file": "OpenComputers-MC1.12.2-1.8.10+258943363.jar",
+    "version": "1.8.10",
+    "sha1": "fe7a9b9af4b952eedcaa21633e3f83e443ee693b",
+    "url": "https://cdn.modrinth.com/data/YiAbZis2/versions/J90kUiyR/OpenComputers-MC1.12.2-1.8.10%2B258943363.jar",
+    "slug": "opencomputers",
+    "asked": true,
+    "ids": [
+     "opencomputers"
+    ],
+    "inner": [],
+    "family": [
+     "OpenComputers-MC1.12.2-1.8.10+258943363.jar"
+    ]
+   }
+  ]
  }
 ]
