@@ -11,7 +11,40 @@ import { leaveBehind, settleChildren } from './motion';
 const edges = ['top', 'bottom', 'left'] as const;
 const Mascot = memo(Face);
 
+const OFF_THE_EDGE = 20;
+
+/**
+ * Notices lie over the page's end, so the page ends that much later and whatever is under them scrolls clear. The
+ * room comes and goes below what is in view, never moving it: one that is still scrolled into waits.
+ */
+function useRoomBelowPage(host: { current: HTMLElement | null }): void {
+  useLayoutEffect(() => {
+    const list = host.current;
+    if (!list || typeof ResizeObserver === 'undefined') return undefined;
+    const root = document.documentElement.style;
+    let room = 0;
+    const fit = (): void => {
+      const covered = list.offsetHeight && list.offsetHeight + OFF_THE_EDGE;
+      if (covered === room) return;
+      const view = document.querySelector('.cp-view');
+      const below = view ? view.scrollHeight - view.clientHeight - view.scrollTop : room;
+      room = Math.max(covered, Math.min(room, Math.ceil(room - below)));
+      root.setProperty('--notices', `${room}px`);
+    };
+    const observer = new ResizeObserver(fit);
+    observer.observe(list);
+    document.addEventListener('scroll', fit, { capture: true, passive: true });
+    return () => {
+      observer.disconnect();
+      document.removeEventListener('scroll', fit, { capture: true });
+      root.removeProperty('--notices');
+    };
+  }, []);
+}
+
 export function ToastHost(): JSX.Element {
+  const host = useRef<HTMLDivElement | null>(null);
+  useRoomBelowPage(host);
   const { current: owners } = useRef<number[]>([]);
   // The welcome pages answer for themselves. Over them only a warning shows, such as lost records.
   const wanted = showOnboardingOverlay.value ? toasts.value.filter(({ tone }) => tone === 'warn') : toasts.value;
@@ -32,7 +65,10 @@ export function ToastHost(): JSX.Element {
       aria-relevant="additions"
       data-modal-reachable
       data-settles
-      ref={(list) => settleChildren(list)}
+      ref={(list) => {
+        host.current = list;
+        return settleChildren(list);
+      }}
     >
       {visible.map((item) => (
         <Toast key={item.id} item={item} edge={edges[owners.indexOf(item.id)]} />
@@ -72,7 +108,8 @@ function Toast({ item, edge }: { item: ToastItem; edge: (typeof edges)[number] }
   }, [item, held]);
 
   const close = (control: EventTarget | null): void => {
-    if (control instanceof Element && control.contains(document.activeElement)) cameFrom.current?.focus();
+    if (control instanceof Element && control.contains(document.activeElement))
+      cameFrom.current?.focus({ preventScroll: true });
     dismissToast(id);
   };
   return (
@@ -81,6 +118,7 @@ function Toast({ item, edge }: { item: ToastItem; edge: (typeof edges)[number] }
       class="cp-toast cp-pop"
       data-tone={tone}
       data-edge={edge}
+      data-stays={item.duration === Infinity}
       role="group"
       aria-label={{ ok: 'Success', info: 'Information', warn: 'Warning', err: 'Error', mute: 'Waiting' }[tone]}
       onMouseEnter={() => setHover(true)}
