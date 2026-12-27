@@ -245,17 +245,9 @@
 }
 
 /* Screenshots: groups by day, each a grid of shots with a caption under the picture. */
-.cp-shot-groups {
-  display: flex;
-  flex-direction: column;
-  gap: 24px;
-}
-.cp-shot-groups .cp-head {
-  margin-bottom: 10px;
-}
 .cp-shots {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
   gap: 18px 14px;
 }
 .cp-shot {
