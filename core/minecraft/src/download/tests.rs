@@ -763,6 +763,7 @@ async fn asset_sources_do_not_prewrite_while_the_shared_lease_is_held() {
     })
     .await
     .expect("detached nonempty asset publication should settle");
+    wait_for_the_publication(&authority).await;
     assert_settled_version_bundle_lane(&root);
 
     let _ = fs::remove_dir_all(root);
@@ -1046,9 +1047,17 @@ async fn normal_install_rolls_back_bundle_replacements_before_returning_error() 
 async fn cancelling_normal_install_does_not_cancel_started_bundle_publication() {
     let version_id = "normal-publication-cancellation";
     let root = temp_dir(version_id);
+    fs::create_dir_all(&root).expect("create normal install root");
+    let authority =
+        ManagedLibraryTestAuthority::open(&root).expect("open normal install authority");
     let (version_url, version_sha1, _) = spawn_reconstruction_parity_server(version_id).await;
     let (reached, release) = fault::pause_after(&version_bundle_lane(&root), Fault::AfterRow, 0);
-    let downloader = test_manifest_downloader(&root, version_id, &version_url, &version_sha1);
+    let downloader = test_manifest_downloader_from_operation(
+        authority.operation(),
+        version_id,
+        &version_url,
+        &version_sha1,
+    );
 
     let (progress_tx, mut progress_rx) = mpsc::unbounded_channel();
     let install = tokio::spawn(async move {
@@ -1102,6 +1111,7 @@ async fn cancelling_normal_install_does_not_cancel_started_bundle_publication() 
     })
     .await
     .expect("detached normal publication should settle");
+    wait_for_the_publication(&authority).await;
     assert_settled_version_bundle_lane(&root);
     let _ = fs::remove_dir_all(root);
 }
@@ -1177,6 +1187,7 @@ async fn cancelling_normal_install_while_waiting_for_lease_detaches_publication_
     })
     .await
     .expect("detached lease waiter should publish and settle");
+    wait_for_the_publication(&authority).await;
     assert_settled_version_bundle_lane(&root);
     let _ = fs::remove_dir_all(root);
 }
@@ -2151,6 +2162,18 @@ fn temp_dir(prefix: &str) -> PathBuf {
         "axial-download-{prefix}-{}-{nanos:x}",
         std::process::id()
     ))
+}
+
+/// All files are in place a moment before a publication is done with the folder.
+async fn wait_for_the_publication(authority: &ManagedLibraryTestAuthority) {
+    let root = authority.managed_directory().expect("project install root");
+    timeout(
+        DURABLE_OPERATION_TIMEOUT,
+        ManagedRootPublicationLease::acquire(root),
+    )
+    .await
+    .expect("the publication should end")
+    .expect("acquire the lease after the publication");
 }
 
 fn assert_normal_bundle_contents(root: &Path, version_id: &str, with_log_config: bool) {
