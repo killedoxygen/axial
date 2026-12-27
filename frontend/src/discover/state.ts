@@ -25,7 +25,7 @@ export const results = signal<SearchItem[]>([]);
 export const resultInHand = signal<string | null>(null);
 export const total = signal(0);
 /** Signature of the search whose results are currently held, so remounts can skip refetching. */
-const loadedSearchKey = signal('');
+export const loadedSearchKey = signal('');
 const loadedContextKey = signal('');
 const loadedAt = signal<number | null>(null);
 export const loading = signal(false);
