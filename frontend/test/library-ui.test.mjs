@@ -291,6 +291,7 @@ function libraryHarness(initialInstances = [], recent = []) {
       deleteInstancesFlow: async () => {},
     },
     'instances/PendingRemovalsNotice': { PendingRemovalsNotice: () => null },
+    'app/local-state': { local: { instancesAs: 'grid' }, saveLocalState() {} },
     'ui/format': {
       /** @param {string | undefined} iso */
       fmtRelative: (iso) => iso ?? 'Never',
