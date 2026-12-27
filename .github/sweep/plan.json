@@ -1,34 +1,15 @@
 {
- "parallel": 1,
- "only": "each",
+ "parallel": 5,
+ "only": "visits",
  "sets": [
-  "forge-1.12.2-r3e"
+  "forge-1.7.10-r2",
+  "forge-1.7.10-p1",
+  "forge-1.7.10-0",
+  "forge-1.12.2-r2",
+  "forge-1.12.2-0"
  ],
- "turn": 97,
- "groups": {
-  "forge-1.12.2-r3e": [
-   [
-    "craftpresence",
-    "unilib"
-   ],
-   [
-    "supermartijn642s-config-lib",
-    "durability-tooltip"
-   ],
-   [
-    "bad-wither-no-cookie"
-   ],
-   [
-    "tips"
-   ],
-   [
-    "legendary-tooltips"
-   ],
-   [
-    "neat"
-   ]
-  ]
- },
+ "turn": 98,
+ "starts": 16,
  "both": [],
  "change": {},
  "plays": {},
