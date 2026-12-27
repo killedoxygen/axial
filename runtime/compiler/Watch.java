@@ -12,7 +12,7 @@ import static org.objectweb.asm.Opcodes.*;
 
 /** Classes of one platform, changed for the run that links a launch. They report each path before they look at it, and nothing in them is random. */
 final class Watch {
-    private static final String LOOKUPS = "axial/watch/Lookups", SEQUENCE = "axial/watch/Sequence", IDENTIFIER = "java/util/UUID", TEXT = "Ljava/lang/String;", PATH = "Ljava/nio/file/Path;";
+    private static final String END = "axial/watch/End", LOOKUPS = "axial/watch/Lookups", SEQUENCE = "axial/watch/Sequence", IDENTIFIER = "java/util/UUID", TEXT = "Ljava/lang/String;", PATH = "Ljava/nio/file/Path;";
 
     /** Where a class keeps the path: in its own field, or in the first argument. */
     private record Hook(String owner, boolean own, String path, Set<String> checks, Set<String> reads, Set<String> lists) {}
@@ -41,7 +41,7 @@ final class Watch {
             hooks.addAll(Files.exists(classes.resolve(POSIX.get(0).owner + ".class")) ? POSIX : WINDOWS);
             for (var hook : hooks) Delivery.write(zip, hook.owner + ".class", apply(hook, Files.readAllBytes(classes.resolve(hook.owner + ".class"))), false);
             Delivery.write(zip, IDENTIFIER + ".class", sequence(Files.readAllBytes(classes.resolve(IDENTIFIER + ".class"))), false);
-            for (var name : List.of(LOOKUPS, SEQUENCE)) try (var own = Watch.class.getResourceAsStream("/" + name + ".class")) {
+            for (var name : List.of(END, LOOKUPS, SEQUENCE)) try (var own = Watch.class.getResourceAsStream("/" + name + ".class")) {
                 Delivery.write(zip, name + ".class", own.readAllBytes(), false);
             }
         }
