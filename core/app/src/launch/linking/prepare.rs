@@ -23,7 +23,6 @@ use axial_minecraft::{
     launch::PATH_SEPARATOR,
     managed_path::{ManagedLibraryOperation, ManagedWorkspace},
     portable_path::PortableRelativePath,
-    process,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -536,7 +535,7 @@ impl Preparation {
                 "--add-reads=cpw.mods.securejarhandler=ALL-UNNAMED".into(),
             );
         }
-        let mut command = process::java(&launch.program);
+        let mut command = tool::java(&launch.program);
         command.args(args).current_dir(&game);
         if let Err(error) = tool::run(command, &own.stop).await {
             if tool::is_verdict(&error) {
@@ -652,7 +651,7 @@ impl Preparation {
         tool::run(command, &own.stop).await?;
         let image = java_path(&folder.join("image"))?;
         let entry = start::option(&dump.entry);
-        let mut command = process::java(&launch.program);
+        let mut command = tool::java(&launch.program);
         command
             // The list names its archive from here.
             .current_dir(java_path(&folder)?)
@@ -671,7 +670,7 @@ impl Preparation {
         tool::run(command, &own.stop).await?;
         let mut names = vec!["image"];
         if let Some((class_path, options)) = dump.second {
-            let mut command = process::java(&launch.program);
+            let mut command = tool::java(&launch.program);
             command
                 .current_dir(java_path(&folder)?)
                 .arg(format!("-Xmx{}m", own.memory_mb))

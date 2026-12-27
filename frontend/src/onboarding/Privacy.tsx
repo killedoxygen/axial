@@ -1,8 +1,9 @@
 import type { JSX } from 'preact';
+import { offers } from '../app/store';
 import { Toggle } from '../ui/Atoms';
 import type { Preferences } from './finish';
 
-const PREFERENCES: { key: keyof Preferences; label: string; detail: string }[] = [
+const PREFERENCES: { key: 'discord' | 'telemetry'; label: string; detail: string }[] = [
   { key: 'discord', label: 'Discord activity', detail: 'Show when you’re playing, without sharing where.' },
   {
     key: 'telemetry',
@@ -19,10 +20,12 @@ export function Privacy({
   preferences: Preferences;
   onChange: (preferences: Preferences) => void;
   disabled: boolean;
-}): JSX.Element {
+}): JSX.Element | null {
+  const offered = PREFERENCES.filter(({ key }) => offers.value[key]);
+  if (offered.length === 0) return null;
   return (
     <div class="cp-ob-prefs">
-      {PREFERENCES.map(({ key, label, detail }) => (
+      {offered.map(({ key, label, detail }) => (
         <label key={key}>
           <Toggle
             disabled={disabled}

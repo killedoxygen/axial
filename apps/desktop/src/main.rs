@@ -23,6 +23,8 @@ use lifecycle::{DesktopLifecycle, Ending};
 use tauri::{Manager, RunEvent, WindowEvent};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(unix)]
+    allow_more_open_files();
     #[cfg(target_os = "linux")]
     {
         use std::env::{var, var_os};
@@ -40,6 +42,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .thread_stack_size(8 * 1024 * 1024)
         .build()?;
     runtime.block_on(run())
+}
+
+/// An installation needs more than the 256 open files macOS gives an app opened from the Finder.
+#[cfg(unix)]
+fn allow_more_open_files() {
+    use rustix::process::{Resource, getrlimit, setrlimit};
+
+    let mut limit = getrlimit(Resource::Nofile);
+    let wanted = limit.maximum.unwrap_or(u64::MAX).min(10_240);
+    if limit.current.is_some_and(|current| current < wanted) {
+        limit.current = Some(wanted);
+        let _ = setrlimit(Resource::Nofile, limit);
+    }
 }
 
 fn app_context() -> tauri::Context<tauri::Wry> {
@@ -85,7 +100,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .into());
     }
 
-    let services = match axial_api::start_desktop(dev_origin.as_deref()).await {
+    let discord = presence::configured_client_id();
+    let services = match axial_api::start_desktop(dev_origin.as_deref(), discord.is_some()).await {
         Ok(services) => services,
         Err(NotStarted::Shown) => std::process::exit(0),
         Err(NotStarted::Failed(error)) => {
@@ -93,11 +109,14 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             std::process::exit(1);
         }
     };
-    presence::start(
-        &services.settings,
-        services.instances.clone(),
-        services.sessions.clone(),
-    );
+    if let Some(client_id) = discord {
+        presence::start(
+            client_id,
+            &services.settings,
+            services.instances.clone(),
+            services.sessions.clone(),
+        );
+    }
     let skin_files = native_skin::NativeSkinFiles::default();
     let content_files = native_content::NativeContentFiles::default();
     let lifecycle = DesktopLifecycle::new(&services);
@@ -123,6 +142,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let setup_updates = services.updates.clone();
     let setup_tasks = services.tasks.clone();
     let setup_telemetry = services.telemetry.clone();
+    #[cfg(target_os = "macos")]
+    let setup_sessions = services.sessions.clone();
     let event_lifecycle = lifecycle.clone();
     let event_bootstrap = bootstrap.clone();
     let event_skin_files = skin_files.clone();
@@ -217,6 +238,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 return Ok(());
             }
             window::answer_later_starts(app.handle().clone(), profile_root, setup_lifecycle);
+            #[cfg(target_os = "macos")]
+            window::bring_games_to_front(setup_sessions);
             Ok(())
         })
         .build(context);

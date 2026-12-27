@@ -39,6 +39,11 @@ export function deletionStatus(operationId: string): Promise<DeletionSnapshot> {
   return request('GET', `/instances/deletions/${encodeURIComponent(operationId)}`);
 }
 
+/** Shows the folder that all instances share. */
+export function openLibraryFolder(): Promise<StatusResponse> {
+  return request('POST', '/instances/open-folder');
+}
+
 export function openFolder(id: string, sub?: string): Promise<StatusResponse> {
   const query = sub ? `?${new URLSearchParams({ sub })}` : '';
   return request('POST', `${instance(id)}/open-folder${query}`);

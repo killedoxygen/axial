@@ -1,5 +1,5 @@
 import type { JSX } from 'preact';
-import { deleteSavedSkin, wardrobeContext } from './wardrobe-state';
+import { deleteSavedSkin } from './wardrobe-state';
 import { Button, Input, Notice, Status } from '../ui/Atoms';
 import { Segmented } from '../ui/Segmented';
 import { savedSkinFileUrl, stagedSkinPreviewSrc } from './api';
@@ -22,14 +22,12 @@ export function SkinEditDialog({
   capes,
   capeSrc,
   deleting,
-  disabledReason,
 }: {
   skin: SavedSkinRecord | null;
   edit: ReturnType<typeof useSavedSkinEditWorkflow>;
   capes: MinecraftCape[];
   capeSrc: (capeId: string | null) => string | undefined;
   deleting: boolean;
-  disabledReason: string;
 }): JSX.Element {
   const busy = edit.editBusyKey !== null;
   const locked = busy || edit.editDetectBusyKey !== null;
@@ -57,8 +55,6 @@ export function SkinEditDialog({
         edit.savedSkinEditHasChanges(skin) &&
         edit.trimmedEditName.length > 0,
       )}
-      canWear={wardrobeContext.value.skinActionsEnabled}
-      disabledReason={disabledReason}
       extraAction={
         skin &&
         !skin.applied_at && (

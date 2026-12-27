@@ -324,7 +324,8 @@ export function CommandPalette(): JSX.Element | null {
     };
   }, [open]);
 
-  useEffect(() => {
+  // Enter must never meet the rows of the text before.
+  useLayoutEffect(() => {
     if (!open) return undefined;
     const onKey = (event: KeyboardEvent): void => {
       const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;

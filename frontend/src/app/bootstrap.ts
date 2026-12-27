@@ -7,7 +7,7 @@ import { Music } from '../music/music';
 import { followChanges } from './live';
 import { loadLocalState, local } from './local-state';
 import { Sound, bindButtonSounds } from './sound';
-import { appVersion, bootstrapError, bootstrapState, devMode } from './store';
+import { appVersion, bootstrapError, bootstrapState, devMode, offers } from './store';
 import { config, systemInfo } from '../settings/state';
 import { applyTheme } from './theme';
 import { errMessage, toast } from './toast';
@@ -63,6 +63,7 @@ async function runApplicationBootstrap(): Promise<void> {
     loadLocalState(),
   ]);
   appVersion.value = statusRes.version;
+  offers.value = statusRes;
 
   config.value = configRes;
   if (!interfaceReady) {

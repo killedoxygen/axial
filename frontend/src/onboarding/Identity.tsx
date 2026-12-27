@@ -117,9 +117,12 @@ export function Identity({
                 `At least ${USERNAME_MIN_LEN} characters`
               ) : null}
               {ready && (
-                <span key={look.id} class="cp-ob-look-name">
-                  {look === match ? `Found ${look.name}` : look.name}
-                </span>
+                <>
+                  <span key={look.id} class="cp-ob-look-name">
+                    {look === match ? `Found ${look.name}` : look.name}
+                  </span>
+                  <span class="cp-ob-look-note">Shown in Axial only. Offline, Minecraft picks its own skin.</span>
+                </>
               )}
             </div>
           </div>

@@ -12,6 +12,7 @@ import { selectionMenuItem, useSelection } from '../ui/selection';
 import { instances } from './state';
 import { launchSessions } from '../launch/state';
 import { InstanceAction, pendingInstall } from './InstanceAction';
+import { local, saveLocalState } from '../app/local-state';
 import { navigate, openCreate } from '../app/route';
 import { instanceMenuItems } from './detail/instance-menu';
 import { deleteInstancesFlow } from './detail/instance-actions';
@@ -67,7 +68,7 @@ function ListRow({
 }
 
 export function InstancesView(): JSX.Element {
-  const [view, setView] = useState<'grid' | 'list'>('grid');
+  const [view, setView] = useState(local.instancesAs);
   const [q, setQ] = useState('');
   const all = instances.value;
   const query = q.trim().toLowerCase();
@@ -93,7 +94,11 @@ export function InstancesView(): JSX.Element {
         <Input value={q} onChange={setQ} placeholder="Search instances" icon="search" />
         <Segmented<'grid' | 'list'>
           value={view}
-          onChange={setView}
+          onChange={(next) => {
+            setView(next);
+            local.instancesAs = next;
+            saveLocalState();
+          }}
           ariaLabel="Library view"
           options={[
             { value: 'grid', label: 'Grid' },

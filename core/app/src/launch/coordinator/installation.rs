@@ -4,7 +4,7 @@
 use super::*;
 use crate::{
     install::{artifacts::InstalledVersionReceipt, vanilla::PreparedNatives},
-    launch::{libraries, reports::StageTimings},
+    launch::{libraries, model::LaunchPlanError, reports::StageTimings},
     runtime::discovery::SelectedRuntime,
 };
 use axial_minecraft::managed_path::ManagedLibraryOperation;
@@ -203,7 +203,15 @@ impl LaunchCoordinator {
             }
             let launcher_args = launcher_args.map_err(|error| {
                 tracing::warn!(?error, stage = "launcher_args", "Launch plan rejected.");
-                LaunchError::PlanRejected
+                match error {
+                    LaunchPlanError::IncompatiblePreset
+                        if instance.settings.jvm_preset.trim().is_empty() =>
+                    {
+                        LaunchError::IncompatibleGlobalPreset
+                    }
+                    LaunchPlanError::IncompatiblePreset => LaunchError::IncompatiblePreset,
+                    _ => LaunchError::PlanRejected,
+                }
             })?;
             Ok::<_, LaunchError>((runtime, launcher_args))
         });

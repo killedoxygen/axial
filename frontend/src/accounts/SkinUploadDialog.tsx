@@ -1,5 +1,5 @@
 import type { JSX } from 'preact';
-import { setWardrobeNotice, wardrobeContext } from './wardrobe-state';
+import { setWardrobeNotice } from './wardrobe-state';
 import { Input, Notice, Status } from '../ui/Atoms';
 import { Segmented } from '../ui/Segmented';
 import { stagedSkinPreviewSrc } from './api';
@@ -19,12 +19,10 @@ export function SkinUploadDialog({
   upload,
   capes,
   capeSrc,
-  disabledReason,
 }: {
   upload: ReturnType<typeof useSavedSkinUploadWorkflow>;
   capes: MinecraftCape[];
   capeSrc: (capeId: string | null) => string | undefined;
-  disabledReason: string;
 }): JSX.Element {
   const staged = upload.stagedUpload;
   return (
@@ -46,8 +44,6 @@ export function SkinUploadDialog({
       capeId={upload.stagedCapeId}
       onCapeChange={upload.setStagedCapeId}
       canSave={upload.stagedCanSave}
-      canWear={wardrobeContext.value.skinActionsEnabled}
-      disabledReason={disabledReason}
       onClose={upload.clearStagedUpload}
       onSave={upload.saveStagedUpload}
     >

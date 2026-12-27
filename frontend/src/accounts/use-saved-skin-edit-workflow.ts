@@ -10,6 +10,7 @@ import {
   wardrobeData,
   wardrobeOp,
 } from './wardrobe-state';
+import { moveSavedSkin } from './player-skin';
 import { toast } from '../app/toast';
 import { showConfirm } from '../ui/Dialog';
 import {
@@ -195,6 +196,7 @@ export function useSavedSkinEditWorkflow() {
             capeId: nextCapeId === previousCapeId ? undefined : nextCapeId,
           });
           savedTextureKey = saved.texture_key;
+          moveSavedSkin(textureKey, savedTextureKey);
           if (isWardrobeContextCurrent(capture)) selectSavedSkin(saved.texture_key);
         } else {
           const payload: { name: string; variant: SkinVariant; cape_id?: string | null } = {

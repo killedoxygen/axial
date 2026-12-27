@@ -1,13 +1,14 @@
 import type { JSX } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { config, systemInfo } from './state';
+import { offers } from '../app/store';
 import { Chip, Toggle } from '../ui/Atoms';
 import { SelectField } from '../ui/Select';
 import { SettingRow, SettingsSection } from '../ui/SettingsSheet';
 import { MemoryField } from '../ui/MemoryField';
 import { WindowField } from '../ui/WindowField';
 import { JavaPathField } from '../launch/RuntimeFields';
-import { useJvmPresets, normalizeJvmPreset } from '../launch/jvm-presets';
+import { useJvmPresets } from '../launch/jvm-presets';
 import { saveConfigPatch, useAutoSave } from './autosave';
 import { fmtMem } from '../ui/format';
 import type { ConfigJvmPreset } from '../generated/ConfigJvmPreset';
@@ -51,10 +52,9 @@ export function LaunchingSection(): JSX.Element {
   const width = cfg?.window_width && cfg.window_width > 0 ? cfg.window_width : 854;
   const height = cfg?.window_height && cfg.window_height > 0 ? cfg.window_height : 480;
 
-  const presetOptions = useJvmPresets();
-  const jvmPreset = normalizeJvmPreset(cfg?.jvm_preset, presetOptions);
-  const selectedPreset =
-    presetOptions.find((option) => option.id === jvmPreset) ?? presetOptions.find((option) => option.default) ?? null;
+  const jvmPreset = cfg?.jvm_preset ?? '';
+  const presetOptions = useJvmPresets({ saved: jvmPreset });
+  const selectedPreset = presetOptions.find((option) => option.id === jvmPreset);
 
   return (
     <SettingsSection>
@@ -144,24 +144,26 @@ export function LaunchingSection(): JSX.Element {
           />
         </div>
       </SettingRow>
-      <SettingRow
-        title="Discord activity"
-        description="Shows Axial and broad Minecraft status on your Discord profile."
-        control={
-          <Toggle
-            on={discordOn}
-            ariaLabel="Discord activity"
-            onChange={() => {
-              const next = !discordOn;
-              setDiscordOn(next);
-              commit(
-                { discord_rpc_enabled: next, discord_rpc_onboarding_seen: true },
-                { label: 'Discord activity', revert: () => setDiscordOn(savedDiscord) },
-              );
-            }}
-          />
-        }
-      />
+      {offers.value.discord && (
+        <SettingRow
+          title="Discord activity"
+          description="Shows Axial and broad Minecraft status on your Discord profile."
+          control={
+            <Toggle
+              on={discordOn}
+              ariaLabel="Discord activity"
+              onChange={() => {
+                const next = !discordOn;
+                setDiscordOn(next);
+                commit(
+                  { discord_rpc_enabled: next, discord_rpc_onboarding_seen: true },
+                  { label: 'Discord activity', revert: () => setDiscordOn(savedDiscord) },
+                );
+              }}
+            />
+          }
+        />
+      )}
     </SettingsSection>
   );
 }

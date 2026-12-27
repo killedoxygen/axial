@@ -10,7 +10,7 @@ use crate::{
 use axial_fs::FileTrouble;
 use std::{io, path::PathBuf};
 
-const SUBFOLDERS: [&str; 7] = [
+const SUBFOLDERS: [&str; 8] = [
     "mods",
     "saves",
     "resourcepacks",
@@ -18,6 +18,7 @@ const SUBFOLDERS: [&str; 7] = [
     "config",
     "screenshots",
     "logs",
+    "backups",
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -36,6 +37,22 @@ pub enum FolderError {
     Pending,
 }
 
+/// The folder that all instances share.
+pub fn library(instances: &InstanceService) -> Result<PathBuf, FolderError> {
+    path(&instances.directories().parent().map_err(instance_error)?)
+}
+
+/// What a removal left of an instance.
+fn kept(instances: &InstanceService, id: &InstanceId) -> Result<PathBuf, FolderError> {
+    let name = PortableName::new_exact(id.as_str()).map_err(|_| FolderError::NotFound)?;
+    let parent = instances.directories().parent().map_err(instance_error)?;
+    path(
+        &parent
+            .open_directory(&name)
+            .map_err(|_| FolderError::NotFound)?,
+    )
+}
+
 /// The game folder or one inside it. The game makes some of them only when it
 /// needs them, so a missing one is made here.
 pub fn folder(
@@ -43,10 +60,10 @@ pub fn folder(
     id: &InstanceId,
     sub: Option<&str>,
 ) -> Result<PathBuf, FolderError> {
-    let instance = instances
-        .directories()
-        .admit_read(id)
-        .map_err(instance_error)?;
+    let instance = match instances.directories().admit_read(id) {
+        Err(InstanceError::NotFound) if sub.is_none() => return kept(instances, id),
+        instance => instance.map_err(instance_error)?,
+    };
     let game = instance.game_directory();
     let Some(sub) = sub else {
         return path(game);
@@ -102,7 +119,10 @@ fn instance_error(error: InstanceError) -> FolderError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::instances::create::tests::{create, fixture};
+    use crate::instances::{
+        create::tests::{create, fixture},
+        delete::DeleteIntent,
+    };
 
     async fn created() -> (tempfile::TempDir, InstanceService, InstanceId, PathBuf) {
         let (root, instances) = fixture();
@@ -131,6 +151,17 @@ mod tests {
         );
         drop(playing);
         assert!(folder(&instances, &id, Some("logs")).is_ok());
+    }
+
+    #[tokio::test]
+    async fn kept_files_can_be_opened_after_the_removal() {
+        let (_root, instances, id, game) = created().await;
+        let removal = instances.delete(&id, DeleteIntent::KeepFiles, uuid::Uuid::new_v4());
+        removal.unwrap().join().await.unwrap().unwrap();
+        assert_eq!(folder(&instances, &id, None), Ok(game.clone()));
+        let refused = folder(&instances, &id, Some("mods"));
+        assert_eq!(refused, Err(FolderError::NotFound));
+        assert_eq!(library(&instances), Ok(game.parent().unwrap().to_owned()));
     }
 
     #[tokio::test]
