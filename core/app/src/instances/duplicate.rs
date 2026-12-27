@@ -15,7 +15,7 @@ use crate::{
     files::ScopedDirectory,
     tasks::{CancellationToken, TaskHandle},
 };
-use axial_fs::EntryKind;
+use axial_fs::{EntryKind, SourceFile};
 use serde::{Deserialize, Serialize};
 
 impl InstanceService {
@@ -102,15 +102,10 @@ struct Everything;
 
 impl LeaveOut for Everything {
     fn skip(&mut self, path: &str, kind: EntryKind) -> bool {
-        let interrupted_backup = path
-            .strip_prefix("backups/worlds/stage-")
-            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok());
-        made_again(path, kind)
-            || interrupted_backup
-            || unfinished(path.rsplit('/').next().unwrap_or(path))
+        made_again(path, kind) || unfinished(path.rsplit('/').next().unwrap_or(path))
     }
 
-    fn link(&mut self, path: &str) -> InstanceResult<()> {
+    fn link(&mut self, path: &str) -> InstanceResult<Option<SourceFile>> {
         Err(InstanceError::NotCopyable(path.to_owned()))
     }
 

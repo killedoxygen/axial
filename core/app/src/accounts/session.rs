@@ -813,7 +813,8 @@ mod tests {
             selected.active_account_id.as_ref(),
             Some(capture.identity())
         );
-        service.tasks.try_close().unwrap();
+        let patience = std::time::Duration::from_secs(2);
+        service.tasks.shutdown(patience).await.unwrap();
         assert!(matches!(
             service
                 .refresh(service.directory.capture_selected().unwrap())

@@ -1,9 +1,13 @@
 const MEMORY_HEADROOM_MB: u64 = 2048;
 
+use super::prepare::Memory;
 pub(super) use crate::system::{HostResources, capture_host};
+use std::sync::Arc;
 
 /// The heap an Automatic choice aims for when the host has room.
 const AUTOMATIC_HEAP_TARGET_MB: u64 = 4096;
+/// The same for a large pack, more than 100 mods. Some ran out of memory with 4 GB.
+const LARGE_PACK_HEAP_TARGET_MB: u64 = 6144;
 /// Automatic when host memory could not be sampled.
 const AUTOMATIC_HEAP_UNKNOWN_HOST_MB: i32 = 2048;
 /// Memory the operating system, the launcher and each game's off-heap use
@@ -30,6 +34,7 @@ pub(super) fn decide_heap(
     choice: crate::settings::HeapChoice,
     capacity_mb: Option<u64>,
     reserved_by_others_mb: u64,
+    mods: usize,
 ) -> i32 {
     let floor = crate::settings::HEAP_MIN_MB as u64;
     match (choice, capacity_mb) {
@@ -39,7 +44,12 @@ pub(super) fn decide_heap(
             let room = total
                 .saturating_sub(AUTOMATIC_HEADROOM_MB)
                 .saturating_sub(reserved_by_others_mb);
-            let heap = AUTOMATIC_HEAP_TARGET_MB.min(total / 2).min(room);
+            let target = if mods > 100 {
+                LARGE_PACK_HEAP_TARGET_MB
+            } else {
+                AUTOMATIC_HEAP_TARGET_MB
+            };
+            let heap = target.min(total / 2).min(room);
             let heap = (heap / HEAP_GRANULE_MB * HEAP_GRANULE_MB).max(floor);
             i32::try_from(heap).unwrap_or(crate::settings::HEAP_MIN_MB)
         }
@@ -54,26 +64,26 @@ pub(super) fn reserve_heap(
     work: &axial_resource::PhysicalWorkOwner,
     choice: crate::settings::HeapChoice,
     host: &HostResources,
-) -> (axial_resource::ActivityLease, i32) {
+    mods: usize,
+) -> Memory {
     let mut heap = 0;
     let lease = work.begin_activity(|ledger| {
-        heap = decide_heap(choice, host.capacity_mb, ledger.reserved_mib);
+        heap = decide_heap(choice, host.capacity_mb, ledger.reserved_mib, mods);
         heap.max(0) as u64
     });
-    (lease, heap)
+    Memory {
+        activity: Arc::new(lease),
+        heap,
+    }
 }
 
 /// The load of the last minute.
+#[cfg(not(windows))]
 fn load() -> Option<f64> {
-    #[cfg(unix)]
-    {
-        let mut values = [0.0];
-        // The native function writes at most the one supplied element.
-        let observed = unsafe { libc::getloadavg(values.as_mut_ptr(), 1) };
-        (observed == 1).then_some(values[0])
-    }
-    #[cfg(not(unix))]
-    None
+    let mut values = [0.0];
+    // The native function writes at most the one supplied element.
+    let observed = unsafe { libc::getloadavg(values.as_mut_ptr(), 1) };
+    (observed == 1).then_some(values[0])
 }
 
 // This budget covers bounded file work. Starting a JVM still requires
@@ -202,7 +212,12 @@ mod tests {
         std::fs::write(&limit, (6144_u64 << 20).to_string()).unwrap();
         let host = HostResources::sample(8192, 0, read());
         assert_eq!(host.capacity_mb, Some(3072));
-        let heap = decide_heap(crate::settings::HeapChoice::Automatic, host.capacity_mb, 0);
+        let heap = decide_heap(
+            crate::settings::HeapChoice::Automatic,
+            host.capacity_mb,
+            0,
+            0,
+        );
         assert_eq!(heap, 1536);
         assert_eq!(host.available_mb, Some(0));
         std::fs::write(&limit, "0").unwrap();
@@ -226,11 +241,25 @@ mod tests {
             (1_536, 0, 512),
             (1_024, 0, 512),
         ] {
-            let decided = decide_heap(Automatic, Some(total), reserved);
+            let decided = decide_heap(Automatic, Some(total), reserved, 100);
             assert_eq!(decided, expected, "{total} {reserved}");
         }
-        assert_eq!(decide_heap(Automatic, None, 0), 2048);
-        assert_eq!(decide_heap(Explicit(16_384), Some(4096), 8192), 16_384);
+        assert_eq!(decide_heap(Automatic, None, 0, 101), 2048);
+        assert_eq!(decide_heap(Explicit(16_384), Some(4096), 8192, 101), 16_384);
+    }
+
+    #[test]
+    fn a_large_pack_gets_more_memory_but_never_more_than_half() {
+        use crate::settings::HeapChoice::Automatic;
+        for (total, reserved, expected) in [
+            (24_576, 0, 6144),
+            (12_288, 0, 6144),
+            (8_192, 0, 4096),
+            (24_576, 20_480, 2560),
+        ] {
+            let decided = decide_heap(Automatic, Some(total), reserved, 101);
+            assert_eq!(decided, expected, "{total} {reserved}");
+        }
     }
 
     #[test]
@@ -251,14 +280,12 @@ mod tests {
         let host = HostResources::sample(9728, 0, None);
         let work = axial_resource::PhysicalWorkOwner::isolated_for_test();
         let automatic = crate::settings::HeapChoice::Automatic;
-        let (first, a) = reserve_heap(&work, automatic, &host);
-        let (second, b) = reserve_heap(&work, automatic, &host);
-        assert_eq!((a, b), (4096, 4096));
-        let (third, c) = reserve_heap(&work, automatic, &host);
-        assert_eq!(c, 512, "the third start sees both earlier reservations");
+        let first = reserve_heap(&work, automatic, &host, 0);
+        let second = reserve_heap(&work, automatic, &host, 0);
+        assert_eq!((first.heap, second.heap), (4096, 4096));
+        let third = reserve_heap(&work, automatic, &host, 0);
+        assert_eq!(third.heap, 512, "it sees both earlier reservations");
         assert_eq!(work.activity().reserved_mib, 4096 + 4096 + 512);
-        drop(third);
-        drop((first, second));
     }
 
     #[test]

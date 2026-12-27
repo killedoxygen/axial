@@ -19,9 +19,6 @@ pub async fn app_reset(
 ) -> Result<(), String> {
     crate::window::require_main_window(&window, &bootstrap)?;
     std::fs::write(&request.0, "").map_err(|error| error.to_string())?;
-    let ended = lifecycle.end(app, Ending::Restart).await;
-    if ended.is_err() {
-        let _ = std::fs::remove_file(&request.0);
-    }
-    ended
+    lifecycle.end(app, Ending::Restart).await;
+    Ok(())
 }

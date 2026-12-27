@@ -128,7 +128,7 @@
   background: var(--fill-2);
 }
 .cp-accounts-pop {
-  width: 280px;
+  width: 310px;
 }
 
 /* ── Accounts as a list, in a menu: the rail's switcher and the row's "+N" ── */
@@ -138,13 +138,25 @@
   max-height: 198px;
   overflow-y: auto;
 }
+.cp-account-item {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
 .cp-account-list .cp-menu-item {
   --chip-bg: var(--fill-2);
   min-height: 36px;
-  padding: 0 8px 0 6px;
+  padding: 0 38px 0 6px;
 }
-.cp-account-list .cp-menu-item:is(:hover, [aria-selected='true']) {
+.cp-account-item:hover .cp-menu-item,
+.cp-account-list .cp-menu-item[aria-selected='true'] {
   --chip-bg: var(--fill-3);
+  background: var(--fill-3);
+}
+.cp-account-item .cp-row-more {
+  position: absolute;
+  top: 4px;
+  right: 4px;
 }
 .cp-account-list .cp-menu-item[aria-selected='true'] {
   background: var(--fill-2);
@@ -184,7 +196,7 @@
 .cp-modal-panel.cp-account-switcher {
   inset: auto auto 12px 82px;
   gap: 6px;
-  width: 280px;
+  width: 310px;
   margin: 0;
   transform-origin: bottom left;
 }
@@ -289,6 +301,7 @@
   display: grid;
   place-items: center;
   overflow: hidden;
+  width: 100%;
   aspect-ratio: 1;
   border-radius: var(--hold-lg);
   background: var(--tile);
@@ -449,6 +462,15 @@
   justify-content: center;
   gap: 6px;
   height: var(--h-lg);
+}
+.cp-stage-note {
+  max-width: 320px;
+  margin: 0;
+  color: var(--text-dim);
+  font-size: 12.5px;
+  line-height: 18px;
+  text-align: center;
+  text-wrap: balance;
 }
 
 /* ── The live figure ── */

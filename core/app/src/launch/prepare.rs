@@ -10,8 +10,23 @@ use crate::{
 use std::sync::Arc;
 
 use super::{coordinator::LaunchError, model::ValidatedLaunchCommand};
+use crate::tasks::TaskHandle;
 
 pub(super) type PrepareError = LaunchError;
+
+/// Prepares the game once more after its first start crashed, without anything that Axial
+/// had made for it. A Play has one of these.
+pub(super) type Again = Box<
+    dyn FnOnce() -> Result<TaskHandle<Result<PreparedSession, LaunchError>>, LaunchError> + Send,
+>;
+
+/// The host activity and the heap in MB that a Play reserved, held until its session
+/// settles. A second start takes them over.
+#[derive(Clone)]
+pub(super) struct Memory {
+    pub(super) activity: Arc<axial_resource::ActivityLease>,
+    pub(super) heap: i32,
+}
 
 pub(super) struct PreparedSession {
     instance_id: InstanceId,
@@ -27,9 +42,7 @@ pub(super) struct PreparedSession {
     credential_expires_at: Option<u64>,
     telemetry: Arc<super::session::LaunchAttemptTelemetry>,
     stages: Vec<super::reports::LaunchProofStage>,
-    /// This session's host activity and heap reservation, held until the
-    /// session actor settles.
-    activity: axial_resource::ActivityLease,
+    memory: Memory,
 }
 
 impl PreparedSession {
@@ -50,7 +63,7 @@ impl PreparedSession {
         credential_expires_at: Option<u64>,
         telemetry: Arc<super::session::LaunchAttemptTelemetry>,
         stages: Vec<super::reports::LaunchProofStage>,
-        activity: axial_resource::ActivityLease,
+        memory: Memory,
     ) -> Result<Self, PrepareError> {
         let prepared = Self {
             instance_id,
@@ -66,7 +79,7 @@ impl PreparedSession {
             credential_expires_at,
             telemetry,
             stages,
-            activity,
+            memory,
         };
         // The process actor checks the files of the command at the actual spawn boundary.
         prepared.validate_context()?;
@@ -88,8 +101,8 @@ impl PreparedSession {
         &self.scenario
     }
 
-    pub(super) fn mark_running(&self) {
-        self.activity.mark_running();
+    pub(super) fn memory(&self) -> &Memory {
+        &self.memory
     }
 
     pub(super) fn validated_command(&self) -> &ValidatedLaunchCommand {
@@ -102,7 +115,7 @@ impl PreparedSession {
 
     #[cfg(all(test, unix))]
     pub(super) fn reserved_heap_mib(&self) -> u64 {
-        self.activity.reserved_mib()
+        self.memory.activity.reserved_mib()
     }
 
     pub(super) fn stages(&self) -> &[super::reports::LaunchProofStage] {
@@ -436,7 +449,10 @@ pub(super) mod tests {
             credential_expires_at: None,
             telemetry: super::super::session::LaunchAttemptTelemetry::started(None, "vanilla"),
             stages: Vec::new(),
-            activity: axial_resource::process_physical_work().begin_activity(|_| 0),
+            memory: Memory {
+                activity: Arc::new(axial_resource::process_physical_work().begin_activity(|_| 0)),
+                heap: 0,
+            },
         };
         (root, Ok(prepared))
     }
@@ -456,7 +472,7 @@ pub(super) mod tests {
             prepared.credential_expires_at,
             prepared.telemetry,
             prepared.stages,
-            prepared.activity,
+            prepared.memory,
         )
     }
 

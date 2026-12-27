@@ -4,6 +4,7 @@ import {
   FALLBACK_SKIN_ACCOUNT_KEY,
   hasSelectedSkinForAccount,
   launcherSkinAccountKey,
+  moveSavedSkin,
   resetSelectedSkin,
   selectedSkinForAccount,
   setSelectedSkin,
@@ -87,13 +88,15 @@ export const wardrobeContext = signal<WardrobeContext>({
   skinActionsEnabled: false,
   account: null,
 });
+// The page sets the context again whenever the saved skins are other ones, so these follow only its account.
+const wardrobeAccountKey = computed(() => wardrobeContext.value.accountKey);
 const savedSkins = signal<SavedSkinsResponse | null>(null);
 /** The saved skins as the account in the wardrobe wears them. */
 export const wardrobeData = computed<WardrobeData>(() => {
   if (!savedSkins.value) return { state: 'loading', skins: [], pendingApply: null };
   const { account_id, skins, pending } = savedSkins.value;
   const key = account_id === null ? FALLBACK_SKIN_ACCOUNT_KEY : launcherSkinAccountKey(account_id);
-  if (key !== wardrobeContext.value.accountKey) return { state: 'loading', skins, pendingApply: null };
+  if (key !== wardrobeAccountKey.value) return { state: 'loading', skins, pendingApply: null };
   return { state: 'ready', skins, pendingApply: pending };
 });
 export const wardrobeSelection = signal<WardrobeSelection>({ kind: 'none' });
@@ -277,12 +280,6 @@ export function returnFromProfilePreview(): void {
   reconcileWardrobeSelection();
 }
 
-export function resetWardrobePreview(): void {
-  wardrobeNotice.value = null;
-  resetSelectedSkin(wardrobeContext.value.accountKey);
-  wardrobeSelection.value = { kind: 'default', id: 'steve' };
-}
-
 export async function runWardrobeOp<T>(op: WardrobeOp, task: () => Promise<T>): Promise<T | undefined> {
   if (wardrobeOp.value) return undefined;
   wardrobeOp.value = op;
@@ -363,9 +360,8 @@ export async function deleteSavedSkin(skin: SavedSkinRecord): Promise<void> {
   if (!ok) return;
   await wardrobeAction({ kind: 'delete', key: skin.texture_key }, 'Could not delete skin.', async () => {
     await deleteSavedSkinRecord(skin.texture_key);
+    moveSavedSkin(skin.texture_key);
     if (!isWardrobeContextCurrent(capture)) return null;
-    const accountKey = capture.context.accountKey;
-    if (selectedSkinForAccount(accountKey) === `saved:${skin.texture_key}`) resetSelectedSkin(accountKey);
     if (wardrobeSelection.value.kind === 'saved' && wardrobeSelection.value.key === skin.texture_key) {
       wardrobeSelection.value = { kind: 'none' };
     }

@@ -7,8 +7,8 @@ import java.util.function.BiFunction;
 
 /**
  * The first reload hands thousands of tasks to a few threads and ends when the models are ready. Their tasks go first
- * here, then the images that the models need. The others run beside them wherever a thread is free, as the game
- * already allows any order.
+ * here, then the images that the models need. The others run beside them wherever a thread is free. That is for games
+ * without a loader: nothing in them relies on another order, but a mod can.
  */
 public final class Order {
     private static final int MODELS = 0, IMAGES = 1, OTHERS = 2;
@@ -34,22 +34,11 @@ public final class Order {
     /** One listener of the reload, in the order in which they finish. */
     private static final class Listener {
         final Listener before;
-        final boolean added;
         final CompletableFuture<Void> prepared = new CompletableFuture<>();
         /** Only for one that does not wait. */
         CompletionStage<?> previous;
 
-        Listener(Listener before, boolean added) {
-            this.before = before;
-            this.added = added;
-        }
-
-        /** What mods put before this one. */
-        CompletableFuture<Void> mods() {
-            List<CompletableFuture<Void>> mods = new ArrayList<>();
-            for (Listener at = before; at != null; at = at.before) if (at.added) mods.add(at.prepared);
-            return CompletableFuture.allOf(mods.toArray(new CompletableFuture<?>[0]));
-        }
+        Listener(Listener before) { this.before = before; }
 
         /** Ends with all of them. The game only knows the last one, which can be one that did not wait for the others. */
         CompletableFuture<Void> after(CompletionStage<?> previous) {
@@ -58,31 +47,19 @@ public final class Order {
         }
     }
 
-    /** Finds classes like the thread that starts it. Those that Java makes itself only know the class path. */
-    private static final class Setup extends ForkJoinWorkerThread {
-        Setup(ForkJoinPool pool) { super(pool); }
-    }
-
-    /**
-     * The threads that a listener gets. The one of Forge and NeoForge lets all mods set themselves up at once, and some
-     * write to plain tables of the game. They share one thread here, as on a computer with two cores. Java still adds
-     * another while one of them waits for the next.
-     */
+    /** The threads that a listener gets. */
     public static Executor threads(Executor threads, Object listener, Class<?> models) {
         Preparation reload = Preparation.active;
         if (reload == null || threads == null) return threads;
-        String name = listener.getClass().getName();
         reload.quads.workers = threads;
-        reload.order.last = new Listener(reload.order.last, name.indexOf('.') >= 0 && !name.startsWith("net.minecraft."));
-        reload.order.listeners.putIfAbsent(listener, reload.order.last);
-        if (name.matches("net\\.(minecraftforge|neoforged)\\..*\\.ClientModLoader\\W.*")) return new ForkJoinPool(1, Setup::new, null, true);
+        reload.order.last = new Listener(reload.order.last);
+        reload.order.listeners.put(listener, reload.order.last);
         return new Turn(reload.order, models.isInstance(listener) ? MODELS : OTHERS, threads);
     }
 
     /**
      * A prepared listener waits here until all others are prepared and those before it are done. Some need nothing from
-     * the others. They only wait for what mods prepare before them, and the thread of the game finishes them while it
-     * has nothing else to do.
+     * the others, so the thread of the game finishes them while it has nothing else to do.
      */
     public static <T, U, R> CompletableFuture<R> hold(CompletableFuture<T> all, CompletionStage<U> previous, BiFunction<T, U, R> prepared, Object listener, Class<?>[] alone) {
         Preparation reload = Preparation.active;
@@ -91,12 +68,12 @@ public final class Order {
         String name = listener.getClass().getName();
         for (Class<?> type : alone) if (name.equals(type.getName()) || name.startsWith(type.getName() + "$")) own.previous = previous;
         own.prepared.complete(null);
-        return (own.previous != null ? own.mods() : all.thenCompose(others -> own.after(previous))).thenApply(done -> prepared.apply(null, null));
+        return (own.previous != null ? CompletableFuture.completedFuture(null) : all.thenCompose(others -> own.after(previous))).thenApply(done -> prepared.apply(null, null));
     }
 
     /** The loader of the models starts the images with this. */
     public static Executor images(Executor threads) {
-        return threads instanceof Turn ? new Turn(((Turn) threads).order, IMAGES, ((Turn) threads).threads) : threads;
+        return threads instanceof Turn ? new Turn(((Turn) threads).order, IMAGES, ((Turn) threads).threads) : Setup.images(threads);
     }
 
     /** The thread of the game waits here for the next frame of the loading screen. A step for this thread ends the wait. */

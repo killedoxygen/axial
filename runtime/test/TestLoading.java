@@ -10,8 +10,10 @@ import java.util.*;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.*;
 import java.util.jar.*;
+import java.util.logging.Logger;
 import java.util.zip.*;
 import net.minecraft.launchwrapper.*;
 import org.objectweb.asm.*;
@@ -33,6 +35,7 @@ final class TestLoading {
         test.archives();
         test.records();
         test.generated();
+        test.accessors();
         test.sound();
         test.library();
         test.image();
@@ -43,16 +46,16 @@ final class TestLoading {
 
     // What follows runs inside the small game.
 
-    /** A transformer that counts what it sees. */
+    /** A transformer that logs what it sees. */
     public static class Rename implements IClassTransformer {
-        static int seen;
+        static final Logger log = Logger.getLogger("seen");
 
         String from() { return "original"; }
         String to() { return "modified"; }
 
         @Override public byte[] transform(String name, String transformed, byte[] bytes) {
             if (bytes == null || !name.startsWith(GAME)) return bytes;
-            seen++;
+            log.info(name);
             return new String(bytes, StandardCharsets.ISO_8859_1).replace(from(), to()).getBytes(StandardCharsets.ISO_8859_1);
         }
     }
@@ -65,6 +68,8 @@ final class TestLoading {
     /** Starts the small game: its archive, a folder, transformers before the game and one after it began. */
     public static final class Start {
         public static void main(String[] args) throws Exception {
+            var seen = new AtomicInteger();
+            Rename.log.setFilter(record -> seen.incrementAndGet() < 0);
             var loader = new LaunchClassLoader(new URL[]{Path.of(args[0]).toUri().toURL()});
             loader.addClassLoaderExclusion("axial.");
             for (String name : args[2].split(",")) loader.registerTransformer(name);
@@ -74,7 +79,7 @@ final class TestLoading {
             for (String name : List.of("First", "Second", "Third"))
                 System.out.print(loader.loadClass(GAME + name).getMethod("name").invoke(null) + " ");
             if (!Table.missed(true, GAME + "Unknown") || Table.missed(false, GAME + "Unknown")) throw new AssertionError();
-            System.out.println(Rename.seen + (Table.missed(true, GAME + "First") ? " original" : " linked"));
+            System.out.println(seen + (Table.missed(true, GAME + "First") ? " original" : " linked"));
         }
 
         private static void look(Path folder) throws Exception {
@@ -93,6 +98,14 @@ final class TestLoading {
             }
             System.out.println(UUID.randomUUID() + " " + UUID.randomUUID());
             System.out.flush();
+        }
+    }
+
+    /** A loader that fails and leaves a thread behind. */
+    public static final class Fail {
+        public static void main(String[] args) {
+            new Thread(LockSupport::park).start();
+            throw new IllegalStateException();
         }
     }
 
@@ -186,7 +199,11 @@ final class TestLoading {
                 edited++;
                 var node = new ClassNode();
                 new ClassReader(entry.getValue()).accept(node, 0);
-                for (var method : node.methods) new Analyzer<>(new BasicVerifier()).analyze(node.name, method);
+                for (var method : node.methods) {
+                    new Analyzer<>(new BasicVerifier()).analyze(node.name, method);
+                    // Two threads could wait for each other in it.
+                    assert !method.name.equals("isClassLoaded") || Arrays.stream(method.instructions.toArray()).noneMatch(code -> code.getOpcode() == MONITORENTER) : node.name;
+                }
             }
             assert edited == Map.of("LaunchClassLoader", 2, "ClassTransformer", 2, "Knot", 7).getOrDefault(loader.getSimpleName(), 1) : loader + " " + edited;
             assert patched.containsKey("axial/load/Table.class") && patched.containsKey("axial/load/Decisions.class");
@@ -214,6 +231,7 @@ final class TestLoading {
             }
             out.writeShort(0);
             out.writeInt(0);
+            out.writeInt(4);
             out.writeInt(0);
             out.writeInt(0);
             out.writeInt(0);
@@ -267,6 +285,22 @@ final class TestLoading {
         new ClassReader(classes.get("game/User")).accept(user, 0);
         assert user.methods.get(0).desc.equals("()L" + kept + ";") && ((TypeInsnNode) user.methods.get(0).instructions.getFirst()).desc.equals(kept);
         assert new ClassReader(classes.get(kept)).getClassName().equals(kept);
+    }
+
+    /** Mixin also names some methods anew in every launch. The class that calls one stays with the class that has it. */
+    private void accessors() throws Exception {
+        String method = "getMap$mod_$md$1690ce$1";
+        byte[] accessor = type(V17, "mod/Accessor", node -> {
+            node.access |= ACC_INTERFACE | ACC_ABSTRACT;
+            var code = node.visitMethod(ACC_PUBLIC | ACC_STATIC, "getMap", "()V", null, null);
+            code.visitMethodInsn(INVOKESTATIC, "game/Target", method, "()V", false);
+            code.visitInsn(RETURN);
+        }), target = type(V17, "game/Target", node -> node.visitMethod(ACC_PUBLIC | ACC_STATIC, method, "()V", null, null).visitInsn(RETURN)), other = type(V17, "game/Other", node -> {});
+        Path both = folder.resolve("accessor-table"), one = folder.resolve("accessor-alone-table");
+        table(record("accessor", List.of(0, 0, 0), accessor, target, other), both);
+        assert Linked.read(both).size() == 3 && new String(Files.readAllBytes(both), StandardCharsets.ISO_8859_1).contains("game.Target mod.Accessor");
+        table(record("accessor-alone", List.of(0, 0), accessor, other), one);
+        assert Linked.read(one).keySet().equals(Set.of("game/Other"));
     }
 
     /** The device of the game's old sound library, which opens once. */
@@ -362,6 +396,11 @@ final class TestLoading {
         run(other, "-Xshare:dump", "-XX:SharedClassListFile=classes.lst", "-XX:SharedArchiveFile=image", "-cp", "loader.jar");
         run(other, "-Xbootclasspath/a:start.jar", "-XX:SharedArchiveFile=image", "-XX:ArchiveClassesAtExit=second", "-cp", "loader.jar", "axial.load.Image", "linked.jar", "second.lst");
         assert Files.size(other.resolve("second")) > 0 : log;
+
+        // Without a loader one run takes everything.
+        Path plain = Files.createDirectory(folder.resolve("no-loader"));
+        Linked.image(folder.resolve("absent"), plain, path, path, false);
+        assert Files.readString(plain.resolve("classes.lst")).contains("library/Type ") && !Files.exists(plain.resolve("second.lst"));
     }
 
     private String run(Path folder, String... options) throws Exception {
@@ -430,13 +469,20 @@ final class TestLoading {
         for (int i = 0; i < 4; i++) assert java(List.of(), knot, "Edit", knot.toString()).equals(same) : log;
         Watch.write(Path.of(System.getProperty("java.home")), watch);
         String rename = "axial.TestLoading$Rename", later = "axial.TestLoading$Later";
+        Path mods = Files.createDirectory(folder.resolve("mods"));
+        try (var in = Rename.class.getResourceAsStream("TestLoading$Rename.class")) {
+            Files.write(mods.resolve("rename.jar"), zip(Map.of("axial/TestLoading$Rename.class", in.readAllBytes())));
+        }
         var start = List.of(game.toString(), files.toString(), rename);
-        var link = List.of("-Xshare:off", "-Daxial.link=" + record, "--patch-module=java.base=" + watch, "-Daxial.sources=" + game);
+        var link = List.of("-Xshare:off", "-Daxial.link=" + record, "--patch-module=java.base=" + watch, "-Daxial.mods=" + mods, "-Daxial.sources=" + game + File.pathSeparator + mods);
 
         // Code from a place that nobody watches could change without notice.
         java(link.subList(0, 3), loader, "Start", start.toArray(String[]::new));
         assert status == 1 && !Files.exists(record);
         assert Files.readString(Path.of(record + ".log")).contains("UNBOUND_SOURCE game.jar");
+
+        java(link, loader, "Fail");
+        assert status == 1 && log.contains("IllegalStateException") : log;
 
         String random = java(link, loader, "Start", start.toArray(String[]::new));
         assert status == 0 : log;

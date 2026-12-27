@@ -83,6 +83,7 @@ final class Quads {
     /**
      * Points: where the bakery takes all of its models to bake them. Symbols: the orientation of a model that nothing
      * turns, all models by name, where the sprites are when that is no parameter, three classes of models and what reads them.
+     * The last two are the game's own function that finds a sprite and who hands it in, when it is a parameter. Several threads ask it here.
      */
     static final Pass MODELS = Edges.movable("model_order", ONE, p -> {
         var sites = new ArrayList<Pass.Site>();
@@ -104,18 +105,20 @@ final class Quads {
     }, (site, e) -> {
         var point = site.points().get(0);
         var symbols = site.symbols();
-        var sprites = symbols.get(symbols.size() - 1);
+        boolean given = !symbols.get(2).descriptor().startsWith("L");
+        var sprites = symbols.get(symbols.size() - (given ? 3 : 1));
         var added = new ArrayList<AbstractInsnNode>(List.of(e.get(symbols.get(0)), new VarInsnNode(ALOAD, 0), e.get(symbols.get(1))));
         // A field of the bakery or the parameter that looks sprites up.
-        if (symbols.get(2).descriptor().startsWith("L")) added.addAll(List.of(new VarInsnNode(ALOAD, 0), e.get(symbols.get(2))));
+        if (!given) added.addAll(List.of(new VarInsnNode(ALOAD, 0), e.get(symbols.get(2))));
         else added.add(e.parameter(point, List.of(Type.getArgumentTypes(point.method().desc)).indexOf(Type.getObjectType(sprites.owner()))));
         added.addAll(List.of(e.types(symbols.subList(3, 6).stream().map(Symbol::owner).toList())));
-        var readers = symbols.subList(4, symbols.size());
+        var readers = symbols.subList(4, symbols.indexOf(sprites) + 1);
         added.addAll(List.of(new IntInsnNode(BIPUSH, readers.size()), new TypeInsnNode(ANEWARRAY, "java/lang/invoke/MethodHandle")));
         for (int i = 0; i < readers.size(); i++) added.addAll(List.of(new InsnNode(DUP), new IntInsnNode(BIPUSH, i), e.reader(readers.get(i)), new InsnNode(AASTORE)));
+        added.add(given ? new LdcInsnNode(Type.getObjectType(symbols.get(symbols.size() - 1).owner())) : new InsnNode(ACONST_NULL));
         boolean pairs = ((MethodInsnNode) point.at()).name.equals("forEach");
         added.add(Edit.helper("Quads", pairs ? "each" : "roots", "(L" + MAP + ";" + (pairs ? "Ljava/util/function/BiConsumer;" : "") + ANY + "L" + MAP + ";" + ANY
-            + "[Ljava/lang/Class;[" + Edit.HANDLE + (pairs ? ")V" : ")Ljava/util/Set;")));
+            + "[Ljava/lang/Class;[" + Edit.HANDLE + "Ljava/lang/Class;" + (pairs ? ")V" : ")Ljava/util/Set;")));
         e.replace(point, added.toArray(AbstractInsnNode[]::new));
     });
 
@@ -132,10 +135,19 @@ final class Quads {
                 if (known == null || !(p.flow(bakery, find).definition(known, 0) instanceof FieldInsnNode models)) return null;
                 // A helper only notes that a sprite is missing. Older bakeries note nothing.
                 Symbol field = new Symbol(bakery, "", ""), sprite = null;
-                for (var argument : Type.getArgumentTypes(method.desc)) if (argument.getInternalName().equals("java/util/function/BiFunction"))
-                    sprite = new Symbol(argument.getInternalName(), "apply", "(" + ANY.repeat(2) + ")" + ANY);
-                else if (p.game(argument.getInternalName())) for (var look : p.code(argument.getInternalName()).methods)
-                    if (look.desc.endsWith(material + ")" + model.sprite())) sprite = new Symbol(argument.getInternalName(), look.name, look.desc);
+                List<Symbol> given = List.of();
+                var arguments = List.of(Type.getArgumentTypes(method.desc));
+                for (var argument : arguments) {
+                    if (argument.getInternalName().equals("java/util/function/BiFunction")) sprite = new Symbol(argument.getInternalName(), "apply", "(" + ANY.repeat(2) + ")" + ANY);
+                    else if (p.game(argument.getInternalName())) for (var look : p.code(argument.getInternalName()).methods)
+                        if (look.desc.endsWith(material + ")" + model.sprite())) sprite = new Symbol(argument.getInternalName(), look.name, look.desc);
+                    if (sprite == null) continue;
+                    for (var call : p.facts().calls(bakery, method.name, method.desc))
+                        if (p.flow(call).definition(call.at(), arguments.indexOf(argument) + 1) instanceof InvokeDynamicInsnNode function && function.bsmArgs.length > 1
+                            && function.bsmArgs[1] instanceof Handle body && p.game(body.getOwner())) given = List.of(new Symbol(body.getOwner(), body.getName(), body.getDesc()), new Symbol(call.owner(), call.method().name, call.method().desc));
+                    if (given.isEmpty()) return null;
+                    break;
+                }
                 for (var own : p.code(bakery).fields) if (sprite == null && own.desc.startsWith("L") && p.game(Type.getType(own.desc).getInternalName()))
                     for (var look : p.code(Type.getType(own.desc).getInternalName()).methods) if (look.desc.equals("(" + material + ")" + model.sprite())) {
                         field = new Symbol(bakery, own.name, own.desc);
@@ -146,9 +158,11 @@ final class Quads {
                 var questions = p.code(model.state()).methods.stream().filter(m -> (m.access & ACC_STATIC) == 0 && m.desc.startsWith("()")).toList();
                 var turn = unique(questions, m -> m.desc.matches("\\(\\)L(?!java/)[^;]+;"), "turn");
                 var locked = unique(questions, m -> m.desc.equals("()Z"), "lock");
-                return List.of(Symbol.of(models), field, new Symbol(model.face.owner(), "", ""), p.only(many.owner(), "()Ljava/util/List;"), new Symbol(all, sets(p, all), "()Ljava/util/Set;"),
+                var found = new ArrayList<>(List.of(Symbol.of(models), field, new Symbol(model.face.owner(), "", ""), p.only(many.owner(), "()Ljava/util/List;"), new Symbol(all, sets(p, all), "()Ljava/util/Set;"),
                     Symbol.of(location), new Symbol(model.state(), turn.name, turn.desc), new Symbol(model.state(), locked.name, locked.desc), model.elements, model.sides, model.texture,
-                    model.material, sprite);
+                    model.material, sprite));
+                found.addAll(given);
+                return found;
             }
         }
         return null;

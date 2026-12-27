@@ -768,7 +768,14 @@ mod tests {
     fn script(root: &Path, body: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt as _;
         let path = root.join("java");
-        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        let text = root.join("java.txt");
+        fs::write(&text, format!("#!/bin/sh\n{body}\n")).unwrap();
+        // Linux runs no file that is open for writing, and a process that another test starts
+        // meanwhile would inherit it from us.
+        let copied = std::process::Command::new("cp")
+            .args([&text, &path])
+            .status();
+        assert!(copied.unwrap().success());
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
         path
     }

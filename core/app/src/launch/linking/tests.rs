@@ -268,7 +268,8 @@ fn anything_that_changed_leaves_the_command_as_it_was() {
     let op = ManagedLibraryTestAuthority::open(temp.path()).unwrap();
     let (sha, file) = op.publish_compiled(b"patched", "jar").unwrap();
     let jar = temp.path().join("compiled").join(hex::encode(sha) + ".jar");
-    let stock = strings(&["-Xmx4G", "-cp", "loader.jar", "Main"]);
+    let ordinary = "-XX:MetaspaceSize=64M";
+    let stock = strings(&[ordinary, "-Xmx4G", "-cp", "loader.jar", "Main"]);
     let home = temporary();
     let mods = home.path().join("mods");
     fs::create_dir(&mods).unwrap();
@@ -288,11 +289,22 @@ fn anything_that_changed_leaves_the_command_as_it_was() {
         files: Arc::new(vec![file]),
         _published: op.use_published([]).unwrap(),
     };
-    let expected = strings(&["-Daxial.table=t", "-Xmx4G", "-cp", "patched.jar", "Main"]);
+    let expected = |added, limits: &[&str]| {
+        let rest = strings(&["-Xmx4G", "-cp", "patched.jar", "Main"]);
+        [strings(&[added]), strings(limits), rest].concat()
+    };
     assert_eq!(
         linked.apply(Cow::Borrowed(&stock)),
-        (true, Cow::Owned(expected))
+        (true, Cow::Owned(expected("-Daxial.table=t", &[ordinary])))
     );
+    // Class data that comes from an image needs its own limit.
+    let limit = "-XX:MetaspaceSize=256M";
+    let table = std::mem::replace(&mut linked.properties, strings(&[limit]));
+    assert_eq!(
+        linked.apply(Cow::Borrowed(&stock)),
+        (true, Cow::Owned(expected(limit, &[])))
+    );
+    linked.properties = table;
     let other = strings(&["-Dmixin.debug=1", "-cp", "loader.jar", "Main"]);
     assert_eq!(
         linked.apply(Cow::Borrowed(&other)),

@@ -7,6 +7,7 @@ mod arguments;
 mod prepare;
 mod records;
 mod settings;
+mod translated;
 
 use super::{
     compiler::{self, java_path},
@@ -36,6 +37,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+pub(super) use translated::{translations, waits_for_start};
 
 pub(crate) const MIGRATION: Migration = Migration {
     id: "linked_launches.v1",
@@ -50,6 +52,10 @@ pub(crate) const MIGRATION: Migration = Migration {
 
 /// The last Java whose diagnostic options were checked.
 pub(super) const LAST_KNOWN_JAVA: u32 = 25;
+/// How much class data Java holds outside the image before it collects some.
+/// With an image that is so little that a game reaches the usual limit only in
+/// the world, where the collection shows as a stutter. The limit takes no memory.
+const METADATA_LIMIT: &str = "-XX:MetaspaceSize=";
 
 fn refused() -> io::Error {
     io::Error::other("the launch cannot be linked")
@@ -196,7 +202,12 @@ pub(super) async fn lend(
     let mods = mods.files().clone();
     let find = move || {
         let shared = |record: Record| {
-            let then = &record.classes.as_ref()?.mods;
+            let classes = record.classes.as_ref()?;
+            // With other mods, more of them can be translated anew.
+            if !classes.translated.is_empty() {
+                return None;
+            }
+            let then = &classes.mods;
             let shared = then
                 .iter()
                 .filter(|(file, now)| mods.get(*file) == Some(now));
@@ -294,6 +305,7 @@ impl Linked {
                 properties.push("-XX:+UnlockDiagnosticVMOptions".into());
                 properties.push("-XX:ArchiveRelocationMode=0".into());
             }
+            properties.push(format!("{METADATA_LIMIT}256M"));
         }
         if properties.is_empty() {
             return None;
@@ -329,6 +341,11 @@ impl Linked {
             return (false, stock);
         }
         let mut args = stock.to_vec();
+        let limits = |arg: &String| arg.starts_with(METADATA_LIMIT);
+        if self.properties.iter().any(limits) {
+            // The last one counts, and an ordinary start has a lower one.
+            args.retain(|arg| !limits(arg));
+        }
         for (original, patched) in &self.loaders {
             if replace(&mut args, original, patched).is_err() {
                 return (false, stock);

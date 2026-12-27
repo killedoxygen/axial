@@ -60,6 +60,11 @@ public final class TestPlugins {
             waiting.clear();
         }
 
+        private void checkSelect(Environment environment) {
+            assert lock.held == 1;
+            if (currentEnvironment != environment) prepare(environment);
+        }
+
         /** What Mixin asks while it prepares, in its order. */
         void prepare(Environment environment) {
             for (var config : pendingConfigs) if (config.plugin() != null) for (String target : List.of("Game", "Other")) config.plugin().shouldApplyMixin(target, config.name + ".Mixin");
@@ -75,13 +80,13 @@ public final class TestPlugins {
         Predicate<String> applies = "Game"::equals;
         Consumer<Set<String>> accepts = targets -> {};
         List<String> brings;
-        int asked;
+        int asked, accepted, brought;
 
         public void onLoad(String name) {}
         public String getRefMapperConfig() { return null; }
         public boolean shouldApplyMixin(String target, String mixin) { asked++; return applies.test(target); }
-        public void acceptTargets(Set<String> own, Set<String> others) { accepts.accept(others); }
-        public List<String> getMixins() { return brings; }
+        public void acceptTargets(Set<String> own, Set<String> others) { accepted++; accepts.accept(others); }
+        public List<String> getMixins() { brought++; return brings; }
         public void preApply(String name, ClassNode node, String mixin, IMixinInfo info) {}
         public void postApply(String name, ClassNode node, String mixin, IMixinInfo info) {}
     }
@@ -97,10 +102,10 @@ public final class TestPlugins {
     private static byte[] record(Processor processor) throws Exception {
         var environment = new Environment();
         var plugins = new Plugins();
-        plugins.listen(environment, processor);
-        var configs = List.copyOf(processor.pendingConfigs);
+        var configs = List.copyOf(processor.waiting);
         try {
-            processor.prepare(environment);
+            plugins.listen(environment, processor);
+            assert processor.currentEnvironment != null;
         } catch (IllegalStateException refused) { /* Mixin reports it. */ }
         byte[] answers = plugins.answers();
         for (var config : configs) assert config.plugin() == null || config.plugin() instanceof Plugin;
@@ -226,10 +231,11 @@ public final class TestPlugins {
         assert answers.length > 0;
         phases(processor(same, same), answers);
         var again = processor(same, same);
+        var plugins = again.waiting.stream().map(Config::plugin).filter(Objects::nonNull).toList();
         assert Plugins.repeat(new Environment(), again, answers);
         // Mixin can still prepare by itself, and nothing of it ran.
         assert again.currentEnvironment == null && again.pendingConfigs.size() == 3 && again.lock.held == 0;
-        assert again.pendingConfigs.stream().filter(config -> config.plugin() != null).allMatch(config -> ((Plugin) config.plugin()).asked == 2);
+        assert plugins.stream().allMatch(plugin -> ((Plugin) plugin).asked == 2);
         assert !Plugins.repeat(new Environment(), again, new byte[0]);
         var changes = List.<Consumer<Plugin>>of(
             plugin -> plugin.applies = target -> true,
@@ -237,13 +243,14 @@ public final class TestPlugins {
             plugin -> plugin.brings = List.of("Extra", "More"),
             plugin -> plugin.accepts = targets -> targets.contains("Game"));
         for (int i = 0; i < changes.size(); i++) for (boolean first : new boolean[]{true, false}) {
-            boolean held;
+            var other = processor(first ? changes.get(i) : same, first ? same : changes.get(i));
             try {
-                held = Plugins.repeat(new Environment(), processor(first ? changes.get(i) : same, first ? same : changes.get(i)), answers);
-            } catch (java.lang.reflect.InvocationTargetException failure) {
-                held = false;
+                assert !Plugins.repeat(new Environment(), other, answers) : i;
+                // No thread of a plugin can make Mixin read its classes first.
+                assert other.currentEnvironment != null : i;
+            } catch (IllegalStateException refused) {
+                assert i == 1;
             }
-            assert !held : i;
         }
         for (int i : new int[]{1, 3}) assert record(processor(changes.get(i), same)).length == 0;
         assert !Plugins.repeat(new Environment(), new Processor(new Config("first", new Plugin())), answers);
@@ -254,6 +261,9 @@ public final class TestPlugins {
         Decisions.waiting = again;
         assert !Decisions.prepared();
         late(again);
+        // A plugin can do more than answer. Mixin has read its classes by now, and nobody was asked twice.
+        for (var plugin : plugins) assert ((Plugin) plugin).asked == 2 && ((Plugin) plugin).accepted == 1 && ((Plugin) plugin).brought == 1;
+        assert again.configs.stream().map(Config::plugin).filter(Objects::nonNull).toList().equals(plugins);
         assert Decisions.prepared();
     }
 }

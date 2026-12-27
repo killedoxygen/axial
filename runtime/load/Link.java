@@ -19,14 +19,21 @@ public final class Link {
     /** Whether the loader gives a class with these final bytes any signers. */
     static final BiPredicate<String, byte[]> UNSIGNED = (name, bytes) -> false;
 
+    /** No transformer sees this class. */
+    private static final int PLAIN = 1;
     /** Mixin made this class. A later launch can make another one with its name. */
     private static final int GENERATED = 4;
     /** Something changed this class of the game. What the archive has follows it, or nothing where the loader does not say. */
     private static final int CHANGED = 8;
 
+    /** This class has a loader of its own. Only the compiler looks at it. */
+    private static final int ASIDE = 16;
+
     /** Folders and archives that Axial binds to this record. Code from anywhere else could change without notice. */
     private static final List<Path> bound = new ArrayList<>();
     private final Set<String> names = new HashSet<>(), dropped = new HashSet<>(), absent = new HashSet<>();
+    /** Classes that the loader refuses, such as mixins, and all that others name. */
+    private final Set<String> refused = new HashSet<>(), used = new HashSet<>();
     private final Map<String, Long> known = new HashMap<>();
     private final Map<Object, Integer> origins = new IdentityHashMap<>();
     Origin origin = name -> null;
@@ -57,6 +64,7 @@ public final class Link {
         else if (!text.startsWith("file:")) return;
         Path real = source.toRealPath();
         for (Path root : bound) if (real.startsWith(root)) {
+            Brought.learn(real);
             Learned.contents(real.toFile());
             return;
         }
@@ -119,7 +127,11 @@ public final class Link {
         } catch (Throwable failure) {
             if (failure instanceof OutOfMemoryError) throw (OutOfMemoryError) failure;
             Throwable cause = failure instanceof InvocationTargetException ? failure.getCause() : failure;
-            if (!(cause instanceof ClassNotFoundException)) return;
+            if (!(cause instanceof ClassNotFoundException)) {
+                refused.add(name);
+                Table.refuse(name);
+                return;
+            }
         }
         if (!plain) {
             Table.put(bytes, name);
@@ -130,12 +142,15 @@ public final class Link {
             absent.add(name);
             return;
         }
-        record(name, bytes, (plain ? 1 : 0) | (signed.test(name, bytes) ? 2 : 0) | (name.startsWith("org.spongepowered.asm.synthetic.") ? GENERATED : 0)
+        record(name, bytes, (plain ? PLAIN : 0) | (signed.test(name, bytes) ? 2 : 0) | (name.startsWith("org.spongepowered.asm.synthetic.") ? GENERATED : 0)
             | (!plain && game(name) && !Arrays.equals(original, bytes) ? CHANGED : 0));
     }
 
+    /** Code of a mod that decides about other classes. */
+    void aside(String name, byte[] bytes) throws IOException { if (bytes != null) record(name, bytes, PLAIN | ASIDE); }
+
     /** Whether a class can belong to the game. Some libraries have such names too. */
-    private static boolean game(String name) { return name.startsWith("net.minecraft.") || name.startsWith("com.mojang."); }
+    static boolean game(String name) { return name.startsWith("net.minecraft.") || name.startsWith("com.mojang."); }
 
     /** What the path of a loader has for a class. */
     static byte[] found(ClassLoader loader, String name) throws IOException {
@@ -167,8 +182,8 @@ public final class Link {
             if (original != null) out.write(original);
         }
         written++;
-        if (Arrays.equals(bytes, Table.early.get(name))) opening.add(name);
-        for (String used : references(bytes)) if (!names.contains(used)) pending.add(used);
+        if ((kind & ASIDE) == 0 && Arrays.equals(bytes, Table.early.get(name))) opening.add(name);
+        for (String other : references(bytes)) if (used.add(other) && !names.contains(other)) pending.add(other);
     }
 
     /** A number for each archive, or zero for a class that has to ask during Play. */
@@ -185,7 +200,7 @@ public final class Link {
     }
 
     private static Set<String> references(byte[] bytes) {
-        Set<String> used = new HashSet<>();
+        Set<String> found = new HashSet<>();
         int count = unsigned(bytes, 8);
         int[] at = new int[count];
         BitSet types = new BitSet();
@@ -206,9 +221,9 @@ public final class Link {
         for (int i = types.nextSetBit(0); i >= 0; i = types.nextSetBit(i + 1)) {
             String name = new String(bytes, at[i] + 3, unsigned(bytes, at[i] + 1), StandardCharsets.UTF_8);
             if (name.isEmpty() || name.charAt(0) == '[' || name.startsWith("java/") || name.startsWith("jdk/") || name.startsWith("sun/")) continue;
-            used.add(name.replace('/', '.'));
+            found.add(name.replace('/', '.'));
         }
-        return used;
+        return found;
     }
 
     private static int unsigned(byte[] bytes, int at) { return (bytes[at] & 255) << 8 | bytes[at + 1] & 255; }
@@ -229,26 +244,36 @@ public final class Link {
         absent.removeAll(known.keySet());
         for (Iterator<String> names = absent.iterator(); names.hasNext();) if (game.getResource(names.next().replace('.', '/') + ".class") != null) names.remove();
         out.flush();
-        if (!absent.isEmpty()) try (DataInputStream in = new DataInputStream(new BufferedInputStream(Files.newInputStream(part), 1 << 20))) {
+        // What a transformer made for one class comes only with that class.
+        while (!absent.isEmpty() && drops(game)) { /* The next one can name it. */ }
+    }
+
+    /** Whether it dropped a class that no archive has. */
+    private boolean drops(ClassLoader game) throws IOException {
+        boolean made = false;
+        try (DataInputStream in = new DataInputStream(new BufferedInputStream(Files.newInputStream(part), 1 << 20))) {
             for (int i = 0; i < written; i++) {
                 byte[] name = new byte[in.readUnsignedShort()];
                 in.readFully(name);
-                boolean changed = (in.readByte() & CHANGED) != 0;
+                int kind = in.readByte();
                 in.readUnsignedShort();
                 byte[] bytes = new byte[in.readInt()];
                 in.readFully(bytes);
-                if (changed) in.readFully(new byte[in.readInt()]);
+                if ((kind & CHANGED) != 0) in.readFully(new byte[in.readInt()]);
+                if ((kind & PLAIN) != 0) continue;
                 Set<String> missing = references(bytes);
                 missing.retainAll(absent);
                 if (missing.isEmpty()) continue;
                 String type = new String(name, StandardCharsets.ISO_8859_1);
                 // Mods name the classes of others that this game may not have.
-                try (InputStream original = game.getResourceAsStream(type.replace('.', '/') + ".class")) {
-                    if (original != null) missing.removeAll(references(all(original)));
-                }
-                if (!missing.isEmpty() && dropped.add(type)) System.err.println("Axial: " + type + " keeps its own path for " + missing);
+                byte[] original = found(game, type);
+                if (original != null) missing.removeAll(references(original));
+                if (missing.isEmpty() || !dropped.add(type)) continue;
+                System.err.println("Axial: " + type + " keeps its own path for " + missing);
+                if (original == null) made |= absent.add(type);
             }
         }
+        return made;
     }
 
     private static byte[] all(InputStream in) throws IOException {
@@ -261,11 +286,21 @@ public final class Link {
     void finish(Transform transform, ClassLoader game) throws IOException {
         // Transformers generate classes that only their users name.
         for (String name; (name = pending.poll()) != null;) if (names.add(name)) add(name, transform, false, UNSIGNED);
+        // Many plugins are beside their mixins, where no other code gets at them.
+        used.addAll(Learned.plugins());
+        for (boolean more = true; more;) {
+            more = false;
+            for (String name : new ArrayList<>(refused)) if (used.contains(name) && refused.remove(name)) {
+                aside(name, found(game, name));
+                more = true;
+            }
+        }
         generated(game);
         if (Table.decisions == null) throw new IOException("NO_TRANSFORMER", Table.unknown);
         // Quilt starts Mixin with a class of its own, which it hides afterwards.
         if (Table.opened != null && names.add(Table.first)) record(Table.first, Table.opened, 0);
         incomplete(game);
+        dropped.addAll(Brought.classes());
         out.writeShort(0);
         out.writeInt(dropped.size());
         for (String name : dropped) out.writeUTF(name);
@@ -275,6 +310,10 @@ public final class Link {
         out.write(Table.answers);
         Learned.files(game);
         Learned.fact(Learned.OPENING, String.join("\n", opening).getBytes(StandardCharsets.UTF_8));
+        Set<String> passed = new TreeSet<>(Table.early.keySet());
+        passed.removeAll(Table.late);
+        Learned.fact(Learned.PASSED, String.join("\n", passed).getBytes(StandardCharsets.UTF_8));
+        Learned.fact(Found.PROPERTIES, String.join("\n", new TreeSet<>(System.getProperties().stringPropertyNames())).getBytes(StandardCharsets.UTF_8));
         Learned.write(out);
         out.close();
         new File("axial-lookups:" + target + ".lookups").exists();

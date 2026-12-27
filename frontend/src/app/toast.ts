@@ -11,6 +11,7 @@ export interface ToastAction {
 interface ToastOptions {
   detail?: string;
   actions?: ToastAction[];
+  /** In milliseconds. With `Infinity` it stays until the player closes it. */
   duration?: number;
 }
 
@@ -38,6 +39,12 @@ export function toast(message: string, tone: Tone = 'ok', options: ToastOptions 
   const item = { id: repeat ? repeat.id : nextToastId++, message, tone, ...options };
   toasts.value = repeat ? list.map((old) => (old === repeat ? item : old)) : [...list, item];
   return item.id;
+}
+
+/** Says where something lies on the disk, until the player closes it. */
+export function toastFolder(message: string, detail: string, open: () => Promise<void>): void {
+  const run = (): void => void open();
+  toast(message, 'ok', { detail, duration: Infinity, actions: [{ label: 'Open folder', run }] });
 }
 
 export function showError(msg: string): void {

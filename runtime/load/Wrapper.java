@@ -58,10 +58,13 @@ public final class Wrapper {
         try {
             Link.bind();
             // The game itself adds the other mods later.
+            Set<File> folders = new HashSet<>();
             for (String folder : System.getProperty("axial.mods", "").split(File.pathSeparator)) {
+                folders.add(new File(folder));
                 File[] files = new File(folder).listFiles();
                 if (files != null) for (File file : files) if (file.getName().endsWith(".jar") || file.getName().endsWith(".zip")) loader.addURL(file.toURI().toURL());
             }
+            Set<String> mods = new LinkedHashSet<>();
             URL[] sources = loader.getSources().toArray(new URL[0]);
             Method named = method("transformName", String.class), original = method("untransformName", String.class),
                 run = method("runTransformers", String.class, String.class, byte[].class);
@@ -70,7 +73,7 @@ public final class Wrapper {
                 File file = Link.file(source);
                 if (file == null) continue;
                 Link.requireBound(file.toPath());
-                if (source.getProtocol().equals("file") && file.isFile()) Link.archive(file, names);
+                if (source.getProtocol().equals("file") && file.isFile()) Link.archive(file, folders.contains(file.getParentFile()) ? mods : names);
             }
             Link link = new Link();
             Link.Transform bytes = name -> {
@@ -79,8 +82,11 @@ public final class Wrapper {
                 return (byte[]) run.invoke(loader, stored, name, loader.getClassBytes(stored));
             };
             // This loader takes one class at a time, under its own lock.
-            for (String name : names) if (!starts(name, excluded) && !starts(name, untouched)) synchronized (loader) {
-                link.add((String) named.invoke(loader, name), bytes, false, Link.UNSIGNED);
+            names.addAll(mods);
+            for (String name : names) {
+                if (!starts(name, excluded) && !starts(name, untouched)) synchronized (loader) {
+                    link.add((String) named.invoke(loader, name), bytes, false, Link.UNSIGNED);
+                } else if (mods.contains(name)) link.aside(name, loader.getClassBytes(name));
             }
             link.finish(bytes, loader);
             Link.end(null);

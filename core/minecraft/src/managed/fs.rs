@@ -93,8 +93,16 @@ struct ManagedRoot {
     _retained: Option<Arc<dyn Send + Sync>>,
 }
 
-enum ManagedRootSession {
-    Direct(RootSession),
+/// The session of a folder that was opened by its path, such as the temporary
+/// folder of the Forge installer. Only dropping takes it.
+struct ManagedRootSession(Option<RootSession>);
+
+impl Drop for ManagedRootSession {
+    fn drop(&mut self) {
+        if let Some(session) = self.0.take() {
+            session.release();
+        }
+    }
 }
 
 struct ManagedEffectContinuations {
@@ -785,7 +793,7 @@ impl ManagedRoot {
         let session = self._session.as_ref().ok_or_else(|| {
             LoaderError::Verify("cached managed root does not retain its root session".to_string())
         })?;
-        let ManagedRootSession::Direct(session) = session;
+        let session = session.0.as_ref().expect("the folder is open");
         let observed = session.admit_absolute_directory(path)?;
         if observed.identity()? != self.anchor.identity()? {
             return Err(LoaderError::Verify(
@@ -1509,11 +1517,7 @@ impl ManagedDir {
         let directory = session.root()?;
         let identity = directory.identity()?;
         let effects = directory.create_effect_owner()?;
-        let root = ManagedRoot::new(
-            &directory,
-            effects,
-            Some(ManagedRootSession::Direct(session)),
-        );
+        let root = ManagedRoot::new(&directory, effects, Some(ManagedRootSession(Some(session))));
         registry.insert(requested_key.clone(), Arc::downgrade(&root));
         Ok(Self::from_directory_inner(
             directory,
@@ -4639,7 +4643,7 @@ impl ManagedLibraryRoot {
         let root = ManagedDir::from_directory_with_session_and_path(
             directory,
             effects,
-            Some(ManagedRootSession::Direct(session)),
+            Some(ManagedRootSession(Some(session))),
             configured_path,
         )
         .map_err(loader_io)?;
@@ -6253,18 +6257,21 @@ impl ManagedTreeDirectory {
             .map_err(loader_io)
     }
 
+    /// Once `cancelled`, it undoes what it has copied.
     pub fn copy_tree_no_replace(
         &self,
         source: &Self,
         final_names: &[PortableFileName],
         stage_names: &[PortableFileName],
         limits: ManagedTreeCopyLimits,
+        cancelled: &dyn Fn() -> bool,
     ) -> ManagedTreeCopyOutcome {
         self.copy_tree_no_replace_inner(
             source,
             final_names,
             stage_names,
             limits,
+            cancelled,
             #[cfg(any(test, feature = "test-support"))]
             None,
         )
@@ -6277,6 +6284,7 @@ impl ManagedTreeDirectory {
         final_names: &[PortableFileName],
         stage_names: &[PortableFileName],
         limits: ManagedTreeCopyLimits,
+        cancelled: &dyn Fn() -> bool,
         after_copy: Hook,
     ) -> ManagedTreeCopyOutcome
     where
@@ -6287,6 +6295,7 @@ impl ManagedTreeDirectory {
             final_names,
             stage_names,
             limits,
+            cancelled,
             Some(Box::new(after_copy)),
         )
     }
@@ -6297,6 +6306,7 @@ impl ManagedTreeDirectory {
         final_names: &[PortableFileName],
         stage_names: &[PortableFileName],
         limits: ManagedTreeCopyLimits,
+        cancelled: &dyn Fn() -> bool,
         #[cfg(any(test, feature = "test-support"))] after_copy: Option<
             Box<dyn FnOnce() -> io::Result<()>>,
         >,
@@ -6354,7 +6364,7 @@ impl ManagedTreeDirectory {
             remaining_bytes: limits.max_bytes,
             max_depth: limits.max_depth,
         };
-        if let Err(cause) = copy_tree_contents(&source.directory, &stage, &mut budget) {
+        if let Err(cause) = copy_tree_contents(&source.directory, &stage, &mut budget, cancelled) {
             return cleanup_tree_failure(&self.directory, &stage_name, stage, cause);
         }
         if source
@@ -6520,6 +6530,7 @@ fn copy_tree_contents(
     source: &ManagedDir,
     target: &ManagedDir,
     budget: &mut ManagedTreeBudget,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<(), ManagedTreeCopyFailure> {
     struct Frame {
         source: ManagedDir,
@@ -6555,6 +6566,9 @@ fn copy_tree_contents(
     frames.push(Frame::enter(source.clone(), target.clone())?);
 
     loop {
+        if cancelled() {
+            return Err(io::Error::from(io::ErrorKind::Interrupted).into());
+        }
         let child_depth = frames.len();
         let Some(frame) = frames.last_mut() else {
             break;
@@ -8531,6 +8545,7 @@ mod managed_tree_lifecycle_tests {
                 max_entries: 8,
                 max_bytes: 32,
             },
+            &|| false,
         );
         assert!(matches!(
             outcome,
@@ -8550,6 +8565,25 @@ mod managed_tree_lifecycle_tests {
             b"two"
         );
         assert!(!tree_path.join("target").join("stage").exists());
+
+        let steps = std::cell::Cell::new(0);
+        let cancelled = target.copy_tree_no_replace(
+            &source,
+            &[PortableFileName::new_exact("cancelled").expect("final name")],
+            &[PortableFileName::new_exact("stage").expect("stage name")],
+            ManagedTreeCopyLimits {
+                max_depth: MAX_MANAGED_TREE_OPERATION_DEPTH,
+                max_entries: 8,
+                max_bytes: 32,
+            },
+            &|| steps.replace(steps.get() + 1) == 2,
+        );
+        assert!(matches!(
+            cancelled,
+            ManagedTreeCopyOutcome::RefusedBeforeMove(_)
+        ));
+        let left = std::fs::read_dir(tree_path.join("target")).expect("target entries");
+        assert_eq!(left.count(), 1, "only the finished backup stays");
 
         drop((target, source, directory, operation));
     }
@@ -8576,8 +8610,9 @@ mod managed_tree_lifecycle_tests {
             max_depth: MAX_MANAGED_TREE_OPERATION_DEPTH,
         };
 
-        let failure = copy_tree_contents(&source.directory, &target.directory, &mut budget)
-            .expect_err("over-depth source must be refused");
+        let failure =
+            copy_tree_contents(&source.directory, &target.directory, &mut budget, &|| false)
+                .expect_err("over-depth source must be refused");
         assert!(matches!(failure, ManagedTreeCopyFailure::DepthLimit));
         let mut copied = tree_path.join("target");
         for _ in 0..MAX_MANAGED_TREE_OPERATION_DEPTH {
@@ -8651,6 +8686,7 @@ mod managed_tree_lifecycle_tests {
                 max_entries: MAX_MANAGED_TREE_OPERATION_DEPTH + 1,
                 max_bytes: 0,
             },
+            &|| false,
         );
         assert!(matches!(
             outcome,

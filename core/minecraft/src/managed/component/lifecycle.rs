@@ -9,12 +9,12 @@ use crate::managed::component::effects::{
     ComponentCanonicalObservation, ComponentCanonicalParents, ComponentEffectsError,
     ComponentExecutionResult, ComponentIntentCandidate, ComponentIntentPublicationRecovery,
     ComponentIntentPublishFailure, ComponentLane, ComponentPreparedCanonicalAuthority,
-    ComponentPriorRecoveryRetryResult, ComponentRecoveryRequired, ComponentRecoveryRetryResult,
-    ComponentSettledOutcome, ComponentSettlementResult, ComponentStartupRecoveryResult,
-    component_slot_name, execute_component_intent, recover_component_intent_publication,
-    recover_component_transaction, retry_component_recovery, retry_component_settlement,
-    retry_prior_component_recovery, settle_component_transaction,
+    ComponentRecoveryRequired, ComponentRecoveryRetryResult, ComponentSettledOutcome,
+    ComponentSettlementResult, component_slot_name, execute_component_intent,
+    recover_component_intent_publication, retry_component_recovery, retry_component_settlement,
+    settle_component_transaction,
 };
+use crate::managed::component::publication::component_lane_name;
 use crate::managed::component::spool::{ComponentTableSpool, ComponentTableSpoolError};
 use crate::managed::component::table::{
     COMPONENT_TABLE_ROWS_PER_SHARD, ComponentIntentManifest, ComponentTableBuilder,
@@ -113,14 +113,9 @@ pub(crate) enum ComponentLifecycleError {
     Prepare(#[from] PrepareComponentIntentError),
     #[error("managed component intent failed before canonical effects")]
     BeforeEffects(#[source] ComponentEffectsError),
-    /// The log stays in the lane; the next publication settles it first.
+    /// The lane stays; the next publication clears it first.
     #[error("managed component publication remains unsettled")]
     Unsettled,
-}
-
-enum ComponentDriven {
-    NoTransaction(ManagedRootPublicationLease),
-    Settled(ComponentSettledOutcome),
 }
 
 impl ComponentPublicationSourceIdentity {
@@ -317,7 +312,7 @@ impl AssetStage {
     ) -> Result<ManagedComponentLifecycleOutcome, ComponentLifecycleError> {
         *self.open_objects() = OpenObjects::default();
         let component = ManagedComponentKind::Assets;
-        let lease = settle_prior_component_transaction(lease, component).await?;
+        let lease = clear_component_lane(lease, component).await?;
         let rows = projection_rows(component, &projection)?;
         let lease = run_publication_blocking(move || {
             lease.revalidate()?;
@@ -388,6 +383,13 @@ enum ComponentProgress {
 }
 
 impl ComponentRetryBackoff {
+    fn new() -> Self {
+        Self {
+            delay: COMPONENT_RETRY_INITIAL_DELAY,
+            remaining: COMPONENT_ATTEMPTS - 1,
+        }
+    }
+
     /// Waits before the next attempt, or gives up when the attempts are spent.
     async fn wait(&mut self) -> Result<(), ComponentLifecycleError> {
         self.remaining = self
@@ -428,7 +430,7 @@ pub(crate) async fn publish_managed_component_effect<S>(
 where
     S: RetainedComponentPublicationSource + 'static,
 {
-    let lease = settle_prior_component_transaction(lease, component).await?;
+    let lease = clear_component_lane(lease, component).await?;
     let (lease, planned, sources, source_counts) =
         plan_component_publication(lease, projection, component, sources).await?;
     if planned.all_exact {
@@ -452,65 +454,58 @@ where
         source_counts,
     )
     .await?;
-    let driven = drive_component(ComponentProgress::Intent(Box::new(candidate)), false).await?;
-    Ok(lifecycle_outcome(driven))
-}
-
-fn lifecycle_outcome(driven: ComponentDriven) -> ManagedComponentLifecycleOutcome {
-    match driven {
-        ComponentDriven::NoTransaction(lease)
-        | ComponentDriven::Settled(ComponentSettledOutcome::Committed(lease)) => {
+    Ok(match drive_component(candidate).await? {
+        ComponentSettledOutcome::Committed(lease) => {
             ManagedComponentLifecycleOutcome::Committed(ManagedComponentCommittedReceipt { lease })
         }
-        ComponentDriven::Settled(ComponentSettledOutcome::RolledBack { .. }) => {
-            ManagedComponentLifecycleOutcome::RolledBack
-        }
-    }
+        ComponentSettledOutcome::RolledBack { .. } => ManagedComponentLifecycleOutcome::RolledBack,
+    })
 }
 
-/// Settles any transaction a previous owner left in `component`'s lane.
-pub(crate) async fn settle_prior_component_transaction(
-    lease: ManagedRootPublicationLease,
+/// Throws away what an earlier publication left behind. All of it can be downloaded again, and
+/// the next plan looks for itself at what reached its place.
+async fn clear_component_lane(
+    mut lease: ManagedRootPublicationLease,
     component: ManagedComponentKind,
-) -> Result<ManagedRootPublicationLease, ComponentLifecycleError> {
-    let driven = match recover_component_transaction(lease, component).await {
-        ComponentStartupRecoveryResult::NoTransaction(lease) => return Ok(lease),
-        ComponentStartupRecoveryResult::Settled(outcome) => ComponentDriven::Settled(outcome),
-        ComponentStartupRecoveryResult::Transaction(execution) => {
-            drive_component(ComponentProgress::Execution(execution), true).await?
+) -> Result<ManagedRootPublicationLease, PrepareComponentIntentError> {
+    let mut backoff = ComponentRetryBackoff::new();
+    loop {
+        let (returned, cleared) = run_publication_blocking(move || {
+            let publication = lease.publication_directory();
+            let name = component_lane_name(component);
+            let cleared = publication
+                .open_child_if_exists(name)
+                .and_then(|lane| match lane {
+                    Some(lane) => publication.remove_child_tree(name, lane),
+                    None => Ok(()),
+                });
+            (lease, cleared)
+        })
+        .await?;
+        let Err(error) = cleared else {
+            return Ok(returned);
+        };
+        if backoff.wait().await.is_err() {
+            return Err(error.into());
         }
-    };
-    Ok(driven_lease(driven))
-}
-
-fn driven_lease(driven: ComponentDriven) -> ManagedRootPublicationLease {
-    match driven {
-        ComponentDriven::NoTransaction(lease)
-        | ComponentDriven::Settled(
-            ComponentSettledOutcome::Committed(lease)
-            | ComponentSettledOutcome::RolledBack { lease, .. },
-        ) => lease,
+        lease = returned;
     }
 }
 
-/// Drives a transaction to its settlement. `prior` recovers a previous owner's transaction,
-/// which may prove that none remains.
+/// Drives a transaction to its settlement.
 async fn drive_component(
-    mut progress: ComponentProgress,
-    prior: bool,
-) -> Result<ComponentDriven, ComponentLifecycleError> {
-    let mut backoff = ComponentRetryBackoff {
-        delay: COMPONENT_RETRY_INITIAL_DELAY,
-        remaining: COMPONENT_ATTEMPTS - 1,
-    };
+    candidate: ComponentIntentCandidate,
+) -> Result<ComponentSettledOutcome, ComponentLifecycleError> {
+    let mut progress = ComponentProgress::Intent(Box::new(candidate));
+    let mut backoff = ComponentRetryBackoff::new();
     loop {
         progress = match progress {
             ComponentProgress::Intent(candidate) => match candidate.publish_intent() {
                 Ok(published) => {
                     ComponentProgress::Execution(execute_component_intent(published).await)
                 }
-                Err(ComponentIntentPublishFailure::BeforePromotion { candidate, cause }) => {
-                    return before_effects(*candidate, cause, prior);
+                Err(ComponentIntentPublishFailure::BeforePromotion { cause }) => {
+                    return Err(ComponentLifecycleError::BeforeEffects(cause));
                 }
                 Err(failure @ ComponentIntentPublishFailure::PromotionAttempted { .. }) => {
                     ComponentProgress::IntentRecovery(failure)
@@ -525,8 +520,8 @@ async fn drive_component(
                     Ok(ComponentIntentPublicationRecovery::Transaction(execution)) => {
                         ComponentProgress::Execution(execution)
                     }
-                    Err(ComponentIntentPublishFailure::BeforePromotion { candidate, cause }) => {
-                        return before_effects(*candidate, cause, prior);
+                    Err(ComponentIntentPublishFailure::BeforePromotion { cause }) => {
+                        return Err(ComponentLifecycleError::BeforeEffects(cause));
                     }
                     Err(next @ ComponentIntentPublishFailure::PromotionAttempted { .. }) => {
                         backoff.wait().await?;
@@ -543,40 +538,17 @@ async fn drive_component(
             }
             ComponentProgress::Recovery(recovery) => {
                 backoff.wait().await?;
-                if prior {
-                    match retry_prior_component_recovery(recovery).await {
-                        ComponentPriorRecoveryRetryResult::NoTransaction(lease) => {
-                            return Ok(ComponentDriven::NoTransaction(lease));
-                        }
-                        ComponentPriorRecoveryRetryResult::Settled(outcome) => {
-                            return Ok(ComponentDriven::Settled(outcome));
-                        }
-                        ComponentPriorRecoveryRetryResult::RetryIntent(candidate) => {
-                            ComponentProgress::Intent(candidate)
-                        }
-                        ComponentPriorRecoveryRetryResult::Transaction(execution) => {
-                            ComponentProgress::Execution(execution)
-                        }
+                match retry_component_recovery(recovery).await {
+                    ComponentRecoveryRetryResult::RetryIntent(candidate) => {
+                        ComponentProgress::Intent(candidate)
                     }
-                } else {
-                    match retry_component_recovery(recovery).await {
-                        ComponentRecoveryRetryResult::Settled(outcome) => {
-                            return Ok(ComponentDriven::Settled(outcome));
-                        }
-                        ComponentRecoveryRetryResult::RetryIntent(candidate) => {
-                            ComponentProgress::Intent(candidate)
-                        }
-                        ComponentRecoveryRetryResult::Transaction(execution) => {
-                            ComponentProgress::Execution(execution)
-                        }
-                        ComponentRecoveryRetryResult::Retry(recovery) => {
-                            ComponentProgress::Recovery(recovery)
-                        }
+                    ComponentRecoveryRetryResult::Transaction(execution) => {
+                        ComponentProgress::Execution(execution)
                     }
                 }
             }
             ComponentProgress::Settlement(ComponentSettlementResult::Settled(outcome)) => {
-                return Ok(ComponentDriven::Settled(outcome));
+                return Ok(outcome);
             }
             ComponentProgress::Settlement(ComponentSettlementResult::Retry(retry)) => {
                 backoff.wait().await?;
@@ -584,20 +556,6 @@ async fn drive_component(
             }
         };
     }
-}
-
-/// An intent that never reached its marker left no canonical effect, so a prior owner's
-/// transaction ends there with its lease.
-fn before_effects(
-    candidate: ComponentIntentCandidate,
-    cause: ComponentEffectsError,
-    prior: bool,
-) -> Result<ComponentDriven, ComponentLifecycleError> {
-    if prior {
-        return Ok(ComponentDriven::NoTransaction(candidate.into_lease()));
-    }
-    drop(candidate);
-    Err(ComponentLifecycleError::BeforeEffects(cause))
 }
 
 async fn plan_component_publication<S>(
@@ -1660,119 +1618,62 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_exit_while_files_are_copied_does_not_block_the_next_install() {
-        let temporary = tempfile::tempdir_in(crate::test_temp_root()).expect("test root");
-        let source = test_source(
-            "org/example/library.jar",
-            ManagedComponentArtifactKind::Library,
-            b"library".to_vec(),
-        );
-        let authority = test_authority(
-            ManagedComponentKind::Libraries,
-            std::slice::from_ref(&source),
-        );
-        let interrupted = prepare_component_intent(
-            test_lease(&temporary).await,
-            &authority,
-            ManagedComponentKind::Libraries,
-            vec![source.clone()],
-        )
-        .await
-        .expect("copy the files");
-        drop(interrupted);
-        let lane = temporary.path().join(".axial-publication/libraries");
-        let copied = lane.join("staging/000000/000");
-        assert!(copied.is_file());
-        fs::write(copied, b"lib").unwrap();
-        let unfinished = format!(".axial-stage-{}", "0".repeat(32));
-        for directory in ["staging/000000", "table", "."] {
-            fs::write(lane.join(directory).join(&unfinished), b"lib").unwrap();
-        }
-
-        let outcome = tokio::time::timeout(
-            Duration::from_secs(10),
-            publish_managed_component(
+    async fn an_exit_at_any_moment_does_not_block_the_next_install() {
+        for moment in [
+            Fault::AncestorUnsettled,
+            Fault::RowUnsettled,
+            Fault::OutcomeUnsettled,
+        ] {
+            let temporary = tempfile::tempdir_in(crate::test_temp_root()).expect("test root");
+            let component = ManagedComponentKind::Libraries;
+            let files = [("org/first/a.jar", b"first"), ("org/other/b.jar", b"other")];
+            let sources = files.map(|(path, bytes)| {
+                test_source(path, ManagedComponentArtifactKind::Library, bytes.to_vec())
+            });
+            let authority = test_authority(component, &sources);
+            let published = prepare_component_intent(
                 test_lease(&temporary).await,
                 &authority,
-                ManagedComponentKind::Libraries,
-                vec![source],
-            ),
-        )
-        .await
-        .expect("the install does not wait for the leftovers")
-        .expect("install after the restart");
-
-        assert!(matches!(
-            outcome,
-            ManagedComponentLifecycleOutcome::Committed(_)
-        ));
-        assert_eq!(
-            fs::read(temporary.path().join("libraries/org/example/library.jar")).unwrap(),
-            b"library"
-        );
-        assert_component_lane_settled(&temporary, ManagedComponentKind::Libraries);
-    }
-
-    #[tokio::test]
-    async fn exact_projection_settles_prior_transaction_before_no_effect_return() {
-        let temporary = tempfile::tempdir_in(crate::test_temp_root()).expect("test root");
-        let source = test_source(
-            "org/example/exact.jar",
-            ManagedComponentArtifactKind::Library,
-            b"expected".to_vec(),
-        );
-        let authority = test_authority(
-            ManagedComponentKind::Libraries,
-            std::slice::from_ref(&source),
-        );
-        let prior_candidate = prepare_component_intent(
-            test_lease(&temporary).await,
-            &authority,
-            ManagedComponentKind::Libraries,
-            vec![source.clone()],
-        )
-        .await
-        .expect("prepare prior transaction");
-        let prior_published = prior_candidate
+                component,
+                sources.to_vec(),
+            )
+            .await
+            .expect("copy the files")
             .publish_intent()
-            .unwrap_or_else(|_| panic!("publish prior transaction"));
-        let ComponentExecutionResult::Committed(prior_receipt) =
-            execute_component_intent(prior_published).await
-        else {
-            panic!("prior transaction must commit")
-        };
-        let (lease, component) = prior_receipt.into_restart_seed();
-        assert_eq!(component, ManagedComponentKind::Libraries);
-        let lane = temporary.path().join(".axial-publication/libraries");
-        assert!(lane.join("outcome.bin").exists());
-        let reached_no_effect = Arc::new(AtomicUsize::new(0));
-        let hook_counter = Arc::clone(&reached_no_effect);
-        let hook_lane = lane.clone();
-        fault::arm(
-            temporary.path(),
-            Fault::ExactBeforeFinalValidation,
-            Some(Box::new(move || {
-                assert!(!hook_lane.join("outcome.bin").exists());
-                assert!(!hook_lane.join("settlement.bin").exists());
-                hook_counter.fetch_add(1, Ordering::SeqCst);
-            })),
-        );
+            .unwrap_or_else(|_| panic!("mark the publication"));
+            fault::arm(temporary.path(), moment, None);
+            let ended = execute_component_intent(published).await;
+            assert!(matches!(
+                ended,
+                ComponentExecutionResult::RecoveryRequired(_)
+            ));
+            drop(ended);
+            let lane = temporary.path().join(".axial-publication/libraries");
+            assert!(lane.join("intent.bin").is_file());
 
-        let outcome = publish_managed_component::<TestSource>(
-            lease,
-            &authority,
-            ManagedComponentKind::Libraries,
-            Vec::new(),
-        )
-        .await
-        .expect("settle prior transaction before exact no-effect return");
+            let outcome = tokio::time::timeout(
+                Duration::from_secs(10),
+                publish_managed_component(
+                    test_lease(&temporary).await,
+                    &authority,
+                    component,
+                    sources.to_vec(),
+                ),
+            )
+            .await
+            .expect("the install does not wait for the leftovers")
+            .expect("install after the restart");
 
-        assert!(matches!(
-            outcome,
-            ManagedComponentLifecycleOutcome::Committed(_)
-        ));
-        assert_eq!(reached_no_effect.load(Ordering::SeqCst), 1);
-        assert_component_lane_settled(&temporary, ManagedComponentKind::Libraries);
+            assert!(matches!(
+                outcome,
+                ManagedComponentLifecycleOutcome::Committed(_)
+            ));
+            for (path, bytes) in files {
+                let library = temporary.path().join("libraries").join(path);
+                assert_eq!(fs::read(library).unwrap(), bytes);
+            }
+            assert!(!lane.join("intent.bin").exists());
+        }
     }
 
     #[tokio::test]
@@ -1936,71 +1837,6 @@ mod tests {
                 .join(".axial-publication/libraries/intent.bin")
                 .exists()
         );
-    }
-
-    #[tokio::test]
-    async fn lifecycle_settles_different_prior_commit_before_current_replacement() {
-        for component in [
-            ManagedComponentKind::Libraries,
-            ManagedComponentKind::Assets,
-        ] {
-            let temporary = tempfile::tempdir_in(crate::test_temp_root()).expect("test root");
-            let (kind, _) = component_test_kinds(component);
-            let path = match component {
-                ManagedComponentKind::Libraries => "org/example/replaced.jar",
-                ManagedComponentKind::Assets => "indexes/replaced.json",
-                ManagedComponentKind::VersionBundle => {
-                    unreachable!("component tests cover libraries and assets")
-                }
-            };
-            let prior = test_source(path, kind, b"prior-component".to_vec());
-            let prior_authority = test_authority(component, std::slice::from_ref(&prior));
-            let prior_candidate = prepare_component_intent(
-                test_lease(&temporary).await,
-                &prior_authority,
-                component,
-                vec![prior],
-            )
-            .await
-            .expect("prepare prior transaction");
-            let prior_published = prior_candidate
-                .publish_intent()
-                .unwrap_or_else(|_| panic!("publish prior transaction"));
-            let ComponentExecutionResult::Committed(prior_receipt) =
-                execute_component_intent(prior_published).await
-            else {
-                panic!("prior transaction must reach committed outcome")
-            };
-            let (lease, observed_component) = prior_receipt.into_restart_seed();
-            assert_eq!(observed_component, component);
-
-            let current = test_source(path, kind, b"current-component".to_vec());
-            let current_authority = test_authority(component, std::slice::from_ref(&current));
-            let projection = current_authority
-                .component_projection(component_projection_contract(component))
-                .expect("current component projection");
-            let outcome =
-                publish_managed_component_effect(lease, projection, component, vec![current])
-                    .await
-                    .expect("settle prior and publish current transaction");
-            let ManagedComponentLifecycleOutcome::Committed(receipt) = outcome else {
-                panic!("current replacement must commit");
-            };
-            let lease = receipt.into_lease();
-
-            lease.revalidate().expect("returned current lease");
-            assert_eq!(
-                fs::read(
-                    temporary
-                        .path()
-                        .join(component_root_name(component))
-                        .join(path),
-                )
-                .unwrap(),
-                b"current-component"
-            );
-            assert_component_lane_settled(&temporary, component);
-        }
     }
 
     #[tokio::test]
