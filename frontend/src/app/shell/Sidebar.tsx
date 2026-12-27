@@ -131,7 +131,7 @@ function RailTray(): JSX.Element {
             const sessionLabel = launchSessionActivityLabel(session);
             const install = instanceInstallStatus(inst);
             const installing = install.installing;
-            const installLabel = install.state === 'queued' ? install.queuedItem?.title || install.label : 'Installing';
+            const installLabel = install.state === 'queued' ? 'Queued' : 'Installing';
             const label = installing
               ? `${inst.name}: ${installLabel}`
               : session

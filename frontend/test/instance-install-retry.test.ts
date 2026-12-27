@@ -360,7 +360,7 @@ test('the real instance header follows installation and backend readiness instea
   h.downloads.activeDownload.value = null;
   h.downloads.downloadQueue.value.items = [{ ...queued(installTarget), title: 'Queued install' }];
   assert.equal(status(), undefined);
-  assert.equal(h.primaryLabel(), 'Queued install');
+  assert.equal(h.primaryLabel(), 'Queued');
   h.downloads.downloadQueue.value.items = [];
   h.downloads.downloadFailures.value = [failed(installTarget)];
   assert.equal(status(), undefined);

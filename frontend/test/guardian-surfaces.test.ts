@@ -28,7 +28,7 @@ function launchViewModel(stateId: string, label: string, overrides: Partial<Sess
 }
 
 test('launch action presentation follows backend launch, install, queued, and progress states', () => {
-  const base = { installQueued: false, installQueuedView: undefined, installProgress: null, preparing: null };
+  const base = { installQueued: false, installProgress: null, preparing: null };
   assert.deepEqual(
     launchActionPresentation({
       ...base,
@@ -72,9 +72,8 @@ test('launch action presentation follows backend launch, install, queued, and pr
       primary_action: 'install',
     },
     installQueued: true,
-    installQueuedView: { title: 'Retry queued', summary: 'Backend queue summary.' },
   });
-  assert.equal(queued.label, 'Retry queued');
+  assert.equal(queued.label, 'Queued');
   assert.equal(queued.icon, 'clock');
   assert.equal(queued.disabled, true);
 

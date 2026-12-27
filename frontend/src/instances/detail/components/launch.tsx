@@ -27,7 +27,6 @@ export function LaunchSplitButton({
   quiet,
   launchAction,
   installQueued,
-  installQueuedView,
   installProgress,
   onLaunch,
   onInstall,
@@ -38,7 +37,6 @@ export function LaunchSplitButton({
   quiet: boolean;
   launchAction: LaunchAction;
   installQueued: boolean;
-  installQueuedView?: InstallQueuedItemViewModel;
   installProgress: { pct: number; label: string } | null;
   onLaunch: () => void;
   onInstall: () => void;
@@ -49,7 +47,6 @@ export function LaunchSplitButton({
   const { progress, usesInstallAction, label, icon, pct, disabled } = launchActionPresentation({
     launchAction,
     installQueued,
-    installQueuedView,
     installProgress,
     preparing,
   });

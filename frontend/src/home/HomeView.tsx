@@ -110,7 +110,7 @@ function Lead({ inst }: { inst: EnrichedInstance }): JSX.Element {
           <SessionChip session={session} />
         ) : install.installing ? (
           <Chip tone="accent" icon={install.state === 'queued' ? 'clock' : 'download'}>
-            {install.state === 'queued' ? install.queuedItem?.title || install.label : 'Installing'}
+            {install.state === 'queued' ? 'Queued' : 'Installing'}
           </Chip>
         ) : (
           <Chip icon="clock">{inst.last_played_at ? fmtRelative(inst.last_played_at) : 'Not played yet'}</Chip>

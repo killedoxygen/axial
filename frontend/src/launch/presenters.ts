@@ -26,7 +26,6 @@ export function launchSessionActivityLabel(session: LaunchSessionPresentationInp
 interface LaunchActionPresentationInput {
   launchAction: LaunchAction;
   installQueued: boolean;
-  installQueuedView?: { title: string; summary: string };
   installProgress: { pct: number; label: string } | null;
   preparing: Extract<LaunchState, { status: 'preparing' }> | null;
 }
@@ -43,7 +42,6 @@ interface LaunchActionPresentation {
 export function launchActionPresentation({
   launchAction,
   installQueued,
-  installQueuedView,
   installProgress,
   preparing,
 }: LaunchActionPresentationInput): LaunchActionPresentation {
@@ -54,7 +52,7 @@ export function launchActionPresentation({
         { ...installProgress, determinate: installProgress.pct > 0 }
       : null;
   const usesInstallAction = launchAction.primary_action === 'install';
-  const label = progress?.label || (installQueued ? installQueuedView?.title || 'Queued' : launchAction.label);
+  const label = progress?.label || (installQueued ? 'Queued' : launchAction.label);
   const waits = launchAction.primary_action === 'wait';
   const icon: IconName = progress || installQueued || waits ? 'clock' : usesInstallAction ? 'download' : 'play';
   const pct = progress?.determinate ? progress.pct : 0;

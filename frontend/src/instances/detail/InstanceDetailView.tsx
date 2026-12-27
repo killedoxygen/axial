@@ -181,7 +181,6 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
   const launchPresentation = launchActionPresentation({
     launchAction,
     installQueued,
-    installQueuedView,
     installProgress,
     preparing,
   });
@@ -255,7 +254,6 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
                   quiet={fault?.state.kind === 'dangerous'}
                   launchAction={launchAction}
                   installQueued={installQueued}
-                  installQueuedView={installQueuedView}
                   installProgress={installProgress}
                   onLaunch={() => void launchGame(inst.id)}
                   onInstall={() => installInstance(inst)}
