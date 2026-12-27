@@ -81,8 +81,8 @@ pub fn build_main_window(
 pub fn answer_later_starts(app: AppHandle, profile: PathBuf, lifecycle: DesktopLifecycle) {
     tokio::spawn(async move {
         let show = || show(&app, &lifecycle);
-        // Windows opens it behind the others after an update.
-        if cfg!(windows) {
+        // Windows and macOS open it behind the others after an update.
+        if cfg!(any(windows, target_os = "macos")) {
             show().await;
         }
         if let Err(error) = axial_api::second_start::listen(&profile, show).await {
