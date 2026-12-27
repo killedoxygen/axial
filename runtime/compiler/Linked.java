@@ -303,7 +303,7 @@ final class Linked {
             for (var entry : classes.entrySet()) Delivery.write(zip, entry.getKey() + ".class", entry.getValue(), true);
         }
         try (var out = new PrintWriter(Files.newBufferedWriter(folder.resolve("classes.lst"), CREATE_NEW));
-             var second = sources ? null : new PrintWriter(Files.newBufferedWriter(folder.resolve("second.lst"), CREATE_NEW));
+             var second = sources || classes.isEmpty() ? null : new PrintWriter(Files.newBufferedWriter(folder.resolve("second.lst"), CREATE_NEW));
              var platform = FileSystems.newFileSystem(URI.create("jrt:/"), Map.of("java.home", System.getProperty("axial.home")))) {
             var names = new Names(classes, platform, out, second);
             var directives = names.defaults(Path.of(System.getProperty("axial.home"), "lib", "classlist"));
