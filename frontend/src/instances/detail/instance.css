@@ -31,7 +31,8 @@
 /* Pulled left by the first letter's side bearing, so its stem shares the chips' edge. */
 .cp-instance-name {
   max-width: 100%;
-  margin: 0 0 0 -2px;
+  margin: 0 0 -0.12em -2px;
+  padding-bottom: 0.12em;
   overflow: hidden;
   color: var(--text);
   font-size: 40px;

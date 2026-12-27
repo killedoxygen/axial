@@ -44,7 +44,9 @@
 /* Pulled left by the first letter's side bearing, so its stem shares the chips' and the buttons' edge. */
 .cp-home-name {
   max-width: 100%;
-  margin: 0 0 0 -3px;
+  margin: 0 0 -0.12em -3px;
+  /* Room for the tails of letters, which the cut for long names would take off. */
+  padding-bottom: 0.12em;
   overflow: hidden;
   color: var(--text);
   font-size: clamp(48px, min(4.375vw, var(--home-art) * 0.13), 84px);
