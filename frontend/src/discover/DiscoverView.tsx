@@ -17,7 +17,7 @@ import { staging } from './fit';
 import { InstallConflictSheet, useInstallFlow } from './install-flow';
 import { InstallTarget } from './InstallTarget';
 import { ResultGhost, ResultRow } from './ResultRow';
-import { InstanceTargetPicker, KIND_TABS, tagLabel, usesLoaderFilter } from './shared';
+import { InstanceTargetPicker, KIND_NOUN, KIND_TABS, tagLabel, usesLoaderFilter } from './shared';
 import {
   category,
   clearFilters,
@@ -220,7 +220,7 @@ export function DiscoverView(): JSX.Element {
               !error &&
               found > 0 && (
                 <span class="cp-discover-count" aria-live="polite">
-                  {found.toLocaleString()} {kindLabel}
+                  {found.toLocaleString()} {found === 1 ? KIND_NOUN[currentKind] : kindLabel}
                 </span>
               )
             )}
@@ -302,17 +302,17 @@ export function DiscoverView(): JSX.Element {
                 {tagLabel(slug)}
               </button>
             ))}
-          <button
-            type="button"
-            class="cp-discover-more"
-            aria-expanded={filtersOpen}
-            aria-pressed={filtersOpen}
-            onClick={() => setFiltersOpen((value) => !value)}
-          >
-            <Icon name="sliders" size={13} stroke={2} />
-            Filters
-          </button>
         </div>
+        <button
+          type="button"
+          class="cp-discover-more"
+          aria-expanded={filtersOpen}
+          aria-pressed={filtersOpen}
+          onClick={() => setFiltersOpen((value) => !value)}
+        >
+          <Icon name="sliders" size={13} stroke={2} />
+          Filters
+        </button>
         <span class="cp-head-fill" />
         <SelectField
           look="ghost"

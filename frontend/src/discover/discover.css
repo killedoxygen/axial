@@ -104,10 +104,13 @@
 
 .cp-discover-refine {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   min-height: var(--h-sm);
+}
+.cp-discover-refine > :not(.cp-discover-cats, .cp-head-fill) {
+  flex: none;
+  white-space: nowrap;
 }
 /* The sort's caret sits on the content's right edge. */
 .cp-discover-refine > .cp-select-trigger--ghost {
@@ -147,14 +150,20 @@
   color: var(--accent);
   opacity: 1;
 }
+/* One line of them, as many as fit: the next line lies below the edge. */
 .cp-discover-cats {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
   gap: 4px;
-  margin-left: 6px;
+  box-sizing: border-box;
+  height: calc(var(--h-sm) + 6px);
+  min-width: 0;
+  margin: -3px -3px -3px 3px;
+  padding: 3px;
+  overflow: hidden;
 }
-.cp-discover-cats button {
+.cp-discover-cats button,
+.cp-discover-more {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -172,21 +181,27 @@
     background var(--t-quick) var(--ease-out),
     color var(--t-quick) var(--ease-out);
 }
-.cp-discover-cats button:hover {
+.cp-discover-cats button:hover,
+.cp-discover-more:hover {
   background: var(--fill);
   color: var(--text);
 }
-.cp-discover-cats button[aria-pressed='true'] {
+.cp-discover-cats button[aria-pressed='true'],
+.cp-discover-more[aria-pressed='true'] {
   background: var(--fill-2);
   color: var(--text);
 }
-.cp-discover-cats .cp-discover-more {
-  margin-left: 4px;
-  padding: 0 12px 0 10px;
+.cp-discover-refine > .cp-discover-more:not(:hover, [aria-pressed='true']) {
   background: var(--fill);
 }
-.cp-discover-cats .cp-discover-more:hover {
+.cp-discover-more:hover {
   background: var(--fill-2);
+}
+/* Where not all of them fit, the one that narrows the list comes first. */
+@media (max-width: 1100px) {
+  .cp-discover-cats button[aria-pressed='true'] {
+    order: -1;
+  }
 }
 .cp-discover-more svg {
   color: var(--text-mute);
