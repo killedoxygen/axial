@@ -1,113 +1,8 @@
 //! Session-local bounded output ingestion. Raw bytes never enter history or public events.
 
-fn log_text_looks_sensitive(value: &str) -> bool {
-    let lower = value.to_ascii_lowercase();
-    if lower.contains("appdata")
-        || lower.contains("/private/")
-        || lower.contains("://")
-        || lower.contains("setting user:")
-        || lower.contains("connecting to ")
-        || lower.contains("uuid of player")
-        || lower.contains("/home/")
-        || lower.contains("/users/")
-        || lower.contains("/var/")
-        || lower.contains("/tmp/")
-        || lower.contains("/opt/")
-        || lower.contains("/usr/")
-        || lower.contains("/etc/")
-        || lower.contains("/library/")
-        || lower.contains("/applications/")
-        || lower.contains("/mnt/")
-        || lower.contains("/volumes/")
-        || lower.contains("~/")
-        || lower.contains("\\users\\")
-        || lower.contains("\\appdata\\")
-        || contains_windows_drive_path(value)
-    {
-        return true;
-    }
-    if lower.contains(".minecraft")
-        || lower.contains(".jar")
-        || lower.contains(".exe")
-        || lower.contains(".dll")
-        || lower.contains(".dylib")
-        || lower.contains(".so")
-    {
-        return true;
-    }
-    if lower.contains("-xmx")
-        || lower.contains("-xms")
-        || lower.contains("-xx:")
-        || lower.starts_with("-d")
-        || lower.contains(" -d")
-        || lower.contains("--access")
-        || lower.contains("--username")
-        || lower.contains("--uuid")
-        || lower.contains("--xuid")
-        || lower.contains("--user_properties")
-        || lower.contains("--")
-        || lower.contains("-x")
-        || lower.contains("--classpath")
-        || lower.contains(" -cp ")
-        || lower.contains(" -classpath ")
-    {
-        return true;
-    }
-    if lower.contains("token")
-        || lower.contains("secret")
-        || lower.contains("password")
-        || lower.contains("provider_payload")
-        || lower.contains("account_id")
-        || lower.contains("username=")
-        || lower.contains("xuid=")
-        || lower.contains("authorization")
-        || lower.contains("credential")
-        || lower.contains("bearer ")
-    {
-        return true;
-    }
-    if value.contains('@') && value.contains('.') {
-        return true;
-    }
+use std::{borrow::Cow, collections::VecDeque, sync::LazyLock};
 
-    looks_like_jwt(value) || has_long_secret_like_run(value)
-}
-
-fn contains_windows_drive_path(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    bytes.windows(3).any(|window| {
-        window[0].is_ascii_alphabetic() && window[1] == b':' && matches!(window[2], b'\\' | b'/')
-    })
-}
-
-fn looks_like_jwt(value: &str) -> bool {
-    value.split_whitespace().any(|token| {
-        let token = token.trim_matches(|value: char| {
-            !(value.is_ascii_alphanumeric() || matches!(value, '-' | '_' | '.'))
-        });
-        let parts = token.split('.').collect::<Vec<_>>();
-        parts.len() >= 3
-            && parts.iter().take(3).all(|part| {
-                part.len() >= 12
-                    && part
-                        .chars()
-                        .all(|value| value.is_ascii_alphanumeric() || matches!(value, '-' | '_'))
-            })
-    })
-}
-
-fn has_long_secret_like_run(value: &str) -> bool {
-    value
-        .split(|value: char| !(value.is_ascii_alphanumeric() || matches!(value, '-' | '_')))
-        .any(|part| {
-            part.len() >= 48
-                && part.chars().any(|value| value.is_ascii_alphabetic())
-                && part.chars().any(|value| value.is_ascii_digit())
-        })
-}
-
-use std::collections::VecDeque;
-
+use regex::{Captures, Regex};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -120,6 +15,42 @@ pub const MAX_LOG_HISTORY_BYTES: usize = 512 * 1024;
 pub const MAX_OUTPUT_CHUNK_BYTES: usize = 8 * 1024;
 pub const REDACTED_LINE: &str = "[Private launch output redacted]";
 pub const OVERSIZED_LINE: &str = "[Oversized launch output omitted]";
+
+/// Stands for a part of a line that nobody else may read.
+const HIDDEN: &str = "***";
+/// Only a line that prints how the game was started has these.
+const COMMAND: [&str; 3] = ["--accessToken", " -cp ", " -classpath "];
+
+/// A sign-in that an address has before its host.
+static LOGIN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"://[^/\s@]+@").unwrap());
+
+/// What follows a word for a sign-in, a web token, or a long run of letters and digits.
+static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)(\bbearer\s+|\bsession id is\s+",
+        r"|(?:token|secret|password|passwd|authorization|credentials?|session_?id)[\x22']?\s*[:=]\s*)",
+        r"(?:(?:bearer|basic)\s+)?(?:\x22[^\x22]*\x22|'[^']*'|[^\s,;&)\]}]+)",
+        r"|\beyJ[\w-]+(?:\.[\w-]+)+|([\w-]{48,})",
+    ))
+    .unwrap()
+});
+
+/// The player's own folder in every way that a game prints it, or the one of somebody else.
+static HOME: LazyLock<Regex> = LazyLock::new(|| {
+    let home = dirs::home_dir().unwrap_or_default();
+    let home = home.to_string_lossy();
+    let parts = home.split(['/', '\\']).filter(|part| !part.is_empty());
+    let parts: Vec<_> = parts
+        .map(|part| regex::escape(part).replace(' ', "(?: |%20)"))
+        .collect();
+    let own = match parts.join(r"[\\/]+") {
+        own if own.is_empty() => String::new(),
+        own if cfg!(windows) => format!(r"[\\/]*{own}|"),
+        own => format!(r"[\\/]+{own}|"),
+    };
+    let other = r"(?:[\\/]*\b[a-z]:)?[\\/]+(?:users|home)[\\/]+[^\\/\s\x22':;,)\]]+";
+    Regex::new(&format!("(?i){own}{other}")).unwrap()
+});
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -156,33 +87,39 @@ impl Redactor {
         self.secrets.iter().any(|secret| value.contains(secret))
     }
 
-    /// Evaluate the complete admitted line before truncating anything.
+    /// Hides what is private in a complete line, before anything is cut off.
     pub fn redact_line(&self, value: &str) -> String {
         if value.len() > MAX_RAW_LINE_BYTES {
             return OVERSIZED_LINE.to_owned();
         }
-        if self.contains_secret(value)
-            || value
-                .chars()
-                .any(|c| c.is_control() && !matches!(c, '\r' | '\t'))
-            || log_text_looks_sensitive(value)
+        if value
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\r' | '\t'))
+            || COMMAND.iter().any(|part| value.contains(part))
         {
             return REDACTED_LINE.to_owned();
         }
-        value
+        let mut value = Cow::Borrowed(value);
+        for secret in &self.secrets {
+            if value.contains(secret) {
+                value = value.replace(secret, HIDDEN).into();
+            }
+        }
+        let value = LOGIN.replace_all(&value, "://***@");
+        let value = TOKEN.replace_all(&value, |found: &Captures| {
+            let before = found.get(1).map_or("", |word| word.as_str());
+            match found.get(2).map(|run| run.as_str()) {
+                Some(name) if !name.contains(|c: char| c.is_ascii_digit()) => name.to_owned(),
+                _ => format!("{before}{HIDDEN}"),
+            }
+        });
+        HOME.replace_all(&value, "~")
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ")
             .chars()
             .take(MAX_LOG_LINE_CHARS)
             .collect()
-    }
-
-    pub fn redact_bytes(&self, value: &[u8]) -> String {
-        match std::str::from_utf8(value) {
-            Ok(value) => self.redact_line(value),
-            Err(_) => REDACTED_LINE.to_owned(),
-        }
     }
 }
 
@@ -335,11 +272,12 @@ impl LogCollector {
             self.evidence
                 .observe_failure(super::outcome::FailureClass::GraphicsUnavailable);
         }
-        if let Ok(text) = line {
-            self.evidence.observe_line(text);
-        }
-        let text = self.redactor.redact_bytes(&bytes);
-        let truncated = line.is_ok_and(|raw| raw.chars().count() > MAX_LOG_LINE_CHARS);
+        let Ok(line) = line else {
+            return Some(self.publish(stream, REDACTED_LINE.to_owned(), false));
+        };
+        self.evidence.observe_line(line);
+        let text = self.redactor.redact_line(line);
+        let truncated = line.chars().count() > MAX_LOG_LINE_CHARS;
         Some(self.publish(stream, text, truncated))
     }
 
@@ -379,7 +317,7 @@ mod tests {
             assert!(collector.push(LogStream::Stdout, &raw[..split]).is_empty());
             let events = collector.push(LogStream::Stdout, &raw[split..]);
             assert_eq!(events.len(), 1);
-            assert_eq!(events[0].text, REDACTED_LINE);
+            assert_eq!(events[0].text, "Before *** after");
             assert!(
                 !serde_json::to_string(&collector.entries())
                     .unwrap()
@@ -391,9 +329,9 @@ mod tests {
     #[test]
     fn privacy_checks_precede_display_truncation() {
         let mut collector = LogCollector::new(Vec::new());
-        let line = format!("{} accessToken=credential\n", "visible ".repeat(200));
+        let line = format!("{} accessToken=credential\n", "visible ".repeat(123));
         let events = collector.push(LogStream::Stderr, line.as_bytes());
-        assert_eq!(events[0].text, REDACTED_LINE);
+        assert!(events[0].text.ends_with("accessToken=***"));
         assert!(events[0].truncated);
     }
 
@@ -442,7 +380,7 @@ mod tests {
             LogStream::Stderr,
             b"java.lang.NoClassDefFoundError in /home/alice/game\n",
         );
-        assert_eq!(events[0].text, REDACTED_LINE);
+        assert_eq!(events[0].text, "java.lang.NoClassDefFoundError in ~/game");
         assert_eq!(
             collector.evidence().failure_classes,
             vec![FailureClass::ClasspathModuleConflict]
@@ -453,6 +391,49 @@ mod tests {
         );
         assert!(collector.evidence().boot_observed);
         assert!(events[0].text.contains("LWJGL"));
+    }
+
+    #[test]
+    fn a_line_loses_only_what_is_private() {
+        let redactor = Redactor::new(Vec::new());
+        for kept in [
+            "\\-- mixinextras 0.5.5",
+            "at net.minecraft.class_310.method_1514(client-1.21.1.jar:0.20.1)",
+            "Loaded https://api.modrinth.com/v2/project/sodium and sounds.json",
+            "JVM flags: -Xmx4G -XX:+UseG1GC --add-opens java.base/java.lang=ALL-UNNAMED",
+            "InvalidTokenException in net.fabricmc.loader.impl.launch.knot.KnotClassDelegate",
+        ] {
+            assert_eq!(redactor.redact_line(kept), kept);
+        }
+        for (raw, shown) in [
+            ("Session ID is token:0123:abcd)", "Session ID is ***)"),
+            (
+                "{\"accessToken\": \"a b\", \"id\": 1}",
+                "{\"accessToken\": ***, \"id\": 1}",
+            ),
+            ("Authorization: Bearer abc.def x", "Authorization: *** x"),
+            ("sent eyJhbGciOiJI.eyJzdWIi.c2ln.", "sent ***."),
+            (
+                "https://me:word@host/a?token=1&b=2",
+                "https://***@host/a?token=***&b=2",
+            ),
+            (
+                "jar:file:/C:/Users/ann/mods/a.jar!/",
+                "jar:file:~/mods/a.jar!/",
+            ),
+            (r"C:\Users\ANN~1\AppData\Local", r"~\AppData\Local"),
+            ("in '/home/ann', done", "in '~', done"),
+            ("args [--username, Ann, --accessToken, x]", REDACTED_LINE),
+        ] {
+            assert_eq!(redactor.redact_line(raw), shown);
+            assert_eq!(redactor.redact_line(shown), shown);
+        }
+        let own = dirs::home_dir().unwrap().join("Saved Games");
+        assert!(
+            redactor
+                .redact_line(&own.to_string_lossy())
+                .starts_with('~')
+        );
     }
 
     #[test]
