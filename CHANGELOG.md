@@ -39,13 +39,20 @@ This candidate covers everything since rc.6. The rc.7 build was never published.
 
 ### Java and versions
 - Every version runs on Java made for your processor. Apple silicon no longer needs Rosetta or an Intel Java, and Axial no longer asks for either
-- Java 8 comes from Azul Zulu on every system. Vanilla, Fabric, Quilt and late Forge builds for 1.13 to 1.16.5 use Java 17 where all mods allow it
+- Java 8 comes from Azul Zulu on every system. Vanilla, Fabric, Quilt and late Forge builds for 1.13 to 1.17.1 use Java 17 where all mods allow it
 - 86 of 87 checked Forge and NeoForge installers now work, up from 36, including early Forge without an installer
 - A Java that you picked for another processor is refused, and mods that bring an Intel library of their own can't load it on Apple silicon
+- Axial offers only the JVM presets that a version can use. Others kept the game from starting, such as Smooth with 1.16.5. A saved one that doesn't fit says so, and the GraalVM preset is gone
+
+### Mac
+- Installing Minecraft no longer fails when Axial was opened from the Finder. It ran out of open files and blamed the connection, for example with 1.21.1 and 26.4.1
+- A started game no longer opens behind Axial, the window opens dark instead of white, and skin pictures show on macOS 15 too
+- The disk image shows where to drag Axial and what to do if it doesn't open
+- Axial needs macOS 13.3 or newer
 
 ### Onboarding
 - Setup ends with a first game: plain, shaders, mods, an older version or a modpack. Turn the dial inside a picture to choose the version and loader. Shader packs that come with a new instance are switched on
-- The welcome moves to its music, and sign-in, skins, accent color and privacy choices have a new flow
+- The welcome moves to its music, and sign-in, skins and accent color have a new flow
 
 ### Look
 - Each instance has its own landscape, one of 50, lit by your theme, on Home and on its page
@@ -54,17 +61,27 @@ This candidate covers everything since rc.6. The rc.7 build was never published.
 
 ### Accounts and updates
 - From this version on, Microsoft sign-in survives launcher updates on the Mac. A failed renewal no longer signs you out
+- Offline, Minecraft picks a skin by itself. Axial now says that yours shows in Axial only
+- A saved skin keeps its name when you wear or save it again, and deleting one no longer gives your other accounts a different one
+- Every account in the list has a menu button for renaming and removing it
 - Axial checks the signed package name, platform and version before it offers an update. On macOS and Linux the current installation stays in place until the new one is ready
+- After an update, Axial opens in front of the other windows on Windows and the Mac
 
 ### Fixes
 - Axial no longer ends a game because it is slow to start
+- Enter in the search of Discover acts only on the results of what you typed. Pressed before the search had answered, it could install another mod
+- The game log hides only the private part of a line. Before, it left out the whole line, about half of a log with mods. Newer games show readable lines instead of XML
 - Opening Axial a second time shows the open window instead of an error
 - The page of an instance shows at once, also with very large worlds. One odd file no longer hides all worlds and screenshots, and one damaged version no longer stops new instances of the others
 - Installations on Linux no longer stop by chance, and a failed one no longer makes all others wait until you restart Axial
+- Axial stays open when a Forge or NeoForge installation fails and a leftover file of it can't be deleted
 - Games with large packs no longer stop with an OutOfMemoryError while most of their memory is free. When the memory setting is automatic, packs with more than 100 mods get up to 6 GB, but never more than half of what the computer has
 - Instances still play, change and delete after you copy the data folder, restore it from a backup or move it to another disk
+- A second instance of the same version gets a name that is still free, and the list of instances stays a grid or a list as you left it
+- When you remove an instance but keep its files, or back up a world, Axial says where they are and opens the folder
 - When something fails, Axial says why, such as a full disk or a file in use, and what to do next. Changed settings and saved skins are confirmed only when they are really on disk
-- The Linux package also starts on Ubuntu 22.04 and Debian 12. Games, the browser and the file manager no longer get Axial's own libraries, and an open folder no longer blocks its instance
+- The Linux package also starts on Ubuntu 22.04 and Debian 12. Games, the browser and the file manager no longer get Axial's own libraries, and an open folder no longer blocks its instance. Saving a skin as a file starts in a folder that you can write to
+- The switches for Discord activity and anonymous usage stats are gone for now, because they did nothing in the published builds
 - When the page in Axial's window crashes on Windows or Linux, it loads again. The Windows uninstaller says that deleting the application data deletes your worlds too
 
 ## [0.4.0-rc.7] - 2026-12-17
