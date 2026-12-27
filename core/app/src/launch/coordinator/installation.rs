@@ -156,10 +156,18 @@ impl LaunchCoordinator {
             .filter(|_| optimizes);
         // The mods decide which Java runs them.
         let newer = match optimizes {
-            true => self
-                .newer_java(options, instance, installed, mods.as_ref(), cancellation)
-                .await
-                .filter(NewerJava::runs),
+            true => {
+                let find = NewerJava::find(
+                    self,
+                    installed,
+                    instance,
+                    options,
+                    mods.as_ref(),
+                    false,
+                    cancellation,
+                );
+                Box::pin(find).await.filter(NewerJava::runs)
+            }
             false => None,
         };
         let runtime = stages.time("runtime", "Java runtime", async {
