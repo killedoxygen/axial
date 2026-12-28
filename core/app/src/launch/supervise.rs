@@ -625,6 +625,8 @@ mod tests {
         const RELOAD: &str = "-- Last reload --\n\tReload reason: initial\n\tFinished: No\n";
         const NATIVE: &str = "# A fatal error has been detected by the Java Runtime Environment:";
         const MAIN: &str = "Exception in thread \"main\" java.lang.VerifyError: Bad type on stack";
+        const WINDOW: &str = "Failed to initialize graphics window with current settings.";
+        const DISPLAY: &str = "Failed to initialize the mod loading system and display.";
         const LOADED: &str = "[Render thread/INFO]: Sound engine started";
         const FORGE: &str = "Description: Mod loading error has occurred\n\njava.lang.Exception: Mod Loading has failed";
         const NEOFORGE: &str = "ModLoadingCrashException: Mod loading has failed";
@@ -639,6 +641,9 @@ mod tests {
             is_early_crash(&facts, &evidence, report, is_loader_page(report))
         };
         assert!(ended(Some(1), None, MAIN, ""));
+        // The loader gave up on its window, and the player answered its message.
+        assert!(ended(Some(1), None, WINDOW, ""));
+        assert!(ended(Some(1), None, DISPLAY, ""));
         assert!(ended(Some(-1), None, "", REPORT));
         assert!(ended(None, Some(6), "", NATIVE));
         assert!(ended(Some(-1), None, LOADED, RELOAD));
