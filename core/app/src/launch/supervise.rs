@@ -328,7 +328,7 @@ fn returns(outcome: &SessionOutcome, ran: Duration) -> bool {
 /// A slow disk takes longer, so nobody but the player ends a silent game.
 const HANGS: Duration = Duration::from_secs(45);
 
-/// Whether a start crashed on the way to the title. An exit code alone says nothing about
+/// Whether a start crashed on the way to the title. Most exit codes alone say nothing about
 /// that: a game that somebody ends from outside leaves one as well. At its page about failed
 /// mods a loader has given up, although the game ends in order and may say that it has loaded.
 fn is_early_crash(
@@ -344,8 +344,27 @@ fn is_early_crash(
         || matches!(facts.exit_code, Some(130 | 137 | 143 | CONTROL_C))
         || matches!(facts.signal, Some(2 | 9 | 15));
     !is_meant
-        && (evidence.gave_up || !report.is_empty())
+        && (evidence.gave_up || !report.is_empty() || is_native_crash(facts))
         && (!evidence.has_loaded || at_loader_page || is_from_loading(report))
+}
+
+/// Whether the system ended the game for a fault in native code. Java may not get to report one.
+#[cfg(unix)]
+fn is_native_crash(facts: &SessionExitFacts) -> bool {
+    use libc::{SIGABRT, SIGBUS, SIGFPE, SIGILL, SIGSEGV, SIGTRAP};
+    let faults = [SIGABRT, SIGBUS, SIGFPE, SIGILL, SIGSEGV, SIGTRAP];
+    facts.signal.is_some_and(|signal| faults.contains(&signal))
+}
+
+#[cfg(windows)]
+fn is_native_crash(facts: &SessionExitFacts) -> bool {
+    use windows_sys::Win32::Foundation::{
+        STATUS_ACCESS_VIOLATION as MEMORY, STATUS_HEAP_CORRUPTION as HEAP,
+        STATUS_ILLEGAL_INSTRUCTION as INSTRUCTION, STATUS_STACK_BUFFER_OVERRUN as FAIL_FAST,
+        STATUS_STACK_OVERFLOW as STACK,
+    };
+    let code = facts.exit_code;
+    matches!(code, Some(MEMORY | HEAP | INSTRUCTION | FAIL_FAST | STACK))
 }
 
 /// What the end of a game says.
@@ -658,6 +677,14 @@ mod tests {
             evidence.observe_line(line);
             assert!(evidence.names_loader_report, "{line}");
         }
+        // Native code broke, and Java left no word.
+        let (code, signal) = if cfg!(windows) {
+            (Some(0xC000_0005_u32 as i32), None)
+        } else {
+            (None, Some(11))
+        };
+        assert!(ended(code, signal, "", ""));
+        assert!(!ended(code, signal, LOADED, ""));
         // The title was there, or somebody ended the game.
         assert!(!ended(Some(-1), None, LOADED, REPORT));
         assert!(!ended(Some(1), None, "", ""));
