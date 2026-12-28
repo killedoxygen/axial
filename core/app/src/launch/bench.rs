@@ -56,7 +56,6 @@ static FATAL: LazyLock<Regex> = LazyLock::new(|| {
          Error loading mods|MissingModsException|DuplicateModsFoundException|\
          This is not a supported|Mod loading has failed|Loading errors encountered|\
          FormattedException|requires mod(?: version)?s \\[[^\\]]*\\] to be available|\
-         Failed to initialize (?:graphics window|the mod loading system) |\
          Exception in thread \"(?:main|Render thread|Client thread|Minecraft main thread)\"",
     )
     .unwrap()
@@ -93,7 +92,13 @@ impl Stage {
 
 /// Whether the log holds something that a loader or the game gives up at.
 pub(crate) fn is_fatal(log: &str) -> bool {
-    FATAL.is_match(log)
+    FATAL.is_match(log) || lacks_window(log)
+}
+
+/// Whether Forge or NeoForge says that it got no window in time.
+pub(super) fn lacks_window(log: &str) -> bool {
+    log.contains("Failed to initialize graphics window ")
+        || log.contains("Failed to initialize the mod loading system and display")
 }
 
 /// Whether the game has loaded with this line, as far as its log tells.
@@ -520,7 +525,7 @@ impl Watch {
             None if PICTURE.is_match(line) => (self.ready, self.drawn) = (Some(self.last), 0),
             _ => (),
         }
-        if self.fatal.is_none() && FATAL.is_match(line) {
+        if self.fatal.is_none() && is_fatal(line) {
             self.fatal = Some(self.last);
         }
     }

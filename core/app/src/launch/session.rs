@@ -1346,6 +1346,10 @@ pub(super) mod tests {
             ("exit 1", Blame::Everything),
             ("echo 'Setting user: Player'; exit 1", Blame::Everything),
             ("echo 'Setting user: Player'; exit 0", Blame::Nothing),
+            (
+                "echo 'Failed to initialize graphics window with current settings.'; exit 1",
+                Blame::Nothing,
+            ),
         ] {
             let ended = play(&entry(None), script, None, None).await;
             assert_eq!(ended.await.unwrap(), blame, "{script}");
