@@ -16,14 +16,15 @@ const JAVA_LIBRARY: &str = "lib/server/libjvm.so";
 /// The disk that a start reads from. It is asked once.
 #[derive(Clone)]
 pub(super) struct Disk {
-    file: PathBuf,
+    files: Arc<Vec<PathBuf>>,
     is_far: Arc<OnceLock<bool>>,
 }
 
 impl Disk {
     pub(super) fn of(installed: &InstalledVersionReceipt) -> Self {
+        let game = std::iter::once(installed.client_jar().to_owned());
         Self {
-            file: installed.client_jar().to_owned(),
+            files: Arc::new(game.chain(installed.libraries()).collect()),
             is_far: Arc::default(),
         }
     }
@@ -35,7 +36,7 @@ impl Disk {
     }
 
     fn ask(&self) -> bool {
-        let is_far = || axial_fs::is_far(&self.file).unwrap_or(false);
+        let is_far = || axial_fs::is_far(&self.files).unwrap_or(false);
         *self.is_far.get_or_init(is_far)
     }
 }
