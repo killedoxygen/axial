@@ -56,6 +56,7 @@ static FATAL: LazyLock<Regex> = LazyLock::new(|| {
          Error loading mods|MissingModsException|DuplicateModsFoundException|\
          This is not a supported|Mod loading has failed|Loading errors encountered|\
          FormattedException|requires mod(?: version)?s \\[[^\\]]*\\] to be available|\
+         Failed to initialize (?:graphics window|the mod loading system) |\
          Exception in thread \"(?:main|Render thread|Client thread|Minecraft main thread)\"",
     )
     .unwrap()
