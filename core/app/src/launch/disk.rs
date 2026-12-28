@@ -78,11 +78,12 @@ pub(super) fn read_ahead(
         }
         let mods = mods.and_then(|mods| fs::read_dir(mods).ok());
         let mods = mods.into_iter().flatten().flatten().map(|mods| mods.path());
-        let mut archives = archives
+        let archives = archives
             .into_iter()
             .chain(mods.filter(|path| is_archive(path)));
-        while let Some(archive) = archives.next().filter(|_| running.strong_count() > 0) {
-            let _ = axial_fs::read_ahead(&archive);
+        let mut files = drivers().into_iter().chain(archives);
+        while let Some(file) = files.next().filter(|_| running.strong_count() > 0) {
+            let _ = axial_fs::read_ahead(&file);
         }
     });
     start
@@ -97,6 +98,57 @@ fn named(args: &[String], library: &Path) -> Vec<PathBuf> {
     paths
         .filter(|path| path.starts_with(library) && is_archive(path))
         .collect()
+}
+
+/// The files of the OpenGL drivers, as Windows keeps them for each graphics card. Windows does
+/// not draw with them itself, so a game is the first to need them. They come before the
+/// archives, because Forge gives up if its window is not open after ten seconds.
+#[cfg(windows)]
+fn drivers() -> Vec<PathBuf> {
+    use windows_sys::Win32::System::Registry::{
+        HKEY_LOCAL_MACHINE, RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ, RegGetValueW,
+    };
+    const CARDS: &str =
+        r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
+    let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<_>>();
+    let system = env::var_os("SystemRoot").unwrap_or_default();
+    let system = Path::new(&system).join("System32");
+    let value = wide("OpenGLDriverName");
+    let mut files = Vec::new();
+    for card in 0..16 {
+        let card = wide(&format!(r"{CARDS}\{card:04}"));
+        let mut names = [0_u16; 1024];
+        let mut size = size_of_val(&names) as u32;
+        // SAFETY: Both names end with a zero, and at most `size` bytes go into `names`.
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                card.as_ptr(),
+                value.as_ptr(),
+                RRF_RT_REG_SZ | RRF_RT_REG_MULTI_SZ,
+                std::ptr::null_mut(),
+                names.as_mut_ptr().cast(),
+                &mut size,
+            )
+        };
+        if status == 0 {
+            let names = names
+                .split(|unit| *unit == 0)
+                .filter(|name| !name.is_empty());
+            // Older drivers give only the name, without its folder and ending.
+            files.extend(names.map(|name| {
+                let file = system.join(String::from_utf16_lossy(name));
+                file.with_extension("dll")
+            }));
+        }
+    }
+    files
+}
+
+/// Elsewhere the desktop itself draws with the driver, so it is in memory.
+#[cfg(not(windows))]
+fn drivers() -> Vec<PathBuf> {
+    Vec::new()
 }
 
 fn is_archive(path: &Path) -> bool {
