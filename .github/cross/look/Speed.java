@@ -139,7 +139,7 @@ final class Speed extends World {
         recorder.setDaemon(true);
         recorder.start();
         account("title");
-        Thread.sleep((long) (1000 * number("wait")));
+        Thread.sleep(Math.max(0, (long) (1000 * number("wait")) - (Look.ms() - shown)));
         // A start that was quicker can wait at the title until another one would have been there.
         while (Look.ms() < Integer.parseInt(Look.plan.getProperty("notbefore", "0"))) Thread.sleep(5);
         Baking lock = Baking.begin();

@@ -30,11 +30,21 @@ class World {
     }
     Object server() throws Exception { return G.get(game, "Minecraft.singleplayerServer"); }
 
+    /** When the player could click for the first time. */
+    int shown;
+
     void title() throws Exception {
         while ((game = G.get(null, "Minecraft.instance")) == null) Thread.sleep(20);
-        // A mod may put another screen before the title.
-        for (long since = System.nanoTime(); overlay() != null || !(System.nanoTime() - since > 60000000000L ? screen() != null : G.is(screen(), "TitleScreen"));) Thread.sleep(20);
-        Look.say("title " + screen().getClass().getName());
+        // A mod may put another screen before the title. One that stays for three seconds counts from the moment it came.
+        Object last = null;
+        while (true) {
+            Object now = overlay() != null ? null : screen();
+            if (now != last) { last = now; shown = Look.ms(); }
+            if (now != null && (G.is(now, "TitleScreen") || Look.ms() - shown > 3000)) break;
+            Thread.sleep(20);
+        }
+        Look.say("title " + last.getClass().getName());
+        Look.say("shown " + shown);
     }
 
     void reload() throws Exception {
