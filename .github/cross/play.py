@@ -1,6 +1,6 @@
 """Plays the exact start of each kind with an observer: one path through a world, or a look at everything that the game made of its files."""
 from pathlib import Path
-import ctypes as c, gzip, json, os, re, shutil, subprocess as sp, sys, threading, time, zipfile
+import ctypes as c, gzip, hashlib, json, os, re, shutil, subprocess as sp, sys, threading, time, zipfile
 import host, names, study
 
 here=Path(__file__).resolve().parent
@@ -101,6 +101,11 @@ def held(f):
         except OSError:time.sleep(.5)
     return 'held'
 
+def command(a):
+    """All that Java is told besides the class path, without the folders of this machine. Of long ones the start and a digest."""
+    i=at(a); short=lambda x:re.sub(r'(?i)(D:|/home|C:)[^ ;:]*[/\\]','…/',x)
+    return [x if len(x)<200 else x[:160]+' … '+hashlib.sha1(x.encode()).hexdigest()[:12] for x in map(short,a[1:i]+a[i+2:main(a)+own(a)+1])]+[f'{len(a[i+1].split(os.pathsep))} parts on the class path']
+
 def play(kind,tag,mode,saves,plan,limit=900,distance=8,extra=(),env=None,settings={},variant=()):
     value=dict(kinds[kind]); a=list(value['args'])
     # Without the entry point that holds the thorough compiler back, or with a copy of it that stops at another level.
@@ -115,6 +120,11 @@ def play(kind,tag,mode,saves,plan,limit=900,distance=8,extra=(),env=None,setting
     if any(x.startswith('mix') for x in variant):a[1:1]=['-XX:+UnlockExperimentalVMOptions','-XX:hashCode=0']
     # The prepared classes from their table, without the image of them.
     if 'imageless' in variant:a=[x for x in a if not x.startswith(('-XX:SharedArchiveFile=','-XX:ArchiveRelocationMode='))]
+    if 'started' in variant:
+        # An ordinary start behind the entry point of Axial, with the options that Axial gives it, and nothing else of Axial.
+        given=kinds['main']['args']; end=next(n for n,x in enumerate(given) if x.startswith('--add-exports=') and x.endswith('=ALL-UNNAMED'))+1; mine=given[1:end]
+        assert len(mine)==9 and mine[0].startswith('-Xbootclasspath/a:') and not any('axial.table' in x or 'Archive' in x for x in mine),mine
+        a.insert(main(a),'axial.start.Main'); a[1:1]=mine
     if 'room' in variant:a[1:1]=['-XX:+UnlockExperimentalVMOptions','-XX:SpecTrapLimitExtraEntries=0']
     if 'newer' in variant:
         # The original start on the Java that Axial would choose.
@@ -135,7 +145,7 @@ def play(kind,tag,mode,saves,plan,limit=900,distance=8,extra=(),env=None,setting
     if not own(a) and '-p' in a and value['java']>8:a[1:1]=[f'--add-exports={entry}/{entry}=ALL-UNNAMED']
     a[1:1]=['-Daxial.diagnostics=true',*[x.replace('OUT',drive(out/tag)) for x in extra]]
     host_env=dict(os.environ,**(env or {})); lines=[]; marks=[]; samples=[]; started=time.monotonic(); now=lambda:int(1000*(time.monotonic()-started))
-    cores('half' in variant); emit('told',tag=tag,entry='axial.start.Main' in a,options=[x for x in a if re.match('-XX:.*(SpecTrap|WhiteBox|DisplayVMOutput|ActiveProcessor|Unlock)',x)]+[x.split('=')[0] for x in a if 'Archive' in x])
+    cores('half' in variant); emit('told',tag=tag,entry='axial.start.Main' in a,options=[x for x in a if re.match('-XX:.*(SpecTrap|WhiteBox|DisplayVMOutput|ActiveProcessor|Unlock)',x)]+[x.split('=')[0] for x in a if 'Archive' in x],command=command(a))
     p=sp.Popen(a,cwd=d,stdin=sp.DEVNULL,stdout=sp.PIPE,stderr=sp.STDOUT,env={k:v for k,v in host_env.items() if v is not None}); cores(False); use=study.Usage(p)
     ahead=covered=turning=None
     if host.win:
