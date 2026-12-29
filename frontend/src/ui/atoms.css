@@ -135,12 +135,13 @@
   background: var(--in-eye);
   stroke-width: 2.6;
 }
-/* An action that Enter runs carries the key at its end, its face level with the eye. */
+/* An action that Enter runs carries the key at its end, as the eye's twin. */
 .cp-btn > .cp-kbd {
   min-width: var(--eye);
-  height: calc(var(--eye) + 2px);
-  margin: 2px calc((var(--size) - var(--eye)) / 2 - var(--pad)) 0 0;
-  padding-inline: 0;
+  height: var(--eye);
+  margin-right: calc((var(--size) - var(--eye)) / 2 - var(--pad));
+  padding: 0;
+  border-radius: var(--rad-mark);
   background: var(--in-eye);
   color: inherit;
 }
@@ -317,7 +318,6 @@
   background: var(--err-soft);
   color: var(--err-text);
 }
-/* A raised key: its front edge catches the light, and what is printed stands on the face above it. */
 .cp-kbd {
   display: inline-flex;
   align-items: center;
@@ -326,10 +326,9 @@
   flex: none;
   min-width: 20px;
   height: 20px;
-  padding: 0 var(--s1) 2px;
+  padding: 0 var(--s1);
   border-radius: var(--rad-chip);
   background: color-mix(in oklab, var(--text) 12%, transparent);
-  box-shadow: inset 0 -2px color-mix(in oklab, var(--text) 12%, transparent);
   color: var(--text-dim);
   font: var(--type-label);
 }
