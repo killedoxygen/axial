@@ -77,5 +77,6 @@
    "os": "windows-2025",
    "mode": "speed"
   }
- ]
+ ],
+ "turn": 2
 }

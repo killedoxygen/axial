@@ -33,8 +33,7 @@ class Launcher:
         if not self.base:raise RuntimeError('No listener, exit '+str(self.proc.poll()))
         self.cap=self.api('transport/bootstrap','POST')['capability']
         threading.Thread(target=self.listen,args=(self.proc,),daemon=True).start()
-        acc=self.api('accounts')
-        if not acc['accounts']:self.api('accounts/offline','POST',dict(username='LabUser',expected_selection_revision=acc['selection_revision']))
+        if not self.api('accounts')['accounts']:self.api('accounts/offline','POST',dict(username='LabUser'))
         self.api('config','PUT',dict(onboarding_done=True,music_enabled=False,discord_rpc_enabled=False,telemetry_enabled=False))
         self.emit('ready')
     def headers(self):return {'Origin':self.base,'Content-Type':'application/json',**({'X-Axial-Capability':self.cap} if self.cap else {})}

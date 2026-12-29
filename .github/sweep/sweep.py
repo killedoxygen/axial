@@ -315,7 +315,7 @@ def trial(files,linked,label,also_world=True,after=None):
         for f in (game/'mods').glob('*'):
             try:f.unlink()
             except OSError:pass
-        try:app.api('instances/'+iid,'DELETE')
+        try:app.api('instances/'+iid+'?keep_files=false','DELETE')
         except Exception as e:emit('left',error=str(e)[:200])
 
 SETTINGS=dict(lithium=(('lithium.properties','canary.properties','radium.properties'),'mixin.ai=false'),modernfix=(('modernfix-mixins.properties',),'mixin.perf.faster_texture_stitching=false'),sodium=(('sodium-mixins.properties','embeddium-mixins.properties','rubidium-mixins.properties'),'mixin.features=false'))
@@ -441,7 +441,7 @@ def each(files):
             java=Path(os.environ['JAVA_HOME_25_X64'] if 'JAVA_HOME_25_X64' in os.environ else os.environ['JAVA_HOME_21_X64'])/'bin'; jar=next(j for j in (root/'compiled').glob('*.jar') if 'axial/Compiler.class' in zipfile.ZipFile(j).namelist()); at=lab/'trace'; at.mkdir(exist_ok=True)
             made=sp.run([str(java/'javac'),'-d',str(at),'-cp',str(jar),str(Path(__file__).parent/'trace/Trace.java')],capture_output=True,text=True); r=sp.run([str(java/'java'),'-Xmx3g',f'-Daxial.java={8 if number<17 else 17}','-cp',os.pathsep.join([str(jar),str(at)]),'Trace','table',str(kept_record),str(lab/f'table{n}'),''],capture_output=True,text=True,errors='replace',timeout=600)
             (out/f'trace{n}.txt').write_text(made.stderr+r.stderr[-60000:]+'\n--- printed\n'+r.stdout[-6000:],encoding='utf8')
-        kept_record.unlink(missing_ok=True); app.api('instances/'+iid,'DELETE')
+        kept_record.unlink(missing_ok=True); app.api('instances/'+iid+'?keep_files=false','DELETE')
     return dict(ended='came up',linked=True,text='',rows=[])
 def saved(iid,label):
     """What is in the world after the game closed: which chunks were written after the word to stop, and whether the files are whole."""
