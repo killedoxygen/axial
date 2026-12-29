@@ -21,7 +21,7 @@ use crate::{
     library::GenerationPin,
     tasks::{CancellationToken, SpawnError, TaskHandle},
 };
-use axial_minecraft::download::has_install_space;
+use axial_minecraft::files::{HEADROOM, has_install_space};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeSet, HashMap},
@@ -250,7 +250,7 @@ impl ImportService {
             .parent()
             .zip(picture.file_name().and_then(|name| name.to_str()))
             .and_then(|(folder, name)| {
-                let folder = Outside::reopen(&pin, folder).ok()?;
+                let folder = Outside::open(&pin, folder).ok()?;
                 folder.read(name, PICTURE_LIMIT).ok()
             })
             .and_then(|bytes| Some((image_type(&bytes)?, bytes)))
@@ -458,7 +458,7 @@ impl Inner {
             .map(|candidate| (candidate.view.id, candidate.found.clone()))
             .collect::<Vec<_>>();
         for (id, found) in open {
-            match payload(pin, &found).and_then(|payload| payload.survey(&self.instances, cancel)) {
+            match payload(pin, &found).and_then(|payload| payload.survey(cancel)) {
                 Ok(survey) => self.update(id, |Candidate { view, .. }| {
                     view.bytes = Some(survey.bytes);
                     view.mods = survey.mods;
@@ -482,10 +482,10 @@ impl Inner {
     ) -> Result<(InstanceId, Vec<Note>), Option<Problem>> {
         let mut payload = payload(pin, &found).map_err(|_| Some(Problem::NoGameFolder))?;
         let prepared = {
-            let (payload, instances) = (payload.clone(), self.instances.clone());
+            let payload = payload.clone();
             let (pin, cancel) = (pin.clone(), cancel.clone());
             blocking(move || {
-                let survey = payload.survey(&instances, &cancel)?;
+                let survey = payload.survey(&cancel)?;
                 let files = payload.content(&survey, &cancel)?;
                 Ok::<_, InstanceError>((survey, files, free_bytes(&pin)))
             })
@@ -626,14 +626,14 @@ fn launchers(
 }
 
 fn payload(pin: &GenerationPin, found: &Found) -> InstanceResult<Payload> {
-    let source = Outside::reopen(pin, &found.path)?;
+    let source = Outside::open(pin, &found.path)?;
     let version = found.version.as_ref();
     let with_mods = version.is_ok_and(|version| version.loader.is_some());
     Ok(Payload::new(source, found.shared.clone(), with_mods))
 }
 
 fn free_bytes(pin: &GenerationPin) -> Option<u64> {
-    pin.directory().ok()?.available_bytes()
+    axial_fs::free_space(&pin.read_projection().ok()?)
 }
 
 fn problem(
@@ -648,7 +648,7 @@ fn problem(
         InstanceError::SettlementRequired => Problem::Unsettled,
         InstanceError::VersionUnavailable => Problem::Offline,
         _ if free.is_some_and(|free| !has_install_space(free, left)) => Problem::NoSpace {
-            needed: total,
+            needed: total + HEADROOM,
             free: free.unwrap_or_default(),
         },
         InstanceError::Conflict => Problem::Changed,

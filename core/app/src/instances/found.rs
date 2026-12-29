@@ -1,8 +1,7 @@
 //! Instances whose records are lost while their folders are still there.
 
 use super::{
-    directory::{Registry, instances_parent, new_art_seed},
-    duplicate::free_name,
+    directory::{Registry, instances_folder, new_art_seed},
     model::{Instance, InstanceError, InstanceId, InstanceResult},
 };
 use crate::{
@@ -11,20 +10,16 @@ use crate::{
         model::ContentKind,
         provenance::{ContentManifest, MANIFEST_FILE, MAX_MANIFEST_BYTES},
     },
-    files::{PortableName, ScopedDirectory},
     library::{GenerationPin, LibraryLifecycle},
     settings::InstanceSettings,
     storage::rusqlite::{Transaction, params},
 };
 use axial_fs::EntryKind;
 use axial_minecraft::installed_version_id_for;
-use std::path::PathBuf;
-
-const MAX_ENTRIES: usize = 20_000;
+use std::path::{Path, PathBuf};
 
 /// The folders of all instances, read before the database is written.
 pub(crate) struct Folders {
-    library_id: String,
     parent: PathBuf,
     folders: Vec<(InstanceId, Option<Instance>)>,
 }
@@ -41,32 +36,20 @@ impl Folders {
     pub(crate) fn look(library: &LibraryLifecycle) -> InstanceResult<Self> {
         let unavailable = |_| InstanceError::LibraryUnavailable;
         let pin = library.admit().map_err(unavailable)?;
-        let parent = pin.read_projection()?.join("instances");
+        let parent = instances_folder(&pin)?;
         let mut folders = Vec::new();
         // A new profile has no folder for instances yet.
-        if let Ok(instances) = instances_parent(&pin) {
-            for entry in instances.entries(MAX_ENTRIES)?.entries() {
-                let id = entry.utf8_name().and_then(|name| name.parse().ok());
-                let Some(id) = id.filter(|_| entry.kind() == EntryKind::Directory) else {
-                    continue;
-                };
-                let name = PortableName::new_exact(InstanceId::as_str(&id));
-                let folder = name
-                    .ok()
-                    .and_then(|name| instances.open_directory(&name).ok());
-                let instance = folder.and_then(|folder| describe(&id, &folder, &pin));
+        for (name, kind) in axial_fs::list(&parent).unwrap_or_default() {
+            let id = name.to_str().and_then(|name| name.parse().ok());
+            if let Some(id) = id.filter(|_| kind == EntryKind::Directory) {
+                let instance = describe(&id, &parent.join(name), &pin);
                 folders.push((id, instance));
             }
         }
-        Ok(Self {
-            library_id: pin.library_id().to_string(),
-            parent,
-            folders,
-        })
+        Ok(Self { parent, folders })
     }
 
-    /// Registers every folder again that no record knows. The player told Axial
-    /// to forget the ones with a deletion.
+    /// Registers every folder again that no record knows.
     pub(crate) fn adopt(
         self,
         registry: &Registry,
@@ -85,8 +68,7 @@ impl Folders {
                 let _ = clear_changes(&game);
             }
             let known: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM instances WHERE id = ?1)
-                     OR EXISTS(SELECT 1 FROM instance_deletions WHERE instance_id = ?1)",
+                "SELECT EXISTS(SELECT 1 FROM instances WHERE id = ?1)",
                 params![id.as_str()],
                 |row| row.get(0),
             )?;
@@ -97,14 +79,9 @@ impl Folders {
                 adopted.unknown.push(game);
                 continue;
             };
-            let mut names = tx.prepare("SELECT name FROM instances")?;
-            let names = names
-                .query_map([], |row| row.get(0))?
-                .collect::<Result<Vec<String>, _>>()?;
-            instance.name = free_name(&instance.name, &names);
+            instance.name = registry.free_name(tx, &instance.name)?;
             adopted.names.push(instance.name.clone());
-            let reserved = registry.reserve(tx, instance, &self.library_id)?;
-            registry.commit_reserved(tx, &reserved)?;
+            registry.insert(tx, instance)?;
         }
         Ok(adopted)
     }
@@ -112,7 +89,7 @@ impl Folders {
 
 /// What the game and its loader wrote into the folder names the version. The
 /// name and the settings of the instance were only in its record.
-fn describe(id: &InstanceId, folder: &ScopedDirectory, root: &GenerationPin) -> Option<Instance> {
+fn describe(id: &InstanceId, folder: &Path, root: &GenerationPin) -> Option<Instance> {
     let game = crate::import::own_game(folder, root)?;
     let (kind, version_id, loader_key) = match &game.loader {
         None => ("Minecraft", game.minecraft.clone(), "vanilla"),
@@ -142,10 +119,8 @@ fn describe(id: &InstanceId, folder: &ScopedDirectory, root: &GenerationPin) -> 
 }
 
 /// The modpack that the instance was made from.
-fn pack(folder: &ScopedDirectory) -> Option<String> {
-    let name = PortableName::new_exact(MANIFEST_FILE).ok()?;
-    let bytes = folder.open_file(&name).ok()?;
-    let bytes = bytes.read_bounded(MAX_MANIFEST_BYTES as u64).ok()?;
+fn pack(folder: &Path) -> Option<String> {
+    let bytes = axial_fs::read(&folder.join(MANIFEST_FILE), MAX_MANIFEST_BYTES as u64).ok()?;
     let manifest = ContentManifest::decode_managed(Some(&bytes)).ok()?;
     let mut entries = manifest.entries().iter();
     let title = entries.find(|entry| entry.kind() == ContentKind::Modpack)?;

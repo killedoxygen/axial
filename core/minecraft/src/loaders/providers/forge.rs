@@ -1,10 +1,8 @@
 use super::common::{
-    FORGE_MAVEN_META, FORGE_PROMOTIONS_URL, apply_forge_promotion_selection,
-    extract_forge_loader_version, extract_forge_minecraft_version, fetch_text,
-    forge_install_source, infer_loader_build_metadata, maven_build_record, maven_game_versions,
-    parse_maven_versions,
+    FORGE_MAVEN_META, FORGE_PROMOTIONS_URL, apply_forge_promotion_selection, build_record,
+    extract_forge_loader_version, extract_forge_minecraft_version, fetch_json, fetch_text,
+    forge_install_source, infer_loader_build_metadata, maven_game_versions, parse_maven_versions,
 };
-use crate::loaders::http::fetch_json;
 use crate::loaders::types::{LoaderComponentId, LoaderGameVersion, LoaderVersionIndex};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -73,7 +71,7 @@ pub async fn fetch_builds(
             is_recommended,
             is_latest,
         );
-        builds.push(maven_build_record(
+        builds.push(build_record(
             component_id,
             minecraft_version,
             loader_version,

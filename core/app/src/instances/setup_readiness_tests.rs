@@ -81,7 +81,6 @@ fn compose_fixture(
 
 fn seed_catalog(service: &SetupService) {
     let pin = service.instances.directories().library().admit().unwrap();
-    let operation = pin.managed_library().unwrap();
     let versions = ["1.21.4", "1.20.1"]
         .into_iter()
         .map(|id| {
@@ -95,8 +94,8 @@ fn seed_catalog(service: &SetupService) {
         "latest": {"release":"1.21.4", "snapshot":"1.21.4"},
         "versions": versions
     });
-    axial_minecraft::manifest::persist_version_manifest_cache_fixture_for_test(
-        &operation,
+    axial_minecraft::manifest::keep(
+        &pin.read_projection().unwrap(),
         &serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();
@@ -355,22 +354,15 @@ async fn automatic_resolution_keeps_the_freshly_selected_provider_build() {
     let journey = std::panic::AssertUnwindSafe(async {
         let pin = library.admit().unwrap();
         let original_library = pin.library_id();
-        let operation = pin.managed_library().unwrap();
-        operation.prepare_layout().unwrap();
-        let initially_absent = absent(&cache)
-            && absent(&root.path().join("versions").join(&version_id))
-            && loaders::fetch_cached_builds(&operation, LoaderComponentId::Fabric, "1.21.4")
-                .unwrap()
-                .is_none();
+        let initially_absent =
+            absent(&cache) && absent(&root.path().join("versions").join(&version_id));
         let not_ready = matches!(
             service.installs.ready_version(&pin, &version_id).await,
             Err(crate::install::queue::InstallError::NotReady)
         );
-        drop(operation);
         drop(pin);
         std::fs::write(&canary, b"preserve unrelated user bytes\n").unwrap();
         let instances_before = service.instances.registry().list().unwrap();
-        let pending_before = serde_json::to_value(service.instances.pending().unwrap()).unwrap();
         let queue_before = service.installs.snapshot();
         caller = Some(tokio::spawn({
             let service = service.clone();
@@ -432,7 +424,6 @@ async fn automatic_resolution_keeps_the_freshly_selected_provider_build() {
                 "fixture must require a real provider build, not a Ready target"
             );
             assert!(instances_before.is_empty());
-            assert_eq!(pending_before, serde_json::json!([]));
             assert_eq!(queue_after, queue_before);
             (
                 resolved,
@@ -464,13 +455,9 @@ async fn automatic_resolution_keeps_the_freshly_selected_provider_build() {
     let server = tokio::task::spawn_blocking(move || server.finish());
     let server = tokio::time::timeout(Duration::from_secs(18), server).await;
     let final_state = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let pin = library.admit().unwrap();
-        let operation = pin.managed_library().unwrap();
         (
             service.instances.registry().list().unwrap(),
-            service.instances.pending().unwrap(),
             service.installs.snapshot(),
-            loaders::fetch_cached_builds(&operation, LoaderComponentId::Fabric, "1.21.4").unwrap(),
         )
     }));
     let verification = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -486,17 +473,11 @@ async fn automatic_resolution_keeps_the_freshly_selected_provider_build() {
             .iter()
             .map(|request| request.path().to_owned())
             .collect::<Vec<_>>();
-        let (records, pending, queue, cached) = final_state.unwrap();
-        assert!(pending.is_empty());
+        let (records, queue) = final_state.unwrap();
         assert!(queue.items.is_empty() && queue.active.is_none() && queue.failures.is_empty());
         assert_eq!(queue.registry_revision, registry_revision);
         assert!(absent(&root.path().join("cache/version_manifest_v2.json")));
-        assert!(
-            std::fs::read_dir(root.path().join("versions"))
-                .unwrap()
-                .next()
-                .is_none()
-        );
+        assert!(absent(&root.path().join("versions")));
         assert_eq!(
             std::fs::read(&canary).unwrap(),
             b"preserve unrelated user bytes\n"
@@ -504,20 +485,6 @@ async fn automatic_resolution_keeps_the_freshly_selected_provider_build() {
         assert!(
             cache.is_file(),
             "the actual provider response was not persisted"
-        );
-        let (builds, state) = cached.expect("valid provider build was not cached");
-        assert!(
-            state.availability.fresh && state.availability.cache_hit && !state.availability.stale
-        );
-        assert_eq!(builds.len(), 1);
-        let build = &builds[0];
-        assert_eq!(
-            loaders::parse_build_id(&build.build_id),
-            Some((LoaderComponentId::Fabric, "1.21.4".into(), "0.16.14".into()))
-        );
-        assert_eq!(build.version_id, version_id);
-        assert!(
-            matches!(&build.install_source, loaders::LoaderInstallSource::ProfileJson { url } if url == "https://meta.fabricmc.net/v2/versions/loader/1.21.4/0.16.14/profile/json")
         );
         let (resolved, explicit, created, records_after, registered, cached_bytes) = match journey {
             Ok(verify) => verify(),
@@ -537,7 +504,7 @@ async fn automatic_resolution_keeps_the_freshly_selected_provider_build() {
             request,
             InstallQueueRequest::Loader {
                 component_id: LoaderComponentId::Fabric,
-                build_id: build.build_id.clone()
+                build_id: loaders::build_id_for(LoaderComponentId::Fabric, "1.21.4", "0.16.14")
             }
         );
         assert!(original, "resolution did not stay with its library");
@@ -729,16 +696,16 @@ async fn detached_setup_ready_resume(refuse_acknowledgement: bool) {
         Arc::new(service.with_content(content, mutations))
     }
 
-    fn intent(service: &SetupService, id: &InstanceId) -> (String, String, String) {
+    fn intent(service: &SetupService, id: &InstanceId) -> (String, bool) {
         service
             .instances
             .registry()
             .storage()
             .read(|db| {
                 db.query_row(
-                    "SELECT plan_id,request_json,phase FROM instance_setups WHERE instance_id=?1",
+                    "SELECT request_json,is_stopped FROM instance_setups WHERE instance_id=?1",
                     [id.as_str()],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .map_err(StorageError::from)
             })
@@ -783,18 +750,14 @@ async fn detached_setup_ready_resume(refuse_acknowledgement: bool) {
             CanonicalId("modrinth:accepted-fixture".into()),
             "fixture-v1".into(),
             PackArchive::read(zip.finish().unwrap().into_inner()).unwrap(),
-            "vanilla|1.21.4",
         )
         .unwrap();
         let stored: StoredSetupIntent = serde_json::from_value(serde_json::json!({
             "kind":"modpack", "canonical_id":"modrinth:accepted-fixture", "version_id":"fixture-v1",
-            "selection_id":"vanilla|1.21.4", "installed_version_id":"1.21.4",
-            "minecraft_version":"1.21.4", "loader_key":"vanilla",
             "archive_fingerprint":prepared.plan().fingerprint(),
             "install":{"kind":"vanilla", "version_id":"1.21.4"}
         }))
         .unwrap();
-        let request_json = serde_json::to_string(&stored).unwrap();
         let admitted = service
             .instances
             .create_admitted(
@@ -811,8 +774,7 @@ async fn detached_setup_ready_resume(refuse_acknowledgement: bool) {
                 },
                 service.instances.directories().library().admit().unwrap(),
                 SetupIntent {
-                    plan_id: uuid::Uuid::new_v4().to_string(),
-                    request_json: request_json.clone(),
+                    request_json: serde_json::to_string(&stored).unwrap(),
                     archive: None,
                 },
             )
@@ -833,16 +795,14 @@ async fn detached_setup_ready_resume(refuse_acknowledgement: bool) {
             mutations: mutations.clone(),
             admitted,
             stored,
-            request_json,
             prepared_pack: Some(prepared),
         };
         let observer = service.clone();
-        let progress = Arc::new(move |event: axial_minecraft::DownloadProgress| {
+        let progress = axial_minecraft::Progress::new(move |event| {
             if event.phase != "content_commit" || event.current != 0 {
                 return;
             }
             assert_eq!(event.total, 1);
-            assert!(!event.done);
             assert_eq!(intent(&observer, &id), accepted);
             public_before(&game);
             assert!(observer.content.as_ref().unwrap().1.has_unsettled_effects());
@@ -896,7 +856,7 @@ async fn detached_setup_ready_resume(refuse_acknowledgement: bool) {
     let id = &original.instance.id;
     let game = root.path().join("instances").join(id.as_str());
     let accepted = intent(&service, id);
-    assert_eq!(accepted.2, "pending");
+    assert!(!accepted.1);
     public_before(&game);
     assert!(!service.installs.has_setup_work(id));
     assert!(
@@ -919,7 +879,7 @@ async fn detached_setup_ready_resume(refuse_acknowledgement: bool) {
             )).map_err(StorageError::from)
         }).unwrap();
     }
-    let stored: StoredSetupIntent = serde_json::from_str(&accepted.1).unwrap();
+    let stored: StoredSetupIntent = serde_json::from_str(&accepted.0).unwrap();
     let expected = stored.queue_request(&original.instance);
     let writer = service
         .instances
@@ -977,7 +937,7 @@ async fn detached_setup_ready_resume(refuse_acknowledgement: bool) {
 
     assert_eq!(after, accepted);
     assert_eq!(
-        service.instances.registry().get_record(id).unwrap(),
+        service.instances.registry().get_live(id).unwrap(),
         *original
     );
     public_before(&game);

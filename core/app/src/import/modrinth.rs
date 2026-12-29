@@ -109,8 +109,8 @@ fn read(root: &Outside) -> io::Result<Library> {
     root.file(DATABASE)?;
     let changes = root
         .file(&format!("{DATABASE}-wal"))
-        .and_then(|file| file.revision())
-        .is_ok_and(|revision| revision.size() > 0);
+        .and_then(std::fs::metadata)
+        .is_ok_and(|changes| changes.len() > 0);
     let path = root.path().join(DATABASE);
     // Without pending changes the main file is complete and nothing else has to
     // be touched. Otherwise SQLite reads the changes too, still read-only.

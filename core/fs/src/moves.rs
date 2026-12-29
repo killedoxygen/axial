@@ -2,7 +2,7 @@ use super::*;
 
 pub type FileMoveOutcome = Outcome<FileCapability, FileCapability, FileMoveObligation>;
 
-pub type FileMoveResolution = Resolution<FileCapability, FileCapability, FileMoveObligation>;
+pub(crate) type FileMoveResolution = Resolution<FileCapability, FileCapability, FileMoveObligation>;
 
 #[must_use = "file move obligations must be reconciled"]
 pub struct FileMoveObligation {
@@ -44,7 +44,7 @@ impl_error_accessor!(FileMoveObligation);
 
 pub type DirectoryMoveOutcome = Outcome<Directory, Directory, DirectoryMoveObligation>;
 
-pub type DirectoryMoveResolution = Resolution<Directory, Directory, DirectoryMoveObligation>;
+pub(crate) type DirectoryMoveResolution = Resolution<Directory, Directory, DirectoryMoveObligation>;
 
 #[must_use = "directory move obligations must be reconciled"]
 pub struct DirectoryMoveObligation {

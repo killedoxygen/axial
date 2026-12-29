@@ -1,5 +1,4 @@
-//! Endpoint-only support for integration tests of the real install pipeline.
-//! No authenticated source, publication receipt, or runtime result is injected.
+//! Lets tests install from a server of their own.
 
 #[derive(Clone, Debug)]
 pub struct InstallTestEndpoints {
@@ -42,7 +41,7 @@ impl InstallTestEndpoints {
         &self.version_manifest
     }
 
-    pub(crate) fn runtime_catalog(&self) -> &str {
+    pub fn runtime_catalog(&self) -> &str {
         &self.runtime_catalog
     }
 
@@ -52,14 +51,6 @@ impl InstallTestEndpoints {
 
     pub fn fabric_builds(&self, minecraft_version: &str) -> reqwest::Url {
         self.fabric_url(&["loader", minecraft_version])
-    }
-
-    pub(crate) fn fabric_profile_proof(
-        &self,
-        minecraft_version: &str,
-        loader_version: &str,
-    ) -> reqwest::Url {
-        self.fabric_url(&["loader", minecraft_version, loader_version])
     }
 
     pub(crate) fn fabric_profile(
