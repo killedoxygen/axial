@@ -735,7 +735,7 @@ impl InstallQueue {
         }
         axial_minecraft::loaders::resolve_build(component, build)
             .await
-            .map_err(|_| InstallError::LoaderUnavailable)
+            .map_err(|error| (&error).into())
     }
 
     #[cfg(any(test, feature = "test-support"))]
