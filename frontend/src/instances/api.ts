@@ -1,4 +1,4 @@
-import { apiResourceUrl, request, send } from '../platform/transport';
+import { apiResourceUrl, request, sendContentFile, type ContentFile } from '../platform/transport';
 import type { EnrichedInstance } from '../generated/EnrichedInstance';
 import type { InstanceLogTailResponse } from '../generated/InstanceLogTailResponse';
 import type { InstanceModMetadata } from '../generated/InstanceModMetadata';
@@ -74,13 +74,8 @@ export function setModEnabled(
 }
 
 /** One jar per request, so a refusal names its own file. */
-export function importMod(id: string, file: File): Promise<ModImportResponse> {
-  return send(
-    'POST',
-    `${instance(id)}/mods/import?${new URLSearchParams({ name: file.name })}`,
-    file,
-    'application/octet-stream',
-  );
+export function importMod(id: string, file: ContentFile): Promise<ModImportResponse> {
+  return sendContentFile(`${instance(id)}/mods/import`, file);
 }
 
 export function deleteMod(id: string, name: string): Promise<ResourceCommand> {

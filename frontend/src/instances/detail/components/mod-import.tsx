@@ -2,6 +2,7 @@ import type { JSX, RefObject } from 'preact';
 import { useRef, useState } from 'preact/hooks';
 import { contentFilesOfKind, useContentFileDrop } from '../../../content/use-file-drop';
 import { pickNativeContentFiles } from '../../../content/native-files';
+import type { ContentFile } from '../../../platform/transport';
 import { toast, errMessage } from '../../../app/toast';
 import { importModFiles } from '../mod-import';
 
@@ -21,7 +22,7 @@ export function useModImport(
   const busyRef = useRef(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
-  const add = (files: File[]): void => {
+  const add = (files: ContentFile[]): void => {
     if (busyRef.current) {
       toast('Wait for the current mod files to finish adding.', 'warn');
       return;

@@ -1,4 +1,5 @@
 import { isRecord, type NativeDragDropPayload, type NativeDragDropType } from '../platform/native';
+import type { ContentFile, PickedFile } from '../platform/transport';
 
 // Bindings exist only in the desktop app; see native.ts for the shared shell bridge.
 const tauri = (): Window['__TAURI__'] | null => (typeof window === 'undefined' ? null : (window.__TAURI__ ?? null));
@@ -10,9 +11,8 @@ function nativeError(reason: unknown, fallback: string): never {
 export type NativeContentKind = 'mod' | 'modpack';
 
 export interface NativeContentSelection {
-  token: string;
   kind: NativeContentKind;
-  names: string[];
+  files: PickedFile[];
 }
 
 export interface NativeContentDragPayload {
@@ -31,30 +31,17 @@ function nativeContentKind(value: unknown): NativeContentKind | null {
 function nativeContentSelection(value: unknown): NativeContentSelection | null {
   if (!isRecord(value)) return null;
   const kind = nativeContentKind(value.kind);
-  const names = Array.isArray(value.names)
-    ? value.names.filter((name): name is string => typeof name === 'string')
-    : [];
-  if (typeof value.token !== 'string' || !kind || names.length === 0) return null;
-  return { token: value.token, kind, names };
-}
-
-/** Read every file of one native selection; each is handed over exactly once. */
-export async function readNativeContentSelection(selection: NativeContentSelection): Promise<File[]> {
-  const core = tauri()?.core;
-  if (!core) return [];
-  const files: File[] = [];
-  for (const [index, name] of selection.names.entries()) {
-    const bytes = await core
-      .invoke('take_content_file', { token: selection.token, index })
-      .catch((reason: unknown) => nativeError(reason, `Could not read ${name}.`));
-    if (!(bytes instanceof ArrayBuffer)) throw new Error(`Could not read ${name}.`);
-    files.push(new File([bytes], name));
+  const files: PickedFile[] = [];
+  for (const file of Array.isArray(value.files) ? value.files : []) {
+    if (isRecord(file) && typeof file.name === 'string' && typeof file.picked === 'string') {
+      files.push({ name: file.name, picked: file.picked });
+    }
   }
-  return files;
+  return kind && files.length > 0 ? { kind, files } : null;
 }
 
 /** `undefined` outside the desktop app, `null` when the picker was dismissed. */
-export async function pickNativeContentFiles(kind: NativeContentKind): Promise<File[] | null | undefined> {
+export async function pickNativeContentFiles(kind: NativeContentKind): Promise<ContentFile[] | null | undefined> {
   const core = tauri()?.core;
   if (!core) return undefined;
   const payload = await core
@@ -63,7 +50,7 @@ export async function pickNativeContentFiles(kind: NativeContentKind): Promise<F
   if (payload === null) return null;
   const selection = nativeContentSelection(payload);
   if (!selection) throw new Error('The file picker returned an invalid selection.');
-  return readNativeContentSelection(selection);
+  return selection.files;
 }
 
 export async function onNativeContentDragDrop(

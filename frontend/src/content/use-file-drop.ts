@@ -1,12 +1,7 @@
 import type { RefObject } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import {
-  nativeDragPositionHitsElement,
-  onNativeContentDragDrop,
-  readNativeContentSelection,
-  type NativeContentKind,
-} from './native-files';
-import { errMessage } from '../app/toast';
+import { nativeDragPositionHitsElement, onNativeContentDragDrop, type NativeContentKind } from './native-files';
+import type { ContentFile } from '../platform/transport';
 
 const EXTENSION: Record<NativeContentKind, string> = { mod: '.jar', modpack: '.mrpack' };
 const WRONG_FILES: Record<NativeContentKind, string> = {
@@ -22,7 +17,7 @@ export function contentFilesOfKind(files: File[], kind: NativeContentKind): File
 }
 
 /** Browser drops arrive as DOM events; desktop drops arrive from the native shell
- * with a one-time selection the surface under the pointer reads. */
+ * for the surface under the pointer. */
 export function useContentFileDrop({
   kind,
   surfaceRef,
@@ -33,7 +28,7 @@ export function useContentFileDrop({
   kind: NativeContentKind;
   surfaceRef: RefObject<HTMLElement | null>;
   enabled: boolean;
-  onFiles: (files: File[]) => void;
+  onFiles: (files: ContentFile[]) => void;
   onError: (message: string) => void;
 }): {
   active: boolean;
@@ -68,14 +63,7 @@ export function useContentFileDrop({
         latest.current.onError(payload.error);
         return;
       }
-      if (!payload.selection) return;
-      void readNativeContentSelection(payload.selection)
-        .then((files) => {
-          if (alive && files.length > 0) latest.current.onFiles(files);
-        })
-        .catch((error: unknown) => {
-          if (alive) latest.current.onError(errMessage(error));
-        });
+      if (payload.selection) latest.current.onFiles(payload.selection.files);
     }).then((next) => {
       if (alive) subscription = next;
       else next?.close();
