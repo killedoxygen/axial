@@ -6,7 +6,7 @@ Axial is one desktop process: a Tauri shell hosts the Preact interface, which ta
 |---|---|
 | `apps/desktop` | Tauri shell: windows, native sign-in, updater, Discord presence and process lifetime. |
 | `apps/api` | Authenticated loopback HTTP API; thin adapters over `core/app`. Also runs headless (`task dev:api`). |
-| `core/app` | Application features, one module per feature (`install`, `launch`, `instances`, `content`, `accounts`, `settings`, ...). Owns SQLite state, OS-keyring credentials, operation recovery and the public wire types. |
+| `core/app` | Application features, one module per feature (`install`, `launch`, `instances`, `content`, `accounts`, `settings`, ...). Owns SQLite state, the sealed sign-ins (their key is in the system keyring), operation recovery and the public wire types. |
 | `core/minecraft` | Minecraft and loader domain: version metadata, downloads, Java runtimes, loader installers and processors, managed game-file publication. |
 | `runtime` | [Compatibility compiler](RUNTIME.md), subsystem templates, local vanilla assembly and loader-native linking. Automatic activation is disabled during qualification. |
 | `core/fs` | Capability-scoped filesystem: root/lease admission, staged writes, atomic promotion, and observation windows. |

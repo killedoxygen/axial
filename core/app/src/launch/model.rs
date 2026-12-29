@@ -1,5 +1,6 @@
 //! Private launch inputs and retained command authority. None are wire DTOs.
 
+use crate::accounts::model::Account;
 use crate::install::{queue::InstalledVersionReceipt, vanilla::PreparedNatives};
 use axial_minecraft::managed_path::ManagedLibraryOperation;
 use axial_minecraft::{JavaProbeReceipt, ManagedRuntimeLaunchReceipt, VersionBundleReadGuard};
@@ -20,21 +21,32 @@ pub(crate) struct LaunchAuthContext {
     pub user_type: String,
 }
 
+/// Stands where the game expects a token, for a player without a sign-in.
+pub(super) const NO_TOKEN: &str = "0";
+
 impl LaunchAuthContext {
     pub(crate) fn offline(player_name: impl Into<String>) -> Self {
         let player_name = player_name.into();
         Self {
             uuid: axial_minecraft::offline_uuid(&player_name),
             player_name,
-            access_token: "0".into(),
+            access_token: NO_TOKEN.into(),
             client_id: String::new(),
             xuid: String::new(),
             user_type: "msa".into(),
         }
     }
 
+    pub(super) fn player(account: Account, access_token: String) -> Self {
+        Self {
+            uuid: account.id.minecraft_uuid(),
+            access_token,
+            ..Self::offline(account.name)
+        }
+    }
+
     pub(super) fn is_offline(&self) -> bool {
-        self.access_token == "0"
+        self.access_token == NO_TOKEN
             && self.client_id.is_empty()
             && self.xuid.is_empty()
             && self.uuid == axial_minecraft::offline_uuid(&self.player_name)

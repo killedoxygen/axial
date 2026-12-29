@@ -2,7 +2,10 @@
 //! capability inside the validated command until the session settles.
 
 use crate::{
-    accounts::{directory::AccountDirectory, selection::CapturedSelection},
+    accounts::{
+        directory::AccountDirectory,
+        model::{AccountId, AccountKind},
+    },
     instances::directory::RegisteredInstance,
     instances::model::InstanceId,
     settings::SettingsStore,
@@ -33,7 +36,7 @@ pub(super) struct PreparedSession {
     version_id: String,
     command: ValidatedLaunchCommand,
     accounts: Arc<AccountDirectory>,
-    account: CapturedSelection,
+    account: AccountId,
     settings: Arc<SettingsStore>,
     settings_revision: u64,
     secrets: Vec<String>,
@@ -54,7 +57,7 @@ impl PreparedSession {
         version_id: String,
         command: ValidatedLaunchCommand,
         accounts: Arc<AccountDirectory>,
-        account: CapturedSelection,
+        account: AccountId,
         settings: Arc<SettingsStore>,
         settings_revision: u64,
         secrets: Vec<String>,
@@ -101,6 +104,11 @@ impl PreparedSession {
         &self.scenario
     }
 
+    /// A Microsoft account that plays without a sign-in.
+    pub(super) fn is_signed_out(&self) -> bool {
+        self.account.kind() == AccountKind::Microsoft && self.credential_expires_at.is_none()
+    }
+
     pub(super) fn memory(&self) -> &Memory {
         &self.memory
     }
@@ -135,9 +143,8 @@ impl PreparedSession {
     }
 
     /// Repeated by the process actor immediately before spawning, under the
-    /// command's `revalidation_request` admission. Refreshes, profile changes
-    /// and account switches cannot substitute a new identity into an already
-    /// prepared command.
+    /// command's `revalidation_request` admission. A command never starts for
+    /// another player than the chosen one.
     pub(super) fn validate_before_spawn(
         &self,
         workers: &axial_resource::PhysicalWorkParallelism,
@@ -170,9 +177,10 @@ impl PreparedSession {
         self.instance
             .validate_current()
             .map_err(|_| LaunchError::InstanceChanged)?;
-        self.account
-            .validate(&self.accounts)
-            .map_err(|_| LaunchError::AccountChanged)?;
+        let playing = self.accounts.selected().ok().flatten();
+        if playing.is_none_or(|account| account.id != self.account) {
+            return Err(LaunchError::AccountChanged);
+        }
         let current = self
             .settings
             .current()
@@ -389,12 +397,7 @@ pub(super) mod tests {
             .await
             .unwrap();
         let accounts = Arc::new(AccountDirectory::new(storage.clone()).unwrap());
-        accounts
-            .create_offline_with_preconditions(
-                "Player",
-                crate::accounts::model::AccountPreconditions::default(),
-            )
-            .unwrap();
+        accounts.add_offline("Player").unwrap();
         let settings = Arc::new(SettingsStore::new(storage).unwrap());
         let operation = instance.generation().managed_library().unwrap();
         let library_dir = instance.generation().read_projection().unwrap();
@@ -436,7 +439,7 @@ pub(super) mod tests {
             instance_id: instance.record().instance.id.clone(),
             version_id: version_id.into(),
             command,
-            account: CapturedSelection::capture(&accounts).unwrap(),
+            account: AccountId::offline("Player"),
             accounts,
             settings_revision: settings.current().unwrap().revision,
             settings,
@@ -579,74 +582,25 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn construction_still_rejects_changed_account_and_settings_context() {
+    async fn a_prepared_game_starts_only_for_its_player_and_settings() {
         for change_account in [true, false] {
             let (_root, prepared) = fixture().await;
-            if change_account {
-                prepared
-                    .accounts
-                    .create_offline_with_preconditions(
-                        "Elsewhere",
-                        crate::accounts::model::AccountPreconditions::default(),
-                    )
-                    .unwrap();
-                assert!(matches!(
-                    construct(prepared),
-                    Err(LaunchError::AccountChanged)
-                ));
-            } else {
-                prepared
-                    .settings
-                    .update(
-                        serde_json::from_value(serde_json::json!({
-                            "max_memory_mb": 8192,
-                        }))
-                        .unwrap(),
-                    )
-                    .unwrap();
-                assert!(matches!(
-                    construct(prepared),
-                    Err(LaunchError::SettingsChanged)
-                ));
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn absent_offline_selection_is_fenced_at_the_actual_pre_spawn_boundary() {
-        for change_account in [true, false] {
-            let (_root, mut prepared) = fixture().await;
-            let selected = prepared.accounts.capture_selected().unwrap();
-            prepared.accounts.remove(selected.account_id()).unwrap();
-            prepared.account = CapturedSelection::capture(&prepared.accounts).unwrap();
             let prepared = construct(prepared).unwrap();
             validate_before_spawn(&prepared).await.unwrap();
-
             let expected = if change_account {
-                prepared
-                    .accounts
-                    .create_offline_with_preconditions(
-                        "Elsewhere",
-                        crate::accounts::model::AccountPreconditions::default(),
-                    )
-                    .unwrap();
+                prepared.accounts.add_offline("Elsewhere").unwrap();
                 LaunchError::AccountChanged
             } else {
-                prepared
-                    .settings
-                    .update(
-                        serde_json::from_value(serde_json::json!({
-                            "music_track": 1,
-                        }))
-                        .unwrap(),
-                    )
-                    .unwrap();
+                let patch = serde_json::json!({"max_memory_mb": 8192});
+                let patch = serde_json::from_value(patch).unwrap();
+                prepared.settings.update(patch).unwrap();
                 LaunchError::SettingsChanged
             };
             assert_eq!(
                 validate_before_spawn(&prepared).await.unwrap_err(),
                 expected
             );
+            assert_eq!(construct(prepared).unwrap_err(), expected);
         }
     }
 }

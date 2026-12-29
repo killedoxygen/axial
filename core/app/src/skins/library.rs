@@ -3,16 +3,17 @@
 //! Normalized PNGs are stored with their metadata in one SQLite transaction. No
 //! request or persisted record supplies a file path to this feature.
 
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::Arc;
 
 use axial_fs::FileTrouble;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::library::GenerationPin;
+use crate::accounts::model::AccountId;
 use crate::media::{MediaError, SkinVariant, normalize_skin_png};
+use crate::storage::MetadataStore;
 
-use super::store::SavedSkinStore;
+use super::store::{NewSkin, SavedSkinStore};
 
 pub const LOCAL_UPLOAD_SOURCE: &str = "local_upload";
 pub const DEFAULT_SKIN_SOURCE: &str = "minecraft_default_skin";
@@ -38,7 +39,6 @@ pub fn normalize_upload(bytes: &[u8]) -> Result<SkinNormalizeResponse, SkinLibra
     })
 }
 
-/// Existing wardrobe wire shape. Revisions and image bytes remain private.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 pub struct SavedSkinRecord {
@@ -53,37 +53,12 @@ pub struct SavedSkinRecord {
     pub byte_size: usize,
 }
 
-/// A monotonic incarnation prevents a late provider completion from marking a
-/// changed or deleted-and-recreated library entry as applied.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SavedSkinSnapshot {
-    pub record: SavedSkinRecord,
-    pub revision: u64,
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SavedSkinDeleteResult {
     Deleted(SavedSkinRecord),
     Applied,
     Missing,
 }
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum SkinLibraryChange {
-    Replaced {
-        old_texture_key: String,
-        new_texture_key: String,
-        revision: u64,
-    },
-    Removed {
-        texture_key: String,
-    },
-}
-
-/// The observer runs synchronously after commit, with library mutation admission
-/// retained. It must only update short-lived pending state and must not reenter
-/// the library. The lock order is library, then pending-profile state.
-pub type SkinLibraryObserver = Arc<dyn Fn(&SkinLibraryChange) + Send + Sync>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum SkinLibraryError {
@@ -97,8 +72,6 @@ pub enum SkinLibraryError {
     InvalidCape,
     #[error("Invalid texture key.")]
     InvalidTextureKey,
-    #[error("Invalid account identity.")]
-    InvalidAccount,
     #[error("Saved skin data is invalid and could not be loaded safely.")]
     InvalidData,
     #[error("Saved skin library has reached its size limit.")]
@@ -117,6 +90,15 @@ pub enum CapeUpdate {
     Unchanged,
     Clear,
     Set(String),
+}
+
+impl CapeUpdate {
+    pub(super) fn chosen(&self) -> Option<&str> {
+        match self {
+            Self::Set(id) => Some(id),
+            _ => None,
+        }
+    }
 }
 
 impl<'de> Deserialize<'de> for CapeUpdate {
@@ -151,69 +133,22 @@ pub struct ReplaceSkinOptions {
 
 #[derive(Clone)]
 pub struct SavedSkinLibrary {
-    store: SavedSkinStore,
-    root: GenerationPin,
-    admission: Arc<Mutex<()>>,
-    observer: Arc<OnceLock<SkinLibraryObserver>>,
+    pub(super) store: SavedSkinStore,
 }
 
 impl SavedSkinLibrary {
-    pub fn new(store: SavedSkinStore, root: GenerationPin) -> Self {
+    pub fn new(metadata: Arc<MetadataStore>) -> Self {
         Self {
-            store,
-            root,
-            admission: Arc::new(Mutex::new(())),
-            observer: Arc::new(OnceLock::new()),
+            store: SavedSkinStore::new(metadata),
         }
     }
 
-    /// Composition installs the pending-profile observer before exposing routes.
-    pub fn set_change_observer(
-        &self,
-        observer: SkinLibraryObserver,
-    ) -> Result<(), SkinLibraryError> {
-        let _guard = self.lock()?;
-        self.observer
-            .set(observer)
-            .map_err(|_| SkinLibraryError::Conflict)
-    }
-
-    pub fn list(&self) -> Result<Vec<SavedSkinRecord>, SkinLibraryError> {
-        let _guard = self.lock()?;
-        self.store.list(None)
-    }
-
-    /// Applied markers are projected for the selected account without changing
-    /// another account's persistent choice.
-    pub fn list_for_account(
-        &self,
-        account_id: &str,
-    ) -> Result<Vec<SavedSkinRecord>, SkinLibraryError> {
-        validate_account_id(account_id)?;
-        let _guard = self.lock()?;
-        self.store.list(Some(account_id))
-    }
-
-    pub fn get(&self, texture_key: &str) -> Result<Option<SavedSkinSnapshot>, SkinLibraryError> {
-        self.with_skin(texture_key, Ok)
-    }
-
-    /// Queueing a selection through this callback serializes it with replacement
-    /// and removal notifications. The callback must not reenter this library.
-    pub fn with_skin<T>(
-        &self,
-        texture_key: &str,
-        read: impl FnOnce(Option<SavedSkinSnapshot>) -> Result<T, SkinLibraryError>,
-    ) -> Result<T, SkinLibraryError> {
-        let texture_key = validate_texture_key(texture_key)?;
-        let _guard = self.lock()?;
-        read(self.store.get(&texture_key)?)
+    pub fn get(&self, texture_key: &str) -> Result<Option<SavedSkinRecord>, SkinLibraryError> {
+        self.store.get(&validate_texture_key(texture_key)?)
     }
 
     pub fn read_png(&self, texture_key: &str) -> Result<Option<Vec<u8>>, SkinLibraryError> {
-        let texture_key = validate_texture_key(texture_key)?;
-        let _guard = self.lock()?;
-        self.store.read_png(&texture_key)
+        self.store.read_png(&validate_texture_key(texture_key)?)
     }
 
     pub fn save_upload(
@@ -223,103 +158,39 @@ impl SavedSkinLibrary {
         source: Option<&str>,
     ) -> Result<SavedSkinRecord, SkinLibraryError> {
         let source = validate_upload_source(source)?;
-        self.save(bytes, options, source)
+        let (skin, png) = prepare(bytes, options, source)?;
+        self.store.save(skin, &png)
     }
 
-    /// The caller has already fenced the account/profile supplying these bytes
-    /// and verified ownership of a newly selected cape.
-    pub fn save_from_profile(
+    pub(super) fn save_from_profile(
         &self,
         bytes: &[u8],
         options: SaveSkinOptions,
     ) -> Result<SavedSkinRecord, SkinLibraryError> {
-        self.save(bytes, options, PROFILE_SKIN_SOURCE)
+        let (skin, png) = prepare(bytes, options, PROFILE_SKIN_SOURCE)?;
+        self.store.save(skin, &png)
     }
 
-    /// Saving an already-current profile and its marker shares library
-    /// admission, so an edit cannot change what the marker claims between them.
-    pub fn save_current_profile(
+    pub(super) fn save_worn(
         &self,
-        account_id: &str,
+        account_id: &AccountId,
         bytes: &[u8],
         options: SaveSkinOptions,
     ) -> Result<SavedSkinRecord, SkinLibraryError> {
-        validate_account_id(account_id)?;
-        let name = validate_name(&options.name)?;
-        let cape_id = options
-            .cape_id
-            .as_deref()
-            .map(validate_cape_id)
-            .transpose()?;
-        let normalized = normalize_skin_png(bytes)?;
-        let variant = options.variant.unwrap_or(normalized.variant_suggestion);
-        let _guard = self.lock()?;
-        let (name, source) = self
-            .saved_as(&normalized.png_bytes)?
-            .unwrap_or_else(|| (name, PROFILE_SKIN_SOURCE.to_owned()));
-        let record = self
-            .store
-            .save(name, variant, &source, cape_id, &normalized.png_bytes)?;
-        let snapshot = self
-            .store
-            .get(&record.texture_key)?
-            .ok_or(SkinLibraryError::InvalidData)?;
-        if !self
-            .store
-            .mark_applied(account_id, &record.texture_key, Some(snapshot.revision))?
-        {
-            return Err(SkinLibraryError::Conflict);
-        }
-        self.notify_updated(&record.texture_key)?;
-        Ok(self
-            .store
-            .get(&record.texture_key)?
-            .ok_or(SkinLibraryError::InvalidData)?
-            .record)
+        let (skin, png) = prepare(bytes, options, PROFILE_SKIN_SOURCE)?;
+        self.store.save_worn(account_id, skin, &png)
     }
 
-    pub fn save_from_username(
+    pub(super) fn save_from_username(
         &self,
         bytes: &[u8],
         options: SaveSkinOptions,
     ) -> Result<SavedSkinRecord, SkinLibraryError> {
-        self.save(bytes, options, USERNAME_SKIN_SOURCE)
+        let (skin, png) = prepare(bytes, options, USERNAME_SKIN_SOURCE)?;
+        self.store.save(skin, &png)
     }
 
-    fn save(
-        &self,
-        bytes: &[u8],
-        options: SaveSkinOptions,
-        source: &str,
-    ) -> Result<SavedSkinRecord, SkinLibraryError> {
-        let name = validate_name(&options.name)?;
-        let cape_id = options
-            .cape_id
-            .as_deref()
-            .map(validate_cape_id)
-            .transpose()?;
-        let normalized = normalize_skin_png(bytes)?;
-        let variant = options.variant.unwrap_or(normalized.variant_suggestion);
-        let _guard = self.lock()?;
-        // Wearing a default skin saves it too, but that is not the player's own entry yet.
-        let (name, source) = self
-            .saved_as(&normalized.png_bytes)?
-            .filter(|(_, source)| source != DEFAULT_SKIN_SOURCE)
-            .unwrap_or_else(|| (name, source.to_owned()));
-        let record = self
-            .store
-            .save(name, variant, &source, cape_id, &normalized.png_bytes)?;
-        self.notify_updated(&record.texture_key)?;
-        Ok(record)
-    }
-
-    /// The name and source of a skin that is already saved. It keeps them when it is saved again.
-    fn saved_as(&self, png: &[u8]) -> Result<Option<(String, String)>, SkinLibraryError> {
-        let saved = self.store.get(&crate::media::texture_key(png))?;
-        Ok(saved.map(|saved| (saved.record.name, saved.record.source)))
-    }
-
-    pub fn update_metadata(
+    pub(super) fn update_metadata(
         &self,
         texture_key: &str,
         update: UpdateSavedSkinRequest,
@@ -332,17 +203,11 @@ impl SavedSkinLibrary {
             .map(validate_variant)
             .transpose()?;
         let cape = validate_cape_update(&update.cape_id)?;
-        let _guard = self.lock()?;
-        let record = self
-            .store
-            .update_metadata(&texture_key, name, variant, cape)?;
-        if record.is_some() {
-            self.notify_updated(&texture_key)?;
-        }
-        Ok(record)
+        self.store
+            .update_metadata(&texture_key, name, variant, cape)
     }
 
-    pub fn replace_texture(
+    pub(super) fn replace_texture(
         &self,
         texture_key: &str,
         bytes: &[u8],
@@ -353,102 +218,34 @@ impl SavedSkinLibrary {
         let cape = validate_cape_update(&options.cape_id)?;
         let normalized = normalize_skin_png(bytes)?;
         let variant = options.variant.unwrap_or(normalized.variant_suggestion);
-        let _guard = self.lock()?;
-        let updated =
-            self.store
-                .replace_texture(&texture_key, name, variant, cape, &normalized.png_bytes)?;
-        if let Some(snapshot) = &updated {
-            if texture_key != snapshot.record.texture_key {
-                // A content-address collision also updates the destination
-                // record. Choices already targeting it need the new revision.
-                self.notify(&SkinLibraryChange::Replaced {
-                    old_texture_key: snapshot.record.texture_key.clone(),
-                    new_texture_key: snapshot.record.texture_key.clone(),
-                    revision: snapshot.revision,
-                });
-            }
-            self.notify(&SkinLibraryChange::Replaced {
-                old_texture_key: texture_key,
-                new_texture_key: snapshot.record.texture_key.clone(),
-                revision: snapshot.revision,
-            });
-        }
-        Ok(updated.map(|snapshot| snapshot.record))
+        self.store
+            .replace_texture(&texture_key, name, variant, cape, &normalized.png_bytes)
     }
 
-    pub fn delete_unapplied(
+    pub(super) fn delete_unapplied(
         &self,
         texture_key: &str,
     ) -> Result<SavedSkinDeleteResult, SkinLibraryError> {
-        let texture_key = validate_texture_key(texture_key)?;
-        let _guard = self.lock()?;
-        let result = self.store.delete_unapplied(&texture_key)?;
-        if matches!(result, SavedSkinDeleteResult::Deleted(_)) {
-            self.notify(&SkinLibraryChange::Removed { texture_key });
-        }
-        Ok(result)
-    }
-
-    /// Provider completions must use this revision-fenced method. `false` means
-    /// the provider effect cannot be claimed for the current library entry.
-    pub fn mark_applied_if_current(
-        &self,
-        account_id: &str,
-        texture_key: &str,
-        revision: u64,
-    ) -> Result<bool, SkinLibraryError> {
-        validate_account_id(account_id)?;
-        let texture_key = validate_texture_key(texture_key)?;
-        let _guard = self.lock()?;
         self.store
-            .mark_applied(account_id, &texture_key, Some(revision))
+            .delete_unapplied(&validate_texture_key(texture_key)?)
     }
+}
 
-    #[cfg(test)]
-    pub fn mark_applied(
-        &self,
-        account_id: &str,
-        texture_key: &str,
-    ) -> Result<bool, SkinLibraryError> {
-        validate_account_id(account_id)?;
-        let texture_key = validate_texture_key(texture_key)?;
-        let _guard = self.lock()?;
-        self.store.mark_applied(account_id, &texture_key, None)
-    }
-
-    pub fn clear_applied(&self, account_id: &str) -> Result<(), SkinLibraryError> {
-        validate_account_id(account_id)?;
-        let _guard = self.lock()?;
-        self.store.clear_applied(account_id)
-    }
-
-    fn lock(&self) -> Result<MutexGuard<'_, ()>, SkinLibraryError> {
-        self.root
-            .revalidate()
-            .map_err(|error| SkinLibraryError::Files(error.into()))?;
-        self.admission
-            .lock()
-            .map_err(|_| SkinLibraryError::Files(FileTrouble::Unknown))
-    }
-
-    fn notify(&self, change: &SkinLibraryChange) {
-        if let Some(observer) = self.observer.get() {
-            observer(change);
-        }
-    }
-
-    fn notify_updated(&self, texture_key: &str) -> Result<(), SkinLibraryError> {
-        let snapshot = self
-            .store
-            .get(texture_key)?
-            .ok_or(SkinLibraryError::InvalidData)?;
-        self.notify(&SkinLibraryChange::Replaced {
-            old_texture_key: texture_key.to_owned(),
-            new_texture_key: texture_key.to_owned(),
-            revision: snapshot.revision,
-        });
-        Ok(())
-    }
+fn prepare<'a>(
+    bytes: &[u8],
+    options: SaveSkinOptions,
+    source: &'a str,
+) -> Result<(NewSkin<'a>, Vec<u8>), SkinLibraryError> {
+    let cape_id = options.cape_id.as_deref().map(validate_cape_id);
+    let name = validate_name(&options.name)?;
+    let normalized = normalize_skin_png(bytes)?;
+    let skin = NewSkin {
+        name,
+        variant: options.variant.unwrap_or(normalized.variant_suggestion),
+        source,
+        cape_id: cape_id.transpose()?,
+    };
+    Ok((skin, normalized.png_bytes))
 }
 
 pub fn validate_name(value: &str) -> Result<String, SkinLibraryError> {
@@ -523,13 +320,6 @@ fn validate_cape_update(update: &CapeUpdate) -> Result<Option<Option<String>>, S
     }
 }
 
-pub(super) fn validate_account_id(value: &str) -> Result<(), SkinLibraryError> {
-    if value.is_empty() || value.len() > 128 || !portable_token(value) {
-        return Err(SkinLibraryError::InvalidAccount);
-    }
-    Ok(())
-}
-
 pub(super) fn portable_token(value: &str) -> bool {
     value
         .bytes()
@@ -568,119 +358,5 @@ mod tests {
         );
         assert!(validate_cape_id("cape/secret").is_err());
         assert!(validate_texture_key(&"A".repeat(64)).is_err());
-    }
-
-    #[test]
-    fn replacing_into_an_existing_texture_preserves_both_accounts_pending_choices() {
-        use crate::{
-            accounts::directory::AccountDirectory,
-            library::LibraryLifecycle,
-            skins::{pending::PendingSkins, store::MIGRATION, tests::png},
-            storage::MetadataStore,
-        };
-        let directory = tempfile::tempdir().unwrap();
-        let roots = LibraryLifecycle::open(&directory.path().canonicalize().unwrap()).unwrap();
-        let metadata = Arc::new(MetadataStore::in_memory().unwrap());
-        let accounts = AccountDirectory::new(metadata.clone()).unwrap();
-        accounts
-            .create_offline_with_preconditions(
-                "Alice",
-                crate::accounts::model::AccountPreconditions::default(),
-            )
-            .unwrap();
-        let alice = accounts.capture_selected().unwrap();
-        accounts
-            .create_offline_with_preconditions(
-                "Bob",
-                crate::accounts::model::AccountPreconditions::default(),
-            )
-            .unwrap();
-        let bob = accounts.capture_selected().unwrap();
-        metadata.migrate(&[MIGRATION]).unwrap();
-        let library = SavedSkinLibrary::new(SavedSkinStore::new(metadata), roots.admit().unwrap());
-        let pending = Arc::new(PendingSkins::default());
-        let observer = pending.clone();
-        library
-            .set_change_observer(Arc::new(move |change| observer.library_changed(change)))
-            .unwrap();
-        let first = library
-            .save_upload(
-                &png(11),
-                SaveSkinOptions {
-                    name: "First".into(),
-                    ..Default::default()
-                },
-                None,
-            )
-            .unwrap();
-        let second = library
-            .save_upload(
-                &png(22),
-                SaveSkinOptions {
-                    name: "Second".into(),
-                    ..Default::default()
-                },
-                None,
-            )
-            .unwrap();
-        pending.queue(
-            &alice,
-            first.texture_key.clone(),
-            library.get(&first.texture_key).unwrap().unwrap().revision,
-        );
-        pending.queue(
-            &bob,
-            second.texture_key.clone(),
-            library.get(&second.texture_key).unwrap().unwrap().revision,
-        );
-        library
-            .replace_texture(&first.texture_key, &png(22), ReplaceSkinOptions::default())
-            .unwrap();
-        let updated = library.get(&second.texture_key).unwrap().unwrap();
-        for capture in [&alice, &bob] {
-            let intent = pending.claim(capture.account_id(), None).unwrap().unwrap();
-            assert_eq!(intent.texture_key, updated.record.texture_key);
-            assert_eq!(intent.skin_revision, updated.revision);
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn upload_revalidates_actual_library_root_before_any_database_write() {
-        use crate::{
-            accounts::directory::AccountDirectory, library::LibraryLifecycle,
-            skins::store::MIGRATION, storage::MetadataStore,
-        };
-        let parent = tempfile::tempdir().unwrap();
-        let parent = parent.path().canonicalize().unwrap();
-        let path = parent.join("profile");
-        std::fs::create_dir(&path).unwrap();
-        let roots = LibraryLifecycle::open(&path).unwrap();
-        let metadata = Arc::new(MetadataStore::in_memory().unwrap());
-        AccountDirectory::new(metadata.clone()).unwrap();
-        metadata.migrate(&[MIGRATION]).unwrap();
-        let library = SavedSkinLibrary::new(SavedSkinStore::new(metadata), roots.admit().unwrap());
-        let retained = roots.admit().unwrap();
-        retained.revalidate().unwrap();
-        std::fs::rename(&path, parent.join("original-profile")).unwrap();
-        std::fs::create_dir(&path).unwrap();
-        std::fs::write(path.join("canary"), b"unrelated replacement").unwrap();
-        assert!(retained.revalidate().is_err());
-        assert_eq!(
-            library.save_upload(
-                &crate::skins::tests::png(11),
-                SaveSkinOptions {
-                    name: "Retained skin".into(),
-                    ..Default::default()
-                },
-                None,
-            ),
-            Err(SkinLibraryError::Files(FileTrouble::Unknown))
-        );
-        assert!(library.store.list(None).unwrap().is_empty());
-        assert_eq!(
-            std::fs::read(path.join("canary")).unwrap(),
-            b"unrelated replacement"
-        );
     }
 }

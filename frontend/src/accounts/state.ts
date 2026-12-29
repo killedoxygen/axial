@@ -1,41 +1,25 @@
 import { signal } from '@preact/signals';
-import { setConfig } from '../settings/state';
 import { isApiError } from '../platform/transport';
-import { getConfig } from '../settings/api';
-import { signInWithMicrosoft, type NativeMicrosoftSignInResult } from '../platform/native';
+import { signInWithMicrosoft } from '../platform/native';
 import { promptNewPlayerName, promptPlayerName } from './player-name';
 import { forgetAccountSkin, moveAccountSkin } from './player-skin';
 import { toast } from '../app/toast';
 import { showOnboardingOverlay } from '../app/route';
 import { showConfirm } from '../ui/Dialog';
 import * as accountsApi from './api';
-import { boundedMessage, type AccountFence } from './api';
-import type { AccountActionState } from '../generated/AccountActionState';
-import type { AccountCommandResponse } from '../generated/AccountCommandResponse';
+import { boundedMessage } from './api';
+import type { AccountListResponse } from '../generated/AccountListResponse';
 import type { AccountView } from '../generated/AccountView';
-import { accountsSnapshot, activeAccount, type AccountsSnapshot } from './snapshot';
+import { accountsSnapshot, type AccountsSnapshot } from './snapshot';
 export { accountsSnapshot, activeAccount, type AccountsSnapshot } from './snapshot';
 
-export type AccountsOpKind =
-  'select' | 'create-offline' | 'rename-offline' | 'remove' | 'refresh-auth' | 'sync-profile' | 'sign-in';
+export type AccountsOpKind = 'select' | 'create-offline' | 'rename-offline' | 'remove' | 'refresh' | 'sync' | 'sign-in';
 
 export const accountsOp = signal<AccountsOpKind | null>(null);
 export const accountsNotice = signal<string | null>(null);
 
 let accountsRequestId = 0;
 let accountsRefresh: Promise<void> | null = null;
-
-export function actionEnabled(action: AccountActionState | undefined): boolean {
-  return action?.enabled === true;
-}
-
-export function actionUnavailableMessage(action: AccountActionState | undefined, fallback: string): string {
-  return action?.disabled_reason || action?.detail || fallback;
-}
-
-function actionSuccessMessage(action: AccountActionState | undefined, fallback: string): string {
-  return action?.success_summary || action?.label || fallback;
-}
 
 export function microsoftSignInAvailable(snapshot = accountsSnapshot.value): boolean {
   return snapshot.state === 'ready' && snapshot.signInAvailable;
@@ -52,42 +36,22 @@ export function refreshAccountsData(): Promise<void> {
 }
 
 async function readAccountsData(requestId: number): Promise<void> {
-  let next: AccountsSnapshot;
-  try {
-    const list = await accountsApi.listAccounts();
-    next = {
-      state: 'ready',
-      accounts: list.accounts,
-      signInAvailable: list.sign_in_available,
-      revision: list.revision,
-      selection_revision: list.selection_revision,
-    };
-  } catch {
-    // A read that fails takes the commands away, never the accounts already known: the shell keeps showing who
-    // is playing.
-    next = {
-      state: 'unavailable',
-      accounts: accountsSnapshot.value.accounts,
-      signInAvailable: false,
-      revision: accountsSnapshot.value.revision,
-      selection_revision: null,
-    };
-  }
-  // A command that finished meanwhile started a newer read.
+  // A read that fails takes the commands away, never the accounts already known: the shell keeps showing who
+  // is playing.
+  const list = await accountsApi.listAccounts().catch(() => null);
+  // A command that finished meanwhile knows better.
   if (requestId !== accountsRequestId) return;
-  accountsSnapshot.value = next;
+  accountsSnapshot.value = list ? ready(list) : { ...accountsSnapshot.value, state: 'unavailable' };
 }
 
-/** Re-reads what an account command can change: the projected config and the accounts. */
-async function afterAccountsChange(): Promise<void> {
+function ready(list: AccountListResponse): AccountsSnapshot {
+  return { state: 'ready', accounts: list.accounts, signInAvailable: list.sign_in_available };
+}
+
+/** Whatever is being read right now is older than what comes next. */
+function forgetReads(): void {
   accountsRequestId += 1;
   accountsRefresh = null;
-  try {
-    setConfig(await getConfig());
-  } catch (err: unknown) {
-    console.warn('Could not refresh config after account change.', err);
-  }
-  await refreshAccountsData();
 }
 
 function accountsErrorText(error: unknown, fallback: string): string {
@@ -95,59 +59,30 @@ function accountsErrorText(error: unknown, fallback: string): string {
   return fallback;
 }
 
-/** The account a command acknowledged, after checking it is the command's own acknowledgement. */
-function commandAccount(response: AccountCommandResponse, status: string): AccountCommandResponse['account'] {
-  if (response.status !== status) {
-    throw new Error('The backend returned an invalid account response. Refresh accounts before trying again.');
-  }
-  return response.account;
-}
-
-function selectionFence(): { expected_selection_revision: number } {
-  const snapshot = accountsSnapshot.value;
-  if (snapshot.state !== 'ready' || snapshot.selection_revision === null) {
-    throw new Error('Accounts are unavailable. Refresh accounts before trying again.');
-  }
-  return { expected_selection_revision: snapshot.selection_revision };
-}
-
-function accountFence(account: AccountView): AccountFence {
-  const selection = selectionFence();
-  const current = accountsSnapshot.value.accounts.find((item) => item.account_id === account.account_id);
-  if (!current || current.account_revision !== account.account_revision) {
-    throw new Error('This account changed. Refresh accounts before trying again.');
-  }
-  return { ...selection, expected_account_revision: account.account_revision };
-}
-
 /**
- * Commands return a summary, optionally derived from the refreshed selection.
- * Cancellation returns null.
+ * Runs one account command, which answers with the accounts as it left them, or with null when the player thinks
+ * better of it. When the answer gets lost the accounts are read instead; a command is never repeated.
  */
 async function runAccountsOp(
   kind: AccountsOpKind,
-  task: () => Promise<string | (() => string) | null>,
+  command: () => Promise<AccountListResponse | null>,
+  done: string | ((list: AccountListResponse) => string),
   fallbackError: string,
-  verify?: (snapshot: AccountsSnapshot) => boolean,
 ): Promise<boolean> {
   if (accountsOp.value) return false;
   accountsOp.value = kind;
   accountsNotice.value = null;
-  let refreshed = false;
   try {
-    const summary = await task();
-    await afterAccountsChange();
-    refreshed = true;
-    if (summary === null) return false;
-    if (accountsSnapshot.value.state !== 'ready' || (verify && !verify(accountsSnapshot.value))) {
-      throw new Error('The account request finished, but its current state could not be read. Refresh accounts.');
-    }
-    const message = typeof summary === 'function' ? summary() : summary;
-    if (!showOnboardingOverlay.value) toast(message);
+    const list = await command();
+    if (!list) return false;
+    forgetReads();
+    accountsSnapshot.value = ready(list);
+    if (!showOnboardingOverlay.value) toast(typeof done === 'string' ? done : done(list));
     return true;
   } catch (err: unknown) {
     accountsNotice.value = accountsErrorText(err, fallbackError);
-    if (!refreshed) await afterAccountsChange();
+    forgetReads();
+    await refreshAccountsData();
     return false;
   } finally {
     accountsOp.value = null;
@@ -156,86 +91,52 @@ async function runAccountsOp(
 
 export async function selectAccount(account: AccountView): Promise<boolean> {
   if (accountsOp.value) return false;
-  if (account.active) return activeAccount()?.account_id === account.account_id;
-  if (account.kind === 'microsoft' && !actionEnabled(account.online_action)) {
-    accountsNotice.value = actionUnavailableMessage(
-      account.online_action,
-      'This Microsoft account is not available for Online mode.',
-    );
-    return false;
-  }
-  const id = account.account_id;
+  if (account.active) return true;
   return runAccountsOp(
     'select',
-    async () => {
-      const response = await accountsApi.selectAccount(id, accountFence(account));
-      if (commandAccount(response, 'account_selected').account_id !== id) {
-        throw new Error('The backend selected a different account. Refresh accounts before trying again.');
-      }
-      return response.view_model.summary;
-    },
+    () => accountsApi.selectAccount(account.account_id),
+    'Account selected.',
     'Could not reach the local backend to switch account.',
-    (snapshot) => activeAccount(snapshot)?.account_id === id,
   );
 }
 
-/** Creates and selects an offline identity; asks for its name when none is given. */
+/** Adds an offline identity and selects it; asks for its name when none is given. */
 export function createOfflineAccount(username?: string): Promise<boolean> {
-  let created: string | null = null;
+  const known = accountsSnapshot.value.accounts.length;
   return runAccountsOp(
     'create-offline',
     async () => {
-      const fence = selectionFence();
       const name = username ?? (await promptNewPlayerName());
-      if (!name) return null;
-      const response = await accountsApi.createOfflineAccount(name, fence);
-      created = commandAccount(response, 'account_created').account_id;
-      const known = accountsSnapshot.value.accounts.some((account) => account.account_id === created);
-      return known ? 'You already had this identity. It is selected now.' : response.view_model.summary;
+      return name ? accountsApi.createOfflineAccount(name) : null;
     },
+    (list) =>
+      list.accounts.length > known ? 'Offline identity created.' : 'You already had this identity. It is selected now.',
     'Could not reach the local backend to create offline identity.',
-    (snapshot) => activeAccount(snapshot)?.account_id === created,
   );
 }
 
-/**
- * Renames an offline identity; asks for the name when none is given. The rename
- * gives the identity a new id, so its chosen look moves with it.
- */
-export function renameOfflineAccount(
-  account: AccountView,
-  username?: string,
-  successMessage = 'Offline identity updated.',
-): Promise<boolean> {
-  if (account.kind !== 'offline') return Promise.resolve(false);
-  let renamed: { account_id: string; display_name: string } | null = null;
+/** Renames an offline identity. That gives it a new id, so its chosen look moves with it. */
+export function renameOfflineAccount(account: AccountView): Promise<boolean> {
   return runAccountsOp(
     'rename-offline',
     async () => {
-      const fence = accountFence(account);
-      const name = username ?? (await promptPlayerName(account.display_name));
+      const name = await promptPlayerName(account.display_name);
       if (!name) return null;
-      const response = await accountsApi.renameOfflineAccount(account.account_id, name, fence);
-      renamed = commandAccount(response, 'account_updated');
-      if (renamed.display_name !== name) throw new Error('The backend did not return the renamed offline identity.');
-      moveAccountSkin(account.account_id, renamed.account_id);
-      return response.view_model.summary || successMessage;
+      const list = await accountsApi.renameOfflineAccount(account.account_id, name);
+      const renamed = list.accounts.find((item) => item.kind === 'offline' && item.display_name === name);
+      if (renamed) moveAccountSkin(account.account_id, renamed.account_id);
+      return list;
     },
+    'Offline identity updated.',
     'Could not reach the local backend to rename offline identity.',
-    (snapshot) =>
-      snapshot.accounts.some(
-        (item) => item.account_id === renamed?.account_id && item.display_name === renamed.display_name,
-      ),
   );
 }
 
 export async function removeAccount(account: AccountView): Promise<void> {
   const actionText = account.kind === 'microsoft' && account.active ? 'Sign out' : 'Remove';
-  const id = account.account_id;
   await runAccountsOp(
     'remove',
     async () => {
-      const fence = accountFence(account);
       const ok = await showConfirm(`${actionText} ${account.display_name} from this launcher?`, {
         title:
           account.kind === 'microsoft' ? (account.active ? 'Sign out' : 'Remove Microsoft account') : 'Remove identity',
@@ -243,72 +144,48 @@ export async function removeAccount(account: AccountView): Promise<void> {
         confirmText: actionText,
       });
       if (!ok) return null;
-      const response = await accountsApi.removeAccount(id, fence);
-      if (response.status !== 'account_removed' || response.account_id !== id) {
-        throw new Error('The backend returned an invalid account response. Refresh accounts before trying again.');
-      }
-      forgetAccountSkin(id);
-      return response.view_model.summary;
+      const list = await accountsApi.removeAccount(account.account_id);
+      forgetAccountSkin(account.account_id);
+      return list;
     },
+    'Account removed.',
     'Could not reach the local backend to remove account.',
-    (snapshot) => !snapshot.accounts.some((item) => item.account_id === id),
   );
 }
 
-export async function updateMicrosoftAccount(
-  kind: 'refresh-auth' | 'sync-profile',
-  account: AccountView,
-  revision: number | null,
-): Promise<void> {
-  const refresh = kind === 'refresh-auth';
-  const action = refresh ? account.refresh_action : account.profile_sync_action;
-  if (!account.active || account.kind !== 'microsoft' || !actionEnabled(action)) return;
+export async function refreshMicrosoftSignIn(account: AccountView): Promise<void> {
   await runAccountsOp(
-    kind,
-    async () => {
-      if (revision === null || revision !== accountFence(account).expected_selection_revision) {
-        throw new Error('This account changed. Refresh accounts before trying again.');
-      }
-      const response = await accountsApi.updateMicrosoftAccount(kind, account.account_id, revision);
-      if (
-        response.status !== (refresh ? 'refreshed' : 'profile_synced') ||
-        response.account_id !== account.account_id
-      ) {
-        throw new Error('The backend returned an invalid account response. Refresh accounts before trying again.');
-      }
-      return response.view_model.summary || actionSuccessMessage(action, 'Account state updated.');
-    },
-    refresh
-      ? 'Could not reach the local backend to refresh Microsoft sign-in.'
-      : 'Could not reach the local backend to sync Minecraft profile.',
-    (snapshot) => activeAccount(snapshot)?.login_id === account.login_id,
+    'refresh',
+    () => accountsApi.refreshMicrosoftSignIn(account.account_id),
+    'Microsoft sign-in refreshed.',
+    'Could not reach the local backend to refresh Microsoft sign-in.',
   );
 }
 
-export async function signInWithMicrosoftAccount(): Promise<NativeMicrosoftSignInResult | null> {
-  if (!microsoftSignInAvailable()) return null;
-  let authenticated: NativeMicrosoftSignInResult | null = null;
-  const succeeded = await runAccountsOp(
+export async function syncMinecraftProfile(account: AccountView): Promise<void> {
+  await runAccountsOp(
+    'sync',
+    () => accountsApi.syncMinecraftProfile(account.account_id),
+    'Minecraft profile synced.',
+    'Could not reach the local backend to sync Minecraft profile.',
+  );
+}
+
+/** Whether somebody signed in; the window can be closed instead. */
+export async function signInWithMicrosoftAccount(): Promise<boolean> {
+  if (!microsoftSignInAvailable()) return false;
+  return runAccountsOp(
     'sign-in',
     async () => {
-      const result = await signInWithMicrosoft();
-      if (!result) throw new Error('Microsoft sign-in is available in the desktop app.');
-      if (result.status === 'cancelled') return null;
-      const id = result.login_id;
-      if (!id?.trim()) throw new Error('Microsoft sign-in did not identify the authenticated account.');
-      authenticated = result;
-      return () => {
-        const active = activeAccount();
-        const action = active?.login_id === id && active.kind === 'microsoft' ? active.online_action : undefined;
-        if (action?.state_id !== 'online_ready' || !action.enabled) {
-          throw new Error(
-            actionUnavailableMessage(action, 'Microsoft sign-in completed, but account state is unavailable.'),
-          );
-        }
-        return actionSuccessMessage(action, 'Account state updated.');
-      };
+      if (!(await signInWithMicrosoft())) return null;
+      const list = await accountsApi.listAccounts();
+      const active = list.accounts.find((account) => account.active);
+      if (!active?.online_mode_ready) {
+        throw new Error('Microsoft sign-in completed, but account state is unavailable.');
+      }
+      return list;
     },
+    'Microsoft account verified. Online launch is ready.',
     'Microsoft sign-in could not be completed.',
   );
-  return succeeded ? authenticated : null;
 }
