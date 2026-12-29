@@ -61,6 +61,7 @@ final class Hold extends Thread {
                 hold();
             } finally {
                 level(THOROUGH);
+                sleep(600_000);
                 rest(true);
             }
         } catch (Exception stopped) { /* Nothing else can change it either. */ }

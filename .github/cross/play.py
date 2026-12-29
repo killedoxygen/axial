@@ -78,10 +78,12 @@ def held(f):
 def play(kind,tag,mode,saves,plan,limit=900,distance=8,extra=(),env=None,settings={},variant=()):
     value=dict(kinds[kind]); a=list(value['args'])
     # Without the entry point that holds the thorough compiler back, or with a copy of it that stops at another level.
-    if {'free','three','two','raise','once'}&set(variant):a.remove('axial.start.Main')
+    if {'free','open','three','two','raise','once'}&set(variant):a.remove('axial.start.Main')
     # What goes with that entry point goes as well.
     if 'free' in variant:a=[x for x in a if x not in('-XX:SpecTrapLimitExtraEntries=0','-XX:+WhiteBoxAPI','-XX:-DisplayVMOutput')]
     if 'three' in variant:a[1:1]=['-Dlook.hold=3']
+    # The thorough compiler works from the beginning, and all else that the entry point does stays.
+    if 'open' in variant:a[1:1]=['-Dlook.hold=4']
     for how in {'two','raise','once'}&set(variant):a[1:1]=['-Dlook.hold=2','-Dlook.how='+how]
     # Objects get random numbers, so that lists that go by them come in another order each time.
     if any(x.startswith('mix') for x in variant):a[1:1]=['-XX:+UnlockExperimentalVMOptions','-XX:hashCode=0']
@@ -231,6 +233,17 @@ def disturbed(tag):
     s=json.loads((out/f'{tag}.samples.json').read_text()); others=[(x[0],x[3]-x[1]-x[2]) for x in s]
     return sum((q[0]-p[0])/1000 for p,q in zip(others,others[1:]) if q[1]-p[1]>.4*max(.001,(q[0]-p[0])/1000))>30
 
+def moment():
+    """When the prepared game has to open the world, in milliseconds after Play, so that its flight begins when the last ordinary one did."""
+    plays=[r for r in map(json.loads,(out/'play.jsonl').read_text(encoding='utf8').splitlines()) if r['event']=='play' and r['mode']=='speed']
+    def when(kind,what):
+        for r in reversed(plays):
+            if r['kind']==kind:
+                for m in r['marks']:
+                    if m[1].split()[0]==what:return m[0]
+    flight,click=when('off','travel'),when('off','open'); opened,flown=when('main','open'),when('main','travel')
+    at=flight-(flown-opened) if flown else click; emit('late',at=at,click=click,flight=flight); return int(at)
+
 def speed(order,rounds,java,plan,old=False):
     global version
     if old:
@@ -250,7 +263,7 @@ def speed(order,rounds,java,plan,old=False):
         for i,kind in enumerate(turn if n//len(order)%2==0 else turn[::-1]):
             base=kind.split(':')[0]; env=dict(LP_NO_RAST=None if ':full' in kind else 'true',GALLIUM_NOOP='true' if ':noop' in kind else None)
             extra=(['-XX:+UnlockExperimentalVMOptions','-XX:+TrustFinalNonStaticFields'] if ':trust' in kind else [])+(['-XX:MetaspaceSize=256M'] if ':meta' in kind else [])+(['-XX:+UnlockDiagnosticVMOptions','-XX:+LogCompilation','-XX:LogFile=OUT.vm'] if plan.get('why') else [])+(['-Xlog:jit+compilation=debug:file=OUT.jit:uptime:filecount=0'] if plan.get('jit') and (kinds[base]['java']>8 or 'newer' in kind) else []); tag=f'{kind.replace(":","-")}.{n}'
-            play(base,tag,'speed',dict(studied=save),times,limit,env=env,variant=kind.split(':')[1:],extra=extra)
+            play(base,tag,'speed',dict(studied=save),dict(times,notbefore=moment()) if ':late' in kind else times,limit,env=env,variant=kind.split(':')[1:],extra=extra)
             if (out/f'{tag}.jit').exists():compiled(tag,n)
             if plan.get('why'):reasons(tag,n)
             shutil.rmtree(Path(kinds[base]['args'][kinds[base]['args'].index('--gameDir')+1])/'saves/studied',ignore_errors=True)
