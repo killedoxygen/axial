@@ -302,17 +302,14 @@ impl Runner {
         let there: Vec<_> = set.into_iter().collect();
         let mods = there.iter().map(|i| pack.mods[*i].clone());
         let part = Pack::of(&pack.loader, mods.collect());
+        let stage = Stage::of(&failed.log);
         let left = Left {
             log: failed.log,
             report: failed.report,
             last: failed.last,
+            stuck: failed.is_silent.then_some(stage),
         };
-        let reading = evidence::read(&left, &part);
-        let mut failure = failure(&reading, Stage::of(&left.log), pack, &there);
-        if failed.is_silent && failure.signature.is_empty() {
-            failure.signature = "silent".into();
-        }
-        failure
+        failure(&evidence::read(&left, &part), stage, pack, &there)
     }
 
     fn show(&self, progress: &Progress, wishes: &[Question]) {
