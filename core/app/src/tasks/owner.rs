@@ -63,6 +63,20 @@ impl TaskOwner {
         }
     }
 
+    /// Work that waits for the disk. It runs beside the async workers.
+    pub(crate) fn try_spawn_blocking<T: Send + 'static>(
+        &self,
+        guards: impl Send + 'static,
+        work: impl FnOnce(CancellationToken) -> T + Send + 'static,
+    ) -> Result<TaskHandle<T>, SpawnError> {
+        self.try_spawn(guards, |cancel| async move {
+            match tokio::task::spawn_blocking(move || work(cancel)).await {
+                Ok(done) => done,
+                Err(error) => std::panic::resume_unwind(error.into_panic()),
+            }
+        })
+    }
+
     /// `guards` normally holds the library pin and the exclusion lease. The
     /// work must not start anything that goes on without them.
     pub fn try_spawn<G, F, Fut, T>(&self, guards: G, work: F) -> Result<TaskHandle<T>, SpawnError>

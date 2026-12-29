@@ -66,7 +66,7 @@ impl Profile {
             .read_projection()
             .unwrap()
             .join("instances")
-            .join(&admission.record().directory_name);
+            .join(admission.record().instance.id.as_str());
         admission.validate_current().unwrap();
         (created.id, game)
     }

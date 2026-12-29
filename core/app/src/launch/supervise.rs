@@ -171,7 +171,7 @@ async fn start(
         biased;
         () = cancellation.cancelled() => return Err(NotStarted { stopped: true }),
         _ = stop.wait_for(|stopped| *stopped) => return Err(NotStarted { stopped: true }),
-        admission = work.admit(prepared.validated_command().revalidation_request()) => admission,
+        admission = work.admit(super::model::REVALIDATION) => admission,
     };
     let admission = admission.map_err(|error| {
         tracing::warn!(

@@ -95,17 +95,11 @@ pub struct FileParkPreservationError {
 
 impl_redacted_debug!(FileParkPreservationError);
 
-impl FileParkPreservationError {
-    pub fn into_parked(self) -> ParkedFile {
-        self.parked
-    }
-}
-
 impl_error_accessor!(FileParkPreservationError);
 
 pub type FileRemovalOutcome = Outcome<(), ParkedFile, FileRemovalObligation>;
 
-pub type FileRemovalResolution = Resolution<(), ParkedFile, FileRemovalObligation>;
+pub(crate) type FileRemovalResolution = Resolution<(), ParkedFile, FileRemovalObligation>;
 
 #[must_use = "file removal obligations must be reconciled"]
 pub struct FileRemovalObligation {
@@ -177,9 +171,10 @@ impl FileRemovalObligation {
 
 impl_error_accessor!(FileRemovalObligation);
 
-pub type FileRestoreOutcome = Outcome<FileCapability, ParkedFile, FileRestoreObligation>;
+pub(crate) type FileRestoreOutcome = Outcome<FileCapability, ParkedFile, FileRestoreObligation>;
 
-pub type FileRestoreResolution = Resolution<FileCapability, ParkedFile, FileRestoreObligation>;
+pub(crate) type FileRestoreResolution =
+    Resolution<FileCapability, ParkedFile, FileRestoreObligation>;
 
 #[must_use = "file restore obligations must be reconciled"]
 pub struct FileRestoreObligation {
@@ -200,25 +195,6 @@ impl FileRestoreObligation {
             Err(_) => return self.retain(parked),
         };
         let operation = match authority.enter_file_park(&parked.token) {
-            Ok(operation) => operation,
-            Err(_) => return self.retain(parked),
-        };
-        self.reconcile_admitted(parked, authority, operation)
-    }
-
-    pub(crate) fn reconcile_with_recovery(
-        mut self,
-        permit: &DrainRecoveryPermit,
-    ) -> FileRestoreResolution {
-        let parked = self
-            .parked
-            .take()
-            .expect("restore obligation retains parked file");
-        let authority = match parked.authority() {
-            Ok(authority) => authority,
-            Err(_) => return self.retain(parked),
-        };
-        let operation = match authority.enter_file_park_recovery(permit, &parked.token) {
             Ok(operation) => operation,
             Err(_) => return self.retain(parked),
         };
@@ -375,22 +351,6 @@ impl ParkedFile {
             }
         };
         let operation = match authority.enter_file_park(&self.token) {
-            Ok(operation) => operation,
-            Err(error) => {
-                return FileRestoreOutcome::NoEffect { error, item: self };
-            }
-        };
-        self.restore_admitted(authority, operation)
-    }
-
-    pub(crate) fn restore_with_recovery(self, permit: &DrainRecoveryPermit) -> FileRestoreOutcome {
-        let authority = match self.authority() {
-            Ok(authority) => authority,
-            Err(error) => {
-                return FileRestoreOutcome::NoEffect { error, item: self };
-            }
-        };
-        let operation = match authority.enter_file_park_recovery(permit, &self.token) {
             Ok(operation) => operation,
             Err(error) => {
                 return FileRestoreOutcome::NoEffect { error, item: self };
@@ -569,7 +529,8 @@ pub(crate) fn settle_file_restore_admitted(
 
 pub type DirectoryParkOutcome = Outcome<ParkedDirectory, Directory, DirectoryParkObligation>;
 
-pub type DirectoryParkResolution = Resolution<ParkedDirectory, Directory, DirectoryParkObligation>;
+pub(crate) type DirectoryParkResolution =
+    Resolution<ParkedDirectory, Directory, DirectoryParkObligation>;
 
 #[must_use = "directory park obligations must be reconciled"]
 pub struct DirectoryParkObligation {
@@ -639,7 +600,8 @@ impl Drop for RetainedDirectoryTreeRemoval {
 
 pub type DirectoryRemovalOutcome = Outcome<(), ParkedDirectory, DirectoryRemovalObligation>;
 
-pub type DirectoryRemovalResolution = Resolution<(), ParkedDirectory, DirectoryRemovalObligation>;
+pub(crate) type DirectoryRemovalResolution =
+    Resolution<(), ParkedDirectory, DirectoryRemovalObligation>;
 
 #[must_use = "directory removal obligations must be reconciled"]
 pub struct DirectoryRemovalObligation {
@@ -686,9 +648,10 @@ impl Drop for DirectoryTreeRemovalObligation {
     }
 }
 
-pub type DirectoryRestoreOutcome = Outcome<Directory, ParkedDirectory, DirectoryRestoreObligation>;
+pub(crate) type DirectoryRestoreOutcome =
+    Outcome<Directory, ParkedDirectory, DirectoryRestoreObligation>;
 
-pub type DirectoryRestoreResolution =
+pub(crate) type DirectoryRestoreResolution =
     Resolution<Directory, ParkedDirectory, DirectoryRestoreObligation>;
 
 #[must_use = "directory restore obligations must be reconciled"]
@@ -939,25 +902,6 @@ impl ParkedDirectory {
             }
         };
         let operation = match authority.enter_directory_park(&self.token) {
-            Ok(operation) => operation,
-            Err(error) => {
-                return DirectoryRestoreOutcome::NoEffect { error, item: self };
-            }
-        };
-        self.restore_admitted(authority, operation)
-    }
-
-    pub(crate) fn restore_with_recovery(
-        self,
-        permit: &DrainRecoveryPermit,
-    ) -> DirectoryRestoreOutcome {
-        let authority = match self.authority() {
-            Ok(authority) => authority,
-            Err(error) => {
-                return DirectoryRestoreOutcome::NoEffect { error, item: self };
-            }
-        };
-        let operation = match authority.enter_directory_park_recovery(permit, &self.token) {
             Ok(operation) => operation,
             Err(error) => {
                 return DirectoryRestoreOutcome::NoEffect { error, item: self };

@@ -1,9 +1,5 @@
 //! The application profile: path admission and its identity marker.
-use crate::{
-    library::{GenerationPin, LibraryLifecycle},
-    public::APPLICATION_ID,
-};
-use axial_fs::{Directory, FileCreateOutcome, FileCreateResolution, LeafName, Outcome, Resolution};
+use crate::{library::LibraryLifecycle, public::APPLICATION_ID};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -33,22 +29,6 @@ fn identity(marker: &[u8]) -> Option<Uuid> {
     let identity: Identity = serde_json::from_slice(marker).ok()?;
     (identity.application_id == APPLICATION_ID && !identity.profile_id.is_nil())
         .then_some(identity.profile_id)
-}
-
-fn marker_name() -> LeafName {
-    LeafName::new(MARKER).expect("fixed profile marker")
-}
-
-/// Read and validate the marker through the retained application root.
-fn marker(pin: &GenerationPin) -> io::Result<Vec<u8>> {
-    pin.read_projection()?;
-    let bytes = pin
-        .directory()?
-        .open_file(&marker_name())?
-        .read_bounded(MARKER_LIMIT)?;
-    identity(&bytes)
-        .map(|_| bytes)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "profile marker is invalid"))
 }
 
 /// An admitted profile path whose identity is bound once its root is open.
@@ -123,24 +103,25 @@ impl Profile {
         fs::remove_file(request)
     }
 
-    /// Bind the admitted identity through the opened root: an existing marker
-    /// must be unchanged and a new one is published without replacement.
+    /// Once the folder is open, its marker must still be the admitted one. A new
+    /// profile gets its marker here, before anything else is in it.
     pub fn bind(&self, library: &LibraryLifecycle) -> Result<(), &'static str> {
         let pin = library.admit().map_err(|_| UNKNOWN)?;
-        match &self.marker {
-            Some(expected) => (marker(&pin).ok().as_ref() == Some(expected))
-                .then_some(())
-                .ok_or(UNKNOWN),
-            None => {
-                pin.read_projection().map_err(|_| UNKNOWN)?;
-                let identity = Identity {
-                    application_id: APPLICATION_ID.into(),
-                    profile_id: self.id,
-                };
-                let bytes = serde_json::to_vec(&identity).map_err(|_| UNKNOWN)?;
-                publish_marker(&pin.directory().map_err(|_| UNKNOWN)?, &bytes)
-            }
+        let root = pin.read_projection().map_err(|_| UNKNOWN)?;
+        if existing_marker(&root)? != self.marker {
+            return Err(UNKNOWN);
         }
+        if self.marker.is_some() {
+            return Ok(());
+        }
+        let identity = Identity {
+            application_id: APPLICATION_ID.into(),
+            profile_id: self.id,
+        };
+        let bytes = serde_json::to_vec(&identity).map_err(|_| UNKNOWN)?;
+        axial_fs::write(&root.join(MARKER), &bytes)
+            .and_then(|()| axial_fs::flush(&root))
+            .map_err(|_| UNKNOWN)
     }
 }
 
@@ -177,29 +158,6 @@ fn existing_marker(root: &Path) -> Result<Option<Vec<u8>>, &'static str> {
     }
 }
 
-fn publish_marker(root: &Directory, bytes: &[u8]) -> Result<(), &'static str> {
-    let mut stage = match root.create_stage() {
-        FileCreateOutcome::Created(stage) => stage,
-        FileCreateOutcome::NoEffect(_) => return Err(UNKNOWN),
-        FileCreateOutcome::AppliedUnverified(obligation) => match obligation.reconcile() {
-            FileCreateResolution::Created(stage) => stage,
-            FileCreateResolution::NoEffect(_) | FileCreateResolution::Indeterminate(_) => {
-                return Err(UNKNOWN);
-            }
-        },
-    };
-    stage.write_all(bytes).map_err(|_| UNKNOWN)?;
-    let sealed = stage.seal().map_err(|_| UNKNOWN)?;
-    match sealed.promote_no_replace(root, root, &marker_name()) {
-        Outcome::Applied(_) => Ok(()),
-        Outcome::NoEffect { .. } => Err(UNKNOWN),
-        Outcome::AppliedUnverified(obligation) => match obligation.reconcile() {
-            Resolution::Applied(_) => Ok(()),
-            Resolution::NoEffect(_) | Resolution::Indeterminate(_) => Err(UNKNOWN),
-        },
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -226,7 +184,7 @@ mod tests {
         assert_eq!(second.id(), first.id());
         let library = open(&second);
         second.bind(&library).unwrap();
-        assert_eq!(marker(&library.admit().unwrap()).unwrap(), written);
+        assert_eq!(fs::read(isolated.join(MARKER)).unwrap(), written);
 
         fs::write(isolated.join("metadata.sqlite"), "old").unwrap();
         fs::create_dir_all(isolated.join("instances/one")).unwrap();

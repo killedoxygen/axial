@@ -1,19 +1,30 @@
-//! World saves are user data. Names select children of an admitted game directory;
-//! they never admit a caller-authored filesystem path.
+//! The worlds of an instance.
 
 use super::ResourceError;
+use crate::{
+    instances::{
+        copy::{Copier, Everything},
+        model::InstanceError,
+    },
+    tasks::CancellationToken,
+};
+use axial_fs::{EntryKind, REMOVED, UNFINISHED, flush, inside, move_new, remove_tree};
 use axial_minecraft::portable_path::{
     MAX_PORTABLE_FILE_NAME_BYTES, MAX_PORTABLE_FILE_NAME_UTF16_UNITS, PortableFileName,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
 use ts_rs::TS;
+use uuid::Uuid;
 
-pub const WORLD_SCAN_MAX_DEPTH: usize = 32;
+const SAVES: &str = "saves";
+pub(crate) const BACKUPS: &str = "backups/worlds";
 pub const WORLD_SCAN_MAX_ENTRIES: usize = 50_000;
-pub const WORLD_BACKUP_MAX_DEPTH: usize = 64;
-pub const WORLD_BACKUP_MAX_ENTRIES: usize = 100_000;
-pub const WORLD_BACKUP_MAX_BYTES: u64 = 50 * 1024 * 1024 * 1024;
 pub const WORLD_ICON_MAX_BYTES: u64 = 1024 * 1024;
 pub(super) const BACKUP_NAME_ATTEMPTS: usize = 100;
 
@@ -79,105 +90,161 @@ pub(crate) fn backup_name(
         .expect("validated world name and generated suffix remain portable")
 }
 
-pub(crate) fn list_worlds(
-    game: &crate::files::ScopedDirectory,
-) -> Result<Vec<InstanceWorldInfo>, ResourceError> {
-    let saves =
-        match game.open_directory(&PortableFileName::new_exact("saves").expect("fixed name")) {
-            Ok(saves) => saves,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(ResourceError::Files(error.into())),
-        };
-    let listing = saves
-        .entries(WORLD_SCAN_MAX_ENTRIES)
-        .map_err(|error| ResourceError::Files(error.into()))?;
-    if listing.state() != axial_fs::DirectoryListingState::Complete {
-        return Err(ResourceError::Limit);
+/// The folder of a world. A link to one is left alone.
+pub(super) fn world(game: &Path, name: &PortableFileName) -> Result<PathBuf, ResourceError> {
+    let world = inside(game, &format!("{SAVES}/{}", name.as_str()))?;
+    if !fs::symlink_metadata(&world)?.is_dir() {
+        return Err(ResourceError::Unsupported);
     }
+    Ok(world)
+}
+
+pub(super) fn rename(
+    game: &Path,
+    from: &PortableFileName,
+    to: &PortableFileName,
+) -> Result<(), ResourceError> {
+    let world = world(game, from)?;
+    if from != to {
+        let renamed = inside(game, &format!("{SAVES}/{}", to.as_str()))?;
+        move_new(&world, &renamed)?;
+    }
+    Ok(())
+}
+
+/// The world leaves its place in one move, so a program that has something open in it
+/// stops the removal before anything has changed.
+pub(super) fn delete(game: &Path, name: &PortableFileName) -> Result<(), ResourceError> {
+    let world = world(game, name)?;
+    let leaving = game.join(format!("{REMOVED}{}", Uuid::new_v4()));
+    move_new(&world, &leaving)?;
+    // A power cut must not bring it back without some of its files.
+    if let Err(error) = flush(game) {
+        let _ = move_new(&leaving, &world);
+        return Err(error.into());
+    }
+    if let Err(error) = remove_tree(&leaving) {
+        tracing::warn!(kind = ?error.kind(), "the files of a removed world go with the next start");
+    }
+    Ok(())
+}
+
+/// Copies a world beside the others of the instance and says what the copy is called.
+/// It gets this name once every file is safe. The next start removes one without it.
+pub(super) fn back_up(
+    game: &Path,
+    name: &PortableFileName,
+    cancel: &CancellationToken,
+) -> Result<String, ResourceError> {
+    let world = world(game, name)?;
+    fs::create_dir_all(inside(game, BACKUPS)?)?;
+    let at = |name: &str| inside(game, &format!("{BACKUPS}/{name}"));
+    let unfinished = at(&format!("{UNFINISHED}{}", Uuid::new_v4()))?;
+    fs::create_dir(&unfinished)?;
+    let named = Copier::new(cancel, &mut Everything(|_, _| false))
+        .folder(&world, &unfinished)
+        .map_err(copy_error)
+        .and_then(|()| {
+            flush(&unfinished)?;
+            let format =
+                time::macros::format_description!("[year][month][day]T[hour][minute][second]Z");
+            let now = time::UtcDateTime::now().format(format);
+            let now = now.expect("the format has only parts that a moment has");
+            let mut names = (1..=BACKUP_NAME_ATTEMPTS).map(|n| backup_name(name, &now, n));
+            let free =
+                names.find_map(
+                    |name| match move_new(&unfinished, &at(name.as_str()).ok()?) {
+                        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => None,
+                        moved => Some(moved.map(|()| name.as_str().to_owned())),
+                    },
+                );
+            let backup = free.ok_or(ResourceError::Conflict)??;
+            flush(game)?;
+            Ok(backup)
+        });
+    if named.is_err() {
+        let _ = remove_tree(&unfinished);
+    }
+    named
+}
+
+fn copy_error(error: InstanceError) -> ResourceError {
+    match error {
+        InstanceError::Files(trouble) => ResourceError::Files(trouble),
+        InstanceError::NotCopyable(_) => ResourceError::Unsupported,
+        InstanceError::InvalidInput => ResourceError::Limit,
+        InstanceError::Cancelled => ResourceError::Busy,
+        _ => ResourceError::Conflict,
+    }
+}
+
+pub(crate) fn list_worlds(game: &Path) -> Result<Vec<InstanceWorldInfo>, ResourceError> {
     let mut left = WORLD_SCAN_MAX_ENTRIES;
     let mut result = Vec::new();
-    for entry in listing.entries() {
-        let name = entry.utf8_name().and_then(|name| world_name(name).ok());
+    for (name, kind) in super::entries(game, SAVES)? {
         let mut world = InstanceWorldInfo {
-            name: entry.name().to_string_lossy().into_owned(),
+            name: name.to_string_lossy().into_owned(),
             ..Default::default()
         };
-        match (entry.kind(), name) {
-            (axial_fs::EntryKind::Directory, Some(name)) => {
-                let (mut bytes, mut latest) = (0, None);
-                let counted = saves
-                    .open_directory(&name)
-                    .ok()
-                    .and_then(|world| world.read_projection().ok())
-                    .and_then(|folder| scan(&folder, 0, &mut left, &mut bytes, &mut latest));
-                world.size = counted.map(|()| bytes);
+        let known = name.to_str().is_some_and(|name| world_name(name).is_ok());
+        match kind {
+            EntryKind::Directory if known => {
+                let (size, latest) = contents(game.join(SAVES).join(name), &mut left);
+                world.size = size;
                 world.modified_at = latest.map(super::timestamp).unwrap_or_default();
             }
-            (axial_fs::EntryKind::Directory, None) => {
+            EntryKind::Directory => {
                 world.note = Some("Rename this folder to manage it here".into());
             }
-            (axial_fs::EntryKind::Link, _) => {
+            EntryKind::Link => {
                 world.note = Some("This is a link to another folder".into());
             }
             _ => continue,
         }
         result.push(world);
     }
-    result.sort_by(|a, b| {
-        a.name
-            .to_lowercase()
-            .cmp(&b.name.to_lowercase())
-            .then_with(|| a.name.cmp(&b.name))
-    });
+    result.sort_by_cached_key(|world| (world.name.to_lowercase(), world.name.clone()));
     Ok(result)
 }
 
-/// Adds up what a world holds. None where that is more than Axial counts. The listing of a
-/// folder brings sizes and times along, so no file is opened.
-fn scan(
-    folder: &std::path::Path,
-    depth: usize,
-    left: &mut usize,
-    bytes: &mut u64,
-    latest: &mut Option<u64>,
-) -> Option<()> {
-    if depth >= WORLD_SCAN_MAX_DEPTH {
-        return None;
-    }
-    // The game may be saving. Links and what just went are only missing from the sum.
-    let Ok(entries) = std::fs::read_dir(folder) else {
-        return Some(());
-    };
-    for entry in entries {
-        *left = left.checked_sub(1)?;
-        let Ok((metadata, entry)) = entry.and_then(|entry| Ok((entry.metadata()?, entry))) else {
-            continue;
+/// The size of a world and its last change. There is no size where a folder can't be
+/// read, or where all worlds together are more than Axial counts.
+fn contents(world: PathBuf, left: &mut usize) -> (Option<u64>, Option<SystemTime>) {
+    let (mut bytes, mut latest) = (0, None);
+    let mut folders = vec![world];
+    while let Some(folder) = folders.pop() {
+        let entries = match fs::read_dir(folder) {
+            Ok(entries) => entries,
+            // The game may be saving.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => return (None, latest),
         };
-        if metadata.is_dir() {
-            scan(&entry.path(), depth + 1, left, bytes, latest)?;
-        } else if metadata.is_file() {
-            *bytes = bytes.saturating_add(metadata.len());
-            let modified = metadata.modified().ok();
-            let since = modified.and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok());
-            *latest = (*latest).max(since.map(|since| since.as_nanos() as u64));
+        for entry in entries.flatten() {
+            if *left == 0 {
+                return (None, latest);
+            }
+            *left -= 1;
+            // Links and what just went are only missing from the sum.
+            match entry.metadata() {
+                Ok(found) if found.is_dir() => folders.push(entry.path()),
+                Ok(found) if found.is_file() => {
+                    bytes += found.len();
+                    latest = latest.max(found.modified().ok());
+                }
+                _ => {}
+            }
         }
     }
-    Some(())
+    (Some(bytes), latest)
 }
 
-pub(crate) fn world_icon(
-    game: &crate::files::ScopedDirectory,
-    name: &str,
-) -> Result<WorldIcon, ResourceError> {
-    let name = world_name(name)?;
-    let path = crate::files::ScopedPath::new_exact(&format!("saves/{}/icon.png", name.as_str()))
-        .map_err(|_| ResourceError::InvalidName)?;
-    let bytes = game
-        .read_bounded(&path, WORLD_ICON_MAX_BYTES)
-        .map_err(|_| ResourceError::NotFound)?;
-    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return Err(ResourceError::NotFound);
-    }
+pub(crate) fn world_icon(game: &Path, name: &str) -> Result<WorldIcon, ResourceError> {
+    let icon = format!("{SAVES}/{}/icon.png", world_name(name)?.as_str());
+    let bytes = inside(game, &icon)
+        .and_then(|icon| axial_fs::read(&icon, WORLD_ICON_MAX_BYTES))
+        .ok()
+        .filter(|bytes| super::metadata::is_png(bytes))
+        .ok_or(ResourceError::NotFound)?;
     Ok(WorldIcon {
         bytes,
         content_type: "image/png",

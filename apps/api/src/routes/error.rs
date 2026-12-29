@@ -8,7 +8,7 @@ use axial_app::{
     content::packs::PackError,
     import::ImportError,
     install::queue::InstallError,
-    instances::{delete::DeletionError, model::InstanceError},
+    instances::model::InstanceError,
     launch::coordinator::{LaunchError, LaunchErrorResponse},
     media::MediaError,
     music::MusicError,
@@ -259,7 +259,7 @@ impl PublicError for FolderError {
         match self {
             Self::InvalidFolder => StatusCode::BAD_REQUEST,
             Self::NotFound => StatusCode::NOT_FOUND,
-            Self::Busy | Self::Pending => StatusCode::CONFLICT,
+            Self::Busy => StatusCode::CONFLICT,
             Self::Prepare(trouble) => files_status(*trouble),
             Self::Spawn => StatusCode::INTERNAL_SERVER_ERROR,
         }
@@ -286,16 +286,6 @@ impl PublicError for InstanceError {
             | Self::LibraryUnavailable
             | Self::VersionUnavailable => StatusCode::SERVICE_UNAVAILABLE,
             Self::Content(error) => error.status(),
-        }
-    }
-}
-
-impl PublicError for DeletionError {
-    fn status(&self) -> StatusCode {
-        match self {
-            Self::Instance(error) => error.status(),
-            Self::NotFound => StatusCode::NOT_FOUND,
-            _ => StatusCode::CONFLICT,
         }
     }
 }

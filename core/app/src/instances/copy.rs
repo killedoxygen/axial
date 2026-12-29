@@ -1,25 +1,18 @@
-//! Copies a whole game folder into an instance that is not published yet: from
-//! another launcher, or from an instance of Axial. Every file gets independent
-//! bytes, also when the original has several names (hard links).
+//! Copies folders of the player: a whole game folder into a new instance, from another
+//! launcher or from an instance of Axial, and a world into its backup. The new folder has
+//! no name yet, so whoever asked removes it when a copy fails.
 
-use super::{
-    create::{INITIAL_DIRECTORIES, InstanceService, NativeEffect},
-    model::{InstanceError, InstanceResult},
-};
-use crate::{
-    files::{PortableName, ScopedDirectory, StageCreateOutcome, StagedFile},
-    tasks::CancellationToken,
-};
-use axial_fs::{EntryKind, FileTrouble, LeafName, SourceFile, SyncMode};
-use axial_minecraft::{download::has_install_space, portable_path::PortablePathKey};
+use super::model::{InstanceError, InstanceResult};
+use crate::tasks::CancellationToken;
+use axial_fs::{EntryKind, Stamp};
+use axial_minecraft::files::has_install_space;
 use std::{
-    collections::HashSet,
+    ffi::{OsStr, OsString},
+    fs,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
-
-const MAX_ENTRIES: usize = 1_000_000;
-const MAX_BYTES: u64 = 1024 * 1024 * 1024 * 1024;
-const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 
 /// What the game, loaders, mods and the system make again.
 const MADE_AGAIN: [&str; 15] = [
@@ -56,6 +49,14 @@ pub(crate) fn unfinished(name: &str) -> bool {
     name.to_ascii_lowercase().starts_with(".axial")
 }
 
+/// The path of an entry in a folder of the copy.
+pub(crate) fn below(folder: &str, name: &OsStr) -> String {
+    match folder {
+        "" => name.to_string_lossy().into_owned(),
+        folder => format!("{folder}/{}", name.to_string_lossy()),
+    }
+}
+
 /// The space for a copy that needs `bytes` where files cannot be cloned.
 #[derive(Clone, Copy)]
 pub(crate) struct Room {
@@ -63,15 +64,31 @@ pub(crate) struct Room {
     pub(crate) bytes: u64,
 }
 
-/// Decides what a copy leaves behind, and hears about entries that an instance
-/// cannot hold: refusing one stops the copy. Paths start at the copied folder.
+/// Decides what a copy leaves behind. Paths start at the copied folder.
 pub(crate) trait LeaveOut {
     fn skip(&mut self, path: &str, kind: EntryKind) -> bool;
     /// The file to copy in place of a link, if one comes along.
-    fn link(&mut self, path: &str) -> InstanceResult<Option<SourceFile>>;
-    fn unusable_name(&mut self, path: &str) -> InstanceResult<()>;
+    fn link(&mut self, path: &str) -> InstanceResult<Option<PathBuf>>;
+    /// What an entry of this folder is called in the copy. Without a name it stays behind.
+    fn name(&mut self, _folder: &str, name: &OsStr) -> Option<OsString> {
+        Some(name.to_owned())
+    }
     /// The copy fails because of this file.
     fn unreadable(&mut self, _path: &str) {}
+}
+
+/// Takes everything along but what this names. A link stops the copy, so nothing is
+/// missing unnoticed.
+pub(crate) struct Everything(pub fn(&str, EntryKind) -> bool);
+
+impl LeaveOut for Everything {
+    fn skip(&mut self, path: &str, kind: EntryKind) -> bool {
+        self.0(path, kind)
+    }
+
+    fn link(&mut self, path: &str) -> InstanceResult<Option<PathBuf>> {
+        Err(InstanceError::NotCopyable(path.to_owned()))
+    }
 }
 
 pub(crate) fn check_cancel(cancel: &CancellationToken) -> InstanceResult<()> {
@@ -82,316 +99,137 @@ pub(crate) fn check_cancel(cancel: &CancellationToken) -> InstanceResult<()> {
     }
 }
 
-/// Copies files below an unpublished instance. The creation journal removes the
-/// whole tree unless every copy succeeded. A copy keeps the date of its original
-/// and shares its blocks where the file system can.
+/// A copy keeps the date of its original and shares its blocks where the disk can. It
+/// gets independent bytes, also when the original has several names (hard links).
 pub(crate) struct Copier<'a> {
-    service: &'a InstanceService,
     cancel: &'a CancellationToken,
-    entries: usize,
-    bytes: u64,
     leave_out: &'a mut dyn LeaveOut,
     pub copied: Option<&'a AtomicU64>,
     pub room: Option<Room>,
 }
 
 impl<'a> Copier<'a> {
-    pub(crate) fn new(
-        service: &'a InstanceService,
-        cancel: &'a CancellationToken,
-        leave_out: &'a mut dyn LeaveOut,
-    ) -> Self {
+    pub(crate) fn new(cancel: &'a CancellationToken, leave_out: &'a mut dyn LeaveOut) -> Self {
         Self {
-            service,
             cancel,
-            entries: MAX_ENTRIES,
-            bytes: MAX_BYTES,
             leave_out,
             copied: None,
             room: None,
         }
     }
 
-    /// Fills an instance. `flush` belongs after everything else it is given.
-    pub(crate) fn game_folder(
-        &mut self,
-        source: &axial_fs::Directory,
-        stage: &ScopedDirectory,
-    ) -> InstanceResult<()> {
-        self.walk(source, Some(stage), "", 0)?;
-        for name in INITIAL_DIRECTORIES {
-            let name = PortableName::new_exact(name).expect("fixed portable name");
-            match stage.open_directory(&name) {
-                Ok(_) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    self.service.fresh_directory(stage, &name)?;
-                }
-                Err(error) => return Err(error.into()),
-            }
-        }
-        Ok(())
+    /// Copies what is in a folder into another one.
+    pub(crate) fn folder(&mut self, source: &Path, target: &Path) -> InstanceResult<()> {
+        self.walk(source, Some(target), "", 0).map(|_| ())
     }
 
-    /// Bytes that `game_folder` would copy, found by the same walk.
-    pub(crate) fn measure(&mut self, source: &axial_fs::Directory) -> InstanceResult<u64> {
-        let before = self.bytes;
-        self.walk(source, None, "", 0)?;
-        Ok(before - self.bytes)
+    /// Bytes that `folder` would copy, found by the same walk.
+    pub(crate) fn measure(&mut self, source: &Path) -> InstanceResult<u64> {
+        self.walk(source, None, "", 0)
     }
 
     fn walk(
         &mut self,
-        source: &axial_fs::Directory,
-        destination: Option<&ScopedDirectory>,
+        source: &Path,
+        target: Option<&Path>,
         path: &str,
         depth: usize,
-    ) -> InstanceResult<()> {
+    ) -> InstanceResult<u64> {
         if depth > 64 {
             return Err(InstanceError::InvalidInput);
         }
-        let limit = self.entries.clamp(1, axial_fs::MAX_DIRECTORY_LIST_ENTRIES);
-        let (revision, listing) = source
-            .revision()
-            .and_then(|revision| Ok((revision, source.entries(limit)?)))
+        let (before, entries) = Stamp::of_folder(source)
+            .and_then(|before| Ok((before, axial_fs::list(source)?)))
             .map_err(|error| self.unreadable(path, error.into()))?;
-        if listing.state() != axial_fs::DirectoryListingState::Complete {
-            return Err(InstanceError::InvalidInput);
-        }
-        let mut portable = HashSet::new();
-        for entry in listing.entries() {
+        let mut bytes = 0;
+        for (name, kind) in entries {
             check_cancel(self.cancel)?;
-            self.entries = self
-                .entries
-                .checked_sub(1)
-                .ok_or(InstanceError::InvalidInput)?;
-            let below = |name: &str| {
-                if path.is_empty() {
-                    name.to_owned()
-                } else {
-                    format!("{path}/{name}")
-                }
-            };
-            let Some(name) = usable_name(entry, &mut portable) else {
-                let path = below(&entry.name().to_string_lossy());
-                self.leave_out.unusable_name(&path)?;
+            let Some(new) = self.leave_out.name(path, &name) else {
                 continue;
             };
-            let path = below(name.as_str());
-            if self.leave_out.skip(&path, entry.kind()) {
+            let path = below(path, &new);
+            if self.leave_out.skip(&path, kind) {
                 continue;
             }
-            match entry.kind() {
+            let source = source.join(name);
+            let target = target.map(|folder| folder.join(new));
+            let file = match kind {
                 EntryKind::Directory => {
-                    let child = source
-                        .open_observed_directory(entry)
-                        .map_err(|error| self.unreadable(&path, error.into()))?;
-                    let target = destination
-                        .map(|parent| self.service.fresh_directory(parent, &name))
-                        .transpose()?;
-                    self.walk(&child, target.as_ref(), &path, depth + 1)?;
+                    target.as_ref().map(fs::create_dir).transpose()?;
+                    bytes += self.walk(&source, target.as_deref(), &path, depth + 1)?;
+                    None
                 }
-                EntryKind::File => {
-                    let leaf =
-                        LeafName::new(entry.name()).map_err(|_| InstanceError::InvalidInput)?;
-                    let file = source
-                        .open_source(&leaf)
-                        .map_err(|error| self.unreadable(&path, error.into()))?;
-                    self.found_file(&file, destination, &name, &path)?;
-                }
-                _ => {
-                    if let Some(file) = self.leave_out.link(&path)? {
-                        self.found_file(&file, destination, &name, &path)?;
-                    }
-                }
-            }
+                EntryKind::File => Some(source),
+                _ => self.leave_out.link(&path)?,
+            };
+            let Some(file) = file else { continue };
+            let size = match &target {
+                Some(target) => self.file(&file, target),
+                None => Stamp::of_file(&file)
+                    .map(|file| file.size())
+                    .map_err(InstanceError::from),
+            };
+            bytes += size.map_err(|error| self.unreadable(&path, error))?;
         }
-        source
-            .validate_revision(&revision)
-            .map_err(|_| InstanceError::Conflict)
-    }
-
-    fn unreadable(&mut self, path: &str, trouble: FileTrouble) -> InstanceError {
-        self.leave_out.unreadable(path);
-        trouble.into()
-    }
-
-    fn found_file(
-        &mut self,
-        file: &SourceFile,
-        destination: Option<&ScopedDirectory>,
-        name: &PortableName,
-        path: &str,
-    ) -> InstanceResult<()> {
-        let taken = match destination {
-            Some(destination) => self.write(file, destination, name),
-            None => self.count(file),
-        };
-        taken.map_err(|error| match error {
-            InstanceError::Files(trouble) => self.unreadable(path, trouble),
-            error => error,
-        })
-    }
-
-    fn count(&mut self, file: &SourceFile) -> InstanceResult<()> {
-        let size = file.revision()?.size();
-        self.bytes = self
-            .bytes
-            .checked_sub(size)
-            .filter(|_| size <= MAX_FILE_BYTES)
-            .ok_or(InstanceError::InvalidInput)?;
-        Ok(())
-    }
-
-    pub(crate) fn write(
-        &mut self,
-        file: &SourceFile,
-        destination: &ScopedDirectory,
-        name: &PortableName,
-    ) -> InstanceResult<()> {
-        let service = self.service;
-        let cancel = self.cancel;
-        let revision = file.revision()?;
-        let limit = self.bytes.min(MAX_FILE_BYTES);
-        if revision.size() > limit {
-            return Err(FileTrouble::Unknown.into());
+        if Stamp::of_folder(source).ok() != Some(before) {
+            return Err(InstanceError::Conflict);
         }
-        let mut stage = created_stage(service, destination.stage_copy_in_build(name, file))?;
-        let filled = if stage.is_clone() {
-            if let Some(copied) = self.copied {
-                copied.fetch_add(revision.size(), Ordering::Relaxed);
-            }
-            Ok(())
+        Ok(bytes)
+    }
+
+    fn unreadable(&mut self, path: &str, error: InstanceError) -> InstanceError {
+        if matches!(error, InstanceError::Files(_)) {
+            self.leave_out.unreadable(path);
+        }
+        error
+    }
+
+    /// Copies one file and says how large it is.
+    pub(crate) fn file(&mut self, source: &Path, target: &Path) -> InstanceResult<u64> {
+        let before = Stamp::of_file(source)?;
+        let mut original = axial_fs::open(source)?;
+        let (mut copy, is_whole) = axial_fs::create_clone(&original, target)?;
+        if is_whole {
+            self.count(before.size());
         } else {
-            self.read_into(&mut stage, file, limit)
-        };
-        let kept = filled
-            .and_then(|()| stage.keep_date(&revision))
-            .and_then(|()| file.validate_revision(&revision));
-        match kept {
-            Ok(()) if !cancel.is_cancelled() => {}
-            result => {
-                let problem = match result {
-                    Err(error) if !cancel.is_cancelled() => error.into(),
-                    _ => InstanceError::Cancelled,
-                };
-                return Err(discarded(service, stage).unwrap_or(problem));
-            }
-        };
-        publish(service, stage, SyncMode::Never)?;
-        self.bytes -= revision.size();
-        Ok(())
+            self.read_into(&mut copy, &mut original)?;
+        }
+        if let Ok(date) = original.metadata()?.modified() {
+            // Not every disk can keep every date.
+            let _ = copy.set_modified(date);
+        }
+        axial_fs::hand_over(&copy)?;
+        if Stamp::of_file(source).ok() != Some(before) {
+            return Err(InstanceError::Conflict);
+        }
+        Ok(before.size())
     }
 
-    fn read_into(
-        &self,
-        stage: &mut StagedFile,
-        file: &SourceFile,
-        limit: u64,
-    ) -> std::io::Result<()> {
+    fn read_into(&self, copy: &mut fs::File, original: &mut fs::File) -> InstanceResult<()> {
         if let Some(room) = self.room {
             let copied = self
                 .copied
                 .map_or(0, |copied| copied.load(Ordering::Relaxed));
             if !has_install_space(room.free, room.bytes.saturating_sub(copied)) {
-                return Err(std::io::ErrorKind::StorageFull.into());
+                return Err(io::Error::from(io::ErrorKind::StorageFull).into());
             }
         }
-        let mut reader = file.reader(limit)?;
-        stage.copy_from(
-            &mut CancellationReader {
-                inner: &mut reader,
-                cancel: self.cancel,
-                copied: self.copied,
-            },
-            limit,
-        )?;
-        reader.finish()
-    }
-}
-
-/// The one flush of a copy, before its record says that it is complete.
-pub(crate) fn flush(stage: &ScopedDirectory) -> InstanceResult<()> {
-    Ok(stage.capability().sync()?)
-}
-
-/// The portable spelling of a name that is still free in its directory.
-fn usable_name(
-    entry: &axial_fs::DirectoryEntry,
-    taken: &mut HashSet<PortablePathKey>,
-) -> Option<PortableName> {
-    let name = PortableName::new(entry.utf8_name()?).ok()?;
-    taken.insert(name.key()).then_some(name)
-}
-
-fn created_stage(
-    service: &InstanceService,
-    created: StageCreateOutcome,
-) -> InstanceResult<StagedFile> {
-    match created {
-        StageCreateOutcome::Created(stage) => Ok(stage),
-        StageCreateOutcome::NoEffect(error) => Err(error.into()),
-        unresolved => {
-            service.retain(NativeEffect::StageCreate(unresolved));
-            Err(InstanceError::SettlementRequired)
+        let mut buffer = vec![0; 256 << 10];
+        loop {
+            check_cancel(self.cancel)?;
+            match original.read(&mut buffer)? {
+                0 => return Ok(()),
+                read => {
+                    copy.write_all(&buffer[..read])?;
+                    self.count(read as u64);
+                }
+            }
         }
     }
-}
 
-pub(crate) fn write_file(
-    service: &InstanceService,
-    destination: &ScopedDirectory,
-    name: &PortableName,
-    bytes: &[u8],
-) -> InstanceResult<()> {
-    let mut stage = created_stage(service, destination.stage_in_build(name))?;
-    if let Err(error) = stage.write_all(bytes) {
-        return Err(discarded(service, stage).unwrap_or(error.into()));
-    }
-    publish(service, stage, SyncMode::Full)
-}
-
-/// Removes an unfinished file, and says when that is not certain.
-fn discarded(service: &InstanceService, stage: StagedFile) -> Option<InstanceError> {
-    let (discard, pin) = stage.discard().into_parts();
-    if matches!(discard, axial_fs::StageDiscardOutcome::Discarded) {
-        return None;
-    }
-    service.retain(NativeEffect::StageDiscard(discard, pin));
-    Some(InstanceError::SettlementRequired)
-}
-
-fn publish(service: &InstanceService, stage: StagedFile, sync: SyncMode<'_>) -> InstanceResult<()> {
-    let sealed = match stage.seal(sync) {
-        Ok(sealed) => sealed,
-        Err(error) => {
-            service.retain(NativeEffect::StageSeal(error));
-            return Err(InstanceError::SettlementRequired);
-        }
-    };
-    let (outcome, pin) = sealed.publish(sync).into_parts();
-    match outcome {
-        axial_fs::FilePromotionOutcome::Applied(_) => Ok(()),
-        unresolved => {
-            service.retain(NativeEffect::FilePublish(unresolved, pin));
-            Err(InstanceError::SettlementRequired)
-        }
-    }
-}
-
-struct CancellationReader<'a, R> {
-    inner: R,
-    cancel: &'a CancellationToken,
-    copied: Option<&'a AtomicU64>,
-}
-impl<R: std::io::Read> std::io::Read for CancellationReader<'_, R> {
-    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
-        if self.cancel.is_cancelled() {
-            return Err(std::io::ErrorKind::Interrupted.into());
-        }
-        let read = self.inner.read(bytes)?;
+    fn count(&self, bytes: u64) {
         if let Some(copied) = self.copied {
-            copied.fetch_add(read as u64, Ordering::Relaxed);
+            copied.fetch_add(bytes, Ordering::Relaxed);
         }
-        Ok(read)
     }
 }

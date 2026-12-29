@@ -573,15 +573,6 @@ impl EffectOwner {
         })
     }
 
-    pub fn retain_file_replace(
-        &self,
-        obligation: FileReplaceObligation,
-    ) -> Result<FileReplaceReceipt, EffectOwnerRetentionError<FileReplaceObligation>> {
-        self.retain_receipt(obligation, |anchor, obligation| {
-            file_replace_obligation_is_within(obligation, anchor)
-        })
-    }
-
     pub fn retain_file_move(
         &self,
         obligation: FileMoveObligation,
@@ -667,62 +658,6 @@ pub(crate) fn file_park_obligation_is_within(
         .request
         .as_ref()
         .is_some_and(|request| request.file.parent.is_within(anchor))
-}
-
-pub(crate) fn replace_destination_is_within(
-    destination: &ReplaceDestination,
-    anchor: &Directory,
-) -> bool {
-    match destination {
-        ReplaceDestination::Vacant { parent, .. } => parent.is_within(anchor),
-        ReplaceDestination::Existing(request) => request.file.parent.is_within(anchor),
-        ReplaceDestination::Preserved(file) => file.parent.is_within(anchor),
-    }
-}
-
-pub(crate) fn file_promotion_obligation_is_within(
-    obligation: &FilePromotionObligation,
-    anchor: &Directory,
-) -> bool {
-    obligation.retained.file.parent.is_within(anchor) && obligation.destination.is_within(anchor)
-}
-
-pub(crate) fn file_replace_obligation_is_within(
-    obligation: &FileReplaceObligation,
-    anchor: &Directory,
-) -> bool {
-    obligation
-        .state
-        .as_ref()
-        .is_some_and(|state| match state.as_ref() {
-            FileReplaceObligationState::Parking { park, staged, .. } => {
-                file_park_obligation_is_within(park, anchor) && staged.file.parent.is_within(anchor)
-            }
-            FileReplaceObligationState::Promoting {
-                promotion,
-                displaced,
-                fallback,
-                ..
-            } => {
-                file_promotion_obligation_is_within(promotion, anchor)
-                    && displaced
-                        .as_ref()
-                        .is_none_or(|parked| parked.parent.is_within(anchor))
-                    && replace_destination_is_within(fallback, anchor)
-            }
-            FileReplaceObligationState::RestoreParked { parked, staged, .. } => {
-                parked.parent.is_within(anchor) && staged.file.parent.is_within(anchor)
-            }
-            FileReplaceObligationState::RestoreObligation {
-                restore, staged, ..
-            } => {
-                restore
-                    .parked
-                    .as_ref()
-                    .is_some_and(|parked| parked.parent.is_within(anchor))
-                    && staged.file.parent.is_within(anchor)
-            }
-        })
 }
 
 impl EffectOwnerState {

@@ -4,7 +4,7 @@
 use super::*;
 use crate::{
     install::{artifacts::InstalledVersionReceipt, vanilla::PreparedNatives},
-    launch::{libraries, model::LaunchPlanError, reports::StageTimings},
+    launch::{model::LaunchPlanError, reports::StageTimings},
     runtime::discovery::SelectedRuntime,
 };
 use axial_minecraft::managed_path::ManagedLibraryOperation;
@@ -22,13 +22,11 @@ pub(super) struct Preparing<'a> {
     pub(super) cancellation: &'a CancellationToken,
     /// Keeps the natives until the launch settles them, also after a refusal.
     pub(super) natives: &'a Mutex<Option<Arc<PreparedNatives>>>,
-    pub(super) libraries: Arc<libraries::Retention>,
 }
 
 pub(super) struct Installation {
     pub(super) installed: InstalledVersionReceipt,
     pub(super) java: Java,
-    pub(super) game_libraries: Option<libraries::Prepared>,
     pub(super) game_assets: Option<PathBuf>,
 }
 
@@ -74,62 +72,26 @@ impl LaunchCoordinator {
                 .ok()??;
             Some((java, found))
         };
-        let installed = async {
-            let installed = stages
-                .time("installation", "Installed game files", async {
-                    self.installs
-                        .ready_version(admitted.generation(), &instance.version_id)
-                        .await
-                        .map_err(install_read_error)
-                })
-                .await?;
-            let (installed, game_libraries) = stages
-                .time("game_libraries", "Game library inputs", async {
-                    installed
-                        .prepare_game_libraries()
-                        .await
-                        .map_err(game_libraries_error)
-                })
-                .await?;
-            Ok::<_, LaunchError>((installed, game_libraries))
-        };
+        let installed = stages.time("installation", "Installed game files", async {
+            self.installs
+                .ready_version(admitted.generation(), &instance.version_id)
+                .await
+                .map_err(install_read_error)
+        });
         // The search for Java only runs while every worker is free, so it goes first.
         let (early, installed) = tokio::join!(early, installed);
-        let (installed, game_libraries) = installed?;
-        let (files, java) = tokio::join!(
-            stages.time("game_files", "Game libraries and assets", async {
-                let game_libraries = match game_libraries {
-                    Some(inputs) => Some(
-                        libraries::prepare(
-                            inputs,
-                            launch.library,
-                            launch.libraries.clone(),
-                            cancellation,
-                        )
-                        .await?,
-                    ),
-                    None => None,
-                };
-                let game_assets = crate::launch::assets::prepare(
-                    &installed,
-                    launch.library,
-                    launch.library_dir,
-                    launch.game_dir,
-                    launch.libraries.clone(),
-                    cancellation,
-                )
-                .await?;
-                Ok::<_, LaunchError>((game_libraries, game_assets))
-            }),
+        let installed = installed?;
+        let place = crate::launch::placed::place(&installed, launch.game_dir, cancellation);
+        let (placed, java) = tokio::join!(
+            stages.time("game_files", "Files of old versions", place),
             self.java(&launch, &installed, early),
         );
         let java = java?;
-        let (game_libraries, game_assets) = files?;
+        placed?;
         Ok(Installation {
+            game_assets: installed.named_assets(launch.game_dir),
             installed,
             java,
-            game_libraries,
-            game_assets,
         })
     }
 

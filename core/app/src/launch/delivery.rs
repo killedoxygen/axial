@@ -7,7 +7,7 @@ mod build;
 mod discover;
 mod receipts;
 
-use super::{compiler::Output, libraries::REVALIDATION};
+use super::{compiler::Output, model::REVALIDATION};
 use crate::{
     install::{artifacts::InstalledVersionReceipt, vanilla::NativeUse},
     instances::model::{Instance, InstanceId},

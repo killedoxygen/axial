@@ -302,29 +302,6 @@ pub(crate) fn leaf_names_equal_native(first: &OsStr, second: &OsStr) -> bool {
     unsafe { RtlEqualUnicodeString(&first, &second, 1) != 0 }
 }
 
-pub(crate) fn leaf_name_native_key(name: &OsStr) -> Vec<u8> {
-    use ntapi::ntrtl::RtlUpcaseUnicodeChar;
-    use std::os::windows::ffi::OsStrExt;
-
-    let mut key = vec![b'n'];
-    for unit in name.encode_wide() {
-        let upper = unsafe { RtlUpcaseUnicodeChar(unit) };
-        key.extend_from_slice(&upper.to_le_bytes());
-    }
-    key
-}
-
-pub(crate) fn fill_leaf_name_native_key(name: &OsStr, key: &mut Vec<u8>) -> io::Result<()> {
-    use ntapi::ntrtl::RtlUpcaseUnicodeChar;
-    use std::os::windows::ffi::OsStrExt;
-
-    for unit in name.encode_wide() {
-        let upper = unsafe { RtlUpcaseUnicodeChar(unit) };
-        extend_preallocated_key(key, &upper.to_le_bytes())?;
-    }
-    Ok(())
-}
-
 pub(crate) fn capture_process_image_ancestry(path: &Path) -> io::Result<ProcessImageAncestry> {
     let (anchor, names) = windows_absolute_components(path)?;
     let (image_name, directory_names) = names
@@ -473,25 +450,6 @@ pub(crate) fn absolute_directory_handle(guard: &AbsoluteDirectoryGuard) -> &Dire
     &guard.handle
 }
 
-pub(crate) fn root_construction_from_absolute_directory_guard(
-    guard: &AbsoluteDirectoryGuard,
-) -> io::Result<RootConstruction> {
-    validate_absolute_directory_guard(guard)?;
-    let handle = clone_directory_handle(&guard.handle)?;
-    let root = RootGuard {
-        handle,
-        identity: guard.identity,
-        bindings: Vec::new(),
-    };
-    validate_root(&root)?;
-    Ok(RootConstruction {
-        target: PathBuf::new(),
-        guard: Some(root),
-        created: Vec::new(),
-        unclassified: Vec::new(),
-    })
-}
-
 pub(crate) fn absolute_directory_identity(guard: &AbsoluteDirectoryGuard) -> Identity {
     guard.identity
 }
@@ -527,25 +485,6 @@ pub(crate) fn validate_absolute_directory_guard(
         }
     }
     Ok(identity)
-}
-
-pub(crate) fn absolute_directory_is_outside_root(
-    guard: &AbsoluteDirectoryGuard,
-    root: &RootGuard,
-) -> io::Result<bool> {
-    validate_root(root)?;
-    validate_absolute_directory_guard(guard)?;
-    if guard.identity == root.identity {
-        return Ok(false);
-    }
-    if guard
-        .bindings
-        .iter()
-        .any(|binding| binding.identity == root.identity)
-    {
-        return Ok(false);
-    }
-    Ok(true)
 }
 
 fn windows_absolute_components(path: &Path) -> io::Result<(PathBuf, Vec<OsString>)> {
@@ -828,10 +767,6 @@ pub(crate) fn clone_directory_handle(directory: &DirectoryHandle) -> io::Result<
     let handle = directory.try_clone_shared_cursor()?;
     require_directory(&handle)?;
     Ok(handle)
-}
-
-pub(crate) fn named_stage_evidence(file: &File) -> io::Result<(Identity, u64)> {
-    retained_file_identity(file).map(|(identity, links)| (identity, u64::from(links)))
 }
 
 impl RootConstructionError {
@@ -1414,30 +1349,6 @@ pub(crate) fn directory_revision(handle: &DirectoryHandle) -> io::Result<Directo
     })
 }
 
-pub(crate) fn directory_created_at_ns(handle: &DirectoryHandle) -> io::Result<u64> {
-    require_directory(handle)?;
-    let created = query_basic(handle)?.CreationTime;
-    if created == 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "filesystem birth time is unavailable",
-        ));
-    }
-    let ticks = u64::try_from(created)
-        .ok()
-        .and_then(|created| created.checked_sub(WINDOWS_TO_UNIX_EPOCH_TICKS))
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::Unsupported,
-                "birth time precedes the Unix epoch",
-            )
-        })?;
-    birth_time_ns(
-        (ticks / 10_000_000) as i64,
-        ((ticks % 10_000_000) * 100) as i64,
-    )
-}
-
 pub(crate) fn open_directory(
     parent: &DirectoryHandle,
     name: &OsStr,
@@ -1663,16 +1574,6 @@ pub(crate) fn open_file(parent: &DirectoryHandle, name: &OsStr) -> io::Result<Fi
     Ok(handle)
 }
 
-/// Admits a file with more than one name, which may only be read.
-pub(crate) fn open_source_file(
-    parent: &DirectoryHandle,
-    name: &OsStr,
-) -> io::Result<(File, Identity)> {
-    let file = open_for_reading(parent, name)?;
-    let (identity, _) = source_file_state(&file)?;
-    Ok((file, identity))
-}
-
 fn open_for_reading(parent: &DirectoryHandle, name: &OsStr) -> io::Result<File> {
     nt_open_relative(
         parent,
@@ -1693,50 +1594,6 @@ pub(crate) fn open_file_with_identity(
     let file = open_file(parent, name)?;
     let identity = object_identity(&file)?;
     Ok((file, identity))
-}
-
-/// Whether an entry that was listed before is gone, or is about to be.
-pub(crate) fn entry_removed(error: &io::Error) -> bool {
-    error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(ERROR_DELETE_PENDING)
-}
-
-pub(crate) fn directory_removed(directory: &DirectoryHandle) -> io::Result<bool> {
-    query_standard(directory).map(|standard| removed(&standard))
-}
-
-fn removed(standard: &FILE_STANDARD_INFO) -> bool {
-    standard.DeletePending || standard.NumberOfLinks == 0
-}
-
-/// Reads the size of a file that another process may be changing. Reading only
-/// attributes neither meets that process's sharing mode nor restricts it.
-pub(crate) fn sample_file_size(parent: &DirectoryHandle, name: &OsStr) -> io::Result<Option<u64>> {
-    let handle = match nt_open_relative(
-        parent,
-        name,
-        FILE_READ_ATTRIBUTES | SYNCHRONIZE_ACCESS,
-        ntapi::ntioapi::FILE_OPEN,
-        ntapi::ntioapi::FILE_OPEN_REPARSE_POINT | ntapi::ntioapi::FILE_SYNCHRONOUS_IO_NONALERT,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-    ) {
-        Ok(handle) => handle,
-        Err(error) if entry_removed(&error) => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    let basic = query_basic(&handle)?;
-    let standard = query_standard(&handle)?;
-    if removed(&standard) {
-        return Ok(None);
-    }
-    if !is_single_link_file(&basic, &standard) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "sampled entry is not a single-link regular file",
-        ));
-    }
-    u64::try_from(standard.EndOfFile)
-        .map(Some)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "sampled file size is negative"))
 }
 
 pub(crate) fn create_file(parent: &DirectoryHandle, name: &OsStr) -> Result<File, CreateFileError> {
@@ -1763,16 +1620,6 @@ pub(crate) fn create_file(parent: &DirectoryHandle, name: &OsStr) -> Result<File
         });
     }
     Ok(handle)
-}
-
-/// Creates `name` empty. Also says that it does not hold what `source` holds:
-/// only ReFS could share the blocks.
-pub(crate) fn create_clone(
-    parent: &DirectoryHandle,
-    name: &OsStr,
-    _source: &File,
-) -> Result<(File, bool), CreateFileError> {
-    create_file(parent, name).map(|file| (file, false))
 }
 
 pub(crate) fn clone_stage_cleanup(
@@ -1805,22 +1652,6 @@ pub(crate) fn file_identity(file: &File) -> io::Result<Identity> {
 pub(crate) fn file_receipt_fields(file: &File) -> io::Result<(u64, FileStamp)> {
     let (basic, standard) = require_file(file)?;
     receipt_from_info(&basic, &standard)
-}
-
-/// Like `file_identity` and `file_receipt_fields`, for a file with any number of names.
-pub(crate) fn source_file_state(file: &File) -> io::Result<(Identity, (u64, FileStamp))> {
-    let basic = query_basic(file)?;
-    let standard = query_standard(file)?;
-    if !is_file(&basic, &standard) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "copy source is not a regular file",
-        ));
-    }
-    Ok((
-        object_identity(file)?,
-        receipt_from_info(&basic, &standard)?,
-    ))
 }
 
 fn receipt_from_info(

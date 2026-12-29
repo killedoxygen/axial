@@ -1,6 +1,5 @@
 use super::*;
 use crate::testing::{Reply, Server};
-use axial_minecraft::managed_path::ManagedLibraryTestAuthority;
 use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
@@ -121,12 +120,11 @@ fn invalid_provider_identity_and_metadata_sources_never_become_descriptors() {
 
 #[tokio::test]
 async fn live_manifest_is_persisted_and_reused_by_a_new_catalog_instance() {
-    let root = tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
-    let authority = ManagedLibraryTestAuthority::open(root.path()).unwrap();
+    let root = tempfile::tempdir().unwrap();
     let new_release = "99.1";
     let (catalog, server) = fixture_catalog(manifest(&[(new_release, "release")]));
     let snapshot = catalog
-        .snapshot(authority.operation(), &CancellationToken::new())
+        .snapshot(root.path(), &CancellationToken::new())
         .await;
     server.finish();
     assert_eq!(snapshot.catalog_state.state_id, CatalogStateId::Ready);
@@ -134,22 +132,18 @@ async fn live_manifest_is_persisted_and_reused_by_a_new_catalog_instance() {
     assert_eq!(snapshot.versions[0].id, new_release);
     let restarted = Catalog::default();
     let cached = restarted
-        .snapshot(authority.operation(), &CancellationToken::new())
+        .snapshot(root.path(), &CancellationToken::new())
         .await;
     assert!(cached.catalog_state.fresh && cached.catalog_state.cache_hit);
     assert_eq!(cached.versions[0].id, new_release);
     let selected = restarted
-        .resolve_install(
-            authority.operation(),
-            new_release,
-            &CancellationToken::new(),
-        )
+        .resolve_install(root.path(), new_release, &CancellationToken::new())
         .await
         .unwrap();
     assert_eq!(selected.id(), new_release);
     assert!(matches!(
         restarted
-            .resolve_install(authority.operation(), "absent", &CancellationToken::new())
+            .resolve_install(root.path(), "absent", &CancellationToken::new())
             .await,
         Err(CatalogError::UnknownVersion)
     ));
@@ -157,16 +151,13 @@ async fn live_manifest_is_persisted_and_reused_by_a_new_catalog_instance() {
 
 #[tokio::test]
 async fn malformed_refresh_preserves_stale_records_without_poisoning_the_cache() {
-    let root = tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
-    let authority = ManagedLibraryTestAuthority::open(root.path()).unwrap();
+    let root = tempfile::tempdir().unwrap();
     let bytes = manifest(&[("1.21.11", "release")]);
-    axial_minecraft::manifest::cache_version_manifest(authority.operation(), &bytes)
-        .await
-        .unwrap();
+    manifest::keep(root.path(), &bytes).unwrap();
     make_cache_stale(root.path());
     let (catalog, server) = fixture_catalog(b"{ malformed".to_vec());
     let snapshot = catalog
-        .snapshot(authority.operation(), &CancellationToken::new())
+        .snapshot(root.path(), &CancellationToken::new())
         .await;
     server.finish();
     assert_eq!(snapshot.catalog_state.state_id, CatalogStateId::Stale);
@@ -184,11 +175,10 @@ async fn malformed_refresh_preserves_stale_records_without_poisoning_the_cache()
 
 #[tokio::test]
 async fn valid_empty_catalog_is_distinct_from_malformed_response_and_missing_cache() {
-    let root = tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
-    let authority = ManagedLibraryTestAuthority::open(root.path()).unwrap();
+    let root = tempfile::tempdir().unwrap();
     let (catalog, server) = fixture_catalog(manifest(&[]));
     let empty = catalog
-        .snapshot(authority.operation(), &CancellationToken::new())
+        .snapshot(root.path(), &CancellationToken::new())
         .await;
     server.finish();
     assert_eq!(empty.catalog_state.state_id, CatalogStateId::Empty);
@@ -196,18 +186,16 @@ async fn valid_empty_catalog_is_distinct_from_malformed_response_and_missing_cac
     make_cache_stale(root.path());
     let (catalog, server) = fixture_catalog(b"{}".to_vec());
     let stale_empty = catalog
-        .snapshot(authority.operation(), &CancellationToken::new())
+        .snapshot(root.path(), &CancellationToken::new())
         .await;
     server.finish();
     assert_eq!(stale_empty.catalog_state.state_id, CatalogStateId::Stale);
     assert!(stale_empty.catalog_state.empty);
 
-    let other_root =
-        tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
-    let other = ManagedLibraryTestAuthority::open(other_root.path()).unwrap();
+    let other_root = tempfile::tempdir().unwrap();
     let (catalog, server) = fixture_catalog(b"{}".to_vec());
     let malformed = catalog
-        .snapshot(other.operation(), &CancellationToken::new())
+        .snapshot(other_root.path(), &CancellationToken::new())
         .await;
     server.finish();
     assert_eq!(malformed.catalog_state.state_id, CatalogStateId::Malformed);
@@ -216,13 +204,10 @@ async fn valid_empty_catalog_is_distinct_from_malformed_response_and_missing_cac
 
 #[tokio::test]
 async fn cancelled_request_does_not_publish_a_cache() {
-    let root = tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
-    let authority = ManagedLibraryTestAuthority::open(root.path()).unwrap();
+    let root = tempfile::tempdir().unwrap();
     let cancel = CancellationToken::new();
     cancel.cancel();
-    let snapshot = Catalog::default()
-        .snapshot(authority.operation(), &cancel)
-        .await;
+    let snapshot = Catalog::default().snapshot(root.path(), &cancel).await;
     assert_eq!(
         snapshot.catalog_state.failure,
         Some(CatalogFailure::Cancelled)

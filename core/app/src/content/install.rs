@@ -5,7 +5,7 @@
 
 use super::{
     catalog::{ContentError, ContentResult, ContentService},
-    change::{self, Change, Receipt, Report, Source, Work},
+    change::{self, Change, Receipt, Source, Work},
     model::{CanonicalId, ContentDependency, ContentKind, FileRef, ProviderId, VersionIdentity},
     packs::{LocalPacks, PackPlan, ResolvedPack, validate_download_url},
     provenance::{
@@ -16,9 +16,9 @@ use super::{
     resolve::{ContentPlanState, ExistingFile, Refused, ResolutionSelection, TargetedPlan},
 };
 use crate::{
-    files::{PortableName, ScopedDirectory, ScopedPath},
+    files::{PortableName, ScopedPath},
     instances::{
-        directory::{InstanceDirectories, RegisteredInstance},
+        directory::{InstanceDirectories, RegisteredInstance, instances_folder},
         model::InstanceId,
     },
     resources::ResourceError,
@@ -28,15 +28,15 @@ use crate::{
     },
     tasks::{CancellationToken, TaskHandle, TaskOwner},
 };
-use axial_fs::FileTrouble;
-use axial_minecraft::{DownloadProgress, portable_path::managed_content_name_key};
+use axial_fs::{FileTrouble, Stamp};
+use axial_minecraft::{Progress, portable_path::managed_content_name_key};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha512};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    io,
-    path::Path,
+    io::{self, Read},
+    path::{Path, PathBuf},
     sync::Arc,
 };
 
@@ -229,30 +229,26 @@ pub(super) struct Proof {
 }
 
 impl Proof {
-    /// Hashes one content file, refusing one that changes or is too large. `open` gets
-    /// the most bytes to read.
-    pub(super) fn read<'a>(
-        open: impl FnOnce(u64) -> io::Result<axial_fs::FileReader<'a>>,
-    ) -> Result<Self, MutationError> {
-        let refused = |error: io::Error| MutationError::Files(error.into());
-        let mut reader = open(MAX_CONTENT_FILE_BYTES).map_err(refused)?;
-        let mut digest = Sha512::new();
-        let mut size = 0_u64;
-        let mut buffer = [0_u8; 64 * 1024];
-        loop {
-            let read = io::Read::read(&mut reader, &mut buffer).map_err(refused)?;
-            if read == 0 {
-                break;
-            }
-            size = size
-                .checked_add(read as u64)
-                .filter(|size| *size <= MAX_CONTENT_FILE_BYTES)
-                .ok_or(MutationError::Capacity)?;
-            digest.update(&buffer[..read]);
+    /// Hashes one content file, refusing one that changes or is too large.
+    pub(super) fn read(path: &Path) -> Result<Self, MutationError> {
+        let before = Stamp::of_file(path)?;
+        if before.size() > MAX_CONTENT_FILE_BYTES {
+            return Err(MutationError::Capacity);
         }
-        reader.finish().map_err(|_| MutationError::Changed)?;
+        let mut file = axial_fs::open(path)?;
+        let mut digest = Sha512::new();
+        let mut buffer = [0; 64 << 10];
+        loop {
+            match file.read(&mut buffer)? {
+                0 => break,
+                read => digest.update(&buffer[..read]),
+            }
+        }
+        if Stamp::of_file(path).ok() != Some(before) {
+            return Err(MutationError::Changed);
+        }
         Ok(Self {
-            size,
+            size: before.size(),
             sha512: hex::encode(digest.finalize()),
         })
     }
@@ -299,7 +295,7 @@ impl JarScreen {
         use super::requirements::{Inventory, Jar, Target};
         let target =
             Target::of(&instance.record().instance.version_id).filter(Target::is_checked)?;
-        let game = instance.game_directory();
+        let game = instance.folder();
         let before = ContentManifest::decode_managed(receipt.before_manifest.as_deref()).ok()?;
         let after = ContentManifest::decode_managed(Some(receipt.after_manifest())).ok()?;
         let arriving: HashMap<String, Arriving> = receipt
@@ -418,7 +414,7 @@ pub(crate) type Completion =
 pub struct ContentMutations {
     directories: InstanceDirectories,
     tasks: TaskOwner,
-    progress: Report,
+    progress: Progress,
     completion: Option<Completion>,
     local_packs: LocalPacks,
     /// Serves one recorded address from this machine.
@@ -431,7 +427,7 @@ impl ContentMutations {
         Self {
             directories,
             tasks,
-            progress: Arc::new(|_| ()),
+            progress: Progress::new(|_| ()),
             completion: None,
             local_packs: LocalPacks::default(),
             #[cfg(test)]
@@ -440,11 +436,8 @@ impl ContentMutations {
     }
 
     /// Attach to an operation-local clone; the queue owns observable lifecycle.
-    pub(crate) fn with_progress(
-        mut self,
-        callback: Arc<dyn Fn(DownloadProgress) + Send + Sync>,
-    ) -> Self {
-        self.progress = callback;
+    pub(crate) fn with_progress(mut self, progress: Progress) -> Self {
+        self.progress = progress;
         self
     }
 
@@ -535,7 +528,7 @@ impl ContentMutations {
         instance
             .validate_current()
             .map_err(|_| MutationError::Changed)?;
-        let (manifest, _, _) = observe(instance.game_directory())?;
+        let (manifest, _, _) = observe(instance.folder())?;
         let Some(entry) = manifest.find(canonical_id) else {
             return Ok(false);
         };
@@ -549,7 +542,7 @@ impl ContentMutations {
             return Ok(false);
         }
         for file in &proof.files {
-            if observe_path(instance.game_directory(), &file.path)?
+            if observe_path(instance.folder(), &file.path)?
                 != Some(Proof {
                     size: file.size,
                     sha512: file.sha512.clone(),
@@ -582,7 +575,7 @@ impl ContentMutations {
             &version_id,
             plan.fingerprint(),
         )? {
-            let (manifest, _, _) = observe(instance.game_directory())?;
+            let (manifest, _, _) = observe(instance.folder())?;
             let installed = manifest
                 .find(&canonical_id)
                 .and_then(ManifestEntry::pack_installation)
@@ -604,9 +597,9 @@ impl ContentMutations {
             }
             return Err(MutationError::Conflict);
         }
-        let (before, _, raw) = observe(instance.game_directory())?;
+        let (before, _, raw) = observe(instance.folder())?;
         for path in plan.destinations() {
-            if observe_path(instance.game_directory(), path)?.is_some() {
+            if observe_path(instance.folder(), path)?.is_some() {
                 return Err(MutationError::Conflict);
             }
         }
@@ -673,7 +666,7 @@ impl ContentMutations {
         after.try_upsert_batch(members)?;
         let mut relies_on = Vec::new();
         for (path, proof) in pack_stale_paths(&before, &after, &canonical_id)? {
-            match observe_path(instance.game_directory(), &path)? {
+            match observe_path(instance.folder(), &path)? {
                 Some(current) if current == proof => changes.push(Change {
                     path,
                     before: Some(proof),
@@ -725,24 +718,14 @@ impl ContentMutations {
         let pack = self.resolve_pack(service, canonical_id, version).await?;
         let mut occupied = Vec::new();
         for name in ["mods", "resourcepacks", "shaderpacks"] {
-            let directory = match instance.game_directory().open_directory(&portable(name)?) {
-                Ok(directory) => directory,
+            let entries = match axial_fs::list(&instance.folder().join(name)) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(MutationError::Files(error.into())),
+                entries => entries?,
             };
-            let listing = directory
-                .entries(50_000)
-                .map_err(|error| MutationError::Files(error.into()))?;
-            if listing.state() != axial_fs::DirectoryListingState::Complete {
-                return Err(MutationError::Capacity);
-            }
-            for entry in listing.entries() {
-                let filename = entry.utf8_name().ok_or(MutationError::Changed)?;
-                portable(filename)?;
-                occupied.push(format!("{name}/{filename}"));
-            }
+            let names = entries.iter().filter_map(|(file, _)| file.to_str());
+            occupied.extend(names.map(|file| format!("{name}/{file}")));
         }
-        let (manifest, live, _) = observe(instance.game_directory())?;
+        let (manifest, live, _) = observe(instance.folder())?;
         let installed = manifest
             .entries()
             .iter()
@@ -787,7 +770,7 @@ impl ContentMutations {
         instance: &RegisteredInstance,
         files: Vec<PlannedFile>,
     ) -> Result<Receipt, MutationError> {
-        let (before, live, raw) = observe(instance.game_directory())?;
+        let (before, live, raw) = observe(instance.folder())?;
         let obstacles = obstacles(&before, &live, &files);
         if !obstacles.is_empty() {
             return Err(MutationError::Incompatible(obstacles));
@@ -827,7 +810,7 @@ impl ContentMutations {
             .directories
             .admit_read(id)
             .map_err(|_| MutationError::Unavailable)?;
-        let (manifest, live, _) = observe(instance.game_directory())?;
+        let (manifest, live, _) = observe(instance.folder())?;
         let target = super::resolve::validated_target(
             &instance.record().instance.loader_key,
             &instance.record().instance.minecraft_version,
@@ -844,7 +827,7 @@ impl ContentMutations {
             .directories
             .admit_read(id)
             .map_err(|_| MutationError::Unavailable)?;
-        let (manifest, _, _) = observe(instance.game_directory())?;
+        let (manifest, _, _) = observe(instance.folder())?;
         instance
             .validate_current()
             .map_err(|_| MutationError::Changed)?;
@@ -870,7 +853,7 @@ impl ContentMutations {
             .collect::<ContentResult<Vec<_>>>()?;
         let mut expected = ContentManifest::default();
         expected.try_upsert_batch(entries)?;
-        let (installed, live, _) = observe(instance.game_directory())?;
+        let (installed, live, _) = observe(instance.folder())?;
         let mut complete = true;
         for expected in expected.entries() {
             let Some(actual) = installed.find(expected.canonical_id()) else {
@@ -927,13 +910,13 @@ impl ContentMutations {
         instance
             .validate_current()
             .map_err(|_| MutationError::Changed)?;
-        let (manifest, live, _) = observe(instance.game_directory())?;
+        let (manifest, live, _) = observe(instance.folder())?;
         let state = ContentPlanState::from_instance(instance.record(), &manifest, &live)
             .map_err(|_| MutationError::Changed)?;
         let mut plan = TargetedPlan::resolve(service, state, selections, staying, &manifest, &live)
             .await
             .map_err(|_| MutationError::Unavailable)?;
-        plan.set_existing_files(existing_files(instance.game_directory(), &manifest, &plan)?);
+        plan.set_existing_files(existing_files(instance.folder(), &manifest, &plan)?);
         Ok(plan)
     }
 
@@ -947,7 +930,7 @@ impl ContentMutations {
         allow_incompatible: bool,
         replace: &[String],
     ) -> Result<Option<String>, MutationError> {
-        let (manifest, live, _) = observe(instance.game_directory())?;
+        let (manifest, live, _) = observe(instance.folder())?;
         let installed = |id: &CanonicalId| manifest.find(id).filter(|entry| live.contains(entry));
         let id = |selection: &ResolutionSelection| CanonicalId(selection.canonical_id.clone());
         let mut staying = HashSet::new();
@@ -1043,7 +1026,7 @@ impl ContentMutations {
         allow_incompatible: bool,
         replace: &[String],
     ) -> Result<Receipt, MutationError> {
-        let (before, live, raw) = observe(instance.game_directory())?;
+        let (before, live, raw) = observe(instance.folder())?;
         let current = ContentPlanState::from_instance(instance.record(), &before, &live)
             .map_err(|_| MutationError::Changed)?;
         let files = plan
@@ -1068,7 +1051,7 @@ impl ContentMutations {
         files: Vec<PlannedFile>,
         replace: &[String],
     ) -> Result<Receipt, MutationError> {
-        let game = instance.game_directory();
+        let game = instance.folder();
         // An exact untracked copy kept under its disabled name stays disabled.
         let owned = manifest_paths(&before)?;
         for file in &files {
@@ -1126,13 +1109,13 @@ impl ContentMutations {
         let owner = self.clone();
         self.tasks
             .try_spawn(instance.clone(), move |cancel| async move {
-                let (before, live, raw) = observe(instance.game_directory())?;
+                let (before, live, raw) = observe(instance.folder())?;
                 let mut after = before.clone();
                 for id in &ids {
                     let entry = before.find(id).ok_or(MutationError::NotFound)?;
                     if entry.kind() != ContentKind::Modpack
                         && !live.contains(entry)
-                        && observe_path(instance.game_directory(), &entry_path(entry)?)?.is_some()
+                        && observe_path(instance.folder(), &entry_path(entry)?)?.is_some()
                     {
                         return Err(MutationError::Changed);
                     }
@@ -1165,7 +1148,7 @@ impl ContentMutations {
         let owner = self.clone();
         self.tasks
             .try_spawn(instance.clone(), move |cancel| async move {
-                let (before, live, raw) = observe(instance.game_directory())?;
+                let (before, live, raw) = observe(instance.folder())?;
                 let old = before.find(&content).ok_or(MutationError::NotFound)?;
                 if old.kind() == ContentKind::Modpack {
                     return Err(MutationError::Conflict);
@@ -1220,7 +1203,7 @@ impl ContentMutations {
         from: &PortableName,
         to: Option<&PortableName>,
     ) -> Result<Option<Receipt>, MutationError> {
-        let raw = read_path(instance.game_directory(), MANIFEST_FILE)?;
+        let raw = read_path(instance.folder(), MANIFEST_FILE)?;
         let before = ContentManifest::decode_managed(raw.as_deref())?;
         let key = managed_content_name_key(from);
         let Some(entry) = before.entries().iter().find(|entry| {
@@ -1233,8 +1216,7 @@ impl ContentMutations {
         };
         let source = format!("mods/{}", from.as_str());
         let destination = to.map(|name| format!("mods/{}", name.as_str()));
-        let proof =
-            observe_path(instance.game_directory(), &source)?.ok_or(MutationError::NotFound)?;
+        let proof = observe_path(instance.folder(), &source)?.ok_or(MutationError::NotFound)?;
         if proof == Proof::entry(entry)? {
             return Err(MutationError::Managed);
         }
@@ -1293,7 +1275,7 @@ impl ContentMutations {
         instance: &RegisteredInstance,
         files: Vec<(PortableName, Vec<u8>)>,
     ) -> Result<(Receipt, HashMap<String, Vec<u8>>), MutationError> {
-        let game = instance.game_directory();
+        let game = instance.folder();
         let raw = read_path(game, MANIFEST_FILE)?;
         let before = ContentManifest::decode_managed(raw.as_deref())?;
         let present = crate::resources::mods::list_mods(game).map_err(|error| match error {
@@ -1374,7 +1356,7 @@ impl ContentMutations {
         sources: HashMap<String, Source>,
         untracked: Option<&[String]>,
     ) -> Result<Receipt, MutationError> {
-        let game = instance.game_directory();
+        let game = instance.folder();
         let old = manifest_paths(&before)?;
         let new = manifest_paths(&after)?;
         let mut paths: Vec<_> = old.keys().chain(new.keys()).cloned().collect();
@@ -1474,7 +1456,7 @@ impl ContentMutations {
             payloads,
             pack,
             screen,
-            report: self.progress.clone(),
+            progress: self.progress.clone(),
             cancel,
         })
         .await;
@@ -1483,7 +1465,7 @@ impl ContentMutations {
             change::forget(&instance, &receipt).await;
         }
         result?;
-        change::tell_complete(&self.progress);
+        self.progress.step("content_commit", 1, 1);
         Ok(receipt.completed())
     }
 
@@ -1543,6 +1525,8 @@ impl ContentMutations {
                 result = Err(MutationError::Pending);
             }
         }
+        let directories = self.directories.clone();
+        let _ = tokio::task::spawn_blocking(move || clear_ended(&directories)).await;
         result
     }
 
@@ -1578,7 +1562,7 @@ impl ContentMutations {
                     Some(receipt) => change::settle(&settling, receipt),
                     // Another version of Axial wrote it.
                     None => {
-                        change::clear(&settling.game_directory().read_projection()?)?;
+                        change::clear(settling.folder())?;
                         Ok(false)
                     }
                 });
@@ -1594,6 +1578,22 @@ impl ContentMutations {
             })
             .map_err(|_| MutationError::Unavailable)
     }
+}
+
+/// Removes what changes left that ended just before Axial did. What fails goes with the
+/// next change.
+fn clear_ended(directories: &InstanceDirectories) -> Option<()> {
+    let registry = directories.registry();
+    let instances = instances_folder(&directories.library().admit().ok()?).ok()?;
+    for (name, _) in axial_fs::list(&instances).ok()? {
+        let Some(id) = name.to_str().and_then(|name| name.parse().ok()) else {
+            continue;
+        };
+        if !has_pending(registry.storage(), &id).unwrap_or(true) {
+            let _ = clear_changes(&instances.join(name));
+        }
+    }
+    Some(())
 }
 
 impl Receipt {
@@ -1698,7 +1698,7 @@ async fn identify_pack_members(
 }
 
 pub(crate) fn observe(
-    game: &ScopedDirectory,
+    game: &Path,
 ) -> Result<(ContentManifest, LiveManagedContent, Option<Vec<u8>>), MutationError> {
     let raw = read_path(game, MANIFEST_FILE)?;
     let mut manifest = ContentManifest::decode_managed(raw.as_deref())?;
@@ -1732,7 +1732,7 @@ pub(crate) fn observe(
 }
 
 /// The files that Axial installed here, without a look at the files.
-pub(crate) fn recorded(game: &ScopedDirectory) -> Result<ContentManifest, MutationError> {
+pub(crate) fn recorded(game: &Path) -> Result<ContentManifest, MutationError> {
     let raw = read_path(game, MANIFEST_FILE)?;
     Ok(ContentManifest::decode_managed(raw.as_deref())?)
 }
@@ -1771,7 +1771,7 @@ pub(super) fn alternate_path(path: &str) -> String {
 /// Untracked files at either spelling of each planned destination. Paths the
 /// manifest already owns stay with the ordinary managed-file preconditions.
 fn existing_files(
-    game: &ScopedDirectory,
+    game: &Path,
     manifest: &ContentManifest,
     plan: &TargetedPlan,
 ) -> Result<Vec<ExistingFile>, MutationError> {
@@ -1809,51 +1809,30 @@ fn portable(name: &str) -> Result<PortableName, MutationError> {
     PortableName::new_exact(name).map_err(|_| MutationError::Changed)
 }
 
-pub(super) fn read_path(
-    game: &ScopedDirectory,
-    path: &str,
-) -> Result<Option<Vec<u8>>, MutationError> {
-    let path = crate::files::ScopedPath::new_exact(path).map_err(|_| MutationError::Changed)?;
-    let limit = if path.as_str() == MANIFEST_FILE {
+/// Where a file of the instance lies.
+fn place(game: &Path, path: &str) -> Result<PathBuf, MutationError> {
+    ScopedPath::new_exact(path).map_err(|_| MutationError::Changed)?;
+    Ok(axial_fs::inside(game, path)?)
+}
+
+pub(super) fn read_path(game: &Path, path: &str) -> Result<Option<Vec<u8>>, MutationError> {
+    let limit = if path == MANIFEST_FILE {
         MAX_MANIFEST_BYTES as u64
     } else {
         MAX_CONTENT_FILE_BYTES
     };
-    match game.read_bounded(&path, limit) {
+    match axial_fs::read(&place(game, path)?, limit) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(MutationError::Files(error.into())),
+        Err(error) => Err(error.into()),
     }
 }
 
-/// Hash payloads through the exact retained file reader, not a payload-sized
-/// allocation. Finishing the reader proves the observed revision stayed fixed.
-pub(super) fn observe_path(
-    game: &ScopedDirectory,
-    path: &str,
-) -> Result<Option<Proof>, MutationError> {
-    let path = crate::files::ScopedPath::new_exact(path).map_err(|_| MutationError::Changed)?;
-    let (parent, name) = path
-        .as_str()
-        .rsplit_once('/')
-        .unwrap_or(("", path.as_str()));
-    let file = (|| {
-        let parent = if parent.is_empty() {
-            game.clone()
-        } else {
-            game.directory(
-                &crate::files::ScopedPath::new_exact(parent)
-                    .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?,
-            )?
-        };
-        parent.open_file(&portable(name).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?)
-    })();
-    let file = match file {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(MutationError::Files(error.into())),
-    };
-    Proof::read(|limit| file.reader(limit)).map(Some)
+pub(super) fn observe_path(game: &Path, path: &str) -> Result<Option<Proof>, MutationError> {
+    match Proof::read(&place(game, path)?) {
+        Err(MutationError::Files(FileTrouble::Missing)) => Ok(None),
+        proof => proof.map(Some),
+    }
 }
 
 /// A renamed member can retire both spellings, but pack destinations and
@@ -2060,7 +2039,7 @@ pub(crate) mod tests {
                 files,
             })
             .unwrap();
-        let (before, _, raw) = observe(instance.game_directory()).unwrap();
+        let (before, _, raw) = observe(instance.folder()).unwrap();
         let mut after = before.clone();
         after.try_upsert(entry).unwrap();
         Receipt::new(
@@ -2134,7 +2113,7 @@ pub(crate) mod tests {
     }
 
     fn receipt(instance: &RegisteredInstance, bytes: &[u8]) -> Receipt {
-        let (before, _, raw) = observe(instance.game_directory()).unwrap();
+        let (before, _, raw) = observe(instance.folder()).unwrap();
         let mut after = before.clone();
         after.try_upsert(entry(bytes)).unwrap();
         let change = Change {
@@ -2184,7 +2163,7 @@ pub(crate) mod tests {
     }
 
     fn local_mod_record(owner: &ContentMutations, instance: &RegisteredInstance) -> Receipt {
-        let game = instance.game_directory().read_projection().unwrap();
+        let game = instance.folder().to_owned();
         let mut manifest = ContentManifest::default();
         manifest
             .try_upsert(
@@ -2299,16 +2278,16 @@ pub(crate) mod tests {
     async fn content_read_target_identity_must_remain_current() {
         let (_root, owner, id) = fixture().await;
         let registry = owner.directories.registry();
-        let original = serde_json::to_value(registry.get_live(&id).unwrap()).unwrap();
+        let original = serde_json::to_value(registry.get_live(&id).unwrap().instance).unwrap();
         for (field, replacement) in [
             ("version_id", "1.21.5"),
             ("loader_key", "fabric"),
             ("minecraft_version", "1.21.5"),
         ] {
             let read = owner.directories.admit_read(&id).unwrap();
-            observe(read.game_directory()).unwrap();
+            observe(read.folder()).unwrap();
             let mut changed = original.clone();
-            changed["instance"][field] = replacement.into();
+            changed[field] = replacement.into();
             registry
                 .storage()
                 .transaction(|tx| -> Result<(), StorageError> {
@@ -3151,7 +3130,7 @@ pub(crate) mod tests {
         assert!(receipt.changes.is_empty());
         std::fs::write(directory.join("resourcepacks/known.zip"), b"later").unwrap();
         assert!(matches!(
-            change::preflight(instance.game_directory(), &receipt),
+            change::preflight(instance.folder(), &receipt),
             Err(MutationError::Conflict)
         ));
         std::fs::write(directory.join("resourcepacks/known.zip"), b"known").unwrap();
@@ -3215,7 +3194,7 @@ pub(crate) mod tests {
         assert_eq!(receipt.changes[0].before, Some(Proof::bytes(b"mine!")));
         std::fs::write(directory.join("resourcepacks/known.zip"), b"edit!").unwrap();
         assert!(matches!(
-            change::preflight(instance.game_directory(), &receipt),
+            change::preflight(instance.folder(), &receipt),
             Err(MutationError::Conflict)
         ));
         std::fs::write(directory.join("resourcepacks/known.zip"), b"mine!").unwrap();
@@ -3749,7 +3728,7 @@ pub(crate) mod tests {
         let (_root, owner, id) = fixture().await;
         let events = Arc::new(std::sync::Mutex::new(Vec::new()));
         let received = events.clone();
-        let reporting = owner.clone().with_progress(Arc::new(move |event| {
+        let reporting = owner.clone().with_progress(Progress::new(move |event| {
             received.lock().unwrap().push(event);
         }));
         let pack = pack(
@@ -3768,11 +3747,6 @@ pub(crate) mod tests {
             .unwrap()
             .unwrap();
         let captured = events.lock().unwrap().clone();
-        assert!(
-            captured
-                .iter()
-                .all(|event| !event.done && event.file.is_none() && event.error.is_none())
-        );
         let downloads = captured
             .iter()
             .filter(|event| event.phase == "content_download")
@@ -3784,18 +3758,7 @@ pub(crate) mod tests {
                 .collect::<Vec<_>>(),
             [0, 1, 2, 3]
         );
-        assert!(
-            downloads
-                .iter()
-                .all(|event| event.total == 3 && event.bytes_total == Some(13))
-        );
-        assert_eq!(downloads.first().unwrap().bytes_done, Some(0));
-        assert_eq!(downloads.last().unwrap().bytes_done, Some(13));
-        assert!(
-            downloads
-                .windows(2)
-                .all(|events| events[0].bytes_done <= events[1].bytes_done)
-        );
+        assert!(downloads.iter().all(|event| event.total == 3));
         let commits = captured
             .iter()
             .filter(|event| event.phase == "content_commit")
@@ -3833,7 +3796,7 @@ pub(crate) mod tests {
             let cancel_after_transfer = cancel.clone();
             let events = Arc::new(std::sync::Mutex::new(Vec::new()));
             let received = events.clone();
-            let owner = owner.with_progress(Arc::new(move |event| {
+            let owner = owner.with_progress(Progress::new(move |event| {
                 if cancelled && event.phase == "content_download" && event.current == 1 {
                     cancel_after_transfer.cancel();
                 }
@@ -3873,12 +3836,10 @@ pub(crate) mod tests {
             assert!(
                 captured
                     .iter()
-                    .all(|event| event.phase == "content_download" && !event.done)
+                    .all(|event| event.phase == "content_download")
             );
             let last = captured.last().unwrap();
             assert_eq!(last.current, i32::from(cancelled));
-            assert_eq!(last.bytes_done, Some(if cancelled { 8 } else { 0 }));
-            assert_eq!(last.bytes_total, Some(16));
             let directory = root.path().join("instances").join(id.as_str());
             assert!(!directory.join("config/downloaded/data.bin").exists());
             assert!(!directory.join("config/settings.txt").exists());
@@ -3912,7 +3873,7 @@ pub(crate) mod tests {
         let before = files(&game);
         let cancel = CancellationToken::new();
         let late = cancel.clone();
-        let owner = owner.with_progress(Arc::new(move |event| {
+        let owner = owner.with_progress(Progress::new(move |event| {
             if event.phase == "content_commit" {
                 late.cancel();
             }
@@ -4000,7 +3961,7 @@ pub(crate) mod tests {
         let (after, payloads, sources) =
             manifest(&[("replaced", "v2", "new"), ("added", "v1", "added")]);
         let instance = owner.directories.admit(&id).unwrap();
-        let raw = observe(instance.game_directory()).unwrap().2;
+        let raw = observe(instance.folder()).unwrap().2;
         let record = owner
             .prepare_batch(&instance, before, raw, after, sources, None)
             .unwrap();
@@ -4015,7 +3976,7 @@ pub(crate) mod tests {
                 .map_err(StorageError::from)
             })
             .unwrap();
-        let owner = owner.with_progress(Arc::new(move |event| {
+        let owner = owner.with_progress(Progress::new(move |event| {
             if event.phase != "content_commit" {
                 return;
             }
@@ -4057,6 +4018,7 @@ pub(crate) mod tests {
             (2, "unreadable"),
             (4, "unreadable"),
             (5, "unreadable"),
+            (6, "ended"),
         ];
         for (stop, how) in steps.chain(special) {
             let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
@@ -4092,6 +4054,9 @@ pub(crate) mod tests {
                     if how == "unreadable" {
                         tx.execute_batch("UPDATE content_batches SET receipt_json = '{}'")?;
                     }
+                    if how == "ended" {
+                        tx.execute_batch("DELETE FROM content_batches")?;
+                    }
                     Ok::<_, StorageError>(())
                 })
                 .unwrap();
@@ -4103,7 +4068,8 @@ pub(crate) mod tests {
             if how == "edited" {
                 std::fs::write(game.join("resourcepacks/replaced.zip"), b"mine").unwrap();
             }
-            assert!(owner.directories.admit(&id).is_err(), "step {stop}");
+            let is_open = owner.directories.admit(&id).is_ok();
+            assert_eq!(is_open, how == "ended", "step {stop} {how}");
             owner.recover_interrupted().await.unwrap();
             let mut found = files(&game);
             found.remove(MANIFEST_FILE).unwrap();

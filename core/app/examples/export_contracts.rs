@@ -16,7 +16,6 @@ use axial_app::{
     install::model::{InstallAccepted, InstallQueueRequest, InstallQueueStateResponse},
     instances::{
         create::CreateInstanceRequest,
-        delete::DeletionSnapshot,
         from_pack::ModpackTarget,
         model::{EnrichedInstance, InstancePatch, JavaSelection},
         setup::{
@@ -97,7 +96,6 @@ fn export(destination: &Path) -> Result<(), Box<dyn std::error::Error>> {
         // Instances
         EnrichedInstance, InstancePatch, CreateInstanceRequest, JavaSelection, CreateView, CreateLoaderBuildsView,
         CreateInstanceResponse, InstanceSetupPlanResponse,
-        DeletionSnapshot,
         // Resources
         InstanceResourcesResponse, InstanceLogTailResponse, InstanceModMetadata, InstancePackInfo,
         ModImportResponse, ResourceCommand,

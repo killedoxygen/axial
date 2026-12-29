@@ -1,5 +1,4 @@
-use crate::download::{DownloadError, ExecutionDownloadFact};
-use crate::known_good::KnownGoodInstallReceipt;
+use crate::download::DownloadError;
 use crate::types::VersionSubjectKind;
 use crate::version_meta::MinecraftVersionMeta;
 use serde::{Deserialize, Serialize};
@@ -276,11 +275,6 @@ impl<T> CachedCatalog<T> {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct LoaderInstallPlan {
-    pub record: LoaderBuildRecord,
-}
-
 macro_rules! loader_failure_kinds {
     ($type_name:ident { $($variant:ident => $name:literal),+ $(,)? }) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -305,7 +299,6 @@ loader_failure_kinds!(LoaderPreOperationFailureKind {
     InvalidMinecraftVersion => "invalid_minecraft_version",
     InvalidBuildId => "invalid_build_id",
     CatalogUnavailable => "catalog_unavailable",
-    CatalogStale => "catalog_stale",
     BuildNotFound => "build_not_found",
     ProviderHttpFailure => "provider_http_failure",
     ProviderNetworkFailure => "provider_network_failure",
@@ -343,8 +336,6 @@ impl LoaderProviderFailureKind {
 
 #[derive(Debug, Error)]
 pub enum LoaderError {
-    #[error("loader provider acquisition was cancelled")]
-    Cancelled,
     #[error("invalid minecraft version")]
     InvalidMinecraftVersion,
     #[error("invalid loader build id")]
@@ -355,12 +346,8 @@ pub enum LoaderError {
         provider_failure_kind: Option<LoaderProviderFailureKind>,
         provider_status: Option<u16>,
     },
-    #[error("loader catalog must be refreshed before selecting this build")]
-    CatalogStale,
     #[error("selected loader build is not available in the upstream catalog: {0}")]
     BuildNotFound(String),
-    #[error("loader artifact is not available: {0}")]
-    ArtifactMissing(String),
     #[error("loader profile is invalid: {0}")]
     InvalidProfile(String),
     #[error("loader provider is unavailable: {kind:?}")]
@@ -373,53 +360,33 @@ pub enum LoaderError {
         kind: LoaderProviderFailureKind,
         status: Option<u16>,
     },
-    #[error("loader install verification failed: {0}")]
-    Verify(String),
     #[error("loader processor failed: {0}")]
     ProcessorFailed(String),
-    #[error("loader install execution failed: {0}")]
-    InstallExecutionFailed(String),
-    #[error("base Minecraft install failed: {error}")]
-    BaseInstallFailed {
-        error: Box<DownloadError>,
-        facts: Vec<ExecutionDownloadFact>,
-    },
-    #[error("loader artifact download failed")]
-    ArtifactDownloadFailed { facts: Vec<ExecutionDownloadFact> },
+    #[error(transparent)]
+    Download(#[from] DownloadError),
     #[error("parse failed: {0}")]
     Parse(#[from] serde_json::Error),
     #[error("io failed: {0}")]
     Io(#[from] std::io::Error),
 }
 
-/// A loader on its Minecraft version; each is an installed version of its own.
-#[derive(Debug)]
-pub struct LoaderInstall {
-    pub base: KnownGoodInstallReceipt,
-    pub loader: KnownGoodInstallReceipt,
-}
-
 impl LoaderError {
     /// A name for logs. The error's own text can hold paths and addresses.
     pub fn category(&self) -> &'static str {
         match self {
-            Self::Cancelled => "cancelled",
             Self::InvalidMinecraftVersion => "invalid_minecraft_version",
             Self::InvalidBuildId => "invalid_build_id",
             Self::CatalogUnavailable { .. } => "catalog_unavailable",
-            Self::CatalogStale => "catalog_stale",
             Self::BuildNotFound(_) => "build_not_found",
-            Self::ArtifactMissing(_) => "artifact_missing",
             Self::InvalidProfile(_) => "invalid_profile",
             Self::ProviderUnavailable { .. } => "provider_unavailable",
             Self::ProviderDataInvalid { .. } => "provider_data_invalid",
-            Self::Verify(_) => "verify_failed",
             Self::ProcessorFailed(_) => "processor_failed",
-            Self::InstallExecutionFailed(_) => "install_execution_failed",
-            Self::BaseInstallFailed { .. } => "base_install_failed",
-            Self::ArtifactDownloadFailed { .. } => "artifact_download",
+            Self::Download(DownloadError::Fetch(_)) => "request",
+            Self::Download(DownloadError::Metadata(_)) => "metadata",
+            Self::Download(DownloadError::JavaUnavailable { .. }) => "java_unavailable",
             Self::Parse(_) => "parse_failed",
-            Self::Io(_) => "file_operation",
+            Self::Download(DownloadError::File(_)) | Self::Io(_) => "file_operation",
         }
     }
 
@@ -432,7 +399,6 @@ impl LoaderError {
             Self::CatalogUnavailable { .. } => {
                 Some(LoaderPreOperationFailureKind::CatalogUnavailable)
             }
-            Self::CatalogStale => Some(LoaderPreOperationFailureKind::CatalogStale),
             Self::BuildNotFound(_) => Some(LoaderPreOperationFailureKind::BuildNotFound),
             Self::InvalidMinecraftVersion => {
                 Some(LoaderPreOperationFailureKind::InvalidMinecraftVersion)
@@ -444,7 +410,6 @@ impl LoaderError {
 
     pub fn availability_failure_kind(&self) -> Option<LoaderPreOperationFailureKind> {
         self.pre_operation_failure_kind().or_else(|| match self {
-            Self::ArtifactMissing(_) => Some(LoaderPreOperationFailureKind::ProviderHttpFailure),
             Self::ProviderUnavailable { kind, .. } | Self::ProviderDataInvalid { kind, .. } => {
                 Some(provider_pre_operation_failure_kind(*kind))
             }

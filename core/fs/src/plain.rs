@@ -1,13 +1,79 @@
 //! Plain files. What a power cut must not take is flushed before it gets its name.
 
+use crate::EntryKind;
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+/// Begins the name of a folder that is still being filled. The next start removes it.
+pub const UNFINISHED: &str = ".axial-new-";
+/// Begins the name of a folder that has left its place. The next start removes it too.
+pub const REMOVED: &str = ".axial-removed-";
+
 /// Gives a file or folder another name on the same disk. Nothing may have it yet.
 pub fn move_new(from: &Path, to: &Path) -> io::Result<()> {
-    patiently(|| platform::move_new(from, to))
+    patiently(|| platform::move_new(from, to)).map_err(|error| match error.raw_os_error() {
+        // Windows says this when a program has something open in the folder.
+        Some(5) if cfg!(windows) => io::ErrorKind::ResourceBusy.into(),
+        _ => error,
+    })
+}
+
+/// Gives a file or folder the first free name beside a place: `name.old`, `name.old2`.
+pub fn move_beside(from: &Path, place: &Path) -> io::Result<()> {
+    for number in 1.. {
+        let mut name = place.as_os_str().to_owned();
+        name.push(".old");
+        if number > 1 {
+            name.push(number.to_string());
+        }
+        match move_new(from, Path::new(&name)) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            moved => return moved,
+        }
+    }
+    unreachable!("some name is free")
+}
+
+/// What lies in a folder. A link to a folder is not one.
+pub fn list(folder: &Path) -> io::Result<Vec<(OsString, EntryKind)>> {
+    if fs::symlink_metadata(folder)?.is_symlink() {
+        return Err(io::ErrorKind::NotADirectory.into());
+    }
+    let entries = fs::read_dir(folder)?.map(|entry| {
+        let entry = entry?;
+        Ok((spelled(entry.file_name()), entry.file_type()?.into()))
+    });
+    entries.collect()
+}
+
+/// A Mac lists accents of an exFAT disk apart from their letters, but removes nothing under
+/// such a name. Its other disks take both spellings for the same name.
+#[cfg(target_os = "macos")]
+fn spelled(name: OsString) -> OsString {
+    use unicode_normalization::UnicodeNormalization;
+    match name.to_str() {
+        Some(text) if !text.is_ascii() => text.nfc().collect::<String>().into(),
+        _ => name,
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn spelled(name: OsString) -> OsString {
+    name
+}
+
+impl From<fs::FileType> for EntryKind {
+    fn from(kind: fs::FileType) -> Self {
+        match kind {
+            kind if kind.is_symlink() => Self::Link,
+            kind if kind.is_dir() => Self::Directory,
+            kind if kind.is_file() => Self::File,
+            _ => Self::Other,
+        }
+    }
 }
 
 /// Puts a file in the place of the one that may be there.
@@ -15,15 +81,35 @@ pub fn replace(from: &Path, to: &Path) -> io::Result<()> {
     patiently(|| fs::rename(from, to))
 }
 
-/// Writes a file that does not exist yet. On Windows it is flushed at once, elsewhere
-/// `flush` does it for many files together.
+/// Opens a file, and nothing else that has its name.
+pub fn open(path: &Path) -> io::Result<File> {
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    File::open(path)
+}
+
+/// Reads a file that has at most `limit` bytes.
+pub fn read(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    open(path)?.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(io::ErrorKind::FileTooLarge.into());
+    }
+    Ok(bytes)
+}
+
+/// Writes a file that does not exist yet. The next `flush` makes it safe.
 pub fn create(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = File::create_new(path)?;
     file.write_all(bytes)?;
-    if cfg!(windows) {
-        file.sync_all()?;
-    }
-    Ok(())
+    hand_over(&file)
+}
+
+/// Makes a new file for the content of another one. Says whether it is already in there:
+/// some disks let two files share what they hold until one of them changes.
+pub fn create_clone(from: &File, to: &Path) -> io::Result<(File, bool)> {
+    platform::create_clone(from, to)
 }
 
 /// A reader sees the old bytes or the new ones, also after a power cut.
@@ -38,6 +124,11 @@ pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(&part);
     }
     written
+}
+
+/// Removes a file, or a link and not what it leads to.
+pub fn remove_file(path: &Path) -> io::Result<()> {
+    patiently(|| fs::remove_file(path))
 }
 
 /// Whether the disk moves its parts for small reads from this large file. Only such a disk
@@ -86,10 +177,21 @@ pub fn inside(root: &Path, relative: &str) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-/// Makes safe what was written so far to the disk that holds `path`. Windows has no such
-/// call for a player, so there each writer flushes its own file.
-pub fn flush(path: &Path) -> io::Result<()> {
-    platform::flush(path)
+/// Makes safe what was written so far to the disk that holds this folder, if each writer
+/// did `hand_over` its file.
+pub fn flush(folder: &Path) -> io::Result<()> {
+    platform::flush(folder)
+}
+
+/// Windows lets a player flush only one file. So each file goes to the disk first, and the
+/// flush of the last one empties the memory of the disk itself. Elsewhere it does nothing.
+pub fn hand_over(file: &File) -> io::Result<()> {
+    platform::hand_over(file)
+}
+
+/// The free space of the disk that holds this folder, if it tells.
+pub fn free_space(folder: &Path) -> Option<u64> {
+    platform::free_space(folder)
 }
 
 /// Virus scanners and indexers on Windows open a new file for a moment, and a folder is
@@ -133,6 +235,45 @@ mod platform {
         }
     }
 
+    pub fn hand_over(_: &File) -> io::Result<()> {
+        Ok(())
+    }
+
+    pub fn free_space(folder: &Path) -> Option<u64> {
+        let disk = unix::statvfs(folder).ok()?;
+        disk.f_bavail.checked_mul(disk.f_frsize)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn create_clone(from: &File, to: &Path) -> io::Result<(File, bool)> {
+        use std::os::{macos::fs::MetadataExt, unix::fs::PermissionsExt};
+        /// The content is still in iCloud. Reading the file fetches it.
+        const SF_DATALESS: u32 = 0x4000_0000;
+        // A clone keeps these flags, and a locked file can't be moved or removed.
+        const UNSUITED: u32 = libc::UF_IMMUTABLE
+            | libc::UF_APPEND
+            | libc::SF_IMMUTABLE
+            | libc::SF_APPEND
+            | SF_DATALESS;
+        let found = from.metadata()?;
+        if found.st_flags() & UNSUITED != 0
+            || unix::fclonefileat(from, unix::CWD, to, unix::CloneFlags::empty()).is_err()
+        {
+            return Ok((File::create_new(to)?, false));
+        }
+        // It keeps the permissions too, and the original may be read-only.
+        let mode = found.permissions().mode() | 0o600;
+        fs::set_permissions(to, fs::Permissions::from_mode(mode))?;
+        Ok((File::options().write(true).open(to)?, true))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn create_clone(from: &File, to: &Path) -> io::Result<(File, bool)> {
+        let file = File::create_new(to)?;
+        let is_whole = unix::ioctl_ficlone(&file, from).is_ok();
+        Ok((file, is_whole))
+    }
+
     #[cfg(target_os = "macos")]
     pub fn flush(path: &Path) -> io::Result<()> {
         use std::os::unix::ffi::OsStrExt;
@@ -159,7 +300,9 @@ mod platform {
     use std::os::windows::ffi::OsStrExt;
     pub use std::os::windows::fs::OpenOptionsExt;
     pub use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_NO_BUFFERING as PAST_MEMORY;
-    use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_DELETE_ON_CLOSE, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    };
 
     pub fn move_new(from: &Path, to: &Path) -> io::Result<()> {
         // The long form has no limit of 260 characters.
@@ -180,8 +323,42 @@ mod platform {
         }
     }
 
-    pub fn flush(_: &Path) -> io::Result<()> {
-        Ok(())
+    /// Only ReFS could share it.
+    pub fn create_clone(_: &File, to: &Path) -> io::Result<(File, bool)> {
+        Ok((File::create_new(to)?, false))
+    }
+
+    pub fn flush(folder: &Path) -> io::Result<()> {
+        // Windows removes the file when it closes, also if Axial is killed.
+        let mut options = File::options();
+        options.write(true).create(true);
+        options.custom_flags(FILE_FLAG_DELETE_ON_CLOSE);
+        patiently(|| options.open(folder.join(".flush")))?.sync_all()
+    }
+
+    pub fn hand_over(file: &File) -> io::Result<()> {
+        use std::os::windows::io::AsRawHandle;
+        const FLUSH_FLAGS_NO_SYNC: u32 = 2;
+        let mut status = unsafe { std::mem::zeroed::<ntapi::ntioapi::IO_STATUS_BLOCK>() };
+        let flushed = unsafe {
+            ntapi::ntioapi::NtFlushBuffersFileEx(
+                file.as_raw_handle().cast(),
+                FLUSH_FLAGS_NO_SYNC,
+                std::ptr::null_mut(),
+                0,
+                &mut status,
+            )
+        };
+        // Only NTFS knows this call.
+        if flushed < 0 { file.sync_all() } else { Ok(()) }
+    }
+
+    pub fn free_space(folder: &Path) -> Option<u64> {
+        use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+        let folder: Vec<u16> = folder.as_os_str().encode_wide().chain([0]).collect();
+        let (mut free, none) = (0, std::ptr::null_mut());
+        let asked = unsafe { GetDiskFreeSpaceExW(folder.as_ptr(), &mut free, none, none) };
+        (asked != 0).then_some(free)
     }
 }
 
@@ -203,6 +380,17 @@ mod tests {
         flush(folder.path()).unwrap();
         assert_eq!(fs::read(at("moved")).unwrap(), b"three");
         assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 2);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_folder_lists_accents_in_the_spelling_that_every_disk_finds() {
+        let folder = tempfile::tempdir().unwrap();
+        fs::write(folder.path().join("va\u{308}rld"), b"").unwrap();
+        let names = list(folder.path()).unwrap();
+        assert_eq!(names, [("v\u{e4}rld".into(), EntryKind::File)]);
+        remove_file(&folder.path().join(&names[0].0)).unwrap();
+        assert!(list(folder.path()).unwrap().is_empty());
     }
 
     #[test]
