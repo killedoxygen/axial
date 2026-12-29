@@ -123,8 +123,8 @@ async fn collect(mut pipe: impl AsyncRead + Unpin) -> io::Result<Vec<u8>> {
     Ok(kept)
 }
 
-/// The code of a refusal, the type of an unexpected failure, or what the VM says about its own.
-/// The rest of a report can name private folders.
+/// The code of a refusal with the failure behind it, the type of an unexpected failure, or what
+/// the VM says about its own. The rest of a report can name private folders.
 pub(super) fn reason(report: &str) -> String {
     // The VM names the missing file first.
     const MISSING: &str = "CDS dump aborted";
@@ -140,7 +140,12 @@ pub(super) fn reason(report: &str) -> String {
         .map_or(0, |at| at + "Exception ".len());
     let failure =
         |word: &&str| word.ends_with("Exception") || word.len() > 5 && word.ends_with("Error");
-    code.map(str::to_owned)
+    let refusal = code.map(|code| {
+        let behind = report.split_once(code).map_or("", |(_, behind)| behind);
+        let cause = words(behind).find(failure);
+        cause.map_or(code.into(), |cause| format!("{code} {cause}"))
+    });
+    refusal
         .or_else(|| vm_reason(report))
         .or_else(|| report.contains(MISSING).then(|| MISSING.into()))
         .or_else(|| words(&report[last..]).find(failure).map(str::to_owned))
@@ -178,6 +183,10 @@ mod tests {
                 "IllegalStateException",
             ),
             ("Error: UNBOUND_SOURCE a mod.jar", "UNBOUND_SOURCE"),
+            (
+                "INVALID_INPUT (NullPointerException)",
+                "INVALID_INPUT NullPointerException",
+            ),
             (
                 "An error has occurred while processing class list file C:\\name\\classes.lst 9:1.\n\
                  AppCDS custom class loaders not supported on this platform\n",
