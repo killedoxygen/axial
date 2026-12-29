@@ -1,11 +1,8 @@
 import { batch, computed, effect, signal } from '@preact/signals';
-import type { DeletionSnapshot } from '../generated/DeletionSnapshot';
 import type { EnrichedInstance } from '../generated/EnrichedInstance';
 import type { LibraryView } from '../generated/LibraryView';
 
 export const instances = signal<EnrichedInstance[]>([]);
-/** Removals that still have to finish or to be undone. */
-export const unfinishedRemovals = signal<DeletionSnapshot[]>([]);
 /** What the install queue had completed when the instances were last checked. */
 export const checkedInstalls = signal<number | null>(null);
 export const selectedInstanceId = signal<string | null>(null);
@@ -28,7 +25,6 @@ export function receiveLibrary(library: LibraryView): void {
       const known = ours.get(instance.id);
       return known && known.revision > instance.revision ? known : instance;
     });
-    unfinishedRemovals.value = library.deletions;
     checkedInstalls.value = library.registry_revision;
   });
 }

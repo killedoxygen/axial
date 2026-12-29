@@ -1,42 +1,19 @@
 //! Installs, finds and probes the Java runtimes that games use.
 
-mod cancellation;
-mod discovery;
-mod ensure;
-mod file_download;
+mod folder;
 mod install;
-mod layout;
 mod manifest;
 mod model;
 mod probe;
 mod zulu;
 
-pub use discovery::{
-    ManagedRuntimeMarkerState, is_known_runtime_component, list_java_runtimes,
-    parse_runtime_override, preferred_runtime_component,
+pub use folder::{
+    ManagedRuntimeCache, ManagedRuntimeComponent, ManagedRuntimeLaunchReceipt,
+    is_known_runtime_component, parse_runtime_override, preferred_runtime_component,
 };
-#[cfg(test)]
-pub(crate) use ensure::block_runtime_before_publication_claim_for_test;
-pub(crate) use ensure::{ProcessorRuntime, materialize_ephemeral_processor_runtime};
-pub use ensure::{
-    RuntimeMaterializationCancelHandle, RuntimeMaterializationCancellation,
-    RuntimeMaterializationTaskControl, materialize_missing_runtime_source,
-    materialize_preferred_runtime_source, runtime_materialization_control,
-};
-#[cfg(test)]
-pub(crate) use install::block_runtime_publication_for_test;
-#[cfg(any(test, feature = "test-support"))]
-pub use install::runtime_publication_lock_available_for_test;
-pub use install::{
-    ManagedRuntimeCommitReceipt, ManagedRuntimeFailureReceipt, ManagedRuntimeQuarantineObligation,
-    ManagedRuntimeQuarantineObservation, ManagedRuntimeRebuildError,
-};
-pub(crate) use layout::runtime_java_relative_path;
-pub use layout::{ManagedRuntimeCache, ManagedRuntimeComponent, ManagedRuntimeLaunchReceipt};
 pub use model::{
     JAVA_8_MINIMUM_UPDATE, JavaRequirement, JavaRequirementRefusal, JavaRuntimeInfo,
-    JavaRuntimeLookupError, JavaRuntimeResult, RuntimeEnsureEvent, RuntimeId, RuntimeOverride,
-    RuntimeSourceFailure, RuntimeSourceFailureKind,
+    JavaRuntimeResult, RuntimeId, RuntimeOverride, RuntimeSourceFailureKind,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use probe::probe_java_within;
@@ -44,123 +21,3 @@ pub use probe::{
     JavaAnswers, JavaArchitecture, JavaProbeError, JavaProbeReceipt, probe_java,
     probe_java_with_options,
 };
-
-#[cfg(test)]
-use file_download::{
-    RuntimeDownloadActual, RuntimeDownloadEvidence, RuntimeDownloadIntegrityError,
-    component_manifest_destination, runtime_file_download_concurrency_for,
-    runtime_windows_verbatim_path_string, verify_runtime_download,
-};
-pub(crate) use install::plan_runtime_manifest_files;
-#[cfg(test)]
-use install::{
-    block_runtime_decompression_for_test, discard_staged_managed_runtime,
-    install_runtime_manifest_file, install_runtime_manifest_files, publish_staged_managed_runtime,
-    publish_staged_managed_runtime_and_finalize,
-    publish_staged_managed_runtime_with_displacement_failure_for_test,
-    publish_staged_managed_runtime_with_finalization_failure_for_test,
-    publish_staged_managed_runtime_with_promotion_failure_for_test,
-    publish_staged_managed_runtime_with_restoration_failure_for_test,
-    publish_staged_managed_runtime_with_rotation_failure_for_test, stage_managed_runtime,
-    stage_managed_runtime_until_cancelled, validate_ephemeral_processor_manifest_for_test,
-};
-#[cfg(test)]
-use layout::{java_executable, java_executable_for_os, runtime_os_arch_for};
-#[cfg(test)]
-pub(crate) use manifest::authenticated_runtime_source_from_manifest_for_test;
-pub(crate) use manifest::{
-    COMPONENT_MANIFEST_PROOF_FILE, ComponentManifest, component_manifest_proof_bytes,
-};
-
-pub use manifest::RuntimeSourceReceipt;
-
-fn managed_component(
-    java: &crate::launch::JavaVersion,
-) -> Result<RuntimeId, JavaRuntimeLookupError> {
-    let component = preferred_runtime_component(java);
-    if !is_known_runtime_component(&component) {
-        return Err(JavaRuntimeLookupError::UnsupportedPlatform {
-            component,
-            platform: layout::runtime_os_arch(),
-        });
-    }
-    Ok(RuntimeId::from(component))
-}
-
-pub async fn acquire_preferred_runtime_source(
-    java_version: &crate::launch::JavaVersion,
-) -> Result<RuntimeSourceReceipt, JavaRuntimeLookupError> {
-    let component = managed_component(java_version)?;
-    manifest::acquire_runtime_source(&component, &layout::runtime_os_arch()).await
-}
-
-#[cfg(feature = "test-support")]
-pub async fn acquire_preferred_runtime_source_at_test_endpoint(
-    java_version: &crate::launch::JavaVersion,
-    endpoints: &crate::download::InstallTestEndpoints,
-) -> Result<RuntimeSourceReceipt, JavaRuntimeLookupError> {
-    let component = managed_component(java_version)?;
-    manifest::acquire_runtime_source_at_test_endpoint(
-        &component,
-        &layout::runtime_os_arch(),
-        endpoints,
-    )
-    .await
-}
-
-#[cfg(test)]
-#[derive(Clone)]
-pub(crate) struct TestRuntimeSourceDescriptor {
-    pub(crate) component: RuntimeId,
-    pub(crate) url: String,
-    pub(crate) sha1: String,
-    pub(crate) size: u64,
-}
-
-#[cfg(test)]
-pub(crate) async fn acquire_test_runtime_source(
-    java_version: &crate::launch::JavaVersion,
-    descriptor: &TestRuntimeSourceDescriptor,
-) -> Result<RuntimeSourceReceipt, JavaRuntimeLookupError> {
-    let preferred = RuntimeId::from(preferred_runtime_component(java_version));
-    if descriptor.component != preferred || !is_known_runtime_component(preferred.as_str()) {
-        return Err(JavaRuntimeLookupError::Install(
-            "test runtime source does not match the preferred managed component".to_string(),
-        ));
-    }
-    manifest::acquire_runtime_source_for_test(
-        preferred,
-        manifest::RuntimeDownloadManifest {
-            url: descriptor.url.clone(),
-            sha1: descriptor.sha1.clone(),
-            size: descriptor.size,
-        },
-    )
-    .await
-}
-
-#[cfg(test)]
-pub(crate) fn authenticated_test_runtime_source(
-    java_version: &crate::launch::JavaVersion,
-) -> Result<RuntimeSourceReceipt, JavaRuntimeLookupError> {
-    let preferred = RuntimeId::from(preferred_runtime_component(java_version));
-    if !is_known_runtime_component(preferred.as_str()) {
-        return Err(JavaRuntimeLookupError::Install(
-            "test runtime source does not match the closed managed-runtime vocabulary".to_string(),
-        ));
-    }
-    manifest::authenticated_runtime_source_fixture_for_test(preferred)
-}
-#[cfg(test)]
-pub(crate) use manifest::{
-    ComponentManifestDownload, ComponentManifestDownloads, ComponentManifestFile,
-};
-#[cfg(test)]
-use manifest::{
-    RuntimeDownloadManifest, RuntimeManifest, acquire_runtime_source_for_test,
-    fetch_runtime_manifest_bytes_for_test, select_runtime_manifest,
-    validate_runtime_file_source_urls_for_test,
-};
-
-#[cfg(test)]
-mod tests;

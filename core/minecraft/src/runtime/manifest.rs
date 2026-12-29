@@ -1,445 +1,344 @@
-use super::model::{
-    JavaRuntimeLookupError, RuntimeId, RuntimeSourceFailureKind, runtime_source_failure,
-};
-use crate::http::{self, FetchError};
+//! The list of files that a runtime consists of: Mojang's own, or one of the same kind that
+//! Axial makes from an archive.
+
+use super::folder::JAVA;
+use crate::download::DownloadError;
+use crate::fetch::{self, Hash, Want};
+use crate::files::{GameFile, Packed, Wanted};
+use crate::portable_path::PortableRelativePath;
 use serde::{Deserialize, Serialize};
-use sha1::{Digest as _, Sha1};
-use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-pub(super) const RUNTIME_MANIFEST_URL: &str = "https://launchermeta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json";
-pub(super) const MAX_RUNTIME_MANIFEST_BYTES: u64 = 16 << 20;
-pub(crate) const COMPONENT_MANIFEST_PROOF_FILE: &str = ".axial-runtime-manifest.json";
+pub(super) const CATALOG: &str = "https://launchermeta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json";
+const MAX_LIST: u64 = 16 << 20;
+const MAX_ENTRIES: usize = 4096;
+const MAX_TOTAL: u64 = 512 << 20;
+pub(super) const MAX_FILE: u64 = 128 << 20;
 
-async fn fetch_bounded_runtime_bytes(
-    component: &RuntimeId,
-    url: &str,
-) -> Result<Vec<u8>, JavaRuntimeLookupError> {
-    let fetch = async {
-        http::fetch(
-            http::client_for(url)?,
-            url,
-            MAX_RUNTIME_MANIFEST_BYTES,
-            http::Expected::default(),
-        )
-        .await
-    };
-    let error = match fetch.await {
-        Ok(fetched) => return Ok(fetched.bytes),
-        Err(error) => error,
-    };
-    let (kind, detail) = match &error {
-        FetchError::Refused => (
-            RuntimeSourceFailureKind::PolicyRejected,
-            "runtime source must use HTTPS".to_string(),
-        ),
-        FetchError::Request(request) if request.is_redirect() => (
-            RuntimeSourceFailureKind::PolicyRejected,
-            "runtime source redirect was refused".to_string(),
-        ),
-        FetchError::TooLarge { .. } | FetchError::Allocation => (
-            RuntimeSourceFailureKind::PolicyRejected,
-            "runtime manifest response too large".to_string(),
-        ),
-        _ => match error.status() {
-            Some(status) if !http::is_retryable_status(status) => (
-                RuntimeSourceFailureKind::MetadataInvalid,
-                format!("HTTP {status}"),
-            ),
-            Some(status) => (
-                RuntimeSourceFailureKind::Unavailable,
-                format!("HTTP {status}"),
-            ),
-            None => (RuntimeSourceFailureKind::Unavailable, error.to_string()),
-        },
-    };
-    Err(runtime_source_failure(component, kind, detail))
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct RuntimeList {
+    files: BTreeMap<String, Entry>,
 }
 
-pub(super) async fn acquire_runtime_source(
-    component: &super::model::RuntimeId,
-    primary_platform: &str,
-) -> Result<RuntimeSourceReceipt, JavaRuntimeLookupError> {
-    // Mojang's legacy runtime is older than the admitted Java 8 floor.
-    if component.as_str() == super::zulu::COMPONENT {
-        return super::zulu::acquire().await;
-    }
-    acquire_runtime_source_from_catalog(component, primary_platform, RUNTIME_MANIFEST_URL).await
-}
-
-#[cfg(feature = "test-support")]
-pub(super) async fn acquire_runtime_source_at_test_endpoint(
-    component: &RuntimeId,
-    primary_platform: &str,
-    endpoints: &crate::download::InstallTestEndpoints,
-) -> Result<RuntimeSourceReceipt, JavaRuntimeLookupError> {
-    acquire_runtime_source_from_catalog(component, primary_platform, endpoints.runtime_catalog())
-        .await
-}
-
-async fn acquire_runtime_source_from_catalog(
-    component: &RuntimeId,
-    primary_platform: &str,
-    catalog_url: &str,
-) -> Result<RuntimeSourceReceipt, JavaRuntimeLookupError> {
-    let catalog_bytes = fetch_bounded_runtime_bytes(component, catalog_url).await?;
-    let catalog = serde_json::from_slice::<RuntimeManifest>(&catalog_bytes).map_err(|error| {
-        runtime_source_failure(
-            component,
-            RuntimeSourceFailureKind::MetadataInvalid,
-            error.to_string(),
-        )
-    })?;
-    let (_, expected) = select_runtime_manifest(&catalog, component, primary_platform)?;
-    acquire_runtime_source_from_descriptor(component.clone(), expected.clone()).await
-}
-
-async fn acquire_runtime_source_from_descriptor(
-    component: super::model::RuntimeId,
-    expected: RuntimeDownloadManifest,
-) -> Result<RuntimeSourceReceipt, JavaRuntimeLookupError> {
-    let bytes = fetch_bounded_runtime_bytes(&component, &expected.url).await?;
-    authenticate_runtime_source_bytes(component, expected, bytes)
-}
-
-fn authenticate_runtime_source_bytes(
-    component: super::model::RuntimeId,
-    expected: RuntimeDownloadManifest,
-    bytes: Vec<u8>,
-) -> Result<RuntimeSourceReceipt, JavaRuntimeLookupError> {
-    verify_component_manifest_bytes(&component, &bytes, &expected)?;
-    let manifest = serde_json::from_slice::<ComponentManifest>(&bytes).map_err(|error| {
-        runtime_source_failure(
-            &component,
-            RuntimeSourceFailureKind::MetadataInvalid,
-            error.to_string(),
-        )
-    })?;
-    validate_runtime_file_source_urls(&component, &manifest)?;
-
-    Ok(RuntimeSourceReceipt {
-        component,
-        bytes: Arc::from(bytes),
-        expected,
-        manifest,
-        archive: None,
-    })
-}
-
-fn validate_runtime_file_source_urls(
-    component: &RuntimeId,
-    manifest: &ComponentManifest,
-) -> Result<(), JavaRuntimeLookupError> {
-    for download in manifest
-        .files
-        .values()
-        .filter_map(|file| file.downloads.as_ref())
-        .flat_map(|downloads| downloads.raw.iter().chain(downloads.lzma.iter()))
-    {
-        let url = reqwest::Url::parse(&download.url).map_err(|error| {
-            runtime_source_failure(
-                component,
-                RuntimeSourceFailureKind::MetadataInvalid,
-                error.to_string(),
-            )
-        })?;
-        if !http::admits(&url) {
-            return Err(runtime_source_failure(
-                component,
-                RuntimeSourceFailureKind::PolicyRejected,
-                "runtime file source must use HTTPS",
-            ));
-        }
-        if url.host_str().is_none() {
-            return Err(runtime_source_failure(
-                component,
-                RuntimeSourceFailureKind::MetadataInvalid,
-                "runtime file source URL has no host",
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn verify_component_manifest_bytes(
-    component: &RuntimeId,
-    bytes: &[u8],
-    expected: &RuntimeDownloadManifest,
-) -> Result<(), JavaRuntimeLookupError> {
-    if bytes.len() as u64 != expected.size {
-        return Err(runtime_source_failure(
-            component,
-            RuntimeSourceFailureKind::IntegrityMismatch,
-            "runtime component manifest size mismatch",
-        ));
-    }
-    if expected.sha1.len() != 40 || !expected.sha1.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(runtime_source_failure(
-            component,
-            RuntimeSourceFailureKind::MetadataInvalid,
-            "runtime component manifest has invalid checksum proof",
-        ));
-    }
-    if !hex::encode(Sha1::digest(bytes)).eq_ignore_ascii_case(&expected.sha1) {
-        return Err(runtime_source_failure(
-            component,
-            RuntimeSourceFailureKind::IntegrityMismatch,
-            "runtime component manifest checksum mismatch",
-        ));
-    }
-    Ok(())
-}
-
-#[derive(Debug, Deserialize)]
-pub(super) struct RuntimeManifestEntry {
-    pub(super) manifest: RuntimeDownloadManifest,
-}
-
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
-pub(super) struct RuntimeDownloadManifest {
-    pub(super) url: String,
-    pub(super) sha1: String,
-    pub(super) size: u64,
-}
-
-pub(super) type RuntimeManifest = HashMap<String, HashMap<String, Vec<RuntimeManifestEntry>>>;
-
-#[derive(Debug, PartialEq, Eq)]
-pub struct RuntimeSourceReceipt {
-    component: super::model::RuntimeId,
-    bytes: Arc<[u8]>,
-    expected: RuntimeDownloadManifest,
-    manifest: ComponentManifest,
-    /// File bytes of a digest-verified archive source; absent for sources
-    /// whose files are fetched individually.
-    archive: Option<Arc<super::zulu::RuntimeArchive>>,
-}
-
-impl RuntimeSourceReceipt {
-    pub(super) fn from_archive(
-        component: super::model::RuntimeId,
-        expected: RuntimeDownloadManifest,
-        bytes: Vec<u8>,
-        manifest: ComponentManifest,
-        archive: Arc<super::zulu::RuntimeArchive>,
-    ) -> Self {
-        Self {
-            component,
-            bytes: Arc::from(bytes),
-            expected,
-            manifest,
-            archive: Some(archive),
-        }
-    }
-
-    pub(super) fn archive(&self) -> Option<&Arc<super::zulu::RuntimeArchive>> {
-        self.archive.as_ref()
-    }
-
-    pub fn component(&self) -> &super::model::RuntimeId {
-        &self.component
-    }
-
-    pub fn bytes(&self) -> &[u8] {
-        &self.bytes
-    }
-
-    pub fn expected_sha1(&self) -> &str {
-        &self.expected.sha1
-    }
-
-    pub fn expected_size(&self) -> u64 {
-        self.expected.size
-    }
-
-    pub(super) fn manifest(&self) -> &ComponentManifest {
-        &self.manifest
-    }
-}
-
-pub(super) fn select_runtime_manifest<'a>(
-    all_runtimes: &'a RuntimeManifest,
-    component: &super::model::RuntimeId,
-    primary_platform: &'a str,
-) -> Result<(&'a str, &'a RuntimeDownloadManifest), JavaRuntimeLookupError> {
-    std::iter::once(primary_platform)
-        .chain(
-            super::layout::runtime_platform_fallbacks(primary_platform)
-                .iter()
-                .copied(),
-        )
-        .find_map(|platform| {
-            all_runtimes
-                .get(platform)?
-                .get(component.as_str())?
-                .first()
-                .map(|entry| (platform, &entry.manifest))
-        })
-        .ok_or_else(|| JavaRuntimeLookupError::UnsupportedPlatform {
-            component: component.as_str().to_string(),
-            platform: primary_platform.to_string(),
-        })
-}
-
-#[cfg(test)]
-pub(super) async fn acquire_runtime_source_for_test(
-    component: super::model::RuntimeId,
-    expected: RuntimeDownloadManifest,
-) -> Result<RuntimeSourceReceipt, JavaRuntimeLookupError> {
-    acquire_runtime_source_from_descriptor(component, expected).await
-}
-
-#[cfg(test)]
-pub(super) fn authenticated_runtime_source_fixture_for_test(
-    component: super::model::RuntimeId,
-) -> Result<RuntimeSourceReceipt, JavaRuntimeLookupError> {
-    let manifest = serde_json::json!({
-        "files": {
-            "bin": { "type": "directory" },
-            (super::layout::runtime_java_relative_path()): {
-                "type": "file",
-                "executable": true,
-                "downloads": { "raw": {
-                    "url": "https://fixtures.invalid/java",
-                    "sha1": "11f6ad8ec52a2984abaafd7c3b516503785c2072",
-                    "size": 1
-                }}
-            }
-        }
-    })
-    .to_string()
-    .into_bytes();
-
-    authenticate_runtime_source_bytes(
-        component,
-        RuntimeDownloadManifest {
-            url: "https://fixtures.invalid/runtime-manifest.json".to_string(),
-            sha1: hex::encode(Sha1::digest(&manifest)),
-            size: manifest.len() as u64,
-        },
-        manifest,
-    )
-}
-
-#[cfg(test)]
-pub(crate) fn authenticated_runtime_source_from_manifest_for_test(
-    component: super::model::RuntimeId,
-    manifest: ComponentManifest,
-) -> Result<RuntimeSourceReceipt, JavaRuntimeLookupError> {
-    let bytes = serde_json::to_vec(&manifest).map_err(|error| {
-        runtime_source_failure(
-            &component,
-            RuntimeSourceFailureKind::MetadataInvalid,
-            error.to_string(),
-        )
-    })?;
-    authenticate_runtime_source_bytes(
-        component,
-        RuntimeDownloadManifest {
-            url: "https://fixtures.invalid/runtime-manifest.json".to_string(),
-            sha1: hex::encode(Sha1::digest(&bytes)),
-            size: bytes.len() as u64,
-        },
-        bytes,
-    )
-}
-
-#[cfg(test)]
-pub(super) async fn fetch_runtime_manifest_bytes_for_test(
-    url: &str,
-) -> Result<Vec<u8>, JavaRuntimeLookupError> {
-    fetch_bounded_runtime_bytes(&RuntimeId::from("java-runtime-delta"), url).await
-}
-
-#[cfg(test)]
-pub(super) fn validate_runtime_file_source_urls_for_test(
-    component: &RuntimeId,
-    manifest: &ComponentManifest,
-) -> Result<(), JavaRuntimeLookupError> {
-    validate_runtime_file_source_urls(component, manifest)
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct ComponentManifest {
-    #[serde(deserialize_with = "deserialize_manifest_files")]
-    pub(crate) files: HashMap<String, ComponentManifestFile>,
-}
-
-fn deserialize_manifest_files<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<HashMap<String, ComponentManifestFile>, D::Error> {
-    struct Files;
-    impl<'de> serde::de::Visitor<'de> for Files {
-        type Value = HashMap<String, ComponentManifestFile>;
-
-        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            formatter.write_str("a bounded map of unique runtime members")
-        }
-
-        fn visit_map<A: serde::de::MapAccess<'de>>(
-            self,
-            mut map: A,
-        ) -> Result<Self::Value, A::Error> {
-            let mut files = HashMap::new();
-            while let Some(name) = map.next_key::<String>()? {
-                if files.len() >= super::install::MAX_RUNTIME_TREE_ENTRIES
-                    || files.contains_key(&name)
-                {
-                    return Err(serde::de::Error::custom(
-                        "runtime manifest member bound or uniqueness refused",
-                    ));
-                }
-                files.insert(name, map.next_value()?);
-            }
-            Ok(files)
-        }
-    }
-    deserializer.deserialize_map(Files)
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct ComponentManifestFile {
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Entry {
     #[serde(rename = "type")]
-    pub(crate) kind: String,
-    #[cfg_attr(not(unix), allow(dead_code))]
+    kind: Kind,
     #[serde(default)]
-    pub(crate) executable: bool,
+    executable: bool,
     #[serde(default)]
-    pub(crate) downloads: Option<ComponentManifestDownloads>,
+    downloads: Option<Downloads>,
     #[serde(default)]
-    pub(crate) target: Option<String>,
+    target: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct ComponentManifestDownloads {
-    #[serde(default)]
-    pub(crate) raw: Option<ComponentManifestDownload>,
-    #[serde(default)]
-    pub(crate) lzma: Option<ComponentManifestDownload>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Kind {
+    Directory,
+    File,
+    Link,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct ComponentManifestDownload {
-    pub(crate) url: String,
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Downloads {
+    raw: Download,
     #[serde(default)]
-    pub(crate) sha1: Option<String>,
-    #[serde(default)]
-    pub(crate) size: Option<u64>,
+    lzma: Option<Download>,
 }
 
-pub(crate) fn component_manifest_proof_bytes(
-    manifest: &ComponentManifest,
-) -> Result<Vec<u8>, serde_json::Error> {
-    #[derive(Serialize)]
-    struct CanonicalManifest<'a> {
-        files: BTreeMap<&'a str, &'a ComponentManifestFile>,
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Download {
+    url: String,
+    sha1: String,
+    size: u64,
+}
+
+type Catalog = HashMap<String, HashMap<String, Vec<Offer>>>;
+
+#[derive(Deserialize)]
+struct Offer {
+    manifest: Download,
+}
+
+fn invalid(what: &'static str) -> DownloadError {
+    DownloadError::metadata(what)
+}
+
+impl RuntimeList {
+    /// Mojang's current list for this computer.
+    pub(super) async fn fetch(component: &str, catalog: &str) -> Result<Self, DownloadError> {
+        let catalog = fetch::fetch(&Want::new(catalog, MAX_LIST)).await?;
+        let catalog: Catalog = serde_json::from_slice(&catalog)?;
+        let platform = platform(std::env::consts::OS, std::env::consts::ARCH);
+        let offer = offer(&catalog, component, &platform)?;
+        let hash = Hash::from_hex(&offer.sha1).filter(|hash| matches!(hash, Hash::Sha1(_)));
+        let want = Want::new(&offer.url, MAX_LIST)
+            .size(Some(offer.size))
+            .hash(Some(
+                hash.ok_or(invalid("the list of Java has no checksum"))?,
+            ));
+        let list: Self = serde_json::from_slice(&fetch::fetch(&want).await?)?;
+        list.check()?;
+        Ok(list)
     }
 
-    serde_json::to_vec_pretty(&CanonicalManifest {
-        files: manifest
+    pub(super) fn bytes(&self) -> Vec<u8> {
+        serde_json::to_vec_pretty(self).expect("a list of names can be written")
+    }
+
+    /// Refuses a list that would write outside its folder or not fit into one.
+    pub(super) fn check(&self) -> Result<(), DownloadError> {
+        let mut names = HashSet::new();
+        let mut total = 0_u64;
+        for (path, entry) in &self.files {
+            let name = PortableRelativePath::new_exact(path)
+                .map_err(|_| invalid("a file of Java has an unsafe name"))?;
+            let is_below_a_file = parents(path).any(|parent| {
+                let parent = self.files.get(parent);
+                parent.is_some_and(|parent| parent.kind != Kind::Directory)
+            });
+            if !names.insert(name.key()) || path.starts_with(".axial") || is_below_a_file {
+                return Err(invalid("two files of Java have the same name"));
+            }
+            match entry.kind {
+                Kind::Directory => (),
+                Kind::File => {
+                    let raw = entry.downloads.as_ref().map(|downloads| &downloads.raw);
+                    let raw = raw.ok_or(invalid("a file of Java has no download"))?;
+                    if raw.size > MAX_FILE || Hash::from_hex(&raw.sha1).is_none() {
+                        return Err(invalid("a file of Java is not described well"));
+                    }
+                    total += raw.size;
+                }
+                Kind::Link => {
+                    let target = entry.target.as_deref().and_then(|to| resolve(path, to));
+                    let target = target.and_then(|target| self.files.get(&target));
+                    if target.is_none_or(|target| target.kind == Kind::Link) {
+                        return Err(invalid("a link of Java leads nowhere"));
+                    }
+                }
+            }
+        }
+        if names.len() > MAX_ENTRIES || total > MAX_TOTAL {
+            return Err(invalid("the list of Java is too large"));
+        }
+        if !self.files.contains_key(JAVA) {
+            return Err(invalid("the list of Java has no program"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn wanted(&self) -> Vec<Wanted> {
+        let wanted = self.downloads().map(|(path, entry, downloads)| Wanted {
+            path: path.clone(),
+            url: downloads.raw.url.clone(),
+            sha1: Some(downloads.raw.sha1.clone()),
+            size: Some(downloads.raw.size),
+            is_program: entry.executable,
+            packed: downloads.lzma.as_ref().map(|packed| Packed {
+                url: packed.url.clone(),
+                sha1: packed.sha1.clone(),
+                size: packed.size,
+            }),
+        });
+        wanted.collect()
+    }
+
+    pub(super) fn files(&self) -> Vec<GameFile> {
+        let files = self.downloads().map(|(path, _, downloads)| GameFile {
+            path: path.clone(),
+            sha1: downloads.raw.sha1.to_ascii_lowercase(),
+            size: downloads.raw.size,
+            stamp: None,
+        });
+        files.collect()
+    }
+
+    fn downloads(&self) -> impl Iterator<Item = (&String, &Entry, &Downloads)> {
+        let files = self
             .files
             .iter()
-            .map(|(path, file)| (path.as_str(), file))
-            .collect(),
-    })
+            .filter(|(_, entry)| entry.kind == Kind::File);
+        files.filter_map(|(path, entry)| Some((path, entry, entry.downloads.as_ref()?)))
+    }
+
+    pub(super) fn folders(&self) -> impl Iterator<Item = &String> {
+        let entries = self.files.iter();
+        entries.filter_map(|(path, entry)| (entry.kind == Kind::Directory).then_some(path))
+    }
+
+    pub(super) fn links(&self) -> impl Iterator<Item = (&String, &String)> {
+        let links = self
+            .files
+            .iter()
+            .filter(|(_, entry)| entry.kind == Kind::Link);
+        links.filter_map(|(path, entry)| Some((path, entry.target.as_ref()?)))
+    }
+
+    /// Not every disk tells upper from lower case.
+    pub(super) fn has(&self, path: &str, is_folder: bool) -> bool {
+        let entry = self.files.get(path).or_else(|| {
+            let mut entries = self.files.iter();
+            entries.find_map(|(name, entry)| name.eq_ignore_ascii_case(path).then_some(entry))
+        });
+        entry.is_some_and(|entry| (entry.kind == Kind::Directory) == is_folder)
+    }
+
+    /// Whether its files came from this archive.
+    pub(super) fn is_from(&self, url: &str) -> bool {
+        self.downloads()
+            .any(|(_, _, downloads)| downloads.raw.url == url)
+    }
+
+    pub(super) fn add_file(&mut self, path: &str, bytes: &[u8], executable: bool, url: &str) {
+        use sha1::Digest as _;
+        let raw = Download {
+            url: url.to_owned(),
+            sha1: hex::encode(sha1::Sha1::digest(bytes)),
+            size: bytes.len() as u64,
+        };
+        let downloads = Some(Downloads { raw, lzma: None });
+        self.add(path, Kind::File, executable, downloads, None);
+    }
+
+    pub(super) fn add_link(&mut self, path: &str, target: String) {
+        self.add(path, Kind::Link, false, None, Some(target));
+    }
+
+    fn add(
+        &mut self,
+        path: &str,
+        kind: Kind,
+        executable: bool,
+        downloads: Option<Downloads>,
+        target: Option<String>,
+    ) {
+        for parent in parents(path) {
+            let folder = || Entry {
+                kind: Kind::Directory,
+                executable: false,
+                downloads: None,
+                target: None,
+            };
+            self.files.entry(parent.to_owned()).or_insert_with(folder);
+        }
+        let entry = Entry {
+            kind,
+            executable,
+            downloads,
+            target,
+        };
+        self.files.insert(path.to_owned(), entry);
+    }
+}
+
+fn parents(path: &str) -> impl Iterator<Item = &str> {
+    path.match_indices('/').map(|(end, _)| &path[..end])
+}
+
+/// Where a link leads, below the folder of the runtime.
+fn resolve(path: &str, target: &str) -> Option<String> {
+    let mut names: Vec<&str> = path.split('/').collect();
+    names.pop();
+    for name in target.split('/') {
+        match name {
+            "" => return None,
+            "." => (),
+            ".." => drop(names.pop()?),
+            name => names.push(name),
+        }
+    }
+    Some(names.join("/"))
+}
+
+fn platform(os: &str, arch: &str) -> String {
+    match (os, arch) {
+        ("windows", "x86_64") => "windows-x64".into(),
+        ("windows", "aarch64") => "windows-arm64".into(),
+        ("windows", arch) => format!("windows-{arch}"),
+        ("macos", "aarch64") => "mac-os-arm64".into(),
+        ("macos", _) => "mac-os".into(),
+        (_, "x86") => "linux-i386".into(),
+        _ => "linux".into(),
+    }
+}
+
+fn offer<'a>(
+    catalog: &'a Catalog,
+    component: &str,
+    platform: &str,
+) -> Result<&'a Download, DownloadError> {
+    let find = |platform: &str| Some(&catalog.get(platform)?.get(component)?.first()?.manifest);
+    // Windows on Arm translates programs for x64.
+    let fallback = || find("windows-x64").filter(|_| platform == "windows-arm64");
+    find(platform)
+        .or_else(fallback)
+        .ok_or_else(|| DownloadError::JavaUnavailable {
+            component: component.to_owned(),
+            platform: platform.to_owned(),
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_list_never_leads_out_of_its_folder() {
+        let mut list = RuntimeList::default();
+        list.add_file(JAVA, b"java", true, "https://example.invalid/java");
+        list.add_file("legal/a", b"a", false, "https://example.invalid/a");
+        list.add_link("legal/b", "a".into());
+        list.add_link("legal/more/c", "../a".into());
+        list.check().unwrap();
+        fn add(list: &mut RuntimeList, path: &str) {
+            list.add_file(path, b"b", false, "https://example.invalid/b");
+        }
+        let changes: [(&str, fn(&mut RuntimeList)); 7] = [
+            ("up", |list| add(list, "../up")),
+            ("name twice", |list| add(list, "LEGAL/a")),
+            ("below a file", |list| add(list, "legal/a/below")),
+            ("link out", |list| {
+                list.add_link("legal/d", "../../d".into())
+            }),
+            ("link to root", |list| {
+                list.add_link("legal/d", "/etc".into())
+            }),
+            ("link to a link", |list| {
+                list.add_link("legal/d", "b".into())
+            }),
+            ("own name", |list| add(list, ".axial-mine")),
+        ];
+        for (case, change) in changes {
+            let mut changed = list.clone();
+            change(&mut changed);
+            assert!(changed.check().is_err(), "{case}");
+        }
+    }
+
+    #[test]
+    fn each_computer_gets_its_own_java() {
+        for (os, arch, name) in [
+            ("windows", "x86_64", "windows-x64"),
+            ("windows", "x86", "windows-x86"),
+            ("windows", "aarch64", "windows-arm64"),
+            ("macos", "aarch64", "mac-os-arm64"),
+            ("macos", "x86_64", "mac-os"),
+            ("linux", "x86_64", "linux"),
+            ("linux", "x86", "linux-i386"),
+        ] {
+            assert_eq!(platform(os, arch), name);
+        }
+        let catalog: Catalog = serde_json::from_str(
+            r#"{"windows-x64":{"java-runtime-gamma":[{"manifest":{"url":"u","sha1":"s","size":1}}]},
+                "windows-arm64":{"java-runtime-gamma":[]}}"#,
+        )
+        .unwrap();
+        assert!(offer(&catalog, "java-runtime-gamma", "windows-arm64").is_ok());
+        assert!(matches!(
+            offer(&catalog, "java-runtime-gamma", "linux"),
+            Err(DownloadError::JavaUnavailable { .. })
+        ));
+    }
 }

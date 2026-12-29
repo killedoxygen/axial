@@ -125,34 +125,12 @@ pub enum LaunchPrimaryAction {
     Install,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum InstanceLifecycle {
-    Reserved,
-    Live,
-    Deleting,
-}
-
-impl InstanceLifecycle {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Reserved => "reserved",
-            Self::Live => "live",
-            Self::Deleting => "deleting",
-        }
-    }
-}
-
-/// Private persisted metadata. The folder is found by its name, which is the ID
-/// of the instance. What else identifies a folder on a disk changes when a player
-/// copies it, restores a backup or only starts the computer again.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// The folder of an instance has the name of its ID. What else identifies a folder on a
+/// disk changes when a player copies it, restores a backup or only starts the computer
+/// again.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstanceRecord {
     pub instance: Instance,
-    pub revision: u64,
-    pub lifecycle: InstanceLifecycle,
-    pub library_id: String,
-    pub directory_name: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -244,9 +222,7 @@ pub enum InstanceError {
     LibraryUnavailable,
     #[error(transparent)]
     Files(#[from] FileTrouble),
-    #[error(
-        "\"{0}\" only points to another place or has a name that doesn't work on every system. Move or rename it, then try again."
-    )]
+    #[error("\"{0}\" only points to another place. Move it out of the instance, then try again.")]
     NotCopyable(String),
     #[error("An earlier change to this instance isn't finished. Restart Axial to finish it.")]
     SettlementRequired,

@@ -274,7 +274,7 @@ impl FilePromotionObligation {
 
 impl_error_accessor!(FilePromotionObligation);
 
-pub type FilePromotionResolution =
+pub(crate) type FilePromotionResolution =
     Resolution<FileCapability, SealedStagedFile, Box<FilePromotionObligation>>;
 
 pub enum ReplaceDestination {
@@ -292,7 +292,7 @@ impl_redacted_debug!(ReplaceDestination);
 
 #[must_use = "file replacement effects must be explicitly settled"]
 #[derive(Debug)]
-pub enum FileReplaceOutcome {
+pub(crate) enum FileReplaceOutcome {
     Replaced {
         current: FileCapability,
         displaced: Option<ParkedFile>,
@@ -327,15 +327,6 @@ pub(crate) struct ExpectedContentReceipt {
 }
 
 impl ExpectedContentReceipt {
-    pub(crate) fn capture(request: &FileParkRequest) -> Self {
-        Self {
-            authority: request.expected.revision.authority.clone(),
-            identity: request.expected.revision.identity,
-            size: request.expected.revision.size,
-            sha256: request.expected.sha256,
-        }
-    }
-
     pub(crate) fn rebuild_after_restore(self, file: FileCapability) -> ReplaceDestination {
         use sha2::Digest;
 
@@ -446,54 +437,8 @@ impl StagedFile {
         writer.finish()
     }
 
-    /// Gives the stage the date of the file it was copied from. A date before 1970
-    /// becomes 1970, because no revision can hold it.
-    pub fn keep_date(&mut self, source: &FileRevision) -> io::Result<()> {
-        let authority = self.file.parent.authority()?;
-        let operation = authority.enter()?;
-        self.file.validate(&operation)?;
-        self.token.validate_writing(&operation, &self.file)?;
-        let date = std::time::Duration::from_nanos(source.modified_at_ns().unwrap_or(0));
-        self.file.handle.set_times(
-            std::fs::FileTimes::new().set_modified(std::time::SystemTime::UNIX_EPOCH + date),
-        )
-    }
-
-    /// Finish an unpublished slot without renaming it. The parent must be
-    /// synced before any durable record can refer to this file.
-    #[cfg(unix)]
-    pub fn finish_in_place(mut self) -> Result<FileCapability, StageSealFailure> {
-        let finish = (|| {
-            let authority = self.file.parent.authority()?;
-            let operation = authority.enter()?;
-            let revision = self.file.revision()?;
-            let handle = admit_publication_bytes(&self.file, SyncMode::Before(&self.file.parent))?;
-            self.file.validate_revision_in(&operation, &revision)?;
-            self.token.disarm()?;
-            Ok(handle)
-        })();
-        match finish {
-            Ok(handle) => {
-                self.file.handle = handle;
-                Ok(self.file)
-            }
-            Err(error) => Err(StageSealFailure::new(error, self)),
-        }
-    }
-
-    /// Makes the staged bytes durable and advances the file to sealed authority.
-    pub fn seal(self) -> Result<SealedStagedFile, StageSealFailure> {
-        self.seal_with_sync(SyncMode::Full)
-    }
-
     pub fn seal_with_sync(self, sync: SyncMode<'_>) -> Result<SealedStagedFile, StageSealFailure> {
         self.seal_inner(Some(sync))
-    }
-
-    /// Seals scratch bytes whose durability is deferred until promotion.
-    #[cfg(any(test, not(target_os = "linux")))]
-    pub(crate) fn seal_scratch(self) -> Result<SealedStagedFile, StageSealFailure> {
-        self.seal_inner(None)
     }
 
     fn seal_inner(self, sync: Option<SyncMode<'_>>) -> Result<SealedStagedFile, StageSealFailure> {
@@ -654,65 +599,6 @@ impl StageDiscardObligation {
 impl_error_accessor!(StageDiscardObligation);
 
 impl SealedStagedFile {
-    pub fn replace_nondurable(self, destination: ReplaceDestination) -> FileReplaceOutcome {
-        match destination {
-            ReplaceDestination::Vacant { parent, name } => {
-                let fallback = ReplaceDestination::Vacant {
-                    parent: parent.clone(),
-                    name: name.clone(),
-                };
-                continue_file_replace(self, &parent, &name, None, fallback, None)
-            }
-            ReplaceDestination::Existing(request) => {
-                let receipt = ExpectedContentReceipt::capture(&request);
-                let parent = request.file.parent.clone();
-                let name = request.file.name.clone();
-                match parent.park_file(request) {
-                    FileParkOutcome::Parked(displaced) => continue_file_replace(
-                        self,
-                        &parent,
-                        &name,
-                        Some(displaced),
-                        ReplaceDestination::Vacant {
-                            parent: parent.clone(),
-                            name: name.clone(),
-                        },
-                        Some(receipt),
-                    ),
-                    FileParkOutcome::NoEffect { error, request } => FileReplaceOutcome::NoEffect {
-                        error,
-                        staged: self,
-                        destination: ReplaceDestination::Existing(request),
-                    },
-                    FileParkOutcome::Preserved { error, file } => FileReplaceOutcome::NoEffect {
-                        error,
-                        staged: self,
-                        destination: ReplaceDestination::Preserved(file),
-                    },
-                    FileParkOutcome::AppliedUnverified(park) => {
-                        FileReplaceOutcome::AppliedUnverified(FileReplaceObligation {
-                            error: io::Error::other(
-                                "replacement destination park is not yet settled",
-                            ),
-                            state: Some(Box::new(FileReplaceObligationState::Parking {
-                                park,
-                                staged: self,
-                                receipt,
-                            })),
-                        })
-                    }
-                }
-            }
-            ReplaceDestination::Preserved(file) => FileReplaceOutcome::NoEffect {
-                error: identity_changed(
-                    "preserved replacement destination requires fresh content admission",
-                ),
-                staged: self,
-                destination: ReplaceDestination::Preserved(file),
-            },
-        }
-    }
-
     pub fn promote_no_replace(
         self,
         source_parent: &Directory,
@@ -727,7 +613,7 @@ impl SealedStagedFile {
         )
     }
 
-    pub fn promote_no_replace_with_sync(
+    pub(crate) fn promote_no_replace_with_sync(
         self,
         source_parent: &Directory,
         destination_parent: &Directory,

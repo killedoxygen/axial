@@ -56,7 +56,6 @@ static FATAL: LazyLock<Regex> = LazyLock::new(|| {
          Error loading mods|MissingModsException|DuplicateModsFoundException|\
          This is not a supported|Mod loading has failed|Loading errors encountered|\
          FormattedException|requires mod(?: version)?s \\[[^\\]]*\\] to be available|\
-         Failed to initialize (?:graphics window|the mod loading system) |\
          Exception in thread \"(?:main|Render thread|Client thread|Minecraft main thread)\"",
     )
     .unwrap()
@@ -93,7 +92,13 @@ impl Stage {
 
 /// Whether the log holds something that a loader or the game gives up at.
 pub(crate) fn is_fatal(log: &str) -> bool {
-    FATAL.is_match(log)
+    FATAL.is_match(log) || lacks_window(log)
+}
+
+/// Whether Forge or NeoForge says that it got no window in time.
+pub(super) fn lacks_window(log: &str) -> bool {
+    log.contains("Failed to initialize graphics window ")
+        || log.contains("Failed to initialize the mod loading system and display")
 }
 
 /// Whether the game has loaded with this line, as far as its log tells.
@@ -522,7 +527,7 @@ impl Watch {
             None if PICTURE.is_match(line) => (self.ready, self.drawn) = (Some(self.last), 0),
             _ => (),
         }
-        if self.fatal.is_none() && FATAL.is_match(line) {
+        if self.fatal.is_none() && is_fatal(line) {
             self.fatal = Some(self.last);
         }
     }
@@ -570,7 +575,7 @@ impl Bench<'_> {
         let others = self.folder.join(format!("start-{number}.txt"));
         let helped = self.helped.as_ref().zip(self.lent.as_ref());
         let helped = helped.filter(|_| contents.others.is_some());
-        let (copy, args) = match helped {
+        let (copy, linked, args) = match helped {
             Some((copy, lent)) => {
                 let command = &copy.command;
                 let args = planned(command.delivery.as_ref(), &command.args).args;
@@ -579,11 +584,12 @@ impl Bench<'_> {
                 let more = is_linked.then(|| format!("-Daxial.others={others}"));
                 let natives = command.natives.iter().filter(|_| is_linked).cloned();
                 let more = more.into_iter().chain(natives);
-                (copy, more.chain(args.into_owned()).collect())
+                let linked = Some(&lent.linked).filter(|_| is_linked);
+                (copy, linked, more.chain(args.into_owned()).collect())
             }
-            None => (&self.plain, self.plain.command.args.clone()),
+            None => (&self.plain, None, self.plain.command.args.clone()),
         };
-        let mut command = self.command(&copy.command, args, &game, contents.mods.len())?;
+        let mut command = self.command(&copy.command, &args, &game, contents.mods.len())?;
         command.current_dir(&game);
         let (base, store) = (
             linking::folder(&copy.command.library_dir),
@@ -603,6 +609,7 @@ impl Bench<'_> {
         if stop.is_cancelled() {
             return Err(NoStart::Stopped);
         }
+        let _reading = super::disk::read_ahead(&copy.command, linked, &args, &game);
         let (mut process, output) = match OwnedProcess::spawn(command) {
             Ok(started) => started,
             Err(SpawnError::BeforeSpawn(error)) => return Err(error.into()),
@@ -661,7 +668,7 @@ impl Bench<'_> {
     fn command(
         &self,
         launch: &ValidatedLaunchCommand,
-        args: Vec<String>,
+        args: &[String],
         game: &Path,
         mods: usize,
     ) -> io::Result<tokio::process::Command> {

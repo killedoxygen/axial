@@ -38,7 +38,6 @@ pub const SCHEMA: &[Migration] = &[
     crate::settings::INTERFACE_MIGRATION,
     crate::accounts::directory::MIGRATION,
     crate::instances::directory::MIGRATION,
-    crate::instances::delete::MIGRATION,
     crate::instances::create::MIGRATION,
     crate::install::queue::MIGRATION,
     crate::content::install::MIGRATION,
@@ -321,7 +320,8 @@ impl MetadataStore {
                 .map_err(StorageError::from)
                 .map_err(E::from),
             Err(error) => {
-                if transaction.rollback().is_err() {
+                // With a full disk SQLite has already undone everything itself.
+                if transaction.finish().is_err() {
                     self.mutation_closed.store(true, Ordering::Release);
                 }
                 Err(error)

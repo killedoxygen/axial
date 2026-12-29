@@ -226,6 +226,7 @@ pub(crate) fn build(request: LaunchPlanRequest) -> Result<ValidatedLaunchCommand
         delivery,
         natives,
         linked: None,
+        disk: super::disk::Disk::of(&request.installed),
         start: None,
         quick_play: request.quick_play,
         program: request.runtime.executable().to_owned(),
@@ -233,10 +234,8 @@ pub(crate) fn build(request: LaunchPlanRequest) -> Result<ValidatedLaunchCommand
         cwd: request.game_dir,
         library_operation: request.library_operation,
         library_dir: request.library_dir,
-        version_guard: request.version_guard,
         installed: request.installed,
         prepared_natives: request.prepared_natives,
-        game_libraries: None,
         runtime: request.runtime,
         managed_launch: request.managed_launch,
         newer: request.newer,
@@ -315,7 +314,7 @@ fn sets_runtime_temp_directory(arg: &str) -> bool {
 
 fn valid_player_name(auth: &super::model::LaunchAuthContext) -> bool {
     if auth.is_offline() {
-        crate::settings::validate_username(&auth.player_name).is_ok()
+        crate::accounts::model::validate_username(&auth.player_name).is_ok()
     } else {
         // Microsoft accepts historical one- and two-character profile names.
         // Offline account creation retains the stricter local naming rule.

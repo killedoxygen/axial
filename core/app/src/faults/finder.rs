@@ -277,8 +277,9 @@ impl Finder {
         }
         if let Ok(admitted) = self.instances.admit_read(id) {
             let version = &admitted.record().instance.version_id;
-            let pin = admitted.game_directory().pin();
-            let _ = self.installs.ready_version(pin, version).await;
+            if let Ok(pin) = self.instances.library().admit() {
+                let _ = self.installs.ready_version(&pin, version).await;
+            }
         }
         !self.is_ready(id)
     }
@@ -328,13 +329,13 @@ impl Finder {
         if loader == "vanilla" {
             return None;
         }
-        let game = admitted.game_directory();
+        let (game, scoped) = (admitted.folder(), admitted.game_directory());
         let outcome = session.outcome.as_ref()?;
         let has_failed = outcome.kind == SessionOutcomeKind::Failed;
         if has_failed {
             self.put(id, Some(Record::new(id, FaultState::Reading)));
         }
-        let (log, report) = bench::left_in(game, since).ok()?;
+        let (log, report) = bench::left_in(scoped, since).ok()?;
         let stage = Stage::of(&log);
         if !has_failed && !bench::is_fatal(&log) && report.is_empty() {
             if stage == Stage::Loaded {
@@ -342,7 +343,7 @@ impl Finder {
             }
             return None;
         }
-        let mods = ModSet::observe(game).ok()?;
+        let mods = ModSet::observe(scoped).ok()?;
         let pack = read_pack(game, &loader).ok()?;
         if pack.mods.is_empty() {
             return None;
@@ -427,7 +428,7 @@ impl Finder {
     fn danger(&self, threat: &Threat) -> Option<Record> {
         let admitted = self.instances.admit_read(&threat.instance).ok()?;
         let loader = &admitted.record().instance.loader_key;
-        let pack = read_pack(admitted.game_directory(), loader).ok()?;
+        let pack = read_pack(admitted.folder(), loader).ok()?;
         let files = threat.files.keys();
         let mods = files.clone().map(|file| FaultMod {
             file: file.clone(),
@@ -475,8 +476,8 @@ impl Finder {
 
     /// These mods run well together.
     fn remember(&self, admitted: &ReadInstance) {
-        let known = known_versions(admitted.game_directory());
-        let Ok(files) = jars(admitted.game_directory()) else {
+        let known = known_versions(admitted.folder());
+        let Ok(files) = jars(admitted.folder()) else {
             return;
         };
         let mods = files.into_iter().map(|file| {
@@ -511,7 +512,7 @@ impl Finder {
         let Some(good) = good else {
             return Vec::new();
         };
-        let known = known_versions(admitted.game_directory());
+        let known = known_versions(admitted.folder());
         let new = pack
             .mods
             .iter()
@@ -559,7 +560,7 @@ impl Finder {
                 let who = pack
                     .by_file(&culprit.file)
                     .ok_or(FaultError::NothingToFind)?;
-                Ok(settings_of(admitted.game_directory(), &pack, who))
+                Ok(settings_of(admitted.folder(), &pack, who))
             }
             _ => Err(FaultError::NothingToFind),
         }

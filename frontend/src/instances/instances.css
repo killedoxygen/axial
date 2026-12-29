@@ -16,13 +16,6 @@
   margin-left: 4px;
 }
 
-/* Unfinished removals: the notice's sentence with its actions right after it, on one line where it fits. */
-.cp-removals {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
 /* Covers: the tile fills a square, the name and facts sit under it. */
 .cp-covers {
   display: grid;

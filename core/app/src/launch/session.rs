@@ -173,6 +173,10 @@ pub struct SessionSnapshot {
     #[serde(skip)]
     #[ts(skip)]
     pub(super) is_second_start: bool,
+    /// The player's Microsoft account plays without a sign-in.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub(super) is_signed_out: bool,
 }
 
 impl SessionSnapshot {
@@ -203,6 +207,7 @@ impl SessionSnapshot {
                 can_stop: true,
             },
             is_second_start: false,
+            is_signed_out: false,
         };
         snapshot.project();
         snapshot
@@ -233,7 +238,12 @@ impl SessionSnapshot {
                 },
             })
         } else {
-            None
+            self.is_signed_out.then(|| SessionNotice {
+                message:
+                    "You're playing without a sign-in. Your own worlds work, online servers don't."
+                        .to_owned(),
+                tone: Tone::Warn,
+            })
         };
         let starting = if self.is_second_start {
             "Starting Minecraft the normal way"
@@ -1346,6 +1356,10 @@ pub(super) mod tests {
             ("exit 1", Blame::Everything),
             ("echo 'Setting user: Player'; exit 1", Blame::Everything),
             ("echo 'Setting user: Player'; exit 0", Blame::Nothing),
+            (
+                "echo 'Failed to initialize graphics window with current settings.'; exit 1",
+                Blame::Nothing,
+            ),
         ] {
             let ended = play(&entry(None), script, None, None).await;
             assert_eq!(ended.await.unwrap(), blame, "{script}");
@@ -1616,7 +1630,13 @@ pub(super) mod tests {
         )
         .await;
         tokio::time::timeout(Duration::from_secs(5), async {
-            while registry.get_live(&before.instance.id).unwrap().revision == before.revision {
+            while registry
+                .get_live(&before.instance.id)
+                .unwrap()
+                .instance
+                .revision
+                == before.instance.revision
+            {
                 tokio::task::yield_now().await;
             }
         })
@@ -1635,7 +1655,7 @@ pub(super) mod tests {
             registry.last_instance_id().unwrap(),
             Some(before.instance.id.clone())
         );
-        assert_eq!(stored.revision, before.revision + 1);
+        assert_eq!(stored.instance.revision, before.instance.revision + 1);
         assert_eq!(stored.instance.settings, before.instance.settings);
     }
 

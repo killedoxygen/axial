@@ -2,8 +2,8 @@
 
 pub use axial_minecraft::{
     JavaArchitecture, JavaProbeError, JavaRequirement, JavaRequirementRefusal, JavaRuntimeInfo,
-    JavaRuntimeResult, JavaVersion, ManagedRuntimeCache, ManagedRuntimeLaunchReceipt,
-    RuntimeEnsureEvent, RuntimeId, RuntimeOverride,
+    JavaRuntimeResult, JavaVersion, ManagedRuntimeCache, ManagedRuntimeLaunchReceipt, RuntimeId,
+    RuntimeOverride,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -56,8 +56,6 @@ pub enum JavaDiscoveryError {
     ManagedSource(axial_minecraft::runtime::RuntimeSourceFailureKind),
     #[error("The managed Java runtime is unavailable for this platform.")]
     ManagedUnsupportedPlatform,
-    #[error("Managed Java runtime file changes have not settled.")]
-    ManagedSettlementRequired,
     #[error("The Java runtime library is unavailable.")]
     LibraryUnavailable,
     #[error("The Java probe process has not finished shutting down.")]

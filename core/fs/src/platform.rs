@@ -265,13 +265,6 @@ fn validate_applied_publication(
     Ok(())
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum TransientPublicationState {
-    Unpublished,
-    Published,
-    Indeterminate,
-}
-
 pub(crate) struct DirectoryEntries {
     pub(crate) entries: Vec<(OsString, EntryKind)>,
     pub(crate) complete: bool,
@@ -315,9 +308,6 @@ pub(crate) enum ParkDirectoryError {
     NoEffect(io::Error),
     AppliedUnverified(io::Error),
 }
-
-/// Bytes allotted to one equivalence key of a bounded leaf name.
-pub(crate) const MAX_EQUIVALENCE_KEY_BYTES: usize = 1 + crate::MAX_LEAF_UNITS * 16;
 
 /// Appends the one portable leaf-name equivalence key: full case folding followed by
 /// canonical decomposition. Two names are portable aliases exactly when their keys
@@ -386,74 +376,12 @@ pub(crate) fn leaf_names_equal(first: &OsStr, second: &OsStr) -> bool {
     native::leaf_names_equal_native(first, second)
 }
 
-pub(crate) fn leaf_name_equivalence_keys(name: &OsStr) -> Vec<Vec<u8>> {
-    let mut keys = Vec::with_capacity(2);
-    if let Some(name) = name.to_str() {
-        let mut key = vec![b'p'];
-        write_portable_key(name, &mut key, &mut Vec::new(), false)
-            .expect("unbounded portable key cannot exhaust its capacity");
-        keys.push(key);
-    }
-    let native = native::leaf_name_native_key(name);
-    if !keys.contains(&native) {
-        keys.push(native);
-    }
-    keys
-}
-
-/// Fills both lookup keys for `name` within their reserved capacity. Returns whether
-/// the name has a portable key.
-pub(crate) fn fill_leaf_name_equivalence_keys(
-    name: &OsStr,
-    portable: &mut Vec<u8>,
-    native: &mut Vec<u8>,
-    normalization: &mut Vec<(u8, char)>,
-) -> io::Result<bool> {
-    portable.clear();
-    native.clear();
-    let has_portable = if let Some(name) = name.to_str() {
-        extend_preallocated_key(portable, b"p")?;
-        write_portable_key(name, portable, normalization, true)?;
-        true
-    } else {
-        false
-    };
-    extend_preallocated_key(native, b"n")?;
-    native::fill_leaf_name_native_key(name, native)?;
-    Ok(has_portable)
-}
-
 fn extend_preallocated_key(key: &mut Vec<u8>, bytes: &[u8]) -> io::Result<()> {
     if key.capacity().saturating_sub(key.len()) < bytes.len() {
         return Err(io::ErrorKind::InvalidData.into());
     }
     key.extend_from_slice(bytes);
     Ok(())
-}
-
-pub(crate) fn birth_time_ns(seconds: i64, nanos: i64) -> io::Result<u64> {
-    if seconds == 0 && nanos == 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "filesystem birth time is unavailable",
-        ));
-    }
-    let seconds = u64::try_from(seconds).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::Unsupported,
-            "birth time precedes the Unix epoch",
-        )
-    })?;
-    let nanos = u64::try_from(nanos)
-        .ok()
-        .filter(|nanos| *nanos < 1_000_000_000)
-        .ok_or_else(|| {
-            io::Error::new(io::ErrorKind::Unsupported, "birth time nanos are invalid")
-        })?;
-    seconds
-        .checked_mul(1_000_000_000)
-        .and_then(|seconds| seconds.checked_add(nanos))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "birth time overflowed"))
 }
 
 #[cfg(unix)]

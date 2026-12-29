@@ -20,21 +20,23 @@ macro_rules! impl_redacted_debug {
     };
 }
 
+#[allow(dead_code)]
 mod authority;
+#[allow(dead_code)]
 mod directory;
 mod file;
 mod moves;
 mod names;
 mod owner;
+#[allow(dead_code)]
 mod park;
 mod plain;
 mod platform;
+#[allow(dead_code)]
 mod root;
-mod sample;
-mod source;
+#[allow(dead_code)]
 mod stage;
 mod stamp;
-mod transient;
 mod trouble;
 
 use authority::*;
@@ -44,13 +46,14 @@ pub use moves::*;
 pub use names::*;
 pub use owner::*;
 pub use park::*;
-pub use plain::{create, flush, inside, is_far, move_new, remove_tree, replace, write};
+pub use plain::{
+    REMOVED, UNFINISHED, create, create_clone, flush, free_space, hand_over, inside, is_far, list,
+    move_beside, move_new, open, read, read_ahead, remove_file, remove_tree, replace, write,
+};
 use platform::Flush;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use platform::installation::InstalledImage;
 pub use root::*;
-pub use sample::LiveDirectory;
-pub use source::SourceFile;
 pub use stage::*;
 pub use stamp::{Stamp, dates_folders};
 
@@ -62,26 +65,15 @@ fn test_tempdir() -> std::io::Result<tempfile::TempDir> {
     tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir())?)
 }
 
-pub use transient::{
-    TransientCreationObligation, TransientDestination, TransientDestinationBatch,
-    TransientDestinationCancelObligation, TransientDestinationCancelOutcome,
-    TransientDiscardObligation, TransientDiscardOutcome, TransientPublicationBatch,
-    TransientPublicationBatchCreateFailure, TransientPublicationBatchObligation,
-    TransientPublicationBatchOutcome, TransientPublicationMember, TransientStage,
-    TransientStageCreateOutcome, TransientStageSealFailure, TransientStageSealed,
-};
 pub use trouble::FileTrouble;
 
-use std::borrow::Borrow;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Write};
 use std::ops::ControlFlow;
-#[cfg(unix)]
-use std::path::Component;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -94,7 +86,6 @@ const MAX_STAGE_ATTEMPTS: usize = 32;
 pub const MAX_DIRECTORY_LIST_ENTRIES: usize = 100_000;
 pub const MAX_REVISION_DEPTH: usize = 256;
 const MAX_OUTSTANDING_EFFECTS: usize = 512;
-const MAX_FILE_RANGE_BYTES: usize = 128 * 1024;
 
 /// An effect attempt classified at its commit boundary: applied and verified, refused
 /// before any effect with its input returned, or applied without verification and

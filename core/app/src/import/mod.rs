@@ -26,12 +26,12 @@ pub use service::{
     StartImportRequest,
 };
 
-use crate::{files::ScopedDirectory, library::GenerationPin, settings::InstanceSettings};
+use crate::{library::GenerationPin, settings::InstanceSettings};
 use axial_minecraft::LoaderComponentId;
 use outside::Outside;
 use payload::Listed;
 use serde::Serialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use time::UtcDateTime;
 use ts_rs::TS;
 use version_file::VersionFile;
@@ -181,8 +181,8 @@ pub(crate) struct OwnGame {
     pub last_played: Option<String>,
 }
 
-pub(crate) fn own_game(folder: &ScopedDirectory, root: &GenerationPin) -> Option<OwnGame> {
-    let folder = Outside::own(folder, root).ok()?;
+pub(crate) fn own_game(folder: &Path, root: &GenerationPin) -> Option<OwnGame> {
+    let folder = Outside::own(folder, root);
     let found = described::game(&folder, Launcher::Folder)?;
     let Version { minecraft, loader } = found.version.ok()?;
     Some(OwnGame {

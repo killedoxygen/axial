@@ -7,6 +7,7 @@ import { Icon } from '../ui/Icons';
 import { NewInstanceCard } from '../ui/InstanceCard';
 import { InstanceTile } from '../ui/InstanceVisual';
 import { Vista, warmVistas } from '../vista/Vista';
+import { activeAccount } from '../accounts/snapshot';
 import { instances } from '../instances/state';
 import { fmtRelative } from '../ui/format';
 import { recentDestinations } from '../launch/api';
@@ -212,7 +213,7 @@ function Shelf({ list, total }: { list: EnrichedInstance[]; total: number }): JS
 
 export function HomeView(): JSX.Element {
   const all = instances.value;
-  const username = config.value?.username;
+  const username = activeAccount()?.display_name;
   // Home mounts behind onboarding. Only this first visit greets the player as the overlay leaves.
   const firstVisit = useRef(config.value?.onboarding_done === false).current;
   const recent = useMemo(() => recentFirst(all), [all]);

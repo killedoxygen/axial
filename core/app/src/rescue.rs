@@ -15,7 +15,7 @@ use crate::{
         found::{Adopted, Folders},
         model::InstanceError,
     },
-    library::{GenerationPin, LibraryLifecycle},
+    library::LibraryLifecycle,
     profile::Profile,
     settings::{SettingsError, SettingsStore},
     storage::{
@@ -23,13 +23,15 @@ use crate::{
         rusqlite::{self, Connection, ErrorCode, OpenFlags, Row, Transaction, types::Value},
     },
 };
-use axial_fs::{FileTrouble, LeafName, Outcome, Resolution};
-use std::{path::Path, sync::Arc};
+use axial_fs::FileTrouble;
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 const FILE: &str = "metadata.sqlite";
 /// Followed by the moment, so the last name is the newest.
 const DAMAGED: &str = "metadata.damaged-";
-const MAX_ENTRIES: usize = 4096;
 
 pub struct Records {
     pub metadata: Arc<MetadataStore>,
@@ -106,8 +108,7 @@ pub fn open(
     library: &LibraryLifecycle,
     telemetry_exported: bool,
 ) -> Result<Records, String> {
-    let root = library.admit().map_err(|error| error.to_string())?;
-    let open = || attempt(profile.root(), &root, library, telemetry_exported);
+    let open = || attempt(profile.root(), library, telemetry_exported);
     let result = open()
         .or_else(|failure| match failure {
             Failure::Unfit | Failure::Other(_) => {
@@ -116,7 +117,7 @@ pub fn open(
             failure => Err(failure),
         })
         .or_else(|failure| match failure {
-            Failure::Damaged => put_aside(&root).and_then(|()| open()),
+            Failure::Damaged => put_aside(profile.root()).and_then(|()| open()),
             failure => Err(failure),
         });
     result.map_err(|failure| match failure {
@@ -144,14 +145,13 @@ pub fn open(
 
 fn attempt(
     path: &Path,
-    root: &GenerationPin,
     library: &LibraryLifecycle,
     telemetry_exported: bool,
 ) -> Result<Records, Failure> {
     let metadata = Arc::new(MetadataStore::open(path.join(FILE))?);
     let registry = Registry::new(metadata.clone());
     let warnings = if metadata.is_new()? {
-        let damaged = damaged(root)?.map(|name| path.join(name));
+        let damaged = damaged(path)?;
         let folders = Folders::look(library)?;
         let adopted = metadata.transaction(|tx| -> Result<_, Failure> {
             MetadataStore::migrate_in(tx, SCHEMA)?;
@@ -178,29 +178,16 @@ fn attempt(
     })
 }
 
-fn put_aside(root: &GenerationPin) -> Result<(), Failure> {
+fn put_aside(profile: &Path) -> Result<(), Failure> {
     let moment = crate::timestamp::now().replace([':', '+'], "-");
-    let name = LeafName::new(&format!("{DAMAGED}{moment}.sqlite")).expect("portable name");
-    let root = root.directory()?;
-    let file = root.open_file(&LeafName::new(FILE).expect("fixed name"))?;
-    match file.move_no_replace(&root, &name) {
-        Outcome::Applied(_) => Ok(()),
-        Outcome::NoEffect { error, .. } => Err(error.into()),
-        Outcome::AppliedUnverified(move_) => match move_.reconcile() {
-            Resolution::Applied(_) => Ok(()),
-            _ => Err(std::io::Error::from(std::io::ErrorKind::Other).into()),
-        },
-    }
+    let aside = profile.join(format!("{DAMAGED}{moment}.sqlite"));
+    Ok(axial_fs::move_new(&profile.join(FILE), &aside)?)
 }
 
-fn damaged(root: &GenerationPin) -> std::io::Result<Option<String>> {
-    let entries = root.directory()?.entries(MAX_ENTRIES)?;
-    let names = entries
-        .entries()
-        .iter()
-        .filter_map(|entry| entry.utf8_name());
-    let damaged = names.filter(|name| name.starts_with(DAMAGED));
-    Ok(damaged.max().map(str::to_owned))
+fn damaged(profile: &Path) -> std::io::Result<Option<PathBuf>> {
+    let names = axial_fs::list(profile)?.into_iter().map(|(name, _)| name);
+    let damaged = names.filter(|name| name.to_string_lossy().starts_with(DAMAGED));
+    Ok(damaged.max().map(|name| profile.join(name)))
 }
 
 fn read_only(file: &Path) -> rusqlite::Result<Connection> {
@@ -374,10 +361,7 @@ mod tests {
         let file = root.join(FILE);
         let page = started(&root, |records| {
             assert!(records.warnings.is_empty());
-            records
-                .accounts
-                .create_offline_with_preconditions("Player", Default::default())
-                .unwrap();
+            records.accounts.add_offline("Player").unwrap();
             let patch = ConfigPatch {
                 onboarding_done: Some(true),
                 ..ConfigPatch::default()
@@ -416,8 +400,8 @@ mod tests {
             assert_eq!(found[0].id, id);
             assert_eq!(found[0].name, "Fabric 1.21.1");
             assert_eq!(fs::read(folder.join("mods/b.jar")).unwrap(), b"b");
-            let accounts = records.accounts.snapshot().unwrap();
-            assert_eq!(accounts.active_account().unwrap().display_name, "Player");
+            let playing = records.accounts.selected().unwrap();
+            assert_eq!(playing.unwrap().name, "Player");
             assert!(records.settings.current().unwrap().onboarding_done);
             let theme = records.settings.interface_preferences().unwrap().unwrap();
             assert_eq!(theme["theme"], "dark");
@@ -427,7 +411,7 @@ mod tests {
         fs::write(&file, vec![0x5a; bytes.len()]).unwrap();
         started(&root, |records| {
             assert_eq!(instances(records).len(), 1);
-            assert!(records.accounts.snapshot().unwrap().accounts.is_empty());
+            assert!(records.accounts.list().unwrap().is_empty());
         });
         started(&root, |records| {
             assert_eq!(instances(records).len(), 1);

@@ -18,7 +18,6 @@ use crate::{
     instances::model::{InstanceError, InstanceId},
     tasks::{CancellationToken, ExclusionLease},
 };
-use axial_minecraft::VersionBundleReadGuard;
 use std::{
     collections::{BTreeSet, VecDeque},
     path::PathBuf,
@@ -342,12 +341,10 @@ impl LaunchCoordinator {
             .ready_version_ahead(pin, &instance.version_id)
             .await
             .ok()?;
-        // Releases before 1.6 write their own files into the game folder first.
-        let (installed, old) = installed.prepare_game_libraries().await.ok()?;
-        if old.is_some() {
+        // These get their own files into the game folder first.
+        if !installed.game_folder_files().ok()?.is_empty() {
             return None;
         }
-        let version_guard = VersionBundleReadGuard::acquire(&operation).ok()?;
         let required = installed.version().java_for(&instance.minecraft_version);
         // The first launch needs this runtime as well.
         let path = if is_helped { "" } else { &settings.java_path };
@@ -406,6 +403,7 @@ impl LaunchCoordinator {
         options.launcher_args = super::jvm::proven_launcher_args(
             options.performance_mode,
             &options.jvm_preset,
+            resources::is_small(&settings),
             &runtime.probe,
             cancel.cancelled(),
         )
@@ -490,7 +488,6 @@ impl LaunchCoordinator {
                 managed_launch: runtime.managed,
                 newer,
                 installed,
-                version_guard,
                 prepared_natives: natives.clone(),
                 game_assets: None,
                 settings: options,

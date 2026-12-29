@@ -12,14 +12,13 @@ pub use model::{
 
 use crate::tasks::CancellationToken;
 use axial_minecraft::fetch::{self, FetchError, Want};
-use axial_minecraft::managed_path::ManagedLibraryOperation;
+use axial_minecraft::manifest::{self, MANIFEST_URL};
 use axial_minecraft::{
     LoaderGameVersion, VersionManifest, enrich_loader_game_versions, manifest_release_references,
 };
 use model::{MAX_MANIFEST_BYTES, decode_manifest, snapshot_from};
 use std::collections::HashMap;
-
-const MANIFEST_URL: &str = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
+use std::path::Path;
 
 pub struct Catalog {
     manifest_url: String,
@@ -41,12 +40,8 @@ struct ManifestLookup {
 }
 
 impl Catalog {
-    pub async fn snapshot(
-        &self,
-        operation: &ManagedLibraryOperation,
-        cancel: &CancellationToken,
-    ) -> CatalogSnapshot {
-        match self.load_manifest(operation, cancel).await {
+    pub async fn snapshot(&self, library: &Path, cancel: &CancellationToken) -> CatalogSnapshot {
+        match self.load_manifest(library, cancel).await {
             Ok(lookup) => snapshot_from(
                 Some(&lookup.manifest),
                 lookup.fresh,
@@ -61,11 +56,11 @@ impl Catalog {
     /// owns final authenticated installation; this descriptor is not a publication capability.
     pub async fn resolve_install(
         &self,
-        operation: &ManagedLibraryOperation,
+        library: &Path,
         id: &str,
         cancel: &CancellationToken,
     ) -> Result<VersionDescriptor, CatalogError> {
-        let lookup = self.load_manifest(operation, cancel).await?;
+        let lookup = self.load_manifest(library, cancel).await?;
         if !lookup.fresh {
             return Err(CatalogError::Unavailable);
         }
@@ -82,11 +77,11 @@ impl Catalog {
     /// ordering are the same leaf functions used for Vanilla and installed records.
     pub async fn enrich_loader_versions(
         &self,
-        operation: &ManagedLibraryOperation,
+        library: &Path,
         versions: &mut Vec<LoaderGameVersion>,
         cancel: &CancellationToken,
     ) -> CatalogState {
-        let lookup = self.load_manifest(operation, cancel).await;
+        let lookup = self.load_manifest(library, cancel).await;
         let state = match &lookup {
             Ok(lookup) => {
                 snapshot_from(
@@ -124,55 +119,42 @@ impl Catalog {
 
     async fn load_manifest(
         &self,
-        operation: &ManagedLibraryOperation,
+        library: &Path,
         cancel: &CancellationToken,
     ) -> Result<ManifestLookup, CatalogError> {
         if cancel.is_cancelled() {
             return Err(CatalogError::Cancelled);
         }
-        operation
-            .revalidate()
-            .map_err(|_| CatalogError::Unavailable)?;
-        let cached = read_cache(operation).await;
-        if let Ok((manifest, true)) = &cached {
+        let kept = manifest::kept(library)
+            .map_err(|_| CatalogError::Unavailable)
+            .and_then(|(bytes, is_new)| Ok((decode_manifest(&bytes)?, is_new)));
+        if let Ok((manifest, true)) = kept {
             return Ok(ManifestLookup {
-                manifest: manifest.clone(),
+                manifest,
                 fresh: true,
                 cache_hit: true,
                 failure: None,
             });
         }
-        let live = self.fetch_manifest(cancel).await;
-        match live {
+        match self.fetch_manifest(cancel).await {
             Ok((manifest, bytes)) => {
-                operation
-                    .revalidate()
-                    .map_err(|_| CatalogError::Unavailable)?;
-                if cancel.is_cancelled() {
-                    return Err(CatalogError::Cancelled);
-                }
-                // Publication is an owned atomic cache write. Once it starts, finish it rather
-                // than reporting cancellation while the cache silently commits afterwards.
-                let cache_write =
-                    axial_minecraft::manifest::cache_version_manifest(operation, &bytes).await;
+                let written = manifest::keep(library, &bytes);
                 Ok(ManifestLookup {
                     manifest,
                     fresh: true,
                     cache_hit: false,
-                    failure: cache_write.err().map(|_| CatalogFailure::CacheUnavailable),
+                    failure: written.err().map(|_| CatalogFailure::CacheUnavailable),
                 })
             }
             Err(CatalogError::Cancelled) => Err(CatalogError::Cancelled),
-            Err(error) => match cached {
+            Err(error) => match kept {
                 Ok((manifest, _)) => Ok(ManifestLookup {
                     manifest,
                     fresh: false,
                     cache_hit: true,
                     failure: Some(error.failure()),
                 }),
-                Err(CatalogError::Malformed) if error == CatalogError::Unavailable => {
-                    Err(CatalogError::Malformed)
-                }
+                Err(CatalogError::Malformed) => Err(CatalogError::Malformed),
                 Err(_) => Err(error),
             },
         }
@@ -193,19 +175,6 @@ impl Catalog {
             })?;
         Ok((decode_manifest(&bytes)?, bytes))
     }
-}
-
-async fn read_cache(
-    operation: &ManagedLibraryOperation,
-) -> Result<(VersionManifest, bool), CatalogError> {
-    let operation = operation.clone();
-    tokio::task::spawn_blocking(move || {
-        let (bytes, fresh) = axial_minecraft::manifest::read_cached_manifest_bytes(&operation)
-            .map_err(|_| CatalogError::Unavailable)?;
-        Ok((decode_manifest(&bytes)?, fresh))
-    })
-    .await
-    .map_err(|_| CatalogError::Unavailable)?
 }
 
 #[cfg(test)]

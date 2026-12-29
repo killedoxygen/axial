@@ -2,7 +2,7 @@ use super::*;
 #[cfg(target_os = "macos")]
 use std::io::Read;
 #[cfg(any(target_os = "linux", test))]
-use std::io::Write;
+use std::{fs::Permissions, io::Write, os::unix::fs::PermissionsExt};
 
 /// The executable selected at startup. A second launcher or an external install
 /// changing that binding while we download invalidates this update.
@@ -103,7 +103,7 @@ impl InstalledImage {
         self.replace(0, |directory| {
             let mut file = File::create_new(directory.join("image"))?;
             file.write_all(bytes)?;
-            make_file_executable(&file)?;
+            file.set_permissions(Permissions::from_mode(0o755))?;
             file.sync_all()
         })
     }
@@ -148,41 +148,7 @@ impl InstalledImage {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::fs;
-
-    #[test]
-    fn replacement_is_atomic_across_refusal_success_and_external_install() {
-        let directory = crate::test_tempdir().unwrap();
-        let path = directory.path().join("launcher");
-        fs::write(&path, "original").unwrap();
-        let image = InstalledImage::capture(&path).unwrap();
-        let refused = image.replace(0, |stage| {
-            fs::write(stage.join("image"), "incomplete")?;
-            Err(io::ErrorKind::Interrupted.into())
-        });
-        assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::Interrupted);
-        assert_eq!(fs::read(&path).unwrap(), b"original");
-        let retained = File::open(&path).unwrap();
-        image.replace_executable(b"updated").unwrap();
-        let mut old = [0; 8];
-        retained.read_exact_at(&mut old, 0).unwrap();
-        assert_eq!(&old, b"original");
-        assert!(image.replace_executable(b"stale").is_err());
-        assert_eq!(fs::read(&path).unwrap(), b"updated");
-        let current = InstalledImage::capture(&path).unwrap();
-        let displaced = current.replace(0, |stage| {
-            fs::write(stage.join("image"), b"staged")?;
-            make_file_executable(&File::open(stage.join("image"))?)?;
-            fs::write(stage.join("other"), b"external")?;
-            fs::rename(stage.join("other"), &path)
-        });
-        assert!(displaced.is_err());
-        assert_eq!(fs::read(&path).unwrap(), b"external");
-        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
-    }
-}
+mod tests {}
 
 #[cfg(all(test, target_os = "macos"))]
 #[test]

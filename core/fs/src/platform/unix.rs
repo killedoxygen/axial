@@ -5,7 +5,7 @@ use super::*;
 use rustix::fs::{self as rfs, AtFlags, Dir, FileType, Mode, OFlags};
 use std::ffi::CStr;
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::FileExt;
 use std::path::{Component, PathBuf};
 use std::sync::{Arc, RwLock};
@@ -155,25 +155,6 @@ pub(crate) fn identity_witness(identity: Identity) -> [u8; 32] {
     digest.finalize().into()
 }
 
-#[cfg(target_os = "linux")]
-pub(crate) enum CreateTransientFileError {
-    NoEffect(io::Error),
-}
-
-#[cfg(target_os = "linux")]
-pub(crate) enum DiscardTransientFileError {
-    Retained {
-        error: io::Error,
-        file: TransientFile,
-    },
-}
-
-#[cfg(target_os = "linux")]
-pub(crate) struct TransientFile {
-    file: File,
-    proc_path: PathBuf,
-}
-
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) struct FileStamp {
     modified_seconds: i64,
@@ -192,16 +173,6 @@ pub(crate) struct DirectoryStamp {
 
 pub(crate) fn leaf_names_equal_native(_first: &OsStr, _second: &OsStr) -> bool {
     false
-}
-
-pub(crate) fn leaf_name_native_key(name: &OsStr) -> Vec<u8> {
-    let mut key = vec![b'n'];
-    key.extend_from_slice(name.as_bytes());
-    key
-}
-
-pub(crate) fn fill_leaf_name_native_key(name: &OsStr, key: &mut Vec<u8>) -> io::Result<()> {
-    extend_preallocated_key(key, name.as_bytes())
 }
 
 fn directory_flags() -> OFlags {
@@ -447,25 +418,6 @@ pub(crate) fn absolute_directory_handle(guard: &AbsoluteDirectoryGuard) -> &Dire
     &guard.handle
 }
 
-pub(crate) fn root_construction_from_absolute_directory_guard(
-    guard: &AbsoluteDirectoryGuard,
-) -> io::Result<RootConstruction> {
-    validate_absolute_directory_guard(guard)?;
-    let handle = clone_directory_handle(&guard.handle)?;
-    let root = RootGuard {
-        handle,
-        identity: guard.identity,
-        bindings: Vec::new(),
-    };
-    validate_root(&root)?;
-    Ok(RootConstruction {
-        target: PathBuf::new(),
-        guard: Some(root),
-        created: Vec::new(),
-        unclassified: Vec::new(),
-    })
-}
-
 pub(crate) fn absolute_directory_identity(guard: &AbsoluteDirectoryGuard) -> Identity {
     guard.identity
 }
@@ -506,52 +458,6 @@ pub(crate) fn validate_absolute_directory_guard(
         }
     }
     Ok(identity)
-}
-
-#[cfg(target_os = "linux")]
-pub(crate) fn validate_absolute_directory_guard_preallocated(
-    guard: &AbsoluteDirectoryGuard,
-    buffer: &mut [std::mem::MaybeUninit<u8>],
-) -> io::Result<Identity> {
-    let identity = directory_identity_preallocated(&guard.handle)?;
-    if identity != guard.identity {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    for binding in &guard.bindings {
-        let state = if binding.exact_name {
-            exact_directory_binding_state_preallocated(
-                &binding.parent,
-                &binding.name,
-                binding.identity,
-                buffer,
-            )?
-        } else {
-            directory_binding_state(&binding.parent, &binding.name, binding.identity)?
-        };
-        if state != BindingState::Exact {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-    }
-    Ok(identity)
-}
-
-pub(crate) fn absolute_directory_is_outside_root(
-    guard: &AbsoluteDirectoryGuard,
-    root: &RootGuard,
-) -> io::Result<bool> {
-    validate_root(root)?;
-    validate_absolute_directory_guard(guard)?;
-    if guard.identity == root.identity {
-        return Ok(false);
-    }
-    if guard
-        .bindings
-        .iter()
-        .any(|binding| binding.identity == root.identity)
-    {
-        return Ok(false);
-    }
-    Ok(true)
 }
 
 fn absolute_normal_components(path: &Path) -> io::Result<Vec<OsString>> {
@@ -1222,32 +1128,6 @@ pub(crate) fn validate_root(root: &RootGuard) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
-pub(crate) fn validate_root_preallocated(
-    root: &RootGuard,
-    buffer: &mut [std::mem::MaybeUninit<u8>],
-) -> io::Result<()> {
-    if directory_identity_preallocated(&root.handle)? != root.identity {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    for binding in &root.bindings {
-        let state = if binding.exact_name {
-            exact_directory_binding_state_preallocated(
-                &binding.parent,
-                &binding.name,
-                binding.identity,
-                buffer,
-            )?
-        } else {
-            directory_binding_state(&binding.parent, &binding.name, binding.identity)?
-        };
-        if state != BindingState::Exact {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-    }
-    Ok(())
-}
-
 pub(crate) fn validate_root_handle(root: &RootGuard) -> io::Result<()> {
     if directory_identity(&root.handle)? == root.identity {
         Ok(())
@@ -1418,15 +1298,6 @@ pub(crate) fn directory_identity(handle: &DirectoryHandle) -> io::Result<Identit
     Ok(identity_from_stat(stat))
 }
 
-#[cfg(target_os = "linux")]
-pub(crate) fn directory_identity_preallocated(handle: &DirectoryHandle) -> io::Result<Identity> {
-    let stat = rfs::fstat(handle)?;
-    if FileType::from_raw_mode(stat.st_mode) != FileType::Directory {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    Ok(identity_from_stat(stat))
-}
-
 pub(crate) fn directory_revision(handle: &DirectoryHandle) -> io::Result<DirectoryStamp> {
     let stat = rfs::fstat(handle)?;
     if FileType::from_raw_mode(stat.st_mode) != FileType::Directory {
@@ -1439,63 +1310,6 @@ pub(crate) fn directory_revision(handle: &DirectoryHandle) -> io::Result<Directo
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "mtime is out of range"))?;
     let changed_nanos = i64::try_from(stat.st_ctime_nsec)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "ctime is out of range"))?;
-    Ok(DirectoryStamp {
-        modified_seconds: stat.st_mtime,
-        modified_nanos,
-        changed_seconds: stat.st_ctime,
-        changed_nanos,
-    })
-}
-
-#[cfg(target_os = "linux")]
-pub(crate) fn directory_created_at_ns(handle: &DirectoryHandle) -> io::Result<u64> {
-    directory_identity(handle)?;
-    let stat = match rfs::statx(handle, "", AtFlags::EMPTY_PATH, rfs::StatxFlags::BTIME) {
-        Ok(stat) => stat,
-        Err(rustix::io::Errno::NOSYS | rustix::io::Errno::OPNOTSUPP) => {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "filesystem birth time is unavailable",
-            ));
-        }
-        Err(error) => return Err(error.into()),
-    };
-    if stat.stx_mask & rfs::StatxFlags::BTIME.bits() == 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "filesystem birth time is unavailable",
-        ));
-    }
-    birth_time_ns(stat.stx_btime.tv_sec, i64::from(stat.stx_btime.tv_nsec))
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) fn directory_created_at_ns(handle: &DirectoryHandle) -> io::Result<u64> {
-    directory_identity(handle)?;
-    let stat = rfs::fstat(handle)?;
-    birth_time_ns(stat.st_birthtime, stat.st_birthtime_nsec)
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-pub(crate) fn directory_created_at_ns(_handle: &DirectoryHandle) -> io::Result<u64> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "filesystem birth time is unavailable",
-    ))
-}
-
-#[cfg(target_os = "linux")]
-pub(crate) fn directory_revision_preallocated(
-    handle: &DirectoryHandle,
-) -> io::Result<DirectoryStamp> {
-    let stat = rfs::fstat(handle)?;
-    if FileType::from_raw_mode(stat.st_mode) != FileType::Directory {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    let modified_nanos =
-        i64::try_from(stat.st_mtime_nsec).map_err(|_| io::ErrorKind::InvalidData)?;
-    let changed_nanos =
-        i64::try_from(stat.st_ctime_nsec).map_err(|_| io::ErrorKind::InvalidData)?;
     Ok(DirectoryStamp {
         modified_seconds: stat.st_mtime,
         modified_nanos,
@@ -1525,20 +1339,6 @@ pub(crate) fn create_directory(
     }
 }
 
-pub(crate) fn create_symlink(
-    parent: &DirectoryHandle,
-    name: &OsStr,
-    target: &OsStr,
-) -> io::Result<()> {
-    rfs::symlinkat(Path::new(target), parent, name)?;
-    Ok(())
-}
-
-pub(crate) fn read_symlink(parent: &DirectoryHandle, name: &OsStr) -> io::Result<OsString> {
-    let target = rfs::readlinkat(parent, name, Vec::new())?;
-    Ok(OsString::from_vec(target.into_bytes()))
-}
-
 pub(crate) fn open_file(parent: &DirectoryHandle, name: &OsStr) -> io::Result<File> {
     open_file_with_identity(parent, name).map(|(file, _)| file)
 }
@@ -1552,16 +1352,6 @@ pub(crate) fn open_file_with_identity(
     Ok((file, identity))
 }
 
-/// Admits a file with more than one name, which may only be read.
-pub(crate) fn open_source_file(
-    parent: &DirectoryHandle,
-    name: &OsStr,
-) -> io::Result<(File, Identity)> {
-    let file = open_for_reading(parent, name)?;
-    let (identity, _) = source_file_state(&file)?;
-    Ok((file, identity))
-}
-
 fn open_for_reading(parent: &DirectoryHandle, name: &OsStr) -> io::Result<File> {
     rfs::openat(
         parent,
@@ -1571,36 +1361,6 @@ fn open_for_reading(parent: &DirectoryHandle, name: &OsStr) -> io::Result<File> 
     )
     .map(File::from)
     .map_err(Into::into)
-}
-
-/// Whether an entry that was listed before is gone.
-pub(crate) fn entry_removed(error: &io::Error) -> bool {
-    error.kind() == io::ErrorKind::NotFound
-}
-
-pub(crate) fn directory_removed(directory: &DirectoryHandle) -> io::Result<bool> {
-    // A removed directory has no entry for itself either.
-    match rfs::statat(directory, ".", AtFlags::SYMLINK_NOFOLLOW) {
-        Ok(_) => Ok(false),
-        Err(rustix::io::Errno::NOENT) => Ok(true),
-        Err(error) => Err(error.into()),
-    }
-}
-
-/// Reads the size of a file that another process may be changing.
-pub(crate) fn sample_file_size(parent: &DirectoryHandle, name: &OsStr) -> io::Result<Option<u64>> {
-    let stat = match rfs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
-        Ok(stat) => stat,
-        Err(rustix::io::Errno::NOENT) => return Ok(None),
-        Err(error) => return Err(error.into()),
-    };
-    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile || stat.st_nlink > 1 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "sampled entry is not a single-link regular file",
-        ));
-    }
-    Ok((stat.st_nlink == 1).then_some(stat.st_size as u64))
 }
 
 pub(crate) fn create_file(parent: &DirectoryHandle, name: &OsStr) -> Result<File, CreateFileError> {
@@ -1625,264 +1385,6 @@ pub(crate) fn create_file(parent: &DirectoryHandle, name: &OsStr) -> Result<File
     Ok(File::from(handle))
 }
 
-/// Creates `name` as a clone of `source`, or empty where the file system cannot
-/// share the blocks. Also says which. A change to either file never reaches the other.
-pub(crate) fn create_clone(
-    parent: &DirectoryHandle,
-    name: &OsStr,
-    source: &File,
-) -> Result<(File, bool), CreateFileError> {
-    #[cfg(target_os = "macos")]
-    if let Ok(file) = clone_file(parent, name, source) {
-        return Ok((file, true));
-    }
-    let file = create_file(parent, name)?;
-    #[cfg(target_os = "linux")]
-    let cloned = rfs::ioctl_ficlone(&file, source).is_ok();
-    #[cfg(not(target_os = "linux"))]
-    let cloned = false;
-    Ok((file, cloned))
-}
-
-/// Leaves nothing behind when it fails.
-#[cfg(target_os = "macos")]
-fn clone_file(parent: &DirectoryHandle, name: &OsStr, source: &File) -> io::Result<File> {
-    /// The content is still in iCloud. Reading the file fetches it.
-    const SF_DATALESS: u32 = 0x4000_0000;
-    // A clone keeps these flags, and a locked file cannot be moved or removed.
-    const UNSUITED: u32 =
-        libc::UF_IMMUTABLE | libc::UF_APPEND | libc::SF_IMMUTABLE | libc::SF_APPEND | SF_DATALESS;
-    if rfs::fstat(source)?.st_flags & UNSUITED != 0 {
-        return Err(io::ErrorKind::Unsupported.into());
-    }
-    rfs::fclonefileat(source, parent, name, rfs::CloneFlags::empty())?;
-    let opened = (|| {
-        // It keeps the permissions too, and the original may be read-only.
-        rfs::chmodat(
-            parent,
-            name,
-            Mode::RUSR | Mode::WUSR,
-            AtFlags::SYMLINK_NOFOLLOW,
-        )?;
-        let file = rfs::openat(
-            parent,
-            name,
-            OFlags::RDWR | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::empty(),
-        )?;
-        require_regular_file(&file)?;
-        Ok(File::from(file))
-    })();
-    if opened.is_err() {
-        rfs::unlinkat(parent, name, AtFlags::empty())?;
-    }
-    opened
-}
-
-#[cfg(target_os = "linux")]
-pub(crate) fn create_transient_file(
-    parent: &DirectoryHandle,
-) -> Result<(TransientFile, Identity), CreateTransientFileError> {
-    create_linux_transient_file(parent).map_err(CreateTransientFileError::NoEffect)
-}
-
-#[cfg(target_os = "linux")]
-fn create_linux_transient_file(parent: &DirectoryHandle) -> io::Result<(TransientFile, Identity)> {
-    let handle = rfs::openat(
-        parent,
-        ".",
-        OFlags::TMPFILE | OFlags::RDWR | OFlags::CLOEXEC,
-        Mode::from_bits_truncate(0o600),
-    )
-    .map_err(|error| {
-        let error = io::Error::from(error);
-        let unsupported = error.raw_os_error().is_some_and(|code| {
-            [libc::EISDIR, libc::EINVAL, libc::EOPNOTSUPP, libc::ENOSYS].contains(&code)
-        });
-        if unsupported {
-            io::Error::new(
-                io::ErrorKind::Unsupported,
-                "the destination filesystem does not support anonymous transient files",
-            )
-        } else {
-            error
-        }
-    })?;
-    let file = File::from(handle);
-    let (identity, links) = retained_file_identity(&file)?;
-    if links != 0 {
-        return Err(binding_changed(
-            "anonymous transient file unexpectedly has a namespace link",
-        ));
-    }
-    let proc_path = linux_transient_proc_path(&file);
-    let proc_identity = rfs::stat(&proc_path).map_err(|error| {
-        io::Error::new(
-            io::ErrorKind::Unsupported,
-            format!("procfs cannot resolve the anonymous transient file: {error}"),
-        )
-    })?;
-    if identity_from_stat(proc_identity) != identity {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "procfs cannot resolve the anonymous transient file",
-        ));
-    }
-    Ok((TransientFile { file, proc_path }, identity))
-}
-
-#[cfg(target_os = "linux")]
-fn linux_transient_proc_path(file: &File) -> PathBuf {
-    PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
-}
-
-#[cfg(target_os = "linux")]
-pub(crate) fn read_transient_at(
-    transient: &TransientFile,
-    bytes: &mut [u8],
-    offset: u64,
-) -> io::Result<usize> {
-    transient.file.read_at(bytes, offset)
-}
-
-#[cfg(target_os = "linux")]
-pub(crate) fn write_transient_at(
-    transient: &TransientFile,
-    bytes: &[u8],
-    offset: u64,
-) -> io::Result<usize> {
-    transient.file.write_at(bytes, offset)
-}
-
-#[cfg(target_os = "linux")]
-pub(crate) fn seal_transient_file(
-    transient: &mut TransientFile,
-    expected: Identity,
-    size: u64,
-) -> io::Result<()> {
-    let (identity, links) = retained_file_identity(&transient.file)?;
-    if identity != expected || links != 0 || transient.file.metadata()?.len() != size {
-        return Err(binding_changed(
-            "anonymous transient file changed while it was being sealed",
-        ));
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
-pub(crate) fn link_transient_file(
-    transient: &mut TransientFile,
-    parent: &DirectoryHandle,
-    destination_name: &OsStr,
-    _: crate::SyncMode<'_>,
-) -> io::Result<()> {
-    let (_, links) = retained_file_identity_preallocated(&transient.file)?;
-    if links != 0 {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    // Scratch bytes become durable only when they are published.
-    transient.file.sync_all()?;
-    rfs::linkat(
-        rfs::CWD,
-        &transient.proc_path,
-        parent,
-        destination_name,
-        AtFlags::SYMLINK_FOLLOW,
-    )?;
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
-pub(crate) fn transient_publication_state_preallocated(
-    transient: &TransientFile,
-    parent: &DirectoryHandle,
-    destination_name: &OsStr,
-    expected: Identity,
-) -> io::Result<TransientPublicationState> {
-    let (identity, links) = retained_file_identity_preallocated(&transient.file)?;
-    if identity != expected {
-        return Ok(TransientPublicationState::Indeterminate);
-    }
-    let destination = file_binding_state(parent, destination_name, expected)?;
-    Ok(match (links, destination) {
-        (0, BindingState::Absent | BindingState::Occupied) => {
-            TransientPublicationState::Unpublished
-        }
-        (1, BindingState::Exact) => TransientPublicationState::Published,
-        _ => TransientPublicationState::Indeterminate,
-    })
-}
-
-#[cfg(target_os = "linux")]
-pub(crate) fn transient_file_evidence(transient: &TransientFile) -> io::Result<(Identity, u64)> {
-    retained_file_identity(&transient.file)
-}
-
-#[cfg(target_os = "linux")]
-pub(crate) fn transient_file_evidence_preallocated(
-    transient: &TransientFile,
-) -> io::Result<(Identity, u64)> {
-    retained_file_identity_preallocated(&transient.file)
-}
-
-#[cfg(target_os = "linux")]
-pub(crate) fn into_published_file(transient: TransientFile) -> File {
-    transient.file
-}
-
-#[cfg(target_os = "linux")]
-pub(crate) fn discard_transient_file(
-    transient: TransientFile,
-    expected: Identity,
-) -> Result<(), DiscardTransientFileError> {
-    match retained_file_identity(&transient.file) {
-        Ok((identity, 0)) if identity == expected => {}
-        Ok(_) => {
-            return Err(DiscardTransientFileError::Retained {
-                error: binding_changed("anonymous transient has an external link"),
-                file: transient,
-            });
-        }
-        Err(error) => {
-            return Err(DiscardTransientFileError::Retained {
-                error,
-                file: transient,
-            });
-        }
-    }
-    drop(transient);
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
-pub(crate) fn discard_transient_file_preallocated(
-    transient: TransientFile,
-    expected: Identity,
-) -> Result<(), DiscardTransientFileError> {
-    match retained_file_identity_preallocated(&transient.file) {
-        Ok((identity, 0)) if identity == expected => {}
-        Ok(_) => {
-            return Err(DiscardTransientFileError::Retained {
-                error: io::ErrorKind::InvalidData.into(),
-                file: transient,
-            });
-        }
-        Err(error) => {
-            return Err(DiscardTransientFileError::Retained {
-                error,
-                file: transient,
-            });
-        }
-    }
-    drop(transient);
-    Ok(())
-}
-
-#[cfg(not(target_os = "linux"))]
-pub(crate) fn named_stage_evidence(file: &File) -> io::Result<(Identity, u64)> {
-    retained_file_identity(file)
-}
-
 pub(crate) fn clone_stage_cleanup(
     parent: &DirectoryHandle,
     name: &OsStr,
@@ -1902,61 +1404,8 @@ pub(crate) fn file_identity(file: &File) -> io::Result<Identity> {
     Ok(identity_from_stat(stat))
 }
 
-#[cfg(target_os = "linux")]
-pub(crate) fn read_ahead(file: &File) -> io::Result<()> {
-    // The kernel shortens a longer request to about this much.
-    const REQUEST: u64 = 128 << 10;
-    for start in (0..file.metadata()?.len()).step_by(REQUEST as usize) {
-        rfs::fadvise(
-            file,
-            start,
-            std::num::NonZeroU64::new(REQUEST),
-            rfs::Advice::WillNeed,
-        )?;
-    }
-    Ok(())
-}
-
-/// No Mac that runs these games starts from a disk with moving parts.
-#[cfg(target_os = "macos")]
-pub(crate) fn read_ahead(_: &File) -> io::Result<()> {
-    Ok(())
-}
-
-pub(crate) fn make_file_executable(file: &File) -> io::Result<()> {
-    require_regular_file(file)?;
-    rfs::fchmod(file, Mode::from_bits_truncate(0o755))?;
-    let stat = rfs::fstat(file)?;
-    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
-        || stat.st_nlink != 1
-        || stat.st_mode & 0o777 != 0o755
-    {
-        return Err(binding_changed(
-            "executable file permissions changed unexpectedly",
-        ));
-    }
-    Ok(())
-}
-
-pub(crate) fn file_is_executable(file: &File) -> io::Result<bool> {
-    require_regular_file(file)?;
-    Ok(rfs::fstat(file)?.st_mode & 0o111 != 0)
-}
-
 pub(crate) fn file_receipt_fields(file: &File) -> io::Result<(u64, FileStamp)> {
     receipt_from_stat(require_regular_file(file)?)
-}
-
-/// Like `file_identity` and `file_receipt_fields`, for a file with any number of names.
-pub(crate) fn source_file_state(file: &File) -> io::Result<(Identity, (u64, FileStamp))> {
-    let stat = rfs::fstat(file)?;
-    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "copy source is not a regular file",
-        ));
-    }
-    Ok((identity_from_stat(stat), receipt_from_stat(stat)?))
 }
 
 fn receipt_from_stat(stat: rfs::Stat) -> io::Result<(u64, FileStamp)> {
@@ -2077,52 +1526,6 @@ where
     }
 }
 
-#[cfg(target_os = "linux")]
-pub(crate) const TRANSIENT_DIRECTORY_BUFFER_BYTES: usize = 64 * 1024;
-
-#[cfg(target_os = "linux")]
-pub(crate) fn visit_entries_preallocated<F>(
-    parent: &DirectoryHandle,
-    buffer: &mut [std::mem::MaybeUninit<u8>],
-    limit: usize,
-    mut visitor: F,
-) -> io::Result<VisitCompletion>
-where
-    F: FnMut(&OsStr, EntryKind) -> io::Result<ControlFlow<()>>,
-{
-    let handle = rfs::openat(parent, ".", directory_flags(), Mode::empty())?;
-    let mut directory = rfs::RawDir::new(handle, buffer);
-    let mut observed = 0_usize;
-    loop {
-        let Some(entry) = directory.next() else {
-            return Ok(VisitCompletion::Complete);
-        };
-        let entry = entry?;
-        let raw_name: &CStr = entry.file_name();
-        if matches!(raw_name.to_bytes(), b"." | b"..") {
-            continue;
-        }
-        if observed == limit {
-            return Ok(VisitCompletion::LimitExceeded);
-        }
-        let borrowed_name = OsStr::from_bytes(raw_name.to_bytes());
-        let kind = match entry.file_type() {
-            FileType::RegularFile => EntryKind::File,
-            FileType::Directory => EntryKind::Directory,
-            FileType::Symlink => EntryKind::Link,
-            FileType::Unknown => match entry_observation(parent, borrowed_name)? {
-                Some((kind, _)) => kind,
-                None => continue,
-            },
-            _ => EntryKind::Other,
-        };
-        if visitor(borrowed_name, kind)?.is_break() {
-            return Ok(VisitCompletion::Stopped);
-        }
-        observed += 1;
-    }
-}
-
 pub(crate) fn entries(parent: &DirectoryHandle, limit: usize) -> io::Result<DirectoryEntries> {
     let mut entries = Vec::new();
     let completion = visit_entries(parent, limit, |name, kind| {
@@ -2162,24 +1565,6 @@ pub(crate) fn exact_file_binding(
         Err(error) if error == rustix::io::Errno::NOENT => Ok(false),
         Err(error) => Err(error.into()),
     }
-}
-
-#[cfg(all(test, target_os = "linux"))]
-pub(crate) fn exact_file_link_count(
-    parent: &DirectoryHandle,
-    name: &OsStr,
-    expected: Identity,
-) -> io::Result<Option<u64>> {
-    let file = match open_file(parent, name) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    let (identity, links) = retained_file_identity(&file)?;
-    if identity != expected || file_binding_state(parent, name, expected)? != BindingState::Exact {
-        return Ok(None);
-    }
-    Ok(Some(links))
 }
 
 pub(crate) fn directory_binding_state(
@@ -2306,85 +1691,6 @@ fn exact_directory_binding_state(
         return Ok(exact_state);
     }
     unreachable!("exact directory binding retry loop has a non-zero bound")
-}
-
-#[cfg(target_os = "linux")]
-fn exact_directory_name_observation_preallocated(
-    parent: &DirectoryHandle,
-    name: &OsStr,
-    expected: Identity,
-    buffer: &mut [std::mem::MaybeUninit<u8>],
-) -> io::Result<BindingState> {
-    let mut exact_state = BindingState::Occupied;
-    let completion = visit_entries_preallocated(
-        parent,
-        buffer,
-        crate::MAX_DIRECTORY_LIST_ENTRIES,
-        |observed_name, kind| {
-            if observed_name != name {
-                return Ok(ControlFlow::Continue(()));
-            }
-            exact_state = match entry_observation(parent, observed_name)? {
-                Some((EntryKind::Directory, identity))
-                    if kind == EntryKind::Directory && identity == expected =>
-                {
-                    BindingState::Exact
-                }
-                _ => BindingState::Occupied,
-            };
-            Ok(ControlFlow::Break(()))
-        },
-    )?;
-    if completion == VisitCompletion::LimitExceeded {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    Ok(exact_state)
-}
-
-#[cfg(target_os = "linux")]
-fn exact_directory_binding_state_preallocated(
-    parent: &DirectoryHandle,
-    name: &OsStr,
-    expected: Identity,
-    buffer: &mut [std::mem::MaybeUninit<u8>],
-) -> io::Result<BindingState> {
-    for _ in 0..EXACT_DIRECTORY_BINDING_VALIDATION_ATTEMPTS {
-        let state = directory_binding_state(parent, name, expected)?;
-        if state != BindingState::Exact {
-            return Ok(state);
-        }
-        let revision = directory_revision_preallocated(parent)?;
-        let exact_state =
-            exact_directory_name_observation_preallocated(parent, name, expected, buffer)?;
-        let final_state = directory_binding_state(parent, name, expected)?;
-        if final_state != BindingState::Exact {
-            return Ok(final_state);
-        }
-        let final_revision = directory_revision_preallocated(parent)?;
-        if exact_state == BindingState::Exact {
-            if final_revision == revision {
-                return Ok(BindingState::Exact);
-            }
-            let confirmed =
-                exact_directory_name_observation_preallocated(parent, name, expected, buffer)?;
-            let confirmed_state = directory_binding_state(parent, name, expected)?;
-            if confirmed_state != BindingState::Exact {
-                return Ok(confirmed_state);
-            }
-            if confirmed == BindingState::Exact {
-                return Ok(BindingState::Exact);
-            }
-            if directory_revision_preallocated(parent)? != final_revision {
-                continue;
-            }
-            return Ok(confirmed);
-        }
-        if final_revision != revision {
-            continue;
-        }
-        return Ok(exact_state);
-    }
-    Err(io::ErrorKind::WouldBlock.into())
 }
 
 pub(crate) fn sync_publication_file(file: &File) -> io::Result<()> {
@@ -3460,24 +2766,6 @@ pub(crate) fn validate_lease(lease: &LeaseHandle) -> io::Result<()> {
     )
 }
 
-#[cfg(target_os = "linux")]
-pub(crate) fn validate_lease_preallocated(
-    lease: &LeaseHandle,
-    buffer: &mut [std::mem::MaybeUninit<u8>],
-) -> io::Result<()> {
-    validate_root_preallocated(&lease.root, buffer)?;
-    let (identity, links) = retained_file_identity_preallocated(&lease.handle)?;
-    if identity == lease.identity
-        && links == 1
-        && file_binding_state(&lease.root.handle, &lease.name, lease.identity)?
-            == BindingState::Exact
-    {
-        Ok(())
-    } else {
-        Err(io::ErrorKind::InvalidData.into())
-    }
-}
-
 fn require_regular_file(handle: &impl std::os::fd::AsFd) -> io::Result<rfs::Stat> {
     let stat = rfs::fstat(handle)?;
     if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile || stat.st_nlink != 1 {
@@ -3496,18 +2784,6 @@ fn retained_file_identity(handle: &impl std::os::fd::AsFd) -> io::Result<(Identi
             io::ErrorKind::InvalidData,
             "retained cleanup capability is not a regular file",
         ));
-    }
-    let links = normalize_link_count(stat.st_nlink);
-    Ok((identity_from_stat(stat), links))
-}
-
-#[cfg(target_os = "linux")]
-fn retained_file_identity_preallocated(
-    handle: &impl std::os::fd::AsFd,
-) -> io::Result<(Identity, u64)> {
-    let stat = rfs::fstat(handle)?;
-    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
-        return Err(io::ErrorKind::InvalidData.into());
     }
     let links = normalize_link_count(stat.st_nlink);
     Ok((identity_from_stat(stat), links))

@@ -1,39 +1,42 @@
-//! Account-bound skin intent, accepted task ownership and provider settlement.
+//! What an account wears: its saved skins, and every change at Minecraft.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     sync::{Arc, Mutex},
-    time::Instant,
 };
 
 use serde::Serialize;
-use tokio::sync::{oneshot, watch};
+use tokio::sync::watch;
 
 use crate::{
     accounts::{
         directory::AccountDirectory,
-        microsoft::MinecraftProfile,
-        model::{AccountError, AccountKind},
-        selection::CapturedAccount,
+        microsoft::{MinecraftCape, MinecraftProfile},
+        model::{Account, AccountError, AccountId},
         session::{AuthError, AuthService},
     },
     library::GenerationPin,
     media::{SkinVariant, texture_key},
-    tasks::{CancellationToken, SpawnError, TaskOwner},
+    storage::MetadataStore,
+    tasks::{SpawnError, TaskOwner},
 };
 
 use super::{
-    delivery::{ProfileProvider, TextureDelivery, active_cape, current_skin, profile_texture},
+    delivery::{
+        ProfileProvider, TextureDelivery, active_cape, current_skin, profile_texture,
+        provider_error,
+    },
     library::{
-        CapeUpdate, ReplaceSkinOptions, SaveSkinOptions, SavedSkinDeleteResult, SavedSkinLibrary,
+        ReplaceSkinOptions, SaveSkinOptions, SavedSkinDeleteResult, SavedSkinLibrary,
         SavedSkinRecord, SkinLibraryError, UpdateSavedSkinRequest, default_profile_skin_name,
         default_username_skin_name,
     },
     lookup::{ProfileLookup, ProfileMediaError},
-    pending::{PendingSkin, PendingSkinStatus, PendingSkins},
+    pending::{PendingSkinStatus, Turn, left_behind},
+    store::{Chosen, Worn},
 };
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SkinError {
     #[error(transparent)]
     Library(#[from] SkinLibraryError),
@@ -45,42 +48,37 @@ pub enum SkinError {
 #[derive(Clone, Debug, Serialize, ts_rs::TS)]
 pub struct SavedSkinsResponse {
     /// The selected account.
-    pub account_id: Option<String>,
+    pub account_id: Option<AccountId>,
     pub skins: Vec<SavedSkinRecord>,
     pub pending: Option<PendingSkinStatus>,
-}
-
-#[derive(Default)]
-struct Admission {
-    active: HashSet<u64>,
-    gates: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
 }
 
 /// Constructed once per isolated application profile. The root pin and task
 /// owner outlive a disconnected HTTP waiter and all accepted provider effects.
 pub struct ProfileMedia {
-    pub library: Arc<SavedSkinLibrary>,
+    pub library: SavedSkinLibrary,
     pub delivery: TextureDelivery,
-    accounts: Arc<AccountDirectory>,
+    pub(super) accounts: Arc<AccountDirectory>,
     auth: Arc<AuthService>,
     provider: ProfileProvider,
-    pending: Arc<PendingSkins>,
-    tasks: TaskOwner,
+    pub(super) turns: Mutex<HashMap<AccountId, Turn>>,
+    /// One change at Minecraft at a time.
+    pub(super) gate: tokio::sync::Mutex<()>,
+    pub(super) tasks: TaskOwner,
     root: GenerationPin,
-    admission: Mutex<Admission>,
-    changed: watch::Sender<()>,
+    pub(super) changed: watch::Sender<()>,
 }
 
 impl ProfileMedia {
     pub fn new(
-        library: Arc<SavedSkinLibrary>,
+        metadata: Arc<MetadataStore>,
         accounts: Arc<AccountDirectory>,
         auth: Arc<AuthService>,
         tasks: TaskOwner,
         root: GenerationPin,
     ) -> Result<Arc<Self>, SkinError> {
         Self::with_clients(
-            library,
+            SavedSkinLibrary::new(metadata),
             accounts,
             auth,
             tasks,
@@ -91,7 +89,7 @@ impl ProfileMedia {
     }
 
     fn with_clients(
-        library: Arc<SavedSkinLibrary>,
+        library: SavedSkinLibrary,
         accounts: Arc<AccountDirectory>,
         auth: Arc<AuthService>,
         tasks: TaskOwner,
@@ -99,10 +97,8 @@ impl ProfileMedia {
         delivery: TextureDelivery,
         provider: ProfileProvider,
     ) -> Result<Arc<Self>, SkinError> {
-        let pending = Arc::new(PendingSkins::default());
-        let observer = pending.clone();
-        library.set_change_observer(Arc::new(move |change| observer.library_changed(change)))?;
         let service = Arc::new(Self {
+            turns: Mutex::new(left_behind(library.store.waiting()?)),
             library,
             accounts,
             auth,
@@ -110,18 +106,16 @@ impl ProfileMedia {
             root,
             delivery,
             provider,
-            pending,
-            admission: Mutex::new(Admission::default()),
+            gate: tokio::sync::Mutex::default(),
             changed: watch::Sender::new(()),
         });
-        let weak = Arc::downgrade(&service);
+        let sender = service.clone();
         service
-            .auth
-            .set_account_removed_observer(Arc::new(move |account_id| {
-                if let Some(service) = weak.upgrade() {
-                    service.account_removed(account_id);
-                }
-            }));
+            .tasks
+            .try_spawn(service.root.clone(), move |cancel| {
+                sender.send_chosen(cancel)
+            })
+            .map_err(refused)?;
         Ok(service)
     }
 
@@ -130,34 +124,30 @@ impl ProfileMedia {
         self.changed.subscribe()
     }
 
-    pub fn selected(&self) -> Result<CapturedAccount, ProfileMediaError> {
-        self.accounts.capture_selected().map_err(account_error)
+    /// The chosen account, if its Minecraft profile can be changed.
+    fn selected_online(&self) -> Result<Account, ProfileMediaError> {
+        let account = self.accounts.selected().map_err(account_error)?;
+        online(account.ok_or(ProfileMediaError::AccountRequired)?)
     }
 
-    fn selected_online(&self) -> Result<CapturedAccount, ProfileMediaError> {
-        let capture = self.selected()?;
-        require_online_account(&capture)?;
-        Ok(capture)
+    pub(super) fn online(&self, account_id: &AccountId) -> Result<Account, ProfileMediaError> {
+        online(self.accounts.get(account_id).map_err(account_error)?)
     }
 
     pub fn list(&self) -> Result<SavedSkinsResponse, SkinError> {
-        let snapshot = self.accounts.snapshot().map_err(account_error)?;
-        let Some(id) = snapshot.active_account_id else {
-            // Historical application does not identify a currently equipped skin.
-            let mut skins = self.library.list()?;
-            for skin in &mut skins {
-                skin.applied_at = None;
-            }
-            return Ok(SavedSkinsResponse {
-                account_id: None,
-                skins,
-                pending: None,
-            });
+        let account_id = self
+            .accounts
+            .selected()
+            .map_err(account_error)?
+            .map(|account| account.id);
+        let pending = match &account_id {
+            Some(account_id) => self.pending(account_id)?,
+            None => None,
         };
         Ok(SavedSkinsResponse {
-            skins: self.library.list_for_account(id.as_str())?,
-            pending: self.pending.status(id.as_str()),
-            account_id: Some(id.as_str().to_owned()),
+            skins: self.library.store.list(account_id.as_ref())?,
+            pending,
+            account_id,
         })
     }
 
@@ -165,19 +155,10 @@ impl ProfileMedia {
         if let Some(texture) = texture {
             return self.delivery.skin(texture).await;
         }
-        let capture = self.selected_online()?;
-        let bytes = self
-            .delivery
-            .skin(profile_texture(
-                capture
-                    .profile()
-                    .ok_or(ProfileMediaError::AccountRequired)?,
-            )?)
-            .await?;
-        self.accounts
-            .validate_capture(&capture)
-            .map_err(account_error)?;
-        Ok(bytes)
+        let account = self.selected_online()?;
+        self.delivery
+            .skin(profile_texture(profile(&account)?)?)
+            .await
     }
 
     pub async fn profile_file_for_identity(
@@ -192,21 +173,11 @@ impl ProfileMedia {
         let (Some(texture), Some(profile_id)) = (texture, profile_id) else {
             return Err(ProfileMediaError::InvalidTexture);
         };
-        let account_id = crate::accounts::model::microsoft_account_id(profile_id)
-            .map_err(|_| ProfileMediaError::InvalidTexture)?;
-        let capture = self.accounts.capture(&account_id).map_err(account_error)?;
-        let profile = capture
-            .profile()
-            .ok_or(ProfileMediaError::AccountRequired)?;
-        let requested_id =
-            uuid::Uuid::parse_str(profile_id).map_err(|_| ProfileMediaError::InvalidTexture)?;
-        let current_id =
-            uuid::Uuid::parse_str(&profile.id).map_err(|_| ProfileMediaError::InvalidResponse)?;
-        if requested_id != current_id {
-            return Err(ProfileMediaError::StaleIdentity);
-        }
+        let account_id =
+            AccountId::microsoft(profile_id).map_err(|_| ProfileMediaError::InvalidTexture)?;
+        let account = self.accounts.get(&account_id).map_err(account_error)?;
         let requested = self.delivery.lookup.texture_url(texture)?;
-        if !profile.skins.iter().any(|skin| {
+        if !profile(&account)?.skins.iter().any(|skin| {
             skin_id.is_none_or(|id| skin.id == id)
                 && self
                     .delivery
@@ -216,24 +187,12 @@ impl ProfileMedia {
         }) {
             return Err(ProfileMediaError::StaleIdentity);
         }
-        let bytes = self.delivery.skin(requested.as_str()).await?;
-        self.accounts
-            .validate_account_capture(&capture)
-            .map_err(account_error)?;
-        Ok(bytes)
+        self.delivery.skin(requested.as_str()).await
     }
 
     pub async fn cape_file(&self, id: &str) -> Result<Vec<u8>, ProfileMediaError> {
-        let capture = self.selected_online()?;
-        let cape = capture
-            .profile()
-            .and_then(|profile| profile.capes.iter().find(|cape| cape.id == id))
-            .ok_or(ProfileMediaError::MissingCape)?;
-        let bytes = self.delivery.cape(&cape.url).await?;
-        self.accounts
-            .validate_capture(&capture)
-            .map_err(account_error)?;
-        Ok(bytes)
+        let account = self.selected_online()?;
+        self.delivery.cape(&owned_cape(&account, id)?.url).await
     }
 
     pub async fn save_upload(
@@ -242,39 +201,14 @@ impl ProfileMedia {
         options: SaveSkinOptions,
         source: Option<&str>,
     ) -> Result<SavedSkinRecord, SkinError> {
-        let capture = options
-            .cape_id
-            .as_deref()
-            .map(|id| self.capture_cape(id))
-            .transpose()?;
+        self.check_cape(options.cape_id.as_deref())?;
         let bytes = bytes.to_vec();
         let source = source.map(str::to_owned);
         self.mutate(move |service| async move {
-            service
-                .save_upload_inner(&bytes, options, source.as_deref(), capture)
-                .await
+            let library = &service.library;
+            Ok(library.save_upload(&bytes, options, source.as_deref())?)
         })
         .await
-    }
-
-    async fn save_upload_inner(
-        &self,
-        bytes: &[u8],
-        options: SaveSkinOptions,
-        source: Option<&str>,
-        capture: Option<CapturedAccount>,
-    ) -> Result<SavedSkinRecord, SkinError> {
-        if let Some(capture) = capture {
-            return self
-                .auth
-                .with_account_capture(&capture, || {
-                    Ok(self.library.save_upload(bytes, options, source))
-                })
-                .await
-                .map_err(auth_error)?
-                .map_err(SkinError::from);
-        }
-        Ok(self.library.save_upload(bytes, options, source)?)
     }
 
     pub async fn update_saved(
@@ -282,32 +216,12 @@ impl ProfileMedia {
         key: &str,
         update: UpdateSavedSkinRequest,
     ) -> Result<Option<SavedSkinRecord>, SkinError> {
-        let capture = match &update.cape_id {
-            CapeUpdate::Set(id) => Some(self.capture_cape(id)?),
-            _ => None,
-        };
+        self.check_cape(update.cape_id.chosen())?;
         let key = key.to_owned();
-        self.mutate(move |service| async move {
-            service.update_saved_inner(&key, update, capture).await
-        })
+        self.mutate(
+            move |service| async move { Ok(service.library.update_metadata(&key, update)?) },
+        )
         .await
-    }
-
-    async fn update_saved_inner(
-        &self,
-        key: &str,
-        update: UpdateSavedSkinRequest,
-        capture: Option<CapturedAccount>,
-    ) -> Result<Option<SavedSkinRecord>, SkinError> {
-        if let Some(capture) = capture {
-            return self
-                .auth
-                .with_account_capture(&capture, || Ok(self.library.update_metadata(key, update)))
-                .await
-                .map_err(auth_error)?
-                .map_err(SkinError::from);
-        }
-        Ok(self.library.update_metadata(key, update)?)
     }
 
     pub async fn replace_saved(
@@ -316,109 +230,34 @@ impl ProfileMedia {
         bytes: &[u8],
         options: ReplaceSkinOptions,
     ) -> Result<Option<SavedSkinRecord>, SkinError> {
-        let capture = match &options.cape_id {
-            CapeUpdate::Set(id) => Some(self.capture_cape(id)?),
-            _ => None,
-        };
+        self.check_cape(options.cape_id.chosen())?;
         let key = key.to_owned();
         let bytes = bytes.to_vec();
         self.mutate(move |service| async move {
-            service
-                .replace_saved_inner(&key, &bytes, options, capture)
-                .await
+            Ok(service.library.replace_texture(&key, &bytes, options)?)
         })
         .await
     }
 
-    async fn replace_saved_inner(
-        &self,
-        key: &str,
-        bytes: &[u8],
-        options: ReplaceSkinOptions,
-        capture: Option<CapturedAccount>,
-    ) -> Result<Option<SavedSkinRecord>, SkinError> {
-        if let Some(capture) = capture {
-            return self
-                .auth
-                .with_account_capture(&capture, || {
-                    Ok(self.library.replace_texture(key, bytes, options))
-                })
-                .await
-                .map_err(auth_error)?
-                .map_err(SkinError::from);
-        }
-        Ok(self.library.replace_texture(key, bytes, options)?)
+    /// Only a cape of the chosen account can go with a saved skin.
+    fn check_cape(&self, id: Option<&str>) -> Result<(), ProfileMediaError> {
+        let Some(id) = id else { return Ok(()) };
+        owned_cape(&self.selected_online()?, id).map(drop)
     }
 
-    fn capture_cape(&self, id: &str) -> Result<CapturedAccount, ProfileMediaError> {
-        let capture = self.selected_online()?;
-        if !capture
-            .profile()
-            .is_some_and(|profile| profile.capes.iter().any(|cape| cape.id == id))
-        {
-            return Err(ProfileMediaError::MissingCape);
-        }
-        Ok(capture)
-    }
-
+    /// Saves what this account wears.
     pub async fn save_profile(
         self: &Arc<Self>,
-        name: Option<String>,
-        variant: Option<SkinVariant>,
-        mark_current: bool,
-        expected_account_id: &str,
-        expected_selection_revision: u64,
+        account_id: &AccountId,
     ) -> Result<SavedSkinRecord, SkinError> {
-        let capture = self
-            .accounts
-            .with_selected_account(
-                expected_account_id,
-                expected_selection_revision,
-                |capture| -> Result<_, ProfileMediaError> {
-                    require_online_account(capture)?;
-                    Ok(capture.clone())
-                },
-            )
-            .map_err(account_error)??;
+        let account = self.online(account_id)?;
         self.mutate(move |service| async move {
-            service
-                .save_profile_inner(name, variant, mark_current, capture)
-                .await
+            let profile = profile(&account)?;
+            let bytes = service.delivery.skin(profile_texture(profile)?).await?;
+            let library = &service.library;
+            Ok(library.save_worn(&account.id, &bytes, profile_skin(profile))?)
         })
         .await
-    }
-
-    async fn save_profile_inner(
-        &self,
-        name: Option<String>,
-        variant: Option<SkinVariant>,
-        mark_current: bool,
-        capture: CapturedAccount,
-    ) -> Result<SavedSkinRecord, SkinError> {
-        let profile = capture
-            .profile()
-            .ok_or(ProfileMediaError::AccountRequired)?;
-        let bytes = self.delivery.skin(profile_texture(profile)?).await?;
-        let actual_variant = profile_variant(profile);
-        let options = SaveSkinOptions {
-            name: name.unwrap_or_else(|| default_profile_skin_name(&profile.name)),
-            variant: Some(variant.unwrap_or(actual_variant)),
-            cape_id: active_cape(profile).map(str::to_owned),
-        };
-        self.auth
-            .with_account_capture(&capture, || {
-                Ok((|| {
-                    if mark_current && options.variant == Some(actual_variant) {
-                        self.library
-                            .save_current_profile(capture.account_id(), &bytes, options)
-                    } else {
-                        self.library.save_from_profile(&bytes, options)
-                    }
-                })())
-            })
-            .await
-            .map_err(auth_error)?
-            .map_err(SkinError::from)
     }
 
     pub async fn save_username(
@@ -450,209 +289,6 @@ impl ProfileMedia {
                 cape_id: None,
             },
         )?)
-    }
-
-    /// Admission completes before returning. Dropping the caller only drops its
-    /// waiter; the task owner retains this intent and its application root.
-    pub fn queue(
-        self: &Arc<Self>,
-        key: &str,
-        expected_account_id: &str,
-        expected_selection_revision: u64,
-    ) -> Result<PendingSkinStatus, SkinError> {
-        let mut admission = self.admission.lock().expect("skin admission lock poisoned");
-        self.root
-            .revalidate()
-            .map_err(|_| ProfileMediaError::ShuttingDown)?;
-        let (send, receive) = oneshot::channel::<Option<PendingSkin>>();
-        let service = self.clone();
-        // Reserve bounded execution before changing the user's previous choice.
-        let handle = self
-            .tasks
-            .try_spawn(self.root.clone(), move |cancel| async move {
-                if let Ok(Some(pending)) = receive.await {
-                    service.run_scheduled(&pending, &cancel).await;
-                    service.finished_worker(&pending);
-                    service.changed.send_replace(());
-                }
-            })
-            .map_err(refused)?;
-        let pending = self
-            .library
-            .with_skin(key, |snapshot| {
-                Ok(snapshot.map(|snapshot| {
-                    self.accounts
-                        .with_selected_account(
-                            expected_account_id,
-                            expected_selection_revision,
-                            |capture| -> Result<_, ProfileMediaError> {
-                                require_online_account(capture)?;
-                                Ok(self.pending.queue(
-                                    capture,
-                                    snapshot.record.texture_key,
-                                    snapshot.revision,
-                                ))
-                            },
-                        )
-                        .map_err(account_error)?
-                }))
-            })?
-            .ok_or(ProfileMediaError::SavedSkinMissing)??;
-        admission.active.insert(pending.generation);
-        let status = self
-            .pending
-            .status(&pending.account_id)
-            .expect("just queued skin");
-        let _ = send.send(Some(pending));
-        self.changed.send_replace(());
-        drop(handle);
-        Ok(status)
-    }
-
-    pub fn cancel_selected(
-        &self,
-        expected_account_id: &str,
-        expected_selection_revision: u64,
-        expected_generation: u64,
-    ) -> Result<bool, ProfileMediaError> {
-        let result = self
-            .accounts
-            .with_selected_account(
-                expected_account_id,
-                expected_selection_revision,
-                |capture| {
-                    self.pending
-                        .cancel_generation(capture.account_id(), expected_generation)
-                },
-            )
-            .map_err(account_error)?;
-        self.changed.send_replace(());
-        result
-    }
-
-    /// Expedite only the intent accepted by this request. A later choice cannot
-    /// be applied by an older request whose response is still in flight.
-    pub async fn flush_generation(
-        self: &Arc<Self>,
-        account_id: &str,
-        generation: u64,
-    ) -> Result<(), ProfileMediaError> {
-        if !self.pending.expedite_generation(account_id, generation) {
-            return self
-                .pending
-                .outcome(account_id, generation)
-                .unwrap_or(Err(ProfileMediaError::StaleIntent));
-        }
-        self.wait_for_generation(account_id, generation).await
-    }
-
-    pub async fn flush_account(
-        self: &Arc<Self>,
-        account_id: &str,
-    ) -> Result<(), ProfileMediaError> {
-        let Some(generation) = self.pending.expedite(account_id) else {
-            return Ok(());
-        };
-        self.wait_for_generation(account_id, generation).await
-    }
-
-    async fn wait_for_generation(
-        self: &Arc<Self>,
-        account_id: &str,
-        generation: u64,
-    ) -> Result<(), ProfileMediaError> {
-        {
-            let mut admission = self.admission.lock().expect("skin admission lock poisoned");
-            if !admission.active.contains(&generation) {
-                if let Some(pending) = self.pending.queued(account_id) {
-                    self.spawn_worker(pending, &mut admission)?;
-                }
-            }
-        }
-        self.changed.send_replace(());
-        let mut changed = self.changed.subscribe();
-        loop {
-            if let Some(outcome) = self.pending.outcome(account_id, generation) {
-                return outcome;
-            }
-            let _ = changed.changed().await;
-        }
-    }
-
-    pub async fn flush_selected(
-        self: &Arc<Self>,
-        expected_account_id: &str,
-        expected_selection_revision: u64,
-        expected_generation: u64,
-    ) -> Result<usize, ProfileMediaError> {
-        let expedited = self
-            .accounts
-            .with_selected_account(
-                expected_account_id,
-                expected_selection_revision,
-                |capture| {
-                    self.pending
-                        .expedite_generation(capture.account_id(), expected_generation)
-                },
-            )
-            .map_err(account_error)?;
-        if !expedited {
-            return Err(ProfileMediaError::StaleIntent);
-        }
-        self.wait_for_generation(expected_account_id, expected_generation)
-            .await?;
-        Ok(1)
-    }
-
-    /// Applies the skins that still wait, before the app closes.
-    pub async fn flush_pending(self: &Arc<Self>) -> Result<(), ProfileMediaError> {
-        let mut failure = None;
-        for (account, generation) in self.pending.active_intents() {
-            if let Err(error) = self.flush_generation(&account, generation).await {
-                failure.get_or_insert(error);
-            }
-        }
-        failure.map_or(Ok(()), Err)
-    }
-
-    fn spawn_worker(
-        self: &Arc<Self>,
-        pending: PendingSkin,
-        admission: &mut Admission,
-    ) -> Result<(), ProfileMediaError> {
-        let service = self.clone();
-        let generation = pending.generation;
-        type Work = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
-        let work = move |cancel: CancellationToken| -> Work {
-            Box::pin(async move {
-                service.run_scheduled(&pending, &cancel).await;
-                service.finished_worker(&pending);
-            })
-        };
-        self.tasks
-            .try_spawn(self.root.clone(), work)
-            .map_err(refused)?;
-        admission.active.insert(generation);
-        Ok(())
-    }
-
-    fn finished_worker(self: &Arc<Self>, pending: &PendingSkin) {
-        let mut admission = self.admission.lock().expect("skin admission lock poisoned");
-        admission.active.remove(&pending.generation);
-        if let Some(next) = self.pending.queued(&pending.account_id)
-            && !admission.active.contains(&next.generation)
-        {
-            let _ = self.spawn_worker(next, &mut admission);
-        }
-        self.changed.send_replace(());
-    }
-
-    /// Composition calls this after the account owner's acknowledged removal.
-    /// Revocation cancels local intent; it does not promise to undo a provider
-    /// request that was already admitted.
-    pub fn account_removed(&self, account_id: &str) {
-        self.pending.invalidate_account(account_id);
-        self.changed.send_replace(());
     }
 
     pub async fn delete_saved(
@@ -689,160 +325,78 @@ impl ProfileMedia {
             .map_err(|_| ProfileMediaError::SettlementFailed)?
     }
 
-    fn gate(&self, account: &str) -> Arc<tokio::sync::Mutex<()>> {
-        self.admission
-            .lock()
-            .expect("skin admission lock poisoned")
-            .gates
-            .entry(account.to_owned())
-            .or_default()
-            .clone()
-    }
-
-    async fn run_scheduled(&self, scheduled: &PendingSkin, cancel: &CancellationToken) {
-        let mut changed = self.changed.subscribe();
-        while !cancel.is_cancelled() {
-            let Some(due) = self
-                .pending
-                .due_generation(&scheduled.account_id, scheduled.generation)
-            else {
-                return;
-            };
-            if due > Instant::now() {
-                tokio::select! {
-                    _ = tokio::time::sleep_until(due.into()) => {}
-                    _ = changed.changed() => {}
-                    () = cancel.cancelled() => {}
-                }
-                continue;
-            }
-            let gate = self.gate(&scheduled.account_id);
-            let _guard = gate.lock().await;
-            let pending = match self
-                .pending
-                .claim(&scheduled.account_id, Some(scheduled.generation))
-            {
-                Ok(Some(pending)) => pending,
-                _ => return,
-            };
-            self.changed.send_replace(());
-            let outcome = self.apply(&pending).await;
-            self.pending.finish(&pending, outcome);
-            self.changed.send_replace(());
-            // Only known pre-effect failures are put back in the queue. An
-            // ambiguous or partial provider write is never automatically retried.
-        }
-    }
-
-    async fn apply(&self, pending: &PendingSkin) -> Result<(), ProfileMediaError> {
-        let capture = self
-            .accounts
-            .capture(&pending.account_id)
-            .map_err(account_error)?;
-        require_online_account(&capture)?;
-        let credentials = self.auth.credentials(&capture).await.map_err(auth_error)?;
-        let token = credentials.minecraft_access_token();
-        let profile = self.provider.sync(token, capture.minecraft_uuid()).await?;
-        let skin = self
-            .library
-            .get(&pending.texture_key)
-            .map_err(|_| ProfileMediaError::SavedSkinMissing)?
-            .filter(|skin| skin.revision == pending.skin_revision)
-            .ok_or(ProfileMediaError::SavedSkinMissing)?;
-        if skin
-            .record
-            .cape_id
-            .as_ref()
-            .is_some_and(|id| !profile.capes.iter().any(|cape| &cape.id == id))
-        {
-            return Err(ProfileMediaError::MissingCape);
-        }
-        let png = self
-            .library
-            .read_png(&pending.texture_key)
-            .map_err(|_| ProfileMediaError::SavedSkinMissing)?
-            .ok_or(ProfileMediaError::SavedSkinMissing)?;
-        self.preserve(&capture, &profile).await?;
-        self.auth
-            .with_account_capture(&capture, || {
-                Ok(self.library.with_skin(&pending.texture_key, |skin| {
-                    Ok(
-                        if skin.is_none_or(|skin| skin.revision != pending.skin_revision) {
-                            Err(ProfileMediaError::SavedSkinMissing)
-                        } else {
-                            self.pending.begin_effect(pending)
-                        },
-                    )
-                }))
-            })
-            .await
-            .map_err(auth_error)?
-            .map_err(|_| ProfileMediaError::SavedSkinMissing)??;
-        let uploaded = match self
+    /// Gives the account the skin it has chosen.
+    pub(super) async fn apply(
+        &self,
+        account_id: &AccountId,
+        chosen: &Chosen,
+        found: bool,
+    ) -> Result<(), ProfileMediaError> {
+        self.online(account_id)?;
+        let ready = self.auth.ready_sign_in(account_id).await;
+        let (_, sign_in) = ready.map_err(auth_error)?;
+        let token = sign_in.game_token();
+        let profile = self
             .provider
-            .upload(token, skin.record.variant, png, &profile.id)
-            .await
-        {
-            Ok(profile) => profile,
-            Err(error) => return self.failed_effect(&capture, token, error).await,
+            .sync(token, &account_id.minecraft_uuid())
+            .await?;
+        let key = &chosen.texture_key;
+        let read =
+            || Ok::<_, SkinLibraryError>((self.library.get(key)?, self.library.read_png(key)?));
+        let (Some(skin), Some(png)) = read().map_err(|_| ProfileMediaError::SavedSkinMissing)?
+        else {
+            return Err(ProfileMediaError::Cancelled);
         };
-        let uploaded = match uploaded {
-            Some(profile) => profile,
-            None => match self.provider.sync(token, &profile.id).await {
-                Ok(profile) => profile,
-                Err(_) => {
-                    return self
-                        .failed_effect(&capture, token, ProfileMediaError::SettlementFailed)
-                        .await;
-                }
-            },
-        };
-        // A superseding intent cannot stop a write already admitted, but it can
-        // prevent this old intent from issuing a second, unnecessary cape write.
-        if !self.pending.is_current(pending) {
-            self.commit(&capture, uploaded, None).await?;
+        let picture = self.preserve(&profile).await?;
+        let now = worn(&profile);
+        let changed = found && now != chosen.before;
+        // It was on its way when Axial ended. The cape comes after the skin.
+        let arrived = picture.as_ref() == Some(key)
+            && now.variant == skin.variant
+            && (now.cape == skin.cape_id || now.cape == chosen.before.cape);
+        if changed && !arrived {
+            // Somebody chose another skin elsewhere, and that is the newer choice.
+            self.library
+                .store
+                .unchoose(account_id, key)
+                .map_err(|_| ProfileMediaError::Unavailable)?;
+            self.commit(account_id, &profile, None)?;
             return Err(ProfileMediaError::Cancelled);
         }
-        let admitted = self
-            .auth
-            .with_account_capture(&capture, || Ok(self.pending.begin_effect(pending)))
-            .await
-            .map_err(auth_error)?;
-        if let Err(error) = admitted {
-            self.commit(&capture, uploaded, None).await?;
-            return Err(error);
+        let mut capes = profile.capes.iter();
+        if (skin.cape_id.as_ref()).is_some_and(|id| !capes.any(|cape| &cape.id == id)) {
+            return Err(ProfileMediaError::MissingCape);
         }
-        let final_profile = match self
-            .provider
-            .cape(token, &uploaded, skin.record.cape_id.as_deref())
-            .await
-        {
-            Ok(Some(profile)) => profile,
-            Ok(None) => match self.provider.sync(token, &profile.id).await {
-                Ok(profile) => profile,
-                Err(_) => {
-                    return self
-                        .failed_effect(&capture, token, ProfileMediaError::SettlementFailed)
-                        .await;
-                }
-            },
-            Err(_) => {
-                return self
-                    .failed_effect(&capture, token, ProfileMediaError::PartialChange)
+        self.begin(account_id, key)?;
+        let sent = async {
+            let wearing = if changed {
+                profile
+            } else {
+                let uploaded = self
+                    .provider
+                    .upload(token, skin.variant, png, &profile.id)
                     .await;
-            }
+                self.after_change(token, account_id, uploaded).await?
+            };
+            let cape = skin.cape_id.as_deref();
+            let caped = self.provider.cape(token, &wearing, cape).await;
+            let caped = caped.map_err(|_| ProfileMediaError::PartialChange);
+            self.after_change(token, account_id, caped).await
         };
-        self.commit(&capture, final_profile, Some(pending)).await
+        match sent.await {
+            Ok(profile) => self.commit(account_id, &profile, Some(&skin)),
+            Err(error) => Err(self.failed_change(account_id, token, error).await),
+        }
     }
 
+    /// Saves the skin that is about to be replaced and says which picture it is.
     async fn preserve(
         &self,
-        capture: &CapturedAccount,
         profile: &MinecraftProfile,
-    ) -> Result<(), ProfileMediaError> {
+    ) -> Result<Option<String>, ProfileMediaError> {
         let url = match profile_texture(profile) {
             Ok(url) => url,
-            Err(ProfileMediaError::MissingSkin) => return Ok(()),
+            Err(ProfileMediaError::MissingSkin) => return Ok(None),
             Err(error) => return Err(error),
         };
         let bytes = self
@@ -850,185 +404,134 @@ impl ProfileMedia {
             .skin(url)
             .await
             .map_err(|_| ProfileMediaError::PreservationFailed)?;
-        self.auth
-            .with_account_capture(capture, || {
-                Ok((|| {
-                    if self.library.get(&texture_key(&bytes))?.is_none() {
-                        self.library.save_from_profile(
-                            &bytes,
-                            SaveSkinOptions {
-                                name: default_profile_skin_name(&profile.name),
-                                variant: Some(profile_variant(profile)),
-                                cape_id: active_cape(profile).map(str::to_owned),
-                            },
-                        )?;
-                    }
-                    Ok::<_, SkinLibraryError>(())
-                })())
-            })
-            .await
-            .map_err(auth_error)?
-            .map_err(|_| ProfileMediaError::PreservationFailed)
+        let key = texture_key(&bytes);
+        let saved = || {
+            if self.library.get(&key)?.is_none() {
+                self.library
+                    .save_from_profile(&bytes, profile_skin(profile))?;
+            }
+            Ok::<_, SkinLibraryError>(())
+        };
+        saved().map_err(|_| ProfileMediaError::PreservationFailed)?;
+        Ok(Some(key))
     }
 
-    async fn commit(
+    /// What the account wears after a change. Minecraft doesn't always say it.
+    async fn after_change(
         &self,
-        before: &CapturedAccount,
-        profile: MinecraftProfile,
-        pending: Option<&PendingSkin>,
-    ) -> Result<(), ProfileMediaError> {
-        let current = self
-            .auth
-            .commit_profile(before, profile)
-            .await
-            .map_err(auth_error)?;
-        self.auth
-            .with_account_capture(&current, || {
-                Ok((|| {
-                    self.library.clear_applied(current.account_id())?;
-                    if let Some(pending) =
-                        pending.filter(|pending| self.pending.is_current(pending))
-                    {
-                        if !self.library.mark_applied_if_current(
-                            current.account_id(),
-                            &pending.texture_key,
-                            pending.skin_revision,
-                        )? {
-                            return Err(SkinLibraryError::Conflict);
-                        }
-                    }
-                    Ok::<_, SkinLibraryError>(())
-                })())
-            })
-            .await
-            .map_err(auth_error)?
-            .map_err(|_| ProfileMediaError::SettlementFailed)?;
-        if pending.is_some_and(|pending| !self.pending.is_current(pending)) {
-            return Err(ProfileMediaError::Cancelled);
+        token: &str,
+        account_id: &AccountId,
+        answer: Result<Option<MinecraftProfile>, ProfileMediaError>,
+    ) -> Result<MinecraftProfile, ProfileMediaError> {
+        if let Some(profile) = answer? {
+            return Ok(profile);
         }
-        Ok(())
+        let uuid = account_id.minecraft_uuid();
+        let asked = self.provider.sync(token, &uuid).await;
+        asked.map_err(|_| ProfileMediaError::SettlementFailed)
     }
 
-    async fn failed_effect(
+    fn commit(
         &self,
-        capture: &CapturedAccount,
+        account_id: &AccountId,
+        profile: &MinecraftProfile,
+        sent: Option<&SavedSkinRecord>,
+    ) -> Result<(), ProfileMediaError> {
+        self.accounts
+            .set_profile(account_id, profile)
+            .map_err(account_error)?;
+        self.library
+            .store
+            .settle(account_id, &worn(profile), sent)
+            .map_err(|_| ProfileMediaError::SettlementFailed)
+    }
+
+    /// Asks what Minecraft made of a change that can have ended halfway.
+    async fn failed_change(
+        &self,
+        account_id: &AccountId,
         token: &str,
         error: ProfileMediaError,
-    ) -> Result<(), ProfileMediaError> {
-        if matches!(
+    ) -> ProfileMediaError {
+        if !matches!(
             error,
             ProfileMediaError::UncertainChange
                 | ProfileMediaError::PartialChange
                 | ProfileMediaError::SettlementFailed
         ) {
-            if let Ok(profile) = self.provider.sync(token, capture.minecraft_uuid()).await {
-                self.commit(capture, profile, None).await?;
-            } else {
-                self.auth
-                    .with_account_capture(capture, || {
-                        Ok(self.library.clear_applied(capture.account_id()))
-                    })
-                    .await
-                    .map_err(auth_error)?
-                    .map_err(|_| ProfileMediaError::SettlementFailed)?;
-            }
+            return error;
         }
-        Err(error)
+        let uuid = account_id.minecraft_uuid();
+        let settled = match self.provider.sync(token, &uuid).await {
+            Ok(profile) => self.commit(account_id, &profile, None),
+            Err(_) => self
+                .library
+                .store
+                .clear_worn(account_id)
+                .map_err(|_| ProfileMediaError::SettlementFailed),
+        };
+        settled.err().unwrap_or(error)
     }
 
     pub async fn reset(
         self: &Arc<Self>,
         skin: bool,
-        expected_account_id: &str,
-        expected_selection_revision: u64,
-    ) -> Result<(), ProfileMediaError> {
-        let service = self.clone();
-        let handle = {
-            let (send, receive) = oneshot::channel::<CapturedAccount>();
-            let handle = self
-                .tasks
-                .try_spawn(self.root.clone(), move |_| async move {
-                    let capture = receive.await.map_err(|_| ProfileMediaError::Cancelled)?;
-                    let outcome = service.reset_account(&capture, skin).await;
-                    service.changed.send_replace(());
-                    outcome
-                })
-                .map_err(refused)?;
-            let capture = self
-                .accounts
-                .with_selected_account(
-                    expected_account_id,
-                    expected_selection_revision,
-                    |capture| -> Result<_, ProfileMediaError> {
-                        require_online_account(capture)?;
-                        self.pending.cancel_account(capture.account_id())?;
-                        Ok(capture.clone())
-                    },
-                )
-                .map_err(account_error)??;
-            let _ = send.send(capture);
-            self.changed.send_replace(());
-            handle
-        };
-        handle
-            .join()
-            .await
-            .map_err(|_| ProfileMediaError::SettlementFailed)?
+        account_id: &AccountId,
+    ) -> Result<(), SkinError> {
+        self.online(account_id)?;
+        let account_id = account_id.clone();
+        self.mutate(move |service| async move {
+            service.forget_choice(&account_id)?;
+            let reset = service.reset_account(&account_id, skin).await;
+            service.changed.send_replace(());
+            Ok(reset?)
+        })
+        .await
     }
 
     async fn reset_account(
         &self,
-        capture: &CapturedAccount,
+        account_id: &AccountId,
         skin: bool,
     ) -> Result<(), ProfileMediaError> {
-        let service = self;
-        let gate = service.gate(capture.account_id());
-        let _guard = gate.lock().await;
-        let credentials = service
-            .auth
-            .credentials(&capture)
-            .await
-            .map_err(auth_error)?;
-        let token = credentials.minecraft_access_token();
-        let profile = service
+        let _one = self.gate.lock().await;
+        let ready = self.auth.ready_sign_in(account_id).await;
+        let (_, sign_in) = ready.map_err(auth_error)?;
+        let token = sign_in.game_token();
+        let profile = self
             .provider
-            .sync(token, capture.minecraft_uuid())
+            .sync(token, &account_id.minecraft_uuid())
             .await?;
-        service.preserve(&capture, &profile).await?;
-        service
-            .auth
-            .with_account_capture(&capture, || Ok(()))
-            .await
-            .map_err(auth_error)?;
-        let changed = if skin {
-            service.provider.reset_skin(token, &profile.id).await
+        self.preserve(&profile).await?;
+        let reset = if skin {
+            self.provider.reset_skin(token, &profile.id).await
         } else {
-            service.provider.cape(token, &profile, None).await
+            self.provider.cape(token, &profile, None).await
         };
-        let final_profile = match changed {
-            Ok(Some(profile)) => profile,
-            Ok(None) => match service.provider.sync(token, &profile.id).await {
-                Ok(profile) => profile,
-                Err(_) => {
-                    return service
-                        .failed_effect(&capture, token, ProfileMediaError::SettlementFailed)
-                        .await;
-                }
-            },
-            Err(error) => return service.failed_effect(&capture, token, error).await,
-        };
-        service.commit(&capture, final_profile, None).await
+        match self.after_change(token, account_id, reset).await {
+            Ok(profile) => self.commit(account_id, &profile, None),
+            Err(error) => Err(self.failed_change(account_id, token, error).await),
+        }
     }
 }
 
-fn require_online_account(capture: &CapturedAccount) -> Result<(), ProfileMediaError> {
-    if capture.kind() != AccountKind::Microsoft || capture.profile().is_none() {
-        return Err(ProfileMediaError::AccountRequired);
-    }
-    if !capture.owns_minecraft_java() {
+fn online(account: Account) -> Result<Account, ProfileMediaError> {
+    profile(&account)?;
+    if !account.owns_minecraft_java {
         return Err(ProfileMediaError::OwnershipMissing);
     }
-    Ok(())
+    Ok(account)
+}
+
+fn profile(account: &Account) -> Result<&MinecraftProfile, ProfileMediaError> {
+    let profile = account.profile.as_ref();
+    profile.ok_or(ProfileMediaError::AccountRequired)
+}
+
+fn owned_cape<'a>(account: &'a Account, id: &str) -> Result<&'a MinecraftCape, ProfileMediaError> {
+    let mut capes = profile(account)?.capes.iter();
+    let cape = capes.find(|cape| cape.id == id);
+    cape.ok_or(ProfileMediaError::MissingCape)
 }
 
 fn profile_variant(profile: &MinecraftProfile) -> SkinVariant {
@@ -1037,12 +540,31 @@ fn profile_variant(profile: &MinecraftProfile) -> SkinVariant {
     })
 }
 
+/// The worn skin as the library saves it.
+fn profile_skin(profile: &MinecraftProfile) -> SaveSkinOptions {
+    SaveSkinOptions {
+        name: default_profile_skin_name(&profile.name),
+        variant: Some(profile_variant(profile)),
+        cape_id: active_cape(profile).map(str::to_owned),
+    }
+}
+
+fn worn(profile: &MinecraftProfile) -> Worn {
+    Worn {
+        url: profile_texture(profile).ok().map(str::to_owned),
+        variant: profile_variant(profile),
+        cape: active_cape(profile).map(str::to_owned),
+    }
+}
+
+/// What the account wears as far as Axial knows.
+pub(super) fn worn_by(account: &Account) -> Result<Worn, ProfileMediaError> {
+    profile(account).map(worn)
+}
+
 fn account_error(error: AccountError) -> ProfileMediaError {
     match error {
-        AccountError::StaleCapture | AccountError::NotFound => ProfileMediaError::StaleIdentity,
-        AccountError::NoSelection | AccountError::NotMicrosoft => {
-            ProfileMediaError::AccountRequired
-        }
+        AccountError::NotFound => ProfileMediaError::StaleIdentity,
         _ => ProfileMediaError::Unavailable,
     }
 }
@@ -1057,12 +579,9 @@ fn refused(error: SpawnError) -> ProfileMediaError {
 fn auth_error(error: AuthError) -> ProfileMediaError {
     match error {
         AuthError::Account(error) => account_error(error),
-        AuthError::SignInRequired | AuthError::LoginExpired => ProfileMediaError::AccountRequired,
-        AuthError::OwnershipMissing => ProfileMediaError::OwnershipMissing,
-        AuthError::Credentials(crate::accounts::credential_store::CredentialError::Stale) => {
-            ProfileMediaError::StaleIdentity
-        }
-        _ => ProfileMediaError::Unavailable,
+        AuthError::SignInRequired => ProfileMediaError::AccountRequired,
+        AuthError::Provider(error) => provider_error(error),
+        AuthError::Keyring(_) | AuthError::Unavailable => ProfileMediaError::Unavailable,
     }
 }
 
@@ -1072,25 +591,24 @@ mod tests {
     use std::time::Duration;
 
     fn selected_texture(service: &ProfileMedia) -> Option<String> {
-        let capture = service.selected().unwrap();
-        let profile = capture.profile()?;
-        profile_texture(profile).ok().map(str::to_owned)
+        let account = service.accounts.selected().unwrap()?;
+        let worn = profile_texture(account.profile.as_ref()?);
+        worn.ok().map(str::to_owned)
     }
     use crate::skins::{
         library::{DEFAULT_SKIN_SOURCE, LOCAL_UPLOAD_SOURCE},
-        store::{MIGRATION, SavedSkinStore},
+        pending::PendingSkinPhase,
+        store::MIGRATION,
         tests::{Reply, png, server},
     };
     use crate::{
         accounts::{
-            credential_store::CredentialStore,
-            credentials::Credentials,
             microsoft::{MinecraftCape, MinecraftSkin},
-            model::{MicrosoftIdentity, microsoft_account_id},
+            sign_in::Seal,
         },
         library::LibraryLifecycle,
-        storage::MetadataStore,
     };
+    use tokio::sync::oneshot;
 
     const PROFILE_ID: &str = "12345678123442348234123456789abc";
     const FIRST_URL: &str = "https://textures.minecraft.net/texture/1111111111111111111111111111111111111111111111111111111111111111";
@@ -1102,11 +620,34 @@ mod tests {
         service.tasks.shutdown(patience).await.unwrap();
     }
 
-    fn queue(service: &Arc<ProfileMedia>, key: &str) {
-        let capture = service.selected().unwrap();
-        service
-            .queue(key, capture.account_id(), capture.selection_revision())
-            .unwrap();
+    fn choose(service: &ProfileMedia, key: &str) {
+        let account = service.accounts.selected().unwrap().unwrap();
+        service.choose(key, &account.id).unwrap();
+    }
+
+    /// Which saved skin the account wears.
+    fn marked(service: &ProfileMedia, account_id: &AccountId) -> Option<String> {
+        let skins = service.library.store.list(Some(account_id)).unwrap();
+        let mut worn = skins.into_iter().filter(|skin| skin.applied_at.is_some());
+        let key = worn.next().map(|skin| skin.texture_key);
+        assert!(worn.next().is_none());
+        key
+    }
+
+    /// Axial ended before the chosen skin reached Minecraft, and starts again.
+    async fn restarted(service: Arc<ProfileMedia>, base: &str) -> Arc<ProfileMedia> {
+        let patience = Duration::from_secs(5);
+        service.tasks.shutdown(patience).await.unwrap();
+        ProfileMedia::with_clients(
+            service.library.clone(),
+            service.accounts.clone(),
+            service.auth.clone(),
+            TaskOwner::new(32),
+            service.root.clone(),
+            service.delivery.clone(),
+            ProfileProvider::fixture(base),
+        )
+        .unwrap()
     }
 
     fn profile(url: Option<&str>, cape: bool) -> MinecraftProfile {
@@ -1140,25 +681,9 @@ mod tests {
     ) -> (
         tempfile::TempDir,
         Arc<ProfileMedia>,
-        CapturedAccount,
+        AccountId,
         String,
         String,
-    ) {
-        let (directory, service, capture, first, second, _) =
-            fixture_with_credentials(base, initial).await;
-        (directory, service, capture, first, second)
-    }
-
-    async fn fixture_with_credentials(
-        base: &str,
-        initial: MinecraftProfile,
-    ) -> (
-        tempfile::TempDir,
-        Arc<ProfileMedia>,
-        CapturedAccount,
-        String,
-        String,
-        Arc<CredentialStore>,
     ) {
         assert!(crate::accounts::microsoft::validate_profile(&initial).is_ok());
         let directory = tempfile::tempdir().unwrap();
@@ -1167,46 +692,11 @@ mod tests {
         let metadata = Arc::new(MetadataStore::in_memory().unwrap());
         let accounts = Arc::new(AccountDirectory::new(metadata.clone()).unwrap());
         metadata.migrate(&[MIGRATION]).unwrap();
-        let credentials = Arc::new(CredentialStore::isolated_for_tests());
-        let id = microsoft_account_id(PROFILE_ID).unwrap();
-        let fence = credentials.begin_change(&id, 0).await.unwrap();
-        let receipt = credentials
-            .save(
-                &fence,
-                Credentials::new(
-                    "fixture-microsoft".into(),
-                    Some("fixture-refresh".into()),
-                    u64::MAX / 2,
-                    "fixture-minecraft".into(),
-                    u64::MAX / 2,
-                )
-                .unwrap(),
-            )
-            .await
-            .unwrap();
-        let capture = accounts
-            .commit_microsoft(
-                accounts.selection_revision().unwrap(),
-                MicrosoftIdentity {
-                    login_id: uuid::Uuid::new_v4().to_string(),
-                    profile_id: PROFILE_ID.into(),
-                    display_name: initial.name.clone(),
-                    credential_revision: receipt.revision(),
-                    owns_minecraft_java: true,
-                    profile: initial,
-                },
-            )
-            .unwrap();
         let tasks = TaskOwner::new(32);
-        let auth = Arc::new(AuthService::new(
-            accounts.clone(),
-            credentials.clone(),
-            tasks.clone(),
-        ));
-        let library = Arc::new(SavedSkinLibrary::new(
-            SavedSkinStore::new(metadata),
-            root.clone(),
-        ));
+        let seal = Seal::in_memory();
+        let auth = Arc::new(AuthService::new(accounts.clone(), seal, tasks.clone()));
+        let account = auth.login_fixture(initial).await;
+        let library = SavedSkinLibrary::new(metadata);
         let first = library
             .save_upload(
                 &png(11),
@@ -1245,173 +735,49 @@ mod tests {
         (
             directory,
             service,
-            capture,
+            account.id,
             first.texture_key,
             second.texture_key,
-            credentials,
         )
     }
 
-    async fn assert_stale_profile_save_preserves_publication(reselected: bool) {
-        let (_directory, service, confirmed, first, second, credentials) =
-            fixture_with_credentials("http://127.0.0.1:9", profile(Some(FIRST_URL), false)).await;
-        let mut other_profile = profile(Some(SECOND_URL), false);
-        other_profile.id = "22345678123442348234123456789abc".into();
-        other_profile.name = "PlayerTwo".into();
-        other_profile.skins[0].variant = "SLIM".into();
-        let other_id = microsoft_account_id(&other_profile.id).unwrap();
-        let fence = credentials.begin_change(&other_id, 0).await.unwrap();
-        let receipt = credentials
-            .save(
-                &fence,
-                Credentials::new(
-                    "fixture-second-microsoft".into(),
-                    Some("fixture-second-refresh".into()),
-                    u64::MAX / 2,
-                    "fixture-second-minecraft".into(),
-                    u64::MAX / 2,
-                )
-                .unwrap(),
-            )
-            .await
-            .unwrap();
-        let other = service
-            .accounts
-            .commit_microsoft(
-                service.accounts.selection_revision().unwrap(),
-                MicrosoftIdentity {
-                    login_id: uuid::Uuid::new_v4().to_string(),
-                    profile_id: other_profile.id.clone(),
-                    display_name: other_profile.name.clone(),
-                    credential_revision: receipt.revision(),
-                    owns_minecraft_java: true,
-                    profile: other_profile,
-                },
-            )
-            .unwrap();
-        if reselected {
-            service.accounts.select(confirmed.account_id()).unwrap();
-            let mut changed = profile(Some(FIRST_URL), false);
-            changed.skins[0].variant = "SLIM".into();
-            service
-                .auth
-                .commit_profile(&confirmed, changed)
-                .await
-                .unwrap();
+    fn refused(status: u16) -> Reply {
+        Reply {
+            status,
+            body: Vec::new(),
+            resume: None,
         }
-        for key in std::iter::once(&second).chain(reselected.then_some(&first)) {
-            service
-                .library
-                .update_metadata(
-                    key,
-                    UpdateSavedSkinRequest {
-                        variant: Some("slim".into()),
-                        ..Default::default()
-                    },
-                )
-                .unwrap()
-                .unwrap();
-        }
-        service
-            .library
-            .mark_applied(confirmed.account_id(), &first)
-            .unwrap();
-        service
-            .library
-            .mark_applied(other.account_id(), &second)
-            .unwrap();
-        let current = service.selected().unwrap();
-        assert_eq!(
-            current.account_id(),
-            if reselected {
-                confirmed.account_id()
-            } else {
-                other.account_id()
-            }
-        );
-        assert!(service.auth.credentials(&current).await.is_ok());
-        let before = [
-            service.library.get(&first).unwrap(),
-            service.library.get(&second).unwrap(),
-        ];
-        let pngs = [
-            service.library.read_png(&first).unwrap(),
-            service.library.read_png(&second).unwrap(),
-        ];
-        let markers = [
-            service
-                .library
-                .list_for_account(confirmed.account_id())
-                .unwrap(),
-            service
-                .library
-                .list_for_account(other.account_id())
-                .unwrap(),
-        ];
-
-        // The delayed caller derived Classic and mark_current from the original A profile.
-        let result = service
-            .save_profile(
-                None,
-                Some(SkinVariant::Classic),
-                true,
-                confirmed.account_id(),
-                confirmed.selection_revision(),
-            )
-            .await;
-        let after = [
-            service.library.get(&first).unwrap(),
-            service.library.get(&second).unwrap(),
-        ];
-        let after_pngs = [
-            service.library.read_png(&first).unwrap(),
-            service.library.read_png(&second).unwrap(),
-        ];
-        let after_markers = [
-            service
-                .library
-                .list_for_account(confirmed.account_id())
-                .unwrap(),
-            service
-                .library
-                .list_for_account(other.account_id())
-                .unwrap(),
-        ];
-        close(&service).await;
-        assert_eq!(
-            after, before,
-            "stale profile save must preserve exact saved metadata and revisions"
-        );
-        assert_eq!(after_pngs, pngs);
-        assert_eq!(after_markers, markers);
-        assert!(matches!(
-            result,
-            Err(SkinError::Profile(ProfileMediaError::StaleIdentity))
-        ));
     }
 
-    #[tokio::test]
-    async fn stale_profile_save_cannot_publish_another_accounts_texture_or_clear_its_marker() {
-        assert_stale_profile_save_preserves_publication(false).await;
-    }
-
-    #[tokio::test]
-    async fn stale_profile_save_cannot_publish_after_reselection() {
-        assert_stale_profile_save_preserves_publication(true).await;
+    async fn sent(mut requests: tokio::sync::mpsc::UnboundedReceiver<String>) -> Vec<String> {
+        let mut sent = Vec::new();
+        while let Some(request) = requests.recv().await {
+            sent.push(request.trim_end_matches(" HTTP/1.1").to_owned());
+        }
+        sent
     }
 
     #[tokio::test]
     async fn a_saved_skin_keeps_its_name_when_it_is_worn() {
-        let (_directory, service, capture, first, _) =
-            fixture("http://127.0.0.1:9", profile(Some(FIRST_URL), false)).await;
-        let before = service.library.get(&first).unwrap().unwrap().record;
-        let (account, revision) = (capture.account_id(), capture.selection_revision());
-        let saved = service
-            .save_profile(None, None, true, account, revision)
-            .await
-            .unwrap();
-        assert!(saved.applied_at.is_some());
-        assert_eq!((saved.name, saved.source), (before.name, before.source));
+        let (_directory, service, account, first, second) =
+            fixture("http://127.0.0.1:9", profile(Some(FIRST_URL), true)).await;
+        let before = service.library.get(&first).unwrap().unwrap();
+        let untouched = service.library.get(&second).unwrap();
+        let saved = service.save_profile(&account).await.unwrap();
+        assert_eq!(saved.texture_key, first);
+        assert_eq!((&saved.name, &saved.source), (&before.name, &before.source));
+        assert_eq!(saved.cape_id.as_deref(), Some("cape-one"));
+        assert_eq!(service.library.get(&second).unwrap(), untouched);
+        assert_eq!(marked(&service, &account), Some(first.clone()));
+
+        // A skin that still has to be sent also keeps the cape to send.
+        let bare = UpdateSavedSkinRequest {
+            cape_id: super::super::library::CapeUpdate::Clear,
+            ..Default::default()
+        };
+        service.update_saved(&first, bare).await.unwrap();
+        choose(&service, &first);
+        assert_eq!(service.save_profile(&account).await.unwrap().cape_id, None);
         close(&service).await;
     }
 
@@ -1430,7 +796,7 @@ mod tests {
             (saved.name, saved.source)
         };
         let png = library.read_png(&first).unwrap().unwrap();
-        let before = library.get(&first).unwrap().unwrap().record;
+        let before = library.get(&first).unwrap().unwrap();
         let default = Some(DEFAULT_SKIN_SOURCE);
         for source in [None, default] {
             let saved = save(&png, "Again", source);
@@ -1445,78 +811,25 @@ mod tests {
 
     #[tokio::test]
     async fn a_save_that_failed_is_no_change() {
-        let (_directory, service, capture, ..) =
+        let (_directory, service, account, ..) =
             fixture("http://127.0.0.1:9", profile(None, false)).await;
         let changes = service.changes();
-        let (account, revision) = (capture.account_id(), capture.selection_revision());
-        let saved = service.save_profile(None, None, true, account, revision);
-        assert!(saved.await.is_err());
+        assert!(service.save_profile(&account).await.is_err());
         assert!(!changes.has_changed().unwrap());
         close(&service).await;
     }
 
     #[tokio::test]
-    async fn current_profile_save_publishes_its_texture_and_account_marker() {
-        let (_directory, service, capture, first, second) =
-            fixture("http://127.0.0.1:9", profile(Some(FIRST_URL), false)).await;
-        let png = service.library.read_png(&first).unwrap();
-        let untouched = service.library.get(&second).unwrap();
-        let saved = service
-            .save_profile(
-                None,
-                Some(SkinVariant::Classic),
-                true,
-                capture.account_id(),
-                capture.selection_revision(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(saved.texture_key, first);
-        assert_eq!(saved.variant, SkinVariant::Classic);
-        assert_eq!(service.library.read_png(&first).unwrap(), png);
-        assert_eq!(service.library.get(&second).unwrap(), untouched);
-        let marked = service
-            .library
-            .list_for_account(capture.account_id())
-            .unwrap();
-        assert!(
-            marked
-                .iter()
-                .any(|skin| skin.texture_key == first && skin.applied_at.is_some())
-        );
-        assert!(
-            marked
-                .iter()
-                .filter(|skin| skin.texture_key != first)
-                .all(|skin| skin.applied_at.is_none())
-        );
-        close(&service).await;
-    }
-
-    #[tokio::test]
     async fn no_account_wardrobe_retains_saved_skins_and_allows_deletion() {
-        let (_directory, service, capture, first, _) =
-            fixture("http://127.0.0.1:9", profile(None, false)).await;
-        let saved = service.library.get(&first).unwrap().unwrap();
-        assert!(
-            service
-                .library
-                .mark_applied_if_current(capture.account_id(), &first, saved.revision,)
-                .unwrap()
-        );
-        service
-            .auth
-            .remove_account(capture.account_id().into(), Default::default())
-            .await
-            .unwrap();
-        assert!(
-            service
-                .accounts
-                .snapshot()
-                .unwrap()
-                .active_account_id
-                .is_none()
-        );
+        let (_directory, service, account, first, _) =
+            fixture("http://127.0.0.1:9", profile(Some(FIRST_URL), false)).await;
+        service.save_profile(&account).await.unwrap();
+        assert!(matches!(
+            service.delete_saved(&first).await.unwrap(),
+            SavedSkinDeleteResult::Applied
+        ));
+        service.auth.remove(account).await.unwrap();
+        assert!(service.accounts.selected().unwrap().is_none());
         let public = service.list().unwrap();
         assert_eq!(public.skins.len(), 2);
         assert!(public.skins.iter().all(|skin| skin.applied_at.is_none()));
@@ -1529,37 +842,6 @@ mod tests {
         close(&service).await;
     }
 
-    fn change_ownership(
-        service: &ProfileMedia,
-        capture: &CapturedAccount,
-        owns_minecraft_java: bool,
-    ) -> CapturedAccount {
-        let credential_revision = capture.credential_revision();
-        refresh_account(service, capture, credential_revision, owns_minecraft_java)
-    }
-
-    fn refresh_account(
-        service: &ProfileMedia,
-        capture: &CapturedAccount,
-        credential_revision: u64,
-        owns_minecraft_java: bool,
-    ) -> CapturedAccount {
-        service
-            .accounts
-            .refresh_microsoft(
-                capture,
-                MicrosoftIdentity {
-                    login_id: capture.login_id().unwrap().into(),
-                    profile_id: capture.minecraft_uuid().into(),
-                    display_name: capture.display_name().into(),
-                    credential_revision,
-                    profile: capture.profile().unwrap().clone(),
-                    owns_minecraft_java,
-                },
-            )
-            .unwrap()
-    }
-
     #[tokio::test]
     async fn a_queued_skin_survives_the_renewal_of_the_sign_in() {
         let (base, _requests, server) = server(vec![
@@ -1568,204 +850,217 @@ mod tests {
             Reply::json(profile(Some(FIRST_URL), false)),
         ])
         .await;
-        let (_directory, service, capture, first, _, credentials) =
-            fixture_with_credentials(&base, profile(None, false)).await;
-        queue(&service, &first);
-        let secrets = service.auth.credentials(&capture).await.unwrap();
-        let fence = credentials
-            .begin_change(capture.account_id(), capture.credential_revision())
-            .await
-            .unwrap();
-        let renewed = credentials.save(&fence, secrets).await.unwrap();
-        refresh_account(&service, &capture, renewed.revision(), true);
-        service.flush_account(capture.account_id()).await.unwrap();
+        let (_directory, service, account, first, _) = fixture(&base, profile(None, false)).await;
+        choose(&service, &first);
+        service.auth.renewal_fixture(&account).await.unwrap();
+        service.flush_account(&account).await.unwrap();
         assert_eq!(selected_texture(&service).as_deref(), Some(FIRST_URL));
         close(&service).await;
         server.await.unwrap();
     }
 
     #[tokio::test]
-    async fn negative_ownership_refuses_new_skin_work_and_fences_a_queued_apply() {
-        let (_directory, service, original, first, _) =
+    async fn an_account_without_the_game_changes_no_skin() {
+        let (_directory, service, account, first, _) =
             fixture("http://127.0.0.1:9", profile(None, false)).await;
-        queue(&service, &first);
-        let unowned = change_ownership(&service, &original, false);
-        assert!(service.auth.credentials(&unowned).await.is_ok());
-        assert!(matches!(
-            service.queue(&first, unowned.account_id(), unowned.selection_revision()),
-            Err(SkinError::Profile(ProfileMediaError::OwnershipMissing))
-        ));
-        assert_eq!(
-            service
-                .reset(true, unowned.account_id(), unowned.selection_revision())
-                .await,
-            Err(ProfileMediaError::OwnershipMissing)
-        );
-        assert_eq!(
-            service
-                .reset(false, unowned.account_id(), unowned.selection_revision())
-                .await,
-            Err(ProfileMediaError::OwnershipMissing)
-        );
-        assert!(matches!(
-            service.profile_file(None).await,
-            Err(ProfileMediaError::OwnershipMissing)
-        ));
-        assert!(matches!(
-            service
-                .save_profile(
-                    None,
-                    None,
-                    false,
-                    unowned.account_id(),
-                    unowned.selection_revision()
-                )
-                .await,
-            Err(SkinError::Profile(ProfileMediaError::OwnershipMissing))
-        ));
-        assert_eq!(
-            service.flush_account(unowned.account_id()).await,
-            Err(ProfileMediaError::OwnershipMissing)
-        );
-        assert!(
-            service
-                .list()
-                .unwrap()
-                .skins
-                .iter()
-                .all(|skin| skin.applied_at.is_none())
-        );
-        assert!(
-            !service
-                .accounts
-                .capture_selected()
-                .unwrap()
-                .owns_minecraft_java()
-        );
+        choose(&service, &first);
+        service
+            .auth
+            .unowned_fixture(&service.accounts.get(&account).unwrap());
+        let unowned = SkinError::Profile(ProfileMediaError::OwnershipMissing);
+        assert_eq!(service.choose(&first, &account).unwrap_err(), unowned);
+        assert_eq!(service.reset(true, &account).await.unwrap_err(), unowned);
+        assert_eq!(service.reset(false, &account).await.unwrap_err(), unowned);
+        assert_eq!(service.save_profile(&account).await.unwrap_err(), unowned);
+        assert_eq!(service.flush_account(&account).await.unwrap_err(), unowned);
+        assert_eq!(marked(&service, &account), None);
         close(&service).await;
     }
 
     #[tokio::test]
-    async fn an_upload_does_not_outlast_the_loss_of_ownership() {
-        let (resume, paused) = oneshot::channel();
-        let mut upload = Reply::json(profile(Some(FIRST_URL), true));
-        upload.resume = Some(paused);
-        let (base, mut requests, server) =
-            server(vec![Reply::json(profile(None, true)), upload]).await;
-        let (_directory, service, capture, first, _) = fixture(&base, profile(None, true)).await;
-        queue(&service, &first);
-        let waiter_service = service.clone();
-        let account = capture.account_id().to_owned();
-        let waiter = tokio::spawn(async move { waiter_service.flush_account(&account).await });
-        assert!(requests.recv().await.unwrap().starts_with("GET"));
-        assert!(requests.recv().await.unwrap().starts_with("POST"));
-        let unowned = change_ownership(&service, &capture, false);
-        resume.send(()).unwrap();
-        assert_eq!(waiter.await.unwrap(), Err(ProfileMediaError::StaleIdentity));
-        assert!(
-            !service
-                .accounts
-                .capture_selected()
-                .unwrap()
-                .owns_minecraft_java()
-        );
-        assert!(service.auth.credentials(&unowned).await.is_ok());
-        server.await.unwrap();
-        assert!(requests.try_recv().is_err());
-    }
-
-    #[tokio::test]
-    async fn accepted_apply_commits_the_profile_and_only_its_saved_skin() {
-        let (base, mut requests, server) = server(vec![
+    async fn a_chosen_skin_is_sent_once_and_worn_by_its_account() {
+        let (base, requests, server) = server(vec![
             Reply::json(profile(None, false)),
             Reply::json(profile(Some(FIRST_URL), false)),
             Reply::json(profile(Some(FIRST_URL), false)),
         ])
         .await;
-        let (_directory, service, capture, first, second) =
-            fixture(&base, profile(None, false)).await;
-        queue(&service, &first);
+        let (_directory, service, account, first, _) = fixture(&base, profile(None, false)).await;
+        choose(&service, &first);
+        let waiting = service.list().unwrap().pending.unwrap();
+        assert_eq!(waiting.phase, PendingSkinPhase::Queued);
+        assert_eq!(waiting.texture_key.as_ref(), Some(&first));
         service.flush_pending().await.unwrap();
-        let records = service
-            .library
-            .list_for_account(capture.account_id())
-            .unwrap();
-        assert!(
-            records
-                .iter()
-                .find(|record| record.texture_key == first)
-                .unwrap()
-                .applied_at
-                .is_some()
-        );
-        assert!(
-            records
-                .iter()
-                .find(|record| record.texture_key == second)
-                .unwrap()
-                .applied_at
-                .is_none()
-        );
-        assert_eq!(service.list().unwrap().skins, records);
+        // The answer to the same request, when the first one got lost.
+        service.flush(&first, &account).await.unwrap();
+        assert!(service.list().unwrap().pending.is_none());
+        assert_eq!(marked(&service, &account), Some(first));
         assert_eq!(selected_texture(&service).as_deref(), Some(FIRST_URL));
         close(&service).await;
         server.await.unwrap();
-        assert!(requests.recv().await.unwrap().starts_with("GET /profile "));
-        assert!(requests.recv().await.unwrap().starts_with("POST /skins "));
-        assert!(requests.recv().await.unwrap().starts_with("GET /profile "));
-        assert!(requests.try_recv().is_err());
+        assert_eq!(
+            sent(requests).await,
+            ["GET /profile", "POST /skins", "GET /profile"]
+        );
     }
 
     #[tokio::test]
-    async fn partial_cape_failure_is_reconciled_and_never_reported_or_retried_as_success() {
-        let (base, mut requests, server) = server(vec![
+    async fn a_skin_without_its_cape_is_told_and_not_sent_again() {
+        let (base, requests, server) = server(vec![
             Reply::json(profile(None, true)),
             Reply::json(profile(Some(FIRST_URL), true)),
-            Reply {
-                status: 503,
-                body: Vec::new(),
-                resume: None,
-            },
+            refused(503),
             Reply::json(profile(Some(FIRST_URL), true)),
         ])
         .await;
-        let (_directory, service, capture, first, _) = fixture(&base, profile(None, true)).await;
-        queue(&service, &first);
+        let (_directory, service, account, first, _) = fixture(&base, profile(None, true)).await;
+        choose(&service, &first);
         assert_eq!(
-            service.flush_account(capture.account_id()).await,
-            Err(ProfileMediaError::PartialChange)
+            service.flush_account(&account).await,
+            Err(ProfileMediaError::PartialChange.into())
         );
         assert_eq!(selected_texture(&service).as_deref(), Some(FIRST_URL));
-        assert!(
-            service
-                .library
-                .list_for_account(capture.account_id())
-                .unwrap()
-                .iter()
-                .all(|record| record.applied_at.is_none())
-        );
-        assert_eq!(
-            service.pending.status(capture.account_id()).unwrap().phase,
-            crate::skins::pending::PendingSkinPhase::Failed
-        );
+        assert_eq!(marked(&service, &account), None);
+        let failed = service.list().unwrap().pending.unwrap();
+        assert_eq!(failed.phase, PendingSkinPhase::Failed);
+        assert!(failed.error.is_some());
+        assert!(service.library.store.waiting().unwrap().is_empty());
         close(&service).await;
         server.await.unwrap();
-        let mut sent = Vec::new();
-        while let Ok(request) = requests.try_recv() {
-            sent.push(request);
+        assert_eq!(
+            sent(requests).await,
+            [
+                "GET /profile",
+                "POST /skins",
+                "DELETE /cape",
+                "GET /profile"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_minecraft_keeps_the_choice() {
+        let (base, _requests, server) = server(vec![
+            refused(503),
+            Reply::json(profile(None, false)),
+            Reply::json(profile(Some(FIRST_URL), false)),
+            Reply::json(profile(Some(FIRST_URL), false)),
+        ])
+        .await;
+        let (_directory, service, account, first, _) = fixture(&base, profile(None, false)).await;
+        choose(&service, &first);
+        assert_eq!(
+            service.flush(&first, &account).await,
+            Err(ProfileMediaError::Unavailable.into())
+        );
+        let waiting = service.list().unwrap().pending.unwrap();
+        assert_eq!(waiting.phase, PendingSkinPhase::Queued);
+        assert!(waiting.error.is_some());
+        service.flush(&first, &account).await.unwrap();
+        assert_eq!(marked(&service, &account), Some(first));
+        close(&service).await;
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn after_a_restart_only_an_older_choice_gives_way() {
+        let bare = || profile(None, false);
+        let other = || Reply::json(profile(Some(SECOND_URL), false));
+        let arrived = || Reply::json(profile(Some(FIRST_URL), false));
+        // What Minecraft answers after the restart, what Axial sends, and what is worn then.
+        let cases = [
+            (
+                vec![Reply::json(bare()), arrived(), arrived()],
+                vec!["GET /profile", "POST /skins", "GET /profile"],
+                Some(FIRST_URL),
+            ),
+            // It had arrived when Axial ended.
+            (
+                vec![arrived(), arrived()],
+                vec!["GET /profile", "GET /profile"],
+                Some(FIRST_URL),
+            ),
+            // Somebody chose another one on minecraft.net.
+            (vec![other()], vec!["GET /profile"], Some(SECOND_URL)),
+        ];
+        for (answers, requests, texture) in cases {
+            let (base, sending, server) = server(answers).await;
+            let (_directory, service, account, first, _) = fixture(&base, bare()).await;
+            choose(&service, &first);
+            let service = restarted(service, &base).await;
+            let waiting = service.list().unwrap().pending.unwrap();
+            assert_eq!(waiting.phase, PendingSkinPhase::Queued);
+            assert_eq!(waiting.texture_key.as_ref(), Some(&first));
+            let flushed = service.flush_account(&account).await;
+            let worn = texture == Some(FIRST_URL);
+            assert_eq!(flushed.is_ok(), worn);
+            assert_eq!(marked(&service, &account), worn.then_some(first));
+            assert_eq!(selected_texture(&service).as_deref(), texture);
+            assert!(service.list().unwrap().pending.is_none());
+            close(&service).await;
+            server.await.unwrap();
+            assert_eq!(sent(sending).await, requests);
         }
+    }
+
+    #[tokio::test]
+    async fn after_a_restart_a_skin_that_arrived_still_gets_its_cape() {
+        let (base, requests, server) = server(vec![
+            Reply::json(profile(Some(FIRST_URL), true)),
+            Reply::json(profile(Some(FIRST_URL), false)),
+        ])
+        .await;
+        let (_directory, service, account, first, _) = fixture(&base, profile(None, true)).await;
+        choose(&service, &first);
+        let service = restarted(service, &base).await;
+        service.flush_account(&account).await.unwrap();
+        assert_eq!(marked(&service, &account), Some(first));
+        close(&service).await;
+        server.await.unwrap();
+        assert_eq!(sent(requests).await, ["GET /profile", "DELETE /cape"]);
+    }
+
+    #[tokio::test]
+    async fn a_choice_can_be_cancelled_until_minecraft_is_asked_to_change() {
+        let (resume_first, paused) = oneshot::channel();
+        let mut looked = Reply::json(profile(None, false));
+        looked.resume = Some(paused);
+        let (resume_second, paused) = oneshot::channel();
+        let mut upload = Reply::json(profile(Some(FIRST_URL), false));
+        upload.resume = Some(paused);
+        let (base, mut requests, server) = server(vec![
+            looked,
+            Reply::json(profile(None, false)),
+            upload,
+            Reply::json(profile(Some(FIRST_URL), false)),
+        ])
+        .await;
+        let (_directory, service, account, first, _) = fixture(&base, profile(None, false)).await;
+        let flush = |service: &Arc<ProfileMedia>| {
+            let (service, account) = (service.clone(), account.clone());
+            tokio::spawn(async move { service.flush_account(&account).await })
+        };
+        choose(&service, &first);
+        let cancelled = flush(&service);
+        assert!(requests.recv().await.unwrap().starts_with("GET"));
+        service.cancel(&first, &account).unwrap();
+        resume_first.send(()).unwrap();
+        assert!(cancelled.await.unwrap().is_err());
+        assert!(service.list().unwrap().pending.is_none());
+
+        choose(&service, &first);
+        let sending = flush(&service);
+        assert!(requests.recv().await.unwrap().starts_with("GET"));
+        assert!(requests.recv().await.unwrap().starts_with("POST"));
         assert_eq!(
-            sent.iter()
-                .filter(|request| request.starts_with("POST"))
-                .count(),
-            1
+            service.cancel(&first, &account),
+            Err(ProfileMediaError::Busy.into())
         );
-        assert_eq!(
-            sent.iter()
-                .filter(|request| request.starts_with("DELETE"))
-                .count(),
-            1
-        );
+        resume_second.send(()).unwrap();
+        sending.await.unwrap().unwrap();
+        assert_eq!(marked(&service, &account), Some(first));
+        close(&service).await;
+        server.await.unwrap();
     }
 
     #[tokio::test]
@@ -1773,32 +1068,28 @@ mod tests {
         let (resume, paused) = oneshot::channel();
         let mut upload = Reply::json(profile(Some(FIRST_URL), false));
         upload.resume = Some(paused);
-        let (base, mut requests, server) =
-            server(vec![Reply::json(profile(None, false)), upload]).await;
-        let (_directory, service, capture, first, _) = fixture(&base, profile(None, false)).await;
-        queue(&service, &first);
-        let waiter_service = service.clone();
-        let account = capture.account_id().to_owned();
-        let waiter = tokio::spawn(async move { waiter_service.flush_account(&account).await });
+        let (base, mut requests, server) = server(vec![
+            Reply::json(profile(None, false)),
+            upload,
+            Reply::json(profile(Some(FIRST_URL), false)),
+        ])
+        .await;
+        let (_directory, service, account, first, _) = fixture(&base, profile(None, false)).await;
+        choose(&service, &first);
+        let waiter = tokio::spawn({
+            let (service, account) = (service.clone(), account.clone());
+            async move { service.flush_account(&account).await }
+        });
         assert!(requests.recv().await.unwrap().starts_with("GET"));
         assert!(requests.recv().await.unwrap().starts_with("POST"));
-        service
-            .auth
-            .remove_account(capture.account_id().into(), Default::default())
-            .await
-            .unwrap();
+        service.auth.remove(account.clone()).await.unwrap();
         resume.send(()).unwrap();
         assert!(waiter.await.unwrap().is_err());
-        assert!(service.accounts.capture(capture.account_id()).is_err());
-        assert!(
-            service
-                .library
-                .list()
-                .unwrap()
-                .iter()
-                .all(|record| record.applied_at.is_none())
-        );
+        assert!(service.accounts.get(&account).is_err());
+        assert_eq!(marked(&service, &account), None);
+        assert!(service.library.store.waiting().unwrap().is_empty());
         server.await.unwrap();
+        close(&service).await;
     }
 
     #[tokio::test]
@@ -1806,29 +1097,24 @@ mod tests {
         let (base, _, server) = server(vec![
             Reply::json(profile(None, false)),
             Reply {
-                status: 200,
                 body: b"not a profile".to_vec(),
-                resume: None,
+                ..refused(200)
             },
-            Reply {
-                status: 503,
-                body: Vec::new(),
-                resume: None,
-            },
+            refused(503),
             Reply::json(profile(None, false)),
             Reply::json(profile(Some(FIRST_URL), false)),
             Reply::json(profile(Some(FIRST_URL), false)),
         ])
         .await;
-        let (_directory, service, capture, first, _) = fixture(&base, profile(None, false)).await;
-        queue(&service, &first);
+        let (_directory, service, account, first, _) = fixture(&base, profile(None, false)).await;
+        choose(&service, &first);
         assert_eq!(
-            service.flush_account(capture.account_id()).await,
-            Err(ProfileMediaError::UncertainChange)
+            service.flush_account(&account).await,
+            Err(ProfileMediaError::UncertainChange.into())
         );
         // The next explicit apply first reads what the provider really has.
-        queue(&service, &first);
-        service.flush_account(capture.account_id()).await.unwrap();
+        choose(&service, &first);
+        service.flush_account(&account).await.unwrap();
         close(&service).await;
         assert!(matches!(
             service.delete_saved(&first).await,
@@ -1869,13 +1155,7 @@ mod tests {
                 .await,
             Err(ProfileMediaError::InvalidTexture)
         );
-        service
-            .accounts
-            .create_offline_with_preconditions(
-                "Steve",
-                crate::accounts::model::AccountPreconditions::default(),
-            )
-            .unwrap();
+        service.accounts.add_offline("Steve").unwrap();
         assert!(
             service
                 .profile_file_for_identity(Some(FIRST_URL), Some(PROFILE_ID), None)
@@ -1902,14 +1182,14 @@ mod tests {
     async fn a_waiting_skin_change_ends_with_the_app() {
         let (base, _requests, server) = server(Vec::new()).await;
         let (_directory, service, _, first, _) = fixture(&base, profile(None, false)).await;
-        queue(&service, &first);
+        choose(&service, &first);
         let patience = Duration::from_secs(1);
         service.tasks.shutdown(patience).await.unwrap();
         server.await.unwrap();
     }
 
     #[tokio::test]
-    async fn newer_intent_survives_old_profile_completion_and_disconnected_waiter() {
+    async fn a_newer_choice_survives_the_end_of_the_older_one() {
         let (resume, paused) = oneshot::channel();
         let mut upload = Reply::json(profile(Some(FIRST_URL), false));
         upload.resume = Some(paused);
@@ -1917,71 +1197,27 @@ mod tests {
             Reply::json(profile(None, false)),
             upload,
             Reply::json(profile(Some(FIRST_URL), false)),
+            Reply::json(profile(Some(FIRST_URL), false)),
             Reply::json(profile(Some(SECOND_URL), false)),
             Reply::json(profile(Some(SECOND_URL), false)),
         ])
         .await;
-        let (_directory, service, capture, first, second) =
+        let (_directory, service, account, first, second) =
             fixture(&base, profile(None, false)).await;
-        queue(&service, &first);
-        let waiter_service = service.clone();
-        let waiter = tokio::spawn(async move { waiter_service.flush_pending().await });
+        choose(&service, &first);
+        let waiter = tokio::spawn({
+            let service = service.clone();
+            async move { service.flush_pending().await }
+        });
         assert!(requests.recv().await.unwrap().starts_with("GET"));
         assert!(requests.recv().await.unwrap().starts_with("POST"));
         waiter.abort();
-        queue(&service, &second);
+        choose(&service, &second);
         resume.send(()).unwrap();
-        service.flush_account(capture.account_id()).await.unwrap();
-        let records = service
-            .library
-            .list_for_account(capture.account_id())
-            .unwrap();
-        assert!(
-            records
-                .iter()
-                .find(|record| record.texture_key == first)
-                .unwrap()
-                .applied_at
-                .is_none()
-        );
-        assert!(
-            records
-                .iter()
-                .find(|record| record.texture_key == second)
-                .unwrap()
-                .applied_at
-                .is_some()
-        );
+        service.flush_account(&account).await.unwrap();
+        assert_eq!(marked(&service, &account), Some(second));
         assert_eq!(selected_texture(&service).as_deref(), Some(SECOND_URL));
         close(&service).await;
         server.await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn a_profile_revision_change_during_upload_prevents_the_obsolete_cape_write() {
-        let (resume, paused) = oneshot::channel();
-        let mut upload = Reply::json(profile(Some(FIRST_URL), true));
-        upload.resume = Some(paused);
-        let (base, mut requests, server) =
-            server(vec![Reply::json(profile(None, true)), upload]).await;
-        let (_directory, service, capture, first, _) = fixture(&base, profile(None, true)).await;
-        queue(&service, &first);
-        let waiter_service = service.clone();
-        let account = capture.account_id().to_owned();
-        let waiter = tokio::spawn(async move { waiter_service.flush_account(&account).await });
-        assert!(requests.recv().await.unwrap().starts_with("GET"));
-        assert!(requests.recv().await.unwrap().starts_with("POST"));
-        let mut updated = profile(None, true);
-        updated.name = "NewPlayer".into();
-        service
-            .auth
-            .commit_profile(&capture, updated)
-            .await
-            .unwrap();
-        resume.send(()).unwrap();
-        assert_eq!(waiter.await.unwrap(), Err(ProfileMediaError::StaleIdentity));
-        assert_eq!(service.selected().unwrap().display_name(), "NewPlayer");
-        server.await.unwrap();
-        assert!(requests.try_recv().is_err());
     }
 }
