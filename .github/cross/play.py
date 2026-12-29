@@ -137,7 +137,9 @@ def play(kind,tag,mode,saves,plan,limit=900,distance=8,extra=(),env=None,setting
     host_env=dict(os.environ,**(env or {})); lines=[]; marks=[]; samples=[]; started=time.monotonic(); now=lambda:int(1000*(time.monotonic()-started))
     cores('half' in variant); emit('told',tag=tag,entry='axial.start.Main' in a,options=[x for x in a if re.match('-XX:.*(SpecTrap|WhiteBox|DisplayVMOutput|ActiveProcessor|Unlock)',x)])
     p=sp.Popen(a,cwd=d,stdin=sp.DEVNULL,stdout=sp.PIPE,stderr=sp.STDOUT,env={k:v for k,v in host_env.items() if v is not None}); cores(False); use=study.Usage(p)
-    turning=None
+    ahead=covered=turning=None
+    if host.win:
+        import front; ahead=front.Front(p,now); ahead.start()
     if host.win and plan.get('turns'):
         import turns; turning=turns.Turns(p,marks,out/f'{tag}.turns.gz'); turning.start()
     def sample():
@@ -162,13 +164,20 @@ def play(kind,tag,mode,saves,plan,limit=900,distance=8,extra=(),env=None,setting
             text=l[l.index('WATCH ')+6:].replace(']]></log4j:Message>',''); marks.append([now(),text])
             if text.startswith('done'):break
             if text.startswith('stopping'):seen['stopping']=now()
+            if text.startswith('title') and 'behind' in variant and covered is None:covered=front.cover()
             if text.startswith('rest') and mode=='speed' and host.win:
                 try:emit('regions',tag=tag,**regions(p))
                 except Exception as e:emit('regions',tag=tag,error=repr(e))
     if 'stopping' in seen:
         try:p.wait(90)
         except sp.TimeoutExpired:pass
-    timer.cancel(); late.cancel(); code=p.poll(); p.kill(); p.wait()
+    timer.cancel(); late.cancel(); code=p.poll()
+    try:left=front.started(p.pid) if host.win else {}
+    except Exception as e:left={}; emit('left',tag=tag,error=repr(e))
+    p.kill(); p.wait()
+    if ahead:
+        front.end(left); ahead.join(5); emit('front',tag=tag,rows=ahead.rows[:60],left=sorted(left.values()))
+        if covered:covered.kill()
     if turning:
         turning.join(120)
         if turning.error or turning.is_alive():emit('turns',tag=tag,error=turning.error or 'still writing')

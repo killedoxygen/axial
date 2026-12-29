@@ -14,15 +14,27 @@
  "stacks": 0,
  "jit": 0,
  "why": 0,
- "parallel": 1,
+ "parallel": 2,
  "budget": 19000,
  "jobs": [
   {
    "game": "neoforge-1.21.1",
-   "tag": "turns-b",
+   "tag": "front-a",
    "without": "pack=core-neo",
-   "rounds": "10",
-   "order": "main:half:stay",
+   "rounds": "4",
+   "order": "main:half:stay off:half:stay main:half:stay:behind off:half:stay:behind",
+   "kinds": "main off",
+   "memory": "",
+   "heap": "4096",
+   "os": "windows-2025",
+   "mode": "speed"
+  },
+  {
+   "game": "neoforge-1.21.1",
+   "tag": "front-b",
+   "without": "pack=core-neo",
+   "rounds": "4",
+   "order": "off:half:stay main:half:stay off:half:stay:behind main:half:stay:behind",
    "kinds": "main off",
    "memory": "",
    "heap": "4096",
@@ -31,6 +43,6 @@
   }
  ],
  "notbefore": 0,
- "states": 5,
+ "states": 0,
  "turns": 1
 }
