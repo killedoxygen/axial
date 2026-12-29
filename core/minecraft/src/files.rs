@@ -211,6 +211,15 @@ impl GameFolder {
         let (mut files, missing) = self.look(wanted).await?;
         done(files.len());
         self.make_room(&missing)?;
+        // Folders stay on the disk in the order they were made, and every Play asks in this one.
+        let folders = missing.iter().filter_map(|file| file.path.rsplit_once('/'));
+        let mut folders: Vec<_> = folders.map(|(folder, _)| folder.to_owned()).collect();
+        folders.dedup();
+        self.run(move |library| {
+            let make = |folder| fs::create_dir_all(axial_fs::inside(library.root(), folder)?);
+            folders.iter().try_for_each(|folder| make(folder))
+        })
+        .await?;
         let downloads = stream::iter(missing).map(|wanted| self.download(wanted));
         let mut downloads = pin!(downloads.buffer_unordered(PARALLEL));
         while let Some(file) = downloads.try_next().await? {

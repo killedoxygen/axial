@@ -28,6 +28,7 @@ use super::session::SessionSnapshot;
 use super::{
     QuickPlay,
     delivery::Offer,
+    linking,
     model::{LaunchAuthContext, LaunchOptions, LaunchPlanRequest, NO_TOKEN},
     mods::ModSet,
     newer::NewerJava,
@@ -274,8 +275,9 @@ impl LaunchCoordinator {
             && settings.jvm_preset == ConfigJvmPreset::Automatic
         {
             let major = u32::try_from(required.major_version).unwrap_or_default();
+            let is_small = super::resources::is_small(settings);
             self.runtimes
-                .with_probe_options(super::jvm::automatic_args(major))
+                .with_probe_options(super::jvm::automatic_args(major, is_small))
         } else {
             self.runtimes.clone()
         }
@@ -486,23 +488,24 @@ impl LaunchCoordinator {
                     );
                 }
                 if linkable {
-                    command.linked = super::linking::lookup(
+                    let found = linking::lookup(
                         &self.storage,
                         &instance.id,
                         &command,
                         mods.as_ref(),
                         admitted.game_directory(),
-                    )
-                    .await;
+                    );
+                    match found.await {
+                        Ok(linked) => command.linked = linked,
+                        Err(_) => fallback = "failed",
+                    }
                 }
                 if let Some(linked) = &command.linked {
                     let reserved = work.activity().reserved_mib;
                     let crowded = super::resources::crowds_out(&host, reserved, linked.size());
-                    if crowded && linked.is_far().await {
+                    if crowded && command.disk.is_far().await {
                         command.linked = None;
                         fallback = "little_memory";
-                    } else {
-                        linked.read_ahead();
                     }
                 }
                 Ok::<_, LaunchError>(command)
