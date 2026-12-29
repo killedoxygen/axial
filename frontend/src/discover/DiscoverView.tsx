@@ -45,8 +45,8 @@ import { inHandResult, useResultKeys } from './use-result-keys';
 const PAGE_SIZE = 40;
 const SEARCH_DEBOUNCE_MS = 220;
 const QUICK_CATEGORIES = 4;
-/** Where looks are what is being chosen, a result shows its screenshot. */
-const COVER_KINDS: ReadonlySet<ContentKind> = new Set(['modpack', 'resource_pack', 'shader_pack']);
+/** Where looks are what is being chosen, a result shows its screenshot. Four in ten modpacks have none, all have art. */
+const COVER_KINDS: ReadonlySet<ContentKind> = new Set(['resource_pack', 'shader_pack']);
 
 /** The categories the results carry most, as one-click refinements. */
 function commonCategories(): string[] {
@@ -331,7 +331,7 @@ export function DiscoverView(): JSX.Element {
           {error}
         </Empty>
       ) : isLoading && items.length === 0 ? (
-        <div class="cp-table cp-table--lg cp-discover-list" data-covers={covers}>
+        <div class="cp-table cp-table--lg cp-discover-list" data-covers={covers} data-kind={currentKind}>
           {Array.from({ length: 6 }, (_, index) => (
             <ResultGhost key={index} covers={covers} />
           ))}
@@ -365,6 +365,7 @@ export function DiscoverView(): JSX.Element {
             ref={listRef}
             data-loading={isLoading}
             data-covers={covers}
+            data-kind={currentKind}
           >
             {items.map((item) => (
               <ResultRow

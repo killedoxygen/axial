@@ -3,9 +3,6 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { Chip, Fact } from '../ui/Atoms';
 import { Art, Picture } from '../ui/Art';
 import { Item, ItemGhost } from '../ui/Item';
-import { hashStr } from '../app/tokens';
-import { accentHue } from '../app/theme';
-import { resolveTileHue } from '../ui/look-guardian';
 import type { ContentKind } from '../generated/ContentKind';
 import type { SearchItem } from '../generated/SearchItem';
 import type { EnrichedInstance } from '../generated/EnrichedInstance';
@@ -17,22 +14,14 @@ import { ContentStats, KIND_ICON, KIND_NOUN, tagLabel } from './shared';
 const PREFETCH_HOVER_MS = 150;
 const PREFETCH_FOCUS_MS = 250;
 
-/**
- * Where looks are what is being chosen, a result leads with the screenshot its author chose, its own art in the
- * corner. With no screenshot the art stands alone, on a ground of its own colours or, without art, of its name's.
- */
+/** Where looks are what is being chosen, a result leads with the screenshot its author chose, or without one its art. */
 function Cover({ item }: { item?: SearchItem }): JSX.Element {
   const [failed, setFailed] = useState<string | null>(null);
   const url = item?.cover_url;
-  const shown = url !== undefined && failed !== url;
+  if (item && (!url || failed === url)) return <Art url={item.icon_url} icon={KIND_ICON[item.kind]} />;
   return (
-    <span
-      class={item && !shown ? 'cp-wide cp-discover-cover cp-tile-ground' : 'cp-wide cp-discover-cover'}
-      style={item && !shown ? { '--cp-tile-h': resolveTileHue(hashStr(item.title) % 360, accentHue.value) } : undefined}
-      aria-hidden="true"
-    >
-      {shown && <Picture url={url} onFail={() => setFailed(url)} />}
-      {item && <Art url={item.icon_url} icon={KIND_ICON[item.kind]} size={shown ? 28 : 52} />}
+    <span class="cp-wide" aria-hidden="true">
+      {url && <Picture url={url} onFail={() => setFailed(url)} />}
     </span>
   );
 }

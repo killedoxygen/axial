@@ -99,25 +99,20 @@
   white-space: nowrap;
   cursor: pointer;
 }
-/* A screenshot leads with the project's art in its corner; with none, the art stands alone on a ground of its own. */
-.cp-discover-cover {
+/* A modpack is a whole game to choose, and its art is drawn to be looked at. */
+.cp-discover-list[data-kind='modpack'] > .cp-tr {
+  --pic: 56px;
+}
+/* A screenshot leads the row. Where there is none the art stands in its place, as high as the others and on nothing. */
+.cp-discover-list[data-covers='true'] > .cp-tr {
+  --pic: 86px;
+}
+.cp-discover-list[data-covers='true'] .cp-item-art {
+  justify-items: start;
   width: 152px;
+}
+.cp-discover-list .cp-wide {
   border-radius: var(--rad-row);
-}
-.cp-discover-cover.cp-tile-ground {
-  background: var(--cp-tile-wash);
-}
-.cp-discover-cover.cp-tile-ground .cp-art {
-  color: var(--cp-tile-ink);
-}
-.cp-discover-cover.cp-tile-ground .cp-art:not(:has(> .cp-picture)) {
-  background: none;
-}
-.cp-discover-cover > .cp-picture + .cp-art {
-  position: absolute;
-  bottom: 6px;
-  left: 6px;
-  box-shadow: 0 0 0 2px color-mix(in oklab, var(--bg-deep) 55%, transparent);
 }
 .cp-discover-standing {
   display: inline-flex;
