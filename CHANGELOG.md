@@ -33,10 +33,12 @@ This candidate covers everything since rc.6. The rc.7 build was never published.
 ### Moving in and mods
 - Bring instances over from 22 other launchers with their worlds, mods and settings. Axial copies them and leaves the originals alone. Setup offers it when it finds another launcher
 - When a mod breaks a game, Axial names it, or looks for it with short test starts and lets you switch it off. If the graphics driver crashed or the game's own files are damaged, it says that instead of blaming a mod
+- When a mod draws from a thread of its own and ends the game with that, Axial names this mod as well. Voice chat mods do it on a computer without a microphone
 - Axial looks at every mod file before its code can run. A file that shows signs of stealing logins or loading foreign code, and that doesn't come from Modrinth or CurseForge, waits until you allow or disable it. The check can't recognize everything
 - All of the 100 most downloaded modpacks open, where 18 were refused before. Packs that bring switched-off files, two files of one mod or a wrong file size install too, and choosing single files takes the pack's version for your instance
 - "Update all" updates everything that fits together. What doesn't fit stays as it is, and Axial says why. Mods that work are no longer refused, such as Iris on NeoForge 1.21.1
 - Mods and modpacks also download behind a proxy or a VPN, and from GitHub
+- Mods and modpacks from your own disk can have up to 512 MB, where 32 MB was the limit before
 - A duplicate of an instance holds the whole game folder, also maps, screenshots, scripts and backups
 
 ### Java and versions
@@ -65,7 +67,7 @@ This candidate covers everything since rc.6. The rc.7 build was never published.
 - From this version on, Microsoft sign-in survives launcher updates on the Mac. A failed renewal no longer signs you out
 - When Microsoft can't sign you in, for example without internet, you still play your own worlds with your account. Online servers need the sign-in
 - Offline, Minecraft picks a skin by itself. Axial now says that yours shows in Axial only
-- A saved skin keeps its name when you wear or save it again, and deleting one no longer gives your other accounts a different one
+- A saved skin keeps its name and its cape when you wear or save it again, and deleting one no longer gives your other accounts a different one
 - Every account in the list has a menu button for renaming and removing it
 - Axial checks the signed package name, platform and version before it offers an update. On macOS and Linux the current installation stays in place until the new one is ready
 - After an update, Axial opens in front of the other windows on Windows and the Mac
