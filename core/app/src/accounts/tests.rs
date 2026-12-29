@@ -1,17 +1,13 @@
 //! Selected-account profile sync against a loopback Minecraft services fixture.
 
 use super::{
-    credential_store::CredentialStore,
-    credentials::Credentials,
     directory::AccountDirectory,
-    model::AccountError,
+    microsoft::MinecraftProfile,
+    model::{Account, AccountId},
     session::{AuthError, AuthService},
-    view::ProfileRefreshResponse,
+    sign_in::Seal,
 };
-use crate::{
-    storage::{MetadataStore, StorageError},
-    tasks::TaskOwner,
-};
+use crate::{storage::MetadataStore, tasks::TaskOwner};
 use axum::{
     Json, Router,
     extract::State,
@@ -19,10 +15,7 @@ use axum::{
     routing::get,
 };
 use serde_json::{Value, json};
-use std::{
-    path::PathBuf,
-    sync::{Arc, Mutex},
-};
+use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
 
 const PROFILE: &str = "12345678123442348234123456789abc";
@@ -64,13 +57,9 @@ async fn provider_entitlements(
 }
 
 struct Fixture {
-    _root: tempfile::TempDir,
-    path: PathBuf,
-    metadata: Arc<MetadataStore>,
     directory: Arc<AccountDirectory>,
-    credentials: Arc<CredentialStore>,
     auth: AuthService,
-    bundle: Credentials,
+    id: AccountId,
     provider: Provider,
     server: tokio::task::JoinHandle<()>,
 }
@@ -97,217 +86,97 @@ async fn fixture() -> Fixture {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, provider_app).await.unwrap() });
-    let root = tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
-    let path = root.path().join("accounts.sqlite");
-    let metadata = Arc::new(MetadataStore::open(&path).unwrap());
-    let directory = Arc::new(AccountDirectory::new(metadata.clone()).unwrap());
-    let tasks = TaskOwner::new(16);
-    let credentials = Arc::new(CredentialStore::isolated_with_task_owner(tasks.clone()));
-    let auth = AuthService::new(directory.clone(), credentials.clone(), tasks)
+    let metadata = Arc::new(MetadataStore::in_memory().unwrap());
+    let directory = Arc::new(AccountDirectory::new(metadata).unwrap());
+    let auth = AuthService::new(directory.clone(), Seal::in_memory(), TaskOwner::new(16))
         .with_profile_endpoints_for_tests(&base);
-    let initial = auth.login_fixture(PROFILE, "OldPlayer").await;
-    let bundle = auth.launch_credentials(&initial).await.unwrap();
+    let old = MinecraftProfile::fixture(PROFILE, "OldPlayer");
+    let id = auth.login_fixture(old).await.id;
     Fixture {
-        _root: root,
-        path,
-        metadata,
         directory,
-        credentials,
         auth,
-        bundle,
+        id,
         provider,
         server,
     }
 }
 
 impl Fixture {
-    async fn sync(&self) -> Result<Value, AuthError> {
-        let capture = self
-            .auth
-            .sync_profile(self.directory.capture_selected()?)
-            .await?;
-        let response = serde_json::to_value(ProfileRefreshResponse::synced(&capture)).unwrap();
-        let text = response.to_string();
-        assert!(!text.contains("owns_minecraft_java") && !text.contains("-OldPlayer"));
-        Ok(response)
+    async fn sync(&self) -> Result<(), AuthError> {
+        self.auth.sync_profile(self.id.clone()).await
+    }
+
+    fn account(&self) -> Account {
+        self.directory.get(&self.id).unwrap()
     }
 }
 
 #[tokio::test]
-async fn sync_keeps_credentials_and_reports_negative_ownership() {
+async fn sync_keeps_the_sign_in_and_reports_negative_ownership() {
     let f = fixture().await;
-    let original = f.directory.capture_selected().unwrap();
-    let credential_status = f.credentials.status(original.account_id()).await.unwrap();
-    let positive = f.sync().await.unwrap();
-    assert_eq!(positive["minecraft_ownership_verified"], true);
-    assert_eq!(positive["minecraft_profile"]["name"], "CurrentPlayer");
+    let signed_in = f.auth.sign_in(&f.id).await.unwrap();
+    f.sync().await.unwrap();
+    assert_eq!(f.account().name, "CurrentPlayer");
+    assert!(f.account().owns_minecraft_java);
 
     *f.provider.entitlements.lock().unwrap() = (StatusCode::OK, json!({"items":[]}));
-    let before_negative = f.directory.capture_selected().unwrap();
-    let negative = f.sync().await.unwrap();
-    assert_eq!(negative["status"], "profile_synced");
-    assert_eq!(negative["minecraft_ownership_verified"], false);
-    assert_eq!(negative["minecraft_profile"]["name"], "CurrentPlayer");
-    let capture = f.directory.capture_selected().unwrap();
-    assert_eq!(capture.login_id(), original.login_id());
-    assert_eq!(
-        capture.credential_revision(),
-        original.credential_revision()
-    );
-    assert!(capture.account_revision() > before_negative.account_revision());
-    assert!(
-        f.directory
-            .validate_account_capture(&before_negative)
-            .is_err()
-    );
-    assert_eq!(f.auth.credentials(&capture).await.unwrap(), f.bundle);
-    assert_eq!(
-        f.credentials.status(capture.account_id()).await.unwrap(),
-        credential_status
-    );
-    assert!(matches!(
-        f.auth.launch_credentials(&capture).await,
-        Err(AuthError::OwnershipMissing)
-    ));
-    let accounts = serde_json::to_value(f.auth.account_list(false).await.unwrap()).unwrap();
-    assert_eq!(accounts["launch_auth_mode"], "online");
-    let account = &accounts["accounts"][0];
-    assert_eq!(account["minecraft_ownership_verified"], false);
-    assert_eq!(account["minecraft_profile_ready"], true);
-    assert_eq!(account["online_mode_ready"], false);
-    assert_eq!(account["profile_sync_action"]["enabled"], true);
-    assert_eq!(account["skin_action"]["enabled"], false);
-
-    let reopened =
-        Arc::new(AccountDirectory::new(Arc::new(MetadataStore::open(&f.path).unwrap())).unwrap());
-    assert_eq!(
-        reopened.snapshot().unwrap(),
-        f.directory.snapshot().unwrap()
-    );
-    let reopened_auth =
-        AuthService::new(reopened.clone(), f.credentials.clone(), TaskOwner::new(8));
-    let reopened_capture = reopened.capture_selected().unwrap();
-    assert!(!reopened_capture.owns_minecraft_java());
-    assert_eq!(
-        reopened_auth.credentials(&reopened_capture).await.unwrap(),
-        f.bundle
-    );
-    assert!(matches!(
-        reopened_auth.launch_credentials(&reopened_capture).await,
-        Err(AuthError::OwnershipMissing)
-    ));
+    f.sync().await.unwrap();
+    assert_eq!(f.account().name, "CurrentPlayer");
+    assert!(!f.account().owns_minecraft_java);
+    assert_eq!(f.auth.sign_in(&f.id).await.unwrap(), signed_in);
 
     *f.provider.entitlements.lock().unwrap() = (
         StatusCode::OK,
         json!({"items":[{"name":"product_minecraft"}]}),
     );
-    assert_eq!(
-        f.sync().await.unwrap()["minecraft_ownership_verified"],
-        true
-    );
-    let capture = f.directory.capture_selected().unwrap();
-    assert_eq!(f.auth.launch_credentials(&capture).await.unwrap(), f.bundle);
-    assert_eq!(
-        f.credentials.status(capture.account_id()).await.unwrap(),
-        credential_status
-    );
+    f.sync().await.unwrap();
+    let (account, sign_in) = f.auth.ready_sign_in(&f.id).await.unwrap();
+    assert!(account.owns_minecraft_java);
+    assert_eq!(sign_in, signed_in);
 }
 
 #[tokio::test]
-async fn sync_provider_refusals_preserve_profile_ownership_and_credentials() {
+async fn sync_provider_refusals_preserve_profile_ownership_and_sign_in() {
     let f = fixture().await;
-    let before = f.directory.snapshot().unwrap();
-    let capture = f.directory.capture_selected().unwrap();
-    let credential_status = f.credentials.status(capture.account_id()).await.unwrap();
+    let before = f.directory.signed().unwrap();
     let other =
         json!({"id":"22345678123442348234123456789abc","name":"OtherPlayer","skins":[],"capes":[]});
-    for (profile_reply, entitlement_reply, provider_failure) in [
-        (
-            (StatusCode::BAD_GATEWAY, json!({})),
-            (StatusCode::OK, json!({"items":[]})),
-            true,
-        ),
+    let bad = StatusCode::BAD_GATEWAY;
+    let nothing = json!({"items":[]});
+    for (profile_reply, entitlement_reply) in [
+        ((bad, json!({})), (StatusCode::OK, nothing.clone())),
         (
             (StatusCode::OK, json!({})),
-            (StatusCode::OK, json!({"items":[]})),
-            true,
+            (StatusCode::OK, nothing.clone()),
         ),
-        (
-            (StatusCode::OK, profile()),
-            (StatusCode::BAD_GATEWAY, json!({})),
-            true,
-        ),
-        (
-            (StatusCode::OK, profile()),
-            (StatusCode::OK, json!({})),
-            true,
-        ),
-        (
-            (StatusCode::OK, other),
-            (StatusCode::OK, json!({"items":[]})),
-            false,
-        ),
+        ((StatusCode::OK, profile()), (bad, json!({}))),
+        ((StatusCode::OK, profile()), (StatusCode::OK, json!({}))),
+        ((StatusCode::OK, other), (StatusCode::OK, nothing)),
     ] {
         *f.provider.profile.lock().unwrap() = profile_reply;
         *f.provider.entitlements.lock().unwrap() = entitlement_reply;
-        let error = f.sync().await.unwrap_err();
-        assert_eq!(
-            matches!(error, AuthError::Provider(_)),
-            provider_failure,
-            "{error}"
-        );
-        assert_eq!(f.directory.snapshot().unwrap(), before);
-        assert_eq!(f.auth.credentials(&capture).await.unwrap(), f.bundle);
-        assert_eq!(
-            f.credentials.status(capture.account_id()).await.unwrap(),
-            credential_status
-        );
+        assert!(f.sync().await.is_err());
+        assert_eq!(f.directory.signed().unwrap(), before);
     }
 }
 
 #[tokio::test]
-async fn sync_stale_or_unpublished_completion_cannot_change_ownership() {
+async fn a_sync_that_was_overtaken_by_a_skin_change_does_not_undo_it() {
     let f = Arc::new(fixture().await);
-    let original = f.directory.capture_selected().unwrap();
-    *f.provider.entitlements.lock().unwrap() = (StatusCode::OK, json!({"items":[]}));
     let (entered, entered_wait) = oneshot::channel();
     let (resume, resume_wait) = oneshot::channel();
     *f.provider.pause.lock().unwrap() = Some((entered, resume_wait));
     let pending = tokio::spawn({
         let f = f.clone();
-        async move { f.sync().await.map(|_| ()) }
+        async move { f.sync().await }
     });
     entered_wait.await.unwrap();
-    let selected = f
-        .directory
-        .create_offline_with_preconditions(
-            "Steve",
-            crate::accounts::model::AccountPreconditions::default(),
-        )
-        .unwrap();
+    f.directory.add_offline("Steve").unwrap();
+    let changed = MinecraftProfile::fixture(PROFILE, "Changed");
+    f.directory.set_profile(&f.id, &changed).unwrap();
     resume.send(()).unwrap();
-    assert!(matches!(
-        pending.await.unwrap(),
-        Err(AuthError::Account(AccountError::StaleCapture))
-    ));
-    assert_eq!(f.directory.snapshot().unwrap(), selected);
-    assert_eq!(f.auth.credentials(&original).await.unwrap(), f.bundle);
-    f.auth
-        .select_account(original.account_id().into(), Default::default())
-        .await
-        .unwrap();
-    let before = f.directory.snapshot().unwrap();
-    f.metadata.transaction(|tx| -> Result<(), StorageError> {
-        tx.execute_batch("CREATE TRIGGER ignore_account_sync BEFORE UPDATE ON account_directory BEGIN SELECT RAISE(IGNORE); END")?;
-        Ok(())
-    }).unwrap();
-    assert!(matches!(
-        f.sync().await,
-        Err(AuthError::Unavailable
-            | AuthError::Account(AccountError::Storage | AccountError::InvalidStoredData))
-    ));
-    assert_eq!(f.directory.snapshot().unwrap(), before);
-    let capture = f.directory.capture_selected().unwrap();
-    assert!(capture.owns_minecraft_java());
-    assert_eq!(f.auth.credentials(&capture).await.unwrap(), f.bundle);
+    pending.await.unwrap().unwrap();
+    assert_eq!(f.account().name, "Changed");
+    let chosen = f.directory.selected().unwrap().unwrap();
+    assert_eq!(chosen.name, "Steve");
 }

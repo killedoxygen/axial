@@ -3,10 +3,12 @@
 //! Reads are bounded per archive and per listing. Metadata is best-effort
 //! display text: it never identifies content or grants file authority.
 
-use crate::files::ScopedFile;
-use axial_fs::{FileCapability, FileRevision};
 use serde::Serialize;
-use std::io::{self, BufReader, Read, Seek, SeekFrom};
+use std::{
+    fs::File,
+    io::{self, BufReader, Read, Seek, SeekFrom},
+    path::Path,
+};
 use ts_rs::TS;
 
 /// Bytes one archive may consume, including its central directory.
@@ -15,7 +17,6 @@ const ARCHIVE_READ_BYTES: u64 = 8 * 1024 * 1024;
 pub(crate) const LISTING_READ_BYTES: u64 = 96 * 1024 * 1024;
 const METADATA_MAX_BYTES: u64 = 256 * 1024;
 pub(crate) const ICON_MAX_BYTES: u64 = 512 * 1024;
-const RANGE_BYTES: usize = 64 * 1024;
 const TITLE_CHARS: usize = 96;
 const VERSION_CHARS: usize = 64;
 const AUTHOR_CHARS: usize = 64;
@@ -71,20 +72,14 @@ pub(crate) enum ArchiveKind {
 
 /// Describe an archive. Unreadable or unrecognised archives yield no metadata.
 pub(crate) fn archive_metadata(
-    file: &ScopedFile,
+    path: &Path,
     kind: ArchiveKind,
     budget: &mut ReadBudget,
 ) -> ContentFileMetadata {
-    let Ok(revision) = file.revision() else {
-        return ContentFileMetadata::default();
-    };
     // Reserve the archive's allowance up front and refund what it did not read.
     let allowance = budget.remaining.min(ARCHIVE_READ_BYTES);
-    if allowance == 0 || !budget.take(allowance) {
-        return ContentFileMetadata::default();
-    }
-    let reader = RangeReader::new(file.capability(), &revision, allowance);
-    let Ok(mut archive) = zip::ZipArchive::new(BufReader::with_capacity(16 * 1024, reader)) else {
+    budget.remaining -= allowance;
+    let Some(mut archive) = open(path, allowance) else {
         return ContentFileMetadata::default();
     };
     let (mut metadata, icon) = match kind {
@@ -98,20 +93,24 @@ pub(crate) fn archive_metadata(
         }
     };
     metadata.icon = icon.is_some_and(|path| entry_exists(&mut archive, &path));
-    budget.remaining += allowance - archive.into_inner().get_ref().consumed;
+    budget.remaining += archive.into_inner().get_ref().allowance;
     metadata
 }
 
 /// The archive's icon bytes, when it names a bounded PNG.
-pub(crate) fn archive_icon(file: &ScopedFile, kind: ArchiveKind) -> Option<Vec<u8>> {
-    let revision = file.revision().ok()?;
-    let reader = RangeReader::new(file.capability(), &revision, ARCHIVE_READ_BYTES);
-    let mut archive = zip::ZipArchive::new(BufReader::with_capacity(16 * 1024, reader)).ok()?;
+pub(crate) fn archive_icon(path: &Path, kind: ArchiveKind) -> Option<Vec<u8>> {
+    let mut archive = open(path, ARCHIVE_READ_BYTES)?;
     let path = match kind {
         ArchiveKind::Mod => mod_metadata(&mut archive).1?,
         ArchiveKind::ResourcePack => "pack.png".to_string(),
     };
     entry_bytes(&mut archive, &path, ICON_MAX_BYTES).filter(|bytes| is_png(bytes))
+}
+
+fn open(path: &Path, allowance: u64) -> Option<zip::ZipArchive<BufReader<Bounded>>> {
+    let file = axial_fs::open(path).ok()?;
+    let file = Bounded { file, allowance };
+    zip::ZipArchive::new(BufReader::with_capacity(16 * 1024, file)).ok()
 }
 
 pub(crate) fn is_png(bytes: &[u8]) -> bool {
@@ -498,67 +497,27 @@ fn entry_bytes<R: Read + Seek>(
     (bytes.len() as u64 <= max).then_some(bytes)
 }
 
-/// Seekable reads through revision-checked ranges, refused past its allowance.
-struct RangeReader<'a> {
-    file: &'a FileCapability,
-    revision: &'a FileRevision,
-    size: u64,
-    position: u64,
+/// Refuses to read more of a file than its allowance.
+struct Bounded {
+    file: File,
     allowance: u64,
-    consumed: u64,
 }
 
-impl<'a> RangeReader<'a> {
-    fn new(file: &'a FileCapability, revision: &'a FileRevision, allowance: u64) -> Self {
-        Self {
-            file,
-            revision,
-            size: revision.size(),
-            position: 0,
-            allowance,
-            consumed: 0,
-        }
-    }
-}
-
-impl Read for RangeReader<'_> {
+impl Read for Bounded {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        let remaining = self.size.saturating_sub(self.position);
-        let length = (buffer.len() as u64).min(remaining).min(RANGE_BYTES as u64);
-        if length == 0 {
-            return Ok(0);
+        let limit = (buffer.len() as u64).min(self.allowance) as usize;
+        if limit == 0 && !buffer.is_empty() {
+            return Err(io::ErrorKind::FileTooLarge.into());
         }
-        if self.consumed + length > self.allowance {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "archive metadata exceeds its read bound",
-            ));
-        }
-        let bytes = self
-            .file
-            .read_range_bounded(self.revision, self.position, length as usize)?;
-        buffer[..bytes.len()].copy_from_slice(&bytes);
-        self.position += bytes.len() as u64;
-        self.consumed += bytes.len() as u64;
-        Ok(bytes.len())
+        let read = self.file.read(&mut buffer[..limit])?;
+        self.allowance -= read as u64;
+        Ok(read)
     }
 }
 
-impl Seek for RangeReader<'_> {
+impl Seek for Bounded {
     fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
-        let next = match position {
-            SeekFrom::Start(offset) => i128::from(offset),
-            SeekFrom::End(delta) => i128::from(self.size) + i128::from(delta),
-            SeekFrom::Current(delta) => i128::from(self.position) + i128::from(delta),
-        };
-        if !(0..=i128::from(self.size)).contains(&next) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "archive seek escaped the file",
-            ));
-        }
-        self.position = next as u64;
-        Ok(self.position)
+        self.file.seek(position)
     }
 }
 
@@ -693,21 +652,6 @@ pub(crate) mod tests {
         assert_eq!(metadata.description.as_deref(), Some("Faithful 32x pack"));
     }
 
-    fn with_file(bytes: &[u8], test: impl FnOnce(&ScopedFile)) {
-        use crate::library::LibraryLifecycle;
-        let directory = tempfile::tempdir().unwrap();
-        let physical = directory.path().canonicalize().unwrap();
-        std::fs::write(physical.join("file.jar"), bytes).unwrap();
-        let owner = LibraryLifecycle::open(&physical).unwrap();
-        let root = owner.admit().unwrap().files().unwrap();
-        let file = root
-            .open_file(&crate::files::PortableName::new_exact("file.jar").unwrap())
-            .unwrap();
-        test(&file);
-        drop(file);
-        drop(root);
-    }
-
     #[test]
     fn archives_are_read_within_the_listing_budget() {
         let png = b"\x89PNG\r\n\x1a\nicon";
@@ -718,31 +662,31 @@ pub(crate) mod tests {
             ),
             ("assets/modmenu/icon.png", png),
         ]);
-        with_file(&bytes, |file| {
-            let mut budget = ReadBudget::listing();
-            let metadata = archive_metadata(file, ArchiveKind::Mod, &mut budget);
-            assert_eq!(metadata.title.as_deref(), Some("Mod Menu"));
-            assert!(metadata.icon);
-            assert!(budget.remaining < LISTING_READ_BYTES);
-            assert_eq!(
-                archive_icon(file, ArchiveKind::Mod).as_deref(),
-                Some(&png[..])
-            );
+        let folder = tempfile::tempdir().unwrap();
+        let file = &folder.path().join("file.jar");
+        std::fs::write(file, bytes).unwrap();
+        let mut budget = ReadBudget::listing();
+        let metadata = archive_metadata(file, ArchiveKind::Mod, &mut budget);
+        assert_eq!(metadata.title.as_deref(), Some("Mod Menu"));
+        assert!(metadata.icon);
+        assert!(budget.remaining < LISTING_READ_BYTES);
+        assert_eq!(
+            archive_icon(file, ArchiveKind::Mod).as_deref(),
+            Some(&png[..])
+        );
 
-            let mut exhausted = ReadBudget::bytes(16);
-            assert_eq!(
-                archive_metadata(file, ArchiveKind::Mod, &mut exhausted),
-                ContentFileMetadata::default()
-            );
-            assert_eq!(exhausted.remaining, 0);
-        });
-        with_file(b"not a zip", |file| {
-            let mut budget = ReadBudget::listing();
-            assert_eq!(
-                archive_metadata(file, ArchiveKind::ResourcePack, &mut budget),
-                ContentFileMetadata::default()
-            );
-            assert_eq!(archive_icon(file, ArchiveKind::ResourcePack), None);
-        });
+        let mut exhausted = ReadBudget::bytes(16);
+        assert_eq!(
+            archive_metadata(file, ArchiveKind::Mod, &mut exhausted),
+            ContentFileMetadata::default()
+        );
+        assert_eq!(exhausted.remaining, 0);
+        std::fs::write(file, b"not a zip").unwrap();
+        let mut budget = ReadBudget::listing();
+        assert_eq!(
+            archive_metadata(file, ArchiveKind::ResourcePack, &mut budget),
+            ContentFileMetadata::default()
+        );
+        assert_eq!(archive_icon(file, ArchiveKind::ResourcePack), None);
     }
 }

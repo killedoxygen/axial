@@ -2,15 +2,18 @@
 import type { AccountActionState } from "./AccountActionState";
 import type { AccountId } from "./AccountId";
 import type { AccountKind } from "./AccountKind";
-import type { AccountViewModel } from "./AccountViewModel";
 import type { MinecraftProfile } from "./MinecraftProfile";
 import type { ProfileSkin } from "./ProfileSkin";
 
-export type AccountView = { active: boolean, profile_skin?: ProfileSkin, profile_cape_id?: string, view_model: AccountViewModel, account_id: AccountId, kind: AccountKind, display_name: string, login_id?: string, minecraft_profile_id?: string, offline_uuid?: string, minecraft_profile?: MinecraftProfile, account_revision: number, profile_revision: number, 
+export type AccountView = { account_id: AccountId, kind: AccountKind, display_name: string, 
 /**
- * Zero for offline identities.
+ * Who plays when a game starts.
  */
-credential_revision: number, created_revision: number, created_at: string, updated_at: string, msa_authenticated: boolean, msa_token_expires_in?: number, msa_refresh_available: boolean, minecraft_profile_ready: boolean, minecraft_ownership_verified: boolean, minecraft_token_expires_in?: number, online_mode_ready: boolean, online_action: AccountActionState, refresh_action: AccountActionState, profile_sync_action: AccountActionState, 
+active: boolean, minecraft_profile?: MinecraftProfile, profile_skin?: ProfileSkin, profile_cape_id?: string, 
+/**
+ * It gets into the game without another word to Microsoft.
+ */
+online_mode_ready: boolean, refresh_action: AccountActionState, profile_sync_action: AccountActionState, 
 /**
  * Changing the Minecraft profile's skin or cape.
  */

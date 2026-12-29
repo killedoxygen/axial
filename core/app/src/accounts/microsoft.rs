@@ -356,6 +356,19 @@ pub struct MinecraftProfile {
     #[serde(default)]
     pub capes: Vec<MinecraftCape>,
 }
+
+#[cfg(test)]
+impl MinecraftProfile {
+    pub(crate) fn fixture(id: &str, name: &str) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            skins: vec![],
+            capes: vec![],
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, Eq, PartialEq, ts_rs::TS)]
 pub struct MinecraftSkin {
     pub id: String,
@@ -448,13 +461,11 @@ struct RedirectUri {
 struct OAuthTokenResponse {
     access_token: String,
     refresh_token: Option<String>,
-    expires_in: u64,
 }
 
 pub(super) struct OAuthToken {
     pub(super) access_token: String,
     pub(super) refresh_token: Option<String>,
-    pub(super) expires_at: u64,
     pub(super) current_date: UtcDateTime,
 }
 
@@ -612,13 +623,12 @@ async fn exchange_token(
     }
     let current_date = get_date_header(response.headers());
     let body: OAuthTokenResponse = parse_response(response, step).await?;
-    if body.expires_in == 0 || body.access_token.trim().is_empty() {
+    if body.access_token.trim().is_empty() {
         return Err(MicrosoftAuthError::new(MicrosoftAuthErrorKind::Parse, step));
     }
     Ok(OAuthToken {
         access_token: body.access_token,
         refresh_token: body.refresh_token,
-        expires_at: super::session::now_seconds().saturating_add(body.expires_in),
         current_date,
     })
 }

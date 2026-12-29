@@ -1,6 +1,6 @@
+use crate::fetch::{self, FetchError, Want};
 use crate::lifecycle::LifecycleMeta;
 use crate::loaders::api::build_id_for;
-use crate::loaders::http::fetch_bytes;
 use crate::loaders::installed_version_id_for;
 use crate::loaders::types::{
     LoaderArtifactKind, LoaderBuildMetadata, LoaderBuildRecord, LoaderBuildSubjectKind,
@@ -10,6 +10,8 @@ use crate::loaders::types::{
 };
 use crate::types::VersionSubjectKind;
 use crate::version_meta::MinecraftVersionMeta;
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
 
 pub const FABRIC_META_BASE: &str = "https://meta.fabricmc.net/v2/versions";
 pub const QUILT_META_BASE: &str = "https://meta.quiltmc.org/v3/versions";
@@ -22,60 +24,34 @@ pub const NEOFORGE_MAVEN_META: &str =
 pub const FORGE_MAVEN_BASE: &str = "https://maven.minecraftforge.net";
 pub const NEOFORGE_MAVEN_BASE: &str = "https://maven.neoforged.net/releases";
 
-pub(crate) fn profile_source_url(
-    component: LoaderComponentId,
-    minecraft_version: &str,
-    loader_version: &str,
-) -> Result<String, LoaderError> {
-    let base = match component {
-        LoaderComponentId::Fabric => FABRIC_META_BASE,
-        LoaderComponentId::Quilt => QUILT_META_BASE,
-        LoaderComponentId::Forge | LoaderComponentId::NeoForge => {
-            return Err(LoaderError::InvalidProfile(
-                "loader component does not provide a profile source".to_string(),
-            ));
-        }
-    };
-    fixed_provider_url(
-        base,
-        &[
-            "loader",
-            minecraft_version,
-            loader_version,
-            "profile",
-            "json",
-        ],
-    )
-}
+type InstallSource = (
+    LoaderInstallStrategy,
+    LoaderArtifactKind,
+    LoaderInstallSource,
+);
 
-pub(crate) fn profile_proof_url(
-    component: LoaderComponentId,
+pub(super) fn profile_install_source(
+    base: &str,
+    strategy: LoaderInstallStrategy,
     minecraft_version: &str,
     loader_version: &str,
-) -> Result<String, LoaderError> {
-    let base = match component {
-        LoaderComponentId::Fabric => FABRIC_META_BASE,
-        LoaderComponentId::Quilt => QUILT_META_BASE,
-        LoaderComponentId::Forge | LoaderComponentId::NeoForge => {
-            return Err(LoaderError::InvalidProfile(
-                "loader component does not provide profile metadata".to_string(),
-            ));
-        }
-    };
-    fixed_provider_url(base, &["loader", minecraft_version, loader_version])
+) -> Result<InstallSource, LoaderError> {
+    let path = [
+        "loader",
+        minecraft_version,
+        loader_version,
+        "profile",
+        "json",
+    ];
+    let url = fixed_provider_url(base, &path)?;
+    let source = LoaderInstallSource::ProfileJson { url };
+    Ok((strategy, LoaderArtifactKind::ProfileJson, source))
 }
 
 pub fn forge_install_source(
     minecraft_version: &str,
     loader_version: &str,
-) -> Result<
-    (
-        LoaderInstallStrategy,
-        LoaderArtifactKind,
-        LoaderInstallSource,
-    ),
-    LoaderError,
-> {
+) -> Result<InstallSource, LoaderError> {
     let exact = format!("{minecraft_version}-{loader_version}");
     // Forge published its first installer for 1.5.2.
     if !minecraft_version_at_least(minecraft_version, &[1, 5, 2]) {
@@ -115,16 +91,7 @@ pub fn forge_install_source(
     ))
 }
 
-pub(crate) fn neoforge_install_source(
-    loader_version: &str,
-) -> Result<
-    (
-        LoaderInstallStrategy,
-        LoaderArtifactKind,
-        LoaderInstallSource,
-    ),
-    LoaderError,
-> {
+pub(crate) fn neoforge_install_source(loader_version: &str) -> Result<InstallSource, LoaderError> {
     let filename = format!("neoforge-{loader_version}-installer.jar");
     Ok((
         LoaderInstallStrategy::NeoForgeModern,
@@ -150,12 +117,69 @@ fn fixed_provider_url(base: &str, segments: &[&str]) -> Result<String, LoaderErr
     Ok(url.into())
 }
 
-pub async fn fetch_text(url: &str) -> Result<String, LoaderError> {
-    let bytes = fetch_bytes(url, 2 << 20).await?;
-    String::from_utf8(bytes).map_err(|_| LoaderError::ProviderDataInvalid {
-        kind: crate::loaders::types::LoaderProviderFailureKind::SchemaInvalid,
+const MAX_ANSWER: u64 = 8 << 20;
+
+/// One request of the lists that a person is waiting to see.
+async fn fetch_list(url: &str) -> Result<Vec<u8>, LoaderError> {
+    let unavailable = |kind, status| LoaderError::ProviderUnavailable { kind, status };
+    fetch::fetch(&Want::new(url, MAX_ANSWER))
+        .await
+        .map_err(|error| {
+            use LoaderProviderFailureKind as Kind;
+            match (&error, error.status()) {
+                (FetchError::TooLarge { .. }, _) => LoaderError::ProviderDataInvalid {
+                    kind: Kind::ResponseTooLarge,
+                    status: None,
+                },
+                (_, Some(404)) => unavailable(Kind::HttpNotFound, Some(404)),
+                (_, Some(429)) => unavailable(Kind::HttpRateLimited, Some(429)),
+                (_, Some(status @ 500..)) => unavailable(Kind::HttpServer, Some(status)),
+                (_, Some(status)) => unavailable(Kind::HttpStatus, Some(status)),
+                _ if error.is_timeout() => unavailable(Kind::Timeout, None),
+                _ => unavailable(Kind::Network, None),
+            }
+        })
+}
+
+fn unreadable() -> LoaderError {
+    LoaderError::ProviderDataInvalid {
+        kind: LoaderProviderFailureKind::SchemaInvalid,
         status: None,
-    })
+    }
+}
+
+pub(super) async fn fetch_json<T: DeserializeOwned>(url: &str) -> Result<T, LoaderError> {
+    let bytes = fetch_list(url).await?;
+    serde_json::from_slice(&bytes).map_err(|_| unreadable())
+}
+
+pub(super) async fn fetch_text(url: &str) -> Result<String, LoaderError> {
+    String::from_utf8(fetch_list(url).await?).map_err(|_| unreadable())
+}
+
+/// The versions of Minecraft that Fabric or Quilt know.
+pub(crate) async fn fetch_game_versions(url: &str) -> Result<Vec<LoaderGameVersion>, LoaderError> {
+    #[derive(Deserialize)]
+    struct Game {
+        version: String,
+        stable: bool,
+    }
+    let games = fetch_json::<Vec<Game>>(url).await?;
+    let games = games
+        .into_iter()
+        .map(|game| game_version(game.version, game.stable));
+    Ok(games.collect())
+}
+
+fn game_version(id: String, is_stable: bool) -> LoaderGameVersion {
+    LoaderGameVersion {
+        subject_kind: VersionSubjectKind::MinecraftVersion,
+        id,
+        release_time: String::new(),
+        minecraft_meta: MinecraftVersionMeta::default(),
+        lifecycle: LifecycleMeta::default(),
+        stable_hint: Some(is_stable),
+    }
 }
 
 pub fn provider_installed_version_id(
@@ -163,12 +187,8 @@ pub fn provider_installed_version_id(
     minecraft_version: &str,
     loader_version: &str,
 ) -> Result<String, LoaderError> {
-    installed_version_id_for(component_id, minecraft_version, loader_version).map_err(|_| {
-        LoaderError::ProviderDataInvalid {
-            kind: LoaderProviderFailureKind::SchemaInvalid,
-            status: None,
-        }
-    })
+    installed_version_id_for(component_id, minecraft_version, loader_version)
+        .map_err(|_| unreadable())
 }
 
 pub fn parse_maven_versions(xml: &str) -> Vec<String> {
@@ -213,28 +233,16 @@ pub(crate) fn maven_game_versions(
     }
     versions_by_stability
         .into_iter()
-        .map(|(minecraft_version, has_stable_build)| LoaderGameVersion {
-            subject_kind: VersionSubjectKind::MinecraftVersion,
-            id: minecraft_version,
-            release_time: String::new(),
-            minecraft_meta: MinecraftVersionMeta::default(),
-            lifecycle: LifecycleMeta::default(),
-            stable_hint: Some(has_stable_build),
-        })
+        .map(|(id, is_stable)| game_version(id, is_stable))
         .collect()
 }
 
-/// An installable Forge-family build of `loader_version` for `minecraft_version`.
-pub(crate) fn maven_build_record(
+pub(super) fn build_record(
     component_id: LoaderComponentId,
     minecraft_version: &str,
     loader_version: String,
     build_meta: LoaderBuildMetadata,
-    (strategy, artifact_kind, install_source): (
-        LoaderInstallStrategy,
-        LoaderArtifactKind,
-        LoaderInstallSource,
-    ),
+    (strategy, artifact_kind, install_source): InstallSource,
 ) -> Result<LoaderBuildRecord, LoaderError> {
     Ok(LoaderBuildRecord {
         subject_kind: LoaderBuildSubjectKind::LoaderBuild,
@@ -662,8 +670,7 @@ mod tests {
     use super::{
         apply_forge_promotion_selection, extract_forge_loader_version,
         extract_forge_minecraft_version, infer_loader_build_metadata, is_prerelease_loader_version,
-        neoforge_to_minecraft_version, parse_maven_versions, profile_source_url,
-        provider_installed_version_id,
+        neoforge_to_minecraft_version, parse_maven_versions, provider_installed_version_id,
     };
     use crate::loaders::types::{
         LoaderComponentId, LoaderError, LoaderProviderFailureKind, LoaderSelectionReason,
@@ -846,32 +853,11 @@ mod tests {
     }
 
     #[test]
-    fn profile_source_coordinates_cannot_escape_structured_path_segments() {
-        let url = profile_source_url(
-            LoaderComponentId::Fabric,
-            "1.21/../../alternate?query",
-            "loader#fragment/escape",
-        )
-        .expect("structured profile URL");
-        let parsed = reqwest::Url::parse(&url).expect("profile URL");
-        let segments = parsed
-            .path_segments()
-            .expect("hierarchical URL")
-            .collect::<Vec<_>>();
-
-        assert_eq!(parsed.host_str(), Some("meta.fabricmc.net"));
-        assert_eq!(parsed.query(), None);
-        assert_eq!(parsed.fragment(), None);
+    fn a_version_cannot_change_the_address_it_is_part_of() {
+        let segments = ["loader", "1.21/../../other?query", "loader#fragment"];
         assert_eq!(
-            &segments[segments.len() - 5..],
-            [
-                "loader",
-                "1.21%2F..%2F..%2Falternate%3Fquery",
-                "loader%23fragment%2Fescape",
-                "profile",
-                "json",
-            ]
-            .as_slice()
+            super::fixed_provider_url(super::FABRIC_META_BASE, &segments).unwrap(),
+            "https://meta.fabricmc.net/v2/versions/loader/1.21%2F..%2F..%2Fother%3Fquery/loader%23fragment"
         );
     }
 }

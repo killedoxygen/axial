@@ -4,17 +4,14 @@
 //! rename and its provenance update share one settlement obligation.
 
 use super::ResourceError;
-use crate::files::ScopedDirectory;
-use axial_fs::FileTrouble;
+use axial_fs::{EntryKind, FileTrouble};
 use axial_minecraft::portable_path::{
     PortableFileName, managed_content_name_is_reserved, managed_content_name_key,
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, io};
+use std::{collections::BTreeMap, fs, io, path::Path};
 use ts_rs::TS;
 
-pub const MOD_SCAN_MAX_ENTRIES: usize = 50_000;
-pub const MOD_SCAN_MAX_BYTES: u64 = 1024 * 1024 * 1024 * 1024;
 /// Per-file bound for imported jars; the request body is held in memory.
 pub const MOD_IMPORT_MAX_BYTES: usize = 64 * 1024 * 1024;
 pub const MOD_IMPORT_MAX_FILES: usize = 64;
@@ -95,56 +92,27 @@ pub(crate) fn validate_import(
     Ok(portable)
 }
 
-/// Public failures contain no native paths or provider diagnostic text.
-/// Lists only the fixed `mods` resource directory below a scoped game root.
-/// The caller retains its registered-instance admission during this read.
-pub(crate) fn list_mods(game: &ScopedDirectory) -> Result<Vec<InstanceModInfo>, ResourceError> {
-    let mods_name = PortableFileName::new_exact("mods").expect("fixed portable name");
-    let mods = match game.open_directory(&mods_name) {
-        Ok(mods) => mods,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(read_error(error)),
-    };
-    let listing = mods.entries(MOD_SCAN_MAX_ENTRIES).map_err(read_error)?;
-    if listing.state() != axial_fs::DirectoryListingState::Complete {
-        return Err(ResourceError::Limit);
-    }
-    let mut entries = Vec::new();
-    for entry in listing.entries() {
-        match entry.kind() {
-            axial_fs::EntryKind::Directory => continue,
-            axial_fs::EntryKind::Link | axial_fs::EntryKind::Other => {
-                return Err(ResourceError::Unsupported);
-            }
-            axial_fs::EntryKind::File => {}
+/// The mods of a game folder. There is no list with one that isn't a normal file.
+pub(crate) fn list_mods(game: &Path) -> Result<Vec<InstanceModInfo>, ResourceError> {
+    let mut mods = Vec::new();
+    for (name, kind) in super::entries(game, "mods")? {
+        match kind {
+            EntryKind::Directory => continue,
+            EntryKind::Link | EntryKind::Other => return Err(ResourceError::Unsupported),
+            EntryKind::File => {}
         }
-        let Some(name) = entry.utf8_name().and_then(listed_mod_name) else {
+        let Some(name) = name.to_str().and_then(listed_mod_name) else {
             continue;
         };
-        let file = mods.open_file(&name).map_err(read_error)?;
-        let revision = file.revision().map_err(read_error)?;
-        entries.push(InstanceModInfo {
-            name: name.as_str().to_string(),
-            size: revision.size(),
-            modified_at: revision
-                .modified_at_ns()
-                .ok()
-                .map(super::timestamp)
-                .unwrap_or_default(),
+        let file = fs::symlink_metadata(game.join("mods").join(name.as_str()))?;
+        mods.push(InstanceModInfo {
+            name: name.as_str().into(),
+            size: file.len(),
+            modified_at: super::modified_at(&file),
             enabled: false,
         });
     }
-    collect_mods(entries)
-}
-
-fn read_error(error: io::Error) -> ResourceError {
-    match error.kind() {
-        io::ErrorKind::NotFound => ResourceError::Conflict,
-        io::ErrorKind::InvalidData | io::ErrorKind::InvalidInput | io::ErrorKind::NotADirectory => {
-            ResourceError::Unsupported
-        }
-        _ => ResourceError::Files(error.into()),
-    }
+    collect_mods(mods)
 }
 
 /// Validate the client's selector. A valid selector still grants no file access.
@@ -171,27 +139,17 @@ fn collect_mods(
     entries: impl IntoIterator<Item = InstanceModInfo>,
 ) -> Result<Vec<InstanceModInfo>, ResourceError> {
     let mut mods = BTreeMap::new();
-    let mut total_bytes = 0_u64;
     for entry in entries {
         let Some(name) = listed_mod_name(&entry.name) else {
             continue;
         };
-        total_bytes = total_bytes
-            .checked_add(entry.size)
-            .filter(|size| *size <= MOD_SCAN_MAX_BYTES)
-            .ok_or(ResourceError::Limit)?;
         let enabled = name.key().as_str().ends_with(".jar");
+        let entry = InstanceModInfo { enabled, ..entry };
         if mods
-            .insert(
-                managed_content_name_key(&name),
-                InstanceModInfo { enabled, ..entry },
-            )
+            .insert(managed_content_name_key(&name), entry)
             .is_some()
         {
             return Err(ResourceError::Unsupported);
-        }
-        if mods.len() > MOD_SCAN_MAX_ENTRIES {
-            return Err(ResourceError::Limit);
         }
     }
     Ok(mods.into_values().collect())
@@ -200,16 +158,6 @@ fn collect_mods(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn with_scope(test: impl FnOnce(&std::path::Path, &ScopedDirectory)) {
-        use crate::library::LibraryLifecycle;
-        let directory = tempfile::tempdir().unwrap();
-        let physical = directory.path().canonicalize().unwrap();
-        let owner = LibraryLifecycle::open(&physical).unwrap();
-        let root = owner.admit().unwrap().files().unwrap();
-        test(&physical, &root);
-        drop(root);
-    }
 
     fn entry(name: &str, size: u64) -> InstanceModInfo {
         InstanceModInfo {
@@ -267,7 +215,7 @@ mod tests {
     }
 
     #[test]
-    fn listing_preserves_wire_shape_and_bounds_reported_bytes() {
+    fn listing_preserves_wire_shape() {
         let mods = collect_mods([entry("example.jar", 3)]).unwrap();
         assert_eq!(
             serde_json::to_value(&mods).unwrap(),
@@ -276,60 +224,57 @@ mod tests {
                 "modified_at": "2026-09-08T12:34:56+00:00", "enabled": true
             }])
         );
-        assert!(matches!(
-            collect_mods([entry("a.jar", MOD_SCAN_MAX_BYTES), entry("b.jar", 1)]),
-            Err(ResourceError::Limit)
-        ));
     }
 
     #[test]
-    fn scoped_listing_reads_real_metadata_and_keeps_unrelated_entries_untouched() {
-        with_scope(|path, root| {
-            assert_eq!(list_mods(root).unwrap(), vec![]);
-            let mods = path.join("mods");
-            std::fs::create_dir(&mods).unwrap();
-            std::fs::create_dir(mods.join("folder.jar")).unwrap();
-            std::fs::write(mods.join("z.jar.disabled"), b"disabled").unwrap();
-            std::fs::write(mods.join("B.JAR"), b"active").unwrap();
-            std::fs::write(mods.join("a.jar"), b"").unwrap();
-            std::fs::write(mods.join("README.txt"), b"user notes").unwrap();
-            let entries = list_mods(root).unwrap();
-            assert_eq!(
-                entries
-                    .iter()
-                    .map(|entry| (entry.name.as_str(), entry.size, entry.enabled))
-                    .collect::<Vec<_>>(),
-                vec![
-                    ("a.jar", 0, true),
-                    ("B.JAR", 6, true),
-                    ("z.jar.disabled", 8, false)
-                ]
-            );
-            assert!(
-                entries
-                    .iter()
-                    .all(|entry| crate::timestamp::parse(&entry.modified_at).is_some())
-            );
-            assert_eq!(
-                std::fs::read(mods.join("README.txt")).unwrap(),
-                b"user notes"
-            );
-            assert!(mods.join("folder.jar").is_dir());
-        });
+    fn listing_reads_real_metadata_and_keeps_unrelated_entries_untouched() {
+        let game = tempfile::tempdir().unwrap();
+        assert_eq!(list_mods(game.path()).unwrap(), vec![]);
+        let mods = game.path().join("mods");
+        std::fs::create_dir(&mods).unwrap();
+        std::fs::create_dir(mods.join("folder.jar")).unwrap();
+        std::fs::write(mods.join("z.jar.disabled"), b"disabled").unwrap();
+        std::fs::write(mods.join("B.JAR"), b"active").unwrap();
+        std::fs::write(mods.join("a.jar"), b"").unwrap();
+        std::fs::write(mods.join("README.txt"), b"user notes").unwrap();
+        let entries = list_mods(game.path()).unwrap();
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| (entry.name.as_str(), entry.size, entry.enabled))
+                .collect::<Vec<_>>(),
+            vec![
+                ("a.jar", 0, true),
+                ("B.JAR", 6, true),
+                ("z.jar.disabled", 8, false)
+            ]
+        );
+        assert!(
+            entries
+                .iter()
+                .all(|entry| crate::timestamp::parse(&entry.modified_at).is_some())
+        );
+        assert_eq!(
+            std::fs::read(mods.join("README.txt")).unwrap(),
+            b"user notes"
+        );
+        assert!(mods.join("folder.jar").is_dir());
     }
 
     #[cfg(unix)]
     #[test]
-    fn scoped_listing_refuses_symlinks_without_reading_the_target() {
-        with_scope(|path, root| {
-            let outside = tempfile::tempdir().unwrap();
-            let secret = outside.path().join("outside.jar");
-            std::fs::write(&secret, b"outside bytes").unwrap();
-            let mods = path.join("mods");
-            std::fs::create_dir(&mods).unwrap();
-            std::os::unix::fs::symlink(&secret, mods.join("linked.jar")).unwrap();
-            assert!(matches!(list_mods(root), Err(ResourceError::Unsupported)));
-            assert_eq!(std::fs::read(secret).unwrap(), b"outside bytes");
-        });
+    fn listing_refuses_symlinks_without_reading_the_target() {
+        let game = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let secret = outside.path().join("outside.jar");
+        std::fs::write(&secret, b"outside bytes").unwrap();
+        let mods = game.path().join("mods");
+        std::fs::create_dir(&mods).unwrap();
+        std::os::unix::fs::symlink(&secret, mods.join("linked.jar")).unwrap();
+        assert!(matches!(
+            list_mods(game.path()),
+            Err(ResourceError::Unsupported)
+        ));
+        assert_eq!(std::fs::read(secret).unwrap(), b"outside bytes");
     }
 }

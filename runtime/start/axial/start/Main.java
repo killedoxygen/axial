@@ -19,6 +19,8 @@ public final class Main extends Thread {
     private static final int LOOK = 100, FEW = 4;
     /** Milliseconds without news before the thorough compiler may work, and before the game counts as loaded. */
     private static final int BREAK = 700, LOADED = 2000;
+    /** Milliseconds until this thread ends, as in Threads. A window library that loads slowly looks like a loaded game. */
+    private static final int STAY = 600_000;
     /** Classes of a large pack. It loads for so long that thorough code pays off meanwhile. A dozen mods need up to 28,000. */
     private static final int MANY = 40_000;
 
@@ -56,7 +58,7 @@ public final class Main extends Thread {
 
     private void level(long highest) throws Exception { set.invoke(vm, "TieredStopAtLevel", highest); }
 
-    /** Whether Java may end the threads of a compiler without work. LWJGL cannot load while any thread ends, see Threads. */
+    /** Whether Java may end the threads of a compiler without work. */
     private void rest(boolean end) throws Exception { turn.invoke(vm, "ReduceNumberOfCompilerThreads", end); }
 
     @Override public void run() {
@@ -66,6 +68,7 @@ public final class Main extends Thread {
                 hold();
             } finally {
                 level(THOROUGH);
+                sleep(STAY);
                 rest(true);
             }
         } catch (Exception stopped) { /* Nothing else can change it either. */ }

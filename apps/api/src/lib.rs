@@ -16,9 +16,7 @@ pub mod transport;
 pub use player_programs::open_link;
 
 use axial_app::{
-    accounts::{
-        credential_store::CredentialStore, directory::AccountDirectory, session::AuthService,
-    },
+    accounts::{directory::AccountDirectory, session::AuthService, sign_in::Seal},
     catalog::Catalog,
     content::{catalog::ContentService, install::ContentMutations},
     faults::finder::Finder,
@@ -39,7 +37,7 @@ use axial_app::{
     resources::ResourceService,
     runtime::discovery::RuntimeDiscovery,
     settings::SettingsStore,
-    skins::{ProfileMedia, library::SavedSkinLibrary, store::SavedSkinStore},
+    skins::ProfileMedia,
     tasks::{Exclusions, StillBusy, TaskOwner},
     telemetry::{CollectorConfig, Telemetry, TelemetryEnvironment, TelemetryEvent},
     update::UpdateService,
@@ -329,7 +327,6 @@ async fn start_profile_inner(
         consent,
         identity,
         inspector_override,
-        checkpoints,
     ) = tokio::task::spawn_blocking(move || {
         let profile = Profile::admit(&profile_root)?;
         let library = open_library(&profile)?;
@@ -358,7 +355,6 @@ async fn start_profile_inner(
                 flag.key == axial_app::settings::STATE_INSPECTOR_FLAG
                     && flag.enabled != flag.default_enabled
             });
-        let checkpoints = axial_app::install::checkpoints::open(&profile, library.clone());
         Ok::<_, NotStarted>((
             profile,
             library,
@@ -369,7 +365,6 @@ async fn start_profile_inner(
             consent,
             identity,
             inspector_override,
-            checkpoints,
         ))
     })
     .await
@@ -382,17 +377,10 @@ async fn start_profile_inner(
         .publish(consent, identity.as_deref());
     let tasks = TaskOwner::new(64);
     #[cfg(not(test))]
-    let credentials = Arc::new(CredentialStore::with_task_owner(
-        profile.id(),
-        tasks.clone(),
-    ));
+    let seal = Seal::new(profile.id());
     #[cfg(test)]
-    let credentials = Arc::new(CredentialStore::isolated_with_task_owner(tasks.clone()));
-    let auth = Arc::new(AuthService::new(
-        accounts.clone(),
-        credentials,
-        tasks.clone(),
-    ));
+    let seal = Seal::in_memory();
+    let auth = Arc::new(AuthService::new(accounts.clone(), seal, tasks.clone()));
     let (
         instances,
         installs,
@@ -430,10 +418,7 @@ async fn start_profile_inner(
             sessions
                 .take_back(&directories)
                 .map_err(|error| error.to_string())?;
-            let runtime_cache = library
-                .runtime_cache()
-                .map_err(|error| error.to_string())?
-                .with_checkpoints(checkpoints);
+            let runtime_cache = library.runtime_cache().map_err(|error| error.to_string())?;
             let instances = Arc::new(
                 InstanceService::new(directories.clone(), tasks.clone())
                     .with_telemetry(telemetry.clone()),
@@ -479,12 +464,8 @@ async fn start_profile_inner(
                 queue: installs.clone(),
             });
             let root_pin = library.admit().map_err(|error| error.to_string())?;
-            let skin_library = Arc::new(SavedSkinLibrary::new(
-                SavedSkinStore::new(metadata.clone()),
-                root_pin.clone(),
-            ));
             let skins = ProfileMedia::new(
-                skin_library,
+                metadata.clone(),
                 accounts.clone(),
                 auth.clone(),
                 tasks.clone(),
@@ -549,7 +530,6 @@ async fn start_profile_inner(
     };
     let settings_service = axial_app::settings::SettingsService::new(
         settings.clone(),
-        accounts.clone(),
         telemetry.clone(),
         tasks.clone(),
     )
@@ -561,9 +541,13 @@ async fn start_profile_inner(
     ) {
         tracing::warn!("some deleted folders are still in use; the next start removes them");
     }
-    if instances.recover_pending().await.is_err() {
+    let interrupted = instances.clone();
+    if !matches!(
+        tokio::task::spawn_blocking(move || interrupted.recover()).await,
+        Ok(Ok(()))
+    ) {
         tracing::warn!(
-            "instance startup settlement remains unresolved; affected instances stay unavailable"
+            "an interrupted change to the instances isn't finished; the next start tries again"
         );
     }
     if installs.recover_interrupted().await.is_err() {
@@ -571,6 +555,7 @@ async fn start_profile_inner(
             "installation startup settlement remains unresolved; affected versions stay unavailable"
         );
     }
+    installs.clear_parts().await;
     if content_mutations.recover_interrupted().await.is_err() {
         tracing::warn!(
             "interrupted content changes could not all be settled; affected instances stay unavailable"
@@ -840,7 +825,7 @@ mod tests {
         let account: serde_json::Value = client
             .post(format!("{}/api/v1/accounts/offline", bootstrap.base_url))
             .header(transport::CAPABILITY_HEADER, &bootstrap.capability)
-            .json(&serde_json::json!({"username":"FixturePlayer", "expected_selection_revision":0}))
+            .json(&serde_json::json!({"username":"FixturePlayer"}))
             .send()
             .await
             .unwrap()
@@ -849,8 +834,7 @@ mod tests {
             .json()
             .await
             .unwrap();
-        assert_eq!(account["status"], "account_created");
-        assert_eq!(account["selection_revision"], 1);
+        assert_eq!(account["accounts"][0]["active"], true);
         services.server.shutdown().await.unwrap();
         assert!(client.get(&url).send().await.is_err());
         drop(services);
@@ -859,7 +843,7 @@ mod tests {
         assert_eq!(reopened.settings.current().unwrap().revision, 1);
         assert_eq!(reopened.settings.current().unwrap().music_track, 1);
         assert_eq!(
-            reopened.accounts.capture_selected().unwrap().display_name(),
+            reopened.accounts.selected().unwrap().unwrap().name,
             "FixturePlayer"
         );
         reopened.server.shutdown().await.unwrap();

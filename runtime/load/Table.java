@@ -34,6 +34,8 @@ public final class Table {
     static final Map<String, byte[]> early = new ConcurrentHashMap<>();
     /** Those of them that Mixin came too late for in the run that links. */
     static final Set<String> late = ConcurrentHashMap.newKeySet();
+    /** What the loaders that change nothing gave out in the run that links, each by its mark. */
+    static final Map<String, Long> given = new ConcurrentHashMap<>();
     /** What the loader defined while a link asked for another class. An edit happens once, so the first result counts. */
     static final Map<String, byte[]> defined = new ConcurrentHashMap<>();
     private static volatile Set<String> opening = Collections.emptySet(), passed = Collections.emptySet();

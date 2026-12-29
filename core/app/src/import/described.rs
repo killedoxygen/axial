@@ -6,7 +6,10 @@ use super::{
     settings::window, version_file::VersionFile, world,
 };
 use axial_fs::EntryKind;
-use std::io::{ErrorKind, Read};
+use std::{
+    fs::File,
+    io::{ErrorKind, Read},
+};
 
 type Reader = fn(&Outside, &Notes) -> Option<Found>;
 /// A reader answers nothing when another launcher wrote the file.
@@ -246,7 +249,7 @@ fn start_of_log(folder: &Outside) -> Option<String> {
         log => log.ok()?,
     };
     let mut start = Vec::new();
-    let mut reader = log.reader(u64::MAX).ok()?.take(1 << 20);
+    let mut reader = File::open(log).ok()?.take(1 << 20);
     reader.read_to_end(&mut start).ok()?;
     Some(String::from_utf8_lossy(&start).into_owned())
 }

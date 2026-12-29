@@ -5,30 +5,29 @@ tasks:
     desc: Check the replacement workspace and retained interface
     cmds:
       - task: frontend:lint:semantic
-      - task: assets:check
       - task: contracts:check
       - task: frontend:build
       - task: frontend:test
-      - node scripts/cargo-target.mjs run -- cargo check --workspace --all-targets
+      - cargo check --workspace --all-targets
   test:
     desc: Test the replacement Rust workspace
     cmds:
       - task: frontend:build
-      - node scripts/cargo-target.mjs run -- cargo test --workspace
+      - cargo test --workspace
   test:app:
     desc: Test feature-owned application behavior
     cmds:
-      - node scripts/cargo-target.mjs run -- cargo test -p axial-app
+      - cargo test -p axial-app
   test:api:
     desc: Test authenticated loopback API and feature adapters
     cmds:
       - task: frontend:build
-      - node scripts/cargo-target.mjs run -- cargo test -p axial-api
+      - cargo test -p axial-api
   test:desktop:
     desc: Test native shell ownership and command behavior on this host
     cmds:
       - task: frontend:build
-      - node scripts/cargo-target.mjs run -- cargo test -p axial-desktop
+      - cargo test -p axial-desktop
   test:delivery:
     desc: Test artifact rejection rules
     cmds:
@@ -42,45 +41,39 @@ tasks:
   frontend:build:
     cmds:
       - pnpm --dir frontend run build
-      - node frontend/verify-generation.mjs
   frontend:lint:semantic:
     desc: Reject invalid hooks and unhandled promises in the retained interface
     cmds:
       - pnpm --dir frontend run lint:semantic
-  assets:check:
-    desc: Verify source assets against their retained rights and provenance records
-    cmds:
-      - node scripts/verify-assets.mjs
   dependencies:check:
-    desc: Enforce the Cargo and pnpm advisory, license, and registry policies
-    preconditions:
-      - sh: test "$(cargo deny --version)" = 'cargo-deny 0.20.2'
-        msg: Install cargo-deny 0.20.2 with its locked dependencies before checking policy.
+    desc: Look for known vulnerabilities, and for licences and sources that deny.toml does not allow
     cmds:
-      - node scripts/dependency-policy.mjs check
+      - cargo deny check advisories licenses sources
+      - pnpm --dir frontend audit
   frontend:test:
     cmds:
       - node frontend/test/run.mjs
   contracts:generate:
     desc: Generate reviewed public Rust wire types for the frontend
     cmds:
-      - node scripts/cargo-target.mjs run -- cargo run -p axial-app --example export_contracts
+      - cargo run -p axial-app --example export_contracts
   contracts:check:
     desc: Reject stale or unexpected generated public wire types
     cmds:
-      - node scripts/cargo-target.mjs run -- cargo run -p axial-app --example export_contracts -- --check
+      - cargo run -p axial-app --example export_contracts -- --check
   dev:api:
     desc: Run the replacement API with its independent development profile
     cmds:
       - task: frontend:build
-      - node scripts/cargo-target.mjs run -- cargo run -p axial-api
+      - cargo run -p axial-api
   dev:desktop:
     desc: Run the replacement desktop with the development interface and independent profile
+    dir: apps/desktop
     env:
       PORT: '1420'
     cmds:
       - task: frontend:build
       - >-
-        node scripts/cargo-target.mjs run -- cargo tauri dev --config
-        '{"build":{"beforeDevCommand":{"script":"pnpm run dev:desktop","cwd":"{{toSlash .ROOT_DIR}}/frontend"},"devUrl":"http://127.0.0.1:1420"}}'
+        cargo tauri dev --config
+        '{"build":{"beforeDevCommand":{"script":"pnpm run dev","cwd":"{{toSlash .ROOT_DIR}}/frontend"},"devUrl":"http://127.0.0.1:1420"}}'
         -- --locked

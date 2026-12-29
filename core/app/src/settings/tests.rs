@@ -22,47 +22,13 @@ fn retained_defaults_and_public_shape_are_exact() {
     assert_eq!(
         serde_json::to_value(settings.current().unwrap()).unwrap(),
         json!({
-        "revision":0,"account_selection_revision":0,"username":"Player","launch_auth_mode":"offline","max_memory_mb":0,
+        "revision":0,"max_memory_mb":0,
             "min_memory_mb":512,"java_path_override":"","window_width":0,"window_height":0,
             "onboarding_done":false,"jvm_preset":"","performance_mode":"managed","telemetry_enabled":false,
             "discord_rpc_enabled":true,"discord_rpc_onboarding_seen":false,"music_enabled":null,
             "music_volume":null,"music_track":0
         })
     );
-}
-
-#[test]
-fn authenticated_profile_names_do_not_weaken_offline_name_validation() {
-    let (_, settings) = store();
-    for name in ["A", "A1"] {
-        let online = ConfigView {
-            username: name.into(),
-            launch_auth_mode: ConfigLaunchAuthMode::Online,
-            ..ConfigView::default()
-        };
-        assert!(online.validate().is_ok());
-        assert!(InstanceSettings::default().effective(&online).is_ok());
-        let offline = ConfigView {
-            launch_auth_mode: ConfigLaunchAuthMode::Offline,
-            ..online
-        };
-        assert!(matches!(
-            offline.validate(),
-            Err(SettingsError::Validation(_))
-        ));
-    }
-    for name in ["", " A", "A B", "A/B", "é", "01234567890123456"] {
-        let online = ConfigView {
-            username: name.into(),
-            launch_auth_mode: ConfigLaunchAuthMode::Online,
-            ..ConfigView::default()
-        };
-        assert!(matches!(
-            online.validate(),
-            Err(SettingsError::Validation(_))
-        ));
-    }
-    assert_eq!(settings.current().unwrap(), ConfigView::default());
 }
 
 #[test]

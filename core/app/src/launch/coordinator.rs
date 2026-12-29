@@ -26,8 +26,10 @@ use ts_rs::TS;
 
 use super::session::SessionSnapshot;
 use super::{
+    QuickPlay,
     delivery::Offer,
-    model::{LaunchAuthContext, LaunchOptions, LaunchPlanRequest},
+    linking,
+    model::{LaunchAuthContext, LaunchOptions, LaunchPlanRequest, NO_TOKEN},
     mods::ModSet,
     newer::NewerJava,
     prepare::{Again, Memory, PreparedSession},
@@ -36,8 +38,7 @@ use super::{
 use crate::{
     accounts::{
         directory::AccountDirectory,
-        model::{AccountKind, LaunchAuthMode},
-        selection::{CapturedAccount, CapturedSelection},
+        model::{Account, AccountKind},
         session::AuthService,
     },
     files::ScopedDirectory,
@@ -243,14 +244,7 @@ impl LaunchCoordinator {
         // The task owner keeps the exact extraction even if a later
         // preparation step panics before handing it to the session.
         let native_retention = Arc::new(Mutex::new(None));
-        let library_retention = Arc::new(super::libraries::Retention::new(
-            admitted.game_directory().clone(),
-        ));
-        let retained = (
-            admitted.clone(),
-            native_retention.clone(),
-            library_retention.clone(),
-        );
+        let retained = (admitted.clone(), native_retention.clone());
         let coordinator = self.clone();
         let task = self.tasks.try_spawn(retained, move |cancel| async move {
             let prepared = coordinator
@@ -259,14 +253,11 @@ impl LaunchCoordinator {
                     &request,
                     &cancel,
                     &native_retention,
-                    library_retention.clone(),
                     telemetry,
                     memory,
                 )
                 .await;
-            let result = then(coordinator, request, prepared).await;
-            super::libraries::settle(library_retention).await;
-            result
+            then(coordinator, request, prepared).await
         });
         task.map_err(|error| match error {
             crate::tasks::SpawnError::Closed => LaunchError::Closed,
@@ -284,33 +275,24 @@ impl LaunchCoordinator {
             && settings.jvm_preset == ConfigJvmPreset::Automatic
         {
             let major = u32::try_from(required.major_version).unwrap_or_default();
+            let is_small = super::resources::is_small(settings);
             self.runtimes
-                .with_probe_options(super::jvm::automatic_args(major))
+                .with_probe_options(super::jvm::automatic_args(major, is_small))
         } else {
             self.runtimes.clone()
         }
     }
 
-    /// Captures the account selection and effective settings.
+    /// Who plays, and the effective settings.
     fn capture(
         &self,
         instance: &crate::instances::model::Instance,
-        username: Option<&str>,
-    ) -> Result<(CapturedSelection, EffectiveLaunchSettings, String), LaunchError> {
-        let selection = CapturedSelection::capture(&self.accounts)
-            .map_err(|_| LaunchError::AccountUnavailable)?;
-        if let Some(account) = selection.account() {
-            if account.kind().launch_mode() != account.launch_auth_mode() {
-                return Err(LaunchError::OnlineAccountUnavailable);
-            }
-            if account.kind() == AccountKind::Offline
-                && username
-                    .filter(|value| !value.trim().is_empty())
-                    .is_some_and(|name| name.trim() != account.display_name())
-            {
-                return Err(LaunchError::AccountChanged);
-            }
-        }
+    ) -> Result<(Account, EffectiveLaunchSettings), LaunchError> {
+        let account = self
+            .accounts
+            .selected()
+            .map_err(|_| LaunchError::PreparationFailed)?
+            .ok_or(LaunchError::NoAccount)?;
         let global = self
             .settings
             .current()
@@ -321,24 +303,12 @@ impl LaunchCoordinator {
             .map_err(|_| LaunchError::PlanRejected)?;
         super::plan::split_extra_args(&settings.extra_jvm_args)
             .map_err(|_| LaunchError::PlanRejected)?;
-        let player_name = selection
-            .account()
-            .map_or_else(
-                || {
-                    username
-                        .map(str::trim)
-                        .filter(|value| !value.is_empty())
-                        .unwrap_or_else(|| global.offline_username())
-                },
-                CapturedAccount::display_name,
-            )
-            .to_owned();
-        Ok((selection, settings, player_name))
+        Ok((account, settings))
     }
 
     /// Prepares one accepted launch. Account work runs beside the installation
-    /// chain; within it the runtime and natives run beside the ordered
-    /// game-library and asset effects once the version names its runtime.
+    /// chain; within it the runtime and natives run beside the files for the
+    /// game folder once the version names its runtime.
     /// Every branch is joined before any result is used, so a failure never
     /// abandons accepted sibling work, and a published native directory is
     /// settled on every refusal.
@@ -349,7 +319,6 @@ impl LaunchCoordinator {
         request: &LaunchRequest,
         cancellation: &CancellationToken,
         native_retention: &Mutex<Option<Arc<crate::install::vanilla::PreparedNatives>>>,
-        library_retention: Arc<super::libraries::Retention>,
         telemetry: Arc<super::session::LaunchAttemptTelemetry>,
         memory: Option<Memory>,
     ) -> Result<PreparedSession, LaunchError> {
@@ -359,7 +328,6 @@ impl LaunchCoordinator {
                 request,
                 cancellation,
                 native_retention,
-                library_retention,
                 telemetry,
                 memory,
             )
@@ -381,7 +349,6 @@ impl LaunchCoordinator {
         request: &LaunchRequest,
         cancellation: &CancellationToken,
         native_retention: &Mutex<Option<Arc<crate::install::vanilla::PreparedNatives>>>,
-        library_retention: Arc<super::libraries::Retention>,
         telemetry: Arc<super::session::LaunchAttemptTelemetry>,
         memory: Option<Memory>,
     ) -> Result<PreparedSession, LaunchError> {
@@ -389,8 +356,8 @@ impl LaunchCoordinator {
         stages.record(telemetry.admission());
         let began = std::time::Instant::now();
         let host = super::resources::capture_host();
-        let (selection, mut effective, player_name) =
-            self.capture(&admitted.record().instance, request.username.as_deref())?;
+        let (account, mut effective) = self.capture(&admitted.record().instance)?;
+        let account_id = account.id.clone();
         if let Some(value) = request.max_memory_mb.filter(|value| *value > 0) {
             effective.heap = crate::settings::HeapChoice::Explicit(value);
         }
@@ -438,13 +405,8 @@ impl LaunchCoordinator {
             .game_directory()
             .read_projection()
             .map_err(|_| LaunchError::InstanceChanged)?;
-        let version_guard = axial_minecraft::VersionBundleReadGuard::acquire(&library_operation)
-            .map_err(|error| match error.kind() {
-                std::io::ErrorKind::WouldBlock => LaunchError::InstanceBusy,
-                _ => LaunchError::LibraryUnavailable,
-            })?;
         stages.since("capture", "Settings and heap", began);
-        let account = stages.time("account", "Account", self.signed_in(selection, player_name));
+        let account = stages.time("account", "Account", self.signed_in(account, request));
         let preparing = Preparing {
             admitted: &admitted,
             settings: &effective,
@@ -455,13 +417,11 @@ impl LaunchCoordinator {
             stages: &stages,
             cancellation,
             natives: native_retention,
-            libraries: library_retention,
         };
         let (account, installation) = tokio::join!(account, Box::pin(self.installation(preparing)));
         let Installation {
             installed,
             java,
-            game_libraries,
             game_assets,
         } = installation?;
         let Java {
@@ -472,7 +432,7 @@ impl LaunchCoordinator {
             newer,
             offer,
         } = java;
-        let (selection, auth, secrets, credential_expires_at) = account?;
+        let (auth, secrets, credential_expires_at) = account?;
         options.launcher_args = launcher_args;
         options.defer_metadata_gc = instance.loader_key == "vanilla"
             && super::resources::has_startup_headroom(&host, work.activity().reserved_mib);
@@ -497,7 +457,7 @@ impl LaunchCoordinator {
         if cancellation.is_cancelled() {
             return Err(LaunchError::Cancelled);
         }
-        let mut command = stages
+        let command = stages
             .time("plan", "Launch command", async {
                 let mut command = super::plan::build_admitted(
                     LaunchPlanRequest {
@@ -511,7 +471,6 @@ impl LaunchCoordinator {
                         managed_launch: runtime.managed,
                         newer,
                         installed,
-                        version_guard,
                         prepared_natives,
                         game_assets,
                         settings: options,
@@ -529,23 +488,24 @@ impl LaunchCoordinator {
                     );
                 }
                 if linkable {
-                    command.linked = super::linking::lookup(
+                    let found = linking::lookup(
                         &self.storage,
                         &instance.id,
                         &command,
                         mods.as_ref(),
                         admitted.game_directory(),
-                    )
-                    .await;
+                    );
+                    match found.await {
+                        Ok(linked) => command.linked = linked,
+                        Err(_) => fallback = "failed",
+                    }
                 }
                 if let Some(linked) = &command.linked {
                     let reserved = work.activity().reserved_mib;
                     let crowded = super::resources::crowds_out(&host, reserved, linked.size());
-                    if crowded && linked.is_far().await {
+                    if crowded && command.disk.is_far().await {
                         command.linked = None;
                         fallback = "little_memory";
-                    } else {
-                        linked.read_ahead();
                     }
                 }
                 Ok::<_, LaunchError>(command)
@@ -555,7 +515,6 @@ impl LaunchCoordinator {
         if super::resources::is_tight(&host, work.activity().reserved_mib) {
             self.installs.release_idle_preparations();
         }
-        command.game_libraries = game_libraries;
         if cancellation.is_cancelled() {
             return Err(LaunchError::Cancelled);
         }
@@ -573,7 +532,7 @@ impl LaunchCoordinator {
             instance.version_id,
             command,
             self.accounts.clone(),
-            selection,
+            account_id,
             self.settings.clone(),
             effective.global_config_revision,
             secrets,
@@ -590,83 +549,30 @@ impl LaunchCoordinator {
 
     async fn signed_in(
         &self,
-        selection: CapturedSelection,
-        player_name: String,
-    ) -> Result<
-        (
-            CapturedSelection,
-            LaunchAuthContext,
-            Vec<String>,
-            Option<u64>,
-        ),
-        LaunchError,
-    > {
-        let Some(account) = selection.account() else {
-            selection
-                .validate(&self.accounts)
-                .map_err(|_| LaunchError::AccountChanged)?;
-            let auth = LaunchAuthContext::offline(player_name);
-            return Ok((selection, auth, Vec::new(), None));
-        };
-        let (account, auth, secrets, expires) = self.prepare_auth(account.clone()).await?;
-        Ok((
-            CapturedSelection::from_account(account),
-            auth,
-            secrets,
-            expires,
-        ))
-    }
-
-    async fn prepare_auth(
-        &self,
-        mut capture: CapturedAccount,
-    ) -> Result<(CapturedAccount, LaunchAuthContext, Vec<String>, Option<u64>), LaunchError> {
-        self.accounts
-            .validate_capture(&capture)
-            .map_err(|_| LaunchError::AccountChanged)?;
-        if capture.launch_auth_mode() == LaunchAuthMode::Offline {
-            let auth = LaunchAuthContext::offline(capture.display_name());
-            if auth.uuid != capture.minecraft_uuid() {
-                return Err(LaunchError::AccountUnavailable);
-            }
-            return Ok((capture, auth, Vec::new(), None));
+        account: Account,
+        request: &LaunchRequest,
+    ) -> Result<(LaunchAuthContext, Vec<String>, Option<u64>), LaunchError> {
+        if account.id.kind() == AccountKind::Offline {
+            return Ok((LaunchAuthContext::offline(account.name), Vec::new(), None));
         }
-        if !capture.owns_minecraft_java() {
-            return Err(LaunchError::OnlineAccountUnavailable);
-        }
-        let credentials = match self.auth.launch_credentials(&capture).await {
-            Ok(credentials) => credentials,
-            Err(_) => {
-                capture = self
-                    .auth
-                    .refresh(capture)
-                    .await
-                    .map_err(|_| LaunchError::OnlineAccountUnavailable)?;
-                self.auth
-                    .launch_credentials(&capture)
-                    .await
-                    .map_err(|_| LaunchError::OnlineAccountUnavailable)?
-            }
+        let Ok((account, sign_in)) = self.auth.ready_sign_in(&account.id).await else {
+            // The player's own worlds need no sign-in. The attempt may have shown that
+            // the game isn't theirs any more.
+            let to_server = matches!(request.quick_play, Some(QuickPlay::Server { .. }));
+            let account = self.accounts.get(&account.id).ok();
+            let account = account
+                .filter(|account| account.owns_minecraft_java && !to_server)
+                .ok_or(LaunchError::OnlineAccountUnavailable)?;
+            let auth = LaunchAuthContext::player(account, NO_TOKEN.into());
+            return Ok((auth, Vec::new(), None));
         };
         // The game shows a new skin that settles soon. It never waits for more:
         // the change goes on beside it, and Skins shows how it went.
-        let settled = self.skins.flush_account(capture.account_id());
+        let settled = self.skins.flush_account(&account.id);
         let _ = tokio::time::timeout(SKIN_WAIT, settled).await;
-        let token = credentials.minecraft_access_token().to_owned();
-        let auth = LaunchAuthContext {
-            player_name: capture.display_name().into(),
-            uuid: capture.minecraft_uuid().into(),
-            access_token: token.clone(),
-            client_id: String::new(),
-            xuid: String::new(),
-            user_type: "msa".into(),
-        };
-        Ok((
-            capture,
-            auth,
-            vec![token],
-            Some(credentials.minecraft_expires_at()),
-        ))
+        let token = sign_in.game_token().to_owned();
+        let auth = LaunchAuthContext::player(account, token.clone());
+        Ok((auth, vec![token], Some(sign_in.game_expires_at())))
     }
 }
 

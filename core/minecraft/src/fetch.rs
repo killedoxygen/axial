@@ -30,8 +30,8 @@ const BLOCK: usize = 256 << 10;
 pub fn builder() -> reqwest::ClientBuilder {
     Client::builder()
         .user_agent(USER_AGENT)
-        .connect_timeout(Duration::from_secs(20))
-        .read_timeout(Duration::from_secs(60))
+        .connect_timeout(Duration::from_secs(10))
+        .read_timeout(Duration::from_secs(30))
         .pool_max_idle_per_host(DOWNLOADS as usize)
         .pool_idle_timeout(Duration::from_secs(120))
         .tcp_keepalive(Duration::from_secs(60))
@@ -47,7 +47,7 @@ pub fn builder() -> reqwest::ClientBuilder {
 }
 
 fn client_for(url: &str) -> Result<(&'static Client, Url), FetchError> {
-    let url = Url::parse(url).map_err(|_| FetchError::Refused)?;
+    let mut url = Url::parse(url).map_err(|_| FetchError::Refused)?;
     if !url.username().is_empty() || url.password().is_some() || url.host_str().is_none() {
         return Err(FetchError::Refused);
     }
@@ -56,6 +56,10 @@ fn client_for(url: &str) -> Result<(&'static Client, Url), FetchError> {
         static LOOPBACK: OnceLock<Client> = OnceLock::new();
         let client = LOOPBACK.get_or_init(|| builder().no_proxy().build().expect("client"));
         return Ok((client, url));
+    }
+    // Old versions name addresses from before their servers spoke HTTPS.
+    if url.scheme() == "http" {
+        let _ = url.set_scheme("https");
     }
     if url.scheme() != "https" {
         return Err(FetchError::Refused);
@@ -67,7 +71,7 @@ fn client_for(url: &str) -> Result<(&'static Client, Url), FetchError> {
 
 /// Test servers speak plain HTTP on this machine.
 #[cfg(any(test, feature = "test-support"))]
-fn is_loopback(url: &Url) -> bool {
+pub fn is_loopback(url: &Url) -> bool {
     url.scheme() == "http"
         && url
             .host_str()
@@ -361,9 +365,11 @@ async fn transfer(want: &Want, part: &Path, count: &impl Fn(u64)) -> Result<(), 
     if checked.is_err() {
         file.set_len(0).await?;
         count(0);
-    } else if cfg!(windows) {
-        // Elsewhere one `axial_fs::flush` does it for all files.
-        file.sync_all().await?;
+    } else {
+        let file = file.into_std().await;
+        tokio::task::spawn_blocking(move || axial_fs::hand_over(&file))
+            .await
+            .map_err(io::Error::from)??;
     }
     checked
 }
@@ -402,7 +408,7 @@ async fn slot() -> SemaphorePermit<'static> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::http::test_server::{response, serve};
+    use crate::test_server::{response, serve};
 
     fn want(url: String, bytes: &[u8]) -> Want {
         Want::new(url, 1 << 20)
@@ -436,14 +442,12 @@ mod tests {
 
     #[tokio::test]
     async fn only_https_is_asked_and_followed() {
-        for refused in [
-            "http://example.com/",
-            "ftp://127.0.0.1/",
-            "https://a:b@example.com/",
-        ] {
+        for refused in ["ftp://127.0.0.1/", "https://a:b@example.com/"] {
             let refused = get(&Want::new(refused, 1)).await;
             assert!(matches!(refused, Err(FetchError::Refused)));
         }
+        let (_, old) = client_for("http://files.minecraftforge.net/maven/").unwrap();
+        assert_eq!(old.as_str(), "https://files.minecraftforge.net/maven/");
         let target = serve(vec![response("200 OK", &[], b"plain")]).await;
         let location = target.url("/");
         let server = serve(vec![response("302 Found", &[("Location", &location)], b"")]).await;

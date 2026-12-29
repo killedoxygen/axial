@@ -15,28 +15,8 @@ impl LeafName {
     }
 }
 
-pub fn leaf_names_equivalent(first: &OsStr, second: &OsStr) -> bool {
+pub(crate) fn leaf_names_equivalent(first: &OsStr, second: &OsStr) -> bool {
     platform::leaf_names_equal(first, second)
-}
-
-#[derive(Clone, Eq, Hash, PartialEq)]
-pub(crate) struct LeafNameEquivalenceKey(pub(crate) Vec<u8>);
-
-impl Borrow<[u8]> for LeafNameEquivalenceKey {
-    fn borrow(&self) -> &[u8] {
-        &self.0
-    }
-}
-
-impl_redacted_debug!(LeafNameEquivalenceKey);
-
-/// Returns the small set of lookup keys needed to find every name that the
-/// platform or the portable spelling rules can consider equivalent.
-pub(crate) fn leaf_name_equivalence_keys(name: &OsStr) -> Vec<LeafNameEquivalenceKey> {
-    platform::leaf_name_equivalence_keys(name)
-        .into_iter()
-        .map(LeafNameEquivalenceKey)
-        .collect()
 }
 
 impl fmt::Debug for LeafName {
@@ -84,53 +64,4 @@ pub(crate) fn validate_leaf_name(value: &OsStr) -> Result<(), InvalidLeafName> {
     }
 
     Ok(())
-}
-
-#[cfg(unix)]
-pub fn resolve_owned_symlink_target_beneath(
-    parent: &[LeafName],
-    target: &OsStr,
-) -> io::Result<Vec<LeafName>> {
-    let path = Path::new(target);
-    if target.is_empty() || path.is_absolute() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "owned symlink target must be a nonempty relative path",
-        ));
-    }
-    let mut resolved = parent.to_vec();
-    for component in path.components() {
-        match component {
-            Component::Normal(name) => {
-                resolved.push(LeafName::new(name.to_os_string()).map_err(|_| {
-                    io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "owned symlink target contains an invalid name",
-                    )
-                })?);
-            }
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if resolved.pop().is_none() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "owned symlink target escapes its retained root",
-                    ));
-                }
-            }
-            Component::RootDir | Component::Prefix(_) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "owned symlink target is not relative",
-                ));
-            }
-        }
-    }
-    if resolved.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "owned symlink target must name an entry beneath its root",
-        ));
-    }
-    Ok(resolved)
 }

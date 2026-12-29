@@ -226,7 +226,8 @@ export const commandPaletteOpen = signal(false);
 export const showOnboardingOverlay = signal(false);
 
 export const createOpen = signal(false);
-export const accountSwitcherOpen = signal(false);
+/** Open while set, with the reason when it was not opened by the player. */
+export const accountSwitcher = signal<{ reason?: string } | null>(null);
 
 export interface CreateDraftItem {
   canonical_id: string;
@@ -299,10 +300,10 @@ export function closeCreate(): void {
   createQuick.value = null;
 }
 
-export function openAccountSwitcher(): void {
-  accountSwitcherOpen.value = true;
+export function openAccountSwitcher(reason?: string): void {
+  accountSwitcher.value = { reason };
 }
 
 export function closeAccountSwitcher(): void {
-  accountSwitcherOpen.value = false;
+  accountSwitcher.value = null;
 }

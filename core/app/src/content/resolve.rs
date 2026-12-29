@@ -305,30 +305,21 @@ impl ContentPlanState {
         manifest: &ContentManifest,
         live: &LiveManagedContent,
     ) -> Result<Self, PlanValidationError> {
-        use crate::instances::model::InstanceLifecycle;
         use sha2::{Digest, Sha256};
         let instance = &record.instance;
-        if record.lifecycle != InstanceLifecycle::Live || instance.revision != record.revision {
-            return Err(PlanValidationError::InvalidTarget);
-        }
         let target = validated_target(&instance.loader_key, &instance.minecraft_version)?;
         let live_entries: Vec<bool> = manifest
             .entries()
             .iter()
             .map(|entry| live.contains(entry))
             .collect();
-        let encoded = serde_json::to_vec(&(
-            manifest,
-            live_entries,
-            &record.library_id,
-            &record.directory_name,
-        ))
-        .map_err(|_| {
-            ContentError::Invalid("content preconditions could not be represented".into())
-        })?;
+        let encoded =
+            serde_json::to_vec(&(manifest, live_entries, &instance.id)).map_err(|_| {
+                ContentError::Invalid("content preconditions could not be represented".into())
+            })?;
         Ok(Self {
             instance_id: instance.id.clone(),
-            instance_revision: record.revision,
+            instance_revision: instance.revision,
             target,
             fingerprint: Sha256::digest(encoded).into(),
         })

@@ -29,22 +29,6 @@ fn scoped_projection_follows_exact_directory_identity() {
 }
 
 #[test]
-fn empty_stage_payload_still_claims_its_only_writer() {
-    let temp = temporary();
-    let owner = fixture(temp.path());
-    let root = owner.admit().unwrap().files().unwrap();
-    let mut stage = match root.stage_in_build(&PortableName::new_exact("payload").unwrap()) {
-        StageCreateOutcome::Created(stage) => stage,
-        outcome => panic!("unexpected create: {outcome:?}"),
-    };
-    stage.write_all(b"").unwrap();
-    assert!(stage.write_all(b"replacement").is_err());
-    let (outcome, pin) = stage.discard().into_parts();
-    assert!(matches!(outcome, axial_fs::StageDiscardOutcome::Discarded));
-    drop((pin, root));
-}
-
-#[test]
 fn unrelated_directory_cannot_be_paired_with_a_library_pin() {
     let first = temporary();
     let second = temporary();

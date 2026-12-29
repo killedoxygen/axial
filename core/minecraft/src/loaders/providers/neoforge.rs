@@ -1,7 +1,8 @@
 pub use super::common::neoforge_to_minecraft_version;
 use super::common::{
-    NEOFORGE_MAVEN_META, fetch_text, infer_loader_build_metadata, is_prerelease_loader_version,
-    maven_build_record, maven_game_versions, neoforge_install_source, parse_maven_versions,
+    NEOFORGE_MAVEN_META, build_record, fetch_text, infer_loader_build_metadata,
+    is_prerelease_loader_version, maven_game_versions, neoforge_install_source,
+    parse_maven_versions,
 };
 use crate::loaders::types::{LoaderComponentId, LoaderGameVersion, LoaderVersionIndex};
 
@@ -42,7 +43,7 @@ pub fn parse_builds_from_maven_metadata(
         let prerelease = is_prerelease_loader_version(&entry);
         let install = neoforge_install_source(&entry)?;
         let build_meta = infer_loader_build_metadata(&entry, &[], false, false, Some(!prerelease));
-        builds.push(maven_build_record(
+        builds.push(build_record(
             component_id,
             minecraft_version,
             entry,

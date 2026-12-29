@@ -1,68 +1,76 @@
-mod asset_source;
+//! Installs a version of Minecraft: its files, its Java, and last the file that names them.
+
 mod assets;
-pub mod checkpoints;
-mod client;
-mod facts;
-mod install;
-mod integrity;
 mod libraries;
-pub(crate) mod library_source;
-mod model;
-mod path_safety;
-mod plan;
-mod runtime;
-pub(crate) mod space;
-pub use space::{WriteBudget, has_install_space, is_storage_full};
 #[cfg(feature = "test-support")]
 mod test_support;
-mod transfer;
-mod transient_transfer;
+mod vanilla;
 
-pub(crate) use crate::asset_index::parse_asset_index;
-pub use assets::materialize_virtual_assets;
-pub use install::Downloader;
-#[cfg(any(test, feature = "test-support"))]
-pub use install::publish_managed_install_fixture_for_test;
-pub(crate) use install::{
-    AuthenticatedVanillaInstallSources, PreparedManagedInstall, prepare_local_managed_install,
-    publish_prepared_managed_install,
-};
-pub(crate) use libraries::download_installer_libraries_with_declarations_and_facts;
-pub(crate) use libraries::{DownloadJob, ExactLibraryCacheAdmission, decode_sha1};
-pub(crate) use libraries::{
-    LibraryArtifactPlan, download_profile_retained_libraries_with_declarations_and_facts,
-    library_artifact_plans_for,
-};
-pub use libraries::{
-    LibraryVerificationIntegrity, LibraryVerificationPlan, library_verification_plans_for,
-};
-pub(crate) use model::ExactLibraryDownloadProof;
-pub use model::{
-    DownloadError, DownloadFileFailureClass, DownloadProgress, ExecutionDownloadFact,
-    ExecutionDownloadFactKind, ExpectedIntegrity, LibraryPlanError, SelectedDownloadArtifactKind,
-};
+pub(crate) use libraries::library_files;
 #[cfg(feature = "test-support")]
 pub use test_support::InstallTestEndpoints;
-pub(crate) use transfer::{AuthenticatedSelectedArtifactSource, acquire_processor_mappings};
-#[cfg(test)]
-pub(crate) use transfer::{TestProcessorMappingsTransport, acquire_test_processor_mappings};
-pub use transient_transfer::{
-    CreateOnlyTransferTarget, ExpectedTransferDigests, ManagedTransferAuthority,
-    ManagedTransferTerminalAuthority, RetryPolicy, RetryPolicyError, SourceOnlyTransferTarget,
-    TransferByteContract, TransferCancellation, TransferCancellationSender,
-    TransferCleanupObligation, TransferCleanupResolution, TransferClient, TransferClientBuildError,
-    TransferClientConfig, TransferClientConfigError, TransferContract, TransferContractError,
-    TransferDigestAlgorithm, TransferDigestParseError, TransferFailureEvent, TransferFailureKind,
-    TransferFailureReport, TransferOrigin, TransferOriginError, TransferOutcome,
-    TransferPublicationObligation, TransferPublicationOutcome, TransferReport,
-    TransferTargetCancelObligation, TransferTargetCancelOutcome, TransferTask, TransferTimeoutKind,
-    TransferUnsettledObligation, VerifiedCreateOnly, VerifiedSource, VerifiedTransferDigests,
-    VerifiedTransferDiscardObligation, VerifiedTransferDiscardOutcome, start_create_only_transfer,
-    start_source_transfer, transfer_cancellation_channel,
-};
-pub(crate) use transient_transfer::{
-    LocalTransferReader, copy_create_only_transfer, fail_create_only_transfer,
-};
+pub use vanilla::{Downloader, InstalledFiles};
+pub(crate) use vanilla::{check_version_id, client_jar, description};
 
-#[cfg(test)]
-mod tests;
+use crate::fetch::FetchError;
+use serde::{Deserialize, Serialize};
+use std::io;
+use std::sync::Arc;
+
+#[derive(Debug, thiserror::Error)]
+pub enum DownloadError {
+    #[error(transparent)]
+    Fetch(FetchError),
+    #[error("a file could not be written: {0}")]
+    File(#[from] io::Error),
+    #[error("the version is not described well: {0}")]
+    Metadata(String),
+    #[error("Java {component} does not exist for {platform}")]
+    JavaUnavailable { component: String, platform: String },
+}
+
+impl DownloadError {
+    pub(crate) fn metadata(what: impl Into<String>) -> Self {
+        Self::Metadata(what.into())
+    }
+}
+
+impl From<FetchError> for DownloadError {
+    fn from(error: FetchError) -> Self {
+        match error {
+            FetchError::File(error) => Self::File(error),
+            error => Self::Fetch(error),
+        }
+    }
+}
+
+impl From<serde_json::Error> for DownloadError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::metadata(error.to_string())
+    }
+}
+
+/// How far one step of an installation is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownloadProgress {
+    pub phase: String,
+    pub current: i32,
+    pub total: i32,
+}
+
+#[derive(Clone)]
+pub struct Progress(Arc<dyn Fn(DownloadProgress) + Send + Sync>);
+
+impl Progress {
+    pub fn new(tell: impl Fn(DownloadProgress) + Send + Sync + 'static) -> Self {
+        Self(Arc::new(tell))
+    }
+
+    pub fn step(&self, phase: &str, current: usize, total: usize) {
+        (self.0)(DownloadProgress {
+            phase: phase.to_owned(),
+            current: current as i32,
+            total: total as i32,
+        });
+    }
+}

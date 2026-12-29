@@ -29,8 +29,8 @@ base64.workspace = true
 dirs.workspace = true
 flate2.workspace = true
 futures-util.workspace = true
-md5.workspace = true
 regex.workspace = true
+ring.workspace = true
 png.workspace = true
 p256.workspace = true
 rand.workspace = true
@@ -45,9 +45,6 @@ ts-rs.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 dbus-secret-service = { version = "4.1.0", features = ["crypto-rust"] }
 
-[target.'cfg(not(target_os = "linux"))'.dependencies]
-keyring.workspace = true
-
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "=0.10.1"
 security-framework = "=3.7.0"
@@ -58,7 +55,8 @@ libc.workspace = true
 rustix = { version = "1.1.4", features = ["fs", "process"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem", "Win32_System_Threading"] }
+keyring.workspace = true
+windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem", "Win32_System_Registry", "Win32_System_Threading"] }
 
 [build-dependencies]
 sha2.workspace = true

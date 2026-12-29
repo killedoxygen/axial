@@ -19,17 +19,6 @@ pub(in crate::launch) fn install_read_error(error: InstallError) -> LaunchError 
     }
 }
 
-pub(super) fn game_libraries_error(
-    error: crate::install::artifacts::GameLibrariesError,
-) -> LaunchError {
-    use crate::install::artifacts::GameLibrariesError;
-
-    match error {
-        GameLibrariesError::Install(error) => install_read_error(error),
-        GameLibrariesError::Physical(error) => physical_work_error(error),
-    }
-}
-
 pub(in crate::launch) fn physical_work_error(
     error: axial_resource::PhysicalWorkError,
 ) -> LaunchError {
@@ -78,8 +67,6 @@ pub enum LaunchError {
     IntentConflict,
     #[error("The launch request capacity is full. Wait for accepted work to finish.")]
     AtCapacity,
-    #[error("Enter a username between 3 and 16 letters, numbers or underscores.")]
-    InvalidUsername,
     #[error("The requested memory bounds are invalid.")]
     InvalidMemory,
     #[error("The instance was not found.")]
@@ -90,8 +77,8 @@ pub enum LaunchError {
     InstanceChanged,
     #[error("The selected account changed while launch was being prepared. Try again.")]
     AccountChanged,
-    #[error("Select an account before launching.")]
-    AccountUnavailable,
+    #[error("Play needs an account: choose or add one, then press Play again.")]
+    NoAccount,
     #[error("Online launch requires a verified Minecraft Java account. Sign in again.")]
     OnlineAccountUnavailable,
     #[error(

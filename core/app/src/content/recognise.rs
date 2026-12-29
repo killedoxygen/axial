@@ -10,7 +10,10 @@ use super::{
     provider::MAX_PROVIDER_BATCH_ITEMS,
 };
 use crate::tasks::CancellationToken;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::{
+    collections::{BTreeSet, HashMap, HashSet},
+    path::Path,
+};
 
 /// What a provider published, by its hash.
 pub(crate) async fn identities(
@@ -68,13 +71,13 @@ impl LocalFile {
         kind: ContentKind,
         filename: String,
         enabled: bool,
-        file: &axial_fs::SourceFile,
+        file: &Path,
     ) -> Result<Self, MutationError> {
         Ok(Self {
             kind,
             filename,
             enabled,
-            proof: Proof::read(|limit| file.reader(limit))?,
+            proof: Proof::read(file)?,
         })
     }
 }

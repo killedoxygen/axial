@@ -93,9 +93,6 @@ const onboarding = new URLSearchParams(globalThis.location?.search).has('onboard
 
 let configFixture: ConfigView = {
   revision: 0,
-  account_selection_revision: 0,
-  username: 'MockPlayer',
-  launch_auth_mode: 'offline',
   max_memory_mb: 4096,
   min_memory_mb: 1024,
   java_path_override: '',
@@ -1080,20 +1077,14 @@ const flagRegistry: FlagDefinition[] = [
 
 const mockSetupPlans = new Map<string, ResolutionSelection[]>();
 
-function accountAction(label: string, enabled: boolean): AccountActionState {
-  return {
-    state_id: enabled ? 'ready' : 'offline',
-    label,
-    enabled,
-    disabled_reason: enabled ? undefined : 'Online Minecraft account required',
-  };
+function accountAction(enabled: boolean): AccountActionState {
+  return { enabled, disabled_reason: enabled ? undefined : 'Online Minecraft account required' };
 }
 
 function accountFixture(index: number, name: string, online: boolean): AccountView {
   const id = `mock-account-${index}`;
   return {
     active: index === 0,
-    view_model: { detail: online ? 'Microsoft account' : 'Offline account' },
     account_id: id,
     kind: online ? 'microsoft' : 'offline',
     display_name: name,
@@ -1109,21 +1100,10 @@ function accountFixture(index: number, name: string, online: boolean): AccountVi
         }
       : undefined,
     profile_cape_id: online ? 'mock-cape-migrator' : undefined,
-    account_revision: 1,
-    profile_revision: 1,
-    credential_revision: online ? 1 : 0,
-    created_revision: 1,
-    created_at: daysAgo(30),
-    updated_at: daysAgo(1),
-    msa_authenticated: online,
-    msa_refresh_available: online,
-    minecraft_profile_ready: online,
-    minecraft_ownership_verified: online,
     online_mode_ready: online,
-    online_action: accountAction('Play online', online),
-    refresh_action: accountAction('Refresh sign-in', online),
-    profile_sync_action: accountAction('Sync profile', online),
-    skin_action: accountAction('Change skin', online),
+    refresh_action: accountAction(online),
+    profile_sync_action: accountAction(online),
+    skin_action: accountAction(online),
   };
 }
 
@@ -1134,17 +1114,9 @@ let accountFixtures: AccountView[] = Array.from({ length: onboarding ? 0 : mockA
     ? accountFixture(0, 'MockPlayer', true)
     : accountFixture(index, index === 1 ? 'Sandbox' : `Player${index}`, index % 3 === 0),
 );
-let accountSelectionRevision = 0;
 
 function accountListResponse(): AccountListResponse {
-  return {
-    revision: 1,
-    selection_revision: accountSelectionRevision,
-    active_account_id: accountFixtures.find((account) => account.active)?.account_id ?? null,
-    launch_auth_mode: 'offline',
-    sign_in_available: !onboarding,
-    accounts: accountFixtures,
-  };
+  return { sign_in_available: !onboarding, accounts: accountFixtures };
 }
 
 const savedSkinFixtures: SavedSkinRecord[] = [
@@ -1164,28 +1136,15 @@ const savedSkinFixtures: SavedSkinRecord[] = [
 const handlers: Record<string, Handler> = {
   'GET /accounts': accountListResponse,
   'POST /accounts/offline': (body) => {
-    if (
-      !isRecord(body) ||
-      typeof body.username !== 'string' ||
-      body.expected_selection_revision !== accountSelectionRevision
-    )
-      throw new Error('Invalid offline account request');
+    if (!isRecord(body) || typeof body.username !== 'string') throw new Error('Invalid offline account request');
     const account = { ...accountFixture(accountFixtures.length, body.username, false), active: true };
     accountFixtures = [...accountFixtures.map((item) => ({ ...item, active: false })), account];
-    accountSelectionRevision++;
-    configFixture = { ...configFixture, username: body.username, account_selection_revision: accountSelectionRevision };
-    return {
-      status: 'account_created',
-      selection_revision: accountSelectionRevision,
-      account,
-      view_model: { summary: 'Offline account created.' },
-    };
+    return accountListResponse();
   },
   'POST /accounts/{id}/select': (_body, path = '') => {
     const id = decodeURIComponent(path.split('/')[2] ?? '');
     accountFixtures = accountFixtures.map((account) => ({ ...account, active: account.account_id === id }));
-    accountSelectionRevision += 1;
-    return { status: 'account_selected', account: accountFixtures.find((account) => account.active) };
+    return accountListResponse();
   },
   'GET /config': () => configFixture,
   'PUT /config': (body) => {
@@ -1492,7 +1451,7 @@ function changes(): Change[] {
     { part: 'installs', value: mockInstallQueue() },
     {
       part: 'library',
-      value: { instances: instanceFixtures.map(publicInstance), deletions: [], registry_revision: 0 },
+      value: { instances: instanceFixtures.map(publicInstance), registry_revision: 0 },
     },
     { part: 'sessions', value: [] },
     { part: 'activity', value: { preparing: null, faults: [] } },

@@ -72,6 +72,7 @@ function harness(answers: Record<string, (body: unknown) => unknown> = {}, saved
   const errors: string[] = [];
   const sounds: string[] = [];
   const music: string[] = [];
+  const reasons: (string | undefined)[] = [];
   const clock = timers();
   const document = Object.assign(new EventTarget(), { hidden: false });
   const launch = source<typeof import('../src/launch/controller')>(
@@ -81,6 +82,7 @@ function harness(answers: Record<string, (body: unknown) => unknown> = {}, saved
       'app/sound': { Sound: { ui: (sound: string) => sounds.push(sound) } },
       'music/music': { Music: { suppress: () => music.push('quiet'), unsuppress: () => music.push('back') } },
       'app/toast': { showError: (message: string) => errors.push(message), errMessage: (e: Error) => e.message },
+      'app/route': { openAccountSwitcher: (reason?: string) => reasons.push(reason) },
       'settings/state': settings,
       'instances/state': library,
       'settings/autosave': { flushEdits: async () => saved ?? true },
@@ -94,7 +96,7 @@ function harness(answers: Record<string, (body: unknown) => unknown> = {}, saved
     },
     { window: clock, document, crypto: { randomUUID: () => KEY }, Date },
   );
-  return { ...state, ...library, launch, calls, errors, sounds, music, clock, document };
+  return { ...state, ...library, launch, calls, errors, sounds, music, reasons, clock, document };
 }
 
 test('Play saves the settings first, and a failed save prevents the launch', async () => {
@@ -146,6 +148,30 @@ test('a refused launch gives Play back and is not asked about', async () => {
   assert.deepEqual(h.calls, ['/launch']);
   assert.deepEqual(h.errors, ['Too many launches.']);
   assert.equal(h.launchState.value.status, 'idle');
+});
+
+test('Play without an account asks who is playing, even when the refusal got lost', async () => {
+  const refused = { error: 'Choose an account.', code: 'no_account' };
+  const answers: Record<string, () => unknown>[] = [
+    {
+      '/launch': () => {
+        throw Object.assign(refusal(409, refused.error), { payload: refused });
+      },
+    },
+    {
+      '/launch': () => {
+        throw new TypeError('connection lost');
+      },
+      [`/launch/intents/${KEY}`]: () => ({ state: 'rejected', ...refused }),
+    },
+  ];
+  for (const answer of answers) {
+    const h = harness(answer);
+    await h.launch.launchGame();
+    assert.deepEqual(h.reasons, [refused.error]);
+    assert.ok(!h.errors.includes(refused.error));
+    assert.equal(h.launchState.value.status, 'idle');
+  }
 });
 
 test('a lost answer is asked for instead of launching again', async () => {
