@@ -3,8 +3,8 @@ package axial.load;
 import java.util.concurrent.*;
 
 /**
- * Work beside the first thread. LWJGL brings Windows down when any thread at all ends just as its native part has loaded,
- * and that part takes long to load on the first start. So a thread without work stays until long after the game has loaded.
+ * Work beside the first thread. LWJGL 3 before 3.4 brings the game down on Windows when any thread at all ends while its
+ * native part loads. So a thread without work stays until long after the game has loaded.
  */
 public final class Threads {
     private static final Executor threads = new ThreadPoolExecutor(0, Integer.MAX_VALUE, 10, TimeUnit.MINUTES, new SynchronousQueue<>(), work -> {

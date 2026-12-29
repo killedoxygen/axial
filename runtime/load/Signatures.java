@@ -19,10 +19,10 @@ public final class Signatures {
     private static final String QUESTION = "signatures ", VERIFIER = "cpw.mods.jarhandling.impl.SecureJarVerifier";
     /** The last class that the table gave to each thread. */
     static final ThreadLocal<byte[]> served = new ThreadLocal<>();
-    /** Classes that kept their signers until the end of a linking run. */
-    static final Set<String> kept = ConcurrentHashMap.newKeySet();
+    /** Classes that have signers at the end of a linking run, and whether the loader said so itself. */
+    static final Map<String, Boolean> kept = new ConcurrentHashMap<>();
     private static final Map<Path, Seen> seen = new ConcurrentHashMap<>();
-    /** What keeps the signatures of an archive for the loader, as long as nobody needed them. */
+    /** What keeps the signatures of an archive for the loader, which has them itself once somebody needed them. */
     private static final Map<Object, Known> waiting = Collections.synchronizedMap(new IdentityHashMap<>());
 
     private Signatures() {}
@@ -51,7 +51,7 @@ public final class Signatures {
     /** Whether the table knows who signed this class. */
     public static boolean knows(Object owner, String file, byte[] bytes) {
         var known = waiting.get(owner);
-        if (known == null || bytes != served.get()) return false;
+        if (known == null || known.read || bytes != served.get()) return false;
         known.asked.add(file);
         return true;
     }
@@ -65,7 +65,7 @@ public final class Signatures {
     public static void need(Object owner) {
         var known = waiting.get(owner);
         if (known != null) synchronized (known) {
-            if (known.reading || waiting.get(owner) != known) return;
+            if (known.reading || known.read) return;
             known.reading = true;
             try (var stream = new JarInputStream(new BufferedInputStream(Files.newInputStream(known.archive), 1 << 16))) {
                 Object verifier = verify(stream);
@@ -75,7 +75,9 @@ public final class Signatures {
                 var signers = files(ask("getVerifiedSigners", verifier)).get(JarFile.MANIFEST_NAME);
                 if (signers != null) verified.put(JarFile.MANIFEST_NAME, signers);
                 state(owner, JarFile.MANIFEST_NAME, "VERIFIED", signers);
-                for (String file : known.asked) {
+                var files = new HashSet<>(known.asked);
+                if (known.scanned) files.addAll(known.kept);
+                for (String file : files) {
                     if (!known.kept.contains(file)) {
                         state(owner, file, pending.containsKey(file) ? "INVALID" : "VERIFIED", null);
                         continue;
@@ -83,7 +85,7 @@ public final class Signatures {
                     verified.put(file, pending.remove(file));
                     state(owner, file, "VERIFIED", verified.get(file));
                 }
-                waiting.remove(owner);
+                known.read = true;
             } catch (IOException failure) {
                 throw new UncheckedIOException(failure);
             } catch (ReflectiveOperationException changed) {
@@ -133,7 +135,7 @@ public final class Signatures {
     static void record() throws IOException {
         for (var archive : seen.entrySet()) {
             var found = archive.getValue();
-            var files = found.files.keySet().stream().filter(kept::contains).sorted().toList();
+            var files = found.files.keySet().stream().filter(kept::containsKey).sorted().toList();
             var signers = new HashSet<List<CodeSigner>>();
             for (String file : files) signers.add(List.of(found.files.get(file)));
             if (signers.size() > 1) continue;
@@ -153,6 +155,7 @@ public final class Signatures {
                 part.writeTo(answer);
             }
             answer.writeBoolean(found.signed);
+            answer.writeBoolean(!files.isEmpty() && files.stream().allMatch(kept::get));
             Found.text(answer, String.join("\n", files));
             Learned.fact(QUESTION + archive.getKey().getFileName(), bytes.toByteArray());
         }
@@ -161,12 +164,14 @@ public final class Signatures {
     /** Stands for the stream of an archive that nobody has to open. */
     private static final class Known extends JarInputStream {
         final Path archive;
-        final boolean signed;
+        final boolean signed, scanned;
         final Set<String> kept, asked = ConcurrentHashMap.newKeySet();
         private final Manifest manifest;
         private final byte[] who;
         private CodeSigner[] signers;
         boolean reading;
+        /** An answer that was promised before this is still given. */
+        volatile boolean read;
 
         Known(Path archive, ByteBuffer answer) throws IOException {
             super(InputStream.nullInputStream(), false);
@@ -174,6 +179,7 @@ public final class Signatures {
             byte[] text = part(answer);
             who = part(answer);
             signed = answer.get() != 0;
+            scanned = answer.get() != 0;
             manifest = text.length == 0 ? null : new Later(text, signed ? archive : null);
             kept = Set.of(Found.text(answer).split("\n"));
         }

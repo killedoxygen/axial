@@ -128,6 +128,7 @@ pub(crate) struct ValidatedLaunchCommand {
     /// Options for changed classes only. The original ones look for their native libraries themselves.
     pub(super) natives: Vec<String>,
     pub(super) linked: Option<super::linking::Linked>,
+    pub(super) disk: super::disk::Disk,
     pub(super) start: Option<super::start::Start>,
     pub(super) quick_play: Option<super::quick_play::Target>,
     pub(super) program: PathBuf,

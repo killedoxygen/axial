@@ -1,6 +1,6 @@
 use super::{
-    prepare::{Dump, PATIENCE},
-    records::{BUDGET, Image, Record},
+    prepare::{Dump, PATIENCE, is_over},
+    records::{BUDGET, Image, REFUSED, Record},
     *,
 };
 use crate::{
@@ -111,6 +111,9 @@ fn a_failed_launch_keeps_its_record_until_another_one_is_linked() {
     store.refuse(&[1; 32]).unwrap();
     let (failures, record) = store.get(&[1; 32]).unwrap();
     assert!(failures == REFUSED && record.is_some());
+    assert!(is_over(failures, record.as_ref()));
+    // Without an image it still has its table.
+    assert!(is_over(PATIENCE, None) && !is_over(PATIENCE, record.as_ref()));
     store.put(&[2; 32], 0, Some(&image("second", 1))).unwrap();
     let (failures, record) = store.get(&[1; 32]).unwrap();
     assert!(failures == REFUSED && record.is_none());
@@ -286,8 +289,8 @@ fn anything_that_changed_leaves_the_command_as_it_was() {
         loaders: vec![("loader.jar".into(), "patched.jar".into())],
         properties: vec!["-Daxial.table=t".into()],
         mods: Some(ModSet::observe(&game).unwrap()),
-        files: Arc::new(vec![file]),
-        largest: jar.clone(),
+        files: vec![file],
+        paths: Vec::new(),
         _published: op.use_published([]).unwrap(),
     };
     let expected = |added, limits: &[&str]| {

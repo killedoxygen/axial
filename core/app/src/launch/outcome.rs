@@ -81,6 +81,8 @@ pub struct LaunchEvidence {
     pub(super) has_loaded: bool,
     /// The loader or the game told before that it gives up.
     pub(super) gave_up: bool,
+    /// It did so because it got no window.
+    pub(super) lacks_window: bool,
     /// Forge or NeoForge told where its report about failed mods is.
     pub(super) names_loader_report: bool,
     pub failure_classes: Vec<FailureClass>,
@@ -95,6 +97,7 @@ impl LaunchEvidence {
         if !self.has_loaded {
             self.has_loaded = super::bench::has_loaded(line);
             self.gave_up |= super::bench::is_fatal(line);
+            self.lacks_window |= super::bench::lacks_window(line);
         }
         self.names_loader_report |=
             line.contains("Crash report saved to ") && line.contains("-fml.txt");

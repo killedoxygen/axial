@@ -15,11 +15,30 @@ const AUTOMATIC_HEAP_UNKNOWN_HOST_MB: i32 = 2048;
 const AUTOMATIC_HEADROOM_MB: u64 = 1536;
 const HEAP_GRANULE_MB: u64 = 256;
 /// What has to be left beside the heaps and the files of a prepared start on a disk with moving
-/// parts. With less, it brings the files back while somebody plays. This only shows in long
-/// flights over new land: with 4 GB, games with 12 and 39 mods stood still for longer than
-/// after an ordinary start. With 2,201 MB left, 39 mods never did for more than 4 seconds.
-/// Windows was not measured. That it leaves a game 2,400 MB of 4 GB is an estimate.
+/// parts. The game itself needs nearly as much there: 39 mods about 1,750 MB a minute after they
+/// entered a world, and 2,200 after ten. With less, the system throws out files and parts of the
+/// game, and the disk brings them back while somebody plays. This only shows in long flights
+/// over new land. With 4 GB, 12 and 39 mods stood still for longer than after an ordinary start,
+/// and with 2,201 MB left, 39 mods never did for more than 4 seconds. Windows was not measured.
+/// That it leaves a game 2,400 MB of 4 GB is an estimate.
 const PREPARED_ROOM_MB: u64 = 2_000;
+
+/// A computer with 4 GB reports less than this, one with 6 GB about 5,900.
+const SMALL_HOST_MB: u64 = 5_000;
+
+/// Whether a game has to be careful with memory. Who sets the memory or options of Java
+/// decides alone. On Windows a fast start did not make a game stand still for longer, and with
+/// 12 mods being careful only made its pictures slower. A Mac was not measured.
+pub(super) fn is_small(settings: &crate::settings::EffectiveLaunchSettings) -> bool {
+    cfg!(target_os = "linux")
+        && settings.heap == crate::settings::HeapChoice::Automatic
+        && settings.extra_jvm_args.trim().is_empty()
+        && is_small_host(capture_host().capacity_mb)
+}
+
+fn is_small_host(capacity_mb: Option<u64>) -> bool {
+    capacity_mb.is_some_and(|limit| limit < SMALL_HOST_MB)
+}
 
 /// MetaspaceSize changes a collection threshold without committing memory.
 /// Keep a free-memory cushion for transient objects and account for all
@@ -257,6 +276,14 @@ mod tests {
         }
         assert_eq!(decide_heap(Automatic, None, 0, 101), 2048);
         assert_eq!(decide_heap(Explicit(16_384), Some(4096), 8192, 101), 16_384);
+    }
+
+    #[test]
+    fn only_a_computer_with_four_gigabytes_is_small() {
+        for (total, expected) in [(3_700, true), (4_096, true), (5_700, false), (7_900, false)] {
+            assert_eq!(is_small_host(Some(total)), expected, "{total}");
+        }
+        assert!(!is_small_host(None));
     }
 
     #[test]
