@@ -1289,7 +1289,7 @@ pub(super) mod tests {
                 "DELETE FROM content_batches WHERE instance_id=?1",
             ),
             (
-                "INSERT INTO instance_setups VALUES(?1,'pending','{}','pending')",
+                "INSERT INTO instance_setups VALUES(?1,'{}',0)",
                 "DELETE FROM instance_setups WHERE instance_id=?1",
             ),
         ] {

@@ -395,10 +395,6 @@ impl InstalledVersionReceipt {
         version
     }
 
-    pub(crate) fn library_id(&self) -> String {
-        self.pin.library_id().to_string()
-    }
-
     pub(crate) fn library_paths(&self) -> impl Iterator<Item = &str> {
         let paths = self.files().files.iter().map(|file| file.path.as_str());
         paths.filter(|path| path.starts_with("libraries/"))

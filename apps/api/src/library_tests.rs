@@ -109,7 +109,7 @@ async fn startup_ends_a_content_change_that_an_exit_interrupted() {
                 .is_empty()
         );
         // Removing a pack leaves its files; undoing its installation does not.
-        let added = root.join("instances").join(record.directory_name);
+        let added = root.join("instances").join(id.as_str());
         assert_eq!(added.join("config/added.txt").exists(), queued);
         services.server.shutdown().await.unwrap();
     }

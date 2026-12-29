@@ -1616,7 +1616,13 @@ pub(super) mod tests {
         )
         .await;
         tokio::time::timeout(Duration::from_secs(5), async {
-            while registry.get_live(&before.instance.id).unwrap().revision == before.revision {
+            while registry
+                .get_live(&before.instance.id)
+                .unwrap()
+                .instance
+                .revision
+                == before.instance.revision
+            {
                 tokio::task::yield_now().await;
             }
         })
@@ -1635,7 +1641,7 @@ pub(super) mod tests {
             registry.last_instance_id().unwrap(),
             Some(before.instance.id.clone())
         );
-        assert_eq!(stored.revision, before.revision + 1);
+        assert_eq!(stored.instance.revision, before.instance.revision + 1);
         assert_eq!(stored.instance.settings, before.instance.settings);
     }
 

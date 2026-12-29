@@ -5,7 +5,7 @@
 
 use super::{
     create::{INITIAL_DIRECTORIES, InstanceService},
-    directory::{CREATED_REVISION, RegisteredInstance, bring_back, instances_folder},
+    directory::{CREATED_REVISION, RegisteredInstance, instances_folder, into_place},
     model::{InstanceError, InstanceId, InstanceRecord, InstanceResult},
 };
 use crate::{library::GenerationPin, tasks::TaskHandle};
@@ -26,7 +26,7 @@ impl InstanceService {
         let service = self.clone();
         self.tasks
             .try_spawn_blocking((pin.clone(), lease), move |cancel| {
-                bring_back(&instances_folder(&pin)?, &record.instance.id)?;
+                into_place(&instances_folder(&pin)?, &record.instance.id)?;
                 if cancel.is_cancelled() {
                     Err(InstanceError::Cancelled)
                 } else if keep_files {
@@ -52,7 +52,7 @@ impl InstanceService {
             .try_spawn_blocking(guards, move |_| {
                 let id = &record.instance.id;
                 // Its creation is the only change of the record so far.
-                if record.revision != CREATED_REVISION
+                if record.instance.revision != CREATED_REVISION
                     || !super::setup::has_pending(service.registry().storage(), id)?
                     || crate::content::install::has_pending(service.registry().storage(), id)?
                 {
@@ -96,11 +96,11 @@ impl InstanceService {
         Ok(())
     }
 
-    fn forget(&self, record: &InstanceRecord) -> InstanceResult<()> {
+    pub(super) fn forget(&self, record: &InstanceRecord) -> InstanceResult<()> {
         self.registry().storage().transaction(|tx| {
             self.registry().remove(tx, record)?;
             tx.execute(
-                "DELETE FROM instance_setups WHERE instance_id=?1 AND phase='pending'",
+                "DELETE FROM instance_setups WHERE instance_id=?1",
                 [record.instance.id.as_str()],
             )?;
             Ok(())
@@ -146,7 +146,6 @@ mod tests {
             creation::target(),
             service.directories().library().admit().unwrap(),
             SetupIntent {
-                plan_id: uuid::Uuid::new_v4().to_string(),
                 request_json: "{}".into(),
                 archive: Some(b"archive".as_slice().into()),
             },

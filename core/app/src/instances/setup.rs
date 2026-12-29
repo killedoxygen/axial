@@ -15,7 +15,10 @@ use crate::content::{
     resolve::{ContentResolution, ResolutionSelection, ResolutionTarget},
     view::{ResolutionPlan, TargetRef, into_plan, preview_draft},
 };
-use crate::storage::{MetadataStore, StorageError, rusqlite::OptionalExtension};
+use crate::storage::{
+    MetadataStore, StorageError,
+    rusqlite::{self, OptionalExtension, Transaction, params},
+};
 use crate::{
     catalog::{Catalog, CatalogVersion},
     install::{
@@ -58,7 +61,7 @@ pub struct SetupService {
     pub(super) installs: Arc<InstallQueue>,
     settings: Arc<SettingsStore>,
     pub(super) content: Option<(Arc<ContentService>, Arc<ContentMutations>)>,
-    plans: Mutex<BTreeMap<String, StoredSetupPlan>>,
+    plans: Mutex<BTreeMap<String, SetupOffer>>,
     pub(super) pending: Mutex<BTreeMap<InstanceId, RegisteredInstance>>,
     #[cfg(test)]
     loader_catalog_fixture: Option<readiness_tests::LoaderCatalogFixture>,
@@ -88,7 +91,6 @@ pub(crate) struct SetupWork {
     mutations: Arc<ContentMutations>,
     admitted: RegisteredInstance,
     stored: StoredSetupIntent,
-    request_json: String,
     prepared_pack: Option<super::from_pack::PreparedPackCreation>,
 }
 
@@ -129,19 +131,13 @@ impl SetupWork {
         let mutations = self.mutations.as_ref().clone().with_progress(progress);
         match &self.stored {
             StoredSetupIntent::Content(stored) => {
-                if self.admitted.record().instance.version_id != stored.version_id {
-                    return Err(InstanceError::Conflict);
-                }
-                if artifact_fingerprint(&stored.artifacts)? != stored.fingerprint
-                    || artifact_selections(&stored.artifacts) != stored.selections
-                {
-                    return Err(InstanceError::Conflict);
-                }
                 if !mutations.installed_content_admitted(&self.admitted, &stored.artifacts)? {
                     let plan = mutations
-                        .plan_admitted(&content, &self.admitted, &stored.selections)
+                        .plan_admitted(&content, &self.admitted, &stored.selections())
                         .await?;
-                    if content_fingerprint(plan.resolution())? != stored.fingerprint {
+                    if content_fingerprint(plan.resolution())?
+                        != artifact_fingerprint(&stored.artifacts)?
+                    {
                         return Err(InstanceError::Conflict);
                     }
                     mutations
@@ -164,18 +160,12 @@ impl SetupWork {
                     .await?;
             }
         }
-        self.instances.registry().storage().transaction(|tx| -> InstanceResult<()> {
-            let changed = tx.execute(
-                "UPDATE instance_setups SET phase='complete' WHERE instance_id=?1 AND phase='pending' AND request_json=?2",
-                (self.admitted.record().instance.id.as_str(), &self.request_json),
+        let id = &self.admitted.record().instance.id;
+        self.instances.registry().storage().transaction(|tx| {
+            tx.execute(
+                "DELETE FROM instance_setups WHERE instance_id=?1",
+                [id.as_str()],
             )?;
-            if changed == 0 {
-                let complete: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM instance_setups WHERE instance_id=?1 AND phase='complete' AND request_json=?2)",
-                    (self.admitted.record().instance.id.as_str(), &self.request_json), |row| row.get(0),
-                )?;
-                if !complete { return Err(InstanceError::Conflict); }
-            }
             completion(tx)?;
             Ok(())
         })
@@ -256,19 +246,17 @@ impl SetupService {
             let id = uuid::Uuid::new_v4().to_string();
             plans.insert(
                 id.clone(),
-                StoredSetupPlan {
+                SetupOffer {
                     selection_id: request.selection_id.clone(),
-                    version_id: target.version_id.clone(),
                     target: resolution_target,
-                    // Pin the entire approved closure, including unversioned
-                    // dependencies. A later provider release cannot change an
-                    // accepted setup into a request for different artifacts.
-                    selections: frozen_selections(&resolution),
-                    artifacts: approved_artifacts(&resolution)?,
-                    install,
-                    fingerprint: content_fingerprint(&resolution)?,
                     expires_at_ms,
-                    create: None,
+                    plan: StoredSetupPlan {
+                        // Pin the entire approved closure, including unversioned
+                        // dependencies. A later provider release cannot change an
+                        // accepted setup into a request for different artifacts.
+                        artifacts: approved_artifacts(&resolution)?,
+                        install,
+                    },
                 },
             );
             Some(id)
@@ -290,49 +278,28 @@ impl SetupService {
         if uuid::Uuid::parse_str(&request.plan_id).is_err() {
             return Err(InstanceError::InvalidInput);
         }
-        let persisted = self
-            .instances
-            .registry()
-            .storage()
-            .read(|db| -> InstanceResult<_> {
-                Ok(db
-                    .query_row(
-                        "SELECT instance_id,request_json FROM instance_setups WHERE plan_id=?1",
-                        [&request.plan_id],
-                        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-                    )
-                    .optional()?)
-            })?;
-        if let Some((id, json)) = persisted {
-            match serde_json::from_str(&json).map_err(|_| InstanceError::SettlementRequired)? {
-                StoredSetupIntent::Content(stored)
-                    if stored.create.as_ref() == Some(&request.create) => {}
-                _ => return Err(InstanceError::Conflict),
-            }
-            return self.resume_setup(&id.parse()?).await;
-        }
-        let mut stored = self
+        let offer = self
             .plans
             .lock()
             .expect("setup plans lock poisoned")
             .get(&request.plan_id)
             .cloned()
             .ok_or(InstanceError::Conflict)?;
-        if stored.expires_at_ms <= now_ms() || stored.selection_id != request.create.selection_id {
+        if offer.expires_at_ms <= now_ms() || offer.selection_id != request.create.selection_id {
             return Err(InstanceError::Conflict);
         }
         let (content, _) = self
             .content
             .as_ref()
             .ok_or(InstanceError::SetupUnavailable)?;
-        let (target, install, pin) = self.resolve(&stored.selection_id).await?;
-        if target.version_id != stored.version_id || install != stored.install {
+        let (target, install, pin) = self.resolve(&offer.selection_id).await?;
+        if install != offer.plan.install {
             return Err(InstanceError::Conflict);
         }
-        let current = preview_draft(content, &stored.target, &stored.selections)
+        let current = preview_draft(content, &offer.target, &offer.plan.selections())
             .await
             .map_err(|_| InstanceError::SetupUnavailable)?;
-        if content_fingerprint(&current)? != stored.fingerprint {
+        if content_fingerprint(&current)? != artifact_fingerprint(&offer.plan.artifacts)? {
             return Err(InstanceError::Conflict);
         }
         if self
@@ -344,10 +311,8 @@ impl SetupService {
         {
             return Err(InstanceError::Busy);
         }
-        stored.create = Some(request.create.clone());
         let setup = SetupIntent {
-            plan_id: request.plan_id,
-            request_json: serde_json::to_string(&StoredSetupIntent::Content(stored))
+            request_json: serde_json::to_string(&StoredSetupIntent::Content(offer.plan))
                 .map_err(|_| InstanceError::InvalidInput)?,
             archive: None,
         };
@@ -408,10 +373,10 @@ impl SetupService {
     fn interrupted(&self) -> InstanceResult<Vec<InstanceId>> {
         let ids: Vec<String> = self.instances.registry().storage().read(|db| {
             db.prepare(
-                "SELECT s.instance_id FROM instance_setups s LEFT JOIN install_queue q ON q.rowid=
-                 (SELECT MAX(rowid) FROM install_queue WHERE request_json->>'instance_id'=s.instance_id)
-                 WHERE s.phase='pending' AND q.phase IS NOT 'terminal'
-                 ORDER BY q.id IS NULL, q.accepted_at",
+                "SELECT instance_id FROM instance_setups LEFT JOIN install_queue q
+                 ON q.request_json->>'instance_id'=instance_id
+                 WHERE NOT is_stopped GROUP BY instance_id
+                 ORDER BY MIN(q.accepted_at) IS NULL, MIN(q.accepted_at)",
             )?
             .query_map([], |row| row.get(0))?
             .collect::<Result<_, _>>()
@@ -444,29 +409,26 @@ impl SetupService {
         retry: bool,
         expected: Option<&InstallQueueRequest>,
     ) -> InstanceResult<CreateInstanceResponse> {
-        let (stored, phase) =
-            self.instances
-                .registry()
-                .storage()
-                .read(|db| -> InstanceResult<_> {
-                    let (json, phase): (String, String) = db
-                        .query_row(
-                            "SELECT request_json,phase FROM instance_setups WHERE instance_id=?1",
-                            [id.as_str()],
-                            |row| Ok((row.get(0)?, row.get(1)?)),
-                        )
-                        .optional()?
-                        .ok_or(InstanceError::NotFound)?;
-                    if json.len() > 4 * 1024 * 1024 {
-                        return Err(InstanceError::SettlementRequired);
-                    }
-                    let stored: StoredSetupIntent = serde_json::from_str(&json)
-                        .map_err(|_| InstanceError::SettlementRequired)?;
-                    Ok((stored, phase))
-                })?;
+        let stored = self.instances.registry().storage().read(|db| {
+            let json: Option<String> = db
+                .query_row(
+                    "SELECT request_json FROM instance_setups WHERE instance_id=?1",
+                    [id.as_str()],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            json.map(|json| serde_json::from_str::<StoredSetupIntent>(&json))
+                .transpose()
+                .map_err(|_| InstanceError::SettlementRequired)
+        })?;
         if let Some(expected) = expected {
             let instance = self.instances.registry().get_live(id)?.instance;
-            if &stored.queue_request(&instance) != expected {
+            if stored
+                .as_ref()
+                .map(|stored| stored.queue_request(&instance))
+                .as_ref()
+                != Some(expected)
+            {
                 return Err(InstanceError::Conflict);
             }
         }
@@ -482,13 +444,10 @@ impl SetupService {
                 view_model: setup_queued_result(),
             });
         }
-        if phase == "complete" {
+        if stored.is_none() {
             return Ok(CreateInstanceResponse {
                 instance: self.instances.registry().get_live(id)?.instance,
-                view_model: match stored {
-                    StoredSetupIntent::Content(_) => setup_result(true),
-                    StoredSetupIntent::Modpack(_) => super::from_pack::pack_setup_result(true),
-                },
+                view_model: setup_result(true),
             });
         }
         let (_, mutations) = self
@@ -581,28 +540,20 @@ impl SetupService {
             .content
             .as_ref()
             .ok_or(InstanceError::SetupUnavailable)?;
-        let (stored, request_json) = self.instances.registry().storage().read(
-            |db| -> InstanceResult<(StoredSetupIntent, String)> {
-                let json: String = db.query_row(
-                    "SELECT request_json FROM instance_setups WHERE instance_id=?1 AND phase='pending'",
-                    [admitted.record().instance.id.as_str()],
-                    |row| row.get(0),
-                )?;
-                if json.len() > 4 * 1024 * 1024 {
-                    return Err(InstanceError::SettlementRequired);
-                }
-                let stored: StoredSetupIntent =
-                    serde_json::from_str(&json).map_err(|_| InstanceError::SettlementRequired)?;
-                Ok((stored, json))
-            },
-        )?;
+        let json: String = self.instances.registry().storage().read(|db| {
+            Ok::<_, InstanceError>(db.query_row(
+                "SELECT request_json FROM instance_setups WHERE instance_id=?1",
+                [admitted.record().instance.id.as_str()],
+                |row| row.get(0),
+            )?)
+        })?;
+        let stored = serde_json::from_str(&json).map_err(|_| InstanceError::SettlementRequired)?;
         let work = SetupWork {
             instances: self.instances.clone(),
             content: content.clone(),
             mutations: mutations.clone(),
             admitted: admitted.clone(),
             stored,
-            request_json,
             prepared_pack,
         };
         let result = if retry {
@@ -1623,10 +1574,17 @@ fn preset_options() -> Vec<PresetOption> {
     .collect()
 }
 
+/// One that is stopped does not go on by itself after a restart.
+pub(crate) fn mark(tx: &Transaction<'_>, id: &str, is_stopped: bool) -> rusqlite::Result<()> {
+    let sql = "UPDATE instance_setups SET is_stopped=?2 WHERE instance_id=?1";
+    tx.execute(sql, params![id, is_stopped]).map(drop)
+}
+
+/// Whether the content of a new instance is not complete yet.
 pub fn has_pending(storage: &MetadataStore, id: &InstanceId) -> Result<bool, StorageError> {
     storage.read(|db| {
         Ok(db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM instance_setups WHERE instance_id=?1 AND phase='pending')",
+            "SELECT EXISTS(SELECT 1 FROM instance_setups WHERE instance_id=?1)",
             [id.as_str()],
             |row| row.get(0),
         )?)
@@ -1640,18 +1598,33 @@ pub(super) enum StoredSetupIntent {
     Content(StoredSetupPlan),
 }
 
+/// The content that the player accepted, and the game it is for.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct StoredSetupPlan {
-    selection_id: String,
-    version_id: String,
-    target: ResolutionTarget,
-    selections: Vec<ResolutionSelection>,
     artifacts: Vec<PlannedFile>,
     install: InstallQueueRequest,
-    fingerprint: String,
+}
+
+/// A plan the player looks at.
+#[derive(Clone)]
+struct SetupOffer {
+    selection_id: String,
+    target: ResolutionTarget,
     expires_at_ms: u64,
-    create: Option<CreateInstanceRequest>,
+    plan: StoredSetupPlan,
+}
+
+impl StoredSetupPlan {
+    fn selections(&self) -> Vec<ResolutionSelection> {
+        (self.artifacts.iter())
+            .map(|file| ResolutionSelection {
+                canonical_id: file.canonical_id.as_str().to_owned(),
+                kind: file.kind,
+                version_id: Some(file.version_id.clone()),
+            })
+            .collect()
+    }
 }
 
 impl StoredSetupIntent {
@@ -1668,7 +1641,7 @@ impl StoredSetupIntent {
                 instance_id: instance.id.to_string(),
                 label: format!("Setting up {}", instance.name),
                 action: InstallQueueContentActionRequest::Install {
-                    selections: stored.selections.clone(),
+                    selections: stored.selections(),
                     allow_incompatible: false,
                     replace_files: Vec::new(),
                 },
@@ -1788,29 +1761,6 @@ fn artifact_fingerprint(files: &[PlannedFile]) -> InstanceResult<String> {
     )))
 }
 
-fn artifact_selections(files: &[PlannedFile]) -> Vec<ResolutionSelection> {
-    files
-        .iter()
-        .map(|file| ResolutionSelection {
-            canonical_id: file.canonical_id.as_str().to_owned(),
-            kind: file.kind,
-            version_id: Some(file.version_id.clone()),
-        })
-        .collect()
-}
-
-fn frozen_selections(resolution: &ContentResolution) -> Vec<ResolutionSelection> {
-    resolution
-        .items
-        .iter()
-        .map(|item| ResolutionSelection {
-            canonical_id: item.canonical_id.as_str().to_owned(),
-            kind: item.kind,
-            version_id: Some(item.version_id.clone()),
-        })
-        .collect()
-}
-
 fn setup_result(success: bool) -> CreateResultView {
     if success {
         CreateResultView {
@@ -1918,11 +1868,7 @@ pub(crate) mod tests {
             ] {
                 registry
                     .storage()
-                    .transaction(|tx| {
-                        let reserved =
-                            registry.reserve(tx, loader_instance(component), "test-library")?;
-                        registry.commit_reserved(tx, &reserved)
-                    })
+                    .transaction(|tx| registry.insert(tx, loader_instance(component)))
                     .unwrap();
             }
         }
@@ -1993,31 +1939,18 @@ pub(crate) mod tests {
             item.file.sha512 = Some(hex::encode(sha2::Sha512::digest(b"fixture")));
         }
         let stored = StoredSetupIntent::Content(StoredSetupPlan {
-            selection_id: "vanilla|1.21.4".into(),
-            version_id: "1.21.4".into(),
-            target: ResolutionTarget {
-                loader: "vanilla".into(),
-                game_version: "1.21.4".into(),
-                supports_mods: false,
-            },
-            selections: frozen_selections(&resolution),
             artifacts: approved_artifacts(&resolution).unwrap(),
             install: InstallQueueRequest::Vanilla {
                 version_id: "1.21.4".into(),
             },
-            fingerprint: content_fingerprint(&resolution).unwrap(),
-            expires_at_ms: 123,
-            create: None,
         });
-        let request_json = serde_json::to_string(&stored).unwrap();
         let admitted = instances
             .create_admitted(
                 super::super::create::tests::request("Queued content fixture"),
                 super::super::create::tests::target(),
                 instances.directories().library().admit().unwrap(),
                 SetupIntent {
-                    plan_id: uuid::Uuid::new_v4().to_string(),
-                    request_json: request_json.clone(),
+                    request_json: serde_json::to_string(&stored).unwrap(),
                     archive: None,
                 },
             )
@@ -2032,7 +1965,6 @@ pub(crate) mod tests {
             mutations,
             admitted,
             stored,
-            request_json,
             prepared_pack: None,
         }
     }
@@ -2040,7 +1972,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn settled_content_completes_setup_offline_but_never_accepts_changed_evidence() {
         use crate::content::provenance::{ContentManifest, MANIFEST_FILE, ManifestEntry};
-        for drift in ["none", "file", "missing", "manifest", "intent", "witness"] {
+        for drift in ["none", "file", "missing", "manifest", "witness"] {
             let (root, instances) = super::super::create::tests::fixture();
             let instances = Arc::new(instances);
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2089,17 +2021,6 @@ pub(crate) mod tests {
                 "manifest" => {
                     encoded["entries"][0]["version_id"] = serde_json::json!("other-version")
                 }
-                "intent" => instances
-                    .registry()
-                    .storage()
-                    .transaction(|tx| {
-                        tx.execute(
-                            "UPDATE instance_setups SET request_json='{}' WHERE instance_id=?1",
-                            [id.as_str()],
-                        )?;
-                        Ok::<_, StorageError>(())
-                    })
-                    .unwrap(),
                 "witness" => files[0].file.sha512 = Some("b".repeat(128)),
                 _ => {}
             }
@@ -2205,42 +2126,19 @@ pub(crate) mod tests {
     fn accepted_setup_persists_the_exact_dependency_closure_and_base_install() {
         let resolution = approved_content();
         let stored = StoredSetupPlan {
-            selection_id: "loader_auto|fabric|1.21.4".into(),
-            version_id: "fabric-loader-0.16.14-1.21.4".into(),
-            target: ResolutionTarget {
-                loader: "fabric".into(),
-                game_version: "1.21.4".into(),
-                supports_mods: true,
-            },
-            selections: frozen_selections(&resolution),
             artifacts: approved_artifacts(&resolution).unwrap(),
             install: InstallQueueRequest::Loader {
                 component_id: LoaderComponentId::Fabric,
                 build_id: "1.21.4|0.16.14".into(),
             },
-            fingerprint: content_fingerprint(&resolution).unwrap(),
-            expires_at_ms: 123,
-            create: None,
         };
         let resumed: StoredSetupPlan =
             serde_json::from_str(&serde_json::to_string(&stored).unwrap()).unwrap();
         assert_eq!(resumed.install, stored.install);
-        assert_eq!(resumed.selections.len(), 2);
-        assert_eq!(
-            resumed.selections[0].version_id.as_deref(),
-            Some("selected-v1")
-        );
-        assert_eq!(
-            resumed.selections[1].version_id.as_deref(),
-            Some("dependency-v1")
-        );
-        assert_eq!(resumed.fingerprint, stored.fingerprint);
-        let artifacts = &resumed.artifacts;
-        assert_eq!(
-            artifact_fingerprint(artifacts).unwrap(),
-            resumed.fingerprint
-        );
-        assert_eq!(artifact_selections(artifacts), resumed.selections);
+        let selections = resumed.selections();
+        assert_eq!(selections.len(), 2);
+        assert_eq!(selections[0].version_id.as_deref(), Some("selected-v1"));
+        assert_eq!(selections[1].version_id.as_deref(), Some("dependency-v1"));
         let instance = loader_instance(LoaderComponentId::Fabric);
         let intent = StoredSetupIntent::Content(resumed);
         assert_eq!(intent.prerequisite(), &stored.install);
@@ -2256,7 +2154,7 @@ pub(crate) mod tests {
         assert_eq!(
             action,
             InstallQueueContentActionRequest::Install {
-                selections: stored.selections,
+                selections,
                 allow_incompatible: false,
                 replace_files: Vec::new(),
             }

@@ -5,7 +5,7 @@
 
 use super::{
     copy::check_cancel,
-    directory::{InstanceDirectories, Registry, bring_back, instances_folder, open_folder},
+    directory::{InstanceDirectories, Registry, instances_folder, into_place, open_folder},
     model::{
         Instance, InstanceError, InstanceId, InstanceRecord, InstanceResult, JavaSelection,
         validate_label, validate_name,
@@ -37,9 +37,8 @@ pub const MIGRATION: Migration = Migration {
     id: "instance_setups.v1",
     sql: "CREATE TABLE instance_setups (
         instance_id TEXT PRIMARY KEY NOT NULL,
-        plan_id TEXT NOT NULL UNIQUE,
         request_json TEXT NOT NULL,
-        phase TEXT NOT NULL CHECK(phase IN ('pending','complete'))
+        is_stopped INTEGER NOT NULL
     );",
 };
 
@@ -110,7 +109,6 @@ impl CreateTarget {
 
 #[derive(Clone)]
 pub(crate) struct SetupIntent {
-    pub plan_id: String,
     pub request_json: String,
     /// A file-imported pack archive, stored in the instance before it becomes
     /// visible so an interrupted setup can resume from the same bytes.
@@ -192,34 +190,24 @@ impl InstanceService {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
             entries => entries?,
         };
-        let folders: Vec<String> = entries
-            .into_iter()
-            .filter(|(_, kind)| *kind == EntryKind::Directory)
-            .filter_map(|(name, _)| name.into_string().ok())
-            .collect();
-        for record in self.registry().pending()? {
-            if folders
-                .iter()
-                .any(|name| name == record.instance.id.as_str())
-            {
-                self.commit(&record)?;
-            } else {
-                self.abandon(&record)?;
-            }
-        }
         let mut result = Ok(());
-        for name in folders {
-            let folder = instances.join(&name);
-            let ended = if name.starts_with(UNFINISHED) {
-                remove_tree(&folder)
-            } else if let Some(id) = name.strip_prefix(REMOVED) {
-                match id.parse().and_then(|id| self.registry().get_record(&id)) {
-                    Ok(record) => bring_back(&instances, &record.instance.id),
-                    Err(InstanceError::NotFound) => remove_tree(&folder),
-                    Err(error) => return Err(error),
+        for (name, kind) in entries {
+            let Some(id) = (name.to_str()).and_then(|name| {
+                [UNFINISHED, REMOVED]
+                    .iter()
+                    .find_map(|begins| name.strip_prefix(begins))
+            }) else {
+                continue;
+            };
+            if kind != EntryKind::Directory {
+                continue;
+            }
+            let ended = match id.parse().and_then(|id| self.registry().get_live(&id)) {
+                Ok(record) => into_place(&instances, &record.instance.id),
+                Err(InstanceError::NotFound | InstanceError::InvalidId) => {
+                    remove_tree(&instances.join(&name))
                 }
-            } else {
-                Ok(())
+                Err(error) => return Err(error),
             };
             if let Err(error) = ended {
                 result = Err(error.into());
@@ -254,16 +242,9 @@ impl InstanceService {
         pin: GenerationPin,
         cancel: CancellationToken,
     ) -> InstanceResult<Instance> {
-        let names = self
-            .registry()
-            .list()?
-            .into_iter()
-            .chain(self.registry().pending()?)
-            .map(|record| record.instance.name)
-            .collect::<Vec<_>>();
         let mut instance = build_instance(
             CreateInstanceRequest {
-                name: super::duplicate::free_name(&import.name, &names),
+                name: import.name,
                 selection_id: target.selection_id.clone(),
                 ..Default::default()
             },
@@ -343,36 +324,15 @@ impl InstanceService {
     ) -> InstanceResult<InstanceRecord> {
         check_cancel(cancel)?;
         let instances = instances_folder(pin)?;
-        let record = self.registry().storage().transaction(|tx| {
-            let library = pin.library_id().to_string();
-            let registry = self.registry();
-            let record = match &contents {
-                Contents::Duplicate(source) => registry.reserve_duplicate(
-                    tx,
-                    source.record(),
-                    instance.id,
-                    Some(&instance.name),
-                    &library,
-                )?,
-                Contents::New | Contents::Import(_) => registry.reserve(tx, instance, &library)?,
-            };
-            if let Some(setup) = &setup {
-                if setup.request_json.len() > 4 * 1024 * 1024 {
-                    return Err(InstanceError::InvalidInput);
-                }
-                tx.execute(
-                    "INSERT INTO instance_setups(instance_id,plan_id,request_json,phase) VALUES(?1,?2,?3,'pending')",
-                    params![record.instance.id.as_str(), setup.plan_id, setup.request_json],
-                )?;
-            }
-            Ok(record)
-        })?;
-        let id = &record.instance.id;
-        let unfinished = instances.join(format!("{UNFINISHED}{id}"));
-        let named = fs::create_dir_all(&unfinished)
+        let id = instance.id.clone();
+        let [unfinished, game] =
+            [format!("{UNFINISHED}{id}"), id.to_string()].map(|name| instances.join(name));
+        // Another instance can take the name while the files come.
+        let takes_a_free_name = !matches!(contents, Contents::New);
+        let filled = fs::create_dir_all(&unfinished)
             .map_err(InstanceError::from)
             .and_then(|()| match contents {
-                Contents::New => first_files(&unfinished, &record, setup.as_ref()),
+                Contents::New => first_files(&unfinished, &instance, setup.as_ref()),
                 Contents::Duplicate(source) => {
                     super::duplicate::copy_game(source.folder(), &unfinished, cancel)?;
                     source.validate_current()
@@ -391,56 +351,64 @@ impl InstanceService {
                 for name in INITIAL_DIRECTORIES {
                     fs::create_dir_all(unfinished.join(name))?;
                 }
-                Ok(())
-            })
-            .and_then(|()| {
                 check_cancel(cancel)?;
-                flush(&unfinished)?;
-                Ok(move_new(&unfinished, &instances.join(id.as_str()))?)
-            });
-        if let Err(error) = named {
-            // The next start does what fails here.
-            let _ = remove_tree(&unfinished);
-            let _ = self.abandon(&record);
-            return Err(error);
-        }
-        flush(&instances)
-            .map_err(InstanceError::from)
-            .and_then(|()| self.commit(&record))
-            .map_err(|error| {
+                Ok(flush(&unfinished)?)
+            })
+            .and_then(|()| self.record(instance, setup.as_ref(), takes_a_free_name));
+        let record = match filled {
+            Ok(record) => record,
+            Err(error) => {
+                // The next start does what fails here.
+                let _ = remove_tree(&unfinished);
+                return Err(error);
+            }
+        };
+        if let Err(error) = move_new(&unfinished, &game) {
+            self.forget(&record).map_err(|error| {
                 tracing::error!(%error, "the next start finishes a new instance");
                 InstanceError::SettlementRequired
-            })
-    }
-
-    fn commit(&self, record: &InstanceRecord) -> InstanceResult<InstanceRecord> {
-        let registry = self.registry();
-        let committed = registry
-            .storage()
-            .transaction(|tx| registry.commit_reserved(tx, record))?;
+            })?;
+            let _ = remove_tree(&unfinished);
+            return Err(error.into());
+        }
         if let Some(telemetry) = &self.telemetry {
             telemetry.emit(TelemetryEvent::InstanceCreated {
-                loader: TelemetryLoader::from_key(&committed.instance.loader_key),
+                loader: TelemetryLoader::from_key(&record.instance.loader_key),
             });
         }
-        Ok(committed)
+        Ok(record)
     }
 
-    fn abandon(&self, record: &InstanceRecord) -> InstanceResult<()> {
-        self.registry().storage().transaction(|tx| {
-            self.registry().abandon_reserved(tx, record)?;
-            tx.execute(
-                "DELETE FROM instance_setups WHERE instance_id=?1",
-                [record.instance.id.as_str()],
-            )?;
-            Ok(())
+    /// From here on the next start finishes a new instance and does not undo it.
+    fn record(
+        &self,
+        mut instance: Instance,
+        setup: Option<&SetupIntent>,
+        takes_a_free_name: bool,
+    ) -> InstanceResult<InstanceRecord> {
+        let registry = self.registry();
+        registry.storage().transaction(|tx| {
+            if takes_a_free_name {
+                instance.name = registry.free_name(tx, &instance.name)?;
+            }
+            let record = registry.insert(tx, instance)?;
+            if let Some(setup) = setup {
+                if setup.request_json.len() > 4 * 1024 * 1024 {
+                    return Err(InstanceError::InvalidInput);
+                }
+                tx.execute(
+                    "INSERT INTO instance_setups(instance_id,request_json,is_stopped) VALUES(?1,?2,0)",
+                    params![record.instance.id.as_str(), setup.request_json],
+                )?;
+            }
+            Ok(record)
         })
     }
 }
 
 fn first_files(
     game: &Path,
-    record: &InstanceRecord,
+    instance: &Instance,
     setup: Option<&SetupIntent>,
 ) -> InstanceResult<()> {
     if let Some(setup) = setup {
@@ -449,7 +417,7 @@ fn first_files(
         }
         return Ok(());
     }
-    let options = match record.instance.version_id.as_str() {
+    let options = match instance.version_id.as_str() {
         "1.21.11-pre1" => "", // MC-304369: first-run preset crash
         // MC-307320: missing Vulkan surface extensions bypass the OpenGL fallback.
         #[cfg(windows)]
@@ -589,7 +557,6 @@ pub(crate) mod tests {
         let instance = create(&service, "Weekend / friends").await;
         let admitted = service.directories.admit(&instance.id).unwrap();
         admitted.validate_current().unwrap();
-        assert_eq!(admitted.record().directory_name, instance.id.as_str());
         let path = payload_path(&service, &instance.id);
         assert!(path.join("mods").is_dir());
         assert!(!path.join("options.txt").exists());
@@ -696,9 +663,9 @@ pub(crate) mod tests {
         for (initial_public, public, repeated, persisted, stored, java_path, selection) in
             observations
         {
-            assert!(stored["instance"].get("java_selection").is_none());
-            assert_eq!(stored["instance"]["java_path"], java_path);
-            assert_eq!(stored["instance"]["extra_jvm_args"], args);
+            assert!(stored.get("java_selection").is_none());
+            assert_eq!(stored["java_path"], java_path);
+            assert_eq!(stored["extra_jvm_args"], args);
             assert_eq!(persisted["java_path"], java_path);
             assert_eq!(persisted["extra_jvm_args"], args);
             assert!(persisted.get("java_selection").is_none());
@@ -840,7 +807,6 @@ pub(crate) mod tests {
             .unwrap();
         assert!(matches!(refused, Err(InstanceError::NotCopyable(path)) if path == "config/link"));
         assert_eq!(service.registry().list().unwrap().len(), 1);
-        assert!(service.registry().pending().unwrap().is_empty());
         assert_eq!(list(&root.path().join("instances")).unwrap().len(), 1);
         service
             .directories
@@ -948,7 +914,7 @@ pub(crate) mod tests {
                 "DELETE FROM content_batches WHERE instance_id=?1",
             ),
             (
-                "INSERT INTO instance_setups VALUES(?1,'pending','{}','pending')",
+                "INSERT INTO instance_setups VALUES(?1,'{}',0)",
                 "DELETE FROM instance_setups WHERE instance_id=?1",
             ),
         ] {
@@ -1026,7 +992,6 @@ pub(crate) mod tests {
     async fn setup_intent_fences_the_live_instance_after_its_creator_releases_admission() {
         let (_root, service) = fixture();
         let setup = SetupIntent {
-            plan_id: uuid::Uuid::new_v4().to_string(),
             request_json: "{}".into(),
             archive: None,
         };
@@ -1065,7 +1030,6 @@ pub(crate) mod tests {
             Err(InstanceError::Cancelled)
         ));
         assert!(service.registry().list().unwrap().is_empty());
-        assert!(service.registry().pending().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -1093,20 +1057,10 @@ pub(crate) mod tests {
         fs::rename(instances.join(forgotten.as_str()), leaving(&forgotten)).unwrap();
 
         let registry = service.registry();
-        let mut reserved = |name: &str| {
-            let instance = build_instance(request(name), &target()).unwrap();
-            let library = service.directories.library().admit().unwrap().library_id();
-            let library = library.to_string();
-            let reserved = registry
-                .storage()
-                .transaction(|tx| registry.reserve(tx, instance, &library));
-            reserved.unwrap().instance.id
-        };
-        let [named, unfinished, empty] = ["Named", "Unfinished", "Empty"].map(&mut reserved);
-        fs::create_dir(instances.join(named.as_str())).unwrap();
-        for id in [&unfinished, &InstanceId::new()] {
-            fs::create_dir_all(instances.join(format!("{UNFINISHED}{id}/saves/World"))).unwrap();
-        }
+        let named = create(&service, "Named").await.id;
+        let new = |id: &InstanceId| instances.join(format!("{UNFINISHED}{id}"));
+        fs::rename(instances.join(named.as_str()), new(&named)).unwrap();
+        fs::create_dir_all(new(&InstanceId::new()).join("saves/World")).unwrap();
 
         for _ in 0..2 {
             service.recover().unwrap();
@@ -1116,11 +1070,6 @@ pub(crate) mod tests {
                 live.collect::<Vec<_>>(),
                 [stays.clone(), returns.clone(), named.clone()]
             );
-            assert!(registry.pending().unwrap().is_empty());
-            assert!(matches!(
-                registry.get_record(&empty),
-                Err(InstanceError::NotFound)
-            ));
             assert_eq!(list(&instances).unwrap().len(), 3);
             let options = instances.join(returns.as_str()).join("options.txt");
             assert_eq!(fs::read(options).unwrap(), b"mine");

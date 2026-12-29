@@ -2278,7 +2278,7 @@ pub(crate) mod tests {
     async fn content_read_target_identity_must_remain_current() {
         let (_root, owner, id) = fixture().await;
         let registry = owner.directories.registry();
-        let original = serde_json::to_value(registry.get_live(&id).unwrap()).unwrap();
+        let original = serde_json::to_value(registry.get_live(&id).unwrap().instance).unwrap();
         for (field, replacement) in [
             ("version_id", "1.21.5"),
             ("loader_key", "fabric"),
@@ -2287,7 +2287,7 @@ pub(crate) mod tests {
             let read = owner.directories.admit_read(&id).unwrap();
             observe(read.folder()).unwrap();
             let mut changed = original.clone();
-            changed["instance"][field] = replacement.into();
+            changed[field] = replacement.into();
             registry
                 .storage()
                 .transaction(|tx| -> Result<(), StorageError> {

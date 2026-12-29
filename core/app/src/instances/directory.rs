@@ -2,8 +2,8 @@
 //! their own metadata transaction instead of writing the table directly.
 
 use super::model::{
-    Instance, InstanceError, InstanceId, InstanceLifecycle, InstancePatch, InstanceRecord,
-    InstanceResult, validate_name,
+    Instance, InstanceError, InstanceId, InstancePatch, InstanceRecord, InstanceResult,
+    validate_name,
 };
 use crate::storage::{
     MetadataStore, Migration,
@@ -14,7 +14,7 @@ use crate::{
     library::{GenerationPin, LibraryLifecycle},
     tasks::{ExclusionLease, Exclusions},
 };
-use axial_fs::{FileTrouble, REMOVED};
+use axial_fs::{FileTrouble, REMOVED, UNFINISHED};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -153,7 +153,7 @@ impl InstanceDirectories {
         exclusion: ExclusionLease,
     ) -> InstanceResult<RegisteredInstance> {
         let instances = instances_folder(&pin)?;
-        bring_back(&instances, &record.instance.id)?;
+        into_place(&instances, &record.instance.id)?;
         Ok(RegisteredInstance {
             registry,
             directory: open_registered_directory(&record, &pin)?,
@@ -169,10 +169,7 @@ fn open_registered_directory(
     record: &InstanceRecord,
     pin: &GenerationPin,
 ) -> InstanceResult<ScopedDirectory> {
-    if record.library_id != pin.library_id().to_string() {
-        return Err(InstanceError::LibraryUnavailable);
-    }
-    open_folder(pin, &record.directory_name)
+    open_folder(pin, record.instance.id.as_str())
 }
 
 /// One of the folders beside each other in `instances`.
@@ -220,9 +217,7 @@ fn validate_live_binding(
     directory.revalidate()?;
     let id = &captured.instance.id;
     let current = registry.get_live(id)?;
-    if current.library_id != captured.library_id
-        || current.directory_name != captured.directory_name
-        || current.instance.version_id != captured.instance.version_id
+    if current.instance.version_id != captured.instance.version_id
         || current.instance.loader_key != captured.instance.loader_key
         || current.instance.minecraft_version != captured.instance.minecraft_version
     {
@@ -237,7 +232,7 @@ fn validate_live_binding(
 }
 
 /// The revision of a record that nothing has changed since its instance was made.
-pub(super) const CREATED_REVISION: u64 = 2;
+pub(super) const CREATED_REVISION: u64 = 1;
 
 /// Retain this value through all work, including process output drainage and
 /// persistence. A clone transfers the same admission, not a new operation.
@@ -303,15 +298,18 @@ impl RegisteredInstance {
     }
 }
 
-/// Ends a removal that an exit stopped while the record was still there. The start
-/// can't do it while a program holds something open in the folder.
-pub(super) fn bring_back(instances: &Path, id: &InstanceId) -> std::io::Result<()> {
+/// The folder of an instance with a record gets its name, if an exit came before that or
+/// stopped its removal. The start can't do it while a program holds something open in it.
+pub(super) fn into_place(instances: &Path, id: &InstanceId) -> std::io::Result<()> {
     let game = instances.join(id.as_str());
-    let leaving = instances.join(format!("{REMOVED}{id}"));
-    if game.exists() || !leaving.exists() {
+    if game.exists() {
         return Ok(());
     }
-    axial_fs::move_new(&leaving, &game)
+    let elsewhere = [UNFINISHED, REMOVED].map(|name| instances.join(format!("{name}{id}")));
+    match elsewhere.iter().find(|folder| folder.exists()) {
+        Some(folder) => axial_fs::move_new(folder, &game),
+        None => Ok(()),
+    }
 }
 
 pub(crate) fn instances_folder(pin: &GenerationPin) -> InstanceResult<PathBuf> {
@@ -330,12 +328,7 @@ pub const MIGRATION: Migration = Migration {
     sql: "CREATE TABLE instances (
         id TEXT PRIMARY KEY NOT NULL,
         name TEXT NOT NULL UNIQUE,
-        revision INTEGER NOT NULL CHECK(revision > 0),
-        lifecycle TEXT NOT NULL CHECK(lifecycle IN ('reserved','live')),
-        library_id TEXT NOT NULL,
-        directory_name TEXT NOT NULL,
-        record_json TEXT NOT NULL,
-        UNIQUE(library_id, directory_name)
+        record_json TEXT NOT NULL
     );
     CREATE TABLE instance_selection (
         singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
@@ -365,9 +358,8 @@ impl Registry {
 
     pub fn list(&self) -> InstanceResult<Vec<InstanceRecord>> {
         self.storage.read(|connection| {
-            let mut statement = connection.prepare(
-                "SELECT record_json FROM instances WHERE lifecycle = 'live' ORDER BY rowid",
-            )?;
+            let mut statement =
+                connection.prepare("SELECT record_json FROM instances ORDER BY rowid")?;
             statement
                 .query_map([], |row| row.get::<_, String>(0))?
                 .map(|row| decode(&row?))
@@ -387,28 +379,8 @@ impl Registry {
         Ok(())
     }
 
-    pub fn pending(&self) -> InstanceResult<Vec<InstanceRecord>> {
-        self.storage.read(|connection| {
-            let mut statement = connection.prepare(
-                "SELECT record_json FROM instances WHERE lifecycle != 'live' ORDER BY rowid",
-            )?;
-            statement
-                .query_map([], |row| row.get::<_, String>(0))?
-                .map(|row| decode(&row?))
-                .collect()
-        })
-    }
-
-    pub fn get_record(&self, id: &InstanceId) -> InstanceResult<InstanceRecord> {
-        self.storage.read(|connection| get_in(connection, id))
-    }
-
     pub fn get_live(&self, id: &InstanceId) -> InstanceResult<InstanceRecord> {
-        let record = self.get_record(id)?;
-        if record.lifecycle != InstanceLifecycle::Live {
-            return Err(InstanceError::Busy);
-        }
-        Ok(record)
+        self.storage.read(|connection| get_in(connection, id))
     }
 
     pub fn last_instance_id(&self) -> InstanceResult<Option<InstanceId>> {
@@ -425,10 +397,7 @@ impl Registry {
     #[cfg(test)]
     pub(crate) fn select(&self, id: &InstanceId) -> InstanceResult<()> {
         self.storage.transaction(|tx| {
-            let record = get_in(tx, id)?;
-            if record.lifecycle != InstanceLifecycle::Live {
-                return Err(InstanceError::Busy);
-            }
+            get_in(tx, id)?;
             tx.execute(
                 "UPDATE instance_selection SET instance_id = ?1 WHERE singleton = 1",
                 [id.as_str()],
@@ -444,7 +413,7 @@ impl Registry {
     ) -> InstanceResult<()> {
         self.storage.transaction(|tx| {
             let mut record = get_in(tx, &expected.instance.id)?;
-            require_exact(&record, expected, InstanceLifecycle::Live)?;
+            require_exact(&record, expected)?;
             record.instance.last_played_at = launched_at.to_owned();
             advance(&mut record)?;
             write(tx, &record)?;
@@ -463,9 +432,6 @@ impl Registry {
     pub fn update(&self, id: &InstanceId, patch: InstancePatch) -> InstanceResult<InstanceRecord> {
         self.storage.transaction(|tx| {
             let mut record = get_in(tx, id)?;
-            if record.lifecycle != InstanceLifecycle::Live {
-                return Err(InstanceError::Busy);
-            }
             patch.apply(&mut record.instance)?;
             if name_taken(tx, &record.instance.name, Some(id))? {
                 return Err(InstanceError::NameConflict);
@@ -476,103 +442,42 @@ impl Registry {
         })
     }
 
-    /// Reserve the generated identity before creating any payload directory.
-    /// An incomplete reservation is durable and never appears in live listings.
-    pub fn reserve(
+    /// Knows the instance from now on. Its files are all on the disk already.
+    pub fn insert(
         &self,
         tx: &Transaction<'_>,
-        instance: Instance,
-        library_id: &str,
+        mut instance: Instance,
     ) -> InstanceResult<InstanceRecord> {
-        let mut instance = instance;
         instance.java_selection = None;
         instance.name = validate_name(&instance.name)?;
         instance
             .settings
             .validate()
             .map_err(|_| InstanceError::InvalidSettings)?;
-        if library_id.is_empty() || library_id.len() > 128 {
-            return Err(InstanceError::InvalidInput);
-        }
         if name_taken(tx, &instance.name, None)? {
             return Err(InstanceError::NameConflict);
         }
-        instance.revision = 1;
-        let record = InstanceRecord {
-            directory_name: instance.id.as_str().to_owned(),
-            instance,
-            revision: 1,
-            lifecycle: InstanceLifecycle::Reserved,
-            library_id: library_id.to_owned(),
-        };
-        tx.execute("INSERT INTO instances(id,name,revision,lifecycle,library_id,directory_name,record_json)
-            VALUES(?1,?2,?3,?4,?5,?6,?7)", record_params(&record)?)?;
-        Ok(record)
-    }
-
-    pub fn reserve_duplicate(
-        &self,
-        tx: &Transaction<'_>,
-        source: &InstanceRecord,
-        new_id: InstanceId,
-        requested_name: Option<&str>,
-        library_id: &str,
-    ) -> InstanceResult<InstanceRecord> {
-        let current = get_in(tx, &source.instance.id)?;
-        require(&current, source.revision, InstanceLifecycle::Live)?;
-        if current != *source {
-            return Err(InstanceError::Conflict);
-        }
-        let mut names = tx.prepare("SELECT name FROM instances")?;
-        let occupied = names
-            .query_map([], |row| row.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        let name = super::duplicate::choose_duplicate_name(
-            &source.instance.name,
-            &occupied,
-            requested_name,
-        )
-        .map_err(|_| InstanceError::NameConflict)?;
-        let mut instance = source.instance.clone();
-        instance.id = new_id;
-        instance.name = name;
-        instance.created_at = crate::timestamp::now();
-        instance.last_played_at.clear();
-        instance.art_seed = new_art_seed(&instance.id);
-        self.reserve(tx, instance, library_id)
-    }
-
-    /// Its folder has its name.
-    pub fn commit_reserved(
-        &self,
-        tx: &Transaction<'_>,
-        expected: &InstanceRecord,
-    ) -> InstanceResult<InstanceRecord> {
-        let mut record = get_in(tx, &expected.instance.id)?;
-        require_exact(&record, expected, InstanceLifecycle::Reserved)?;
-        record.lifecycle = InstanceLifecycle::Live;
-        advance(&mut record)?;
-        write(tx, &record)?;
-        Ok(record)
-    }
-
-    pub fn abandon_reserved(
-        &self,
-        tx: &Transaction<'_>,
-        expected: &InstanceRecord,
-    ) -> InstanceResult<()> {
-        let record = get_in(tx, &expected.instance.id)?;
-        require_exact(&record, expected, InstanceLifecycle::Reserved)?;
+        instance.revision = CREATED_REVISION;
+        let record = InstanceRecord { instance };
         tx.execute(
-            "DELETE FROM instances WHERE id = ?1",
-            [record.instance.id.as_str()],
+            "INSERT INTO instances(id,name,record_json) VALUES(?1,?2,?3)",
+            record_params(&record)?,
         )?;
-        Ok(())
+        Ok(record)
+    }
+
+    /// `name`, or the first of `name 2`, `name 3`, ... that no instance has.
+    pub(crate) fn free_name(&self, tx: &Transaction<'_>, name: &str) -> InstanceResult<String> {
+        let mut names = tx.prepare("SELECT name FROM instances")?;
+        let names = names
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<Vec<String>, _>>()?;
+        Ok(super::duplicate::free_name(name, &names))
     }
 
     pub fn remove(&self, tx: &Transaction<'_>, expected: &InstanceRecord) -> InstanceResult<()> {
         let record = get_in(tx, &expected.instance.id)?;
-        require_exact(&record, expected, InstanceLifecycle::Live)?;
+        require_exact(&record, expected)?;
         tx.execute(
             "DELETE FROM instances WHERE id = ?1",
             [record.instance.id.as_str()],
@@ -589,37 +494,28 @@ pub(crate) fn get_in(
     connection: &rusqlite::Connection,
     id: &InstanceId,
 ) -> InstanceResult<InstanceRecord> {
-    let raw: Option<(String, String)> = connection
+    let raw: Option<String> = connection
         .query_row(
-            "SELECT lifecycle, record_json FROM instances WHERE id = ?1",
+            "SELECT record_json FROM instances WHERE id = ?1",
             [id.as_str()],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| row.get(0),
         )
         .optional()?;
-    let (lifecycle, raw) = raw.ok_or(InstanceError::NotFound)?;
-    let record = decode(&raw)?;
-    if record.instance.id != *id || record.lifecycle.as_str() != lifecycle {
+    let record = decode(&raw.ok_or(InstanceError::NotFound)?)?;
+    if record.instance.id != *id {
         return Err(InstanceError::InvalidInput);
     }
     Ok(record)
 }
 
 pub(super) fn decode(raw: &str) -> InstanceResult<InstanceRecord> {
-    let record: InstanceRecord =
-        serde_json::from_str(raw).map_err(|_| InstanceError::InvalidInput)?;
-    if record.revision == 0
-        || record.revision != record.instance.revision
-        || record.directory_name != record.instance.id.as_str()
-    {
-        return Err(InstanceError::InvalidInput);
-    }
-    validate_name(&record.instance.name)?;
-    record
-        .instance
+    let instance: Instance = serde_json::from_str(raw).map_err(|_| InstanceError::InvalidInput)?;
+    validate_name(&instance.name)?;
+    instance
         .settings
         .validate()
         .map_err(|_| InstanceError::InvalidSettings)?;
-    Ok(record)
+    Ok(InstanceRecord { instance })
 }
 
 fn name_taken(
@@ -634,26 +530,16 @@ fn name_taken(
     )?)
 }
 
-fn record_params(record: &InstanceRecord) -> InstanceResult<[rusqlite::types::Value; 7]> {
-    let mut private = record.clone();
-    private.instance.java_selection = None;
-    let json = serde_json::to_string(&private).map_err(|_| InstanceError::InvalidInput)?;
-    let revision = i64::try_from(record.revision).map_err(|_| InstanceError::Conflict)?;
-    Ok([
-        record.instance.id.as_str().to_owned().into(),
-        record.instance.name.clone().into(),
-        revision.into(),
-        record.lifecycle.as_str().to_owned().into(),
-        record.library_id.clone().into(),
-        record.directory_name.clone().into(),
-        json.into(),
-    ])
+fn record_params(record: &InstanceRecord) -> InstanceResult<[String; 3]> {
+    let mut stored = record.instance.clone();
+    stored.java_selection = None;
+    let json = serde_json::to_string(&stored).map_err(|_| InstanceError::InvalidInput)?;
+    Ok([stored.id.as_str().to_owned(), stored.name, json])
 }
 
 fn write(tx: &Transaction<'_>, record: &InstanceRecord) -> InstanceResult<()> {
     let affected = tx.execute(
-        "UPDATE instances SET name=?2,revision=?3,lifecycle=?4,library_id=?5,
-        directory_name=?6,record_json=?7 WHERE id=?1",
+        "UPDATE instances SET name=?2,record_json=?3 WHERE id=?1",
         record_params(record)?,
     )?;
     if affected != 1 {
@@ -662,22 +548,7 @@ fn write(tx: &Transaction<'_>, record: &InstanceRecord) -> InstanceResult<()> {
     Ok(())
 }
 
-fn require(record: &InstanceRecord, revision: u64, state: InstanceLifecycle) -> InstanceResult<()> {
-    if record.revision != revision {
-        return Err(InstanceError::Conflict);
-    }
-    if record.lifecycle != state {
-        return Err(InstanceError::Busy);
-    }
-    Ok(())
-}
-
-fn require_exact(
-    record: &InstanceRecord,
-    expected: &InstanceRecord,
-    state: InstanceLifecycle,
-) -> InstanceResult<()> {
-    require(record, expected.revision, state)?;
+fn require_exact(record: &InstanceRecord, expected: &InstanceRecord) -> InstanceResult<()> {
     if record != expected {
         return Err(InstanceError::Conflict);
     }
@@ -685,12 +556,8 @@ fn require_exact(
 }
 
 fn advance(record: &mut InstanceRecord) -> InstanceResult<()> {
-    record.revision = record
-        .revision
-        .checked_add(1)
-        .filter(|v| *v <= i64::MAX as u64)
-        .ok_or(InstanceError::Conflict)?;
-    record.instance.revision = record.revision;
+    let revision = record.instance.revision.checked_add(1);
+    record.instance.revision = revision.ok_or(InstanceError::Conflict)?;
     Ok(())
 }
 
@@ -730,10 +597,7 @@ mod tests {
     fn publish(registry: &Registry, name: &str) -> InstanceRecord {
         registry
             .storage()
-            .transaction(|tx| {
-                let reserved = registry.reserve(tx, instance(name), "test-library")?;
-                registry.commit_reserved(tx, &reserved)
-            })
+            .transaction(|tx| registry.insert(tx, instance(name)))
             .unwrap()
     }
 
@@ -746,10 +610,7 @@ mod tests {
         input.java_selection = Some(JavaSelection::Custom);
         let private = registry
             .storage()
-            .transaction(|tx| {
-                let reserved = registry.reserve(tx, input, "test-library")?;
-                registry.commit_reserved(tx, &reserved)
-            })
+            .transaction(|tx| registry.insert(tx, input))
             .unwrap();
         assert!(private.instance.java_selection.is_none());
 
@@ -757,17 +618,14 @@ mod tests {
         projected.instance.java_selection = Some(JavaSelection::Component {
             component: "jre-legacy".to_string(),
         });
-        let encoded = record_params(&projected).unwrap();
-        let rusqlite::types::Value::Text(raw) = &encoded[6] else {
-            panic!("registry JSON parameter");
-        };
-        let stored: serde_json::Value = serde_json::from_str(raw).unwrap();
-        assert!(stored["instance"].get("java_selection").is_none());
-        assert_eq!(stored, serde_json::to_value(private).unwrap());
+        let [_, _, raw] = record_params(&projected).unwrap();
+        let stored: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert!(stored.get("java_selection").is_none());
+        assert_eq!(stored, serde_json::to_value(private.instance).unwrap());
     }
 
     #[test]
-    fn restart_preserves_identity_settings_selection_and_library() {
+    fn restart_preserves_identity_settings_and_selection() {
         let temp = tempfile::Builder::new()
             .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
             .unwrap();
@@ -798,77 +656,6 @@ mod tests {
             registry.last_instance_id().unwrap(),
             Some(expected.instance.id.clone())
         );
-        assert_eq!(expected.directory_name, expected.instance.id.as_str());
-        assert_eq!(expected.library_id, "test-library");
-        assert_ne!(expected.directory_name, expected.instance.name);
-    }
-
-    #[test]
-    fn reservation_is_not_live_and_reserves_its_name() {
-        let registry = memory();
-        let reserved = registry
-            .storage()
-            .transaction(|tx| registry.reserve(tx, instance("Survival"), "library"))
-            .unwrap();
-        assert!(registry.list().unwrap().is_empty());
-        assert_eq!(registry.pending().unwrap(), vec![reserved.clone()]);
-        assert!(matches!(
-            registry.get_live(&reserved.instance.id),
-            Err(InstanceError::Busy)
-        ));
-        assert!(matches!(
-            registry.storage().transaction(|tx| registry.reserve(
-                tx,
-                instance("Survival"),
-                "library"
-            )),
-            Err(InstanceError::NameConflict)
-        ));
-    }
-
-    #[test]
-    fn lookup_rejects_indexed_identity_or_lifecycle_disagreement() {
-        for field in ["identity", "lifecycle"] {
-            let registry = memory();
-            let current = publish(&registry, "Survival");
-            registry
-                .storage()
-                .transaction(|tx| -> InstanceResult<()> {
-                    if field == "identity" {
-                        let mut other = current.clone();
-                        other.instance.id = InstanceId::new();
-                        other.directory_name = other.instance.id.as_str().to_owned();
-                        tx.execute(
-                            "UPDATE instances SET record_json=?1 WHERE id=?2",
-                            params![
-                                serde_json::to_string(&other).unwrap(),
-                                current.instance.id.as_str()
-                            ],
-                        )?;
-                    } else {
-                        tx.execute(
-                            "UPDATE instances SET lifecycle='reserved' WHERE id=?1",
-                            [current.instance.id.as_str()],
-                        )?;
-                    }
-                    Ok(())
-                })
-                .unwrap();
-            assert!(
-                matches!(
-                    registry.get_record(&current.instance.id),
-                    Err(InstanceError::InvalidInput)
-                ),
-                "{field}"
-            );
-            assert!(
-                matches!(
-                    registry.get_live(&current.instance.id),
-                    Err(InstanceError::InvalidInput)
-                ),
-                "{field}"
-            );
-        }
     }
 
     #[test]

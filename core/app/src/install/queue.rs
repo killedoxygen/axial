@@ -14,7 +14,7 @@ use crate::{
     },
     instances::{
         model::{InstanceError, InstanceId},
-        setup::{SetupWork, has_pending as has_pending_setup},
+        setup::{SetupWork, has_pending as has_pending_setup, mark as mark_setup},
     },
     library::{GenerationPin, LibraryLifecycle},
     public::{OperationId, Tone},
@@ -58,17 +58,13 @@ pub const MIGRATION: Migration = Migration {
     id: "install.v1",
     sql: "
 CREATE TABLE install_queue (
- id TEXT PRIMARY KEY, operation_id TEXT NOT NULL, library_id TEXT NOT NULL,
- request_json TEXT NOT NULL, target_json TEXT NOT NULL, status_json TEXT NOT NULL,
- phase TEXT NOT NULL CHECK(phase IN ('queued','running','settlement_required','terminal')),
- accepted_at INTEGER NOT NULL
+ id TEXT PRIMARY KEY, request_json TEXT NOT NULL, target_json TEXT NOT NULL,
+ accepted_at INTEGER NOT NULL, is_started INTEGER NOT NULL
 );
 CREATE TABLE installed_versions (
- library_id TEXT NOT NULL, version_id TEXT NOT NULL,
- inventory_json TEXT NOT NULL,
+ version_id TEXT PRIMARY KEY, inventory_json TEXT NOT NULL,
  is_ready INTEGER NOT NULL,
- quick_play INTEGER NOT NULL,
- PRIMARY KEY(library_id, version_id)
+ quick_play INTEGER NOT NULL
 );",
 };
 
@@ -260,8 +256,6 @@ enum Waiting {
 }
 
 impl Waiting {
-    const ALL: [Self; 3] = [Self::Accepted, Self::Restarted, Self::Slot];
-
     fn label(self) -> &'static str {
         match self {
             Self::Accepted => "Queued for installation",
@@ -278,16 +272,6 @@ impl Phase {
 
     fn is_settlement(&self) -> bool {
         matches!(self, Self::SettlementRequired)
-    }
-
-    /// The durable `install_queue.phase` column.
-    fn column(&self) -> &'static str {
-        match self {
-            Self::Queued(_) => "queued",
-            Self::Starting | Self::Running(_) => "running",
-            Self::SettlementRequired => "settlement_required",
-            Self::Finished { .. } => "terminal",
-        }
     }
 
     fn view(&self) -> InstallProgressViewModel {
@@ -361,37 +345,13 @@ impl Phase {
 }
 
 impl Status {
-    fn queued(operation_id: OperationId) -> Self {
+    fn new(phase: Phase) -> Self {
         Self {
             revision: 1,
-            operation_id,
-            phase: Phase::Queued(Waiting::Accepted),
-            progress: Vec::new(),
-        }
-    }
-
-    /// Decode a non-terminal row. An interrupted content change `settles` from its
-    /// own journal; every other interrupted installation runs again.
-    fn restore(encoded: &str, column: &str, settles: bool) -> Result<Self, InstallError> {
-        let view: InstallStatusResponse =
-            serde_json::from_str(encoded).map_err(|_| InstallError::Storage)?;
-        let phase = if column == "queued" {
-            let waiting = Waiting::ALL
-                .into_iter()
-                .find(|waiting| waiting.label() == view.view_model.label)
-                .unwrap_or(Waiting::Restarted);
-            Phase::Queued(waiting)
-        } else if settles {
-            Phase::SettlementRequired
-        } else {
-            Phase::Queued(Waiting::Restarted)
-        };
-        Ok(Self {
-            revision: view.revision,
-            operation_id: view.operation_id,
+            operation_id: OperationId::new(),
             phase,
             progress: Vec::new(),
-        })
+        }
     }
 
     fn bump(&mut self) {
@@ -468,28 +428,23 @@ impl InstallQueue {
             entries: BTreeMap::new(),
             failures: VecDeque::new(),
         };
-        let pending: Vec<(String, String, String, String, String, String)> = storage.read(|db| {
-            let mut statement = db.prepare("SELECT id, library_id, request_json, target_json, status_json, phase FROM install_queue WHERE phase != 'terminal' ORDER BY accepted_at, rowid")?;
-            statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)))?
-                .collect::<Result<Vec<_>, _>>().map_err(InstallError::from)
+        let pending: Vec<(String, String, String, bool)> = storage.read(|db| {
+            let mut statement = db.prepare(
+                "SELECT id, request_json, target_json, is_started FROM install_queue
+                 ORDER BY is_started DESC, accepted_at, rowid",
+            )?;
+            statement
+                .query_map([], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(InstallError::from)
         })?;
-        for (id, library_id, request, item, status, phase) in pending {
+        let pin = library.admit().ok();
+        for (id, request, item, is_started) in pending {
             let item = serde_json::from_str::<InstallItem>(&item).ok();
-            let restored = serde_json::from_str::<InstallQueueRequest>(&request)
-                .ok()
-                .and_then(|request| {
-                    // The setup of a new instance runs again too.
-                    let settles = match &request {
-                        InstallQueueRequest::Content { instance_id, .. } => {
-                            !has_pending_setup(&storage, &instance_id.parse().ok()?)
-                                .unwrap_or(false)
-                        }
-                        _ => false,
-                    };
-                    let status = Status::restore(&status, &phase, settles).ok()?;
-                    Some((request, status))
-                });
-            let (Some(item), Some((request, status))) = (&item, restored) else {
+            let request = serde_json::from_str::<InstallQueueRequest>(&request).ok();
+            let (Some(item), Some(request)) = (&item, request) else {
                 tracing::warn!("An install in the queue could not be read and was dropped.");
                 storage.transaction(|db| {
                     db.execute("DELETE FROM install_queue WHERE id=?1", [&id])?;
@@ -506,24 +461,24 @@ impl InstallQueue {
                 continue;
             };
             let item = item.clone();
-            let pin = library
-                .admit()
-                .ok()
-                .filter(|pin| pin.library_id().to_string() == library_id);
-            if status.phase.is_settlement() {
+            // An interrupted change of the content is settled from its own journal first. All
+            // else runs again, also the setup of a new instance.
+            let settles = matches!(&request, InstallQueueRequest::Content { instance_id, .. }
+                if is_started && settles_first(&storage, instance_id));
+            let status = if settles {
                 state.active = Some(id.clone());
-            } else if phase == "queued" {
-                state.queued.push_back(id.clone());
+                Status::new(Phase::SettlementRequired)
             } else {
-                state.queued.push_front(id.clone());
-            }
+                state.queued.push_back(id.clone());
+                Status::new(Phase::Queued(Waiting::Restarted))
+            };
             state.entries.insert(
                 id,
                 Entry {
                     request,
                     item,
                     status,
-                    pin,
+                    pin: pin.clone(),
                     started_at: None,
                     cancel: CancellationToken::new(),
                     setup: None,
@@ -650,9 +605,8 @@ impl InstallQueue {
         version_id: &str,
     ) -> Result<InstallFolder, InstallError> {
         let versions: Vec<String> = self.inner.storage.read(|db| {
-            let mut statement =
-                db.prepare("SELECT inventory_json FROM installed_versions WHERE library_id=?1")?;
-            let rows = statement.query_map([pin.library_id().to_string()], |row| row.get(0))?;
+            let mut statement = db.prepare("SELECT inventory_json FROM installed_versions")?;
+            let rows = statement.query_map([], |row| row.get(0))?;
             Ok::<_, InstallError>(rows.collect::<Result<_, _>>()?)
         })?;
         let versions = versions
@@ -763,40 +717,10 @@ impl InstallQueue {
         (project(&state), self.inner.latest.subscribe())
     }
     /// The public progress projection omits internal history and recovery data.
-    pub fn progress_view(&self, id: &str) -> Result<InstallStartResponse, InstallError> {
-        if !uuid::Uuid::parse_str(id).is_ok_and(|parsed| parsed.to_string() == id) {
-            return Err(InstallError::InvalidRequest);
-        }
-        let status = self.status(id)?;
-        if status.install_id != id || status.queue_id != id {
-            return Err(InstallError::Storage);
-        }
-        Ok(start_response(&status))
-    }
-
     pub fn status(&self, id: &str) -> Result<InstallStatusResponse, InstallError> {
-        if let Some(status) = self
-            .inner
-            .state
-            .lock()
-            .expect("install queue lock")
-            .entries
-            .get(id)
-            .map(|entry| entry.view(id))
-        {
-            return Ok(status);
-        }
-        let encoded: Option<String> = self.inner.storage.read(|db| {
-            db.query_row(
-                "SELECT status_json FROM install_queue WHERE id=?1",
-                [id],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(InstallError::from)
-        })?;
-        serde_json::from_str(&encoded.ok_or(InstallError::NotFound)?)
-            .map_err(|_| InstallError::Storage)
+        let state = self.inner.state.lock().expect("install queue lock");
+        let entry = state.entries.get(id).ok_or(InstallError::NotFound)?;
+        Ok(entry.view(id))
     }
 
     async fn resolve_loader_record(
@@ -954,6 +878,13 @@ impl InstallQueue {
                 .map(|(entry, _)| entry.clone())
         };
         if let Some(entry) = waiting {
+            let stopped = self
+                .inner
+                .storage
+                .transaction(|db| mark_setup(db, id.as_str(), true).map_err(InstallError::from));
+            if stopped.is_err() {
+                tracing::warn!("The next start tries this setup again.");
+            }
             let error = Some(InstallError::Interrupted);
             self.complete(&entry, InstallOutcome::Failed, error, None);
             self.resume_queued();
@@ -1140,13 +1071,12 @@ impl InstallQueue {
         setup: Option<SetupWork>,
         front: bool,
     ) -> Result<String, InstallError> {
-        let library_id = pin.library_id().to_string();
         if let InstallQueueRequest::Content { instance_id, .. } = &request {
             let (_, mutations) = self
                 .content
                 .as_ref()
                 .ok_or(InstallError::ContentUnavailable)?;
-            let record = mutations
+            mutations
                 .directories()
                 .registry()
                 .get_live(
@@ -1155,12 +1085,8 @@ impl InstallQueue {
                         .map_err(|_| InstallError::InvalidRequest)?,
                 )
                 .map_err(|_| InstallError::NotFound)?;
-            if record.library_id != library_id {
-                return Err(InstallError::LibraryUnavailable);
-            }
         }
         let id = uuid::Uuid::new_v4().to_string();
-        let operation_id = OperationId::new();
         if self.inner.owner.is_closing() {
             return Err(InstallError::Closed);
         }
@@ -1171,17 +1097,12 @@ impl InstallQueue {
             .map(|(id, _)| id.clone())
         {
             let existing = state.entries.get(&existing_id).expect("existing install");
-            if existing.item != item
-                || !existing
-                    .pin
-                    .as_ref()
-                    .is_some_and(|existing| existing.library_id() == pin.library_id())
-            {
+            if existing.item != item || existing.pin.is_none() {
                 return Err(InstallError::LibraryUnavailable);
             }
             if front && state.queued.iter().any(|id| id == &existing_id) {
                 self.inner.storage.transaction(|db| {
-                    db.execute("UPDATE install_queue SET accepted_at=(SELECT MIN(accepted_at)-1 FROM install_queue WHERE phase='queued') WHERE id=?1", [&existing_id])?;
+                    db.execute("UPDATE install_queue SET accepted_at=(SELECT MIN(accepted_at)-1 FROM install_queue) WHERE id=?1", [&existing_id])?;
                     Ok::<_, InstallError>(())
                 })?;
                 state.queued.retain(|id| id != &existing_id);
@@ -1199,17 +1120,17 @@ impl InstallQueue {
         if state.queued.len() + usize::from(state.active.is_some()) >= 128 {
             return Err(InstallError::AtCapacity);
         }
-        let status = Status::queued(operation_id);
         let request_json = serde_json::to_string(&request).map_err(|_| InstallError::Storage)?;
         let item_json = serde_json::to_string(&item).map_err(|_| InstallError::Storage)?;
-        let status_json = serde_json::to_string(&status.view(&id, &request))
-            .map_err(|_| InstallError::Storage)?;
         self.inner.storage.transaction(|db| {
             let accepted_at = if front {
-                db.query_row("SELECT COALESCE(MIN(accepted_at)-1,?1) FROM install_queue WHERE phase='queued'", [now_ms() as i64], |row| row.get::<_, i64>(0))?
+                db.query_row("SELECT COALESCE(MIN(accepted_at)-1,?1) FROM install_queue", [now_ms() as i64], |row| row.get::<_, i64>(0))?
             } else { now_ms() as i64 };
-            db.execute("INSERT INTO install_queue(id,operation_id,library_id,request_json,target_json,status_json,phase,accepted_at) VALUES(?1,?2,?3,?4,?5,?6,'queued',?7)",
-                params![id, status.operation_id.as_str(), library_id, request_json, item_json, status_json, accepted_at])?;
+            db.execute("INSERT INTO install_queue(id,request_json,target_json,accepted_at,is_started) VALUES(?1,?2,?3,?4,0)",
+                params![id, request_json, item_json, accepted_at])?;
+            if let Some(setup) = &setup {
+                mark_setup(db, setup.instance().record().instance.id.as_str(), false)?;
+            }
             Ok::<_, InstallError>(())
         })?;
         if front {
@@ -1223,7 +1144,7 @@ impl InstallQueue {
             Entry {
                 request,
                 item,
-                status,
+                status: Status::new(Phase::Queued(Waiting::Accepted)),
                 pin: Some(pin),
                 started_at: None,
                 cancel: CancellationToken::new(),
@@ -1290,7 +1211,7 @@ impl InstallQueue {
         let entry = state.entries.get_mut(id).ok_or(InstallError::NotFound)?;
         let mut status = entry.status.clone();
         status.finish(InstallOutcome::Removed, None, None);
-        persist_status(&self.inner.storage, id, &entry.request, &status)?;
+        end_row(&self.inner.storage, id, entry.setup.as_ref())?;
         entry.status = status;
         entry.pin = None;
         entry.setup = None;
@@ -1478,13 +1399,12 @@ impl InstallQueue {
             return Ok(receipt);
         }
         let storage = &self.inner.storage;
-        let library_id = pin.library_id().to_string();
         let (record, was_ready) = storage
             .read(|db| {
                 db.query_row(
                     "SELECT inventory_json,is_ready FROM installed_versions
-                     WHERE library_id=?1 AND version_id=?2",
-                    params![library_id, version_id],
+                     WHERE version_id=?1",
+                    [version_id],
                     |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
                 )
                 .optional()
@@ -1504,13 +1424,13 @@ impl InstallQueue {
         };
         let stored = match &checked {
             Ok((receipt, has_news)) if *has_news || !was_ready => {
-                update_version(storage, &library_id, receipt.files(), Some(&record))
+                update_version(storage, receipt.files(), Some(&record))
             }
             Err(_) if was_ready && !is_ready => storage.transaction(|db| {
                 db.execute(
                     "UPDATE installed_versions SET is_ready=0
-                     WHERE library_id=?1 AND version_id=?2 AND inventory_json=?3",
-                    params![library_id, version_id, record],
+                     WHERE version_id=?1 AND inventory_json=?2",
+                    params![version_id, record],
                 )?;
                 Ok(())
             }),
@@ -1562,12 +1482,15 @@ impl InstallQueue {
         let request = entry.request.clone();
         let cancel = entry.cancel.clone();
         let setup = entry.setup.clone();
-        let mut starting = entry.status.clone();
-        starting.phase = Phase::Starting;
-        if persist_status(&self.inner.storage, &id, &request, &starting).is_err() {
+        let started = self.inner.storage.transaction(|db| {
+            db.execute("UPDATE install_queue SET is_started=1 WHERE id=?1", [&id])
+                .map(drop)
+                .map_err(InstallError::from)
+        });
+        if started.is_err() {
             return;
         }
-        entry.status = starting;
+        entry.status.phase = Phase::Starting;
         entry.started_at = Some(now_ms());
         state.active = Some(id.clone());
         state.queued.pop_front();
@@ -1591,7 +1514,6 @@ impl InstallQueue {
             let entry = state.entries.get_mut(&id).expect("install exists");
             entry.status.phase = Phase::Queued(Waiting::Slot);
             entry.started_at = None;
-            let _ = persist_status(&self.inner.storage, &id, &entry.request, &entry.status);
             state.active = None;
             state.queued.push_front(id);
         }
@@ -1722,7 +1644,7 @@ impl InstallQueue {
             return Err(WorkFailure::Failed(InstallError::ContentConflict));
         }
         let progress = self.progress_of(id);
-        let completion = self.completion(id).map_err(WorkFailure::Failed)?;
+        let completion = self.completion(id);
         if let Some(work) = setup {
             self.ready_version(
                 work.instance().generation(),
@@ -1820,13 +1742,13 @@ impl InstallQueue {
     }
 
     /// Saves the success of a content change together with the change itself.
-    fn completion(&self, id: &str) -> Result<crate::content::install::Completion, InstallError> {
-        let state = self.inner.state.lock().expect("install queue lock");
-        let entry = state.entries.get(id).ok_or(InstallError::NotFound)?;
-        let mut status = entry.status.clone();
-        status.finish(InstallOutcome::Succeeded, None, None);
-        let row = StatusRow::new(id, &entry.request, &status)?;
-        Ok(Arc::new(move |tx| row.save(tx).map(drop)))
+    /// The work leaves the queue in the transaction that ends its change.
+    fn completion(&self, id: &str) -> crate::content::install::Completion {
+        let id = id.to_owned();
+        Arc::new(move |tx| {
+            tx.execute("DELETE FROM install_queue WHERE id=?1", [&id])
+                .map(drop)
+        })
     }
 
     fn content_outcome(
@@ -1929,7 +1851,7 @@ impl InstallQueue {
         let worker_id = id.to_owned();
         let joined = (|| -> Result<_, InstallError> {
             if setup.is_none() {
-                mutations = mutations.with_completion(self.completion(id)?);
+                mutations = mutations.with_completion(self.completion(id));
             }
             let task = self
                 .inner
@@ -2007,16 +1929,14 @@ impl InstallQueue {
             .map_err(|_| InstallError::AtCapacity)?;
         admission
             .run_parallel(move |_, workers| {
-                let library_id = pin.library_id().to_string();
                 let receipt = ActivatedVersion::from(installed).verify(pin, &workers)?;
                 let encoded = encode(receipt.files())?;
                 storage.transaction(|db| {
                     db.execute(
                         "INSERT OR REPLACE INTO installed_versions
-                         (library_id,version_id,inventory_json,is_ready,quick_play)
-                         VALUES(?1,?2,?3,1,?4)",
+                         (version_id,inventory_json,is_ready,quick_play)
+                         VALUES(?1,?2,1,?3)",
                         params![
-                            library_id,
                             receipt.files().version_id,
                             encoded,
                             crate::launch::quick_play::supported(receipt.version()),
@@ -2076,7 +1996,11 @@ impl InstallQueue {
             return;
         }
         entry.status.finish(outcome, error, detail.clone());
-        if persist_status(&self.inner.storage, id, &entry.request, &entry.status).is_err() {
+        let stopped = entry
+            .setup
+            .as_ref()
+            .filter(|_| outcome != InstallOutcome::Succeeded);
+        if end_row(&self.inner.storage, id, stopped).is_err() {
             // The next start finds the work unfinished and looks at it again.
             tracing::warn!("The end of an installation could not be stored.");
         }
@@ -2121,7 +2045,6 @@ impl InstallQueue {
             setup_changed = entry.setup.is_some() && !entry.status.phase.is_settlement();
             entry.status.phase = Phase::SettlementRequired;
             entry.status.bump();
-            let _ = persist_status(&self.inner.storage, id, &entry.request, &entry.status);
         }
         if setup_changed {
             state.registry_revision = state.registry_revision.saturating_add(1);
@@ -2178,22 +2101,21 @@ pub(crate) fn doubt_version(
     storage: &MetadataStore,
     installed: &InstalledVersionReceipt,
 ) -> Result<(), InstallError> {
-    update_version(storage, &installed.library_id(), &installed.doubt(), None)
+    update_version(storage, &installed.doubt(), None)
 }
 
 /// Unless somebody changed what was `known`.
 fn update_version(
     storage: &MetadataStore,
-    library_id: &str,
     version: &ActivatedVersion,
     known: Option<&str>,
 ) -> Result<(), InstallError> {
     let encoded = encode(version)?;
     storage.transaction(|db| {
         db.execute(
-            "UPDATE installed_versions SET inventory_json=?3, is_ready=1
-             WHERE library_id=?1 AND version_id=?2 AND inventory_json=ifnull(?4,inventory_json)",
-            params![library_id, version.version_id, encoded, known],
+            "UPDATE installed_versions SET inventory_json=?2, is_ready=1
+             WHERE version_id=?1 AND inventory_json=ifnull(?3,inventory_json)",
+            params![version.version_id, encoded, known],
         )?;
         Ok(())
     })
@@ -2341,44 +2263,28 @@ fn now_ms() -> u64 {
         .as_millis()
         .min(u64::MAX as u128) as u64
 }
-fn persist_status(
+/// Only unfinished work has a row. A setup that did not succeed waits for the player.
+fn end_row(
     storage: &MetadataStore,
     id: &str,
-    request: &InstallQueueRequest,
-    status: &Status,
+    stopped: Option<&SetupWork>,
 ) -> Result<(), InstallError> {
-    let row = StatusRow::new(id, request, status)?;
     storage.transaction(|db| {
-        if row.save(db)? != 1 {
-            return Err(InstallError::Storage);
+        db.execute("DELETE FROM install_queue WHERE id=?1", [id])?;
+        if let Some(setup) = stopped {
+            mark_setup(db, setup.instance().record().instance.id.as_str(), true)?;
         }
         Ok(())
     })
 }
 
-struct StatusRow {
-    id: String,
-    status_json: String,
-    phase: &'static str,
+fn settles_first(storage: &MetadataStore, instance_id: &str) -> bool {
+    instance_id.parse().is_ok_and(|id| {
+        crate::content::install::has_pending(storage, &id).unwrap_or(false)
+            && !has_pending_setup(storage, &id).unwrap_or(false)
+    })
 }
 
-impl StatusRow {
-    fn new(id: &str, request: &InstallQueueRequest, status: &Status) -> Result<Self, InstallError> {
-        Ok(Self {
-            id: id.to_owned(),
-            status_json: serde_json::to_string(&status.view(id, request))
-                .map_err(|_| InstallError::Storage)?,
-            phase: status.phase.column(),
-        })
-    }
-
-    fn save(&self, db: &rusqlite::Transaction<'_>) -> rusqlite::Result<usize> {
-        db.execute(
-            "UPDATE install_queue SET status_json=?1, phase=?2 WHERE id=?3",
-            params![self.status_json, self.phase, self.id],
-        )
-    }
-}
 fn start_response(status: &InstallStatusResponse) -> InstallStartResponse {
     InstallStartResponse {
         install_id: status.install_id.clone(),
@@ -2829,25 +2735,22 @@ pub(crate) mod tests {
         assert_eq!(queue.snapshot().items.len(), 3);
         assert_eq!(queue.active_count(), 0);
 
-        for id in &ids[2..] {
-            mark_running(&storage, id);
-        }
+        mark_running(&storage, &ids[3]);
+        let change = "INSERT INTO content_batches VALUES(?1,'{}')";
+        storage.execute(change, [second.id.as_str()]).unwrap();
         let runtime = queue.inner.runtime.clone();
         queue.end();
         drop(queue);
         let restored =
             open_queue(storage, library.clone(), exclusions, owner.clone(), runtime).unwrap();
         let snapshot = restored.snapshot();
-        assert_eq!(snapshot.items.len(), 1);
-        assert_eq!(snapshot.items[0].queue_id, ids[1]);
-        assert!(ids[2..].contains(&snapshot.active.unwrap().queue_id));
-        for id in &ids[2..] {
-            let status = restored.status(id).unwrap();
-            assert!(!status.done);
-            assert_eq!(status.view_model.phase_id, "settlement_required");
-        }
-        assert!(restored.status(&ids[0]).unwrap().done);
-        assert_eq!(restored.active_count(), 2);
+        let waiting: Vec<_> = snapshot.items.iter().map(|item| &item.queue_id).collect();
+        assert_eq!(waiting, [&ids[1], &ids[2]]);
+        assert_eq!(snapshot.active.unwrap().queue_id, ids[3]);
+        let status = restored.status(&ids[3]).unwrap();
+        assert!(!status.done);
+        assert_eq!(status.view_model.phase_id, "settlement_required");
+        assert_eq!(restored.active_count(), 1);
     }
 
     #[tokio::test]
@@ -3111,11 +3014,11 @@ pub(crate) mod tests {
             .storage
             .transaction(|db| {
                 db.execute(
-                    "INSERT INTO install_queue SELECT ?1,operation_id,library_id,REPLACE(request_json,?2,?1),
-                     REPLACE(target_json,?2,?1),status_json,phase,accepted_at-1 FROM install_queue WHERE id=?3",
+                    "INSERT INTO install_queue SELECT ?1,REPLACE(request_json,?2,?1),
+                     REPLACE(target_json,?2,?1),accepted_at-1,is_started FROM install_queue WHERE id=?3",
                     params![broken, instance, id],
                 )?;
-                db.execute("INSERT INTO instance_setups VALUES(?1,?1,'{}','pending')", [&broken])?;
+                db.execute("INSERT INTO instance_setups VALUES(?1,'{}',0)", [&broken])?;
                 Ok::<_, InstallError>(())
             })
             .unwrap();
@@ -3432,8 +3335,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn content_restart_without_receipt_never_invents_installed_success() {
-        use crate::instances::directory::{InstanceDirectories, Registry};
+    async fn a_change_that_had_not_begun_runs_again_after_a_restart() {
         let (_root, storage, library, exclusions, owner, queue) = fixture();
         storage
             .migrate(&[
@@ -3475,71 +3377,23 @@ pub(crate) mod tests {
             }),
         };
         storage.transaction(|db| {
-            db.execute("UPDATE install_queue SET request_json=?1,target_json=?2,phase='running' WHERE id=?3", params![serde_json::to_string(&request).unwrap(), serde_json::to_string(&item).unwrap(), id])?;
+            db.execute("UPDATE install_queue SET request_json=?1,target_json=?2,is_started=1 WHERE id=?3", params![serde_json::to_string(&request).unwrap(), serde_json::to_string(&item).unwrap(), id])?;
             Ok::<_, StorageError>(())
         }).unwrap();
         queue.end();
-        let content = Arc::new(ContentService::default());
-        let mutations = Arc::new(ContentMutations::new(
-            InstanceDirectories::new(
-                Registry::new(storage.clone()),
-                library.clone(),
-                exclusions.clone(),
-            ),
-            owner.clone(),
-        ));
         let restarted = open_queue(
             storage,
             library,
             exclusions,
-            owner.clone(),
+            owner,
             queue.inner.runtime.clone(),
         )
-        .unwrap()
-        .with_content(content, mutations);
-        assert_eq!(
-            restarted.status(&id).unwrap().view_model.phase_id,
-            "settlement_required"
-        );
-        let mut occupied = Vec::new();
-        for _ in 0..4 {
-            let (release, wait) = tokio::sync::oneshot::channel();
-            let task = owner
-                .try_spawn((), move |_| async move {
-                    let _ = wait.await;
-                })
-                .unwrap();
-            occupied.push((release, task));
-        }
-        assert_eq!(
-            restarted.recover_interrupted().await,
-            Err(InstallError::Closed)
-        );
-        assert_eq!(
-            restarted.status(&id).unwrap().view_model.phase_id,
-            "settlement_required"
-        );
-        assert!(restarted.snapshot().active.is_some());
-        for (release, task) in occupied {
-            release.send(()).unwrap();
-            task.join().await.unwrap();
-        }
-        restarted.recover_interrupted().await.unwrap();
-        let status = restarted.status(&id).unwrap();
-        assert_eq!(status.outcome, Some(InstallOutcome::Failed));
-        assert_eq!(
-            status.failure_view_model.unwrap().summary,
-            InstallError::ContentInterrupted.to_string()
-        );
-        assert_eq!(restarted.snapshot().registry_revision, 2);
-        assert!(restarted.snapshot().active.is_none());
+        .unwrap();
+        let view = restarted.snapshot();
+        assert!(view.active.is_none() && view.failures.is_empty());
+        assert_eq!(view.items[0].queue_id, id);
         restarted.end();
         drop(blocker);
-        drop(pin);
-        owner
-            .shutdown(std::time::Duration::from_secs(1))
-            .await
-            .unwrap();
     }
 
     #[tokio::test]
@@ -3752,8 +3606,8 @@ pub(crate) mod tests {
         }));
         storage.transaction(|db| {
             let encoded: String = db.query_row(
-                "SELECT inventory_json FROM installed_versions WHERE library_id=?1 AND version_id=?2",
-                params![pin.library_id().to_string(), version], |row| row.get(0),
+                "SELECT inventory_json FROM installed_versions WHERE version_id=?1",
+                [version], |row| row.get(0),
             )?;
             let mut inventory: serde_json::Value = serde_json::from_str(&encoded).unwrap();
             for (path, bytes) in &files {
@@ -3765,8 +3619,8 @@ pub(crate) mod tests {
                 }));
             }
             assert_eq!(db.execute(
-                "UPDATE installed_versions SET inventory_json=?1 WHERE library_id=?2 AND version_id=?3",
-                params![inventory.to_string(), pin.library_id().to_string(), version],
+                "UPDATE installed_versions SET inventory_json=?1 WHERE version_id=?2",
+                params![inventory.to_string(), version],
             )?, 1);
             Ok::<_, InstallError>(())
         }).unwrap();
@@ -3807,7 +3661,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn queued_removal_has_no_payload_effect_and_persists_terminal_status() {
+    async fn queued_removal_has_no_payload_effect_and_outlasts_a_restart() {
         let (root, storage, library, exclusions, owner, queue) = fixture();
         let pin = library.admit().unwrap();
         let blocker = exclusions
@@ -3842,10 +3696,7 @@ pub(crate) mod tests {
             queue.runtime_cache().clone(),
         )
         .unwrap();
-        assert_eq!(
-            restarted.status(&id).unwrap().outcome,
-            Some(InstallOutcome::Removed)
-        );
+        assert_eq!(restarted.status(&id), Err(InstallError::NotFound));
     }
 
     #[tokio::test]
@@ -3926,32 +3777,10 @@ pub(crate) mod tests {
     fn mark_running(storage: &MetadataStore, id: &str) {
         storage
             .transaction(|db| {
-                db.execute("UPDATE install_queue SET phase='running' WHERE id=?1", [id])?;
+                db.execute("UPDATE install_queue SET is_started=1 WHERE id=?1", [id])?;
                 Ok::<_, InstallError>(())
             })
             .unwrap();
-    }
-    #[test]
-    fn restored_rows_keep_their_waiting_reason_or_run_again() {
-        let request = InstallQueueRequest::Vanilla {
-            version_id: "1.21.4".into(),
-        };
-        for waiting in Waiting::ALL {
-            let status = Status {
-                phase: Phase::Queued(waiting),
-                ..Status::queued(OperationId::new())
-            };
-            let encoded = serde_json::to_string(&status.view("id", &request)).unwrap();
-            let queued = Status::restore(&encoded, "queued", false).unwrap();
-            assert_eq!(queued.view("id", &request), status.view("id", &request));
-            let interrupted = Status::restore(&encoded, "running", false).unwrap();
-            assert!(matches!(
-                interrupted.phase,
-                Phase::Queued(Waiting::Restarted)
-            ));
-            let content = Status::restore(&encoded, "running", true).unwrap();
-            assert!(content.phase.is_settlement());
-        }
     }
     #[test]
     fn terminal_status_is_separate_from_leaf_publication_progress() {

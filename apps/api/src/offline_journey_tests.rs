@@ -562,7 +562,9 @@ impl Journey {
     fn game_folder(&self, instance: &str) -> PathBuf {
         let registry = self.services.instances.registry();
         let record = registry.get_live(&instance.parse().unwrap()).unwrap();
-        self.library().join("instances").join(record.directory_name)
+        self.library()
+            .join("instances")
+            .join(record.instance.id.as_str())
     }
 
     fn java(&self) -> PathBuf {

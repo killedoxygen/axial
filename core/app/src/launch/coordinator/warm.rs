@@ -18,7 +18,7 @@ impl LaunchCoordinator {
                 let mut targets = sessions.recent_targets(&id, &version).ok()?;
                 targets.retain(|target| target.prepare(admitted.game_directory()).is_ok());
                 let current = admitted.validate_current().ok()?;
-                (current.revision == record.revision).then_some(targets)
+                (current.instance.revision == record.instance.revision).then_some(targets)
             })
             .await
             .ok()

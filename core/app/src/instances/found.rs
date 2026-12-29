@@ -2,7 +2,6 @@
 
 use super::{
     directory::{Registry, instances_folder, new_art_seed},
-    duplicate::free_name,
     model::{Instance, InstanceError, InstanceId, InstanceResult},
 };
 use crate::{
@@ -21,7 +20,6 @@ use std::path::{Path, PathBuf};
 
 /// The folders of all instances, read before the database is written.
 pub(crate) struct Folders {
-    library_id: String,
     parent: PathBuf,
     folders: Vec<(InstanceId, Option<Instance>)>,
 }
@@ -48,11 +46,7 @@ impl Folders {
                 folders.push((id, instance));
             }
         }
-        Ok(Self {
-            library_id: pin.library_id().to_string(),
-            parent,
-            folders,
-        })
+        Ok(Self { parent, folders })
     }
 
     /// Registers every folder again that no record knows.
@@ -85,14 +79,9 @@ impl Folders {
                 adopted.unknown.push(game);
                 continue;
             };
-            let mut names = tx.prepare("SELECT name FROM instances")?;
-            let names = names
-                .query_map([], |row| row.get(0))?
-                .collect::<Result<Vec<String>, _>>()?;
-            instance.name = free_name(&instance.name, &names);
+            instance.name = registry.free_name(tx, &instance.name)?;
             adopted.names.push(instance.name.clone());
-            let reserved = registry.reserve(tx, instance, &self.library_id)?;
-            registry.commit_reserved(tx, &reserved)?;
+            registry.insert(tx, instance)?;
         }
         Ok(adopted)
     }

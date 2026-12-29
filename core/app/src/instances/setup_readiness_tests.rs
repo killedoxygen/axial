@@ -363,8 +363,6 @@ async fn automatic_resolution_keeps_the_freshly_selected_provider_build() {
         drop(pin);
         std::fs::write(&canary, b"preserve unrelated user bytes\n").unwrap();
         let instances_before = service.instances.registry().list().unwrap();
-        let pending_before =
-            serde_json::to_value(service.instances.registry().pending().unwrap()).unwrap();
         let queue_before = service.installs.snapshot();
         caller = Some(tokio::spawn({
             let service = service.clone();
@@ -426,7 +424,6 @@ async fn automatic_resolution_keeps_the_freshly_selected_provider_build() {
                 "fixture must require a real provider build, not a Ready target"
             );
             assert!(instances_before.is_empty());
-            assert_eq!(pending_before, serde_json::json!([]));
             assert_eq!(queue_after, queue_before);
             (
                 resolved,
@@ -460,7 +457,6 @@ async fn automatic_resolution_keeps_the_freshly_selected_provider_build() {
     let final_state = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         (
             service.instances.registry().list().unwrap(),
-            service.instances.registry().pending().unwrap(),
             service.installs.snapshot(),
         )
     }));
@@ -477,8 +473,7 @@ async fn automatic_resolution_keeps_the_freshly_selected_provider_build() {
             .iter()
             .map(|request| request.path().to_owned())
             .collect::<Vec<_>>();
-        let (records, pending, queue) = final_state.unwrap();
-        assert!(pending.is_empty());
+        let (records, queue) = final_state.unwrap();
         assert!(queue.items.is_empty() && queue.active.is_none() && queue.failures.is_empty());
         assert_eq!(queue.registry_revision, registry_revision);
         assert!(absent(&root.path().join("cache/version_manifest_v2.json")));
@@ -706,16 +701,16 @@ async fn detached_setup_ready_resume(refuse_acknowledgement: bool) {
         Arc::new(service.with_content(content, mutations))
     }
 
-    fn intent(service: &SetupService, id: &InstanceId) -> (String, String, String) {
+    fn intent(service: &SetupService, id: &InstanceId) -> (String, bool) {
         service
             .instances
             .registry()
             .storage()
             .read(|db| {
                 db.query_row(
-                    "SELECT plan_id,request_json,phase FROM instance_setups WHERE instance_id=?1",
+                    "SELECT request_json,is_stopped FROM instance_setups WHERE instance_id=?1",
                     [id.as_str()],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .map_err(StorageError::from)
             })
@@ -760,18 +755,14 @@ async fn detached_setup_ready_resume(refuse_acknowledgement: bool) {
             CanonicalId("modrinth:accepted-fixture".into()),
             "fixture-v1".into(),
             PackArchive::read(zip.finish().unwrap().into_inner()).unwrap(),
-            "vanilla|1.21.4",
         )
         .unwrap();
         let stored: StoredSetupIntent = serde_json::from_value(serde_json::json!({
             "kind":"modpack", "canonical_id":"modrinth:accepted-fixture", "version_id":"fixture-v1",
-            "selection_id":"vanilla|1.21.4", "installed_version_id":"1.21.4",
-            "minecraft_version":"1.21.4", "loader_key":"vanilla",
             "archive_fingerprint":prepared.plan().fingerprint(),
             "install":{"kind":"vanilla", "version_id":"1.21.4"}
         }))
         .unwrap();
-        let request_json = serde_json::to_string(&stored).unwrap();
         let admitted = service
             .instances
             .create_admitted(
@@ -788,8 +779,7 @@ async fn detached_setup_ready_resume(refuse_acknowledgement: bool) {
                 },
                 service.instances.directories().library().admit().unwrap(),
                 SetupIntent {
-                    plan_id: uuid::Uuid::new_v4().to_string(),
-                    request_json: request_json.clone(),
+                    request_json: serde_json::to_string(&stored).unwrap(),
                     archive: None,
                 },
             )
@@ -810,7 +800,6 @@ async fn detached_setup_ready_resume(refuse_acknowledgement: bool) {
             mutations: mutations.clone(),
             admitted,
             stored,
-            request_json,
             prepared_pack: Some(prepared),
         };
         let observer = service.clone();
@@ -872,7 +861,7 @@ async fn detached_setup_ready_resume(refuse_acknowledgement: bool) {
     let id = &original.instance.id;
     let game = root.path().join("instances").join(id.as_str());
     let accepted = intent(&service, id);
-    assert_eq!(accepted.2, "pending");
+    assert!(!accepted.1);
     public_before(&game);
     assert!(!service.installs.has_setup_work(id));
     assert!(
@@ -895,7 +884,7 @@ async fn detached_setup_ready_resume(refuse_acknowledgement: bool) {
             )).map_err(StorageError::from)
         }).unwrap();
     }
-    let stored: StoredSetupIntent = serde_json::from_str(&accepted.1).unwrap();
+    let stored: StoredSetupIntent = serde_json::from_str(&accepted.0).unwrap();
     let expected = stored.queue_request(&original.instance);
     let writer = service
         .instances
@@ -953,7 +942,7 @@ async fn detached_setup_ready_resume(refuse_acknowledgement: bool) {
 
     assert_eq!(after, accepted);
     assert_eq!(
-        service.instances.registry().get_record(id).unwrap(),
+        service.instances.registry().get_live(id).unwrap(),
         *original
     );
     public_before(&game);

@@ -36,7 +36,6 @@ impl InstanceService {
             .registry()
             .list()?
             .into_iter()
-            .chain(self.registry().pending()?)
             .map(|record| record.instance.name)
             .collect::<Vec<_>>();
         let mut instance = source.record().instance.clone();
@@ -75,13 +74,11 @@ pub struct DuplicateRequest {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum DuplicateNameError {
+enum DuplicateNameError {
     Conflict,
 }
 
-/// The registry calls this inside the reservation transaction, including every
-/// pending name in `occupied`. A read-before-reserve check is insufficient.
-pub(crate) fn choose_duplicate_name(
+fn choose_duplicate_name(
     source_name: &str,
     occupied: &[String],
     requested: Option<&str>,
@@ -157,7 +154,6 @@ mod tests {
             Err(InstanceError::Cancelled)
         ));
         assert_eq!(service.registry().list().unwrap().len(), 1);
-        assert!(service.registry().pending().unwrap().is_empty());
         assert_eq!(tree_bytes(&source_path), before);
         service
             .directories
