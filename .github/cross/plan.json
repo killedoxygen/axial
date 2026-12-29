@@ -1,11 +1,11 @@
 {
  "from": "52504963960",
- "busy": 2,
+ "busy": 1,
  "rounds": 3,
  "seed": 22,
  "wait": 20,
- "first": 40,
- "travel": 240,
+ "first": 10,
+ "travel": 60,
  "rest": 3,
  "stand": 0,
  "capped": 0,
@@ -18,14 +18,14 @@
  "budget": 19000,
  "jobs": [
   {
-   "game": "forge-1.20.1",
-   "tag": "four39-d",
-   "without": "pack=core-forge",
-   "rounds": "2",
-   "order": "main:half:open main:half off:half main:half:late",
+   "game": "vanilla-1.21.1",
+   "tag": "plain2-a",
+   "without": "",
+   "rounds": "3",
+   "order": "off:half main:half",
    "kinds": "main off",
    "memory": "",
-   "heap": "4096",
+   "heap": "",
    "os": "windows-2025",
    "mode": "speed"
   }
