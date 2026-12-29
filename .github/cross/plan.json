@@ -19,11 +19,11 @@
  "jobs": [
   {
    "game": "neoforge-1.21.1",
-   "tag": "trial-land-a",
+   "tag": "trial-land-b",
    "without": "pack=core-neo",
-   "rounds": "4",
-   "order": "main:half fewer:half off:half",
-   "kinds": "main fewer off",
+   "rounds": "3",
+   "order": "fewer:half off:half main:half",
+   "kinds": "fewer main off",
    "memory": "",
    "heap": "4096",
    "os": "windows-2025",
