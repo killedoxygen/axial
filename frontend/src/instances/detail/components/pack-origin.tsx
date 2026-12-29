@@ -1,5 +1,5 @@
 import type { JSX } from 'preact';
-import { Fact } from '../../../ui/Atoms';
+import { Chip } from '../../../ui/Atoms';
 import { Icon } from '../../../ui/Icons';
 import { navigate } from '../../../app/route';
 import type { InstalledPack } from '../../../generated/InstalledPack';
@@ -24,14 +24,14 @@ export function PackFacts({ packs, instanceId }: { packs: InstalledPack[]; insta
     <>
       {packs.map((pack) =>
         pack.provider === 'local' ? (
-          <Fact key={pack.canonical_id} icon="stack" title={`Installed from ${packLabel(pack)}`}>
+          <Chip key={pack.canonical_id} icon="stack" title={`Installed from ${packLabel(pack)}`}>
             {packLabel(pack)}
-          </Fact>
+          </Chip>
         ) : (
           <button
             key={pack.canonical_id}
             type="button"
-            class="cp-fact"
+            class="cp-chip"
             title={`Installed from ${packLabel(pack)}`}
             onClick={() => navigate({ name: 'content', id: pack.canonical_id, target: instanceId })}
           >

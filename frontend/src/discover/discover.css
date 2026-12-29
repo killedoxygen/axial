@@ -66,7 +66,7 @@
 }
 /* One list down the page, so the eye runs down a single edge and the keys can walk it. */
 .cp-discover-list {
-  grid-template-columns: minmax(540px, 1.6fr) minmax(150px, 1fr) minmax(56px, 0.4fr) minmax(56px, 0.4fr) 112px;
+  grid-template-columns: minmax(540px, 3fr) minmax(56px, 0.4fr) minmax(56px, 0.4fr) 112px;
   transition: opacity var(--t-pop) var(--ease-out);
 }
 .cp-discover-list[data-loading='true'] {
@@ -76,9 +76,16 @@
   .cp-discover-list {
     grid-template-columns: minmax(0, 1fr) 56px 56px 104px;
   }
-  .cp-discover-kinds {
-    display: none;
-  }
+}
+/* What does not fit beside the name falls under the edge as a whole. */
+.cp-discover-kinds {
+  display: flex;
+  flex: 0 9999 auto;
+  flex-wrap: wrap;
+  gap: var(--s1);
+  min-width: 0;
+  height: 20px;
+  overflow: hidden;
 }
 /* The title is a button of its own for the keyboard. WebKit ends only a box's own text in an ellipsis. */
 .cp-discover-list .cp-item-name button {
@@ -339,8 +346,8 @@
 }
 .cp-content-versions {
   grid-template-columns:
-    minmax(150px, 1.3fr) minmax(72px, 0.8fr) minmax(140px, 1.6fr) minmax(96px, 1fr) minmax(80px, 0.8fr)
-    minmax(64px, 0.7fr) minmax(72px, max-content);
+    minmax(150px, 1.2fr) minmax(190px, 2fr) minmax(96px, 1fr) minmax(80px, 0.8fr) minmax(64px, 0.7fr)
+    minmax(72px, max-content);
 }
 .cp-content-versions [role='cell'] {
   min-width: 0;
@@ -351,7 +358,7 @@
 }
 @container (max-width: 760px) {
   .cp-content-versions {
-    grid-template-columns: minmax(110px, 1.4fr) minmax(64px, 0.8fr) minmax(0, 1.4fr) minmax(72px, max-content);
+    grid-template-columns: minmax(110px, 1fr) minmax(0, 1.8fr) minmax(72px, max-content);
   }
   .cp-content-versions .cp-tr > [data-extra] {
     display: none;

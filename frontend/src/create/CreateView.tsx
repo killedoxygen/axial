@@ -1,12 +1,12 @@
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { Button, Fact, Input, Notice } from '../ui/Atoms';
+import { Button, Input, Notice } from '../ui/Atoms';
 import { DialogCard } from '../ui/DialogCard';
 import { Field } from '../ui/Field';
+import { VersionChips } from '../ui/InstanceState';
 import { InstanceTile } from '../ui/InstanceVisual';
 import { Icon } from '../ui/Icons';
 import { Modal } from '../ui/Modal';
-import { SelectField } from '../ui/Select';
 import { closeCreate, createModpack, createOpen, createQuick, navigate } from '../app/route';
 import { LoaderTiles } from './LoaderTiles';
 import { Options } from './Options';
@@ -28,21 +28,6 @@ export function CreateView(): JSX.Element | null {
         }
       />
     </Modal>
-  );
-}
-
-/** Its versions of the loader: the newest that fits, until another is chosen. */
-function LoaderBuild({ build }: { build: CreateForm['loaderBuild'] }): JSX.Element {
-  const { loaded, error } = build;
-  return (
-    <SelectField
-      value={build.value}
-      onChange={build.choose}
-      options={loaded ? build.options : []}
-      placeholder={error ? 'Not available' : 'Loading versions'}
-      disabled={!loaded}
-      ariaLabel="Loader version"
-    />
   );
 }
 
@@ -207,50 +192,41 @@ function CreateCard(): JSX.Element {
         </Button>
       }
     >
-      <div class="cp-settings">
-        <div class="cp-cr-who">
-          <div class="cp-cr-art">
-            <InstanceTile inst={identity.preview} />
-            <button
-              type="button"
-              class="cp-cr-reroll"
-              title="Shuffle colors"
-              aria-label="Shuffle colors"
-              onClick={identity.shuffleColor}
-            >
-              <Icon name="refresh" size={11} stroke={2.4} />
-            </button>
-          </div>
-          <Input value={identity.name} onChange={identity.rename} placeholder={identity.placeholder} ariaLabel="Name" />
+      <div class="cp-lines">
+        <div class="cp-cr-art">
+          <InstanceTile inst={identity.preview} />
+          <button
+            type="button"
+            class="cp-cr-reroll"
+            title="Shuffle colors"
+            aria-label="Shuffle colors"
+            onClick={identity.shuffleColor}
+          >
+            <Icon name="refresh" size={11} stroke={2.4} />
+          </button>
         </div>
+        <Input value={identity.name} onChange={identity.rename} placeholder={identity.placeholder} ariaLabel="Name" />
 
         {pack ? (
           <Field name="Runs on">
-            <Fact>
-              {form.source.label} {pack.minecraft}
-            </Fact>
+            <span class="cp-facts">
+              <VersionChips loader={form.source.label} minecraft={pack.minecraft} />
+            </span>
           </Field>
         ) : (
           <>
             <Field name="Loader">
-              <LoaderTiles source={form.source} />
+              <LoaderTiles source={form.source} build={form.loaderBuild} />
             </Field>
-            <div class="cp-cr-pair">
-              <Field name="Minecraft">
-                <VersionPicker
-                  versions={versions}
-                  open={versionsOpen}
-                  onOpenChange={setVersionsOpen}
-                  inputRef={versionRef}
-                  onCreate={() => void form.submit()}
-                />
-              </Field>
-              {form.loaderBuild.shown && (
-                <Field name={form.source.label}>
-                  <LoaderBuild build={form.loaderBuild} />
-                </Field>
-              )}
-            </div>
+            <Field name="Minecraft">
+              <VersionPicker
+                versions={versions}
+                open={versionsOpen}
+                onOpenChange={setVersionsOpen}
+                inputRef={versionRef}
+                onCreate={() => void form.submit()}
+              />
+            </Field>
           </>
         )}
 
@@ -261,9 +237,8 @@ function CreateCard(): JSX.Element {
         )}
 
         <Options options={form.options} />
-
-        <Notices form={form} packError={packFile.error} />
       </div>
+      <Notices form={form} packError={packFile.error} />
     </DialogCard>
   );
 }

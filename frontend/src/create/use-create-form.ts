@@ -529,13 +529,13 @@ export function useCreateForm() {
     },
     loaderBuild: {
       shown: !pack && sourceKey !== 'vanilla' && mcVersionId != null,
-      loaded: currentLoaderBuilds,
+      /** The version that was chosen, where it is not simply the newest that fits. */
+      chosen: loaderChoice && currentLoaderBuilds?.builds.find((build) => build.selection_id === loaderChoice)?.label,
       error: loaderBuildsError,
       retry: () => retryBuilds((attempt) => attempt + 1),
       options: loaderOptions,
       value: loaderChoice ?? currentLoaderBuilds?.auto.selection_id ?? '',
       choose: (next: string) => setLoaderChoice(next === currentLoaderBuilds?.auto.selection_id ? null : next),
-      title: !loaderChoice ? currentLoaderBuilds?.auto.disabled_reason || undefined : undefined,
     },
     identity: {
       name,
@@ -559,6 +559,10 @@ export function useCreateForm() {
       asInSettings: fastStart && Object.values(game).every((value) => !value),
       fastStart: identityKey === 'vanilla' ? fastStart : null,
       setFastStart,
+      reset: () => {
+        setGame(AS_IN_SETTINGS);
+        setFastStart(true);
+      },
     },
     notices,
     canCreate,

@@ -1,29 +1,11 @@
 /* New instance: who it is, the loader, the version, what it starts with, then the one way to make it. */
-/* The version of Minecraft, and beside it the loader's: the place is kept, so choosing a loader moves nothing. */
-.cp-cr-pair {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--s4);
-}
-.cp-cr-pair .cp-select-trigger {
-  width: 100%;
-}
 .cp-cr-version {
   font: var(--type-control);
   font-variant-numeric: tabular-nums;
 }
-.cp-cr-who {
-  display: flex;
-  align-items: center;
-  gap: var(--s4);
-}
-.cp-cr-who > .cp-field {
-  flex: 1;
-}
-
 /* Identity: the art tile with its reroll on the corner, and the name. */
 .cp-cr-art {
-  --pic: 48px;
+  --pic: 40px;
   position: relative;
   width: var(--pic);
 }
@@ -50,18 +32,26 @@
 .cp-cr-loaders {
   display: flex;
   align-items: center;
-  gap: var(--s2);
+  gap: var(--s1);
 }
+/* Its name, and the way to another of its versions, start at the same place. */
 .cp-cr-loaders b {
-  margin-left: var(--s2);
-  font: var(--type-action);
+  margin-left: var(--s1);
+  padding-left: var(--s3);
+  font: var(--type-control);
+}
+.cp-cr-loaders .cp-select-trigger {
+  flex: 1;
+  width: auto;
+  margin-left: var(--s1);
+  padding-left: var(--s3);
 }
 .cp-cr-loader {
   display: grid;
   place-items: center;
   flex: none;
-  width: 36px;
-  height: 36px;
+  width: var(--h);
+  height: var(--h);
   padding: 0;
   border: 0;
   border-radius: var(--rad-tile);
@@ -153,27 +143,16 @@
   font: var(--type-body);
 }
 
-/* What it starts with, one press away. */
+/* What it starts with, one press away: the line's name opens it. */
 .cp-cr-options {
-  display: flex;
-  align-items: center;
-  gap: var(--s2);
-  align-self: flex-start;
   height: var(--h-sm);
-  margin-left: calc(-1 * var(--s2));
-  padding: 0 var(--s3) 0 var(--s2);
+  padding: 0;
   border: 0;
-  border-radius: var(--rad-ctl);
-  background: transparent;
-  color: var(--text-dim);
-  font: var(--type-action);
+  background: none;
   cursor: pointer;
-  transition:
-    background var(--t-quick) var(--ease-out),
-    color var(--t-quick) var(--ease-out);
+  transition: color var(--t-quick) var(--ease-out);
 }
 .cp-cr-options:hover {
-  background: var(--fill);
   color: var(--text);
 }
 .cp-cr-options > svg {

@@ -6,6 +6,27 @@ import type { EnrichedInstance } from '../generated/EnrichedInstance';
 import type { SessionSnapshot } from '../generated/SessionSnapshot';
 import { Chip } from './Atoms';
 
+/** What a game runs on: its loader and its Minecraft version. */
+export function VersionChips({
+  loader,
+  minecraft,
+}: {
+  loader?: string | null;
+  minecraft?: string | null;
+}): JSX.Element {
+  return (
+    <>
+      {loader && <Chip>{loader}</Chip>}
+      {minecraft && <Chip>{minecraft}</Chip>}
+    </>
+  );
+}
+
+/** What an instance is, as every card, page and list says it. */
+export function InstanceFacts({ inst }: { inst: Pick<EnrichedInstance, 'version_display'> }): JSX.Element {
+  return <VersionChips loader={inst.version_display.loader_label} minecraft={inst.version_display.minecraft_label} />;
+}
+
 /** What a launched instance is doing right now. */
 export function SessionChip({ session }: { session: SessionSnapshot }): JSX.Element {
   return (

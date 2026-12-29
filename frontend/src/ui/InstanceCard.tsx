@@ -1,7 +1,7 @@
 import type { ComponentChildren, JSX } from 'preact';
 import { Button, Empty } from './Atoms';
 import { Item } from './Item';
-import { instanceState } from './InstanceState';
+import { InstanceFacts, instanceState } from './InstanceState';
 import { InstanceTile, tileHue } from './InstanceVisual';
 import { Icon } from './Icons';
 import { SelectionCheckbox } from './SelectionActionTray';
@@ -68,7 +68,11 @@ export function InstanceCard({
           </span>
         )}
       </div>
-      <Item title={inst.name} tip={inst.name} line={instanceState(inst) ?? inst.version_display.summary_label} />
+      <Item
+        title={inst.name}
+        tip={inst.name}
+        line={<span class="cp-facts">{instanceState(inst) ?? <InstanceFacts inst={inst} />}</span>}
+      />
     </div>
   );
 }

@@ -1,6 +1,6 @@
 import type { JSX } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
-import { Empty, Fact } from '../ui/Atoms';
+import { Chip, Empty, Fact } from '../ui/Atoms';
 import { Art } from '../ui/Art';
 import { ItemGhost } from '../ui/Item';
 import { Page, PageTop } from '../ui/Page';
@@ -133,7 +133,9 @@ export function ContentDetailView(): JSX.Element {
           </div>
           <p>{detail.summary}</p>
           <div class="cp-facts">
-            <Fact>{[KIND_NOUN[detail.kind], ...detail.categories.slice(0, 3)].map(tagLabel).join(', ')}</Fact>
+            {[KIND_NOUN[detail.kind], ...detail.categories.slice(0, 3)].map((kind) => (
+              <Chip key={kind}>{tagLabel(kind)}</Chip>
+            ))}
             <ContentStats downloads={detail.downloads} follows={detail.follows} />
             {detail.updated && (
               <Fact icon="clock" title={`Updated ${formatDate(detail.updated)}`}>

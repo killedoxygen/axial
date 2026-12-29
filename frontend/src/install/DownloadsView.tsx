@@ -1,12 +1,12 @@
 import type { JSX } from 'preact';
 import { Art } from '../ui/Art';
-import { Button, Empty, Fact, Meter } from '../ui/Atoms';
+import { Button, Chip, Empty, Fact, Meter } from '../ui/Atoms';
 import { formatFailureTime, RetryInstall } from './DownloadFailureNotice';
 import { Face } from '../ui/Face';
 import { Icon } from '../ui/Icons';
 import { InstanceTile } from '../ui/InstanceVisual';
 import { Item } from '../ui/Item';
-import { Page, PageTop, Section } from '../ui/Page';
+import { Page, Section } from '../ui/Page';
 import { instances } from '../instances/state';
 import { navigate, openCreate } from '../app/route';
 import { useNowTicker } from '../ui/use-now';
@@ -58,10 +58,10 @@ function Target({ item, title }: { item: InstallItem; title: string }): JSX.Elem
   const instance = instances.value.find((entry) => entry.id === instanceId);
   if (instance?.name === title) return null;
   return (
-    <Fact>
+    <Chip>
       {instance && <InstanceTile inst={instance} />}
       {instance?.name ?? 'A removed instance'}
-    </Fact>
+    </Chip>
   );
 }
 
@@ -103,7 +103,6 @@ export function DownloadsView(): JSX.Element {
   if (!active && failures.length === 0 && queue.length === 0) {
     return (
       <Page>
-        <PageTop title="Downloads" />
         <Empty
           title={queueView.empty_title}
           actions={
@@ -123,7 +122,6 @@ export function DownloadsView(): JSX.Element {
 
   return (
     <Page>
-      <PageTop title="Downloads" />
       {active && (
         <section class="cp-dl-now" aria-label="Installing now" aria-live="polite">
           <Item

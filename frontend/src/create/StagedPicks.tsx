@@ -2,7 +2,7 @@ import type { JSX } from 'preact';
 import type { CreateDraftItem } from '../app/route';
 import { KIND_ICON } from '../discover/shared';
 import { Art } from '../ui/Art';
-import { Chip, Fact } from '../ui/Atoms';
+import { Chip } from '../ui/Atoms';
 
 /** How many of the picks a version leaves out, and which. */
 export function LeftOut({ picks }: { picks: ReadonlyArray<{ title: string }> }): JSX.Element | null {
@@ -25,10 +25,10 @@ export function StagedPicks({
   return (
     <span class="cp-facts">
       {draft.filter(fits).map((item) => (
-        <Fact key={item.canonical_id} title={item.version_label && `${item.title} ${item.version_label}`}>
+        <Chip key={item.canonical_id} title={item.version_label && `${item.title} ${item.version_label}`}>
           <Art url={item.icon_url} icon={KIND_ICON[item.kind]} />
           {item.title}
-        </Fact>
+        </Chip>
       ))}
       <LeftOut picks={draft.filter((item) => !fits(item))} />
     </span>

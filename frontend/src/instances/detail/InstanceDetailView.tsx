@@ -1,7 +1,8 @@
 import { whileVisible } from '../../ui/use-now';
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { Button, Empty, Fact, IconButton, Status, Tabs, type TabItem } from '../../ui/Atoms';
+import { Button, Chip, Empty, IconButton, Status, Tabs, type TabItem } from '../../ui/Atoms';
+import { VersionChips } from '../../ui/InstanceState';
 import { Hero, Page } from '../../ui/Page';
 import { Vista } from '../../vista/Vista';
 import { openContextMenu } from '../../ui/ContextMenu';
@@ -212,12 +213,14 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
         facts={
           <>
             {status}
-            <Fact>Minecraft {loader.minecraft_label}</Fact>
-            {loader.supports_mods && <Fact>{loader.loader_detail_label}</Fact>}
+            <VersionChips
+              loader={loader.supports_mods ? loader.loader_detail_label : loader.loader_label}
+              minecraft={loader.minecraft_label}
+            />
             {!session && inst.last_played_at && (
-              <Fact icon="clock" title={`Last played ${fmtRelative(inst.last_played_at)}`}>
+              <Chip icon="clock" title={`Last played ${fmtRelative(inst.last_played_at)}`}>
                 {fmtRelative(inst.last_played_at)}
-              </Fact>
+              </Chip>
             )}
             <PackFacts packs={cachedModProvenance(inst.id)?.packs ?? []} instanceId={inst.id} />
           </>

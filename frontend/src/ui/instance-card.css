@@ -18,7 +18,7 @@
   --pic: auto;
   position: relative;
   aspect-ratio: 1;
-  margin-bottom: var(--s3);
+  margin-bottom: var(--s2);
   border-radius: var(--rad-card);
   overflow: hidden;
   transition: scale var(--t-pop) var(--ease-out);

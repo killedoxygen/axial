@@ -1,6 +1,7 @@
 import type { JSX } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { Button, Empty, Fact, IconButton, Input, Kbd, KeyLegend, Ring, Tabs } from '../ui/Atoms';
+import { Button, Empty, IconButton, Input, Kbd, KeyLegend, Ring, Tabs } from '../ui/Atoms';
+import { InstanceFacts } from '../ui/InstanceState';
 import { Page, PageTop, Toolbar } from '../ui/Page';
 import { Pill, Pills } from '../ui/Pills';
 import { SelectField } from '../ui/Select';
@@ -255,6 +256,7 @@ export function DiscoverView(): JSX.Element {
       />
 
       <Toolbar
+        filters
         tools={
           <SelectField
             value={sort.value}
@@ -267,7 +269,7 @@ export function DiscoverView(): JSX.Element {
         }
       >
         {instance ? (
-          <Fact>{instance.version_display.summary_label}</Fact>
+          <InstanceFacts inst={instance} />
         ) : (
           <>
             {fit && (

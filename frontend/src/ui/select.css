@@ -59,6 +59,23 @@
   background: var(--accent-soft);
   color: var(--accent);
 }
+/* In a heading or a line of filters: small, and the caret bare. */
+:is(.cp-head, .cp-toolbar--filters) .cp-select-trigger {
+  gap: var(--s2);
+  height: var(--h-sm);
+  padding: 0 var(--s2) 0 var(--s3);
+}
+:is(.cp-head, .cp-toolbar--filters) .cp-select-caret {
+  width: 10px;
+  background: none !important;
+}
+.cp-toolbar--filters .cp-tools .cp-select-trigger {
+  background: none;
+  color: var(--text-dim);
+}
+.cp-toolbar--filters .cp-tools .cp-select-trigger:hover {
+  color: var(--text);
+}
 .cp-select-content {
   max-width: min(420px, calc(100vw - 20px));
   display: flex;
@@ -70,10 +87,6 @@
   min-height: 0;
   overflow-y: auto;
 }
-.cp-select-item {
-  justify-content: space-between;
-  padding-left: var(--s3);
-}
 .cp-select-item-label {
   min-width: 0;
   overflow: hidden;
@@ -84,6 +97,7 @@
 .cp-select-item[data-state='checked']::after {
   content: '';
   flex: none;
+  margin-left: auto;
   width: 6px;
   height: 6px;
   border-radius: var(--rad-mark);

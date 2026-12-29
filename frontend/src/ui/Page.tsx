@@ -62,9 +62,18 @@ export function Hero({
 }
 
 /** The line above a list: what narrows it at the left, what is done with it at the right. */
-export function Toolbar({ tools, children }: { tools?: ComponentChildren; children?: ComponentChildren }): JSX.Element {
+export function Toolbar({
+  filters,
+  tools,
+  children,
+}: {
+  /** It holds nothing but filters, under a search of its own: a smaller, quieter line. */
+  filters?: boolean;
+  tools?: ComponentChildren;
+  children?: ComponentChildren;
+}): JSX.Element {
   return (
-    <div class="cp-toolbar">
+    <div class={cn('cp-toolbar', filters && 'cp-toolbar--filters')}>
       {children}
       <Tools>{tools}</Tools>
     </div>

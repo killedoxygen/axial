@@ -50,6 +50,31 @@
   font: var(--type-small);
 }
 
+/* A form in a dialog: a line each, the name at the left and its control beside it. */
+.cp-lines {
+  --name: 104px;
+  display: grid;
+  grid-template-columns: var(--name) minmax(0, 1fr);
+  align-items: center;
+  gap: var(--s3) 0;
+}
+.cp-lines :is(.cp-lines, .cp-setting, .cp-setting-line) {
+  display: contents;
+}
+.cp-lines .cp-select-trigger {
+  width: 100%;
+}
+.cp-lines .cp-setting > .cp-field {
+  width: auto;
+}
+.cp-lines > .cp-notice {
+  grid-column: 1 / -1;
+}
+.cp-lines .cp-setting > p {
+  grid-column: 2;
+  margin-top: calc(-1 * var(--s2));
+}
+
 .cp-switch {
   display: flex;
   align-items: flex-start;

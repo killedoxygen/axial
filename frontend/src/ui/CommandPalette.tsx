@@ -19,10 +19,10 @@ import { LOADER_LABELS, type LoaderKey } from '../create/defaults';
 import { useVersionSearch } from '../create/find';
 import { loaderKeyFromSourceId, type VersionRowModel } from '../create/versions';
 import { LoaderLogo } from '../create/loader-logos';
-import { Button, Fact, Kbd, KeyLegend, Keys } from './Atoms';
+import { Button, Kbd, KeyLegend, Keys } from './Atoms';
 import { Face } from './Face';
 import { Icon, type IconName } from './Icons';
-import { SessionChip } from './InstanceState';
+import { InstanceFacts, SessionChip } from './InstanceState';
 import { Item } from './Item';
 import { InstanceTile } from './InstanceVisual';
 
@@ -273,7 +273,7 @@ function CommandRow({
         }
         title={command.label}
       >
-        {instance && <Fact>{instance.version_display.summary_label}</Fact>}
+        {instance && <InstanceFacts inst={instance} />}
         {command.session && <SessionChip session={command.session} />}
       </Item>
       <span class="cp-acts">

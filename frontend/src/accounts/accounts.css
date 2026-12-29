@@ -536,12 +536,16 @@
 /* ── Adding or editing a skin ── */
 .cp-skin-dialog {
   display: grid;
-  grid-template-columns: 150px minmax(0, 1fr);
-  gap: var(--s6);
+  grid-template-columns: 128px minmax(0, 1fr);
+  gap: var(--s4);
+}
+.cp-skin-dialog > .cp-lines {
+  --name: 76px;
+  align-content: center;
 }
 .cp-skin-dialog > .cp-skin-three {
   overflow: hidden;
-  min-height: 200px;
+  min-height: 192px;
   border-radius: var(--rad-card);
   background: var(--fill);
 }

@@ -12,7 +12,7 @@
 .cp-btn,
 .cp-ibtn {
   --size: var(--h);
-  --pad: var(--s4);
+  --pad: 14px;
   --start: var(--s3);
   --eye: 20px;
   display: inline-flex;
@@ -43,6 +43,7 @@
 .cp-hero .cp-ibtn,
 .cp-ibtn--overlay {
   --size: var(--h-lg);
+  --pad: var(--s4);
   --eye: 24px;
   --words: var(--type-strong);
 }
@@ -50,7 +51,7 @@
   --face: var(--chip-bg, var(--fill));
   --face-hover: var(--chip-bg-hover, var(--fill-2));
   --face-down: var(--fill-3);
-  gap: var(--s2);
+  gap: 6px;
   padding: 0 var(--pad);
   background: var(--face);
   color: var(--text);
@@ -229,6 +230,7 @@
 .cp-field input {
   flex: 1;
   min-width: 0;
+  padding: 0;
   border: 0;
   outline: none;
   background: transparent;
@@ -285,6 +287,20 @@
   flex: none;
   width: 11px;
   height: 11px;
+}
+/* What it is about, by its picture. */
+.cp-chip > .cp-art {
+  --pic: 14px;
+  margin-left: -3px;
+}
+:is(a, button).cp-chip {
+  border: 0;
+  text-decoration: none;
+  cursor: pointer;
+}
+:is(a, button).cp-chip:hover {
+  background: var(--chip-bg-hover, var(--fill-2));
+  color: var(--text);
 }
 .cp-chip--accent {
   background: var(--accent-soft);

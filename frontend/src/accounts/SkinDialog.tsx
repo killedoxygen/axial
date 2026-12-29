@@ -80,7 +80,7 @@ export function SkinDialog({
     >
       <div class="cp-skin-dialog">
         <LazySkinThreePreview {...preview} />
-        <div class="cp-settings">
+        <div class="cp-lines">
           {children}
           {capes.length > 0 && (
             <Field name="Cape">

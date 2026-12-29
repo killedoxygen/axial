@@ -1,9 +1,9 @@
 import type { JSX } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { Button, Fact } from '../ui/Atoms';
+import { Button, Chip } from '../ui/Atoms';
 import { Icon } from '../ui/Icons';
 import { InstanceCard, NewInstanceCard, NoInstances } from '../ui/InstanceCard';
-import { instanceState } from '../ui/InstanceState';
+import { InstanceFacts, instanceState } from '../ui/InstanceState';
 import { Hero, Page, Section } from '../ui/Page';
 import { Vista, warmVistas } from '../vista/Vista';
 import { activeAccount } from '../accounts/snapshot';
@@ -101,9 +101,9 @@ function Lead({ inst }: { inst: EnrichedInstance }): JSX.Element {
       name={inst.name}
       facts={
         <>
-          <Fact>{inst.version_display.summary_label}</Fact>
+          <InstanceFacts inst={inst} />
           {instanceState(inst) ?? (
-            <Fact icon="clock">{inst.last_played_at ? fmtRelative(inst.last_played_at) : 'Not played yet'}</Fact>
+            <Chip icon="clock">{inst.last_played_at ? fmtRelative(inst.last_played_at) : 'Not played yet'}</Chip>
           )}
         </>
       }

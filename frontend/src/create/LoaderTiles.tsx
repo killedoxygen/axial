@@ -1,11 +1,21 @@
 import type { JSX } from 'preact';
 import { LOADER_LABELS, LOADER_TAGLINES } from './defaults';
+import { SelectField } from '../ui/Select';
 import { LoaderLogo } from './loader-logos';
 import { loaderKeyFromSourceId, type CreateSourceId } from './versions';
 import type { CreateForm } from './use-create-form';
 
-/** One logo tile per loader, the chosen one named once beside them. */
-export function LoaderTiles({ source }: { source: CreateForm['source'] }): JSX.Element {
+/**
+ * One logo tile per loader, the chosen one named once beside them. Its name is where another of its versions is
+ * chosen, so the form has the same lines for every loader.
+ */
+export function LoaderTiles({
+  source,
+  build,
+}: {
+  source: CreateForm['source'];
+  build: CreateForm['loaderBuild'];
+}): JSX.Element {
   const options = source.options.length > 0 ? source.options : [{ id: source.id, label: source.label, enabled: true }];
   return (
     <div class="cp-cr-loaders" role="radiogroup" aria-label="Loader">
@@ -28,7 +38,17 @@ export function LoaderTiles({ source }: { source: CreateForm['source'] }): JSX.E
           </button>
         );
       })}
-      <b>{source.label}</b>
+      {build.shown ? (
+        <SelectField
+          value={build.value}
+          onChange={build.choose}
+          options={build.options}
+          shown={[source.label, build.chosen].filter(Boolean).join(' ')}
+          ariaLabel={`${source.label} version`}
+        />
+      ) : (
+        <b>{source.label}</b>
+      )}
     </div>
   );
 }

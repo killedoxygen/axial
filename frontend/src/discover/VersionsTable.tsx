@@ -106,8 +106,7 @@ export function VersionsTable({
       <div class="cp-table cp-table--sm cp-content-versions" role="table">
         <div class="cp-tr cp-th" role="row">
           <span role="columnheader">Version</span>
-          <span role="columnheader">Loader</span>
-          <span role="columnheader">Minecraft</span>
+          <span role="columnheader">Supports</span>
           <span role="columnheader" data-extra>
             Published
           </span>
@@ -132,14 +131,16 @@ export function VersionsTable({
                   )}
                 </Item>
               </span>
-              <span role="cell">
-                <Fact>{version.loaders.map(tagLabel).join(', ')}</Fact>
-              </span>
-              <span role="cell">
-                <Fact title={version.game_versions.join(', ')}>
-                  {version.game_versions.slice(0, GAME_VERSIONS_SHOWN).join(', ')}
-                  {hidden > 0 && ` +${hidden}`}
-                </Fact>
+              <span class="cp-facts" role="cell">
+                {version.loaders.map((entry) => (
+                  <Chip key={entry}>{tagLabel(entry)}</Chip>
+                ))}
+                {version.game_versions.slice(0, GAME_VERSIONS_SHOWN).map((entry) => (
+                  <Chip key={entry}>{entry}</Chip>
+                ))}
+                {hidden > 0 && (
+                  <Chip title={version.game_versions.slice(GAME_VERSIONS_SHOWN).join(', ')}>+{hidden}</Chip>
+                )}
               </span>
               <span role="cell" data-extra>
                 <Fact>{formatDate(version.published)}</Fact>

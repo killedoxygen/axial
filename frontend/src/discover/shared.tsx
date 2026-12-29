@@ -1,6 +1,7 @@
 import type { JSX } from 'preact';
 import { Fact, type TabItem } from '../ui/Atoms';
 import type { IconName } from '../ui/Icons';
+import { InstanceFacts } from '../ui/InstanceState';
 import { SelectField } from '../ui/Select';
 import { formatCount } from '../ui/format';
 import type { ContentKind } from '../generated/ContentKind';
@@ -104,7 +105,8 @@ export function InstanceTargetPicker({
 }): JSX.Element | null {
   const options = contentTargets.value.filter(fits).map((instance) => ({
     value: instance.id,
-    label: `${instance.name} (${instance.version_display.summary_label})`,
+    label: instance.name,
+    facts: <InstanceFacts inst={instance} />,
   }));
   if (options.length === 0) return null;
   return (

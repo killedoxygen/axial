@@ -30,9 +30,9 @@
 .cp-cmd-search {
   display: flex;
   align-items: center;
-  gap: var(--s4);
+  gap: var(--s3);
   height: var(--h-lg);
-  padding: 0 var(--s2) 0 var(--s4);
+  padding: 0 var(--s2) 0 var(--s3);
   border-radius: var(--rad-row);
   background: var(--fill);
   color: var(--text-mute);
@@ -63,7 +63,7 @@
 }
 .cp-cmd-group {
   /* Under the names: past the row's picture. */
-  padding: var(--s3) var(--s3) var(--s1) calc(var(--s3) + 28px + var(--s3));
+  padding: 10px var(--s3) var(--s1) calc(var(--s3) + 20px + var(--s3));
   color: var(--text-mute);
   font: var(--type-label);
 }
@@ -74,13 +74,15 @@
   color: var(--text-mute);
   font: var(--type-small);
 }
+/* Read by its words: a small picture, and rows as close as a menu's. */
+.cp-cmd .cp-row {
+  --pic: 20px;
+  min-height: 34px;
+  padding-block: 2px;
+}
 /* In hand: an accent icon, as an active tab. */
 .cp-cmd .cp-row[data-active='true'] .cp-item-art {
   color: var(--accent);
-}
-/* Two instances can share a name, so the version stays whole and the name is cut. */
-.cp-cmd .cp-item-name > .cp-fact {
-  flex: none;
 }
 /* An instance keeps the room for its actions, so its name is as long in hand as it was before. */
 .cp-cmd .cp-row:not([data-active='true']) :is(.cp-cmd-verb, .cp-btn) {

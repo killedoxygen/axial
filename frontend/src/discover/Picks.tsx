@@ -1,6 +1,7 @@
 import type { JSX } from 'preact';
 import { useRef, useState } from 'preact/hooks';
-import { Button, Chip, Fact, IconButton, Ring } from '../ui/Atoms';
+import { Button, Chip, IconButton, Ring } from '../ui/Atoms';
+import { VersionChips } from '../ui/InstanceState';
 import { Art } from '../ui/Art';
 import { Item } from '../ui/Item';
 import { Icon } from '../ui/Icons';
@@ -99,12 +100,8 @@ export function Picks(): JSX.Element | null {
                 <Ring size={14} />
               ) : (
                 <>
-                  {fit && (
-                    <Fact>
-                      {fit.loaderLabel} {fit.gameVersion}
-                    </Fact>
-                  )}
-                  {packs.length > 1 && <Fact>{packs.length} instances</Fact>}
+                  {fit && <VersionChips loader={fit.loaderLabel} minecraft={fit.gameVersion} />}
+                  {packs.length > 1 && <Chip icon="stack">{packs.length} instances</Chip>}
                   {fit?.drops && fit.drops.size > 0 && (
                     <Chip tone="warn" icon="alert" title="Open your picks to see which">
                       {fit.drops.size} will not fit
@@ -185,14 +182,10 @@ export function Picks(): JSX.Element | null {
             return (
               <div key={item.canonical_id} class="cp-row cp-row--sm" data-off={out !== null}>
                 <Item art={<Art url={item.icon_url} icon={KIND_ICON[item.kind]} />} title={item.title} tip={item.title}>
-                  <Fact>{tagLabel(KIND_NOUN[item.kind])}</Fact>
+                  <Chip>{tagLabel(KIND_NOUN[item.kind])}</Chip>
                 </Item>
-                {item.version_label && <Fact title="Pinned to this version">{item.version_label}</Fact>}
-                {pack?.fit && (
-                  <Fact>
-                    {pack.fit.loaderLabel} {pack.fit.gameVersion}
-                  </Fact>
-                )}
+                {item.version_label && <Chip title="Pinned to this version">{item.version_label}</Chip>}
+                {pack?.fit && <VersionChips loader={pack.fit.loaderLabel} minecraft={pack.fit.gameVersion} />}
                 {out && (
                   <Chip tone="warn" icon="alert" title={out.why}>
                     {out.label}

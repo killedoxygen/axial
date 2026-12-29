@@ -33,7 +33,7 @@
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
   align-items: center;
-  gap: var(--s2) var(--s4);
+  gap: 6px var(--s4);
 }
 .cp-shortcut {
   display: contents;

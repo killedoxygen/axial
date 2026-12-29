@@ -104,8 +104,12 @@ export function ResultRow({
             {tagLabel(KIND_NOUN[item.kind])}
           </Chip>
         )}
+        <span class="cp-discover-kinds">
+          {item.categories.slice(0, 3).map((category) => (
+            <Chip key={category}>{tagLabel(category)}</Chip>
+          ))}
+        </span>
       </Item>
-      <Fact class="cp-discover-kinds">{item.categories.slice(0, 3).map(tagLabel).join(', ')}</Fact>
       <ContentStats downloads={item.downloads} follows={item.follows} />
       <span class="cp-acts">
         <ContentAction item={item} instance={instance} flow={flow} inHand={inHand} />

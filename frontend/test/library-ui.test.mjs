@@ -23,7 +23,7 @@ import test from 'node:test';
  * @property {{ onToggle: (event: TestEvent) => void }} SelectionCheckbox
  */
 /** @typedef {{ [K in keyof PartProps]: (props: PartProps[K]) => unknown }} Parts */
-/** @typedef {{ Lead: RowProps & { name: string }, NoInstances: PartProps['Empty'], PlayButton: PartProps['Button'], Destinations: { inst: LibraryInstance }, Shelf: RowProps, ListRow: RowProps, InstanceAction: PartProps['Button'], SessionChip: PartProps['Chip'] }} OwnComponents */
+/** @typedef {{ Lead: RowProps & { name: string }, NoInstances: PartProps['Empty'], PlayButton: PartProps['Button'], Destinations: { inst: LibraryInstance }, Shelf: RowProps, InstanceFacts: object, VersionChips: object, ListRow: RowProps, InstanceAction: PartProps['Button'], SessionChip: PartProps['Chip'] }} OwnComponents */
 /** @typedef {{ label: string, onSelect?: () => void }} MenuItem */
 /** @typedef {{ e: TestEvent, menu: MenuItem[] } | { e: TestEvent, inst: LibraryInstance }} MenuCall */
 
@@ -372,9 +372,14 @@ test('Home distinguishes identically named instances by their loader and Minecra
   );
   const h = libraryHarness([instance('lead'), ...profiles]);
   const covers = ofType(ownComponent(h.home(), 'Shelf'), parts.InstanceCard).map((n) => h.card(n.props));
+  const chips = (/** @type {unknown} */ line) =>
+    ofType(ownComponent(ownComponent(line, 'InstanceFacts'), 'VersionChips'), parts.Chip).map(textOf);
   assert.deepEqual(
-    covers.map((cover) => ofType(cover, items.Item)[0].props.line),
-    ['Fabric 1.20.1', 'Fabric 1.21.4'],
+    covers.map((cover) => chips(ofType(cover, items.Item)[0].props.line)),
+    [
+      ['Fabric', '1.20.1'],
+      ['Fabric', '1.21.4'],
+    ],
   );
 });
 

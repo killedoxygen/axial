@@ -9,6 +9,13 @@
 .cp-winfield > .cp-select-trigger {
   width: 118px;
 }
+/* On a line of a dialog the size takes what the numbers leave. */
+.cp-lines .cp-winfield {
+  flex-wrap: nowrap;
+}
+.cp-lines .cp-winfield > .cp-select-trigger {
+  flex: 1;
+}
 .cp-winfield-dims {
   display: flex;
   align-items: center;

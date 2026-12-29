@@ -1,6 +1,6 @@
 import type { JSX } from 'preact';
-import { Fact } from '../ui/Atoms';
 import { Icon } from '../ui/Icons';
+import { InstanceFacts } from '../ui/InstanceState';
 import { InstanceTile } from '../ui/InstanceVisual';
 import type { EnrichedInstance } from '../generated/EnrichedInstance';
 import { navigate, route } from '../app/route';
@@ -25,7 +25,7 @@ export function InstallTarget({ instance, facts }: { instance: EnrichedInstance;
         >
           <InstanceTile inst={instance} />
           {instance.name}
-          {facts && <Fact>{instance.version_display.summary_label}</Fact>}
+          {facts && <InstanceFacts inst={instance} />}
         </button>
         <button type="button" aria-label="Stop installing into this instance" title="Browse everything" onClick={leave}>
           <Icon name="x" size={12} stroke={2.2} />

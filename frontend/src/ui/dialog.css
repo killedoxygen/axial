@@ -33,19 +33,19 @@
 }
 
 .cp-dialog {
-  --in: var(--s6);
+  --in: 20px;
   position: relative;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  gap: var(--s6);
-  width: min(420px, calc(100vw - 48px));
+  gap: var(--s4);
+  width: min(400px, calc(100vw - 48px));
   max-height: calc(100vh - 48px);
   padding: var(--in);
   border-radius: var(--rad-card);
 }
 .cp-dialog[data-wide] {
-  width: min(520px, calc(100vw - 48px));
+  width: min(480px, calc(100vw - 48px));
 }
 /* A file held over it can be let go anywhere on it. */
 .cp-dialog[data-drop='true'] {
@@ -54,14 +54,14 @@
 .cp-dialog-head {
   display: flex;
   flex-direction: column;
-  gap: var(--s2);
+  gap: var(--s1);
 }
 .cp-dialog-head h2 {
   display: flex;
   align-items: center;
   gap: var(--s3);
   margin: 0;
-  font: var(--type-title);
+  font: var(--type-strong);
 }
 .cp-dialog-head p {
   margin: 0;

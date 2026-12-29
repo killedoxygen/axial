@@ -6,7 +6,8 @@ import { InstanceAction } from '../instances/InstanceAction';
 import { instances } from '../instances/state';
 import { hasNativeDesktopRuntime } from '../platform/native';
 import { Art } from '../ui/Art';
-import { Button, Empty, Fact, IconButton, Meter, Notice, Ring, Status, Tabs } from '../ui/Atoms';
+import { Button, Chip, Empty, Fact, IconButton, Meter, Notice, Ring, Status, Tabs } from '../ui/Atoms';
+import { VersionChips } from '../ui/InstanceState';
 import { showChoice } from '../ui/Dialog';
 import { openOnKey } from '../ui/InstanceCard';
 import { InstanceTile, type VisualInstance } from '../ui/InstanceVisual';
@@ -217,8 +218,8 @@ function Choose({ state }: { state: ImportState }): JSX.Element {
           label={`${plural(picks.length, 'instance', 'instances')} selected`}
           facts={
             <span class="cp-facts">
-              <Fact>{formatBytes(picks.reduce((sum, one) => sum + (one.bytes ?? 0), 0))}</Fact>
-              {free !== null && <Fact>{formatBytes(free)} free</Fact>}
+              <Chip>{formatBytes(picks.reduce((sum, one) => sum + (one.bytes ?? 0), 0))}</Chip>
+              {free !== null && <Chip>{formatBytes(free)} free</Chip>}
             </span>
           }
           quiet={
@@ -376,7 +377,7 @@ function BroughtRow({ one, copying }: { one: ImportInstance; copying: boolean })
           <>
             <Look one={one} instance={instance} />
             {progress.state === 'copying' && (
-              <Ring progress={progress.copied ? (progress.copied / progress.total) * 100 : null} size={40} edge={11} />
+              <Ring progress={progress.copied ? (progress.copied / progress.total) * 100 : null} size={36} edge={10} />
             )}
           </>
         }
@@ -385,7 +386,7 @@ function BroughtRow({ one, copying }: { one: ImportInstance; copying: boolean })
         wrap
         line={status(one).join(' ')}
       >
-        <Fact>{[loaderLabel(one), one.minecraft].filter(Boolean).join(' ')}</Fact>
+        <VersionChips loader={loaderLabel(one)} minecraft={one.minecraft} />
       </Item>
       <span class="cp-acts">
         {instance && <InstanceAction inst={instance} />}

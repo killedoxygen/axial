@@ -95,3 +95,41 @@
   outline: 2px solid var(--bg);
   outline-offset: 0;
 }
+
+/* On a line of a dialog: the word, the blocks, how much. */
+.cp-lines .cp-memfield {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: var(--name) minmax(0, 1fr) 48px;
+  align-items: center;
+  gap: var(--s1) 0;
+}
+.cp-lines .cp-memfield-readout {
+  display: contents;
+}
+.cp-lines .cp-memfield-readout > strong {
+  grid-area: 1 / 3;
+  font: var(--type-control);
+  text-align: right;
+}
+.cp-lines .cp-memfield-readout > strong + span {
+  grid-area: 1 / 1;
+  margin: 0;
+  font: var(--type-label);
+}
+.cp-lines .cp-memfield-readout > strong + span::first-letter {
+  text-transform: uppercase;
+}
+.cp-lines .cp-memfield-readout > em {
+  grid-area: 2 / 2 / auto / -1;
+}
+.cp-lines .cp-memfield-gauge {
+  grid-area: 1 / 2;
+  margin: 0 calc(var(--gap) / -2);
+}
+.cp-lines .cp-memfield-gauge .cp-slider {
+  height: 20px;
+}
+.cp-lines .cp-memfield-gauge .cp-slider-thumb {
+  height: 28px;
+}

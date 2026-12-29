@@ -67,8 +67,13 @@
 .cp-toolbar > :is(.cp-seg, .cp-select-trigger) {
   flex: none;
 }
-.cp-toolbar > .cp-select-trigger {
+.cp-toolbar:not(.cp-toolbar--filters) > .cp-select-trigger {
   min-width: 118px;
+}
+/* What narrows a list, on a line of its own: small, and close to the search over it. */
+.cp-toolbar--filters {
+  min-height: var(--h-sm);
+  margin-top: calc(-1 * var(--s1));
 }
 /* ── A section: its heading and what is under it. ── */
 .cp-section {

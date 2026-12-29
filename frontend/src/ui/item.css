@@ -64,11 +64,17 @@
   white-space: normal;
   text-wrap: pretty;
 }
+/* Facts under a name stand clear of it. */
+.cp-item-line > .cp-facts {
+  flex-wrap: nowrap;
+  padding-top: 3px;
+}
 .cp-item[data-warn='true'] .cp-item-line {
   color: var(--warn-text);
 }
 
-/* ── Facts: a version, a size, how used something is. Quiet text, with an icon where the figure alone says nothing. ── */
+/* ── A fact in a column or at the end of a line: a size, a date, how used something is. Its place frames it, so it is
+   plain text, with an icon where the figure alone says nothing. Beside a name a fact is a chip. ── */
 .cp-fact {
   min-width: 0;
   overflow: hidden;
@@ -77,22 +83,13 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.cp-fact > :is(svg, .cp-art) {
-  margin-right: var(--s1);
-}
 .cp-fact > svg {
   display: inline-block;
+  margin-right: var(--s1);
   width: 12px;
   height: 12px;
   color: var(--text-mute);
   vertical-align: -1.5px;
-}
-/* A picture at the size of a word: a pick's, an instance's tile. By its middle, as its baseline is its content's. */
-.cp-fact > .cp-art {
-  --pic: 16px;
-  top: -1px;
-  display: inline-grid;
-  vertical-align: middle;
 }
 :is(a, button).cp-fact {
   padding: 0;
@@ -105,12 +102,22 @@
 :is(a, button).cp-fact:hover {
   color: var(--accent);
 }
+/* Several facts on one line. Chips stand close, words further apart. */
 .cp-facts {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--s1) var(--s3);
+  gap: var(--s1);
   min-width: 0;
+}
+.cp-facts > .cp-fact {
+  margin: 0 var(--s1);
+}
+.cp-facts > .cp-fact:first-child {
+  margin-left: 0;
+}
+.cp-facts > .cp-chip + .cp-fact {
+  margin-left: var(--s2);
 }
 /* What can be done with a row, at its end. */
 .cp-acts {
@@ -128,11 +135,11 @@
    `.cp-tr` takes its table's columns. What rests in a row starts on the page's edge: the row sticks out by `--bleed`. ── */
 .cp-row,
 .cp-tr {
-  --pic: 40px;
+  --pic: 36px;
   align-items: center;
-  min-height: 56px;
+  min-height: 52px;
   margin: 0 calc(-1 * var(--bleed));
-  padding: var(--s2) var(--s3);
+  padding: 6px var(--s3);
   border-radius: var(--rad-row);
   transition: background var(--t-quick) var(--ease-out);
 }
