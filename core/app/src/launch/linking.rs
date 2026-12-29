@@ -7,6 +7,7 @@ mod arguments;
 mod prepare;
 mod records;
 mod settings;
+mod translated;
 
 use super::{
     compiler::{self, java_path},
@@ -36,6 +37,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+pub(super) use translated::{translations, waits_for_start};
 
 pub(crate) const MIGRATION: Migration = Migration {
     id: "linked_launches.v1",
@@ -50,6 +52,10 @@ pub(crate) const MIGRATION: Migration = Migration {
 
 /// The last Java whose diagnostic options were checked.
 pub(super) const LAST_KNOWN_JAVA: u32 = 25;
+/// How much class data Java holds outside the image before it collects some.
+/// With an image that is so little that a game reaches the usual limit only in
+/// the world, where the collection shows as a stutter. The limit takes no memory.
+const METADATA_LIMIT: &str = "-XX:MetaspaceSize=";
 
 fn refused() -> io::Error {
     io::Error::other("the launch cannot be linked")
@@ -142,6 +148,7 @@ pub(crate) struct Linked {
     /// The table holds the classes as exactly these mods changed them.
     mods: Option<ModSet>,
     files: Arc<Vec<ManagedLibraryFile>>,
+    largest: PathBuf,
     /// The game reads these files for as long as it runs.
     _published: PublishedUse,
 }
@@ -196,7 +203,12 @@ pub(super) async fn lend(
     let mods = mods.files().clone();
     let find = move || {
         let shared = |record: Record| {
-            let then = &record.classes.as_ref()?.mods;
+            let classes = record.classes.as_ref()?;
+            // With other mods, more of them can be translated anew.
+            if !classes.translated.is_empty() {
+                return None;
+            }
+            let then = &classes.mods;
             let shared = then
                 .iter()
                 .filter(|(file, now)| mods.get(*file) == Some(now));
@@ -210,6 +222,7 @@ pub(super) async fn lend(
         let (mods, lacks, record) =
             found.min_by_key(|(shared, lacks, _)| (Reverse(shared.len()), *lacks))?;
         let linked = Linked::of(&record, store, launch, None, &op, &library)?;
+        linked.read_ahead();
         Some(Lent {
             linked,
             mods,
@@ -271,6 +284,8 @@ impl Linked {
         let names = record.outputs().map(|(output, kind)| output.name(kind));
         let published = op.use_published(names).ok()?;
         let files = Arc::new(record.open(op).ok()?);
+        let (largest, kind) = record.outputs().max_by_key(|(output, _)| output.size)?;
+        let largest = largest.path(library, kind).ok()?.into();
         let image = record.image(&launch, library);
         let mut properties = Vec::new();
         let mut loaders = Vec::new();
@@ -294,18 +309,11 @@ impl Linked {
                 properties.push("-XX:+UnlockDiagnosticVMOptions".into());
                 properties.push("-XX:ArchiveRelocationMode=0".into());
             }
+            properties.push(format!("{METADATA_LIMIT}256M"));
         }
         if properties.is_empty() {
             return None;
         }
-        // The game asks for most of both in small pieces, which takes a disk with
-        // moving parts half a minute. The image comes last and is needed first.
-        let ahead = files.clone();
-        tokio::task::spawn_blocking(move || {
-            for file in ahead.iter().rev() {
-                let _ = file.read_ahead();
-            }
-        });
         Some(Self {
             store,
             inputs: launch.inputs,
@@ -316,8 +324,30 @@ impl Linked {
             properties,
             mods,
             files,
+            largest,
             _published: published,
         })
+    }
+
+    /// The game asks for most of both in small pieces, which takes a disk with
+    /// moving parts half a minute. The image comes last and is needed first.
+    pub(super) fn read_ahead(&self) {
+        let files = self.files.clone();
+        tokio::task::spawn_blocking(move || {
+            for file in files.iter().rev() {
+                let _ = file.read_ahead();
+            }
+        });
+    }
+
+    pub(super) fn size(&self) -> u64 {
+        self.files.iter().map(|file| file.size()).sum()
+    }
+
+    pub(super) async fn is_far(&self) -> bool {
+        let largest = self.largest.clone();
+        let asked = tokio::task::spawn_blocking(move || axial_fs::is_far(&largest));
+        matches!(asked.await, Ok(Ok(true)))
     }
 
     /// Called once in the admitted spawn section. Anything that changed leaves the command as it was.
@@ -329,6 +359,11 @@ impl Linked {
             return (false, stock);
         }
         let mut args = stock.to_vec();
+        let limits = |arg: &String| arg.starts_with(METADATA_LIMIT);
+        if self.properties.iter().any(limits) {
+            // The last one counts, and an ordinary start has a lower one.
+            args.retain(|arg| !limits(arg));
+        }
         for (original, patched) in &self.loaders {
             if replace(&mut args, original, patched).is_err() {
                 return (false, stock);

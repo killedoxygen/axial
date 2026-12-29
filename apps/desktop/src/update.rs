@@ -201,10 +201,7 @@ impl NativeUpdateAdapter for NativeUpdates {
                     .await
                     .map_err(|_| UpdateError::Failed(INTERRUPTED.into()))?,
                 Err(_) => {
-                    service.failed(
-                        attempt,
-                        "Update check is blocked while application shutdown is in progress.",
-                    );
+                    service.failed(attempt, "Axial is closing, so it can't look for updates.");
                     Err(UpdateError::Busy)
                 }
             }
@@ -236,7 +233,7 @@ impl NativeUpdateAdapter for NativeUpdates {
             if work.is_err() {
                 service.failed(
                     attempt,
-                    "Update download is blocked while application shutdown is in progress.",
+                    "Axial is closing, so it can't download the update.",
                 );
                 return Err(UpdateError::Busy);
             }
@@ -263,17 +260,7 @@ impl NativeUpdateAdapter for NativeUpdates {
             #[cfg(windows)]
             let (accepted, response) = tokio::sync::oneshot::channel();
             let worker = tokio::spawn(async move {
-                let installing = match native.lifecycle.prepare_update().await {
-                    Ok(installing) => installing,
-                    Err(message) => {
-                        native
-                            .state
-                            .lock()
-                            .expect("native update state poisoned")
-                            .applying = false;
-                        return Err(UpdateError::Failed(message));
-                    }
-                };
+                let installing = native.lifecycle.prepare_update().await;
                 let attempt = service.begin_apply()?;
                 let guard = AttemptGuard::new(service.clone(), attempt);
                 #[cfg(windows)]
@@ -764,7 +751,7 @@ mod tests {
         };
         assert_eq!(native.apply(service).await, Err(UpdateError::NotReady));
         // Axial is not left waiting for it.
-        lifecycle.prepare_update().await.unwrap();
+        lifecycle.prepare_update().await;
     }
 
     #[test]

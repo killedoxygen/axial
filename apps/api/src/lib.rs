@@ -10,6 +10,7 @@ mod library_tests;
 mod offline_journey_tests;
 mod player_programs;
 pub mod routes;
+pub mod second_start;
 pub mod transport;
 
 pub use player_programs::open_link;
@@ -34,7 +35,7 @@ use axial_app::{
     live::Live,
     music::MusicService,
     profile::Profile,
-    public::APPLICATION_ID,
+    public::{APPLICATION_ID, ApplicationStatus},
     resources::ResourceService,
     runtime::discovery::RuntimeDiscovery,
     settings::SettingsStore,
@@ -65,8 +66,21 @@ use {
 
 /// How long closing waits for running work, and then for the last answers.
 const PATIENCE: Duration = Duration::from_secs(3);
-/// The Axial before may still be on its way out.
-const LEAVING: Duration = Duration::from_secs(2);
+/// Another Axial may still be on its way out, or not have its window yet.
+const OTHER: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 10 });
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum NotStarted {
+    /// An open Axial has shown its window instead.
+    Shown,
+    Failed(String),
+}
+
+impl<T: Into<String>> From<T> for NotStarted {
+    fn from(reason: T) -> Self {
+        Self::Failed(reason.into())
+    }
+}
 
 /// Explicit shell dependencies. Features receive their own narrow dependencies.
 pub struct DesktopServices {
@@ -132,20 +146,26 @@ impl ServerHandle {
     }
 }
 
-pub async fn start_desktop(extra_origin: Option<&str>) -> Result<DesktopServices, String> {
+/// `discord` says whether the shell can show Discord activity.
+pub async fn start_desktop(
+    extra_origin: Option<&str>,
+    discord: bool,
+) -> Result<DesktopServices, NotStarted> {
     start_profile(
         configured_profile("desktop")?,
         extra_origin,
         true,
+        discord,
         configured_telemetry(),
     )
     .await
 }
 
-pub async fn start_browser(extra_origin: Option<&str>) -> Result<DesktopServices, String> {
+pub async fn start_browser(extra_origin: Option<&str>) -> Result<DesktopServices, NotStarted> {
     start_profile(
         configured_profile("api")?,
         extra_origin,
+        false,
         false,
         configured_telemetry(),
     )
@@ -169,7 +189,7 @@ fn profile_name(entrypoint: &str, development: bool) -> String {
 }
 
 fn configured_telemetry() -> Option<CollectorConfig> {
-    let key = std::env::var("AXIAL_TELEMETRY_API_KEY").ok()?;
+    let key = option_env!("AXIAL_TELEMETRY_API_KEY")?;
     let environment = std::env::var("AXIAL_TELEMETRY_ENVIRONMENT")
         .ok()
         .and_then(|label| TelemetryEnvironment::from_label(&label))
@@ -179,8 +199,8 @@ fn configured_telemetry() -> Option<CollectorConfig> {
             TelemetryEnvironment::Production
         });
     match std::env::var("AXIAL_TELEMETRY_HOST") {
-        Ok(host) => CollectorConfig::new(&key, &host, environment).ok(),
-        Err(std::env::VarError::NotPresent) => CollectorConfig::posthog(&key, environment).ok(),
+        Ok(host) => CollectorConfig::new(key, &host, environment).ok(),
+        Err(std::env::VarError::NotPresent) => CollectorConfig::posthog(key, environment).ok(),
         Err(std::env::VarError::NotUnicode(_)) => None,
     }
 }
@@ -190,27 +210,29 @@ fn configured_telemetry() -> Option<CollectorConfig> {
 pub async fn start_in_profile(
     profile_root: PathBuf,
     extra_origin: Option<&str>,
-) -> Result<DesktopServices, String> {
-    start_profile(profile_root, extra_origin, false, None).await
+) -> Result<DesktopServices, NotStarted> {
+    start_profile(profile_root, extra_origin, false, false, None).await
 }
 
 async fn start_profile(
     profile_root: PathBuf,
     extra_origin: Option<&str>,
     native_login: bool,
+    discord: bool,
     collector: Option<CollectorConfig>,
-) -> Result<DesktopServices, String> {
+) -> Result<DesktopServices, NotStarted> {
     let telemetry = Arc::new(Telemetry::new(collector));
     let result = start_profile_inner(
         profile_root,
         extra_origin,
         native_login,
+        discord,
         telemetry.clone(),
         #[cfg(test)]
         TestInputs::default(),
     )
     .await;
-    if result.is_err() && telemetry.report_startup_failure() {
+    if matches!(result, Err(NotStarted::Failed(_))) && telemetry.report_startup_failure() {
         telemetry.flush_once().await;
     }
     result
@@ -228,10 +250,11 @@ struct TestInputs {
 async fn start_profile_for_test(
     profile_root: PathBuf,
     inputs: TestInputs,
-) -> Result<DesktopServices, String> {
+) -> Result<DesktopServices, NotStarted> {
     start_profile_inner(
         profile_root,
         None,
+        false,
         false,
         Arc::new(Telemetry::new(None)),
         inputs,
@@ -243,7 +266,7 @@ async fn start_profile_for_test(
 async fn start_profile_with_test_endpoints(
     profile_root: PathBuf,
     endpoints: axial_minecraft::download::InstallTestEndpoints,
-) -> Result<DesktopServices, String> {
+) -> Result<DesktopServices, NotStarted> {
     let endpoints = Some(endpoints);
     start_profile_for_test(
         profile_root,
@@ -255,16 +278,19 @@ async fn start_profile_with_test_endpoints(
     .await
 }
 
-fn open_library(profile: &Profile) -> Result<LibraryLifecycle, String> {
+fn open_library(profile: &Profile) -> Result<LibraryLifecycle, NotStarted> {
     let id = LibraryId::parse(&profile.id().to_string())
         .map_err(|_| "The profile identity is invalid.")?;
     let since = Instant::now();
     loop {
         match LibraryLifecycle::open_with_id(profile.root(), id) {
-            Err(OpenError::InUse) if since.elapsed() < LEAVING => {
+            Err(OpenError::InUse) if since.elapsed() < OTHER => {
+                if second_start::ask(profile.root()) {
+                    return Err(NotStarted::Shown);
+                }
                 std::thread::sleep(Duration::from_millis(50));
             }
-            opened => return opened.map_err(|error| error.to_string()),
+            opened => return opened.map_err(|error| error.to_string().into()),
         }
     }
 }
@@ -273,9 +299,10 @@ async fn start_profile_inner(
     profile_root: PathBuf,
     extra_origin: Option<&str>,
     native_login: bool,
+    discord: bool,
     telemetry: Arc<Telemetry>,
     #[cfg(test)] inputs: TestInputs,
-) -> Result<DesktopServices, String> {
+) -> Result<DesktopServices, NotStarted> {
     #[cfg(test)]
     let TestInputs {
         endpoints: test_endpoints,
@@ -332,7 +359,7 @@ async fn start_profile_inner(
                     && flag.enabled != flag.default_enabled
             });
         let checkpoints = axial_app::install::checkpoints::open(&profile, library.clone());
-        Ok::<_, String>((
+        Ok::<_, NotStarted>((
             profile,
             library,
             metadata,
@@ -464,6 +491,7 @@ async fn start_profile_inner(
                 root_pin,
             )
             .map_err(|error| error.to_string())?;
+            let guard = Guard::new(metadata.clone(), content.as_ref().clone());
             let launch = Arc::new(
                 LaunchCoordinator::new(
                     directories.clone(),
@@ -476,7 +504,7 @@ async fn start_profile_inner(
                     sessions.clone(),
                     tasks.clone(),
                 )
-                .with_guard(Guard::new(metadata.clone(), content.as_ref().clone()))
+                .with_guard(guard.clone())
                 .with_telemetry(telemetry.clone()),
             );
             let finder = Finder::new(
@@ -498,7 +526,7 @@ async fn start_profile_inner(
                 )
                 .with_content(content.clone(), content_mutations.clone()),
             );
-            let import = ImportService::new(instances.clone(), setup.clone(), content);
+            let import = ImportService::new(instances.clone(), setup.clone(), content, guard);
             Ok::<_, String>((
                 instances,
                 installs,
@@ -572,7 +600,13 @@ async fn start_profile_inner(
         accounts: accounts.clone(),
     };
     let router = Router::new()
-        .merge(routes::status_router(warnings))
+        .merge(routes::status_router(ApplicationStatus {
+            version: env!("CARGO_PKG_VERSION"),
+            dev_mode: cfg!(debug_assertions),
+            discord,
+            telemetry: telemetry.export_configured(),
+            warnings,
+        }))
         .merge(routes::events::router(live, receiver.clone()))
         .merge(routes::settings::router(settings_service))
         .merge(routes::accounts::router(auth.clone(), native_login))
@@ -844,6 +878,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_second_start_ends_quietly_only_if_the_open_axial_shows_its_window() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("profile");
+        let open = start_in_profile(root.clone(), None).await.unwrap();
+        for hangs in [false, true] {
+            let profile = root.clone();
+            let listening = tokio::spawn(async move {
+                let show = || async move {
+                    if hangs {
+                        std::future::pending::<()>().await;
+                    }
+                    true
+                };
+                second_start::listen(&profile, show).await
+            });
+            match start_in_profile(root.clone(), None).await {
+                Err(NotStarted::Shown) => assert!(!hangs),
+                Err(NotStarted::Failed(reason)) => {
+                    assert!(hangs && reason.contains("already open"))
+                }
+                Ok(_) => panic!("the profile was open twice"),
+            }
+            listening.abort();
+        }
+        open.server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn lingering_stream_cannot_block_http_shutdown_forever() {
         use axum::{
             response::{Sse, sse::Event},
@@ -915,7 +977,7 @@ mod tests {
         };
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path().join("replacement");
-        let services = start_profile(root.clone(), None, false, collector())
+        let services = start_profile(root.clone(), None, false, false, collector())
             .await
             .unwrap();
         assert!(!services.telemetry.report_startup_failure());
@@ -937,7 +999,9 @@ mod tests {
         let first_batches: Vec<_> = std::iter::from_fn(|| received.try_recv().ok()).collect();
         // The initial launch occurred without consent. The reopened launch
         // must observe persisted consent before publishing its startup event.
-        let reopened = start_profile(root, None, false, collector()).await.unwrap();
+        let reopened = start_profile(root, None, false, false, collector())
+            .await
+            .unwrap();
         assert_eq!(
             reopened.settings.telemetry_identity().unwrap().as_deref(),
             Some(identity.as_str())

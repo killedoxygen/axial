@@ -1,9 +1,10 @@
-import { errMessage, toast } from '../../app/toast';
+import { errMessage, toast, toastFolder } from '../../app/toast';
 import {
   deleteInstance,
   deletionStatus,
   duplicateInstance as duplicateInstanceCommand,
   openFolder,
+  openLibraryFolder,
   updateInstance,
   type Removal,
 } from '../api';
@@ -21,7 +22,14 @@ function removalResultMessage(result: DeletionSnapshot): string {
     return 'The removal was interrupted before completion. Review the restore action in Instances.';
   if (result.status === 'cleanup_pending')
     return 'The instance removal is awaiting file cleanup. Review the cleanup action in Instances.';
-  return result.intent === 'keep_files' ? 'Removed from launcher; files kept on disk' : 'Instance deleted';
+  return 'Instance deleted';
+}
+
+function reportRemoval(result: DeletionSnapshot): void {
+  if (result.status === 'removed' && result.intent === 'keep_files') {
+    const id = result.instance_id;
+    toastFolder('Instance removed', `Its files are still in instances/${id}.`, () => openInstanceFolder(id));
+  } else toast(removalResultMessage(result), result.status === 'removed' ? 'ok' : 'info');
 }
 
 /** A removal is sent once. When its answer gets lost, how it stands is asked for. */
@@ -60,7 +68,7 @@ export async function finishRemoval(removal: DeletionSnapshot, onDone?: () => vo
   if (!choice) return;
   try {
     const result = await remove(removal);
-    toast(removalResultMessage(result), result.status === 'removed' ? 'ok' : 'info');
+    reportRemoval(result);
     if (result.status === 'removed') onDone?.();
   } catch (error) {
     toast(`Could not recover the removal: ${errMessage(error)}`, 'err');
@@ -68,8 +76,12 @@ export async function finishRemoval(removal: DeletionSnapshot, onDone?: () => vo
 }
 
 export async function openInstanceFolder(id: string, sub?: string): Promise<void> {
+  await showFolder(() => openFolder(id, sub));
+}
+
+async function showFolder(open: () => Promise<unknown>): Promise<void> {
   try {
-    await openFolder(id, sub);
+    await open();
   } catch (err) {
     toast(`Could not open the instance folder: ${errMessage(err)}`, 'err');
   }
@@ -114,7 +126,7 @@ export async function deleteInstanceFlow(inst: EnrichedInstance, onDone?: () => 
   const keepFiles = choice === 'keep-files';
   try {
     const result = await removeInstance(inst.id, keepFiles ? 'keep_files' : 'delete_files');
-    toast(removalResultMessage(result), result.status === 'removed' ? 'ok' : 'info');
+    reportRemoval(result);
     if (result.status === 'removed') onDone?.();
   } catch (err) {
     toast(`Could not remove the instance: ${errMessage(err)}`, 'err');
@@ -144,9 +156,15 @@ export async function deleteInstancesFlow(selected: EnrichedInstance[], onDone?:
         const result = await removeInstance(inst.id, keepFiles ? 'keep_files' : 'delete_files');
         if (result.status !== 'removed') throw new Error(removalResultMessage(result));
       },
-      success: (count) => (keepFiles ? `${count} instances removed; files kept on disk` : `${count} instances deleted`),
+      success: (count) => (keepFiles ? null : `${count} instances deleted`),
       partial: (done, total, err) => partialFailureMessage('Removal', done, total, err),
-      onDone: () => onDone?.(),
+      onDone: () => {
+        if (keepFiles) {
+          const message = `${selected.length} instances removed`;
+          toastFolder(message, 'Their files are still in the folder instances.', () => showFolder(openLibraryFolder));
+        }
+        onDone?.();
+      },
     });
   } catch (error) {
     toast(errMessage(error), 'err');

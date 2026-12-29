@@ -11,6 +11,10 @@ class Shaped {
 
     static native Shape axial$create(Shaped state);
 
+    static native boolean axial$waits(Shaped state);
+
+    static Shape axial$first(Shaped state) { return axial$waits(state) ? null : axial$create(state); }
+
     static Shape axial$shape(Shaped state) {
         Shape known = state.shape;
         return known != null || !state.axial$open ? known : axial$build(state);

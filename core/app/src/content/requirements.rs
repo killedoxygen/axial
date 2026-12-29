@@ -94,7 +94,7 @@ impl Jar {
 /// The mods that stay in the instance, the ids they provide and their own
 /// declarations. A partial inventory still checks versions but never reports
 /// a missing id.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Inventory {
     provided: HashMap<String, Vec<Option<String>>>,
     mods: Vec<Declared>,
@@ -135,13 +135,20 @@ impl Inventory {
     }
 }
 
-/// Player-readable reasons the candidates would stop the game from loading:
-/// their own needs and conflicts, and those of staying mods they affect.
+/// Why candidates would stop the game from loading, in the player's words, and
+/// which ones by their index.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Refusal {
+    pub(crate) reason: String,
+    pub(crate) candidates: Vec<usize>,
+}
+
+/// The candidates' own needs and conflicts, and those of staying mods they affect.
 pub(crate) fn refusals(
     target: &Target,
     candidates: &[(String, Declared)],
     installed: &Inventory,
-) -> Vec<String> {
+) -> Vec<Refusal> {
     let mut inventory = Inventory {
         provided: installed.provided.clone(),
         mods: Vec::new(),
@@ -154,13 +161,43 @@ pub(crate) fn refusals(
     }
     let declarers = candidates
         .iter()
-        .map(|(title, declared)| (title.as_str(), declared, true))
+        .enumerate()
+        .map(|(index, (title, declared))| (title.as_str(), declared, Some(index)))
         .chain(installed.mods.iter().map(|declared| {
             let title = declared.provided.first().map_or("", |(id, _)| id.as_str());
-            (title, declared, false)
+            (title, declared, None)
         }));
-    let mut reasons = Vec::new();
-    for (title, declared, candidate) in declarers {
+    // The player knows mods by their names, not by their ids.
+    let names: HashMap<&str, &str> = candidates
+        .iter()
+        .map(|(_, declared)| declared)
+        .chain(&installed.mods)
+        .filter_map(|declared| {
+            Some((
+                declared.provided.first()?.0.as_str(),
+                declared.name.as_deref()?,
+            ))
+        })
+        .collect();
+    let name = |id| names.get(id).copied().unwrap_or(id);
+    let mut refusals = Vec::new();
+    for (title, declared, index) in declarers {
+        let candidate = index.is_some();
+        // A staying mod is refused nothing, so what the candidates bring has to go.
+        let mut refuse = |id: &str, reason: String| {
+            let brings = |(_, declared): &(String, Declared)| {
+                declared.provided.iter().any(|(provided, _)| provided == id)
+            };
+            refusals.push(Refusal {
+                reason,
+                candidates: match index {
+                    Some(index) => vec![index],
+                    None => (0..candidates.len())
+                        .filter(|index| brings(&candidates[*index]))
+                        .collect(),
+                },
+            });
+        };
         // Two mods with one id never load together. Fabric leaves out the one that doesn't fit,
         // such as Indium beside a Sodium that already does its work.
         let left_out = target.loader == LoaderComponentId::Fabric
@@ -197,15 +234,17 @@ pub(crate) fn refusals(
                 }
                 _ if target.loader != LoaderComponentId::Fabric => continue,
                 other => match inventory.provided.get(other) {
-                    Some(versions) => (other, versions.clone()),
+                    Some(versions) => (name(other), versions.clone()),
                     None => {
                         if inventory.complete {
-                            reasons.push(format!(
-                                "{title} needs {other}{}, which isn't installed.",
-                                wanted(predicates)
-                                    .map(|v| format!(" {v}"))
-                                    .unwrap_or_default()
-                            ));
+                            let version = wanted(predicates).map(|v| format!(" {v}"));
+                            refuse(
+                                id,
+                                format!(
+                                    "{title} needs {other}{}, which isn't installed.",
+                                    version.unwrap_or_default()
+                                ),
+                            );
                         }
                         continue;
                     }
@@ -226,10 +265,13 @@ pub(crate) fn refusals(
                     .map(String::as_str)
                     .collect::<Vec<_>>()
                     .join(", ");
-                reasons.push(format!(
-                    "{title} needs {label} {}. {has} {present}.",
-                    wanted(predicates).unwrap_or_else(|| predicates.join(" or "))
-                ));
+                refuse(
+                    id,
+                    format!(
+                        "{title} needs {label} {}. {has} {present}.",
+                        wanted(predicates).unwrap_or_else(|| predicates.join(" or "))
+                    ),
+                );
             }
         }
         for (id, predicates) in &declared.breaks {
@@ -249,13 +291,19 @@ pub(crate) fn refusals(
             if let Some(Some(version)) = versions.first()
                 && versions.iter().all(broken)
             {
-                reasons.push(format!("{title} can't be used with {id} {version}."));
+                refuse(
+                    id,
+                    format!(
+                        "{title} can't be used with {} {version}.",
+                        name(id.as_str())
+                    ),
+                );
             }
         }
     }
-    reasons.sort();
-    reasons.dedup();
-    reasons
+    refusals.sort();
+    refusals.dedup();
+    refusals
 }
 
 fn wanted(predicates: &[String]) -> Option<String> {
@@ -271,10 +319,8 @@ fn wanted(predicates: &[String]) -> Option<String> {
     {
         return Some(format!("{version} or newer"));
     }
-    if let Some(range) = predicate.strip_prefix('[')
-        && let Some(version) = range.strip_suffix(",)")
-    {
-        return Some(format!("{version} or newer"));
+    if let Some(range) = predicate.strip_prefix(['[', '(']) {
+        return Some(format!("{} or newer", lowest(range)));
     }
     Some(predicate.trim_start_matches('=').to_string())
 }
@@ -436,7 +482,7 @@ fn satisfies(loader: LoaderComponentId, version: &str, predicates: &[String]) ->
         let verdict = if loader == LoaderComponentId::Fabric {
             fabric_predicate(&version, predicate)
         } else {
-            maven_range(&version, predicate)
+            new_enough(&version, predicate)
         };
         match verdict {
             Some(true) => return Some(true),
@@ -482,50 +528,28 @@ fn fabric_predicate(version: &Version, predicate: &str) -> Option<bool> {
     Some(result)
 }
 
-fn maven_range(version: &Version, range: &str) -> Option<bool> {
+/// Whether the game or the loader is new enough for a range of Forge or NeoForge.
+/// A range that ends earlier says nothing, because both let some versions pass as an
+/// older one too. Iris names 1.21 up to, but not including, 1.21.1 and loads there.
+fn new_enough(version: &Version, range: &str) -> Option<bool> {
     let range = range.trim();
-    if range.is_empty() || range == "*" {
-        return Some(true);
-    }
     if !range.starts_with(['[', '(']) {
         // A bare Maven version is a soft recommendation, not a requirement.
-        return Version::parse(range, false).map(|_| true);
+        return Some(true);
     }
-    let mut rest = range;
-    let mut any = false;
-    while !rest.is_empty() {
-        let open = rest.chars().next()?;
-        let close_at = rest.find([']', ')'])?;
-        let close = rest[close_at..].chars().next()?;
-        let body = &rest[1..close_at];
-        any |= match body.split_once(',') {
-            None => {
-                open == '['
-                    && close == ']'
-                    && version.compare(&Version::parse(body.trim(), false)?) == Ordering::Equal
-            }
-            Some((low, high)) => {
-                let low_ok = match low.trim() {
-                    "" => true,
-                    low => {
-                        let ordering = version.compare(&Version::parse(low, false)?);
-                        ordering == Ordering::Greater
-                            || (open == '[' && ordering == Ordering::Equal)
-                    }
-                };
-                let high_ok = match high.trim() {
-                    "" => true,
-                    high => {
-                        let ordering = version.compare(&Version::parse(high, false)?);
-                        ordering == Ordering::Less || (close == ']' && ordering == Ordering::Equal)
-                    }
-                };
-                low_ok && high_ok
-            }
-        };
-        rest = rest[close_at + 1..].trim_start_matches([',', ' ']);
+    for part in range.split(['[', '(']).skip(1) {
+        let lowest = lowest(part);
+        if lowest.is_empty() || version.compare(&Version::parse(lowest, false)?) != Ordering::Less {
+            return Some(true);
+        }
     }
-    Some(any)
+    Some(false)
+}
+
+/// The version that a Maven range starts with, without its opening bracket.
+fn lowest(range: &str) -> &str {
+    let end = range.find([',', ']', ')']).unwrap_or(range.len());
+    range[..end].trim()
 }
 
 /// Numeric release components with an optional pre-release, build metadata
@@ -663,7 +687,8 @@ mod tests {
             (NeoForge, "21.1.77", "[21.1.77,)", Some(true)),
             (NeoForge, "21.1.76", "[21.1.77,)", Some(false)),
             (NeoForge, "1.21.1", "[1.21.1,1.21.2)", Some(true)),
-            (NeoForge, "1.21.2", "[1.21.1,1.21.2)", Some(false)),
+            (NeoForge, "1.21.1", "[1.21,1.21.1)", Some(true)),
+            (NeoForge, "1.21.1", "[1.21.2,1.21.4)", Some(false)),
             (NeoForge, "1.21.1", "[1.21.1]", Some(true)),
             (NeoForge, "1.21", "[1.20,1.20.6],[1.21,)", Some(true)),
             (NeoForge, "21.1.77", "*", Some(true)),
@@ -678,6 +703,15 @@ mod tests {
         }
         let any_of = ["1.21".to_string(), "1.21.1".to_string()];
         assert_eq!(satisfies(Fabric, "1.21.1", &any_of), Some(true));
+    }
+
+    fn reasons(
+        target: &Target,
+        candidates: &[(String, Declared)],
+        installed: &Inventory,
+    ) -> Vec<String> {
+        let refusals = refusals(target, candidates, installed);
+        refusals.into_iter().map(|refusal| refusal.reason).collect()
     }
 
     #[test]
@@ -729,7 +763,7 @@ mod tests {
             serde_json::json!({"id":"server","version":"1.0.0","environment":"server",
             "depends":{"fabricloader":">=9"}}),
         );
-        let refused = refusals(
+        let refused = reasons(
             &target,
             &[
                 ("Sodium Extra".into(), extra.clone()),
@@ -757,7 +791,7 @@ mod tests {
         let interop = candidate(serde_json::json!({"id":"nuit_interop","version":"1.0.0",
             "depends":{"nuit":"1.0.0-beta.5"}}));
         assert!(
-            refusals(
+            reasons(
                 &newer,
                 &[
                     ("Sodium Extra".into(), extra),
@@ -791,17 +825,17 @@ mod tests {
             )
         };
         assert_eq!(
-            refusals(&target, &[("Sodium".into(), sodium("0.9.0"))], &installed),
+            reasons(&target, &[("Sodium".into(), sodium("0.9.0"))], &installed),
             [
-                "Iris needs sodium 0.8.x. The update brings 0.9.0.",
-                "Sodium can't be used with sodium-extra 0.6.0+mc1.21.1.",
+                "Iris needs Sodium 0.8.x. The update brings 0.9.0.",
+                "Sodium can't be used with Sodium Extra 0.6.0+mc1.21.1.",
             ]
         );
         installed.add(Jar::Mod(read(
             serde_json::json!({"id":"sodium-extra","name":"Sodium Extra","version":"0.8.7"}),
         )));
         assert_eq!(
-            refusals(&target, &[("Sodium".into(), sodium("0.8.13"))], &installed),
+            reasons(&target, &[("Sodium".into(), sodium("0.8.13"))], &installed),
             Vec::<String>::new()
         );
         let extra = read(serde_json::json!({"id":"sodium-extra","version":"0.8.7"}));
@@ -810,7 +844,7 @@ mod tests {
             serde_json::json!({"id":"iris","version":"1.8.14","depends":{"sodium":"0.8.x"}}),
         )));
         assert!(
-            refusals(
+            reasons(
                 &target,
                 &[
                     ("Sodium".into(), sodium("0.8.13")),
@@ -824,7 +858,7 @@ mod tests {
             serde_json::json!({"id":"indium","version":"1.0.35","depends":{"sodium":"0.5.11"}});
         let successor = serde_json::json!({"id":"sodium","version":"0.6.0","provides":["indium"]});
         assert!(
-            refusals(
+            reasons(
                 &target,
                 &[
                     ("Indium".into(), read(indium)),
@@ -869,7 +903,7 @@ versionRange="[99,)"
             panic!("unreadable neoforge metadata");
         };
         assert_eq!(
-            refusals(
+            reasons(
                 &target,
                 &[("example.jar".into(), declared)],
                 &Inventory::new()

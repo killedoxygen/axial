@@ -12,7 +12,6 @@ const skinChoices = signal(0);
 
 /** Who is playing, as the shell shows them. Derived, so it can never fall behind the accounts or the choices. */
 const player = computed(() => {
-  skinChoices.value;
   const fallbackName = config.value?.username?.trim() || 'Player';
   const account = activeAccount(accountsSnapshot.value);
   const profile = account?.kind === 'microsoft' ? account.minecraft_profile : null;
@@ -36,6 +35,7 @@ export function launcherSkinAccountKey(accountId: string): string {
 }
 
 export function selectedSkinForAccount(accountKey?: string): string {
+  skinChoices.value;
   if (!accountKey) return validSelectedSkin(local.selectedSkin);
   return validSelectedSkin(local.selectedSkinsByAccount[accountKey] ?? local.selectedSkin);
 }
@@ -111,6 +111,19 @@ export function forgetAccountSkin(accountId: string): void {
   if (!(key in local.selectedSkinsByAccount)) return;
   const { [key]: _removed, ...rest } = local.selectedSkinsByAccount;
   local.selectedSkinsByAccount = rest;
+  saveLocalState();
+  skinChoices.value += 1;
+}
+
+/** Every account that had chosen this saved skin goes on with the one it became, or without a choice once it is gone. */
+export function moveSavedSkin(fromKey: string, toKey?: string): void {
+  const choices = { ...local.selectedSkinsByAccount };
+  for (const [account, chosen] of Object.entries(choices)) {
+    if (chosen !== `saved:${fromKey}`) continue;
+    if (toKey) choices[account] = `saved:${toKey}`;
+    else delete choices[account];
+  }
+  local.selectedSkinsByAccount = choices;
   saveLocalState();
   skinChoices.value += 1;
 }

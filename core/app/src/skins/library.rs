@@ -254,13 +254,12 @@ impl SavedSkinLibrary {
         let normalized = normalize_skin_png(bytes)?;
         let variant = options.variant.unwrap_or(normalized.variant_suggestion);
         let _guard = self.lock()?;
-        let record = self.store.save(
-            name,
-            variant,
-            PROFILE_SKIN_SOURCE,
-            cape_id,
-            &normalized.png_bytes,
-        )?;
+        let (name, source) = self
+            .saved_as(&normalized.png_bytes)?
+            .unwrap_or_else(|| (name, PROFILE_SKIN_SOURCE.to_owned()));
+        let record = self
+            .store
+            .save(name, variant, &source, cape_id, &normalized.png_bytes)?;
         let snapshot = self
             .store
             .get(&record.texture_key)?
@@ -302,11 +301,22 @@ impl SavedSkinLibrary {
         let normalized = normalize_skin_png(bytes)?;
         let variant = options.variant.unwrap_or(normalized.variant_suggestion);
         let _guard = self.lock()?;
+        // Wearing a default skin saves it too, but that is not the player's own entry yet.
+        let (name, source) = self
+            .saved_as(&normalized.png_bytes)?
+            .filter(|(_, source)| source != DEFAULT_SKIN_SOURCE)
+            .unwrap_or_else(|| (name, source.to_owned()));
         let record = self
             .store
-            .save(name, variant, source, cape_id, &normalized.png_bytes)?;
+            .save(name, variant, &source, cape_id, &normalized.png_bytes)?;
         self.notify_updated(&record.texture_key)?;
         Ok(record)
+    }
+
+    /// The name and source of a skin that is already saved. It keeps them when it is saved again.
+    fn saved_as(&self, png: &[u8]) -> Result<Option<(String, String)>, SkinLibraryError> {
+        let saved = self.store.get(&crate::media::texture_key(png))?;
+        Ok(saved.map(|saved| (saved.record.name, saved.record.source)))
     }
 
     pub fn update_metadata(

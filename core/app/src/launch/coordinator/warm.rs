@@ -8,7 +8,7 @@ impl LaunchCoordinator {
     ) -> Vec<crate::launch::QuickPlay> {
         let instances = self.instances.clone();
         let sessions = self.sessions.clone();
-        let Ok(task) = self.tasks.try_observe((), move |_| async move {
+        let Ok(task) = self.tasks.try_spawn((), move |_| async move {
             tokio::task::spawn_blocking(move || {
                 let admitted = instances.admit_read(&id).ok()?;
                 let record = admitted.record();
@@ -50,7 +50,7 @@ impl LaunchCoordinator {
         }
         let instances = self.instances.clone();
         let coordinator = self.clone();
-        if let Ok(task) = self.tasks.try_observe((), move |cancel| async move {
+        if let Ok(task) = self.tasks.try_spawn((), move |cancel| async move {
             let Ok(admitted) = instances.admit_read(&id) else {
                 return;
             };

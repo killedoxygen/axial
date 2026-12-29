@@ -1,4 +1,4 @@
-use time::{OffsetDateTime, UtcDateTime, format_description::well_known::Rfc3339};
+use time::{OffsetDateTime, UtcDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
 pub(crate) fn parse(text: &str) -> Option<UtcDateTime> {
     // time's Rfc3339 parser accepts an arbitrary byte between the date and time.
@@ -30,6 +30,15 @@ pub(crate) fn rfc3339(value: UtcDateTime) -> String {
 
 pub(crate) fn millis(value: UtcDateTime) -> String {
     format!("{}.{:03}Z", seconds(value), value.millisecond())
+}
+
+/// The time of day at the player's place, from milliseconds since 1970.
+pub(crate) fn clock(milliseconds: i64) -> Option<String> {
+    let at = OffsetDateTime::from_unix_timestamp(milliseconds / 1000).ok()?;
+    let (hour, minute, second) = at
+        .checked_to_offset(UtcOffset::local_offset_at(at).ok()?)?
+        .to_hms();
+    Some(format!("{hour:02}:{minute:02}:{second:02}"))
 }
 
 #[cfg(test)]

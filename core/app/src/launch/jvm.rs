@@ -12,7 +12,6 @@ use axial_minecraft::{JavaProbeReceipt, JavaRuntimeInfo};
 pub const PRESET_SMOOTH: &str = "smooth";
 pub const PRESET_PERFORMANCE: &str = "performance";
 pub const PRESET_ULTRA_LOW_LATENCY: &str = "ultra_low_latency";
-pub const PRESET_GRAALVM: &str = "graalvm";
 pub const PRESET_LEGACY: &str = "legacy";
 pub const PRESET_LEGACY_PVP: &str = "legacy_pvp";
 pub const PRESET_LEGACY_HEAVY: &str = "legacy_heavy";
@@ -58,14 +57,13 @@ pub(crate) async fn proven_launcher_args(
             return Ok(Vec::new());
         }
         (ConfigPerformanceMode::Managed, false) => automatic_args(probe.info().major),
+        _ if !preset_targets(preset, probe.info().major) => {
+            return Err(LaunchPlanError::IncompatiblePreset);
+        }
         (_, true) => preset_args(preset, probe.info()),
     };
     if args.is_empty() {
-        return if explicit {
-            Err(LaunchPlanError::IncompatiblePreset)
-        } else {
-            Ok(args)
-        };
+        return Ok(args);
     }
     match probe.applies_options(&args, cancellation).await {
         Ok(true) => Ok(args),
@@ -128,11 +126,6 @@ fn preset_args(preset: &str, info: &JavaRuntimeInfo) -> Vec<String> {
             }
             args
         }
-        PRESET_GRAALVM => vec![
-            "-XX:+UseG1GC".to_string(),
-            "-XX:+EnableJVMCI".to_string(),
-            "-XX:+UseJVMCICompiler".to_string(),
-        ],
         PRESET_LEGACY => g1_args(200),
         PRESET_LEGACY_PVP => g1_args(15),
         PRESET_LEGACY_HEAVY => g1_args(100),
@@ -157,26 +150,16 @@ fn g1_args(pause_millis: i32) -> Vec<String> {
     ]
 }
 
-/// Whether an explicit preset is meant for this game target: the legacy
-/// presets for alpha, beta and releases through 1.12, the concurrent collectors
-/// for newer versions.
+/// Whether a preset is meant for games on this Java: the legacy presets for
+/// Java 8, the concurrent collectors, which Java 8 doesn't have, for later ones.
 /// Whether the runtime can run it is proven separately on the exact VM.
-pub(crate) fn preset_targets(preset: &str, version_id: &str, version_kind: &str) -> bool {
-    let legacy_family = is_legacy_family(version_id, version_kind);
-    match preset.trim() {
-        "" | PRESET_PERFORMANCE | PRESET_GRAALVM => true,
-        PRESET_LEGACY | PRESET_LEGACY_PVP | PRESET_LEGACY_HEAVY => legacy_family,
-        PRESET_SMOOTH | PRESET_ULTRA_LOW_LATENCY => !legacy_family,
+pub(crate) fn preset_targets(preset: &str, java_major: u32) -> bool {
+    match preset {
+        "" | PRESET_PERFORMANCE => true,
+        PRESET_LEGACY | PRESET_LEGACY_PVP | PRESET_LEGACY_HEAVY => java_major == 8,
+        PRESET_SMOOTH | PRESET_ULTRA_LOW_LATENCY => java_major > 8,
         _ => false,
     }
-}
-
-fn is_legacy_family(version_id: &str, version_kind: &str) -> bool {
-    if matches!(version_kind, "old_alpha" | "old_beta") {
-        return true;
-    }
-    let mut parts = version_id.split('.').map(str::parse::<u32>);
-    matches!((parts.next(), parts.next()), (Some(Ok(1)), Some(Ok(minor))) if minor <= 12)
 }
 
 #[cfg(test)]
@@ -184,19 +167,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn explicit_presets_target_their_own_game_family() {
+    fn explicit_presets_target_the_java_of_their_games() {
         for (preset, version, targeted) in [
             (PRESET_LEGACY_PVP, "1.8.9", true),
+            (PRESET_LEGACY, "b1.7.3", true),
+            (PRESET_LEGACY, "1.16.5", true),
             (PRESET_LEGACY, "1.20.4", false),
-            (PRESET_SMOOTH, "1.8.9", false),
+            (PRESET_SMOOTH, "1.16.5", false),
+            (PRESET_SMOOTH, "1.17", true),
+            (PRESET_ULTRA_LOW_LATENCY, "1.13", false),
             (PRESET_ULTRA_LOW_LATENCY, "1.21.1", true),
             (PRESET_PERFORMANCE, "1.8.9", true),
-            (PRESET_GRAALVM, "1.20.4", true),
             ("", "1.21.1", true),
             ("unknown", "1.21.1", false),
         ] {
+            let java = axial_minecraft::launch::expected_java(version).major_version;
             assert_eq!(
-                preset_targets(preset, version, "release"),
+                preset_targets(preset, java as u32),
                 targeted,
                 "{preset} on {version}"
             );
@@ -375,7 +362,7 @@ mod tests {
         );
         // Explicit presets the VM refuses or silently ignores are refused, never replaced.
         for (preset, probe) in [
-            (PRESET_GRAALVM, &modern),
+            (PRESET_LEGACY, &modern),
             (PRESET_PERFORMANCE, &openj9),
             (PRESET_LEGACY_PVP, &openj9),
         ] {

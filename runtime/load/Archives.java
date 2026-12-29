@@ -25,21 +25,18 @@ public final class Archives {
     }
 
     /** The loader looks into this archive. */
-    static void needed(Path archive) { if (!nested(archive)) asked.add((archive.startsWith(game) ? game.relativize(archive) : archive).toString()); }
+    static void needed(Path archive) { if (!nested(archive) && !Brought.is(archive)) asked.add((archive.startsWith(game) ? game.relativize(archive) : archive).toString()); }
 
     // The path of a nested archive says nothing without the archive around it.
     private static boolean nested(Path archive) { return archive.getFileSystem() != FileSystems.getDefault(); }
 
     private static FileSystem take(Path archive) throws IOException {
         var ready = nested(archive) ? null : ahead.remove(archive);
-        if (ready == null) return FileSystems.newFileSystem(archive);
-        try {
+        if (ready != null) try {
             ready.run();
             return ready.get();
-        } catch (Exception failure) {
-            if (failure.getCause() instanceof RuntimeException own) throw own;
-            throw failure.getCause() instanceof IOException own ? own : new IOException(failure);
-        }
+        } catch (InterruptedException | ExecutionException failure) { /* A mod can have made this archive only after somebody looked. */ }
+        return FileSystems.newFileSystem(archive);
     }
 
     static void record() throws IOException {

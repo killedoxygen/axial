@@ -1,8 +1,10 @@
 //! Runs one contained tool at a time ahead of Play.
 
-use axial_minecraft::process::{OwnedProcess, SpawnError};
+use axial_minecraft::process::{self, OwnedProcess, SpawnError};
 use std::{
     io,
+    path::Path,
+    process::Stdio,
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
@@ -45,10 +47,24 @@ pub(crate) fn several<T: Send, R: Send>(items: Vec<T>, work: impl Fn(T) -> R + S
     done.into_iter().map(|(_, one)| one).collect()
 }
 
+/// Ends the tool and all that it started when Axial is gone, however that happened: the pipe closes then.
+const GUARD: &str = r#"exec 3<&0; { read -r _; kill -9 0; } <&3 3<&- >/dev/null 2>&1 & exec "$0" "$@" </dev/null 3<&-"#;
+
+/// A Java that cannot outlive Axial. Windows ends the whole job by itself.
+pub(super) fn java(program: &Path) -> Command {
+    if cfg!(windows) {
+        return process::java(program);
+    }
+    let mut command = process::java(Path::new("/bin/sh"));
+    command.args(["-c", GUARD]).arg(program);
+    command.stdin(Stdio::piped());
+    command
+}
+
 /// What the tool printed. Every way out settles its whole process tree first.
 pub(super) async fn run(command: Command, stop: &Stop) -> io::Result<Vec<u8>> {
     let began = Instant::now();
-    let (mut process, output) = match OwnedProcess::spawn(command) {
+    let (mut process, mut output) = match OwnedProcess::spawn(command) {
         Ok(started) => started,
         Err(SpawnError::BeforeSpawn(error)) => return Err(error),
         Err(SpawnError::Unsettled(mut process, error)) => {
@@ -56,6 +72,7 @@ pub(super) async fn run(command: Command, stop: &Stop) -> io::Result<Vec<u8>> {
             return Err(error);
         }
     };
+    let _guard = output.stdin.take();
     let outcome = tokio::select! {
         outcome = async {
             let (printed, reported) = tokio::join!(collect(output.stdout), collect(output.stderr));
@@ -63,6 +80,10 @@ pub(super) async fn run(command: Command, stop: &Stop) -> io::Result<Vec<u8>> {
             let printed = printed?;
             if status.is_some_and(|status| status.success()) {
                 return Ok(printed);
+            }
+            // The shell found no such program, so the tool never said anything.
+            if status.is_some_and(|status| matches!(status.code(), Some(126 | 127))) {
+                return Err(io::ErrorKind::NotFound.into());
             }
             // The VM splits its own reports over both.
             let report = [reported.unwrap_or_default(), printed].join(&b'\n');
@@ -180,6 +201,41 @@ mod tests {
         ] {
             assert_eq!(reason(report), expected);
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_tool_ends_with_its_owner() {
+        let mut command = java(Path::new("/bin/sh"));
+        command.args(["-c", "sleep 120 & echo \"$1\"; wait", "tool", "a \"b\" $c"]);
+        let Ok((mut process, mut output)) = OwnedProcess::spawn(command) else {
+            panic!("fixture spawn");
+        };
+        let group = i32::try_from(process.pid().unwrap()).unwrap();
+        let mut printed = [0; 9];
+        output.stdout.read_exact(&mut printed).await.unwrap();
+        assert_eq!(&printed, b"a \"b\" $c\n");
+        // What the system does with everything that belonged to Axial.
+        drop(output.stdin.take());
+        let status = process.wait().await.unwrap().unwrap();
+        assert_eq!(
+            std::os::unix::process::ExitStatusExt::signal(&status),
+            Some(9)
+        );
+        while unsafe { libc::kill(-group, 0) } == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_missing_tool_is_no_verdict() {
+        let stop: Stop = Arc::new(|| false);
+        let error = run(java(Path::new("/missing")), &stop).await.unwrap_err();
+        assert!(!is_verdict(&error));
+        let mut failing = java(Path::new("/bin/sh"));
+        failing.args(["-c", "exit 1"]);
+        assert!(is_verdict(&run(failing, &stop).await.unwrap_err()));
     }
 
     #[cfg(unix)]

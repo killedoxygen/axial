@@ -10,10 +10,10 @@
 //! component manifest: files are published, verified and later reverified
 //! exactly like Mojang's.
 //!
-//! Process scratch is reserved before the fetch and before every expansion
-//! allocation, and the digest and expansion run under a physical work
-//! admission. The expanded bytes keep their reservation for the lifetime of
-//! the archive that holds them.
+//! Process scratch is reserved before the fetch and, while there is any left,
+//! before every expansion allocation. The digest and expansion run under a
+//! physical work admission. The expanded bytes keep their reservation for the
+//! lifetime of the archive that holds them.
 
 use super::manifest::{
     ComponentManifest, ComponentManifestDownload, ComponentManifestDownloads,
@@ -36,7 +36,7 @@ const MAX_EXPANDED_BYTES: u64 = 512 << 20;
 const MAX_ENTRIES: usize = 4096;
 /// Archive headers scanned, including the top-level directory and PAX records.
 const MAX_ARCHIVE_ENTRIES: usize = 2 * MAX_ENTRIES;
-/// Scratch is grown in chunks of this size, or exactly what remains.
+/// Scratch is grown in chunks of this size.
 const CAPACITY_CHUNK_BYTES: u64 = 8 << 20;
 /// Retained bookkeeping per manifest entry beyond its path and download URL
 /// copies: the manifest record, its digest text and its encoded proof line.
@@ -255,26 +255,17 @@ impl Capacity {
         }
     }
 
-    /// Reserves `bytes` more retained state before it is allocated.
-    fn charge(&mut self, bytes: u64) -> Result<(), JavaRuntimeLookupError> {
-        let needed = self.used.checked_add(bytes).ok_or_else(capacity_failure)?;
-        if needed > self.reserved {
-            let deficit = needed - self.reserved;
-            let permit = self
-                .work
-                .try_reserve_scratch(deficit.max(CAPACITY_CHUNK_BYTES))
-                .map(|permit| (permit, deficit.max(CAPACITY_CHUNK_BYTES)))
-                .or_else(|_| {
-                    self.work
-                        .try_reserve_scratch(deficit)
-                        .map(|permit| (permit, deficit))
-                })
-                .map_err(|_| capacity_failure())?;
-            self.reserved += permit.1;
-            self.permits.extend(permit.0);
+    /// Reserves `bytes` more retained state before it is allocated. If other
+    /// work holds all there is, the expansion goes on without.
+    fn charge(&mut self, bytes: u64) {
+        self.used += bytes;
+        if self.used > self.reserved {
+            let more = (self.used - self.reserved).max(CAPACITY_CHUNK_BYTES);
+            if let Ok(permit) = self.work.try_reserve_scratch(more) {
+                self.reserved += more;
+                self.permits.extend(permit);
+            }
         }
-        self.used = needed;
-        Ok(())
     }
 }
 
@@ -388,12 +379,8 @@ impl Expansion {
         } else {
             0
         };
-        let bytes = (path.len() as u64)
-            .checked_mul(3)
-            .and_then(|bytes| bytes.checked_add((link as u64).checked_mul(2)?))
-            .and_then(|bytes| bytes.checked_add(ENTRY_OVERHEAD_BYTES))
-            .ok_or_else(capacity_failure)?;
-        self.capacity.charge(bytes)?;
+        self.capacity
+            .charge((3 * path.len() + 2 * link) as u64 + ENTRY_OVERHEAD_BYTES);
         self.keys.insert(key, matches!(entry, Entry::Directory));
         self.entries.insert(path, entry);
         Ok(())
@@ -404,7 +391,7 @@ impl Expansion {
         if self.entries.len() >= self.limits.entries {
             return Err(policy("Java 8 archive has too many entries"));
         }
-        self.capacity.charge(size)?;
+        self.capacity.charge(size);
         let length = usize::try_from(size).map_err(|_| policy("Java 8 entry is too large"))?;
         let mut bytes: Arc<[u8]> = std::iter::repeat_n(0, length).collect();
         let mut reader = reader.take(size + 1);
@@ -614,11 +601,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tree_verification_refuses_retained_source_capacity_without_waiting_for_itself() {
+    async fn java_8_is_unpacked_and_checked_when_no_memory_is_left() {
         use super::super::layout::ManagedRuntimeCache;
-        use axial_resource::PhysicalWorkClass;
         use std::time::Duration;
         let work = PhysicalWorkOwner::isolated_for_test();
+        let held = work.try_reserve_scratch(available(&work)).unwrap();
         let java = runtime_java_relative_path_in_archive();
         let archive = tar_gz(
             &[
@@ -632,7 +619,6 @@ mod tests {
             expand_with(&archive, Format::TarGz, LIMITS, &work).unwrap(),
         )
         .unwrap();
-        let retained_before = available(&work);
         let cache = ManagedRuntimeCache::isolated_for_test().unwrap();
         let root = cache.component_root(COMPONENT).unwrap();
         std::fs::create_dir_all(&root).unwrap();
@@ -657,62 +643,22 @@ mod tests {
         .unwrap();
         std::fs::write(root.join(".axial-ready"), b"ready").unwrap();
         let component = cache.admit_component(COMPONENT).unwrap().unwrap();
-        let held = work
-            .try_reserve_scratch(retained_before - (8 << 20))
-            .unwrap();
         let (_sender, cancellation) = crate::cancellation::channel();
-        let under_contention = super::super::install::runtime_tree_matches_source_inner(
-            &component.root,
-            &source,
-            cancellation.thread(),
-            work.clone(),
-        )
-        .await;
-        let exhausted = work.try_reserve_scratch(8 << 20).unwrap();
-        let refusal = tokio::time::timeout(
-            Duration::from_secs(1),
-            super::super::install::runtime_tree_matches_source_inner(
+        let is_whole = || async {
+            let check = super::super::install::runtime_tree_matches_source_inner(
                 &component.root,
                 &source,
                 cancellation.thread(),
                 work.clone(),
-            ),
-        )
-        .await;
-        drop(exhausted);
+            );
+            let answer = tokio::time::timeout(Duration::from_secs(1), check).await;
+            answer.expect("it does not wait for memory").unwrap()
+        };
+        assert!(is_whole().await);
+        std::fs::write(root.join(prefixed("lib/jvm.cfg")), b"bad").unwrap();
+        assert!(!is_whole().await);
         drop(held);
-        let restored = work.snapshot(PhysicalWorkClass::Foreground);
-        let control = super::super::install::runtime_tree_matches_source_inner(
-            &component.root,
-            &source,
-            cancellation.thread(),
-            work.clone(),
-        )
-        .await;
-        let settled = work.snapshot(PhysicalWorkClass::Foreground);
-        drop((component, source));
-        let released = available(&work);
-        assert!(
-            retained_before < work.scratch_limit_bytes(),
-            "real expansion retains scratch"
-        );
-        assert_eq!(restored.available_scratch_bytes, retained_before);
-        assert_eq!(settled.available_scratch_bytes, retained_before);
-        assert_eq!(released, work.scratch_limit_bytes());
-        assert!(
-            under_contention
-                .expect("source-sized verification fits under retained-source contention"),
-            "small real source verifies with 8 MiB available"
-        );
-        let failure = refusal
-            .expect("retained source cannot wait for its own scratch")
-            .unwrap_err();
-        assert!(
-            matches!(failure, JavaRuntimeLookupError::RuntimeSource(failure)
-            if failure.kind() == RuntimeSourceFailureKind::Unavailable
-                && failure.detail() == "runtime verification capacity is unavailable")
-        );
-        assert!(control.unwrap());
+        assert_eq!(available(&work), work.scratch_limit_bytes());
     }
 
     #[test]
@@ -920,18 +866,6 @@ mod tests {
         );
         assert!(expand_with(&zip(&headers[..3]), Format::Zip, tight, &work).is_ok());
 
-        // Retained bytes need process scratch reserved before allocation.
-        let held = work
-            .try_reserve_scratch(work.scratch_limit_bytes() - (1 << 20))
-            .unwrap();
-        let two_mib = vec![0; 2 << 20];
-        let tar = tar_gz(&[("jre/lib/large", &two_mib, 0o644)], None);
-        assert_eq!(
-            expand_with(&tar, Format::TarGz, LIMITS, &work).err(),
-            Some(RuntimeSourceFailureKind::Unavailable)
-        );
-        drop(held);
-        assert!(expand_with(&tar, Format::TarGz, LIMITS, &work).is_ok());
         assert_eq!(available(&work), work.scratch_limit_bytes());
     }
 

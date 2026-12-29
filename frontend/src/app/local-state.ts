@@ -31,6 +31,7 @@ export interface LocalPreferences {
   lightness: number;
   sounds: boolean;
   hideSkinNametag: boolean;
+  instancesAs: 'grid' | 'list';
   selectedSkin: string;
   selectedSkinsByAccount: Record<string, string>;
   shortcuts: Record<string, ShortcutBinding>;
@@ -50,6 +51,7 @@ export const defaults: LocalPreferences = {
   lightness: 0,
   sounds: true,
   hideSkinNametag: false,
+  instancesAs: 'grid',
   selectedSkin: '',
   selectedSkinsByAccount: {},
   shortcuts: {},

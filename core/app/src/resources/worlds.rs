@@ -108,7 +108,8 @@ pub(crate) fn list_worlds(
                 let counted = saves
                     .open_directory(&name)
                     .ok()
-                    .and_then(|directory| scan(&directory, 0, &mut left, &mut bytes, &mut latest));
+                    .and_then(|world| world.read_projection().ok())
+                    .and_then(|folder| scan(&folder, 0, &mut left, &mut bytes, &mut latest));
                 world.size = counted.map(|()| bytes);
                 world.modified_at = latest.map(super::timestamp).unwrap_or_default();
             }
@@ -131,9 +132,10 @@ pub(crate) fn list_worlds(
     Ok(result)
 }
 
-/// Adds up what a world holds. None where that is more than Axial counts.
+/// Adds up what a world holds. None where that is more than Axial counts. The listing of a
+/// folder brings sizes and times along, so no file is opened.
 fn scan(
-    directory: &crate::files::ScopedDirectory,
+    folder: &std::path::Path,
     depth: usize,
     left: &mut usize,
     bytes: &mut u64,
@@ -142,29 +144,22 @@ fn scan(
     if depth >= WORLD_SCAN_MAX_DEPTH {
         return None;
     }
-    let listing = directory.entries(*left).ok()?;
-    if listing.state() != axial_fs::DirectoryListingState::Complete {
-        return None;
-    }
-    *left -= listing.entries().len();
-    for entry in listing.entries() {
-        // The game may be saving. Links and odd names are only missing from the sum.
-        let Some(name) = entry.utf8_name().and_then(|name| world_name(name).ok()) else {
+    // The game may be saving. Links and what just went are only missing from the sum.
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return Some(());
+    };
+    for entry in entries {
+        *left = left.checked_sub(1)?;
+        let Ok((metadata, entry)) = entry.and_then(|entry| Ok((entry.metadata()?, entry))) else {
             continue;
         };
-        match entry.kind() {
-            axial_fs::EntryKind::Directory => {
-                if let Ok(directory) = directory.open_directory(&name) {
-                    scan(&directory, depth + 1, left, bytes, latest)?;
-                }
-            }
-            axial_fs::EntryKind::File => {
-                if let Ok(revision) = directory.open_file(&name).and_then(|file| file.revision()) {
-                    *bytes = bytes.saturating_add(revision.size());
-                    *latest = (*latest).max(revision.modified_at_ns().ok());
-                }
-            }
-            _ => {}
+        if metadata.is_dir() {
+            scan(&entry.path(), depth + 1, left, bytes, latest)?;
+        } else if metadata.is_file() {
+            *bytes = bytes.saturating_add(metadata.len());
+            let modified = metadata.modified().ok();
+            let since = modified.and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok());
+            *latest = (*latest).max(since.map(|since| since.as_nanos() as u64));
         }
     }
     Some(())

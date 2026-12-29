@@ -9,11 +9,13 @@ use crate::{
         install::tests::metadata_provider,
         provenance::{ContentManifest, MANIFEST_FILE},
     },
+    guard::{Guard, tests::bad},
     instances::{
         create::InstanceService,
         create::tests::{create, payload_path},
         setup::readiness_tests::ready_fixture,
     },
+    launch::mods::ModSet,
     tasks::CancellationToken,
     testing::Fixture,
 };
@@ -530,10 +532,12 @@ fn service(
     instances: &std::sync::Arc<InstanceService>,
     content: ContentService,
 ) -> ImportService {
+    let guard = Guard::new(instances.registry().shared_storage(), content.clone());
     ImportService::with_places(
         instances.clone(),
         setup.clone(),
         content.into(),
+        guard,
         home.places(),
     )
 }
@@ -592,6 +596,9 @@ async fn an_instance_comes_along_complete_and_its_mods_are_recognised() {
     {
         std::os::unix::fs::symlink("/etc/hosts", game.join("config/link.txt")).unwrap();
         std::os::unix::fs::symlink(home.path("elsewhere"), game.join("resourcepacks")).unwrap();
+        // The Modrinth App keeps one server list for all instances.
+        std::fs::rename(game.join("servers.dat"), home.path("all servers.dat")).unwrap();
+        std::os::unix::fs::symlink(home.path("all servers.dat"), game.join("servers.dat")).unwrap();
     }
     // Prism can copy an instance with hard links, so two instances share these files.
     std::fs::hard_link(game.join("mods/known.jar"), home.path("shared mod")).unwrap();
@@ -799,4 +806,56 @@ async fn stopping_removes_the_unfinished_copy_and_keeps_waiting_ones_out() {
         std::fs::read_dir(folder.parent().unwrap()).unwrap().count(),
         0
     );
+}
+
+#[tokio::test]
+async fn a_download_from_curseforge_is_known_until_it_changes() {
+    let home = Home::new();
+    home.write(
+        "data/PrismLauncher/prismlauncher.cfg",
+        "InstanceDir=instances",
+    );
+    let prism = home.prism_instance("Prism", "name=Prism\n", &[("net.minecraft", "1.21.4")]);
+    let app = "Documents/curseforge/minecraft/Instances/App";
+    let published = {
+        use sha1::Digest;
+        hex::encode(sha1::Sha1::digest(bad(b"")))
+    };
+    let hashes = json!([{ "type": 2, "value": "0" }, { "type": 1, "value": &published }]);
+    home.json(
+        &format!("{app}/minecraftinstance.json"),
+        json!({ "name": "App", "gameVersion": "1.21.4", "installedAddons": [{ "installedFile": {
+            "downloadUrl": "https://edge.forgecdn.net/files/1/2/mod.jar", "hashes": hashes } }] }),
+    );
+    home.write(
+        &format!("{prism}/mods/.index/mod.pw.toml"),
+        format!(
+            "[download]\nhash = '{published}'\nhash-format = 'sha1'\nmode = 'metadata:curseforge'\n\n[update.curseforge]\nfile-id = 1\n"
+        ),
+    );
+    for game in [app, &prism] {
+        home.write(&format!("{game}/mods/same.jar"), bad(b""));
+        home.write(&format!("{game}/mods/changed.jar"), bad(b"changed"));
+    }
+    let (_root, setup, instances) = ready_fixture().await;
+    // Nobody answers, like without a network.
+    let content = ContentService::at("http://127.0.0.1:9/");
+    let guard = Guard::new(instances.registry().shared_storage(), content.clone());
+    let service = service(&home, &setup, &instances, content);
+    service.look(None).unwrap();
+    let state = settled(&service).await;
+    let both = ["App", "Prism"].map(|name| named(&state, name).id);
+    service.start(request(&both)).unwrap();
+    let state = settled(&service).await;
+    let mut threats = guard.threats();
+    for name in ["App", "Prism"] {
+        let ImportProgress::Done { instance_id } = &named(&state, name).progress else {
+            panic!("{state:?}")
+        };
+        let instance = instances.directories.admit(instance_id).unwrap();
+        let mods = ModSet::observe(instance.game_directory()).unwrap();
+        assert!(!guard.admits(instance_id, &mods).await);
+        let asked = threats.try_recv().unwrap().files;
+        assert_eq!(asked.keys().collect::<Vec<_>>(), ["changed.jar"], "{name}");
+    }
 }
