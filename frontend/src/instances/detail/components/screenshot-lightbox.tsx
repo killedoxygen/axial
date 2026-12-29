@@ -8,7 +8,7 @@ import type { EnrichedInstance } from '../../../generated/EnrichedInstance';
 import type { InstanceScreenshotInfo } from '../../../generated/InstanceScreenshotInfo';
 import { deleteScreenshots, renameScreenshot, screenshotFileUrl } from '../screenshot-actions';
 import { resourceMutationState } from '../bulk-actions';
-import { ResourceMutationStatus } from './resource-bits';
+import { PaneDoing, PaneRefusal } from './resource-bits';
 
 export function ScreenshotLightbox({
   inst,
@@ -78,6 +78,7 @@ export function ScreenshotLightbox({
             tip={shot.name}
             line={`${formatBytes(shot.size)}, ${fmtRelative(shot.modified_at)}`}
           />
+          <PaneDoing instanceId={inst.id} />
           <div class="cp-shot-lightbox-actions">
             <Fact>
               {index + 1} of {shots.length}
@@ -87,7 +88,7 @@ export function ScreenshotLightbox({
             <IconButton icon="x" tooltip="Close" onClick={onClose} />
           </div>
         </div>
-        <ResourceMutationStatus instanceId={inst.id} />
+        <PaneRefusal instanceId={inst.id} />
         <div class="cp-shot-lightbox-stage">
           <img src={screenshotFileUrl(inst, shot.name)} alt={shot.name} />
           {prev ? (
@@ -95,7 +96,6 @@ export function ScreenshotLightbox({
               <IconButton
                 icon="chevron-left"
                 variant="overlay"
-                size={36}
                 tooltip="Previous"
                 onClick={() => onSelect(prev.name)}
               />
@@ -103,13 +103,7 @@ export function ScreenshotLightbox({
           ) : null}
           {next ? (
             <span class="cp-shot-lightbox-nav cp-shot-lightbox-nav--next">
-              <IconButton
-                icon="chevron-right"
-                variant="overlay"
-                size={36}
-                tooltip="Next"
-                onClick={() => onSelect(next.name)}
-              />
+              <IconButton icon="chevron-right" variant="overlay" tooltip="Next" onClick={() => onSelect(next.name)} />
             </span>
           ) : null}
         </div>

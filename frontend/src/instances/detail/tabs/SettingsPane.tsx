@@ -3,11 +3,10 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import type { EnrichedInstance } from '../../../generated/EnrichedInstance';
 import type { InstancePatch } from '../../../generated/InstancePatch';
 import type { JavaSelection } from '../../../generated/JavaSelection';
-import { GameFields } from '../../../launch/GameFields';
+import { FastStart, GameFields } from '../../../launch/GameFields';
 import { JavaPathField, JvmArgsInput } from '../../../launch/RuntimeFields';
 import { saveInOrder, useAutoSave } from '../../../settings/autosave';
 import { config } from '../../../settings/state';
-import { Switch } from '../../../ui/Field';
 import { updateInstance } from '../../api';
 import { updateInstanceInList } from '../../state';
 
@@ -84,9 +83,7 @@ function InstanceSettings({ inst }: { inst: EnrichedInstance }): JSX.Element {
       >
         <JvmArgsInput value={jvmArgs} onChange={onArgsChange} />
         {inst.loader_key === 'vanilla' && (
-          <Switch
-            name="Fast start"
-            note="Prepares the game ahead. Needs automatic Java and no arguments of your own."
+          <FastStart
             on={inst.auto_optimize}
             onChange={() => commit({ auto_optimize: !inst.auto_optimize }, { label: 'fast start' })}
           />

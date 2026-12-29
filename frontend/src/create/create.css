@@ -1,4 +1,4 @@
-/* New instance: one column on a 96px label grid. Identity, loader, version, options, create. */
+/* New instance: who it is, the loader, the version, what it starts with, then the one way to make it. */
 .cp-cr-card {
   width: min(500px, calc(100vw - 48px));
   border-radius: var(--rad-card);
@@ -9,7 +9,7 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: var(--s3);
+  gap: var(--s6);
   max-height: calc(100vh - 48px);
   padding: var(--s6);
   overflow-y: auto;
@@ -30,44 +30,26 @@
   margin-right: calc(-1 * var(--s2));
 }
 
-.cp-cr-form {
+/* The version of Minecraft, and beside it the loader's: the place is kept, so choosing a loader moves nothing. */
+.cp-cr-pair {
   display: grid;
-  grid-template-columns: 96px minmax(0, 1fr);
-  align-items: center;
-  gap: var(--s3) 0;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s4);
 }
-.cp-cr-key {
-  display: flex;
-  align-items: center;
-  gap: var(--s1);
-  color: var(--text-dim);
-  font: var(--type-control);
-}
-/* Beside a control that can grow, the label holds to its first line. */
-.cp-cr-key--top {
-  align-self: start;
-  min-height: var(--h);
-  padding-right: var(--s3);
-}
-.cp-cr-form .cp-select-trigger {
+.cp-cr-pair .cp-select-trigger {
   width: 100%;
 }
 .cp-cr-version {
   font: var(--type-control);
   font-variant-numeric: tabular-nums;
 }
-.cp-cr-pending {
-  display: inline-flex;
+.cp-cr-who {
+  display: flex;
   align-items: center;
-  gap: var(--s2);
-  color: var(--text-dim);
+  gap: var(--s4);
 }
-.cp-cr-hint {
-  color: var(--text-dim);
-  font: var(--type-body);
-}
-.cp-cr-hint--err {
-  color: var(--err-text);
+.cp-cr-who > .cp-field {
+  flex: 1;
 }
 
 /* Identity: the art tile with its reroll on the corner, and the name. */
@@ -95,10 +77,6 @@
 .cp-cr-reroll:hover {
   background: oklch(from var(--fill-3) calc(l + 0.06) c h);
 }
-.cp-cr-name input {
-  font: var(--type-action);
-}
-
 /* Loader: logo tiles; the chosen one takes a neutral fill and its mark turns accent. */
 .cp-cr-loaders {
   display: flex;
@@ -141,16 +119,8 @@
   mask: var(--cp-loader-src) center / contain no-repeat;
 }
 
-/* A version a modpack decided: the select's shape, quiet and fixed. */
-.cp-cr-locked {
-  background: color-mix(in oklab, var(--fill) 55%, transparent);
-  color: var(--text-dim);
-  cursor: default;
-}
-
 /* Versions: one field that is its own search; open, the list floats under it. */
 .cp-cr-combo {
-  --chip-bg: var(--fill-2);
   cursor: text;
 }
 .cp-cr-combo:focus-within {
@@ -179,17 +149,12 @@
   border: 0;
   cursor: pointer;
 }
+/* What floats under the field: the channels, then the versions. */
 .cp-cr-versions-menu {
-  --raise: oklch(from var(--pop) calc(l + 0.045) c h);
-  --chip-bg: var(--raise);
   display: flex;
   flex-direction: column;
   gap: var(--s2);
   padding: var(--s1);
-}
-.cp-cr-versions-menu .cp-seg {
-  flex: none;
-  background: var(--raise);
 }
 .cp-cr-vlist {
   display: flex;
@@ -202,51 +167,15 @@
   list-style: none;
   scrollbar-width: thin;
 }
-.cp-cr-vrow {
-  display: flex;
-  align-items: center;
-  gap: var(--s2);
-  flex: none;
-  height: var(--h);
-  padding: 0 var(--s2) 0 var(--s3);
-  border-radius: var(--rad-ctl);
-  cursor: pointer;
+.cp-cr-vlist > li {
+  min-height: var(--h);
 }
-.cp-cr-vrow[data-hand] {
-  --chip-bg: oklch(from var(--pop) calc(l + 0.11) c h);
-  background: var(--raise);
+/* Create stands on the match in hand; the others hold the place. */
+.cp-cr-vlist > li:not([data-highlighted]) > .cp-btn {
+  visibility: hidden;
 }
-.cp-cr-vrow[aria-disabled='true'] {
-  opacity: var(--rest);
-  cursor: default;
-}
-.cp-cr-vrow-hint {
-  color: var(--text-mute);
-  font: var(--type-small);
-}
-.cp-cr-vrow-loader {
-  flex: none;
-  color: var(--text-dim);
-}
-/* The match in hand offers its creation; the others hold the place. */
-.cp-cr-vrow-act {
-  display: flex;
-  flex: none;
-  margin-right: calc(-1 * var(--s1));
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity var(--t-quick) var(--ease-out);
-}
-.cp-cr-vrow[data-hand] .cp-cr-vrow-act {
-  opacity: 1;
-  pointer-events: auto;
-}
-.cp-cr-vrow-mark {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 16px;
-  color: var(--accent);
+.cp-cr-vgap {
+  flex: 1;
 }
 .cp-cr-versions-none {
   margin: 0;
@@ -255,128 +184,35 @@
   font: var(--type-body);
 }
 
-/* Which staged picks a version can carry. */
-.cp-cr-compat {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-}
-.cp-cr-compat-icon {
-  position: relative;
-  display: grid;
-  place-items: center;
-  width: 18px;
-  height: 18px;
-  border-radius: var(--rad-mark);
-  background: var(--chip-bg, var(--fill));
-  color: var(--text-dim);
-}
-.cp-cr-compat-icon img {
-  width: 100%;
-  height: 100%;
-  border-radius: inherit;
-  object-fit: cover;
-}
-.cp-cr-compat-x {
-  position: absolute;
-  right: -3px;
-  bottom: -3px;
-  display: grid;
-  place-items: center;
-  width: 11px;
-  height: 11px;
-  border-radius: var(--rad-mark);
-  background: var(--err-fill);
-  color: oklch(0.985 0.015 25);
-}
-.cp-cr-compat-more {
-  border: 0;
-  cursor: pointer;
-}
-.cp-cr-compat-list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s2);
-  padding: var(--s3) var(--s3);
-  overflow-y: auto;
-  font: var(--type-body);
-}
-.cp-cr-compat-item {
-  display: flex;
-  align-items: center;
-  gap: var(--s2);
-  color: var(--text-dim);
-}
-
-/* Staged picks from Discover. */
-.cp-cr-pick:has(img) {
-  padding-left: 2px;
-}
-.cp-cr-pick img {
-  width: 14px;
-  height: 14px;
-  border-radius: var(--rad-mark);
-  object-fit: cover;
-}
-.cp-cr-pick-pin {
-  color: var(--text-mute);
-  font: var(--type-small);
-}
-.cp-cr-pick[data-dropped] {
-  opacity: var(--rest);
-  text-decoration: line-through;
-}
-
-/* Options: a ghost disclosure on the same grid. */
+/* What it starts with, one press away. */
 .cp-cr-options {
-  grid-column: 1 / -1;
-  display: grid;
-  grid-template-columns: subgrid;
+  display: flex;
   align-items: center;
+  gap: var(--s2);
+  align-self: flex-start;
   height: var(--h-sm);
-  margin: 0 calc(-1 * var(--s3));
-  padding: 0 var(--s3);
+  margin-left: calc(-1 * var(--s2));
+  padding: 0 var(--s3) 0 var(--s2);
   border: 0;
   border-radius: var(--rad-ctl);
   background: transparent;
-  text-align: left;
+  color: var(--text-dim);
+  font: var(--type-action);
   cursor: pointer;
-  transition: background var(--t-quick) var(--ease-out);
+  transition:
+    background var(--t-quick) var(--ease-out),
+    color var(--t-quick) var(--ease-out);
 }
 .cp-cr-options:hover {
   background: var(--fill);
-}
-.cp-cr-options:hover .cp-cr-key {
   color: var(--text);
 }
-.cp-cr-options .cp-cr-key svg {
+.cp-cr-options > svg {
   color: var(--text-mute);
   transition: rotate var(--t-quick) var(--ease-out);
 }
-.cp-cr-options[aria-expanded='true'] .cp-cr-key svg {
+.cp-cr-options[aria-expanded='true'] > svg {
   rotate: 90deg;
-}
-.cp-cr-memory {
-  display: flex;
-  align-items: center;
-  gap: var(--s3);
-  height: var(--h-sm);
-}
-.cp-cr-memory .cp-slider {
-  flex: 1;
-}
-.cp-cr-memory-reading {
-  flex: none;
-  min-width: 40px;
-  color: var(--text);
-  font: var(--type-action);
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-}
-.cp-cr-switch {
-  display: flex;
-  align-items: center;
-  height: var(--h-sm);
 }
 
 .cp-cr-notices {
@@ -385,16 +221,14 @@
   gap: var(--s3);
 }
 
-/* Footer: the modpack file as a quiet way in, and the one main action with its key. */
+/* Other ways in at the left, and the one main action. */
 .cp-cr-foot {
   display: flex;
   align-items: center;
   gap: var(--s2);
-  margin-top: var(--s2);
 }
-.cp-cr-foot > .cp-btn--ghost {
+.cp-cr-foot > .cp-btn--ghost:first-child {
   margin-left: calc(-1 * var(--s3));
-  padding-right: var(--s3);
 }
 
 /* A modpack file dragged over the dialog: everything under the title becomes the drop target. */

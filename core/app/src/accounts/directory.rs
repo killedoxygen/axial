@@ -105,7 +105,7 @@ impl AccountDirectory {
         let next = AccountId::offline(name);
         if id.kind() != AccountKind::Offline {
             return Err(AccountError::InvalidInput(
-                "This action requires an offline identity.",
+                "This works only with an offline account.",
             ));
         }
         self.change(|transaction| {

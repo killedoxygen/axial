@@ -151,13 +151,11 @@
 .cp-skin-finder {
   width: clamp(290px, 34vw, 560px);
 }
-.cp-skin-finder .cp-btn {
-  background: var(--fill-3);
+.cp-skin-finder {
+  --chip-bg: var(--fill-3);
 }
 .cp-skin-problem {
   padding: var(--s2) var(--s3);
-  color: var(--err-text);
-  font: var(--type-body);
 }
 
 /* ── The wardrobe: every skin a door in the colour of its clothes, all in one row on one floor. ── */

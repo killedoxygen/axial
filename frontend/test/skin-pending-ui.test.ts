@@ -383,7 +383,7 @@ test('a staged upload keeps only its latest PNG, revokes each preview once and i
   render().stageUploadFile(new File(['text'], 'notes.txt', { type: 'text/plain' }));
   assert.equal(render().stagedUpload, null);
   assert.equal(input.value, '');
-  assert.deepEqual(inlineErrors(h), ['Upload a PNG skin file.']);
+  assert.deepEqual(inlineErrors(h), ['A skin is a PNG file.']);
 
   render().stageUploadFile(f.png('first.png'));
   render().setStagedCapeId('cape-a');
@@ -752,10 +752,10 @@ test('missing selection or waiting skin refuses commands with a visible actionab
   const h = harness();
   await h.wear(context('fallback'));
   await h.machine.applySkin(skin.texture_key);
-  assert.deepEqual(inlineErrors(h), ['Refresh the selected account before changing its skin.']);
+  assert.deepEqual(inlineErrors(h), ['Sync your Minecraft profile before changing its skin.']);
   await h.wear();
   await h.machine.cancelPendingApply();
-  assert.deepEqual(inlineErrors(h), ['Refresh the queued skin change before trying again.']);
+  assert.deepEqual(inlineErrors(h), ['Sync your Minecraft profile before trying again.']);
   assert.equal(h.calls.length, 0);
 });
 

@@ -1615,20 +1615,7 @@ function createInstanceView(request: MockRequest | undefined): CreateView {
     ],
     versions: createVersionRows().filter((row) => row.source_id === sourceId),
     preset_options: createPresetOptions(),
-    optimize_option: {
-      id: 'auto_optimize',
-      label: 'Auto-optimize',
-      detail: 'Prepares the game ahead, so it starts faster.',
-      default_enabled: true,
-    },
-    defaults: {
-      source_id: sourceId,
-      channel_id: 'stable',
-      jvm_preset_id: configFixture.jvm_preset,
-      max_memory_mb: configFixture.max_memory_mb,
-      window_width: configFixture.window_width,
-      window_height: configFixture.window_height,
-    },
+    defaults: { source_id: sourceId },
     notices: [],
   };
 }
@@ -1690,6 +1677,7 @@ function createInstance(body: unknown): CreateInstanceResponse {
     window_width: finiteNumber(body.window_width),
     window_height: finiteNumber(body.window_height),
     jvm_preset: typeof body.jvm_preset_id === 'string' ? body.jvm_preset_id : '',
+    performance_mode: typeof body.performance_mode === 'string' ? body.performance_mode : '',
     auto_optimize: body.auto_optimize !== false,
     icon: typeof body.icon === 'string' ? body.icon : '',
     version_display: selection.versionDisplay,

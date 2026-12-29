@@ -92,11 +92,11 @@ export function NoInstances({ title = 'No instances yet' }: { title?: ComponentC
       title={title}
       actions={
         <>
-          <Button size="lg" icon="plus" onClick={openCreate}>
+          <Button icon="plus" onClick={openCreate}>
             New instance
           </Button>
-          <Button size="lg" variant="secondary" icon="copy" onClick={() => navigate({ name: 'import' })}>
-            Bring in from another launcher
+          <Button variant="secondary" icon="copy" onClick={() => navigate({ name: 'import' })}>
+            Bring instances over
           </Button>
         </>
       }

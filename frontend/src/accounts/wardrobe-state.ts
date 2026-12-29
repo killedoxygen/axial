@@ -138,7 +138,7 @@ function skinCommandQuery(capture: WardrobeCapture): URLSearchParams {
   requireCurrentWardrobeContext(capture);
   const { accountKey } = capture.context;
   if (accountKey === FALLBACK_SKIN_ACCOUNT_KEY) {
-    throw new Error('Refresh the selected account before changing its skin.');
+    throw new Error('Sync your Minecraft profile before changing its skin.');
   }
   return new URLSearchParams({ account_id: accountKey.slice('account:'.length) });
 }
@@ -150,7 +150,7 @@ function pendingSkinCommandQuery(capture: WardrobeCapture): URLSearchParams {
     !pending.texture_key ||
     launcherSkinAccountKey(pending.account_id) !== capture.context.accountKey
   ) {
-    throw new Error('Refresh the queued skin change before trying again.');
+    throw new Error('Sync your Minecraft profile before trying again.');
   }
   const query = skinCommandQuery(capture);
   query.set('texture_key', pending.texture_key);

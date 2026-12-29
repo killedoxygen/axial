@@ -16,7 +16,6 @@ export function SelectField<T extends string>({
   ariaLabel,
   disabled,
   placeholder,
-  look = 'field',
 }: {
   value: T;
   onChange: (value: T) => void;
@@ -24,8 +23,6 @@ export function SelectField<T extends string>({
   ariaLabel?: string;
   disabled?: boolean;
   placeholder?: string;
-  /** `quiet`: a small refinement beside others. `ghost`: the same with no fill until hover. */
-  look?: 'field' | 'quiet' | 'ghost';
 }): JSX.Element {
   const [open, setOpen] = useState(false);
   const [highlighted, setHighlighted] = useState(-1);
@@ -143,7 +140,7 @@ export function SelectField<T extends string>({
       <button
         type="button"
         ref={triggerRef}
-        class={look === 'field' ? 'cp-select-trigger' : `cp-select-trigger cp-select-trigger--${look}`}
+        class="cp-select-trigger"
         role="combobox"
         aria-haspopup="listbox"
         aria-expanded={open}

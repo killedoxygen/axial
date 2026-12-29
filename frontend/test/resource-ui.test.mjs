@@ -278,7 +278,7 @@ test('lost bulk deletion responses report only confirmed outcomes without replay
     assert.equal(completed, 0);
     assert.equal(refreshed, 1);
     assert.match(mutationError(actions), new RegExp(`Deletion confirmed for ${lostResponseAt} of 3\\.`));
-    assert.match(mutationError(actions), /Refresh the list before trying again.*Response lost/);
+    assert.match(mutationError(actions), /Look at the list before trying again.*Response lost/);
     assert.equal(io.notices.length, 1);
     assert.equal(io.notices[0][1], 'err');
   }

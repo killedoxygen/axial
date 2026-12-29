@@ -1,6 +1,7 @@
 import type { JSX } from 'preact';
 import { memo } from 'preact/compat';
 import { useMemo } from 'preact/hooks';
+import { Empty } from '../../../ui/Atoms';
 import { classifyLogText, logLineMatchesFilter } from '../logs';
 import type { ClassifiedLogLine, LogFilter } from '../logs';
 
@@ -29,10 +30,10 @@ export function LogLines({ text, filter }: { text: string; filter: LogFilter }):
   const filteredLines = useMemo(() => lines.filter((line) => logLineMatchesFilter(line, filter)), [filter, lines]);
 
   if (lines.length === 0) {
-    return <div class="cp-resource-note">Log file is empty.</div>;
+    return <Empty title="Nothing in this log yet" />;
   }
   if (filteredLines.length === 0) {
-    return <div class="cp-resource-note">No lines match this filter.</div>;
+    return <Empty title="No lines match">Try a different filter.</Empty>;
   }
   return (
     <div class="cp-log" role="log" aria-label="Log preview">

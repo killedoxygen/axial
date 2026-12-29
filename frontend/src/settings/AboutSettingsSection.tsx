@@ -59,7 +59,7 @@ async function openHomepage(): Promise<void> {
   try {
     await openExternalURL('https://github.com/killedoxygen/axial');
   } catch (err: unknown) {
-    toast(`Failed to open homepage: ${errMessage(err)}`, 'err');
+    toast(`Could not open the homepage: ${errMessage(err)}`, 'err');
   }
 }
 
@@ -76,11 +76,11 @@ export function AboutSettingsSection(): JSX.Element {
   const releaseChannel = displayReleaseChannel(appVersion.value);
   const status = flowBusy
     ? flowState.phase === 'applying'
-      ? `Installing ${displayReleaseVersion(latestVersion)}...`
-      : `Downloading ${displayReleaseVersion(latestVersion)}...`
+      ? `Installing ${displayReleaseVersion(latestVersion)}…`
+      : `Downloading ${displayReleaseVersion(latestVersion)}…`
     : restartRequired
       ? updateRestartRequested.value
-        ? 'Restarting Axial...'
+        ? 'Restarting Axial…'
         : 'Restart Axial before continuing'
       : flowStaged
         ? flowState.phase === 'restart-pending'
@@ -91,7 +91,7 @@ export function AboutSettingsSection(): JSX.Element {
         : flowState.phase === 'failed'
           ? 'Update failed'
           : checking
-            ? 'Checking for updates...'
+            ? 'Checking for updates…'
             : info
               ? info.available
                 ? `${displayReleaseVersion(latestVersion)} is available`
@@ -170,8 +170,8 @@ export function AboutSettingsSection(): JSX.Element {
             </Button>
           )}
           {!flowBusy && !flowStaged && (
-            <Button variant="secondary" disabled={checking} onClick={() => void checkForUpdates()}>
-              {checking ? 'Checking...' : 'Check'}
+            <Button variant="secondary" busy={checking} onClick={() => void checkForUpdates()}>
+              Check for updates
             </Button>
           )}
           {hasNativeDesktopRuntime() && !flowBusy && !flowStaged && (

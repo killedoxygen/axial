@@ -190,7 +190,7 @@ export function GameStep({
                   {open && <div class="cp-ob-words">{words}</div>}
                 </div>
                 {open && (
-                  <Button type="submit" size="lg" sound={false} icon={go.icon} busy={busy} disabled={busy}>
+                  <Button type="submit" sound={false} icon={go.icon} busy={busy} disabled={busy}>
                     {go.label}
                   </Button>
                 )}

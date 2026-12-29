@@ -59,7 +59,6 @@ export function ContentAction({
   const [busy, setBusy] = useState(false);
   const [picking, setPicking] = useState(false);
   const look = {
-    size: lead ? ('lg' as const) : ('sm' as const),
     variant: lead || inHand ? ('primary' as const) : ('secondary' as const),
     trailing: inHand ? <Kbd>↵</Kbd> : undefined,
   };
@@ -101,7 +100,7 @@ export function ContentAction({
     return (
       <Button
         {...look}
-        variant={staged ? 'soft' : look.variant}
+        variant={staged ? 'secondary' : look.variant}
         icon={staged ? 'check' : 'plus'}
         pressed={staged}
         title={

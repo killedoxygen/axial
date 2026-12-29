@@ -102,8 +102,8 @@ export function Topbar(): JSX.Element {
   return (
     <div class="cp-topbar cp-drag" data-calm={calm}>
       <div class="cp-topbar-nav cp-nodrag">
-        <IconButton icon="arrow-left" size={28} tooltip="Back" onClick={goBack} />
-        <IconButton icon="arrow-right" size={28} tooltip="Forward" onClick={goForward} />
+        <IconButton icon="arrow-left" tooltip="Back" onClick={goBack} />
+        <IconButton icon="arrow-right" tooltip="Forward" onClick={goForward} />
       </div>
       <div class="cp-topbar-crumbs cp-nodrag">
         {crumbs.map((c, i) => (

@@ -290,7 +290,7 @@ function harness(
       'ui/format': source('ui/format.ts', {}, globals),
       'instances/detail/instance-actions': {},
       'instances/detail/bulk-actions': mutations,
-      'instances/detail/components/resource-bits': { ResourceMutationStatus: 'ResourceMutationStatus' },
+      'instances/detail/components/resource-bits': { PaneDoing: 'PaneDoing', PaneRefusal: 'PaneRefusal' },
       'instances/detail/screenshot-actions': {
         ...actions,
         renameScreenshot(...args: Parameters<typeof actions.renameScreenshot>) {

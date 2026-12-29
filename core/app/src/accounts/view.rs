@@ -115,7 +115,7 @@ fn view(account: Account, sign_in: Option<&SignIn>, storage_unavailable: bool) -
         ),
         profile_sync_action: action(
             signed_in,
-            "Refresh Microsoft sign-in before syncing this profile.",
+            "Renew the Microsoft sign-in before syncing this profile.",
         ),
         skin_action: action(
             ready,

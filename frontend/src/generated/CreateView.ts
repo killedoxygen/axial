@@ -3,7 +3,6 @@ import type { CreateDefaults } from "./CreateDefaults";
 import type { CreateNotice } from "./CreateNotice";
 import type { CreateOption } from "./CreateOption";
 import type { CreateVersionRow } from "./CreateVersionRow";
-import type { OptimizeOption } from "./OptimizeOption";
 import type { PresetOption } from "./PresetOption";
 
-export type CreateView = { sources: Array<CreateOption>, channels: Array<CreateOption>, versions: Array<CreateVersionRow>, preset_options: Array<PresetOption>, optimize_option: OptimizeOption, notices: Array<CreateNotice>, defaults: CreateDefaults, };
+export type CreateView = { sources: Array<CreateOption>, channels: Array<CreateOption>, versions: Array<CreateVersionRow>, preset_options: Array<PresetOption>, notices: Array<CreateNotice>, defaults: CreateDefaults, };

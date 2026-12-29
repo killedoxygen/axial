@@ -19,14 +19,14 @@ import { AccountHead, AccountKindChip } from './account-face';
 import type { AccountView } from '../generated/AccountView';
 
 export const SIGN_IN_UNAVAILABLE = 'Microsoft sign-in is available in the desktop app.';
-export const ACCOUNTS_UNAVAILABLE = 'Accounts are unavailable. Check that the local backend is running.';
+export const ACCOUNTS_UNAVAILABLE = 'Accounts are unavailable. Restart Axial and try again.';
 
 /** Everything that can be done to an account besides switching to it. */
 export function accountMenuItems(account: AccountView): ContextMenuItem[] {
   if (account.kind === 'offline') {
     return [
       { icon: 'edit', label: 'Rename', onSelect: () => void renameOfflineAccount(account) },
-      { icon: 'x', label: 'Remove identity', onSelect: () => void removeAccount(account), danger: true },
+      { icon: 'x', label: 'Remove account', onSelect: () => void removeAccount(account), danger: true },
     ];
   }
   const items: ContextMenuItem[] = [];
@@ -34,10 +34,10 @@ export function accountMenuItems(account: AccountView): ContextMenuItem[] {
     items.push({ icon: 'refresh', label: 'Sync profile', onSelect: () => void syncMinecraftProfile(account) });
   }
   if (account.active && account.refresh_action.enabled) {
-    items.push({ icon: 'refresh', label: 'Refresh sign-in', onSelect: () => void refreshMicrosoftSignIn(account) });
+    items.push({ icon: 'refresh', label: 'Renew sign-in', onSelect: () => void refreshMicrosoftSignIn(account) });
   }
   if (microsoftSignInAvailable()) {
-    items.push({ icon: 'globe', label: 'Re-verify with Microsoft', onSelect: () => void signInWithMicrosoftAccount() });
+    items.push({ icon: 'globe', label: 'Sign in again', onSelect: () => void signInWithMicrosoftAccount() });
   }
   if (items.length > 0) items.push({ label: '', onSelect: () => {}, divider: true });
   items.push({

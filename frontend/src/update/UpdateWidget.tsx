@@ -145,12 +145,11 @@ function UpdateCard({ latest, onClose }: { latest: string; onClose: () => void }
             </Button>
           )}
           <div class="cp-update-card-links">
-            <Button variant="ghost" size="sm" onClick={() => void openUpdateNotes()}>
+            <Button variant="ghost" onClick={() => void openUpdateNotes()}>
               Release notes
             </Button>
             <Button
               variant="ghost"
-              size="sm"
               onClick={() => {
                 dismissAvailableUpdate();
                 onClose();

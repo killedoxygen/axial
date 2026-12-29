@@ -64,93 +64,6 @@
 .cp-field--lead > .cp-kbd {
   margin: 0 var(--s2) 0 2px;
 }
-/* Browsing narrowed to what the picks run on: pressed while it holds. */
-.cp-discover-fit {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--s2);
-  height: var(--h-sm);
-  padding: 0 var(--s3) 0 var(--s3);
-  border: 0;
-  border-radius: var(--rad-ctl);
-  background: var(--fill);
-  color: var(--text-dim);
-  font: var(--type-action);
-  cursor: pointer;
-  transition:
-    background var(--t-quick) var(--ease-out),
-    color var(--t-quick) var(--ease-out);
-}
-.cp-discover-fit:hover {
-  background: var(--fill-2);
-  color: var(--text);
-}
-.cp-discover-fit > svg {
-  color: var(--text-mute);
-  opacity: var(--rest);
-}
-.cp-discover-fit[aria-pressed='true'] {
-  color: var(--text);
-}
-.cp-discover-fit[aria-pressed='true'] > svg {
-  color: var(--accent);
-  opacity: 1;
-}
-/* One line of them, as many as fit: the next line lies below the edge. */
-.cp-discover-cats {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--s1);
-  box-sizing: border-box;
-  height: calc(var(--h-sm) + 6px);
-  min-width: 0;
-  margin: -2px -2px -2px 2px;
-  padding: 2px;
-  overflow: hidden;
-}
-.cp-discover-cats button,
-.cp-discover-more {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--s2);
-  height: var(--h-sm);
-  padding: 0 var(--s3);
-  border: 0;
-  border-radius: var(--rad-ctl);
-  background: none;
-  color: var(--text-dim);
-  font: var(--type-control);
-  cursor: pointer;
-  transition:
-    background var(--t-quick) var(--ease-out),
-    color var(--t-quick) var(--ease-out);
-}
-.cp-discover-cats button:hover,
-.cp-discover-more:hover {
-  background: var(--fill);
-  color: var(--text);
-}
-.cp-discover-cats button[aria-pressed='true'],
-.cp-discover-more[aria-pressed='true'] {
-  background: var(--fill-2);
-  color: var(--text);
-}
-.cp-discover-more:not([aria-pressed='true']) {
-  background: var(--fill);
-}
-.cp-discover-more:hover:not([aria-pressed='true']) {
-  background: var(--fill-2);
-}
-/* Where not all of them fit, the one that narrows the list comes first. */
-@container page (max-width: 1040px) {
-  .cp-discover-cats button[aria-pressed='true'] {
-    order: -1;
-  }
-}
-.cp-discover-more svg {
-  color: var(--text-mute);
-}
-
 /* One list down the page, so the eye runs down a single edge and the keys can walk it. */
 .cp-discover-list {
   grid-template-columns: minmax(540px, 1.6fr) minmax(150px, 1fr) minmax(56px, 0.4fr) minmax(56px, 0.4fr) 112px;
@@ -212,68 +125,48 @@
   color: var(--accent);
 }
 
-/* The picks: what is staged (opens to review), what it runs on, then the one way to make it real. */
-.cp-floating-tray-position:has(> .cp-tray) {
-  bottom: 16px;
-}
-.cp-tray {
-  --chip-bg: var(--fill-3);
-  gap: var(--s2);
-  padding: var(--s1);
-}
-.cp-tray .cp-btn--ghost {
-  padding: 0 var(--s3);
-}
-.cp-tray-items {
+/* The picks in the tray: their pictures, how many, and a press to see them all. */
+.cp-picks {
   display: inline-flex;
   align-items: center;
   gap: var(--s1);
   height: var(--h);
-  padding: 0 var(--s2) 0 var(--s2);
+  padding: 0 var(--s2);
   border: 0;
   border-radius: var(--rad-ctl);
   background: none;
   color: var(--text);
+  font: var(--type-action);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
   cursor: pointer;
   transition: background var(--t-quick) var(--ease-out);
 }
-.cp-tray-items:is(:hover, [aria-expanded='true']) {
+.cp-picks:is(:hover, [aria-expanded='true']) {
   background: var(--fill-3);
 }
-.cp-tray-items .cp-unit {
+.cp-picks > span:not(.cp-unit) {
+  margin: 0 2px 0 var(--s1);
+}
+.cp-picks > .cp-unit {
   height: 24px;
   background: var(--fill-3);
 }
-.cp-tray-items .cp-floating-tray-label {
-  padding: 0 2px 0 var(--s2);
-  font: var(--type-action);
-}
-.cp-tray-items > svg {
+.cp-picks > svg {
   color: var(--text-mute);
   transition: rotate var(--t-pop) var(--ease-out);
 }
-.cp-tray-items[aria-expanded='true'] > svg {
+.cp-picks[aria-expanded='true'] > svg {
   rotate: 180deg;
 }
-.cp-tray-fit {
-  flex-wrap: nowrap;
-  min-height: 20px;
-  margin-right: var(--s1);
-}
-.cp-tray-fit:empty {
-  display: none;
-}
-
 /* Every pick, by kind, with what it would run on or why it would be left out. */
-.cp-tray-review {
-  --chip-bg: var(--fill-2);
+.cp-picks-list {
   display: flex;
   flex-direction: column;
   gap: 2px;
   width: min(460px, calc(100vw - 120px));
   padding: var(--s1);
   overflow-y: auto;
-  border-radius: var(--rad-pop);
 }
 
 /* ── One project: what it is with its action, its pictures, then what its author says next to its versions ── */
@@ -463,14 +356,6 @@
   .cp-content-versions .cp-tr > [data-extra] {
     display: none;
   }
-}
-.cp-content-none {
-  display: flex;
-  align-items: center;
-  gap: var(--s2);
-  margin: var(--s2) 0 0;
-  color: var(--text-dim);
-  font: var(--type-body);
 }
 
 .cp-content-gallery {

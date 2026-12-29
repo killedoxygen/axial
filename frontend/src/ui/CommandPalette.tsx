@@ -182,7 +182,7 @@ function buildCommands(): Command[] {
       id: 'action:reload',
       group: 'action',
       icon: 'refresh',
-      label: 'Reload launcher',
+      label: 'Reload Axial',
       keys: ['F5'],
       perform: () => void reloadApplication(),
     },
@@ -280,7 +280,6 @@ function CommandRow({
         {command.keys && <Keys parts={command.keys} />}
         {command.play && (
           <Button
-            size="sm"
             variant="secondary"
             icon="play"
             sound="launchPress"

@@ -4,27 +4,24 @@ import { LoaderLogo } from './loader-logos';
 import { loaderKeyFromSourceId, type CreateSourceId } from './versions';
 import type { CreateForm } from './use-create-form';
 
-/** One logo tile per loader, the chosen one named once beside them. A modpack fixes the loader, so its tiles stand down. */
-export function LoaderTiles({ form }: { form: CreateForm }): JSX.Element {
-  const { pack, source } = form;
+/** One logo tile per loader, the chosen one named once beside them. */
+export function LoaderTiles({ source }: { source: CreateForm['source'] }): JSX.Element {
   const options = source.options.length > 0 ? source.options : [{ id: source.id, label: source.label, enabled: true }];
   return (
-    <div class="cp-cr-loaders" role="radiogroup" aria-label="Loader" aria-disabled={pack ? true : undefined}>
+    <div class="cp-cr-loaders" role="radiogroup" aria-label="Loader">
       {options.map((option) => {
         const key = loaderKeyFromSourceId(option.id);
         const unsupported = source.unsupported(key);
-        const enabled = !pack && option.enabled && !unsupported;
-        const checked = pack ? key === form.identityKey : source.id === option.id;
         return (
           <button
             key={option.id}
             type="button"
             class="cp-cr-loader"
             role="radio"
-            aria-checked={checked}
+            aria-checked={source.id === option.id}
             aria-label={option.label || LOADER_LABELS[key]}
-            title={unsupported ? 'Your staged picks have no builds for this loader' : LOADER_TAGLINES[key]}
-            disabled={!enabled}
+            title={unsupported ? 'None of your picks runs on this loader' : LOADER_TAGLINES[key]}
+            disabled={!option.enabled || unsupported}
             onClick={() => source.choose(option.id as CreateSourceId)}
           >
             <LoaderLogo loader={key} size={18} />

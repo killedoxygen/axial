@@ -1,12 +1,12 @@
 import type { JSX } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { Button, Chip, Fact, Ring } from '../ui/Atoms';
+import { Button, Chip, Fact, Ring, Status } from '../ui/Atoms';
 import { Icon } from '../ui/Icons';
 import { Popover } from '../ui/Popover';
 import { Segmented } from '../ui/Segmented';
-import { quickCreate, type CreateDraftItem } from '../app/route';
-import { CompatibilityPreview } from './CompatibilityPreview';
+import { quickCreate } from '../app/route';
 import { LoaderLogo } from './loader-logos';
+import { LeftOut } from './StagedPicks';
 import type { CreateForm } from './use-create-form';
 import { CHANNEL_LABEL, loaderKeyFromSourceId, type VersionDownloadState, type VersionRowModel } from './versions';
 import { defaultNameFor, type Channel } from './defaults';
@@ -32,14 +32,12 @@ const rowId = (row: VersionRowModel): string => `cp-cr-version-${row.selectionId
  */
 export function VersionPicker({
   versions,
-  draft,
   open,
   onOpenChange,
   inputRef,
   onCreate,
 }: {
   versions: CreateForm['versions'];
-  draft: CreateDraftItem[] | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   inputRef: { current: HTMLInputElement | null };
@@ -159,7 +157,7 @@ export function VersionPicker({
           spellcheck={false}
           value={query}
           placeholder={
-            open ? 'Search versions' : (selected?.displayName ?? (loading ? 'Loading versions…' : 'Choose a version'))
+            open ? 'Search versions' : (selected?.displayName ?? (loading ? 'Loading versions' : 'Choose a version'))
           }
           data-chosen={selected ? '' : undefined}
           onInput={(event) => {
@@ -197,8 +195,6 @@ export function VersionPicker({
           {!searching && (
             <Segmented<Channel>
               role="tablist"
-              size="sm"
-              full
               ariaLabel="Release channel"
               value={versions.channel}
               onChange={versions.setChannel}
@@ -223,48 +219,39 @@ export function VersionPicker({
                   <li
                     key={row.selectionId}
                     id={rowId(row)}
-                    class="cp-cr-vrow"
+                    class="cp-select-item cp-menu-item"
                     role="option"
                     aria-selected={chosen}
                     aria-disabled={!row.createEnabled}
-                    data-hand={inHand ? '' : undefined}
+                    data-state={chosen ? 'checked' : 'unchecked'}
+                    data-highlighted={inHand ? '' : undefined}
+                    data-disabled={row.createEnabled ? undefined : ''}
                     title={row.disabledReason ?? undefined}
                     onMouseMove={() => {
                       if (!inHand) setReached({ listing, id: row.selectionId });
                     }}
                     onClick={() => accept(row, false)}
                   >
-                    {versions.acrossLoaders && (
-                      <LoaderLogo loader={loaderKeyFromSourceId(row.sourceId)} size={14} class="cp-cr-vrow-loader" />
-                    )}
+                    {versions.acrossLoaders && <LoaderLogo loader={loaderKeyFromSourceId(row.sourceId)} size={14} />}
                     <span class="cp-cr-version">{row.displayName}</span>
-                    {row.hint && <span class="cp-cr-vrow-hint">{row.hint}</span>}
+                    {row.hint && <Fact>{row.hint}</Fact>}
                     {searching && row.channel !== 'release' && <Chip>{CHANNEL_LABEL[row.channel]}</Chip>}
-                    {draft && candidate && <CompatibilityPreview candidate={candidate} draft={draft} />}
-                    <span class="cp-head-fill" />
+                    {candidate && <LeftOut picks={candidate.drops} />}
+                    <span class="cp-cr-vgap" />
                     {row.downloadState !== 'none' && (
                       <Fact title={installedTitle(row)}>{INSTALLED_LABEL[row.downloadState]}</Fact>
                     )}
-                    {searching ? (
-                      // Every row keeps the action's place, so nothing moves as the hand does.
-                      <span class="cp-cr-vrow-act">
-                        {row.createEnabled && (
-                          <Button
-                            size="sm"
-                            sound="affirm"
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              accept(row, true);
-                            }}
-                          >
-                            Create
-                          </Button>
-                        )}
-                      </span>
-                    ) : (
-                      <span class="cp-cr-vrow-mark" aria-hidden="true">
-                        {chosen && <Icon name="check" size={13} stroke={2.6} />}
-                      </span>
+                    {/* Every row keeps the action's place, so nothing moves as the hand does. */}
+                    {searching && row.createEnabled && (
+                      <Button
+                        sound="affirm"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          accept(row, true);
+                        }}
+                      >
+                        Create
+                      </Button>
                     )}
                   </li>
                 );
@@ -272,11 +259,13 @@ export function VersionPicker({
             </ul>
           ) : (
             <p class="cp-cr-versions-none">
-              {loading || versions.searchPending
-                ? 'Loading versions…'
-                : searching
-                  ? 'Nothing matches.'
-                  : 'Nothing here.'}
+              {loading || versions.searchPending ? (
+                <Status busy>Loading versions</Status>
+              ) : searching ? (
+                'Nothing matches.'
+              ) : (
+                'Nothing here.'
+              )}
             </p>
           )}
         </Popover>

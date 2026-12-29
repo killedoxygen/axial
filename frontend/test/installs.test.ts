@@ -123,7 +123,7 @@ test('Downloads shows names instead of identities, and removes exactly the chose
   assert.equal(view.filter((node) => node.type === 'Item' && node.props.title === label).length, 2);
   assert.equal(view.find((node) => node.type === 'Meter')?.props.value, 80);
   assert.ok(view.every((node) => node.props.children !== loader.version_id));
-  await h.click(view.find((node) => node.props['aria-label'] === 'Remove from queue'));
+  await h.click(view.find((node) => node.props.label === 'Remove from queue'));
   assert.deepEqual(h.calls, [['DELETE', '/install/queue/queued%2Fid']]);
 });
 
@@ -142,13 +142,13 @@ test('a failure stays until the queue drops it, and can be tried again or dismis
       tone: 'err' as const,
       summary: 'Download failed',
       details: [],
-      retry_action: { action: 'retry' as const, label: 'Retry', enabled: true },
+      retry_action: { action: 'retry' as const, label: 'Try again', enabled: true },
       dismiss_action: { action: 'dismiss' as const, label: 'Dismiss', enabled: true },
     },
   };
   h.receiveInstalls(queueSnapshot({ failures: [failure] }));
   const button = (text: string) => h.view().find((node) => node.props.onClick && node.props.children === text);
-  await h.click(button('Retry'));
+  await h.click(button('Try again'));
   await h.click(button('Dismiss'));
   assert.deepEqual(h.calls, [
     ['POST', '/install/queue/retry', { kind: 'vanilla', version_id: '1.20.1' }],

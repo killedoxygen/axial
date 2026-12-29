@@ -92,7 +92,7 @@ export function packMenuItems(
       onSelect: () => navigate({ name: 'content', id: entry.canonical_id, target: inst.id }),
     });
   }
-  items.push({ icon: 'refresh', label: 'Refresh list', onSelect: onRefresh });
+  items.push({ icon: 'refresh', label: 'Refresh', onSelect: onRefresh });
   if (entry || !row.pack.directory) {
     items.push(
       { divider: true, label: '', onSelect: () => undefined },

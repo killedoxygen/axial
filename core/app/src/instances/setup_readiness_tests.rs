@@ -12,16 +12,6 @@ pub(crate) fn fixture() -> (tempfile::TempDir, SetupService, Arc<AccountDirector
         .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
         .unwrap();
     let (service, accounts) = open_fixture(root.path(), crate::library::LibraryId::new());
-    service
-        .settings
-        .update(
-            serde_json::from_value(serde_json::json!({
-                "performance_mode": "vanilla",
-                "java_path_override": root.path().join("no-java-here").to_str().unwrap(),
-            }))
-            .unwrap(),
-        )
-        .unwrap();
     seed_catalog(&service);
     (root, service, accounts)
 }
@@ -73,9 +63,8 @@ fn compose_fixture(
         .unwrap()
         .with_physical_work(crate::install::artifacts::tests::fixture_physical_work()),
     );
-    let settings = Arc::new(SettingsStore::new(storage.clone()).unwrap());
     let accounts = Arc::new(AccountDirectory::new(storage.clone()).unwrap());
-    let service = SetupService::new(instances, Arc::new(Catalog::default()), queue, settings);
+    let service = SetupService::new(instances, Arc::new(Catalog::default()), queue);
     (service, accounts)
 }
 

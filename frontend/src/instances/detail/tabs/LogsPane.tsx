@@ -1,8 +1,7 @@
 import { whileVisible } from '../../../ui/use-now';
 import type { JSX } from 'preact';
 import { useEffect, useMemo, useState } from 'preact/hooks';
-import { Button, Empty, Fact } from '../../../ui/Atoms';
-import { Segmented } from '../../../ui/Segmented';
+import { Button, Empty, Fact, Notice, Status } from '../../../ui/Atoms';
 import { SelectField } from '../../../ui/Select';
 import { formatBytes, fmtRelative } from '../../../ui/format';
 import { errMessage } from '../../../app/toast';
@@ -107,6 +106,7 @@ function InstanceLogsPane({ inst, resources, processLive, onRefresh }: LogsPaneP
     };
   }, [inst.id, isLive, selected, selectedIsCompressedArchive, refreshRevision, sessionId, sessionSelected]);
 
+  const cut = currentTail.status === 'ready' && currentTail.data?.truncated;
   const empty = !sessionLog && logs.length === 0 && resources.status === 'ready';
   const openFolder = (): void => void openInstanceFolder(inst.id, 'logs');
 
@@ -118,11 +118,14 @@ function InstanceLogsPane({ inst, resources, processLive, onRefresh }: LogsPaneP
           <PaneBar
             instanceId={inst.id}
             fact={
-              selectedEntry && (
-                <Fact>
-                  {formatBytes(selectedEntry.size)}, {fmtRelative(selectedEntry.modified_at)}
-                </Fact>
-              )
+              <>
+                {cut && <Fact title="Axial shows only the end of a long log">Last part</Fact>}
+                {selectedEntry && (
+                  <Fact>
+                    {formatBytes(selectedEntry.size)}, {fmtRelative(selectedEntry.modified_at)}
+                  </Fact>
+                )}
+              </>
             }
             onRefresh={refresh}
             onOpenFolder={openFolder}
@@ -136,8 +139,7 @@ function InstanceLogsPane({ inst, resources, processLive, onRefresh }: LogsPaneP
                 ...sortedLogs.map((log) => ({ value: log.name, label: log.name })),
               ]}
             />
-            <Segmented<LogFilter>
-              role="tablist"
+            <SelectField
               ariaLabel="Filter log lines"
               value={filter}
               onChange={setFilter}
@@ -164,29 +166,24 @@ function InstanceLogsPane({ inst, resources, processLive, onRefresh }: LogsPaneP
           Launch this instance and Minecraft log files will appear here.
         </Empty>
       ) : selectedIsCompressedArchive ? (
-        <div class="cp-resource-note">
-          This is a compressed log archive. Axial cannot preview .log.gz files here; use Open folder to extract it, or
-          select an uncompressed .log file.
-        </div>
+        <Empty
+          title="This log is packed"
+          actions={
+            <Button variant="secondary" icon="folder" onClick={openFolder}>
+              Open folder
+            </Button>
+          }
+        >
+          Minecraft packs its older logs. Unpack this one to read it.
+        </Empty>
       ) : currentTail.status === 'loading' ? (
-        <div class="cp-resource-note">Loading log…</div>
+        <Status busy late>
+          Loading log
+        </Status>
       ) : currentTail.status === 'error' ? (
-        <div class="cp-resource-note cp-resource-note--error">{currentTail.error}</div>
+        <Notice tone="err" role="alert" title={currentTail.error} />
       ) : currentTail.status === 'ready' ? (
-        <>
-          {currentTail.data?.truncated && (
-            <div class="cp-resource-note">
-              {sessionSelected
-                ? 'Some session output was truncated.'
-                : `Showing the last ${formatBytes(Math.min(currentTail.data.size ?? 0, 128 * 1024))} of this log.`}
-            </div>
-          )}
-          {sessionSelected && !currentTail.data?.text ? (
-            <div class="cp-resource-note">No session output yet.</div>
-          ) : (
-            <LogLines text={currentTail.data?.text ?? ''} filter={filter} />
-          )}
-        </>
+        <LogLines text={currentTail.data?.text ?? ''} filter={filter} />
       ) : null}
     </Pane>
   );

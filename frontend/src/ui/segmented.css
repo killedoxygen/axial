@@ -55,19 +55,14 @@
   opacity: var(--off);
   cursor: not-allowed;
 }
-.cp-seg--sm > button {
-  height: 22px;
-  padding: 0 var(--s3);
-  font: var(--type-label);
-}
-.cp-seg--lg > button {
-  height: 30px;
-}
-.cp-seg--full {
+/* At the top of a list that floats: as wide as the list, and small. */
+.cp-popover .cp-seg {
+  flex: none;
   display: flex;
-  width: 100%;
 }
-.cp-seg--full > button {
+.cp-popover .cp-seg > button {
   flex: 1 1 0;
   min-width: 0;
+  height: 22px;
+  font: var(--type-label);
 }

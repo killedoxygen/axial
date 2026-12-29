@@ -70,9 +70,7 @@ export function Primitives(): JSX.Element {
           <Button variant="secondary" icon="folder">
             Open folder
           </Button>
-          <Button variant="soft" icon="arrow-up">
-            Update all
-          </Button>
+          <Button icon="arrow-up">Update all</Button>
           <Button variant="ghost">Dismiss</Button>
           <Button variant="danger" icon="trash">
             Delete
@@ -82,18 +80,14 @@ export function Primitives(): JSX.Element {
           </Button>
         </Line>
         <Line>
-          <Button variant="secondary" size="sm">
-            Small
-          </Button>
+          <Button variant="secondary">Small</Button>
           <Button variant="secondary">Default</Button>
-          <Button size="lg" icon="plus">
-            New instance
-          </Button>
+          <Button icon="plus">New instance</Button>
           <Button busy>Installing</Button>
           <Button variant="secondary" busy>
             Preparing
           </Button>
-          <Button variant="secondary" size="sm" busy>
+          <Button variant="secondary" busy>
             Checking
           </Button>
         </Line>
@@ -112,7 +106,6 @@ export function Primitives(): JSX.Element {
           <Input value="4096" onChange={() => {}} trailing={<span class="cp-unit">MB</span>} />
           <Input value="Fabric/Lab" onChange={() => {}} invalid />
           <SelectField value={filter} onChange={setFilter} options={FILTERS} ariaLabel="Filter" />
-          <SelectField look="quiet" value={filter} onChange={setFilter} options={FILTERS} ariaLabel="Filter" />
           <SelectField value={filter} onChange={setFilter} options={FILTERS} ariaLabel="Filter" disabled />
         </Line>
       </Group>
@@ -208,15 +201,11 @@ export function Primitives(): JSX.Element {
           <div>
             <div class="cp-row">
               <Item art={<Face tone="err" />} title="Simple Voice Chat" line="Conflicts with Lithium" />
-              <Button variant="secondary" size="sm">
-                Review
-              </Button>
+              <Button variant="secondary">Review</Button>
             </div>
             <div class="cp-row" data-active="true">
               <Item art={<Face tone="ok" />} title="Update 9.9.9" line="Downloaded" />
-              <Button variant="soft" size="sm">
-                Restart
-              </Button>
+              <Button>Restart</Button>
             </div>
           </div>
         </div>

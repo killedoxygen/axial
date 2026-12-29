@@ -7,8 +7,10 @@
    Flat: nothing on the panel casts a shadow. Colour comes from the theme only.
    A row in hand sets --chip-bg (and --chip-bg-hover): what rests on it (chips, art, quiet buttons) lifts one fill. */
 
-/* ── Buttons ── */
-.cp-btn {
+/* ── Buttons. Four kinds: the main thing to do, a normal one, a quiet one and a dangerous one. How big one is and how
+   loud its colour is follow from where it stands, so nothing that uses one has to say it. ── */
+.cp-btn,
+.cp-ibtn {
   --size: var(--h);
   --pad: var(--s4);
   --start: var(--s3);
@@ -16,108 +18,120 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: var(--s2);
+  flex: none;
   height: var(--size);
-  padding: 0 var(--pad);
   border: 0;
   border-radius: var(--rad-ctl);
-  background: var(--chip-bg, var(--fill));
-  color: var(--text);
-  font: var(--type-action);
-  white-space: nowrap;
   cursor: pointer;
   transition:
     background var(--t-quick) var(--ease-out),
     color var(--t-quick) var(--ease-out),
     scale var(--t-press) var(--ease-spring);
 }
-.cp-btn--sm {
+/* In a line of something else (a row, a heading, a message): small. */
+:is(.cp-row, .cp-tr, .cp-menu-item, .cp-head, .cp-notice, .cp-toast, .cp-field, .cp-topbar) :is(.cp-btn, .cp-ibtn) {
   --size: var(--h-sm);
   --pad: var(--s3);
   --start: var(--s2);
   --eye: 18px;
 }
-.cp-btn--lg {
+.cp-field .cp-ibtn {
+  --size: 24px;
+}
+/* The way into something (a hero, an empty page, a skin, the first run) and what lies over a picture: large. */
+:is(.cp-hero, .cp-empty, .cp-stage-state, .cp-ob) .cp-btn,
+.cp-hero .cp-ibtn,
+.cp-ibtn--overlay {
   --size: var(--h-lg);
   --eye: 24px;
-  font: var(--type-strong);
+  --words: var(--type-strong);
+}
+.cp-btn {
+  --face: var(--chip-bg, var(--fill));
+  --face-hover: var(--chip-bg-hover, var(--fill-2));
+  --face-down: var(--fill-3);
+  gap: var(--s2);
+  padding: 0 var(--pad);
+  background: var(--face);
+  color: var(--text);
+  font: var(--words, var(--type-action));
+  white-space: nowrap;
+}
+.cp-btn:hover:not([disabled]) {
+  background: var(--face-hover);
+}
+.cp-btn:active:not([disabled]) {
+  background: var(--face-down);
+  scale: 0.96;
+}
+:is(.cp-btn, .cp-ibtn)[disabled] {
+  opacity: var(--off);
+  cursor: not-allowed;
 }
 .cp-btn--full {
   width: 100%;
 }
-/* A plain leading icon sits closer to the edge than text does. */
+/* A plain leading icon sits closer to the edge than text does, and a count at the end closer still. */
 .cp-btn:has(> svg:first-child) {
   padding-left: var(--start);
 }
-.cp-btn svg {
+.cp-btn:has(> .cp-count:last-child) {
+  padding-right: var(--s2);
+}
+.cp-btn > svg {
   flex: none;
   width: 15px;
   height: 15px;
 }
-.cp-btn:hover:not([disabled]) {
-  background: var(--chip-bg-hover, var(--fill-2));
-}
-.cp-btn:active:not([disabled]) {
-  background: var(--fill-3);
-  scale: 0.96;
-}
-.cp-btn[disabled] {
-  opacity: var(--off);
-  cursor: not-allowed;
-}
 .cp-btn--ghost {
-  background: transparent;
+  --face: transparent;
+  --face-hover: var(--chip-bg, var(--fill));
+  --face-down: var(--fill-2);
   color: var(--text-dim);
 }
 .cp-btn--ghost:hover:not([disabled]) {
-  background: var(--fill);
   color: var(--text);
 }
-.cp-btn--ghost:active:not([disabled]) {
-  background: var(--fill-2);
-}
-/* Soft: the accent, or red for what takes something out of the game and can be undone. */
-.cp-btn--soft,
-.cp-btn--off {
+/* A breath of colour: what is dangerous, what is switched on, and the main thing to do with a list or a message. */
+.cp-btn:is(.cp-btn--primary, .cp-btn--danger, [aria-pressed='true']) {
   --tint: var(--accent);
-  background: color-mix(in oklab, var(--tint) 16%, transparent);
+  --face: color-mix(in oklab, var(--tint) 16%, transparent);
+  --face-hover: color-mix(in oklab, var(--tint) 24%, transparent);
+  --face-down: var(--face-hover);
   color: var(--accent);
 }
-.cp-btn--off {
+.cp-btn.cp-btn--danger {
   --tint: var(--err);
   color: var(--err-text);
 }
-:is(.cp-btn--soft, .cp-btn--off):is(:hover, :active):not([disabled]) {
-  background: color-mix(in oklab, var(--tint) 24%, transparent);
-}
-/* The solid actions are the mascot: a head whose leading icon sits in its eye. */
-.cp-btn--primary,
-.cp-btn--danger {
-  --solid: var(--accent-fill);
-  --solid-hover: var(--accent-fill-hover);
-  background: var(--solid);
+/* Solid: the main thing to do on a page or in a dialog, and wherever Enter runs it. It is the mascot, a head whose
+   leading icon sits in its eye. */
+.cp-btn--primary:not(:is(.cp-row, .cp-tr, .cp-notice, .cp-toolbar) *),
+.cp-btn--primary:has(> .cp-kbd),
+:is(.cp-dialog, .cp-modal-panel) > * > .cp-btn--danger {
+  --face: var(--accent-fill);
+  --face-hover: var(--accent-fill-hover);
+  --face-down: var(--accent-fill);
+  --in-eye: oklch(from var(--face) calc(l - 0.18) calc(c - 0.05) h);
   color: var(--accent-on);
 }
-.cp-btn--danger {
-  --solid: var(--err-fill);
-  --solid-hover: var(--err-fill-hover);
+:is(.cp-dialog, .cp-modal-panel) > * > .cp-btn--danger {
+  --face: var(--err-fill);
+  --face-hover: var(--err-fill-hover);
+  --face-down: var(--err-fill);
   color: var(--text);
 }
-:is(.cp-btn--primary, .cp-btn--danger):hover:not([disabled]) {
-  background: var(--solid-hover);
-}
-:is(.cp-btn--primary, .cp-btn--danger):active:not([disabled]) {
-  background: var(--solid);
-}
 /* The eye stands as far from the end as from the top. */
-:is(.cp-btn--primary, .cp-btn--danger) > svg:first-child {
+.cp-btn--primary:not(:is(.cp-row, .cp-tr, .cp-notice, .cp-toolbar) *) > svg:first-child,
+.cp-btn--primary:has(> .cp-kbd) > svg:first-child,
+:is(.cp-dialog, .cp-modal-panel) > * > .cp-btn--danger > svg:first-child {
   box-sizing: border-box;
   width: var(--eye);
   height: var(--eye);
   padding: calc(var(--eye) / 5);
   margin-left: calc((var(--size) - var(--eye)) / 2 - var(--start));
   border-radius: var(--rad-mark);
-  background: oklch(from var(--solid) calc(l - 0.18) calc(c - 0.05) h);
+  background: var(--in-eye);
   stroke-width: 2.6;
 }
 /* An action that Enter runs carries the key at its end, set in like the eye. */
@@ -130,27 +144,19 @@
 .cp-btn > .cp-ring:first-child {
   color: inherit;
 }
-:is(.cp-btn--primary, .cp-btn--danger) > .cp-ring:first-child {
+.cp-btn--primary > .cp-ring.cp-ring:first-child {
   padding: 3px;
 }
 
 .cp-ibtn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  width: var(--h);
-  height: var(--h);
+  width: var(--size);
   padding: 0;
-  border: 0;
-  border-radius: var(--rad-ctl);
   background: transparent;
   color: var(--text-dim);
-  cursor: pointer;
-  transition:
-    background var(--t-quick) var(--ease-out),
-    color var(--t-quick) var(--ease-out),
-    scale var(--t-press) var(--ease-spring);
+}
+.cp-ibtn > svg {
+  width: 50%;
+  height: 50%;
 }
 .cp-ibtn:hover:not([disabled]) {
   background: var(--fill);
@@ -173,9 +179,13 @@
   background: oklch(0 0 0 / 0.4);
   color: #fff;
 }
-.cp-ibtn[disabled] {
-  opacity: var(--off);
-  cursor: not-allowed;
+/* Beside a large button it has a face like one. */
+.cp-hero .cp-ibtn {
+  background: var(--fill);
+  color: var(--text);
+}
+.cp-hero .cp-ibtn:hover:not([disabled]) {
+  background: var(--fill-2);
 }
 
 /* ── Fields. Text sits 14px in, a leading icon 11px, an inner mark 6px. ── */
@@ -257,14 +267,6 @@
   font: var(--type-label);
 }
 
-/* ── Chips and keycaps. A chip holds what is unusual; a plain fact is a `.cp-fact`. ── */
-.cp-chips {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--s1);
-  min-width: 0;
-}
 .cp-chip {
   display: inline-flex;
   align-items: center;
@@ -371,6 +373,9 @@
 }
 .cp-status[data-tone='accent'] {
   color: var(--accent);
+}
+.cp-status[data-late] {
+  animation: cp-fade-in var(--t-pop) var(--ease-out) 400ms backwards;
 }
 :is(.cp-face, .cp-status, .cp-toast)[data-tone='ok'],
 .cp-chip--ok {
@@ -758,42 +763,6 @@
   color: var(--text-dim);
   font: var(--type-body);
   overflow-wrap: anywhere;
-}
-.cp-notice-details {
-  margin-top: var(--s2);
-  max-width: 100%;
-}
-.cp-notice-details summary {
-  width: max-content;
-  max-width: 100%;
-  color: var(--text-dim);
-  font: var(--type-label);
-  list-style: none;
-  cursor: pointer;
-  user-select: none;
-}
-.cp-notice-details summary::-webkit-details-marker {
-  display: none;
-}
-.cp-notice-details summary:hover {
-  color: var(--text);
-}
-.cp-notice-details ul {
-  max-height: 118px;
-  overflow: auto;
-  margin: var(--s2) 0 0;
-  padding: var(--s2) var(--s3) var(--s2) var(--s6);
-  border-radius: var(--rad-row);
-  background: var(--fill);
-  color: var(--text-dim);
-  font: var(--type-small);
-}
-.cp-notice-details li {
-  padding-right: var(--s2);
-  overflow-wrap: anywhere;
-}
-.cp-notice-details li + li {
-  margin-top: var(--s1);
 }
 /* It takes the middle of what is left of its page, its pane or its dialog. */
 .cp-empty {

@@ -1,106 +1,25 @@
 import type { JSX } from 'preact';
-import { Fact, Toggle } from '../ui/Atoms';
+import { useState } from 'preact/hooks';
+import { FastStart, GameFields } from '../launch/GameFields';
+import { Fact } from '../ui/Atoms';
 import { Icon } from '../ui/Icons';
-import { Segmented } from '../ui/Segmented';
-import { SelectField } from '../ui/Select';
-import { Slider } from '../ui/Slider';
-import { fmtMem } from '../ui/format';
 import type { CreateForm } from './use-create-form';
 
-function memoryAdvice(memoryGB: number, totalGB: number, advice: string): string {
-  if (memoryGB < 2) return 'Low. May stutter.';
-  if (memoryGB > totalGB * 0.75) return 'High. Leave room for the OS.';
-  return advice;
-}
-
-/** Closed, the disclosure reads out the current values; open, each control sits on the form's control line. */
-export function Options({
-  options,
-  open,
-  onOpenChange,
-}: {
-  options: CreateForm['options'];
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-}): JSX.Element {
-  const { windowPreset, presetOption, optimizeOption, guidance } = options;
-  const memory = options.automaticMemory ? 'Automatic' : fmtMem(options.memoryGB);
+/** What the game starts with. Most leave it as in Settings, so it stays closed until it is asked for. */
+export function Options({ options }: { options: CreateForm['options'] }): JSX.Element {
+  const [open, setOpen] = useState(false);
+  const { fastStart } = options;
   return (
     <>
-      <button type="button" class="cp-cr-options" aria-expanded={open} onClick={() => onOpenChange(!open)}>
-        <span class="cp-cr-key">
-          Options
-          <Icon name="chevron-right" size={13} stroke={2} />
-        </span>
-        {!open && (
-          <span class="cp-facts">
-            <Fact>{memory}</Fact>
-            <Fact>{windowPreset.label}</Fact>
-            {presetOption && <Fact>{presetOption.label}</Fact>}
-          </span>
-        )}
+      <button type="button" class="cp-cr-options" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <Icon name="chevron-right" size={13} stroke={2} />
+        Game settings
+        {!open && <Fact>{options.asInSettings ? 'As in Settings' : 'Changed'}</Fact>}
       </button>
       {open && (
-        <>
-          <span class="cp-cr-key">Memory</span>
-          <div class="cp-cr-memory">
-            <Slider
-              value={options.memoryGB}
-              min={1}
-              max={guidance.ceiling}
-              step={0.5}
-              recommended={guidance.recommended}
-              sound="memory"
-              onChange={options.setMemoryGB}
-              ariaLabel="Max memory in gigabytes"
-            />
-            <span
-              class="cp-cr-memory-reading"
-              aria-live="polite"
-              title={memoryAdvice(options.memoryGB, guidance.ceiling, guidance.advice)}
-            >
-              {memory}
-            </span>
-          </div>
-
-          <span class="cp-cr-key">Window</span>
-          <Segmented<string>
-            ariaLabel="Window size"
-            value={windowPreset.id}
-            onChange={options.setWindowPresetId}
-            options={options.windowPresets.map((preset) => ({
-              value: preset.id,
-              label: preset.label,
-              title: preset.w ? `${preset.w} × ${preset.h}` : options.globalWindow,
-            }))}
-          />
-
-          <span class="cp-cr-key">JVM preset</span>
-          <div title={presetOption?.detail}>
-            <SelectField
-              value={presetOption?.id ?? ''}
-              onChange={options.setJvmPreset}
-              options={options.presetOptions.map((option) => ({
-                value: option.id,
-                label: option.label,
-              }))}
-              ariaLabel="JVM preset"
-              placeholder="Loading"
-              disabled={options.presetOptions.length === 0}
-            />
-          </div>
-
-          {optimizeOption && (
-            <>
-              <span class="cp-cr-key" title={optimizeOption.detail}>
-                {optimizeOption.label}
-              </span>
-              <div class="cp-cr-switch">
-                <Toggle on={options.autoOptimize} onChange={options.toggleOptimize} ariaLabel={optimizeOption.label} />
-              </div>
-            </>
-          )}
-        </>
+        <GameFields own game={options.game} version={options.version} commit={options.set}>
+          {fastStart !== null && <FastStart on={fastStart} onChange={() => options.setFastStart(!fastStart)} />}
+        </GameFields>
       )}
     </>
   );

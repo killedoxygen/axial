@@ -1,10 +1,13 @@
-/* Presets, then width × height, on one line. */
+/* A size by its name, then width × height, on one line. */
 .cp-winfield {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--s2) var(--s3);
   min-width: 0;
+}
+.cp-winfield > .cp-select-trigger {
+  width: 118px;
 }
 .cp-winfield-dims {
   display: flex;

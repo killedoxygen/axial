@@ -91,7 +91,6 @@ export function SkinEditDialog({
         />
         <Button
           variant="ghost"
-          size="sm"
           busy={skin !== null && edit.editDetectBusyKey === skin.texture_key}
           disabled={locked}
           title="Detect the arm model from the texture"
@@ -103,7 +102,6 @@ export function SkinEditDialog({
       <SkinField label="Texture">
         <Button
           variant="secondary"
-          size="sm"
           icon="image"
           disabled={locked}
           title="Replace this skin's PNG, or drop a file on this dialog"
@@ -118,7 +116,7 @@ export function SkinEditDialog({
             replacement.normalizeStatus === 'ready' && <Status tone="ok">Ready</Status>
           ))}
         {replacement && (
-          <Button variant="ghost" size="sm" disabled={busy} onClick={edit.clearEditReplacement}>
+          <Button variant="ghost" disabled={busy} onClick={edit.clearEditReplacement}>
             Remove
           </Button>
         )}

@@ -28,7 +28,7 @@ import {
   versionFits,
 } from './shared';
 import { contentTargets, targetInstance, tray } from './state';
-import { Tray } from './Tray';
+import { Picks } from './Picks';
 import { VersionsTable } from './VersionsTable';
 
 /** What a narrow page shows one of; a wide one shows both side by side. */
@@ -84,7 +84,7 @@ export function ContentDetailView(): JSX.Element {
             <ItemGhost art={<Art size={72} />} />
           </PageTop>
         )}
-        <Tray />
+        <Picks />
       </Page>
     );
   }
@@ -176,7 +176,7 @@ export function ContentDetailView(): JSX.Element {
       </div>
 
       <InstallConflictSheet flow={flow} />
-      <Tray />
+      <Picks />
     </Page>
   );
 }

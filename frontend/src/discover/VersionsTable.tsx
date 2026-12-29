@@ -1,6 +1,6 @@
 import type { JSX } from 'preact';
 import { useMemo, useState } from 'preact/hooks';
-import { Button, Chip, Count, Fact } from '../ui/Atoms';
+import { Button, Chip, Count, Empty, Fact } from '../ui/Atoms';
 import { Item } from '../ui/Item';
 import { Section } from '../ui/Page';
 import { SelectField, type SelectFieldOption } from '../ui/Select';
@@ -165,23 +165,24 @@ export function VersionsTable({
         })}
       </div>
       {filtered.length === 0 && (
-        <p class="cp-content-none">
-          Nothing matches these filters.
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => {
-              setChannel('');
-              setMinecraft('');
-              setLoader('');
-            }}
-          >
-            Clear filters
-          </Button>
-        </p>
+        <Empty
+          title="No versions match"
+          actions={
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setChannel('');
+                setMinecraft('');
+                setLoader('');
+              }}
+            >
+              Clear filters
+            </Button>
+          }
+        />
       )}
       {older > 0 && (
-        <Button variant="secondary" size="sm" onClick={() => setShowAll(true)}>
+        <Button variant="secondary" onClick={() => setShowAll(true)}>
           Show {plural(older, 'older version', 'older versions')}
         </Button>
       )}

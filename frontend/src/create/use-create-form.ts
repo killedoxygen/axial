@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { nextArtSeed } from '../ui/InstanceVisual';
 import { harmoniousTilePalette, seedForTileHue } from '../ui/look-guardian';
 import { accentHue } from '../app/theme';
-import { config, systemInfo } from '../settings/state';
 import { instances } from '../instances/state';
 import {
   beginCreateIntent,
@@ -30,9 +29,7 @@ import type { CreateLoaderBuildsView } from '../generated/CreateLoaderBuildsView
 import type { CreateOption } from '../generated/CreateOption';
 import type { CreateView } from '../generated/CreateView';
 import type { CreateVersionRow } from '../generated/CreateVersionRow';
-import { heapGuidance, isAutomaticMemory } from '../settings/memory';
-import { offeredPresets } from '../launch/jvm-presets';
-import { buildWindowPresets } from '../ui/screen-presets';
+import type { Commit, Game } from '../launch/GameFields';
 import {
   defaultIconFor,
   defaultNameFor,
@@ -57,6 +54,15 @@ import {
 
 /* A search lists its closest matches, not every version that contains a digit. */
 const SEARCH_LIMIT = 40;
+
+const AS_IN_SETTINGS: Game = {
+  max_memory_mb: 0,
+  min_memory_mb: 0,
+  window_width: 0,
+  window_height: 0,
+  jvm_preset: '',
+  performance_mode: '',
+};
 
 /** The create form's one state owner: source, version, identity, options, staged picks and submission. */
 export function useCreateForm() {
@@ -86,13 +92,10 @@ export function useCreateForm() {
   const loadRequestRef = useRef(0);
   const sourceKey = loaderKeyFromSourceId(sourceId);
 
-  const [memoryOverride, setMemoryGB] = useState<number | null>(null);
-  const defaults = config.value ?? backendView?.defaults;
-  const guidance = heapGuidance(systemInfo.value, defaults);
-  const memoryGB = memoryOverride ?? guidance.initialMb / 1024;
   const [paletteSeedOverride, setPaletteSeedOverride] = useState<number | null>(null);
-  const [jvmPreset, setJvmPreset] = useState('');
-  const [optimizeChoice, setOptimizeChoice] = useState<boolean | null>(null);
+  // 0 and '' mean: as in Settings.
+  const [game, setGame] = useState<Game>(AS_IN_SETTINGS);
+  const [fastStart, setFastStart] = useState(true);
   const [loaderChoice, setLoaderChoice] = useState<string | null>(null);
   const [loaderBuilds, setLoaderBuilds] = useState<CreateLoaderBuildsView | null>(null);
   const [buildAttempt, retryBuilds] = useState(0);
@@ -138,9 +141,6 @@ export function useCreateForm() {
     if (!openDraft || !draftCandidates) return null;
     return new Set(draftCandidates.map((candidate) => loaderKeyFromWire(candidate.loader)));
   }, [openDraft, draftCandidates]);
-
-  const windowPresets = useMemo(() => buildWindowPresets(), []);
-  const [windowPresetId, setWindowPresetId] = useState('default');
 
   const applyCreateView = (source: CreateSourceId, view: CreateView): void => {
     setAppliedSource(source);
@@ -370,17 +370,6 @@ export function useCreateForm() {
     ];
   }, [currentLoaderBuilds]);
 
-  const optimizeOption = backendView?.optimize_option ?? null;
-  const autoOptimize = optimizeChoice ?? optimizeOption?.default_enabled ?? false;
-  const windowPreset = windowPresets.find((p) => p.id === windowPresetId)!;
-  const globalWindow = defaults?.window_width ? `${defaults.window_width} × ${defaults.window_height}` : undefined;
-  const presetOptions = offeredPresets(backendView, {
-    version: mcVersionId ?? undefined,
-    global: config.value?.jvm_preset ?? backendView?.defaults.jvm_preset_id,
-  });
-  const presetOption =
-    presetOptions.find((option) => option.id === jvmPreset) ?? presetOptions.find((option) => option.default) ?? null;
-
   const submit = async (quickly = false): Promise<void> => {
     if (submittingRef.current || !canCreate) return;
     const trimmed = name.trim();
@@ -427,11 +416,13 @@ export function useCreateForm() {
         setupPlanId,
         ...(pack ? { modpack: { canonicalId: pack.canonical_id, versionId: pack.version_id } } : {}),
         initialSettings: {
-          ...(memoryOverride !== null ? { max_memory_mb: Math.round(memoryOverride * 1024) } : {}),
           art_seed: previewSeed,
-          ...(windowPreset.w ? { window_width: windowPreset.w, window_height: windowPreset.h } : {}),
-          ...(presetOption?.id ? { jvm_preset_id: presetOption.id } : {}),
-          ...(optimizeOption ? { auto_optimize: autoOptimize } : {}),
+          max_memory_mb: game.max_memory_mb,
+          window_width: game.window_width,
+          window_height: game.window_height,
+          jvm_preset_id: game.jvm_preset,
+          performance_mode: game.performance_mode,
+          ...(identityKey === 'vanilla' ? { auto_optimize: fastStart } : {}),
         },
       });
       if (!result.ok) return;
@@ -562,23 +553,12 @@ export function useCreateForm() {
       candidates: draftCandidates,
     },
     options: {
-      memoryGB,
-      automaticMemory: memoryOverride === null && isAutomaticMemory(defaults),
-      setMemoryGB,
-      guidance,
-      windowPresets,
-      windowPreset,
-      globalWindow,
-      setWindowPresetId,
-      presetOptions,
-      presetOption,
-      setJvmPreset,
-      optimizeOption,
-      autoOptimize,
-      toggleOptimize: () => {
-        Sound.ui('click');
-        setOptimizeChoice(!autoOptimize);
-      },
+      game,
+      version: mcVersionId ?? undefined,
+      set: ((patch) => setGame((held) => ({ ...held, ...patch }))) as Commit,
+      asInSettings: fastStart && Object.values(game).every((value) => !value),
+      fastStart: identityKey === 'vanilla' ? fastStart : null,
+      setFastStart,
     },
     notices,
     canCreate,

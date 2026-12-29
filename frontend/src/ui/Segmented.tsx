@@ -17,29 +17,20 @@ export function Segmented<T extends string>({
   options,
   value,
   onChange,
-  size = 'md',
-  full,
   ariaLabel,
   role = 'radiogroup',
-  class: cls,
 }: {
   options: Array<SegmentedOption<T>>;
   value: T;
   onChange: (v: T) => void;
-  size?: 'sm' | 'md' | 'lg';
-  full?: boolean;
   ariaLabel?: string;
+  /** `tablist` where it changes what is under it. */
   role?: 'radiogroup' | 'tablist';
-  class?: string;
 }): JSX.Element {
   const buttonProps = useChoiceNavigation(options, value, onChange);
 
-  const rootCls = ['cp-seg', size !== 'md' ? `cp-seg--${size}` : '', full ? 'cp-seg--full' : '', cls ?? '']
-    .filter(Boolean)
-    .join(' ');
-
   return (
-    <div class={rootCls} role={role} aria-label={ariaLabel}>
+    <div class="cp-seg" role={role} aria-label={ariaLabel}>
       <span class="cp-thumb" aria-hidden="true" ref={(thumb) => glideThumb(thumb)} />
       {options.map((opt, index) => {
         const active = opt.value === value;

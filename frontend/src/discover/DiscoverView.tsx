@@ -1,9 +1,8 @@
 import type { JSX } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { Button, Empty, Fact, IconButton, Input, Kbd, KeyLegend, Ring, Tabs } from '../ui/Atoms';
-import { ChoicePills } from '../ui/ChoicePills';
-import { Icon } from '../ui/Icons';
 import { Page, PageTop, Toolbar } from '../ui/Page';
+import { Pill, Pills } from '../ui/Pills';
 import { SelectField } from '../ui/Select';
 import { searchContent, type ContentSearchInput } from '../content/api';
 import { cachedView, listViews } from '../create/catalog';
@@ -39,7 +38,7 @@ import {
   total,
   tray,
 } from './state';
-import { Tray } from './Tray';
+import { Picks } from './Picks';
 import { inHandResult, useResultKeys } from './use-result-keys';
 
 const PAGE_SIZE = 40;
@@ -179,6 +178,18 @@ export function DiscoverView(): JSX.Element {
       ? [currentCategory, ...quick.current.slugs]
       : quick.current.slugs;
 
+  const categories = (slugs: readonly string[], line: boolean): JSX.Element => (
+    <Pills
+      line={line}
+      label="Categories"
+      value={currentCategory}
+      options={slugs.map((slug) => ({ value: slug, label: tagLabel(slug) }))}
+      onChange={(value) => {
+        category.value = value;
+      }}
+    />
+  );
+
   const held = items.find((item) => item.canonical_id === inHand);
   const verb = held ? actionVerb(held, instance) : null;
 
@@ -230,7 +241,6 @@ export function DiscoverView(): JSX.Element {
             {query.value ? (
               <IconButton
                 icon="x"
-                size={24}
                 tooltip="Clear search"
                 onClick={() => {
                   query.value = '';
@@ -247,7 +257,6 @@ export function DiscoverView(): JSX.Element {
       <Toolbar
         tools={
           <SelectField
-            look="ghost"
             value={sort.value}
             onChange={(value) => {
               sort.value = value;
@@ -262,10 +271,9 @@ export function DiscoverView(): JSX.Element {
         ) : (
           <>
             {fit && (
-              <button
-                type="button"
-                class="cp-discover-fit"
-                aria-pressed={fitting}
+              <Pill
+                on={fitting}
+                icon="check"
                 title={
                   fitting
                     ? 'Showing only what runs with your picks. Press to browse everything.'
@@ -275,13 +283,11 @@ export function DiscoverView(): JSX.Element {
                   fitOnly.value = !fitting;
                 }}
               >
-                <Icon name="check" size={12} stroke={2.6} />
                 Fits your picks
-              </button>
+              </Pill>
             )}
             {!fitting && usesLoaderFilter(currentKind) && (
               <SelectField
-                look="quiet"
                 value={loader.value}
                 onChange={(value) => {
                   loader.value = value;
@@ -292,7 +298,6 @@ export function DiscoverView(): JSX.Element {
             )}
             {!fitting && (
               <SelectField
-                look="quiet"
                 value={gameVersion.value}
                 onChange={(value) => {
                   gameVersion.value = value;
@@ -303,46 +308,13 @@ export function DiscoverView(): JSX.Element {
             )}
           </>
         )}
-        <div class="cp-discover-cats" role="group" aria-label="Categories">
-          {!filtersOpen &&
-            quickSlugs.map((slug) => (
-              <button
-                key={slug}
-                type="button"
-                aria-pressed={currentCategory === slug}
-                onClick={() => {
-                  category.value = currentCategory === slug ? '' : slug;
-                }}
-              >
-                {tagLabel(slug)}
-              </button>
-            ))}
-        </div>
-        <button
-          type="button"
-          class="cp-discover-more"
-          aria-expanded={filtersOpen}
-          aria-pressed={filtersOpen}
-          onClick={() => setFiltersOpen((value) => !value)}
-        >
-          <Icon name="sliders" size={13} stroke={2} />
-          Filters
-        </button>
+        {!filtersOpen && quickSlugs.length > 0 && categories(quickSlugs, true)}
+        <Pill on={filtersOpen} icon="sliders" opens onClick={() => setFiltersOpen((value) => !value)}>
+          Categories
+        </Pill>
       </Toolbar>
 
-      {filtersOpen && (
-        <ChoicePills
-          ariaLabel="Category"
-          value={currentCategory}
-          onChange={(value) => {
-            category.value = value;
-          }}
-          options={[
-            { value: '', label: 'All' },
-            ...KIND_CATEGORIES[currentKind].map((slug) => ({ value: slug, label: tagLabel(slug) })),
-          ]}
-        />
-      )}
+      {filtersOpen && categories(KIND_CATEGORIES[currentKind], false)}
 
       {error ? (
         <Empty
@@ -436,7 +408,7 @@ export function DiscoverView(): JSX.Element {
       )}
 
       <InstallConflictSheet flow={flow} />
-      <Tray />
+      <Picks />
     </Page>
   );
 }

@@ -179,9 +179,7 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
   const installLocked =
     launchAction.primary_action === 'install' && (installStatus.installing || Boolean(matchingInstallFailure));
   const recovery =
-    installLocked && matchingInstallFailure && !preparing ? (
-      <RetryInstall failure={matchingInstallFailure} size="lg" />
-    ) : null;
+    installLocked && matchingInstallFailure && !preparing ? <RetryInstall failure={matchingInstallFailure} /> : null;
   const fault = faultOf(inst.id);
   const launchNotice = launchNotices.value[inst.id];
   const crashed = !session && fault !== undefined && isCrash(fault);
@@ -228,7 +226,6 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
         {sessionActive
           ? canStop && (
               <Button
-                size="lg"
                 variant="secondary"
                 icon="stop"
                 disabled={session?.phase === 'stopping'}
@@ -251,7 +248,6 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
             ))}
         <IconButton
           icon="dots"
-          size={36}
           tooltip="More"
           onClick={(e) =>
             openContextMenu(e, [

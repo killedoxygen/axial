@@ -44,7 +44,6 @@ export async function warmHome(): Promise<void> {
 function PlayButton({ instanceId }: { instanceId: string }): JSX.Element {
   return (
     <Button
-      size="lg"
       icon="play"
       sound="launchPress"
       busy={launchState.value.status === 'preparing'}
@@ -73,7 +72,6 @@ function Destinations({ inst }: { inst: EnrichedInstance }): JSX.Element {
       {targets.map((target) => (
         <Button
           key={target.kind}
-          size="lg"
           variant="secondary"
           title={target.kind === 'world' ? target.name : target.address}
           sound="launchPress"
@@ -118,17 +116,16 @@ function Lead({ inst }: { inst: EnrichedInstance }): JSX.Element {
             <Destinations key={JSON.stringify([inst.id, inst.version_id, inst.revision])} inst={inst} />
           )}
           {action.quick_play && (
-            <Button size="lg" variant="secondary" onClick={() => void joinServer(inst)}>
+            <Button variant="secondary" onClick={() => void joinServer(inst)}>
               Join server
             </Button>
           )}
-          <Button size="lg" variant="secondary" onClick={open}>
+          <Button variant="secondary" onClick={open}>
             Open
           </Button>
         </>
       ) : (
         <Button
-          size="lg"
           icon={session || busy ? undefined : action.primary_action === 'wait' ? 'clock' : 'download'}
           onClick={open}
         >
@@ -163,7 +160,6 @@ function Shelf({ list, total }: { list: EnrichedInstance[]; total: number }): JS
       beside={
         <Button
           variant="ghost"
-          size="sm"
           trailing={<Icon name="chevron-right" size={13} />}
           onClick={() => navigate({ name: 'instances' })}
         >

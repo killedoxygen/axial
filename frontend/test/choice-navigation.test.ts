@@ -8,7 +8,6 @@ const stubs = {
     'preact/hooks': { useRef: (current: unknown) => ({ current }) },
   }),
 };
-const { ChoicePills } = loadSource<typeof import('../src/ui/ChoicePills')>('ui/ChoicePills.tsx', stubs);
 const { Segmented } = loadSource<typeof import('../src/ui/Segmented')>('ui/Segmented.tsx', {
   ...stubs,
   'ui/Icons': {},
@@ -16,20 +15,18 @@ const { Segmented } = loadSource<typeof import('../src/ui/Segmented')>('ui/Segme
 });
 
 const choices = 'abcdef';
-for (const mode of ['ChoicePills', 'radiogroup', 'tablist'] as const) {
-  const control = mode === 'tablist' || mode === 'radiogroup' ? `Segmented ${mode}` : mode;
+for (const mode of ['radiogroup', 'tablist'] as const) {
+  const control = `Segmented ${mode}`;
 
   function render(value: string, unavailable = false) {
     const actions: string[] = [];
     const options = [...choices].map((value) => ({
       value,
       label: value,
-      disabled: (unavailable && mode !== 'ChoicePills') || 'acf'.includes(value),
+      disabled: unavailable || 'acf'.includes(value),
     }));
     const props = { value, options, ariaLabel: 'Choices', onChange: (next: string) => actions.push(`select ${next}`) };
-    let group: JSX.Element;
-    if (mode === 'ChoicePills') group = ChoicePills({ ...props, disabled: unavailable });
-    else group = Segmented({ ...props, role: mode });
+    const group = Segmented({ ...props, role: mode });
     const buttons = toChildArray(group.props.children)
       .filter((child): child is JSX.Element => typeof child === 'object' && child !== null && child.type === 'button')
       .map((button, i) => {

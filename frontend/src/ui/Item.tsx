@@ -84,7 +84,6 @@ export function RowMenu({
     <IconButton
       class="cp-row-more"
       icon="dots"
-      size={28}
       tooltip={label}
       onClick={(event) => {
         event.stopPropagation();

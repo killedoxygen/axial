@@ -49,7 +49,6 @@ export function Gallery({ images }: { images: GalleryImage[] }): JSX.Element {
                 class="cp-content-lightbox-prev"
                 icon="chevron-left"
                 variant="overlay"
-                size={36}
                 tooltip="Previous"
                 onClick={() => step(-1)}
               />
@@ -59,7 +58,6 @@ export function Gallery({ images }: { images: GalleryImage[] }): JSX.Element {
                 class="cp-content-lightbox-next"
                 icon="chevron-right"
                 variant="overlay"
-                size={36}
                 tooltip="Next"
                 onClick={() => step(1)}
               />

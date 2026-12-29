@@ -126,7 +126,6 @@ export function ScreenshotsPane({
             folderTip="Open screenshots"
           >
             <Segmented<ScreenshotSort>
-              role="tablist"
               ariaLabel="Sort screenshots"
               value={sort}
               onChange={setSort}

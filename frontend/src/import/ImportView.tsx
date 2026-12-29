@@ -6,18 +6,16 @@ import { InstanceAction } from '../instances/InstanceAction';
 import { instances } from '../instances/state';
 import { hasNativeDesktopRuntime } from '../platform/native';
 import { Art } from '../ui/Art';
-import { Button, Empty, Fact, IconButton, Meter, Notice, Ring } from '../ui/Atoms';
+import { Button, Empty, Fact, IconButton, Meter, Notice, Ring, Status, Tabs } from '../ui/Atoms';
 import { showChoice } from '../ui/Dialog';
-import { FloatingTray, FloatingTrayLabel } from '../ui/FloatingTray';
-import { Icon } from '../ui/Icons';
 import { openOnKey } from '../ui/InstanceCard';
 import { InstanceTile, type VisualInstance } from '../ui/InstanceVisual';
 import { Item } from '../ui/Item';
 import { Page, PageTop } from '../ui/Page';
 import { SelectionCheckbox } from '../ui/SelectionActionTray';
 import { selectionToggleLabel } from '../ui/selection';
+import { Tray } from '../ui/Tray';
 import { fmtRelative, formatBytes, plural } from '../ui/format';
-import { glideThumb } from '../ui/motion';
 import { importPictureUrl } from './api';
 import { LauncherMark } from './launchers';
 import {
@@ -131,7 +129,13 @@ function Choose({ state }: { state: ImportState }): JSX.Element {
     </Notice>
   ));
 
-  if (!state.instances.length && looking) return <Frame note="Looking for your other launchers" />;
+  if (!state.instances.length && looking) {
+    return (
+      <Frame>
+        <Status busy>Looking for your other launchers</Status>
+      </Frame>
+    );
+  }
   if (!state.instances.length) {
     return (
       <Frame>
@@ -141,7 +145,7 @@ function Choose({ state }: { state: ImportState }): JSX.Element {
           actions={
             <>
               {chooseFolder('primary')}
-              <Button variant="secondary" icon="refresh" onClick={() => void look()}>
+              <Button variant="secondary" onClick={() => void look()}>
                 Look again
               </Button>
             </>
@@ -160,34 +164,26 @@ function Choose({ state }: { state: ImportState }): JSX.Element {
       tools={
         <>
           {chooseFolder('secondary')}
-          <IconButton icon="refresh" tooltip="Look again" disabled={looking} onClick={() => void look()} />
+          <IconButton icon="refresh" tooltip="Refresh" disabled={looking} onClick={() => void look()} />
         </>
       }
     >
       {problems}
       {tabs.length > 1 && (
-        <div class="cp-tabs" role="tablist" aria-label="Launchers">
-          <span class="cp-thumb" aria-hidden="true" ref={(thumb) => glideThumb(thumb)} />
-          {[null, ...tabs].map((tab) => {
-            const id = tab?.launcher ?? null;
-            return (
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                aria-selected={launcher === id}
-                data-active={launcher === id}
-                onClick={() => setLauncher(id)}
-              >
-                <span class="cp-tab-icon">
-                  {id ? <LauncherMark launcher={id} /> : <Icon name="cube" size={15} stroke={1.8} />}
-                </span>
-                <span class="cp-tab-label">{tab?.name ?? 'All'}</span>
-                <span class="cp-tab-count">{from(id).length}</span>
-              </button>
-            );
-          })}
-        </div>
+        <Tabs
+          label="Launchers"
+          tabs={[
+            { id: '', label: 'All', icon: 'cube' as const, count: state.instances.length },
+            ...tabs.map((one) => ({
+              id: one.launcher,
+              label: one.name,
+              icon: <LauncherMark launcher={one.launcher} />,
+              count: from(one.launcher).length,
+            })),
+          ]}
+          active={launcher ?? ''}
+          onSelect={(id) => setLauncher(id || null)}
+        />
       )}
       <div class="cp-table cp-im-table">
         <div class="cp-tr cp-th">
@@ -216,19 +212,25 @@ function Choose({ state }: { state: ImportState }): JSX.Element {
         ))}
       </div>
       {picks.length > 0 && (
-        <FloatingTray reserveSpace>
-          <FloatingTrayLabel>{plural(picks.length, 'instance', 'instances')}</FloatingTrayLabel>
-          <span class="cp-facts">
-            <Fact>{formatBytes(picks.reduce((sum, one) => sum + (one.bytes ?? 0), 0))}</Fact>
-            {free !== null && <Fact>{formatBytes(free)} free</Fact>}
-          </span>
-          <Button variant="ghost" size="sm" icon="x" onClick={() => mark(picks, false)}>
-            Clear
-          </Button>
-          <Button size="sm" icon="copy" busy={looking} disabled={looking} onClick={() => void start()}>
+        <Tray
+          name="Bring over"
+          label={`${plural(picks.length, 'instance', 'instances')} selected`}
+          facts={
+            <span class="cp-facts">
+              <Fact>{formatBytes(picks.reduce((sum, one) => sum + (one.bytes ?? 0), 0))}</Fact>
+              {free !== null && <Fact>{formatBytes(free)} free</Fact>}
+            </span>
+          }
+          quiet={
+            <Button variant="ghost" onClick={() => mark(picks, false)}>
+              Clear
+            </Button>
+          }
+        >
+          <Button icon="copy" busy={looking} disabled={looking} onClick={() => void start()}>
             Bring over
           </Button>
-        </FloatingTray>
+        </Tray>
       )}
     </Frame>
   );
@@ -317,20 +319,22 @@ function Brought({ state }: { state: ImportState }): JSX.Element {
         ))}
       </div>
       {state.copying && (
-        <FloatingTray reserveSpace>
-          <FloatingTrayLabel>
-            Bringing over {current(all)} of {all.length}
-          </FloatingTrayLabel>
-          <span class="cp-im-run">
-            <Meter value={total ? (copied / total) * 100 : 0} height={6} ariaLabel="Copied" />
-          </span>
-          <Fact>
-            {formatBytes(copied)} of {formatBytes(total)}
-          </Fact>
-          <Button size="sm" variant="secondary" onClick={() => void stop()}>
+        <Tray
+          name="Bringing over"
+          label={`Bringing over ${current(all)} of ${all.length}`}
+          facts={
+            <>
+              <Meter value={total ? (copied / total) * 100 : 0} height={6} ariaLabel="Copied" />
+              <Fact>
+                {formatBytes(copied)} of {formatBytes(total)}
+              </Fact>
+            </>
+          }
+        >
+          <Button variant="secondary" onClick={() => void stop()}>
             Stop
           </Button>
-        </FloatingTray>
+        </Tray>
       )}
     </Frame>
   );
@@ -386,7 +390,7 @@ function BroughtRow({ one, copying }: { one: ImportInstance; copying: boolean })
       <span class="cp-acts">
         {instance && <InstanceAction inst={instance} />}
         {stayedBehind(one) && (
-          <Button size="sm" variant="ghost" icon="refresh" disabled={copying} onClick={() => void bringOver([one.id])}>
+          <Button variant="ghost" icon="refresh" disabled={copying} onClick={() => void bringOver([one.id])}>
             Try again
           </Button>
         )}

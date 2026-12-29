@@ -282,7 +282,7 @@ export function inferButtonSound(btn: HTMLElement): SoundKind | null {
   if (btn.classList.contains('cp-winctrl')) return 'soft';
   if (btn.classList.contains('cp-sidebar-item')) return 'soft';
   if (btn.classList.contains('cp-seg') || btn.closest('.cp-seg')) return 'soft';
-  if (btn.closest('.cp-pills')) return 'soft';
+  if (btn.closest('.cp-pill')) return 'soft';
 
   if (btn.classList.contains('cp-btn--primary')) {
     const label = btn.textContent?.toLowerCase() || '';
@@ -298,7 +298,6 @@ export function inferButtonSound(btn: HTMLElement): SoundKind | null {
     return 'bright';
   }
   if (btn.classList.contains('cp-btn--danger')) return 'soft';
-  if (btn.classList.contains('cp-btn--soft')) return 'soft';
   if (btn.classList.contains('cp-btn--ghost')) return 'soft';
   if (btn.classList.contains('cp-btn--secondary')) return 'click';
 

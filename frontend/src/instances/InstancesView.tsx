@@ -108,7 +108,7 @@ export function InstancesView(): JSX.Element {
                   { value: 'list', label: 'List' },
                 ]}
               />
-              <Button size="lg" icon="plus" onClick={openCreate}>
+              <Button icon="plus" onClick={openCreate}>
                 New instance
               </Button>
             </>

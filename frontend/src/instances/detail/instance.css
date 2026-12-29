@@ -42,14 +42,6 @@
   opacity: 1;
   cursor: progress;
 }
-.cp-instance .cp-hero-acts > .cp-ibtn {
-  background: var(--fill);
-  color: var(--text);
-}
-.cp-instance .cp-hero-acts > .cp-ibtn:hover:not([disabled]) {
-  background: var(--fill-2);
-}
-
 .cp-instance > :is(.cp-tabs, .cp-install) {
   margin-top: var(--s4);
 }
@@ -67,41 +59,14 @@
 .cp-pane[data-drop-state='active'] {
   background: var(--accent-soft);
 }
-.cp-update-all.cp-btn {
-  padding: 0 var(--s2) 0 var(--s3);
-}
-.cp-update-all.cp-btn svg {
-  width: 13px;
-  height: 13px;
-  stroke-width: 2.4;
-}
 /* The toolbar's free space says what is being done to the files. */
 .cp-pane-doing {
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  padding: 0 var(--s2);
-  color: var(--text-dim);
-  font: var(--type-body);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
-/* A line about the pane's state: loading, a refusal, a cut. */
-.cp-resource-note:not(.cp-notice) {
-  display: flex;
-}
-.cp-resource-note {
-  align-items: center;
-  gap: var(--s3);
-  color: var(--text-dim);
-  font: var(--type-body);
-}
-.cp-resource-note--error {
-  color: var(--err-text);
-}
-/* A wait is said only once it has lasted, so a quick read never flashes a line. */
-.cp-resource-note--wait {
-  animation: cp-fade-in var(--t-pop) var(--ease-out) 400ms backwards;
+.cp-pane-doing > .cp-status {
+  vertical-align: top;
 }
 
 /* Entries (mods, packs, worlds): rows with no header. The figure's column has one width and the update stands before
@@ -121,19 +86,6 @@
   margin-left: 0.6ch;
   color: var(--warn-text);
 }
-/* The update carries the version it leads to. */
-.cp-entry-update.cp-btn {
-  gap: var(--s1);
-  padding: 0 var(--s3) 0 var(--s2);
-  font-variant-numeric: tabular-nums;
-  font: var(--type-small);
-}
-.cp-entry-update.cp-btn svg {
-  width: 12px;
-  height: 12px;
-  stroke-width: 2.4;
-}
-
 /* Screenshots: groups by day, each a grid of shots with a caption under the picture. */
 .cp-shots {
   display: grid;
@@ -183,7 +135,7 @@
   align-items: center;
   gap: 2px;
 }
-.cp-shot-lightbox > .cp-resource-note {
+.cp-shot-lightbox > .cp-notice {
   margin: 0 var(--s4) var(--s3);
 }
 .cp-shot-lightbox-stage {

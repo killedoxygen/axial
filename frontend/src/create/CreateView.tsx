@@ -1,7 +1,8 @@
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { Button, IconButton, Input, Notice, Ring } from '../ui/Atoms';
+import { Button, Fact, IconButton, Input, Notice } from '../ui/Atoms';
 import { Face } from '../ui/Face';
+import { Field } from '../ui/Field';
 import { InstanceTile } from '../ui/InstanceVisual';
 import { Icon } from '../ui/Icons';
 import { Modal, ModalContent } from '../ui/Modal';
@@ -41,28 +42,18 @@ export function CreateView(): JSX.Element {
   );
 }
 
+/** Its versions of the loader: the newest that fits, until another is chosen. */
 function LoaderBuild({ build }: { build: CreateForm['loaderBuild'] }): JSX.Element {
-  if (build.loaded) {
-    return (
-      <div title={build.title}>
-        <SelectField value={build.value} onChange={build.choose} options={build.options} ariaLabel="Loader version" />
-      </div>
-    );
-  }
-  if (build.error)
-    return (
-      <span class="cp-cr-hint cp-cr-hint--err">
-        {build.error}{' '}
-        <Button size="sm" variant="secondary" onClick={build.retry}>
-          Retry
-        </Button>
-      </span>
-    );
+  const { loaded, error } = build;
   return (
-    <span class="cp-cr-hint cp-cr-pending">
-      <Ring size={14} />
-      Loading…
-    </span>
+    <SelectField
+      value={build.value}
+      onChange={build.choose}
+      options={loaded ? build.options : []}
+      placeholder={error ? 'Not available' : 'Loading versions'}
+      disabled={!loaded}
+      ariaLabel="Loader version"
+    />
   );
 }
 
@@ -76,8 +67,21 @@ function Notices({ form, packError }: { form: CreateForm; packError: string | nu
         role="alert"
         title="Free up disk space before installing Minecraft."
         actions={
-          <Button variant="secondary" size="sm" onClick={form.recheckSpace}>
-            Check again
+          <Button variant="secondary" onClick={form.recheckSpace}>
+            Try again
+          </Button>
+        }
+      />
+    ),
+    form.loaderBuild.error && (
+      <Notice
+        key="build"
+        tone="err"
+        role="alert"
+        title={form.loaderBuild.error}
+        actions={
+          <Button variant="secondary" onClick={form.loaderBuild.retry}>
+            Try again
           </Button>
         }
       />
@@ -91,8 +95,8 @@ function Notices({ form, packError }: { form: CreateForm; packError: string | nu
         title="Could not check what your picks support"
         actions={
           staged.retry && (
-            <Button variant="secondary" size="sm" onClick={staged.retry}>
-              Retry
+            <Button variant="secondary" onClick={staged.retry}>
+              Try again
             </Button>
           )
         }
@@ -102,7 +106,7 @@ function Notices({ form, packError }: { form: CreateForm; packError: string | nu
     ),
     !pack && draft && staged.candidates?.length === 0 && (
       <Notice key="common" tone="warn" role="alert" title="These picks share no common version">
-        <p>Remove one of them and try again.</p>
+        <p>Remove one of them in Discover.</p>
       </Notice>
     ),
     !versions.loading && versions.error && (
@@ -110,10 +114,10 @@ function Notices({ form, packError }: { form: CreateForm; packError: string | nu
         key="view"
         tone="err"
         role="alert"
-        title="Couldn't load create options"
+        title="Minecraft versions did not load"
         actions={
-          <Button variant="secondary" size="sm" onClick={versions.reload}>
-            Retry
+          <Button variant="secondary" onClick={versions.reload}>
+            Try again
           </Button>
         }
       >
@@ -129,8 +133,8 @@ function Notices({ form, packError }: { form: CreateForm; packError: string | nu
           role={tone === 'warn' || tone === 'err' ? 'alert' : 'status'}
           title={notice.message}
           actions={
-            <Button variant="secondary" size="sm" onClick={versions.reload} disabled={versions.loading}>
-              Retry
+            <Button variant="secondary" onClick={versions.reload} disabled={versions.loading}>
+              Try again
             </Button>
           }
         >
@@ -146,7 +150,6 @@ function CreateCard(): JSX.Element {
   const form = useCreateForm();
   const { pack, draft, identity, versions } = form;
   const [versionsOpen, setVersionsOpen] = useState(false);
-  const [optionsOpen, setOptionsOpen] = useState(false);
   const versionRef = useRef<HTMLInputElement | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const packFile = useModpackFileImport(rootRef, !pack);
@@ -178,10 +181,10 @@ function CreateCard(): JSX.Element {
       {packFile.input}
       <header class="cp-cr-head">
         <h1>{pack ? 'Set up modpack' : 'New instance'}</h1>
-        <IconButton icon="x" size={28} tooltip="Close (Esc)" onClick={closeCreate} />
+        <IconButton icon="x" tooltip="Close (Esc)" onClick={closeCreate} />
       </header>
 
-      <div class="cp-cr-form">
+      <div class="cp-cr-who">
         <div class="cp-cr-art">
           <InstanceTile inst={identity.preview} />
           <button
@@ -194,45 +197,46 @@ function CreateCard(): JSX.Element {
             <Icon name="refresh" size={11} stroke={2.4} />
           </button>
         </div>
-        <div class="cp-cr-name">
-          <Input value={identity.name} onChange={identity.rename} placeholder={identity.placeholder} />
-        </div>
-
-        <span class="cp-cr-key">Loader</span>
-        <LoaderTiles form={form} />
-
-        <span class="cp-cr-key cp-cr-key--top">Minecraft</span>
-        {pack ? (
-          <div class="cp-select-trigger cp-cr-locked">
-            <span class="cp-cr-version">{pack.minecraft}</span>
-          </div>
-        ) : (
-          <VersionPicker
-            versions={versions}
-            draft={draft}
-            open={versionsOpen}
-            onOpenChange={setVersionsOpen}
-            inputRef={versionRef}
-            onCreate={() => void form.submit()}
-          />
-        )}
-
-        {form.loaderBuild.shown && (
-          <>
-            <span class="cp-cr-key">{form.source.label}</span>
-            <LoaderBuild build={form.loaderBuild} />
-          </>
-        )}
-
-        {draft && (
-          <>
-            <span class="cp-cr-key cp-cr-key--top">Installs after create</span>
-            <StagedPicks draft={draft} staged={form.staged} />
-          </>
-        )}
-
-        <Options options={form.options} open={optionsOpen} onOpenChange={setOptionsOpen} />
+        <Input value={identity.name} onChange={identity.rename} placeholder={identity.placeholder} ariaLabel="Name" />
       </div>
+
+      {pack ? (
+        <Field name="Runs on">
+          <Fact>
+            {form.source.label} {pack.minecraft}
+          </Fact>
+        </Field>
+      ) : (
+        <>
+          <Field name="Loader">
+            <LoaderTiles source={form.source} />
+          </Field>
+          <div class="cp-cr-pair">
+            <Field name="Minecraft">
+              <VersionPicker
+                versions={versions}
+                open={versionsOpen}
+                onOpenChange={setVersionsOpen}
+                inputRef={versionRef}
+                onCreate={() => void form.submit()}
+              />
+            </Field>
+            {form.loaderBuild.shown && (
+              <Field name={form.source.label}>
+                <LoaderBuild build={form.loaderBuild} />
+              </Field>
+            )}
+          </div>
+        </>
+      )}
+
+      {draft && (
+        <Field name="Your picks">
+          <StagedPicks draft={draft} dropped={form.staged.dropped} />
+        </Field>
+      )}
+
+      <Options options={form.options} />
 
       <Notices form={form} packError={packFile.error} />
 
@@ -257,18 +261,12 @@ function CreateCard(): JSX.Element {
                 navigate({ name: 'import' });
               }}
             >
-              Bring in from another launcher
+              From another launcher
             </Button>
           </>
         )}
         <span class="cp-head-fill" />
-        <Button
-          size="lg"
-          busy={form.submitting}
-          disabled={!form.canCreate}
-          sound="affirm"
-          onClick={() => void form.submit()}
-        >
+        <Button busy={form.submitting} disabled={!form.canCreate} sound="affirm" onClick={() => void form.submit()}>
           {pack ? 'Create and install' : 'Create'}
         </Button>
       </footer>

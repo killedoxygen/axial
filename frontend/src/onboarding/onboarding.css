@@ -185,7 +185,7 @@
   display: flex;
   align-items: center;
   gap: var(--s3);
-  height: var(--h);
+  height: var(--h-lg);
   color: var(--text-dim);
   font: var(--type-control);
   cursor: pointer;
@@ -321,10 +321,6 @@
   width: min(100%, 320px);
   margin-top: var(--s6);
   gap: var(--s3);
-}
-.cp-ob-msa {
-  width: 100%;
-  gap: var(--s2);
 }
 .cp-ob-msa-mark {
   display: grid;

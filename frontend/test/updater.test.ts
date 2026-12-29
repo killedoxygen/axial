@@ -220,7 +220,7 @@ test('a check says what it found, and a background check stays quiet', async () 
   assert.equal(h.updater.updateCheckState.value, 'error');
   assert.equal(h.notices.length, 1);
   await h.updater.checkForUpdates();
-  assert.equal(h.notices[1], 'Failed to check updates: Offline');
+  assert.equal(h.notices[1], 'Could not check for updates: Offline');
 });
 
 test('the update dock owns a visible failure and the toast covers a collapsed dock', () => {

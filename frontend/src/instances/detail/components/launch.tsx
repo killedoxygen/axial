@@ -49,7 +49,6 @@ export function LaunchButton({
   });
   return (
     <Button
-      size="lg"
       variant={quiet ? 'secondary' : 'primary'}
       icon={icon}
       busy={Boolean(preparing)}

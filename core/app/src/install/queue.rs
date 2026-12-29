@@ -2375,7 +2375,7 @@ fn failure_view(error: InstallError, detail: Option<String>) -> InstallFailureVi
         retry_action: InstallActionViewModel {
             enabled: disabled_reason.is_none(),
             disabled_reason,
-            ..InstallActionViewModel::enabled("retry", "Retry")
+            ..InstallActionViewModel::enabled("retry", "Try again")
         },
         dismiss_action: InstallActionViewModel::enabled("dismiss", "Dismiss"),
     }

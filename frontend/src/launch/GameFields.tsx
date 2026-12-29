@@ -11,7 +11,7 @@ import { WindowField } from '../ui/WindowField';
 import { useJvmPresets } from './jvm-presets';
 
 /** What Settings and an instance have in common. In an instance, 0 and '' mean: as in Settings. */
-type Game = {
+export type Game = {
   max_memory_mb: number;
   min_memory_mb: number;
   window_width: number;
@@ -19,7 +19,7 @@ type Game = {
   jvm_preset: string;
   performance_mode: string;
 };
-type Commit = (patch: Pick<InstancePatch, keyof Game>, opts: { label: string; revert?: () => void }) => void;
+export type Commit = (patch: Pick<InstancePatch, keyof Game>, opts: { label: string; revert?: () => void }) => void;
 
 const TUNED = 'managed';
 const PLAIN = 'vanilla';
@@ -88,7 +88,7 @@ function JavaArguments({
   const preset = game.jvm_preset || base?.jvm_preset || '';
   const value = argumentsOf(mode, preset);
   const inherited = argumentsOf(base?.performance_mode ?? TUNED, base?.jvm_preset ?? '');
-  const presets = useJvmPresets({ version, saved: preset }).filter((option) => option.id);
+  const presets = useJvmPresets({ version, saved: preset });
   return (
     <Field
       name="Java arguments"
@@ -117,6 +117,18 @@ function JavaArguments({
   );
 }
 
+/** Only vanilla instances are offered it. */
+export function FastStart({ on, onChange }: { on: boolean; onChange: () => void }): JSX.Element {
+  return (
+    <Switch
+      name="Fast start"
+      note="Prepares the game ahead. Needs automatic Java and no arguments of your own."
+      on={on}
+      onChange={onChange}
+    />
+  );
+}
+
 /** What a game starts with: for every game in Settings, or for one instance. */
 export function GameFields({
   game,
@@ -131,8 +143,8 @@ export function GameFields({
   own?: boolean;
   version?: string;
   commit: Commit;
-  /** Which Java, which Settings and an instance keep in different ways. */
-  java: ComponentChildren;
+  /** Which Java, which Settings and an instance keep in different ways. One that is not made yet has none. */
+  java?: ComponentChildren;
   children?: ComponentChildren;
 }): JSX.Element {
   const base: Partial<ConfigView> = config.value ?? {};

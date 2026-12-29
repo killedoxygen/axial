@@ -2,16 +2,15 @@ import type { JSX } from 'preact';
 import { computed, signal } from '@preact/signals';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { useLeave } from './use-leave';
-import { Button, Input } from './Atoms';
+import { Button, Input, type BtnVariant } from './Atoms';
 import { Face } from './Face';
 
 type DialogResult = boolean | string | null;
-type DialogButtonVariant = 'primary' | 'secondary' | 'soft' | 'ghost' | 'danger';
 
 interface DialogChoice<T extends string = string> {
   value: T;
   label: string;
-  variant?: DialogButtonVariant;
+  variant?: BtnVariant;
 }
 
 interface PromptOptions {
@@ -283,7 +282,7 @@ export function DialogHost(): JSX.Element | null {
         )}
         <div class={`cp-dialog-actions${spec.kind === 'choice' ? ' cp-dialog-actions--choice' : ''}`}>
           {spec.cancelText && (
-            <Button buttonRef={cancelRef} variant="ghost" onClick={() => resolveAs(false)}>
+            <Button buttonRef={cancelRef} variant="secondary" onClick={() => resolveAs(false)}>
               {spec.cancelText}
             </Button>
           )}
@@ -292,7 +291,7 @@ export function DialogHost(): JSX.Element | null {
               <Button
                 key={choice.value}
                 buttonRef={choice.variant === 'primary' ? choicePrimaryRef : undefined}
-                variant={choice.variant || 'ghost'}
+                variant={choice.variant || 'secondary'}
                 onClick={() => resolveChoice(choice.value)}
               >
                 {choice.label}

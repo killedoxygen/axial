@@ -102,7 +102,7 @@ export function PacksPane({
         },
       }}
       tools={
-        <Button variant="soft" icon="plus" onClick={browse}>
+        <Button icon="plus" onClick={browse}>
           Add {noun}s
         </Button>
       }

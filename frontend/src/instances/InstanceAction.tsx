@@ -10,7 +10,6 @@ export function InstanceAction({ inst }: { inst: EnrichedInstance }): JSX.Elemen
   const running = kind === 'stop';
   return (
     <Button
-      size="sm"
       variant="ghost"
       icon={running ? undefined : icon}
       title={title}

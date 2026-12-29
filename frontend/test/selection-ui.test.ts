@@ -8,7 +8,7 @@ import { SelectionActionTray } from '../src/ui/SelectionActionTray';
 type LooseVNode = VNode<Record<string, any>>;
 
 function trayButtons(tray: VNode): LooseVNode[] {
-  return toChildArray(tray.props.children).filter(
+  return toChildArray([(tray as LooseVNode).props.quiet?.props.children, tray.props.children]).filter(
     (child): child is LooseVNode => typeof child === 'object' && child !== null && child.type === Button,
   );
 }
@@ -37,7 +37,7 @@ test('selection tray derives zero, one, many, select-all, clear, and actions fro
     actions: [{ label: 'Delete', onClick: () => (actions += 1) }],
   });
   assert.ok(one);
-  assert.equal(one.props.ariaLabel, '1 selected world');
+  assert.equal(one.props.name, '1 selected world');
   const oneButtons = trayButtons(one);
   assert.deepEqual(
     oneButtons.map((button) => button.props.children),
@@ -53,7 +53,7 @@ test('selection tray derives zero, one, many, select-all, clear, and actions fro
     actions: [],
   });
   assert.ok(many);
-  assert.equal(many.props.ariaLabel, '3 selected worlds');
+  assert.equal(many.props.name, '3 selected worlds');
   const manyButtons = trayButtons(many);
   assert.deepEqual(
     manyButtons.map((button) => button.props.children),

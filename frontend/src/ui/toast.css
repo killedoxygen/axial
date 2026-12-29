@@ -20,7 +20,7 @@
 /* They stand on the bar at the bottom, unless the window is wide enough for both side by side. Bars and dialogs are
    looked for beside the app: a rule about the body's content is checked again with every element that comes or goes. */
 @media (max-width: 1520px) {
-  #app:has(~ .cp-floating-tray-position) .cp-toasts {
+  #app:has(~ .cp-tray-place) .cp-toasts {
     translate: 0 -56px;
   }
 }

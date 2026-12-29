@@ -48,14 +48,6 @@
 .cp-dialog-actions--choice {
   flex-wrap: wrap;
 }
-/* On the overlay surface a quiet button needs a fill of its own to read as one. */
-.cp-dialog-actions .cp-btn--ghost {
-  background: var(--fill-3);
-  color: var(--text);
-}
-.cp-dialog-actions .cp-btn--ghost:hover:not([disabled]) {
-  background: oklch(from var(--fill-3) calc(l + 0.04) c h);
-}
 .cp-dialog-error {
   margin-top: calc(-1 * var(--s2));
   color: var(--err-text);

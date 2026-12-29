@@ -163,7 +163,6 @@ export function StatusIndicator(): JSX.Element {
           {route.value.name !== 'downloads' && (
             <Button
               variant="secondary"
-              size="sm"
               icon="download"
               full
               onClick={() => {

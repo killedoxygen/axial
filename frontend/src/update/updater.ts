@@ -73,7 +73,7 @@ export async function openUpdateAction(): Promise<void> {
   try {
     await openExternalURL(url);
   } catch (err: unknown) {
-    toast(`Failed to open release: ${errMessage(err)}`, 'err');
+    toast(`Could not open the release: ${errMessage(err)}`, 'err');
   }
 }
 
@@ -83,7 +83,7 @@ export async function openUpdateNotes(): Promise<void> {
   try {
     await openExternalURL(url);
   } catch (err: unknown) {
-    toast(`Failed to open release notes: ${errMessage(err)}`, 'err');
+    toast(`Could not open the release notes: ${errMessage(err)}`, 'err');
   }
 }
 
@@ -93,7 +93,7 @@ export async function openUpdateChecksum(): Promise<void> {
   try {
     await openExternalURL(url);
   } catch (err: unknown) {
-    toast(`Failed to open checksum: ${errMessage(err)}`, 'err');
+    toast(`Could not open the checksum: ${errMessage(err)}`, 'err');
   }
 }
 
@@ -122,7 +122,7 @@ export async function restartDesktopApp(): Promise<void> {
     if (!requested) throw new Error('desktop runtime unavailable');
   } catch (err: unknown) {
     updateRestartRequested.value = false;
-    toast(`Failed to restart: ${errMessage(err)}`, 'err');
+    toast(`Could not restart: ${errMessage(err)}`, 'err');
   }
 }
 
@@ -206,7 +206,7 @@ async function check(silent: boolean): Promise<UpdateInfo | null> {
     return info;
   } catch (err: unknown) {
     updateCheckState.value = 'error';
-    if (!silent) toast(`Failed to check updates: ${errMessage(err)}`, 'err');
+    if (!silent) toast(`Could not check for updates: ${errMessage(err)}`, 'err');
     return null;
   }
 }

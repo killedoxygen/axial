@@ -147,7 +147,7 @@ export function SkinRoom({
 
   const wear = (run: () => void, working: boolean): JSX.Element | false =>
     canWear && (
-      <Button size="lg" icon="shirt" busy={working} disabled={busy} sound="affirm" onClick={run}>
+      <Button icon="shirt" busy={working} disabled={busy} sound="affirm" onClick={run}>
         Wear this skin
       </Button>
     );
@@ -164,19 +164,11 @@ export function SkinRoom({
         return (
           <>
             {canWear && (
-              <Button
-                size="lg"
-                icon="shirt"
-                busy={saving}
-                disabled={busy}
-                sound="affirm"
-                onClick={() => onSaveLookup(true)}
-              >
+              <Button icon="shirt" busy={saving} disabled={busy} sound="affirm" onClick={() => onSaveLookup(true)}>
                 Save and wear
               </Button>
             )}
             <Button
-              size="lg"
               variant={canWear ? 'secondary' : 'primary'}
               icon={canWear ? undefined : 'download'}
               busy={!canWear && saving}
@@ -208,7 +200,6 @@ export function SkinRoom({
             <Status tone="ok">Wearing</Status>
             {canWear && (
               <Button
-                size="lg"
                 variant="secondary"
                 icon="download"
                 busy={op?.kind === 'save-profile'}
@@ -230,7 +221,6 @@ export function SkinRoom({
           <>
             {model.queued ? (
               <Button
-                size="lg"
                 icon="check"
                 busy={op?.kind === 'flush'}
                 disabled={!canWear || busy}

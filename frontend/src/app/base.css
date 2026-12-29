@@ -192,6 +192,8 @@ input::placeholder {
   --rad-pop: 16px; /* what floats: a row and the space around it */
   --rad-card: 24px; /* a cover, a dialog */
 
+  --cp-rail-w: 72px;
+
   /* A row in hand, and what rests on it. The row sticks out of its page by the bleed, so its content does not.
      On an overlay all of it is one fill higher, and there is no room to stick out. */
   --lit: var(--fill);

@@ -1,5 +1,4 @@
 .cp-frame {
-  --cp-rail-w: 72px;
   width: 100%;
   height: 100%;
   background: var(--bg-deep);

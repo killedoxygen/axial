@@ -154,7 +154,7 @@ function ToastPlayground(): JSX.Element {
       </div>
       <div class="cp-dev-play-actions">
         {TOASTS.map(([tone, label, message]) => (
-          <Button key={tone} variant="secondary" size="sm" onClick={() => toast(message, tone)}>
+          <Button key={tone} variant="secondary" onClick={() => toast(message, tone)}>
             {label}
           </Button>
         ))}
@@ -172,7 +172,7 @@ function SoundPlayground(): JSX.Element {
       </div>
       <div class="cp-dev-play-actions">
         {SOUND_KINDS.map(({ kind, label, value }) => (
-          <Button key={kind} variant="secondary" size="sm" sound={false} onClick={() => Sound.ui(kind, value)}>
+          <Button key={kind} variant="secondary" sound={false} onClick={() => Sound.ui(kind, value)}>
             {label}
           </Button>
         ))}
@@ -190,14 +190,14 @@ function ThemePlayground(): JSX.Element {
       </div>
       <div class="cp-dev-play-actions">
         {Object.entries(PRESET_HUES).map(([theme, hue]) => (
-          <Button key={theme} variant="secondary" size="sm" onClick={() => applyTheme(theme, hue)}>
+          <Button key={theme} variant="secondary" onClick={() => applyTheme(theme, hue)}>
             <span class="cp-dev-theme-button">
               <span class="cp-dev-theme-swatch" style={{ ['--hue' as string]: hue }} />
               {titleCase(theme)}
             </span>
           </Button>
         ))}
-        <Button variant="ghost" size="sm" onClick={() => resetThemeToDefault()}>
+        <Button variant="ghost" onClick={() => resetThemeToDefault()}>
           Reset
         </Button>
       </div>

@@ -64,18 +64,12 @@
 :is(.cp-top, .cp-toolbar) > .cp-field {
   flex: 0 1 240px;
 }
-.cp-toolbar > :is(.cp-seg, .cp-select-trigger, .cp-btn) {
+.cp-toolbar > :is(.cp-seg, .cp-select-trigger) {
   flex: none;
 }
-.cp-toolbar > .cp-select-trigger:not(.cp-select-trigger--quiet) {
+.cp-toolbar > .cp-select-trigger {
   min-width: 118px;
 }
-/* A quiet menu at the end: its caret sits on the page's right edge. */
-.cp-tools > .cp-select-trigger--ghost:last-child {
-  max-width: none;
-  margin-right: calc(-1 * var(--s2));
-}
-
 /* ── A section: its heading and what is under it. ── */
 .cp-section {
   display: flex;

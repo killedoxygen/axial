@@ -155,7 +155,6 @@ function Toast({ item, edge }: { item: ToastItem; edge: (typeof edges)[number] }
             <Button
               key={action.label}
               variant={action.primary ? 'primary' : 'ghost'}
-              size="sm"
               title={action.title}
               onClick={(e) => {
                 close(e.currentTarget);
@@ -167,7 +166,7 @@ function Toast({ item, edge }: { item: ToastItem; edge: (typeof edges)[number] }
           ))}
         </div>
       )}
-      <IconButton icon="x" size={28} tooltip="Dismiss" onClick={(e) => close(e.currentTarget)} />
+      <IconButton icon="x" tooltip="Dismiss" onClick={(e) => close(e.currentTarget)} />
     </div>
   );
 }

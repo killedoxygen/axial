@@ -1,6 +1,6 @@
 import type { JSX } from 'preact';
 import { useRef } from 'preact/hooks';
-import { Button, Input, Ring } from '../ui/Atoms';
+import { Button, Input, Notice, Ring } from '../ui/Atoms';
 import { Popover } from '../ui/Popover';
 
 /** Try on any player's skin by username. */
@@ -40,7 +40,7 @@ export function SkinFinder({
           ) : (
             username.trim() !== '' &&
             !found && (
-              <Button size="sm" variant="secondary" onClick={onLookup}>
+              <Button variant="secondary" onClick={onLookup}>
                 Find
               </Button>
             )
@@ -48,8 +48,10 @@ export function SkinFinder({
         }
       />
       {problem && (
-        <Popover anchor={field} passive onDismiss={() => {}} fit="anchor" class="cp-pop cp-skin-problem" role="alert">
-          {problem}
+        <Popover anchor={field} passive onDismiss={() => {}} fit="anchor" class="cp-pop cp-skin-problem">
+          <Notice tone="err" role="alert">
+            <p>{problem}</p>
+          </Notice>
         </Popover>
       )}
     </div>
