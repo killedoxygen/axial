@@ -34,7 +34,7 @@ public final class Trial implements ClassFileTransformer {
         watch.start();
     }
 
-    /** A game that loads uses the processor or reads files. One that waits for an answer or for itself does neither. */
+    /** A game that loads uses the processor, reads files or opens its window. One that waits for an answer or for itself does nothing of that. */
     private static void watch() {
         try {
             OperatingSystemMXBean system = (OperatingSystemMXBean) ManagementFactory.getOperatingSystemMXBean();
@@ -42,7 +42,7 @@ public final class Trial implements ClassFileTransformer {
             for (int idle = 0, i = 1;; i++) {
                 Thread.sleep(PAUSE);
                 long now = system.getProcessCpuTime();
-                idle = now - before < PAUSE * 50_000L && !reads() ? idle + 1 : 0;
+                idle = now - before < PAUSE * 50_000L && !loads() ? idle + 1 : 0;
                 before = now;
                 if (idle == IDLE) tell("waits", Thread.getAllStackTraces());
                 else if (i % SAMPLE == 0) {
@@ -54,10 +54,15 @@ public final class Trial implements ClassFileTransformer {
         } catch (InterruptedException | RuntimeException | LinkageError over) { /* The game goes on without this. */ }
     }
 
-    /** Starts from a slow disk read mods for up to 18 s and hardly computed anything meanwhile. */
-    private static boolean reads() {
-        for (StackTraceElement[] calls : Thread.getAllStackTraces().values())
+    /**
+     * On a slow disk, reading mods took up to 18 s and opening the window up to 8 s with hardly any computing. The window needs the driver of the
+     * graphics card, and the system reads that itself.
+     */
+    private static boolean loads() {
+        for (StackTraceElement[] calls : Thread.getAllStackTraces().values()) {
             if (calls.length > 0 && calls[0].isNativeMethod() && calls[0].getClassName().contains("File") && calls[0].getMethodName().contains("read")) return true;
+            for (StackTraceElement call : calls) if (call.getMethodName().endsWith("CreateWindow")) return true;
+        }
         return false;
     }
 
