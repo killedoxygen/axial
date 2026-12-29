@@ -1,6 +1,6 @@
 {
  "from": "52504963960",
- "busy": 1,
+ "busy": 0,
  "rounds": 3,
  "seed": 22,
  "wait": 20,
@@ -18,16 +18,16 @@
  "budget": 19000,
  "jobs": [
   {
-   "game": "fabric-1.21.1",
-   "tag": "trial-see",
-   "without": "pack=look-fabric",
-   "rounds": "",
-   "order": "off main fewer off:mix off:mix2 main:mix",
+   "game": "neoforge-1.21.1",
+   "tag": "trial-land-a",
+   "without": "pack=core-neo",
+   "rounds": "4",
+   "order": "main:half fewer:half off:half",
    "kinds": "main fewer off",
    "memory": "",
-   "heap": "6144",
+   "heap": "4096",
    "os": "windows-2025",
-   "mode": "scene"
+   "mode": "speed"
   }
  ],
  "notbefore": 0
