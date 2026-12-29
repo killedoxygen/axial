@@ -29,9 +29,18 @@ pub(crate) fn automatic_args(major: u32, is_small: bool) -> Vec<String> {
     args.extend(patience(major));
     if is_small && major >= 17 {
         args.extend(THRIFT.map(String::from));
+    } else if matches!(major, 21 | 25) {
+        args.push(CODE_CLEANUP.to_string());
     }
     args
 }
+
+/// Since 21, Java goes through the whole heap each time compiled code has taken another 15 % of
+/// its space, however much is still free (JDK-8340434). With many mods that happens several
+/// times during the start and on the way into the world, and occupies one of two processors for
+/// seconds. This waits until the space is needed. A computer with 4 GB keeps the usual rule,
+/// because its heap only shrinks at the end of such a pass.
+const CODE_CLEANUP: &str = "-XX:SweeperThreshold=70";
 
 /// For a computer with 4 GB. A game takes more memory than it uses there: its heap grows long
 /// before it is full, and the C library keeps what Java's own threads gave back. After a fast
@@ -92,7 +101,8 @@ pub(crate) async fn proven_launcher_args(
         return Err(LaunchPlanError::IncompatiblePreset);
     }
     // The first builds of Java 17 and 21 do not start with an option for little memory.
-    let others = automatic_args(probe.info().major, false);
+    let mut others = args.clone();
+    others.retain(|arg| !THRIFT.contains(&arg.as_str()));
     if others != args && !others.is_empty() && applies(&others).await? {
         return Ok(others);
     }
@@ -253,8 +263,12 @@ mod tests {
             assert!(automatic_args(major, false).is_empty());
         }
         for (major, threshold, others) in [
-            (21, "-XX:MetaspaceSize=64M", &patient[..]),
-            (25, "-XX:MetaspaceSize=128M", &[]),
+            (
+                21,
+                "-XX:MetaspaceSize=64M",
+                &[patient[0], patient[1], CODE_CLEANUP][..],
+            ),
+            (25, "-XX:MetaspaceSize=128M", &[CODE_CLEANUP]),
         ] {
             let mut options = LaunchOptions {
                 launcher_args: automatic_args(major, false),
@@ -288,6 +302,7 @@ mod tests {
         }
         for major in [17, 21, 25] {
             let mut args = automatic_args(major, false);
+            args.retain(|arg| arg != CODE_CLEANUP);
             args.extend(THRIFT.map(String::from));
             assert_eq!(automatic_args(major, true), args);
         }
@@ -302,11 +317,11 @@ mod tests {
         };
         let mut args = vec!["-XX:MaxMetaspaceSize=64M".into()];
         append_launcher_args(&mut args, &options);
-        assert_eq!(args, ["-XX:MaxMetaspaceSize=64M"]);
+        assert_eq!(args, ["-XX:MaxMetaspaceSize=64M", CODE_CLEANUP]);
         options.extra_jvm_args.push("-XX:MetaspaceSize=32M".into());
         let mut args = Vec::new();
         append_launcher_args(&mut args, &options);
-        assert!(args.is_empty());
+        assert_eq!(args, [CODE_CLEANUP]);
     }
 
     fn info(major: u32) -> JavaRuntimeInfo {
@@ -378,7 +393,7 @@ mod tests {
         // It does not know the ones for little memory and keeps the others.
         assert_eq!(
             proven_launcher_args(Managed, "", true, &automatic, std::future::pending()).await,
-            Ok(automatic_args(25, false))
+            Ok(vec!["-XX:MetaspaceSize=128M".to_string()])
         );
         assert_eq!(proven(Managed, "", &modern).await, Ok(Vec::new()));
         assert_eq!(

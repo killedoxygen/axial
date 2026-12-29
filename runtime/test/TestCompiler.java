@@ -4,7 +4,7 @@ import axial.runtime.Packing;
 import java.io.*;
 import java.nio.file.*;
 import java.util.*;
-import java.util.function.Consumer;
+import java.util.function.*;
 import java.util.stream.Stream;
 import java.util.zip.*;
 
@@ -144,6 +144,7 @@ public final class TestCompiler {
 
         foreign();
         shaped();
+        versions();
 
         var competing = family("second", "a/Owner", List.of(), e -> {});
         check(Compiler.resolve(inputs, List.of(ROOT, competing)).plans().get("second").refusalReason().code()
@@ -248,6 +249,55 @@ public final class TestCompiler {
             added.visitFieldInsn(GETSTATIC, "a/Owner", "value", "I");
             added.visitInsn(IRETURN);
         });
+    }
+
+    interface Model { Collection<Object> names(Function<Object, Model> find); }
+
+    /** Versions of a mod for what a model answers. An edit asks once and leaves out the rest, which only the first ones can't tell. */
+    abstract static class Versions implements Model {
+        private static final Map<Object, Object> KNOWN = new HashMap<>();
+        private static int total;
+        private List<Model> parts;
+        private Object[] row;
+        private Collection<Object> kept;
+        private int count;
+
+        Collection<Object> steadyWalk(Function<Object, Model> find) {
+            var names = new HashSet<Object>();
+            for (Model part : parts) if (part != null && !names.contains(part)) names.addAll(part.names(find));
+            for (int i = 0; i < parts.size(); i++) names.add(row[i]);
+            return names;
+        }
+        Collection<Object> steadyFound(Function<Object, Model> find) { return find.apply(first()).names(find); }
+        private Object first() { return parts.isEmpty() ? null : parts.get(0); }
+
+        Collection<Object> keepsCounter(Function<Object, Model> find) { count++; return Set.of(); }
+        Collection<Object> keepsTotal(Function<Object, Model> find) { total++; return Set.of(); }
+        Collection<Object> keepsAnswer(Function<Object, Model> find) { return kept != null ? kept : (kept = new HashSet<>()); }
+        Collection<Object> keepsTable(Function<Object, Model> find) { KNOWN.put(this, find); return Set.of(); }
+        Collection<Object> keepsList(Function<Object, Model> find) { kept.add(this); return Set.of(); }
+        Collection<Object> keepsCast(Function<Object, Model> find) { ((ArrayList<Object>) kept).add(this); return Set.of(); }
+        Collection<Object> keepsEither(Function<Object, Model> find) { var names = find == null ? kept : new HashSet<>(); names.add(this); return names; }
+        Collection<Object> keepsRow(Function<Object, Model> find) { row[0] = find; return Set.of(); }
+        Collection<Object> keepsRest(Function<Object, Model> find) { var parts = this.parts.iterator(); parts.next(); parts.remove(); return Set.of(); }
+        Collection<Object> keepsDeeper(Function<Object, Model> find) { note(); return Set.of(); }
+        private void note() { count = 1; }
+        Collection<Object> keepsUnseen(Function<Object, Model> find) { return open(); }
+        abstract Collection<Object> open();
+        Collection<Object> keepsPrint(Function<Object, Model> find) { System.out.println(this); return Set.of(); }
+        Collection<Object> keepsAction(Function<Object, Model> find) { parts.forEach(part -> count++); return Set.of(); }
+    }
+
+    private void versions() throws IOException {
+        var bytes = new HashMap<String, byte[]>();
+        for (var type : List.of(Model.class, Versions.class)) try (var in = type.getResourceAsStream("/" + Type.getInternalName(type) + ".class")) { bytes.put(Type.getInternalName(type), in.readAllBytes()); }
+        var program = new Program(new Inputs(17, bytes, Map.of(), name -> true));
+        String owner = Type.getInternalName(Versions.class), desc = "(Ljava/util/function/Function;)Ljava/util/Collection;";
+        for (var method : program.code(owner).methods) if (method.name.matches("(steady|keeps).*")) {
+            boolean reads = Models.reads(program, new Symbol(owner, method.name, desc), List.of(new Symbol(owner, "names", desc)), new HashSet<>());
+            if (reads != method.name.startsWith("steady")) throw new AssertionError(method.name);
+            checks++;
+        }
     }
 
     private byte[] nested(String name, String host, String member) {
