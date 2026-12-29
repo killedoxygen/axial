@@ -1588,24 +1588,6 @@ pub(crate) fn exact_file_binding(
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
-pub(crate) fn exact_file_link_count(
-    parent: &DirectoryHandle,
-    name: &OsStr,
-    expected: Identity,
-) -> io::Result<Option<u64>> {
-    let file = match open_file(parent, name) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    let (identity, links) = retained_file_identity(&file)?;
-    if identity != expected || file_binding_state(parent, name, expected)? != BindingState::Exact {
-        return Ok(None);
-    }
-    Ok(Some(links))
-}
-
 pub(crate) fn directory_binding_state(
     parent: &DirectoryHandle,
     name: &OsStr,

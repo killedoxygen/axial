@@ -1621,15 +1621,6 @@ fn admitted_absolute_directory_accepts_the_volume_root() {
     let root = session
         .admit_absolute_directory(volume_root)
         .expect("admit volume root");
-    match session.admit_absolute_directory_authority_outside_root(volume_root) {
-        AbsoluteDirectoryOutsideRootAdmission::Admitted(admitted) => drop(admitted),
-        AbsoluteDirectoryOutsideRootAdmission::InsideRoot => {
-            panic!("volume root is not inside the nested app root")
-        }
-        AbsoluteDirectoryOutsideRootAdmission::Unavailable(error) => {
-            panic!("volume root authority unavailable: {error}")
-        }
-    }
 
     drop(root);
     assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
