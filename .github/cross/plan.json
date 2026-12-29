@@ -1,11 +1,11 @@
 {
- "from": "52486989743",
- "busy": 0,
+ "from": "52504963960",
+ "busy": 1,
  "rounds": 3,
  "seed": 22,
  "wait": 20,
- "first": 40,
- "travel": 240,
+ "first": 10,
+ "travel": 60,
  "rest": 3,
  "stand": 0,
  "capped": 0,
@@ -14,20 +14,56 @@
  "stacks": 0,
  "jit": 0,
  "why": 0,
- "parallel": 1,
+ "parallel": 4,
  "budget": 19000,
  "jobs": [
   {
-   "game": "fabric-1.21.1",
-   "tag": "see-1",
-   "without": "set=fabric-1.21.1-1",
-   "rounds": "",
-   "order": "off main rest off:b",
-   "kinds": "main rest off",
+   "game": "vanilla-1.21.1",
+   "tag": "trial-a",
+   "without": "",
+   "rounds": "4",
+   "order": "main:half fewer:half rest:half",
+   "kinds": "main fewer rest off",
    "memory": "",
-   "heap": "6144",
+   "heap": "",
    "os": "windows-2025",
-   "mode": "scene"
+   "mode": "speed"
+  },
+  {
+   "game": "forge-1.20.1",
+   "tag": "trial-a",
+   "without": "pack=core-forge",
+   "rounds": "4",
+   "order": "main:half fewer:half rest:half",
+   "kinds": "main fewer rest off",
+   "memory": "",
+   "heap": "4096",
+   "os": "windows-2025",
+   "mode": "speed"
+  },
+  {
+   "game": "vanilla-1.21.1",
+   "tag": "trial-b",
+   "without": "",
+   "rounds": "4",
+   "order": "fewer:half rest:half main:half",
+   "kinds": "fewer rest main off",
+   "memory": "",
+   "heap": "",
+   "os": "windows-2025",
+   "mode": "speed"
+  },
+  {
+   "game": "forge-1.20.1",
+   "tag": "trial-b",
+   "without": "pack=core-forge",
+   "rounds": "4",
+   "order": "fewer:half rest:half main:half",
+   "kinds": "fewer rest main off",
+   "memory": "",
+   "heap": "4096",
+   "os": "windows-2025",
+   "mode": "speed"
   }
  ]
 }
