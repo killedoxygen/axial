@@ -70,6 +70,7 @@ pub(super) async fn run(
             output,
             delivered,
             linked,
+            reading: _reading,
         } = started;
         let runtime = match (delivered, linked) {
             (false, false) => "original",
@@ -152,6 +153,8 @@ struct Started {
     output: Output,
     delivered: bool,
     linked: bool,
+    /// Files are read ahead as long as this exists.
+    reading: Arc<()>,
 }
 
 struct NotStarted {
@@ -216,6 +219,8 @@ async fn start(
         command.args(args.iter()).current_dir(validated.cwd());
         let session = entry.current().session_id;
         let output = Output::create(&validated.library_dir, &session, &mut command);
+        let linked_files = validated.linked.as_ref().filter(|_| linked);
+        let reading = super::disk::read_ahead(validated, linked_files, &args, validated.cwd());
         let mut process = OwnedProcess::start(command)?;
         process.outlive_owner();
         Ok(Started {
@@ -223,6 +228,7 @@ async fn start(
             output,
             delivered,
             linked,
+            reading,
         })
     });
     let (process, error) = match started {
@@ -574,6 +580,9 @@ async fn settle(
         || !ending.hung && is_early_crash(&facts, &entry.evidence(), &report, at_loader_page);
     let blame = if ending.hung {
         Blame::Preparation
+    } else if entry.evidence().lacks_window {
+        // The graphics driver came too late or not at all, whatever the game was started with.
+        Blame::Nothing
     } else if is_early_crash
         || at_loader_page
         || !ending.stop_requested

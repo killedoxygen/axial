@@ -400,6 +400,19 @@ impl InstalledVersionReceipt {
         paths.filter(|path| path.starts_with("libraries/"))
     }
 
+    /// Where the libraries are.
+    pub(crate) fn libraries(&self) -> impl Iterator<Item = PathBuf> {
+        let paths = self.library_paths().filter(|path| path.ends_with(".jar"));
+        paths.map(|path| self.checked.root.join(path))
+    }
+
+    /// Where the sounds and textures are that fill more than a page of the disk.
+    pub(crate) fn objects(&self) -> impl Iterator<Item = PathBuf> {
+        let files = self.files().files.iter();
+        let large = files.filter(|file| folder(file).is_some() && file.size > 4096);
+        large.map(|file| self.checked.root.join(&file.path))
+    }
+
     /// Identifies every installed file that can hold code or name it.
     pub(crate) fn code_digest(&self) -> [u8; 32] {
         let mut digest = sha2::Sha256::new();

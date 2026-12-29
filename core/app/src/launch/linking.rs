@@ -27,7 +27,7 @@ use axial_minecraft::{
     managed_path::{ManagedLibraryFile, ManagedLibraryOperation, PublishedUse},
 };
 pub(super) use prepare::{LOADER_CACHES, Preparation, folder, has_other_java};
-use records::{REFUSED, Record, Store};
+use records::{Record, Store};
 use sha2::Digest;
 use std::{
     borrow::Cow,
@@ -147,20 +147,23 @@ pub(crate) struct Linked {
     properties: Vec<String>,
     /// The table holds the classes as exactly these mods changed them.
     mods: Option<ModSet>,
-    files: Arc<Vec<ManagedLibraryFile>>,
-    largest: PathBuf,
+    files: Vec<ManagedLibraryFile>,
+    paths: Vec<PathBuf>,
     /// The game reads these files for as long as it runs.
     _published: PublishedUse,
 }
 
+/// What was prepared for a launch, or an error if nobody tries that again until its inputs change.
 pub(super) async fn lookup(
     storage: &Arc<MetadataStore>,
     instance: &InstanceId,
     command: &ValidatedLaunchCommand,
     mods: Option<&ModSet>,
     game: &ScopedDirectory,
-) -> Option<Linked> {
-    let launch = Launch::of(command, mods).ok()??;
+) -> io::Result<Option<Linked>> {
+    let Ok(Some(launch)) = Launch::of(command, mods) else {
+        return Ok(None);
+    };
     let store = Store {
         db: storage.clone(),
         instance: instance.to_string(),
@@ -170,11 +173,14 @@ pub(super) async fn lookup(
     let game = game.clone();
     let mods = mods.cloned();
     let find = move || {
-        let (failures, record) = store.get(&launch.inputs)?;
-        let record = record.filter(|record| failures != REFUSED && record.holds(&game))?;
-        Linked::of(&record, store, launch, mods, &op, &library)
+        let (failures, record) = store.get(&launch.inputs).unwrap_or_default();
+        if prepare::is_over(failures, record.as_ref()) {
+            return Err(refused());
+        }
+        let record = record.filter(|record| record.holds(&game));
+        Ok(record.and_then(|record| Linked::of(&record, store, launch, mods, &op, &library)))
     };
-    tokio::task::spawn_blocking(find).await.ok()?
+    tokio::task::spawn_blocking(find).await.unwrap_or(Ok(None))
 }
 
 /// The classes of another launch, for a private copy of a game that has nearly the same mods.
@@ -222,7 +228,6 @@ pub(super) async fn lend(
         let (mods, lacks, record) =
             found.min_by_key(|(shared, lacks, _)| (Reverse(shared.len()), *lacks))?;
         let linked = Linked::of(&record, store, launch, None, &op, &library)?;
-        linked.read_ahead();
         Some(Lent {
             linked,
             mods,
@@ -283,9 +288,12 @@ impl Linked {
     ) -> Option<Self> {
         let names = record.outputs().map(|(output, kind)| output.name(kind));
         let published = op.use_published(names).ok()?;
-        let files = Arc::new(record.open(op).ok()?);
-        let (largest, kind) = record.outputs().max_by_key(|(output, _)| output.size)?;
-        let largest = largest.path(library, kind).ok()?.into();
+        let files = record.open(op).ok()?;
+        let paths = record
+            .outputs()
+            .map(|(output, kind)| output.path(library, kind));
+        let paths = paths.map(|path| path.map(PathBuf::from));
+        let paths = paths.collect::<io::Result<_>>().ok()?;
         let image = record.image(&launch, library);
         let mut properties = Vec::new();
         let mut loaders = Vec::new();
@@ -324,30 +332,17 @@ impl Linked {
             properties,
             mods,
             files,
-            largest,
+            paths,
             _published: published,
         })
     }
 
-    /// The game asks for most of both in small pieces, which takes a disk with
-    /// moving parts half a minute. The image comes last and is needed first.
-    pub(super) fn read_ahead(&self) {
-        let files = self.files.clone();
-        tokio::task::spawn_blocking(move || {
-            for file in files.iter().rev() {
-                let _ = file.read_ahead();
-            }
-        });
+    pub(super) fn paths(&self) -> &[PathBuf] {
+        &self.paths
     }
 
     pub(super) fn size(&self) -> u64 {
         self.files.iter().map(|file| file.size()).sum()
-    }
-
-    pub(super) async fn is_far(&self) -> bool {
-        let largest = self.largest.clone();
-        let asked = tokio::task::spawn_blocking(move || axial_fs::is_far(&largest));
-        matches!(asked.await, Ok(Ok(true)))
     }
 
     /// Called once in the admitted spawn section. Anything that changed leaves the command as it was.
