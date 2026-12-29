@@ -135,7 +135,7 @@ def play(kind,tag,mode,saves,plan,limit=900,distance=8,extra=(),env=None,setting
     if not own(a) and '-p' in a and value['java']>8:a[1:1]=[f'--add-exports={entry}/{entry}=ALL-UNNAMED']
     a[1:1]=['-Daxial.diagnostics=true',*[x.replace('OUT',drive(out/tag)) for x in extra]]
     host_env=dict(os.environ,**(env or {})); lines=[]; marks=[]; samples=[]; started=time.monotonic(); now=lambda:int(1000*(time.monotonic()-started))
-    cores('half' in variant); emit('told',tag=tag,entry='axial.start.Main' in a,options=[x for x in a if re.match('-XX:.*(SpecTrap|WhiteBox|DisplayVMOutput|ActiveProcessor|Unlock)',x)])
+    cores('half' in variant); emit('told',tag=tag,entry='axial.start.Main' in a,options=[x for x in a if re.match('-XX:.*(SpecTrap|WhiteBox|DisplayVMOutput|ActiveProcessor|Unlock)',x)]+[x.split('=')[0] for x in a if 'Archive' in x])
     p=sp.Popen(a,cwd=d,stdin=sp.DEVNULL,stdout=sp.PIPE,stderr=sp.STDOUT,env={k:v for k,v in host_env.items() if v is not None}); cores(False); use=study.Usage(p)
     ahead=covered=turning=None
     if host.win:
