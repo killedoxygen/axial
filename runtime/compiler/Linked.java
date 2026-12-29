@@ -305,9 +305,8 @@ final class Linked {
         try (var out = new PrintWriter(Files.newBufferedWriter(folder.resolve("classes.lst"), CREATE_NEW));
              var second = sources || classes.isEmpty() ? null : new PrintWriter(Files.newBufferedWriter(folder.resolve("second.lst"), CREATE_NEW));
              var platform = FileSystems.newFileSystem(URI.create("jrt:/"), Map.of("java.home", System.getProperty("axial.home")))) {
-            var names = new Names(classes, platform, out, second);
+            var names = new Names(classes, used(archives, libraries, classes), platform, out, second);
             var directives = names.defaults(Path.of(System.getProperty("axial.home"), "lib", "classlist"));
-            names.used.addAll(used(archives, libraries, classes));
             names.all();
             directives.forEach(out::println);
         }
@@ -329,8 +328,8 @@ final class Linked {
      * that gets too long, so that library only adds what others reach. Nobody asks for the original client when a
      * loader serves its own.
      */
-    static Set<String> used(List<String> archives, List<String> libraries, Map<String, byte[]> linked) throws IOException {
-        var used = new TreeSet<String>();
+    static Map<String, byte[]> used(List<String> archives, List<String> libraries, Map<String, byte[]> linked) throws IOException {
+        var used = new TreeMap<String, byte[]>();
         var large = new HashMap<String, byte[]>();
         var pending = new ArrayDeque<byte[]>();
         var all = new LinkedHashSet<>(archives);
@@ -346,17 +345,17 @@ final class Linked {
                 if (!readable && !linked.containsKey(name)) continue;
                 byte[] bytes = zip.getInputStream(entry).readAllBytes();
                 if (!whole) large.putIfAbsent(name, bytes);
-                else if (used.add(name)) pending.add(bytes);
+                else if (used.putIfAbsent(name, bytes) == null) pending.add(bytes);
             }
         }
         linked.forEach((name, bytes) -> {
             int generated = name.indexOf("$axial$");
             if (large.containsKey(generated < 0 ? name : name.substring(0, generated))) large.put(name, bytes);
-            else if (used.add(name)) pending.add(bytes);
+            else if (used.putIfAbsent(name, bytes) == null) pending.add(bytes);
         });
         if (large.isEmpty()) return used;
         for (byte[] bytes; (bytes = pending.poll()) != null;) for (String name : Facts.named(new ClassReader(bytes)))
-            if (large.containsKey(name) && used.add(name)) pending.add(large.get(name));
+            if (large.containsKey(name) && used.putIfAbsent(name, large.get(name)) == null) pending.add(large.get(name));
         return used;
     }
 
@@ -366,17 +365,22 @@ final class Linked {
         "jdk.management.agent", "jdk.net", "jdk.nio.mapmode", "jdk.sctp", "jdk.unsupported");
 
     private static final class Names {
-        private final Map<String, byte[]> linked;
+        private final Map<String, byte[]> linked, used;
         private final FileSystem platform;
+        private final int newest;
         /** With a second list, the first one only takes classes of Java's own loader. */
         private final PrintWriter out, second;
         private final Map<String, Integer> ids = new HashMap<>();
-        private final Set<String> refused = new HashSet<>(), used = new TreeSet<>();
+        /** Which classes are interfaces, except for those of the platform. */
+        private final Map<String, Boolean> interfaces = new HashMap<>();
+        private final Set<String> refused = new HashSet<>();
         private final Map<String, String> system = new TreeMap<>();
 
-        Names(Map<String, byte[]> linked, FileSystem platform, PrintWriter out, PrintWriter second) throws IOException {
+        Names(Map<String, byte[]> linked, Map<String, byte[]> used, FileSystem platform, PrintWriter out, PrintWriter second) throws IOException {
             this.linked = linked;
+            this.used = used;
             this.platform = platform;
+            newest = version(Files.readAllBytes(platform.getPath("/modules/java.base/java/lang/Object.class")));
             this.out = out;
             this.second = second;
             for (String module : List.of("java.base", "java.xml", "java.management", "jdk.management", "java.logging", "java.naming",
@@ -402,32 +406,54 @@ final class Linked {
         }
 
         void all() {
-            for (String name : used) if (!linked.containsKey(name) || second == null && !WINDOWS.contains(name)) add(name);
+            for (String name : used.keySet()) if (!linked.containsKey(name) || second == null && !WINDOWS.contains(name)) add(name);
             for (String name : system.keySet()) if (name.startsWith("java/") || name.startsWith("sun/") || name.startsWith("com/sun/")
                 || name.startsWith("jdk/internal/") || name.startsWith("jdk/nio/")) add(name);
         }
 
+        /** The platform skips a class that it can't load, and then ends at the first one that names it. */
         private boolean add(String name) {
             if (ids.containsKey(name)) return true;
             if (!refused.add(name)) return false;
-            byte[] bytes = linked.get(name);
+            boolean own = linked.containsKey(name);
+            byte[] bytes = own ? linked.get(name) : used.get(name);
             String line = name + " id: ", module = null;
             if (bytes != null) {
+                // From another archive than its class path, the platform parses older classes only when they load.
+                int version = version(bytes);
+                if (version > newest || own && version < V1_6) return false;
                 var reader = new ClassReader(bytes);
-                // The platform parses older classes only when they load.
-                if (reader.readUnsignedShort(6) < Opcodes.V1_6 || !add(reader.getSuperName())) return false;
-                for (String api : reader.getInterfaces()) if (!add(api)) return false;
-                line += ids.size() + " super: " + ids.get(reader.getSuperName());
-                if (reader.getInterfaces().length > 0) line += " interfaces:";
-                for (String api : reader.getInterfaces()) line += " " + ids.get(api);
-                line += " source: " + ARCHIVE;
-            } else if (used.contains(name) || (module = module(name)) != null) line += ids.size();
+                if (!holds(reader.getSuperName(), own, false)) return false;
+                for (String api : reader.getInterfaces()) if (!holds(api, own, true)) return false;
+                interfaces.put(name, (reader.getAccess() & ACC_INTERFACE) != 0);
+                line += ids.size();
+                if (own) {
+                    line += " super: " + ids.get(reader.getSuperName());
+                    if (reader.getInterfaces().length > 0) line += " interfaces:";
+                    for (String api : reader.getInterfaces()) line += " " + ids.get(api);
+                    line += " source: " + ARCHIVE;
+                }
+            } else if ((module = module(name)) != null) line += ids.size();
             else return false;
             refused.remove(name);
             ids.put(name, ids.size());
             if (second == null || module != null && OWN.contains(module)) out.println(line);
             else second.println(name.replace('/', '.'));
             return true;
+        }
+
+        /**
+         * Whether a class can build on this one. The class path never sees what the loader serves, and another
+         * version of a library may have turned an interface into a class.
+         */
+        private boolean holds(String parent, boolean own, boolean asInterface) {
+            return add(parent) && (own || !linked.containsKey(parent)) && interfaces.getOrDefault(parent, asInterface) == asInterface;
+        }
+
+        /** A class with previewed features is newer than any Java, because no game turns them on. */
+        private static int version(byte[] type) {
+            int version = ByteBuffer.wrap(type).getInt(4);
+            return (version & V_PREVIEW) == V_PREVIEW ? Integer.MAX_VALUE : version & 0xffff;
         }
 
         /** The module of a class of the platform. */
