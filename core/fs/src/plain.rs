@@ -152,9 +152,9 @@ pub fn is_far(files: &[PathBuf]) -> io::Result<bool> {
     Ok(slow > 3)
 }
 
-/// Asks for a whole file before somebody needs its parts.
+/// Asks for a whole file before somebody needs its parts. Does nothing on macOS.
 pub fn read_ahead(path: &Path) -> io::Result<()> {
-    crate::platform::read_ahead(&File::open(path)?)
+    platform::read_ahead(&File::open(path)?)
 }
 
 /// Removes a folder with all that is in it. A link goes, what it leads to stays.
@@ -250,6 +250,22 @@ mod platform {
     }
 
     #[cfg(target_os = "macos")]
+    pub fn read_ahead(_: &File) -> io::Result<()> {
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn read_ahead(file: &File) -> io::Result<()> {
+        // The kernel shortens a longer request to about this much.
+        const REQUEST: u64 = 128 << 10;
+        let length = std::num::NonZeroU64::new(REQUEST);
+        for start in (0..file.metadata()?.len()).step_by(REQUEST as usize) {
+            unix::fadvise(file, start, length, unix::Advice::WillNeed)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
     pub fn create_clone(from: &File, to: &Path) -> io::Result<(File, bool)> {
         use std::os::{macos::fs::MetadataExt, unix::fs::PermissionsExt};
         /// The content is still in iCloud. Reading the file fetches it.
@@ -323,6 +339,41 @@ mod platform {
         match unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } {
             0 => Err(io::Error::last_os_error()),
             _ => Ok(()),
+        }
+    }
+
+    pub fn read_ahead(file: &File) -> io::Result<()> {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::System::{
+            Memory::{
+                CreateFileMappingW, FILE_MAP_READ, MapViewOfFile, PAGE_READONLY,
+                PrefetchVirtualMemory, UnmapViewOfFile, WIN32_MEMORY_RANGE_ENTRY,
+            },
+            Threading::GetCurrentProcess,
+        };
+        let size = file.metadata()?.len() as usize;
+        let (file, none) = (file.as_raw_handle(), std::ptr::null());
+        // Nobody looks into the view, and it is closed again.
+        unsafe {
+            let mapping = CreateFileMappingW(file, none, PAGE_READONLY, 0, 0, std::ptr::null());
+            if mapping.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let mapping = OwnedHandle::from_raw_handle(mapping);
+            let view = MapViewOfFile(mapping.as_raw_handle(), FILE_MAP_READ, 0, 0, 0);
+            if view.Value.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let range = WIN32_MEMORY_RANGE_ENTRY {
+                VirtualAddress: view.Value,
+                NumberOfBytes: size,
+            };
+            let asked = match PrefetchVirtualMemory(GetCurrentProcess(), 1, &range, 0) {
+                0 => Err(io::Error::last_os_error()),
+                _ => Ok(()),
+            };
+            UnmapViewOfFile(view);
+            asked
         }
     }
 

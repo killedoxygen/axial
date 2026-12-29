@@ -147,7 +147,8 @@ pub(crate) struct Linked {
     properties: Vec<String>,
     /// The table holds the classes as exactly these mods changed them.
     mods: Option<ModSet>,
-    files: Arc<Vec<ManagedLibraryFile>>,
+    files: Vec<ManagedLibraryFile>,
+    paths: Vec<PathBuf>,
     /// The game reads these files for as long as it runs.
     _published: PublishedUse,
 }
@@ -287,7 +288,12 @@ impl Linked {
     ) -> Option<Self> {
         let names = record.outputs().map(|(output, kind)| output.name(kind));
         let published = op.use_published(names).ok()?;
-        let files = Arc::new(record.open(op).ok()?);
+        let files = record.open(op).ok()?;
+        let paths = record
+            .outputs()
+            .map(|(output, kind)| output.path(library, kind));
+        let paths = paths.map(|path| path.map(PathBuf::from));
+        let paths = paths.collect::<io::Result<_>>().ok()?;
         let image = record.image(&launch, library);
         let mut properties = Vec::new();
         let mut loaders = Vec::new();
@@ -326,12 +332,13 @@ impl Linked {
             properties,
             mods,
             files,
+            paths,
             _published: published,
         })
     }
 
-    pub(super) fn files(&self) -> Arc<Vec<ManagedLibraryFile>> {
-        self.files.clone()
+    pub(super) fn paths(&self) -> &[PathBuf] {
+        &self.paths
     }
 
     pub(super) fn size(&self) -> u64 {

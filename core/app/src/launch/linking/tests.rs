@@ -289,7 +289,8 @@ fn anything_that_changed_leaves_the_command_as_it_was() {
         loaders: vec![("loader.jar".into(), "patched.jar".into())],
         properties: vec!["-Daxial.table=t".into()],
         mods: Some(ModSet::observe(&game).unwrap()),
-        files: Arc::new(vec![file]),
+        files: vec![file],
+        paths: Vec::new(),
         _published: op.use_published([]).unwrap(),
     };
     let expected = |added, limits: &[&str]| {

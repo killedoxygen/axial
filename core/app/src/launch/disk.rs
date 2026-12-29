@@ -54,7 +54,7 @@ pub(super) fn read_ahead(
     let disk = command.disk.clone();
     let java = compiler::java_home(command.program());
     let java = java.map(|home| Path::new(&home).join(JAVA_LIBRARY));
-    let prepared = linked.map(Linked::files);
+    let prepared = linked.map_or(&[][..], Linked::paths).to_vec();
     let mut archives = named(args, &command.library_dir);
     if command.delivery.is_none() {
         // A loader finds some of them by itself.
@@ -70,9 +70,9 @@ pub(super) fn read_ahead(
         if is_far {
             let _ = java.and_then(|java| axial_fs::read_ahead(&java));
         }
-        let mut prepared = prepared.iter().flat_map(|files| files.iter().rev());
+        let mut prepared = prepared.iter().rev();
         while let Some(file) = prepared.next().filter(|_| running.strong_count() > 0) {
-            let _ = file.read_ahead();
+            let _ = axial_fs::read_ahead(file);
         }
         if !is_far {
             return;
