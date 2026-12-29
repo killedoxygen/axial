@@ -46,6 +46,7 @@ This candidate covers everything since rc.6. The rc.7 build was never published.
 - Java 8 comes from Azul Zulu on every system. Vanilla, Fabric, Quilt and late Forge builds for 1.13 to 1.17.1 use Java 17 where all mods allow it
 - 86 of 87 checked Forge and NeoForge installers now work, up from 36, including early Forge without an installer
 - A Java that you picked for another processor is refused, and mods that bring an Intel library of their own can't load it on Apple silicon
+- The performance mode and the JVM preset are one choice now, called "Java arguments". A minimum for the memory is no longer offered, only how much a game may use
 - Axial offers only the JVM presets that a version can use. Others kept the game from starting, such as Smooth with 1.16.5. A saved one that doesn't fit says so, and the GraalVM preset is gone
 
 ### Mac
@@ -59,16 +60,26 @@ This candidate covers everything since rc.6. The rc.7 build was never published.
 - The welcome moves to its music, and sign-in, skins and accent color have a new flow
 
 ### Look
+- The whole interface is drawn anew from one set of parts. Buttons, menus, lists and dialogs look and work the same on every page, and more fits on each
+- Settings has three tabs instead of seven, and an instance shows the same game settings with the value it starts with. Reset takes a value back to the one from Settings
+- The log filter and the window size are menus, "Retry" is now "Try again", and "Launch" is now "Play". The light theme that nobody could choose is gone
 - Each instance has its own landscape, one of 50, lit by your theme, on Home and on its page
 - Up to three notifications show at once, wait while you point at them, and join when they repeat
 - The player has an ambient piece that Axial makes itself
+
+### Pages and search
+- The search box also starts an instance, and so does the menu of a right click
+- The top bar shows how far a download is, and leads to the page Downloads
+- In Discover, the page of a mod or pack shows its text, pictures and versions side by side. The list says which instance a mod goes to and how far it is, and leaves out mods that are only libraries, because they come along with the mods that need them. Every search starts with what fits it best
+- A new instance starts on the latest release and keeps the Minecraft version when you change the loader
+- Screenshots stand in one grid, newest first, each with its day and time, and the tabs of an instance count its resource packs and shaders
 
 ### Accounts and updates
 - From this version on, Microsoft sign-in survives launcher updates on the Mac. A failed renewal no longer signs you out
 - When Microsoft can't sign you in, for example without internet, you still play your own worlds with your account. Online servers need the sign-in
 - Offline, Minecraft picks a skin by itself. Axial now says that yours shows in Axial only
 - A saved skin keeps its name and its cape when you wear or save it again, and deleting one no longer gives your other accounts a different one
-- Every account in the list has a menu button for renaming and removing it
+- On the page for accounts and skins, the accounts are tabs and all skins stand in one row. A click on the account in use offers to rename or remove it, and a right click does the same for the others
 - Axial checks the signed package name, platform and version before it offers an update. On macOS and Linux the current installation stays in place until the new one is ready
 - After an update, Axial opens in front of the other windows on Windows and the Mac
 
