@@ -143,7 +143,7 @@ async function runAccountsOp(
       throw new Error('The account request finished, but its current state could not be read. Refresh accounts.');
     }
     const message = typeof summary === 'function' ? summary() : summary;
-    if (!showOnboardingOverlay.value) toast(message);
+    if (message && !showOnboardingOverlay.value) toast(message);
     return true;
   } catch (err: unknown) {
     accountsNotice.value = accountsErrorText(err, fallbackError);
@@ -172,7 +172,8 @@ export async function selectAccount(account: AccountView): Promise<boolean> {
       if (commandAccount(response, 'account_selected').account_id !== id) {
         throw new Error('The backend selected a different account. Refresh accounts before trying again.');
       }
-      return response.view_model.summary;
+      // Every switcher shows who is played as.
+      return '';
     },
     'Could not reach the local backend to switch account.',
     (snapshot) => activeAccount(snapshot)?.account_id === id,

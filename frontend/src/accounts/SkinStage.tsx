@@ -1,22 +1,22 @@
-import type { JSX } from 'preact';
+import type { ComponentChildren, JSX } from 'preact';
+import { signal } from '@preact/signals';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import type { DefaultSkin } from './default-skins';
 import {
   applyDefaultSkin,
   applySkin,
-  cancelPendingApply,
   flushPendingApply,
   resetProfileCape,
   resetProfileSkin,
   saveProfileSkinLocally,
-  wardrobeContext,
   wardrobeOp,
 } from './wardrobe-state';
-import { profileCape } from './player-skin';
-import { playsOffline } from './snapshot';
+import { profileCape, profileSkinTextureSrc } from './player-skin';
 import { Button, IconButton, Status } from '../ui/Atoms';
 import { openContextMenu, type ContextMenuItem } from '../ui/ContextMenu';
-import { capeFileUrl, lookupCapeFileUrl, lookupSkinFileUrl, profileSkinFileUrl, savedSkinFileUrl } from './api';
+import { capeFileUrl, lookupCapeFileUrl, lookupSkinFileUrl, savedSkinFileUrl } from './api';
 import { LazySkinThreePreview } from './LazySkinThreePreview';
+import type { AccountView } from '../generated/AccountView';
 import type { UsernameProfile } from '../generated/UsernameProfile';
 import type { SavedSkinRecord } from '../generated/SavedSkinRecord';
 import type { SkinVariant } from '../generated/SkinVariant';
@@ -27,7 +27,7 @@ const FIT = { top: 0.15, bottom: 0.14, side: 0.08 };
 export type SkinStageModel =
   | { kind: 'loading' }
   | { kind: 'lookup'; profile: UsernameProfile; variant: SkinVariant }
-  | { kind: 'default'; skin: DefaultSkin; worn: boolean }
+  | { kind: 'default'; skin: DefaultSkin; capeSrc?: string; worn: boolean }
   | { kind: 'profile' }
   | {
       kind: 'saved';
@@ -40,12 +40,6 @@ export type SkinStageModel =
       menuItems: ContextMenuItem[];
     };
 
-/** From a skin that is only being tried on, the way back to the one worn. */
-export interface StageBack {
-  label: string;
-  run: () => void;
-}
-
 interface Figure {
   name: string;
   src: string;
@@ -53,84 +47,137 @@ interface Figure {
   capeSrc?: string;
 }
 
-/** The skin in hand, as tall as the page allows; under it its name, one line of state or actions, and offline a note. */
-export function SkinStage({
+/** Which way it is over the capes, if at all: the figure shows its back while one is being chosen. */
+const capesInHand = signal({ pointer: false, focus: false });
+
+function figureOf(model: SkinStageModel, account: AccountView | null): Figure | null {
+  switch (model.kind) {
+    case 'lookup':
+      return {
+        name: model.profile.username,
+        src: lookupSkinFileUrl(model.profile),
+        variant: model.variant,
+        capeSrc: lookupCapeFileUrl(model.profile),
+      };
+    case 'default':
+      return {
+        name: model.skin.name,
+        src: model.skin.src,
+        variant: model.skin.variant,
+        capeSrc: model.capeSrc,
+      };
+    case 'profile': {
+      const skin = account?.profile_skin;
+      const src = account && profileSkinTextureSrc(account);
+      const cape = profileCape(account);
+      if (!skin || !src) return null;
+      return {
+        name: account.display_name,
+        src,
+        variant: skin.variant,
+        capeSrc: cape ? capeFileUrl(cape) : undefined,
+      };
+    }
+    case 'saved':
+      return {
+        name: model.skin.name,
+        src: model.edit?.src ?? savedSkinFileUrl(model.skin),
+        variant: model.edit?.variant ?? model.skin.variant,
+        capeSrc: model.edit ? model.edit.capeSrc : model.capeSrc,
+      };
+    case 'loading':
+      return null;
+  }
+}
+
+/**
+ * The live figure behind the open door. When that closes, it comes to rest as its picture stands, which then takes its
+ * place; the next door's picture gives its place up once the live figure wears the same skin.
+ */
+export function SkinFigure({
   model,
-  back,
+  account,
+  stands,
+}: {
+  model: SkinStageModel;
+  account: AccountView | null;
+  /** The open door is the one it stands behind. */
+  stands: boolean;
+}): JSX.Element | null {
+  const wanted = stands ? figureOf(model, account) : null;
+  const last = useRef(wanted);
+  if (wanted) last.current = wanted;
+  const [worn, setWorn] = useState('');
+  const { pointer, focus } = capesInHand.value;
+  const figure = last.current;
+  if (!figure) return null;
+  const live = worn === figure.src;
+  return (
+    <div class="cp-stage-figure" data-live={live || undefined}>
+      <LazySkinThreePreview
+        {...figure}
+        showOuterLayers
+        fitPadding={FIT}
+        turned={stands && (pointer || focus)}
+        resting={!stands || !live}
+        onWorn={setWorn}
+      />
+    </div>
+  );
+}
+
+/** What can be done with the skin behind the open door, and its capes. */
+export function SkinRoom({
+  model,
+  account,
+  canWear,
+  offline,
+  capes,
   onSaveLookup,
 }: {
   model: SkinStageModel;
-  back: StageBack | null;
+  /** Who would wear it. */
+  account: AccountView | null;
+  canWear: boolean;
+  offline: boolean;
+  capes: ComponentChildren;
   onSaveLookup: (wear: boolean) => void;
 }): JSX.Element {
   const op = wardrobeOp.value;
   const busy = op !== null;
-  const { skinActionsEnabled: canWear, account } = wardrobeContext.value;
-  const offline = playsOffline();
-
-  const figure = (): Figure | null => {
-    switch (model.kind) {
-      case 'lookup':
-        return {
-          name: model.profile.username,
-          src: lookupSkinFileUrl(model.profile),
-          variant: model.variant,
-          capeSrc: lookupCapeFileUrl(model.profile),
-        };
-      case 'default':
-        return { name: model.skin.name, src: model.skin.src, variant: model.skin.variant };
-      case 'profile': {
-        const skin = account?.profile_skin;
-        const cape = profileCape(account);
-        if (!account || !skin) return null;
-        return {
-          name: account.display_name,
-          src: profileSkinFileUrl(),
-          variant: skin.variant,
-          capeSrc: cape ? capeFileUrl(cape) : undefined,
-        };
-      }
-      case 'saved':
-        return {
-          name: model.skin.name,
-          src: model.edit?.src ?? savedSkinFileUrl(model.skin),
-          variant: model.edit?.variant ?? model.skin.variant,
-          capeSrc: model.edit ? model.edit.capeSrc : model.capeSrc,
-        };
-      case 'loading':
-        return null;
-    }
-  };
 
   const wear = (run: () => void, working: boolean): JSX.Element | false =>
     canWear && (
-      <Button icon="shirt" busy={working} disabled={busy} sound="affirm" onClick={run}>
+      <Button size="lg" icon="shirt" busy={working} disabled={busy} sound="affirm" onClick={run}>
         Wear this skin
       </Button>
     );
-  const inAxial = <Status tone="ok">Shown in Axial only</Status>;
-  const goBack = back && (
-    <Button variant="ghost" disabled={busy} onClick={back.run}>
-      {back.label}
-    </Button>
-  );
+  const inAxial = <p>Only Axial shows it. Minecraft picks its own skin for offline players.</p>;
   const more = (items: ContextMenuItem[]): JSX.Element | false =>
     items.length > 0 && (
       <IconButton icon="dots" tooltip="More actions" onClick={(event) => openContextMenu(event, items)} />
     );
 
-  const state = (): JSX.Element | null => {
+  const state = (): ComponentChildren => {
     switch (model.kind) {
       case 'lookup': {
         const saving = op?.kind === 'lookup';
         return (
           <>
             {canWear && (
-              <Button icon="shirt" busy={saving} disabled={busy} sound="affirm" onClick={() => onSaveLookup(true)}>
+              <Button
+                size="lg"
+                icon="shirt"
+                busy={saving}
+                disabled={busy}
+                sound="affirm"
+                onClick={() => onSaveLookup(true)}
+              >
                 Save and wear
               </Button>
             )}
             <Button
+              size="lg"
               variant={canWear ? 'secondary' : 'primary'}
               icon={canWear ? undefined : 'download'}
               busy={!canWear && saving}
@@ -149,10 +196,7 @@ export function SkinStage({
         ) : offline ? (
           inAxial
         ) : (
-          <>
-            {wear(() => void applyDefaultSkin(model.skin), op?.kind === 'apply' || op?.kind === 'upload')}
-            {goBack}
-          </>
+          wear(() => void applyDefaultSkin(model.skin), op?.kind === 'apply' || op?.kind === 'upload')
         );
       case 'profile': {
         const menu: ContextMenuItem[] = [];
@@ -165,6 +209,7 @@ export function SkinStage({
             <Status tone="ok">Wearing</Status>
             {canWear && (
               <Button
+                size="lg"
                 variant="secondary"
                 icon="download"
                 busy={op?.kind === 'save-profile'}
@@ -175,7 +220,6 @@ export function SkinStage({
                 Save
               </Button>
             )}
-            {goBack}
             {more(menu)}
           </>
         );
@@ -186,30 +230,22 @@ export function SkinStage({
         return (
           <>
             {model.queued ? (
-              <>
-                <Status tone="mute">Queued for the next launch</Status>
-                <Button
-                  icon="check"
-                  busy={op?.kind === 'flush'}
-                  disabled={!canWear || busy}
-                  sound="affirm"
-                  onClick={() => void flushPendingApply()}
-                >
-                  Wear now
-                </Button>
-                <Button variant="ghost" disabled={busy} onClick={() => void cancelPendingApply()}>
-                  Cancel
-                </Button>
-              </>
+              <Button
+                size="lg"
+                icon="check"
+                busy={op?.kind === 'flush'}
+                disabled={!canWear || busy}
+                sound="affirm"
+                onClick={() => void flushPendingApply()}
+              >
+                Wear now
+              </Button>
             ) : model.worn ? (
               <Status tone="ok">Wearing</Status>
             ) : offline ? (
               inAxial
             ) : (
-              <>
-                {wear(() => void applySkin(key), op?.kind === 'apply' && op.key === key)}
-                {goBack}
-              </>
+              wear(() => void applySkin(key), op?.kind === 'apply' && op.key === key)
             )}
             {more(model.menuItems)}
           </>
@@ -220,35 +256,29 @@ export function SkinStage({
     }
   };
 
-  const shown = figure();
+  useEffect(
+    () => () => {
+      capesInHand.value = { pointer: false, focus: false };
+    },
+    [],
+  );
+  const hold = (now: Partial<typeof capesInHand.value>): void => {
+    capesInHand.value = { ...capesInHand.value, ...now };
+  };
   return (
-    <section class="cp-stage" aria-label="Skin preview">
-      {shown ? (
-        <>
-          <div class="cp-stage-figure">
-            <LazySkinThreePreview
-              src={shown.src}
-              capeSrc={shown.capeSrc}
-              name={shown.name}
-              variant={shown.variant}
-              side="front"
-              showOuterLayers
-              fitPadding={FIT}
-            />
-          </div>
-          <div class="cp-stage-caption">
-            <h2 title={shown.name}>{shown.name}</h2>
-            <div class="cp-stage-state">{state()}</div>
-            {offline && (
-              <p class="cp-stage-note">
-                Minecraft picks its own skin for offline players. Sign in with Microsoft to wear yours in the game.
-              </p>
-            )}
-          </div>
-        </>
-      ) : (
-        <Status busy>Loading skins</Status>
+    <>
+      <div class="cp-stage-state">{state()}</div>
+      {capes && (
+        <div
+          class="cp-stage-capes"
+          onPointerEnter={() => hold({ pointer: true })}
+          onPointerLeave={() => hold({ pointer: false })}
+          onFocusIn={(event) => hold({ focus: (event.target as HTMLElement).matches(':focus-visible') })}
+          onFocusOut={() => hold({ focus: false })}
+        >
+          {capes}
+        </div>
       )}
-    </section>
+    </>
   );
 }

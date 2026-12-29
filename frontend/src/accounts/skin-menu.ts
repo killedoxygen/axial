@@ -5,7 +5,7 @@ export function savedSkinMenuItems({
   worn,
   queued,
   editing,
-  canWear,
+  offerWear,
   busy,
   onWear,
   onWearNow,
@@ -17,8 +17,8 @@ export function savedSkinMenuItems({
   worn: boolean;
   queued: boolean;
   editing: boolean;
-  /** The active account can change its Minecraft profile's skin. */
-  canWear: boolean;
+  /** The active account can change its Minecraft profile's skin, and there is no button for it beside the menu. */
+  offerWear: boolean;
   busy: boolean;
   onWear: () => void;
   onWearNow: () => void;
@@ -29,10 +29,10 @@ export function savedSkinMenuItems({
 }): ContextMenuItem[] {
   const items: ContextMenuItem[] = [];
   if (queued && !busy) {
-    if (canWear) items.push({ icon: 'check', label: 'Wear now', onSelect: onWearNow });
+    if (offerWear) items.push({ icon: 'check', label: 'Wear now', onSelect: onWearNow });
     items.push({ icon: 'x', label: 'Cancel queued change', onSelect: onCancelQueue });
   }
-  if (canWear && !worn && !queued && !busy) items.push({ icon: 'shirt', label: 'Wear', onSelect: onWear });
+  if (offerWear && !worn && !queued && !busy) items.push({ icon: 'shirt', label: 'Wear', onSelect: onWear });
   if (!editing && !busy) items.push({ icon: 'edit', label: 'Edit', onSelect: onEdit });
   items.push({ icon: 'download', label: 'Download PNG', onSelect: onDownload });
   if (!worn) {

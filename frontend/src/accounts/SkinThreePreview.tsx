@@ -5,7 +5,9 @@ import {
   addFloorSpotlight,
   addSceneLighting,
   buildSkinModel,
+  FIGURE_YAW,
   modelBounds,
+  stand,
   type SkinModelBounds,
   type SkinModelParts,
 } from './skin-model';
@@ -13,9 +15,12 @@ import { loadThree, type ThreeModule } from './skin-three-loader';
 import { loadOptionalBitmap, loadSkinBitmap } from './skin-textures';
 import type { SkinVariant } from '../generated/SkinVariant';
 
-type SkinPreviewSide = 'front' | 'back';
-const CLICK_PULSE_DURATION_MS = 420;
-const DRAG_THRESHOLD_PX = 4;
+/** Seconds until a figure has turned to its other side, until it looks where it means to, and until it is at rest. */
+const TURN_S = 0.75;
+const LOOK_S = 0.6;
+const REST_S = 0.3;
+/** It loses interest in a pointer that has rested this long. */
+const BORED_MS = 5000;
 const FIT_FOV_DEGREES = 34;
 const FIT_ZOOM = 0.96;
 const OVERLAY_MODEL_GAP_PX = 14;
@@ -33,13 +38,20 @@ export interface SkinThreePreviewProps {
   name: string;
   nametag?: string | null;
   variant: SkinVariant;
-  side: SkinPreviewSide;
   showOuterLayers: boolean;
   fitPadding?: SkinThreeFitPadding;
+  /** Shows its back, where the cape hangs. */
+  turned?: boolean;
+  /** It comes to rest, to stand as it does in its picture. */
+  resting?: boolean;
+  /** A skin has been put on and drawn. */
+  onWorn?: (src: string) => void;
 }
 
 interface SceneHandle {
   setLook: (look: SkinLook) => Promise<void>;
+  /** Draws once, for a change made while nothing moves. */
+  refresh: () => void;
   dispose: () => void;
 }
 
@@ -121,6 +133,28 @@ async function loadLook(look: SkinLook): Promise<LoadedLook> {
   return { skin, cape, variant: look.variant };
 }
 
+/** Follows a goal as something with weight does: it sets off gently and comes to rest without passing it. */
+function follower(value: number) {
+  let speed = 0;
+  return {
+    value: () => value,
+    speed: () => speed,
+    follow: (goal: number, seconds: number, passed: number) => {
+      const pull = 4.7 / seconds;
+      const left = Math.exp(-pull * passed);
+      const push = (speed + pull * (value - goal)) * passed;
+      value = goal + (value - goal + push) * left;
+      speed = (speed - pull * push) * left;
+    },
+    put: (at: number) => {
+      value = at;
+      speed = 0;
+    },
+  };
+}
+
+const between = (value: number, most: number): number => Math.max(-most, Math.min(most, value));
+
 async function setupScene(
   canvas: HTMLCanvasElement,
   props: () => SkinThreePreviewProps,
@@ -141,6 +175,8 @@ async function setupScene(
   }
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  // Asking each new material's shader for errors makes the page wait for it.
+  renderer.debug.checkShaderErrors = false;
 
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(FIT_FOV_DEGREES, 1, 0.1, 500);
@@ -148,7 +184,7 @@ async function setupScene(
   addFloorSpotlight(THREE, scene, disposables);
 
   const group = new THREE.Group();
-  group.rotation.y = first.side === 'back' ? Math.PI - 0.22 : 0.22;
+  group.rotation.y = FIGURE_YAW;
   scene.add(group);
 
   // The figure itself: rebuilt in place when the look changes, so the scene, its motion and the canvas stay.
@@ -182,14 +218,26 @@ async function setupScene(
   wear(lookKey(first), firstLook);
 
   let frame = 0;
-  let dragging = false;
-  let hasDragged = false;
-  let pointerStartX = 0;
-  let pointerStartY = 0;
-  let dragStartX = 0;
-  let dragStartRotation = 0;
-  let modelRotation = group.rotation.y;
-  let pulseStart = -CLICK_PULSE_DURATION_MS;
+  let paused = true;
+  let canvasVisible = true;
+  // Where the figure looks: at the pointer, as the one in the game's inventory does.
+  let look: { yaw: number; pitch: number; at: number } | null = null;
+  // How far it has been turned by hand.
+  let turnedBy = 0;
+  let drag: { from: number; at: number } | null = null;
+  const yaw = follower(FIGURE_YAW);
+  const headYaw = follower(0);
+  const headPitch = follower(0);
+  const capeSwing = follower(0);
+  const breath = follower(0);
+  let backShown = false;
+  let breathing = 0;
+  let drawnAt = performance.now();
+  const reset = (): void => {
+    turnedBy = 0;
+    yaw.put(FIGURE_YAW);
+    for (const part of [headYaw, headPitch, capeSwing, breath]) part.put(0);
+  };
 
   function resize(): void {
     const width = Math.max(1, canvas.clientWidth);
@@ -212,26 +260,38 @@ async function setupScene(
 
   const instant = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   function draw(time = performance.now()): void {
-    const parts = worn!.parts;
-    const pulseElapsed = time - pulseStart;
-    const pulseProgress =
-      pulseElapsed >= 0 && pulseElapsed < CLICK_PULSE_DURATION_MS ? pulseElapsed / CLICK_PULSE_DURATION_MS : 1;
-    const pulse = pulseProgress < 1 ? Math.sin(pulseProgress * Math.PI) : 0;
-    const pulseWobble = pulseProgress < 1 ? Math.sin(pulseProgress * Math.PI * 2) : 0;
-    if (!dragging) {
-      group.rotation.y = modelRotation + (instant ? 0 : Math.sin(time / 1800) * 0.05);
+    const { parts } = worn!;
+    const { turned = false, resting = false } = props();
+    const passed = Math.min(0.25, Math.max(0, time - drawnAt) / 1000);
+    drawnAt = time;
+    if (backShown !== turned || resting) {
+      backShown = turned;
+      turnedBy = Math.round(turnedBy / (2 * Math.PI)) * 2 * Math.PI;
     }
-    const limbPhase = instant ? 0 : Math.sin(time / 520);
-    group.position.y = dragging || instant ? 0 : Math.abs(Math.cos(time / 520)) * 0.22 - 0.11;
-    parts.rightArm.rotation.x = limbPhase * 0.34;
-    parts.leftArm.rotation.x = -limbPhase * 0.34;
-    parts.rightArm.rotation.z = 0.02 + limbPhase * 0.015;
-    parts.leftArm.rotation.z = -0.02 - limbPhase * 0.015;
-    parts.rightLeg.rotation.x = -limbPhase * 0.26;
-    parts.leftLeg.rotation.x = limbPhase * 0.26;
-    group.rotation.z = pulseWobble * 0.035;
-    group.position.x = pulseWobble * 0.22;
-    group.scale.set(1 - pulse * 0.012, 1 + pulse * 0.026, 1);
+    const facing = FIGURE_YAW + turnedBy + (turned ? Math.PI - 2 * FIGURE_YAW : 0);
+    if (paused) {
+      yaw.put(facing);
+    } else {
+      const seen = look && !drag && !turned && !resting && time - look.at < BORED_MS ? look : null;
+      // Turned away by hand it looks straight ahead again.
+      const front = Math.max(0, Math.cos(turnedBy));
+      const body = facing + (seen ? (seen.yaw - FIGURE_YAW) * 0.3 * front : 0);
+      yaw.follow(body, resting ? REST_S : drag ? 0.12 : turned ? TURN_S : LOOK_S, passed);
+      headYaw.follow(seen ? between(seen.yaw - body, 0.6) * front : 0, resting ? REST_S : LOOK_S, passed);
+      headPitch.follow(seen ? seen.pitch * front : 0, resting ? REST_S : LOOK_S, passed);
+      capeSwing.follow(resting ? 0 : Math.min(0.4, Math.abs(yaw.speed()) * 0.07), resting ? REST_S : 0.5, passed);
+      breath.follow(resting ? 0 : 1, resting ? REST_S : 2, passed);
+      breathing += passed;
+    }
+    group.rotation.y = yaw.value();
+    parts.head.rotation.y = headYaw.value();
+    parts.head.rotation.x = headPitch.value();
+    const deep = breath.value();
+    stand(parts, {
+      out: deep * 0.03 * (1 - Math.cos(breathing * 1.7)),
+      forth: deep * 0.035 * Math.sin(breathing * 1.2),
+      off: capeSwing.value() + deep * 0.015 * (1 - Math.cos(breathing * 1.2)),
+    });
     renderer.render(scene, camera);
   }
 
@@ -240,8 +300,6 @@ async function setupScene(
     frame = window.requestAnimationFrame(render);
   }
 
-  let paused = true;
-  let canvasVisible = true;
   function syncPaused(): void {
     const next = instant || presentationPaused() || !canvasVisible;
     if (paused === next) return;
@@ -268,55 +326,52 @@ async function setupScene(
   syncPaused();
 
   const onPointerDown = (event: PointerEvent): void => {
-    dragging = true;
-    hasDragged = false;
-    pointerStartX = event.clientX;
-    pointerStartY = event.clientY;
-    dragStartX = event.clientX;
-    dragStartRotation = modelRotation;
+    drag = { from: turnedBy, at: event.clientX };
     canvas.setPointerCapture(event.pointerId);
   };
   const onPointerMove = (event: PointerEvent): void => {
-    if (!dragging) return;
-    if (
-      Math.abs(event.clientX - pointerStartX) > DRAG_THRESHOLD_PX ||
-      Math.abs(event.clientY - pointerStartY) > DRAG_THRESHOLD_PX
-    ) {
-      hasDragged = true;
-    }
-    modelRotation = dragStartRotation + (event.clientX - dragStartX) / 90;
-    group.rotation.y = modelRotation;
-    draw();
+    if (!drag) return;
+    turnedBy = drag.from + (event.clientX - drag.at) / 90;
+    if (paused) draw();
   };
-  const onPointerUp = (event: PointerEvent): void => {
-    dragging = false;
-    if (canvas.hasPointerCapture(event.pointerId)) {
-      canvas.releasePointerCapture(event.pointerId);
-    }
-    if (!hasDragged && !instant) pulseStart = performance.now();
+  const onPointerUp = (): void => {
+    // Let go, it turns on a little.
+    if (drag && !paused) turnedBy += yaw.speed() * 0.15;
+    drag = null;
   };
-  const onPointerCancel = (event: PointerEvent): void => {
-    dragging = false;
-    hasDragged = false;
-    if (canvas.hasPointerCapture(event.pointerId)) {
-      canvas.releasePointerCapture(event.pointerId);
-    }
+  const onLook = (event: PointerEvent): void => {
+    const box = canvas.getBoundingClientRect();
+    const reach = box.height * 0.8;
+    look = {
+      yaw: between(Math.atan2(event.clientX - box.left - box.width / 2, reach), 0.85),
+      pitch: between(Math.atan2(event.clientY - box.top - box.height * 0.3, reach * 1.6), 0.28),
+      at: performance.now(),
+    };
+  };
+  const onLookAway = (): void => {
+    look = null;
   };
 
   canvas.addEventListener('pointerdown', onPointerDown);
   canvas.addEventListener('pointermove', onPointerMove);
   canvas.addEventListener('pointerup', onPointerUp);
-  canvas.addEventListener('pointercancel', onPointerCancel);
+  canvas.addEventListener('pointercancel', onPointerUp);
+  window.addEventListener('pointermove', onLook, { passive: true });
+  document.documentElement.addEventListener('pointerleave', onLookAway);
 
   let disposed = false;
   let wanted = 0;
   return {
+    refresh: () => {
+      if (paused) draw();
+    },
     // Keep the current skin visible until the most recent request has finished loading.
     setLook: async (look) => {
       const key = lookKey(look);
       const ticket = ++wanted;
       if (key === worn?.key) {
         setError(false);
+        props().onWorn?.(look.src);
         return;
       }
       let loaded: LoadedLook;
@@ -333,8 +388,9 @@ async function setupScene(
       }
       wear(key, loaded);
       setError(false);
+      if (props().resting) reset();
       resize();
-      if (!instant) pulseStart = performance.now();
+      props().onWorn?.(look.src);
     },
     dispose: () => {
       disposed = true;
@@ -346,7 +402,9 @@ async function setupScene(
       canvas.removeEventListener('pointerdown', onPointerDown);
       canvas.removeEventListener('pointermove', onPointerMove);
       canvas.removeEventListener('pointerup', onPointerUp);
-      canvas.removeEventListener('pointercancel', onPointerCancel);
+      canvas.removeEventListener('pointercancel', onPointerUp);
+      window.removeEventListener('pointermove', onLook);
+      document.documentElement.removeEventListener('pointerleave', onLookAway);
       worn?.release();
       disposables.forEach((dispose) => dispose());
       renderer.dispose();
@@ -394,11 +452,13 @@ export function SkinThreePreview(props: SkinThreePreviewProps): JSX.Element {
       handleRef.current?.dispose();
       handleRef.current = null;
     };
-  }, [props.side, props.showOuterLayers]);
+  }, [props.showOuterLayers]);
 
   useEffect(() => {
     void handleRef.current?.setLook(props);
   }, [props.src, props.capeSrc, props.variant]);
+
+  useEffect(() => handleRef.current?.refresh(), [props.turned]);
 
   return (
     <div

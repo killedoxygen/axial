@@ -18,10 +18,13 @@ interface FaceRegions {
 }
 
 export interface SkinModelParts {
+  head: import('three').Group;
   rightArm: import('three').Group;
   leftArm: import('three').Group;
   rightLeg: import('three').Group;
   leftLeg: import('three').Group;
+  /** Hangs from the shoulders. */
+  cape: import('three').Group | null;
 }
 
 export interface SkinModelBounds {
@@ -30,12 +33,26 @@ export interface SkinModelBounds {
   halfHeight: number;
 }
 
+/** How far a figure is turned from looking straight ahead, so that one of its sides is seen. */
+export const FIGURE_YAW = 0.3;
+
 const CAPE_WIDTH = 10;
 const CAPE_HEIGHT = 16;
 const CAPE_DEPTH = 1;
 const CAPE_PIVOT_Y = 24;
 const CAPE_PIVOT_Z = -2.65;
-const CAPE_LEAN_RADIANS = 0.12;
+
+/**
+ * How a figure stands. With nothing given as in its picture; alive it holds its arms a little further `out` or `forth`,
+ * and its cape further `off` its back.
+ */
+export function stand(parts: SkinModelParts, { out = 0, forth = 0, off = 0 } = {}): void {
+  parts.rightArm.rotation.set(0.1 + forth, 0, -0.03 - out);
+  parts.leftArm.rotation.set(-0.1 - forth, 0, 0.03 + out);
+  parts.rightLeg.rotation.x = -0.06;
+  parts.leftLeg.rotation.x = 0.06;
+  if (parts.cape) parts.cape.rotation.x = 0.12 + off;
+}
 
 function region(x: number, y: number, w: number, h: number): Region {
   return { x, y, w, h };
@@ -190,10 +207,9 @@ function addCape({
   group: import('three').Group;
   image: ImageBitmap;
   disposables: Array<() => void>;
-}): void {
+}): import('three').Group {
   const pivot = new THREE.Group();
   pivot.position.set(0, CAPE_PIVOT_Y, CAPE_PIVOT_Z);
-  pivot.rotation.x = CAPE_LEAN_RADIANS;
 
   const faces = capeFaces(image);
   const faceOrder: Region[] = [faces.px, faces.nx, faces.py, faces.ny, faces.pz, faces.nz];
@@ -215,6 +231,7 @@ function addCape({
       pair.material.dispose();
     }
   });
+  return pivot;
 }
 
 export function addSceneLighting(
@@ -300,6 +317,8 @@ export function buildSkinModel({
     disposables.push(() => group.remove(pivot));
     return pivot;
   };
+  const head = limbPivot(0, 24);
+  head.rotation.order = 'YXZ';
   const rightArm = limbPivot(-armX, 22);
   const leftArm = limbPivot(armX, 22);
   const rightLeg = limbPivot(-2, 12);
@@ -307,11 +326,11 @@ export function buildSkinModel({
 
   addBox({
     THREE,
-    group,
+    group: head,
     image: skinBitmap,
     faces: headFaces(false),
     size: [8, 8, 8],
-    position: [0, 28, 0],
+    position: [0, 4, 0],
     transparent: false,
     disposables,
   });
@@ -369,11 +388,11 @@ export function buildSkinModel({
   if (showOuterLayers) {
     addBox({
       THREE,
-      group,
+      group: head,
       image: skinBitmap,
       faces: headFaces(true),
       size: [8.7, 8.7, 8.7],
-      position: [0, 28, 0],
+      position: [0, 4, 0],
       transparent: true,
       disposables,
     });
@@ -429,11 +448,10 @@ export function buildSkinModel({
     });
   }
 
-  if (capeBitmap) {
-    addCape({ THREE, group, image: capeBitmap, disposables });
-  }
-
-  return { rightArm, leftArm, rightLeg, leftLeg };
+  const cape = capeBitmap ? addCape({ THREE, group, image: capeBitmap, disposables }) : null;
+  const parts = { head, rightArm, leftArm, rightLeg, leftLeg, cape };
+  stand(parts);
+  return parts;
 }
 
 export function modelBounds({

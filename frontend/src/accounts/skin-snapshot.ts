@@ -1,17 +1,16 @@
-import { addSceneLighting, buildSkinModel } from './skin-model';
+import { addFloorSpotlight, addSceneLighting, buildSkinModel, FIGURE_YAW } from './skin-model';
 import { loadThree, type ThreeModule } from './skin-three-loader';
 import { loadOptionalBitmap, loadSkinBitmap } from './skin-textures';
 import type { SkinVariant } from '../generated/SkinVariant';
 
-const SNAPSHOT_WIDTH = 320;
-const SNAPSHOT_HEIGHT = 346;
-const SNAPSHOT_FOV = 34;
-const SNAPSHOT_ROTATION = -Math.PI / 9;
-const SNAPSHOT_CENTER_Y = 23.4;
-const SNAPSHOT_HALF_HEIGHT = 10.8;
+/**
+ * The figure is drawn as the live one stands on its stage, from the same distance and with 4% of its height left above
+ * and below, so one can take the other's place. Under that its shadow runs on to its end.
+ */
+const PICTURE = { width: 580, height: 1000, shadow: 60, centerY: 16.6, halfHeight: 17.66, distance: 78.5 };
 const MAX_SNAPSHOT_CACHE_SIZE = 180;
 const MAX_STORED_SNAPSHOT_CACHE_SIZE = 320;
-const SNAPSHOT_RENDER_VERSION = 5;
+const SNAPSHOT_RENDER_VERSION = 9;
 const SNAPSHOT_DB_NAME = 'axial-skin-snapshots';
 const SNAPSHOT_DB_VERSION = 1;
 const SNAPSHOT_STORE_NAME = 'snapshots';
@@ -127,8 +126,6 @@ async function snapshotRig(): Promise<SnapshotRig> {
     rigPromise = (async () => {
       const THREE = await loadThree();
       const canvas = document.createElement('canvas');
-      canvas.width = SNAPSHOT_WIDTH;
-      canvas.height = SNAPSHOT_HEIGHT;
       const renderer = new THREE.WebGLRenderer({
         canvas,
         alpha: true,
@@ -137,7 +134,7 @@ async function snapshotRig(): Promise<SnapshotRig> {
       });
       renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.setPixelRatio(1);
-      renderer.setSize(SNAPSHOT_WIDTH, SNAPSHOT_HEIGHT, false);
+      renderer.debug.checkShaderErrors = false;
       return { THREE, renderer, canvas };
     })();
   }
@@ -163,13 +160,15 @@ async function renderSnapshot(input: SkinSnapshotInput): Promise<Blob> {
   const disposables: Array<() => void> = [];
 
   try {
+    renderer.setSize(PICTURE.width, PICTURE.height + PICTURE.shadow, false);
     const scene = new THREE.Scene();
     addSceneLighting(THREE, scene, disposables);
+    addFloorSpotlight(THREE, scene, disposables);
 
     const group = new THREE.Group();
-    group.rotation.y = SNAPSHOT_ROTATION;
+    group.rotation.y = FIGURE_YAW;
     scene.add(group);
-    const parts = buildSkinModel({
+    buildSkinModel({
       THREE,
       group,
       skinBitmap,
@@ -178,18 +177,13 @@ async function renderSnapshot(input: SkinSnapshotInput): Promise<Blob> {
       showOuterLayers: true,
       disposables,
     });
-    parts.rightArm.rotation.x = 0.1;
-    parts.leftArm.rotation.x = -0.1;
-    parts.rightArm.rotation.z = 0.03;
-    parts.leftArm.rotation.z = -0.03;
-    parts.rightLeg.rotation.x = -0.06;
-    parts.leftLeg.rotation.x = 0.06;
 
-    const camera = new THREE.PerspectiveCamera(SNAPSHOT_FOV, SNAPSHOT_WIDTH / SNAPSHOT_HEIGHT, 0.1, 500);
-    const distance = SNAPSHOT_HALF_HEIGHT / Math.tan(THREE.MathUtils.degToRad(SNAPSHOT_FOV) / 2);
-    camera.position.set(0, SNAPSHOT_CENTER_Y, distance);
-    camera.lookAt(0, SNAPSHOT_CENTER_Y, 0);
-    camera.updateProjectionMatrix();
+    const fov = 2 * THREE.MathUtils.radToDeg(Math.atan(PICTURE.halfHeight / PICTURE.distance));
+    const camera = new THREE.PerspectiveCamera(fov, PICTURE.width / PICTURE.height, 0.1, 500);
+    camera.position.set(0, PICTURE.centerY, PICTURE.distance);
+    camera.lookAt(0, PICTURE.centerY, 0);
+    const { width, height } = PICTURE;
+    camera.setViewOffset(width, height, 0, 0, width, height + PICTURE.shadow);
 
     renderer.clear();
     renderer.render(scene, camera);

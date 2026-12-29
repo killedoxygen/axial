@@ -34,8 +34,6 @@ export function useSavedSkinLookupWorkflow() {
   const lookupBusy = wardrobeOp.value?.kind === 'lookup';
   const trimmedLookupUsername = lookupUsername.trim();
   const lookupUsernameError = trimmedLookupUsername ? validateUsername(trimmedLookupUsername) : null;
-  const canLookupSkin = Boolean(trimmedLookupUsername) && !lookupUsernameError && wardrobeOp.value === null;
-  const canSaveLookupSkin = Boolean(lookupProfile) && lookupState === 'ready' && wardrobeOp.value === null;
 
   const lookupSkin = async (): Promise<void> => {
     if (!trimmedLookupUsername) {
@@ -78,11 +76,6 @@ export function useSavedSkinLookupWorkflow() {
     setLookupError(null);
     setLookupUsername('');
     setLookupVariant('classic');
-  };
-
-  const dismissLookup = (): void => {
-    resetLookupForm();
-    endLookupPreview();
   };
 
   const saveUsernameSkin = async (applyAfterSave: boolean): Promise<void> => {
@@ -135,11 +128,7 @@ export function useSavedSkinLookupWorkflow() {
     lookupError,
     lookupVariant,
     lookupBusy,
-    lookupUsernameError,
-    canLookupSkin,
-    canSaveLookupSkin,
     lookupSkin,
-    dismissLookup,
     saveUsernameSkin,
     handleLookupUsernameChange,
   };

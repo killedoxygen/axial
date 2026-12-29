@@ -1,116 +1,71 @@
-/* Accounts and skins: the accounts on one line, then the wardrobe of the one being played as, filling the page
-   down to its bottom edge. No headings and no leftover space. */
+/* Accounts and skins: who plays and the way to any player's skin on the first line, under it the wardrobe, down to
+   the page's foot. */
 .cp-view-page.cp-accounts-page {
-  gap: 0;
+  display: grid;
+  grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 16px 24px;
   height: 100%;
-  /* The page fits the view by construction; anything let out past it (the figure's canvas) must not make the
-     view scroll, or the scrollbar would change the room the palette is fitted to. */
   overflow: clip;
 }
 
-/* ── The account line: a pill each in the tab grammar. Compact, the ones not played as are their heads alone. ── */
+/* ── The accounts: the page's tabs, with a head where others have an icon. ── */
 .cp-accounts {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  flex: none;
-  /* Its lists hang over the wardrobe. */
-  position: relative;
-  z-index: 2;
-}
-.cp-accounts-line {
-  display: flex;
-  align-items: center;
-  gap: 2px;
   min-width: 0;
 }
-.cp-account {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
+.cp-accounts > button {
   flex: none;
-  height: var(--h-lg);
-  padding: 0 12px 0 6px;
-  border: 0;
-  border-radius: var(--rad-ctl);
-  background: none;
-  color: var(--text-dim);
-  font-family: inherit;
-  font-size: var(--type-body);
-  font-weight: 600;
-  white-space: nowrap;
-  cursor: pointer;
-  transition:
-    background var(--t-quick) var(--ease-out),
-    color var(--t-quick) var(--ease-out),
-    scale var(--t-press) var(--ease-spring);
+  padding: 0 14px 0 6px;
 }
-.cp-account[hidden],
-.cp-accounts-anchor[hidden] {
+.cp-accounts > button[data-active='true'] {
+  padding-right: 10px;
+}
+.cp-accounts > button[hidden] {
   display: none;
 }
-.cp-account:hover:not(:disabled),
-.cp-account[aria-expanded='true'] {
-  background: var(--fill);
-  color: var(--text);
-}
-.cp-account[aria-selected='true'] {
-  background: var(--fill-2);
-  color: var(--text);
-}
-.cp-account:disabled {
-  opacity: 0.38;
-  cursor: not-allowed;
-}
-.cp-account[aria-selected='true']:disabled {
-  opacity: 1;
-  cursor: default;
-}
-.cp-account strong {
-  max-width: 160px;
-  overflow: hidden;
-  font-weight: 600;
-  text-overflow: ellipsis;
-}
-.cp-account-kind {
-  display: grid;
-  place-items: center;
-  width: 12px;
-  margin-left: -2px;
+.cp-accounts > button > svg {
+  flex: none;
   color: var(--text-mute);
 }
-.cp-account:not([aria-selected='true']) .cp-account-kind {
-  opacity: 0.7;
+/* It comes once the fill has. */
+.cp-accounts > button[data-active='true'] > svg:last-child {
+  animation: cp-fade-in var(--t-pop) var(--t-press) var(--ease-out) backwards;
 }
-.cp-accounts-line[data-compact='true'] .cp-account[role='tab']:not([aria-selected='true']) {
-  justify-content: center;
+.cp-accounts > button:hover > svg {
+  color: var(--text);
+}
+.cp-accounts .cp-tab-label {
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cp-accounts > button:not([data-active='true']) .cp-player-head {
+  opacity: 0.62;
+  transition: opacity var(--t-pop) var(--ease-out);
+}
+.cp-accounts > button:hover .cp-player-head {
+  opacity: 1;
+}
+.cp-accounts[data-compact] > [role='tab']:not([data-active='true']) {
+  padding-right: 6px;
+}
+.cp-accounts[data-compact] > [role='tab']:not([data-active='true']) > :not(.cp-player-head) {
+  display: none !important;
+}
+.cp-accounts > :is([data-more], [data-add]) {
   width: var(--h-lg);
   padding: 0;
-}
-.cp-accounts-line[data-compact='true'] .cp-account[role='tab']:not([aria-selected='true']) > :not(.cp-player-head) {
-  display: none;
-}
-.cp-accounts-anchor {
-  display: inline-flex;
-  flex: none;
-}
-.cp-account-more {
-  justify-content: center;
-  min-width: var(--h-lg);
-  margin-left: 2px;
-  padding: 0 10px;
-  background: var(--fill);
-  color: var(--text);
-  font-size: var(--type-small);
   font-variant-numeric: tabular-nums;
-  font-weight: 500;
 }
-.cp-account-more:hover,
-.cp-account-more[aria-expanded='true'] {
-  background: var(--fill-2);
+.cp-accounts > [data-add] > svg,
+.cp-accounts > [data-add]:hover > svg {
+  color: var(--accent);
 }
-.cp-account-add {
-  margin-left: 6px;
+.cp-accounts > [aria-expanded='true'] {
+  background: var(--fill);
+}
+.cp-accounts-pop {
+  width: 310px;
 }
 .cp-account-glyph {
   display: grid;
@@ -119,16 +74,6 @@
   width: 24px;
   height: 24px;
   border-radius: var(--hold-xs);
-}
-.cp-account-add .cp-account-glyph {
-  background: var(--fill);
-  color: var(--accent);
-}
-.cp-account-add:is(:hover, [aria-expanded='true']) .cp-account-glyph {
-  background: var(--fill-2);
-}
-.cp-accounts-pop {
-  width: 310px;
 }
 
 /* ── Accounts as a list, in a menu: the rail's switcher and the row's "+N" ── */
@@ -207,222 +152,293 @@
   padding: 4px 6px;
 }
 
-/* ── The wardrobe: a narrow palette, and the stage in the rest. The palette's column count and tile size come
-   from the fit, so its last row ends on the page's bottom edge. ── */
-.cp-wardrobe {
-  --palette-gap: 12px;
-  display: flex;
-  flex: 1 1 0;
-  gap: 44px;
-  min-height: 0;
-  margin-top: var(--page-step);
+/* ── The way to any player's skin ── */
+.cp-skin-finder {
+  width: clamp(290px, 34vw, 560px);
 }
-.cp-wardrobe[data-drop] .cp-wear[data-add] .cp-wear-holder {
-  background: var(--accent-soft);
+.cp-skin-finder .cp-btn {
+  background: var(--fill-3);
 }
-.cp-palette {
-  display: flex;
-  flex: none;
-  flex-direction: column;
-  width: calc(
-    var(--palette-columns, 4) * var(--palette-tile, 96px) + (var(--palette-columns, 4) - 1) * var(--palette-gap)
-  );
-}
-.cp-palette-top {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-bottom: 16px;
-}
-.cp-wear-grid {
-  display: grid;
-  grid-template-columns: repeat(var(--palette-columns, 4), var(--palette-tile, 96px));
-  gap: var(--palette-gap);
-}
-/* Capes follow the skins after a wider step. */
-.cp-wear-grid + .cp-wear-grid {
-  margin-top: 28px;
-}
-.cp-wear-note {
-  grid-column: 1 / -1;
-  margin: 0;
-  color: var(--text-mute);
-  font-size: var(--type-small);
-}
-
-/* "+N": the tiles that do not fit, behind one more tile; they open as a grid of their own. */
-.cp-wear-more {
-  display: grid;
-  min-width: 0;
-}
-.cp-wear-count {
-  color: var(--text-dim);
-  font-size: var(--type-title);
-  font-weight: 650;
-  font-variant-numeric: tabular-nums;
-}
-.cp-wear:hover:not(:disabled) .cp-wear-count {
-  color: var(--text);
-}
-.cp-wear-pop {
-  padding: 12px;
-  overflow-y: auto;
-}
-.cp-wear-pop .cp-wear-grid {
-  --palette-gap: 8px;
-  --palette-columns: 4;
-  --palette-tile: 84px;
-}
-
-/* A wearable: a holder, then its name. */
-.cp-wear {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--text-dim);
-  font-family: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.cp-wear:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-.cp-wear:focus-visible {
-  outline: none;
-}
-.cp-wear-holder {
-  position: relative;
-  display: grid;
-  place-items: center;
-  overflow: hidden;
-  width: 100%;
-  aspect-ratio: 1;
-  border-radius: var(--hold-lg);
-  background: var(--tile);
-  transition:
-    background var(--t-quick) var(--ease-out),
-    scale var(--t-press) var(--ease-spring);
-}
-.cp-wear:hover:not(:disabled) .cp-wear-holder {
-  background: var(--fill);
-}
-.cp-wear:focus-visible .cp-wear-holder {
-  outline: 1.5px solid var(--accent);
-  outline-offset: 2px;
-}
-.cp-wear[data-worn='true'] .cp-wear-holder {
-  background: var(--fill-2);
-}
-.cp-wear[data-in-hand='true']:not([data-worn='true']) .cp-wear-holder {
-  outline: 1.5px solid var(--accent);
-  outline-offset: -1.5px;
-}
-.cp-wear[data-add] .cp-wear-holder {
-  background: var(--fill);
-  color: var(--accent);
-}
-.cp-wear[data-add]:hover:not(:disabled) .cp-wear-holder {
-  background: var(--fill-2);
-}
-.cp-wear-name {
-  overflow: hidden;
+.cp-skin-problem {
+  padding: 8px 12px;
+  color: var(--err-text);
   font-size: var(--type-body);
-  font-weight: 500;
-  line-height: 16px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  transition: color var(--t-quick) var(--ease-out);
-}
-.cp-wear:hover:not(:disabled) .cp-wear-name {
-  color: var(--text);
-}
-.cp-wear:is([data-in-hand='true'], [data-worn='true']) .cp-wear-name {
-  color: var(--text);
-  font-weight: 600;
-}
-.cp-wear-mark {
-  position: absolute;
-  top: 7px;
-  right: 7px;
-  display: grid;
-  place-items: center;
-  width: 16px;
-  height: 16px;
-  border-radius: var(--rad-xs);
-  background: var(--accent-fill);
-  color: var(--accent-on);
-}
-.cp-wear-mark[data-queued] {
-  background: var(--fill-3);
+  line-height: 18px;
 }
 
-/* The bust render: 86% of the holder's height, standing on its bottom edge so the shoulders run off. */
-.cp-bust {
-  position: absolute;
-  inset: 0;
-}
-.cp-bust > * {
-  position: absolute;
-  bottom: 0;
-  left: 50%;
-  height: 86%;
-  translate: -50% 0;
-}
-.cp-bust > span {
-  aspect-ratio: 1;
-}
-/* A cape: its front, ten by sixteen texels of the texture, upright in the middle of the holder. */
-.cp-cape {
-  position: relative;
-  display: grid;
-  place-items: center;
-  overflow: hidden;
-  height: 66%;
-  aspect-ratio: 10 / 16;
-  border-radius: 3px;
-  color: var(--text-mute);
-}
-.cp-cape[data-none] {
-  background: var(--fill);
-}
-.cp-wear:is(:hover, [data-worn='true']) .cp-cape[data-none] {
-  background: var(--fill-3);
-}
-.cp-cape img {
-  position: absolute;
-  top: -6.25%;
-  left: -10%;
-  width: 640%;
-  height: 200%;
-  image-rendering: pixelated;
-}
-
-/* ── The stage: the skin in hand as tall as the page allows, its name, and one line of state ── */
-.cp-stage {
+/* ── The wardrobe: every skin a door in the colour of its clothes, all in one row on one floor. ── */
+.cp-wardrobe {
   display: flex;
-  flex: 1;
+  grid-column: 1 / -1;
   flex-direction: column;
-  align-items: center;
-  justify-content: flex-end;
   min-width: 0;
-  /* The canvas is let out past the figure; it never reaches over the palette. */
-  overflow: clip;
+  height: 100%;
 }
-.cp-stage > :is(.cp-status, .cp-empty) {
+.cp-wardrobe > .cp-notice {
+  flex: none;
+  margin-bottom: 8px;
+}
+.cp-wardrobe > .cp-status {
   margin: auto;
 }
-.cp-stage-figure {
+.cp-doors {
+  --door-head: 24px;
+  --door-foot: 104px;
+  --face: 0%;
   position: relative;
-  flex: 1 1 0;
+  flex: 1;
   min-height: 0;
-  max-width: 100%;
+  /* On to the panel's edge, on both sides. */
+  margin: 0 -28px;
+  overflow: auto hidden;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+.cp-doors::-webkit-scrollbar {
+  display: none;
+}
+.cp-doors-row {
+  position: relative;
+  isolation: isolate;
+  height: 100%;
+}
+.cp-door,
+.cp-door-live {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  overflow: hidden;
+  border-radius: var(--hold-xl);
+}
+/* Whatever a door holds slides, grows and turns up with it, all on one curve. */
+.cp-doors[data-sliding] :is(.cp-door, .cp-door-live) {
+  transition:
+    left var(--t-size) var(--ease-glide),
+    width var(--t-size) var(--ease-glide);
+}
+.cp-door[data-came] {
+  animation: cp-door-come var(--t-size) var(--ease-glide);
+}
+.cp-door[data-leaving] {
+  animation: cp-door-come var(--t-size) var(--ease-glide) reverse both !important;
+}
+@keyframes cp-door-come {
+  from {
+    width: 0;
+    opacity: 0;
+  }
+}
+.cp-door {
+  background: var(--cp-tile-wash);
+}
+.cp-door[data-plain] {
+  --cp-tile-ink: var(--text-dim);
+  background: linear-gradient(170deg, var(--fill-3), var(--fill));
+}
+.cp-door-face {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: inherit;
+  background: none;
+  color: var(--text);
+  font-family: inherit;
+  cursor: pointer;
+}
+.cp-door[data-open] .cp-door-face {
+  cursor: default;
+}
+.cp-door-face:focus-visible {
+  outline: 2px solid var(--cp-tile-ink, var(--accent));
+  outline-offset: -4px;
+}
+.cp-door-face:disabled {
+  opacity: 0.5;
+}
+/* The still figure stands exactly where the live one will. */
+.cp-door .cp-figure {
+  position: absolute;
+  top: var(--door-head);
+  bottom: var(--door-foot);
+  left: 0;
+  width: 100%;
+}
+.cp-figure > * {
+  position: absolute;
+  top: -2.58%;
+  left: 50%;
+  max-width: none;
+  height: 109.92%;
+  translate: -50% 0;
+}
+.cp-door .cp-figure > * {
+  filter: brightness(0.74);
+  translate: calc(-50% - var(--face)) 0;
+  transition:
+    filter var(--t-pop) var(--ease-out),
+    translate var(--t-size) var(--ease-glide);
+}
+.cp-door:is(:hover, [data-open]) .cp-figure > * {
+  filter: none;
+}
+/* A skin's name keeps its place at the door's foot; when the door opens it grows and makes room under itself. */
+.cp-door-title {
+  position: absolute;
+  z-index: 2;
+  bottom: 64px;
+  left: 24px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: calc((100% - 19px) / 0.8125);
+  color: var(--text-dim);
+  font-size: var(--type-title);
+  line-height: 24px;
+  white-space: nowrap;
+  pointer-events: none;
+  translate: -10px 46px;
+  scale: 0.8125;
+  transform-origin: left bottom;
+  transition:
+    color var(--t-quick) var(--ease-out),
+    opacity var(--t-pop) var(--ease-out),
+    translate var(--t-size) var(--ease-glide),
+    scale var(--t-size) var(--ease-glide);
+}
+.cp-door-title[data-unsaid] {
+  opacity: 0;
+}
+.cp-door-title > strong {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 650;
+  text-overflow: ellipsis;
+}
+.cp-door-title > .cp-status {
+  flex: none;
+  color: var(--text-dim);
+}
+.cp-door:is(:hover, [data-open]) .cp-door-title {
+  color: var(--text);
+}
+.cp-door[data-open] .cp-door-title {
+  width: calc(var(--open) - 48px);
+  translate: 0 0;
+  scale: 1;
+}
+.cp-door-mark {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--rad-chip);
+  background: var(--cp-tile-ink);
+  color: var(--bg);
+  transition: opacity var(--t-pop) var(--ease-out);
+}
+.cp-door[data-open] .cp-door-mark {
+  opacity: 0;
+}
+.cp-door-mark[data-queued] {
+  background: var(--fill-3);
+  color: var(--text);
+}
+/* The way to add one, as in the library. */
+.cp-door--add {
+  background: var(--fill);
+  transition: background var(--t-quick) var(--ease-out);
+}
+.cp-door--add:is(:hover, [data-open]) {
+  background: var(--fill-2);
+}
+.cp-door--add[data-open] {
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+.cp-door--add svg {
+  margin: auto;
+  color: var(--accent);
+}
+
+/* ── What an open door holds: laid out for its full width at once, and uncovered as it opens. ── */
+.cp-door-room {
+  --enter-y: 6px;
+  position: absolute;
+  z-index: 2;
+  inset: 0 auto 0 0;
+  width: var(--open);
+  pointer-events: none;
+  animation: cp-enter var(--t-move) var(--t-press) var(--ease-out) backwards;
+}
+.cp-door-room[data-leaving] {
+  --enter-y: 0;
+  animation: cp-leave var(--t-press) var(--ease-out) both !important;
+}
+.cp-door-room > * {
+  position: absolute;
+  pointer-events: auto;
+}
+.cp-stage-state {
+  bottom: 20px;
+  left: 24px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  width: calc(100% - 44px);
+  min-height: var(--h-lg);
+}
+.cp-stage-state p {
+  margin: 0;
+  color: var(--text-dim);
+  font-size: var(--type-body);
+  line-height: 18px;
+}
+.cp-stage-capes {
+  top: 20px;
+  right: 20px;
+}
+/* The live figure takes the picture's place, under all else its door holds, and gives it back once that is closed. */
+.cp-door-live {
+  z-index: 1;
+  pointer-events: none;
+}
+.cp-door-live[data-gone] {
+  visibility: hidden;
+}
+.cp-stage-figure {
+  position: absolute;
+  top: var(--door-head);
+  bottom: var(--door-foot);
+  left: 50%;
   aspect-ratio: 0.58;
+  translate: calc(-50% - var(--face) * 1.037) 0;
+  opacity: 0;
+}
+.cp-doors[data-sliding] .cp-stage-figure {
+  transition: translate var(--t-size) var(--ease-glide);
+}
+.cp-stage-figure[data-live] {
+  opacity: 1;
+  pointer-events: auto;
+}
+.cp-doors:not([data-sliding]) .cp-stage-figure[data-live] {
+  transition: opacity var(--t-quick) var(--ease-out);
+}
+/* A closing door grows dark, whichever of the two is in it. */
+.cp-doors:has(.cp-door[data-live]:not([data-open])) .cp-stage-figure {
+  filter: brightness(0.74);
+  transition:
+    translate var(--t-size) var(--ease-glide),
+    filter var(--t-pop) var(--ease-out);
+}
+.cp-doors:has(.cp-stage-figure[data-live]) .cp-door[data-live]:not([data-leaving]) .cp-figure {
+  visibility: hidden;
+  transition: visibility 0s var(--t-quick);
 }
 /* The preview fits the model with headroom and footroom inside its canvas; the canvas is let out by those shares
    so the model fills the figure from head to feet. */
@@ -434,43 +450,76 @@
   aspect-ratio: 3 / 5;
   translate: -50% 0;
 }
-.cp-stage-caption {
-  position: relative;
+
+/* ── Capes: each its own cloth, ten by sixteen texels of the texture. ── */
+.cp-capes {
+  --cape: 30px;
   display: flex;
-  flex: none;
-  flex-direction: column;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
-  max-width: 100%;
-  margin-top: 14px;
 }
-.cp-stage-caption h2 {
-  max-width: 100%;
-  margin: 0;
+.cp-stage-capes .cp-capes {
+  flex-direction: column;
+}
+@media (min-width: 1800px) {
+  .cp-stage-capes .cp-capes {
+    --cape: 44px;
+    gap: 12px;
+  }
+}
+.cp-cape {
+  position: relative;
+  display: grid;
+  place-items: center;
   overflow: hidden;
-  font-size: var(--type-title);
-  font-weight: 650;
-  line-height: 22px;
-  letter-spacing: -0.01em;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-/* One line, one height, so the figure never moves between states. */
-.cp-stage-state {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  height: var(--h-lg);
-}
-.cp-stage-note {
-  max-width: 320px;
-  margin: 0;
+  width: var(--cape);
+  height: calc(var(--cape) * 1.6);
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: oklch(0 0 0 / 0.22);
   color: var(--text-dim);
-  font-size: var(--type-body);
-  line-height: 18px;
-  text-align: center;
-  text-wrap: balance;
+  font-family: inherit;
+  font-size: var(--type-small);
+  font-weight: 600;
+  cursor: pointer;
+  transition: scale var(--t-pop) var(--ease-out);
+}
+.cp-cape:hover:not(:disabled) {
+  scale: 1.08;
+}
+.cp-cape:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.cp-cape[aria-checked='true'] {
+  outline: 2px solid var(--cp-tile-ink, var(--accent));
+  outline-offset: 2px;
+}
+.cp-cape:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+.cp-cape img {
+  position: absolute;
+  top: -6.25%;
+  left: -10%;
+  width: 640%;
+  height: 200%;
+  image-rendering: pixelated;
+}
+.cp-capes-note {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--text-mute);
+  font-size: var(--type-small);
+}
+.cp-capes-pop {
+  padding: 14px;
+}
+.cp-capes-pop .cp-capes {
+  max-width: 200px;
 }
 
 /* ── The live figure ── */
@@ -564,25 +613,6 @@
 }
 .cp-skin-field > .cp-field {
   flex: 1;
-}
-.cp-skin-dialog .cp-wear-grid {
-  --palette-gap: 8px;
-  flex: 1;
-  grid-template-columns: repeat(auto-fill, 60px);
-}
-.cp-skin-dialog .cp-wear-holder {
-  border-radius: var(--hold);
-  background: var(--fill);
-}
-.cp-skin-dialog .cp-wear:hover:not(:disabled) .cp-wear-holder {
-  background: var(--fill-2);
-}
-.cp-skin-dialog .cp-wear[data-worn='true'] .cp-wear-holder {
-  background: var(--fill-3);
-}
-.cp-skin-dialog .cp-wear-mark {
-  top: 4px;
-  right: 4px;
 }
 .cp-skin-dialog .cp-dialog-actions {
   align-items: center;
