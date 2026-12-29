@@ -160,7 +160,9 @@ const SETTLES: Duration = Duration::from_millis(2500);
 const DRAWS: (u32, Duration) = (8, Duration::from_secs(1));
 /// The report follows the message that announces it.
 const REPORTS: Duration = Duration::from_millis(1500);
-const SILENCE: Duration = Duration::from_secs(60);
+/// The companion tells about a game that only waits. One that works can say nothing for up to
+/// 30 s, and a start from a hard disk takes several times as long as others.
+const SILENCE: Duration = Duration::from_secs(180);
 const LIMIT: Duration = Duration::from_secs(600);
 const MAX_FILE: u64 = 64 << 20;
 const MAX_FOLDER: u64 = 256 << 20;
