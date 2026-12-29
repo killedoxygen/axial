@@ -5,9 +5,9 @@ export function clampPlayerNameInput(value: string): string {
 }
 
 export async function promptPlayerName(current: string): Promise<string | null> {
-  const next = await prompt('Display name', current, {
+  const next = await prompt('Player name', current, {
     title: 'Change name',
-    placeholder: 'Your gamertag',
+    placeholder: 'Steve',
     confirmText: 'Save',
     validate: validateUsername,
     normalizeInput: clampPlayerNameInput,
@@ -17,10 +17,10 @@ export async function promptPlayerName(current: string): Promise<string | null> 
 }
 
 export async function promptNewPlayerName(): Promise<string | null> {
-  const next = await prompt('Display name', '', {
-    title: 'New offline identity',
-    placeholder: 'Your gamertag',
-    confirmText: 'Create',
+  const next = await prompt('Player name', '', {
+    title: 'Add offline account',
+    placeholder: 'Steve',
+    confirmText: 'Add',
     validate: validateUsername,
     normalizeInput: clampPlayerNameInput,
   });

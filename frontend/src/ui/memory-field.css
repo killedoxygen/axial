@@ -6,25 +6,32 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: var(--s2) var(--s6);
   min-height: 32px;
 }
 .cp-memfield-readout > strong {
-  margin-right: 6px;
   color: var(--text);
-  font-size: 28px;
-  font-weight: 700;
-  line-height: 32px;
-  letter-spacing: -0.02em;
+  font: var(--type-head);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-/* The gauge is a range slider whose track is the blocks. The slider spans the boundaries between blocks, the two
-   outer edges included; a handle is a bar the width of a gap, so one gap stays free at each end for the handle
-   that stands there. */
+.cp-memfield-readout > strong + span {
+  margin-left: calc(-1 * var(--s3));
+  color: var(--text-dim);
+  font: var(--type-title);
+}
+.cp-memfield-readout > em {
+  color: var(--warn-text);
+  font: var(--type-body);
+  font-style: normal;
+}
+.cp-memfield-readout > em[data-zone='err'] {
+  color: var(--err-text);
+}
+/* The gauge is a slider whose track is the blocks. The slider spans the boundaries between blocks, the two outer
+   edges included; the handle is a bar the width of a gap, so it stands half a gap outside the page's edges there. */
 .cp-memfield-gauge {
-  margin-top: 12px;
-  padding: 0 calc(var(--gap) / 2);
+  margin: var(--s3) calc(var(--gap) / -2) 0;
 }
 .cp-memfield-gauge .cp-slider-track {
   inset: 0;
@@ -33,8 +40,8 @@
   border-radius: 0;
   background: none;
 }
-/* Three layers of the same blocks. Each is cut by the handles' places (--r0, --r1), so the lit span moves with
-   a handle on the same frame and settles with it. */
+/* The same blocks twice. The lit ones are cut at the handle (--r), so they move with it on the same frame and
+   settle with it. */
 .cp-memfield-blocks {
   position: absolute;
   inset: 0;
@@ -47,17 +54,14 @@
 .cp-slider[data-dragging] .cp-memfield-blocks {
   transition: none;
 }
-.cp-memfield-blocks[data-layer='floor'] {
-  clip-path: inset(0 calc((1 - var(--r0)) * 100%) 0 0);
-}
 .cp-memfield-blocks[data-layer='lit'] {
-  clip-path: inset(0 calc((1 - var(--r1)) * 100%) 0 calc(var(--r0) * 100%));
+  clip-path: inset(0 calc((1 - var(--r)) * 100%) 0 0);
 }
 /* Each block is two halves, since a zone can start half way through a gigabyte. */
 .cp-memfield-blocks > i {
   display: flex;
   overflow: hidden;
-  border-radius: var(--hold-xs);
+  border-radius: var(--rad-chip);
 }
 .cp-memfield-blocks b {
   flex: 1;
@@ -68,9 +72,6 @@
 }
 .cp-memfield-blocks b[data-zone='err'] {
   background: color-mix(in oklab, var(--err) 17%, var(--fill));
-}
-.cp-memfield-blocks[data-layer='floor'] b {
-  background: var(--fill-3);
 }
 .cp-memfield-blocks[data-layer='lit'] b {
   background: var(--accent);
@@ -88,10 +89,47 @@
   scale: none;
   outline: 0;
 }
-.cp-memfield-gauge .cp-slider:has(input[data-thumb='0']:focus-visible) .cp-slider-thumb[data-thumb='0'],
-.cp-memfield-gauge .cp-slider:has(input[data-thumb='1']:focus-visible) .cp-slider-thumb[data-thumb='1'] {
+.cp-memfield-gauge .cp-slider:has(input:focus-visible) .cp-slider-thumb {
   width: 6px;
   border-radius: 3px;
   outline: 2px solid var(--bg);
   outline-offset: 0;
+}
+
+/* On a line of a dialog: the word, the blocks, how much. */
+.cp-lines .cp-memfield {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: var(--name) minmax(0, 1fr) 48px;
+  align-items: center;
+  gap: var(--s1) 0;
+}
+.cp-lines .cp-memfield-readout {
+  display: contents;
+}
+.cp-lines .cp-memfield-readout > strong {
+  grid-area: 1 / 3;
+  font: var(--type-control);
+  text-align: right;
+}
+.cp-lines .cp-memfield-readout > strong + span {
+  grid-area: 1 / 1;
+  margin: 0;
+  font: var(--type-label);
+}
+.cp-lines .cp-memfield-readout > strong + span::first-letter {
+  text-transform: uppercase;
+}
+.cp-lines .cp-memfield-readout > em {
+  grid-area: 2 / 2 / auto / -1;
+}
+.cp-lines .cp-memfield-gauge {
+  grid-area: 1 / 2;
+  margin: 0 calc(var(--gap) / -2);
+}
+.cp-lines .cp-memfield-gauge .cp-slider {
+  height: 20px;
+}
+.cp-lines .cp-memfield-gauge .cp-slider-thumb {
+  height: 28px;
 }

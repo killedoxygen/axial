@@ -21,9 +21,10 @@ import { toast } from '../app/toast';
 import type { FlagViewModel } from '../generated/FlagViewModel';
 import type { Tone } from '../generated/Tone';
 import { Button, Chip, Empty, Status, Tabs, Toggle, type TabItem } from '../ui/Atoms';
+import { Page, PageTop } from '../ui/Page';
 import { Icon } from '../ui/Icons';
 import { Primitives } from './Primitives';
-import { OverrideChip } from '../ui/SettingsSheet';
+import { Reset } from '../ui/Field';
 import { route } from '../app/route';
 
 type LabTab = 'flags' | 'inspector' | 'playground' | 'primitives';
@@ -74,7 +75,7 @@ function FlagRow({ flag }: { flag: FlagViewModel }): JSX.Element {
           <code class="cp-dev-flag-key">{flag.key}</code>
           <Chip tone={flag.stage === 'beta' ? 'info' : 'warn'}>{flag.stage}</Chip>
           {flag.dev_only && <Chip>dev only</Chip>}
-          {custom && <OverrideChip label="Custom" onReset={() => void setFlagOverride(flag.key, null)} />}
+          {custom && <Reset what={flag.key} onReset={() => void setFlagOverride(flag.key, null)} />}
         </div>
         <div class="cp-dev-flag-description">{flag.description}</div>
       </div>
@@ -153,7 +154,7 @@ function ToastPlayground(): JSX.Element {
       </div>
       <div class="cp-dev-play-actions">
         {TOASTS.map(([tone, label, message]) => (
-          <Button key={tone} variant="secondary" size="sm" onClick={() => toast(message, tone)}>
+          <Button key={tone} variant="secondary" onClick={() => toast(message, tone)}>
             {label}
           </Button>
         ))}
@@ -171,7 +172,7 @@ function SoundPlayground(): JSX.Element {
       </div>
       <div class="cp-dev-play-actions">
         {SOUND_KINDS.map(({ kind, label, value }) => (
-          <Button key={kind} variant="secondary" size="sm" sound={false} onClick={() => Sound.ui(kind, value)}>
+          <Button key={kind} variant="secondary" sound={false} onClick={() => Sound.ui(kind, value)}>
             {label}
           </Button>
         ))}
@@ -189,14 +190,14 @@ function ThemePlayground(): JSX.Element {
       </div>
       <div class="cp-dev-play-actions">
         {Object.entries(PRESET_HUES).map(([theme, hue]) => (
-          <Button key={theme} variant="secondary" size="sm" onClick={() => applyTheme(theme, hue)}>
+          <Button key={theme} variant="secondary" onClick={() => applyTheme(theme, hue)}>
             <span class="cp-dev-theme-button">
               <span class="cp-dev-theme-swatch" style={{ ['--hue' as string]: hue }} />
               {titleCase(theme)}
             </span>
           </Button>
         ))}
-        <Button variant="ghost" size="sm" onClick={() => resetThemeToDefault()}>
+        <Button variant="ghost" onClick={() => resetThemeToDefault()}>
           Reset
         </Button>
       </div>
@@ -243,15 +244,16 @@ export function DevLabView(): JSX.Element | null {
   ];
 
   return (
-    <div class="cp-view-page">
-      <h1 class="cp-h1">Dev lab</h1>
-      <Tabs tabs={tabs} active={activeTab} label="Dev lab sections" onSelect={setTab} />
+    <Page>
+      <PageTop>
+        <Tabs tabs={tabs} active={activeTab} label="Dev lab sections" onSelect={setTab} />
+      </PageTop>
       <div role="tabpanel">
         {activeTab === 'flags' && <FlagsPanel onRetry={() => loadFlags(true)} />}
         {activeTab === 'inspector' && inspectorAvailable && <InspectorPanel />}
         {activeTab === 'playground' && <PlaygroundPanel />}
         {activeTab === 'primitives' && <Primitives />}
       </div>
-    </div>
+    </Page>
   );
 }

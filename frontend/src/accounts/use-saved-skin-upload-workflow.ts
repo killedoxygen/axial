@@ -26,7 +26,7 @@ export function useSavedSkinUploadWorkflow() {
   const trimmedName = skinName.trim();
   const canUpload = !wardrobeBusy();
   const stagedVariant = stagedUpload ? stagedSkinVariant(stagedUpload, uploadVariant) : null;
-  const stagedName = stagedUpload ? trimmedName || uploadSkinName(stagedUpload.file) || 'Uploaded skin' : '';
+  const stagedName = stagedUpload ? trimmedName || uploadSkinName(stagedUpload.file) || 'Your skin' : '';
   const stagedVariantReady = Boolean(stagedUpload && (uploadVariant !== 'auto' || !stagedUpload.detectingVariant));
   const stagedValidated = stagedUpload?.normalizeStatus === 'ready';
   const stagedCanSave = Boolean(stagedUpload && canUpload && stagedVariantReady && stagedValidated);
@@ -44,7 +44,7 @@ export function useSavedSkinUploadWorkflow() {
   ): Promise<void> => {
     const name = trimmedName || uploadSkinName(file);
     if (!name) {
-      setWardrobeNotice('Name the skin before uploading.');
+      setWardrobeNotice('Name the skin before adding it.');
       return;
     }
 
@@ -74,7 +74,7 @@ export function useSavedSkinUploadWorkflow() {
 
   const stageUploadFile = (file: File): void => {
     if (!isPngFile(file)) {
-      png.refuse('Upload a PNG skin file.');
+      png.refuse('A skin is a PNG file.');
       return;
     }
     if (wardrobeBusy()) {

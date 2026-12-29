@@ -4,6 +4,7 @@ import {
   Button,
   Chip,
   Empty,
+  Fact,
   IconButton,
   Input,
   Keys,
@@ -15,6 +16,8 @@ import {
   Toggle,
   type TabItem,
 } from '../ui/Atoms';
+import { Item } from '../ui/Item';
+import { Section } from '../ui/Page';
 import { showConfirm } from '../ui/Dialog';
 import { Face, type FaceTone } from '../ui/Face';
 import { Segmented } from '../ui/Segmented';
@@ -42,14 +45,7 @@ const TABS: TabItem<string>[] = [
 const FILTERS = ['All mods', 'Enabled', 'Disabled', 'Updates available'].map((label) => ({ value: label, label }));
 
 function Group({ title, children }: { title: string; children: ComponentChildren }): JSX.Element {
-  return (
-    <section class="cp-spec-group">
-      <div class="cp-head">
-        <h2>{title}</h2>
-      </div>
-      {children}
-    </section>
-  );
+  return <Section title={title}>{children}</Section>;
 }
 
 function Line({ children }: { children: ComponentChildren }): JSX.Element {
@@ -74,9 +70,7 @@ export function Primitives(): JSX.Element {
           <Button variant="secondary" icon="folder">
             Open folder
           </Button>
-          <Button variant="soft" icon="arrow-up">
-            Update all
-          </Button>
+          <Button icon="arrow-up">Update all</Button>
           <Button variant="ghost">Dismiss</Button>
           <Button variant="danger" icon="trash">
             Delete
@@ -86,18 +80,14 @@ export function Primitives(): JSX.Element {
           </Button>
         </Line>
         <Line>
-          <Button variant="secondary" size="sm">
-            Small
-          </Button>
+          <Button variant="secondary">Small</Button>
           <Button variant="secondary">Default</Button>
-          <Button size="lg" icon="plus">
-            New instance
-          </Button>
+          <Button icon="plus">New instance</Button>
           <Button busy>Installing</Button>
           <Button variant="secondary" busy>
             Preparing
           </Button>
-          <Button variant="secondary" size="sm" busy>
+          <Button variant="secondary" busy>
             Checking
           </Button>
         </Line>
@@ -116,7 +106,6 @@ export function Primitives(): JSX.Element {
           <Input value="4096" onChange={() => {}} trailing={<span class="cp-unit">MB</span>} />
           <Input value="Fabric/Lab" onChange={() => {}} invalid />
           <SelectField value={filter} onChange={setFilter} options={FILTERS} ariaLabel="Filter" />
-          <SelectField look="quiet" value={filter} onChange={setFilter} options={FILTERS} ariaLabel="Filter" />
           <SelectField value={filter} onChange={setFilter} options={FILTERS} ariaLabel="Filter" disabled />
         </Line>
       </Group>
@@ -154,10 +143,10 @@ export function Primitives(): JSX.Element {
           </Chip>
           <Chip tone="warn">Beta</Chip>
           <Chip tone="err">Alpha</Chip>
-          <Chip tone="bare" icon="download">
-            182M
-          </Chip>
-          <Keys parts={['⌘', 'K']} />
+          <Fact icon="download">182M</Fact>
+          <Keys parts={['command', 'K']} />
+          <Keys parts={['control', 'option', 'shift', 'Enter']} />
+          <Keys parts={['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']} />
           <Keys parts={['esc']} />
           <Slider value={level} onChange={setLevel} ariaLabel="Slider" class="cp-spec-wide" />
           <Meter value={62} style={{ width: 200 }} ariaLabel="Progress" />
@@ -213,22 +202,12 @@ export function Primitives(): JSX.Element {
           </Empty>
           <div>
             <div class="cp-row">
-              <Face tone="err" />
-              <strong>Simple Voice Chat</strong>
-              <Chip>Conflicts with Lithium</Chip>
-              <span class="cp-head-fill" />
-              <Button variant="secondary" size="sm">
-                Review
-              </Button>
+              <Item art={<Face tone="err" />} title="Simple Voice Chat" line="Conflicts with Lithium" />
+              <Button variant="secondary">Review</Button>
             </div>
             <div class="cp-row" data-active="true">
-              <Face tone="ok" />
-              <strong>Update 9.9.9</strong>
-              <Chip>Downloaded</Chip>
-              <span class="cp-head-fill" />
-              <Button variant="soft" size="sm">
-                Restart
-              </Button>
+              <Item art={<Face tone="ok" />} title="Update 9.9.9" line="Downloaded" />
+              <Button>Restart</Button>
             </div>
           </div>
         </div>
@@ -274,13 +253,11 @@ export function Primitives(): JSX.Element {
 
       <Group title="Type">
         <Line>
-          <h1 class="cp-h1">Fabric Lab</h1>
-          <span class="cp-head">
-            <h2>Installed mods</h2>
-          </span>
-          <span class="cp-spec-body">Sodium</span>
-          <span class="cp-spec-dim">Rendering engine</span>
-          <span class="cp-th">Minecraft</span>
+          {(['display', 'head', 'title', 'strong', 'action', 'body', 'label', 'small', 'code'] as const).map((name) => (
+            <span key={name} style={{ font: `var(--type-${name})` }}>
+              {name}
+            </span>
+          ))}
         </Line>
       </Group>
     </div>

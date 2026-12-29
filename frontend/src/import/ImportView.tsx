@@ -5,17 +5,18 @@ import { LOADER_LABELS, loaderKeyFromWire } from '../create/defaults';
 import { InstanceAction } from '../instances/InstanceAction';
 import { instances } from '../instances/state';
 import { hasNativeDesktopRuntime } from '../platform/native';
-import { Button, Chip, Empty, IconButton, Meter, Notice, Ring } from '../ui/Atoms';
+import { Art } from '../ui/Art';
+import { Button, Chip, Empty, Fact, IconButton, Meter, Notice, Ring, Status, Tabs } from '../ui/Atoms';
+import { VersionChips } from '../ui/InstanceState';
 import { showChoice } from '../ui/Dialog';
-import { FloatingTray, FloatingTrayLabel } from '../ui/FloatingTray';
-import { Icon } from '../ui/Icons';
 import { openOnKey } from '../ui/InstanceCard';
 import { InstanceTile, type VisualInstance } from '../ui/InstanceVisual';
-import { RowId } from '../ui/Rows';
+import { Item } from '../ui/Item';
+import { Page, PageTop } from '../ui/Page';
 import { SelectionCheckbox } from '../ui/SelectionActionTray';
 import { selectionToggleLabel } from '../ui/selection';
+import { Tray } from '../ui/Tray';
 import { fmtRelative, formatBytes, plural } from '../ui/format';
-import { glideThumb } from '../ui/motion';
 import { importPictureUrl } from './api';
 import { LauncherMark } from './launchers';
 import {
@@ -38,61 +39,43 @@ import type { Launcher } from '../generated/Launcher';
 export function ImportView(): JSX.Element {
   useEffect(() => void openImport(), []);
   const state = importing.value;
-  if (!state) return <Page />;
+  if (!state) return <Frame />;
   return brought(state).length ? <Brought state={state} /> : <Choose state={state} />;
 }
 
-function Page({
+function Frame({
   note,
-  actions,
+  tools,
   children,
 }: {
   note?: string;
-  actions?: ComponentChildren;
+  tools?: ComponentChildren;
   children?: ComponentChildren;
 }): JSX.Element {
   return (
-    <div class="cp-view-page cp-im">
-      <header class="cp-im-head">
-        <h1 class="cp-h1">Bring instances over</h1>
-        <span class="cp-head-fill" />
-        {actions}
-      </header>
-      {note && <p class="cp-im-note">{note}</p>}
+    <Page>
+      {note && <PageTop note={note} tools={tools} />}
       {children}
-    </div>
+    </Page>
   );
 }
 
-function Art({
-  one,
-  instance,
-  children,
-}: {
-  one: ImportInstance;
-  instance?: VisualInstance;
-  children?: ComponentChildren;
-}): JSX.Element {
-  const [missing, setMissing] = useState(false);
+/** Its picture in the other launcher, or the tile it gets here. */
+function Look({ one, instance }: { one: ImportInstance; instance?: VisualInstance }): JSX.Element {
   return (
-    <span class="cp-lead">
-      {one.picture && !missing ? (
-        <img class="cp-im-art" src={importPictureUrl(one.id)} alt="" onError={() => setMissing(true)} />
-      ) : (
-        <InstanceTile
-          inst={
-            instance ?? {
-              id: '',
-              name: one.name,
-              version_id: '',
-              art_seed: 0,
-              version_display: { loader_key: one.loader_key },
-            }
+    <Art url={one.picture ? importPictureUrl(one.id) : undefined}>
+      <InstanceTile
+        inst={
+          instance ?? {
+            id: '',
+            name: one.name,
+            version_id: '',
+            art_seed: 0,
+            version_display: { loader_key: one.loader_key },
           }
-        />
-      )}
-      {children}
-    </span>
+        }
+      />
+    </Art>
   );
 }
 
@@ -147,17 +130,23 @@ function Choose({ state }: { state: ImportState }): JSX.Element {
     </Notice>
   ));
 
-  if (!state.instances.length && looking) return <Page note="Looking for your other launchers" />;
+  if (!state.instances.length && looking) {
+    return (
+      <Frame>
+        <Status busy>Looking for your other launchers</Status>
+      </Frame>
+    );
+  }
   if (!state.instances.length) {
     return (
-      <Page>
+      <Frame>
         {problems}
         <Empty
           title="No other launchers found"
           actions={
             <>
               {chooseFolder('primary')}
-              <Button variant="secondary" icon="refresh" onClick={() => void look()}>
+              <Button variant="secondary" onClick={() => void look()}>
                 Look again
               </Button>
             </>
@@ -166,58 +155,46 @@ function Choose({ state }: { state: ImportState }): JSX.Element {
           Axial looked where Prism Launcher, CurseForge, the Modrinth App and many others keep their instances.
           {hasNativeDesktopRuntime() && ' If yours is somewhere else, choose its folder.'}
         </Empty>
-      </Page>
+      </Frame>
     );
   }
 
   return (
-    <Page
+    <Frame
       note="Axial makes copies. Your other launchers keep everything."
-      actions={
+      tools={
         <>
           {chooseFolder('secondary')}
-          <IconButton icon="refresh" tooltip="Look again" disabled={looking} onClick={() => void look()} />
+          <IconButton icon="refresh" tooltip="Refresh" disabled={looking} onClick={() => void look()} />
         </>
       }
     >
       {problems}
       {tabs.length > 1 && (
-        <div class="cp-tabs" role="tablist" aria-label="Launchers">
-          <span class="cp-thumb" aria-hidden="true" ref={(thumb) => glideThumb(thumb)} />
-          {[null, ...tabs].map((tab) => {
-            const id = tab?.launcher ?? null;
-            return (
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                aria-selected={launcher === id}
-                data-active={launcher === id}
-                onClick={() => setLauncher(id)}
-              >
-                <span class="cp-tab-icon">
-                  {id ? <LauncherMark launcher={id} /> : <Icon name="cube" size={15} stroke={1.8} />}
-                </span>
-                <span class="cp-tab-label">{tab?.name ?? 'All'}</span>
-                <span class="cp-tab-count">{from(id).length}</span>
-              </button>
-            );
-          })}
-        </div>
+        <Tabs
+          label="Launchers"
+          tabs={[
+            { id: '', label: 'All', icon: 'cube' as const, count: state.instances.length },
+            ...tabs.map((one) => ({
+              id: one.launcher,
+              label: one.name,
+              icon: <LauncherMark launcher={one.launcher} />,
+              count: from(one.launcher).length,
+            })),
+          ]}
+          active={launcher ?? ''}
+          onSelect={(id) => setLauncher(id || null)}
+        />
       )}
       <div class="cp-table cp-im-table">
         <div class="cp-tr cp-th">
-          <span class="cp-library-name">
-            <span class="cp-im-pick">
-              <SelectionCheckbox
-                selected={open.length > 0 && open.every(isPicked)}
-                mixed={open.some(isPicked) && !open.every(isPicked)}
-                label={selectionToggleLabel(open.every(isPicked), 'all')}
-                onToggle={() => mark(open, !open.every(isPicked))}
-              />
-            </span>
-            Name
-          </span>
+          <SelectionCheckbox
+            selected={open.length > 0 && open.every(isPicked)}
+            mixed={open.some(isPicked) && !open.every(isPicked)}
+            label={selectionToggleLabel(open.every(isPicked), 'all')}
+            onToggle={() => mark(open, !open.every(isPicked))}
+          />
+          <span>Name</span>
           <span>Loader</span>
           <span>Minecraft</span>
           <span>Mods</span>
@@ -236,21 +213,27 @@ function Choose({ state }: { state: ImportState }): JSX.Element {
         ))}
       </div>
       {picks.length > 0 && (
-        <FloatingTray reserveSpace class="cp-im-tray">
-          <FloatingTrayLabel>{plural(picks.length, 'instance', 'instances')}</FloatingTrayLabel>
-          <span class="cp-chips">
-            <Chip>{formatBytes(picks.reduce((sum, one) => sum + (one.bytes ?? 0), 0))}</Chip>
-            {free !== null && <Chip>{formatBytes(free)} free</Chip>}
-          </span>
-          <Button variant="ghost" size="sm" icon="x" onClick={() => mark(picks, false)}>
-            Clear
-          </Button>
-          <Button size="sm" icon="copy" busy={looking} disabled={looking} onClick={() => void start()}>
+        <Tray
+          name="Bring over"
+          label={`${plural(picks.length, 'instance', 'instances')} selected`}
+          facts={
+            <span class="cp-facts">
+              <Chip>{formatBytes(picks.reduce((sum, one) => sum + (one.bytes ?? 0), 0))}</Chip>
+              {free !== null && <Chip>{formatBytes(free)} free</Chip>}
+            </span>
+          }
+          quiet={
+            <Button variant="ghost" onClick={() => mark(picks, false)}>
+              Clear
+            </Button>
+          }
+        >
+          <Button icon="copy" busy={looking} disabled={looking} onClick={() => void start()}>
             Bring over
           </Button>
-        </FloatingTray>
+        </Tray>
       )}
-    </Page>
+    </Frame>
   );
 }
 
@@ -267,37 +250,44 @@ function ChoiceRow({
 }): JSX.Element {
   const { problem } = one;
   return (
-    <div class="cp-tr" data-selected={picked} data-off={problem !== null} onClick={problem ? undefined : onToggle}>
-      <span class="cp-library-name">
-        <span class="cp-im-pick">
-          {!problem && (
-            <SelectionCheckbox
-              selected={picked}
-              label={selectionToggleLabel(picked, one.name)}
-              onToggle={(event) => {
-                event.stopPropagation();
-                onToggle();
-              }}
-            />
-          )}
-        </span>
-        <Art one={one} />
-        <RowId
-          title={one.name}
-          byline={
-            <span class="cp-im-by" title={problem ?? undefined}>
-              {problem ? <Icon name="alert" size={13} /> : <LauncherMark launcher={one.launcher} />}
-              <span>{problem ?? from}</span>
-            </span>
-          }
+    <div
+      class="cp-tr"
+      data-press={problem === null}
+      data-selected={picked}
+      data-off={problem !== null}
+      onClick={problem ? undefined : onToggle}
+    >
+      {problem ? (
+        <span />
+      ) : (
+        <SelectionCheckbox
+          selected={picked}
+          label={selectionToggleLabel(picked, one.name)}
+          onToggle={(event) => {
+            event.stopPropagation();
+            onToggle();
+          }}
         />
-      </span>
-      <span class="cp-library-cell">{one.minecraft && loaderLabel(one)}</span>
-      <span class="cp-library-num">{one.minecraft}</span>
-      <span class="cp-library-num">{one.mods || null}</span>
-      <span class="cp-library-num">{one.worlds || null}</span>
-      <span class="cp-library-num">{one.bytes !== null && formatBytes(one.bytes)}</span>
-      <span class="cp-library-cell">{one.last_played && fmtRelative(one.last_played)}</span>
+      )}
+      <Item
+        art={<Look one={one} />}
+        title={one.name}
+        tip={one.name}
+        warn={problem !== null}
+        line={
+          problem ?? (
+            <>
+              <LauncherMark launcher={one.launcher} /> {from}
+            </>
+          )
+        }
+      />
+      <Fact>{one.minecraft && loaderLabel(one)}</Fact>
+      <Fact>{one.minecraft}</Fact>
+      <Fact>{one.mods || null}</Fact>
+      <Fact>{one.worlds || null}</Fact>
+      <Fact>{one.bytes !== null && formatBytes(one.bytes)}</Fact>
+      <Fact>{one.last_played && fmtRelative(one.last_played)}</Fact>
     </div>
   );
 }
@@ -311,9 +301,9 @@ function Brought({ state }: { state: ImportState }): JSX.Element {
     return progress.state === 'waiting' ? sum : sum + (bytes ?? 0);
   }, 0);
   return (
-    <Page
+    <Frame
       note={state.copying ? 'You can keep using Axial while this runs.' : `${outcome(came, all.length - came)}.`}
-      actions={
+      tools={
         !state.copying && (
           <>
             <Button variant="secondary" busy={state.looking} disabled={state.looking} onClick={() => void look()}>
@@ -330,22 +320,24 @@ function Brought({ state }: { state: ImportState }): JSX.Element {
         ))}
       </div>
       {state.copying && (
-        <FloatingTray reserveSpace class="cp-im-tray">
-          <FloatingTrayLabel>
-            Bringing over {current(all)} of {all.length}
-          </FloatingTrayLabel>
-          <span class="cp-im-run">
-            <Meter value={total ? (copied / total) * 100 : 0} height={6} ariaLabel="Copied" />
-          </span>
-          <Chip>
-            {formatBytes(copied)} of {formatBytes(total)}
-          </Chip>
-          <Button size="sm" variant="secondary" onClick={() => void stop()}>
+        <Tray
+          name="Bringing over"
+          label={`Bringing over ${current(all)} of ${all.length}`}
+          facts={
+            <>
+              <Meter value={total ? (copied / total) * 100 : 0} height={6} ariaLabel="Copied" />
+              <Fact>
+                {formatBytes(copied)} of {formatBytes(total)}
+              </Fact>
+            </>
+          }
+        >
+          <Button variant="secondary" onClick={() => void stop()}>
             Stop
           </Button>
-        </FloatingTray>
+        </Tray>
       )}
-    </Page>
+    </Frame>
   );
 }
 
@@ -373,37 +365,37 @@ function BroughtRow({ one, copying }: { one: ImportInstance; copying: boolean })
   const open = instance && ((): void => navigate({ name: 'instance', id: instance.id }));
   return (
     <div
-      class="cp-row cp-im-row"
-      data-state={progress.state}
+      class="cp-row"
+      data-off={progress.state === 'waiting'}
       role={open && 'button'}
       tabIndex={open && 0}
       onClick={open}
       onKeyDown={open && ((event) => openOnKey(event, open))}
     >
-      <Art one={one} instance={instance}>
-        {progress.state === 'copying' && (
-          <Ring progress={progress.copied ? (progress.copied / progress.total) * 100 : null} size={36} edge={10} />
+      <Item
+        art={
+          <>
+            <Look one={one} instance={instance} />
+            {progress.state === 'copying' && (
+              <Ring progress={progress.copied ? (progress.copied / progress.total) * 100 : null} size={36} edge={10} />
+            )}
+          </>
+        }
+        title={instance?.name ?? one.name}
+        warn={progress.state === 'failed'}
+        wrap
+        line={status(one).join(' ')}
+      >
+        <VersionChips loader={loaderLabel(one)} minecraft={one.minecraft} />
+      </Item>
+      <span class="cp-acts">
+        {instance && <InstanceAction inst={instance} />}
+        {stayedBehind(one) && (
+          <Button variant="ghost" icon="refresh" disabled={copying} onClick={() => void bringOver([one.id])}>
+            Try again
+          </Button>
         )}
-      </Art>
-      <span class="cp-row-id">
-        <span class="cp-row-title">
-          <strong>{instance?.name ?? one.name}</strong>
-          <Chip>{loaderLabel(one)}</Chip>
-          <Chip>{one.minecraft}</Chip>
-        </span>
-        {status(one).map((line) => (
-          <span key={line} class="cp-im-line">
-            {line}
-          </span>
-        ))}
       </span>
-      <span class="cp-head-fill" />
-      {instance && <InstanceAction inst={instance} />}
-      {stayedBehind(one) && (
-        <Button size="sm" variant="ghost" icon="refresh" disabled={copying} onClick={() => void bringOver([one.id])}>
-          Try again
-        </Button>
-      )}
     </div>
   );
 }

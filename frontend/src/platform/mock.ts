@@ -649,7 +649,7 @@ let mockQueueFailures: InstallQueueFailureViewModel[] = [
       summary: 'This would stop the game from loading, so nothing was changed.',
       detail: "Simple Voice Chat can't be used with lithium 0.15.0.",
       details: [],
-      retry_action: { action: 'retry', label: 'Retry', enabled: true },
+      retry_action: { action: 'retry', label: 'Try again', enabled: true },
       dismiss_action: { action: 'dismiss', label: 'Dismiss', enabled: true },
     },
   },
@@ -873,6 +873,9 @@ function mockModpackInstall(body: unknown): InstallAccepted {
   return mockQueued('Modpack files');
 }
 
+/** Goes up with every change to an instance's files, as the backend's does. */
+let mockRegistryRevision = 0;
+
 function mockContentInstall(body: unknown): InstallAccepted {
   if (!isRecord(body) || typeof body.instance_id !== 'string' || !Array.isArray(body.selections)) {
     throw apiError(400, 'Bad Request', { error: 'invalid install request' });
@@ -910,6 +913,7 @@ function mockContentInstall(body: unknown): InstallAccepted {
       enabled: true,
     });
   }
+  mockRegistryRevision += 1;
   return mockQueued(`${plan.items.length} items`);
 }
 
@@ -925,6 +929,7 @@ function mockContentUninstalls(instanceId: string, canonicalIds: string[]): Inst
   const selected = new Set(canonicalIds);
   const current = mockInstanceContent[instanceId] ?? [];
   mockInstanceContent[instanceId] = current.filter((entry) => !selected.has(entry.canonical_id));
+  mockRegistryRevision += 1;
   return mockQueued('Removal');
 }
 
@@ -932,7 +937,7 @@ function mockInstallQueue(): InstallQueueStateResponse {
   return {
     queue_epoch: 'mock-queue',
     revision: 0,
-    registry_revision: 0,
+    registry_revision: mockRegistryRevision,
     failures: onboarding ? [] : mockQueueFailures,
     items: [],
     view_model: {
@@ -1429,8 +1434,8 @@ const instanceFixtures: InstanceFixture[] = [
       loader_label: 'Fabric',
       minecraft_label: '1.21.5',
       loader_version_label: '0.16.14',
-      loader_detail_label: 'Fabric - 0.16.14',
-      summary_label: 'Fabric - 1.21.5',
+      loader_detail_label: 'Fabric 0.16.14',
+      summary_label: 'Fabric 1.21.5',
       supports_mods: true,
     },
   }),
@@ -1451,7 +1456,7 @@ function changes(): Change[] {
     { part: 'installs', value: mockInstallQueue() },
     {
       part: 'library',
-      value: { instances: instanceFixtures.map(publicInstance), registry_revision: 0 },
+      value: { instances: instanceFixtures.map(publicInstance), registry_revision: mockRegistryRevision },
     },
     { part: 'sessions', value: [] },
     { part: 'activity', value: { preparing: null, faults: [] } },
@@ -1610,20 +1615,7 @@ function createInstanceView(request: MockRequest | undefined): CreateView {
     ],
     versions: createVersionRows().filter((row) => row.source_id === sourceId),
     preset_options: createPresetOptions(),
-    optimize_option: {
-      id: 'auto_optimize',
-      label: 'Auto-optimize',
-      detail: 'Reduce startup work and show launch stats in the game menu on supported vanilla versions.',
-      default_enabled: true,
-    },
-    defaults: {
-      source_id: sourceId,
-      channel_id: 'stable',
-      jvm_preset_id: configFixture.jvm_preset,
-      max_memory_mb: configFixture.max_memory_mb,
-      window_width: configFixture.window_width,
-      window_height: configFixture.window_height,
-    },
+    defaults: { source_id: sourceId },
     notices: [],
   };
 }
@@ -1685,6 +1677,7 @@ function createInstance(body: unknown): CreateInstanceResponse {
     window_width: finiteNumber(body.window_width),
     window_height: finiteNumber(body.window_height),
     jvm_preset: typeof body.jvm_preset_id === 'string' ? body.jvm_preset_id : '',
+    performance_mode: typeof body.performance_mode === 'string' ? body.performance_mode : '',
     auto_optimize: body.auto_optimize !== false,
     icon: typeof body.icon === 'string' ? body.icon : '',
     version_display: selection.versionDisplay,
@@ -1847,7 +1840,7 @@ function versionDisplay(
     minecraft_label: minecraftLabel,
     loader_version_label: loaderVersionLabel,
     loader_detail_label: loaderDetailLabel,
-    summary_label: `${loaderLabel} - ${minecraftLabel}`,
+    summary_label: `${loaderLabel} ${minecraftLabel}`,
     supports_mods: supportsMods,
   };
 }
@@ -1928,7 +1921,7 @@ function instanceFixture(
       input.version_display ?? versionDisplay('vanilla', 'Vanilla', input.version_id, '', 'Vanilla', false),
     launch_action: {
       state_id: 'ready',
-      label: 'Launch',
+      label: 'Play',
       primary_action: 'launch',
       quick_play: false,
     },

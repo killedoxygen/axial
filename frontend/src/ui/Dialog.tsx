@@ -2,20 +2,20 @@ import type { JSX } from 'preact';
 import { computed, signal } from '@preact/signals';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { useLeave } from './use-leave';
-import { Button, Input } from './Atoms';
-import { Face } from './Face';
+import { Button, Input, Status, type BtnVariant } from './Atoms';
+import { DialogCard } from './DialogCard';
+import { Field } from './Field';
 
 type DialogResult = boolean | string | null;
-type DialogButtonVariant = 'primary' | 'secondary' | 'soft' | 'ghost' | 'danger';
 
 interface DialogChoice<T extends string = string> {
   value: T;
   label: string;
-  variant?: DialogButtonVariant;
+  variant?: BtnVariant;
 }
 
 interface PromptOptions {
-  title?: string;
+  title: string;
   placeholder?: string;
   confirmText?: string;
   destructive?: boolean;
@@ -26,12 +26,11 @@ interface PromptOptions {
 
 interface DialogSpec {
   kind: 'confirm' | 'prompt' | 'choice';
-  title?: string;
+  title: string;
   message: string;
   initialValue?: string;
   placeholder?: string;
   confirmText?: string;
-  cancelText?: string | null;
   destructive?: boolean;
   choices?: DialogChoice[];
   validate?: (value: string) => string | null;
@@ -95,7 +94,7 @@ function cancelCurrent(): void {
 
 export function showConfirm(
   message: string,
-  opts: { title?: string; confirmText?: string; cancelText?: string | null; destructive?: boolean } = {},
+  opts: { title: string; confirmText?: string; destructive?: boolean },
 ): Promise<boolean> {
   return new Promise((resolve) => {
     const returnFocus = captureReturnFocus();
@@ -106,7 +105,6 @@ export function showConfirm(
       title: opts.title,
       message,
       confirmText: opts.confirmText || 'Confirm',
-      cancelText: opts.cancelText === null ? null : opts.cancelText || 'Cancel',
       destructive: opts.destructive,
       resolve: (v) => resolve(v === true),
     };
@@ -116,7 +114,7 @@ export function showConfirm(
 export function showChoice<T extends string>(
   message: string,
   choices: Array<DialogChoice<T>>,
-  opts: { title?: string; cancelText?: string | null } = {},
+  opts: { title: string },
 ): Promise<T | null> {
   return new Promise((resolve) => {
     const returnFocus = captureReturnFocus();
@@ -126,26 +124,24 @@ export function showChoice<T extends string>(
       returnFocus,
       title: opts.title,
       message,
-      cancelText: opts.cancelText === null ? null : opts.cancelText || 'Cancel',
       choices,
       resolve: (v) => resolve(typeof v === 'string' ? (v as T) : null),
     };
   });
 }
 
-export function prompt(message: string, initial = '', opts: PromptOptions = {}): Promise<string | null> {
+export function prompt(message: string, initial: string, opts: PromptOptions): Promise<string | null> {
   return new Promise((resolve) => {
     const returnFocus = captureReturnFocus();
     cancelCurrent();
     current.value = {
       kind: 'prompt',
       returnFocus,
-      title: opts.title || message,
-      message: opts.title ? message : '',
+      title: opts.title,
+      message,
       initialValue: initial,
       placeholder: opts.placeholder,
       confirmText: opts.confirmText || 'Confirm',
-      cancelText: 'Cancel',
       destructive: opts.destructive,
       validate: opts.validate,
       normalizeInput: opts.normalizeInput,
@@ -163,7 +159,6 @@ export function DialogHost(): JSX.Element | null {
   const leaving = useLeave<HTMLDivElement>();
   const inputRef = useRef<HTMLInputElement>(null);
   const primaryRef = useRef<HTMLButtonElement>(null);
-  const cancelRef = useRef<HTMLButtonElement>(null);
   const choicePrimaryRef = useRef<HTMLButtonElement>(null);
 
   const promptError = spec?.kind === 'prompt' ? (spec.validate?.(draft) ?? null) : null;
@@ -244,55 +239,32 @@ export function DialogHost(): JSX.Element | null {
   return (
     <div
       ref={leaving}
-      class="cp-dialog-overlay"
+      class="cp-veil cp-ask"
       data-window-drag-strip
       onClick={(e) => {
         if (e.target === e.currentTarget) resolveAs(false);
       }}
     >
-      <div
-        ref={dialogRef}
-        class={`cp-dialog cp-pop${spec.kind === 'choice' ? ' cp-dialog--choice' : ''}`}
+      <DialogCard
+        cardRef={dialogRef}
         role="dialog"
         aria-modal="true"
-        aria-labelledby={spec.title ? 'cp-dlg-title' : undefined}
-      >
-        {spec.title && (
-          <h2 id="cp-dlg-title" class="cp-dialog-title">
-            {spec.destructive && <Face tone="warn" />}
-            {spec.title}
-          </h2>
-        )}
-        {spec.message && <p class="cp-dialog-body">{spec.message}</p>}
-        {spec.kind === 'prompt' && (
-          <>
-            <Input
-              value={draft}
-              onChange={(value) => {
-                setTouched(true);
-                setDraft(spec.normalizeInput ? spec.normalizeInput(value) : value);
-              }}
-              placeholder={spec.placeholder}
-              inputRef={inputRef}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') resolveAs(true);
-              }}
-            />
-            {showPromptError && <div class="cp-dialog-error">{promptError}</div>}
-          </>
-        )}
-        <div class={`cp-dialog-actions${spec.kind === 'choice' ? ' cp-dialog-actions--choice' : ''}`}>
-          {spec.cancelText && (
-            <Button buttonRef={cancelRef} variant="ghost" onClick={() => resolveAs(false)}>
-              {spec.cancelText}
-            </Button>
-          )}
-          {spec.kind === 'choice' ? (
+        aria-labelledby="cp-dialog-title"
+        titleId="cp-dialog-title"
+        title={spec.title}
+        face={spec.destructive ? 'warn' : undefined}
+        lead={spec.kind !== 'prompt' && spec.message}
+        wide={spec.kind === 'choice'}
+        quiet={showPromptError && <Status tone="err">{promptError}</Status>}
+        cancel="Cancel"
+        onClose={() => resolveAs(false)}
+        actions={
+          spec.kind === 'choice' ? (
             spec.choices?.map((choice) => (
               <Button
                 key={choice.value}
                 buttonRef={choice.variant === 'primary' ? choicePrimaryRef : undefined}
-                variant={choice.variant || 'ghost'}
+                variant={choice.variant || 'secondary'}
                 onClick={() => resolveChoice(choice.value)}
               >
                 {choice.label}
@@ -307,9 +279,27 @@ export function DialogHost(): JSX.Element | null {
             >
               {spec.confirmText}
             </Button>
-          )}
-        </div>
-      </div>
+          )
+        }
+      >
+        {spec.kind === 'prompt' && (
+          <Field name={spec.message}>
+            <Input
+              ariaLabel={spec.message}
+              value={draft}
+              onChange={(value) => {
+                setTouched(true);
+                setDraft(spec.normalizeInput ? spec.normalizeInput(value) : value);
+              }}
+              placeholder={spec.placeholder}
+              inputRef={inputRef}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') resolveAs(true);
+              }}
+            />
+          </Field>
+        )}
+      </DialogCard>
     </div>
   );
 }

@@ -2,6 +2,7 @@ import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { startApplicationBootstrap } from '../bootstrap';
 import { bootCleared, bootstrapError, bootstrapState } from '../store';
+import { Button } from '../../ui/Atoms';
 import { Logo } from '../../ui/Logo';
 import { WindowStrip } from './WindowControls';
 
@@ -81,12 +82,10 @@ export function BootSplash(): JSX.Element | null {
         {state === 'error' ? (
           <>
             <div class="cp-boot-error-title">
-              {bootstrapError.value?.connected ? 'Could not load launcher state' : 'Failed to connect'}
+              {bootstrapError.value?.connected ? 'Could not load Axial' : 'Could not connect'}
             </div>
             <div class="cp-boot-error-msg">{bootstrapError.value?.message}</div>
-            <button class="cp-btn cp-btn--primary cp-btn--sm" type="button" onClick={startApplicationBootstrap}>
-              Retry
-            </button>
+            <Button onClick={startApplicationBootstrap}>Try again</Button>
           </>
         ) : (
           <>

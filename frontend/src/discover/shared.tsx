@@ -1,6 +1,7 @@
 import type { JSX } from 'preact';
-import { Chip, type TabItem } from '../ui/Atoms';
+import { Fact, type TabItem } from '../ui/Atoms';
 import type { IconName } from '../ui/Icons';
+import { InstanceFacts } from '../ui/InstanceState';
 import { SelectField } from '../ui/Select';
 import { formatCount } from '../ui/format';
 import type { ContentKind } from '../generated/ContentKind';
@@ -80,49 +81,37 @@ export function tagLabel(value: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-/** A loader and Minecraft version, as the facts an instance shows. */
-export function FitFacts({ fit }: { fit: { loaderLabel: string; gameVersion: string } }): JSX.Element {
+/** How used a project is. */
+export function ContentStats({ downloads, follows }: { downloads: number; follows: number }): JSX.Element {
   return (
     <>
-      <Chip>{fit.loaderLabel}</Chip>
-      <Chip>{fit.gameVersion}</Chip>
+      <Fact icon="download" title={`${downloads.toLocaleString()} downloads`}>
+        {formatCount(downloads)}
+      </Fact>
+      <Fact icon="user" title={`${follows.toLocaleString()} followers`}>
+        {formatCount(follows)}
+      </Fact>
     </>
   );
 }
 
-/** How used a project is. */
-export function ContentStats({ downloads, follows }: { downloads: number; follows: number }): JSX.Element {
-  return (
-    <span class="cp-discover-stats">
-      <Chip tone="bare" icon="download" title={`${downloads.toLocaleString()} downloads`}>
-        {formatCount(downloads)}
-      </Chip>
-      <Chip tone="bare" icon="user" title={`${follows.toLocaleString()} followers`}>
-        {formatCount(follows)}
-      </Chip>
-    </span>
-  );
-}
-
-/** The instances content can be added to, as a select; nothing when none fit. */
+/** The instances content can be installed into, as a select; nothing when none fit. */
 export function InstanceTargetPicker({
-  placeholder,
+  fits,
   onPick,
 }: {
-  placeholder: string;
+  fits: (instance: EnrichedInstance) => boolean;
   onPick: (instanceId: string) => void;
 }): JSX.Element | null {
-  const options = contentTargets.value.map((instance) => ({
+  const options = contentTargets.value.filter(fits).map((instance) => ({
     value: instance.id,
-    label: `${instance.name} (${instance.version_display.summary_label})`,
+    label: instance.name,
+    facts: <InstanceFacts inst={instance} />,
   }));
   if (options.length === 0) return null;
   return (
-    <SelectField
-      value=""
-      onChange={onPick}
-      options={[{ value: '', label: placeholder }, ...options]}
-      ariaLabel={placeholder}
-    />
+    <span class="cp-discover-into">
+      <SelectField value="" onChange={onPick} options={options} placeholder="Install into…" ariaLabel="Install into" />
+    </span>
   );
 }

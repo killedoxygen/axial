@@ -38,7 +38,7 @@ export function enrichedInstance(overrides: Partial<EnrichedInstance> = {}): Enr
     launch_action: {
       quick_play: false,
       state_id: 'ready',
-      label: 'Launch',
+      label: 'Play',
       primary_action: 'launch',
     },
     install_target: null,

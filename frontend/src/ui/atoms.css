@@ -7,241 +7,161 @@
    Flat: nothing on the panel casts a shadow. Colour comes from the theme only.
    A row in hand sets --chip-bg (and --chip-bg-hover): what rests on it (chips, art, quiet buttons) lifts one fill. */
 
-/* ── Buttons ── */
-.cp-btn {
+/* ── Buttons. Four kinds: the main thing to do, a normal one, a quiet one and a dangerous one. How big one is and how
+   loud its colour is follow from where it stands, so nothing that uses one has to say it. ── */
+.cp-btn,
+.cp-ibtn {
+  --size: var(--h);
+  --pad: 14px;
+  --start: var(--s3);
+  --eye: 20px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  height: var(--h);
-  padding: 0 14px;
+  flex: none;
+  height: var(--size);
   border: 0;
   border-radius: var(--rad-ctl);
-  background: var(--chip-bg, var(--fill));
-  color: var(--text);
-  font-family: inherit;
-  font-size: 13px;
-  font-weight: 600;
-  white-space: nowrap;
   cursor: pointer;
   transition:
     background var(--t-quick) var(--ease-out),
     color var(--t-quick) var(--ease-out),
     scale var(--t-press) var(--ease-spring);
 }
+/* In a line of something else (a row, a heading, a message): small. */
+:is(.cp-row, .cp-tr, .cp-menu-item, .cp-head, .cp-notice, .cp-toast, .cp-field, .cp-topbar) :is(.cp-btn, .cp-ibtn) {
+  --size: var(--h-sm);
+  --pad: var(--s3);
+  --start: var(--s2);
+  --eye: 18px;
+}
+.cp-field .cp-ibtn {
+  --size: 24px;
+}
+/* The way into something (a hero, an empty page, a skin, the first run) and what lies over a picture: large. */
+:is(.cp-hero, .cp-empty, .cp-stage-state, .cp-ob) .cp-btn,
+.cp-hero .cp-ibtn,
+.cp-ibtn--overlay {
+  --size: var(--h-lg);
+  --pad: var(--s4);
+  --eye: 24px;
+  --words: var(--type-strong);
+}
+.cp-btn {
+  --face: var(--chip-bg, var(--fill));
+  --face-hover: var(--chip-bg-hover, var(--fill-2));
+  --face-down: var(--fill-3);
+  gap: 6px;
+  padding: 0 var(--pad);
+  background: var(--face);
+  color: var(--text);
+  font: var(--words, var(--type-action));
+  white-space: nowrap;
+}
 .cp-btn:hover:not([disabled]) {
-  background: var(--chip-bg-hover, var(--fill-2));
+  background: var(--face-hover);
 }
 .cp-btn:active:not([disabled]) {
-  background: var(--fill-3);
+  background: var(--face-down);
   scale: 0.96;
 }
-.cp-btn[disabled] {
-  opacity: 0.38;
+:is(.cp-btn, .cp-ibtn)[disabled] {
+  opacity: var(--off);
   cursor: not-allowed;
-}
-.cp-btn svg {
-  flex: none;
-  width: 15px;
-  height: 15px;
-}
-.cp-btn--sm {
-  height: var(--h-sm);
-  padding: 0 11px;
-  gap: 5px;
-  font-size: 12.5px;
-}
-.cp-btn--sm svg {
-  width: 14px;
-  height: 14px;
-}
-.cp-btn--lg {
-  height: var(--h-lg);
-  padding: 0 18px;
-  gap: 7px;
-  font-size: 13.5px;
 }
 .cp-btn--full {
   width: 100%;
 }
-/* A plain leading icon sits closer to the edge than text does. */
+/* A plain leading icon sits closer to the edge than text does, and a count at the end closer still. */
 .cp-btn:has(> svg:first-child) {
-  padding-left: 11px;
+  padding-left: var(--start);
 }
-.cp-btn--sm:has(> svg:first-child) {
-  padding-left: 9px;
+.cp-btn:has(> .cp-count:last-child) {
+  padding-right: var(--s2);
 }
-.cp-btn--lg:has(> svg:first-child) {
-  padding-left: 14px;
+.cp-btn > svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
 }
 .cp-btn--ghost {
-  background: transparent;
+  --face: transparent;
+  --face-hover: var(--chip-bg, var(--fill));
+  --face-down: var(--fill-2);
   color: var(--text-dim);
 }
 .cp-btn--ghost:hover:not([disabled]) {
-  background: var(--fill);
   color: var(--text);
 }
-.cp-btn--ghost:active:not([disabled]) {
-  background: var(--fill-2);
-}
-.cp-btn--soft {
-  background: var(--accent-soft);
+/* A breath of colour: what is dangerous, what is switched on, and the main thing to do with a list or a message. */
+.cp-btn:is(.cp-btn--primary, .cp-btn--danger, [aria-pressed='true']) {
+  --tint: var(--accent);
+  --face: color-mix(in oklab, var(--tint) 16%, transparent);
+  --face-hover: color-mix(in oklab, var(--tint) 24%, transparent);
+  --face-down: var(--face-hover);
   color: var(--accent);
 }
-.cp-btn--soft:hover:not([disabled]) {
-  background: color-mix(in oklab, var(--accent) 24%, transparent);
-}
-.cp-btn--soft:active:not([disabled]) {
-  background: color-mix(in oklab, var(--accent) 30%, transparent);
-}
-/* The soft button in red: it takes something out of the game, and that can be undone. */
-.cp-btn--off {
-  background: color-mix(in oklab, var(--err) 15%, transparent);
+.cp-btn.cp-btn--danger {
+  --tint: var(--err);
   color: var(--err-text);
 }
-.cp-btn--off:hover:not([disabled]) {
-  background: color-mix(in oklab, var(--err) 24%, transparent);
-}
-.cp-btn--off:active:not([disabled]) {
-  background: color-mix(in oklab, var(--err) 30%, transparent);
-}
-/* The solid actions are the mascot: a head whose leading icon sits in its eye. */
-.cp-btn--primary,
-.cp-btn--danger {
-  --solid: var(--accent-fill);
-  --solid-hover: var(--accent-fill-hover);
-  background: var(--solid);
+/* Solid: the main thing to do on a page or in a dialog, and wherever Enter runs it. It is the mascot, a head whose
+   leading icon sits in its eye. */
+.cp-btn--primary:not(:is(.cp-row, .cp-tr, .cp-notice, .cp-toolbar) *),
+.cp-btn--primary:has(> .cp-kbd),
+.cp-dialog-foot > .cp-btn--danger {
+  --face: var(--accent-fill);
+  --face-hover: var(--accent-fill-hover);
+  --face-down: var(--accent-fill);
+  --in-eye: oklch(from var(--face) calc(l - 0.18) calc(c - 0.05) h);
   color: var(--accent-on);
 }
-.cp-btn--danger {
-  --solid: var(--err-fill);
-  --solid-hover: oklch(from var(--err) 0.6 0.17 h);
-  color: oklch(0.985 0.015 25);
+.cp-dialog-foot > .cp-btn--danger {
+  --face: var(--err-fill);
+  --face-hover: var(--err-fill-hover);
+  --face-down: var(--err-fill);
+  color: var(--text);
 }
-.cp-btn--primary:hover:not([disabled]),
-.cp-btn--danger:hover:not([disabled]) {
-  background: var(--solid-hover);
-}
-.cp-btn--primary:active:not([disabled]),
-.cp-btn--danger:active:not([disabled]) {
-  background: var(--solid);
-}
-.cp-btn--primary > svg:first-child,
-.cp-btn--danger > svg:first-child {
+/* The eye stands as far from the end as from the top. */
+.cp-btn--primary:not(:is(.cp-row, .cp-tr, .cp-notice, .cp-toolbar) *) > svg:first-child,
+.cp-btn--primary:has(> .cp-kbd) > svg:first-child,
+.cp-dialog-foot > .cp-btn--danger > svg:first-child {
   box-sizing: border-box;
-  width: 20px;
-  height: 20px;
-  padding: 4px;
-  margin: 0 1px 0 -5px;
-  border-radius: 6.25px;
-  background: oklch(from var(--solid) calc(l - 0.2) calc(c - 0.05) h);
+  width: var(--eye);
+  height: var(--eye);
+  padding: calc(var(--eye) / 5);
+  margin-left: calc((var(--size) - var(--eye)) / 2 - var(--start));
+  border-radius: var(--rad-mark);
+  background: var(--in-eye);
   stroke-width: 2.6;
 }
-.cp-btn--sm:is(.cp-btn--primary, .cp-btn--danger) > svg:first-child {
-  width: 18px;
-  height: 18px;
-  padding: 3.5px;
-  margin-left: -4px;
-  border-radius: 5.6px;
-}
-.cp-btn--lg:is(.cp-btn--primary, .cp-btn--danger) > svg:first-child {
-  width: 24px;
-  height: 24px;
-  padding: 5px;
-  margin-left: -8px;
-  border-radius: 7.5px;
-}
-/* An action that Enter runs carries the key at its end. */
+/* An action that Enter runs carries the key at its end, as the eye's twin. */
 .cp-btn > .cp-kbd {
-  margin: 0 -5px 0 2px;
-  box-shadow: inset 0 0 0 1px color-mix(in oklab, currentColor 40%, transparent);
+  min-width: var(--eye);
+  height: var(--eye);
+  margin-right: calc((var(--size) - var(--eye)) / 2 - var(--pad));
+  padding: 0;
+  border-radius: var(--rad-mark);
+  background: var(--in-eye);
   color: inherit;
 }
-.cp-btn--lg > .cp-kbd {
-  margin-right: -9px;
-}
-/* A busy button swaps its icon for the ring; a solid one keeps it in the socket. */
+/* A busy button swaps its icon for the ring; a solid one keeps it in the eye. */
 .cp-btn > .cp-ring:first-child {
   color: inherit;
 }
-.cp-btn:not(.cp-btn--primary, .cp-btn--danger) > .cp-ring:first-child {
-  margin: 0 2px 0 -2px;
-}
-.cp-btn:is(.cp-btn--primary, .cp-btn--danger) > .cp-ring:first-child {
+.cp-btn--primary > .cp-ring.cp-ring:first-child {
   padding: 3px;
 }
 
-/* A figure after a button's words, such as how far it has got. */
-.cp-btn-note {
-  font-variant-numeric: tabular-nums;
-  opacity: 0.8;
-}
-
-/* ── Split button: the one solid action, its menu joined on as a darker cap ── */
-.cp-split {
-  --cap: 30px;
-  display: inline-flex;
-  flex: none;
-}
-.cp-split--sm {
-  --cap: 26px;
-}
-.cp-split--lg {
-  --cap: 34px;
-}
-/* Its words change with what it is doing; it grows to them (`settleWidth`), clipping while it does. */
-.cp-split > .cp-btn {
-  justify-content: flex-start;
-  overflow: hidden;
-  padding-right: 12px;
-  border-radius: var(--rad-ctl) 0 0 var(--rad-ctl);
-  font-weight: 650;
-}
-/* The chevron stands in the middle of the cap's flat part: its round end is not room. */
-.cp-split-cap {
-  display: grid;
-  place-items: center;
-  width: var(--cap);
-  padding: 0 3px 0 0;
-  border: 0;
-  border-radius: 0 var(--rad-ctl) var(--rad-ctl) 0;
-  background: oklch(from var(--accent-fill) calc(l - 0.06) c h);
-  color: var(--accent-on);
-  cursor: pointer;
-  transition: background var(--t-quick) var(--ease-out);
-}
-.cp-split-cap:hover:not(:disabled) {
-  background: oklch(from var(--accent-fill-hover) calc(l - 0.06) c h);
-}
-.cp-split-cap:disabled {
-  cursor: not-allowed;
-}
-.cp-split:not([data-busy]) > .cp-split-cap:disabled {
-  opacity: 0.38;
-}
-.cp-split[data-busy] > :is(.cp-btn, .cp-split-cap):disabled {
-  opacity: 1;
-  cursor: progress;
-}
-
 .cp-ibtn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  width: var(--h);
-  height: var(--h);
+  width: var(--size);
   padding: 0;
-  border: 0;
-  border-radius: var(--rad-ctl);
   background: transparent;
   color: var(--text-dim);
-  cursor: pointer;
-  transition:
-    background var(--t-quick) var(--ease-out),
-    color var(--t-quick) var(--ease-out),
-    scale var(--t-press) var(--ease-spring);
+}
+.cp-ibtn > svg {
+  width: 50%;
+  height: 50%;
 }
 .cp-ibtn:hover:not([disabled]) {
   background: var(--fill);
@@ -257,38 +177,42 @@
   color: var(--accent);
 }
 .cp-ibtn--danger:hover:not([disabled]) {
-  background: color-mix(in oklab, var(--err) 15%, transparent);
+  background: var(--err-soft);
   color: var(--err-text);
 }
 .cp-ibtn--overlay {
   background: oklch(0 0 0 / 0.4);
   color: #fff;
 }
-.cp-ibtn[disabled] {
-  opacity: 0.38;
-  cursor: not-allowed;
+/* Beside a large button it has a face like one. */
+.cp-hero .cp-ibtn {
+  background: var(--fill);
+  color: var(--text);
+}
+.cp-hero .cp-ibtn:hover:not([disabled]) {
+  background: var(--fill-2);
 }
 
 /* ── Fields. Text sits 14px in, a leading icon 11px, an inner mark 6px. ── */
 .cp-field {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--s2);
   min-width: 0;
   height: var(--h);
-  padding: 0 14px;
+  padding: 0 var(--s4);
   border-radius: var(--rad-ctl);
   background: var(--fill);
   transition: box-shadow var(--t-quick) var(--ease-out);
 }
 .cp-field:has(> svg:first-child, > .cp-face:first-child) {
-  padding-left: 11px;
+  padding-left: var(--s3);
 }
 .cp-field:has(> .cp-face:first-child) {
-  padding-left: 6px;
+  padding-left: var(--s2);
 }
 .cp-field:has(> .cp-unit:last-child) {
-  padding-right: 6px;
+  padding-right: var(--s2);
 }
 .cp-field > svg:first-child:not(.cp-face) {
   flex: none;
@@ -310,12 +234,12 @@
 .cp-field input {
   flex: 1;
   min-width: 0;
+  padding: 0;
   border: 0;
   outline: none;
   background: transparent;
   color: var(--text);
-  font-size: 13px;
-  font-weight: 500;
+  font: var(--type-control);
 }
 .cp-field:focus-within {
   box-shadow: inset 0 0 0 1.5px var(--accent);
@@ -330,14 +254,11 @@
   width: 16px;
   height: 16px;
 }
-.cp-field--lead input {
-  font-size: 13.5px;
-}
 .cp-field[aria-invalid='true'] {
   box-shadow: inset 0 0 0 1.5px var(--err-text);
 }
 .cp-field:has(input:disabled) {
-  opacity: 0.38;
+  opacity: var(--off);
 }
 .cp-unit {
   flex: none;
@@ -345,72 +266,24 @@
   place-items: center;
   min-width: 20px;
   height: 20px;
-  padding: 0 6px;
-  border-radius: 6.25px;
+  padding: 0 var(--s2);
+  border-radius: var(--rad-chip);
   background: var(--fill-2);
   color: var(--text-dim);
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1;
+  font: var(--type-label);
 }
 
-/* ── Art: a holder at the rail button's corner, sized by --art ── */
-.cp-art {
-  --art: 36px;
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: var(--art);
-  height: var(--art);
-  overflow: hidden;
-  border-radius: min(calc(var(--art) * 0.27), var(--hold-xl));
-  background: var(--chip-bg, var(--fill));
-  color: var(--text-mute);
-  transition: background var(--t-quick) var(--ease-out);
-}
-.cp-art:has(img[data-loaded]) {
-  background: none;
-}
-/* Art fades in once it has loaded, over its holder, so a list filling with art never flickers. */
-.cp-art img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  opacity: 0;
-  transition: opacity var(--t-pop) var(--ease-out);
-}
-.cp-art img[data-loaded] {
-  opacity: 1;
-}
-.cp-art img[data-pixel] {
-  image-rendering: pixelated;
-}
-.cp-art svg {
-  width: 45%;
-  height: 45%;
-}
-
-/* ── Chips and keycaps. A chip holds a fact; it is never a status. ── */
-.cp-chips {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 5px;
-  min-width: 0;
-}
 .cp-chip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--s1);
   min-width: 0;
   height: 20px;
-  padding: 0 7px;
+  padding: 0 var(--s2);
   border-radius: var(--rad-chip);
   background: var(--chip-bg, var(--fill));
   color: var(--text-dim);
-  font-size: 11.5px;
-  font-weight: 600;
-  line-height: 1;
+  font: var(--type-label);
   white-space: nowrap;
   transition: background var(--t-quick) var(--ease-out);
 }
@@ -419,65 +292,71 @@
   width: 11px;
   height: 11px;
 }
-.cp-chip--bare {
-  padding: 0;
-  background: none;
-  color: var(--text-mute);
-  font-weight: 500;
+/* What it is about, by its picture. */
+.cp-chip > .cp-art {
+  --pic: 14px;
+  margin-left: -3px;
+}
+:is(a, button).cp-chip {
+  border: 0;
+  text-decoration: none;
+  cursor: pointer;
+}
+:is(a, button).cp-chip:hover {
+  background: var(--chip-bg-hover, var(--fill-2));
+  color: var(--text);
 }
 .cp-chip--accent {
   background: var(--accent-soft);
   color: var(--accent);
 }
 .cp-chip--warn {
-  background: color-mix(in oklab, var(--warn) 14%, transparent);
+  background: var(--warn-soft);
   color: var(--warn-text);
 }
 .cp-chip--err {
-  background: color-mix(in oklab, var(--err) 15%, transparent);
+  background: var(--err-soft);
   color: var(--err-text);
 }
 .cp-kbd {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 1.5px;
   box-sizing: border-box;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
-  border-radius: 5.6px;
-  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--text-mute) 55%, transparent);
+  flex: none;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 var(--s1);
+  border-radius: var(--rad-chip);
+  background: color-mix(in oklab, var(--text) 12%, transparent);
   color: var(--text-dim);
-  font-family: inherit;
-  font-size: 10.5px;
-  font-weight: 600;
-  line-height: 1;
+  font: var(--type-label);
 }
-.cp-kbd svg {
-  width: 11px;
-  height: 11px;
+.cp-key-mark {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 .cp-keys {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: var(--s1);
 }
 .cp-legend {
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: var(--s4);
   color: var(--text-mute);
-  font-size: 12px;
-  font-weight: 500;
+  font: var(--type-small);
 }
 .cp-legend > span {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-}
-.cp-legend .cp-keys {
-  gap: 4px;
+  gap: var(--s2);
 }
 
 /* ── The face, the ring, and a status: one of them beside a word ── */
@@ -508,15 +387,17 @@
 .cp-status {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--s2);
   height: 20px;
   color: var(--text-dim);
-  font-size: 12.5px;
-  font-weight: 600;
+  font: var(--type-action);
   white-space: nowrap;
 }
 .cp-status[data-tone='accent'] {
   color: var(--accent);
+}
+.cp-status[data-late] {
+  animation: cp-fade-in var(--t-pop) var(--ease-out) 400ms backwards;
 }
 :is(.cp-face, .cp-status, .cp-toast)[data-tone='ok'],
 .cp-chip--ok {
@@ -566,7 +447,7 @@
   left: 4px;
   width: 12px;
   height: 12px;
-  border-radius: 3.75px;
+  border-radius: var(--rad-mark);
   background: var(--text-mute);
   transition:
     translate var(--t-pop) var(--ease-spring),
@@ -583,12 +464,13 @@
   scale: 0.94;
 }
 .cp-toggle:disabled {
-  opacity: 0.38;
+  opacity: var(--off);
   cursor: default;
 }
 
 /* ── Checkbox ── */
 .cp-check {
+  position: relative;
   display: inline-grid;
   place-items: center;
   flex: none;
@@ -596,13 +478,19 @@
   height: 16px;
   padding: 0;
   border: 0;
-  border-radius: var(--rad-xs);
+  border-radius: var(--rad-mark);
   background: var(--fill-3);
   color: transparent;
   cursor: pointer;
   transition:
     background var(--t-quick) var(--ease-out),
     color var(--t-quick) var(--ease-out);
+}
+/* The mark is small, so a little of what is around it answers too. */
+.cp-check::after {
+  content: '';
+  position: absolute;
+  inset: -6px;
 }
 .cp-check:hover {
   background: oklch(from var(--fill-3) calc(l + 0.07) c h);
@@ -618,7 +506,7 @@
   color: var(--accent-on);
 }
 .cp-check:disabled {
-  opacity: 0.38;
+  opacity: var(--off);
 }
 /* A mark laid over art waits out of sight until what it stands on is pointed at or focused, or it is chosen. */
 .cp-check--over {
@@ -649,7 +537,7 @@
   content: '';
   width: 6px;
   height: 6px;
-  border-radius: 1.9px;
+  border-radius: var(--rad-mark);
   background: var(--accent);
 }
 /* ── Count ── */
@@ -660,18 +548,16 @@
   box-sizing: border-box;
   min-width: 16px;
   height: 16px;
-  padding: 0 4px;
-  border-radius: var(--rad-xs);
+  padding: 0 var(--s1);
+  border-radius: var(--rad-chip);
   background: color-mix(in oklab, currentColor 14%, transparent);
-  font-size: 10.5px;
-  font-weight: 600;
+  font: var(--type-label);
   font-variant-numeric: tabular-nums;
-  line-height: 1;
 }
 /* ── Progress bar ── */
 .cp-meter {
   height: 4px;
-  border-radius: 2px;
+  border-radius: var(--rad-ctl);
   background: var(--fill-2);
   overflow: hidden;
 }
@@ -720,16 +606,14 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
+  gap: var(--s2);
   height: var(--h);
-  padding: 0 14px 0 11px;
+  padding: 0 var(--s4) 0 var(--s3);
   border: 0;
   border-radius: var(--rad-ctl);
   background: none;
   color: var(--text-dim);
-  font-family: inherit;
-  font-size: 13px;
-  font-weight: 600;
+  font: var(--type-action);
   white-space: nowrap;
   cursor: pointer;
   transition:
@@ -738,7 +622,7 @@
     scale var(--t-press) var(--ease-spring);
 }
 .cp-tabs button:has(.cp-count) {
-  padding-right: 8px;
+  padding-right: var(--s2);
 }
 .cp-tab-icon {
   display: grid;
@@ -764,7 +648,7 @@
   scale: 0.97;
 }
 .cp-tabs button:disabled {
-  opacity: 0.38;
+  opacity: var(--off);
   cursor: not-allowed;
 }
 /* Standing where a page title would: one step larger. */
@@ -773,10 +657,9 @@
 }
 .cp-tabs--lead button {
   height: var(--h-lg);
-  gap: 8px;
-  padding: 0 16px 0 12px;
-  font-size: 14px;
-  font-weight: 650;
+  gap: var(--s2);
+  padding: 0 var(--s4) 0 var(--s3);
+  font: var(--type-strong);
 }
 .cp-tabs--lead .cp-tab-icon svg {
   width: 16px;
@@ -794,21 +677,18 @@
 .cp-tabs button[data-active='true'] .cp-count {
   color: var(--text);
 }
-@media (max-width: 640px) {
-  .cp-tabs button {
-    padding: 0 10px;
-  }
-  .cp-tabs .cp-tab-label {
-    display: none;
-  }
-}
 
 /* ── Notice and empty state: the face speaks, on the open panel ── */
+.cp-notices {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+}
 .cp-notice {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  column-gap: 10px;
+  column-gap: var(--s3);
   container-type: inline-size;
   animation: cp-enter var(--t-pop) var(--ease-out) backwards;
 }
@@ -817,14 +697,14 @@
 }
 /* Nothing else on the page is this loud, so it is found at once. */
 .cp-notice[data-alarm] {
-  padding: 14px 14px 14px 16px;
+  padding: var(--s4) var(--s4) var(--s4) var(--s4);
   border-radius: var(--rad-row);
-  background: color-mix(in oklab, var(--err) 11%, transparent);
+  background: var(--err-soft);
 }
 .cp-notice-main {
   display: flex;
   align-items: center;
-  gap: 12px 24px;
+  gap: var(--s3) var(--s6);
 }
 .cp-notice-words {
   flex: 1 1 auto;
@@ -832,33 +712,30 @@
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   align-items: start;
-  column-gap: 10px;
+  column-gap: var(--s3);
 }
 .cp-notice-words > .cp-face {
   margin-top: 1px;
 }
 .cp-notice-words > strong {
   color: var(--text);
-  font-size: 14px;
-  font-weight: 650;
-  line-height: 22px;
+  font: var(--type-strong);
   overflow-wrap: anywhere;
 }
 .cp-notice[data-alarm] .cp-notice-words > strong {
-  font-size: 16px;
-  line-height: 26px;
+  font: var(--type-title);
 }
 .cp-notice-acts {
   flex: none;
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: var(--s2);
 }
 .cp-notice-acts:empty {
   display: none;
 }
 .cp-notice-acts .cp-count {
-  margin-right: -3px;
+  margin-right: -2px;
 }
 .cp-notice-name {
   display: block;
@@ -881,16 +758,16 @@
   box-sizing: border-box;
   width: 0;
   min-width: 100%;
-  margin-top: 14px;
-  padding: 12px 14px;
-  border-radius: var(--hold-sm);
+  margin-top: var(--s4);
+  padding: var(--s3) var(--s4);
+  border-radius: var(--rad-row);
   background: var(--fill-2);
   color: var(--text-dim);
-  font: 11.5px/1.6 var(--font-mono);
+  font: var(--type-code);
   overflow-wrap: anywhere;
 }
 .cp-notice-log p + p {
-  margin-top: 6px;
+  margin-top: var(--s2);
 }
 .cp-notice-copy {
   min-width: 0;
@@ -900,92 +777,52 @@
   grid-column: 1 / -1;
 }
 .cp-notice-words > strong ~ .cp-notice-copy > p:first-child {
-  margin-top: 5px;
+  margin-top: var(--s1);
 }
 .cp-notice-copy strong {
   display: block;
   color: var(--text);
-  font-size: 13px;
-  font-weight: 650;
-  line-height: 1.35;
+  font: var(--type-action);
   overflow-wrap: anywhere;
 }
 .cp-notice-copy p {
   margin: 1px 0 0;
   color: var(--text-dim);
-  font-size: 12.5px;
-  line-height: 1.45;
+  font: var(--type-body);
   overflow-wrap: anywhere;
 }
-.cp-notice-details {
-  margin-top: 8px;
-  max-width: 100%;
-}
-.cp-notice-details summary {
-  width: max-content;
-  max-width: 100%;
-  color: var(--text-dim);
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1.3;
-  list-style: none;
-  cursor: pointer;
-  user-select: none;
-}
-.cp-notice-details summary::-webkit-details-marker {
-  display: none;
-}
-.cp-notice-details summary:hover {
-  color: var(--text);
-}
-.cp-notice-details ul {
-  max-height: 118px;
-  overflow: auto;
-  margin: 7px 0 0;
-  padding: 8px 10px 8px 24px;
-  border-radius: var(--hold-sm);
-  background: var(--fill);
-  color: var(--text-dim);
-  font-size: 12px;
-  line-height: 1.45;
-}
-.cp-notice-details li {
-  padding-right: 6px;
-  overflow-wrap: anywhere;
-}
-.cp-notice-details li + li {
-  margin-top: 5px;
-}
+/* It takes the middle of what is left of its page, its pane or its dialog. */
 .cp-empty {
+  flex: 1;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  padding: 32px 24px;
+  gap: var(--s1);
+  min-height: 240px;
+  padding: var(--s6);
   color: var(--text-dim);
   text-align: center;
 }
 .cp-empty > .cp-face {
-  margin-bottom: 8px;
+  margin-bottom: var(--s2);
 }
 .cp-empty h2 {
   margin: 0;
   color: var(--text);
-  font-size: 13.5px;
-  font-weight: 650;
+  font: var(--type-strong);
 }
 .cp-empty p {
   margin: 0;
-  max-width: 44ch;
-  font-size: 12.5px;
-  line-height: 1.45;
+  max-width: 60ch;
+  font: var(--type-body);
+  text-wrap: balance;
 }
 .cp-empty-actions {
   display: flex;
   justify-content: center;
-  gap: 8px;
-  margin-top: 10px;
+  gap: var(--s2);
+  margin-top: var(--s3);
 }
 .cp-crash {
   display: grid;
@@ -994,171 +831,22 @@
   background: var(--bg);
 }
 
-/* ── Page furniture ── */
-.cp-h1 {
-  margin: 0;
-  color: var(--text);
-  font-size: 20px;
-  font-weight: 700;
-  letter-spacing: -0.015em;
-}
-.cp-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 28px;
-}
-.cp-head h2 {
-  margin: 0;
-  color: var(--text);
-  font-size: 13.5px;
-  font-weight: 650;
-}
-.cp-head-fill {
-  flex: 1;
-}
-/* ── Rows. Every line of a list is one surface: no container and no rule. It lights as a whole while it is in
-   hand (under the pointer, or reached with the arrow keys), and once chosen it carries a breath of accent, so
-   chosen never reads as a hover. A `.cp-row` lays its cells out in a line; a `.cp-tr` takes its table's columns.
-   Whatever a row holds (chips, art, its mark, its menu) answers in the same time as the row. ── */
-.cp-row,
-.cp-tr {
-  border-radius: var(--rad-row);
-  transition: background var(--t-quick) var(--ease-out);
-}
-:is(.cp-row, .cp-tr:not(.cp-th)):is(:hover, [data-active='true'], [data-selected='true']) {
-  --chip-bg: var(--fill-2);
-  --chip-bg-hover: var(--fill-3);
-  background: var(--fill);
-}
-:is(.cp-row, .cp-tr:not(.cp-th))[data-selected='true'] {
-  background: color-mix(in oklab, var(--accent) 9%, var(--fill));
-}
-/* A list: its rows one under another, a hair apart, so the fills never touch. */
-.cp-rows {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.cp-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 40px;
-  margin: 0 -8px;
-  padding: 4px 8px;
-}
-/* A table: one grid sets the columns, rows are subgrids. */
-.cp-table {
-  display: grid;
-  column-gap: 16px;
-  row-gap: 2px;
-}
-.cp-tr {
-  grid-column: 1 / -1;
-  display: grid;
-  grid-template-columns: subgrid;
-  align-items: center;
-  min-height: 40px;
-  margin: 0 -10px;
-  padding: 0 10px;
-  font-size: 13px;
-}
-/* A row's first cell: the item's art, which stays put, with its selection mark on the corner. */
-.cp-lead {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 36px;
-  height: 36px;
-}
-.cp-lead > * {
-  grid-area: 1 / 1;
-}
-.cp-lead > .cp-tile {
-  width: 32px;
-  height: 32px;
-  border-radius: var(--hold-sm);
-}
-.cp-lead > .cp-check {
-  position: relative;
-  place-self: start;
-  margin: -3px 0 0 -3px;
-}
-/* The mark is small, so a little of the art around it answers too. */
-.cp-lead > .cp-check::after {
-  content: '';
-  position: absolute;
-  inset: -5px;
-}
-/* What a row is: its name with the facts that qualify it, over one quiet line. */
-.cp-row-id {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  min-width: 0;
-}
-.cp-row-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-.cp-row-title > strong {
-  min-width: 0;
-  overflow: hidden;
-  font-size: 13.5px;
-  font-weight: 600;
-  line-height: 18px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.cp-row-title > .cp-chip {
-  flex: none;
-}
-.cp-row-by {
-  overflow: hidden;
-  color: var(--text-dim);
-  font-size: 12.5px;
-  line-height: 17px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-/* A row's menu stays quiet until the row is in hand. */
-.cp-row-more {
-  opacity: 0.45;
-  transition:
-    opacity var(--t-quick) var(--ease-out),
-    background var(--t-quick) var(--ease-out),
-    color var(--t-quick) var(--ease-out),
-    scale var(--t-press) var(--ease-spring);
-}
-:is(.cp-row, .cp-tr, .cp-shot, .cp-account-item):is(:hover, :focus-within, [data-active='true']) .cp-row-more {
-  opacity: 1;
-}
-.cp-th {
-  min-height: 28px;
-  color: var(--text-mute);
-  font-size: 12px;
-  font-weight: 600;
-}
 .cp-tip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--s2);
   height: 26px;
-  padding: 0 10px;
+  padding: 0 var(--s3);
   border-radius: var(--rad-ctl);
   background: var(--fill-3);
   box-shadow: var(--shadow-pop);
   color: var(--text);
-  font-size: 12px;
-  font-weight: 600;
+  font: var(--type-label);
   white-space: nowrap;
 }
 /* Hung from its target by the tip host. */
 .cp-tip--float {
-  z-index: 1400;
+  z-index: var(--z-tip);
   max-width: min(260px, calc(100vw - 20px));
   overflow: hidden;
   pointer-events: none;
@@ -1167,21 +855,29 @@
   --enter-scale: 0.96;
   animation-duration: var(--t-quick);
 }
-.cp-tip .cp-kbd {
-  margin-right: -4px;
-  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--text) 30%, transparent);
-  color: var(--text);
-}
 .cp-tip .cp-chip {
-  margin-right: -4px;
+  margin-right: calc(-1 * var(--s1));
   background: color-mix(in oklab, var(--text) 10%, transparent);
   color: var(--text);
 }
 
 /* ── Press: whatever can be pressed gives a little under the hand, tiles by their holder ── */
-:is(.cp-account, .cp-option, .cp-swatch, .cp-topbar-search):active:not(:disabled),
-.cp-wear:active:not(:disabled) .cp-wear-holder,
-.cp-theme:active:not(:disabled) .cp-theme-art,
+:is(.cp-swatch, .cp-topbar-search):active:not(:disabled),
 .cp-cover:active .cp-cover-art {
   scale: 0.97;
+}
+
+/* ── A scrolling list fades at the edge that has more behind it (`useScrollEdges`), except under the keyboard ── */
+.cp-fades {
+  --above: #000;
+  --below: #000;
+}
+.cp-fades:is([data-more-above], [data-more-below]):not(:has(:focus-visible)) {
+  mask-image: linear-gradient(to bottom, var(--above), #000 var(--fade), #000 calc(100% - var(--fade)), var(--below));
+}
+.cp-fades[data-more-above] {
+  --above: transparent;
+}
+.cp-fades[data-more-below] {
+  --below: transparent;
 }

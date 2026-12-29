@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { apiModule, loadSource as source, requireDependency } from './source';
+import { apiModule, loadSource as source, requireDependency, shown } from './source';
 import { enrichedInstance } from './wire';
 import type { EnrichedInstance } from '../src/generated/EnrichedInstance';
 
@@ -35,7 +35,7 @@ function nodes(value: unknown): Node[] {
   if (Array.isArray(value)) return value.flatMap(nodes);
   if (value && typeof value === 'object' && 'props' in value) {
     const node = value as Node;
-    return [node, ...nodes(node.props.bar), ...nodes(node.props.children)];
+    return [node, ...nodes(node.props.bar), ...nodes(node.props.fact), ...nodes(node.props.children)];
   }
   return [];
 }
@@ -49,7 +49,7 @@ function node(tree: unknown, type: string): Node {
 function text(value: unknown): string {
   if (typeof value === 'string' || typeof value === 'number') return String(value);
   if (Array.isArray(value)) return value.map(text).join('');
-  if (value && typeof value === 'object' && 'props' in value) return text((value as Node).props.children);
+  if (value && typeof value === 'object' && 'props' in value) return text(shown((value as Node).props));
   return '';
 }
 
@@ -136,8 +136,7 @@ function harness() {
       'preact/hooks': hooks,
       'ui/use-now': ticker,
       'preact/jsx-runtime': requireDependency('preact/jsx-runtime'),
-      'ui/Atoms': { Button: 'Button', Chip: 'Chip', Empty: 'Empty', IconButton: 'IconButton' },
-      'ui/Segmented': { Segmented: 'Segmented' },
+      'ui/Atoms': { Button: 'Button', Empty: 'Empty', Fact: 'Fact', Notice: 'Notice', Status: 'Status' },
       'ui/Select': { SelectField: 'SelectField' },
       'ui/format': { formatBytes: String, fmtRelative: String },
       'app/toast': { errMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)) },
@@ -207,14 +206,13 @@ test('the active Logs pane shows session output while the file inventory is excl
   assert.equal(node(tree, 'SelectField').props.value, 'session:session-1');
   assert.match(JSON.stringify(node(tree, 'SelectField').props.options), /Session output/);
   assert.equal(node(tree, 'Pane').props.state, false);
-  assert.equal(text(node(tree, 'Chip')), 'Live');
   assert.equal([...h.intervals.values()][0].delay, 2500);
   h.read(async () => history('New output'));
   h.poll();
   await flush();
   tree = h.render();
   assert.equal(node(tree, 'LogLines').props.text, 'New output');
-  const filter = node(tree, 'Segmented');
+  const filter = nodes(tree).filter((entry) => entry.type === 'SelectField')[1];
   assert.ok(
     (filter.props.options as { value: string; label: string }[]).some(
       (o) => o.value === 'errors' && o.label === 'Errors',
@@ -250,7 +248,7 @@ test('session read errors stay visible and polling can recover to an honestly em
   h.poll();
   await flush();
   tree = h.render();
-  assert.match(text(tree), /No session output yet/);
+  assert.equal(node(tree, 'LogLines').props.text, '');
   assert.doesNotMatch(text(tree), /Session output unavailable/);
   h.unmount();
 });
@@ -283,7 +281,7 @@ test('a retained session keeps reading output after the process exits until sett
   await flush();
   assert.equal(h.intervals.size, 1);
   assert.equal(
-    nodes(h.render()).some((entry) => entry.type === 'Chip'),
+    nodes(h.render()).some((entry) => entry.type === 'Fact'),
     false,
   );
   h.read(async () => history('Final drained output'));
@@ -329,7 +327,7 @@ test('settlement returns to file logs and keeps compressed archives selectable w
   assert.equal(h.intervals.size, 0);
   (node(tree, 'SelectField').props.onChange as (value: string) => void)('archive.log.gz');
   tree = h.render();
-  assert.match(text(tree), /compressed log archive/);
+  assert.match(text(tree), /This log is packed/);
   assert.equal(h.calls.length, 2);
   assert.equal(
     nodes(tree).some((entry) => entry.type === 'LogLines'),
@@ -345,7 +343,7 @@ test('session history discloses retained or truncated output', async () => {
   await flush();
   const tree = h.render();
   assert.equal(node(tree, 'LogLines').props.text, 'Retained line [truncated]');
-  assert.match(text(tree), /Some session output was truncated/);
+  assert.ok(nodes(tree).some((entry) => entry.type === 'Fact' && entry.props.children === 'Last part'));
   await h.logs.fetchSessionLog('session/encoded');
   assert.equal(h.calls[h.calls.length - 1], '/launch/session%2Fencoded/logs');
   h.unmount();

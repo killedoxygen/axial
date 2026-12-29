@@ -1,5 +1,4 @@
 import type { SystemResourceResponse } from '../generated/SystemResourceResponse';
-import { fmtMem } from '../ui/format';
 import type { ConfigView } from '../generated/ConfigView';
 
 /** The heap an Automatic choice aims for; the launch owner may choose less on a busy host. */
@@ -20,10 +19,5 @@ export function heapGuidance(
   const recommended: [number, number] | undefined = system?.recommended_max_mb
     ? [system.recommended_min_mb / 1024, system.recommended_max_mb / 1024]
     : undefined;
-  const advice = recommended
-    ? `Recommended ${[...new Set(recommended)].map(fmtMem).join(' to ')}.`
-    : system
-      ? 'Memory is limited. Leave room for the operating system.'
-      : 'Memory information unavailable.';
-  return { ceiling, recommended, advice, initialMb };
+  return { ceiling, recommended, initialMb };
 }

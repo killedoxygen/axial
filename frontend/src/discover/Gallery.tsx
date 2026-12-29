@@ -1,39 +1,39 @@
 import type { JSX } from 'preact';
 import { useState } from 'preact/hooks';
-import { Count } from '../ui/Atoms';
-import { Modal, ModalContent } from '../ui/Modal';
+import { Picture } from '../ui/Art';
+import { Viewer } from '../ui/Viewer';
 import type { GalleryImage } from '../generated/GalleryImage';
 
-/** The project's screenshots; one opens at full size. */
-export function Gallery({ images }: { images: GalleryImage[] }): JSX.Element {
-  const [open, setOpen] = useState<GalleryImage | null>(null);
+const SHOWN = 4;
+
+/** The project's first pictures. One opens at full size, and from there all of them can be gone through. */
+export function Gallery({ project, images }: { project: string; images: GalleryImage[] }): JSX.Element {
+  const [open, setOpen] = useState<number | null>(null);
+  const shown = images.slice(0, SHOWN);
   return (
-    <section class="cp-content-section">
-      <div class="cp-head">
-        <h2>Gallery</h2>
-        <Count>{images.length}</Count>
-      </div>
-      <div class="cp-content-gallery">
-        {images.map((image, index) => (
-          <button
-            key={image.url}
-            type="button"
-            aria-label={image.title ?? `Screenshot ${index + 1}`}
-            title={image.title}
-            onClick={() => setOpen(image)}
-          >
-            <img src={image.url} alt="" loading="lazy" decoding="async" />
-          </button>
-        ))}
-      </div>
-      {open && (
-        <Modal open onOpenChange={(next) => !next && setOpen(null)}>
-          <ModalContent className="cp-content-lightbox" aria-label={open.title ?? 'Screenshot'}>
-            <img src={open.url} alt={open.title ?? ''} />
-            {open.title && <p>{open.title}</p>}
-          </ModalContent>
-        </Modal>
+    <div class="cp-content-gallery" style={{ '--n': shown.length }}>
+      {shown.map((one, index) => (
+        <button
+          key={one.url}
+          type="button"
+          class="cp-wide"
+          aria-label={one.title ?? `Picture ${index + 1} of ${images.length}`}
+          title={one.title}
+          onClick={() => setOpen(index)}
+        >
+          <Picture url={one.url} />
+          {index === SHOWN - 1 && images.length > SHOWN && <span>+{images.length - SHOWN}</span>}
+        </button>
+      ))}
+      {open !== null && images[open] && (
+        <Viewer
+          title={images[open].title || project}
+          pictures={images.map((image) => image.url)}
+          at={open}
+          onStep={setOpen}
+          onClose={() => setOpen(null)}
+        />
       )}
-    </section>
+    </div>
   );
 }

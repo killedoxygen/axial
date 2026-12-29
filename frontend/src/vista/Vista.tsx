@@ -2,7 +2,7 @@ import { computed, signal } from '@preact/signals';
 import type { JSX } from 'preact';
 import { useLayoutEffect, useRef } from 'preact/hooks';
 import { onGameplayIdle, presentationPaused } from '../ui/use-now';
-import { useTheme } from '../app/use-theme';
+import { accentHue } from '../app/theme';
 import { instances } from '../instances/state';
 import type { EnrichedInstance } from '../generated/EnrichedInstance';
 
@@ -20,7 +20,7 @@ export async function warmVistas(): Promise<void> {
 export function Vista({ inst }: { inst: EnrichedInstance }): JSX.Element {
   const ref = useRef<HTMLCanvasElement>(null);
   const renderer = posters.value;
-  const { hue, vibrancy } = useTheme();
+  const hue = accentHue.value;
   const { slot, seed } = slots.value?.get(inst.id) ?? {};
 
   useLayoutEffect(() => {
@@ -48,7 +48,7 @@ export function Vista({ inst }: { inst: EnrichedInstance }): JSX.Element {
       if (drawn && canvas.width === w && canvas.height === h) return;
       canvas.width = w;
       canvas.height = h;
-      renderer.draw(ctx, { seed, slot }, w, h, { hue, vibrancy });
+      renderer.draw(ctx, { seed, slot }, w, h, hue);
       drawn = true;
     };
     paint();
@@ -61,7 +61,7 @@ export function Vista({ inst }: { inst: EnrichedInstance }): JSX.Element {
       document.removeEventListener('visibilitychange', paint);
       observer.disconnect();
     };
-  }, [seed, slot, renderer, hue, vibrancy]);
+  }, [seed, slot, renderer, hue]);
 
   return <canvas ref={ref} class="cp-vista" aria-hidden="true" />;
 }

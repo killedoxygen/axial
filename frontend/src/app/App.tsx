@@ -7,7 +7,8 @@ import { useEffect, useErrorBoundary, useLayoutEffect, useState } from 'preact/h
 import { AppFrame } from './shell/AppFrame';
 import { BootSplash } from './shell/BootSplash';
 import { HomeView } from '../home/HomeView';
-import { Button, Empty } from '../ui/Atoms';
+import { Button, Empty, Status } from '../ui/Atoms';
+import { Page } from '../ui/Page';
 import { DialogHost } from '../ui/Dialog';
 import { ContextMenuHost } from '../ui/ContextMenu';
 import { TipHost } from '../ui/Tip';
@@ -134,21 +135,25 @@ function RouteScrollReady({ children }: { children: ComponentChildren }): JSX.El
   return <>{children}</>;
 }
 
-function RouteLoadingFallback({ failed = false }: { failed?: boolean }): JSX.Element {
+function RouteLoadingFallback({ failed }: { failed: boolean }): JSX.Element {
   return (
-    <div
-      role="status"
-      aria-live="polite"
-      style={{
-        minHeight: 'min(420px, 64vh)',
-        display: 'grid',
-        placeItems: 'center',
-        color: 'var(--text-dim)',
-        fontSize: 13,
-      }}
-    >
-      {failed ? 'Could not load view.' : 'Loading view...'}
-    </div>
+    <Page>
+      {failed ? (
+        <Empty
+          tone="err"
+          title="This page did not load"
+          actions={
+            <Button variant="secondary" onClick={() => void reloadApplication()}>
+              Try again
+            </Button>
+          }
+        />
+      ) : (
+        <Status busy late>
+          Loading
+        </Status>
+      )}
+    </Page>
   );
 }
 
@@ -211,14 +216,14 @@ function AppErrorBoundary({ children }: { children: ComponentChildren }): JSX.El
       <div class="cp-crash">
         <Empty
           tone="err"
-          title="Axial hit a render error"
+          title="Something in Axial broke"
           actions={
-            <Button variant="secondary" icon="refresh" onClick={() => void reloadApplication()}>
-              Reload
+            <Button variant="secondary" onClick={() => void reloadApplication()}>
+              Try again
             </Button>
           }
         >
-          Reloading usually gets the launcher back in sync with the backend.
+          Axial starts its window again. Games and downloads keep going.
         </Empty>
       </div>
     );

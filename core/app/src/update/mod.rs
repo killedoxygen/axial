@@ -210,7 +210,7 @@ impl UpdateService {
         inner.snapshot.flow.received_bytes = 0;
         inner.snapshot.flow.total_bytes = None;
         inner.snapshot.flow.percent = None;
-        inner.snapshot.flow.message = "Checking for updates...".into();
+        inner.snapshot.flow.message = "Checking for updates…".into();
         self.publish(&mut inner);
         Ok(attempt)
     }
@@ -265,7 +265,7 @@ impl UpdateService {
         inner.snapshot.flow.received_bytes = 0;
         inner.snapshot.flow.total_bytes = None;
         inner.snapshot.flow.percent = None;
-        inner.snapshot.flow.message = "Downloading update...".into();
+        inner.snapshot.flow.message = "Downloading update…".into();
         self.publish(&mut inner);
         Ok(attempt)
     }
@@ -293,7 +293,7 @@ impl UpdateService {
         if inner.active != Some(attempt) || inner.snapshot.flow.phase != UpdatePhase::Downloading {
             return;
         }
-        inner.snapshot.flow.message = "Verifying update signature...".into();
+        inner.snapshot.flow.message = "Checking the download…".into();
         self.publish(&mut inner);
     }
 
@@ -321,7 +321,7 @@ impl UpdateService {
         inner.terminal = true;
         let attempt = Self::start(&mut inner);
         inner.snapshot.flow.phase = UpdatePhase::Applying;
-        inner.snapshot.flow.message = "Installing verified update...".into();
+        inner.snapshot.flow.message = "Installing update…".into();
         self.publish(&mut inner);
         Ok(attempt)
     }

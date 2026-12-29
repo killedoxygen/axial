@@ -43,7 +43,7 @@ export function useModProvenance(
     let alive = true;
     setError('');
     void fetchModProvenance(instanceId, () => {}).catch(() => {
-      if (alive) setError('Could not load mod details. Refresh to try again.');
+      if (alive) setError('Could not load mod details. Try again.');
     });
     return () => {
       alive = false;

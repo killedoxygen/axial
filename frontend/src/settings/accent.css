@@ -3,13 +3,13 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 16px;
+  gap: var(--s2) var(--s4);
 }
 .cp-accent-presets {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 0 3.5px;
+  gap: var(--s3);
+  padding: 0 var(--s1);
 }
 .cp-swatch {
   --swatch: oklch(0.78 0.14 var(--hue));
@@ -17,7 +17,7 @@
   height: 22px;
   padding: 0;
   border: 0;
-  border-radius: var(--rad-chip);
+  border-radius: var(--rad-mark);
   background: var(--swatch);
   cursor: pointer;
   transition: scale var(--t-press) var(--ease-spring);
@@ -45,7 +45,7 @@
     oklch(0.78 0.14 300),
     oklch(0.78 0.14 360)
   );
-  opacity: 0.7;
+  opacity: var(--rest);
 }
 .cp-hue .cp-slider-fill {
   display: none;

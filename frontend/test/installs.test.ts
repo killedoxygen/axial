@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { apiModule, loadSource, requireDependency } from './source';
+import { apiModule, loadSource, pageParts, requireDependency, shown } from './source';
 import { queueSnapshot } from './wire';
 import * as installItems from '../src/install/item';
 import * as installPresenters from '../src/install/presenters';
@@ -58,13 +58,16 @@ function harness() {
     'install/item': installItems,
     'install/presenters': installPresenters,
   });
-  const atoms = { Button: 'Button', Chip: 'Chip', Empty: 'Empty', Meter: 'Meter', Notice: 'Notice', Ring: 'Ring' };
+  const atoms = { Button: 'Button', Empty: 'Empty', Fact: 'Fact', Meter: 'Meter', Notice: 'Notice' };
   const { DownloadsView } = loadSource<typeof import('../src/install/DownloadsView')>('install/DownloadsView.tsx', {
     'preact/jsx-runtime': jsx,
     'ui/Atoms': atoms,
     'ui/Face': { Face: 'Face' },
     'ui/Icons': { Icon: 'Icon' },
+    'ui/Art': { Art: 'Art' },
     'ui/InstanceVisual': { InstanceTile: 'InstanceTile' },
+    'ui/Item': { Item: 'Item' },
+    'ui/Page': pageParts,
     'ui/use-now': { useNowTicker: () => 0 },
     'app/route': { navigate() {}, openCreate() {} },
     'discover/shared': { KIND_ICON: {} },
@@ -83,7 +86,7 @@ function harness() {
     if (!value || typeof value !== 'object' || !('props' in value)) return [];
     const node = value as Node;
     if (typeof node.type === 'function') return nodes(node.type(node.props));
-    return [node, ...nodes(node.props.children)];
+    return [node, ...nodes(shown(node.props))];
   }
   const view = (): Node[] => nodes(DownloadsView());
   async function click(found: Node | undefined): Promise<void> {
@@ -117,13 +120,10 @@ test('Downloads shows names instead of identities, and removes exactly the chose
     }),
   );
   const view = h.view();
-  const shows = (type: string, value: unknown) =>
-    view.filter((node) => node.type === type && node.props.children === value).length;
-  assert.equal(shows('strong', label), 2);
-  assert.ok(shows('Chip', '1.20.1') > 0 && shows('Chip', '0/1') > 0);
+  assert.equal(view.filter((node) => node.type === 'Item' && node.props.title === label).length, 2);
   assert.equal(view.find((node) => node.type === 'Meter')?.props.value, 80);
   assert.ok(view.every((node) => node.props.children !== loader.version_id));
-  await h.click(view.find((node) => node.props['aria-label'] === 'Remove from queue'));
+  await h.click(view.find((node) => node.props.label === 'Remove from queue'));
   assert.deepEqual(h.calls, [['DELETE', '/install/queue/queued%2Fid']]);
 });
 
@@ -142,13 +142,13 @@ test('a failure stays until the queue drops it, and can be tried again or dismis
       tone: 'err' as const,
       summary: 'Download failed',
       details: [],
-      retry_action: { action: 'retry' as const, label: 'Retry', enabled: true },
+      retry_action: { action: 'retry' as const, label: 'Try again', enabled: true },
       dismiss_action: { action: 'dismiss' as const, label: 'Dismiss', enabled: true },
     },
   };
   h.receiveInstalls(queueSnapshot({ failures: [failure] }));
   const button = (text: string) => h.view().find((node) => node.props.onClick && node.props.children === text);
-  await h.click(button('Retry'));
+  await h.click(button('Try again'));
   await h.click(button('Dismiss'));
   assert.deepEqual(h.calls, [
     ['POST', '/install/queue/retry', { kind: 'vanilla', version_id: '1.20.1' }],

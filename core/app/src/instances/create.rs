@@ -55,6 +55,7 @@ pub struct CreateInstanceRequest {
     pub window_width: Option<i32>,
     pub window_height: Option<i32>,
     pub jvm_preset_id: Option<String>,
+    pub performance_mode: Option<String>,
     pub auto_optimize: Option<bool>,
 }
 
@@ -469,6 +470,7 @@ fn build_instance(
         } else {
             String::new()
         },
+        performance_mode: request.performance_mode.unwrap_or_default(),
         auto_optimize: request.auto_optimize.unwrap_or(true),
         ..Default::default()
     };

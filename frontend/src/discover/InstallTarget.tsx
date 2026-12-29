@@ -1,6 +1,6 @@
 import type { JSX } from 'preact';
 import { Icon } from '../ui/Icons';
-import { InstanceFacts } from '../ui/InstanceFacts';
+import { InstanceFacts } from '../ui/InstanceState';
 import { InstanceTile } from '../ui/InstanceVisual';
 import type { EnrichedInstance } from '../generated/EnrichedInstance';
 import { navigate, route } from '../app/route';
@@ -16,7 +16,7 @@ export function InstallTarget({ instance, facts }: { instance: EnrichedInstance;
   };
   return (
     <div class="cp-discover-target" role="status">
-      Installing into
+      Install into
       <span class="cp-discover-target-pill">
         <button
           type="button"

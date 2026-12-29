@@ -1,4 +1,4 @@
-import { lighting, type Light, type Tone } from './lighting';
+import { lighting, type Tone } from './lighting';
 
 type Ink = string | CanvasGradient;
 
@@ -34,10 +34,10 @@ export class Print {
   constructor(
     private readonly ctx: CanvasRenderingContext2D,
     private seed: number,
-    light?: Light,
+    hue?: number,
     edition = 0,
   ) {
-    const mix = light && lighting(light);
+    const mix = hue === undefined ? undefined : lighting(hue);
     if (edition) {
       // Additional editions already use three inks. Light those once, keeping the
       // original value of every mark for the separation into shadow, midtone and paper.

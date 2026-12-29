@@ -1,10 +1,10 @@
 import type { ComponentChildren, JSX, Ref } from 'preact';
 import { memo } from 'preact/compat';
 import { useCallback, useMemo, useRef, useState } from 'preact/hooks';
-import { Icon, type IconName } from '../../../ui/Icons';
-import { Chip, Count, Empty, Input } from '../../../ui/Atoms';
+import type { IconName } from '../../../ui/Icons';
+import { Button, Chip, Count, Empty, Fact, Input } from '../../../ui/Atoms';
 import { Art } from '../../../ui/Art';
-import { RowId, RowLead, RowMenu } from '../../../ui/Rows';
+import { Item, RowMenu } from '../../../ui/Item';
 import { openContextMenu, type ContextMenuItem } from '../../../ui/ContextMenu';
 import { SelectionActionTray, type SelectionAction } from '../../../ui/SelectionActionTray';
 import { selectionMenuItem, useSelection } from '../../../ui/selection';
@@ -81,37 +81,34 @@ const Entry = memo(
     const { num, update } = view;
     const menu = (event: MouseEvent): void => onMenu(event, view.key);
     return (
-      <div class="cp-row cp-entry" data-disabled={view.disabled === true} data-selected={selected} onContextMenu={menu}>
-        <RowLead name={view.title} selected={selected} onToggle={() => onToggle(view.key)}>
-          <Art url={view.artUrl} icon={view.icon} />
-        </RowLead>
-        <RowId title={view.title} tip={view.fileName} byline={view.byline}>
+      <div class="cp-row" data-off={view.disabled === true} data-selected={selected} onContextMenu={menu}>
+        <Item
+          art={<Art url={view.artUrl} icon={view.icon} />}
+          title={view.title}
+          tip={view.fileName}
+          line={view.byline}
+          select={{ name: view.title, selected, onToggle: () => onToggle(view.key) }}
+        >
           {view.disabled && <Chip>Disabled</Chip>}
           {view.folder && <Chip icon="folder">Folder</Chip>}
-        </RowId>
-        {update ? (
-          <button
-            type="button"
-            class="cp-btn cp-btn--sm cp-btn--soft cp-entry-update"
+        </Item>
+        {update && (
+          <Button
+            icon="arrow-up"
             title={`Update to ${versionText(update)}`}
-            aria-label={`Update ${view.title} to ${versionText(update)}`}
+            label={`Update ${view.title} to ${versionText(update)}`}
             disabled={busy}
             onClick={(event) => {
               event.stopPropagation();
               onUpdate(view.key);
             }}
           >
-            <Icon name="arrow-up" size={12} />
-            <span>
-              <Version label={update} />
-            </span>
-          </button>
-        ) : (
-          <span />
+            <Version label={update} />
+          </Button>
         )}
-        <span class="cp-entry-num" title={num && versionText(num)}>
+        <Fact class="cp-entry-num" title={num && versionText(num)}>
           {num && <Version label={num} />}
-        </span>
+        </Fact>
         <RowMenu onOpen={menu} />
       </div>
     );
@@ -124,36 +121,6 @@ const Entry = memo(
     last.onUpdate === next.onUpdate &&
     sameEntry(last.view, next.view),
 );
-
-/** The one action for every pending update, carrying how many. */
-function UpdateAll({
-  count,
-  noun,
-  note,
-  disabled,
-  onClick,
-}: {
-  count: number;
-  noun: string;
-  note?: string;
-  disabled: boolean;
-  onClick: () => void;
-}): JSX.Element {
-  return (
-    <button
-      type="button"
-      class="cp-btn cp-btn--soft cp-update-all"
-      title={note}
-      aria-label={`Update ${count} ${noun}${count === 1 ? '' : 's'}`}
-      disabled={disabled}
-      onClick={onClick}
-    >
-      <Icon name="arrow-up" size={13} />
-      <span>Update all</span>
-      <Count>{count}</Count>
-    </button>
-  );
-}
 
 const titles = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
 
@@ -271,7 +238,16 @@ export function EntryPane({
             <Input value={q} onChange={setQ} placeholder={`Search ${noun}s`} icon="search" />
             {filter}
             {updates && updates.count > 0 && (
-              <UpdateAll count={updates.count} noun={noun} note={updates.note} disabled={busy} onClick={updates.all} />
+              <Button
+                icon="arrow-up"
+                title={updates.note}
+                label={`Update ${updates.count} ${noun}${updates.count === 1 ? '' : 's'}`}
+                trailing={<Count>{updates.count}</Count>}
+                disabled={busy}
+                onClick={updates.all}
+              >
+                Update all
+              </Button>
             )}
           </PaneBar>
         )

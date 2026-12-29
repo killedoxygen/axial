@@ -1,7 +1,7 @@
 import type { JSX } from 'preact';
 import { useRef, useState } from 'preact/hooks';
 import { InstanceTile } from '../../ui/InstanceVisual';
-import { Kbd, Ring } from '../../ui/Atoms';
+import { Keys, Ring } from '../../ui/Atoms';
 import { Icon, type IconName } from '../../ui/Icons';
 import { Logo } from '../../ui/Logo';
 import { PlayerHeadPreview } from '../../ui/PlayerHeadPreview';
@@ -20,9 +20,10 @@ import { local, saveLocalState } from '../local-state';
 import { Sound } from '../sound';
 import { openInstanceContextMenu } from '../../instances/detail/instance-menu';
 import type { EnrichedInstance } from '../../generated/EnrichedInstance';
-import { shortcutHint } from '../shortcuts';
+import { shortcutKeys } from '../shortcuts';
 import { launchSessionActivityLabel, launchSessionIsPlaying } from '../../launch/presenters';
 import { settleChildren } from '../../ui/motion';
+import { useScrollEdges } from '../../ui/scroll-edges';
 
 function isRouteActive(target: InterfaceRoute, current: InterfaceRoute): boolean {
   if (target.name !== current.name) return false;
@@ -109,10 +110,19 @@ function RailButton({
 function RailTray(): JSX.Element {
   const current = route.value;
   const list = [...instances.value].sort((a, b) => recentTime(b) - recentTime(a) || a.name.localeCompare(b.name));
+  const listRef = useRef<HTMLDivElement | null>(null);
+  useScrollEdges(listRef, [list.length]);
   return (
     <div class="cp-rail-tray">
       {list.length > 0 && (
-        <div class="cp-rail-instances" data-settles ref={(list) => settleChildren(list)}>
+        <div
+          class="cp-rail-instances cp-fades"
+          data-settles
+          ref={(element) => {
+            listRef.current = element;
+            return settleChildren(element);
+          }}
+        >
           {list.map((inst) => {
             const active = current.name === 'instance' && current.id === inst.id;
             const session = launchSessions.value[inst.id];
@@ -120,7 +130,7 @@ function RailTray(): JSX.Element {
             const sessionLabel = launchSessionActivityLabel(session);
             const install = instanceInstallStatus(inst);
             const installing = install.installing;
-            const installLabel = install.state === 'queued' ? install.queuedItem?.title || install.label : 'Installing';
+            const installLabel = install.state === 'queued' ? 'Queued' : 'Installing';
             const label = installing
               ? `${inst.name}: ${installLabel}`
               : session
@@ -258,7 +268,7 @@ function UserMenu({ onClose }: { onClose: () => void }): JSX.Element {
           navigate({ name: 'settings' });
           onClose();
         }}
-        right={<Kbd>{shortcutHint('open-settings')}</Kbd>}
+        right={<Keys parts={shortcutKeys('open-settings')} />}
       />
     </>
   );

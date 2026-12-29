@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { nextArtSeed } from '../ui/InstanceVisual';
 import { harmoniousTilePalette, seedForTileHue } from '../ui/look-guardian';
-import { useTheme } from '../app/use-theme';
-import { config, systemInfo } from '../settings/state';
+import { accentHue } from '../app/theme';
 import { instances } from '../instances/state';
 import {
   beginCreateIntent,
@@ -30,9 +29,7 @@ import type { CreateLoaderBuildsView } from '../generated/CreateLoaderBuildsView
 import type { CreateOption } from '../generated/CreateOption';
 import type { CreateView } from '../generated/CreateView';
 import type { CreateVersionRow } from '../generated/CreateVersionRow';
-import { heapGuidance, isAutomaticMemory } from '../settings/memory';
-import { offeredPresets } from '../launch/jvm-presets';
-import { buildWindowPresets } from '../ui/screen-presets';
+import type { Commit, Game } from '../launch/GameFields';
 import {
   defaultIconFor,
   defaultNameFor,
@@ -58,18 +55,29 @@ import {
 /* A search lists its closest matches, not every version that contains a digit. */
 const SEARCH_LIMIT = 40;
 
+const AS_IN_SETTINGS: Game = {
+  max_memory_mb: 0,
+  min_memory_mb: 0,
+  window_width: 0,
+  window_height: 0,
+  jvm_preset: '',
+  performance_mode: '',
+};
+
 /** The create form's one state owner: source, version, identity, options, staged picks and submission. */
 export function useCreateForm() {
   const pack = createModpack.value;
   const draft = createDraft.value;
   // Picks alone choose their loader and version; with a pack they follow the pack's.
   const openDraft = pack ? null : draft;
-  const theme = useTheme();
+  const accent = accentHue.value;
   // Opened on a version found elsewhere: the form starts on it and creates it once its defaults are in.
   const [quick] = useState(() => (pack || draft ? null : createQuick.value));
   const [sourceId, setSourceId] = useState<CreateSourceId>(quick?.sourceId ?? 'vanilla');
-  const [selectedSelectionId, setSelectedSelectionId] = useState<string | null>(quick?.selectionId ?? null);
-  const [channel, setChannel] = useState<Channel>(quick?.channel ?? 'release');
+  // The Minecraft version the player asked for. It outlives a change of loader, for as long as the loader has it.
+  const [wantedVersion, setWantedVersion] = useState<string | null>(quick?.id ?? null);
+  // The channel tab the player opened; until then the list stands where the chosen version is.
+  const [openedChannel, setChannel] = useState<Channel | null>(null);
   const [query, setQuery] = useState('');
   const [nameOverride, setNameOverride] = useState<string | null>(null);
   const [viewError, setViewError] = useState<string | null>(null);
@@ -84,13 +92,10 @@ export function useCreateForm() {
   const loadRequestRef = useRef(0);
   const sourceKey = loaderKeyFromSourceId(sourceId);
 
-  const [memoryOverride, setMemoryGB] = useState<number | null>(null);
-  const defaults = config.value ?? backendView?.defaults;
-  const guidance = heapGuidance(systemInfo.value, defaults);
-  const memoryGB = memoryOverride ?? guidance.initialMb / 1024;
   const [paletteSeedOverride, setPaletteSeedOverride] = useState<number | null>(null);
-  const [jvmPreset, setJvmPreset] = useState('');
-  const [optimizeChoice, setOptimizeChoice] = useState<boolean | null>(null);
+  // 0 and '' mean: as in Settings.
+  const [game, setGame] = useState<Game>(AS_IN_SETTINGS);
+  const [fastStart, setFastStart] = useState(true);
   const [loaderChoice, setLoaderChoice] = useState<string | null>(null);
   const [loaderBuilds, setLoaderBuilds] = useState<CreateLoaderBuildsView | null>(null);
   const [buildAttempt, retryBuilds] = useState(0);
@@ -98,7 +103,6 @@ export function useCreateForm() {
 
   const [draftCandidates, setDraftCandidates] = useState<CompatCandidate[] | null>(null);
   const [draftError, setDraftError] = useState<string | null>(null);
-  const [draftAutoPicked, setDraftAutoPicked] = useState(false);
   const draftSelections = useMemo<ResolutionSelection[]>(
     () =>
       (draft ?? []).map((item: CreateDraftItem) => ({
@@ -137,9 +141,6 @@ export function useCreateForm() {
     if (!openDraft || !draftCandidates) return null;
     return new Set(draftCandidates.map((candidate) => loaderKeyFromWire(candidate.loader)));
   }, [openDraft, draftCandidates]);
-
-  const windowPresets = useMemo(() => buildWindowPresets(), []);
-  const [windowPresetId, setWindowPresetId] = useState('default');
 
   const applyCreateView = (source: CreateSourceId, view: CreateView): void => {
     setAppliedSource(source);
@@ -210,11 +211,22 @@ export function useCreateForm() {
     [sourceRows],
   );
 
-  useEffect(() => {
-    if (availableChannels.length === 0) return;
-    if (availableChannels.includes(channel)) return;
-    setChannel(availableChannels[0]!);
-  }, [availableChannels, channel]);
+  // Without a wish, or when the loader lacks it: what the staged picks fit best, else the latest release.
+  const selectedVersionRow = useMemo(() => {
+    const rows = sourceRows.filter((row) => row.createEnabled);
+    const best = openDraft && draftCandidates?.find((one) => loaderKeyFromWire(one.loader) === sourceKey);
+    return (
+      rows.find((row) => row.id === wantedVersion) ??
+      (best && rows.find((row) => row.id === best.game_version)) ??
+      rows.find((row) => row.channel === 'release') ??
+      rows[0] ??
+      null
+    );
+  }, [sourceRows, wantedVersion, openDraft, draftCandidates, sourceKey]);
+  const channel =
+    [openedChannel, selectedVersionRow?.channel].find((one) => one && availableChannels.includes(one)) ??
+    availableChannels[0] ??
+    'release';
 
   // A search reaches every channel, and the loader its letters name.
   const found = useVersionSearch(query, {
@@ -224,9 +236,6 @@ export function useCreateForm() {
     limit: SEARCH_LIMIT,
   });
   const versionRows = found ? found.rows : sourceRows.filter((row) => row.channel === channel);
-  const selectedVersionRow = selectedSelectionId
-    ? (sourceRows.find((row) => row.selectionId === selectedSelectionId) ?? null)
-    : null;
   const mcVersionId = pack ? pack.minecraft : (selectedVersionRow?.id ?? null);
   const identityKey = pack ? loaderKeyFromWire(pack.loader) : sourceKey;
   const selectionId = pack ? pack.selection_id : (selectedVersionRow?.selectionId ?? '');
@@ -243,20 +252,6 @@ export function useCreateForm() {
         values.indexOf(value) === index && (value !== 'unknown' || availableChannels.includes(value)),
     );
   }, [channelOptions, availableChannels]);
-
-  useEffect(() => {
-    if (!openDraft || !draftCandidates || draftAutoPicked) return;
-    const best = draftCandidates[0];
-    if (!best) return;
-    const bestKey = loaderKeyFromWire(best.loader);
-    if (sourceKey !== bestKey) return;
-    const row = sourceRows.find((entry) => entry.id === best.game_version && entry.createEnabled);
-    if (row) {
-      setSelectedSelectionId(row.selectionId);
-      setChannel(row.channel);
-      setDraftAutoPicked(true);
-    }
-  }, [openDraft, draftCandidates, draftAutoPicked, sourceKey, sourceRows]);
 
   const draftCandidate = openDraft && selectedVersionRow ? draftCandidateFor(sourceKey, selectedVersionRow.id) : null;
   // With a pack the picks were already checked against its loader and version, where they were staged.
@@ -290,8 +285,8 @@ export function useCreateForm() {
     return hashStr(`${previewId}:${displayName}:${mcVersionId ?? 'preview'}`) || 1;
   }, [sourceId, mcVersionId, displayName]);
   const paletteSeed = paletteSeedOverride ?? baseSeed;
-  const tileHues = useMemo(() => harmoniousTilePalette(theme, paletteSeed), [theme, paletteSeed]);
-  const previewSeed = seedForTileHue(tileHues[paletteSeed % tileHues.length] ?? theme.hue + 180);
+  const tileHues = useMemo(() => harmoniousTilePalette(accent, paletteSeed), [accent, paletteSeed]);
+  const previewSeed = seedForTileHue(tileHues[paletteSeed % tileHues.length] ?? accent + 180);
   const previewInstance = {
     id: `preview:${sourceId}:${mcVersionId ?? 'none'}`,
     name: displayName,
@@ -303,12 +298,6 @@ export function useCreateForm() {
     Sound.ui('click');
     setPaletteSeedOverride(nextArtSeed(paletteSeed));
   };
-
-  useEffect(() => {
-    if (!selectedSelectionId) return;
-    if (sourceRows.some((row) => row.selectionId === selectedSelectionId)) return;
-    setSelectedSelectionId(null);
-  }, [sourceRows, selectedSelectionId]);
 
   const draftReady = picked ? Boolean(packDrops) : !openDraft || draftCandidates !== null;
   const versionReady = (pack ? true : Boolean(selectionId && selectedVersionRow?.createEnabled === true)) && draftReady;
@@ -381,21 +370,6 @@ export function useCreateForm() {
     ];
   }, [currentLoaderBuilds]);
 
-  const optimizeOption = backendView?.optimize_option ?? null;
-  const autoOptimize = optimizeChoice ?? optimizeOption?.default_enabled ?? false;
-  const windowPreset = windowPresets.find((p) => p.id === windowPresetId)!;
-  const windowSize = windowPreset.w
-    ? `${windowPreset.w} × ${windowPreset.h}`
-    : defaults?.window_width
-      ? `Global (${defaults.window_width} × ${defaults.window_height})`
-      : 'Game default';
-  const presetOptions = offeredPresets(backendView, {
-    version: mcVersionId ?? undefined,
-    global: config.value?.jvm_preset ?? backendView?.defaults.jvm_preset_id,
-  });
-  const presetOption =
-    presetOptions.find((option) => option.id === jvmPreset) ?? presetOptions.find((option) => option.default) ?? null;
-
   const submit = async (quickly = false): Promise<void> => {
     if (submittingRef.current || !canCreate) return;
     const trimmed = name.trim();
@@ -442,11 +416,13 @@ export function useCreateForm() {
         setupPlanId,
         ...(pack ? { modpack: { canonicalId: pack.canonical_id, versionId: pack.version_id } } : {}),
         initialSettings: {
-          ...(memoryOverride !== null ? { max_memory_mb: Math.round(memoryOverride * 1024) } : {}),
           art_seed: previewSeed,
-          ...(windowPreset.w ? { window_width: windowPreset.w, window_height: windowPreset.h } : {}),
-          ...(presetOption?.id ? { jvm_preset_id: presetOption.id } : {}),
-          ...(optimizeOption ? { auto_optimize: autoOptimize } : {}),
+          max_memory_mb: game.max_memory_mb,
+          window_width: game.window_width,
+          window_height: game.window_height,
+          jvm_preset_id: game.jvm_preset,
+          performance_mode: game.performance_mode,
+          ...(identityKey === 'vanilla' ? { auto_optimize: fastStart } : {}),
         },
       });
       if (!result.ok) return;
@@ -483,8 +459,8 @@ export function useCreateForm() {
     }
     // Another version's builds are fetched afresh; their failure no longer speaks for this one.
     if (row.sourceId !== sourceId || row.id !== mcVersionId) setLoaderBuildsError(null);
-    setSelectedSelectionId(row.selectionId);
-    setChannel(row.channel);
+    setWantedVersion(row.id);
+    setChannel(null);
     setQuery('');
   };
 
@@ -494,14 +470,14 @@ export function useCreateForm() {
     (sourceKey !== 'vanilla' && mcVersionId != null && !currentLoaderBuilds && !loaderBuildsError);
   useEffect(() => {
     if (!queuedCreate) return;
-    if (queuedCreate !== selectedSelectionId) setQueuedCreate(null);
-    else if (appliedSource !== sourceId) return;
+    if (appliedSource !== sourceId) return;
+    if (queuedCreate !== selectionId) setQueuedCreate(null);
     else if (canCreate) {
       setQueuedCreate(null);
       void submit(true);
     } else if (!awaitingCreate) setQueuedCreate(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [queuedCreate, selectedSelectionId, appliedSource, canCreate, awaitingCreate]);
+  }, [queuedCreate, selectionId, appliedSource, sourceId, canCreate, awaitingCreate]);
 
   return {
     pack,
@@ -518,7 +494,8 @@ export function useCreateForm() {
       unsupported: (key: LoaderKey) => draftLoaders !== null && !draftLoaders.has(key),
       choose: (id: CreateSourceId) => {
         setSourceId(id);
-        setSelectedSelectionId(null);
+        setChannel(null);
+        setQueuedCreate(null);
       },
     },
     identityKey,
@@ -552,13 +529,13 @@ export function useCreateForm() {
     },
     loaderBuild: {
       shown: !pack && sourceKey !== 'vanilla' && mcVersionId != null,
-      loaded: currentLoaderBuilds,
+      /** The version that was chosen, where it is not simply the newest that fits. */
+      chosen: loaderChoice && currentLoaderBuilds?.builds.find((build) => build.selection_id === loaderChoice)?.label,
       error: loaderBuildsError,
       retry: () => retryBuilds((attempt) => attempt + 1),
       options: loaderOptions,
       value: loaderChoice ?? currentLoaderBuilds?.auto.selection_id ?? '',
       choose: (next: string) => setLoaderChoice(next === currentLoaderBuilds?.auto.selection_id ? null : next),
-      title: !loaderChoice ? currentLoaderBuilds?.auto.disabled_reason || undefined : undefined,
     },
     identity: {
       name,
@@ -576,22 +553,15 @@ export function useCreateForm() {
       candidates: draftCandidates,
     },
     options: {
-      memoryGB,
-      automaticMemory: memoryOverride === null && isAutomaticMemory(defaults),
-      setMemoryGB,
-      guidance,
-      windowPresets,
-      windowPreset,
-      windowSize,
-      setWindowPresetId,
-      presetOptions,
-      presetOption,
-      setJvmPreset,
-      optimizeOption,
-      autoOptimize,
-      toggleOptimize: () => {
-        Sound.ui('click');
-        setOptimizeChoice(!autoOptimize);
+      game,
+      version: mcVersionId ?? undefined,
+      set: ((patch) => setGame((held) => ({ ...held, ...patch }))) as Commit,
+      asInSettings: fastStart && Object.values(game).every((value) => !value),
+      fastStart: identityKey === 'vanilla' ? fastStart : null,
+      setFastStart,
+      reset: () => {
+        setGame(AS_IN_SETTINGS);
+        setFastStart(true);
       },
     },
     notices,

@@ -1,5 +1,3 @@
-import type { Theme } from '../app/tokens';
-
 const BLEND_LIMIT = 25;
 const ANALOGOUS_LIMIT = 80;
 const PALETTE_SIZE = 7;
@@ -46,9 +44,9 @@ export function seedForTileHue(hue: number): number {
   return wrapped === 0 ? 360 : wrapped;
 }
 
-function isHueHarmonious(hue: number, theme: Theme): boolean {
+function isHueHarmonious(hue: number, accent: number): boolean {
   const wrapped = wrapHue(hue);
-  const distance = hueDistance(wrapped, theme.hue);
+  const distance = hueDistance(wrapped, accent);
   return distance >= BLEND_LIMIT && distance <= ANALOGOUS_LIMIT;
 }
 
@@ -85,18 +83,18 @@ function paletteProfile(seed: number): Array<[number, number]> {
   return PALETTE_PROFILES[((seed >>> 24) + (seed >>> 12)) % PALETTE_PROFILES.length]!;
 }
 
-function evenlySpreadPalette(theme: Theme, seed: number, segments: Array<[number, number]>): number[] {
+function evenlySpreadPalette(accent: number, seed: number, segments: Array<[number, number]>): number[] {
   const lengthTotal = domainLength(segments);
   const step = lengthTotal / PALETTE_SIZE;
   const state = nextRandom(seed);
   const phase = (state / 4294967296) * step;
   return Array.from({ length: PALETTE_SIZE }, (_, index) => {
     const position = phase + (index + 0.5) * step;
-    return wrapHue(theme.hue + offsetAt(position, segments));
+    return wrapHue(accent + offsetAt(position, segments));
   });
 }
 
-export function harmoniousTilePalette(theme: Theme, seed: number): number[] {
+export function harmoniousTilePalette(accent: number, seed: number): number[] {
   let state = mixSeed(seed);
   const segments = paletteProfile(state);
   const lengthTotal = domainLength(segments);
@@ -108,19 +106,19 @@ export function harmoniousTilePalette(theme: Theme, seed: number): number[] {
     attempts += 1;
     if (attempts % 24 === 0) minGap = Math.max(6, minGap - 6);
     const position = (state / 4294967296) * lengthTotal;
-    const hue = wrapHue(theme.hue + offsetAt(position, segments));
-    if (!isHueHarmonious(hue, theme)) continue;
+    const hue = wrapHue(accent + offsetAt(position, segments));
+    if (!isHueHarmonious(hue, accent)) continue;
     if (picks.some((pick) => hueDistance(pick.hue, hue) < minGap)) continue;
     picks.push({ position, hue });
   }
-  if (picks.length < PALETTE_SIZE) return evenlySpreadPalette(theme, state, segments);
+  if (picks.length < PALETTE_SIZE) return evenlySpreadPalette(accent, state, segments);
   return picks.sort((a, b) => a.position - b.position).map((pick) => pick.hue);
 }
 
-export function resolveTileHue(hue: number, theme: Theme): number {
+export function resolveTileHue(hue: number, accent: number): number {
   const wrapped = wrapHue(hue);
-  if (isHueHarmonious(wrapped, theme)) return wrapped;
-  return [...harmoniousTilePalette(theme, seedForTileHue(wrapped))].sort(
+  if (isHueHarmonious(wrapped, accent)) return wrapped;
+  return [...harmoniousTilePalette(accent, seedForTileHue(wrapped))].sort(
     (a, b) => hueDistance(a, wrapped) - hueDistance(b, wrapped),
   )[0]!;
 }

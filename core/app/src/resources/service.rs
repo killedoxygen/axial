@@ -32,7 +32,7 @@ pub enum ResourceError {
     InvalidName,
     #[error("This isn't in the instance anymore.")]
     NotFound,
-    #[error("The files of this instance changed meanwhile. Refresh and try again.")]
+    #[error("The files of this instance changed meanwhile. Try again.")]
     Conflict,
     #[error("The instance is in use. Wait for the game or the current change to finish.")]
     Busy,

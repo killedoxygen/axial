@@ -4,12 +4,13 @@
   background: var(--pop);
   box-shadow: var(--shadow-pop);
   color: var(--text);
+  --bleed: 0px;
 }
 /* Every popover arrives the same way: out of the edge it hangs from. */
 .cp-popover {
   --enter-scale: 0.95;
   position: fixed;
-  z-index: 1300;
+  z-index: var(--z-menu);
   box-sizing: border-box;
   animation: cp-enter var(--t-pop) var(--ease-spring) backwards;
 }
@@ -35,22 +36,20 @@
   display: flex;
   flex-direction: column;
   min-width: 180px;
-  padding: 5px;
+  padding: var(--s1);
 }
 .cp-menu-item {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--s2);
   flex: none;
   min-height: 30px;
-  padding: 0 12px 0 10px;
+  padding: 0 var(--s3) 0 var(--s3);
   border: 0;
   border-radius: var(--rad-ctl);
   background: transparent;
   color: var(--text);
-  font-family: inherit;
-  font-size: 13px;
-  font-weight: 500;
+  font: var(--type-control);
   text-align: left;
   cursor: pointer;
   user-select: none;
@@ -61,21 +60,21 @@
   width: 14px;
   height: 14px;
 }
-.cp-menu-item:is(:hover, [data-highlighted]) {
+.cp-menu-item:is(:hover, [data-highlighted]):not(:disabled) {
   background: var(--fill-3);
 }
 .cp-menu-item:focus-visible {
   outline-offset: -1.5px;
 }
-.cp-menu-item[data-disabled] {
-  opacity: 0.38;
+.cp-menu-item:is(:disabled, [data-disabled]) {
+  opacity: var(--off);
   cursor: not-allowed;
 }
 .cp-menu-item--danger {
   color: var(--err-text);
 }
 .cp-menu-item--danger:hover {
-  background: color-mix(in oklab, var(--err) 15%, transparent);
+  background: var(--err-soft);
 }
 /* Groups are set apart by space, never a rule. */
 .cp-menu-gap {

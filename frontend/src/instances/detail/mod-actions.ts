@@ -17,7 +17,6 @@ import type { InstalledEntry } from '../../generated/InstalledEntry';
 import type { EnrichedInstance } from '../../generated/EnrichedInstance';
 import type { InstanceModInfo } from '../../generated/InstanceModInfo';
 import type { ResolutionSelection } from '../../generated/ResolutionSelection';
-import { openInstanceFolder } from './instance-actions';
 import { confirmDeleteItems, partialFailureMessage, runBulkMutation, runResourceMutation } from './bulk-actions';
 import {
   beginModProvenanceRefresh,
@@ -176,10 +175,7 @@ async function confirmDependentRemoval(
   const choice = await showChoice<'all'>(
     `${names(dependents.map(contentName))} ${dependents.length === 1 ? 'depends' : 'depend'} on it and will stop working.`,
     [{ value: 'all', label: total === 2 ? 'Remove both' : `Remove all ${total}`, variant: 'danger' }],
-    {
-      title: `Other mods need ${target}`,
-      cancelText: removing.length === 1 ? `Keep ${contentName(removing[0]!)}` : 'Keep them',
-    },
+    { title: `Other mods need ${target}` },
   );
   return choice === 'all' ? dependents : null;
 }
@@ -196,12 +192,12 @@ export async function removeManagedMod(inst: EnrichedInstance, entry: InstalledE
       const confirmed = await confirmDeleteItems({
         count: 1,
         itemLabel: 'mod',
-        message: `Remove "${entry.title ?? entry.filename}" from this instance. This deletes the file and its install record.`,
+        message: `Remove "${entry.title ?? entry.filename}" from this instance. This deletes the file.`,
       });
       if (!confirmed) return;
     }
     await queueManagedModRemovals(inst, removing, true);
-    toast(removing.length === 1 ? 'Mod removal queued' : `${removing.length} mod removals queued`, 'info');
+    toast(removing.length === 1 ? 'Removing mod' : `Removing ${removing.length} mods`, 'info');
   });
 }
 
@@ -320,7 +316,6 @@ export async function deleteMods(
       mod,
       entry: managedEntries.get(modBaseName(mod.name)),
     }));
-    const managedCount = removals.filter(({ entry }) => entry !== undefined).length;
     let managed = removals.flatMap(({ entry }) => (entry ? [entry] : []));
     const dependents = managed.length > 0 ? await dependentsOf(inst, managed) : [];
     if (dependents.length > 0) {
@@ -333,8 +328,8 @@ export async function deleteMods(
         itemLabel: 'mod',
         message:
           mods.length === 1
-            ? `Remove "${mods[0]!.name}" from this instance. This deletes the mod file${managedCount ? ' and its install record' : ''}.`
-            : `Remove ${mods.length} mods from this instance. Managed mods are safely removed from the install record too.`,
+            ? `Remove "${mods[0]!.name}" from this instance. This deletes the file.`
+            : `Remove ${mods.length} mods from this instance. This deletes the files.`,
       });
       if (!confirmed) return;
     }
@@ -349,7 +344,7 @@ export async function deleteMods(
         await removeMod(inst, mod.name);
         started += 1;
       }
-      toast(started === 1 ? 'Mod removal started' : `${started} mod removals started`, 'info');
+      toast(started === 1 ? 'Removing mod' : `Removing ${started} mods`, 'info');
     } catch (err) {
       onFailure?.();
       throw new Error(partialFailureMessage('Removal request', started, managed.length + unmanaged.length, err));
@@ -388,8 +383,7 @@ export function modMenuItems(
     });
   }
   items.push(
-    { icon: 'folder', label: 'Open mods folder', onSelect: () => void openInstanceFolder(inst.id, 'mods') },
-    { icon: 'refresh', label: 'Refresh list', onSelect: onRefresh },
+    { icon: 'refresh', label: 'Refresh', onSelect: onRefresh },
     { divider: true, label: '', onSelect: () => undefined },
     entry
       ? { icon: 'trash', label: 'Remove', onSelect: () => void removeManagedMod(inst, entry), danger: true }

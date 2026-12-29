@@ -1,50 +1,44 @@
 import type { JSX } from 'preact';
 import { useState } from 'preact/hooks';
-import { Tabs, type TabItem } from '../ui/Atoms';
 import { resetViewScroll } from '../app/route';
-import { AppearanceSection } from './AppearanceSection';
-import { AudioSection } from './AudioSection';
-import { LaunchingSection } from './LaunchingSection';
-import { PerformanceSection } from './PerformanceSection';
-import { ShortcutsSection } from './ShortcutsSection';
-import { AdvancedSettingsSection } from './AdvancedSettingsSection';
+import { devMode } from '../app/store';
+import { Tabs, type TabItem } from '../ui/Atoms';
+import { Page, PageTop } from '../ui/Page';
 import { AboutSettingsSection } from './AboutSettingsSection';
+import { DevActions } from './DevActions';
+import { GameSettings } from './GameSettings';
+import { LauncherSettings } from './LauncherSettings';
 
-type SectionId = 'appearance' | 'audio' | 'launching' | 'performance' | 'shortcuts' | 'advanced' | 'about';
+type Section = 'game' | 'launcher' | 'about';
 
-const SECTIONS: TabItem<SectionId>[] = [
-  { id: 'appearance', label: 'Appearance', icon: 'palette' },
-  { id: 'audio', label: 'Audio', icon: 'headphones' },
-  { id: 'launching', label: 'Launching', icon: 'play' },
-  { id: 'performance', label: 'Performance', icon: 'shield-check' },
-  { id: 'shortcuts', label: 'Shortcuts', icon: 'keyboard' },
-  { id: 'advanced', label: 'Advanced', icon: 'terminal' },
+const SECTIONS: TabItem<Section>[] = [
+  { id: 'game', label: 'Game', icon: 'cube' },
+  { id: 'launcher', label: 'Launcher', icon: 'palette' },
   { id: 'about', label: 'About', icon: 'info' },
 ];
 
 export function SettingsView(): JSX.Element {
-  const [section, setSection] = useState<SectionId>('appearance');
-
+  const [section, setSection] = useState<Section>('game');
   return (
-    <div class="cp-view-page">
-      <Tabs
-        tabs={SECTIONS}
-        active={section}
-        label="Settings sections"
-        onSelect={(id) => {
-          setSection(id);
-          resetViewScroll();
-        }}
-      />
-      <div class="cp-settings-page" role="tabpanel">
-        {section === 'appearance' && <AppearanceSection />}
-        {section === 'audio' && <AudioSection />}
-        {section === 'launching' && <LaunchingSection />}
-        {section === 'performance' && <PerformanceSection />}
-        {section === 'shortcuts' && <ShortcutsSection />}
-        {section === 'advanced' && <AdvancedSettingsSection />}
+    <Page>
+      <PageTop>
+        <Tabs
+          lead
+          tabs={SECTIONS}
+          active={section}
+          label="Settings sections"
+          onSelect={(id) => {
+            setSection(id);
+            resetViewScroll();
+          }}
+        />
+      </PageTop>
+      <div key={section} class="cp-settings" role="tabpanel">
+        {section === 'game' && <GameSettings />}
+        {section === 'launcher' && <LauncherSettings />}
         {section === 'about' && <AboutSettingsSection />}
+        {section === 'about' && devMode.value && <DevActions />}
       </div>
-    </div>
+    </Page>
   );
 }

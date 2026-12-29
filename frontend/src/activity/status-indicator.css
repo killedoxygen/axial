@@ -7,41 +7,36 @@
   flex: 0 0 auto;
   max-width: min(280px, 32vw);
   height: var(--h-sm);
-  padding: 0 5px;
+  padding: 0 var(--s1);
   border: 0;
   border-radius: var(--rad-ctl);
-  background: transparent;
+  background-color: var(--tile);
   color: var(--text-dim);
-  font-family: inherit;
-  font-size: 12.5px;
-  font-weight: 600;
+  font: var(--type-action);
   overflow: hidden;
   isolation: isolate;
   cursor: pointer;
   transition:
-    background 320ms ease,
+    background-color 320ms ease,
     color 320ms ease,
     scale var(--t-press) var(--ease-spring);
 }
 .cp-status-pill:is(:hover, [data-open='true']) {
-  background: var(--tile);
+  background-image: linear-gradient(color-mix(in oklab, currentColor 12%, transparent) 0 0);
 }
 .cp-status-pill:active {
   scale: 0.96;
 }
-.cp-status-pill[data-mood] {
-  background: var(--tile);
-}
 .cp-status-pill[data-tone='accent'] {
-  background: var(--accent-soft);
+  background-color: var(--accent-soft);
   color: var(--accent);
 }
 .cp-status-pill[data-tone='ok'] {
-  background: color-mix(in oklab, var(--ok) 15%, transparent);
+  background-color: var(--ok-soft);
   color: var(--ok);
 }
 .cp-status-pill[data-tone='err'] {
-  background: color-mix(in oklab, var(--err) 16%, transparent);
+  background-color: var(--err-soft);
   color: var(--err-text);
 }
 .cp-status-face {
@@ -71,10 +66,10 @@
 .cp-status-words {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--s2);
   width: max-content;
   max-width: min(242px, calc(32vw - 38px));
-  padding: 0 6px 0 7px;
+  padding: 0 var(--s2) 0 var(--s2);
   box-sizing: border-box;
   vertical-align: top;
 }
@@ -83,12 +78,13 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 .cp-status-words > .cp-chip {
   --chip-bg: color-mix(in oklab, currentColor 16%, transparent);
   flex: none;
   height: 18px;
-  margin-right: -5px;
+  margin-right: calc(-1 * var(--s1));
   color: inherit;
 }
 
@@ -184,36 +180,21 @@
 
 .cp-status-list {
   width: 300px;
-  padding: 8px;
+  padding: var(--s2);
 }
-.cp-status-list .cp-row {
-  width: 100%;
-  margin: 0;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.cp-status-list .cp-row:hover {
-  background: var(--fill-3);
-}
-.cp-status-list .cp-row[data-tone='err'] .cp-row-by {
-  color: var(--err-text);
-}
-/* Why something failed needs more room than how far it is. */
-.cp-status-list .cp-row:is([data-tone='err'], [data-tone='warn']) .cp-row-by {
+/* Why something failed needs more room than how far it is, but not all of it here. */
+.cp-status-list .cp-item[data-wrap='true'] .cp-item-line {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
-  white-space: normal;
+}
+.cp-status-list > .cp-btn {
+  margin-top: var(--s2);
 }
 .cp-status-list > p {
   margin: 0;
-  padding: 6px 8px;
+  padding: var(--s2) var(--s2);
   color: var(--text-dim);
-  font-size: 12.5px;
-  line-height: 1.45;
+  font: var(--type-body);
   text-wrap: pretty;
 }

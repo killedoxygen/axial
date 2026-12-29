@@ -1,13 +1,14 @@
 import type { JSX } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { Icon } from '../../ui/Icons';
-import { IconButton, Kbd } from '../../ui/Atoms';
+import { IconButton, Keys } from '../../ui/Atoms';
+import { nameOutOfSight } from '../../ui/OwnName';
 import { WindowControls } from './WindowControls';
 import { StatusIndicator } from '../../activity/StatusIndicator';
 import { MusicWidget } from '../../music/MusicWidget';
 import { UpdateWidget } from '../../update/UpdateWidget';
 import { commandPaletteOpen, goBack, goForward, navigate, route } from '../route';
-import { shortcutHint } from '../shortcuts';
+import { shortcutKeys } from '../shortcuts';
 import { launchSessions } from '../../launch/state';
 import { instances } from '../../instances/state';
 import { hasVisibleUpdate, updateFlow, updateFlowActive } from '../../update/updater';
@@ -16,8 +17,15 @@ function assertUnreachable(value: never): never {
   throw new Error(`Unhandled route: ${JSON.stringify(value)}`);
 }
 
-function crumbsFor(): { label: string; onClick?: () => void }[] {
+type Crumb = { label: string; onClick?: () => void };
+
+/**
+ * Where you are: the page's name, which stands nowhere else. A page about one thing carries that thing's name itself,
+ * so here stands the way back to where it belongs, and its name only while the large one is out of sight.
+ */
+function crumbsFor(): Crumb[] {
   const r = route.value;
+  const own: Crumb[] = nameOutOfSight.value ? [{ label: nameOutOfSight.value }] : [];
   switch (r.name) {
     case 'home':
       return [{ label: 'Home' }];
@@ -42,18 +50,10 @@ function crumbsFor(): { label: string; onClick?: () => void }[] {
             { label: target.name, onClick: () => navigate({ name: 'instance', id: target.id }) },
           ]
         : [];
-      return [
-        ...trail,
-        { label: 'Discover', onClick: () => navigate({ name: 'discover', target: r.target }) },
-        { label: 'Details' },
-      ];
+      return [...trail, { label: 'Discover', onClick: () => navigate({ name: 'discover', target: r.target }) }, ...own];
     }
     case 'instance': {
-      const inst = instances.value.find((i) => i.id === r.id);
-      return [
-        { label: 'Instances', onClick: () => navigate({ name: 'instances' }) },
-        { label: inst?.name || 'Instance' },
-      ];
+      return [{ label: 'Instances', onClick: () => navigate({ name: 'instances' }) }, ...own];
     }
     case 'import':
       return [{ label: 'Instances', onClick: () => navigate({ name: 'instances' }) }, { label: 'Bring over' }];
@@ -102,14 +102,19 @@ export function Topbar(): JSX.Element {
   return (
     <div class="cp-topbar cp-drag" data-calm={calm}>
       <div class="cp-topbar-nav cp-nodrag">
-        <IconButton icon="arrow-left" size={28} tooltip="Back" onClick={goBack} />
-        <IconButton icon="arrow-right" size={28} tooltip="Forward" onClick={goForward} />
+        <IconButton icon="arrow-left" tooltip="Back" onClick={goBack} />
+        <IconButton icon="arrow-right" tooltip="Forward" onClick={goForward} />
       </div>
       <div class="cp-topbar-crumbs cp-nodrag">
         {crumbs.map((c, i) => (
           <>
             {i > 0 && <Icon name="chevron-right" size={12} />}
-            <button class="cp-topbar-crumb" onClick={c.onClick} disabled={!c.onClick}>
+            <button
+              class="cp-topbar-crumb"
+              onClick={c.onClick}
+              disabled={!c.onClick}
+              aria-current={c.onClick ? undefined : 'page'}
+            >
               {c.label}
             </button>
           </>
@@ -126,7 +131,7 @@ export function Topbar(): JSX.Element {
       >
         <Icon name="search" size={13} stroke={2} />
         <span>Search or jump to</span>
-        <Kbd>{shortcutHint('command-palette')}</Kbd>
+        <Keys parts={shortcutKeys('command-palette')} />
       </button>
       <div class="cp-topbar-spacer" />
       <div

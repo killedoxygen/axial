@@ -1,0 +1,62 @@
+/* ── Pills: filters that can be on or off, one alone or many of one kind over as many lines as they need. They are
+   quieter than the list they narrow: no fill until one is on. ── */
+.cp-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1);
+  min-width: 0;
+}
+.cp-pill {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: var(--s2);
+  height: var(--h-sm);
+  padding: 0 var(--s3);
+  border: 0;
+  border-radius: var(--rad-ctl);
+  background: none;
+  color: var(--text-dim);
+  font: var(--type-control);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background var(--t-quick) var(--ease-out),
+    color var(--t-quick) var(--ease-out),
+    scale var(--t-press) var(--ease-spring);
+}
+.cp-pill > svg {
+  flex: none;
+  color: var(--text-mute);
+}
+/* What opens more of them is a button at rest too. */
+.cp-pill:is(:hover, [aria-expanded]) {
+  background: var(--fill);
+}
+.cp-pill:is(:hover, [aria-expanded]:hover) {
+  background: var(--fill-2);
+  color: var(--text);
+}
+.cp-pill:active {
+  scale: 0.96;
+}
+.cp-pill:is([aria-pressed='true'], [aria-expanded='true']) {
+  background: var(--fill-3);
+  color: var(--text);
+}
+.cp-pill:is([aria-pressed='true'], [aria-expanded='true']) > svg {
+  color: var(--accent);
+}
+/* On one line: the next line lies below the edge. Where that hides some, the one that is on comes first. */
+.cp-pills[data-line] {
+  box-sizing: border-box;
+  height: calc(var(--h-sm) + 4px);
+  margin: -2px;
+  padding: 2px;
+  overflow: hidden;
+}
+@container page (max-width: 1040px) {
+  .cp-pills[data-line] > .cp-pill[aria-pressed='true'] {
+    order: -1;
+  }
+}

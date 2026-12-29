@@ -1,48 +1,34 @@
 /* Discover: three levels, each quieter than the last (what you browse, the search, its refinements), then one list. */
-.cp-view-page.cp-discover {
-  gap: 12px;
-}
-.cp-discover-what {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  margin-bottom: 4px;
-}
 
 /* The instance content is being installed into: its name opens it, the cross leaves the mode. */
 .cp-discover-target {
   display: flex;
   align-items: center;
-  gap: 8px;
-  flex: none;
-  margin-left: auto;
+  gap: var(--s2);
   color: var(--text-dim);
-  font-size: 12.5px;
-  font-weight: 500;
+  font: var(--type-control);
   white-space: nowrap;
 }
 .cp-discover-target-pill {
-  --chip-bg: var(--fill-2);
+  --pic: 20px;
   display: inline-flex;
   align-items: center;
   height: var(--h-sm);
-  padding-right: 3px;
+  padding-right: 2px;
   border-radius: var(--rad-ctl);
   background: var(--fill);
 }
 .cp-discover-target-pill button {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: var(--s2);
   height: 100%;
-  padding: 0 6px 0 4px;
+  padding: 0 var(--s2) 0 var(--s1);
   border: 0;
   border-radius: var(--rad-ctl);
   background: none;
   color: var(--text);
-  font-family: inherit;
-  font-size: 12.5px;
-  font-weight: 600;
+  font: var(--type-action);
   cursor: pointer;
 }
 .cp-discover-target-pill button:last-child {
@@ -59,472 +45,189 @@
   background: var(--fill-3);
   color: var(--text);
 }
-.cp-discover-target-pill .cp-tile {
-  width: 20px;
-  height: 20px;
-  border-radius: var(--hold-xs);
-}
-.cp-discover-target-pill .cp-tile-glyph {
-  width: 11px;
-  height: 11px;
-}
-.cp-discover-target-pill .cp-chip {
-  height: 18px;
-  padding: 0 6px;
-}
-.cp-discover-target-pill .cp-chip + .cp-chip {
-  margin-left: -2px;
-}
 
-/* On these tabs a count is what has been picked of that kind, so it takes the accent. */
-.cp-discover-what .cp-count {
-  color: var(--accent);
+/* Asks where content goes, so it reads as an action and not as an empty field. */
+.cp-discover-into {
+  display: inline-flex;
+}
+.cp-discover-into .cp-select-placeholder {
+  color: inherit;
 }
 
 .cp-discover-count {
   flex: none;
   color: var(--text-mute);
-  font-size: 12.5px;
-  font-weight: 500;
+  font: var(--type-body);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.cp-discover .cp-field--lead > .cp-kbd {
-  margin: 0 8px 0 2px;
+.cp-field--lead > .cp-kbd {
+  margin: 0 var(--s2) 0 2px;
 }
-.cp-discover > .cp-legend {
-  margin-top: 2px;
-}
-
-.cp-discover-refine {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  min-height: var(--h-sm);
-}
-/* The sort's caret sits on the content's right edge. */
-.cp-discover-refine > .cp-select-trigger--ghost {
-  margin-right: -8px;
-}
-/* Browsing narrowed to what the picks run on: pressed while it holds, with the loader and version it means. */
-.cp-discover-fit {
-  --chip-bg: var(--fill-2);
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: var(--h-sm);
-  padding: 0 5px 0 10px;
-  border: 0;
-  border-radius: var(--rad-ctl);
-  background: var(--fill);
-  color: var(--text-dim);
-  font-family: inherit;
-  font-size: 12.5px;
-  font-weight: 600;
-  cursor: pointer;
-  transition:
-    background var(--t-quick) var(--ease-out),
-    color var(--t-quick) var(--ease-out);
-}
-.cp-discover-fit:hover {
-  --chip-bg: var(--fill-3);
-  background: var(--fill-2);
-  color: var(--text);
-}
-.cp-discover-fit > svg {
-  color: var(--text-mute);
-  opacity: 0.5;
-}
-.cp-discover-fit[aria-pressed='true'] {
-  color: var(--text);
-}
-.cp-discover-fit[aria-pressed='true'] > svg {
-  color: var(--accent);
-  opacity: 1;
-}
-.cp-discover-fit .cp-chip:first-of-type {
-  margin-left: 2px;
-}
-.cp-discover-fit[aria-pressed='false'] {
-  padding-right: 11px;
-}
-.cp-discover-cats {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-  margin-left: 6px;
-}
-.cp-discover-cats button {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: var(--h-sm);
-  padding: 0 11px;
-  border: 0;
-  border-radius: var(--rad-ctl);
-  background: none;
-  color: var(--text-dim);
-  font-family: inherit;
-  font-size: 12.5px;
-  font-weight: 500;
-  cursor: pointer;
-  transition:
-    background var(--t-quick) var(--ease-out),
-    color var(--t-quick) var(--ease-out);
-}
-.cp-discover-cats button:hover {
-  background: var(--fill);
-  color: var(--text);
-}
-.cp-discover-cats button[aria-pressed='true'] {
-  background: var(--fill-2);
-  color: var(--text);
-}
-.cp-discover-cats .cp-discover-more {
-  margin-left: 4px;
-  padding: 0 12px 0 10px;
-  background: var(--fill);
-}
-.cp-discover-cats .cp-discover-more:hover {
-  background: var(--fill-2);
-}
-.cp-discover-more svg {
-  color: var(--text-mute);
-}
-
 /* One list down the page, so the eye runs down a single edge and the keys can walk it. */
 .cp-discover-list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin-top: -2px;
+  grid-template-columns: minmax(540px, 3fr) minmax(56px, 0.4fr) minmax(56px, 0.4fr) 112px;
   transition: opacity var(--t-pop) var(--ease-out);
 }
 .cp-discover-list[data-loading='true'] {
-  opacity: 0.55;
+  opacity: var(--rest);
 }
-.cp-discover-row {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto minmax(104px, auto);
-  gap: 14px;
-  min-height: 64px;
-  margin: 0 -12px;
-  padding: 10px 12px;
-  cursor: pointer;
+@container page (max-width: 1040px) {
+  .cp-discover-list {
+    grid-template-columns: minmax(0, 1fr) 56px 56px 104px;
+  }
 }
-.cp-discover-row-id {
+/* What does not fit beside the name falls under the edge as a whole. */
+.cp-discover-kinds {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  flex: 0 9999 auto;
+  flex-wrap: wrap;
+  gap: var(--s1);
   min-width: 0;
-}
-/* A screenshot leads the row with the project's art in its corner; with none, the art stands alone in the holder. */
-.cp-discover-list[data-covers='true'] .cp-discover-row {
-  gap: 16px;
-}
-.cp-discover-cover {
-  position: relative;
-  display: grid;
-  place-items: center;
-  width: 152px;
-  aspect-ratio: 16 / 9;
+  height: 20px;
   overflow: hidden;
-  border-radius: var(--hold-sm);
-  background: var(--chip-bg, var(--fill));
-  transition: background var(--t-quick) var(--ease-out);
 }
-.cp-discover-cover > img {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  opacity: 0;
-  transition:
-    opacity var(--t-pop) var(--ease-out),
-    scale var(--t-move) var(--ease-out);
-}
-.cp-discover-cover > img[data-loaded] {
-  opacity: 1;
-}
-.cp-discover-row:is(:hover, [data-active='true']) .cp-discover-cover > img {
-  scale: 1.04;
-}
-.cp-discover-cover[data-shown='true'] .cp-art {
-  position: absolute;
-  bottom: 6px;
-  left: 6px;
-  box-shadow: 0 0 0 2px color-mix(in oklab, var(--bg-deep) 55%, transparent);
-}
-.cp-discover-row-name {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  height: 22px;
-  min-width: 0;
-}
-.cp-discover-row-name h3 {
-  flex: 0 1 auto;
-  min-width: 0;
-  margin: 0;
-  overflow: hidden;
-  font-size: 14px;
-  font-weight: 650;
-  line-height: 22px;
-  letter-spacing: -0.005em;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.cp-discover-row-name h3 button {
+/* The title is a button of its own for the keyboard. WebKit ends only a box's own text in an ellipsis. */
+.cp-discover-list .cp-item-name button {
+  display: block;
+  max-width: 100%;
   padding: 0;
+  overflow: hidden;
   border: 0;
   background: none;
-  color: inherit;
-  font: inherit;
-  letter-spacing: inherit;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   cursor: pointer;
 }
-.cp-discover-by {
-  flex: 0 9999 auto;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text-dim);
-  font-size: 12.5px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+/* A modpack is a whole game to choose, and its art is drawn to be looked at. */
+.cp-discover-list[data-kind='modpack'] > .cp-tr {
+  --pic: 56px;
 }
-.cp-discover-row-name .cp-chips {
-  flex: none;
-  flex-wrap: nowrap;
-  gap: 4px;
-  margin-left: 4px;
+/* A screenshot leads the row. Where there is none the art stands in its place, as high as the others and on nothing. */
+.cp-discover-list[data-covers='true'] > .cp-tr {
+  --pic: 86px;
 }
-.cp-discover-row-id p {
-  margin: 0;
-  overflow: hidden;
-  color: var(--text-dim);
-  font-size: 13px;
-  line-height: 18px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.cp-discover-list[data-covers='true'] .cp-item-art {
+  justify-items: start;
+  width: 152px;
 }
-.cp-discover-stats {
-  display: flex;
-  align-items: center;
-  gap: 12px;
+.cp-discover-list .cp-wide {
+  border-radius: var(--rad-row);
 }
-.cp-discover-stats .cp-chip {
-  font-size: 12.5px;
-  font-variant-numeric: tabular-nums;
-}
-/* Fixed columns, so the numbers line up down the list. */
-.cp-discover-row .cp-discover-stats .cp-chip {
-  width: 54px;
-}
-.cp-discover-act {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-}
-.cp-discover-act .cp-btn--sm {
-  min-width: 84px;
-}
-.cp-discover-installed {
+.cp-discover-standing {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--s1);
   height: var(--h-sm);
-  padding-right: 6px;
+  padding-right: var(--s2);
   color: var(--text-dim);
-  font-size: 12.5px;
-  font-weight: 600;
+  font: var(--type-action);
 }
-.cp-discover-installed svg {
+.cp-discover-standing :is(svg, .cp-ring) {
   color: var(--accent);
 }
 
-/* A row or header on its way: its shape, breathing. */
-:is(.cp-discover-row, .cp-content-id)[data-ghost] {
-  cursor: default;
-  animation: cp-pulse 1400ms ease-in-out infinite;
-}
-[data-ghost] > div > span {
-  width: 56%;
-  height: 12px;
-  border-radius: var(--rad-xs);
-  background: var(--fill);
-}
-[data-ghost] > div > span:first-child {
-  width: 22%;
-  height: 14px;
-  margin-bottom: 6px;
-}
-
-/* The picks: what is staged (opens to review), what it runs on, then the one way to make it real. */
-.cp-floating-tray-position:has(> .cp-tray) {
-  bottom: 16px;
-}
-.cp-tray {
-  --chip-bg: var(--fill-3);
-  gap: 8px;
-  padding: 6px;
-}
-.cp-tray .cp-btn {
-  font-size: 13px;
-}
-.cp-tray .cp-btn--ghost {
-  padding: 0 12px;
-}
-.cp-tray-items {
+/* The picks in the tray: their pictures, how many, and a press to see them all. */
+.cp-picks {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--s1);
   height: var(--h);
-  padding: 0 8px 0 6px;
+  padding: 0 var(--s2);
   border: 0;
   border-radius: var(--rad-ctl);
   background: none;
   color: var(--text);
-  font-family: inherit;
+  font: var(--type-action);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
   cursor: pointer;
   transition: background var(--t-quick) var(--ease-out);
 }
-.cp-tray-items:is(:hover, [aria-expanded='true']) {
+.cp-picks:is(:hover, [aria-expanded='true']) {
   background: var(--fill-3);
 }
-.cp-tray-items .cp-unit {
+.cp-picks > span:not(.cp-unit) {
+  margin: 0 2px 0 var(--s1);
+}
+.cp-picks > .cp-unit {
   height: 24px;
   background: var(--fill-3);
 }
-.cp-tray-items .cp-floating-tray-label {
-  padding: 0 2px 0 6px;
-  font-size: 13px;
-  font-weight: 600;
-}
-.cp-tray-items > svg {
+.cp-picks > svg {
   color: var(--text-mute);
   transition: rotate var(--t-pop) var(--ease-out);
 }
-.cp-tray-items[aria-expanded='true'] > svg {
+.cp-picks[aria-expanded='true'] > svg {
   rotate: 180deg;
 }
-.cp-tray-fit {
-  flex-wrap: nowrap;
-  min-height: 20px;
-  margin-right: 4px;
-}
-.cp-tray-fit:empty {
-  display: none;
-}
-
 /* Every pick, by kind, with what it would run on or why it would be left out. */
-.cp-tray-review {
-  --chip-bg: var(--fill-2);
+.cp-picks-list {
   display: flex;
   flex-direction: column;
   gap: 2px;
   width: min(460px, calc(100vw - 120px));
-  padding: 6px;
+  padding: var(--s1);
   overflow-y: auto;
-  border-radius: var(--rad-pop);
-}
-.cp-tray-review .cp-row {
-  flex: none;
-  gap: 8px;
-  margin: 0;
-  padding: 4px 4px 4px 6px;
-}
-.cp-tray-review .cp-row:hover {
-  --chip-bg: var(--fill-3);
-  background: var(--fill-2);
-}
-.cp-tray-review strong {
-  min-width: 0;
-  overflow: hidden;
-  font-size: 13px;
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.cp-tray-review .cp-chip {
-  flex: none;
-}
-.cp-tray-review [data-out] > :is(.cp-art, strong) {
-  opacity: 0.55;
 }
 
-/* ── One project: what it is with its action, what it does, its screenshots, its versions ── */
-.cp-content-id {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-}
+/* ── One project: what it is with its action, its pictures, then what its author says next to its versions ── */
 .cp-content-copy {
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--s2);
   min-width: 0;
 }
 .cp-content-name {
   display: flex;
   align-items: baseline;
-  gap: 8px;
+  gap: var(--s2);
   min-width: 0;
 }
 .cp-content-name h1 {
   overflow: hidden;
-  line-height: 26px;
+  font: var(--type-head);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.cp-content-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 14px;
-}
-.cp-content-meta .cp-chips {
-  flex-wrap: nowrap;
-}
-.cp-content-meta .cp-discover-stats {
-  gap: 14px;
-}
-.cp-content-act .cp-select-trigger {
-  min-width: 0;
-}
-.cp-content-meta .cp-chip--bare {
-  gap: 5px;
-  font-size: 12px;
-}
-.cp-content-meta .cp-chip--bare svg {
-  width: 12px;
-  height: 12px;
-}
-.cp-content-meta .cp-chip--bare b {
+.cp-content-copy > p {
+  margin: calc(-1 * var(--s1)) 0 0;
   color: var(--text-dim);
-  font-size: 11.5px;
-  font-variant-numeric: tabular-nums;
-  font-weight: 500;
+  font: var(--type-read);
+  text-wrap: pretty;
 }
-.cp-content-meta a {
-  color: var(--text-dim);
-  text-decoration: none;
-  transition: color var(--t-quick) var(--ease-out);
+/* The text on its measure, and beside it all the rest. Small: the pictures, then the text or the versions. */
+.cp-content-parts {
+  display: grid;
+  gap: var(--s6);
 }
-.cp-content-meta a:hover {
-  color: var(--accent);
+.cp-content-parts > .cp-seg {
+  display: none;
+  justify-self: start;
 }
-.cp-content-act {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex: none;
+@container page (min-width: 1040.02px) {
+  .cp-content-parts:has(> .cp-content-body) {
+    grid-template: auto 1fr / minmax(0, 68ch) minmax(0, 1fr);
+    column-gap: 48px;
+  }
+  .cp-content-parts > .cp-content-body {
+    grid-area: 1 / 1 / span 2;
+  }
+  .cp-content-parts:has(> .cp-content-body) > :is(.cp-content-gallery, .cp-content-section) {
+    grid-column: 2;
+  }
 }
-.cp-content-act .cp-btn--lg {
-  min-width: 96px;
+@container page (max-width: 1040px) {
+  .cp-content-parts > .cp-seg {
+    display: inline-flex;
+  }
+  .cp-content-parts[data-part='about'] > .cp-seg ~ .cp-content-section,
+  .cp-content-parts[data-part='versions'] > .cp-seg ~ .cp-content-body,
+  /* The tab says it already. */
+  .cp-content-parts > .cp-seg ~ .cp-content-section :is(h2, h2 + .cp-count) {
+    display: none;
+  }
 }
 
 /* Author-written Markdown, on a reading measure. */
@@ -532,8 +235,20 @@
   max-width: 68ch;
   margin: 0;
   color: var(--text-dim);
-  font-size: 13.5px;
-  line-height: 1.6;
+  font: var(--type-read);
+  overflow-wrap: anywhere;
+}
+.cp-content-body :is(h3, h4) {
+  margin: var(--s6) 0 var(--s2);
+  color: var(--text);
+  font: var(--type-strong);
+}
+.cp-content-body h3 {
+  margin: var(--s8) 0 var(--s2);
+  font: var(--type-title);
+}
+.cp-content-body h3 + h4 {
+  margin-top: 0;
 }
 .cp-content-body > :first-child {
   margin-top: 0;
@@ -541,25 +256,21 @@
 .cp-content-body > :last-child {
   margin-bottom: 0;
 }
-.cp-content-body :is(h3, h4) {
-  margin: 16px 0 6px;
-  color: var(--text);
-  font-size: 13.5px;
-  font-weight: 650;
-  line-height: 20px;
-}
 .cp-content-body p,
 .cp-content-body ul,
 .cp-content-body ol {
-  margin: 0 0 10px;
+  margin: 0 0 var(--s3);
 }
 .cp-content-body ul {
   padding: 0;
   list-style: none;
 }
+.cp-content-body ol {
+  padding-left: var(--s6);
+}
 .cp-content-body ul > li {
   position: relative;
-  padding: 2px 0 2px 16px;
+  padding: 2px 0 2px var(--s4);
 }
 .cp-content-body ul > li::before {
   content: '';
@@ -568,7 +279,7 @@
   left: 2px;
   width: 5px;
   height: 5px;
-  border-radius: 2px;
+  border-radius: var(--rad-mark);
   background: var(--fill-3);
 }
 .cp-content-body a {
@@ -576,16 +287,15 @@
 }
 .cp-content-body code {
   color: var(--text);
-  padding: 1px 5px;
-  border-radius: var(--rad-xs);
+  padding: 1px var(--s1);
+  border-radius: var(--rad-chip);
   background: var(--fill);
-  font-family: var(--font-mono);
-  font-size: 12px;
+  font: var(--type-code);
 }
 .cp-content-body pre {
   overflow-x: auto;
-  padding: 10px 12px;
-  border-radius: var(--hold-sm);
+  padding: var(--s3) var(--s3);
+  border-radius: var(--rad-row);
   background: var(--fill);
 }
 .cp-content-body pre code {
@@ -594,8 +304,8 @@
 }
 .cp-content-body blockquote {
   position: relative;
-  margin: 14px 0;
-  padding-left: 16px;
+  margin: var(--s4) 0;
+  padding-left: var(--s4);
 }
 .cp-content-body blockquote::before {
   content: '';
@@ -611,161 +321,59 @@
   margin: 0;
 }
 .cp-content-body table {
+  display: block;
+  overflow-x: auto;
+  margin: 0 0 var(--s4);
   border-collapse: collapse;
-  font-size: 12.5px;
+  font: var(--type-body);
+}
+.cp-content-body th {
+  color: var(--text);
+  font: var(--type-action);
 }
 .cp-content-body :is(th, td) {
-  padding: 4px 16px 4px 0;
+  padding: var(--s1) var(--s4) var(--s1) 0;
   text-align: left;
 }
 
 .cp-content-section {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-}
-.cp-content-section > :is(.cp-head, .cp-table, .cp-content-gallery) {
-  align-self: stretch;
-}
-.cp-content-section > .cp-head {
-  min-height: var(--h);
-}
-.cp-content-section .cp-count {
-  color: var(--text-dim);
+  container-type: inline-size;
 }
 .cp-content-versions {
   grid-template-columns:
-    minmax(150px, 1.3fr) minmax(220px, 2.4fr) minmax(96px, 1fr) minmax(80px, 0.8fr) minmax(64px, 0.7fr)
+    minmax(150px, 1.2fr) minmax(190px, 2fr) minmax(96px, 1fr) minmax(80px, 0.8fr) minmax(64px, 0.7fr)
     minmax(72px, max-content);
-  color: var(--text-dim);
-  font-variant-numeric: tabular-nums;
 }
-.cp-content-versions .cp-tr:not(.cp-th) {
-  font-size: 12.5px;
-}
-.cp-content-versions .cp-tr[data-fits='false'] > :not(.cp-discover-act) {
-  opacity: 0.5;
-}
-.cp-content-version {
-  display: flex;
-  align-items: center;
-  gap: 7px;
+.cp-content-versions [role='cell'] {
   min-width: 0;
-}
-.cp-content-version strong {
-  overflow: hidden;
-  color: var(--text);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.cp-content-versions .cp-chips {
-  flex-wrap: nowrap;
-  gap: 4px;
   overflow: hidden;
 }
-.cp-content-versions .cp-chips .cp-chip {
-  font-size: 11px;
-  font-weight: 600;
+.cp-content-versions .cp-fact {
+  display: block;
 }
-.cp-content-versions .cp-btn--sm {
-  min-width: 72px;
-}
-.cp-content-none {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 6px 0 0;
-  color: var(--text-dim);
-  font-size: 12.5px;
-}
-.cp-content-section > .cp-btn {
-  margin-top: 6px;
+@container (max-width: 760px) {
+  .cp-content-versions {
+    grid-template-columns: minmax(110px, 1fr) minmax(0, 1.8fr) minmax(72px, max-content);
+  }
+  .cp-content-versions .cp-tr > [data-extra] {
+    display: none;
+  }
 }
 
 .cp-content-gallery {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: var(--s2);
+  max-width: calc(var(--n) * 480px);
 }
-.cp-content-gallery button {
-  overflow: hidden;
-  aspect-ratio: 16 / 9;
-  padding: 0;
-  border: 0;
-  border-radius: var(--hold);
-  background: var(--tile);
-  cursor: zoom-in;
-}
-.cp-content-gallery img {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  transition: scale var(--t-move) var(--ease-out);
-}
-.cp-content-gallery button:hover img {
-  scale: 1.03;
-}
-.cp-content-lightbox {
-  overflow: hidden;
-  border-radius: var(--rad-pop);
-  background: var(--pop);
-}
-.cp-content-lightbox img {
-  display: block;
-  max-width: min(1100px, calc(100vw - 48px));
-  max-height: calc(100vh - 110px);
-}
-.cp-content-lightbox p {
-  margin: 0;
-  padding: 10px 14px;
-  color: var(--text-dim);
-  font-size: 12.5px;
-}
-
-/* ── Choosing which of a modpack's files go into an instance ── */
-.cp-pack-picker {
-  --chip-bg: var(--fill-2);
-  width: min(560px, 100%);
-}
-.cp-pack-files {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  max-height: 46vh;
-  overflow-y: auto;
-}
-.cp-pack-files .cp-row {
-  margin: 0;
-  cursor: pointer;
-}
-.cp-pack-files .cp-row:hover {
-  --chip-bg: var(--fill-3);
-  background: var(--fill-2);
-}
-.cp-pack-file {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
-}
-.cp-pack-file strong {
-  overflow: hidden;
-  font-size: 13px;
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.cp-pack-file small {
-  overflow: hidden;
-  color: var(--text-mute);
-  font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.cp-pack-picker .cp-dialog-actions {
-  align-items: center;
+/* How many more there are, over the last one shown. */
+.cp-content-gallery span {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgb(0 0 0 / 0.55);
+  color: #fff;
+  font: var(--type-title);
+  font-variant-numeric: tabular-nums;
 }

@@ -1,13 +1,14 @@
 import type { RefObject } from 'preact';
 import { useLayoutEffect } from 'preact/hooks';
-import { loadedSearchKey, resultInHand, results } from './state';
+import { standing } from './in-instance';
+import { listed, loadedSearchKey, resultInHand, targetInstance } from './state';
 
 /** The result in hand: the one last taken while it is still listed, else the first that still has an action. */
 export function inHandResult(): string | null {
-  const items = results.value;
+  const items = listed.value;
   const held = resultInHand.value;
   if (held && items.some((item) => item.canonical_id === held)) return held;
-  return (items.find((item) => item.install_state !== 'installed') ?? items[0])?.canonical_id ?? null;
+  return (items.find((item) => !standing(targetInstance.value, item)) ?? items[0])?.canonical_id ?? null;
 }
 
 /**
@@ -54,10 +55,10 @@ export function useResultKeys({
 
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         // Focus left on the rail after arriving still walks the list.
-        const outside = !loose && !list.closest('.cp-view-page')?.contains(target);
+        const outside = !loose && !list.closest('.cp-page')?.contains(target);
         if (!loose && !outside && !inSearch && !onRow) return;
         event.preventDefault();
-        const ids = results.value.map((item) => item.canonical_id);
+        const ids = listed.value.map((item) => item.canonical_id);
         const at = ids.indexOf(held) + (event.key === 'ArrowDown' ? 1 : -1);
         const next = ids[Math.max(0, Math.min(ids.length - 1, at))]!;
         resultInHand.value = next;
@@ -68,7 +69,7 @@ export function useResultKeys({
         event.preventDefault();
         // Until the search answers, the rows still belong to the one before it.
         if (loadedSearchKey.value !== searchKey) return;
-        row(held)?.querySelector<HTMLElement>('.cp-discover-act button:not(:disabled)')?.click();
+        row(held)?.querySelector<HTMLElement>('.cp-acts button:not(:disabled)')?.click();
       } else if (event.key === 'ArrowRight' && (loose || onRow)) {
         event.preventDefault();
         onOpen(held);

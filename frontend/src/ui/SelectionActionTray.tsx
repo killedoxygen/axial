@@ -1,8 +1,8 @@
 import type { JSX } from 'preact';
 import { Button } from './Atoms';
-import { FloatingTray, FloatingTrayLabel } from './FloatingTray';
 import { Icon, type IconName } from './Icons';
 import type { SelectionState } from './selection';
+import { Tray } from './Tray';
 
 export interface SelectionAction {
   label: string;
@@ -28,23 +28,26 @@ export function SelectionActionTray({
   const noun = selectedCount === 1 ? itemLabel : `${itemLabel}s`;
 
   return (
-    <FloatingTray ariaLabel={ariaLabel ?? `${selectedCount} selected ${noun}`} reserveSpace>
-      <FloatingTrayLabel>
-        {selectedCount} {noun} selected
-      </FloatingTrayLabel>
-      {!allSelected && (
-        <Button variant="ghost" size="sm" onClick={selectAll}>
-          Select all
-        </Button>
-      )}
-      <Button variant="ghost" size="sm" icon="x" onClick={clear}>
-        Clear
-      </Button>
+    <Tray
+      name={ariaLabel ?? `${selectedCount} selected ${noun}`}
+      label={`${selectedCount} ${noun} selected`}
+      quiet={
+        <>
+          {!allSelected && (
+            <Button variant="ghost" onClick={selectAll}>
+              Select all
+            </Button>
+          )}
+          <Button variant="ghost" onClick={clear}>
+            Clear
+          </Button>
+        </>
+      }
+    >
       {actions.map((action) => (
         <Button
           key={action.label}
           variant={action.danger ? 'danger' : 'secondary'}
-          size="sm"
           icon={action.icon}
           disabled={action.disabled}
           onClick={action.onClick}
@@ -52,7 +55,7 @@ export function SelectionActionTray({
           {action.label}
         </Button>
       ))}
-    </FloatingTray>
+    </Tray>
   );
 }
 

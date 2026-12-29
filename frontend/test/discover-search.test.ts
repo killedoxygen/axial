@@ -13,6 +13,7 @@ interface TestState {
   loadedContextKey: string;
   loadedAt: number | null;
   results: SearchItem[];
+  isOverview: boolean;
   total: number;
   loading: boolean;
   loadingMore: boolean;
@@ -86,6 +87,7 @@ function harness(now: () => number = Date.now) {
     loadedContextKey: '',
     loadedAt: null,
     results: [],
+    isOverview: true,
     total: 0,
     loading: false,
     loadingMore: false,

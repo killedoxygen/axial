@@ -210,7 +210,7 @@ pub enum InstanceError {
     InvalidSettings,
     #[error("The instance was not found.")]
     NotFound,
-    #[error("The instance changed. Refresh it before trying again.")]
+    #[error("The instance changed meanwhile. Try again.")]
     Conflict,
     #[error("An instance with this name already exists.")]
     NameConflict,
@@ -230,9 +230,9 @@ pub enum InstanceError {
     Closed,
     #[error("The instance operation was cancelled.")]
     Cancelled,
-    #[error("The selected version is unavailable. Refresh the version list and try again.")]
+    #[error("This version is unavailable. Choose another one.")]
     VersionUnavailable,
-    #[error("Instance content setup is unavailable. Refresh the plan and try again.")]
+    #[error("The selected content is unavailable. Try again.")]
     SetupUnavailable,
     #[error("{}", .0.trouble())]
     Storage(#[source] crate::storage::StorageError),

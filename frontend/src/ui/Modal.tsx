@@ -1,44 +1,27 @@
 import type { ComponentChildren, JSX } from 'preact';
-import { createContext } from 'preact';
 import { createPortal } from 'preact/compat';
-import { useContext, useEffect, useRef } from 'preact/hooks';
+import { useEffect, useRef } from 'preact/hooks';
 import { leaveBehind } from './motion';
-import { Icon } from './Icons';
 import { cn } from './cn';
 import { dialogOpen } from './Dialog';
-
-interface ModalContextValue {
-  close: () => void;
-}
-
-const ModalContext = createContext<ModalContextValue>({ close: () => undefined });
-
-function Modal({
-  open,
-  onOpenChange,
-  children,
-}: {
-  open: boolean;
-  onOpenChange?: (open: boolean) => void;
-  children: ComponentChildren;
-}): JSX.Element | null {
-  if (!open) return null;
-  return <ModalContext.Provider value={{ close: () => onOpenChange?.(false) }}>{children}</ModalContext.Provider>;
-}
+import { DialogCard, type DialogProps } from './DialogCard';
 
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-function ModalContent({
-  className,
+/** What stands on the page until it is closed: it holds the focus, and Escape or a press beside it closes it. */
+export function Modal({
+  label,
+  onClose: close,
+  class: extra,
   children,
-  showCloseButton = true,
   ...props
-}: Omit<JSX.HTMLAttributes<HTMLDivElement>, 'className'> & {
-  className?: string;
-  showCloseButton?: boolean;
-}): JSX.Element {
-  const { close } = useContext(ModalContext);
+}: {
+  label: string;
+  onClose: () => void;
+  class?: string;
+  children: ComponentChildren;
+} & Pick<JSX.HTMLAttributes<HTMLDivElement>, 'onKeyDown'>): JSX.Element {
   const panelRef = useRef<HTMLDivElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
   const suspended = dialogOpen.value;
@@ -96,7 +79,7 @@ function ModalContent({
       <div
         data-slot="modal-overlay"
         ref={overlayRef}
-        class="cp-modal-overlay"
+        class="cp-veil"
         data-window-drag-strip
         onClick={suspended ? undefined : close}
         inert={suspended}
@@ -107,46 +90,25 @@ function ModalContent({
         role="dialog"
         tabIndex={-1}
         ref={panelRef}
-        class={cn('cp-modal-panel', className)}
+        class={cn('cp-modal', extra)}
+        aria-label={label}
         {...props}
         aria-modal={suspended ? undefined : 'true'}
         aria-hidden={suspended ? 'true' : undefined}
         inert={suspended}
       >
         {children}
-        {showCloseButton && (
-          <button type="button" data-slot="modal-close" class="cp-modal-x cp-ibtn" aria-label="Close" onClick={close}>
-            <Icon name="x" size={16} stroke={2} />
-          </button>
-        )}
       </div>
     </>,
     document.body,
   );
 }
 
-function ModalHeader({
-  className,
-  children,
-  ...props
-}: Omit<JSX.HTMLAttributes<HTMLDivElement>, 'className'> & { className?: string }): JSX.Element {
+/** A dialog that a page opens. `Dialog.tsx` asks the short questions. */
+export function Dialog(props: DialogProps & { onClose: () => void }): JSX.Element {
   return (
-    <div data-slot="modal-header" class={cn('cp-modal-head', className)} {...props}>
-      {children}
-    </div>
+    <Modal label={props.title} onClose={() => !props.busy && props.onClose()}>
+      <DialogCard {...props} />
+    </Modal>
   );
 }
-
-function ModalTitle({
-  className,
-  children,
-  ...props
-}: Omit<JSX.HTMLAttributes<HTMLHeadingElement>, 'className'> & { className?: string }): JSX.Element {
-  return (
-    <h2 data-slot="modal-title" class={cn('cp-modal-title', className)} {...props}>
-      {children}
-    </h2>
-  );
-}
-
-export { Modal, ModalContent, ModalHeader, ModalTitle };

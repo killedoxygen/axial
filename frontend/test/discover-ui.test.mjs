@@ -794,6 +794,7 @@ async function searchHarness() {
     loadedContextKey: '',
     loadedAt: null,
     results: [],
+    isOverview: true,
     total: 0,
     loading: false,
     loadingMore: false,

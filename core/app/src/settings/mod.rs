@@ -54,7 +54,7 @@ const MAX_REVISION: u64 = (1_u64 << 53) - 1;
 pub enum SettingsError {
     #[error("{0}")]
     Validation(&'static str),
-    #[error("Settings changed. Reload and try again.")]
+    #[error("The settings changed meanwhile. Try again.")]
     Conflict,
     #[error("Unknown feature flag.")]
     UnknownFlag,

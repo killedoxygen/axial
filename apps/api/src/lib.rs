@@ -502,13 +502,8 @@ async fn start_profile_inner(
                 tasks,
             );
             let setup = Arc::new(
-                SetupService::new(
-                    instances.clone(),
-                    catalog,
-                    installs.clone(),
-                    settings.clone(),
-                )
-                .with_content(content.clone(), content_mutations.clone()),
+                SetupService::new(instances.clone(), catalog, installs.clone())
+                    .with_content(content.clone(), content_mutations.clone()),
             );
             let import = ImportService::new(instances.clone(), setup.clone(), content, guard);
             Ok::<_, String>((

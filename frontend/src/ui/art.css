@@ -1,0 +1,98 @@
+/* Every picture: a project's art, an instance's tile, a loader's mark, a screenshot. */
+
+/* A square holder. The row it stands in sets `--pic`, or it is given its own size. */
+.cp-art {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--pic, 40px);
+  height: var(--pic, 40px);
+  overflow: hidden;
+  border-radius: var(--rad-tile);
+  background: var(--chip-bg, var(--fill));
+  color: var(--text-mute);
+  transition: background var(--t-quick) var(--ease-out);
+}
+.cp-art:has(> .cp-picture[data-loaded]) {
+  background: none;
+}
+.cp-art > :is(svg, .cp-loader) {
+  width: 45%;
+  height: 45%;
+}
+.cp-art > .cp-tile {
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
+}
+
+/* It fades in over its holder once it has loaded, so a list filling with pictures never flickers. */
+.cp-picture {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transition:
+    opacity var(--t-pop) var(--ease-out),
+    scale var(--t-move) var(--ease-out);
+}
+.cp-picture[data-loaded] {
+  opacity: 1;
+}
+.cp-picture[data-pixel] {
+  image-rendering: pixelated;
+}
+
+/* A wide picture. In hand it grows a little, as a cover does. */
+.cp-wide {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--rad-card);
+  background: var(--chip-bg, var(--fill));
+  transition: background var(--t-quick) var(--ease-out);
+}
+button.cp-wide {
+  cursor: pointer;
+}
+:is(button.cp-wide:hover, .cp-row:is(:hover, [data-active='true']) .cp-wide) > .cp-picture {
+  scale: var(--grow);
+}
+
+/* A loader's mark, in the colour of the text around it. */
+.cp-loader {
+  flex: none;
+  background: currentColor;
+  -webkit-mask: var(--cp-loader-src) center / contain no-repeat;
+  mask: var(--cp-loader-src) center / contain no-repeat;
+}
+
+/* An instance's tile: its loader's mark on a wash of its own hue. Whatever stands on the wash uses its ink. */
+.cp-tile,
+.cp-tile-ground {
+  --cp-tile-wash: linear-gradient(
+    170deg,
+    color-mix(in oklab, var(--fill-3) 74%, oklch(0.58 0.16 var(--cp-tile-h))),
+    color-mix(in oklab, var(--fill) 84%, oklch(0.45 0.14 var(--cp-tile-h)))
+  );
+  --cp-tile-ink: color-mix(in oklab, var(--text) 36%, oklch(0.62 0.13 var(--cp-tile-h)));
+}
+.cp-tile {
+  container-type: size;
+  background: var(--cp-tile-wash);
+}
+.cp-tile > .cp-loader {
+  width: clamp(min(20px, 56cqmin), 46cqmin, 80px);
+  height: auto;
+  aspect-ratio: 1;
+  color: var(--cp-tile-ink);
+}

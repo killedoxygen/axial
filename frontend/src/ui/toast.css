@@ -2,13 +2,32 @@
   position: fixed;
   right: 20px;
   bottom: 20px;
-  z-index: 1250;
+  z-index: var(--z-toast);
   display: flex;
   flex-direction: column-reverse;
-  gap: 8px;
+  gap: var(--s2);
   width: min(348px, 100vw - 52px);
   max-height: calc(100vh - 64px);
   pointer-events: none;
+  transition: translate var(--t-size) var(--ease-glide);
+}
+/* What lies under them can be scrolled clear: ToastHost.tsx says how much later the page ends. */
+.cp-view::after {
+  content: '';
+  display: block;
+  height: var(--notices, 0px);
+}
+/* They stand on the bar at the bottom, unless the window is wide enough for both side by side. Bars and dialogs are
+   looked for beside the app: a rule about the body's content is checked again with every element that comes or goes. */
+@media (max-width: 1520px) {
+  #app:has(~ .cp-tray-place) .cp-toasts {
+    translate: 0 -56px;
+  }
+}
+/* A dialog can't be scrolled, so those that would stay on its buttons wait until it is closed. */
+#app:has(~ .cp-modal) .cp-toast[data-stays='true'],
+.cp-ask ~ .cp-toasts .cp-toast[data-stays='true'] {
+  display: none;
 }
 .cp-toast {
   position: relative;
@@ -16,8 +35,8 @@
   grid-template-columns: minmax(0, 1fr) 28px;
   grid-template-rows: minmax(0, 1fr);
   align-items: center;
-  gap: 5px 12px;
-  padding: 8px 10px 8px 17px;
+  gap: var(--s1) var(--s3);
+  padding: var(--s2) var(--s3) var(--s2) var(--s4);
   min-height: 48px;
   pointer-events: auto;
   transition-property: none;
@@ -28,10 +47,10 @@
 }
 /* Opposite edges can share the same gap. The stack grows upwards. */
 .cp-toast[data-edge='top'] {
-  margin-top: 22px;
+  margin-top: var(--s6);
 }
 .cp-toast[data-edge='bottom'] {
-  margin-bottom: 22px;
+  margin-bottom: var(--s6);
 }
 .cp-toast[data-edge='top'] + .cp-toast[data-edge='bottom'] {
   margin-bottom: 0;
@@ -122,12 +141,12 @@
 }
 .cp-toast .cp-notice-copy {
   max-height: 100%;
-  padding-block: 5px;
+  padding-block: var(--s1);
   overflow: auto;
   user-select: text;
 }
 .cp-toast .cp-notice-copy p {
-  margin-top: 3px;
+  margin-top: 2px;
 }
 .cp-toast:has(.cp-toast-actions) {
   min-height: 82px;
@@ -136,6 +155,6 @@
   grid-column: 1 / -1;
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
-  margin-bottom: 5px;
+  gap: var(--s1);
+  margin-bottom: var(--s1);
 }

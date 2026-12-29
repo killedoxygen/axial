@@ -1,12 +1,12 @@
 import type { JSX } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { route } from '../app/route';
+import { navigate, route } from '../app/route';
 import { PlayClock } from '../launch/PlayClock';
-import { Chip } from '../ui/Atoms';
+import { Button, Chip } from '../ui/Atoms';
 import { Face } from '../ui/Face';
 import { InstanceTile } from '../ui/InstanceVisual';
 import { Popover } from '../ui/Popover';
-import { RowId } from '../ui/Rows';
+import { Item } from '../ui/Item';
 import { ongoing, type Ongoing } from './ongoing';
 
 /** Preparations that end at once never show, and those that take longer say what they are and then step back. */
@@ -52,18 +52,16 @@ function Row({ item, onOpen }: { item: Ongoing; onOpen: () => void }): JSX.Eleme
     <button
       type="button"
       class="cp-row"
-      data-tone={item.tone}
       onClick={() => {
         onOpen();
         item.open();
       }}
     >
-      <span class="cp-lead">
-        {item.inst ? <InstanceTile inst={item.inst} /> : <Face tone={item.tone} look={item.look} />}
-      </span>
-      <RowId
+      <Item
+        art={item.inst ? <InstanceTile inst={item.inst} /> : <Face tone={item.tone} look={item.look} />}
         title={item.title}
-        byline={
+        wrap={item.tone === 'err' || item.tone === 'warn'}
+        line={
           item.since ? (
             <>
               {item.line} <PlayClock since={item.since} />
@@ -86,10 +84,12 @@ export function StatusIndicator(): JSX.Element {
   const quiet = all.find((item) => item.isQuiet);
   const stage = useQuietStage(quiet?.key);
   const items = stage === 'new' ? all.filter((item) => item !== quiet) : all;
-  const item = items.find((one) => !one.isHere) ?? items[0];
-  const tells = item !== undefined && !item.isHere && !(item.isQuiet && stage === 'known');
+  const elsewhere = items.filter((one) => !one.isHere);
+  // What the open page tells is not told again: the axolotl is only awake.
+  const item = elsewhere[0];
+  const tells = item !== undefined && !(item.isQuiet && stage === 'known');
   const label = useSettledLabel(item?.label ?? '');
-  const others = items.length - 1;
+  const others = elsewhere.length - 1;
 
   const [isOpen, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
@@ -103,8 +103,9 @@ export function StatusIndicator(): JSX.Element {
     return () => observer.disconnect();
   }, []);
 
-  const tone = item?.tone ?? 'mute';
-  const said = item ? `${item.title}: ${item.line}` : 'Nothing is going on';
+  const tone = item?.tone ?? (items.length > 0 ? 'accent' : 'mute');
+  const told = item ?? items[0];
+  const said = told ? `${told.title}: ${told.line}` : 'Nothing is going on';
   return (
     <>
       <button
@@ -158,6 +159,19 @@ export function StatusIndicator(): JSX.Element {
             </div>
           ) : (
             <p>Nothing is going on. Downloads, games and what Axial does in the background show up here.</p>
+          )}
+          {route.value.name !== 'downloads' && (
+            <Button
+              variant="secondary"
+              icon="download"
+              full
+              onClick={() => {
+                setOpen(false);
+                navigate({ name: 'downloads' });
+              }}
+            >
+              Open downloads
+            </Button>
           )}
         </Popover>
       )}

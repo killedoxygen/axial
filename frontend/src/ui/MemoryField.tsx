@@ -1,74 +1,67 @@
 import type { ComponentChildren, JSX } from 'preact';
-import { RangeSlider } from './Slider';
-import { Chip } from './Atoms';
+import { Slider } from './Slider';
 import { fmtMem } from './format';
 
-/** The smallest heap that can be set; the gauge starts here, so every block on it can be used. */
+/** The smallest heap that can be set. */
 const FLOOR_GB = 1;
 
 /**
- * The maximum heap as the readout, then one block per GB from the floor up to the ceiling, as the range slider's
- * own track: what is lit follows the handles exactly, so it never lags a handle that is being dragged.
+ * How much memory, then one block per GB up to the ceiling as the slider's own track: what is lit follows the
+ * handle exactly, so it never lags while it is dragged.
  */
 export function MemoryField({
-  minGb,
-  maxGb,
+  value,
   ceiling: limit,
   recommended,
-  facts,
+  children,
   onChange,
   onCommit,
 }: {
-  minGb: number;
-  maxGb: number;
+  value: number;
   ceiling: number;
   recommended?: [number, number];
-  /** Chips that follow the readout, such as how much memory is installed. */
-  facts?: ComponentChildren;
-  onChange: (minGb: number, maxGb: number) => void;
-  onCommit: (minGb: number, maxGb: number) => void;
+  /** What stands beside the amount. */
+  children?: ComponentChildren;
+  onChange: (gb: number) => void;
+  onCommit: (gb: number) => void;
 }): JSX.Element {
   const ceiling = Math.min(32, limit);
   const recMax = recommended?.[1] ?? ceiling;
   const highBound = Math.min(ceiling, Math.max(recMax, ceiling * 0.75));
-  const safeMin = Math.min(minGb, maxGb);
-  const blocks = Math.max(1, Math.round(ceiling) - FLOOR_GB);
+  const blocks = Math.round(ceiling);
   const zone = (gb: number): 'err' | 'warn' | undefined => (gb > highBound ? 'err' : gb > recMax ? 'warn' : undefined);
-  /** The blocks, drawn once per layer: unlit, below the minimum, and lit. The handles' places cut each layer. */
-  const strip = (layer: 'off' | 'floor' | 'lit'): JSX.Element => (
+  /** The blocks, drawn once unlit and once lit. The handle's place cuts the lit ones. */
+  const strip = (layer: 'off' | 'lit'): JSX.Element => (
     <div class="cp-memfield-blocks" data-layer={layer}>
       {Array.from({ length: blocks }, (_, i) => (
         <i key={i}>
-          <b data-zone={zone(FLOOR_GB + i + 0.25)} />
-          <b data-zone={zone(FLOOR_GB + i + 0.75)} />
+          <b data-zone={zone(i + 0.25)} />
+          <b data-zone={zone(i + 0.75)} />
         </i>
       ))}
     </div>
   );
 
   return (
-    <div class="cp-memfield">
+    <div class="cp-memfield" role="group" aria-label="Memory">
       <div class="cp-memfield-readout">
-        <strong>{fmtMem(maxGb)}</strong>
-        <Chip>Min {fmtMem(safeMin)}</Chip>
-        {facts}
+        <strong>{fmtMem(value)}</strong>
+        <span>memory</span>
+        {children}
+        {value > recMax && <em data-zone={zone(value)}>Up to {fmtMem(recMax)} is recommended on this computer</em>}
       </div>
-      <div class="cp-memfield-gauge" style={{ ['--blocks' as string]: blocks }}>
-        <RangeSlider
-          low={safeMin}
-          high={maxGb}
-          min={FLOOR_GB}
+      <div class="cp-memfield-gauge" style={{ '--blocks': blocks }}>
+        <Slider
+          value={value}
           max={ceiling}
           step={0.5}
           sound="memory"
-          onChange={onChange}
-          onCommit={onCommit}
-          ariaLabelLow="Minimum heap in gigabytes"
-          ariaLabelHigh="Maximum heap in gigabytes"
+          onChange={(gb) => onChange(Math.max(FLOOR_GB, gb))}
+          onCommit={(gb) => onCommit(Math.max(FLOOR_GB, gb))}
+          ariaLabel="Memory in gigabytes"
           track={
             <>
               {strip('off')}
-              {strip('floor')}
               {strip('lit')}
             </>
           }

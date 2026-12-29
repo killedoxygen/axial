@@ -6,6 +6,8 @@ import { Popover } from './Popover';
 export interface SelectFieldOption<T extends string = string> {
   value: T;
   label: string;
+  /** What tells it from its neighbours, as chips beside its name in the list. */
+  facts?: JSX.Element;
   disabled?: boolean;
 }
 
@@ -16,7 +18,7 @@ export function SelectField<T extends string>({
   ariaLabel,
   disabled,
   placeholder,
-  look = 'field',
+  shown,
 }: {
   value: T;
   onChange: (value: T) => void;
@@ -24,8 +26,8 @@ export function SelectField<T extends string>({
   ariaLabel?: string;
   disabled?: boolean;
   placeholder?: string;
-  /** `quiet`: a small refinement beside others. `ghost`: the same with no fill until hover. */
-  look?: 'field' | 'quiet' | 'ghost';
+  /** What stands in the field, where the option's own name would say too little there. */
+  shown?: string;
 }): JSX.Element {
   const [open, setOpen] = useState(false);
   const [highlighted, setHighlighted] = useState(-1);
@@ -143,7 +145,7 @@ export function SelectField<T extends string>({
       <button
         type="button"
         ref={triggerRef}
-        class={look === 'field' ? 'cp-select-trigger' : `cp-select-trigger cp-select-trigger--${look}`}
+        class="cp-select-trigger"
         role="combobox"
         aria-haspopup="listbox"
         aria-expanded={open}
@@ -154,7 +156,7 @@ export function SelectField<T extends string>({
         onKeyDown={onTriggerKeyDown}
       >
         <span class="cp-select-value">
-          {selected ? selected.label : <span class="cp-select-placeholder">{placeholder ?? 'Select…'}</span>}
+          {shown ?? selected?.label ?? <span class="cp-select-placeholder">{placeholder ?? 'Select…'}</span>}
         </span>
         <span class="cp-select-caret" aria-hidden="true">
           <Icon name="chevron-down" size={14} stroke={2} />
@@ -189,6 +191,7 @@ export function SelectField<T extends string>({
                 onClick={() => commit(index)}
               >
                 <span class="cp-select-item-label">{option.label}</span>
+                {option.facts && <span class="cp-facts">{option.facts}</span>}
               </div>
             ))}
           </div>

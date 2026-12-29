@@ -1,17 +1,19 @@
 import type { JSX } from 'preact';
 import { useRef, useState } from 'preact/hooks';
 import { Button, Chip, IconButton, Ring } from '../ui/Atoms';
+import { VersionChips } from '../ui/InstanceState';
 import { Art } from '../ui/Art';
-import { FloatingTray, FloatingTrayLabel } from '../ui/FloatingTray';
+import { Item } from '../ui/Item';
 import { Icon } from '../ui/Icons';
 import { Popover } from '../ui/Popover';
+import { Tray } from '../ui/Tray';
 import { plural } from '../ui/format';
 import type { ContentKind } from '../generated/ContentKind';
 import { navigate } from '../app/route';
 import { type Fit, recheck, staging } from './fit';
 import { InstallConflictSheet, useInstallFlow } from './install-flow';
 import { createEach, openStaged, type StagedPack } from './make';
-import { FitFacts, InstanceTargetPicker, KIND_ICON, KIND_NOUN, tagLabel } from './shared';
+import { InstanceTargetPicker, KIND_ICON, KIND_NOUN, tagLabel } from './shared';
 import { clearTray, selectionOf, targetInstance, tray, unstage, unstageAll, type TrayItem } from './state';
 
 const PREVIEW_LIMIT = 5;
@@ -31,17 +33,17 @@ function leftOut(item: TrayItem, packs: StagedPack[], fit: Fit | null): { label:
     label: taking.length === 0 ? 'Fits no pack' : `Fits ${taking.length} of ${known.length}`,
     why:
       taking.length === 0
-        ? 'None of the staged packs has a version of this'
+        ? 'None of your modpacks has a version of this'
         : `Goes into ${taking.map((pack) => pack.item.title).join(', ')}`,
   };
 }
 
 /**
- * The picks, read left to right: what is staged (open it to review), what it runs on, then the one way to make it
+ * The picks, read left to right: what they are (open it to review), what it runs on, then the one way to make it
  * real. Packs each become an instance and take the other picks that fit; with no pack the picks make one instance
  * or go into an existing one.
  */
-export function Tray(): JSX.Element | null {
+export function Picks(): JSX.Element | null {
   const items = tray.value;
   const instance = targetInstance.value;
   const flow = useInstallFlow(instance?.id);
@@ -57,6 +59,7 @@ export function Tray(): JSX.Element | null {
   // that checks them itself.
   const ready = packs.every((pack) => pack.target) && (packs.length === 0 || !error);
   const busy = flow.busy || creating;
+  const count = plural(items.length, 'pick', 'picks');
 
   const addToInstance = async (): Promise<void> => {
     const taken = extras.map(selectionOf);
@@ -70,91 +73,98 @@ export function Tray(): JSX.Element | null {
 
   return (
     <>
-      <FloatingTray class="cp-tray" ariaLabel={plural(items.length, 'pick', 'picks')} reserveSpace>
-        <button
-          ref={itemsRef}
-          type="button"
-          class="cp-tray-items"
-          aria-haspopup="dialog"
-          aria-expanded={reviewing}
-          title="Review your picks"
-          onClick={() => setReviewing((value) => !value)}
-        >
-          {ordered.slice(0, PREVIEW_LIMIT).map((item) => (
-            <Art key={item.canonical_id} url={item.icon_url} icon={KIND_ICON[item.kind]} size={24} />
-          ))}
-          {hidden > 0 && <span class="cp-unit">+{hidden}</span>}
-          <FloatingTrayLabel>{plural(items.length, 'pick', 'picks')}</FloatingTrayLabel>
-          <Icon name="chevron-up" size={13} stroke={2.2} />
-        </button>
-
-        {!instance && (
-          <span class="cp-chips cp-tray-fit" aria-live="polite">
-            {pending ? (
-              <Ring size={14} />
-            ) : (
-              <>
-                {fit && <FitFacts fit={fit} />}
-                {packs.length > 1 && <Chip icon="stack">{packs.length} instances</Chip>}
-                {fit?.drops && fit.drops.size > 0 && (
-                  <Chip tone="warn" icon="alert" title="Open your picks to see which">
-                    {fit.drops.size} will not fit
-                  </Chip>
-                )}
-                {error && (
-                  <Chip tone="warn" icon="alert" title={error}>
-                    Fit not checked
-                  </Chip>
-                )}
-                {apart && (
-                  <Chip tone="warn" icon="alert" title="No loader and Minecraft version runs all of these">
-                    No shared version
-                  </Chip>
-                )}
-              </>
+      <Tray
+        name={count}
+        label={
+          <button
+            ref={itemsRef}
+            type="button"
+            class="cp-picks"
+            aria-haspopup="dialog"
+            aria-expanded={reviewing}
+            title="Review your picks"
+            onClick={() => setReviewing((value) => !value)}
+          >
+            {ordered.slice(0, PREVIEW_LIMIT).map((item) => (
+              <Art key={item.canonical_id} url={item.icon_url} icon={KIND_ICON[item.kind]} size={24} />
+            ))}
+            {hidden > 0 && <span class="cp-unit">+{hidden}</span>}
+            <span>{count}</span>
+            <Icon name="chevron-up" size={13} stroke={2.2} />
+          </button>
+        }
+        facts={
+          !instance && (
+            <span class="cp-facts" aria-live="polite">
+              {pending ? (
+                <Ring size={14} />
+              ) : (
+                <>
+                  {fit && <VersionChips loader={fit.loaderLabel} minecraft={fit.gameVersion} />}
+                  {packs.length > 1 && <Chip icon="stack">{packs.length} instances</Chip>}
+                  {fit?.drops && fit.drops.size > 0 && (
+                    <Chip tone="warn" icon="alert" title="Open your picks to see which">
+                      {fit.drops.size} will not fit
+                    </Chip>
+                  )}
+                  {error && (
+                    <Chip tone="warn" icon="alert" title={error}>
+                      Fit not checked
+                    </Chip>
+                  )}
+                  {apart && (
+                    <Chip tone="warn" icon="alert" title="No loader and Minecraft version runs all of these">
+                      No shared version
+                    </Chip>
+                  )}
+                </>
+              )}
+            </span>
+          )
+        }
+        quiet={
+          <>
+            {!instance && error && !pending && (
+              <Button variant="ghost" title="See again what fits" onClick={recheck}>
+                Try again
+              </Button>
             )}
-          </span>
-        )}
-
-        {!instance && error && !pending && (
-          <Button variant="ghost" size="sm" icon="refresh" title="Check again what fits" onClick={recheck}>
-            Retry
-          </Button>
-        )}
-        <Button variant="ghost" size="sm" onClick={clearTray} disabled={busy}>
-          Clear
-        </Button>
+            <Button variant="ghost" onClick={clearTray} disabled={busy}>
+              Clear
+            </Button>
+          </>
+        }
+      >
         {instance ? (
           <Button
-            size="sm"
             icon="plus"
             busy={flow.busy}
             disabled={busy || extras.length === 0}
             title={extras.length === 0 ? 'A modpack becomes an instance of its own' : undefined}
             onClick={() => void addToInstance()}
           >
-            Add to {instance.name}
+            Install into {instance.name}
           </Button>
         ) : (
           <>
             {packs.length === 0 && (
               <InstanceTargetPicker
-                placeholder="Add to existing…"
+                fits={(target) => target.version_display.supports_mods || items.every(({ kind }) => kind !== 'mod')}
                 onPick={(id) => navigate({ name: 'discover', target: id })}
               />
             )}
             {packs.length > 1 ? (
-              <Button size="sm" icon="plus" busy={creating} disabled={busy || pending || !ready} onClick={createAll}>
+              <Button icon="plus" busy={creating} disabled={busy || pending || !ready} onClick={createAll}>
                 Create {packs.length} instances
               </Button>
             ) : (
-              <Button size="sm" icon="plus" disabled={busy || !ready} onClick={() => openStaged(packs[0], extras)}>
+              <Button icon="plus" disabled={busy || !ready} onClick={() => openStaged(packs[0], extras)}>
                 Create instance
               </Button>
             )}
           </>
         )}
-      </FloatingTray>
+      </Tray>
 
       {reviewing && (
         <Popover
@@ -162,7 +172,7 @@ export function Tray(): JSX.Element | null {
           onDismiss={() => setReviewing(false)}
           gap={10}
           maxHeight={420}
-          class="cp-pop cp-tray-review"
+          class="cp-pop cp-picks-list"
           role="dialog"
           aria-label="Your picks"
         >
@@ -170,15 +180,12 @@ export function Tray(): JSX.Element | null {
             const pack = packs.find((entry) => entry.item === item);
             const out = pack || instance ? null : leftOut(item, packs, fit);
             return (
-              <div key={item.canonical_id} class="cp-row" data-out={out ? true : undefined}>
-                <Art url={item.icon_url} icon={KIND_ICON[item.kind]} size={28} />
-                <strong title={item.title}>{item.title}</strong>
-                <Chip tone="bare" icon={KIND_ICON[item.kind]}>
-                  {tagLabel(KIND_NOUN[item.kind])}
-                </Chip>
-                <span class="cp-head-fill" />
+              <div key={item.canonical_id} class="cp-row cp-row--sm" data-off={out !== null}>
+                <Item art={<Art url={item.icon_url} icon={KIND_ICON[item.kind]} />} title={item.title} tip={item.title}>
+                  <Chip>{tagLabel(KIND_NOUN[item.kind])}</Chip>
+                </Item>
                 {item.version_label && <Chip title="Pinned to this version">{item.version_label}</Chip>}
-                {pack?.fit && <FitFacts fit={pack.fit} />}
+                {pack?.fit && <VersionChips loader={pack.fit.loaderLabel} minecraft={pack.fit.gameVersion} />}
                 {out && (
                   <Chip tone="warn" icon="alert" title={out.why}>
                     {out.label}
@@ -186,7 +193,6 @@ export function Tray(): JSX.Element | null {
                 )}
                 <IconButton
                   icon="x"
-                  size={24}
                   tooltip={`Remove ${item.title}`}
                   disabled={busy}
                   onClick={() => {

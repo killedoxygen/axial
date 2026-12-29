@@ -7,7 +7,6 @@ fn main() {
         "window_toggle_maximize",
         "window_is_maximized",
         "window_start_dragging",
-        "window_set_resize_background",
         "window_close",
         "app_restart",
         "edits_saved",

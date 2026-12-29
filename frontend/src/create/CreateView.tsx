@@ -1,11 +1,12 @@
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { Button, IconButton, Input, Notice, Ring } from '../ui/Atoms';
-import { Face } from '../ui/Face';
+import { Button, Input, Notice } from '../ui/Atoms';
+import { DialogCard } from '../ui/DialogCard';
+import { Field } from '../ui/Field';
+import { VersionChips } from '../ui/InstanceState';
 import { InstanceTile } from '../ui/InstanceVisual';
 import { Icon } from '../ui/Icons';
-import { Modal, ModalContent } from '../ui/Modal';
-import { SelectField } from '../ui/Select';
+import { Modal } from '../ui/Modal';
 import { closeCreate, createModpack, createOpen, createQuick, navigate } from '../app/route';
 import { LoaderTiles } from './LoaderTiles';
 import { Options } from './Options';
@@ -14,55 +15,19 @@ import { VersionPicker } from './VersionPicker';
 import { useModpackFileImport } from './modpack-file';
 import { useCreateForm, type CreateForm } from './use-create-form';
 
-export function CreateView(): JSX.Element {
+export function CreateView(): JSX.Element | null {
+  if (!createOpen.value) return null;
   return (
-    <Modal
-      open={createOpen.value}
-      onOpenChange={(next: boolean) => {
-        if (!next) closeCreate();
-      }}
-    >
-      <ModalContent
-        className="cp-cr-card"
-        aria-label="Create instance"
-        aria-describedby={undefined}
-        showCloseButton={false}
-      >
-        {/* An identified modpack file reopens the card in its setup mode. */}
-        <CreateCard
-          key={
-            createModpack.value
-              ? `${createModpack.value.canonical_id}:${createModpack.value.version_id}`
-              : (createQuick.value?.selectionId ?? 'new')
-          }
-        />
-      </ModalContent>
+    <Modal label="Create instance" onClose={closeCreate}>
+      {/* An identified modpack file reopens the card in its setup mode. */}
+      <CreateCard
+        key={
+          createModpack.value
+            ? `${createModpack.value.canonical_id}:${createModpack.value.version_id}`
+            : (createQuick.value?.selectionId ?? 'new')
+        }
+      />
     </Modal>
-  );
-}
-
-function LoaderBuild({ build }: { build: CreateForm['loaderBuild'] }): JSX.Element {
-  if (build.loaded) {
-    return (
-      <div title={build.title}>
-        <SelectField value={build.value} onChange={build.choose} options={build.options} ariaLabel="Loader version" />
-      </div>
-    );
-  }
-  if (build.error)
-    return (
-      <span class="cp-cr-hint cp-cr-hint--err">
-        {build.error}{' '}
-        <Button size="sm" variant="secondary" onClick={build.retry}>
-          Retry
-        </Button>
-      </span>
-    );
-  return (
-    <span class="cp-cr-hint cp-cr-pending">
-      <Ring size={14} />
-      Loading…
-    </span>
   );
 }
 
@@ -76,8 +41,21 @@ function Notices({ form, packError }: { form: CreateForm; packError: string | nu
         role="alert"
         title="Free up disk space before installing Minecraft."
         actions={
-          <Button variant="secondary" size="sm" onClick={form.recheckSpace}>
-            Check again
+          <Button variant="secondary" onClick={form.recheckSpace}>
+            Try again
+          </Button>
+        }
+      />
+    ),
+    form.loaderBuild.error && (
+      <Notice
+        key="build"
+        tone="err"
+        role="alert"
+        title={form.loaderBuild.error}
+        actions={
+          <Button variant="secondary" onClick={form.loaderBuild.retry}>
+            Try again
           </Button>
         }
       />
@@ -91,8 +69,8 @@ function Notices({ form, packError }: { form: CreateForm; packError: string | nu
         title="Could not check what your picks support"
         actions={
           staged.retry && (
-            <Button variant="secondary" size="sm" onClick={staged.retry}>
-              Retry
+            <Button variant="secondary" onClick={staged.retry}>
+              Try again
             </Button>
           )
         }
@@ -102,7 +80,7 @@ function Notices({ form, packError }: { form: CreateForm; packError: string | nu
     ),
     !pack && draft && staged.candidates?.length === 0 && (
       <Notice key="common" tone="warn" role="alert" title="These picks share no common version">
-        <p>Remove one of them and try again.</p>
+        <p>Remove one of them in Discover.</p>
       </Notice>
     ),
     !versions.loading && versions.error && (
@@ -110,10 +88,10 @@ function Notices({ form, packError }: { form: CreateForm; packError: string | nu
         key="view"
         tone="err"
         role="alert"
-        title="Couldn't load create options"
+        title="Minecraft versions did not load"
         actions={
-          <Button variant="secondary" size="sm" onClick={versions.reload}>
-            Retry
+          <Button variant="secondary" onClick={versions.reload}>
+            Try again
           </Button>
         }
       >
@@ -129,8 +107,8 @@ function Notices({ form, packError }: { form: CreateForm; packError: string | nu
           role={tone === 'warn' || tone === 'err' ? 'alert' : 'status'}
           title={notice.message}
           actions={
-            <Button variant="secondary" size="sm" onClick={versions.reload} disabled={versions.loading}>
-              Retry
+            <Button variant="secondary" onClick={versions.reload} disabled={versions.loading}>
+              Try again
             </Button>
           }
         >
@@ -139,14 +117,13 @@ function Notices({ form, packError }: { form: CreateForm; packError: string | nu
       );
     }),
   ].filter(Boolean);
-  return shown.length > 0 ? <div class="cp-cr-notices">{shown}</div> : null;
+  return shown.length > 0 ? <div class="cp-notices">{shown}</div> : null;
 }
 
 function CreateCard(): JSX.Element {
   const form = useCreateForm();
   const { pack, draft, identity, versions } = form;
   const [versionsOpen, setVersionsOpen] = useState(false);
-  const [optionsOpen, setOptionsOpen] = useState(false);
   const versionRef = useRef<HTMLInputElement | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const packFile = useModpackFileImport(rootRef, !pack);
@@ -174,70 +151,16 @@ function CreateCard(): JSX.Element {
   }, [form.canCreate, form.submitting, form.submit, pack]);
 
   return (
-    <div class="cp-cr" ref={rootRef} data-drop={packFile.dropActive || undefined} {...packFile.dropHandlers}>
-      {packFile.input}
-      <header class="cp-cr-head">
-        <h1>{pack ? 'Set up modpack' : 'New instance'}</h1>
-        <IconButton icon="x" size={28} tooltip="Close (Esc)" onClick={closeCreate} />
-      </header>
-
-      <div class="cp-cr-form">
-        <div class="cp-cr-art">
-          <InstanceTile inst={identity.preview} />
-          <button
-            type="button"
-            class="cp-cr-reroll"
-            title="Shuffle colors"
-            aria-label="Shuffle colors"
-            onClick={identity.shuffleColor}
-          >
-            <Icon name="refresh" size={11} stroke={2.4} />
-          </button>
-        </div>
-        <div class="cp-cr-name">
-          <Input value={identity.name} onChange={identity.rename} placeholder={identity.placeholder} />
-        </div>
-
-        <span class="cp-cr-key">Loader</span>
-        <LoaderTiles form={form} />
-
-        <span class="cp-cr-key cp-cr-key--top">Minecraft</span>
-        {pack ? (
-          <div class="cp-select-trigger cp-cr-locked">
-            <span class="cp-cr-version">{pack.minecraft}</span>
-          </div>
-        ) : (
-          <VersionPicker
-            versions={versions}
-            draft={draft}
-            open={versionsOpen}
-            onOpenChange={setVersionsOpen}
-            inputRef={versionRef}
-            onCreate={() => void form.submit()}
-          />
-        )}
-
-        {form.loaderBuild.shown && (
-          <>
-            <span class="cp-cr-key">{form.source.label}</span>
-            <LoaderBuild build={form.loaderBuild} />
-          </>
-        )}
-
-        {draft && (
-          <>
-            <span class="cp-cr-key cp-cr-key--top">Installs after create</span>
-            <StagedPicks draft={draft} staged={form.staged} />
-          </>
-        )}
-
-        <Options options={form.options} open={optionsOpen} onOpenChange={setOptionsOpen} />
-      </div>
-
-      <Notices form={form} packError={packFile.error} />
-
-      <footer class="cp-cr-foot">
-        {!pack && !draft && (
+    <DialogCard
+      wide
+      title={packFile.dropActive ? 'Drop to set up this modpack' : pack ? 'Set up modpack' : 'New instance'}
+      cardRef={rootRef}
+      data-drop={packFile.dropActive || undefined}
+      {...packFile.dropHandlers}
+      onClose={closeCreate}
+      quiet={
+        !pack &&
+        !draft && (
           <>
             <Button
               variant="ghost"
@@ -252,7 +175,6 @@ function CreateCard(): JSX.Element {
             <Button
               variant="ghost"
               icon="copy"
-              title="Bring instances over from the launcher you use now"
               onClick={() => {
                 closeCreate();
                 navigate({ name: 'import' });
@@ -260,26 +182,63 @@ function CreateCard(): JSX.Element {
             >
               From another launcher
             </Button>
+            {packFile.input}
+          </>
+        )
+      }
+      actions={
+        <Button busy={form.submitting} disabled={!form.canCreate} sound="affirm" onClick={() => void form.submit()}>
+          {pack ? 'Create and install' : 'Create'}
+        </Button>
+      }
+    >
+      <div class="cp-lines">
+        <div class="cp-cr-art">
+          <InstanceTile inst={identity.preview} />
+          <button
+            type="button"
+            class="cp-cr-reroll"
+            title="Shuffle colors"
+            aria-label="Shuffle colors"
+            onClick={identity.shuffleColor}
+          >
+            <Icon name="refresh" size={11} stroke={2.4} />
+          </button>
+        </div>
+        <Input value={identity.name} onChange={identity.rename} placeholder={identity.placeholder} ariaLabel="Name" />
+
+        {pack ? (
+          <Field name="Runs on">
+            <span class="cp-facts">
+              <VersionChips loader={form.source.label} minecraft={pack.minecraft} />
+            </span>
+          </Field>
+        ) : (
+          <>
+            <Field name="Loader">
+              <LoaderTiles source={form.source} build={form.loaderBuild} />
+            </Field>
+            <Field name="Minecraft">
+              <VersionPicker
+                versions={versions}
+                open={versionsOpen}
+                onOpenChange={setVersionsOpen}
+                inputRef={versionRef}
+                onCreate={() => void form.submit()}
+              />
+            </Field>
           </>
         )}
-        <span class="cp-head-fill" />
-        <Button
-          size="lg"
-          busy={form.submitting}
-          disabled={!form.canCreate}
-          sound="affirm"
-          onClick={() => void form.submit()}
-        >
-          {pack ? 'Create and install' : 'Create instance'}
-        </Button>
-      </footer>
 
-      {packFile.dropActive && (
-        <div class="cp-cr-drop" aria-hidden="true">
-          <Face size={48} />
-          Drop to import this modpack
-        </div>
-      )}
-    </div>
+        {draft && (
+          <Field name="Your picks">
+            <StagedPicks draft={draft} dropped={form.staged.dropped} />
+          </Field>
+        )}
+
+        <Options options={form.options} />
+      </div>
+      <Notices form={form} packError={packFile.error} />
+    </DialogCard>
   );
 }

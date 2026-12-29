@@ -8,9 +8,3 @@
     linear-gradient(to bottom, #000 68%, #000e 75%, #0008 85%, transparent 100%);
   mask-composite: intersect;
 }
-
-/* A long title can reach the sun or a shadowed cliff in either theme. */
-.cp-home-name,
-.cp-instance-name {
-  filter: drop-shadow(0 1px 2px var(--bg)) drop-shadow(0 1px 6px var(--bg));
-}
