@@ -17,6 +17,7 @@ jobs:
     outputs:
       from: ${{ steps.read.outputs.from }}
       busy: ${{ steps.read.outputs.busy }}
+      launchers: ${{ steps.read.outputs.launchers }}
       jobs: ${{ steps.read.outputs.jobs }}
       parallel: ${{ steps.read.outputs.parallel }}
     steps:
@@ -31,7 +32,7 @@ jobs:
           python3 - >> "$GITHUB_OUTPUT" <<'END'
           import json
           plan=json.load(open('.github/cross/plan.json'))
-          for name in('from','busy','parallel'):print(f'{name}={plan[name]}')
+          for name in('from','busy','parallel','launchers'):print(f'{name}={plan[name]}')
           print('jobs='+json.dumps(plan['jobs']))
           END
 
@@ -60,6 +61,7 @@ jobs:
       MEMORY_MB: ${{ matrix.job.memory }}
       GAME_MB: ${{ matrix.job.heap }}
       BUSY: ${{ needs.plan.outputs.busy }}
+      LAUNCHERS: ${{ needs.plan.outputs.launchers }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -72,7 +74,12 @@ jobs:
           run-id: ${{ needs.plan.outputs.from }}
           github-token: ${{ github.token }}
       - run: |
-          for kind in $KINDS; do [ $kind = off ] || mv "launchers/launcher-$kind-${{ matrix.job.os }}" "bin-$kind"; done
+          # The run that built them can have other names for them: "main=old next=main".
+          for kind in $KINDS; do
+            [ $kind = off ] && continue; name=$kind
+            for pair in $LAUNCHERS; do [ "${pair%%=*}" = $kind ] && name=${pair#*=}; done
+            cp -r "launchers/launcher-$name-${{ matrix.job.os }}" "bin-$kind"
+          done
           cp -r bin-main bin-off
       - if: runner.os == 'Linux'
         run: |
