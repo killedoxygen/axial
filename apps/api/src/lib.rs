@@ -491,6 +491,7 @@ async fn start_profile_inner(
                 root_pin,
             )
             .map_err(|error| error.to_string())?;
+            let guard = Guard::new(metadata.clone(), content.as_ref().clone());
             let launch = Arc::new(
                 LaunchCoordinator::new(
                     directories.clone(),
@@ -503,7 +504,7 @@ async fn start_profile_inner(
                     sessions.clone(),
                     tasks.clone(),
                 )
-                .with_guard(Guard::new(metadata.clone(), content.as_ref().clone()))
+                .with_guard(guard.clone())
                 .with_telemetry(telemetry.clone()),
             );
             let finder = Finder::new(
@@ -525,7 +526,7 @@ async fn start_profile_inner(
                 )
                 .with_content(content.clone(), content_mutations.clone()),
             );
-            let import = ImportService::new(instances.clone(), setup.clone(), content);
+            let import = ImportService::new(instances.clone(), setup.clone(), content, guard);
             Ok::<_, String>((
                 instances,
                 installs,

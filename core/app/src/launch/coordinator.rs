@@ -479,7 +479,7 @@ impl LaunchCoordinator {
         let began = std::time::Instant::now();
         let linkable =
             optimizes(&effective, &options) && runtime.managed.is_some() && !offer.refused;
-        let fallback = if is_second {
+        let mut fallback = if is_second {
             "crashed"
         } else if !effective.auto_optimize {
             "disabled"
@@ -538,6 +538,16 @@ impl LaunchCoordinator {
                     )
                     .await;
                 }
+                if let Some(linked) = &command.linked {
+                    let reserved = work.activity().reserved_mib;
+                    let crowded = super::resources::crowds_out(&host, reserved, linked.size());
+                    if crowded && linked.is_far().await {
+                        command.linked = None;
+                        fallback = "little_memory";
+                    } else {
+                        linked.read_ahead();
+                    }
+                }
                 Ok::<_, LaunchError>(command)
             })
             .await?;
@@ -576,26 +586,6 @@ impl LaunchCoordinator {
         )?;
         prepared.record(super::reports::since("session", "Session checks", began));
         Ok(prepared)
-    }
-
-    pub(super) async fn newer_java(
-        &self,
-        options: &LaunchOptions,
-        instance: &crate::instances::model::Instance,
-        installed: &crate::install::artifacts::InstalledVersionReceipt,
-        mods: Option<&ModSet>,
-        cancellation: &CancellationToken,
-    ) -> Option<NewerJava> {
-        let find = NewerJava::find(
-            &self.runtimes,
-            &self.storage,
-            installed,
-            instance,
-            options,
-            mods,
-            cancellation,
-        );
-        Box::pin(find).await
     }
 
     async fn signed_in(

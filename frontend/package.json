@@ -6,12 +6,9 @@
     "node": "26.13.0"
   },
   "scripts": {
-    "build": "node esbuild.mjs",
-    "clean": "node esbuild.mjs clean",
-    "dev": "node esbuild.mjs serve",
-    "dev:desktop": "node esbuild.mjs serve --strict-port",
-    "dev:mock": "node esbuild.mjs serve --strict-port --mock",
-    "watch": "node esbuild.mjs watch",
+    "build": "node build.mjs",
+    "dev": "node build.mjs serve",
+    "dev:mock": "node build.mjs serve --mock",
     "test": "node test/run.mjs",
     "verify": "pnpm run lint:semantic && pnpm run format:check && pnpm run test && pnpm run build",
     "lint": "tsc --noEmit && pnpm run lint:semantic",
@@ -25,10 +22,8 @@
     "@types/react": "19.3.0",
     "@types/three": "^0.184.1",
     "esbuild": "^0.25.12",
-    "mime-types": "3.0.2",
     "prettier": "^3.9.10",
-    "typescript": "^5.9.3",
-    "yaml": "2.9.1"
+    "typescript": "^5.9.3"
   },
   "dependencies": {
     "@preact/signals": "^2.11.4",

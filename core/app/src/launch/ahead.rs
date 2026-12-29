@@ -358,9 +358,17 @@ impl LaunchCoordinator {
         let mut newer = None;
         let mut host = None;
         if is_helped {
-            newer = self
-                .newer_java(&options, instance, &installed, mods.as_ref(), cancel)
-                .await;
+            let installs = matches!(help, Help::Make(_));
+            let find = NewerJava::find(
+                self,
+                &installed,
+                instance,
+                &options,
+                mods.as_ref(),
+                installs,
+                cancel,
+            );
+            newer = Box::pin(find).await;
         }
         if let Help::Make(stop) = help {
             let publication = operation.clone();

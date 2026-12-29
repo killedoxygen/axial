@@ -93,8 +93,16 @@ struct ManagedRoot {
     _retained: Option<Arc<dyn Send + Sync>>,
 }
 
-enum ManagedRootSession {
-    Direct(RootSession),
+/// The session of a folder that was opened by its path, such as the temporary
+/// folder of the Forge installer. Only dropping takes it.
+struct ManagedRootSession(Option<RootSession>);
+
+impl Drop for ManagedRootSession {
+    fn drop(&mut self) {
+        if let Some(session) = self.0.take() {
+            session.release();
+        }
+    }
 }
 
 struct ManagedEffectContinuations {
@@ -785,7 +793,7 @@ impl ManagedRoot {
         let session = self._session.as_ref().ok_or_else(|| {
             LoaderError::Verify("cached managed root does not retain its root session".to_string())
         })?;
-        let ManagedRootSession::Direct(session) = session;
+        let session = session.0.as_ref().expect("the folder is open");
         let observed = session.admit_absolute_directory(path)?;
         if observed.identity()? != self.anchor.identity()? {
             return Err(LoaderError::Verify(
@@ -1509,11 +1517,7 @@ impl ManagedDir {
         let directory = session.root()?;
         let identity = directory.identity()?;
         let effects = directory.create_effect_owner()?;
-        let root = ManagedRoot::new(
-            &directory,
-            effects,
-            Some(ManagedRootSession::Direct(session)),
-        );
+        let root = ManagedRoot::new(&directory, effects, Some(ManagedRootSession(Some(session))));
         registry.insert(requested_key.clone(), Arc::downgrade(&root));
         Ok(Self::from_directory_inner(
             directory,
@@ -4639,7 +4643,7 @@ impl ManagedLibraryRoot {
         let root = ManagedDir::from_directory_with_session_and_path(
             directory,
             effects,
-            Some(ManagedRootSession::Direct(session)),
+            Some(ManagedRootSession(Some(session))),
             configured_path,
         )
         .map_err(loader_io)?;

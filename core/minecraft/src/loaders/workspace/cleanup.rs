@@ -452,6 +452,38 @@ mod tests {
         assert!(!missing.exists());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_deleted_from_the_workspace_does_not_end_the_launcher() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let owner = prepare_ephemeral_processor_workspace("forge-version", "1.21.5")
+            .expect("processor workspace");
+        let temporary = owner.path().to_path_buf();
+        let runtime = owner
+            .temporary_root
+            .create_child_new("runtime")
+            .expect("empty runtime");
+        let locked = runtime.path().join("lib");
+        fs::create_dir(&locked).unwrap();
+        fs::write(locked.join("modules"), b"modules").unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+
+        owner
+            .temporary_root
+            .remove_child_tree("runtime", runtime)
+            .expect_err("the locked file stays");
+        owner.cleanup().expect_err("the locked file stays");
+
+        for left in fs::read_dir(&temporary).unwrap() {
+            let locked = left.unwrap().path().join("lib");
+            if locked.is_dir() {
+                fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        fs::remove_dir_all(temporary).unwrap();
+    }
+
     #[test]
     fn live_bounds_accepts_changing_contents_with_stable_identity_and_size() {
         use std::io::{Seek, Write};

@@ -11,6 +11,7 @@ use super::{
 };
 use crate::{
     content::{catalog::ContentService, install::MutationError},
+    guard::Guard,
     instances::{
         copy::Room,
         create::{ImportedInstance, InstanceService},
@@ -145,6 +146,7 @@ struct Inner {
     instances: Arc<InstanceService>,
     setup: Arc<SetupService>,
     content: Arc<ContentService>,
+    guard: Guard,
     places: Vec<Place>,
     state: Mutex<State>,
     started: watch::Sender<()>,
@@ -177,22 +179,25 @@ impl ImportService {
         instances: Arc<InstanceService>,
         setup: Arc<SetupService>,
         content: Arc<ContentService>,
+        guard: Guard,
     ) -> Self {
         let user = UserFolders::current();
         let places = user.map(|user| known(SYSTEM, &user)).unwrap_or_default();
-        Self::with_places(instances, setup, content, places)
+        Self::with_places(instances, setup, content, guard, places)
     }
 
     pub(super) fn with_places(
         instances: Arc<InstanceService>,
         setup: Arc<SetupService>,
         content: Arc<ContentService>,
+        guard: Guard,
         places: Vec<Place>,
     ) -> Self {
         Self(Arc::new(Inner {
             instances,
             setup,
             content,
+            guard,
             places,
             state: Mutex::default(),
             started: watch::Sender::new(()),
@@ -489,6 +494,7 @@ impl Inner {
             .await
             .map_err(|error| problem(error, &payload, 0, None))?;
         let total = survey.bytes;
+        payload.guard = Some(self.guard.clone());
         payload.room = free.map(|free| Room { free, bytes: total });
         self.update(id, |candidate| {
             candidate.copied = payload.copied.clone();
