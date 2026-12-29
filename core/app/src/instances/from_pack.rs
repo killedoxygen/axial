@@ -2,10 +2,10 @@
 //! provider summary. Queue admission remains with installation coordination.
 
 use super::{
-    create::{CreateInstanceRequest, CreateTarget, InstanceService, NativeEffect, SetupIntent},
+    create::{CreateInstanceRequest, CreateTarget, SetupIntent},
     directory::RegisteredInstance,
     model::{Instance, InstanceError, InstanceResult},
-    setup::{CreateInstanceResponse, CreateResultView, SetupService, StoredSetupIntent},
+    setup::{CreateInstanceResponse, SetupService, StoredSetupIntent},
 };
 use crate::content::catalog::ContentService;
 use crate::content::install::ContentMutations;
@@ -14,23 +14,17 @@ use crate::content::packs::{
     MAX_PACK_ARCHIVE_BYTES, PackArchive, PackError, PackIndex, PackPlan, PackResult, PackVersion,
     ResolvedPack, read_local_pack, resolve_pack_version,
 };
-use crate::files::PortableName;
 use crate::install::model::{InstallQueueContentActionRequest, InstallQueueRequest};
-use crate::public::Tone;
 use crate::tasks::CancellationToken;
 use axial_minecraft::loaders::{build_id_for, installed_version_id_for};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256, Sha512};
+use sha2::{Digest, Sha512};
 use std::sync::Arc;
 use ts_rs::TS;
 
 /// The reserved launcher name of a file-imported pack archive kept in the
 /// instance until its setup settles. Pack destinations can never use it.
-const STORED_ARCHIVE: &str = ".axial-pack-setup.mrpack";
-
-pub(super) fn stored_archive_name() -> PortableName {
-    PortableName::new_exact(STORED_ARCHIVE).expect("fixed portable name")
-}
+pub(super) const STORED_ARCHIVE: &str = ".axial-pack-setup.mrpack";
 
 #[derive(Clone, Debug, Serialize, TS)]
 pub struct ModpackTarget {
@@ -142,14 +136,10 @@ impl PreparedPackCreation {
         canonical_id: CanonicalId,
         pack_version_id: String,
         archive: PackArchive,
-        requested_selection_id: &str,
     ) -> PackResult<Self> {
         let index = archive.index();
         let target =
             target_from_pack_index(canonical_id, pack_version_id, index.name.clone(), index);
-        if requested_selection_id != target.selection_id {
-            return Err(PackError::SelectionChanged);
-        }
         let version_id = match &index.loader {
             Some(loader) => {
                 installed_version_id_for(loader.component_id, &index.minecraft, &loader.version)
@@ -242,10 +232,6 @@ impl<'de> Deserialize<'de> for CreateFromModpackRequest {
 pub(super) struct StoredPackSetup {
     canonical_id: CanonicalId,
     version_id: String,
-    selection_id: String,
-    installed_version_id: String,
-    minecraft_version: String,
-    loader_key: String,
     archive_fingerprint: String,
     install: InstallQueueRequest,
 }
@@ -283,23 +269,21 @@ impl StoredPackSetup {
         Ok(Self {
             canonical_id: prepared.target().canonical_id.clone(),
             version_id: prepared.target().version_id.clone(),
-            selection_id: prepared.target().selection_id.clone(),
-            installed_version_id: target.version_id().to_owned(),
-            minecraft_version: target.minecraft_version().to_owned(),
-            loader_key: target.loader_key().to_owned(),
             archive_fingerprint: prepared.plan().fingerprint().to_owned(),
             install,
         })
     }
 
-    fn check_prepared(&self, prepared: &PreparedPackCreation) -> InstanceResult<()> {
+    /// Whether these are the pack that the player accepted and its instance.
+    fn check_prepared(
+        &self,
+        prepared: &PreparedPackCreation,
+        installed_version_id: &str,
+    ) -> InstanceResult<()> {
         let target = prepared.target();
         if target.canonical_id != self.canonical_id
             || target.version_id != self.version_id
-            || target.selection_id != self.selection_id
-            || target.minecraft != self.minecraft_version
-            || target.loader.as_deref().unwrap_or("vanilla") != self.loader_key
-            || prepared.installed_version_id() != self.installed_version_id
+            || prepared.installed_version_id() != installed_version_id
             || prepared.plan().fingerprint() != self.archive_fingerprint
         {
             return Err(InstanceError::Conflict);
@@ -331,16 +315,13 @@ impl SetupService {
             .await?;
         let archive = (pack.canonical_id.provider() == Some(ProviderId::Local))
             .then(|| pack.archive.bytes().clone());
-        let prepared = PreparedPackCreation::new(
-            pack.canonical_id,
-            pack.version_id,
-            pack.archive,
-            &request.create.selection_id,
-        )?;
+        let prepared = PreparedPackCreation::new(pack.canonical_id, pack.version_id, pack.archive)?;
+        if prepared.target().selection_id != request.create.selection_id {
+            return Err(PackError::SelectionChanged.into());
+        }
         let (target, install, pin) = self.resolve(&prepared.target().selection_id).await?;
         let stored = StoredPackSetup::new(&prepared, &target, install)?;
         let setup = SetupIntent {
-            plan_id: uuid::Uuid::new_v4().to_string(),
             request_json: serde_json::to_string(&StoredSetupIntent::Modpack(stored))
                 .map_err(|_| InstanceError::InvalidInput)?,
             archive,
@@ -371,20 +352,12 @@ impl StoredPackSetup {
     pub(super) async fn install(
         &self,
         admitted: &RegisteredInstance,
-        instances: &InstanceService,
         content: &ContentService,
         mutations: &ContentMutations,
         prepared: Option<PreparedPackCreation>,
         cancel: &CancellationToken,
     ) -> InstanceResult<()> {
         admitted.validate_current()?;
-        let instance = &admitted.record().instance;
-        if instance.version_id != self.installed_version_id
-            || instance.minecraft_version != self.minecraft_version
-            || instance.loader_key != self.loader_key
-        {
-            return Err(InstanceError::Conflict);
-        }
         // A content commit can precede the setup handoff commit. Verify its
         // retained destination witnesses to resume without redownloading.
         if !mutations.installed_pack_admitted(
@@ -407,15 +380,10 @@ impl StoredPackSetup {
                             )
                             .await?
                     };
-                    PreparedPackCreation::new(
-                        pack.canonical_id,
-                        pack.version_id,
-                        pack.archive,
-                        &self.selection_id,
-                    )?
+                    PreparedPackCreation::new(pack.canonical_id, pack.version_id, pack.archive)?
                 }
             };
-            self.check_prepared(&prepared)?;
+            self.check_prepared(&prepared, &admitted.record().instance.version_id)?;
             mutations
                 .install_pack_admitted(
                     content,
@@ -428,90 +396,20 @@ impl StoredPackSetup {
                 .await?;
         }
         if self.local() {
-            remove_stored_archive(instances, admitted)?;
+            match std::fs::remove_file(admitted.folder().join(STORED_ARCHIVE)) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                removed => removed?,
+            }
         }
         Ok(())
     }
 }
 
-/// The stored copy must be the exact archive this setup accepted.
+/// The caller checks that this is the archive the setup accepted.
 fn read_stored_archive(admitted: &RegisteredInstance) -> InstanceResult<ResolvedPack> {
-    let file = admitted
-        .game_directory()
-        .open_file(&stored_archive_name())?;
-    let revision = file.revision()?;
-    let bytes = file.read_bounded(MAX_PACK_ARCHIVE_BYTES)?;
-    file.validate_revision(&revision)
-        .map_err(|_| InstanceError::Conflict)?;
+    let archive = admitted.folder().join(STORED_ARCHIVE);
+    let bytes = axial_fs::read(&archive, MAX_PACK_ARCHIVE_BYTES)?;
     Ok(read_local_pack(bytes)?)
-}
-
-/// Settling the setup retires its stored copy. Only the exact bytes observed
-/// here are removed; unresolved effects stay with the instance owner.
-fn remove_stored_archive(
-    instances: &InstanceService,
-    admitted: &RegisteredInstance,
-) -> InstanceResult<()> {
-    let root = admitted.game_directory();
-    let file = match root.open_file(&stored_archive_name()) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error.into()),
-    };
-    let digest = (|| {
-        let revision = file.revision()?;
-        let mut reader = file.reader(MAX_PACK_ARCHIVE_BYTES)?;
-        let mut digest = Sha256::new();
-        let mut buffer = [0; 8192];
-        loop {
-            let count = std::io::Read::read(&mut reader, &mut buffer)?;
-            if count == 0 {
-                break;
-            }
-            digest.update(&buffer[..count]);
-        }
-        reader.finish()?;
-        file.validate_revision(&revision)?;
-        std::io::Result::Ok(axial_fs::ExpectedFileContent::new(
-            revision,
-            digest.finalize().into(),
-        ))
-    })()?;
-    let owner = instances.for_operation(admitted.record().instance.id.clone());
-    let (outcome, pin) = file.park(digest, root).into_parts();
-    let effect = match outcome {
-        axial_fs::FileParkOutcome::Parked(parked) => match parked.remove() {
-            axial_fs::FileRemovalOutcome::Applied(()) => return Ok(()),
-            outcome => NativeEffect::FileRemove(outcome, pin),
-        },
-        axial_fs::FileParkOutcome::NoEffect { .. }
-        | axial_fs::FileParkOutcome::Preserved { .. } => return Err(InstanceError::Conflict),
-        outcome => NativeEffect::FilePark(outcome, pin),
-    };
-    owner.retain(effect);
-    Err(InstanceError::SettlementRequired)
-}
-
-pub(super) fn pack_setup_result(success: bool) -> CreateResultView {
-    if success {
-        CreateResultView {
-            state_id: "setup_complete",
-            tone: Tone::Ok,
-            title: "Instance created",
-            summary: "Instance created and modpack installed.",
-            detail: None,
-        }
-    } else {
-        CreateResultView {
-            state_id: "setup_pending",
-            tone: Tone::Warn,
-            title: "Instance setup incomplete",
-            summary: "The instance was created, but its modpack or game installation setup needs to be resumed.",
-            detail: Some(
-                "Resume setup on this instance to retry. The instance stays unavailable until its setup is completed.",
-            ),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -541,7 +439,6 @@ mod tests {
             CanonicalId::for_project(ProviderId::Modrinth, "fixture"),
             "provider-v1".into(),
             archive(config),
-            "vanilla|1.21.4",
         )
         .unwrap()
     }
@@ -606,31 +503,21 @@ mod tests {
             },
         )
         .unwrap();
-        stored.check_prepared(&prepared).unwrap();
+        stored.check_prepared(&prepared, "1.21.4").unwrap();
         let replacement = PreparedPackCreation::new(
             stored.canonical_id.clone(),
             stored.version_id.clone(),
             archive(b"changed defaults"),
-            "vanilla|1.21.4",
         )
         .unwrap();
         assert!(matches!(
-            stored.check_prepared(&replacement),
+            stored.check_prepared(&replacement, "1.21.4"),
             Err(InstanceError::Conflict)
         ));
     }
 
     #[test]
-    fn requested_or_resolved_loader_mismatch_cannot_create_an_instance() {
-        assert!(matches!(
-            PreparedPackCreation::new(
-                CanonicalId::for_project(ProviderId::Modrinth, "fixture"),
-                "provider-v1".into(),
-                archive(b"defaults"),
-                "loader_auto|net.fabricmc.fabric-loader|1.21.4",
-            ),
-            Err(PackError::SelectionChanged)
-        ));
+    fn a_loader_that_the_pack_does_not_name_cannot_create_an_instance() {
         let mut resolved = target();
         resolved.loader_key = "fabric".into();
         assert!(matches!(
@@ -668,7 +555,6 @@ mod tests {
                 target(),
                 service.directories().library().admit().unwrap(),
                 SetupIntent {
-                    plan_id: "03b50763-6b11-4b43-9a17-4a2bd61a006b".into(),
                     request_json: serde_json::to_string(&StoredSetupIntent::Modpack(
                         stored.clone(),
                     ))
@@ -740,7 +626,6 @@ mod tests {
             pack.canonical_id.clone(),
             pack.version_id.clone(),
             pack.archive.clone(),
-            "vanilla|1.21.4",
         )
         .unwrap();
         let stored = StoredPackSetup::new(
@@ -761,7 +646,6 @@ mod tests {
                 target(),
                 service.directories().library().admit().unwrap(),
                 SetupIntent {
-                    plan_id: uuid::Uuid::new_v4().to_string(),
                     request_json: serde_json::to_string(&StoredSetupIntent::Modpack(
                         stored.clone(),
                     ))
@@ -803,7 +687,6 @@ mod tests {
             stored
                 .install(
                     &admitted,
-                    &service,
                     &content,
                     &mutations,
                     None,
@@ -846,45 +729,6 @@ mod tests {
         );
         // The settled setup is idempotent without its stored copy.
         install().await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn a_stored_archive_keeps_an_untouched_setup_removable() {
-        let (_root, service) = super::super::create::tests::fixture();
-        let admitted = service
-            .create_admitted(
-                CreateInstanceRequest {
-                    name: "Abandoned pack".into(),
-                    selection_id: "vanilla|1.21.4".into(),
-                    ..Default::default()
-                },
-                target(),
-                service.directories().library().admit().unwrap(),
-                SetupIntent {
-                    plan_id: uuid::Uuid::new_v4().to_string(),
-                    request_json: "{}".into(),
-                    archive: Some(Arc::from(b"archive".as_slice())),
-                },
-            )
-            .unwrap()
-            .join()
-            .await
-            .unwrap()
-            .unwrap();
-        let id = admitted.record().instance.id.clone();
-        let snapshot = service
-            .delete_pristine_setup_admitted(admitted, uuid::Uuid::new_v4())
-            .unwrap()
-            .join()
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            snapshot.status,
-            super::super::delete::DeletionStatus::Removed
-        );
-        assert!(!super::super::create::tests::payload_path(&service, &id).exists());
     }
 
     #[test]

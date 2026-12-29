@@ -3,7 +3,7 @@
 use crate::accounts::model::Account;
 use crate::install::{queue::InstalledVersionReceipt, vanilla::PreparedNatives};
 use axial_minecraft::managed_path::ManagedLibraryOperation;
-use axial_minecraft::{JavaProbeReceipt, ManagedRuntimeLaunchReceipt, VersionBundleReadGuard};
+use axial_minecraft::{JavaProbeReceipt, ManagedRuntimeLaunchReceipt};
 use axial_resource::{PhysicalIoClass, PhysicalWorkParallelism, PhysicalWorkRequest};
 use std::{
     fmt,
@@ -112,11 +112,14 @@ pub(crate) struct LaunchPlanRequest {
     pub newer: Option<super::newer::NewerJava>,
     pub settings: LaunchOptions,
     pub installed: InstalledVersionReceipt,
-    pub version_guard: VersionBundleReadGuard,
     pub prepared_natives: Option<Arc<PreparedNatives>>,
-    /// The verified legacy asset tree, when the installed index names one.
+    /// Where an old version finds its sounds by name.
     pub game_assets: Option<PathBuf>,
 }
+
+/// The look at the files right before a program starts.
+pub(super) const REVALIDATION: PhysicalWorkRequest =
+    PhysicalWorkRequest::foreground(PhysicalIoClass::Read, 0);
 
 /// There is no public constructor, deserializer, or raw command export. The
 /// session retains this object through process and output settlement.
@@ -132,10 +135,8 @@ pub(crate) struct ValidatedLaunchCommand {
     pub(super) cwd: PathBuf,
     pub(super) library_operation: ManagedLibraryOperation,
     pub(super) library_dir: PathBuf,
-    pub(super) version_guard: VersionBundleReadGuard,
     pub(super) installed: InstalledVersionReceipt,
     pub(super) prepared_natives: Option<Arc<PreparedNatives>>,
-    pub(super) game_libraries: Option<super::libraries::Prepared>,
     pub(super) runtime: JavaProbeReceipt,
     pub(super) managed_launch: Option<ManagedRuntimeLaunchReceipt>,
     pub(super) newer: Option<super::newer::NewerJava>,
@@ -152,27 +153,14 @@ impl ValidatedLaunchCommand {
         &self.cwd
     }
 
-    /// The admission `revalidate` runs under: attached game libraries need
-    /// their whole proof scratch before any worker starts.
-    pub(crate) fn revalidation_request(&self) -> PhysicalWorkRequest {
-        if self.game_libraries.is_some() {
-            super::libraries::REVALIDATION
-        } else {
-            PhysicalWorkRequest::foreground(PhysicalIoClass::Read, 0)
-        }
-    }
-
-    /// Fingerprints and retained capabilities only, under the caller's
-    /// `revalidation_request` admission. Never starts Java.
+    /// Fingerprints and retained capabilities only, under a `REVALIDATION`
+    /// admission. Never starts Java.
     pub(crate) fn revalidate(
         &self,
         workers: &PhysicalWorkParallelism,
     ) -> Result<(), LaunchPlanError> {
         self.library_operation
             .validate_read_projection(&self.library_dir)
-            .map_err(|_| LaunchPlanError::LibraryChanged)?;
-        self.version_guard
-            .revalidate()
             .map_err(|_| LaunchPlanError::LibraryChanged)?;
         self.runtime
             .revalidate()
@@ -188,11 +176,6 @@ impl ValidatedLaunchCommand {
         if let Some(natives) = &self.prepared_natives {
             natives
                 .revalidate()
-                .map_err(|_| LaunchPlanError::ArtifactChanged)?;
-        }
-        if let Some(libraries) = &self.game_libraries {
-            libraries
-                .revalidate(workers)
                 .map_err(|_| LaunchPlanError::ArtifactChanged)?;
         }
         Ok(())

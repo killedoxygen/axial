@@ -327,7 +327,6 @@ async fn start_profile_inner(
         consent,
         identity,
         inspector_override,
-        checkpoints,
     ) = tokio::task::spawn_blocking(move || {
         let profile = Profile::admit(&profile_root)?;
         let library = open_library(&profile)?;
@@ -356,7 +355,6 @@ async fn start_profile_inner(
                 flag.key == axial_app::settings::STATE_INSPECTOR_FLAG
                     && flag.enabled != flag.default_enabled
             });
-        let checkpoints = axial_app::install::checkpoints::open(&profile, library.clone());
         Ok::<_, NotStarted>((
             profile,
             library,
@@ -367,7 +365,6 @@ async fn start_profile_inner(
             consent,
             identity,
             inspector_override,
-            checkpoints,
         ))
     })
     .await
@@ -421,10 +418,7 @@ async fn start_profile_inner(
             sessions
                 .take_back(&directories)
                 .map_err(|error| error.to_string())?;
-            let runtime_cache = library
-                .runtime_cache()
-                .map_err(|error| error.to_string())?
-                .with_checkpoints(checkpoints);
+            let runtime_cache = library.runtime_cache().map_err(|error| error.to_string())?;
             let instances = Arc::new(
                 InstanceService::new(directories.clone(), tasks.clone())
                     .with_telemetry(telemetry.clone()),
@@ -547,9 +541,13 @@ async fn start_profile_inner(
     ) {
         tracing::warn!("some deleted folders are still in use; the next start removes them");
     }
-    if instances.recover_pending().await.is_err() {
+    let interrupted = instances.clone();
+    if !matches!(
+        tokio::task::spawn_blocking(move || interrupted.recover()).await,
+        Ok(Ok(()))
+    ) {
         tracing::warn!(
-            "instance startup settlement remains unresolved; affected instances stay unavailable"
+            "an interrupted change to the instances isn't finished; the next start tries again"
         );
     }
     if installs.recover_interrupted().await.is_err() {
@@ -557,6 +555,7 @@ async fn start_profile_inner(
             "installation startup settlement remains unresolved; affected versions stay unavailable"
         );
     }
+    installs.clear_parts().await;
     if content_mutations.recover_interrupted().await.is_err() {
         tracing::warn!(
             "interrupted content changes could not all be settled; affected instances stay unavailable"

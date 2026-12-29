@@ -59,10 +59,6 @@ impl_redacted_debug!(DirectoryRevision);
 impl_redacted_debug!(DirectoryIdentity);
 
 impl DirectoryIdentity {
-    pub fn same_filesystem_object(self, other: Self) -> bool {
-        self.physical == other.physical
-    }
-
     pub fn filesystem_identity(self) -> DirectoryFilesystemIdentity {
         DirectoryFilesystemIdentity(self.physical)
     }
@@ -289,64 +285,11 @@ pub struct Directory {
     pub(crate) inner: Arc<DirectoryInner>,
 }
 
-/// An exact absolute directory admission retained without exposing its path or capability.
-pub struct AdmittedAbsoluteDirectory {
-    pub(crate) inner: Arc<AdmittedAbsoluteDirectoryInner>,
-}
-
 pub(crate) struct AdmittedAbsoluteDirectoryInner {
     pub(crate) directory: Directory,
 }
 
-impl_redacted_debug!(AdmittedAbsoluteDirectory);
-
-impl AdmittedAbsoluteDirectory {
-    pub fn revalidate(&self) -> io::Result<()> {
-        let authority = self.inner.directory.authority()?;
-        let operation = authority.enter()?;
-        self.inner.directory.validate(&operation)
-    }
-
-    /// Runs `observe` in this admission's observation window; see
-    /// [`Directory::observe_validated`].
-    pub fn observe_validated<T>(&self, observe: impl FnOnce() -> T) -> io::Result<T> {
-        self.inner.directory.observe_validated(observe)
-    }
-
-    pub fn filesystem_identity(&self) -> io::Result<DirectoryFilesystemIdentity> {
-        Ok(self.inner.directory.identity()?.filesystem_identity())
-    }
-
-    pub fn acquire_root_session(&self) -> io::Result<RootSessionAcquireOutcome> {
-        self.revalidate()?;
-        let ancestry = self
-            .inner
-            .directory
-            .inner
-            .absolute_ancestry()
-            .ok_or_else(|| io::Error::other("absolute directory admission lost its ancestry"))?;
-        Ok(
-            match RootSession::acquire_absolute_directory_guard(ancestry) {
-                RootSessionAcquireOutcome::Acquired(mut session) => {
-                    session.admission = Some(Arc::clone(&self.inner));
-                    RootSessionAcquireOutcome::Acquired(session)
-                }
-                RootSessionAcquireOutcome::AppliedUnverified(mut obligation) => {
-                    obligation.admission = Some(Arc::clone(&self.inner));
-                    RootSessionAcquireOutcome::AppliedUnverified(obligation)
-                }
-                outcome @ RootSessionAcquireOutcome::NoEffect(_) => outcome,
-            },
-        )
-    }
-}
-
 impl_redacted_debug!(Directory);
-
-/// As for Directory::available_bytes, for an anonymous staging file.
-pub fn file_available_bytes(file: &std::fs::File) -> Option<u64> {
-    platform::available_bytes(file)
-}
 
 impl Directory {
     /// Caller-available space on this open directory's volume, including quotas.
@@ -599,11 +542,11 @@ impl Directory {
         }
     }
 
-    pub fn park_as(self, park_name: LeafName) -> DirectoryParkOutcome {
+    pub(crate) fn park_as(self, park_name: LeafName) -> DirectoryParkOutcome {
         self.park_as_with_sync(park_name, SyncMode::Full)
     }
 
-    pub fn park_as_with_sync(
+    pub(crate) fn park_as_with_sync(
         self,
         park_name: LeafName,
         sync: SyncMode<'_>,
@@ -1028,25 +971,6 @@ impl DirectoryRestoreObligation {
         self.reconcile_admitted(parked, authority, operation)
     }
 
-    pub(crate) fn reconcile_with_recovery(
-        mut self,
-        permit: &DrainRecoveryPermit,
-    ) -> DirectoryRestoreResolution {
-        let parked = self
-            .parked
-            .take()
-            .expect("restore obligation retains parked directory");
-        let authority = match parked.authority() {
-            Ok(authority) => authority,
-            Err(_) => return self.retain(parked),
-        };
-        let operation = match authority.enter_directory_park_recovery(permit, &parked.token) {
-            Ok(operation) => operation,
-            Err(_) => return self.retain(parked),
-        };
-        self.reconcile_admitted(parked, authority, operation)
-    }
-
     pub(crate) fn reconcile_admitted(
         mut self,
         mut parked: ParkedDirectory,
@@ -1314,27 +1238,6 @@ impl Directory {
         Ok(self.inner.identity)
     }
 
-    /// Comparison evidence from physical identity and birth time, not authority.
-    /// Child edits preserve it; unavailable birth metadata refuses the proof.
-    /// Filesystems may reuse or permit changes to these values.
-    pub fn incarnation_witness(&self) -> io::Result<[u8; 32]> {
-        use sha2::{Digest, Sha256};
-
-        let authority = self.authority()?;
-        let operation = authority.enter()?;
-        self.validate(&operation)?;
-        let created_at_ns = platform::directory_created_at_ns(self.inner.handle())?;
-        let mut digest = Sha256::new();
-        digest.update(b"axial-fs-directory-incarnation-v1");
-        digest.update(platform::identity_witness(self.inner.identity.physical));
-        digest.update(created_at_ns.to_le_bytes());
-        if platform::directory_created_at_ns(self.inner.handle())? != created_at_ns {
-            return Err(identity_changed("directory birth time changed"));
-        }
-        self.validate(&operation)?;
-        Ok(digest.finalize().into())
-    }
-
     pub fn open_directory(&self, name: &LeafName) -> io::Result<Self> {
         let authority = self.authority()?;
         let operation = authority.enter_observation()?;
@@ -1500,20 +1403,6 @@ impl Directory {
         self.create_random_stage(|name| self.create_stage_at(name))
     }
 
-    /// A stage for a copy of `source`. It already holds the content, at no cost, when the
-    /// second value says so. The caller validates the revision of `source` around the copy.
-    pub fn create_stage_from(&self, source: &SourceFile) -> (FileCreateOutcome, bool) {
-        let mut cloned = false;
-        let outcome = self.create_random_stage(|name| {
-            self.create_stage_with(name, |parent, name| {
-                let (file, holds_source) = platform::create_clone(parent, name, &source.handle)?;
-                cloned = holds_source;
-                Ok(file)
-            })
-        });
-        (outcome, cloned)
-    }
-
     fn create_random_stage(
         &self,
         mut create: impl FnMut(&LeafName) -> FileCreateOutcome,
@@ -1576,292 +1465,6 @@ impl Directory {
         } else {
             DirectoryListingState::Truncated
         })
-    }
-
-    /// Creates one link inside an application-owned unpublished tree.
-    ///
-    /// The caller must retain authority to remove the complete containing tree
-    /// until that tree is published. `self` is the containing tree root,
-    /// `parent` locates the destination parent beneath it, and `target` is
-    /// resolved from that parent. Creation is refused unless the target stays
-    /// beneath `self` and resolves to an existing non-link entry.
-    #[cfg(unix)]
-    pub fn create_owned_symlink_beneath(
-        &self,
-        parent: &[LeafName],
-        name: &LeafName,
-        target: &OsStr,
-    ) -> io::Result<()> {
-        self.create_owned_symlink_beneath_with_sync(parent, name, target, SyncMode::Full)
-    }
-
-    /// The caller must finish a batched link creation with the named directory's full sync.
-    #[cfg(unix)]
-    pub fn create_owned_symlink_beneath_with_sync(
-        &self,
-        parent: &[LeafName],
-        name: &LeafName,
-        target: &OsStr,
-        sync: SyncMode<'_>,
-    ) -> io::Result<()> {
-        let resolved_target = resolve_owned_symlink_target_beneath(parent, target)?;
-        self.validate_owned_symlink_target(&resolved_target)?;
-        let destination_parent = self.open_owned_directory_path(parent)?;
-        let authority = self.authority()?;
-        let operation = authority.enter()?;
-        self.validate(&operation)?;
-        destination_parent.validate(&operation)?;
-        authority.ensure_leaf_not_directory_create_reserved(
-            &operation,
-            &destination_parent,
-            name,
-        )?;
-        authority.ensure_leaf_not_transient_reserved(&operation, &destination_parent, name)?;
-        let listing = platform::entries(
-            destination_parent.inner.handle(),
-            MAX_DIRECTORY_LIST_ENTRIES,
-        )?;
-        if !listing.complete {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "owned symlink parent exceeds its bounded namespace",
-            ));
-        }
-        if listing
-            .entries
-            .iter()
-            .any(|(observed, _)| leaf_names_equivalent(observed, name.as_os_str()))
-        {
-            return Err(io::ErrorKind::AlreadyExists.into());
-        }
-        platform::create_symlink(destination_parent.inner.handle(), name.as_os_str(), target)?;
-        let readback = platform::read_symlink(destination_parent.inner.handle(), name.as_os_str())?;
-        if readback != target {
-            return Err(identity_changed(
-                "owned symlink target changed during creation",
-            ));
-        }
-        sync.sync_directory(&destination_parent)?;
-        destination_parent.validate(&operation)?;
-        self.validate(&operation)?;
-        self.validate_owned_symlink_target(&resolved_target)?;
-        if platform::read_symlink(destination_parent.inner.handle(), name.as_os_str())? != target {
-            return Err(identity_changed(
-                "owned symlink target changed after synchronization",
-            ));
-        }
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn open_owned_directory_path(&self, components: &[LeafName]) -> io::Result<Self> {
-        let mut directory = self.clone();
-        for component in components {
-            directory = directory.open_directory(component)?;
-        }
-        Ok(directory)
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn validate_owned_symlink_target(&self, components: &[LeafName]) -> io::Result<()> {
-        let (name, parent) = components.split_last().ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "owned symlink target must name an entry beneath its root",
-            )
-        })?;
-        let directory = self.open_owned_directory_path(parent)?;
-        let listing = directory.entries(MAX_DIRECTORY_LIST_ENTRIES)?;
-        if listing.state() != DirectoryListingState::Complete {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "owned symlink target parent exceeds its bounded namespace",
-            ));
-        }
-        match listing
-            .entries()
-            .iter()
-            .find(|entry| leaf_names_equivalent(entry.name(), name.as_os_str()))
-        {
-            Some(entry) if matches!(entry.kind(), EntryKind::File | EntryKind::Directory) => Ok(()),
-            Some(_) => Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "owned symlink target is not a file or directory",
-            )),
-            None => Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                "owned symlink target does not exist",
-            )),
-        }
-    }
-
-    #[cfg(unix)]
-    pub fn read_symlink(&self, name: &LeafName) -> io::Result<OsString> {
-        let authority = self.authority()?;
-        let operation = authority.enter_observation()?;
-        self.validate(&operation)?;
-        authority.ensure_leaf_not_directory_create_reserved(&operation, self, name)?;
-        authority.ensure_leaf_not_transient_reserved(&operation, self, name)?;
-        let first = platform::read_symlink(self.inner.handle(), name.as_os_str())?;
-        self.validate(&operation)?;
-        let second = platform::read_symlink(self.inner.handle(), name.as_os_str())?;
-        if first != second {
-            return Err(identity_changed(
-                "symlink target changed during observation",
-            ));
-        }
-        self.validate(&operation)?;
-        Ok(second)
-    }
-
-    pub fn open_observed_directory(&self, entry: &DirectoryEntry) -> io::Result<Self> {
-        if entry.parent != self.inner.identity {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "observed entry belongs to another directory",
-            ));
-        }
-        let authority = self.authority()?;
-        let operation = authority.enter_observation()?;
-        self.validate(&operation)?;
-        let name = LeafName::new(entry.name.clone()).map_err(|_| {
-            io::Error::new(io::ErrorKind::InvalidData, "observed entry name is invalid")
-        })?;
-        authority.ensure_leaf_not_directory_create_reserved(&operation, self, &name)?;
-        #[cfg(test)]
-        authority.pause_directory_open_after_precheck(self, &name);
-        let (handle, identity) =
-            platform::open_directory(self.inner.handle(), entry.name.as_os_str())?;
-        let opened = Self::from_handle(
-            handle,
-            authority.identity(identity),
-            self.inner.authority.clone(),
-            Some(DirectoryParent {
-                directory: self.clone(),
-                name: entry.name.clone(),
-            }),
-        );
-        opened.validate(&operation)?;
-        authority.ensure_leaf_not_directory_create_reserved(&operation, self, &name)?;
-        Ok(opened)
-    }
-
-    pub fn admit_existing_directory_park(
-        &self,
-        original_name: &LeafName,
-        parked: Directory,
-        expected: &DirectoryRevision,
-    ) -> io::Result<ParkedDirectory> {
-        let authority = self.authority()?;
-        let operation = authority.enter_directory_rebinding()?;
-        self.validate(&operation)?;
-        parked.validate(&operation)?;
-        let binding = parked.inner.parent.as_ref().ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "a root directory cannot be admitted as a park",
-            )
-        })?;
-        binding.directory.validate(&operation)?;
-        if binding.directory.inner.identity != self.inner.identity {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "parked directory belongs to another parent authority",
-            ));
-        }
-        let park_name = LeafName::new(binding.name.clone()).map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                "parked directory binding is not a valid leaf",
-            )
-        })?;
-        if platform::leaf_names_equal(original_name.as_os_str(), park_name.as_os_str()) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "directory park original and parked leaves must differ",
-            ));
-        }
-        parked.validate_revision_in(&operation, expected)?;
-        if platform::directory_binding_state(
-            self.inner.handle(),
-            original_name.as_os_str(),
-            parked.inner.identity.physical,
-        )? != platform::BindingState::Absent
-            || platform::directory_binding_state(
-                self.inner.handle(),
-                park_name.as_os_str(),
-                parked.inner.identity.physical,
-            )? != platform::BindingState::Exact
-        {
-            return Err(identity_changed(
-                "existing directory park topology is not exact",
-            ));
-        }
-        authority.ensure_park_available(
-            &operation,
-            self,
-            original_name,
-            &park_name,
-            Some(parked.inner.identity.physical),
-        )?;
-        let cleanup = platform::open_parked_directory(
-            self.inner.handle(),
-            park_name.as_os_str(),
-            parked.inner.identity.physical,
-        )?;
-        parked.validate_revision_in(&operation, expected)?;
-        self.validate(&operation)?;
-
-        let identity = parked.inner.identity;
-        let parked_authority = parked.inner.authority.clone();
-        let mut token = authority.register_directory_park(
-            &operation,
-            self,
-            original_name.clone(),
-            park_name.clone(),
-            identity.physical,
-            cleanup,
-            DirectoryParkRegistryPhase::Live,
-        )?;
-
-        let post_registration = (|| {
-            self.validate(&operation)?;
-            if platform::directory_binding_state(
-                self.inner.handle(),
-                original_name.as_os_str(),
-                identity.physical,
-            )? != platform::BindingState::Absent
-                || platform::directory_binding_state(
-                    self.inner.handle(),
-                    park_name.as_os_str(),
-                    identity.physical,
-                )? != platform::BindingState::Exact
-            {
-                return Err(identity_changed(
-                    "existing directory park topology changed after registration",
-                ));
-            }
-            parked.validate_revision_in(&operation, expected)?;
-            parked.validate(&operation)?;
-            self.validate(&operation)
-        })();
-        if let Err(error) = post_registration {
-            authority.rollback_directory_park_registration(&operation, &mut token)?;
-            return Err(error);
-        }
-
-        Ok(ParkedDirectory {
-            parent: self.clone(),
-            original_name: original_name.clone(),
-            park_name,
-            identity,
-            token,
-            authority: parked_authority,
-        })
-    }
-
-    pub fn park_file(&self, request: FileParkRequest) -> FileParkOutcome {
-        self.park_file_with_sync(request, SyncMode::Full)
     }
 
     pub fn park_file_with_sync(

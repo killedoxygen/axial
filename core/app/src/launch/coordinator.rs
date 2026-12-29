@@ -243,14 +243,7 @@ impl LaunchCoordinator {
         // The task owner keeps the exact extraction even if a later
         // preparation step panics before handing it to the session.
         let native_retention = Arc::new(Mutex::new(None));
-        let library_retention = Arc::new(super::libraries::Retention::new(
-            admitted.game_directory().clone(),
-        ));
-        let retained = (
-            admitted.clone(),
-            native_retention.clone(),
-            library_retention.clone(),
-        );
+        let retained = (admitted.clone(), native_retention.clone());
         let coordinator = self.clone();
         let task = self.tasks.try_spawn(retained, move |cancel| async move {
             let prepared = coordinator
@@ -259,14 +252,11 @@ impl LaunchCoordinator {
                     &request,
                     &cancel,
                     &native_retention,
-                    library_retention.clone(),
                     telemetry,
                     memory,
                 )
                 .await;
-            let result = then(coordinator, request, prepared).await;
-            super::libraries::settle(library_retention).await;
-            result
+            then(coordinator, request, prepared).await
         });
         task.map_err(|error| match error {
             crate::tasks::SpawnError::Closed => LaunchError::Closed,
@@ -315,8 +305,8 @@ impl LaunchCoordinator {
     }
 
     /// Prepares one accepted launch. Account work runs beside the installation
-    /// chain; within it the runtime and natives run beside the ordered
-    /// game-library and asset effects once the version names its runtime.
+    /// chain; within it the runtime and natives run beside the files for the
+    /// game folder once the version names its runtime.
     /// Every branch is joined before any result is used, so a failure never
     /// abandons accepted sibling work, and a published native directory is
     /// settled on every refusal.
@@ -327,7 +317,6 @@ impl LaunchCoordinator {
         request: &LaunchRequest,
         cancellation: &CancellationToken,
         native_retention: &Mutex<Option<Arc<crate::install::vanilla::PreparedNatives>>>,
-        library_retention: Arc<super::libraries::Retention>,
         telemetry: Arc<super::session::LaunchAttemptTelemetry>,
         memory: Option<Memory>,
     ) -> Result<PreparedSession, LaunchError> {
@@ -337,7 +326,6 @@ impl LaunchCoordinator {
                 request,
                 cancellation,
                 native_retention,
-                library_retention,
                 telemetry,
                 memory,
             )
@@ -359,7 +347,6 @@ impl LaunchCoordinator {
         request: &LaunchRequest,
         cancellation: &CancellationToken,
         native_retention: &Mutex<Option<Arc<crate::install::vanilla::PreparedNatives>>>,
-        library_retention: Arc<super::libraries::Retention>,
         telemetry: Arc<super::session::LaunchAttemptTelemetry>,
         memory: Option<Memory>,
     ) -> Result<PreparedSession, LaunchError> {
@@ -416,11 +403,6 @@ impl LaunchCoordinator {
             .game_directory()
             .read_projection()
             .map_err(|_| LaunchError::InstanceChanged)?;
-        let version_guard = axial_minecraft::VersionBundleReadGuard::acquire(&library_operation)
-            .map_err(|error| match error.kind() {
-                std::io::ErrorKind::WouldBlock => LaunchError::InstanceBusy,
-                _ => LaunchError::LibraryUnavailable,
-            })?;
         stages.since("capture", "Settings and heap", began);
         let account = stages.time("account", "Account", self.signed_in(account, request));
         let preparing = Preparing {
@@ -433,13 +415,11 @@ impl LaunchCoordinator {
             stages: &stages,
             cancellation,
             natives: native_retention,
-            libraries: library_retention,
         };
         let (account, installation) = tokio::join!(account, Box::pin(self.installation(preparing)));
         let Installation {
             installed,
             java,
-            game_libraries,
             game_assets,
         } = installation?;
         let Java {
@@ -475,7 +455,7 @@ impl LaunchCoordinator {
         if cancellation.is_cancelled() {
             return Err(LaunchError::Cancelled);
         }
-        let mut command = stages
+        let command = stages
             .time("plan", "Launch command", async {
                 let mut command = super::plan::build_admitted(
                     LaunchPlanRequest {
@@ -489,7 +469,6 @@ impl LaunchCoordinator {
                         managed_launch: runtime.managed,
                         newer,
                         installed,
-                        version_guard,
                         prepared_natives,
                         game_assets,
                         settings: options,
@@ -533,7 +512,6 @@ impl LaunchCoordinator {
         if super::resources::is_tight(&host, work.activity().reserved_mib) {
             self.installs.release_idle_preparations();
         }
-        command.game_libraries = game_libraries;
         if cancellation.is_cancelled() {
             return Err(LaunchError::Cancelled);
         }

@@ -1,29 +1,25 @@
-//! Retained instance publication. Only a verified, completely populated
-//! directory may cross the registry's visibility commit point.
+//! Creates an instance. A private folder is filled first. Then the instance gets its
+//! record, and the folder its name in one move. After an exit a folder that has a
+//! record gets its name; the others go.
 
 use super::{
-    directory::{InstanceDirectories, Registry},
+    copy::check_cancel,
+    directory::{InstanceDirectories, Registry, instances_folder, into_place, open_folder},
     model::{
         Instance, InstanceError, InstanceId, InstanceRecord, InstanceResult, JavaSelection,
         validate_label, validate_name,
     },
 };
 use crate::{
-    files::{PortableName, ScopedDirectory},
     library::GenerationPin,
     settings::InstanceSettings,
-    storage::{
-        Migration,
-        rusqlite::{OptionalExtension, params},
-    },
+    storage::{Migration, rusqlite::params},
     tasks::{CancellationToken, ExclusionLease, TaskHandle, TaskOwner},
     telemetry::{Telemetry, TelemetryEvent, TelemetryLoader},
 };
+use axial_fs::{EntryKind, REMOVED, UNFINISHED, flush, list, move_new, remove_tree};
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
+use std::{fs, io, path::Path, sync::Arc};
 use ts_rs::TS;
 
 pub(crate) const INITIAL_DIRECTORIES: [&str; 7] = [
@@ -37,18 +33,11 @@ pub(crate) const INITIAL_DIRECTORIES: [&str; 7] = [
 ];
 
 pub const MIGRATION: Migration = Migration {
-    id: "instance_creations.v1",
-    sql: "CREATE TABLE instance_creations (
+    id: "instance_setups.v1",
+    sql: "CREATE TABLE instance_setups (
         instance_id TEXT PRIMARY KEY NOT NULL,
-        record_json TEXT NOT NULL,
-        stage_name TEXT NOT NULL,
-        phase TEXT NOT NULL CHECK(phase IN ('building','ready','published','cancelling','complete','cancelled'))
-    );
-    CREATE TABLE instance_setups (
-        instance_id TEXT PRIMARY KEY NOT NULL,
-        plan_id TEXT NOT NULL UNIQUE,
         request_json TEXT NOT NULL,
-        phase TEXT NOT NULL CHECK(phase IN ('pending','complete'))
+        is_stopped INTEGER NOT NULL
     );",
 };
 
@@ -119,7 +108,6 @@ impl CreateTarget {
 
 #[derive(Clone)]
 pub(crate) struct SetupIntent {
-    pub plan_id: String,
     pub request_json: String,
     /// A file-imported pack archive, stored in the instance before it becomes
     /// visible so an interrupted setup can resume from the same bytes.
@@ -145,31 +133,7 @@ pub(crate) enum Contents {
 pub struct InstanceService {
     pub(crate) directories: InstanceDirectories,
     pub(crate) tasks: TaskOwner,
-    /// File changes with an unknown result. A retry looks again.
-    retained: Arc<Mutex<BTreeMap<Option<InstanceId>, Vec<NativeEffect>>>>,
-    admissions: Arc<Mutex<BTreeMap<InstanceId, PendingAdmission>>>,
-    operation: Option<InstanceId>,
     telemetry: Option<Arc<Telemetry>>,
-}
-
-#[derive(Clone)]
-pub(crate) struct PendingAdmission {
-    pub pin: GenerationPin,
-    pub lease: ExclusionLease,
-}
-
-pub(crate) enum NativeEffect {
-    DirectoryCreate(axial_fs::DirectoryCreateOutcome, GenerationPin),
-    DirectoryMove(axial_fs::DirectoryMoveOutcome, GenerationPin),
-    DirectoryPark(axial_fs::DirectoryParkOutcome, GenerationPin),
-    DirectoryRestore(axial_fs::DirectoryRestoreOutcome, GenerationPin),
-    DirectoryRemove(axial_fs::DirectoryTreeRemovalOutcome, GenerationPin),
-    StageCreate(crate::files::StageCreateOutcome),
-    StageSeal(crate::files::StageSealFailure),
-    StageDiscard(axial_fs::StageDiscardOutcome, GenerationPin),
-    FilePublish(axial_fs::FilePromotionOutcome, GenerationPin),
-    FilePark(axial_fs::FileParkOutcome, GenerationPin),
-    FileRemove(axial_fs::FileRemovalOutcome, GenerationPin),
 }
 
 impl InstanceService {
@@ -177,9 +141,6 @@ impl InstanceService {
         Self {
             directories,
             tasks,
-            retained: Arc::default(),
-            admissions: Arc::new(Mutex::new(BTreeMap::new())),
-            operation: None,
             telemetry: None,
         }
     }
@@ -189,467 +150,69 @@ impl InstanceService {
         self
     }
 
-    fn emit_created(&self, instance: &Instance) {
-        if let Some(telemetry) = &self.telemetry {
-            telemetry.emit(TelemetryEvent::InstanceCreated {
-                loader: TelemetryLoader::from_key(&instance.loader_key),
-            });
-        }
-    }
-
     pub fn directories(&self) -> &InstanceDirectories {
         &self.directories
     }
     pub fn registry(&self) -> &Registry {
         self.directories.registry()
     }
-    pub(super) fn admissions(
-        &self,
-    ) -> std::sync::MutexGuard<'_, BTreeMap<InstanceId, PendingAdmission>> {
-        self.admissions
-            .lock()
-            .expect("instance admissions lock poisoned")
-    }
 
-    fn retained(
-        &self,
-    ) -> std::sync::MutexGuard<'_, BTreeMap<Option<InstanceId>, Vec<NativeEffect>>> {
-        self.retained
-            .lock()
-            .expect("instance effects lock poisoned")
-    }
-
-    #[cfg(test)]
-    pub(crate) fn has_unsettled_effects(&self) -> bool {
-        !self.retained().is_empty() || !self.admissions().is_empty()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn has_pending_intents(&self) -> bool {
-        self.pending().map_or(true, |rows| !rows.is_empty())
-            || self
-                .pending_deletions()
-                .map_or(true, |rows| !rows.is_empty())
-            || self
-                .registry()
-                .storage()
-                .read(|db| -> Result<bool, crate::storage::StorageError> {
-                    Ok(db.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM instance_setups WHERE phase='pending')",
-                        [],
-                        |row| row.get(0),
-                    )?)
-                })
-                .unwrap_or(true)
-    }
-
-    pub(crate) fn retain(&self, effect: NativeEffect) {
-        self.retained()
-            .entry(self.operation.clone())
-            .or_default()
-            .push(effect);
-    }
-
-    pub(crate) fn for_operation(&self, id: InstanceId) -> Self {
-        let mut service = self.clone();
-        service.operation = Some(id);
-        service
-    }
-
-    pub(crate) fn hold_admission(&self, id: InstanceId, pin: GenerationPin, lease: ExclusionLease) {
-        let exclusions = self.directories.exclusions();
-        self.admissions()
-            .insert(id.clone(), PendingAdmission { pin, lease });
-        exclusions.left_unfinished(id.as_str());
-    }
-
-    pub(crate) fn retained_admission(&self, id: &InstanceId) -> Option<PendingAdmission> {
-        self.admissions().remove(id)
-    }
-
-    pub(crate) fn settle_effects(&self) -> InstanceResult<()> {
-        let effects = self.retained().remove(&self.operation).unwrap_or_default();
-        for effect in effects {
-            if let Some(effect) = self.settle_effect(effect) {
-                self.retain(effect);
-            }
-        }
-        if self.retained().contains_key(&self.operation) {
-            Err(InstanceError::SettlementRequired)
-        } else {
-            Ok(())
-        }
-    }
-
-    fn settle_effect(&self, effect: NativeEffect) -> Option<NativeEffect> {
-        use NativeEffect::*;
-        use axial_fs::{Outcome, Resolution};
-        match effect {
-            DirectoryCreate(outcome, pin) => match outcome {
-                axial_fs::DirectoryCreateOutcome::AppliedUnverified(obligation) => {
-                    match obligation.reconcile() {
-                        axial_fs::DirectoryCreateResolution::Created(_) => None,
-                        axial_fs::DirectoryCreateResolution::Indeterminate(obligation) => {
-                            Some(DirectoryCreate(
-                                axial_fs::DirectoryCreateOutcome::AppliedUnverified(obligation),
-                                pin,
-                            ))
-                        }
-                    }
-                }
-                axial_fs::DirectoryCreateOutcome::CreatedUnclassified {
-                    error,
-                    preservation,
-                } => preservation
-                    .acknowledge_preserved()
-                    .err()
-                    .map(|preservation| {
-                        DirectoryCreate(
-                            axial_fs::DirectoryCreateOutcome::CreatedUnclassified {
-                                error,
-                                preservation,
-                            },
-                            pin,
-                        )
-                    }),
-                axial_fs::DirectoryCreateOutcome::Created(_)
-                | axial_fs::DirectoryCreateOutcome::NoEffect(_) => None,
-            },
-            DirectoryMove(outcome, pin) => match outcome.reconcile() {
-                Resolution::Indeterminate(obligation) => {
-                    Some(DirectoryMove(Outcome::AppliedUnverified(obligation), pin))
-                }
-                _ => None,
-            },
-            DirectoryPark(outcome, pin) => match outcome {
-                axial_fs::DirectoryParkOutcome::Applied(parked) => {
-                    self.settle_effect(DirectoryRestore(parked.restore(), pin))
-                }
-                axial_fs::DirectoryParkOutcome::AppliedUnverified(obligation) => {
-                    match obligation.restore() {
-                        axial_fs::DirectoryParkResolution::Applied(parked) => {
-                            self.settle_effect(DirectoryRestore(parked.restore(), pin))
-                        }
-                        axial_fs::DirectoryParkResolution::NoEffect(_) => None,
-                        axial_fs::DirectoryParkResolution::Indeterminate(obligation) => {
-                            Some(DirectoryPark(
-                                axial_fs::DirectoryParkOutcome::AppliedUnverified(obligation),
-                                pin,
-                            ))
-                        }
-                    }
-                }
-                axial_fs::DirectoryParkOutcome::NoEffect { .. } => None,
-            },
-            DirectoryRestore(outcome, pin) => match outcome.reconcile() {
-                Resolution::Applied(_) => None,
-                Resolution::NoEffect((_, parked)) => match parked.restore() {
-                    Outcome::Applied(_) => None,
-                    outcome => Some(DirectoryRestore(outcome, pin)),
-                },
-                Resolution::Indeterminate(obligation) => Some(DirectoryRestore(
-                    Outcome::AppliedUnverified(obligation),
-                    pin,
-                )),
-            },
-            DirectoryRemove(outcome, pin) => match outcome {
-                axial_fs::DirectoryTreeRemovalOutcome::Removed => None,
-                axial_fs::DirectoryTreeRemovalOutcome::Retained { retained, .. } => {
-                    match retained.retry() {
-                        axial_fs::DirectoryTreeRemovalOutcome::Removed => None,
-                        outcome => Some(DirectoryRemove(outcome, pin)),
-                    }
-                }
-                axial_fs::DirectoryTreeRemovalOutcome::Indeterminate(obligation) => {
-                    match obligation.reconcile() {
-                        axial_fs::DirectoryTreeRemovalResolution::Removed => None,
-                        axial_fs::DirectoryTreeRemovalResolution::Indeterminate(obligation) => {
-                            Some(DirectoryRemove(
-                                axial_fs::DirectoryTreeRemovalOutcome::Indeterminate(obligation),
-                                pin,
-                            ))
-                        }
-                    }
-                }
-            },
-            StageCreate(crate::files::StageCreateOutcome::Unresolved {
-                obligation,
-                parent,
-                destination,
-            }) => {
-                let (obligation, pin) = obligation.into_parts();
-                match obligation.reconcile() {
-                    axial_fs::FileCreateResolution::Created(stage) => {
-                        self.settle_effect(StageDiscard(stage.discard(), pin))
-                    }
-                    axial_fs::FileCreateResolution::NoEffect(_) => None,
-                    axial_fs::FileCreateResolution::Indeterminate(obligation) => {
-                        Some(StageCreate(crate::files::StageCreateOutcome::Unresolved {
-                            obligation: crate::files::Retained::new(obligation, pin),
-                            parent,
-                            destination,
-                        }))
-                    }
-                }
-            }
-            StageCreate(crate::files::StageCreateOutcome::Created(stage)) => {
-                let (outcome, pin) = stage.discard().into_parts();
-                self.settle_effect(StageDiscard(outcome, pin))
-            }
-            StageCreate(crate::files::StageCreateOutcome::NoEffect(_)) => None,
-            StageSeal(error) => {
-                let (outcome, pin) = error.into_staged().discard().into_parts();
-                self.settle_effect(StageDiscard(outcome, pin))
-            }
-            StageDiscard(outcome, pin) => match outcome {
-                axial_fs::StageDiscardOutcome::Discarded => None,
-                axial_fs::StageDiscardOutcome::AppliedUnverified(obligation) => {
-                    match obligation.reconcile() {
-                        axial_fs::StageDiscardResolution::Discarded => None,
-                        axial_fs::StageDiscardResolution::Indeterminate(obligation) => {
-                            Some(StageDiscard(
-                                axial_fs::StageDiscardOutcome::AppliedUnverified(obligation),
-                                pin,
-                            ))
-                        }
-                    }
-                }
-            },
-            FilePublish(outcome, pin) => match outcome.reconcile() {
-                Resolution::Applied(_) => None,
-                Resolution::NoEffect((_, staged)) => {
-                    self.settle_effect(StageDiscard(staged.discard(), pin))
-                }
-                Resolution::Indeterminate(obligation) => {
-                    Some(FilePublish(Outcome::AppliedUnverified(obligation), pin))
-                }
-            },
-            // Parking is only ever followed by removal of the parked file.
-            FilePark(outcome, pin) => match outcome {
-                axial_fs::FileParkOutcome::Parked(parked) => {
-                    self.settle_effect(FileRemove(parked.remove(), pin))
-                }
-                axial_fs::FileParkOutcome::AppliedUnverified(obligation) => {
-                    match obligation.reconcile() {
-                        axial_fs::FileParkResolution::Parked(parked) => {
-                            self.settle_effect(FileRemove(parked.remove(), pin))
-                        }
-                        axial_fs::FileParkResolution::Indeterminate(obligation) => Some(FilePark(
-                            axial_fs::FileParkOutcome::AppliedUnverified(obligation),
-                            pin,
-                        )),
-                        axial_fs::FileParkResolution::NoEffect(_)
-                        | axial_fs::FileParkResolution::Preserved { .. } => None,
-                    }
-                }
-                axial_fs::FileParkOutcome::NoEffect { .. }
-                | axial_fs::FileParkOutcome::Preserved { .. } => None,
-            },
-            FileRemove(outcome, pin) => match outcome.reconcile() {
-                Resolution::Applied(()) => None,
-                Resolution::NoEffect((_, parked)) => match parked.remove() {
-                    Outcome::Applied(()) => None,
-                    outcome => Some(FileRemove(outcome, pin)),
-                },
-                Resolution::Indeterminate(obligation) => {
-                    Some(FileRemove(Outcome::AppliedUnverified(obligation), pin))
-                }
-            },
-        }
-    }
-
-    /// Creations that did not end. This is no permission to open their folders.
-    pub fn pending(&self) -> InstanceResult<Vec<InstanceId>> {
-        self.registry().storage().read(|db| {
-            let mut query = db.prepare("SELECT instance_id FROM instance_creations WHERE phase NOT IN ('complete','cancelled') ORDER BY rowid")?;
-            let rows = query.query_map([], |row| row.get::<_, String>(0))?
-                .collect::<Result<Vec<_>, _>>()?;
-            rows.into_iter().map(|id| id.parse()).collect()
-        })
-    }
-
-    pub async fn recover_pending(&self) -> InstanceResult<()> {
-        let mut failed = false;
-        let effects = self.retained().keys().cloned().collect::<Vec<_>>();
-        for operation in effects {
-            let mut service = self.clone();
-            service.operation = operation;
-            failed |= service.settle_effects().is_err();
-        }
-        for creation in self.pending()? {
-            match self.recover_creation(&creation) {
-                Ok(task) => failed |= !matches!(task.join().await, Ok(Ok(_))),
-                Err(_) => failed = true,
-            }
-        }
-        for deletion in self
-            .pending_deletions()
-            .map_err(|_| InstanceError::SettlementRequired)?
-        {
-            match self.delete(
-                &deletion.instance_id,
-                deletion.intent,
-                deletion.operation_id,
-            ) {
-                Ok(task) => failed |= !matches!(task.join().await, Ok(Ok(_))),
-                Err(_) => failed = true,
-            }
-        }
-        if failed {
-            Err(InstanceError::SettlementRequired)
-        } else {
-            Ok(())
-        }
-    }
-
-    /// Startup or explicit retry finishes or undoes what the record describes.
-    pub fn recover_creation(
+    /// The library, and an instance that nobody else uses.
+    pub(super) fn reserve(
         &self,
         id: &InstanceId,
-    ) -> InstanceResult<TaskHandle<InstanceResult<Option<Instance>>>> {
-        // Reject unknown IDs before consuming or creating any retained
-        // authority. A read-only retry must not invent a shutdown obligation.
-        let pending = self
-            .registry()
-            .storage()
-            .read(|db| -> InstanceResult<bool> {
-                let phase: String = db
-                    .query_row(
-                        "SELECT phase FROM instance_creations WHERE instance_id=?1",
-                        [id.as_str()],
-                        |row| row.get(0),
-                    )
-                    .optional()?
-                    .ok_or(InstanceError::NotFound)?;
-                Ok(!matches!(phase.as_str(), "complete" | "cancelled"))
-            })?;
-        let PendingAdmission { pin, lease } = match self.retained_admission(id) {
-            Some(admission) => admission,
-            None => PendingAdmission {
-                pin: self
-                    .directories
-                    .library()
-                    .admit()
-                    .map_err(|_| InstanceError::LibraryUnavailable)?,
-                lease: self
-                    .directories
-                    .exclusions()
-                    .try_acquire([id.as_str()], [])
-                    .map_err(|_| InstanceError::Busy)?,
-            },
+    ) -> InstanceResult<(GenerationPin, ExclusionLease)> {
+        let pin = self
+            .directories
+            .library()
+            .admit()
+            .map_err(|_| InstanceError::LibraryUnavailable)?;
+        Ok((pin, self.lease(id)?))
+    }
+
+    fn lease(&self, id: &InstanceId) -> InstanceResult<ExclusionLease> {
+        self.directories
+            .exclusions()
+            .try_acquire([id.as_str()], [])
+            .map_err(|_| InstanceError::Busy)
+    }
+
+    /// Ends what an exit interrupted, before anything uses an instance.
+    pub fn recover(&self) -> InstanceResult<()> {
+        let pin = self
+            .directories
+            .library()
+            .admit()
+            .map_err(|_| InstanceError::LibraryUnavailable)?;
+        let instances = instances_folder(&pin)?;
+        let entries = match list(&instances) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+            entries => entries?,
         };
-        let id = id.clone();
-        let service = self.for_operation(id.clone());
-        let fallback = (id.clone(), pin.clone(), lease.clone());
-        let task = self
-            .tasks
-            .try_spawn((pin.clone(), lease.clone()), move |_cancel| async move {
-                tokio::task::spawn_blocking(move || {
-                    let result = service.recover_creation_inner(&id, &pin);
-                    if result.is_err() && pending {
-                        service.hold_admission(id, pin, lease);
-                    }
-                    result
-                })
-                .await
-                .unwrap_or_else(|error| {
-                    if error.is_panic() {
-                        std::panic::resume_unwind(error.into_panic());
-                    }
-                    Err(InstanceError::Cancelled)
-                })
-            });
-        if task.is_err() && pending {
-            self.hold_admission(fallback.0, fallback.1, fallback.2);
-        }
-        task.map_err(|_| InstanceError::Closed)
-    }
-
-    fn recover_creation_inner(
-        &self,
-        id: &InstanceId,
-        pin: &GenerationPin,
-    ) -> InstanceResult<Option<Instance>> {
-        self.settle_effects()?;
-        let (json, stage_name, phase) = self.registry().storage().read(|db| -> InstanceResult<_> {
-            db.query_row("SELECT record_json,stage_name,phase FROM instance_creations WHERE instance_id=?1",
-                [id.as_str()], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?))).optional()?.ok_or(InstanceError::NotFound)
-        })?;
-        if phase == "complete" {
-            let record = self.registry().get_live(id)?;
-            return Ok(Some(public_instance(record.instance)));
-        }
-        if phase == "cancelled" {
-            return Ok(None);
-        }
-        if json.len() > 64 * 1024 {
-            return Err(InstanceError::SettlementRequired);
-        }
-        let record: InstanceRecord =
-            serde_json::from_str(&json).map_err(|_| InstanceError::SettlementRequired)?;
-        if record.instance.id != *id
-            || self.registry().get_record(id)? != record
-            || record.library_id != pin.library_id().to_string()
-            || stage_name != format!("stage-{id}")
-            || record.directory_name != id.as_str()
-        {
-            return Err(InstanceError::SettlementRequired);
-        }
-        let parent = self.ensure_parent(pin)?;
-        if phase == "cancelling" {
-            match parent
-                .recover_park(&own_name("stage", id), &own_name("cancelled", id))
-                .map_err(|_| InstanceError::SettlementRequired)?
-            {
-                crate::files::RecoveredDirectoryPark::Original => {
-                    self.cancel_reserved(&record, &parent)?
+        let mut result = Ok(());
+        for (name, kind) in entries {
+            let Some(id) = (name.to_str()).and_then(|name| {
+                [UNFINISHED, REMOVED]
+                    .iter()
+                    .find_map(|begins| name.strip_prefix(begins))
+            }) else {
+                continue;
+            };
+            if kind != EntryKind::Directory {
+                continue;
+            }
+            let ended = match id.parse().and_then(|id| self.registry().get_live(&id)) {
+                Ok(record) => into_place(&instances, &record.instance.id),
+                Err(InstanceError::NotFound | InstanceError::InvalidId) => {
+                    remove_tree(&instances.join(&name))
                 }
-                crate::files::RecoveredDirectoryPark::Parked(retained) => {
-                    let (parked, pin) = retained.into_parts();
-                    self.remove_parked(parked, pin)?;
-                    self.abandon(&record)?;
-                }
-                crate::files::RecoveredDirectoryPark::Missing => self.abandon(&record)?,
-                crate::files::RecoveredDirectoryPark::Conflict => {
-                    return Err(InstanceError::SettlementRequired);
-                }
+                Err(error) => return Err(error),
+            };
+            if let Err(error) = ended {
+                result = Err(error.into());
             }
-            return Ok(None);
         }
-        let stage = optional_directory(&parent, &stage_name)?;
-        let canonical = optional_directory(&parent, &record.directory_name)?;
-        if phase == "building" {
-            if canonical.is_some() {
-                return Err(InstanceError::SettlementRequired);
-            }
-            match stage {
-                Some(_) => self.cancel_reserved(&record, &parent)?,
-                None => self.abandon(&record)?,
-            }
-            return Ok(None);
-        }
-        match (stage, canonical) {
-            (Some(stage), None) if phase == "ready" => {
-                self.promote(stage, &parent, &record)?;
-            }
-            (None, Some(_)) if matches!(phase.as_str(), "ready" | "published") => {}
-            _ => return Err(InstanceError::SettlementRequired),
-        }
-        self.commit_creation(&record).map(Some)
-    }
-
-    fn commit_creation(&self, record: &InstanceRecord) -> InstanceResult<Instance> {
-        let committed = self.registry().storage().transaction(|tx| -> InstanceResult<_> {
-            let committed = self.registry().commit_reserved(tx, record)?;
-            let changed = tx.execute(
-                "UPDATE instance_creations SET phase='complete' WHERE instance_id=?1 AND phase IN ('ready','published')",
-                [record.instance.id.as_str()],
-            )?;
-            (changed == 1).then_some(committed).ok_or(InstanceError::Conflict)
-        })?;
-        self.emit_created(&committed.instance);
-        Ok(public_instance(committed.instance))
+        result
     }
 
     pub fn create(
@@ -659,15 +222,12 @@ impl InstanceService {
         pin: GenerationPin,
     ) -> InstanceResult<TaskHandle<InstanceResult<Instance>>> {
         let instance = build_instance(request, &target)?;
-        let lease = self
-            .directories
-            .exclusions()
-            .try_acquire([instance.id.as_str()], [])
-            .map_err(|_| InstanceError::Busy)?;
-        let service = self.for_operation(instance.id.clone());
+        let guards = (pin.clone(), self.lease(&instance.id)?);
+        let service = self.clone();
         self.tasks
-            .try_spawn((pin.clone(), lease.clone()), move |cancel| async move {
-                service.publish_instance(instance, pin, lease, Contents::New, None, cancel)
+            .try_spawn_blocking(guards, move |cancel| {
+                let record = service.publish(instance, &pin, Contents::New, None, &cancel)?;
+                Ok(public_instance(record.instance))
             })
             .map_err(|_| InstanceError::Closed)
     }
@@ -681,16 +241,9 @@ impl InstanceService {
         pin: GenerationPin,
         cancel: CancellationToken,
     ) -> InstanceResult<Instance> {
-        let names = self
-            .registry()
-            .list()?
-            .into_iter()
-            .chain(self.registry().pending()?)
-            .map(|record| record.instance.name)
-            .collect::<Vec<_>>();
         let mut instance = build_instance(
             CreateInstanceRequest {
-                name: super::duplicate::free_name(&import.name, &names),
+                name: import.name,
                 selection_id: target.selection_id.clone(),
                 ..Default::default()
             },
@@ -698,29 +251,15 @@ impl InstanceService {
         )?;
         instance.settings = import.settings;
         instance.last_played_at = import.last_played_at;
-        let lease = self
-            .directories
-            .exclusions()
-            .try_acquire([instance.id.as_str()], [])
-            .map_err(|_| InstanceError::Busy)?;
-        let service = self.for_operation(instance.id.clone());
-        tokio::task::spawn_blocking(move || {
-            service.publish_instance(
-                instance,
-                pin,
-                lease,
-                Contents::Import(import.payload),
-                None,
-                cancel,
-            )
-        })
-        .await
-        .unwrap_or_else(|error| {
-            if error.is_panic() {
-                std::panic::resume_unwind(error.into_panic());
-            }
-            Err(InstanceError::Cancelled)
-        })
+        let guards = (pin.clone(), self.lease(&instance.id)?);
+        let service = self.clone();
+        let work = self.tasks.try_spawn_blocking(guards, move |_| {
+            let contents = Contents::Import(import.payload);
+            let record = service.publish(instance, &pin, contents, None, &cancel)?;
+            Ok(public_instance(record.instance))
+        });
+        let work = work.map_err(|_| InstanceError::Closed)?;
+        work.join().await.unwrap_or(Err(InstanceError::Cancelled))
     }
 
     pub(crate) fn create_admitted(
@@ -731,28 +270,13 @@ impl InstanceService {
         setup: SetupIntent,
     ) -> InstanceResult<TaskHandle<InstanceResult<super::directory::RegisteredInstance>>> {
         let instance = build_instance(request, &target)?;
-        let lease = self
-            .directories
-            .exclusions()
-            .try_acquire([instance.id.as_str()], [])
-            .map_err(|_| InstanceError::Busy)?;
-        let service = self.for_operation(instance.id.clone());
+        let lease = self.lease(&instance.id)?;
+        let service = self.clone();
         self.tasks
-            .try_spawn((pin.clone(), lease.clone()), move |cancel| async move {
-                let instance = service.publish_instance(
-                    instance,
-                    pin.clone(),
-                    lease.clone(),
-                    Contents::New,
-                    Some(setup),
-                    cancel,
-                )?;
-                super::directory::InstanceDirectories::admit_record(
-                    service.registry().clone(),
-                    service.registry().get_live(&instance.id)?,
-                    pin,
-                    lease,
-                )
+            .try_spawn_blocking((pin.clone(), lease.clone()), move |cancel| {
+                let record =
+                    service.publish(instance, &pin, Contents::New, Some(setup), &cancel)?;
+                InstanceDirectories::admit_record(service.registry().clone(), record, pin, lease)
             })
             .map_err(|_| InstanceError::Closed)
     }
@@ -789,259 +313,120 @@ impl InstanceService {
         }
     }
 
-    pub(crate) fn publish_instance(
+    pub(super) fn publish(
         &self,
         instance: Instance,
-        pin: GenerationPin,
-        lease: ExclusionLease,
+        pin: &GenerationPin,
         contents: Contents,
         setup: Option<SetupIntent>,
-        cancel: CancellationToken,
-    ) -> InstanceResult<Instance> {
-        if cancel.is_cancelled() {
-            return Err(InstanceError::Cancelled);
-        }
-        let parent = self.ensure_parent(&pin)?;
-        let stage_name = own_name("stage", &instance.id);
-        let record = self.registry().storage().transaction(|tx| -> InstanceResult<_> {
-            let record = match &contents {
-                Contents::Duplicate(source) => self.registry().reserve_duplicate(tx, source.record(), instance.id.clone(), Some(&instance.name), &pin.library_id().to_string())?,
-                Contents::New | Contents::Import(_) => self.registry().reserve(tx, instance, &pin.library_id().to_string())?,
-            };
-            let changed = tx.execute("INSERT INTO instance_creations(instance_id,record_json,stage_name,phase) VALUES(?1,?2,?3,'building')
-                ON CONFLICT(instance_id) DO UPDATE SET record_json=excluded.record_json,stage_name=excluded.stage_name,phase='building'
-                WHERE instance_creations.phase='cancelled'",
-                params![record.instance.id.as_str(), serde_json::to_string(&record).map_err(|_| InstanceError::InvalidInput)?, stage_name.as_str()])?;
-            if changed != 1 { return Err(InstanceError::Conflict); }
-            if let Some(setup) = &setup {
-                if setup.request_json.len() > 4 * 1024 * 1024 { return Err(InstanceError::InvalidInput); }
-                tx.execute("INSERT INTO instance_setups(instance_id,plan_id,request_json,phase) VALUES(?1,?2,?3,'pending')",
-                    params![record.instance.id.as_str(), setup.plan_id, setup.request_json])?;
-            }
-            Ok(record)
-        })?;
-        if cancel.is_cancelled() {
-            self.abandon(&record).map_err(|error| {
-                self.hold_admission(record.instance.id.clone(), pin.clone(), lease.clone());
-                error
-            })?;
-            return Err(InstanceError::Cancelled);
-        }
-        let stage = match self.fresh_directory(&parent, &stage_name) {
-            Ok(stage) => stage,
-            Err(error) => {
-                if !matches!(error, InstanceError::SettlementRequired)
-                    && optional_directory(&parent, stage_name.as_str())
-                        .map_err(|error| {
-                            self.hold_admission(
-                                record.instance.id.clone(),
-                                pin.clone(),
-                                lease.clone(),
-                            );
-                            error
-                        })?
-                        .is_none()
-                {
-                    self.abandon(&record).map_err(|error| {
-                        self.hold_admission(record.instance.id.clone(), pin.clone(), lease.clone());
-                        error
-                    })?;
-                } else {
-                    self.hold_admission(record.instance.id.clone(), pin, lease);
+        cancel: &CancellationToken,
+    ) -> InstanceResult<InstanceRecord> {
+        check_cancel(cancel)?;
+        let instances = instances_folder(pin)?;
+        let id = instance.id.clone();
+        let [unfinished, game] =
+            [format!("{UNFINISHED}{id}"), id.to_string()].map(|name| instances.join(name));
+        // Another instance can take the name while the files come.
+        let takes_a_free_name = !matches!(contents, Contents::New);
+        let filled = fs::create_dir_all(&unfinished)
+            .map_err(InstanceError::from)
+            .and_then(|()| match contents {
+                Contents::New => first_files(&unfinished, &instance, setup.as_ref()),
+                Contents::Duplicate(source) => {
+                    super::duplicate::copy_game(source.folder(), &unfinished, cancel)?;
+                    source.validate_current()
                 }
+                Contents::Import(payload) => {
+                    payload.fill(&unfinished, cancel)?;
+                    let trusted = open_folder(pin, &format!("{UNFINISHED}{id}"))
+                        .and_then(|game| Ok(payload.trust_downloads(&game)?));
+                    if let Err(error) = trusted {
+                        tracing::warn!(?error, "The player may be asked about known mods");
+                    }
+                    Ok(())
+                }
+            })
+            .and_then(|()| {
+                for name in INITIAL_DIRECTORIES {
+                    fs::create_dir_all(unfinished.join(name))?;
+                }
+                check_cancel(cancel)?;
+                Ok(flush(&unfinished)?)
+            })
+            .and_then(|()| self.record(instance, setup.as_ref(), takes_a_free_name));
+        let record = match filled {
+            Ok(record) => record,
+            Err(error) => {
+                // The next start does what fails here.
+                let _ = remove_tree(&unfinished);
                 return Err(error);
             }
         };
-        let mut ready = false;
-        let result = (|| -> InstanceResult<Instance> {
-            if let Contents::Duplicate(source) = &contents {
-                super::duplicate::copy_payload(self, source, &stage, &cancel)?;
-                source.validate_current()?;
-            } else if let Contents::Import(payload) = &contents {
-                payload.fill(self, &stage, &cancel)?;
-            } else {
-                for name in INITIAL_DIRECTORIES {
-                    self.fresh_directory(
-                        &stage,
-                        &PortableName::new_exact(name).expect("fixed portable name"),
-                    )?;
+        if let Err(error) = move_new(&unfinished, &game) {
+            self.forget(&record).map_err(|error| {
+                tracing::error!(%error, "the next start finishes a new instance");
+                InstanceError::SettlementRequired
+            })?;
+            let _ = remove_tree(&unfinished);
+            return Err(error.into());
+        }
+        if let Some(telemetry) = &self.telemetry {
+            telemetry.emit(TelemetryEvent::InstanceCreated {
+                loader: TelemetryLoader::from_key(&record.instance.loader_key),
+            });
+        }
+        Ok(record)
+    }
+
+    /// From here on the next start finishes a new instance and does not undo it.
+    fn record(
+        &self,
+        mut instance: Instance,
+        setup: Option<&SetupIntent>,
+        takes_a_free_name: bool,
+    ) -> InstanceResult<InstanceRecord> {
+        let registry = self.registry();
+        registry.storage().transaction(|tx| {
+            if takes_a_free_name {
+                instance.name = registry.free_name(tx, &instance.name)?;
+            }
+            let record = registry.insert(tx, instance)?;
+            if let Some(setup) = setup {
+                if setup.request_json.len() > 4 * 1024 * 1024 {
+                    return Err(InstanceError::InvalidInput);
                 }
-                if let Some(archive) = setup.as_ref().and_then(|s| s.archive.as_deref()) {
-                    let name = super::from_pack::stored_archive_name();
-                    super::copy::write_file(self, &stage, &name, archive)?;
-                } else if setup.is_none() {
-                    let defaults = match record.instance.version_id.as_str() {
-                        "1.21.11-pre1" => Some(""), // MC-304369: first-run preset crash
-                        // MC-307320: missing Vulkan surface extensions bypass the OpenGL fallback.
-                        #[cfg(windows)]
-                        "26.2-snapshot-1" => Some("preferredGraphicsBackend:\"opengl\"\n"),
-                        _ => None,
-                    };
-                    if let Some(defaults) = defaults {
-                        let name =
-                            PortableName::new_exact("options.txt").expect("fixed portable name");
-                        super::copy::write_file(self, &stage, &name, defaults.as_bytes())?;
-                    }
-                }
+                tx.execute(
+                    "INSERT INTO instance_setups(instance_id,request_json,is_stopped) VALUES(?1,?2,0)",
+                    params![record.instance.id.as_str(), setup.request_json],
+                )?;
             }
-            if cancel.is_cancelled() {
-                return Err(InstanceError::Cancelled);
-            }
-            stage.revalidate()?;
-            // Record that the stage is ready before promotion. Once ready wins,
-            // complete publication even if cancellation arrives afterwards.
-            self.creation_phase(&record, "ready")?;
-            ready = true;
-            self.promote(stage, &parent, &record)?;
-            self.creation_phase(&record, "published")?;
-            self.commit_creation(&record)
-        })();
-        if result.is_err() && !ready && self.settle_effects().is_ok() {
-            if let Err(error) = self.cancel_reserved(&record, &parent) {
-                self.hold_admission(record.instance.id.clone(), pin, lease);
-                return Err(error);
-            }
-        } else if result.is_err() {
-            self.hold_admission(record.instance.id.clone(), pin, lease);
-        }
-        result
-    }
-
-    pub(crate) fn ensure_parent(&self, pin: &GenerationPin) -> InstanceResult<ScopedDirectory> {
-        let root = pin.files().map_err(|_| InstanceError::LibraryUnavailable)?;
-        let name = PortableName::new_exact("instances").expect("fixed portable name");
-        match root.open_directory(&name) {
-            Ok(parent) => Ok(parent),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                self.fresh_directory(&root, &name)
-            }
-            Err(error) => Err(error.into()),
-        }
-    }
-
-    pub(crate) fn fresh_directory(
-        &self,
-        parent: &ScopedDirectory,
-        name: &PortableName,
-    ) -> InstanceResult<ScopedDirectory> {
-        let (outcome, pin) = parent.create_directory(name).into_parts();
-        match outcome {
-            axial_fs::DirectoryCreateOutcome::Created(directory) => {
-                Ok(ScopedDirectory::from_admitted(directory, pin)?)
-            }
-            axial_fs::DirectoryCreateOutcome::NoEffect(error) => Err(error.into()),
-            unresolved => {
-                self.retain(NativeEffect::DirectoryCreate(unresolved, pin));
-                Err(InstanceError::SettlementRequired)
-            }
-        }
-    }
-
-    fn promote(
-        &self,
-        stage: ScopedDirectory,
-        parent: &ScopedDirectory,
-        record: &InstanceRecord,
-    ) -> InstanceResult<ScopedDirectory> {
-        let name = PortableName::new_exact(&record.directory_name)
-            .map_err(|_| InstanceError::InvalidId)?;
-        let (outcome, pin) = stage.move_no_replace(parent, &name).into_parts();
-        match outcome {
-            axial_fs::DirectoryMoveOutcome::Applied(directory) => {
-                Ok(ScopedDirectory::from_admitted(directory, pin)?)
-            }
-            axial_fs::DirectoryMoveOutcome::NoEffect { error, .. } => Err(error.into()),
-            unresolved => {
-                self.retain(NativeEffect::DirectoryMove(unresolved, pin));
-                Err(InstanceError::SettlementRequired)
-            }
-        }
-    }
-
-    fn cancel_reserved(
-        &self,
-        record: &InstanceRecord,
-        parent: &ScopedDirectory,
-    ) -> InstanceResult<()> {
-        let id = &record.instance.id;
-        let plan = parent.plan_park(&own_name("stage", id), &own_name("cancelled", id))?;
-        self.registry().storage().transaction(|tx| -> InstanceResult<()> {
-            if tx.execute("UPDATE instance_creations SET phase='cancelling' WHERE instance_id=?1 AND phase IN ('building','cancelling')",
-                [id.as_str()])? != 1 {
-                return Err(InstanceError::Conflict);
-            }
-            Ok(())
-        })?;
-        let (park, pin) = plan.execute().into_parts();
-        match park {
-            axial_fs::DirectoryParkOutcome::Applied(parked) => self.remove_parked(parked, pin)?,
-            axial_fs::DirectoryParkOutcome::NoEffect { error, .. } => return Err(error.into()),
-            unresolved => {
-                self.retain(NativeEffect::DirectoryPark(unresolved, pin));
-                return Err(InstanceError::SettlementRequired);
-            }
-        }
-        self.abandon(record)
-    }
-
-    pub(crate) fn remove_parked(
-        &self,
-        parked: axial_fs::ParkedDirectory,
-        pin: GenerationPin,
-    ) -> InstanceResult<()> {
-        match parked.remove_tree() {
-            axial_fs::DirectoryTreeRemovalOutcome::Removed => Ok(()),
-            unresolved => {
-                self.retain(NativeEffect::DirectoryRemove(unresolved, pin));
-                Err(InstanceError::SettlementRequired)
-            }
-        }
-    }
-
-    fn creation_phase(&self, record: &InstanceRecord, phase: &str) -> InstanceResult<()> {
-        self.registry().storage().transaction(|tx| {
-            let changed = tx.execute(
-                "UPDATE instance_creations SET phase=?2 WHERE instance_id=?1",
-                params![record.instance.id.as_str(), phase],
-            )?;
-            if changed != 1 {
-                return Err(InstanceError::Conflict);
-            }
-            Ok(())
-        })
-    }
-
-    fn abandon(&self, record: &InstanceRecord) -> InstanceResult<()> {
-        self.registry().storage().transaction(|tx| {
-            self.registry().abandon_reserved(tx, record)?;
-            tx.execute(
-                "DELETE FROM instance_setups WHERE instance_id=?1",
-                [record.instance.id.as_str()],
-            )?;
-            let changed = tx.execute(
-                "UPDATE instance_creations SET phase='cancelled' WHERE instance_id=?1",
-                [record.instance.id.as_str()],
-            )?;
-            (changed == 1).then_some(()).ok_or(InstanceError::Conflict)
+            Ok(record)
         })
     }
 }
 
-/// A folder that only the creation of this instance uses.
-fn own_name(what: &str, id: &InstanceId) -> PortableName {
-    PortableName::new_exact(&format!("{what}-{id}")).expect("an ID is a portable name")
-}
-
-fn optional_directory(
-    parent: &ScopedDirectory,
-    name: &str,
-) -> InstanceResult<Option<ScopedDirectory>> {
-    let name = PortableName::new_exact(name).map_err(|_| InstanceError::SettlementRequired)?;
-    match parent.open_directory(&name) {
-        Ok(directory) => Ok(Some(directory)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error.into()),
+fn first_files(
+    game: &Path,
+    instance: &Instance,
+    setup: Option<&SetupIntent>,
+) -> InstanceResult<()> {
+    if let Some(setup) = setup {
+        if let Some(archive) = &setup.archive {
+            axial_fs::create(&game.join(super::from_pack::STORED_ARCHIVE), archive)?;
+        }
+        return Ok(());
     }
+    let options = match instance.version_id.as_str() {
+        "1.21.11-pre1" => "", // MC-304369: first-run preset crash
+        // MC-307320: missing Vulkan surface extensions bypass the OpenGL fallback.
+        #[cfg(windows)]
+        "26.2-snapshot-1" => "preferredGraphicsBackend:\"opengl\"\n",
+        _ => return Ok(()),
+    };
+    Ok(axial_fs::create(
+        &game.join("options.txt"),
+        options.as_bytes(),
+    )?)
 }
 
 /// Runtime overrides may contain local paths or credentials. Keep them in the
@@ -1110,10 +495,7 @@ fn build_instance(
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::super::{
-        delete::{DeleteIntent, DeletionStatus},
-        duplicate::DuplicateRequest,
-    };
+    use super::super::duplicate::DuplicateRequest;
     use super::*;
     use crate::tasks::Exclusions;
 
@@ -1174,11 +556,9 @@ pub(crate) mod tests {
         let instance = create(&service, "Weekend / friends").await;
         let admitted = service.directories.admit(&instance.id).unwrap();
         admitted.validate_current().unwrap();
-        assert_eq!(admitted.record().directory_name, instance.id.as_str());
         let path = payload_path(&service, &instance.id);
         assert!(path.join("mods").is_dir());
         assert!(!path.join("options.txt").exists());
-        assert!(service.pending().unwrap().is_empty());
         assert!(matches!(
             service
                 .create(
@@ -1282,9 +662,9 @@ pub(crate) mod tests {
         for (initial_public, public, repeated, persisted, stored, java_path, selection) in
             observations
         {
-            assert!(stored["instance"].get("java_selection").is_none());
-            assert_eq!(stored["instance"]["java_path"], java_path);
-            assert_eq!(stored["instance"]["extra_jvm_args"], args);
+            assert!(stored.get("java_selection").is_none());
+            assert_eq!(stored["java_path"], java_path);
+            assert_eq!(stored["extra_jvm_args"], args);
             assert_eq!(persisted["java_path"], java_path);
             assert_eq!(persisted["extra_jvm_args"], args);
             assert!(persisted.get("java_selection").is_none());
@@ -1300,7 +680,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn creation_telemetry_is_consent_gated_and_not_repeated_by_completed_retry() {
+    async fn creation_telemetry_is_consent_gated() {
         let (_root, service) = fixture();
         let telemetry = Telemetry::configured_for_test();
         let service = service.with_telemetry(telemetry.clone());
@@ -1330,13 +710,6 @@ pub(crate) mod tests {
                 .unwrap()
                 .is_err()
         );
-        service
-            .recover_creation(&instance.id)
-            .unwrap()
-            .join()
-            .await
-            .unwrap()
-            .unwrap();
         assert_eq!(telemetry.queued_events_for_test().len(), 1);
         service
             .duplicate(&instance.id, DuplicateRequest::default())
@@ -1420,8 +793,8 @@ pub(crate) mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn rejected_duplicate_compensates_its_stage_and_releases_the_source_lease() {
-        let (_root, service) = fixture();
+    async fn a_refused_duplicate_leaves_nothing_behind() {
+        let (root, service) = fixture();
         let source = create(&service, "Source with link").await;
         let source_path = payload_path(&service, &source.id);
         std::os::unix::fs::symlink("/unrelated", source_path.join("config/link")).unwrap();
@@ -1433,8 +806,7 @@ pub(crate) mod tests {
             .unwrap();
         assert!(matches!(refused, Err(InstanceError::NotCopyable(path)) if path == "config/link"));
         assert_eq!(service.registry().list().unwrap().len(), 1);
-        assert!(service.pending().unwrap().is_empty());
-        assert!(!service.has_unsettled_effects());
+        assert_eq!(list(&root.path().join("instances")).unwrap().len(), 1);
         service
             .directories
             .admit(&source.id)
@@ -1447,50 +819,6 @@ pub(crate) mod tests {
                 .file_type()
                 .is_symlink()
         );
-    }
-
-    #[tokio::test]
-    async fn keep_files_preserves_payload_and_delete_files_only_removes_exact_target() {
-        let (_root, service) = fixture();
-        let kept = create(&service, "Keep").await;
-        let deleted = create(&service, "Delete").await;
-        let kept_path = payload_path(&service, &kept.id);
-        let deleted_path = payload_path(&service, &deleted.id);
-        std::fs::write(kept_path.join("options.txt"), b"user valued").unwrap();
-        let operation_id = uuid::Uuid::new_v4();
-        let snapshot = service
-            .delete(&kept.id, DeleteIntent::KeepFiles, operation_id)
-            .unwrap()
-            .join()
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(snapshot.status, DeletionStatus::Removed);
-        assert_eq!(
-            std::fs::read(kept_path.join("options.txt")).unwrap(),
-            b"user valued"
-        );
-        assert_eq!(
-            service
-                .delete(&kept.id, DeleteIntent::KeepFiles, operation_id)
-                .unwrap()
-                .join()
-                .await
-                .unwrap()
-                .unwrap(),
-            snapshot
-        );
-        let snapshot = service
-            .delete(&deleted.id, DeleteIntent::DeleteFiles, uuid::Uuid::new_v4())
-            .unwrap()
-            .join()
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(snapshot.status, DeletionStatus::Removed);
-        assert!(!deleted_path.exists());
-        assert!(kept_path.exists());
-        assert!(service.registry().list().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -1507,15 +835,7 @@ pub(crate) mod tests {
             service.update_record_with_sessions(&instance.id, Default::default(), &sessions),
             Err(InstanceError::Busy)
         ));
-        assert!(
-            service
-                .delete(
-                    &instance.id,
-                    DeleteIntent::DeleteFiles,
-                    uuid::Uuid::new_v4()
-                )
-                .is_err()
-        );
+        assert!(service.delete(&instance.id, false).is_err());
         drop(retained);
         assert!(service.update(&instance.id, Default::default()).is_ok());
     }
@@ -1563,15 +883,7 @@ pub(crate) mod tests {
             service.directories.admit(&instance.id),
             Err(InstanceError::Busy)
         ));
-        assert!(
-            service
-                .delete(
-                    &instance.id,
-                    DeleteIntent::DeleteFiles,
-                    uuid::Uuid::new_v4()
-                )
-                .is_err()
-        );
+        assert!(service.delete(&instance.id, false).is_err());
         drop(loan);
         assert!(service.directories.admit(&instance.id).is_ok());
     }
@@ -1601,7 +913,7 @@ pub(crate) mod tests {
                 "DELETE FROM content_batches WHERE instance_id=?1",
             ),
             (
-                "INSERT INTO instance_setups VALUES(?1,'pending','{}','pending')",
+                "INSERT INTO instance_setups VALUES(?1,'{}',0)",
                 "DELETE FROM instance_setups WHERE instance_id=?1",
             ),
         ] {
@@ -1641,30 +953,10 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn retained_metadata_edit_refuses_deleting_or_replaced_physical_binding() {
+    async fn retained_metadata_edit_refuses_a_replaced_folder() {
         let (root, service) = fixture();
         let instance = create(&service, "Playing").await;
         let loan = service.directories.admit(&instance.id).unwrap();
-        let deleting = service
-            .registry()
-            .storage()
-            .transaction(|tx| {
-                service
-                    .registry()
-                    .mark_deleting(tx, &instance.id, loan.record().revision)
-            })
-            .unwrap();
-        assert!(matches!(
-            service
-                .directories
-                .update_retained(&loan, Default::default()),
-            Err(InstanceError::Busy)
-        ));
-        service
-            .registry()
-            .storage()
-            .transaction(|tx| service.registry().restore_live(tx, &deleting))
-            .unwrap();
         let before = service.registry().get_live(&instance.id).unwrap();
         let game = payload_path(&service, &instance.id);
         std::fs::write(game.join("options.txt"), b"original").unwrap();
@@ -1699,7 +991,6 @@ pub(crate) mod tests {
     async fn setup_intent_fences_the_live_instance_after_its_creator_releases_admission() {
         let (_root, service) = fixture();
         let setup = SetupIntent {
-            plan_id: uuid::Uuid::new_v4().to_string(),
             request_json: "{}".into(),
             archive: None,
         };
@@ -1722,50 +1013,8 @@ pub(crate) mod tests {
             service.directories.admit(&id),
             Err(InstanceError::Busy)
         ));
-        assert!(!service.has_unsettled_effects());
-        assert!(service.has_pending_intents());
         let settlement = service.directories.admit_for_setup_settlement(&id).unwrap();
         settlement.validate_current().unwrap();
-    }
-
-    #[tokio::test]
-    async fn unknown_and_removed_creation_retries_do_not_retain_phantom_authority() {
-        let (_root, service) = fixture();
-        let absent = InstanceId::new();
-        assert!(matches!(
-            service.recover_creation(&absent),
-            Err(InstanceError::NotFound)
-        ));
-        assert!(!service.has_unsettled_effects());
-        service
-            .directories
-            .exclusions()
-            .try_acquire([absent.as_str()], [])
-            .unwrap();
-        let instance = create(&service, "Removed before retry").await;
-        service
-            .delete(&instance.id, DeleteIntent::KeepFiles, uuid::Uuid::new_v4())
-            .unwrap()
-            .join()
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(matches!(
-            service
-                .recover_creation(&instance.id)
-                .unwrap()
-                .join()
-                .await
-                .unwrap(),
-            Err(InstanceError::NotFound)
-        ));
-        assert!(!service.has_unsettled_effects());
-        assert!(!service.has_pending_intents());
-        service
-            .directories
-            .exclusions()
-            .try_acquire([instance.id.as_str()], [])
-            .unwrap();
     }
 
     #[tokio::test]
@@ -1773,78 +1022,60 @@ pub(crate) mod tests {
         let (_root, service) = fixture();
         let instance = build_instance(request("Cancelled"), &target()).unwrap();
         let pin = service.directories.library().admit().unwrap();
-        let lease = service
-            .directories
-            .exclusions()
-            .try_acquire([instance.id.as_str()], [])
-            .unwrap();
         let cancel = CancellationToken::new();
         cancel.cancel();
         assert!(matches!(
-            service.publish_instance(instance, pin, lease, Contents::New, None, cancel),
+            service.publish(instance, &pin, Contents::New, None, &cancel),
             Err(InstanceError::Cancelled)
         ));
         assert!(service.registry().list().unwrap().is_empty());
-        assert!(service.registry().pending().unwrap().is_empty());
-    }
-
-    fn interrupted_creation(service: &InstanceService, phase: &str) -> InstanceId {
-        let pin = service.directories.library().admit().unwrap();
-        let parent = service.ensure_parent(&pin).unwrap();
-        let instance = build_instance(request("Interrupted"), &target()).unwrap();
-        let stage_name = format!("stage-{}", instance.id);
-        let record = service.registry().storage().transaction(|tx| -> InstanceResult<_> {
-            let record = service.registry().reserve(tx, instance, &pin.library_id().to_string())?;
-            tx.execute("INSERT INTO instance_creations(instance_id,record_json,stage_name,phase) VALUES(?1,?2,?3,'building')",
-                params![record.instance.id.as_str(), serde_json::to_string(&record).unwrap(), stage_name])?;
-            Ok(record)
-        }).unwrap();
-        let id = record.instance.id;
-        let name = PortableName::new_exact(&stage_name).unwrap();
-        service.fresh_directory(&parent, &name).unwrap();
-        service
-            .registry()
-            .storage()
-            .execute(
-                "UPDATE instance_creations SET phase=?2 WHERE instance_id=?1",
-                params![id.as_str(), phase],
-            )
-            .unwrap();
-        let lease = service
-            .directories
-            .exclusions()
-            .try_acquire([id.as_str()], [])
-            .unwrap();
-        service.hold_admission(id.clone(), pin, lease);
-        id
     }
 
     #[tokio::test]
-    async fn interrupted_ready_publication_is_finished() {
-        let (_root, service) = fixture();
-        let id = interrupted_creation(&service, "ready");
-        assert!(service.registry().list().unwrap().is_empty());
-        let task = service.recover_creation(&id).unwrap();
-        let recovered = task.join().await.unwrap().unwrap().unwrap();
-        assert_eq!(recovered.id, id);
-        service
-            .directories
-            .admit(&id)
-            .unwrap()
-            .validate_current()
-            .unwrap();
-        assert!(service.pending().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn an_interrupted_cancellation_is_finished() {
+    async fn a_start_finishes_or_undoes_what_an_exit_cut() {
         let (root, service) = fixture();
-        let id = interrupted_creation(&service, "cancelling");
-        let task = service.recover_creation(&id).unwrap();
-        assert!(task.join().await.unwrap().unwrap().is_none());
-        assert!(service.pending().unwrap().is_empty());
-        assert!(service.registry().list().unwrap().is_empty());
-        let left = std::fs::read_dir(root.path().join("instances")).unwrap();
-        assert_eq!(left.count(), 0);
+        let instances = root.path().join("instances");
+        let [stays, returns, forgotten] = ["Stays", "Returns", "Forgotten"];
+        let stays = create(&service, stays).await.id;
+        let returns = create(&service, returns).await.id;
+        let forgotten = create(&service, forgotten).await.id;
+        fs::write(
+            instances.join(returns.as_str()).join("options.txt"),
+            b"mine",
+        )
+        .unwrap();
+        let leaving = |id: &InstanceId| instances.join(format!("{REMOVED}{id}"));
+        fs::rename(instances.join(returns.as_str()), leaving(&returns)).unwrap();
+        service
+            .delete(&forgotten, true)
+            .unwrap()
+            .join()
+            .await
+            .unwrap()
+            .unwrap();
+        fs::rename(instances.join(forgotten.as_str()), leaving(&forgotten)).unwrap();
+
+        let registry = service.registry();
+        let named = create(&service, "Named").await.id;
+        let new = |id: &InstanceId| instances.join(format!("{UNFINISHED}{id}"));
+        fs::rename(instances.join(named.as_str()), new(&named)).unwrap();
+        fs::create_dir_all(new(&InstanceId::new()).join("saves/World")).unwrap();
+
+        for _ in 0..2 {
+            service.recover().unwrap();
+            let live = registry.list().unwrap();
+            let live = live.iter().map(|record| record.instance.id.clone());
+            assert_eq!(
+                live.collect::<Vec<_>>(),
+                [stays.clone(), returns.clone(), named.clone()]
+            );
+            assert_eq!(list(&instances).unwrap().len(), 3);
+            let options = instances.join(returns.as_str()).join("options.txt");
+            assert_eq!(fs::read(options).unwrap(), b"mine");
+        }
+        // A program that holds something open at the start delays it to the next use.
+        fs::rename(instances.join(returns.as_str()), leaving(&returns)).unwrap();
+        drop(service.directories.admit(&returns).unwrap());
+        assert!(!leaving(&returns).exists());
     }
 }

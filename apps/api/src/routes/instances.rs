@@ -1,7 +1,6 @@
-use super::error::{ApiResult, Extracted};
+use super::error::{ApiError, ApiResult, Extracted};
 use axial_app::instances::{
     create::{CreateInstanceRequest, InstanceService},
-    delete::{DeleteIntent, DeletionSnapshot},
     duplicate::DuplicateRequest,
     from_pack::CreateFromModpackRequest,
     model::{EnrichedInstance, Instance, InstanceError, InstanceId, InstancePatch},
@@ -17,6 +16,7 @@ use axum::{
         DefaultBodyLimit, Path, Query, State,
         rejection::{JsonRejection, QueryRejection},
     },
+    http::StatusCode,
     routing::{get, post, put},
 };
 use serde::Deserialize;
@@ -46,10 +46,6 @@ pub fn router(
         .route("/api/v1/instances/setup/plan", post(plan_setup))
         .route("/api/v1/instances/setup", post(execute_setup))
         .route("/api/v1/instances/{id}/setup/resume", post(resume_setup))
-        .route(
-            "/api/v1/instances/deletions/{operation_id}",
-            get(deletion_status),
-        )
         .route("/api/v1/instances/{id}", put(update).delete(delete))
         .route("/api/v1/instances/{id}/duplicate", post(duplicate))
         .layer(DefaultBodyLimit::max(32 * 1024))
@@ -110,44 +106,25 @@ async fn duplicate(
     Ok(Json(instance))
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DeleteQuery {
-    #[serde(default)]
     keep_files: bool,
-    operation_id: Option<uuid::Uuid>,
 }
 
 async fn delete(
     State(services): State<Services>,
     Path(id): Path<String>,
     query: Result<Query<DeleteQuery>, QueryRejection>,
-) -> ApiResult<DeletionSnapshot> {
+) -> Result<StatusCode, ApiError> {
     let query = query.or_refuse(|| InstanceError::InvalidInput)?;
-    let intent = if query.keep_files {
-        DeleteIntent::KeepFiles
-    } else {
-        DeleteIntent::DeleteFiles
-    };
-    let work = services.instances.delete(
-        &identity(&id)?,
-        intent,
-        query.operation_id.unwrap_or_else(uuid::Uuid::new_v4),
-    )?;
-    let snapshot = work
-        .join()
+    let work = services
+        .instances
+        .delete(&identity(&id)?, query.keep_files)?;
+    work.join()
         .await
         .map_err(|_| InstanceError::SettlementRequired)??;
-    Ok(Json(snapshot))
-}
-
-async fn deletion_status(
-    State(services): State<Services>,
-    Path(operation_id): Path<String>,
-) -> ApiResult<DeletionSnapshot> {
-    let operation_id =
-        uuid::Uuid::parse_str(&operation_id).map_err(|_| InstanceError::InvalidInput)?;
-    Ok(Json(services.instances.deletion_status(operation_id)?))
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn plan_setup(

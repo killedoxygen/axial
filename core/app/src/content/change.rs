@@ -16,15 +16,14 @@ use super::{
     provenance::MANIFEST_FILE,
 };
 use crate::{
-    files::ScopedDirectory,
     instances::{directory::RegisteredInstance, model::InstanceId},
     tasks::CancellationToken,
 };
-use axial_fs::{FileTrouble, inside, move_new, remove_tree};
+use axial_fs::{EntryKind, FileTrouble, inside, move_new, remove_tree};
 use axial_minecraft::{
-    DownloadProgress,
-    download::has_install_space,
+    Progress,
     fetch::{self, FetchError, Hash, Want},
+    files::has_install_space,
 };
 use futures_util::{StreamExt, TryStreamExt, stream};
 use serde::{Deserialize, Serialize};
@@ -32,7 +31,10 @@ use std::{
     collections::{HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 const FOLDER: &str = ".axial-content-";
@@ -125,11 +127,9 @@ pub(super) struct Work<'a> {
     pub(super) payloads: HashMap<String, Vec<u8>>,
     pub(super) pack: Option<&'a PackPlan>,
     pub(super) screen: Option<&'a JarScreen>,
-    pub(super) report: Report,
+    pub(super) progress: Progress,
     pub(super) cancel: &'a CancellationToken,
 }
-
-pub(super) type Report = Arc<dyn Fn(DownloadProgress) + Send + Sync>;
 
 impl From<io::Error> for MutationError {
     fn from(error: io::Error) -> Self {
@@ -156,12 +156,12 @@ impl From<FetchError> for MutationError {
 /// next start.
 pub(super) async fn apply(work: Work<'_>) -> Result<(), MutationError> {
     let (instance, receipt) = (work.instance.clone(), work.receipt.clone());
-    let game = instance.game_directory().read_projection()?;
+    let game = instance.folder().to_owned();
     let folder = private_folder(&game, &receipt);
     let ready = prepare(work, &game, &folder).await;
     blocking(move || {
         let swapped = ready.and_then(|()| {
-            preflight(instance.game_directory(), &receipt)?;
+            preflight(&game, &receipt)?;
             swap(&game, &folder, &receipt)
         });
         if swapped.is_err() {
@@ -179,22 +179,20 @@ pub(super) fn settle(
     instance: &RegisteredInstance,
     receipt: &Receipt,
 ) -> Result<bool, MutationError> {
-    let game = instance.game_directory().read_projection()?;
-    let folder = private_folder(&game, receipt);
+    let game = instance.folder();
+    let folder = private_folder(game, receipt);
     let complete = is_complete(&folder)?;
     if !complete {
-        undo(&game, &folder, receipt)?;
+        undo(game, &folder, receipt)?;
     }
-    axial_fs::flush(&game)?;
+    axial_fs::flush(game)?;
     Ok(complete)
 }
 
 /// Removes what a change that has ended leaves, once its record is gone.
 pub(super) async fn forget(instance: &RegisteredInstance, receipt: &Receipt) {
-    if let Ok(game) = instance.game_directory().read_projection() {
-        let folder = private_folder(&game, receipt);
-        let _ = tokio::task::spawn_blocking(move || discard(&folder)).await;
-    }
+    let folder = private_folder(instance.folder(), receipt);
+    let _ = tokio::task::spawn_blocking(move || discard(&folder)).await;
 }
 
 /// Clears what changes without a record left. If one of them is not complete, its folder
@@ -243,18 +241,14 @@ async fn prepare(mut work: Work<'_>, game: &Path, folder: &Path) -> Result<(), M
             .iter()
             .filter_map(|change| Some(change.after.as_ref()?.size))
     };
-    let progress = Arc::new(Progress {
-        report: work.report,
-        files: sizes().count() as i32,
-        bytes: sizes().sum(),
-        done: Mutex::default(),
+    let bytes: u64 = sizes().sum();
+    let arrived = Arc::new(Arrived {
+        progress: work.progress,
+        files: sizes().count(),
+        done: AtomicUsize::new(0),
     });
-    let free = work
-        .instance
-        .game_directory()
-        .capability()
-        .available_bytes();
-    if progress.bytes > 0 && free.is_some_and(|free| !has_install_space(free, progress.bytes)) {
+    let free = axial_fs::free_space(game);
+    if bytes > 0 && free.is_some_and(|free| !has_install_space(free, bytes)) {
         return Err(MutationError::Files(FileTrouble::DiskFull));
     }
     let loading = folder.join(LOADING);
@@ -281,22 +275,22 @@ async fn prepare(mut work: Work<'_>, game: &Path, folder: &Path) -> Result<(), M
     let overrides = work.pack.map(PackPlan::open_overrides).transpose()?;
     let game = game.to_owned();
     let arriving = loading.clone();
-    let (cancel, counted) = (work.cancel.clone(), progress.clone());
+    let (cancel, counted) = (work.cancel.clone(), arrived.clone());
     blocking(move || {
         // Nobody else changes this instance now, so other private folders are left over.
         clear(&game)?;
         fs::create_dir_all(&arriving)?;
         if counted.files > 0 {
-            counted.add(0, 0);
+            counted.tell();
         }
         bring(near, overrides, &counted, &cancel)
     })
     .await?;
     let download = |(want, part): (Want, PathBuf)| {
-        let progress = progress.clone();
+        let arrived = arrived.clone();
         async move {
-            fetch::download(&want, &part, |bytes| progress.add(0, bytes)).await?;
-            progress.add(1, 0);
+            fetch::download(&want, &part, |_| ()).await?;
+            arrived.one();
             Ok::<_, MutationError>(())
         }
     };
@@ -312,7 +306,7 @@ async fn prepare(mut work: Work<'_>, game: &Path, folder: &Path) -> Result<(), M
             return Err(MutationError::Incompatible(refused));
         }
     }
-    tell(&progress.report, "content_commit", 0, 1, None);
+    arrived.progress.step("content_commit", 0, 1);
     if work.cancel.is_cancelled() {
         return Err(MutationError::Cancelled);
     }
@@ -329,7 +323,7 @@ enum Near {
 fn bring(
     files: Vec<(Near, PathBuf, Proof)>,
     mut overrides: Option<Overrides>,
-    progress: &Progress,
+    arrived: &Arrived,
     cancel: &CancellationToken,
 ) -> Result<(), MutationError> {
     for (from, part, expected) in files {
@@ -348,13 +342,13 @@ fn bring(
             return Err(MutationError::Integrity);
         }
         axial_fs::create(&part, &bytes)?;
-        progress.add(1, bytes.len() as i64);
+        arrived.one();
     }
     Ok(())
 }
 
 /// The player may have changed something while files arrived.
-pub(super) fn preflight(game: &ScopedDirectory, receipt: &Receipt) -> Result<(), MutationError> {
+pub(super) fn preflight(game: &Path, receipt: &Receipt) -> Result<(), MutationError> {
     if read_path(game, MANIFEST_FILE)? != receipt.before_manifest {
         return Err(MutationError::Changed);
     }
@@ -423,14 +417,13 @@ fn undo(game: &Path, folder: &Path, receipt: &Receipt) -> Result<(), MutationErr
 }
 
 fn put_back(from: &Path, to: &Path) -> io::Result<()> {
-    let files = match fs::read_dir(from) {
+    let files = match axial_fs::list(from) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         files => files?,
     };
-    for file in files {
-        let file = file?;
-        let (old, place) = (file.path(), to.join(file.file_name()));
-        if file.file_type()?.is_dir() {
+    for (name, kind) in files {
+        let (old, place) = (from.join(&name), to.join(name));
+        if kind == EntryKind::Directory {
             put_back(&old, &place)?;
         } else {
             fs::create_dir_all(to)?;
@@ -441,61 +434,31 @@ fn put_back(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 fn restore(old: &Path, place: &Path) -> io::Result<()> {
-    let mut to = place.to_owned();
-    for number in 1.. {
-        match move_new(old, &to) {
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                let mut name = place.as_os_str().to_owned();
-                name.push(".old");
-                if number > 1 {
-                    name.push(number.to_string());
-                }
-                to = name.into();
-            }
-            restored => return restored,
+    match move_new(old, place) {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            axial_fs::move_beside(old, place)
         }
-    }
-    unreachable!("some name is free")
-}
-
-struct Progress {
-    report: Report,
-    files: i32,
-    bytes: u64,
-    /// Files and bytes that arrived, and the last percentage told.
-    done: Mutex<(i32, i64, i64)>,
-}
-
-impl Progress {
-    /// Tells about each file and each percent.
-    fn add(&self, files: i32, bytes: i64) {
-        let mut done = self.done.lock().unwrap_or_else(PoisonError::into_inner);
-        done.0 += files;
-        done.1 += bytes;
-        let percent = done.1 * 100 / self.bytes.max(1) as i64;
-        if bytes == 0 || files > 0 || percent != done.2 {
-            done.2 = percent;
-            let bytes = Some((done.1 as u64, self.bytes));
-            tell(&self.report, "content_download", done.0, self.files, bytes);
-        }
+        restored => restored,
     }
 }
 
-pub(super) fn tell_complete(report: &Report) {
-    tell(report, "content_commit", 1, 1, None);
+/// Counts the new files that are here.
+struct Arrived {
+    progress: Progress,
+    files: usize,
+    done: AtomicUsize,
 }
 
-fn tell(report: &Report, phase: &str, current: i32, total: i32, bytes: Option<(u64, u64)>) {
-    report(DownloadProgress {
-        phase: phase.into(),
-        current,
-        total,
-        file: None,
-        error: None,
-        done: false,
-        bytes_done: bytes.map(|(done, _)| done),
-        bytes_total: bytes.map(|(_, total)| total),
-    });
+impl Arrived {
+    fn one(&self) {
+        self.done.fetch_add(1, Ordering::Relaxed);
+        self.tell();
+    }
+
+    fn tell(&self) {
+        let done = self.done.load(Ordering::Relaxed);
+        self.progress.step("content_download", done, self.files);
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]

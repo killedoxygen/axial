@@ -143,7 +143,7 @@ impl PreparedSession {
     }
 
     /// Repeated by the process actor immediately before spawning, under the
-    /// command's `revalidation_request` admission. A command never starts for
+    /// command's `REVALIDATION` admission. A command never starts for
     /// another player than the chosen one.
     pub(super) fn validate_before_spawn(
         &self,
@@ -227,7 +227,7 @@ impl std::fmt::Debug for PreparedSession {
 pub(super) mod tests {
     use super::*;
     use crate::{
-        install::artifacts::{ActivatedFile, ActivatedVersion},
+        install::artifacts::ActivatedVersion,
         instances::create::{CreateInstanceRequest, CreateTarget, InstanceService},
     };
     use sha1::{Digest, Sha1};
@@ -238,7 +238,7 @@ pub(super) mod tests {
         prepared: &PreparedSession,
     ) -> Result<(), PrepareError> {
         axial_resource::process_physical_work()
-            .admit(prepared.validated_command().revalidation_request())
+            .admit(super::super::model::REVALIDATION)
             .await
             .unwrap()
             .run_inline(|workers| prepared.validate_before_spawn(workers))
@@ -250,17 +250,10 @@ pub(super) mod tests {
     ) -> Result<(), super::super::model::LaunchPlanError> {
         let command = prepared.validated_command();
         axial_resource::process_physical_work()
-            .admit(command.revalidation_request())
+            .admit(super::super::model::REVALIDATION)
             .await
             .unwrap()
             .run_inline(|workers| command.revalidate(workers))
-    }
-
-    pub(in crate::launch) fn attach_game_libraries(
-        prepared: &mut PreparedSession,
-        libraries: super::super::libraries::Prepared,
-    ) {
-        prepared.command.game_libraries = Some(libraries);
     }
 
     pub(in crate::launch) async fn fixture() -> (tempfile::TempDir, PreparedSession) {
@@ -362,7 +355,7 @@ pub(super) mod tests {
             let target = root.path().join(&path);
             std::fs::create_dir_all(target.parent().unwrap()).unwrap();
             std::fs::write(target, bytes).unwrap();
-            files.push(ActivatedFile {
+            files.push(axial_minecraft::files::GameFile {
                 path,
                 sha1: hex::encode(Sha1::digest(bytes)),
                 size: bytes.len() as u64,
@@ -370,7 +363,7 @@ pub(super) mod tests {
             });
         }
         let activated = ActivatedVersion {
-            object_index: None,
+            named_assets: legacy.then_some(axial_minecraft::LegacyAssetLayout::Resources),
             version_id: version_id.into(),
             files,
             folders: Default::default(),
@@ -402,24 +395,15 @@ pub(super) mod tests {
         let operation = instance.generation().managed_library().unwrap();
         let library_dir = instance.generation().read_projection().unwrap();
         let game_dir = instance.game_directory().read_projection().unwrap();
-        let game_assets = super::super::assets::prepare(
-            &installed,
-            &operation,
-            &library_dir,
-            &game_dir,
-            Arc::new(super::super::libraries::Retention::isolated_for_test(
-                instance.game_directory().clone(),
-            )),
-            &crate::tasks::CancellationToken::new(),
-        )
-        .await
-        .unwrap();
+        let cancel = crate::tasks::CancellationToken::new();
+        let placed = super::super::placed::place(&installed, &game_dir, &cancel).await;
+        placed.unwrap();
         let command = plan(super::super::model::LaunchPlanRequest {
             quick_play: None,
-            version_guard: axial_minecraft::VersionBundleReadGuard::acquire(&operation).unwrap(),
             library_operation: operation,
             library_dir,
             target_version_id: version_id.into(),
+            game_assets: installed.named_assets(&game_dir),
             game_dir,
             auth: super::super::model::LaunchAuthContext::offline("Player"),
             runtime,
@@ -428,7 +412,6 @@ pub(super) mod tests {
             settings: Default::default(),
             installed,
             prepared_natives: None,
-            game_assets,
         })
         .await;
         let command = match command {

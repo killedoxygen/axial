@@ -1,11 +1,10 @@
 //! Asset index format: hashed objects and the legacy trees named by the index.
 
-use crate::download::decode_sha1;
-use crate::known_good::{MAX_TIER2_AGGREGATE_BYTES, MAX_TIER2_ARTIFACT_BYTES, MAX_TIER2_ENTRIES};
+use crate::download::DownloadError;
+use crate::fetch::Hash;
 use crate::portable_path::PortableRelativePath;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use thiserror::Error;
 
 #[derive(Deserialize)]
 pub(crate) struct AssetIndex {
@@ -16,28 +15,15 @@ pub(crate) struct AssetIndex {
     map_to_resources: bool,
 }
 
-impl AssetIndex {
-    pub(crate) fn layout(&self) -> Option<LegacyAssetLayout> {
-        match (self.map_to_resources, self.virtual_tree) {
-            (true, _) => Some(LegacyAssetLayout::Resources),
-            (false, true) => Some(LegacyAssetLayout::Virtual),
-            (false, false) => None,
-        }
-    }
-}
-
 #[derive(Deserialize)]
 pub(crate) struct AssetObject {
     pub(crate) hash: String,
     pub(crate) size: i64,
 }
 
-pub(crate) fn parse_asset_index(bytes: &[u8]) -> Result<AssetIndex, serde_json::Error> {
-    serde_json::from_slice(bytes)
-}
-
 /// Where old clients read an index's objects by name instead of by hash.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum LegacyAssetLayout {
     /// `assets/virtual/<index id>` in the library, passed as `--assetsDir`.
     Virtual,
@@ -67,66 +53,53 @@ pub struct LegacyAssets {
     pub files: Vec<LegacyAssetFile>,
 }
 
-#[derive(Debug, Error)]
-pub enum AssetIndexError {
-    #[error("asset index is malformed: {0}")]
-    Parse(#[from] serde_json::Error),
-    #[error("{0}")]
-    Invalid(&'static str),
+impl AssetIndex {
+    pub(crate) fn parse(bytes: &[u8]) -> Result<Self, DownloadError> {
+        Ok(serde_json::from_slice(bytes)?)
+    }
+
+    /// The named tree that the index requires, or `None` if its objects are only read by hash.
+    /// As in Mojang's launcher, `map_to_resources` selects the game directory even when
+    /// `virtual` is also set.
+    pub(crate) fn named(&self) -> Result<Option<LegacyAssets>, DownloadError> {
+        let layout = match (self.map_to_resources, self.virtual_tree) {
+            (true, _) => LegacyAssetLayout::Resources,
+            (false, true) => LegacyAssetLayout::Virtual,
+            (false, false) => return Ok(None),
+        };
+        let mut paths = HashSet::with_capacity(self.objects.len());
+        let mut files = Vec::with_capacity(self.objects.len());
+        for (name, object) in &self.objects {
+            let path = PortableRelativePath::new_exact(name)
+                .map_err(|_| DownloadError::metadata("legacy asset path is unsafe"))?;
+            if !paths.insert(path.key()) {
+                return Err(DownloadError::metadata("two assets have the same name"));
+            }
+            let (sha1, size) = object.content()?;
+            files.push(LegacyAssetFile {
+                path,
+                hash: hex::encode(sha1),
+                sha1,
+                size,
+            });
+        }
+        files.sort_unstable_by(|left, right| left.path.as_str().cmp(right.path.as_str()));
+        Ok(Some(LegacyAssets { layout, files }))
+    }
 }
 
-/// Projects an index onto the named tree its legacy flags require, or `None`
-/// for indexes read only from the hashed object store. As in Mojang's launcher,
-/// `map_to_resources` selects the game directory even when `virtual` is also set.
-pub fn legacy_assets(index: &[u8]) -> Result<Option<LegacyAssets>, AssetIndexError> {
-    use AssetIndexError::Invalid;
+impl AssetObject {
+    pub(crate) fn content(&self) -> Result<([u8; 20], u64), DownloadError> {
+        match (Hash::from_hex(&self.hash), u64::try_from(self.size)) {
+            (Some(Hash::Sha1(sha1)), Ok(size)) => Ok((sha1, size)),
+            _ => Err(DownloadError::metadata("an asset is not described well")),
+        }
+    }
+}
 
-    let index = parse_asset_index(index)?;
-    let Some(layout) = index.layout() else {
-        return Ok(None);
-    };
-    if index.objects.len() > MAX_TIER2_ENTRIES {
-        return Err(Invalid("asset index exceeds the entry bound"));
-    }
-    let mut paths = HashSet::with_capacity(index.objects.len());
-    let mut sizes = HashMap::<String, u64>::with_capacity(index.objects.len());
-    let mut total = 0_u64;
-    let mut files = Vec::with_capacity(index.objects.len());
-    for (name, object) in index.objects {
-        let path = PortableRelativePath::new_exact(&name)
-            .map_err(|_| Invalid("legacy asset path is unsafe"))?;
-        if !paths.insert(path.key()) {
-            return Err(Invalid(
-                "legacy asset paths contain a portable alias collision",
-            ));
-        }
-        let hash = object.hash.to_ascii_lowercase();
-        let sha1 = decode_sha1(&hash).ok_or(Invalid("asset object digest is invalid"))?;
-        let size = u64::try_from(object.size)
-            .ok()
-            .filter(|size| *size <= MAX_TIER2_ARTIFACT_BYTES)
-            .ok_or(Invalid("asset object size is invalid"))?;
-        if sizes
-            .insert(hash.clone(), size)
-            .is_some_and(|previous| previous != size)
-        {
-            return Err(Invalid("asset object digest has conflicting sizes"));
-        }
-        total = total
-            .checked_add(size)
-            .filter(|total| *total <= MAX_TIER2_AGGREGATE_BYTES)
-            .ok_or(Invalid(
-                "legacy asset tree exceeds its aggregate byte bound",
-            ))?;
-        files.push(LegacyAssetFile {
-            path,
-            hash,
-            sha1,
-            size,
-        });
-    }
-    files.sort_unstable_by(|left, right| left.path.as_str().cmp(right.path.as_str()));
-    Ok(Some(LegacyAssets { layout, files }))
+/// The named files of an installed index.
+pub fn legacy_assets(index: &[u8]) -> Result<Option<LegacyAssets>, DownloadError> {
+    AssetIndex::parse(index)?.named()
 }
 
 #[cfg(test)]
@@ -141,10 +114,6 @@ mod tests {
             index[flag] = true.into();
         }
         serde_json::to_vec(&index).unwrap()
-    }
-
-    fn error(bytes: &[u8]) -> String {
-        legacy_assets(bytes).unwrap_err().to_string()
     }
 
     #[test]
@@ -189,54 +158,21 @@ mod tests {
         assert!(legacy_assets(modern).unwrap().is_none());
         assert!(matches!(
             legacy_assets(br#"{"objects":{},"virtual":"yes"}"#),
-            Err(AssetIndexError::Parse(_))
+            Err(DownloadError::Metadata(_))
         ));
     }
 
     #[test]
     fn unsafe_or_aliasing_names_are_refused() {
-        for (objects, expected) in [
-            (
-                serde_json::json!({ "../escape.ogg": { "hash": HASH, "size": 1 } }),
-                "legacy asset path is unsafe",
-            ),
-            (
-                serde_json::json!({
-                    "sounds/STEP.ogg": { "hash": HASH, "size": 1 },
-                    "sounds/step.ogg": { "hash": HASH, "size": 1 }
-                }),
-                "legacy asset paths contain a portable alias collision",
-            ),
-            (
-                serde_json::json!({ "a": { "hash": "a", "size": 1 } }),
-                "asset object digest is invalid",
-            ),
-            (
-                serde_json::json!({
-                    "a": { "hash": HASH, "size": 1 },
-                    "b": { "hash": HASH, "size": 2 }
-                }),
-                "asset object digest has conflicting sizes",
-            ),
+        for objects in [
+            serde_json::json!({ "../escape.ogg": { "hash": HASH, "size": 1 } }),
+            serde_json::json!({
+                "sounds/STEP.ogg": { "hash": HASH, "size": 1 },
+                "sounds/step.ogg": { "hash": HASH, "size": 1 }
+            }),
+            serde_json::json!({ "a": { "hash": "a", "size": 1 } }),
         ] {
-            assert_eq!(error(&index("virtual", objects)), expected);
+            assert!(legacy_assets(&index("virtual", objects)).is_err());
         }
-    }
-
-    #[test]
-    fn repeated_objects_count_toward_the_tree_byte_bound() {
-        let copies = (MAX_TIER2_AGGREGATE_BYTES / MAX_TIER2_ARTIFACT_BYTES) + 1;
-        let objects = (0..copies)
-            .map(|copy| {
-                (
-                    format!("sounds/{copy}.ogg"),
-                    serde_json::json!({ "hash": HASH, "size": MAX_TIER2_ARTIFACT_BYTES }),
-                )
-            })
-            .collect::<serde_json::Map<_, _>>();
-        assert_eq!(
-            error(&index("map_to_resources", objects.into())),
-            "legacy asset tree exceeds its aggregate byte bound"
-        );
     }
 }

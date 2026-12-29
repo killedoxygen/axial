@@ -7,13 +7,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use axial_fs::{
-    AbsoluteDirectoryOutsideRootAdmission, Directory, FileTrouble, RootSession,
-    RootSessionAcquireOutcome, RootSessionError,
+    Directory, EntryKind, FileTrouble, RootSession, RootSessionAcquireOutcome, RootSessionError,
 };
+use axial_minecraft::ManagedRuntimeCache;
 use axial_minecraft::managed_path::{ManagedLibraryOperation, ManagedLibraryRoot};
 use uuid::Uuid;
 
-use crate::files::ScopedDirectory;
+use crate::{files::ScopedDirectory, resources::worlds::BACKUPS};
 
 /// Metadata identity, never a substitute for an admitted filesystem capability.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -138,22 +138,6 @@ impl GenerationPin {
             .expect("initialized managed library")
             .try_acquire_retaining(Arc::new(self.clone()))
     }
-
-    /// Read access to a folder of another program. The path must contain no
-    /// links, and Axial's own folder is refused.
-    pub(crate) fn admit_foreign_directory(&self, path: &Path) -> io::Result<Directory> {
-        let session = self.root.session()?;
-        match session.admit_absolute_directory_authority_outside_root(path) {
-            AbsoluteDirectoryOutsideRootAdmission::Admitted(_) => {
-                session.admit_absolute_directory(path)
-            }
-            AbsoluteDirectoryOutsideRootAdmission::InsideRoot => Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "the folder belongs to this application",
-            )),
-            AbsoluteDirectoryOutsideRootAdmission::Unavailable(error) => Err(error),
-        }
-    }
 }
 
 impl fmt::Debug for LibraryLifecycle {
@@ -201,42 +185,24 @@ impl LibraryLifecycle {
         Ok(pin)
     }
 
-    /// Construct once in composition and share clones.
-    pub fn runtime_cache(&self) -> io::Result<axial_minecraft::runtime::ManagedRuntimeCache> {
+    /// Construct once in composition and share clones. They keep this folder in use.
+    pub fn runtime_cache(&self) -> io::Result<ManagedRuntimeCache> {
         let pin = self.admit()?;
-        let directory = {
-            let mut managed = lock(&self.root.managed);
-            if managed.is_none() {
-                *managed = Some(ManagedLibraryRoot::from_directory(pin.directory()?)?);
-            }
-            managed
-                .as_ref()
-                .expect("initialized application files")
-                .prepare_runtime_directory()?
-        };
-        let path = directory.project_from(&pin.directory()?, &pin.read_projection()?)?;
-        Ok(
-            axial_minecraft::runtime::ManagedRuntimeCache::from_directory_retaining(
-                directory,
-                path,
-                Arc::new(pin),
-            )?,
-        )
+        let root = pin.read_projection()?.join("runtime");
+        Ok(ManagedRuntimeCache::new(root, Arc::new(pin)))
     }
 
-    /// Deletes the folders that an exit left on their way out, and unfinished
-    /// backups. Blocking I/O for startup, before anything else removes folders.
+    /// Deletes the folders that an exit left unfinished or on their way out.
+    /// For startup, before anything else makes or removes folders.
     pub fn finish_removals(&self) -> io::Result<()> {
         let root = self.admit()?.read_projection()?;
         let mut parents = vec![
             root.join("runtime"),
             root.join("compiled"),
             root.join("cache/natives"),
-            root.join(".axial-publication"),
         ];
         for instance in subfolders(&root.join("instances")) {
-            parents.push(instance.join("saves"));
-            parents.push(instance.join("backups/worlds"));
+            parents.extend(axial_fs::inside(&instance, BACKUPS));
             parents.push(instance);
         }
         let mut result = Ok(());
@@ -244,8 +210,8 @@ impl LibraryLifecycle {
             let is_leaving = folder
                 .file_name()
                 .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with(axial_fs::PARKED_DIRECTORY_PREFIX));
-            if is_leaving && let Err(error) = std::fs::remove_dir_all(folder) {
+                .is_some_and(|name| LEFTOVERS.iter().any(|left| name.starts_with(left)));
+            if is_leaving && let Err(error) = std::fs::remove_dir_all(&folder) {
                 result = Err(error);
             }
         }
@@ -267,11 +233,18 @@ impl From<&RootSessionError> for OpenError {
     }
 }
 
+/// How the names of Axial's own folders begin that no start needs again.
+const LEFTOVERS: [&str; 3] = [
+    axial_fs::UNFINISHED,
+    axial_fs::REMOVED,
+    axial_fs::PARKED_DIRECTORY_PREFIX,
+];
+
 fn subfolders(folder: &Path) -> impl Iterator<Item = PathBuf> {
-    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    let entries = axial_fs::list(folder).unwrap_or_default().into_iter();
     entries
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-        .map(|entry| entry.path())
+        .filter(|(_, kind)| *kind == EntryKind::Directory)
+        .map(|(name, _)| folder.join(name))
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -287,30 +260,28 @@ mod tests {
     }
 
     #[test]
-    fn a_start_ends_the_removals_that_an_exit_interrupted() {
+    fn a_start_removes_what_an_exit_left_unfinished_or_leaving() {
         let profile = temporary();
-        let folder = |path: &str| profile.path().join(path);
         let parents = [
             "runtime",
             "compiled",
             "cache/natives",
             "instances/one",
-            "instances/one/saves",
             "instances/one/backups/worlds",
         ];
-        for parent in parents {
-            for name in [".axial-dir-park-0a1b/inner", "stays"] {
-                std::fs::create_dir_all(folder(parent).join(name)).unwrap();
-                std::fs::write(folder(parent).join(name).join("file"), b"content").unwrap();
+        let parents = parents.map(|parent| profile.path().join(parent));
+        let left = LEFTOVERS.map(|begins| format!("{begins}0a1b"));
+        for parent in &parents {
+            for name in left.iter().map(String::as_str).chain(["stays"]) {
+                std::fs::create_dir_all(parent.join(name).join("inner")).unwrap();
+                std::fs::write(parent.join(name).join("inner/file"), b"content").unwrap();
             }
         }
-        LibraryLifecycle::open(profile.path())
-            .unwrap()
-            .finish_removals()
-            .unwrap();
-        for parent in parents {
-            assert!(!folder(parent).join(".axial-dir-park-0a1b").exists());
-            assert!(folder(parent).join("stays/file").exists());
+        let library = LibraryLifecycle::open(profile.path()).unwrap();
+        library.finish_removals().unwrap();
+        for parent in &parents {
+            assert!(left.iter().all(|name| !parent.join(name).exists()));
+            assert!(parent.join("stays/inner/file").exists());
         }
     }
 

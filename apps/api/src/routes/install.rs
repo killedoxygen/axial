@@ -181,27 +181,21 @@ mod tests {
             .await
             .unwrap();
         let id = InstanceId::new();
-        let library_id = services.library.admit().unwrap().library_id().to_string();
         let registry = services.instances.registry();
         let stored = json!({
-            "kind":"content", "selection_id":"vanilla|1.21.4", "version_id":"1.21.4",
-            "target":{"loader":"vanilla", "game_version":"1.21.4", "supports_mods":false},
-            "selections":[{"canonical_id":"modrinth:accepted", "kind":"resource_pack", "version_id":"v1"}],
-            "artifacts":[], "install":{"kind":"vanilla", "version_id":"1.21.4"},
-            "fingerprint":"fixture", "expires_at_ms":0, "create":null
+            "kind":"content", "artifacts":[], "install":{"kind":"vanilla", "version_id":"1.21.4"}
         });
         registry.storage().transaction(|tx| {
-            let reserved = registry.reserve(tx, Instance {
+            registry.insert(tx, Instance {
                 id: id.clone(), name:"Pending fixture".into(), version_id:"1.21.4".into(),
                 created_at:"2026-01-01T00:00:00Z".into(), last_played_at:String::new(),
                 art_seed:0, settings:InstanceSettings::default(), java_selection:None, icon:String::new(),
                 loader_key:"vanilla".into(), minecraft_version:"1.21.4".into(), revision:1,
-            }, &library_id)?;
+            })?;
             // This rejection fixture intentionally has no filesystem authority.
             // Changed retry intent must fail before directory admission.
-            registry.commit_reserved(tx, &reserved)?;
-            tx.execute("INSERT INTO instance_setups(instance_id,plan_id,request_json,phase) VALUES(?1,?2,?3,'pending')", params![
-                id.as_str(), uuid::Uuid::new_v4().to_string(), stored.to_string(),
+            tx.execute("INSERT INTO instance_setups(instance_id,request_json,is_stopped) VALUES(?1,?2,0)", params![
+                id.as_str(), stored.to_string(),
             ])?;
             Ok::<_, InstanceError>(())
         }).unwrap();

@@ -1,7 +1,7 @@
 use super::super::logs::{LogCollector, LogStream};
 use super::*;
 use crate::{
-    install::artifacts::{ActivatedFile, ActivatedVersion, tests::admitted},
+    install::artifacts::{ActivatedVersion, tests::admitted},
     instances::create::{CreateInstanceRequest, CreateTarget},
 };
 use axial_minecraft::process::OwnedProcess;
@@ -148,7 +148,7 @@ async fn real_java_loads_verified_classpath_from_canonical_windows_capabilities(
         let target = canonical_root.join(path);
         std::fs::create_dir_all(target.parent().unwrap()).unwrap();
         std::fs::write(target, bytes).unwrap();
-        files.push(ActivatedFile {
+        files.push(axial_minecraft::files::GameFile {
             path: path.into(),
             sha1: hex::encode(Sha1::digest(bytes)),
             size: bytes.len() as u64,
@@ -156,7 +156,7 @@ async fn real_java_loads_verified_classpath_from_canonical_windows_capabilities(
         });
     }
     let version = ActivatedVersion {
-        object_index: None,
+        named_assets: None,
         version_id: "1.20.1".into(),
         files,
         folders: Default::default(),
@@ -175,7 +175,6 @@ async fn real_java_loads_verified_classpath_from_canonical_windows_capabilities(
     let operation = instance.generation().managed_library().unwrap();
     let request = super::super::model::LaunchPlanRequest {
         quick_play: None,
-        version_guard: axial_minecraft::VersionBundleReadGuard::acquire(&operation).unwrap(),
         library_operation: operation,
         library_dir: instance.generation().read_projection().unwrap(),
         target_version_id: "1.20.1".into(),

@@ -1456,11 +1456,7 @@ function changes(): Change[] {
     { part: 'installs', value: mockInstallQueue() },
     {
       part: 'library',
-      value: {
-        instances: instanceFixtures.map(publicInstance),
-        deletions: [],
-        registry_revision: mockRegistryRevision,
-      },
+      value: { instances: instanceFixtures.map(publicInstance), registry_revision: mockRegistryRevision },
     },
     { part: 'sessions', value: [] },
     { part: 'activity', value: { preparing: null, faults: [] } },

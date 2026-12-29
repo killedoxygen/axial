@@ -2,23 +2,20 @@
 //! type has no way to write, and it refuses files that hold sign-ins.
 
 use super::notes::Notes;
-use crate::{files::ScopedDirectory, library::GenerationPin};
-use axial_fs::{Directory, DirectoryListingState, EntryKind, LeafName, SourceFile};
+use crate::library::GenerationPin;
+use axial_fs::EntryKind;
 use std::{
-    io,
-    path::{Path, PathBuf},
+    fs, io,
+    path::{Component, Path, PathBuf},
 };
 
-/// Most entries one foreign folder may list.
-const MAX_ENTRIES: usize = 20_000;
 /// CurseForge and ATLauncher describe every mod of a pack with all its versions.
 const TEXT_LIMIT: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone)]
 pub(super) struct Outside {
-    directory: Directory,
     path: PathBuf,
-    /// Keeps the authority behind `directory` open.
+    /// Axial's own folder, which is no other launcher's.
     root: GenerationPin,
 }
 
@@ -26,26 +23,22 @@ impl Outside {
     /// Opens a folder the system or the player named. Links on the way to it
     /// are followed once, here; nothing below it may be a link.
     pub(super) fn open(root: &GenerationPin, path: &Path) -> io::Result<Self> {
-        Self::reopen(root, &path.canonicalize()?)
-    }
-
-    /// Opens a folder found earlier. A link that replaced a part of the path
-    /// since then is refused.
-    pub(super) fn reopen(root: &GenerationPin, path: &Path) -> io::Result<Self> {
-        Ok(Self {
-            directory: root.admit_foreign_directory(path)?,
-            path: path.to_owned(),
-            root: root.clone(),
-        })
+        let path = path.canonicalize()?;
+        if path.starts_with(root.read_projection()?) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        if !path.is_dir() {
+            return Err(io::ErrorKind::NotADirectory.into());
+        }
+        Ok(Self::own(&path, root))
     }
 
     /// One of Axial's own folders, read with the same care.
-    pub(super) fn own(folder: &ScopedDirectory, root: &GenerationPin) -> io::Result<Self> {
-        Ok(Self {
-            directory: folder.capability().clone(),
-            path: folder.read_projection()?,
+    pub(super) fn own(path: &Path, root: &GenerationPin) -> Self {
+        Self {
+            path: path.to_owned(),
             root: root.clone(),
-        })
+        }
     }
 
     /// Opens a folder that this launcher keeps somewhere else.
@@ -62,19 +55,25 @@ impl Outside {
         name.to_string_lossy().into_owned()
     }
 
-    pub(super) fn directory(&self) -> &Directory {
-        &self.directory
+    /// Where an entry of this folder lies. Launchers' own files say many of the names.
+    fn entry(&self, name: &str) -> io::Result<(PathBuf, fs::FileType)> {
+        let mut parts = Path::new(name).components();
+        let (Some(Component::Normal(_)), None) = (parts.next(), parts.next()) else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        let path = self.path.join(name);
+        let kind = fs::symlink_metadata(&path)?.file_type();
+        Ok((path, kind))
     }
 
     pub(super) fn folder(&self, name: &str) -> io::Result<Self> {
-        Ok(Self {
-            directory: self.directory.open_directory(&leaf(name)?)?,
-            path: self.path.join(name),
-            root: self.root.clone(),
-        })
+        match self.entry(name)? {
+            (path, kind) if kind.is_dir() => Ok(Self::own(&path, &self.root)),
+            _ => Err(io::ErrorKind::NotADirectory.into()),
+        }
     }
 
-    /// The folders in this one that can be opened.
+    /// The folders in this one.
     pub(super) fn folders(&self) -> io::Result<Vec<Self>> {
         let names = self.names(EntryKind::Directory)?;
         Ok(names
@@ -93,27 +92,29 @@ impl Outside {
 
     /// Where a picture lies that this folder really has.
     pub(super) fn picture(&self, name: &str) -> Option<PathBuf> {
-        self.has_file(name).then(|| self.path.join(name))
+        self.file(name).ok()
     }
 
-    pub(super) fn file(&self, name: &str) -> io::Result<SourceFile> {
-        if holds_sign_ins(name) {
-            return Err(io::ErrorKind::PermissionDenied.into());
+    /// Where a file lies that this folder really has.
+    pub(super) fn file(&self, name: &str) -> io::Result<PathBuf> {
+        match self.entry(name)? {
+            _ if holds_sign_ins(name) => Err(io::ErrorKind::PermissionDenied.into()),
+            (path, kind) if kind.is_file() => Ok(path),
+            _ => Err(io::ErrorKind::InvalidInput.into()),
         }
-        self.directory.open_source(&leaf(name)?)
     }
 
     /// The file that a link in this folder stands for.
-    pub(super) fn linked(&self, name: &str) -> io::Result<SourceFile> {
+    pub(super) fn linked(&self, name: &str) -> io::Result<PathBuf> {
         let file = self.path.join(name).canonicalize()?;
         let name = file.file_name().and_then(|name| name.to_str());
         let place = file.parent().zip(name);
         let (folder, name) = place.ok_or(io::ErrorKind::InvalidInput)?;
-        Self::reopen(&self.root, folder)?.file(name)
+        self.elsewhere(folder)?.file(name)
     }
 
     pub(super) fn read(&self, name: &str, limit: u64) -> io::Result<Vec<u8>> {
-        self.file(name)?.read_bounded(limit)
+        axial_fs::read(&self.file(name)?, limit)
     }
 
     pub(super) fn text(&self, name: &str) -> io::Result<String> {
@@ -134,23 +135,14 @@ impl Outside {
     /// Names in this folder, sorted. Names that are not text are left out:
     /// Axial could not store them.
     pub(super) fn names(&self, kind: EntryKind) -> io::Result<Vec<String>> {
-        let listing = self.directory.entries(MAX_ENTRIES)?;
-        if listing.state() != DirectoryListingState::Complete {
-            return Err(io::ErrorKind::FileTooLarge.into());
-        }
-        let mut names = listing
-            .entries()
-            .iter()
-            .filter(|entry| entry.kind() == kind)
-            .filter_map(|entry| entry.utf8_name().map(str::to_owned))
-            .collect::<Vec<_>>();
+        let entries = axial_fs::list(&self.path)?.into_iter();
+        let names = entries.filter(|(_, found)| *found == kind);
+        let mut names: Vec<_> = names
+            .filter_map(|(name, _)| name.into_string().ok())
+            .collect();
         names.sort_unstable();
         Ok(names)
     }
-}
-
-fn leaf(name: &str) -> io::Result<LeafName> {
-    LeafName::new(name).map_err(|_| io::ErrorKind::InvalidInput.into())
 }
 
 /// Launchers and some mods keep sign-in tokens in these files.

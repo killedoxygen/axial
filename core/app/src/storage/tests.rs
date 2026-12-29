@@ -210,6 +210,32 @@ fn costly_sql_has_a_bounded_execution_budget() {
 }
 
 #[test]
+fn a_full_disk_refuses_one_change_and_not_those_after_it() {
+    let store = MetadataStore::in_memory().unwrap();
+    store
+        .migrate(&[Migration {
+            id: "storage.full.v1",
+            sql: "CREATE TABLE notes (body BLOB NOT NULL);",
+        }])
+        .unwrap();
+    let pages = |most: i64| {
+        let connection = store.connection.lock().unwrap();
+        connection
+            .pragma_update_and_check(None, "max_page_count", most, |row| row.get::<_, i64>(0))
+            .unwrap();
+    };
+    pages(1);
+    let error = store
+        .execute("INSERT INTO notes VALUES (zeroblob(1000000))", [])
+        .unwrap_err();
+    assert_eq!(error.trouble(), FileTrouble::DiskFull);
+    pages(1_000_000);
+    store
+        .execute("INSERT INTO notes VALUES (zeroblob(1000000))", [])
+        .unwrap();
+}
+
+#[test]
 fn independent_connection_lock_wait_is_bounded() {
     let directory = physical_temporary_directory();
     let path = directory.path().join("metadata.sqlite3");

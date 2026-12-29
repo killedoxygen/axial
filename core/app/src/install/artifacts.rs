@@ -6,26 +6,22 @@
 
 use super::queue::InstallError;
 use crate::library::GenerationPin;
-use axial_fs::{FileTrouble, Stamp};
-use axial_minecraft::KnownGoodInstallReceipt;
-use axial_minecraft::known_good::{KnownGoodIntegrity, KnownGoodRoot};
-use axial_minecraft::managed_path::{
-    ManagedLibraryFile, ManagedLibraryFileBatch, ManagedLibraryOperation,
-};
-use axial_minecraft::portable_path::{PortableFileName, PortableRelativePath};
-use axial_minecraft::{VersionJson, rules::Environment};
+use axial_fs::Stamp;
+use axial_minecraft::files::{Damage, GameFile, check_workers};
+use axial_minecraft::loaders::game_libraries::name_for_forge;
+use axial_minecraft::managed_path::ManagedLibraryOperation;
+use axial_minecraft::portable_path::PortableFileName;
+use axial_minecraft::{InstalledFiles, LegacyAssetLayout, VersionJson, rules::Environment};
 use axial_resource::PhysicalWorkParallelism;
 use serde::{Deserialize, Serialize};
-use sha1::{Digest, Sha1};
+use sha2::Digest as _;
 use std::{
     collections::BTreeMap,
-    io::Read,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -39,82 +35,25 @@ enum Inspection {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ActivatedVersion {
-    /// Set when this exact asset index names no files for old versions.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub object_index: Option<[u8; 32]>,
     pub version_id: String,
     /// Sorted by path.
-    pub files: Vec<ActivatedFile>,
+    pub files: Vec<GameFile>,
+    /// How the version reads its sounds by name, if it is an old one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub named_assets: Option<LegacyAssetLayout>,
     /// The folders of sounds and textures, from when each of their files was right.
     #[serde(default)]
     pub folders: BTreeMap<String, Stamp>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ActivatedFile {
-    pub path: String,
-    pub sha1: String,
-    pub size: u64,
-    /// From when its content was right.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stamp: Option<Stamp>,
-}
-
 const OBJECTS: &str = "assets/objects/";
+/// In the folder of the instance.
+const RESOURCES: &str = "resources";
 
-impl ActivatedFile {
-    /// The folder that stands for this file and its neighbours.
-    fn folder(&self) -> Option<&str> {
-        let folder = self.path.starts_with(OBJECTS).then_some(&self.path)?;
-        folder.rsplit_once('/').map(|(folder, _)| folder)
-    }
-
-    /// What the disk says now, if the content is right. Reads the file only if it says
-    /// something new, and only if it may.
-    fn check(&self, root: &Path, may_read: bool) -> Result<Stamp, Damage> {
-        use std::io::ErrorKind::{InvalidInput, IsADirectory, NotADirectory, NotFound};
-
-        let path = root.join(&self.path);
-        let now = Stamp::of_file(&path).map_err(|error| match error.kind() {
-            NotFound | NotADirectory => Damage::Missing,
-            IsADirectory | InvalidInput => Damage::Changed,
-            _ => Damage::Unreadable(error.into()),
-        })?;
-        let is_right = self.stamp == Some(now)
-            || may_read
-                && now.size() == self.size
-                && self
-                    .has_content(&path)
-                    .map_err(|error| Damage::Unreadable(error.into()))?;
-        is_right.then_some(now).ok_or(Damage::Changed)
-    }
-
-    fn has_content(&self, path: &Path) -> std::io::Result<bool> {
-        let mut file = std::fs::File::open(path)?;
-        let mut buffer = vec![0; 128 << 10];
-        let (mut hash, mut reading, mut bytes) = (Sha1::new(), Duration::ZERO, 0);
-        loop {
-            let started = Instant::now();
-            let read = file.read(&mut buffer)?;
-            reading += started.elapsed();
-            if read == 0 {
-                break;
-            }
-            bytes += read as u64;
-            hash.update(&buffer[..read]);
-        }
-        axial_resource::process_physical_work().observe_io(bytes, reading);
-        Ok(hex::encode(hash.finalize()) == self.sha1)
-    }
-}
-
-#[derive(Clone, Copy)]
-enum Damage {
-    Missing,
-    Changed,
-    /// It may be right. Another program can hold it for a moment.
-    Unreadable(FileTrouble),
+/// The folder that stands for this file and its neighbours.
+fn folder(file: &GameFile) -> Option<&str> {
+    let path = file.path.starts_with(OBJECTS).then_some(&file.path)?;
+    path.rsplit_once('/').map(|(folder, _)| folder)
 }
 
 /// What the disk says that the version does not know yet.
@@ -130,39 +69,20 @@ impl News {
     }
 }
 
-impl ActivatedVersion {
-    pub(crate) fn from_receipt(receipt: &KnownGoodInstallReceipt) -> Self {
-        let entries = receipt.inventory().entries().iter();
-        let files = entries.filter_map(|entry| {
-            let root = match entry.root() {
-                KnownGoodRoot::Versions => "versions",
-                KnownGoodRoot::Libraries => "libraries",
-                KnownGoodRoot::Assets => "assets",
-                // Java is shared by many versions and checked on its own.
-                KnownGoodRoot::ManagedRuntime { .. } => return None,
-            };
-            let (digest, size) = match entry.integrity() {
-                KnownGoodIntegrity::Sha1 { digest, size }
-                | KnownGoodIntegrity::ExactBytes { digest, size } => (digest, size),
-                _ => return None,
-            };
-            Some(ActivatedFile {
-                path: format!("{root}/{}", entry.path().as_str()),
-                sha1: digest.as_str().to_owned(),
-                size: *size,
-                stamp: None,
-            })
-        });
+impl From<InstalledFiles> for ActivatedVersion {
+    fn from(installed: InstalledFiles) -> Self {
         Self {
-            object_index: receipt.inventory().object_index(),
-            version_id: receipt.version_id().into(),
-            files: files.collect(),
+            version_id: installed.version_id,
+            files: installed.files,
+            named_assets: installed.named_assets,
             folders: BTreeMap::new(),
         }
     }
+}
 
-    pub(crate) fn file(&self, path: &str) -> Option<&ActivatedFile> {
-        let found = |file: &ActivatedFile| file.path.as_str().cmp(path);
+impl ActivatedVersion {
+    pub(crate) fn file(&self, path: &str) -> Option<&GameFile> {
+        let found = |file: &GameFile| file.path.as_str().cmp(path);
         let index = self.files.binary_search_by(found).ok()?;
         self.files.get(index)
     }
@@ -206,17 +126,6 @@ impl ActivatedVersion {
         self.folders.extend(news.folders);
         let version = self.read_version(&root)?;
         let client_jar = root.join(self.client_path());
-        let index = format!("assets/indexes/{}.json", version.asset_index.id);
-        let objects_only = OnceLock::new();
-        if let Some(index) = self.file(&index)
-            && self.object_index
-                == Some(axial_minecraft::known_good::object_index_key(
-                    &index.sha1,
-                    index.size,
-                ))
-        {
-            let _ = objects_only.set(());
-        }
         let checked = Checked {
             launch: super::vanilla::LaunchInputs::prepare(
                 root.clone(),
@@ -227,7 +136,6 @@ impl ActivatedVersion {
             root,
             files: self,
             version: Arc::new(version),
-            objects_only,
             client_jar,
             is_doubted: AtomicBool::new(false),
         };
@@ -249,19 +157,19 @@ impl ActivatedVersion {
         workers: &PhysicalWorkParallelism,
     ) -> Result<News, InstallError> {
         let trusts_folders = axial_fs::dates_folders(&root.join(OBJECTS));
-        let known = |file: &ActivatedFile| self.folders.get(file.folder()?).copied();
+        let known = |file: &GameFile| self.folders.get(folder(file)?).copied();
         let mut index = 0;
         let mut groups = Vec::new();
         for group in self
             .files
-            .chunk_by(|a, b| a.folder().is_some() && a.folder() == b.folder())
+            .chunk_by(|a, b| folder(a).is_some() && folder(a) == folder(b))
         {
-            if inspection == Inspection::All || group[0].folder().is_none() {
+            if inspection == Inspection::All || folder(&group[0]).is_none() {
                 groups.push((index, group));
             }
             index += group.len();
         }
-        let cost = |(_, group): &(usize, &[ActivatedFile])| {
+        let cost = |(_, group): &(usize, &[GameFile])| {
             let new = group.iter().filter(|file| file.stamp.is_none());
             (64 << 10) + new.map(|file| file.size).sum::<u64>()
         };
@@ -272,7 +180,7 @@ impl ActivatedVersion {
             |range| -> Result<News, InstallError> {
                 let mut news = News::default();
                 for &(first, group) in &groups[range] {
-                    let folder = group[0].folder().filter(|_| trusts_folders);
+                    let folder = folder(&group[0]).filter(|_| trusts_folders);
                     // Before its files, so that no later change can hide behind it.
                     let now = folder.and_then(|folder| Stamp::of_folder(&root.join(folder)).ok());
                     if now.is_some() && now == known(&group[0]) {
@@ -369,17 +277,6 @@ impl ActivatedVersion {
     }
 }
 
-/// One thread asks the disk about some hundred files as fast as several would. On Apple
-/// Silicon more than four slowed it down.
-fn check_workers(entries: usize) -> usize {
-    let workers = entries.div_ceil(128);
-    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        workers.min(4)
-    } else {
-        workers
-    }
-}
-
 /// How many checked versions are kept, so that Play does not read their lists again.
 const MAX_RETAINED_INVENTORIES: usize = 2;
 
@@ -452,8 +349,6 @@ struct Checked {
     root: PathBuf,
     files: ActivatedVersion,
     version: Arc<VersionJson>,
-    /// Only the asset index can rule out both layouts of old versions.
-    objects_only: OnceLock<()>,
     launch: Option<super::vanilla::LaunchInputs>,
     client_jar: PathBuf,
     /// Its game did not come up, so the next one is checked anew.
@@ -468,37 +363,11 @@ pub struct InstalledVersionReceipt {
     checked: Arc<Checked>,
 }
 
-/// The files that an old version wants under their names.
-pub(crate) struct LegacyAssetInputs {
-    pub(crate) index_id: String,
-    pub(crate) assets: axial_minecraft::LegacyAssets,
-    installed: InstalledVersionReceipt,
-}
-
-impl LegacyAssetInputs {
-    pub(crate) fn source_batch(&self) -> ManagedLibraryFileBatch {
-        self.installed.operation.file_batch()
-    }
-
-    pub(crate) fn source(
-        &self,
-        file: &axial_minecraft::LegacyAssetFile,
-        batch: &mut ManagedLibraryFileBatch,
-    ) -> Result<ManagedLibraryFile, InstallError> {
-        self.installed
-            .open(&format!("assets/{}", file.object_path()), batch)
-    }
-}
-
-#[derive(Debug)]
-pub(crate) enum GameLibrariesError {
-    Install(InstallError),
-    Physical(axial_resource::PhysicalWorkError),
-}
-
-pub(crate) struct GameLibraries {
-    pub requirements: axial_minecraft::loaders::game_libraries::Requirements,
-    pub sources: Vec<ManagedLibraryFile>,
+/// A file of the library that an old game reads from the folder of its instance.
+pub(crate) struct GameFolderFile {
+    pub from: PathBuf,
+    /// Below the folder of the instance.
+    pub to: String,
 }
 
 impl std::fmt::Debug for InstalledVersionReceipt {
@@ -521,13 +390,9 @@ impl InstalledVersionReceipt {
         self.checked.is_doubted.store(true, Ordering::Relaxed);
         let mut version = self.files().clone();
         for file in &mut version.files {
-            file.stamp = file.stamp.filter(|_| file.folder().is_some());
+            file.stamp = file.stamp.filter(|_| folder(file).is_some());
         }
         version
-    }
-
-    pub(crate) fn library_id(&self) -> String {
-        self.pin.library_id().to_string()
     }
 
     pub(crate) fn library_paths(&self) -> impl Iterator<Item = &str> {
@@ -538,7 +403,7 @@ impl InstalledVersionReceipt {
     /// Identifies every installed file that can hold code or name it.
     pub(crate) fn code_digest(&self) -> [u8; 32] {
         let mut digest = sha2::Sha256::new();
-        for ActivatedFile {
+        for GameFile {
             path, sha1, size, ..
         } in &self.files().files
         {
@@ -555,20 +420,6 @@ impl InstalledVersionReceipt {
 
     pub fn client_jar(&self) -> &Path {
         &self.checked.client_jar
-    }
-
-    /// Opens a file of the version if it is still the one that was checked.
-    fn open(
-        &self,
-        path: &str,
-        batch: &mut ManagedLibraryFileBatch,
-    ) -> Result<ManagedLibraryFile, InstallError> {
-        let file = self.files().file(path).ok_or(InstallError::NotReady)?;
-        file.check(&self.checked.root, false)
-            .map_err(|_| InstallError::NotReady)?;
-        let path = PortableRelativePath::new_exact(path).map_err(|_| InstallError::NotReady)?;
-        let opened = batch.observe_file(&path);
-        opened.ok().flatten().ok_or(InstallError::NotReady)
     }
 
     pub fn revalidate(&self, workers: &PhysicalWorkParallelism) -> Result<(), InstallError> {
@@ -596,107 +447,37 @@ impl InstalledVersionReceipt {
             .map_err(|_| InstallError::NotReady)
     }
 
-    pub(crate) async fn prepare_game_libraries(
-        self,
-    ) -> Result<(Self, Option<GameLibraries>), GameLibrariesError> {
-        use axial_minecraft::loaders::game_libraries;
-        use axial_resource::{PhysicalIoClass, PhysicalWorkRequest, process_physical_work};
-
-        if !game_libraries::applies_to(&self.version().id) {
-            return Ok((self, None));
-        }
-        let client_path = self.files().client_path();
-        let size = self.files().file(&client_path).map(|file| file.size);
-        let size = size.ok_or(GameLibrariesError::Install(InstallError::NotReady))?;
-        let scratch = game_libraries::scratch_bytes(size)
-            .map_err(|_| GameLibrariesError::Install(InstallError::NotReady))?;
-        process_physical_work()
-            .admit(PhysicalWorkRequest::foreground(
-                PhysicalIoClass::Read,
-                scratch,
-            ))
-            .await
-            .map_err(GameLibrariesError::Physical)?
-            .run(move |_| {
-                let mut batch = self.operation.file_batch();
-                let bytes = self
-                    .open(&client_path, &mut batch)?
-                    .read_bounded(size)
-                    .map_err(|_| InstallError::NotReady)?;
-                let Some(requirements) = game_libraries::recognize(&self.version().id, &bytes)
-                    .map_err(|_| InstallError::NotReady)?
-                else {
-                    return Ok((self, None));
-                };
-                let sources = requirements.entries().iter().map(|entry| {
-                    let path = format!("libraries/{}", entry.path());
-                    self.files()
-                        .file(&path)
-                        .filter(|file| file.sha1 == entry.sha1() && file.size == entry.size())
-                        .ok_or(InstallError::NotReady)?;
-                    self.open(&path, &mut batch)
-                });
-                let sources = sources.collect::<Result<_, _>>()?;
-                let libraries = GameLibraries {
-                    requirements,
-                    sources,
-                };
-                Ok((self, Some(libraries)))
+    /// The files that this version reads from the folder of its instance.
+    pub(crate) fn game_folder_files(&self) -> Result<Vec<GameFolderFile>, InstallError> {
+        let root = &self.checked.root;
+        let libraries = self.library_paths().filter_map(|path| {
+            Some(GameFolderFile {
+                from: root.join(path),
+                to: format!("lib/{}", name_for_forge(path)?),
             })
-            .await
-            .map_err(GameLibrariesError::Physical)?
-            .map_err(GameLibrariesError::Install)
+        });
+        let mut files = libraries.collect::<Vec<_>>();
+        if self.files().named_assets == Some(LegacyAssetLayout::Resources) {
+            let index = &self.version().asset_index.id;
+            let index = std::fs::read(root.join(format!("assets/indexes/{index}.json")));
+            let index = index.map_err(|error| InstallError::Files(error.into()))?;
+            let named = axial_minecraft::legacy_assets(&index).ok().flatten();
+            let named = named.ok_or(InstallError::AssetIndexCorrupt)?;
+            files.extend(named.files.iter().map(|file| GameFolderFile {
+                from: root.join("assets").join(file.object_path()),
+                to: format!("{RESOURCES}/{}", file.path.as_str()),
+            }));
+        }
+        Ok(files)
     }
 
-    /// The named files that this version's asset index asks for, if any.
-    pub(crate) async fn legacy_assets(&self) -> Result<Option<LegacyAssetInputs>, InstallError> {
-        use axial_resource::{PhysicalIoClass, PhysicalWorkRequest, process_physical_work};
-
-        let index_id = self.version().asset_index.id.clone();
-        if index_id.is_empty() || self.checked.objects_only.get().is_some() {
-            return Ok(None);
-        }
-        let index_path = format!("assets/indexes/{index_id}.json");
-        let index = self.files().file(&index_path);
-        let size = index.ok_or(InstallError::NotReady)?.size;
-        // The bounded read and what it is parsed into.
-        let scratch = size.checked_mul(4).ok_or(InstallError::AtCapacity)?;
-        let installed = self.clone();
-        process_physical_work()
-            .admit(PhysicalWorkRequest::foreground(
-                PhysicalIoClass::Read,
-                scratch,
-            ))
-            .await
-            .map_err(|_| InstallError::AtCapacity)?
-            .run(move |_| {
-                let bytes = installed
-                    .open(&index_path, &mut installed.operation.file_batch())?
-                    .read_bounded(size)
-                    .map_err(|_| InstallError::NotReady)?;
-                let Some(assets) =
-                    axial_minecraft::legacy_assets(&bytes).map_err(|_| InstallError::NotReady)?
-                else {
-                    let _ = installed.checked.objects_only.set(());
-                    return Ok(None);
-                };
-                let is_installed = |file: &axial_minecraft::LegacyAssetFile| {
-                    installed
-                        .files()
-                        .file(&format!("assets/{}", file.object_path()))
-                        .is_some_and(|found| found.sha1 == file.hash && found.size == file.size)
-                };
-                if !assets.files.iter().all(is_installed) {
-                    return Err(InstallError::NotReady);
-                }
-                Ok(Some(LegacyAssetInputs {
-                    index_id,
-                    assets,
-                    installed,
-                }))
-            })
-            .await
-            .map_err(|_| InstallError::AtCapacity)?
+    /// Where an old version reads its sounds by name.
+    pub(crate) fn named_assets(&self, game: &Path) -> Option<PathBuf> {
+        let index = &self.version().asset_index.id;
+        Some(match self.files().named_assets? {
+            LegacyAssetLayout::Resources => game.join(RESOURCES),
+            LegacyAssetLayout::Virtual => self.checked.root.join("assets/virtual").join(index),
+        })
     }
 
     pub(crate) fn launch_inputs(
@@ -736,6 +517,8 @@ impl InstalledVersionReceipt {
 pub(crate) mod tests {
     use super::*;
     use crate::library::LibraryLifecycle;
+    use sha1::Sha1;
+    use std::time::{Duration, Instant};
 
     fn fixture() -> (tempfile::TempDir, LibraryLifecycle, ActivatedVersion) {
         let temporary =
@@ -753,7 +536,7 @@ pub(crate) mod tests {
             let target = temporary.path().join(path);
             std::fs::create_dir_all(target.parent().unwrap()).unwrap();
             std::fs::write(target, bytes).unwrap();
-            files.push(ActivatedFile {
+            files.push(GameFile {
                 path: path.into(),
                 sha1: hex::encode(Sha1::digest(bytes)),
                 size: bytes.len() as u64,
@@ -765,9 +548,9 @@ pub(crate) mod tests {
             temporary,
             library,
             ActivatedVersion {
-                object_index: None,
                 version_id: "1.21.4".into(),
                 files,
+                named_assets: None,
                 folders: BTreeMap::new(),
             },
         )
@@ -801,8 +584,6 @@ pub(crate) mod tests {
     }
 
     pub(crate) async fn preparation_child(selector: &str) -> bool {
-        use std::time::{Duration, Instant};
-
         if std::env::var(CHILD).ok().as_deref() == Some(selector) {
             return true;
         }
@@ -838,7 +619,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(target.parent().unwrap()).unwrap();
         std::fs::write(target, bytes).unwrap();
         activated.files.retain(|file| file.path != path);
-        activated.files.push(ActivatedFile {
+        activated.files.push(GameFile {
             path: path.into(),
             sha1: hex::encode(Sha1::digest(bytes)),
             size: bytes.len() as u64,
@@ -846,43 +627,58 @@ pub(crate) mod tests {
         });
     }
 
-    #[tokio::test]
-    async fn asset_layout_follows_the_verified_inventory() {
+    #[test]
+    fn an_old_version_reads_files_from_the_folder_of_its_instance() {
         let (temporary, library, mut activated) = fixture();
-        let index = br#"{"objects":{}}"#;
-        let index_path = "assets/indexes/30.json";
-        let metadata = br#"{"id":"1.21.4","assetIndex":{"id":"30"}}"#;
-        let root = temporary.path();
-        put(
-            root,
-            &mut activated,
-            "versions/1.21.4/1.21.4.json",
-            metadata,
-        );
-        put(root, &mut activated, index_path, index);
+        let root = temporary.path().canonicalize().unwrap();
+        let hash = "2fd4e1c67a2d28fced849ee1bb76e7391b93eb12";
+        let metadata = br#"{"id":"1.21.4","assetIndex":{"id":"legacy"}}"#;
+        let index = serde_json::json!({
+            "map_to_resources": true,
+            "objects": { "sound/step.ogg": { "hash": hash, "size": 3 } },
+        });
+        let index = serde_json::to_vec(&index).unwrap();
+        let index_path = "assets/indexes/legacy.json";
+        let library_path = format!("libraries/fml/{hash}-argo-2.25.jar");
+        for (path, bytes) in [
+            ("versions/1.21.4/1.21.4.json", &metadata[..]),
+            (index_path, &index),
+            (&library_path, b"library"),
+        ] {
+            put(&root, &mut activated, path, bytes);
+        }
         let pin = library.admit().unwrap();
-        let knows_layout = |key| {
-            let mut record = activated.clone();
-            record.object_index = Some(key);
-            let receipt = admitted(|workers| record.verify(pin.clone(), workers)).unwrap();
-            receipt.checked.objects_only.get().is_some()
+        let verify = |layout| {
+            let mut version = activated.clone();
+            version.named_assets = layout;
+            admitted(|workers| version.verify(pin.clone(), workers)).unwrap()
         };
-        let key = axial_minecraft::known_good::object_index_key(
-            &hex::encode(Sha1::digest(index)),
-            index.len() as u64,
-        );
-        assert!(knows_layout(key) && !knows_layout([1; 32]));
+        let game = Path::new("game");
+        let files = |receipt: &InstalledVersionReceipt| {
+            let files = receipt.game_folder_files().unwrap().into_iter();
+            files.map(|file| (file.from, file.to)).collect::<Vec<_>>()
+        };
+        let argo = (root.join(&library_path), "lib/argo-2.25.jar".to_owned());
+
+        let new = verify(None);
+        assert!(new.named_assets(game).is_none());
+        assert_eq!(files(&new), [argo.clone()]);
+        let by_name = verify(Some(LegacyAssetLayout::Virtual));
+        let folder = root.join("assets/virtual/legacy");
+        assert_eq!(by_name.named_assets(game), Some(folder));
+        let oldest = verify(Some(LegacyAssetLayout::Resources));
+        assert_eq!(oldest.named_assets(game), Some(game.join("resources")));
+        let sound = root.join("assets/objects/2f").join(hash);
+        let step = (sound, "resources/sound/step.ogg".to_owned());
+        assert_eq!(files(&oldest), [argo, step]);
 
         let inventory = InventoryRetention::default();
         let reuse = || admitted(|workers| inventory.reuse(&pin, "1.21.4", workers));
-        let first = admitted(|workers| activated.verify(pin.clone(), workers)).unwrap();
-        inventory.insert(&first);
-        assert!(matches!(first.legacy_assets().await, Ok(None)));
-        let reused = reuse().unwrap();
-        assert!(reused.checked.objects_only.get().is_some());
+        inventory.insert(&oldest);
+        assert!(reuse().is_some());
         std::fs::write(root.join(index_path), b"{}").unwrap();
         assert!(reuse().is_none());
-        let changed = admitted(|workers| reused.revalidate(workers));
+        let changed = admitted(|workers| oldest.revalidate(workers));
         assert!(matches!(changed, Err(InstallError::NotReady)));
     }
 
