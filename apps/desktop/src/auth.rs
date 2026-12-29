@@ -1,5 +1,5 @@
-//! The OAuth window owns only the native interaction. Account revision checks,
-//! callback validation and credential commits remain in the account service.
+//! The OAuth window owns only the native interaction. The account service checks
+//! the callback and keeps the sign-in.
 use crate::bootstrap::DesktopBootstrap;
 use axial_app::{
     accounts::{
@@ -8,7 +8,6 @@ use axial_app::{
     },
     tasks::CancellationToken,
 };
-use serde::Serialize;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tauri::{AppHandle, State, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tokio::sync::{Mutex, mpsc};
@@ -33,32 +32,14 @@ impl NativeSignIn {
     }
 }
 
-#[derive(Serialize)]
-pub struct NativeMicrosoftSignIn {
-    status: &'static str,
-    login_id: Option<String>,
-    profile_name: Option<String>,
-    owns_minecraft_java: Option<bool>,
-}
-
-impl NativeMicrosoftSignIn {
-    fn cancelled() -> Self {
-        Self {
-            status: "cancelled",
-            login_id: None,
-            profile_name: None,
-            owns_minecraft_java: None,
-        }
-    }
-}
-
+/// Whether the player signed in; `false` when they closed the window.
 #[tauri::command]
 pub async fn microsoft_sign_in(
     app: AppHandle,
     window: WebviewWindow,
     bootstrap: State<'_, DesktopBootstrap>,
     sign_in: State<'_, NativeSignIn>,
-) -> Result<NativeMicrosoftSignIn, String> {
+) -> Result<bool, String> {
     crate::window::require_main_window(&window, &bootstrap)?;
     let sign_in = sign_in.inner().clone();
     let permit = sign_in
@@ -93,13 +74,13 @@ impl NativeSignIn {
         self,
         app: AppHandle<R>,
         cancel: CancellationToken,
-    ) -> Result<NativeMicrosoftSignIn, String> {
-        let pending = tokio::select! {
+    ) -> Result<bool, String> {
+        let flow = tokio::select! {
             biased;
-            _ = cancel.cancelled() => return Ok(NativeMicrosoftSignIn::cancelled()),
+            _ = cancel.cancelled() => return Ok(false),
             result = self.auth.begin_login() => result.map_err(auth_error)?,
         };
-        let url = Url::parse(pending.auth_request_uri())
+        let url = Url::parse(flow.auth_request_uri())
             .map_err(|_| "Microsoft sign-in returned an invalid URL.")?;
         if !oauth_navigation_allowed(&url) {
             return Err("Microsoft sign-in returned an invalid URL.".into());
@@ -135,25 +116,20 @@ impl NativeSignIn {
         let window = LoginWindow(window);
         let callback = tokio::select! {
             biased;
-            _ = cancel.cancelled() => return Ok(NativeMicrosoftSignIn::cancelled()),
+            _ = cancel.cancelled() => return Ok(false),
             _ = tokio::time::sleep(LOGIN_TIMEOUT) => return Err("Microsoft sign-in timed out.".into()),
             event = receiver.recv() => match event {
                 Some(LoginEvent::Callback(callback)) => callback,
-                Some(LoginEvent::Closed) | None => return Ok(NativeMicrosoftSignIn::cancelled()),
+                Some(LoginEvent::Closed) | None => return Ok(false),
             },
         };
         drop(window);
-        match self.auth.finish_login(pending, callback).await {
-            Ok(capture) => Ok(NativeMicrosoftSignIn {
-                status: "authenticated",
-                login_id: capture.login_id().map(str::to_owned),
-                profile_name: Some(capture.display_name().into()),
-                owns_minecraft_java: Some(true),
-            }),
+        match self.auth.finish_login(flow, callback).await {
+            Ok(()) => Ok(true),
             Err(AuthError::Provider(error))
                 if error.kind() == microsoft::MicrosoftAuthErrorKind::Cancelled =>
             {
-                Ok(NativeMicrosoftSignIn::cancelled())
+                Ok(false)
             }
             Err(error) => Err(auth_error(error)),
         }

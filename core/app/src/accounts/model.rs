@@ -1,16 +1,20 @@
-//! Account identity and revision contracts. Credentials never enter these records.
+//! Who plays. Sign-ins never enter these records.
 
+use axial_minecraft::offline_uuid;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::microsoft::MinecraftProfile;
 
+/// The player as Minecraft knows them, and with that the kind of account.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, ts_rs::TS)]
 #[serde(transparent)]
 pub struct AccountId(String);
 
+const OFFLINE: &str = "offline-";
+
 impl AccountId {
     pub fn parse(value: &str) -> Result<Self, AccountError> {
-        if let Some(uuid) = value.strip_prefix("offline-") {
+        if let Some(uuid) = value.strip_prefix(OFFLINE) {
             if uuid.len() == 32
                 && uuid
                     .bytes()
@@ -24,8 +28,33 @@ impl AccountId {
         Err(AccountError::InvalidInput("Account identity is invalid."))
     }
 
+    /// Minecraft makes the id of an offline player from the name, so the same
+    /// name is the same player with the same inventory again.
+    pub fn offline(name: &str) -> Self {
+        Self(format!("{OFFLINE}{}", offline_uuid(name)))
+    }
+
+    pub fn microsoft(profile_id: &str) -> Result<Self, AccountError> {
+        uuid::Uuid::parse_str(profile_id)
+            .map(|id| Self(id.hyphenated().to_string()))
+            .map_err(|_| AccountError::InvalidInput("Minecraft profile identity is invalid."))
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    pub fn kind(&self) -> AccountKind {
+        if self.0.starts_with(OFFLINE) {
+            AccountKind::Offline
+        } else {
+            AccountKind::Microsoft
+        }
+    }
+
+    /// The id the game gets for this player.
+    pub fn minecraft_uuid(&self) -> String {
+        self.0.trim_start_matches(OFFLINE).replace('-', "")
     }
 }
 
@@ -42,112 +71,22 @@ impl<'de> Deserialize<'de> for AccountId {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]
 pub enum AccountKind {
     Offline,
     Microsoft,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
-#[serde(rename_all = "snake_case")]
-pub enum LaunchAuthMode {
-    #[default]
-    Offline,
-    Online,
-}
-
-impl AccountKind {
-    pub fn launch_mode(self) -> LaunchAuthMode {
-        match self {
-            Self::Offline => LaunchAuthMode::Offline,
-            Self::Microsoft => LaunchAuthMode::Online,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
-#[serde(deny_unknown_fields)]
-pub struct AccountRecord {
-    pub account_id: AccountId,
-    pub kind: AccountKind,
-    pub display_name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub login_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub minecraft_profile_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub offline_uuid: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub minecraft_profile: Option<MinecraftProfile>,
-    #[serde(skip)]
-    pub(super) owns_minecraft_java: bool,
-    #[ts(type = "number")]
-    pub account_revision: u64,
-    #[ts(type = "number")]
-    pub profile_revision: u64,
-    /// Zero for offline identities.
-    #[ts(type = "number")]
-    pub credential_revision: u64,
-    #[ts(type = "number")]
-    pub created_revision: u64,
-    pub created_at: String,
-    pub updated_at: String,
-}
-
-impl AccountRecord {
-    pub fn minecraft_uuid(&self) -> &str {
-        match self.kind {
-            AccountKind::Offline => self.offline_uuid.as_deref(),
-            AccountKind::Microsoft => self.minecraft_profile_id.as_deref(),
-        }
-        .expect("validated persisted account has its Minecraft identity")
-    }
-}
-
-/// All account and selection fields are read inside one metadata transaction.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AccountSnapshot {
-    pub revision: u64,
-    /// Revision of the entire account selection snapshot, including removals.
-    pub selection_revision: u64,
-    pub active_account_id: Option<AccountId>,
-    pub launch_auth_mode: LaunchAuthMode,
-    pub accounts: Vec<AccountRecord>,
-}
-
-impl AccountSnapshot {
-    pub fn active_account(&self) -> Option<&AccountRecord> {
-        self.active_account_id.as_ref().and_then(|id| {
-            self.accounts
-                .iter()
-                .find(|account| &account.account_id == id)
-        })
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct AccountPreconditions {
-    pub expected_selection_revision: Option<u64>,
-    pub expected_account_revision: Option<u64>,
-}
-
-/// The authentication owner supplies this only after the secure store acknowledges
-/// the exact credential revision. No access or refresh token is persisted here.
-#[derive(Clone, Debug)]
-pub struct MicrosoftIdentity {
-    pub login_id: String,
-    pub profile_id: String,
-    pub display_name: String,
-    pub credential_revision: u64,
-    pub profile: MinecraftProfile,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Account {
+    pub id: AccountId,
+    pub name: String,
+    /// What Minecraft said last about the player of a Microsoft account.
+    pub profile: Option<MinecraftProfile>,
     pub owns_minecraft_java: bool,
+    /// Who plays when a game starts. At most one account does.
+    pub selected: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -156,16 +95,10 @@ pub enum AccountError {
     InvalidInput(&'static str),
     #[error("Account is not available.")]
     NotFound,
-    #[error("Select an account before launching.")]
-    NoSelection,
     #[error("Account changed. Refresh and try again.")]
-    StaleCapture,
+    Changed,
     #[error("An account with this identity already exists.")]
     AlreadyExists,
-    #[error("This action requires an offline identity.")]
-    NotOffline,
-    #[error("This action requires a Microsoft account.")]
-    NotMicrosoft,
     #[error("Account data is invalid. The existing data was preserved.")]
     InvalidStoredData,
     #[error("Could not save account changes. Check app data permissions and try again.")]
@@ -187,7 +120,7 @@ impl From<crate::storage::rusqlite::Error> for AccountError {
 
 /// The offline player-name rule: 3 to 16 ASCII letters, digits or underscores.
 /// Returns the trimmed name.
-pub fn validate_username(raw: &str) -> Result<String, AccountError> {
+pub fn validate_username(raw: &str) -> Result<&str, AccountError> {
     let value = raw.trim();
     if value.is_empty() {
         return Err(AccountError::InvalidInput("Enter a name."));
@@ -203,7 +136,7 @@ pub fn validate_username(raw: &str) -> Result<String, AccountError> {
             "Letters, numbers, and underscores only.",
         ));
     }
-    Ok(value.to_owned())
+    Ok(value)
 }
 
 /// The characters every Minecraft name uses, offline or provider-issued.
@@ -213,29 +146,22 @@ pub fn is_name_text(value: &str) -> bool {
         .all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-/// Minecraft's name UUID hashes the literal prefix without a UUID namespace.
-pub fn offline_uuid(username: &str) -> String {
-    let mut bytes = md5::compute(format!("OfflinePlayer:{username}").as_bytes()).0;
-    bytes[6] = (bytes[6] & 0x0f) | 0x30;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    uuid::Uuid::from_bytes(bytes).simple().to_string()
-}
-
-pub fn microsoft_account_id(profile_id: &str) -> Result<String, AccountError> {
-    uuid::Uuid::parse_str(profile_id)
-        .map(|id| id.hyphenated().to_string())
-        .map_err(|_| AccountError::InvalidInput("Minecraft profile identity is invalid."))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn name_uuid_matches_minecraft_and_preserves_case() {
-        assert_eq!(offline_uuid("Notch"), "b50ad385829d3141a2167e7d7539ba7f");
-        assert_eq!(offline_uuid("Steve"), "5627dd98e6be3c21b8a8e92344183641");
-        assert_ne!(offline_uuid("Steve"), offline_uuid("steve"));
+    fn an_offline_player_is_who_minecraft_makes_of_the_name() {
+        let uuid = |name| AccountId::offline(name).minecraft_uuid();
+        assert_eq!(uuid("Notch"), "b50ad385829d3141a2167e7d7539ba7f");
+        assert_eq!(uuid("Steve"), "5627dd98e6be3c21b8a8e92344183641");
+        assert_ne!(uuid("Steve"), uuid("steve"));
+        let microsoft = AccountId::microsoft("12345678123442348234123456789abc").unwrap();
+        assert_eq!(microsoft.kind(), AccountKind::Microsoft);
+        assert_eq!(
+            microsoft.minecraft_uuid(),
+            "12345678123442348234123456789abc"
+        );
     }
 
     #[test]
@@ -251,7 +177,9 @@ mod tests {
         ] {
             assert!(validate_username(name).is_err());
         }
-        assert!(AccountId::parse("offline-5627dd98e6be3c21b8a8e92344183641").is_ok());
+        let steve = AccountId::parse("offline-5627dd98e6be3c21b8a8e92344183641").unwrap();
+        assert_eq!(steve, AccountId::offline("Steve"));
+        assert_eq!(steve.kind(), AccountKind::Offline);
         assert!(AccountId::parse("../../profile").is_err());
     }
 }

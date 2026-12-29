@@ -8,7 +8,6 @@ import {
   activeAccount,
   createOfflineAccount,
   refreshAccountsData,
-  selectAccount,
 } from '../accounts/state';
 import { Music } from '../music/music';
 import { launcherSkinAccountKey, setSelectedSkin } from '../accounts/player-skin';
@@ -24,15 +23,10 @@ export interface Preferences {
 
 const MUSIC_VOLUME = 5;
 
-/** Query that binds the profile skin seed to the Microsoft account selected right now. */
+/** Names the Microsoft account whose profile skin becomes the first saved one. */
 function profileSeedQuery(): URLSearchParams | null {
-  const { state, accounts, selection_revision } = accountsSnapshot.value;
-  const account = accounts.find((candidate) => candidate.active && candidate.kind === 'microsoft');
-  if (state !== 'ready' || !account || selection_revision === null) return null;
-  return new URLSearchParams({
-    expected_account_id: account.account_id,
-    expected_selection_revision: String(selection_revision),
-  });
+  const account = activeAccount();
+  return account?.kind === 'microsoft' ? new URLSearchParams({ account_id: account.account_id }) : null;
 }
 
 async function selectedSkinFor(look: Look): Promise<string> {
@@ -50,7 +44,8 @@ async function activateOfflineAccount({ name, look, lookChosen }: Extract<Choice
   const snapshot = accountsSnapshot.value;
   if (snapshot.state !== 'ready') throw new Error('Could not load accounts. Try again.');
   const existing = snapshot.accounts.find((account) => account.kind === 'offline' && account.display_name === name);
-  const selected = existing ? await selectAccount(existing) : await createOfflineAccount(name);
+  // Somebody who is here already is only chosen.
+  const selected = await createOfflineAccount(name);
   const account = activeAccount();
   if (!selected || account?.kind !== 'offline' || account.display_name !== name) {
     throw new Error(accountsNotice.value ?? 'Could not select the offline account. Try again.');

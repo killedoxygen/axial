@@ -2,7 +2,7 @@
 //! sanitized body. Bodies carry owner copy, never extractor or provider detail.
 
 use axial_app::{
-    accounts::{credential_store::CredentialError, model::AccountError, session::AuthError},
+    accounts::{model::AccountError, session::AuthError},
     catalog::CatalogError,
     content::install::MutationError,
     content::packs::PackError,
@@ -164,14 +164,11 @@ impl PublicError for AuthError {
 
 fn account_code(error: &AccountError) -> (StatusCode, &'static str) {
     match error {
-        AccountError::InvalidInput(_) | AccountError::NotOffline | AccountError::NotMicrosoft => {
-            (StatusCode::BAD_REQUEST, "account_input_invalid")
-        }
+        AccountError::InvalidInput(_) => (StatusCode::BAD_REQUEST, "account_input_invalid"),
         AccountError::NotFound => (StatusCode::NOT_FOUND, "account_not_found"),
-        AccountError::StaleCapture | AccountError::AlreadyExists => {
+        AccountError::Changed | AccountError::AlreadyExists => {
             (StatusCode::CONFLICT, "account_changed")
         }
-        AccountError::NoSelection => (StatusCode::PRECONDITION_FAILED, "account_required"),
         AccountError::InvalidStoredData | AccountError::Storage => {
             (StatusCode::SERVICE_UNAVAILABLE, "account_unavailable")
         }
@@ -181,12 +178,8 @@ fn account_code(error: &AccountError) -> (StatusCode, &'static str) {
 fn auth_code(error: &AuthError) -> (StatusCode, &'static str) {
     match error {
         AuthError::Account(error) => account_code(error),
-        AuthError::SignInRequired | AuthError::LoginExpired => {
-            (StatusCode::PRECONDITION_FAILED, "sign_in_required")
-        }
-        AuthError::OwnershipMissing => (StatusCode::CONFLICT, "minecraft_ownership_missing"),
-        AuthError::Credentials(CredentialError::Stale) => (StatusCode::CONFLICT, "account_changed"),
-        AuthError::Credentials(_) => (
+        AuthError::SignInRequired => (StatusCode::PRECONDITION_FAILED, "sign_in_required"),
+        AuthError::Keyring(_) => (
             StatusCode::SERVICE_UNAVAILABLE,
             "credential_store_unavailable",
         ),
@@ -346,10 +339,9 @@ impl PublicError for InstallError {
 impl PublicError for LaunchError {
     fn status(&self) -> StatusCode {
         match self {
-            Self::InvalidRequest
-            | Self::InvalidIntent
-            | Self::InvalidMemory
-            | Self::InvalidUsername => StatusCode::BAD_REQUEST,
+            Self::InvalidRequest | Self::InvalidIntent | Self::InvalidMemory => {
+                StatusCode::BAD_REQUEST
+            }
             Self::InstanceNotFound => StatusCode::NOT_FOUND,
             Self::Closed | Self::AtCapacity => StatusCode::SERVICE_UNAVAILABLE,
             _ => StatusCode::CONFLICT,
