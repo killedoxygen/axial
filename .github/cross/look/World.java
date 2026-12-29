@@ -45,6 +45,12 @@ class World {
         }
         Look.say("title " + last.getClass().getName());
         Look.say("shown " + shown);
+        // Which face of a flat item comes first goes by the numbers that Java gave to the directions. The game asks in a table like this one.
+        Object[] sides = G.c("Direction").getEnumConstants();
+        Map<Object, Object> faces = new HashMap<>();
+        faces.put(sides[3], 0);
+        faces.put(sides[2], 0);
+        Look.say("face " + (faces.keySet().iterator().next() == sides[2] ? "north" : "south"));
     }
 
     void reload() throws Exception {
