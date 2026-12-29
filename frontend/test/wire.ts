@@ -71,9 +71,6 @@ export function queueSnapshot(overrides: Partial<InstallQueueStateResponse> = {}
 export function configView(overrides: Partial<ConfigView> = {}): ConfigView {
   return {
     revision: 1,
-    account_selection_revision: 1,
-    username: 'Player',
-    launch_auth_mode: 'offline',
     max_memory_mb: 4096,
     min_memory_mb: 512,
     java_path_override: '',

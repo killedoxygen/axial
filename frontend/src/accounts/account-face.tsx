@@ -9,11 +9,6 @@ import type { AccountView } from '../generated/AccountView';
 // How an account is shown, apart from anything that can be done to it: the shell uses these without loading
 // the account commands.
 
-export function accountName(account: AccountView): string {
-  if (account.kind === 'offline') return account.display_name;
-  return (account.minecraft_profile?.name ?? account.display_name) || 'Microsoft account';
-}
-
 /** The account's face. The one being played as follows the skin in hand. */
 export function AccountHead({ account, size = 24 }: { account: AccountView; size?: number }): JSX.Element {
   const texture = (account.active && accountSkinSrc.value) || accountSkinTextureSrc(account) || undefined;

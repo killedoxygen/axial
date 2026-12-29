@@ -13,7 +13,7 @@ import { ContextMenuHost } from '../ui/ContextMenu';
 import { TipHost } from '../ui/Tip';
 import { ToastHost } from '../ui/ToastHost';
 import {
-  accountSwitcherOpen,
+  accountSwitcher,
   commandPaletteOpen,
   createOpen,
   prepareViewScroll,
@@ -241,7 +241,7 @@ function AppContent(): JSX.Element {
         </AppFrame>
       )}
       {createOpen.value && <CreateOverlay />}
-      {accountSwitcherOpen.value && <AccountSwitcherOverlay />}
+      {accountSwitcher.value && <AccountSwitcherOverlay />}
       {showOnboardingOverlay.value && <OnboardingOverlay />}
       <DialogHost />
       <ContextMenuHost />

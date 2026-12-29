@@ -58,6 +58,7 @@ pub(super) async fn run(
 ) {
     let _sentinel = SettlementSentinel(Arc::clone(&entry));
     loop {
+        entry.publish(|snapshot| snapshot.is_signed_out = prepared.is_signed_out());
         let started = match start(&prepared, &entry, &cancellation).await {
             Ok(started) => started,
             Err(NotStarted { stopped }) => {

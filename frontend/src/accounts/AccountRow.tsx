@@ -6,8 +6,8 @@ import { openContextMenu } from '../ui/ContextMenu';
 import { Icon } from '../ui/Icons';
 import { Popover } from '../ui/Popover';
 import { tipProps } from '../ui/Tip';
-import { AccountHead, AccountKindChip, AccountKindMark, accountName } from './account-face';
-import { AccountAdders, AccountList, accountMenuItems, ACCOUNTS_UNAVAILABLE, accountSwitch } from './account-rows';
+import { AccountHead, AccountKindChip, AccountKindMark } from './account-face';
+import { AccountAdders, AccountList, accountMenuItems, ACCOUNTS_UNAVAILABLE } from './account-rows';
 
 /**
  * The accounts on one line, never two. Each is a pill (head, name, kind) while they all fit; when they do not, the
@@ -32,7 +32,7 @@ export function AccountRow(): JSX.Element {
   const idle = accounts.filter((account) => !account.active);
   const behind = new Set(idle.slice(idle.length - layout.hidden));
 
-  const key = accounts.map((account) => `${account.account_id}:${accountName(account)}:${account.active}`).join('|');
+  const key = accounts.map((account) => `${account.account_id}:${account.display_name}:${account.active}`).join('|');
   useLayoutEffect(() => {
     const row = rowRef.current;
     if (!row) return undefined;
@@ -72,8 +72,7 @@ export function AccountRow(): JSX.Element {
     <div class="cp-accounts" ref={rowRef}>
       <div class="cp-accounts-line" role="tablist" aria-label="Accounts" data-compact={layout.compact}>
         {accounts.map((account) => {
-          const name = accountName(account);
-          const { ok, title } = accountSwitch(account);
+          const name = account.display_name;
           const headOnly = layout.compact && !account.active;
           return (
             <button
@@ -85,8 +84,8 @@ export function AccountRow(): JSX.Element {
               aria-selected={account.active}
               aria-label={`${name}, ${account.kind === 'microsoft' ? 'Microsoft' : 'Offline'}`}
               hidden={behind.has(account)}
-              disabled={busy || (!account.active && !ok)}
-              title={!headOnly && !account.active ? title : undefined}
+              disabled={busy}
+              title={!headOnly && !account.active ? `Switch to ${name}` : undefined}
               onClick={() => {
                 if (!account.active) void selectAccount(account);
               }}

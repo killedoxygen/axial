@@ -98,7 +98,6 @@ mod tests {
         let api = &profile.api;
         for body in [
             json!({"username":"Steve"}),
-            json!({"launch_auth_mode":"online"}),
             json!({"library_dir":"/private/secret-value"}),
         ] {
             assert_eq!(

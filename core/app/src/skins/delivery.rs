@@ -3,7 +3,8 @@
 use super::lookup::{ProfileLookup, ProfileMediaError, TextureUrl, http_client, read_response};
 use crate::{
     accounts::microsoft::{
-        MicrosoftAuthErrorKind, MinecraftProfile, MinecraftSkin, minecraft_profile,
+        MicrosoftAuthError, MicrosoftAuthErrorKind, MinecraftProfile, MinecraftSkin,
+        minecraft_profile,
     },
     media::{SkinVariant, normalize_cape_png, normalize_skin_png},
 };
@@ -92,6 +93,18 @@ pub fn active_cape(profile: &MinecraftProfile) -> Option<&str> {
         .map(|cape| cape.id.as_str())
 }
 
+pub(super) fn provider_error(error: MicrosoftAuthError) -> ProfileMediaError {
+    match (error.kind(), error.provider_status()) {
+        (_, Some(401 | 403)) => ProfileMediaError::AccountRequired,
+        (_, Some(404)) => ProfileMediaError::NotFound,
+        (_, Some(429)) => ProfileMediaError::RateLimited,
+        (MicrosoftAuthErrorKind::OwnershipMissing, _) => ProfileMediaError::OwnershipMissing,
+        (MicrosoftAuthErrorKind::UpstreamRejected, _) => ProfileMediaError::Rejected,
+        (MicrosoftAuthErrorKind::Parse, _) => ProfileMediaError::InvalidResponse,
+        _ => ProfileMediaError::Unavailable,
+    }
+}
+
 #[derive(Clone)]
 pub struct ProfileProvider {
     http: reqwest::Client,
@@ -130,14 +143,7 @@ impl ProfileProvider {
         // The sign-in owner fetches and validates profiles; this only maps its refusals.
         let profile = minecraft_profile(token, &self.profile_endpoint)
             .await
-            .map_err(|error| match (error.kind(), error.provider_status()) {
-                (_, Some(401 | 403)) => ProfileMediaError::AccountRequired,
-                (_, Some(404)) => ProfileMediaError::NotFound,
-                (_, Some(429)) => ProfileMediaError::RateLimited,
-                (MicrosoftAuthErrorKind::UpstreamRejected, _) => ProfileMediaError::Rejected,
-                (MicrosoftAuthErrorKind::Parse, _) => ProfileMediaError::InvalidResponse,
-                _ => ProfileMediaError::Unavailable,
-            })?;
+            .map_err(provider_error)?;
         if !profile.id.eq_ignore_ascii_case(expected_id) {
             return Err(ProfileMediaError::InvalidResponse);
         }

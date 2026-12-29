@@ -1,17 +1,18 @@
 import { useEffect, useLayoutEffect, useState } from 'preact/hooks';
 import { DEFAULT_SKINS } from '../accounts/default-skins';
 import {
+  accountsNotice,
   accountsOp,
   accountsSnapshot,
   activeAccount,
   microsoftSignInAvailable,
   refreshAccountsData,
+  signInWithMicrosoftAccount,
 } from '../accounts/state';
 import { clampPlayerNameInput, validateUsername, USERNAME_MIN_LEN, USERNAME_PATTERN } from '../accounts/player-name';
 import { profileSkinTextureSrc } from '../accounts/player-skin';
 import { lookupMinecraftSkin, lookupSkinFileUrl } from '../accounts/api';
 import type { UsernameProfile } from '../generated/UsernameProfile';
-import { useMicrosoftSignIn } from '../accounts/useMicrosoftSignIn';
 import { readPortrait, type Pixel } from './portrait';
 
 const LOOKUP_DELAY_MS = 450;
@@ -69,7 +70,13 @@ function usePlayerLookup(name: string | null, editing: boolean): MatchedLook | n
 export function useIdentity(editing: boolean, onAuthenticated: () => void) {
   const { state } = accountsSnapshot.value;
   const canSignIn = microsoftSignInAvailable();
-  const signIn = useMicrosoftSignIn({ canStart: canSignIn, onAuthenticated });
+  const [signInError, setSignInError] = useState<string | null>(null);
+  const signIn = async (): Promise<void> => {
+    if (accountsOp.value) return;
+    setSignInError(null);
+    if (await signInWithMicrosoftAccount()) onAuthenticated();
+    else setSignInError(accountsNotice.value);
+  };
   const [name, setName] = useState('');
   const [lookId, setLookId] = useState<string | null>(null);
 
@@ -80,8 +87,7 @@ export function useIdentity(editing: boolean, onAuthenticated: () => void) {
   const nameError = validateUsername(name);
   const typing = name.length < USERNAME_MIN_LEN && USERNAME_PATTERN.test(name);
   const account = activeAccount();
-  const online =
-    account?.kind === 'microsoft' && account.online_action.enabled && account.online_action.state_id === 'online_ready';
+  const online = account?.online_mode_ready === true;
   const view: IdentityView = accountsOp.value === 'sign-in' ? 'waiting' : online ? 'signed-in' : 'offline';
   const match = usePlayerLookup(!nameError ? name.trim() : null, editing && view === 'offline');
   const look = DEFAULT_SKINS.find((candidate) => candidate.id === lookId) ?? match ?? DEFAULT_SKINS[0];
@@ -107,7 +113,7 @@ export function useIdentity(editing: boolean, onAuthenticated: () => void) {
     name,
     nameError: name && !typing ? nameError : null,
     setName: (value: string) => {
-      signIn.clearMessage();
+      setSignInError(null);
       setName(clampPlayerNameInput(value));
     },
     looks: DEFAULT_SKINS,
@@ -116,8 +122,8 @@ export function useIdentity(editing: boolean, onAuthenticated: () => void) {
     setLook: (id: string) => setLookId(id),
     canSignIn,
     signInUnavailable: state === 'unavailable' ? 'Microsoft sign-in is unavailable right now.' : null,
-    signInError: signIn.message?.tone === 'err' ? signIn.message.text : null,
-    signIn: signIn.startLogin,
+    signInError,
+    signIn,
   };
 }
 

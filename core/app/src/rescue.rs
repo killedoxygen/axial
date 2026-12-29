@@ -361,10 +361,7 @@ mod tests {
         let file = root.join(FILE);
         let page = started(&root, |records| {
             assert!(records.warnings.is_empty());
-            records
-                .accounts
-                .create_offline_with_preconditions("Player", Default::default())
-                .unwrap();
+            records.accounts.add_offline("Player").unwrap();
             let patch = ConfigPatch {
                 onboarding_done: Some(true),
                 ..ConfigPatch::default()
@@ -403,8 +400,8 @@ mod tests {
             assert_eq!(found[0].id, id);
             assert_eq!(found[0].name, "Fabric 1.21.1");
             assert_eq!(fs::read(folder.join("mods/b.jar")).unwrap(), b"b");
-            let accounts = records.accounts.snapshot().unwrap();
-            assert_eq!(accounts.active_account().unwrap().display_name, "Player");
+            let playing = records.accounts.selected().unwrap();
+            assert_eq!(playing.unwrap().name, "Player");
             assert!(records.settings.current().unwrap().onboarding_done);
             let theme = records.settings.interface_preferences().unwrap().unwrap();
             assert_eq!(theme["theme"], "dark");
@@ -414,7 +411,7 @@ mod tests {
         fs::write(&file, vec![0x5a; bytes.len()]).unwrap();
         started(&root, |records| {
             assert_eq!(instances(records).len(), 1);
-            assert!(records.accounts.snapshot().unwrap().accounts.is_empty());
+            assert!(records.accounts.list().unwrap().is_empty());
         });
         started(&root, |records| {
             assert_eq!(instances(records).len(), 1);

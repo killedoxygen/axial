@@ -164,7 +164,8 @@ function libraryHarness(initialInstances = [], recent = []) {
   const effects = [];
   const store = {
     instances: { value: initialInstances },
-    config: { value: { username: 'Offline player', onboarding_done: true } },
+    config: { value: { onboarding_done: true } },
+    player: 'Offline player',
     launchSessions: { value: /** @type {Record<string, { view_model: { playing: boolean, label: string } }>} */ ({}) },
     launchState: { value: { status: 'idle' } },
     versionById: () => undefined,
@@ -269,6 +270,7 @@ function libraryHarness(initialInstances = [], recent = []) {
       },
     },
     'settings/state': store,
+    'accounts/snapshot': { activeAccount: () => ({ display_name: store.player }) },
     'launch/state': store,
     'install/status': {
       /** @param {LibraryInstance} inst */
@@ -373,7 +375,8 @@ test('Home distinguishes identically named instances by their loader and Minecra
 
 test('the first empty Home greets the player and retains the real create action', () => {
   const h = libraryHarness();
-  h.store.config.value = { username: 'Juniper', onboarding_done: false };
+  h.store.player = 'Juniper';
+  h.store.config.value = { onboarding_done: false };
   const home = h.home();
   assert.match(textOf(home), /Welcome, Juniper(?!\.)/);
   ofType(home, parts.Button)[0].props.onClick();
