@@ -14,15 +14,15 @@
  "stacks": 0,
  "jit": 0,
  "why": 0,
- "parallel": 2,
+ "parallel": 3,
  "budget": 19000,
  "jobs": [
   {
    "game": "forge-1.20.1",
-   "tag": "start39-f",
+   "tag": "probe39-b",
    "without": "pack=core-forge",
-   "rounds": "4",
-   "order": "off:half:started off:half main:half:free:imageless main:half:free",
+   "rounds": "1",
+   "order": "off:half off:half:started main:half:free main:half",
    "kinds": "main off",
    "memory": "",
    "heap": "4096",
@@ -31,10 +31,22 @@
   },
   {
    "game": "forge-1.20.1",
-   "tag": "start39-g",
+   "tag": "probe39-c",
    "without": "pack=core-forge",
-   "rounds": "4",
-   "order": "main:half:free:imageless main:half:free off:half off:half:started",
+   "rounds": "1",
+   "order": "main:half main:half:free off:half:started off:half",
+   "kinds": "main off",
+   "memory": "",
+   "heap": "4096",
+   "os": "windows-2025",
+   "mode": "speed"
+  },
+  {
+   "game": "forge-1.20.1",
+   "tag": "probe39-d",
+   "without": "pack=core-forge",
+   "rounds": "1",
+   "order": "off:half:started main:half off:half main:half:free",
    "kinds": "main off",
    "memory": "",
    "heap": "4096",
@@ -46,5 +58,5 @@
  "states": 0,
  "turns": 0,
  "launchers": "",
- "samples": 0
+ "samples": 20
 }
