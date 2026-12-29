@@ -1,11 +1,11 @@
 export {
   AmbientLight,
   BoxGeometry,
+  BufferAttribute,
   CanvasTexture,
   Color,
   DirectionalLight,
   DoubleSide,
-  FrontSide,
   Group,
   MathUtils,
   Mesh,
@@ -13,10 +13,8 @@ export {
   MeshLambertMaterial,
   NearestFilter,
   PerspectiveCamera,
-  Plane,
   PlaneGeometry,
   SRGBColorSpace,
   Scene,
-  Vector3,
   WebGLRenderer,
 } from 'three';

@@ -66,7 +66,7 @@ export function SkinDialog({
         <ModalTitle>{title}</ModalTitle>
         {preview && (
           <div class="cp-skin-dialog-body">
-            <LazySkinThreePreview {...preview} showOuterLayers />
+            <LazySkinThreePreview {...preview} />
             <div class="cp-skin-dialog-form">
               {children}
               {capes.length > 0 && (

@@ -40,7 +40,14 @@ export function SkinSnapshotImg({
   return (
     <span class="cp-figure">
       {last.current ? (
-        <img src={last.current} alt={alt} decoding="sync" draggable={false} />
+        <img
+          src={last.current}
+          alt={alt}
+          decoding="sync"
+          draggable={false}
+          // Ahead of the scroll that brings it into sight, which would have to wait for it.
+          onLoad={(event) => void event.currentTarget.decode().catch(() => {})}
+        />
       ) : (
         <span data-snapshot={front.status === 'error' ? 'error' : 'loading'} role="img" aria-label={alt} />
       )}

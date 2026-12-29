@@ -1,16 +1,7 @@
 import type { JSX } from 'preact';
 import { onGameplayIdle, presentationPaused } from '../ui/use-now';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import {
-  addFloorSpotlight,
-  addSceneLighting,
-  buildSkinModel,
-  FIGURE_YAW,
-  modelBounds,
-  stand,
-  type SkinModelBounds,
-  type SkinModelParts,
-} from './skin-model';
+import { FIGURE_YAW, figureScene, modelBounds, stand, type SkinLook } from './skin-model';
 import { loadThree, type ThreeModule } from './skin-three-loader';
 import { loadOptionalBitmap, loadSkinBitmap } from './skin-textures';
 import type { SkinVariant } from '../generated/SkinVariant';
@@ -23,23 +14,14 @@ const REST_S = 0.3;
 const BORED_MS = 5000;
 const FIT_FOV_DEGREES = 34;
 const FIT_ZOOM = 0.96;
-const OVERLAY_MODEL_GAP_PX = 14;
-const NAMETAG_HEIGHT_PX = 26;
-
-export interface SkinThreeFitPadding {
-  top?: number;
-  bottom?: number;
-  side?: number;
-}
+const FIT_PADDING = { top: 0.12, bottom: 0.18, side: 0.12 };
 
 export interface SkinThreePreviewProps {
   src: string;
   capeSrc?: string;
   name: string;
-  nametag?: string | null;
   variant: SkinVariant;
-  showOuterLayers: boolean;
-  fitPadding?: SkinThreeFitPadding;
+  fitPadding?: typeof FIT_PADDING;
   /** Shows its back, where the cape hangs. */
   turned?: boolean;
   /** It comes to rest, to stand as it does in its picture. */
@@ -49,88 +31,40 @@ export interface SkinThreePreviewProps {
 }
 
 interface SceneHandle {
-  setLook: (look: SkinLook) => Promise<void>;
+  setLook: (look: LookSource) => Promise<void>;
   /** Draws once, for a change made while nothing moves. */
   refresh: () => void;
   dispose: () => void;
 }
 
-interface SkinThreeFitMetrics {
-  overlayTopPx: number;
-}
-
-function fitCameraToCanvas({
-  THREE,
-  camera,
-  canvas,
-  bounds,
-  overlayHeightPx,
-  fitPadding,
-}: {
-  THREE: ThreeModule;
-  camera: import('three').PerspectiveCamera;
-  canvas: HTMLCanvasElement;
-  bounds: SkinModelBounds;
-  overlayHeightPx: number;
-  fitPadding?: SkinThreeFitPadding;
-}): SkinThreeFitMetrics {
-  const width = Math.max(1, Math.round(canvas.getBoundingClientRect().width));
-  const height = Math.max(1, Math.round(canvas.getBoundingClientRect().height));
-  const aspect = width / height;
-  const hasOverlay = overlayHeightPx > 0;
-  const topPadding = fitPadding?.top ?? (hasOverlay ? 0.2 : 0.12);
-  const bottomPadding = fitPadding?.bottom ?? 0.18;
-  const sidePadding = fitPadding?.side ?? 0.12;
-  const usableWidth = Math.max(width * (1 - sidePadding * 2), 1);
-  const usableHeight = Math.max(height * (1 - topPadding - bottomPadding), 1);
-  const verticalFov = THREE.MathUtils.degToRad(FIT_FOV_DEGREES);
-  const horizontalFov = 2 * Math.atan(Math.tan(verticalFov / 2) * aspect);
-  const paddedHalfHeight = bounds.halfHeight * (height / usableHeight);
-  const paddedHalfWidth = bounds.halfWidth * (width / usableWidth);
+/** Moves the camera to where the figure fills what the padding leaves of the canvas. */
+function fitCamera(
+  { MathUtils }: ThreeModule,
+  camera: import('three').PerspectiveCamera,
+  aspect: number,
+  variant: SkinVariant,
+  { top, bottom, side } = FIT_PADDING,
+): void {
+  const { centerY, halfWidth, halfHeight } = modelBounds(variant);
+  const rise = Math.tan(MathUtils.degToRad(FIT_FOV_DEGREES) / 2);
   const distance =
-    Math.max(paddedHalfHeight / Math.tan(verticalFov / 2), paddedHalfWidth / Math.tan(horizontalFov / 2)) / FIT_ZOOM;
-  const visibleHalfHeight = distance * Math.tan(verticalFov / 2);
-  const targetY = bounds.centerY - (bottomPadding - topPadding) * visibleHalfHeight;
-
-  camera.fov = FIT_FOV_DEGREES;
+    Math.max(halfHeight / (1 - top - bottom) / rise, halfWidth / (1 - side * 2) / (rise * aspect)) / FIT_ZOOM;
+  const targetY = centerY - (bottom - top) * distance * rise;
   camera.aspect = aspect;
   camera.position.set(0, targetY, distance);
   camera.lookAt(0, targetY, 0);
   camera.updateProjectionMatrix();
-
-  const projectY = (worldY: number): number => {
-    const normalized = (worldY - targetY) / distance / Math.max(Math.tan(verticalFov / 2), 0.001);
-    return THREE.MathUtils.clamp(((1 - normalized) / 2) * height, 0, height);
-  };
-  const modelTop = projectY(bounds.centerY + bounds.halfHeight);
-
-  return {
-    overlayTopPx: Math.round(
-      THREE.MathUtils.clamp(modelTop - overlayHeightPx - OVERLAY_MODEL_GAP_PX, 8, Math.max(8, height * 0.18)),
-    ),
-  };
 }
 
-/** What a figure wears; the rest of the scene outlives it. */
-interface SkinLook {
-  src: string;
-  capeSrc?: string;
-  variant: SkinVariant;
-}
+type LookSource = Pick<SkinThreePreviewProps, 'src' | 'capeSrc' | 'variant'>;
 
-interface LoadedLook {
-  skin: ImageBitmap;
-  cape: ImageBitmap | null;
-  variant: SkinVariant;
-}
-
-function lookKey(look: SkinLook): string {
+function lookKey(look: LookSource): string {
   return `${look.src}|${look.capeSrc ?? ''}|${look.variant}`;
 }
 
-async function loadLook(look: SkinLook): Promise<LoadedLook> {
-  const [skin, cape] = await Promise.all([loadSkinBitmap(look.src), loadOptionalBitmap(look.capeSrc, 'cape')]);
-  return { skin, cape, variant: look.variant };
+async function loadLook({ src, capeSrc, variant }: LookSource): Promise<SkinLook> {
+  const [skin, cape] = await Promise.all([loadSkinBitmap(src), loadOptionalBitmap(capeSrc, 'cape')]);
+  return { skin, cape, variant };
 }
 
 /** Follows a goal as something with weight does: it sets off gently and comes to rest without passing it. */
@@ -158,64 +92,20 @@ const between = (value: number, most: number): number => Math.max(-most, Math.mi
 async function setupScene(
   canvas: HTMLCanvasElement,
   props: () => SkinThreePreviewProps,
-  setFitMetrics: (metrics: SkinThreeFitMetrics) => void,
   setError: (error: boolean) => void,
 ): Promise<SceneHandle> {
   const first = props();
   const THREE = await loadThree();
-  const disposables: Array<() => void> = [];
   const firstLook = await loadLook(first);
-  let renderer: import('three').WebGLRenderer;
-  try {
-    renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, preserveDrawingBuffer: true });
-  } catch (error) {
-    firstLook.skin.close();
-    firstLook.cape?.close();
-    throw error;
-  }
+  const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   // Asking each new material's shader for errors makes the page wait for it.
   renderer.debug.checkShaderErrors = false;
 
-  const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(FIT_FOV_DEGREES, 1, 0.1, 500);
-  addSceneLighting(THREE, scene, disposables);
-  addFloorSpotlight(THREE, scene, disposables);
-
-  const group = new THREE.Group();
-  group.rotation.y = FIGURE_YAW;
-  scene.add(group);
-
-  // The figure itself: rebuilt in place when the look changes, so the scene, its motion and the canvas stay.
-  let worn: { key: string; parts: SkinModelParts; release: () => void } | null = null;
-  let bounds: SkinModelBounds = modelBounds({ variant: first.variant, showOuterLayers: first.showOuterLayers });
-  const wear = (key: string, look: LoadedLook): void => {
-    const body = new THREE.Group();
-    group.add(body);
-    const owned: Array<() => void> = [() => group.remove(body)];
-    const parts = buildSkinModel({
-      THREE,
-      group: body,
-      skinBitmap: look.skin,
-      capeBitmap: look.cape,
-      variant: look.variant,
-      showOuterLayers: first.showOuterLayers,
-      disposables: owned,
-    });
-    worn?.release();
-    worn = {
-      key,
-      parts,
-      release: () => {
-        owned.forEach((dispose) => dispose());
-        look.skin.close();
-        look.cape?.close();
-      },
-    };
-    bounds = modelBounds({ variant: look.variant, showOuterLayers: first.showOuterLayers });
-  };
-  wear(lookKey(first), firstLook);
+  const { scene, figure, wear, dispose } = figureScene(THREE);
+  let worn = { key: lookKey(first), variant: first.variant, parts: wear(firstLook) };
 
   let frame = 0;
   let paused = true;
@@ -239,28 +129,22 @@ async function setupScene(
     for (const part of [headYaw, headPitch, capeSwing, breath]) part.put(0);
   };
 
+  let sized = '';
   function resize(): void {
     const width = Math.max(1, canvas.clientWidth);
     const height = Math.max(1, canvas.clientHeight);
-    renderer.setSize(width, height, false);
-    const current = props();
-    setFitMetrics(
-      fitCameraToCanvas({
-        THREE,
-        camera,
-        canvas,
-        bounds,
-        overlayHeightPx: current.nametag ? NAMETAG_HEIGHT_PX : 0,
-        fitPadding: current.fitPadding,
-      }),
-    );
-    // A resize clears the canvas; draw now so no frame goes blank, even while the loop is paused.
+    if (sized !== `${width}x${height}`) {
+      sized = `${width}x${height}`;
+      renderer.setSize(width, height, false);
+    }
+    fitCamera(THREE, camera, width / height, worn.variant, props().fitPadding);
+    // Another size clears the canvas; draw now so no frame goes blank, even while the loop is paused.
     draw();
   }
 
   const instant = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   function draw(time = performance.now()): void {
-    const { parts } = worn!;
+    const { parts } = worn;
     const { turned = false, resting = false } = props();
     const passed = Math.min(0.25, Math.max(0, time - drawnAt) / 1000);
     drawnAt = time;
@@ -283,7 +167,7 @@ async function setupScene(
       breath.follow(resting ? 0 : 1, resting ? REST_S : 2, passed);
       breathing += passed;
     }
-    group.rotation.y = yaw.value();
+    figure.rotation.y = yaw.value();
     parts.head.rotation.y = headYaw.value();
     parts.head.rotation.x = headPitch.value();
     const deep = breath.value();
@@ -369,12 +253,12 @@ async function setupScene(
     setLook: async (look) => {
       const key = lookKey(look);
       const ticket = ++wanted;
-      if (key === worn?.key) {
+      if (key === worn.key) {
         setError(false);
         props().onWorn?.(look.src);
         return;
       }
-      let loaded: LoadedLook;
+      let loaded: SkinLook;
       try {
         loaded = await loadLook(look);
       } catch {
@@ -386,7 +270,7 @@ async function setupScene(
         loaded.cape?.close();
         return;
       }
-      wear(key, loaded);
+      worn = { key, variant: look.variant, parts: wear(loaded) };
       setError(false);
       if (props().resting) reset();
       resize();
@@ -405,8 +289,7 @@ async function setupScene(
       canvas.removeEventListener('pointercancel', onPointerUp);
       window.removeEventListener('pointermove', onLook);
       document.documentElement.removeEventListener('pointerleave', onLookAway);
-      worn?.release();
-      disposables.forEach((dispose) => dispose());
+      dispose();
       renderer.dispose();
     },
   };
@@ -416,7 +299,6 @@ export function SkinThreePreview(props: SkinThreePreviewProps): JSX.Element {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState(false);
-  const [fitMetrics, setFitMetrics] = useState<SkinThreeFitMetrics>({ overlayTopPx: 10 });
   const handleRef = useRef<SceneHandle | null>(null);
   const propsRef = useRef(props);
   propsRef.current = props;
@@ -427,13 +309,11 @@ export function SkinThreePreview(props: SkinThreePreviewProps): JSX.Element {
     let active = true;
     setReady(false);
     setError(false);
-    const guard =
-      <T,>(set: (value: T) => void) =>
-      (value: T): void => {
-        if (active) set(value);
-      };
-
-    void setupScene(canvas, () => propsRef.current, guard(setFitMetrics), guard(setError))
+    void setupScene(
+      canvas,
+      () => propsRef.current,
+      (failed) => active && setError(failed),
+    )
       .then((handle) => {
         if (!active) {
           handle.dispose();
@@ -452,7 +332,7 @@ export function SkinThreePreview(props: SkinThreePreviewProps): JSX.Element {
       handleRef.current?.dispose();
       handleRef.current = null;
     };
-  }, [props.showOuterLayers]);
+  }, []);
 
   useEffect(() => {
     void handleRef.current?.setLook(props);
@@ -465,21 +345,9 @@ export function SkinThreePreview(props: SkinThreePreviewProps): JSX.Element {
       class="cp-skin-three"
       data-skin-three-preview={error ? 'error' : ready ? 'ready' : 'loading'}
       aria-label={`${props.name} 3D skin preview`}
-      style={
-        {
-          '--skin-three-overlay-top': `${fitMetrics.overlayTopPx}px`,
-        } as JSX.CSSProperties
-      }
     >
       <canvas ref={canvasRef} aria-hidden="true" />
       {error && <div class="cp-skin-three__status">3D preview unavailable</div>}
-      {props.nametag && (
-        <div class="cp-skin-three__overlays">
-          <div class="cp-skin-nametag" title="Active player" aria-label={`Active player: ${props.nametag}`}>
-            <span>{props.nametag}</span>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

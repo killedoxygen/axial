@@ -430,13 +430,13 @@
   transition: opacity var(--t-quick) var(--ease-out);
 }
 /* A closing door grows dark, whichever of the two is in it. */
-.cp-doors:has(.cp-door[data-live]:not([data-open])) .cp-stage-figure {
+.cp-door-live[data-closing] .cp-stage-figure {
   filter: brightness(0.74);
   transition:
     translate var(--t-size) var(--ease-glide),
     filter var(--t-pop) var(--ease-out);
 }
-.cp-doors:has(.cp-stage-figure[data-live]) .cp-door[data-live]:not([data-leaving]) .cp-figure {
+.cp-door-live:has([data-live]) ~ .cp-door[data-live]:not([data-leaving]) .cp-figure {
   visibility: hidden;
   transition: visibility 0s var(--t-quick);
 }
@@ -552,26 +552,6 @@
   font-size: var(--type-small);
   font-weight: 600;
   text-align: center;
-}
-.cp-skin-three__overlays {
-  position: absolute;
-  top: var(--skin-three-overlay-top, 10px);
-  left: 50%;
-  max-width: calc(100% - 18px);
-  translate: -50% 0;
-  pointer-events: none;
-}
-.cp-skin-nametag {
-  overflow: hidden;
-  padding: 5px 12px;
-  border-radius: var(--rad-chip);
-  background: oklch(0.1 0.01 260 / 0.5);
-  color: oklch(0.98 0 0);
-  font-size: var(--type-body);
-  font-weight: 700;
-  line-height: 1.2;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 /* ── Adding or editing a skin ── */

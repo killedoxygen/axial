@@ -83,7 +83,8 @@ function bodyFaces(overlay: boolean): FaceRegions {
   };
 }
 
-function armFaces(frontX: number, rowX: number, topY: number, rowY: number, armWidth: number): FaceRegions {
+function armFaces(frontX: number, rowX: number, topY: number, armWidth: number): FaceRegions {
+  const rowY = topY + 4;
   return {
     px: region(frontX + armWidth, rowY, 4, 12),
     nx: region(rowX, rowY, 4, 12),
@@ -94,7 +95,8 @@ function armFaces(frontX: number, rowX: number, topY: number, rowY: number, armW
   };
 }
 
-function legFaces(frontX: number, rowX: number, topY: number, rowY: number): FaceRegions {
+function legFaces(frontX: number, rowX: number, topY: number): FaceRegions {
+  const rowY = topY + 4;
   return {
     px: region(frontX + 4, rowY, 4, 12),
     nx: region(rowX, rowY, 4, 12),
@@ -105,7 +107,7 @@ function legFaces(frontX: number, rowX: number, topY: number, rowY: number): Fac
   };
 }
 
-function capeRegion(image: ImageBitmap, x: number, y: number, w: number, h: number): Region {
+function capeRegion(image: { width: number; height: number }, x: number, y: number, w: number, h: number): Region {
   const scale = image.width >= 64 && image.height >= 32 ? image.width / 64 : 1;
   return region(
     Math.round(x * scale),
@@ -115,7 +117,7 @@ function capeRegion(image: ImageBitmap, x: number, y: number, w: number, h: numb
   );
 }
 
-function capeFaces(image: ImageBitmap): FaceRegions {
+function capeFaces(image: { width: number; height: number }): FaceRegions {
   return {
     px: capeRegion(image, 11, 1, 1, 16),
     nx: capeRegion(image, 0, 1, 1, 16),
@@ -126,139 +128,83 @@ function capeFaces(image: ImageBitmap): FaceRegions {
   };
 }
 
-function textureFromRegion(
-  THREE: ThreeModule,
-  image: ImageBitmap,
-  source: Region,
-  transparent: boolean,
-): { texture: import('three').CanvasTexture; material: import('three').MeshLambertMaterial } {
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.max(1, source.w);
-  canvas.height = Math.max(1, source.h);
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('Could not create skin preview texture');
-  ctx.imageSmoothingEnabled = false;
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-  ctx.drawImage(image, source.x, source.y, source.w, source.h, 0, 0, source.w, source.h);
+/** A pixel on a face's edge may ask for a colour just past it, where the picture goes on with another face. */
+function stayInFace(shader: { vertexShader: string; fragmentShader: string }): void {
+  shader.vertexShader = `attribute vec4 face;\nvarying vec4 vFace;\n${shader.vertexShader.replace(
+    '#include <uv_vertex>',
+    '#include <uv_vertex>\nvFace = face;',
+  )}`;
+  shader.fragmentShader = `varying vec4 vFace;\n${shader.fragmentShader.replace(
+    '#include <map_fragment>',
+    'diffuseColor *= texture2D(map, clamp(vMapUv, vFace.xy, vFace.zw));',
+  )}`;
+}
 
+/** What a figure's boxes are covered with, which may have `holes`. Every face shows its own region of the picture. */
+function clothOf(THREE: ThreeModule, holes: boolean): Cloth {
+  const cloth = new THREE.MeshLambertMaterial({
+    transparent: holes,
+    alphaTest: holes ? 0.1 : 0,
+    emissive: new THREE.Color(0x101010),
+    emissiveIntensity: 0.16,
+  });
+  cloth.onBeforeCompile = stayInFace;
+  return cloth;
+}
+
+/** Takes the picture over and closes it. */
+function textureOf(THREE: ThreeModule, image: ImageBitmap): import('three').CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = image.width;
+  canvas.height = image.height;
+  canvas.getContext('2d')!.drawImage(image, 0, 0);
+  image.close();
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.magFilter = THREE.NearestFilter;
   texture.minFilter = THREE.NearestFilter;
-  texture.needsUpdate = true;
-
-  return {
-    texture,
-    material: new THREE.MeshLambertMaterial({
-      map: texture,
-      transparent,
-      alphaTest: transparent ? 0.1 : 0,
-      side: THREE.FrontSide,
-      emissive: new THREE.Color(0x101010),
-      emissiveIntensity: 0.16,
-    }),
-  };
+  texture.generateMipmaps = false;
+  return texture;
 }
 
-function addBox({
-  THREE,
-  group,
-  image,
-  faces,
-  size,
-  position,
-  transparent,
-  disposables,
-}: {
-  THREE: ThreeModule;
-  group: import('three').Group;
-  image: ImageBitmap;
-  faces: FaceRegions;
-  size: [number, number, number];
-  position: [number, number, number];
-  transparent: boolean;
-  disposables: Array<() => void>;
-}): void {
-  const faceOrder: Region[] = [faces.px, faces.nx, faces.py, faces.ny, faces.pz, faces.nz];
-  const materialPairs = faceOrder.map((face) => textureFromRegion(THREE, image, face, transparent));
-  const geometry = new THREE.BoxGeometry(size[0], size[1], size[2]);
-  const mesh = new THREE.Mesh(
-    geometry,
-    materialPairs.map((pair) => pair.material),
-  );
-  mesh.position.set(position[0], position[1], position[2]);
-  group.add(mesh);
-  disposables.push(() => {
-    geometry.dispose();
-    for (const pair of materialPairs) {
-      pair.texture.dispose();
-      pair.material.dispose();
+type Cloth = import('three').MeshLambertMaterial;
+type Triple = [number, number, number];
+
+function boxOf(
+  THREE: ThreeModule,
+  cloth: Cloth,
+  { px, nx, py, ny, pz, nz }: FaceRegions,
+  size: Triple,
+  position: Triple,
+): import('three').Mesh {
+  const { width, height } = cloth.map!.image as HTMLCanvasElement;
+  const geometry = new THREE.BoxGeometry(...size);
+  const uv = geometry.getAttribute('uv');
+  const face = new THREE.BufferAttribute(new Float32Array(uv.count * 4), 4);
+  // Four corners to a side, the sides in this order.
+  [px, nx, py, ny, pz, nz].forEach(({ x, y, w, h }, side) => {
+    for (let corner = side * 4; corner < side * 4 + 4; corner += 1) {
+      uv.setXY(corner, (x + uv.getX(corner) * w) / width, 1 - (y + (1 - uv.getY(corner)) * h) / height);
+      face.setXYZW(
+        corner,
+        (x + 0.5) / width,
+        1 - (y + h - 0.5) / height,
+        (x + w - 0.5) / width,
+        1 - (y + 0.5) / height,
+      );
     }
   });
+  geometry.setAttribute('face', face);
+  const mesh = new THREE.Mesh(geometry, cloth);
+  mesh.position.set(...position);
+  return mesh;
 }
 
-function addCape({
-  THREE,
-  group,
-  image,
-  disposables,
-}: {
-  THREE: ThreeModule;
-  group: import('three').Group;
-  image: ImageBitmap;
-  disposables: Array<() => void>;
-}): import('three').Group {
-  const pivot = new THREE.Group();
-  pivot.position.set(0, CAPE_PIVOT_Y, CAPE_PIVOT_Z);
-
-  const faces = capeFaces(image);
-  const faceOrder: Region[] = [faces.px, faces.nx, faces.py, faces.ny, faces.pz, faces.nz];
-  const materialPairs = faceOrder.map((face) => textureFromRegion(THREE, image, face, true));
-  const geometry = new THREE.BoxGeometry(CAPE_WIDTH, CAPE_HEIGHT, CAPE_DEPTH);
-  const mesh = new THREE.Mesh(
-    geometry,
-    materialPairs.map((pair) => pair.material),
-  );
-  mesh.position.set(0, -CAPE_HEIGHT / 2, -CAPE_DEPTH / 2);
-  pivot.add(mesh);
-  group.add(pivot);
-
-  disposables.push(() => {
-    group.remove(pivot);
-    geometry.dispose();
-    for (const pair of materialPairs) {
-      pair.texture.dispose();
-      pair.material.dispose();
-    }
-  });
-  return pivot;
-}
-
-export function addSceneLighting(
-  THREE: ThreeModule,
-  scene: import('three').Scene,
-  disposables: Array<() => void>,
-): void {
-  const ambient = new THREE.AmbientLight(0xffffff, 1.12);
-  const key = new THREE.DirectionalLight(0xffffff, 1.45);
-  const fill = new THREE.DirectionalLight(0xffffff, 0.32);
-  key.position.set(-28, 48, 36);
-  fill.position.set(30, 22, -28);
-  scene.add(ambient, key, fill);
-  disposables.push(() => scene.remove(ambient, key, fill));
-}
-
-export function addFloorSpotlight(
-  THREE: ThreeModule,
-  scene: import('three').Scene,
-  disposables: Array<() => void>,
-): import('three').Mesh | null {
+function shadowOf(THREE: ThreeModule): import('three').Mesh {
   const canvas = document.createElement('canvas');
   canvas.width = 256;
   canvas.height = 256;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return null;
-
+  const ctx = canvas.getContext('2d')!;
   const shadow = ctx.createRadialGradient(128, 128, 6, 128, 128, 112);
   shadow.addColorStop(0, 'rgba(0, 0, 0, 0.34)');
   shadow.addColorStop(0.55, 'rgba(0, 0, 0, 0.16)');
@@ -268,206 +214,139 @@ export function addFloorSpotlight(
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.needsUpdate = true;
-
-  const geometry = new THREE.PlaneGeometry(24, 13);
-  const material = new THREE.MeshBasicMaterial({
-    map: texture,
-    transparent: true,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-  });
-  const mesh = new THREE.Mesh(geometry, material);
+  const mesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(24, 13),
+    new THREE.MeshBasicMaterial({ map: texture, transparent: true, depthWrite: false, side: THREE.DoubleSide }),
+  );
   mesh.position.set(0, -0.25, 0);
   mesh.rotation.x = -Math.PI / 2;
-  scene.add(mesh);
-  disposables.push(() => {
-    scene.remove(mesh);
-    geometry.dispose();
-    texture.dispose();
-    material.dispose();
-  });
   return mesh;
 }
 
-export function buildSkinModel({
-  THREE,
-  group,
-  skinBitmap,
-  capeBitmap,
-  variant,
-  showOuterLayers,
-  disposables,
-}: {
-  THREE: ThreeModule;
-  group: import('three').Group;
-  skinBitmap: ImageBitmap;
-  capeBitmap: ImageBitmap | null;
-  variant: SkinVariant;
-  showOuterLayers: boolean;
-  disposables: Array<() => void>;
-}): SkinModelParts {
+/** The figure itself, with its feet on the floor, in cloths that get their pictures here. */
+function modelOf(
+  THREE: ThreeModule,
+  cloths: { skin: Cloth; over: Cloth; cape: Cloth },
+  { skin, cape, variant }: SkinLook,
+): { body: import('three').Group; parts: SkinModelParts; dispose: () => void } {
   const armWidth = variant === 'slim' ? 3 : 4;
   const armX = 4 + armWidth / 2;
-
-  const limbPivot = (x: number, y: number): import('three').Group => {
-    const pivot = new THREE.Group();
-    pivot.position.set(x, y, 0);
-    group.add(pivot);
-    disposables.push(() => group.remove(pivot));
-    return pivot;
+  const pictures = [textureOf(THREE, skin)];
+  cloths.skin.map = cloths.over.map = pictures[0]!;
+  const body = new THREE.Group();
+  const pivot = (x: number, y: number, z = 0): import('three').Group => {
+    const made = new THREE.Group();
+    made.position.set(x, y, z);
+    body.add(made);
+    return made;
   };
-  const head = limbPivot(0, 24);
+  const head = pivot(0, 24);
   head.rotation.order = 'YXZ';
-  const rightArm = limbPivot(-armX, 22);
-  const leftArm = limbPivot(armX, 22);
-  const rightLeg = limbPivot(-2, 12);
-  const leftLeg = limbPivot(2, 12);
+  const rightArm = pivot(-armX, 22);
+  const leftArm = pivot(armX, 22);
+  const rightLeg = pivot(-2, 12);
+  const leftLeg = pivot(2, 12);
 
-  addBox({
-    THREE,
-    group: head,
-    image: skinBitmap,
-    faces: headFaces(false),
-    size: [8, 8, 8],
-    position: [0, 4, 0],
-    transparent: false,
-    disposables,
-  });
-  addBox({
-    THREE,
-    group,
-    image: skinBitmap,
-    faces: bodyFaces(false),
-    size: [8, 12, 4],
-    position: [0, 18, 0],
-    transparent: false,
-    disposables,
-  });
-  addBox({
-    THREE,
-    group: rightArm,
-    image: skinBitmap,
-    faces: armFaces(44, 40, 16, 20, armWidth),
-    size: [armWidth, 12, 4],
-    position: [0, -4, 0],
-    transparent: false,
-    disposables,
-  });
-  addBox({
-    THREE,
-    group: leftArm,
-    image: skinBitmap,
-    faces: armFaces(36, 32, 48, 52, armWidth),
-    size: [armWidth, 12, 4],
-    position: [0, -4, 0],
-    transparent: false,
-    disposables,
-  });
-  addBox({
-    THREE,
-    group: rightLeg,
-    image: skinBitmap,
-    faces: legFaces(4, 0, 16, 20),
-    size: [4, 12, 4],
-    position: [0, -6, 0],
-    transparent: false,
-    disposables,
-  });
-  addBox({
-    THREE,
-    group: leftLeg,
-    image: skinBitmap,
-    faces: legFaces(20, 16, 48, 52),
-    size: [4, 12, 4],
-    position: [0, -6, 0],
-    transparent: false,
-    disposables,
-  });
+  const boxes: Array<import('three').Mesh> = [];
+  const cover = (part: import('three').Group, box: import('three').Mesh): void => {
+    part.add(box);
+    boxes.push(box);
+  };
+  /** A part of the body, and what is worn over it, which stands off by `room` in all. */
+  const dress = (part: import('three').Group, own: FaceRegions, over: FaceRegions, at: Triple, room: number): void => {
+    const size: Triple = [own.pz.w, own.pz.h, own.px.w];
+    const box = boxOf(THREE, cloths.skin, own, size, at);
+    // Where two parts touch the later one shows, from whichever side the figure is seen.
+    box.renderOrder = boxes.length;
+    cover(part, box);
+    cover(part, boxOf(THREE, cloths.over, over, size.map((side) => side + room) as Triple, at));
+  };
+  const arm = (frontX: number, rowX: number, topY: number): FaceRegions => armFaces(frontX, rowX, topY, armWidth);
+  dress(head, headFaces(false), headFaces(true), [0, 4, 0], 0.7);
+  dress(body, bodyFaces(false), bodyFaces(true), [0, 18, 0], 0.55);
+  dress(rightArm, arm(44, 40, 16), arm(44, 40, 32), [0, -4, 0], 0.5);
+  dress(leftArm, arm(36, 32, 48), arm(52, 48, 48), [0, -4, 0], 0.5);
+  dress(rightLeg, legFaces(4, 0, 16), legFaces(4, 0, 32), [0, -6, 0], 0.5);
+  dress(leftLeg, legFaces(20, 16, 48), legFaces(4, 0, 48), [0, -6, 0], 0.5);
 
-  if (showOuterLayers) {
-    addBox({
-      THREE,
-      group: head,
-      image: skinBitmap,
-      faces: headFaces(true),
-      size: [8.7, 8.7, 8.7],
-      position: [0, 4, 0],
-      transparent: true,
-      disposables,
-    });
-    addBox({
-      THREE,
-      group,
-      image: skinBitmap,
-      faces: bodyFaces(true),
-      size: [8.55, 12.55, 4.55],
-      position: [0, 18, 0],
-      transparent: true,
-      disposables,
-    });
-    addBox({
-      THREE,
-      group: rightArm,
-      image: skinBitmap,
-      faces: armFaces(44, 40, 32, 36, armWidth),
-      size: [armWidth + 0.5, 12.5, 4.5],
-      position: [0, -4, 0],
-      transparent: true,
-      disposables,
-    });
-    addBox({
-      THREE,
-      group: leftArm,
-      image: skinBitmap,
-      faces: armFaces(52, 48, 48, 52, armWidth),
-      size: [armWidth + 0.5, 12.5, 4.5],
-      position: [0, -4, 0],
-      transparent: true,
-      disposables,
-    });
-    addBox({
-      THREE,
-      group: rightLeg,
-      image: skinBitmap,
-      faces: legFaces(4, 0, 32, 36),
-      size: [4.5, 12.5, 4.5],
-      position: [0, -6, 0],
-      transparent: true,
-      disposables,
-    });
-    addBox({
-      THREE,
-      group: leftLeg,
-      image: skinBitmap,
-      faces: legFaces(4, 0, 48, 52),
-      size: [4.5, 12.5, 4.5],
-      position: [0, -6, 0],
-      transparent: true,
-      disposables,
-    });
+  let hanging: import('three').Group | null = null;
+  if (cape) {
+    const picture = textureOf(THREE, cape);
+    pictures.push(picture);
+    cloths.cape.map = picture;
+    hanging = pivot(0, CAPE_PIVOT_Y, CAPE_PIVOT_Z);
+    const size: Triple = [CAPE_WIDTH, CAPE_HEIGHT, CAPE_DEPTH];
+    const at: Triple = [0, -CAPE_HEIGHT / 2, -CAPE_DEPTH / 2];
+    cover(hanging, boxOf(THREE, cloths.cape, capeFaces(picture.image as HTMLCanvasElement), size, at));
   }
 
-  const cape = capeBitmap ? addCape({ THREE, group, image: capeBitmap, disposables }) : null;
-  const parts = { head, rightArm, leftArm, rightLeg, leftLeg, cape };
+  const parts = { head, rightArm, leftArm, rightLeg, leftLeg, cape: hanging };
   stand(parts);
-  return parts;
+  return {
+    body,
+    parts,
+    dispose: () => {
+      for (const box of boxes) box.geometry.dispose();
+      for (const picture of pictures) picture.dispose();
+    },
+  };
 }
 
-export function modelBounds({
-  variant,
-  showOuterLayers,
-}: {
+/** What a figure wears. */
+export interface SkinLook {
+  skin: ImageBitmap;
+  cape: ImageBitmap | null;
   variant: SkinVariant;
-  showOuterLayers: boolean;
-}): SkinModelBounds {
-  const armWidth = variant === 'slim' ? 3 : 4;
-  const armX = 4 + armWidth / 2;
-  const outerAllowance = showOuterLayers ? 0.55 : 0;
-  const modelWidth = Math.max(8 + outerAllowance, armX * 2 + armWidth + outerAllowance);
-  const modelDepth = showOuterLayers ? 8.7 : 8;
-  const modelHeight = showOuterLayers ? 32.7 : 32;
+}
 
+export interface FigureScene {
+  scene: import('three').Scene;
+  /** Turned with whatever it wears. */
+  figure: import('three').Group;
+  /** Puts something else on, and closes its pictures. */
+  wear: (look: SkinLook) => SkinModelParts;
+  dispose: () => void;
+}
+
+/** A figure in its light, over its shadow. It can change what it wears; all that takes long to set up stays. */
+export function figureScene(THREE: ThreeModule): FigureScene {
+  const scene = new THREE.Scene();
+  const key = new THREE.DirectionalLight(0xffffff, 1.45);
+  const fill = new THREE.DirectionalLight(0xffffff, 0.32);
+  key.position.set(-28, 48, 36);
+  fill.position.set(30, 22, -28);
+  const shadow = shadowOf(THREE);
+  const figure = new THREE.Group();
+  figure.rotation.y = FIGURE_YAW;
+  scene.add(new THREE.AmbientLight(0xffffff, 1.12), key, fill, shadow, figure);
+
+  const cloths = { skin: clothOf(THREE, false), over: clothOf(THREE, true), cape: clothOf(THREE, true) };
+  let worn: ReturnType<typeof modelOf> | null = null;
+  return {
+    scene,
+    figure,
+    wear: (look) => {
+      worn?.dispose();
+      worn = modelOf(THREE, cloths, look);
+      figure.clear().add(worn.body);
+      return worn.parts;
+    },
+    dispose: () => {
+      worn?.dispose();
+      for (const cloth of Object.values(cloths)) cloth.dispose();
+      const material = shadow.material as import('three').MeshBasicMaterial;
+      material.map?.dispose();
+      material.dispose();
+      shadow.geometry.dispose();
+    },
+  };
+}
+
+export function modelBounds(variant: SkinVariant): SkinModelBounds {
+  const armWidth = variant === 'slim' ? 3 : 4;
+  const modelWidth = 8 + 2 * armWidth + 0.55;
+  const modelDepth = 8.7;
+  const modelHeight = 32.7;
   return {
     centerY: modelHeight / 2,
     halfWidth: Math.sqrt((modelWidth / 2) ** 2 + (modelDepth / 2) ** 2),

@@ -116,7 +116,6 @@ export function SkinFigure({
     <div class="cp-stage-figure" data-live={live || undefined}>
       <LazySkinThreePreview
         {...figure}
-        showOuterLayers
         fitPadding={FIT}
         turned={stands && (pointer || focus)}
         resting={!stands || !live}

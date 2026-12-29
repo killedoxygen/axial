@@ -1,5 +1,5 @@
-import { addFloorSpotlight, addSceneLighting, buildSkinModel, FIGURE_YAW } from './skin-model';
-import { loadThree, type ThreeModule } from './skin-three-loader';
+import { figureScene, type FigureScene } from './skin-model';
+import { loadThree } from './skin-three-loader';
 import { loadOptionalBitmap, loadSkinBitmap } from './skin-textures';
 import type { SkinVariant } from '../generated/SkinVariant';
 
@@ -27,9 +27,9 @@ export interface SkinSnapshotInput {
 export type SnapshotState = { status: 'idle' | 'queued' | 'loading' | 'error' } | { status: 'ready'; url: string };
 
 interface SnapshotRig {
-  THREE: ThreeModule;
   renderer: import('three').WebGLRenderer;
-  canvas: HTMLCanvasElement;
+  camera: import('three').PerspectiveCamera;
+  stage: FigureScene;
 }
 
 interface SnapshotEntry {
@@ -90,52 +90,42 @@ async function readStoredSnapshotBlob(key: string): Promise<Blob | null> {
   });
 }
 
-async function pruneStoredSnapshots(database: IDBDatabase): Promise<void> {
-  await new Promise<void>((resolve) => {
-    const transaction = database.transaction(SNAPSHOT_STORE_NAME, 'readwrite');
-    const store = transaction.objectStore(SNAPSHOT_STORE_NAME);
-    const request = store.getAll();
-    request.onerror = () => resolve();
-    request.onsuccess = () => {
-      const records = (request.result as Array<{ key: string; updatedAt?: number }>).sort(
-        (left, right) => (left.updatedAt ?? 0) - (right.updatedAt ?? 0),
-      );
-      for (const record of records.slice(0, Math.max(0, records.length - MAX_STORED_SNAPSHOT_CACHE_SIZE))) {
-        store.delete(record.key);
-      }
-    };
-    transaction.oncomplete = () => resolve();
-    transaction.onerror = () => resolve();
-  });
-}
-
 async function writeStoredSnapshotBlob(key: string, blob: Blob): Promise<void> {
   const database = await snapshotDb();
   if (!database) return;
-  await new Promise<void>((resolve) => {
-    const transaction = database.transaction(SNAPSHOT_STORE_NAME, 'readwrite');
-    transaction.objectStore(SNAPSHOT_STORE_NAME).put({ key, blob, updatedAt: Date.now() });
-    transaction.oncomplete = () => resolve();
-    transaction.onerror = () => resolve();
-  });
-  await pruneStoredSnapshots(database);
+  const store = database.transaction(SNAPSHOT_STORE_NAME, 'readwrite').objectStore(SNAPSHOT_STORE_NAME);
+  store.put({ key, blob, updatedAt: Date.now() });
+  const count = store.count();
+  count.onsuccess = () => {
+    let spare = count.result - MAX_STORED_SNAPSHOT_CACHE_SIZE;
+    if (spare <= 0) return;
+    const oldest = store.index('updatedAt').openKeyCursor();
+    oldest.onsuccess = () => {
+      const cursor = oldest.result;
+      if (!cursor || spare <= 0) return;
+      store.delete(cursor.primaryKey);
+      spare -= 1;
+      cursor.continue();
+    };
+  };
 }
 
 async function snapshotRig(): Promise<SnapshotRig> {
   if (!rigPromise) {
     rigPromise = (async () => {
       const THREE = await loadThree();
-      const canvas = document.createElement('canvas');
-      const renderer = new THREE.WebGLRenderer({
-        canvas,
-        alpha: true,
-        antialias: true,
-        preserveDrawingBuffer: true,
-      });
+      const { width, height, shadow, centerY, halfHeight, distance } = PICTURE;
+      const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true, preserveDrawingBuffer: true });
       renderer.outputColorSpace = THREE.SRGBColorSpace;
-      renderer.setPixelRatio(1);
       renderer.debug.checkShaderErrors = false;
-      return { THREE, renderer, canvas };
+      renderer.setSize(width, height + shadow, false);
+
+      const fov = 2 * THREE.MathUtils.radToDeg(Math.atan(halfHeight / distance));
+      const camera = new THREE.PerspectiveCamera(fov, width / height, 0.1, 500);
+      camera.position.set(0, centerY, distance);
+      camera.lookAt(0, centerY, 0);
+      camera.setViewOffset(width, height, 0, 0, width, height + shadow);
+      return { renderer, camera, stage: figureScene(THREE) };
     })();
   }
   return rigPromise;
@@ -154,45 +144,14 @@ function canvasBlob(canvas: HTMLCanvasElement): Promise<Blob> {
 }
 
 async function renderSnapshot(input: SkinSnapshotInput): Promise<Blob> {
-  const { THREE, renderer, canvas } = await snapshotRig();
-  const skinBitmap = await loadSkinBitmap(input.src, input.textureIdentity);
-  const capeBitmap = await loadOptionalBitmap(input.capeSrc, 'cape snapshot', input.capeIdentity);
-  const disposables: Array<() => void> = [];
-
-  try {
-    renderer.setSize(PICTURE.width, PICTURE.height + PICTURE.shadow, false);
-    const scene = new THREE.Scene();
-    addSceneLighting(THREE, scene, disposables);
-    addFloorSpotlight(THREE, scene, disposables);
-
-    const group = new THREE.Group();
-    group.rotation.y = FIGURE_YAW;
-    scene.add(group);
-    buildSkinModel({
-      THREE,
-      group,
-      skinBitmap,
-      capeBitmap,
-      variant: input.variant,
-      showOuterLayers: true,
-      disposables,
-    });
-
-    const fov = 2 * THREE.MathUtils.radToDeg(Math.atan(PICTURE.halfHeight / PICTURE.distance));
-    const camera = new THREE.PerspectiveCamera(fov, PICTURE.width / PICTURE.height, 0.1, 500);
-    camera.position.set(0, PICTURE.centerY, PICTURE.distance);
-    camera.lookAt(0, PICTURE.centerY, 0);
-    const { width, height } = PICTURE;
-    camera.setViewOffset(width, height, 0, 0, width, height + PICTURE.shadow);
-
-    renderer.clear();
-    renderer.render(scene, camera);
-    return canvasBlob(canvas);
-  } finally {
-    disposables.forEach((dispose) => dispose());
-    skinBitmap.close();
-    capeBitmap?.close();
-  }
+  const [{ renderer, camera, stage }, skin, cape] = await Promise.all([
+    snapshotRig(),
+    loadSkinBitmap(input.src, input.textureIdentity),
+    loadOptionalBitmap(input.capeSrc, 'cape snapshot', input.capeIdentity),
+  ]);
+  stage.wear({ skin, cape, variant: input.variant });
+  renderer.render(stage.scene, camera);
+  return canvasBlob(renderer.domElement);
 }
 
 function notify(entry: SnapshotEntry): void {

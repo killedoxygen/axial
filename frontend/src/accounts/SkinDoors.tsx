@@ -115,6 +115,7 @@ export function SkinDoors({
   }, [row]);
   // The live figure stays with the door it stood behind until that is closed.
   const liveAt = doors.findIndex((door) => door.key === rest.open);
+  const closing = liveAt >= 0 && liveAt + 1 !== openAt;
 
   // The open door always stands in the page as a whole, with the next one on either side in reach.
   const shown = width > 0;
@@ -180,6 +181,19 @@ export function SkinDoors({
             } as JSX.CSSProperties
           }
         >
+          <div
+            class="cp-door-live"
+            data-gone={liveAt < 0 || undefined}
+            data-closing={closing || undefined}
+            style={
+              {
+                ...px(places[liveAt < 0 ? openAt : liveAt + 1]!),
+                '--face': closing ? faceShift(places[liveAt + 1]!.width, height) : '0%',
+              } as JSX.CSSProperties
+            }
+          >
+            {figure(rest.open === openKey)}
+          </div>
           <div class="cp-door cp-door--add" data-open={add.dropping || undefined} style={px(places[0]!)}>
             <button
               type="button"
@@ -210,18 +224,6 @@ export function SkinDoors({
               />
             );
           })}
-          <div
-            class="cp-door-live"
-            data-gone={liveAt < 0 || undefined}
-            style={
-              {
-                ...px(places[liveAt < 0 ? openAt : liveAt + 1]!),
-                '--face': liveAt < 0 || liveAt + 1 === openAt ? '0%' : faceShift(places[liveAt + 1]!.width, height),
-              } as JSX.CSSProperties
-            }
-          >
-            {figure(rest.open === openKey)}
-          </div>
         </div>
       )}
     </div>
