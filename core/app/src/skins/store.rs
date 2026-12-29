@@ -138,11 +138,18 @@ impl SavedSkinStore {
         self.metadata.read(|connection| read_png(connection, key))
     }
 
-    pub fn save(&self, skin: NewSkin<'_>, png: &[u8]) -> Result<SavedSkinRecord, SkinLibraryError> {
+    /// Without a cape of its own, a skin that is already saved keeps the one it has.
+    pub fn save(
+        &self,
+        mut skin: NewSkin<'_>,
+        png: &[u8],
+    ) -> Result<SavedSkinRecord, SkinLibraryError> {
         self.metadata.transaction(|transaction| {
+            let saved = get(transaction, &texture_key(png))?;
+            let cape = saved.as_ref().and_then(|saved| saved.cape_id.clone());
+            skin.cape_id = skin.cape_id.or(cape);
             // Wearing a default skin saves it too, but that is not the player's own entry yet.
-            let saved = get(transaction, &texture_key(png))?
-                .filter(|saved| saved.source != DEFAULT_SKIN_SOURCE);
+            let saved = saved.filter(|saved| saved.source != DEFAULT_SKIN_SOURCE);
             save(transaction, skin.known_as(saved.as_ref()), png)
         })
     }

@@ -782,7 +782,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_saved_skin_keeps_its_name_when_it_is_saved_again() {
+    async fn a_saved_skin_keeps_its_name_and_cape_when_it_is_saved_again() {
         let (_directory, service, _, first, _) =
             fixture("http://127.0.0.1:9", profile(None, false)).await;
         let library = &service.library;
@@ -795,12 +795,19 @@ mod tests {
             let saved = library.save_upload(png, options, source).unwrap();
             (saved.name, saved.source)
         };
+        let caped = UpdateSavedSkinRequest {
+            cape_id: super::super::library::CapeUpdate::Set("cape-one".into()),
+            ..Default::default()
+        };
+        library.update_metadata(&first, caped).unwrap();
         let png = library.read_png(&first).unwrap().unwrap();
         let before = library.get(&first).unwrap().unwrap();
         let default = Some(DEFAULT_SKIN_SOURCE);
         for source in [None, default] {
             let saved = save(&png, "Again", source);
             assert_eq!(saved, (before.name.clone(), before.source.clone()));
+            let after = library.get(&first).unwrap().unwrap();
+            assert_eq!(after.cape_id.as_deref(), Some("cape-one"));
         }
         let alex = crate::skins::tests::png(33);
         assert_eq!(save(&alex, "Alex", default).0, "Alex");
