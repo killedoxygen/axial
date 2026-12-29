@@ -99,7 +99,7 @@ final class Lambdas {
             }
             group.calls.add(new Call(method, site, single
                 ? new FieldInsnNode(GETSTATIC, group.type.name, "i" + group.bodies.size(), Type.getReturnType(site.desc).getDescriptor())
-                : new MethodInsnNode(INVOKESTATIC, group.type.name, "create", site.desc, false)));
+                : new MethodInsnNode(INVOKESTATIC, group.type.name, "create", factory(group.type.name, site), false)));
             group.bodies.add(body);
         }
         groups.removeIf(group -> !finish(group));
@@ -111,6 +111,9 @@ final class Lambdas {
         } while (groups.removeIf(group -> group.calls.stream().anyMatch(call -> turns(type, call) && !turned.get(key(call)).equals(uses.get(key(call))))));
         var opened = new HashSet<String>();
         for (var group : groups) for (var call : group.calls) {
+            // Without the cast Java would load an interface of the game when it checks the caller, not when the site runs.
+            String api = Type.getReturnType(call.site.desc).getInternalName();
+            if (call.replacement instanceof MethodInsnNode && !api.startsWith("java/")) call.method.instructions.insert(call.site, new TypeInsnNode(CHECKCAST, api));
             call.method.instructions.set(call.site, call.replacement);
             if (((Handle) call.site.bsmArgs[1]).getOwner().equals(type.name)) opened.add(key(call));
         }
@@ -126,6 +129,12 @@ final class Lambdas {
         }
         return groups;
     }
+
+    /**
+     * The factory names its own class as the result, never the interface. When Java builds a method into its caller, it
+     * forgets which class such an interface stood for, and then it can't build in what the lambda does either.
+     */
+    private static String factory(String self, InvokeDynamicInsnNode site) { return Type.getMethodDescriptor(Type.getObjectType(self), Type.getArgumentTypes(site.desc)); }
 
     private static String key(Call call) { return ((Handle) call.site.bsmArgs[1]).getName() + ((Handle) call.site.bsmArgs[1]).getDesc(); }
 
@@ -306,7 +315,7 @@ final class Lambdas {
         }
         create.visitInsn(RETURN);
         type.methods.add(create);
-        var start = single ? new MethodNode(ACC_STATIC, "<clinit>", "()V", null, null) : new MethodNode(ACC_STATIC, "create", site.desc, null, null);
+        var start = single ? new MethodNode(ACC_STATIC, "<clinit>", "()V", null, null) : new MethodNode(ACC_STATIC, "create", factory(type.name, site), null, null);
         for (int i = 0; i < (single ? group.bodies.size() : 1); i++) {
             start.visitTypeInsn(NEW, type.name);
             start.visitInsn(DUP);
