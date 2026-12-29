@@ -242,7 +242,7 @@ mod tests {
 
     #[test]
     fn listing_describes_archives_and_folders_without_following_other_entries() {
-        use crate::library::{LibraryLifecycle, LibraryOpenOutcome};
+        use crate::library::LibraryLifecycle;
         let directory = tempfile::tempdir().unwrap();
         let physical = directory.path().canonicalize().unwrap();
         let packs = physical.join("resourcepacks");
@@ -270,10 +270,7 @@ mod tests {
         std::fs::write(shaders.join("Complementary.zip"), b"zip").unwrap();
         std::fs::write(shaders.join("Complementary.zip.txt"), b"options").unwrap();
 
-        let owner = match LibraryLifecycle::open(&physical) {
-            LibraryOpenOutcome::Ready(owner) => owner,
-            other => panic!("fixture acquisition failed: {other:?}"),
-        };
+        let owner = LibraryLifecycle::open(&physical).unwrap();
         let root = owner.admit().unwrap().files().unwrap();
         let listed = list_packs(&root, PackFolder::ResourcePacks).unwrap();
         assert_eq!(
@@ -318,11 +315,6 @@ mod tests {
             ["Complementary.zip"]
         );
         drop(root);
-        owner.close_admission();
-        assert!(matches!(
-            owner.revoke_application_root().unwrap(),
-            axial_fs::RootRevokeOutcome::Revoked
-        ));
         assert_eq!(
             std::fs::read(packs.join("notes.txt")).unwrap(),
             b"user notes"

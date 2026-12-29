@@ -74,7 +74,7 @@ pub(super) fn instance(folder: &Outside) -> Option<Found> {
 fn read(folder: &Outside) -> Option<(Found, Option<String>)> {
     let config = Ini::parse(&folder.text("instance.cfg").ok()?);
     let name = config.text("name").map(str::to_owned);
-    let mut found = Found::new(Launcher::Prism, name, folder);
+    let mut found = Found::new(Launcher::Multimc, name, folder);
     let played = config.number("lastLaunchTime");
     found.last_played = played.and_then(|milliseconds| moment(milliseconds / 1000));
     found.version = pack(folder);

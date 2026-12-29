@@ -2,6 +2,7 @@
 
 use super::{
     Note, Shared,
+    downloads::from_curseforge,
     outside::{Outside, holds_sign_ins},
 };
 use crate::{
@@ -13,17 +14,20 @@ use crate::{
         recognise::{LocalFile, identities, recognise},
     },
     files::{PortableName, ScopedDirectory},
+    guard::Guard,
     instances::{
         copy::{Copier, LeaveOut, Room, check_cancel, flush, made_again, unfinished, write_file},
         create::InstanceService,
         model::{InstanceError, InstanceResult},
     },
+    launch::{mods::ModSet, tool::several},
     tasks::CancellationToken,
 };
 use axial_fs::{EntryKind, SourceFile};
 use axial_minecraft::portable_path::{PortablePathKey, managed_content_name_key};
+use sha1::{Digest, Sha1};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::{Arc, OnceLock, atomic::AtomicU64},
 };
 
@@ -110,6 +114,7 @@ pub(crate) struct Payload {
     shared: Option<Shared>,
     with_mods: bool,
     manifest: Option<Arc<Vec<u8>>>,
+    pub(super) guard: Option<Guard>,
     pub(super) copied: Arc<AtomicU64>,
     pub(super) room: Option<Room>,
     pub(super) unreadable: Arc<OnceLock<String>>,
@@ -122,6 +127,7 @@ impl Payload {
             shared,
             with_mods,
             manifest: None,
+            guard: None,
             copied: Arc::default(),
             room: None,
             unreadable: Arc::default(),
@@ -173,7 +179,28 @@ impl Payload {
             let name = PortableName::new_exact(MANIFEST_FILE).expect("fixed portable name");
             write_file(service, stage, &name, manifest)?;
         }
-        flush(stage)
+        flush(stage)?;
+        if let Err(error) = self.trust_downloads(stage) {
+            tracing::warn!(kind = ?error.kind(), "The player may be asked about known mods");
+        }
+        Ok(())
+    }
+
+    /// Only the other launcher knows that a mod came from CurseForge. One that
+    /// changed since is not that mod any more.
+    fn trust_downloads(&self, game: &ScopedDirectory) -> std::io::Result<()> {
+        let known = from_curseforge(&self.source);
+        let Some(guard) = self.guard.as_ref().filter(|_| !known.is_empty()) else {
+            return Ok(());
+        };
+        let mods = ModSet::observe(game)?;
+        let folder = mods.directory()?;
+        let files = several(mods.files().keys().collect(), |file| {
+            let sha1 = Sha1::digest(std::fs::read(folder.join(file)).ok()?);
+            known.contains(&hex::encode(sha1)).then_some(file)
+        });
+        guard.trust(&mods, files.into_iter().flatten());
+        Ok(())
     }
 
     /// What ATLauncher keeps apart, with the folder and the name it gets here:
@@ -261,6 +288,10 @@ impl Payload {
                 .filter(|name| switched(name).1)
                 .filter_map(|name| key(name))
                 .collect(),
+            linked: SHARED_BY_ALL
+                .split_whitespace()
+                .filter_map(|name| Some((name, self.source.linked(name).ok()?)))
+                .collect(),
             survey: Survey::default(),
             unreadable: self.unreadable.clone(),
         }
@@ -286,6 +317,9 @@ struct Choice {
     shared: Option<Shared>,
     with_mods: bool,
     switched_on: HashSet<PortablePathKey>,
+    /// The Modrinth App keeps the server list and other files of the game in one
+    /// place for all instances.
+    linked: HashMap<&'static str, SourceFile>,
     survey: Survey,
     unreadable: Arc<OnceLock<String>>,
 }
@@ -305,9 +339,12 @@ impl LeaveOut for Choice {
         skipped
     }
 
-    fn link(&mut self, path: &str) -> InstanceResult<()> {
-        self.survey.links.add(path);
-        Ok(())
+    fn link(&mut self, path: &str) -> InstanceResult<Option<SourceFile>> {
+        let file = self.linked.remove(path);
+        if file.is_none() {
+            self.survey.links.add(path);
+        }
+        Ok(file)
     }
 
     fn unusable_name(&mut self, path: &str) -> InstanceResult<()> {
@@ -417,6 +454,7 @@ mod tests {
             shared,
             with_mods,
             switched_on: HashSet::new(),
+            linked: HashMap::new(),
             survey: Survey::default(),
             unreadable: Arc::default(),
         }

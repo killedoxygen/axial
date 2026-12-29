@@ -50,6 +50,10 @@
   --enter-scale: 0.7;
   animation: cp-enter var(--t-move) var(--ease-spring) backwards;
 }
+/* WebKit on Linux keeps the picture it drew at the small size it enters with. */
+.cp-status-face svg {
+  will-change: transform;
+}
 
 /* The words slide out of the face and back into it. */
 .cp-status-body {

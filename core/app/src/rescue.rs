@@ -134,7 +134,7 @@ pub fn open(
             "The selected folder contains the records of a different application.".into()
         }
         Failure::Unfit | Failure::Storage(StorageError::InvalidMigration(_)) => format!(
-            "This profile was made by another version of Axial and cannot be opened.\n\nTo start fresh, close Axial, move this folder somewhere else and open Axial again:\n{}",
+            "This profile was made by another version of Axial, so this one can't open it.\n\nInstall the newest version of Axial to keep using it. To start fresh instead, close Axial, move this folder somewhere else and open Axial again:\n{}",
             shown(profile.root()),
         ),
         Failure::Storage(error) => error.trouble().to_string(),
@@ -165,7 +165,7 @@ fn attempt(
         })?;
         report(damaged.is_some(), &adopted)
     } else {
-        metadata.migrate(SCHEMA)?;
+        metadata.upgrade()?;
         registry.list()?;
         Vec::new()
     };
@@ -344,7 +344,7 @@ mod tests {
     use super::*;
     use crate::{
         instances::model::{Instance, InstanceId},
-        library::{LibraryId, LibraryOpenOutcome},
+        library::LibraryId,
         settings::ConfigPatch,
     };
     use std::fs;
@@ -356,13 +356,9 @@ mod tests {
     fn opened<T>(root: &Path, use_records: impl FnOnce(Result<Records, String>) -> T) -> T {
         let profile = Profile::admit(root).unwrap();
         let id = LibraryId::parse(&profile.id().to_string()).unwrap();
-        let LibraryOpenOutcome::Ready(library) = LibraryLifecycle::open_with_id(root, id) else {
-            panic!("the test profile is in use");
-        };
+        let library = LibraryLifecycle::open_with_id(root, id).unwrap();
         profile.bind(&library).unwrap();
-        let result = use_records(open(&profile, &library, false));
-        library.try_preserve().unwrap();
-        result
+        use_records(open(&profile, &library, false))
     }
 
     fn instances(records: &Records) -> Vec<Instance> {
@@ -387,6 +383,8 @@ mod tests {
                 ..ConfigPatch::default()
             };
             records.settings.update(patch).unwrap();
+            let theme = serde_json::json!({"theme": "dark"});
+            records.settings.save_interface_preferences(&theme).unwrap();
             let page = "SELECT rootpage FROM sqlite_schema WHERE name = 'instances'";
             let page = records.metadata.read(|db| -> Result<usize, StorageError> {
                 Ok(db.query_row(page, [], |row| row.get(0))?)
@@ -421,6 +419,8 @@ mod tests {
             let accounts = records.accounts.snapshot().unwrap();
             assert_eq!(accounts.active_account().unwrap().display_name, "Player");
             assert!(records.settings.current().unwrap().onboarding_done);
+            let theme = records.settings.interface_preferences().unwrap().unwrap();
+            assert_eq!(theme["theme"], "dark");
             assert_eq!(records.warnings.len(), 2);
         });
 
@@ -457,5 +457,24 @@ mod tests {
             assert_eq!(records.warnings.len(), 1);
         });
         assert_eq!(kept(), 3);
+    }
+
+    #[test]
+    fn a_profile_of_a_newer_axial_is_refused_and_stays_as_it_is() {
+        let parent = fs::canonicalize(std::env::temp_dir()).unwrap();
+        let root = tempfile::tempdir_in(parent).unwrap();
+        let root = root.path().join("profile");
+        started(&root, |_| ());
+        let file = root.join(FILE);
+        let change = |sql: &str| Connection::open(&file).unwrap().execute(sql, []).unwrap();
+        change("INSERT INTO _axial_schema_migrations(id, sql) VALUES('later.v1', 'later')");
+        let newer = fs::read(&file).unwrap();
+        opened(&root, |records| {
+            let message = records.err().unwrap();
+            assert!(message.contains("newest version of Axial"), "{message}");
+        });
+        assert!(fs::read(&file).unwrap() == newer);
+        change("DELETE FROM _axial_schema_migrations WHERE id = 'later.v1'");
+        started(&root, |records| assert!(records.warnings.is_empty()));
     }
 }

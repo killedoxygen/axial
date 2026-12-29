@@ -3,6 +3,7 @@ import { Button } from '../ui/Atoms';
 import { Modal, ModalContent, ModalTitle } from '../ui/Modal';
 import { CapePicker } from './CapePicker';
 import { LazySkinThreePreview } from './LazySkinThreePreview';
+import { wardrobeContext } from './wardrobe-state';
 import type { MinecraftCape } from '../generated/MinecraftCape';
 import type { SkinVariant } from '../generated/SkinVariant';
 
@@ -17,8 +18,8 @@ export function SkinField({ label, children }: { label: string; children: Compon
 }
 
 /**
- * Adding or editing a skin: the figure in a holder at the left, its fields beside it, and the same three ways out
- * (cancel, save, save and wear).
+ * Adding or editing a skin: the figure in a holder at the left, its fields beside it, and the same ways out: cancel,
+ * save, and with a Microsoft account save and wear.
  */
 export function SkinDialog({
   title,
@@ -29,8 +30,6 @@ export function SkinDialog({
   capeId,
   onCapeChange,
   canSave,
-  canWear,
-  disabledReason,
   extraAction,
   dropKey,
   onClose,
@@ -46,9 +45,6 @@ export function SkinDialog({
   capeId: string;
   onCapeChange: (value: string) => void;
   canSave: boolean;
-  canWear: boolean;
-  /** Why the skin cannot be worn from here. */
-  disabledReason: string;
   extraAction?: ComponentChildren;
   /** The saved skin a PNG dropped on this dialog replaces; the native drop finds the dialog by it. */
   dropKey?: string;
@@ -58,6 +54,7 @@ export function SkinDialog({
 } & Pick<JSX.HTMLAttributes<HTMLDivElement>, 'onDragEnter' | 'onDragOver' | 'onDragLeave' | 'onDrop'> & {
     'data-drop'?: boolean;
   }): JSX.Element {
+  const { skinActionsEnabled: canWear, account } = wardrobeContext.value;
   return (
     <Modal open={open} onOpenChange={(next) => !next && !busy && onClose()}>
       <ModalContent
@@ -86,19 +83,27 @@ export function SkinDialog({
           <Button variant="ghost" disabled={busy} onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="ghost" icon="download" disabled={!canSave} onClick={() => onSave(false)}>
+          <Button
+            variant={account ? 'ghost' : 'primary'}
+            icon="download"
+            busy={!account && busy}
+            disabled={!canSave}
+            onClick={() => onSave(false)}
+          >
             Save
           </Button>
-          <Button
-            icon="check"
-            busy={busy}
-            disabled={!canSave || !canWear}
-            title={canWear ? 'Save, then wear on the active Minecraft account' : disabledReason}
-            sound="affirm"
-            onClick={() => onSave(true)}
-          >
-            Save and wear
-          </Button>
+          {account && (
+            <Button
+              icon="check"
+              busy={busy}
+              disabled={!canSave || !canWear}
+              title={canWear ? 'Save, then wear on the active Minecraft account' : account.skin_action.disabled_reason}
+              sound="affirm"
+              onClick={() => onSave(true)}
+            >
+              Save and wear
+            </Button>
+          )}
         </div>
       </ModalContent>
     </Modal>

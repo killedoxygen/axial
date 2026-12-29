@@ -6,7 +6,7 @@ import { Button, Toggle } from '../ui/Atoms';
 import { SettingRow, SettingsSection } from '../ui/SettingsSheet';
 import { navigate } from '../app/route';
 import { config } from './state';
-import { devMode } from '../app/store';
+import { devMode, offers } from '../app/store';
 import { toast, errMessage } from '../app/toast';
 
 export function AdvancedSettingsSection(): JSX.Element {
@@ -45,7 +45,7 @@ export function AdvancedSettingsSection(): JSX.Element {
     try {
       const { showConfirm } = await import('../ui/Dialog');
       const confirmed = await showConfirm(
-        'Stop active work, delete this isolated development profile and its managed library, then restart? Other profiles, external libraries and saved Microsoft credentials are kept.',
+        'Delete this isolated development profile and its managed library, then restart? Other profiles, external libraries and saved Microsoft credentials are kept.',
         {
           destructive: true,
           confirmText: 'Reset',
@@ -69,13 +69,15 @@ export function AdvancedSettingsSection(): JSX.Element {
 
   return (
     <SettingsSection>
-      <SettingRow
-        title="Anonymous usage stats"
-        description="Shares anonymous usage and launch stats to improve Axial. Never includes names, files, or personal data."
-        control={
-          <Toggle on={telemetryEnabled} ariaLabel="Anonymous usage stats" onChange={() => void toggleTelemetry()} />
-        }
-      />
+      {offers.value.telemetry && (
+        <SettingRow
+          title="Anonymous usage stats"
+          description="Shares anonymous usage and launch stats to improve Axial. Never includes names, files, or personal data."
+          control={
+            <Toggle on={telemetryEnabled} ariaLabel="Anonymous usage stats" onChange={() => void toggleTelemetry()} />
+          }
+        />
+      )}
       <SettingRow
         title="Reload launcher"
         description="Restarts the interface if something looks stuck or out of date."

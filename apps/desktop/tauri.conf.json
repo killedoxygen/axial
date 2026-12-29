@@ -8,6 +8,7 @@
   },
   "app": {
     "withGlobalTauri": true,
+    "macOSPrivateApi": true,
     "windows": [{
       "label": "main",
       "create": false,
@@ -16,6 +17,8 @@
       "height": 720,
       "minWidth": 960,
       "minHeight": 640,
+      "center": true,
+      "preventOverflow": true,
       "decorations": true,
       "transparent": false,
       "shadow": true,

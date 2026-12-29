@@ -1,6 +1,7 @@
 package axial;
 
 import java.util.*;
+import java.util.stream.Stream;
 import org.objectweb.asm.*;
 import org.objectweb.asm.tree.*;
 
@@ -29,8 +30,15 @@ record Reload(Program.Point start, Symbol run, Symbol done) {
         e.movable(ends);
     });
 
-    /** Points: the threads that a reload hands to a listener, then that listener. Symbols: the one that loads the models. */
-    static final Pass ORDER = new Edges("model_priority", Pass.Cardinality.EACH, p -> {
+    static final Pass ORDER = order(false);
+    /** A game with a loader keeps its own order. Its models only wait until all mods are set up. */
+    static final Pass MODS = order(true);
+
+    /**
+     * Points: the threads that a reload hands to a listener, then that listener. Symbols: the one that loads the models.
+     * With mods, one more site is where a barrier holds a listener that is prepared, with the field of that listener.
+     */
+    private static Pass order(boolean mods) { return new Edges("model_priority", Pass.Cardinality.EACH, p -> {
         var sites = new ArrayList<Pass.Site>();
         listeners(p).forEach((run, models) -> {
             var arguments = List.of(Type.getArgumentTypes(run.descriptor()));
@@ -49,18 +57,38 @@ record Reload(Program.Point start, Symbol run, Symbol done) {
                     List.of(new Program.Point(call.owner(), call.method(), given), new Program.Point(call.owner(), call.method(), listener)), List.of(new Symbol(models, "", ""))));
             }
         });
+        if (!mods) return sites;
+        var held = new ArrayList<Pass.Site>();
+        for (String listener : new TreeSet<>(listeners(p).keySet().stream().map(Symbol::owner).toList())) held.addAll(holds(p, listener));
+        if (sites.isEmpty() || held.isEmpty()) return List.of();
+        sites.addAll(held);
         return sites;
     }, (site, e) -> {
         var given = site.points().get(0);
-        e.after(given, new VarInsnNode(ALOAD, ((VarInsnNode) site.points().get(1).at()).var), new LdcInsnNode(Type.getObjectType(site.symbols().get(0).owner())),
-            Edit.helper("Order", "threads", "(" + EXECUTOR + "Ljava/lang/Object;Ljava/lang/Class;)" + EXECUTOR));
         e.movable(List.of(given));
-    });
+        if (site.points().size() == 1) {
+            var listener = site.symbols().get(0);
+            e.before(given, new VarInsnNode(ALOAD, 0), new FieldInsnNode(GETFIELD, listener.owner(), listener.name(), listener.descriptor()),
+                Edit.helper("Setup", "prepared", "(Ljava/lang/Object;)V"));
+            return;
+        }
+        e.after(given, new VarInsnNode(ALOAD, ((VarInsnNode) site.points().get(1).at()).var), new LdcInsnNode(Type.getObjectType(site.symbols().get(0).owner())),
+            Edit.helper(mods ? "Setup" : "Order", "threads", "(" + EXECUTOR + "Ljava/lang/Object;Ljava/lang/Class;)" + EXECUTOR));
+    }); }
+
+    /** Where a barrier holds a prepared listener until all others are ready. */
+    private static List<Pass.Site> holds(Program p, String listener) {
+        var sites = new ArrayList<Pass.Site>();
+        for (var hold : p.facts().calls("java/util/concurrent/CompletableFuture", "thenCombine", "(Ljava/util/concurrent/CompletionStage;Ljava/util/function/BiFunction;)" + FUTURE))
+            if (hold.method().desc.equals("(Ljava/lang/Object;)" + FUTURE)) for (var field : p.code(hold.owner()).fields) if (field.desc.equals("L" + listener + ";"))
+                sites.add(new Pass.Site(hold.owner(), List.of(hold), List.of(new Symbol(hold.owner(), field.name, field.desc))));
+        return sites;
+    }
 
     /**
      * Texts, sounds, fonts and shaders need nothing from another listener of the game. Newer fonts do: they show
-     * pictures from the atlases. Points: where a barrier holds a prepared listener until all others are ready.
-     * Symbols: the listener that it has, then these.
+     * pictures from the atlases. A mod can rely on the place of any of them, so only a game without a loader gets this.
+     * Points: where a barrier holds a listener. Symbols: the listener that it has, then these.
      */
     static final Pass ALONE = Edges.movable("reload_barrier", Pass.Cardinality.ONE, p -> {
         var sites = new ArrayList<Pass.Site>();
@@ -71,13 +99,8 @@ record Reload(Program.Point start, Symbol run, Symbol done) {
                     && p.code(type).methods.stream().anyMatch(method -> Facts.mentions(method, text)))
                     // It can be an inner class that no other class may name.
                     alone.add(new Symbol(type.replaceFirst("\\$.*", ""), "", ""));
-            for (var hold : p.facts().calls("java/util/concurrent/CompletableFuture", "thenCombine", "(Ljava/util/concurrent/CompletionStage;Ljava/util/function/BiFunction;)" + FUTURE)) {
-                if (!hold.method().desc.equals("(Ljava/lang/Object;)" + FUTURE)) continue;
-                for (var field : p.code(hold.owner()).fields) if (field.desc.equals("L" + listener + ";")) {
-                    alone.add(0, new Symbol(hold.owner(), field.name, field.desc));
-                    sites.add(new Pass.Site(hold.owner(), List.of(hold), alone));
-                }
-            }
+            for (var hold : holds(p, listener))
+                sites.add(new Pass.Site(hold.owner(), hold.points(), Stream.concat(hold.symbols().stream(), alone.stream()).toList()));
         }
         return sites;
     }, (site, e) -> {

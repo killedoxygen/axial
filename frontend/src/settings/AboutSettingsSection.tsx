@@ -15,11 +15,11 @@ import {
   openUpdateAction,
   openUpdateChecksum,
   openUpdateNotes,
-  restartBlockedByActivity,
   restartDesktopApp,
   startUpdateDownload,
   updateFlow,
   updateRestartRequested,
+  updateWaits,
 } from '../update/updater';
 import { toast, errMessage } from '../app/toast';
 import { formatBytes } from '../ui/format';
@@ -97,7 +97,6 @@ export function AboutSettingsSection(): JSX.Element {
                 : 'Axial is up to date'
               : 'Updates have not been checked yet';
   const visibleUpdate = hasVisibleUpdate() && !flowBusy && !flowStaged;
-  const restartBlocked = restartBlockedByActivity();
   const restartRequested = updateRestartRequested.value;
 
   const dismiss = (): void => {
@@ -120,12 +119,7 @@ export function AboutSettingsSection(): JSX.Element {
       <SettingRow title={status} description={checkedLabel(info?.checked_at)}>
         <div class="cp-setting-control">
           {flowState.phase === 'ready' && (
-            <Button
-              variant="primary"
-              icon="refresh"
-              disabled={restartBlocked}
-              onClick={() => void applyUpdateAndRestart()}
-            >
+            <Button variant="primary" icon="refresh" onClick={() => void applyUpdateAndRestart()}>
               Restart to update
             </Button>
           )}
@@ -133,7 +127,7 @@ export function AboutSettingsSection(): JSX.Element {
             <Button
               variant="primary"
               icon="refresh"
-              disabled={restartRequested || restartBlocked}
+              disabled={restartRequested}
               onClick={() => void restartDesktopApp()}
             >
               {restartRequested ? 'Restarting…' : 'Restart now'}
@@ -197,9 +191,7 @@ export function AboutSettingsSection(): JSX.Element {
                 : formatBytes(flowState.received_bytes)}
           </p>
         )}
-        {flowState.phase === 'ready' && restartBlocked && (
-          <p class="cp-about-line">Waiting for downloads and running games to finish.</p>
-        )}
+        {updateWaits() && <p class="cp-about-line">Waiting for downloads and running games to finish.</p>}
       </SettingRow>
       <div>
         <Button variant="secondary" onClick={() => void openHomepage()}>

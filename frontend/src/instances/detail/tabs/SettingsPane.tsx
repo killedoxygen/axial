@@ -8,7 +8,7 @@ import { MemoryField } from '../../../ui/MemoryField';
 import { WindowField } from '../../../ui/WindowField';
 import { JavaPathField, JvmArgsInput } from '../../../launch/RuntimeFields';
 import { saveInOrder, useAutoSave } from '../../../settings/autosave';
-import { instancePresets, normalizeJvmPreset, useJvmPresets } from '../../../launch/jvm-presets';
+import { useJvmPresets } from '../../../launch/jvm-presets';
 import { updateInstance } from '../../api';
 import { heapGuidance, isAutomaticMemory } from '../../../settings/memory';
 import { config, systemInfo } from '../../../settings/state';
@@ -67,10 +67,13 @@ function InstanceSettingsPane({ inst }: { inst: EnrichedInstance }): JSX.Element
   const savedMode = instancePerformanceModeFrom(inst.performance_mode);
   const [mode, setMode] = useState<InstancePerformanceMode>(savedMode);
 
-  const presetOptions = instancePresets(useJvmPresets(), cfg?.jvm_preset);
-  const savedPreset = normalizeJvmPreset(inst.jvm_preset, presetOptions);
-  const selectedPreset =
-    presetOptions.find((option) => option.id === savedPreset) ?? presetOptions.find((option) => option.default) ?? null;
+  const savedPreset = inst.jvm_preset ?? '';
+  const presetOptions = useJvmPresets({
+    version: inst.minecraft_version,
+    saved: savedPreset,
+    global: cfg?.jvm_preset,
+  });
+  const selectedPreset = presetOptions.find((option) => option.id === savedPreset);
 
   const javaSelection = inst.java_selection ?? INHERITED_JAVA;
   const savedJavaComponent = javaSelection.kind === 'component' ? javaSelection.component : undefined;

@@ -158,7 +158,7 @@ export function DiscoverView(): JSX.Element {
   }, []);
 
   const open = (canonicalId: string): void => navigate({ name: 'content', id: canonicalId, target: instance?.id });
-  useResultKeys({ listRef, searchRef, onOpen: open });
+  useResultKeys({ listRef, searchRef, searchKey, onOpen: open });
 
   const changeKind = (next: ContentKind): void => {
     kind.value = next;

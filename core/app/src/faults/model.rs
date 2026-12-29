@@ -66,6 +66,12 @@ pub enum FaultState {
         mods: Vec<FaultMod>,
     },
     OutOfMemory,
+    /// This file crashed. It belongs to the system or to another program.
+    Outside {
+        file: String,
+        /// The game was drawing with it, so it is the graphics driver.
+        is_graphics: bool,
+    },
     /// A mod was made for a newer Java.
     OldJava {
         mods: Vec<FaultMod>,

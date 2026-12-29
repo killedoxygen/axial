@@ -60,6 +60,11 @@ public final class TestPlugins {
             waiting.clear();
         }
 
+        private void checkSelect(Environment environment) {
+            assert lock.held == 1;
+            if (currentEnvironment != environment) prepare(environment);
+        }
+
         /** What Mixin asks while it prepares, in its order. */
         void prepare(Environment environment) {
             for (var config : pendingConfigs) if (config.plugin() != null) for (String target : List.of("Game", "Other")) config.plugin().shouldApplyMixin(target, config.name + ".Mixin");
@@ -97,10 +102,10 @@ public final class TestPlugins {
     private static byte[] record(Processor processor) throws Exception {
         var environment = new Environment();
         var plugins = new Plugins();
-        plugins.listen(environment, processor);
-        var configs = List.copyOf(processor.pendingConfigs);
+        var configs = List.copyOf(processor.waiting);
         try {
-            processor.prepare(environment);
+            plugins.listen(environment, processor);
+            assert processor.currentEnvironment != null;
         } catch (IllegalStateException refused) { /* Mixin reports it. */ }
         byte[] answers = plugins.answers();
         for (var config : configs) assert config.plugin() == null || config.plugin() instanceof Plugin;
@@ -238,13 +243,14 @@ public final class TestPlugins {
             plugin -> plugin.brings = List.of("Extra", "More"),
             plugin -> plugin.accepts = targets -> targets.contains("Game"));
         for (int i = 0; i < changes.size(); i++) for (boolean first : new boolean[]{true, false}) {
-            boolean held;
+            var other = processor(first ? changes.get(i) : same, first ? same : changes.get(i));
             try {
-                held = Plugins.repeat(new Environment(), processor(first ? changes.get(i) : same, first ? same : changes.get(i)), answers);
-            } catch (java.lang.reflect.InvocationTargetException failure) {
-                held = false;
+                assert !Plugins.repeat(new Environment(), other, answers) : i;
+                // No thread of a plugin can make Mixin read its classes first.
+                assert other.currentEnvironment != null : i;
+            } catch (IllegalStateException refused) {
+                assert i == 1;
             }
-            assert !held : i;
         }
         for (int i : new int[]{1, 3}) assert record(processor(changes.get(i), same)).length == 0;
         assert !Plugins.repeat(new Environment(), new Processor(new Config("first", new Plugin())), answers);

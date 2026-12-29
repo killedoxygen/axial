@@ -215,6 +215,7 @@ function row(id: string, channel: CreateVersionRow['channel']): CreateVersionRow
     source_id: 'vanilla',
     selection_id: `vanilla|${id}`,
     minecraft_version_id: id,
+    java: 21,
     display_name: id,
     hint: null,
     channel,

@@ -4,6 +4,7 @@ import java.io.*;
 import java.lang.reflect.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.util.stream.Collectors;
 
 /** What the transformers of this launch change. Plugins choose it from settings and other mods, so files alone cannot tell. */
 final class Decisions {
@@ -29,16 +30,23 @@ final class Decisions {
         return processor == null ? null : locked(environment, processor, () -> {
             if (!Configs.prepared(processor)) return null;
             Map<String, String> changes = new TreeMap<>();
+            StringBuilder hooks = new StringBuilder();
             Method name = Class.forName(MIXIN + "extensibility.IMixinInfo", false, mixins).getMethod("getClassName");
-            for (Object config : (List<?>) field(processor, "configs")) for (Map.Entry<?, ?> target : ((Map<?, ?>) field(config, "mixinMapping")).entrySet()) {
-                StringBuilder all = new StringBuilder(changes.getOrDefault(target.getKey(), ""));
-                for (Object mixin : (List<?>) target.getValue()) {
-                    String own = (String) name.invoke(mixin);
-                    // Another version of a mod can have the same mixins with other contents.
-                    all.append(own).append(Configs.left(own) ? "?" : "\n");
+            for (Object config : (List<?>) field(processor, "configs")) {
+                Map<?, ?> targets = (Map<?, ?>) field(config, "mixinMapping");
+                for (Map.Entry<?, ?> target : targets.entrySet()) {
+                    StringBuilder all = new StringBuilder(changes.getOrDefault(target.getKey(), ""));
+                    for (Object mixin : (List<?>) target.getValue()) {
+                        String own = (String) name.invoke(mixin);
+                        // Another version of a mod can have the same mixins with other contents.
+                        all.append(own).append(Configs.left(own) ? "?" : "\n");
+                    }
+                    changes.put((String) target.getKey(), UUID.nameUUIDFromBytes(all.toString().getBytes(StandardCharsets.UTF_8)).toString());
                 }
-                changes.put((String) target.getKey(), UUID.nameUUIDFromBytes(all.toString().getBytes(StandardCharsets.UTF_8)).toString());
+                Object plugin = plugins.of(config);
+                if (plugin != null) hooks.append(plugin.getClass().getName()).append(' ').append(targets.keySet().stream().map(Object::toString).collect(Collectors.joining(" "))).append('\n');
             }
+            if (Table.linking()) Learned.fact(Found.HOOKS, hooks.toString().getBytes(StandardCharsets.UTF_8));
             Configs.follow(processor);
             return write(changes);
         });

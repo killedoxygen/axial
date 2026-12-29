@@ -98,6 +98,16 @@ final class Program {
         }).orElse(null);
     }
 
+    /** Whether every method of a class whose name and descriptor end like this is as the game has it. */
+    boolean same(String owner, String ending) {
+        byte[] original = inputs.original(owner);
+        if (original == null || original == bytes(owner)) return original != null;
+        var before = new ClassNode();
+        new ClassReader(original).accept(before, ClassReader.SKIP_FRAMES);
+        return code(owner).methods.stream().filter(m -> (m.name + m.desc).endsWith(ending)).allMatch(m ->
+            before.methods.stream().anyMatch(was -> was.name.equals(m.name) && was.desc.equals(m.desc) && Emitter.equal(was, m)));
+    }
+
     Flow flow(String owner, MethodNode method) {
         return flows.computeIfAbsent(method, body -> new Flow(owner, body));
     }

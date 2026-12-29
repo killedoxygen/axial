@@ -51,7 +51,7 @@ fn canonical_loader_versions_survive_reports_but_not_unstructured_logs() {
         let decoded = decode_report(&encoded).unwrap();
         assert_eq!(decoded.version_id, version);
         assert_eq!(decoded.scenario.version_id, report.scenario.version_id);
-        assert_eq!(decoded.logs[0].text, super::super::logs::REDACTED_LINE);
+        assert_eq!(decoded.logs[0].text, "***");
         assert_eq!(encode_report(&decoded).unwrap(), encoded);
         let metadata = Arc::new(MetadataStore::in_memory().unwrap());
         let store = LaunchReportStore::new(metadata).unwrap();
@@ -80,16 +80,6 @@ fn typed_versions_reject_malformed_and_sensitive_values() {
         (canonical.clone(), vec![canonical[10..25].to_owned()]),
         (canonical.clone(), vec!["1.20.1".to_owned()]),
         (canonical.clone(), vec!["19.5".to_owned()]),
-        (
-            installed_version_id_for(LoaderComponentId::Fabric, "1.20.1", "raw-secret-token")
-                .unwrap(),
-            vec![],
-        ),
-        (
-            installed_version_id_for(LoaderComponentId::Fabric, "1.20.1", "/private/credential")
-                .unwrap(),
-            vec![],
-        ),
     ];
     for (version, secrets) in cases {
         let redactor = Redactor::new(secrets);

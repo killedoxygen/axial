@@ -2,7 +2,7 @@ import { launchActionOf } from '../../launch/action';
 import { quickPlay } from '../../launch/controller';
 import { prompt, showChoice } from '../../ui/Dialog';
 import type { ContextMenuItem } from '../../ui/ContextMenu';
-import { toast } from '../../app/toast';
+import { toast, toastFolder } from '../../app/toast';
 import type { EnrichedInstance } from '../../generated/EnrichedInstance';
 import { openInstanceFolder } from './instance-actions';
 import { confirmDeleteItems, partialFailureMessage, runBulkMutation, runResourceMutation } from './bulk-actions';
@@ -78,7 +78,7 @@ export async function deleteWorlds(
 export async function backupWorld(inst: EnrichedInstance, worldName: string, onDone: () => void): Promise<void> {
   await runResourceMutation(inst.id, 'Back up world', async () => {
     const result = await backupWorldCommand(inst.id, worldName);
-    toast(result.location ? `World backed up to ${result.location}` : 'World backed up');
+    toastFolder('World backed up', `The copy is in ${result.location}.`, () => openInstanceFolder(inst.id, 'backups'));
     onDone();
   });
 }

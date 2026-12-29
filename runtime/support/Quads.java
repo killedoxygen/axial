@@ -97,10 +97,10 @@ public final class Quads {
     private Object listed, state;
     private Faces current;
 
-    /** The game is about to bake these models. */
-    public static Set<?> roots(Map<?, ?> models, Object upright, Map<?, ?> named, Object sprites, Class<?>[] types, MethodHandle[] readers) {
+    /** The game is about to bake these models. Helpers ask for sprites only with a function that this class of the game made. */
+    public static Set<?> roots(Map<?, ?> models, Object upright, Map<?, ?> named, Object sprites, Class<?>[] types, MethodHandle[] readers, Class<?> maker) {
         Preparation reload = Preparation.active;
-        if (reload != null) {
+        if (reload != null && (maker == null || sprites.getClass().getName().startsWith(maker.getName() + "$"))) {
             Set<Object> known = Collections.newSetFromMap(new IdentityHashMap<>());
             List<Object> distinct = new ArrayList<>();
             for (Object root : models.values()) if (root != null && known.add(root)) distinct.add(root);
@@ -111,8 +111,8 @@ public final class Quads {
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
-    public static void each(Map<?, ?> models, BiConsumer<?, ?> bake, Object upright, Map<?, ?> named, Object sprites, Class<?>[] types, MethodHandle[] readers) {
-        roots(models, upright, named, sprites, types, readers);
+    public static void each(Map<?, ?> models, BiConsumer<?, ?> bake, Object upright, Map<?, ?> named, Object sprites, Class<?>[] types, MethodHandle[] readers, Class<?> maker) {
+        roots(models, upright, named, sprites, types, readers, maker);
         ((Map) models).forEach(bake);
     }
 

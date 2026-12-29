@@ -12,6 +12,7 @@ import {
   wardrobeOp,
 } from './wardrobe-state';
 import { profileCape } from './player-skin';
+import { playsOffline } from './snapshot';
 import { Button, IconButton, Status } from '../ui/Atoms';
 import { openContextMenu, type ContextMenuItem } from '../ui/ContextMenu';
 import { capeFileUrl, lookupCapeFileUrl, lookupSkinFileUrl, profileSkinFileUrl, savedSkinFileUrl } from './api';
@@ -52,7 +53,7 @@ interface Figure {
   capeSrc?: string;
 }
 
-/** The skin in hand, as tall as the page allows; under it its name and one line of state or actions. */
+/** The skin in hand, as tall as the page allows; under it its name, one line of state or actions, and offline a note. */
 export function SkinStage({
   model,
   back,
@@ -65,6 +66,7 @@ export function SkinStage({
   const op = wardrobeOp.value;
   const busy = op !== null;
   const { skinActionsEnabled: canWear, account } = wardrobeContext.value;
+  const offline = playsOffline();
 
   const figure = (): Figure | null => {
     switch (model.kind) {
@@ -106,6 +108,7 @@ export function SkinStage({
         Wear this skin
       </Button>
     );
+  const inAxial = <Status tone="ok">Shown in Axial only</Status>;
   const goBack = back && (
     <Button variant="ghost" disabled={busy} onClick={back.run}>
       {back.label}
@@ -143,6 +146,8 @@ export function SkinStage({
       case 'default':
         return model.worn ? (
           <Status tone="ok">Wearing</Status>
+        ) : offline ? (
+          inAxial
         ) : (
           <>
             {wear(() => void applyDefaultSkin(model.skin), op?.kind === 'apply' || op?.kind === 'upload')}
@@ -198,6 +203,8 @@ export function SkinStage({
               </>
             ) : model.worn ? (
               <Status tone="ok">Wearing</Status>
+            ) : offline ? (
+              inAxial
             ) : (
               <>
                 {wear(() => void applySkin(key), op?.kind === 'apply' && op.key === key)}
@@ -232,6 +239,11 @@ export function SkinStage({
           <div class="cp-stage-caption">
             <h2 title={shown.name}>{shown.name}</h2>
             <div class="cp-stage-state">{state()}</div>
+            {offline && (
+              <p class="cp-stage-note">
+                Minecraft picks its own skin for offline players. Sign in with Microsoft to wear yours in the game.
+              </p>
+            )}
           </div>
         </>
       ) : (

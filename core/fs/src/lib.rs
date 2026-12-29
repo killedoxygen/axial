@@ -29,7 +29,6 @@ mod owner;
 mod park;
 mod plain;
 mod platform;
-mod reset;
 mod root;
 mod sample;
 mod source;
@@ -46,12 +45,11 @@ pub use names::*;
 pub use owner::*;
 pub use park::*;
 pub use plain::{
-    create, flush, free_space, hand_over, inside, move_new, remove_tree, replace, write,
+    create, flush, free_space, hand_over, inside, is_far, move_new, remove_tree, replace, write,
 };
 use platform::Flush;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use platform::installation::InstalledImage;
-pub use reset::PendingRootReset;
 pub use root::*;
 pub use sample::LiveDirectory;
 pub use source::SourceFile;

@@ -578,27 +578,17 @@ impl Journey {
     }
 }
 
-/// A check of files that nobody waits for any more can hold the profile a
-/// moment longer than the Axial that began it.
 async fn open(profile: &Path, sources: Option<InstallTestEndpoints>) -> DesktopServices {
-    for _ in 0..200 {
-        let profile = profile.to_owned();
-        let opened = match &sources {
-            Some(sources) => start_profile_with_test_endpoints(profile, sources.clone()).await,
-            None => start_in_profile(profile, None).await,
-        };
-        match opened {
-            Ok(services) => return services,
-            Err(error) => assert!(error.message.contains("already open"), "{error:?}"),
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+    let profile = profile.to_owned();
+    match sources {
+        Some(sources) => start_profile_with_test_endpoints(profile, sources).await,
+        None => start_in_profile(profile, None).await,
     }
-    panic!("the profile stays open");
+    .unwrap()
 }
 
 async fn close(services: DesktopServices) {
     services.server.shutdown().await.unwrap();
-    assert!(services.server.is_shutdown_settled());
 }
 
 async fn finished_install(api: &Api, accepted: &Value) -> Value {
@@ -960,7 +950,14 @@ async fn a_broken_foreign_version_stops_nothing_and_stays_as_it_is() {
 async fn an_instance_is_kept_when_its_installation_is_refused() {
     let journey = Journey::start(Provider::start().await).await;
     journey.provider.seed_catalog(&journey.library());
-    journey.services.installs.close_admission();
+    let refuse = "CREATE TRIGGER full BEFORE INSERT ON install_queue
+        BEGIN SELECT RAISE(ABORT, 'full'); END;";
+    let storage = journey.services.instances.registry().storage();
+    storage
+        .transaction(|db| -> Result<(), axial_app::storage::StorageError> {
+            Ok(db.execute_batch(refuse)?)
+        })
+        .unwrap();
     let created = journey
         .api
         .post(

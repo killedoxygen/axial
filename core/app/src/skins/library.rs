@@ -254,13 +254,12 @@ impl SavedSkinLibrary {
         let normalized = normalize_skin_png(bytes)?;
         let variant = options.variant.unwrap_or(normalized.variant_suggestion);
         let _guard = self.lock()?;
-        let record = self.store.save(
-            name,
-            variant,
-            PROFILE_SKIN_SOURCE,
-            cape_id,
-            &normalized.png_bytes,
-        )?;
+        let (name, source) = self
+            .saved_as(&normalized.png_bytes)?
+            .unwrap_or_else(|| (name, PROFILE_SKIN_SOURCE.to_owned()));
+        let record = self
+            .store
+            .save(name, variant, &source, cape_id, &normalized.png_bytes)?;
         let snapshot = self
             .store
             .get(&record.texture_key)?
@@ -302,11 +301,22 @@ impl SavedSkinLibrary {
         let normalized = normalize_skin_png(bytes)?;
         let variant = options.variant.unwrap_or(normalized.variant_suggestion);
         let _guard = self.lock()?;
+        // Wearing a default skin saves it too, but that is not the player's own entry yet.
+        let (name, source) = self
+            .saved_as(&normalized.png_bytes)?
+            .filter(|(_, source)| source != DEFAULT_SKIN_SOURCE)
+            .unwrap_or_else(|| (name, source.to_owned()));
         let record = self
             .store
-            .save(name, variant, source, cape_id, &normalized.png_bytes)?;
+            .save(name, variant, &source, cape_id, &normalized.png_bytes)?;
         self.notify_updated(&record.texture_key)?;
         Ok(record)
+    }
+
+    /// The name and source of a skin that is already saved. It keeps them when it is saved again.
+    fn saved_as(&self, png: &[u8]) -> Result<Option<(String, String)>, SkinLibraryError> {
+        let saved = self.store.get(&crate::media::texture_key(png))?;
+        Ok(saved.map(|saved| (saved.record.name, saved.record.source)))
     }
 
     pub fn update_metadata(
@@ -564,15 +574,12 @@ mod tests {
     fn replacing_into_an_existing_texture_preserves_both_accounts_pending_choices() {
         use crate::{
             accounts::directory::AccountDirectory,
-            library::{LibraryLifecycle, LibraryOpenOutcome},
+            library::LibraryLifecycle,
             skins::{pending::PendingSkins, store::MIGRATION, tests::png},
             storage::MetadataStore,
         };
         let directory = tempfile::tempdir().unwrap();
-        let roots = match LibraryLifecycle::open(&directory.path().canonicalize().unwrap()) {
-            LibraryOpenOutcome::Ready(roots) => roots,
-            _ => panic!("isolated root"),
-        };
+        let roots = LibraryLifecycle::open(&directory.path().canonicalize().unwrap()).unwrap();
         let metadata = Arc::new(MetadataStore::in_memory().unwrap());
         let accounts = AccountDirectory::new(metadata.clone()).unwrap();
         accounts
@@ -641,19 +648,14 @@ mod tests {
     #[test]
     fn upload_revalidates_actual_library_root_before_any_database_write() {
         use crate::{
-            accounts::directory::AccountDirectory,
-            library::{LibraryLifecycle, LibraryOpenOutcome},
-            skins::store::MIGRATION,
-            storage::MetadataStore,
+            accounts::directory::AccountDirectory, library::LibraryLifecycle,
+            skins::store::MIGRATION, storage::MetadataStore,
         };
         let parent = tempfile::tempdir().unwrap();
         let parent = parent.path().canonicalize().unwrap();
         let path = parent.join("profile");
         std::fs::create_dir(&path).unwrap();
-        let roots = match LibraryLifecycle::open(&path) {
-            LibraryOpenOutcome::Ready(roots) => roots,
-            _ => panic!("isolated root"),
-        };
+        let roots = LibraryLifecycle::open(&path).unwrap();
         let metadata = Arc::new(MetadataStore::in_memory().unwrap());
         AccountDirectory::new(metadata.clone()).unwrap();
         metadata.migrate(&[MIGRATION]).unwrap();

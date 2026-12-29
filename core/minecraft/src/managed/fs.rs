@@ -4200,18 +4200,21 @@ impl ManagedTreeDirectory {
             .map_err(loader_io)
     }
 
+    /// Once `cancelled`, it undoes what it has copied.
     pub fn copy_tree_no_replace(
         &self,
         source: &Self,
         final_names: &[PortableFileName],
         stage_names: &[PortableFileName],
         limits: ManagedTreeCopyLimits,
+        cancelled: &dyn Fn() -> bool,
     ) -> ManagedTreeCopyOutcome {
         self.copy_tree_no_replace_inner(
             source,
             final_names,
             stage_names,
             limits,
+            cancelled,
             #[cfg(any(test, feature = "test-support"))]
             None,
         )
@@ -4224,6 +4227,7 @@ impl ManagedTreeDirectory {
         final_names: &[PortableFileName],
         stage_names: &[PortableFileName],
         limits: ManagedTreeCopyLimits,
+        cancelled: &dyn Fn() -> bool,
         after_copy: Hook,
     ) -> ManagedTreeCopyOutcome
     where
@@ -4234,6 +4238,7 @@ impl ManagedTreeDirectory {
             final_names,
             stage_names,
             limits,
+            cancelled,
             Some(Box::new(after_copy)),
         )
     }
@@ -4244,6 +4249,7 @@ impl ManagedTreeDirectory {
         final_names: &[PortableFileName],
         stage_names: &[PortableFileName],
         limits: ManagedTreeCopyLimits,
+        cancelled: &dyn Fn() -> bool,
         #[cfg(any(test, feature = "test-support"))] after_copy: Option<
             Box<dyn FnOnce() -> io::Result<()>>,
         >,
@@ -4301,7 +4307,7 @@ impl ManagedTreeDirectory {
             remaining_bytes: limits.max_bytes,
             max_depth: limits.max_depth,
         };
-        if let Err(cause) = copy_tree_contents(&source.directory, &stage, &mut budget) {
+        if let Err(cause) = copy_tree_contents(&source.directory, &stage, &mut budget, cancelled) {
             return cleanup_tree_failure(&self.directory, &stage_name, stage, cause);
         }
         if source
@@ -4467,6 +4473,7 @@ fn copy_tree_contents(
     source: &ManagedDir,
     target: &ManagedDir,
     budget: &mut ManagedTreeBudget,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<(), ManagedTreeCopyFailure> {
     struct Frame {
         source: ManagedDir,
@@ -4502,6 +4509,9 @@ fn copy_tree_contents(
     frames.push(Frame::enter(source.clone(), target.clone())?);
 
     loop {
+        if cancelled() {
+            return Err(io::Error::from(io::ErrorKind::Interrupted).into());
+        }
         let child_depth = frames.len();
         let Some(frame) = frames.last_mut() else {
             break;
@@ -6270,6 +6280,7 @@ mod managed_tree_lifecycle_tests {
                 max_entries: 8,
                 max_bytes: 32,
             },
+            &|| false,
         );
         assert!(matches!(
             outcome,
@@ -6289,6 +6300,25 @@ mod managed_tree_lifecycle_tests {
             b"two"
         );
         assert!(!tree_path.join("target").join("stage").exists());
+
+        let steps = std::cell::Cell::new(0);
+        let cancelled = target.copy_tree_no_replace(
+            &source,
+            &[PortableFileName::new_exact("cancelled").expect("final name")],
+            &[PortableFileName::new_exact("stage").expect("stage name")],
+            ManagedTreeCopyLimits {
+                max_depth: MAX_MANAGED_TREE_OPERATION_DEPTH,
+                max_entries: 8,
+                max_bytes: 32,
+            },
+            &|| steps.replace(steps.get() + 1) == 2,
+        );
+        assert!(matches!(
+            cancelled,
+            ManagedTreeCopyOutcome::RefusedBeforeMove(_)
+        ));
+        let left = std::fs::read_dir(tree_path.join("target")).expect("target entries");
+        assert_eq!(left.count(), 1, "only the finished backup stays");
 
         drop((target, source, directory, operation));
     }
@@ -6315,8 +6345,9 @@ mod managed_tree_lifecycle_tests {
             max_depth: MAX_MANAGED_TREE_OPERATION_DEPTH,
         };
 
-        let failure = copy_tree_contents(&source.directory, &target.directory, &mut budget)
-            .expect_err("over-depth source must be refused");
+        let failure =
+            copy_tree_contents(&source.directory, &target.directory, &mut budget, &|| false)
+                .expect_err("over-depth source must be refused");
         assert!(matches!(failure, ManagedTreeCopyFailure::DepthLimit));
         let mut copied = tree_path.join("target");
         for _ in 0..MAX_MANAGED_TREE_OPERATION_DEPTH {
@@ -6357,6 +6388,7 @@ mod managed_tree_lifecycle_tests {
                 max_entries: MAX_MANAGED_TREE_OPERATION_DEPTH + 1,
                 max_bytes: 0,
             },
+            &|| false,
         );
         assert!(matches!(
             outcome,

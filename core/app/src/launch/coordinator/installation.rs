@@ -4,7 +4,7 @@
 use super::*;
 use crate::{
     install::{artifacts::InstalledVersionReceipt, vanilla::PreparedNatives},
-    launch::reports::StageTimings,
+    launch::{model::LaunchPlanError, reports::StageTimings},
     runtime::discovery::SelectedRuntime,
 };
 use axial_minecraft::managed_path::ManagedLibraryOperation;
@@ -118,10 +118,18 @@ impl LaunchCoordinator {
             .filter(|_| optimizes);
         // The mods decide which Java runs them.
         let newer = match optimizes {
-            true => self
-                .newer_java(options, instance, installed, mods.as_ref(), cancellation)
-                .await
-                .filter(NewerJava::runs),
+            true => {
+                let find = NewerJava::find(
+                    self,
+                    installed,
+                    instance,
+                    options,
+                    mods.as_ref(),
+                    false,
+                    cancellation,
+                );
+                Box::pin(find).await.filter(NewerJava::runs)
+            }
             false => None,
         };
         let runtime = stages.time("runtime", "Java runtime", async {
@@ -165,7 +173,15 @@ impl LaunchCoordinator {
             }
             let launcher_args = launcher_args.map_err(|error| {
                 tracing::warn!(?error, stage = "launcher_args", "Launch plan rejected.");
-                LaunchError::PlanRejected
+                match error {
+                    LaunchPlanError::IncompatiblePreset
+                        if instance.settings.jvm_preset.trim().is_empty() =>
+                    {
+                        LaunchError::IncompatibleGlobalPreset
+                    }
+                    LaunchPlanError::IncompatiblePreset => LaunchError::IncompatiblePreset,
+                    _ => LaunchError::PlanRejected,
+                }
             })?;
             Ok::<_, LaunchError>((runtime, launcher_args))
         });

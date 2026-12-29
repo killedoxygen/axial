@@ -46,7 +46,7 @@ async fn launch_fixture_with_credentials(
     use std::os::unix::fs::PermissionsExt;
 
     let (root, directories, storage, request) = instance_fixture().await;
-    let tasks = TaskOwner::new(16).unwrap();
+    let tasks = TaskOwner::new(16);
     let cache = axial_minecraft::ManagedRuntimeCache::isolated_for_test().unwrap();
     let installs = InstallQueue::new(
         storage.clone(),
@@ -188,7 +188,7 @@ async fn assert_runtime_failure_keeps_safe_cause(missing: bool) {
         .shutdown(std::time::Duration::from_secs(3))
         .await
         .unwrap();
-    assert!(coordinator.tasks.status().is_idle());
+    assert!(coordinator.tasks.is_idle());
     assert!(coordinator.sessions.snapshots().is_empty());
     assert!(reports.list_recent(10).unwrap().is_empty());
     assert!(!root.path().join("game-started").exists());
@@ -332,6 +332,7 @@ async fn early_java_search_never_provisions_and_keeps_cancellation() {
             &cancellation,
             &native_retention,
             super::super::session::LaunchAttemptTelemetry::started(None, "vanilla"),
+            None,
         )
         .await;
     assert!(matches!(
@@ -459,7 +460,7 @@ async fn known_missing_ownership_refuses_the_launch_without_a_refresh() {
     assert_eq!(secure_after, secure_before);
     assert!(matches!(stale, Err(LaunchError::AccountChanged)));
     assert!(coordinator.sessions.snapshots().is_empty());
-    assert!(coordinator.tasks.status().is_idle());
+    assert!(coordinator.tasks.is_idle());
 }
 
 #[cfg(unix)]
@@ -496,6 +497,7 @@ async fn a_prepared_launch_ignores_what_others_put_into_the_versions_folder() {
                 &cancellation,
                 &native_retention,
                 super::super::session::LaunchAttemptTelemetry::started(None, "vanilla"),
+                None,
             )
             .await
             .unwrap();
@@ -577,10 +579,6 @@ async fn a_prepared_launch_ignores_what_others_put_into_the_versions_folder() {
             .catch_unwind()
             .await;
     drop(admitted_retention);
-    let sessions =
-        std::panic::AssertUnwindSafe(coordinator.sessions.shutdown(Duration::from_secs(3)))
-            .catch_unwind()
-            .await;
     let tasks = std::panic::AssertUnwindSafe(coordinator.tasks.shutdown(Duration::from_secs(3)))
         .catch_unwind()
         .await;
@@ -590,9 +588,8 @@ async fn a_prepared_launch_ignores_what_others_put_into_the_versions_folder() {
             matches!(native_cleanup, Ok(true)),
             "native effects did not settle"
         );
-        assert!(matches!(sessions, Ok(Ok(()))), "sessions did not join");
         assert!(matches!(tasks, Ok(Ok(()))), "tasks did not join");
-        assert!(coordinator.tasks.status().is_idle());
+        assert!(coordinator.tasks.is_idle());
         if let Err(panic) = journey {
             std::panic::resume_unwind(panic);
         }
@@ -642,6 +639,7 @@ fn account_change_during_install_readiness_rejects_the_captured_launch() {
             &cancellation,
             &native_retention,
             telemetry,
+            None,
         );
         tokio::pin!(preparation);
         // Poll the actual owner once: ready_version cannot finish while
@@ -667,7 +665,6 @@ fn account_change_during_install_readiness_rejects_the_captured_launch() {
             }
             Err(error) => Err(error),
         };
-        let sessions = coordinator.sessions.shutdown(Duration::from_secs(3)).await;
         let tasks = coordinator.tasks.shutdown(Duration::from_secs(3)).await;
 
         assert!(
@@ -677,7 +674,6 @@ fn account_change_during_install_readiness_rejects_the_captured_launch() {
         changed.unwrap();
         released.unwrap();
         blocker.unwrap().unwrap();
-        sessions.unwrap();
         tasks.unwrap();
         assert_eq!(result, Err(LaunchError::AccountChanged));
     });

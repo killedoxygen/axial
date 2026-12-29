@@ -520,7 +520,7 @@ impl InstalledVersionReceipt {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::library::{LibraryLifecycle, LibraryOpenOutcome};
+    use crate::library::LibraryLifecycle;
     use sha1::Sha1;
     use std::time::{Duration, Instant};
 
@@ -547,9 +547,7 @@ pub(crate) mod tests {
                 stamp: None,
             });
         }
-        let LibraryOpenOutcome::Ready(library) = LibraryLifecycle::open(temporary.path()) else {
-            panic!("isolated library admission");
-        };
+        let library = LibraryLifecycle::open(temporary.path()).unwrap();
         (
             temporary,
             library,

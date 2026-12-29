@@ -99,6 +99,14 @@ pub enum LaunchError {
         "The game couldn't be started with these settings. Check the instance's Java arguments."
     )]
     PlanRejected,
+    #[error(
+        "This JVM preset doesn't work with this Minecraft version or Java. Choose Automatic in the instance's settings."
+    )]
+    IncompatiblePreset,
+    #[error(
+        "The JVM preset for all instances doesn't work with this Minecraft version or Java. Choose Automatic in Settings under Launching."
+    )]
+    IncompatibleGlobalPreset,
     #[error("Launch was cancelled before a game process was started.")]
     Cancelled,
     #[error("Launches are unavailable while the application is shutting down.")]

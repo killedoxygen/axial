@@ -13,7 +13,7 @@ import java.util.zip.*;
 
 /** What a linking run finds out about archives, mods and the game. {@link Found} answers with it during Play. */
 final class Learned {
-    static final String OPENING = "opening";
+    static final String OPENING = "opening", PASSED = "passed";
     /** One of these is in the archive of every client. The older one has no other mark. */
     private static final String[] MARKS = {Contents.ROOT + ".mcassetsroot", Contents.ROOT + "minecraft/lang/en_US.lang"};
     private static final int LARGEST = 2 << 20;
@@ -26,6 +26,14 @@ final class Learned {
     static synchronized void fact(String question, byte[] answer) {
         byte[] prior = facts.putIfAbsent(question, answer);
         if (prior != null && !Arrays.equals(prior, answer)) facts.put(question, new byte[0]);
+    }
+
+    /** The code of mods that Mixin runs with each class. */
+    static synchronized Set<String> plugins() {
+        Set<String> names = new HashSet<>();
+        byte[] hooks = facts.get(Found.HOOKS);
+        if (hooks != null) for (String line : new String(hooks, StandardCharsets.UTF_8).split("\n")) names.add(line.split(" ")[0]);
+        return names;
     }
 
     /** Large packs have more than anyone reads at a start. What does not fit stays in its archive. */
@@ -174,6 +182,7 @@ final class Learned {
     }
 
     static synchronized void write(DataOutputStream out) throws IOException {
+        Brought.settle(facts);
         facts.values().removeIf(answer -> answer.length == 0);
         out.writeInt(facts.entrySet().stream().mapToInt(fact -> fact.getKey().getBytes(StandardCharsets.UTF_8).length + fact.getValue().length + 8).sum());
         for (Map.Entry<String, byte[]> fact : facts.entrySet()) {
