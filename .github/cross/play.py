@@ -29,6 +29,13 @@ def build():
     if os.environ['MODE']!='before':names.write(game,(here/'look/classes.txt').read_text().split(),work/'names.txt')
     with zipfile.ZipFile(work/'look.jar','w') as z:
         for f in classes.rglob('*.class'):z.write(f,f.relative_to(classes).as_posix())
+    if host.win:
+        # How many processors each Java counts when it may use two, without and with the number told.
+        cores(True); seen={}
+        for name in ('8','11','17','21','25'):
+            home=os.environ.get(f'JAVA_HOME_{name}_X64')
+            if home:seen[name]=[sp.run([Path(home)/'bin/java.exe',*more,'-cp',work/'look.jar','look.Count'],capture_output=True).stdout.decode().strip() for more in([],['-XX:ActiveProcessorCount=2'])]
+        cores(False); emit('processors',counted=seen)
 def at(a):return next(n for n,v in enumerate(a) if v in('-cp','-classpath'))
 def main(a):return next(n for n in range(at(a)+2,len(a)) if a[n] in MAINS)
 def own(a):return a[main(a)]=='axial.start.Main'
@@ -91,6 +98,8 @@ def play(kind,tag,mode,saves,plan,limit=900,distance=8,extra=(),env=None,setting
     if 'newer' in variant:
         # The original start on the Java that Axial would choose.
         other=kinds['new']['args']; a[0]=other[0]; value['java']=kinds['new']['java']; a[1:1]=[x for x in other if x.startswith('--add-opens')]
+    # Newer Java counts the processors of the whole job on Windows, not the two that the game may use, and makes threads for four.
+    if 'half' in variant:a[1:1]=['-XX:ActiveProcessorCount=2']
     d=Path(a[a.index('--gameDir')+1]); a[0]=re.sub(r'^\\\\\?\\','',a[0])
     for name,source in saves.items():
         shutil.rmtree(d/'saves'/name,ignore_errors=True)

@@ -45,6 +45,9 @@ class World {
         }
         Look.say("title " + last.getClass().getName());
         Look.say("shown " + shown);
+        int helpers = 0;
+        for (Thread thread : Thread.getAllStackTraces().keySet()) if (thread.getName().startsWith("Worker-Main")) helpers++;
+        Look.say("processors " + Runtime.getRuntime().availableProcessors() + " helpers " + helpers);
         // Which face of a flat item comes first goes by the numbers that Java gave to the directions. The game asks in a table like this one.
         Object[] sides = G.c("Direction").getEnumConstants();
         Map<Object, Object> faces = new HashMap<>();
