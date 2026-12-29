@@ -366,7 +366,7 @@ final class TestLoading {
         for (int i = 0; i < 3; i++) Files.write(folder.resolve(path[i]), zip(List.of(small, large, game).get(i)));
         var archives = Arrays.stream(path).map(name -> folder.resolve(name).toString()).toList();
         var used = Linked.used(archives, archives, Map.of());
-        assert used.equals(Set.of("net/minecraft/client/main/Main", "Uses", "large/Used", "large/Type7", "large/Type9", "small/Type")) : used;
+        assert used.keySet().equals(Set.of("net/minecraft/client/main/Main", "Uses", "large/Used", "large/Type7", "large/Type9", "small/Type")) : used;
         // A loader that serves the game leaves the original alone. Its copy of the library follows the same rule.
         var served = new HashMap<>(Map.of("net/minecraft/client/main/Main", game.get("net/minecraft/client/main/Main.class")));
         for (var link : List.of(List.of("mod/Type", "large/Type3"), List.of("large/Type3", "large/Type4$axial$1"),
@@ -374,14 +374,21 @@ final class TestLoading {
                 List.of("large/Type5", "java/lang/Object"), List.of("large/Type5$axial$1", "java/lang/Object")))
             served.put(link.get(0), type(V17, link.get(0), node -> node.superName = link.get(1)));
         used = Linked.used(archives.subList(0, 1), archives, served);
-        assert used.equals(Set.of("net/minecraft/client/main/Main", "mod/Type", "large/Type3", "large/Type4$axial$1", "small/Type")) : used;
+        assert used.keySet().equals(Set.of("net/minecraft/client/main/Main", "mod/Type", "large/Type3", "large/Type4$axial$1", "small/Type")) : used;
     }
 
-    /** The platform takes the classes of a table into its image, wherever the library is. */
+    /** The platform takes the classes of a table into its image, wherever the library is, but none that build on what it can't load. */
     private void image() throws Exception {
         Path table = folder.resolve("image-table"), library = folder.resolve("library.jar"), image = Files.createDirectory(folder.resolve("image"));
-        table(record("image-record", List.of(0, 0), type(V17, "linked/Parent", node -> {}), type(V17, "linked/Child", node -> node.superName = "linked/Parent")), table);
-        Files.write(library, zip(Map.of("library/Type.class", type(V17, "library/Type", node -> {}))));
+        var types = new ArrayList<>(List.of(type(V17, "linked/Parent", node -> {}), type(V17, "linked/Child", node -> node.superName = "linked/Parent"),
+            type(V17 | V_PREVIEW, "linked/Preview", node -> {}), type(V17, "linked/Changed", node -> node.interfaces = List.of("library/Type"))));
+        for (String refused : List.of("linked/Preview", "linked/Changed", "library/Newer", "library/Orphan", "library/Served"))
+            types.add(type(V17, "child/" + refused, node -> node.superName = refused));
+        table(record("image-record", Collections.nCopies(types.size(), 0), types.toArray(byte[][]::new)), table);
+        Files.write(library, zip(Map.of("library/Type.class", type(V17, "library/Type", node -> {}),
+            "library/Newer.class", type(Runtime.version().feature() + 45, "library/Newer", node -> {}),
+            "library/Orphan.class", type(V17, "library/Orphan", node -> node.superName = "absent/Parent"),
+            "library/Served.class", type(V17, "library/Served", node -> node.superName = "linked/Parent"))));
         System.setProperty("axial.home", System.getProperty("java.home"));
         var path = List.of(library.toString());
         Linked.image(table, image, path, path, true);
