@@ -320,7 +320,8 @@ impl MetadataStore {
                 .map_err(StorageError::from)
                 .map_err(E::from),
             Err(error) => {
-                if transaction.rollback().is_err() {
+                // With a full disk SQLite has already undone everything itself.
+                if transaction.finish().is_err() {
                     self.mutation_closed.store(true, Ordering::Release);
                 }
                 Err(error)
