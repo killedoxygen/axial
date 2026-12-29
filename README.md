@@ -6,7 +6,7 @@ This is a pre-release.
 
 ## Development
 
-Requirements: the Rust toolchain from `rust-toolchain.toml`, Node and pnpm (versions in `toolchain.json`), and [Task](https://taskfile.dev).
+Requirements: the Rust toolchain from `rust-toolchain.toml`, Node and pnpm (versions in `frontend/package.json`), and [Task](https://taskfile.dev).
 
 ```sh
 pnpm --dir frontend install

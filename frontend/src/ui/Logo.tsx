@@ -36,13 +36,13 @@ export function Logo({
       }}
     >
       <g class="cp-mark-left">
-        <path fill={brandMark.colors.interface} d={brandMark.paths.left_gills} />
+        <path fill={brandMark.color} d={brandMark.paths.left_gills} />
       </g>
       <g class="cp-mark-right">
-        <path fill={brandMark.colors.interface} d={brandMark.paths.right_gills} />
+        <path fill={brandMark.color} d={brandMark.paths.right_gills} />
       </g>
       <g class="cp-mark-face">
-        <path fill={brandMark.colors.interface} fillRule="evenodd" d={brandMark.paths.face} />
+        <path fill={brandMark.color} fillRule="evenodd" d={brandMark.paths.face} />
       </g>
     </svg>
   );

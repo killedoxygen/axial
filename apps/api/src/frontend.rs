@@ -1,4 +1,4 @@
-//! Read-only standalone distribution of the build-verified frontend generation.
+//! The interface, carried by the server for use in a browser.
 
 use axum::{
     Router,
@@ -9,7 +9,7 @@ use axum::{
 };
 use include_dir::{Dir, include_dir};
 
-static EMBEDDED_FRONTEND: Dir<'_> = include_dir!("$OUT_DIR/embedded-frontend");
+static EMBEDDED_FRONTEND: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../../frontend/dist");
 
 /// Add only the non-API fallback after the authenticated API routes are complete.
 pub(crate) fn router(api: Router) -> Router {
@@ -69,7 +69,6 @@ mod tests {
             ("/fonts/GeistMono-Variable.woff2", "font/woff2"),
             ("/sounds/snd01/audioSprite.mp3", "audio/mpeg"),
             ("/sounds/snd01/audioSprite.json", "application/json"),
-            ("/generation.json", "application/json"),
         ] {
             let response = app
                 .clone()
