@@ -226,6 +226,11 @@ def primed(source,commands,java):
     if not ok:raise SystemExit('The world has no start')
     to=work/('studied-'+source.parent.name); shutil.copytree(d/'saves/source',to); shutil.rmtree(d/'saves/source'); return to
 
+def disturbed(tag):
+    """Whether other programs on this machine took much of the play. Such a round is played once more."""
+    s=json.loads((out/f'{tag}.samples.json').read_text()); others=[(x[0],x[3]-x[1]-x[2]) for x in s]
+    return sum((q[0]-p[0])/1000 for p,q in zip(others,others[1:]) if q[1]-p[1]>.4*max(.001,(q[0]-p[0])/1000))>30
+
 def speed(order,rounds,java,plan,old=False):
     global version
     if old:
@@ -238,7 +243,8 @@ def speed(order,rounds,java,plan,old=False):
         ['gamerule doWeatherCycle false','weather clear 1000000','gamemode creative @a','time set 1000','gamerule doDaylightCycle true'],java)
     times=dict(y=HEIGHT,speed=10.9,stacks=plan.get('stacks',0),busy=plan.get('busy',0),notbefore=int(1000*plan.get('notbefore',0)),reload=plan.get('reload',0),parks=plan.get('parks',0),**{k:plan[k] for k in('wait','first','travel','rest','stand','capped')}); limit=sum(plan[k] for k in('wait','first','travel','rest','stand','capped'))+(900 if HEAVY or os.environ.get('MEMORY_MB') else 240)+(1200 if plan.get('busy') else 0)
     holder=small(os.environ['MEMORY_MB']) if os.environ.get('MEMORY_MB') else None
-    for n in range(rounds):
+    n=-1; again=0
+    while (n:=n+1)<rounds:
         # Each kind comes first, second and so on equally often.
         turn=order[n%len(order):]+order[:n%len(order)]
         for i,kind in enumerate(turn if n//len(order)%2==0 else turn[::-1]):
@@ -249,6 +255,8 @@ def speed(order,rounds,java,plan,old=False):
             if plan.get('why'):reasons(tag,n)
             shutil.rmtree(Path(kinds[base]['args'][kinds[base]['args'].index('--gameDir')+1])/'saves/studied',ignore_errors=True)
             if time.monotonic()-began>plan.get('budget',18000):emit('budget'); return
+        spoilt=[k for k in order if disturbed(f'{k.replace(":","-")}.{n}')]
+        if spoilt and again<3:again+=1; rounds+=1; emit('disturbed',round=n,plays=spoilt)
 
 kinds={}
 def prepare():
