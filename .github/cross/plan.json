@@ -19,10 +19,10 @@
  "jobs": [
   {
    "game": "neoforge-1.21.1",
-   "tag": "turns-a",
+   "tag": "turns-b",
    "without": "pack=core-neo",
-   "rounds": "1",
-   "order": "main:half:stay off:half:stay",
+   "rounds": "10",
+   "order": "main:half:stay",
    "kinds": "main off",
    "memory": "",
    "heap": "4096",

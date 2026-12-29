@@ -37,13 +37,13 @@ class Turns(threading.Thread):
     def look(self):
         import os
         # The game has the processors 0 and 2.
-        placed=self.k.SetThreadAffinityMask(self.k.GetCurrentThread(),10); size=c.c_ulong(); buffer=c.create_string_buffer(8<<20); began=time.monotonic()
+        placed=self.k.SetThreadAffinityMask(self.k.GetCurrentThread(),10); size=c.c_ulong(); buffer=c.create_string_buffer(8<<20); began=time.perf_counter()
         at=[]; others=[]; seen={}; used=[]; known=lambda word:any(m[1].startswith(word) for m in list(self.marks))
         while self.process.poll() is None and not known('travel'):
             if not known('title'):time.sleep(.25); continue
             fast=known('open'); status=self.nt.NtQuerySystemInformation(5,buffer,len(buffer),c.byref(size))
             if status:raise OSError(hex(status&0xffffffff))
-            found,more=rows(buffer,size.value,self.process.pid,os.getpid()); n=len(at); at.append(round(1000*(time.monotonic()-began),1)); others.append(more)
+            found,more=rows(buffer,size.value,self.process.pid,os.getpid()); n=len(at); at.append(round(1000*(time.perf_counter()-began),1)); others.append(more)
             for kernel,user,_,_,_,_,thread,priority,base,switches,state,reason in found:
                 t=seen.setdefault(thread,dict(first=n,names=[],ideal=[],base=[],state=bytearray(),reason=bytearray(),priority=bytearray()))
                 t['state'].append(48+state); t['reason'].append(48+reason); t['priority'].append(48+priority)

@@ -308,7 +308,8 @@ def speed(order,rounds,java,plan,old=False):
             shutil.rmtree(Path(kinds[base]['args'][kinds[base]['args'].index('--gameDir')+1])/'saves/studied',ignore_errors=True)
             if time.monotonic()-began>plan.get('budget',18000):emit('budget'); return
         spoilt=[k for k in order if disturbed(f'{k.replace(":","-")}.{n}')]
-        if spoilt and again<3:again+=1; rounds+=1; emit('disturbed',round=n,plays=spoilt)
+        # The recorder of the turns works beside the game itself and says whether others did.
+        if spoilt and again<3 and not plan.get('turns'):again+=1; rounds+=1; emit('disturbed',round=n,plays=spoilt)
 
 kinds={}
 def prepare():
