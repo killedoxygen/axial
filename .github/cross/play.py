@@ -113,6 +113,8 @@ def play(kind,tag,mode,saves,plan,limit=900,distance=8,extra=(),env=None,setting
     for how in {'two','raise','once'}&set(variant):a[1:1]=['-Dlook.hold=2','-Dlook.how='+how]
     # Objects get random numbers, so that lists that go by them come in another order each time.
     if any(x.startswith('mix') for x in variant):a[1:1]=['-XX:+UnlockExperimentalVMOptions','-XX:hashCode=0']
+    # The prepared classes from their table, without the image of them.
+    if 'imageless' in variant:a=[x for x in a if not x.startswith(('-XX:SharedArchiveFile=','-XX:ArchiveRelocationMode='))]
     if 'room' in variant:a[1:1]=['-XX:+UnlockExperimentalVMOptions','-XX:SpecTrapLimitExtraEntries=0']
     if 'newer' in variant:
         # The original start on the Java that Axial would choose.
@@ -285,7 +287,7 @@ def speed(order,rounds,java,plan,old=False):
         plan=dict(plan,first=60,travel=0,rest=0,stand=0,capped=0); rounds*=2
     else:save=primed(world(work/'plain',f'level-seed={plan["seed"]}\n',['gamerule doWeatherCycle false','weather clear 1000000',*AREA,'save-all flush'],java),
         ['gamerule doWeatherCycle false','weather clear 1000000','gamemode creative @a','time set 1000','gamerule doDaylightCycle true'],java)
-    times=dict(y=HEIGHT,speed=10.9,stacks=plan.get('stacks',0),busy=plan.get('busy',0),notbefore=int(1000*plan.get('notbefore',0)),reload=plan.get('reload',0),parks=plan.get('parks',0),**{k:plan[k] for k in('wait','first','travel','rest','stand','capped')}); limit=sum(plan[k] for k in('wait','first','travel','rest','stand','capped'))+(900 if HEAVY or os.environ.get('MEMORY_MB') else 240)+(1200 if plan.get('busy') else 0)
+    times=dict(y=HEIGHT,speed=10.9,stacks=plan.get('stacks',0),states=plan.get('states',0),busy=plan.get('busy',0),notbefore=int(1000*plan.get('notbefore',0)),reload=plan.get('reload',0),parks=plan.get('parks',0),**{k:plan[k] for k in('wait','first','travel','rest','stand','capped')}); limit=sum(plan[k] for k in('wait','first','travel','rest','stand','capped'))+(900 if HEAVY or os.environ.get('MEMORY_MB') else 240)+(1200 if plan.get('busy') else 0)
     holder=small(os.environ['MEMORY_MB']) if os.environ.get('MEMORY_MB') else None
     n=-1; again=0
     while (n:=n+1)<rounds:

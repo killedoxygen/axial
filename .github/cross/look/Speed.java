@@ -161,6 +161,7 @@ final class Speed extends World {
         account("travel");
         Look.say("travel");
         if (number("stacks") > 0) { Thread stacks = new Thread(() -> stacks((long) (1000 * travel)), "Look stacks"); stacks.setDaemon(true); stacks.start(); }
+        if (number("states") > 0) { Thread states = new Thread(() -> States.record((long) (1000 * travel), (int) (1000 / number("states"))), "Look states"); states.setDaemon(true); states.start(); }
         biome();
         for (double t = 20; t < travel; t += 20) { until(first + t); account("in travel"); biome(); }
         until(first + travel);
