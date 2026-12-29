@@ -240,7 +240,7 @@ final class Busy {
     private void falling() throws Exception {
         List<String> names = names("BuiltInRegistries.BLOCK", 120);
         for (int i = 0; i < names.size(); i += 4) {
-            for (int k = i; k < i + 4; k++) play.command("summon minecraft:falling_block " + (x + 10 + k % 10) + ".5 " + (y + 2) + " " + (z - 10 + k % 21) + ".5 {BlockState:{Name:\"" + names.get(k) + "\"},Time:1,DropItem:0b}");
+            for (int k = i; k < i + 4; k++) play.command("summon minecraft:falling_block " + (x + 10 + k % 10) + ".5 " + (y + 2) + " " + (z - 10 + k % 21) + ".5 {BlockState:" + (G.has("Gui.screen") ? "\"" + names.get(k) + "\"" : "{Name:\"" + names.get(k) + "\"}") + ",Time:1,DropItem:0b}");
             Thread.sleep(250);
         }
         Thread.sleep(1500);

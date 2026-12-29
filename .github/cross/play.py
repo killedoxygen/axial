@@ -38,6 +38,8 @@ def options(folder,distance,**more):
     rows=dict(version=DATA[version],onboardAccessibility='false',renderDistance=distance,simulationDistance=8,pauseOnLostFocus='false',tutorialStep='none',enableVsync='false',maxFps=260,
         fullscreen='false',skipMultiplayerWarning='true',joinedFirstServer='true',autosaveIndicator='false'); rows.update(more)
     if DATA[version]<2000:rows=dict(renderDistance=8,maxFps=30,clouds='false',particles=2,entityShadows='false',bobView='false',pauseOnLostFocus='false',enableVsync='false',fancyGraphics='true',lang='en_US' if version=='1.7.10' else 'en_us',**({} if version=='1.7.10' else dict(version=1343,tutorialStep='none')))
+    # A preset would choose another distance at the first start.
+    if DATA[version]>5000:rows['graphicsPreset']='"custom"'
     # The resource packs that a pack chose belong to its start.
     chosen=folder/'options.txt'; rows.update(re.findall('(?m)^(resourcePacks|incompatibleResourcePacks):(.*)$',chosen.read_text(encoding='utf8',errors='replace')) if chosen.exists() else [])
     chosen.write_text(''.join(f'{k}:{v}\n' for k,v in rows.items()),encoding='utf8')
