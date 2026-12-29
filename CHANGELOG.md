@@ -24,7 +24,7 @@ This candidate covers everything since rc.6. The rc.7 build was never published.
 ### Closing, crashes and power cuts
 - Axial closes at once and doesn't ask, also while a game or an installation runs. The installation continues when you open Axial again
 - A running game goes on when Axial closes, crashes or is ended, now also on Windows. The next start shows it again with Stop, its log and its play time
-- Installations, new instances and mod changes that were cut off finish or undo themselves at the next start, and no longer block the instance, other installations or updates
+- Installing, creating, copying and deleting can be cut off at any moment, and so can changes of mods. They finish or undo themselves at the next start, and no longer block the instance, other installations or updates
 - Damaged records no longer keep Axial from starting. It keeps what can still be read, brings instances back from their folders and names those it could not bring back
 - A profile that a newer Axial has changed is refused with a clear message and stays as it is
 
@@ -75,6 +75,8 @@ This candidate covers everything since rc.6. The rc.7 build was never published.
 - Opening Axial a second time shows the open window instead of an error
 - The page of an instance shows at once, also with very large worlds. One odd file no longer hides all worlds and screenshots, and one damaged version no longer stops new instances of the others
 - Installations on Linux no longer stop by chance, and a failed one no longer makes all others wait until you restart Axial
+- A full disk no longer keeps Axial from saving until you restart it
+- When the disk is full or the connection is missing, Axial says so instead of showing a general sentence
 - Axial stays open when a Forge or NeoForge installation fails and a leftover file of it can't be deleted
 - Games with large packs no longer stop with an OutOfMemoryError while most of their memory is free. When the memory setting is automatic, packs with more than 100 mods get up to 6 GB, but never more than half of what the computer has
 - Instances still play, change and delete after you copy the data folder, restore it from a backup or move it to another disk
