@@ -39,6 +39,7 @@ final class Busy {
         level = G.any(player, "Entity.level");
         // A long flight goes before the reloads of a play that asks for those alone.
         if (play.number("busy") < 2) things();
+        if (play.number("busy") == 3) { part("tabs", this::tabs); close(); }
         if (gone()) return;
         play.fly(true);
         part("flight 1", () -> Thread.sleep(8000));
