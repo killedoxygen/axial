@@ -1,3 +1,5 @@
+package look;
+
 import java.lang.reflect.*;
 import java.util.*;
 
@@ -28,6 +30,7 @@ final class Baking extends Thread {
             try { type = Class.forName("net.minecraft.client.main.Main$axial$Baked", false, G.loader); } catch (ClassNotFoundException older) { type = Class.forName("axial.runtime.Baked", false, G.loader); }
             Baking baking = new Baking(type);
             baking.start();
+            Look.say("lock there");
             return baking;
         } catch (ClassNotFoundException none) {
             Look.say("lock none");

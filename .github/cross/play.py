@@ -92,7 +92,7 @@ def play(kind,tag,mode,saves,plan,limit=900,distance=8,extra=(),env=None,setting
     old=(d/'options.txt').read_bytes() if (d/'options.txt').exists() else None; options(d,distance,**settings)
     file=work/f'{tag}.properties'; go_file=work/f'{tag}.go'; rows=dict(plan,mode=mode,out=(out/tag).as_posix(),go=go_file.as_posix(),loaded=(work/'loaded.txt').as_posix(),names=(work/'names.txt').as_posix(),version=version)
     file.write_text(''.join(f'{k}={v}\n' for k,v in rows.items()),encoding='utf8')
-    m=main(a)+own(a); entry=a[m].rsplit('.',1)[0]; a[m:m]=['Look',str(file)]; a[at(a)+1]+=os.pathsep+str(work/'look.jar')
+    m=main(a)+own(a); entry=a[m].rsplit('.',1)[0]; a[m:m]=['look.Look',str(file)]; a[at(a)+1]+=os.pathsep+str(work/'look.jar')
     drive=lambda p:re.sub('^[A-Za-z]:','',Path(p).as_posix())
     if value['java']>8:a[1:1]=['-Xlog:gc,safepoint:file='+drive(out/f'{tag}.gc')+':uptime:filecount=0']
     # Forge for 1.17 and 1.18 starts in a module that only Java itself may enter.

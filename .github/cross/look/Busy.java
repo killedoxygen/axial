@@ -1,3 +1,5 @@
+package look;
+
 import java.lang.reflect.*;
 import java.util.*;
 import java.util.concurrent.*;
@@ -18,11 +20,16 @@ final class Busy {
     private void part(String name, Step step) {
         play.account(name);
         Look.say(name);
+        if (gone()) { Look.say("left the world before " + name); return; }
         try { step.run(); } catch (Throwable t) {
             StringJoiner at = new StringJoiner(" < ");
             for (StackTraceElement frame : t.getStackTrace()) if (at.length() < 700) at.add(frame.getClassName() + "." + frame.getMethodName() + ":" + frame.getLineNumber());
             Look.say("broke " + name + " " + t + " " + t.getCause() + " " + at);
         }
+    }
+
+    private boolean gone() {
+        try { return G.get(game, "Minecraft.player") == null; } catch (Exception e) { return true; }
     }
 
     private void mark(String name) { play.notes.add("{\"at\":" + Look.ms() + ",\"mark\":\"" + name.replaceAll("[\\\\\"]", "") + "\"}"); }
@@ -34,8 +41,9 @@ final class Busy {
         part("chests", this::chests);
         part("search", this::search);
         part("viewer", this::viewer);
-        close();
         play.write();
+        if (gone()) { Look.say("left the world"); return; }
+        close();
         Object at = World.on(game, () -> G.call(G.get(game, "Minecraft.player"), "Entity.blockPosition"));
         x = (int) G.call(at, "Vec3i.getX"); y = (int) G.call(at, "Vec3i.getY"); z = (int) G.call(at, "Vec3i.getZ");
         play.command(quiet());
@@ -59,7 +67,7 @@ final class Busy {
     private String[] quiet() { return new String[]{"gamerule sendCommandFeedback false", "gamerule send_command_feedback false", "gamerule logAdminCommands false", "gamerule log_admin_commands false"}; }
 
     private void close() throws Exception {
-        World.on(game, () -> { if (play.screen() != null) G.call(G.get(game, "Minecraft.player"), "LocalPlayer.closeContainer"); return null; });
+        World.on(game, () -> { if (play.screen() != null && !gone()) G.call(G.get(game, "Minecraft.player"), "LocalPlayer.closeContainer"); return null; });
         Thread.sleep(300);
     }
 
@@ -82,16 +90,19 @@ final class Busy {
         Object screen = inventory();
         Thread.sleep(1500);
         int count = 0;
+        Set<Object> kinds = new LinkedHashSet<>();
         for (Object tab : (Iterable<?>) G.get(null, "BuiltInRegistries.CREATIVE_MODE_TAB")) {
             List<Object> all = new ArrayList<>((Collection<?>) G.call(tab, "CreativeModeTab.getDisplayItems"));
             if (all.isEmpty() || tab == G.call(null, "CreativeModeTabs.searchTab")) continue;
             // What the first page of a tab shows is known then. The chests get the rest.
-            if (all.size() > 45) stacks.addAll(all.subList(45, all.size()));
+            if (all.size() > 45) for (Object thing : all.subList(45, all.size())) kinds.add(G.call(thing, "ItemStack.getItem"));
             if (count++ >= 40) continue;
             mark("tab " + count);
             select(screen, tab);
             Thread.sleep(400);
         }
+        // A thing from this list can carry enchantments that only the client knows. A plain one has the same model.
+        for (Object kind : kinds) stacks.add(G.call(kind, "Item.getDefaultInstance"));
         close();
         Look.say("tabs " + count + " with " + stacks.size() + " more things");
     }
@@ -182,6 +193,9 @@ final class Busy {
         }
     }
 
+    /** What nobody can hold, nobody can place. Some of it breaks its own mod without what its item writes. */
+    private boolean held(Object block) throws Exception { return G.call(block, "Block.asItem") != G.get(null, "Items.AIR"); }
+
     private String key(Object registry, Object value) throws Exception { return String.valueOf(G.call(registry, "Registry.getKey", value)); }
 
     private Object at(int i) throws Exception { return G.c("BlockPos").getConstructor(int.class, int.class, int.class).newInstance(x + 8 + 2 * (i & 15), y - 18 + 2 * (i >> 8 & 7), z - 16 + 2 * (i >> 4 & 15)); }
@@ -189,7 +203,7 @@ final class Busy {
     /** Two thousand states of blocks, 160 a second, and half of them broken again. */
     private void blocks() throws Exception {
         List<Object> states = new ArrayList<>(), some = new ArrayList<>();
-        for (Object state : (Iterable<?>) G.get(null, "Block.BLOCK_STATE_REGISTRY")) if (state != null) states.add(state);
+        for (Object state : (Iterable<?>) G.get(null, "Block.BLOCK_STATE_REGISTRY")) if (state != null && held(G.call(state, "BlockBehaviour$BlockStateBase.getBlock"))) states.add(state);
         for (int i = 0; i < 2048; i++) some.add(states.get((int) ((long) i * states.size() / 2048)));
         int[] failed = {0};
         String[] why = {null};
@@ -204,7 +218,7 @@ final class Busy {
                     for (int k = from; k < from + 8; k++) try {
                         if (breaking) G.call(level, "Level.destroyBlock", at(k), false, null, 512);
                         // Neighbours don't change it, so each state stays as it is.
-                        else G.call(level, "Level.setBlock", at(k), some.get(k), 18);
+                        else G.call(level, "Level.setBlock", at(k), some.get(k), 18, 512);
                     } catch (Exception e) { failed[0]++; why[0] = e + " " + some.get(k); }
                     return null;
                 });
@@ -218,7 +232,7 @@ final class Busy {
     private List<String> names(String registry, int count) throws Exception {
         Object all = G.get(null, registry);
         List<String> found = new ArrayList<>(), some = new ArrayList<>();
-        for (Object value : (Iterable<?>) all) found.add(key(all, value));
+        for (Object value : (Iterable<?>) all) if (!registry.endsWith("BLOCK") || held(value)) found.add(key(all, value));
         for (int i = 0; i < count; i++) some.add(found.get((int) (((long) i * found.size() + found.size() / 2) / count)));
         return some;
     }

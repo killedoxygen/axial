@@ -1,3 +1,5 @@
+package look;
+
 import java.io.*;
 import java.lang.reflect.*;
 import java.nio.*;
@@ -27,7 +29,7 @@ final class Digest extends World {
             part.write();
         } catch (Throwable t) {
             StackTraceElement at = t.getStackTrace().length == 0 ? null : t.getStackTrace()[0];
-            Look.say("part " + name + " broke " + t + " " + at + " " + Arrays.stream(t.getStackTrace()).filter(e -> e.getClassName().equals("Digest")).findFirst().orElse(null));
+            Look.say("part " + name + " broke " + t + " " + at + " " + Arrays.stream(t.getStackTrace()).filter(e -> e.getClassName().equals("look.Digest")).findFirst().orElse(null));
         }
         Look.say("part " + name + " " + lines + " lines " + (System.nanoTime() - start) / 1000000 + " ms");
     }

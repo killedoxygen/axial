@@ -119,3 +119,5 @@ net.minecraft.world.SimpleContainer
 net.minecraft.server.level.ServerPlayer
 net.minecraft.server.players.PlayerList
 net.minecraft.core.Vec3i
+net.minecraft.world.item.Item
+net.minecraft.world.item.Items
