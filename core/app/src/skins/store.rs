@@ -17,16 +17,11 @@ use super::library::{
 pub const MAX_SAVED_SKINS: usize = 32_768;
 pub const MAX_TOTAL_PNG_BYTES: u64 = 512 * 1024 * 1024;
 
-/// Never changes, so that saved skins outlive every other change. Nothing reads
-/// the revisions.
-pub const LIBRARY: Migration = Migration {
-    id: "skins.library.v1",
+/// The saved skins, which of them each account wears, and which one still has to
+/// be sent to Minecraft. The last two go with the account and with the skin.
+pub const MIGRATION: Migration = Migration {
+    id: "skins.v1",
     sql: r#"
-CREATE TABLE skin_library_state (
-    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-    revision INTEGER NOT NULL CHECK (revision >= 0)
-);
-INSERT INTO skin_library_state (singleton, revision) VALUES (1, 0);
 CREATE TABLE saved_skins (
     texture_key TEXT PRIMARY KEY NOT NULL
         CHECK (length(texture_key) = 64 AND texture_key NOT GLOB '*[^0-9a-f]*'),
@@ -37,25 +32,8 @@ CREATE TABLE saved_skins (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     byte_size INTEGER NOT NULL CHECK (byte_size BETWEEN 1 AND 262144),
-    png BLOB NOT NULL CHECK (length(png) = byte_size),
-    revision INTEGER NOT NULL CHECK (revision > 0)
+    png BLOB NOT NULL CHECK (length(png) = byte_size)
 );
-CREATE TABLE saved_skin_accounts (
-    account_id TEXT PRIMARY KEY NOT NULL REFERENCES account_directory(account_id) ON DELETE CASCADE
-        CHECK (length(account_id) BETWEEN 1 AND 128),
-    texture_key TEXT NOT NULL REFERENCES saved_skins(texture_key) ON DELETE CASCADE,
-    applied_at TEXT NOT NULL
-);
-CREATE INDEX saved_skin_accounts_texture ON saved_skin_accounts(texture_key);
-"#,
-};
-
-/// Which saved skin each account wears, and which one still has to be sent to
-/// Minecraft. Both go with the account and with the skin.
-pub const WORN: Migration = Migration {
-    id: "skins.worn.v1",
-    sql: r#"
-DROP TABLE saved_skin_accounts;
 CREATE TABLE worn_skins (
     account_id TEXT PRIMARY KEY NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
     texture_key TEXT NOT NULL REFERENCES saved_skins(texture_key) ON DELETE CASCADE,
@@ -519,8 +497,8 @@ fn write_record(
 ) -> Result<(), SkinLibraryError> {
     validate_record(record)?;
     transaction.execute(
-        "INSERT INTO saved_skins(texture_key,name,variant,source,cape_id,created_at,updated_at,byte_size,png,revision)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,1)
+        "INSERT INTO saved_skins(texture_key,name,variant,source,cape_id,created_at,updated_at,byte_size,png)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
          ON CONFLICT(texture_key) DO UPDATE SET name=excluded.name,variant=excluded.variant,
          source=excluded.source,cape_id=excluded.cape_id,created_at=excluded.created_at,
          updated_at=excluded.updated_at,
@@ -700,7 +678,7 @@ mod tests {
     fn store() -> (Arc<MetadataStore>, SavedSkinStore) {
         let metadata = Arc::new(MetadataStore::in_memory().unwrap());
         accounts(metadata.clone());
-        metadata.migrate(&[LIBRARY, WORN]).unwrap();
+        metadata.migrate(&[MIGRATION]).unwrap();
         (metadata.clone(), SavedSkinStore::new(metadata))
     }
 

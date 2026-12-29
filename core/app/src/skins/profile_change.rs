@@ -598,7 +598,7 @@ mod tests {
     use crate::skins::{
         library::{DEFAULT_SKIN_SOURCE, LOCAL_UPLOAD_SOURCE},
         pending::PendingSkinPhase,
-        store::{LIBRARY, WORN},
+        store::MIGRATION,
         tests::{Reply, png, server},
     };
     use crate::{
@@ -691,7 +691,7 @@ mod tests {
         let root = roots.admit().unwrap();
         let metadata = Arc::new(MetadataStore::in_memory().unwrap());
         let accounts = Arc::new(AccountDirectory::new(metadata.clone()).unwrap());
-        metadata.migrate(&[LIBRARY, WORN]).unwrap();
+        metadata.migrate(&[MIGRATION]).unwrap();
         let tasks = TaskOwner::new(32);
         let seal = Seal::in_memory();
         let auth = Arc::new(AuthService::new(accounts.clone(), seal, tasks.clone()));
