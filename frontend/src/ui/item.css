@@ -131,7 +131,8 @@
 /* ── Rows. Every line of a list is one surface: no container and no rule. It lights as a whole while it is in
    hand (under the pointer, or reached with the arrow keys), and once chosen it carries a breath of accent, so
    chosen never reads as a hover. Whatever it holds (chips, art, its mark, its menu) answers in the same time.
-   Two sizes: a name with a line under it, or (`--sm`) a name alone. A `.cp-row` lays its cells out in a line; a
+   Three sizes, by what the player does there: `--lg` to choose among things not known yet, by picture and
+   description; the plain one to look after one's own; `--sm` for a name alone. A `.cp-row` lays its cells out in a line; a
    `.cp-tr` takes its table's columns. What rests in a row starts on the page's edge: the row sticks out by `--bleed`. ── */
 .cp-row,
 .cp-tr {
@@ -143,11 +144,20 @@
   border-radius: var(--rad-row);
   transition: background var(--t-quick) var(--ease-out);
 }
+.cp-table--lg > .cp-tr {
+  --pic: 44px;
+  min-height: 64px;
+  padding-block: 10px;
+}
 .cp-row--sm,
 .cp-table--sm > .cp-tr {
   --pic: 28px;
   min-height: 40px;
   padding-block: var(--s1);
+}
+/* Read across wide columns, a line needs more of its own. */
+.cp-table--sm > .cp-tr {
+  min-height: 44px;
 }
 .cp-row {
   display: flex;

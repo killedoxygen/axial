@@ -331,7 +331,7 @@ export function DiscoverView(): JSX.Element {
           {error}
         </Empty>
       ) : isLoading && items.length === 0 ? (
-        <div class="cp-table cp-discover-list" data-covers={covers}>
+        <div class="cp-table cp-table--lg cp-discover-list" data-covers={covers}>
           {Array.from({ length: 6 }, (_, index) => (
             <ResultGhost key={index} covers={covers} />
           ))}
@@ -360,7 +360,7 @@ export function DiscoverView(): JSX.Element {
       ) : (
         <>
           <div
-            class="cp-table cp-discover-list"
+            class="cp-table cp-table--lg cp-discover-list"
             role="list"
             ref={listRef}
             data-loading={isLoading}

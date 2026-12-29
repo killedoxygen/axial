@@ -1,7 +1,12 @@
-/* The one running install: what, into where, how far and which step; its bar runs across the page. */
+/* The one running install: what, into where, how far and which step; its bar runs across the page. It is what the
+   player came to look at, so it stands larger than what waits under it. */
 .cp-dl-now {
+  --pic: 44px;
   display: grid;
   gap: var(--s3);
+}
+.cp-dl-now .cp-item-name > strong {
+  font: var(--type-title);
 }
 .cp-dl-now .cp-meter {
   border-radius: var(--rad-ctl);
