@@ -389,7 +389,7 @@ mod tests {
         ));
         let ready = async || {
             let list = service.account_list(true).await.unwrap().accounts;
-            let ready = list.iter().filter(|account| account.online_action.enabled);
+            let ready = list.iter().filter(|account| account.online_mode_ready);
             (list.len(), ready.count())
         };
         assert_eq!(ready().await, (2, 0));

@@ -2,7 +2,6 @@ import type { JSX } from 'preact';
 import {
   accountsOp,
   accountsSnapshot,
-  actionUnavailableMessage,
   createOfflineAccount,
   microsoftSignInAvailable,
   refreshMicrosoftSignIn,
@@ -21,17 +20,6 @@ import type { AccountView } from '../generated/AccountView';
 
 export const SIGN_IN_UNAVAILABLE = 'Microsoft sign-in is available in the desktop app.';
 export const ACCOUNTS_UNAVAILABLE = 'Accounts are unavailable. Check that the local backend is running.';
-
-/** Whether the account can be switched to, and what to say when it cannot. */
-export function accountSwitch(account: AccountView): { ok: boolean; title: string } {
-  const ok = account.kind === 'offline' || account.online_action.enabled;
-  return {
-    ok,
-    title: ok
-      ? `Switch to ${account.display_name}`
-      : actionUnavailableMessage(account.online_action, 'Account unavailable'),
-  };
-}
 
 /** Everything that can be done to an account besides switching to it. */
 export function accountMenuItems(account: AccountView): ContextMenuItem[] {
@@ -75,7 +63,6 @@ export function AccountList({
   return (
     <div class="cp-account-list" role="listbox" aria-label={label}>
       {accounts.map((account) => {
-        const { ok, title } = accountSwitch(account);
         const openMenu = (event: MouseEvent): void => openContextMenu(event, accountMenuItems(account));
         return (
           <div key={account.account_id} class="cp-account-item" role="none" onContextMenu={openMenu}>
@@ -84,8 +71,8 @@ export function AccountList({
               class="cp-menu-item"
               role="option"
               aria-selected={account.active}
-              disabled={busy || (!account.active && !ok)}
-              title={account.active ? undefined : title}
+              disabled={busy}
+              title={account.active ? undefined : `Switch to ${account.display_name}`}
               onClick={() => {
                 if (!account.active) void selectAccount(account).then((switched) => switched && onSwitched?.());
               }}

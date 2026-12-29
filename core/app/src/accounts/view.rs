@@ -51,7 +51,6 @@ pub struct AccountView {
     pub profile_cape_id: Option<String>,
     /// It gets into the game without another word to Microsoft.
     pub online_mode_ready: bool,
-    pub online_action: AccountActionState,
     pub refresh_action: AccountActionState,
     pub profile_sync_action: AccountActionState,
     /// Changing the Minecraft profile's skin or cape.
@@ -103,13 +102,6 @@ fn view(account: Account, sign_in: Option<&SignIn>, storage_unavailable: bool) -
             reason
         }),
     };
-    let owned_or = |reason| {
-        if unowned {
-            OWNERSHIP_UNVERIFIED
-        } else {
-            reason
-        }
-    };
     let profile = account.profile.as_ref();
     AccountView {
         kind: account.id.kind(),
@@ -117,10 +109,6 @@ fn view(account: Account, sign_in: Option<&SignIn>, storage_unavailable: bool) -
         profile_skin: profile.and_then(profile_skin),
         profile_cape_id: profile.and_then(active_cape).map(str::to_owned),
         online_mode_ready: ready,
-        online_action: action(
-            ready || refresh,
-            owned_or("Sign in with Microsoft to use Online mode."),
-        ),
         refresh_action: action(
             refresh,
             "Sign in with Microsoft again to refresh this account.",
@@ -131,7 +119,11 @@ fn view(account: Account, sign_in: Option<&SignIn>, storage_unavailable: bool) -
         ),
         skin_action: action(
             ready,
-            owned_or("A verified Microsoft account is required for online profile actions."),
+            if unowned {
+                OWNERSHIP_UNVERIFIED
+            } else {
+                "A verified Microsoft account is required for online profile actions."
+            },
         ),
         account_id: account.id,
         display_name: account.name,
@@ -202,7 +194,6 @@ mod tests {
         assert!(shown.active && list.sign_in_available);
         assert_eq!(shown.display_name, "SavedPlayer");
         for action in [
-            &shown.online_action,
             &shown.refresh_action,
             &shown.profile_sync_action,
             &shown.skin_action,

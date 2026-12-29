@@ -57,7 +57,6 @@ function accountHarness({ lostReply = false, nativeInvoke } = {}) {
     display_name: 'Player',
     active: true,
     online_mode_ready: false,
-    online_action: disabled,
     refresh_action: disabled,
     profile_sync_action: disabled,
     skin_action: disabled,

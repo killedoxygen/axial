@@ -1101,7 +1101,6 @@ function accountFixture(index: number, name: string, online: boolean): AccountVi
       : undefined,
     profile_cape_id: online ? 'mock-cape-migrator' : undefined,
     online_mode_ready: online,
-    online_action: accountAction(online),
     refresh_action: accountAction(online),
     profile_sync_action: accountAction(online),
     skin_action: accountAction(online),
