@@ -194,7 +194,8 @@ function detailHarness(inst: EnrichedInstance) {
     'instances/detail/components/launch.tsx',
     {
       'preact/jsx-runtime': jsx,
-      'ui/Atoms': { Button: 'Button', Meter: 'Meter', Notice: 'Notice', SplitButton: 'SplitButton' },
+      'ui/Atoms': { Button: 'Button', Meter: 'Meter', Notice: 'Notice' },
+      'ui/motion': { settleWidth: () => {} },
       'install/DownloadFailureNotice': { DownloadFailureNotice: 'DownloadFailureNotice' },
       'ui/ContextMenu': {},
       'app/route': {},
@@ -266,7 +267,7 @@ function detailHarness(inst: EnrichedInstance) {
         ]),
       ),
       'instances/detail/components/launch': {
-        LaunchSplitButton: 'LaunchSplitButton',
+        LaunchButton: 'LaunchButton',
         InstallBarrierPane: 'InstallBarrierPane',
         LaunchOutcomeNotice: 'LaunchOutcomeNotice',
       },
@@ -275,7 +276,7 @@ function detailHarness(inst: EnrichedInstance) {
     },
     { window: { setInterval, clearInterval } },
   );
-  const { LaunchSplitButton } = launchControls;
+  const { LaunchButton } = launchControls;
   const { InstanceDetailView } = view;
   type Node = { type: unknown; props: Record<string, unknown> };
   function nodes(value: unknown): Node[] {
@@ -293,10 +294,10 @@ function detailHarness(inst: EnrichedInstance) {
     return nodes(render({ id: inst.id }));
   }
   function primaryLabel(): unknown {
-    const control = render().find((node) => node.type === 'LaunchSplitButton');
+    const control = render().find((node) => node.type === 'LaunchButton');
     assert.ok(control);
-    const tree = LaunchSplitButton(control.props as Parameters<typeof LaunchSplitButton>[0]);
-    const button = nodes(tree).find((node) => node.type === 'SplitButton');
+    const tree = LaunchButton(control.props as Parameters<typeof LaunchButton>[0]);
+    const button = nodes(tree).find((node) => node.type === 'Button');
     assert.ok(button);
     return button.props.children;
   }
@@ -365,7 +366,7 @@ test('the real instance header follows installation and backend readiness instea
   h.downloads.downloadFailures.value = [failed(installTarget)];
   assert.equal(status(), undefined);
   const failedPage = h.render();
-  assert.ok(!failedPage.some((node) => node.type === 'LaunchSplitButton'));
+  assert.ok(!failedPage.some((node) => node.type === 'LaunchButton'));
   assert.equal(
     failedPage.find((node) => node.type === 'RetryInstall')?.props.failure,
     h.downloads.downloadFailures.value[0],

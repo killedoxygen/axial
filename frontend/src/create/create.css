@@ -403,12 +403,6 @@
   font-variant-numeric: tabular-nums;
   text-align: right;
 }
-.cp-cr-window {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
 .cp-cr-switch {
   display: flex;
   align-items: center;

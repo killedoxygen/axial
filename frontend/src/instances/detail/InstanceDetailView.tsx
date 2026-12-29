@@ -36,7 +36,7 @@ import { ScreenshotsPane } from './tabs/ScreenshotsPane';
 import { LogsPane } from './tabs/LogsPane';
 import { SettingsPane } from './tabs/SettingsPane';
 import { FaultNotice } from './components/fault';
-import { InstallBarrierPane, LaunchOutcomeNotice, LaunchSplitButton } from './components/launch';
+import { InstallBarrierPane, LaunchButton, LaunchOutcomeNotice } from './components/launch';
 import { faultOf, isCrash } from '../../activity/state';
 import { PackChips } from './components/pack-origin';
 import { cachedModProvenance } from './mod-provenance-cache';
@@ -192,8 +192,6 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
     ) : (
       <Status busy>{sessionLabel}</Status>
     )
-  ) : crashed ? (
-    <Status tone="err">{fault.state.kind === 'dangerous' ? 'Dangerous mod' : 'Crashed'}</Status>
   ) : null;
 
   const counts: Partial<Record<Tab, number>> = {
@@ -242,7 +240,7 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
                 </Button>
               )
             : (recovery ?? (
-                <LaunchSplitButton
+                <LaunchButton
                   // Axial refuses to start a dangerous mod, so starting is not the step to take.
                   quiet={fault?.state.kind === 'dangerous'}
                   launchAction={launchAction}
@@ -250,8 +248,6 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
                   installing={installProgress !== null}
                   onLaunch={() => void launchGame(inst.id)}
                   onInstall={() => installInstance(inst)}
-                  onOpenLogs={() => selectTab('logs')}
-                  onOpenSettings={() => selectTab('settings')}
                   preparing={preparing}
                 />
               ))}

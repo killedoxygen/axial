@@ -172,61 +172,6 @@
   padding: 3px;
 }
 
-/* ── Split button: the one solid action, its menu joined on as a darker cap ── */
-.cp-split {
-  --cap: 30px;
-  display: inline-flex;
-  flex: none;
-}
-.cp-split--sm {
-  --cap: 26px;
-}
-.cp-split--lg {
-  --cap: 34px;
-}
-/* Its words change with what it is doing; it grows to them (`settleWidth`), clipping while it does. */
-.cp-split > .cp-btn {
-  justify-content: flex-start;
-  overflow: hidden;
-  padding-right: 12px;
-  border-radius: var(--rad-ctl) 0 0 var(--rad-ctl);
-  font-weight: 650;
-}
-/* The chevron stands in the middle of the cap's flat part: its round end is not room. */
-.cp-split-cap {
-  display: grid;
-  place-items: center;
-  width: var(--cap);
-  padding: 0 3px 0 0;
-  border: 0;
-  border-radius: 0 var(--rad-ctl) var(--rad-ctl) 0;
-  background: oklch(from var(--accent-fill) calc(l - 0.06) c h);
-  color: var(--accent-on);
-  cursor: pointer;
-  transition: background var(--t-quick) var(--ease-out);
-}
-.cp-split-cap:hover:not(:disabled) {
-  background: oklch(from var(--accent-fill-hover) calc(l - 0.06) c h);
-}
-.cp-split--secondary > .cp-split-cap {
-  background: var(--fill-2);
-  color: var(--text-dim);
-}
-.cp-split--secondary > .cp-split-cap:hover:not(:disabled) {
-  background: var(--fill-3);
-  color: var(--text);
-}
-.cp-split-cap:disabled {
-  cursor: not-allowed;
-}
-.cp-split:not([data-busy]) > .cp-split-cap:disabled {
-  opacity: 0.38;
-}
-.cp-split[data-busy] > :is(.cp-btn, .cp-split-cap):disabled {
-  opacity: 1;
-  cursor: progress;
-}
-
 .cp-ibtn {
   display: inline-flex;
   align-items: center;

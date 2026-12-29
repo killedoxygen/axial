@@ -18,8 +18,8 @@ export interface WindowPresetSpec {
 const CANDIDATES: WindowPresetSpec[] = [
   { id: 'hd', label: '720p', w: 1280, h: 720 },
   { id: 'fhd', label: '1080p', w: 1920, h: 1080 },
-  { id: '2k', label: '2K', w: 2560, h: 1440 },
-  { id: '3k', label: '3K', w: 3200, h: 1800 },
+  { id: 'qhd', label: '1440p', w: 2560, h: 1440 },
+  { id: '3k', label: '1800p', w: 3200, h: 1800 },
   { id: '4k', label: '4K', w: 3840, h: 2160 },
   { id: '5k', label: '5K', w: 5120, h: 2880 },
 ];

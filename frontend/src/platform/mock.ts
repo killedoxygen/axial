@@ -1618,7 +1618,7 @@ function createInstanceView(request: MockRequest | undefined): CreateView {
     optimize_option: {
       id: 'auto_optimize',
       label: 'Auto-optimize',
-      detail: 'Reduce startup work and show launch stats in the game menu on supported vanilla versions.',
+      detail: 'Prepares the game ahead, so it starts faster.',
       default_enabled: true,
     },
     defaults: {

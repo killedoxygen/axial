@@ -1,7 +1,7 @@
 import type { JSX } from 'preact';
-import { Meter, Notice, SplitButton } from '../../../ui/Atoms';
+import { Button, Meter, Notice } from '../../../ui/Atoms';
 import { DownloadFailureNotice } from '../../../install/DownloadFailureNotice';
-import { openContextMenu } from '../../../ui/ContextMenu';
+import { settleWidth } from '../../../ui/motion';
 import { clearLaunchNotice } from '../../../launch/state';
 import type { LaunchAction } from '../../../launch/action';
 import type { LaunchState } from '../../../launch/state';
@@ -23,15 +23,13 @@ export function LaunchOutcomeNotice({ inst, notice }: { inst: EnrichedInstance; 
   );
 }
 
-export function LaunchSplitButton({
+export function LaunchButton({
   quiet,
   launchAction,
   installQueued,
   installing,
   onLaunch,
   onInstall,
-  onOpenLogs,
-  onOpenSettings,
   preparing,
 }: {
   quiet: boolean;
@@ -40,8 +38,6 @@ export function LaunchSplitButton({
   installing: boolean;
   onLaunch: () => void;
   onInstall: () => void;
-  onOpenLogs: () => void;
-  onOpenSettings: () => void;
   preparing: Extract<LaunchState, { status: 'preparing' }> | null;
 }): JSX.Element {
   const { usesInstallAction, label, icon, disabled } = launchActionPresentation({
@@ -50,27 +46,19 @@ export function LaunchSplitButton({
     installing,
     preparing,
   });
-  const primaryAction = usesInstallAction ? onInstall : onLaunch;
   return (
-    <SplitButton
+    <Button
       size="lg"
       variant={quiet ? 'secondary' : 'primary'}
-      label="Instance actions"
-      menuLabel="Instance options"
       icon={icon}
       busy={Boolean(preparing)}
       disabled={disabled}
       sound={usesInstallAction ? 'bright' : 'launchPress'}
-      onClick={primaryAction}
-      onMenu={(e) =>
-        openContextMenu(e, [
-          { icon: 'settings', label: 'Launch settings', onSelect: onOpenSettings },
-          { icon: 'terminal', label: 'View launch logs', onSelect: onOpenLogs },
-        ])
-      }
+      buttonRef={(button) => settleWidth(button)}
+      onClick={usesInstallAction ? onInstall : onLaunch}
     >
       {label}
-    </SplitButton>
+    </Button>
   );
 }
 

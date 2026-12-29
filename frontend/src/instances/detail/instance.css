@@ -75,6 +75,16 @@
   gap: 8px;
   margin-top: 12px;
 }
+/* Its words change with what it is doing: it grows to them (`settleWidth`), and keeps its colour while it works. */
+.cp-instance-actions > .cp-btn {
+  justify-content: flex-start;
+  overflow: hidden;
+  font-weight: 650;
+}
+.cp-instance-actions > .cp-btn:has(> .cp-ring):disabled {
+  opacity: 1;
+  cursor: progress;
+}
 .cp-instance-actions > .cp-ibtn {
   background: var(--fill);
   color: var(--text);

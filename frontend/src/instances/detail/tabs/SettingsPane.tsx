@@ -270,7 +270,7 @@ function InstanceSettingsPane({ inst }: { inst: EnrichedInstance }): JSX.Element
         {inst.loader_key === 'vanilla' && (
           <SettingRow
             title="Game startup"
-            description="Reduce startup work and show launch stats in the game menu on supported versions. Requires Managed mode and automatic Java settings."
+            description="Prepares the game ahead, so it starts faster. Needs automatic Java and no JVM arguments of your own."
             control={
               <Toggle
                 ariaLabel="Optimize game startup"

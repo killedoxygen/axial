@@ -87,8 +87,9 @@ export function StatusIndicator(): JSX.Element {
   const stage = useQuietStage(quiet?.key);
   const items = stage === 'new' ? all.filter((item) => item !== quiet) : all;
   const elsewhere = items.filter((one) => !one.isHere);
-  const item = elsewhere[0] ?? items[0];
-  const tells = item !== undefined && !item.isHere && !(item.isQuiet && stage === 'known');
+  // What the open page tells is not told again: the axolotl is only awake.
+  const item = elsewhere[0];
+  const tells = item !== undefined && !(item.isQuiet && stage === 'known');
   const label = useSettledLabel(item?.label ?? '');
   const others = elsewhere.length - 1;
 
@@ -104,8 +105,9 @@ export function StatusIndicator(): JSX.Element {
     return () => observer.disconnect();
   }, []);
 
-  const tone = item?.tone ?? 'mute';
-  const said = item ? `${item.title}: ${item.line}` : 'Nothing is going on';
+  const tone = item?.tone ?? (items.length > 0 ? 'accent' : 'mute');
+  const told = item ?? items[0];
+  const said = told ? `${told.title}: ${told.line}` : 'Nothing is going on';
   return (
     <>
       <button

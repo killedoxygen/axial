@@ -34,7 +34,7 @@ import {
   Layers,
   Maximize2,
   Minus,
-  Music,
+  Music2,
   Option,
   Palette,
   Pencil,
@@ -59,11 +59,19 @@ import {
   Undo2,
   User,
   Volume2,
-  VolumeOff,
   VolumeX,
   X,
+  createLucideIcon,
   type LucideIcon,
 } from 'lucide-preact';
+
+/** Lucide has no note that is crossed out. */
+const MusicOff = createLucideIcon('music-off', [
+  ['circle', { cx: '8', cy: '18', r: '4', key: 'head' }],
+  ['path', { d: 'M12 18v-6', key: 'stem' }],
+  ['path', { d: 'M12 6.5V2l7 4', key: 'flag' }],
+  ['path', { d: 'm2 2 20 20', key: 'slash' }],
+]);
 
 const REGISTRY = {
   activity: Activity,
@@ -101,8 +109,8 @@ const REGISTRY = {
   alert: CircleAlert,
   keyboard: Keyboard,
   minus: Minus,
-  music: Music,
-  'music-off': VolumeOff,
+  music: Music2,
+  'music-off': MusicOff,
   palette: Palette,
   puzzle: Puzzle,
   play: Play,

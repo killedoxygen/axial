@@ -373,11 +373,7 @@ export function useCreateForm() {
   const optimizeOption = backendView?.optimize_option ?? null;
   const autoOptimize = optimizeChoice ?? optimizeOption?.default_enabled ?? false;
   const windowPreset = windowPresets.find((p) => p.id === windowPresetId)!;
-  const windowSize = windowPreset.w
-    ? `${windowPreset.w} × ${windowPreset.h}`
-    : defaults?.window_width
-      ? `Global (${defaults.window_width} × ${defaults.window_height})`
-      : 'Game default';
+  const globalWindow = defaults?.window_width ? `${defaults.window_width} × ${defaults.window_height}` : undefined;
   const presetOptions = offeredPresets(backendView, {
     version: mcVersionId ?? undefined,
     global: config.value?.jvm_preset ?? backendView?.defaults.jvm_preset_id,
@@ -572,7 +568,7 @@ export function useCreateForm() {
       guidance,
       windowPresets,
       windowPreset,
-      windowSize,
+      globalWindow,
       setWindowPresetId,
       presetOptions,
       presetOption,

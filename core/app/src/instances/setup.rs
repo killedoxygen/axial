@@ -1183,7 +1183,7 @@ impl SetupService {
             optimize_option: OptimizeOption {
                 id: "auto_optimize",
                 label: "Optimize automatically",
-                detail: "Reduce startup work and show launch stats in the game menu on supported vanilla versions.",
+                detail: "Prepares the game ahead, so it starts faster.",
                 default_enabled: true,
             },
             notices,

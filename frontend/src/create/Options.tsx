@@ -64,15 +64,16 @@ export function Options({
           </div>
 
           <span class="cp-cr-key">Window</span>
-          <div class="cp-cr-window">
-            <Segmented<string>
-              ariaLabel="Window size"
-              value={windowPreset.id}
-              onChange={options.setWindowPresetId}
-              options={options.windowPresets.map((preset) => ({ value: preset.id, label: preset.label }))}
-            />
-            <Chip>{options.windowSize}</Chip>
-          </div>
+          <Segmented<string>
+            ariaLabel="Window size"
+            value={windowPreset.id}
+            onChange={options.setWindowPresetId}
+            options={options.windowPresets.map((preset) => ({
+              value: preset.id,
+              label: preset.label,
+              title: preset.w ? `${preset.w} × ${preset.h}` : options.globalWindow,
+            }))}
+          />
 
           <span class="cp-cr-key">JVM preset</span>
           <div title={presetOption?.detail}>

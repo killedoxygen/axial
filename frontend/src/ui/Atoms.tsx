@@ -3,7 +3,7 @@ import type { JSX, ComponentChildren } from 'preact';
 import { useState } from 'preact/hooks';
 import type { SoundKind } from '../app/sound';
 import { Face, type FaceTone } from './Face';
-import { glideThumb, settleWidth } from './motion';
+import { glideThumb } from './motion';
 import { Icon, type IconName } from './Icons';
 
 type ChipTone = Tone | 'neutral' | 'accent' | 'bare';
@@ -62,50 +62,6 @@ export function Button({
       {children != null && <span>{children}</span>}
       {trailing}
     </button>
-  );
-}
-
-/** A solid action with its menu joined on as a darker cap. While it is busy both halves keep their colour. */
-export function SplitButton({
-  children,
-  label,
-  menuLabel,
-  onMenu,
-  size = 'md',
-  variant = 'primary',
-  busy,
-  ...button
-}: {
-  children: ComponentChildren;
-  /** Names the pair. */
-  label: string;
-  menuLabel: string;
-  onMenu: (e: MouseEvent) => void;
-  size?: BtnSize;
-  variant?: 'primary' | 'secondary';
-  busy?: boolean;
-} & Pick<Parameters<typeof Button>[0], 'icon' | 'disabled' | 'sound' | 'onClick'>): JSX.Element {
-  return (
-    <div
-      class={`cp-split cp-split--${size} cp-split--${variant}`}
-      role="group"
-      aria-label={label}
-      data-busy={busy || undefined}
-    >
-      <Button size={size} variant={variant} busy={busy} buttonRef={(main) => settleWidth(main)} {...button}>
-        {children}
-      </Button>
-      <button
-        type="button"
-        class="cp-split-cap"
-        aria-label={menuLabel}
-        aria-haspopup="menu"
-        disabled={button.disabled}
-        onClick={onMenu}
-      >
-        <Icon name="chevron-down" size={14} stroke={2.3} />
-      </button>
-    </div>
   );
 }
 
