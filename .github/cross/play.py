@@ -137,6 +137,9 @@ def play(kind,tag,mode,saves,plan,limit=900,distance=8,extra=(),env=None,setting
     host_env=dict(os.environ,**(env or {})); lines=[]; marks=[]; samples=[]; started=time.monotonic(); now=lambda:int(1000*(time.monotonic()-started))
     cores('half' in variant); emit('told',tag=tag,entry='axial.start.Main' in a,options=[x for x in a if re.match('-XX:.*(SpecTrap|WhiteBox|DisplayVMOutput|ActiveProcessor|Unlock)',x)])
     p=sp.Popen(a,cwd=d,stdin=sp.DEVNULL,stdout=sp.PIPE,stderr=sp.STDOUT,env={k:v for k,v in host_env.items() if v is not None}); cores(False); use=study.Usage(p)
+    turning=None
+    if host.win and plan.get('turns'):
+        import turns; turning=turns.Turns(p,marks,out/f'{tag}.turns.gz'); turning.start()
     def sample():
         while p.poll() is None:
             u=use.now(); m=memory(p.pid,getattr(p,'_handle',None))
@@ -166,6 +169,9 @@ def play(kind,tag,mode,saves,plan,limit=900,distance=8,extra=(),env=None,setting
         try:p.wait(90)
         except sp.TimeoutExpired:pass
     timer.cancel(); late.cancel(); code=p.poll(); p.kill(); p.wait()
+    if turning:
+        turning.join(120)
+        if turning.error or turning.is_alive():emit('turns',tag=tag,error=turning.error or 'still writing')
     crashes(d,tag,a)
     if (d/'options.txt').exists() and mode!='speed':shutil.copy(d/'options.txt',out/f'{tag}.options.txt')
     if old is not None:(d/'options.txt').write_bytes(old)
@@ -287,7 +293,7 @@ def speed(order,rounds,java,plan,old=False):
         plan=dict(plan,first=60,travel=0,rest=0,stand=0,capped=0); rounds*=2
     else:save=primed(world(work/'plain',f'level-seed={plan["seed"]}\n',['gamerule doWeatherCycle false','weather clear 1000000',*AREA,'save-all flush'],java),
         ['gamerule doWeatherCycle false','weather clear 1000000','gamemode creative @a','time set 1000','gamerule doDaylightCycle true'],java)
-    times=dict(y=HEIGHT,speed=10.9,stacks=plan.get('stacks',0),states=plan.get('states',0),busy=plan.get('busy',0),notbefore=int(1000*plan.get('notbefore',0)),reload=plan.get('reload',0),parks=plan.get('parks',0),**{k:plan[k] for k in('wait','first','travel','rest','stand','capped')}); limit=sum(plan[k] for k in('wait','first','travel','rest','stand','capped'))+(900 if HEAVY or os.environ.get('MEMORY_MB') else 240)+(1200 if plan.get('busy') else 0)
+    times=dict(y=HEIGHT,speed=10.9,stacks=plan.get('stacks',0),states=plan.get('states',0),turns=plan.get('turns',0),busy=plan.get('busy',0),notbefore=int(1000*plan.get('notbefore',0)),reload=plan.get('reload',0),parks=plan.get('parks',0),**{k:plan[k] for k in('wait','first','travel','rest','stand','capped')}); limit=sum(plan[k] for k in('wait','first','travel','rest','stand','capped'))+(900 if HEAVY or os.environ.get('MEMORY_MB') else 240)+(1200 if plan.get('busy') else 0)
     holder=small(os.environ['MEMORY_MB']) if os.environ.get('MEMORY_MB') else None
     n=-1; again=0
     while (n:=n+1)<rounds:

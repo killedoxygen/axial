@@ -156,12 +156,14 @@ final class Speed extends World {
         Object renderer = G.get(game, "Minecraft.levelRenderer");
         clock.scheduleAtFixedRate(() -> ((Executor) game).execute(() -> { try { queue.add(Look.ms(), (boolean) drawn.invoke(renderer) ? 1 : 0); } catch (Exception e) { Look.say("drawn failed " + e); } }), 0, 100, TimeUnit.MILLISECONDS);
         double first = number("first"), travel = number("travel"), rest = number("rest"), stand = number("stand"), capped = number("capped");
+        // Without a flight the first seconds in the world count.
+        if (number("states") > 0 && travel == 0) states(first);
         for (double t = 10; t < first; t += 10) { until(t); account("in first"); }
         until(first);
         account("travel");
         Look.say("travel");
         if (number("stacks") > 0) { Thread stacks = new Thread(() -> stacks((long) (1000 * travel)), "Look stacks"); stacks.setDaemon(true); stacks.start(); }
-        if (number("states") > 0) { Thread states = new Thread(() -> States.record((long) (1000 * travel), (int) (1000 / number("states"))), "Look states"); states.setDaemon(true); states.start(); }
+        if (number("states") > 0 && travel > 0) states(travel);
         biome();
         for (double t = 20; t < travel; t += 20) { until(first + t); account("in travel"); biome(); }
         until(first + travel);
@@ -190,6 +192,12 @@ final class Speed extends World {
             collected("collected after a reload");
         }
         if (lock != null) lock.end();
+    }
+
+    private static void states(double seconds) {
+        Thread states = new Thread(() -> States.record((long) (1000 * seconds), (int) (1000 / number("states"))), "Look states");
+        states.setDaemon(true);
+        states.start();
     }
 
     private void collected(String when) throws Exception {

@@ -4,9 +4,9 @@
  "rounds": 3,
  "seed": 22,
  "wait": 20,
- "first": 40,
- "travel": 240,
- "rest": 3,
+ "first": 20,
+ "travel": 0,
+ "rest": 0,
  "stand": 0,
  "capped": 0,
  "reload": 0,
@@ -14,51 +14,15 @@
  "stacks": 0,
  "jit": 0,
  "why": 0,
- "parallel": 4,
+ "parallel": 1,
  "budget": 19000,
  "jobs": [
   {
    "game": "neoforge-1.21.1",
-   "tag": "part40-a",
+   "tag": "turns-a",
    "without": "pack=core-neo",
-   "rounds": "2",
-   "order": "main:half:stay main:half:open:stay off:half:room:stay main:half:free:stay",
-   "kinds": "main off",
-   "memory": "",
-   "heap": "4096",
-   "os": "windows-2025",
-   "mode": "speed"
-  },
-  {
-   "game": "neoforge-1.21.1",
-   "tag": "part40-b",
-   "without": "pack=core-neo",
-   "rounds": "2",
-   "order": "main:half:open:stay main:half:free:stay main:half:stay off:half:room:stay",
-   "kinds": "main off",
-   "memory": "",
-   "heap": "4096",
-   "os": "windows-2025",
-   "mode": "speed"
-  },
-  {
-   "game": "neoforge-1.21.1",
-   "tag": "part40-c",
-   "without": "pack=core-neo",
-   "rounds": "2",
-   "order": "main:half:free:stay off:half:room:stay main:half:open:stay main:half:stay",
-   "kinds": "main off",
-   "memory": "",
-   "heap": "4096",
-   "os": "windows-2025",
-   "mode": "speed"
-  },
-  {
-   "game": "neoforge-1.21.1",
-   "tag": "part40-d",
-   "without": "pack=core-neo",
-   "rounds": "2",
-   "order": "off:half:room:stay main:half:stay main:half:free:stay main:half:open:stay",
+   "rounds": "1",
+   "order": "main:half:stay off:half:stay",
    "kinds": "main off",
    "memory": "",
    "heap": "4096",
@@ -66,5 +30,7 @@
    "mode": "speed"
   }
  ],
- "notbefore": 0
+ "notbefore": 0,
+ "states": 5,
+ "turns": 1
 }
