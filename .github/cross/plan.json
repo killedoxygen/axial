@@ -18,11 +18,23 @@
  "budget": 19000,
  "jobs": [
   {
+   "game": "vanilla-1.16.5",
+   "tag": "test8",
+   "without": "",
+   "rounds": "1",
+   "order": "off:half main:half off:half:fps20 main:half:fps20",
+   "kinds": "main off",
+   "memory": "",
+   "heap": "",
+   "os": "windows-2025",
+   "mode": "speed"
+  },
+  {
    "game": "forge-1.20.1",
-   "tag": "probe39-b",
+   "tag": "testcap-f",
    "without": "pack=core-forge",
    "rounds": "1",
-   "order": "off:half off:half:started main:half:free main:half",
+   "order": "off:half:fps20 main:half:fps20",
    "kinds": "main off",
    "memory": "",
    "heap": "4096",
@@ -30,26 +42,14 @@
    "mode": "speed"
   },
   {
-   "game": "forge-1.20.1",
-   "tag": "probe39-c",
-   "without": "pack=core-forge",
+   "game": "vanilla-1.21.1",
+   "tag": "testcap-v",
+   "without": "",
    "rounds": "1",
-   "order": "main:half main:half:free off:half:started off:half",
+   "order": "main:half:fps20 off:half:fps20",
    "kinds": "main off",
    "memory": "",
-   "heap": "4096",
-   "os": "windows-2025",
-   "mode": "speed"
-  },
-  {
-   "game": "forge-1.20.1",
-   "tag": "probe39-d",
-   "without": "pack=core-forge",
-   "rounds": "1",
-   "order": "off:half:started main:half off:half main:half:free",
-   "kinds": "main off",
-   "memory": "",
-   "heap": "4096",
+   "heap": "",
    "os": "windows-2025",
    "mode": "speed"
   }
@@ -58,5 +58,5 @@
  "states": 0,
  "turns": 0,
  "launchers": "",
- "samples": 20
+ "samples": 0
 }

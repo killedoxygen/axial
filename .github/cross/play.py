@@ -328,7 +328,7 @@ def speed(order,rounds,java,plan,old=False):
         for i,kind in enumerate(turn if n//len(order)%2==0 else turn[::-1]):
             base=kind.split(':')[0]; env=dict(LP_NO_RAST=None if ':full' in kind else 'true',GALLIUM_NOOP='true' if ':noop' in kind else None)
             extra=(['-XX:+UnlockExperimentalVMOptions','-XX:+TrustFinalNonStaticFields'] if ':trust' in kind else [])+(['-XX:MetaspaceSize=256M'] if ':meta' in kind else [])+(['-XX:+UnlockDiagnosticVMOptions','-XX:+LogCompilation','-XX:LogFile=OUT.vm'] if plan.get('why') else [])+(['-Xlog:jit+compilation=debug:file=OUT.jit:uptime:filecount=0'] if plan.get('jit') and (kinds[base]['java']>8 or 'newer' in kind) else []); tag=f'{kind.replace(":","-")}.{n}'
-            play(base,tag,'speed',dict(studied=save),dict(times,notbefore=moment()) if ':late' in kind else dict(times,wait=50) if ':stay' in kind else times,limit,env=env,variant=kind.split(':')[1:],extra=extra,settings=dict(maxFps=60) if ':sixty' in kind else {})
+            play(base,tag,'speed',dict(studied=save),dict(times,notbefore=moment()) if ':late' in kind else dict(times,wait=50) if ':stay' in kind else times,limit,env=env,variant=kind.split(':')[1:],extra=extra,settings=dict(maxFps=60) if ':sixty' in kind else dict(maxFps=int(m[1])) if (m:=re.search(r':fps(\d+)',kind)) else {})
             if (out/f'{tag}.jit').exists():compiled(tag,n)
             if plan.get('why'):reasons(tag,n)
             shutil.rmtree(Path(kinds[base]['args'][kinds[base]['args'].index('--gameDir')+1])/'saves/studied',ignore_errors=True)
