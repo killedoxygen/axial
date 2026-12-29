@@ -19,10 +19,10 @@
  "jobs": [
   {
    "game": "neoforge-1.21.1",
-   "tag": "right-d",
+   "tag": "right-e",
    "without": "pack=core-neo",
    "rounds": "2",
-   "order": "off:half main:half:late main:half:open main:half",
+   "order": "main:half main:half:open off:half main:half:late",
    "kinds": "main off",
    "memory": "",
    "heap": "4096",

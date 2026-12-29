@@ -22,6 +22,25 @@ def memory(pid,handle):
     except OSError:return None
     return [int(v[k])>>10 for k in('VmRSS','VmHWM','RssAnon')] if len(v)==3 else None
 
+def regions(p):
+    """The memory of the game by kind in MB, taken and resident: its own, programs, and files that are only mapped, which Windows can drop at any time."""
+    class Info(c.Structure):_fields_=[('base',c.c_void_p),('start',c.c_void_p),('first',c.c_ulong),('part',c.c_ulong),('size',c.c_size_t),('state',c.c_ulong),('protect',c.c_ulong),('type',c.c_ulong),('pad',c.c_ulong)]
+    k,ps=c.WinDLL('kernel32'),c.WinDLL('psapi'); handle=c.c_void_p(int(p._handle)); at=0; info=Info(); taken={}; there={}; files={}; largest=[]
+    k.VirtualQueryEx.argtypes=[c.c_void_p,c.c_void_p,c.c_void_p,c.c_size_t]; k.VirtualQueryEx.restype=c.c_size_t; ps.QueryWorkingSetEx.argtypes=[c.c_void_p,c.c_void_p,c.c_ulong]; ps.GetMappedFileNameW.argtypes=[c.c_void_p,c.c_void_p,c.c_wchar_p,c.c_ulong]
+    while k.VirtualQueryEx(handle,at,c.byref(info),c.sizeof(info)):
+        if info.state==0x1000:
+            kind={0x20000:'own',0x40000:'mapped',0x1000000:'programs'}.get(info.type,'?'); taken[kind]=taken.get(kind,0)+info.size; here_=0
+            for low in range(0,info.size,1<<26):
+                n=min(1<<26,info.size-low)>>12; pages=(c.c_size_t*(2*n))(); pages[::2]=range(at+low,at+low+(n<<12),4096)
+                if ps.QueryWorkingSetEx(handle,pages,c.sizeof(pages)):here_+=sum(v&1 for v in pages[1::2])<<12
+            there[kind]=there.get(kind,0)+here_
+            if kind=='mapped':
+                name=c.create_unicode_buffer(600); ps.GetMappedFileNameW(handle,at,name,600); f=files.setdefault(name.value.rsplit('\\',1)[-1] or 'no file',[0,0]); f[0]+=info.size; f[1]+=here_
+            elif kind=='own':largest.append((info.size>>20,here_>>20))
+        at+=info.size
+    mb=lambda d:{n:v>>20 for n,v in d.items()}
+    return dict(taken=mb(taken),resident=mb(there),files=sorted(([n,a>>20,b>>20] for n,(a,b) in files.items() if a>>20),key=lambda x:-x[1])[:12],largest=sorted(largest,reverse=True)[:12])
+
 def build():
     """Compiles the observer for the oldest Java. It stands last on the class path and hides itself there before the game looks."""
     classes=work/'classes'; classes.mkdir(parents=True)
@@ -138,6 +157,9 @@ def play(kind,tag,mode,saves,plan,limit=900,distance=8,extra=(),env=None,setting
             text=l[l.index('WATCH ')+6:].replace(']]></log4j:Message>',''); marks.append([now(),text])
             if text.startswith('done'):break
             if text.startswith('stopping'):seen['stopping']=now()
+            if text.startswith('rest') and mode=='speed' and host.win:
+                try:emit('regions',tag=tag,**regions(p))
+                except Exception as e:emit('regions',tag=tag,error=repr(e))
     if 'stopping' in seen:
         try:p.wait(90)
         except sp.TimeoutExpired:pass

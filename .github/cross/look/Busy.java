@@ -37,6 +37,22 @@ final class Busy {
     void run() throws Exception {
         player = ((List<?>) G.call(G.call(play.server(), "MinecraftServer.getPlayerList"), "PlayerList.getPlayers")).get(0);
         level = G.any(player, "Entity.level");
+        // A long flight goes before the reloads of a play that asks for those alone.
+        if (play.number("busy") < 2) things();
+        if (gone()) return;
+        play.fly(true);
+        part("flight 1", () -> Thread.sleep(8000));
+        part("reload 1", play::reload);
+        part("flight 2", () -> Thread.sleep(20000));
+        part("reload 2", play::reload);
+        part("flight 3", () -> Thread.sleep(20000));
+        part("pack", () -> play.pack("look", true));
+        part("flight 4", () -> Thread.sleep(20000));
+        play.fly(false);
+        play.write();
+    }
+
+    private void things() throws Exception {
         part("tabs", this::tabs);
         part("chests", this::chests);
         part("search", this::search);
@@ -51,16 +67,6 @@ final class Busy {
         part("falling", this::falling);
         part("pistons", this::pistons);
         part("frames", this::frames);
-        play.write();
-        play.fly(true);
-        part("flight 1", () -> Thread.sleep(8000));
-        part("reload 1", play::reload);
-        part("flight 2", () -> Thread.sleep(20000));
-        part("reload 2", play::reload);
-        part("flight 3", () -> Thread.sleep(20000));
-        part("pack", () -> play.pack("look", true));
-        part("flight 4", () -> Thread.sleep(20000));
-        play.fly(false);
         play.write();
     }
 
