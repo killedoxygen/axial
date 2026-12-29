@@ -207,7 +207,6 @@ test('the active Logs pane shows session output while the file inventory is excl
   assert.equal(node(tree, 'SelectField').props.value, 'session:session-1');
   assert.match(JSON.stringify(node(tree, 'SelectField').props.options), /Session output/);
   assert.equal(node(tree, 'Pane').props.state, false);
-  assert.equal(text(node(tree, 'Chip')), 'Live');
   assert.equal([...h.intervals.values()][0].delay, 2500);
   h.read(async () => history('New output'));
   h.poll();

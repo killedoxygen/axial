@@ -10,38 +10,35 @@
   padding: 0 5px;
   border: 0;
   border-radius: var(--rad-ctl);
-  background: transparent;
+  background-color: var(--tile);
   color: var(--text-dim);
   font-family: inherit;
-  font-size: 12.5px;
+  font-size: var(--type-body);
   font-weight: 600;
   overflow: hidden;
   isolation: isolate;
   cursor: pointer;
   transition:
-    background 320ms ease,
+    background-color 320ms ease,
     color 320ms ease,
     scale var(--t-press) var(--ease-spring);
 }
 .cp-status-pill:is(:hover, [data-open='true']) {
-  background: var(--tile);
+  background-image: linear-gradient(color-mix(in oklab, currentColor 12%, transparent) 0 0);
 }
 .cp-status-pill:active {
   scale: 0.96;
 }
-.cp-status-pill[data-mood] {
-  background: var(--tile);
-}
 .cp-status-pill[data-tone='accent'] {
-  background: var(--accent-soft);
+  background-color: var(--accent-soft);
   color: var(--accent);
 }
 .cp-status-pill[data-tone='ok'] {
-  background: color-mix(in oklab, var(--ok) 15%, transparent);
+  background-color: color-mix(in oklab, var(--ok) 15%, transparent);
   color: var(--ok);
 }
 .cp-status-pill[data-tone='err'] {
-  background: color-mix(in oklab, var(--err) 16%, transparent);
+  background-color: color-mix(in oklab, var(--err) 16%, transparent);
   color: var(--err-text);
 }
 .cp-status-face {
@@ -83,6 +80,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 .cp-status-words > .cp-chip {
   --chip-bg: color-mix(in oklab, currentColor 16%, transparent);
@@ -209,11 +207,14 @@
   -webkit-line-clamp: 3;
   white-space: normal;
 }
+.cp-status-list > .cp-btn {
+  margin-top: 8px;
+}
 .cp-status-list > p {
   margin: 0;
   padding: 6px 8px;
   color: var(--text-dim);
-  font-size: 12.5px;
+  font-size: var(--type-body);
   line-height: 1.45;
   text-wrap: pretty;
 }

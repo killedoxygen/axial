@@ -273,12 +273,6 @@ export function endLookupPreview(): void {
   reconcileWardrobeSelection();
 }
 
-export function returnFromProfilePreview(): void {
-  if (wardrobeSelection.value.kind !== 'profile') return;
-  wardrobeSelection.value = { kind: 'none' };
-  reconcileWardrobeSelection();
-}
-
 export async function runWardrobeOp<T>(op: WardrobeOp, task: () => Promise<T>): Promise<T | undefined> {
   if (wardrobeOp.value) return undefined;
   wardrobeOp.value = op;
@@ -468,7 +462,7 @@ export async function changeSavedSkinCape(skin: SavedSkinRecord, capeId: string 
     if (skin.applied_at && wardrobeContext.value.skinActionsEnabled) {
       return await applySavedSkin(updated.texture_key, { capture });
     }
-    return 'Cape updated';
+    return null;
   });
 }
 

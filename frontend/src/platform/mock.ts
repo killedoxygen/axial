@@ -873,6 +873,9 @@ function mockModpackInstall(body: unknown): InstallAccepted {
   return mockQueued('Modpack files');
 }
 
+/** Goes up with every change to an instance's files, as the backend's does. */
+let mockRegistryRevision = 0;
+
 function mockContentInstall(body: unknown): InstallAccepted {
   if (!isRecord(body) || typeof body.instance_id !== 'string' || !Array.isArray(body.selections)) {
     throw apiError(400, 'Bad Request', { error: 'invalid install request' });
@@ -910,6 +913,7 @@ function mockContentInstall(body: unknown): InstallAccepted {
       enabled: true,
     });
   }
+  mockRegistryRevision += 1;
   return mockQueued(`${plan.items.length} items`);
 }
 
@@ -925,6 +929,7 @@ function mockContentUninstalls(instanceId: string, canonicalIds: string[]): Inst
   const selected = new Set(canonicalIds);
   const current = mockInstanceContent[instanceId] ?? [];
   mockInstanceContent[instanceId] = current.filter((entry) => !selected.has(entry.canonical_id));
+  mockRegistryRevision += 1;
   return mockQueued('Removal');
 }
 
@@ -932,7 +937,7 @@ function mockInstallQueue(): InstallQueueStateResponse {
   return {
     queue_epoch: 'mock-queue',
     revision: 0,
-    registry_revision: 0,
+    registry_revision: mockRegistryRevision,
     failures: onboarding ? [] : mockQueueFailures,
     items: [],
     view_model: {
@@ -1452,7 +1457,11 @@ function changes(): Change[] {
     { part: 'installs', value: mockInstallQueue() },
     {
       part: 'library',
-      value: { instances: instanceFixtures.map(publicInstance), deletions: [], registry_revision: 0 },
+      value: {
+        instances: instanceFixtures.map(publicInstance),
+        deletions: [],
+        registry_revision: mockRegistryRevision,
+      },
     },
     { part: 'sessions', value: [] },
     { part: 'activity', value: { preparing: null, faults: [] } },
@@ -1929,7 +1938,7 @@ function instanceFixture(
       input.version_display ?? versionDisplay('vanilla', 'Vanilla', input.version_id, '', 'Vanilla', false),
     launch_action: {
       state_id: 'ready',
-      label: 'Launch',
+      label: 'Play',
       primary_action: 'launch',
       quick_play: false,
     },

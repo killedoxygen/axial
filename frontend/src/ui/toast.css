@@ -9,6 +9,25 @@
   width: min(348px, 100vw - 52px);
   max-height: calc(100vh - 64px);
   pointer-events: none;
+  transition: translate var(--t-size) var(--ease-glide);
+}
+/* What lies under them can be scrolled clear: ToastHost.tsx says how much later the page ends. */
+.cp-view::after {
+  content: '';
+  display: block;
+  height: var(--notices, 0px);
+}
+/* They stand on the bar at the bottom, unless the window is wide enough for both side by side. Bars and dialogs are
+   looked for beside the app: a rule about the body's content is checked again with every element that comes or goes. */
+@media (max-width: 1520px) {
+  #app:has(~ .cp-floating-tray-position) .cp-toasts {
+    translate: 0 -56px;
+  }
+}
+/* A dialog can't be scrolled, so those that would stay on its buttons wait until it is closed. */
+#app:has(~ .cp-modal-panel) .cp-toast[data-stays='true'],
+.cp-dialog-overlay ~ .cp-toasts .cp-toast[data-stays='true'] {
+  display: none;
 }
 .cp-toast {
   position: relative;

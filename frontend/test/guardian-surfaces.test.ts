@@ -28,23 +28,21 @@ function launchViewModel(stateId: string, label: string, overrides: Partial<Sess
 }
 
 test('launch action presentation follows backend launch, install, queued, and progress states', () => {
-  const base = { installQueued: false, installQueuedView: undefined, installProgress: null, preparing: null };
+  const base = { installQueued: false, installing: false, preparing: null };
   assert.deepEqual(
     launchActionPresentation({
       ...base,
       launchAction: {
         quick_play: false,
         state_id: 'launch_ready',
-        label: 'Launch',
+        label: 'Play',
         primary_action: 'launch',
       },
     }),
     {
-      progress: null,
       usesInstallAction: false,
-      label: 'Launch',
+      label: 'Play',
       icon: 'play',
-      pct: 0,
       disabled: false,
     },
   );
@@ -72,9 +70,8 @@ test('launch action presentation follows backend launch, install, queued, and pr
       primary_action: 'install',
     },
     installQueued: true,
-    installQueuedView: { title: 'Retry queued', summary: 'Backend queue summary.' },
   });
-  assert.equal(queued.label, 'Retry queued');
+  assert.equal(queued.label, 'Queued');
   assert.equal(queued.icon, 'clock');
   assert.equal(queued.disabled, true);
 
@@ -83,7 +80,7 @@ test('launch action presentation follows backend launch, install, queued, and pr
     launchAction: {
       quick_play: false,
       state_id: 'launch_ready',
-      label: 'Launch',
+      label: 'Play',
       primary_action: 'launch',
     },
     preparing: {
@@ -93,7 +90,6 @@ test('launch action presentation follows backend launch, install, queued, and pr
     },
   });
   assert.equal(progress.label, 'Backend launch preparation');
-  assert.equal(progress.progress?.determinate, false);
   assert.equal(progress.disabled, true);
 });
 

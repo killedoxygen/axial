@@ -20,7 +20,7 @@
 .cp-about-name h2 {
   margin: 0;
   color: var(--text);
-  font-size: 22px;
+  font-size: var(--type-head);
   font-weight: 700;
   line-height: 26px;
   letter-spacing: -0.015em;
@@ -28,7 +28,7 @@
 .cp-about-line {
   margin: 0;
   color: var(--text-dim);
-  font-size: 12.5px;
+  font-size: var(--type-body);
   font-variant-numeric: tabular-nums;
 }
 .cp-about-line[data-tone='err'] {
@@ -74,12 +74,12 @@ button.cp-shortcut-keys[data-recording='true'] {
   align-items: center;
   gap: 8px;
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--type-body);
   font-weight: 500;
 }
 .cp-shortcut-listening {
   color: var(--text-dim);
-  font-size: 12px;
+  font-size: var(--type-small);
   font-weight: 600;
 }
 .cp-shortcut-hud-combo {
@@ -92,7 +92,7 @@ button.cp-shortcut-keys[data-recording='true'] {
 .cp-shortcut-hud-hint {
   padding: 0 6px;
   color: var(--text-mute);
-  font-size: 12px;
+  font-size: var(--type-small);
   font-weight: 600;
   white-space: nowrap;
 }

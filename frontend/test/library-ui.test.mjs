@@ -147,7 +147,7 @@ function instance(id, overrides = {}) {
       quick_play: false,
       state_id: 'ready',
       primary_action: 'launch',
-      label: 'Launch game',
+      label: 'Play',
       ...overrides.launch_action,
     },
   });
@@ -302,10 +302,20 @@ function libraryHarness(initialInstances = [], recent = []) {
   const { HomeView } = /** @type {typeof import('../src/home/HomeView')} */ (
     loadSource('src/home/HomeView.tsx', imports)
   );
+  const action = loadSource('src/instances/action.ts', {
+    ...imports,
+    'install/queue': {},
+    'instances/setup': {},
+    'launch/presenters': presenters,
+  });
   const { InstancesView } = /** @type {typeof import('../src/instances/InstancesView')} */ (
     loadSource('src/instances/InstancesView.tsx', {
       ...imports,
-      'instances/InstanceAction': loadSource('src/instances/InstanceAction.tsx', imports),
+      'instances/action': action,
+      'instances/InstanceAction': loadSource('src/instances/InstanceAction.tsx', {
+        ...imports,
+        'instances/action': action,
+      }),
     })
   );
   return {
@@ -468,7 +478,7 @@ test('Home and List play the clicked instance while shelf buttons navigate with 
   assert.equal(h.calls.navigations.length, 2);
 });
 
-test('home preserves queue title and backend session label without inferring playing from existence', () => {
+test('home says Queued and keeps the backend session label without inferring playing from existence', () => {
   const h = libraryHarness([instance('busy')]);
   h.installs.set('busy', {
     state: 'queued',
@@ -487,7 +497,7 @@ test('home preserves queue title and backend session label without inferring pla
   assert.equal(sessionPill.props.tone, 'accent');
   delete h.store.launchSessions.value.busy;
   banner = ownComponent(h.home(), 'Lead');
-  assert.ok(ofType(banner, parts.Chip).some((n) => textOf(n) === 'Waiting for Java'));
+  assert.ok(ofType(banner, parts.Chip).some((n) => textOf(n) === 'Queued'));
   h.store.launchSessions.value.busy = { view_model: { playing: false, label: 'Settling process output' } };
   h.installs.clear();
   banner = ownComponent(h.home(), 'Lead');

@@ -201,7 +201,6 @@ function detailHarness(inst: EnrichedInstance) {
       'launch/state': launchState,
       'app/toast': {},
       'launch/presenters': launchPresenters,
-      'instances/detail/instance-actions': {},
     },
   );
   const view = loadSource<typeof import('../src/instances/detail/InstanceDetailView')>(
@@ -249,15 +248,15 @@ function detailHarness(inst: EnrichedInstance) {
       'app/route': { navigate: () => {}, resetViewScroll: () => {} },
       'launch/action': launchActions(h.downloads.activeDownload),
       'launch/controller': { warmGame: () => undefined },
-      'install/queue': {},
       'install/DownloadFailureNotice': { RetryInstall: 'RetryInstall' },
       'app/toast': { errMessage: (error: Error) => error.message },
       'ui/format': { fmtRelative: () => 'Never' },
       'install/status': h,
-      'instances/setup': {},
+      'instances/action': {},
       'launch/presenters': launchPresenters,
       'instances/api': instanceApi,
       'instances/detail/listing-cache': { lastListing: () => null, readListing: () => () => undefined },
+      'instances/detail/listings': { useListing: () => ({ data: null }) },
       'instances/detail/logs': { LOG_RESOURCE_POLL_MS: 2500 },
       'instances/detail/instance-actions': {},
       ...Object.fromEntries(
@@ -357,11 +356,11 @@ test('the real instance header follows installation and backend readiness instea
     startedAt: 1,
   };
   assert.equal(status(), undefined);
-  assert.equal(h.primaryLabel(), 'Preparing Minecraft');
+  assert.equal(h.primaryLabel(), 'Installing');
   h.downloads.activeDownload.value = null;
   h.downloads.downloadQueue.value.items = [{ ...queued(installTarget), title: 'Queued install' }];
   assert.equal(status(), undefined);
-  assert.equal(h.primaryLabel(), 'Queued install');
+  assert.equal(h.primaryLabel(), 'Queued');
   h.downloads.downloadQueue.value.items = [];
   h.downloads.downloadFailures.value = [failed(installTarget)];
   assert.equal(status(), undefined);
@@ -378,11 +377,11 @@ test('the real instance header follows installation and backend readiness instea
   store.instances.value = [
     {
       ...inst,
-      launch_action: { quick_play: false, state_id: 'ready', primary_action: 'launch', label: 'Launch' },
+      launch_action: { quick_play: false, state_id: 'ready', primary_action: 'launch', label: 'Play' },
     },
   ];
   assert.equal(status(), undefined);
-  assert.equal(h.primaryLabel(), 'Launch');
+  assert.equal(h.primaryLabel(), 'Play');
   store.launchState.value = { status: 'preparing', instanceId: inst.id, label: 'Preparing launch' };
   assert.equal(status(), undefined);
   assert.equal(h.primaryLabel(), 'Preparing launch');
@@ -412,7 +411,7 @@ test('instance details reread resources once setup releases the instance', async
   };
   const ready: EnrichedInstance = {
     ...pending,
-    launch_action: { quick_play: false, state_id: 'ready', primary_action: 'launch', label: 'Launch' },
+    launch_action: { quick_play: false, state_id: 'ready', primary_action: 'launch', label: 'Play' },
   };
   const h = detailHarness(settling);
   h.mount();

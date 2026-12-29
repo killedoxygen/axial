@@ -1,4 +1,6 @@
 import { plural } from '../ui/format';
+import { errMessage, showError } from '../app/toast';
+import { getModpackTarget } from '../content/api';
 import { createInstance } from '../create/create-instance';
 import type { ModpackTarget } from '../generated/ModpackTarget';
 import { navigate, openCreateDraft, openCreateModpack } from '../app/route';
@@ -26,6 +28,22 @@ export async function addPicksTo(
   if (kept.length === 0) return [];
   const outcome = await commitInstall(instanceId, kept.map(selectionOf), plural(kept.length, 'pick', 'picks'));
   return outcome.status === 'queued' ? [] : kept;
+}
+
+/** The create form for one pack, whatever else is picked. */
+export async function createFromPack(
+  item: Pick<TrayItem, 'canonical_id' | 'kind' | 'icon_url'>,
+  versionId?: string,
+): Promise<void> {
+  try {
+    const target = await getModpackTarget(item.canonical_id, versionId);
+    openCreateModpack(
+      { ...target, icon_url: item.icon_url, pick: selectionOf({ ...item, version_id: versionId }) },
+      [],
+    );
+  } catch (error) {
+    showError(errMessage(error));
+  }
 }
 
 /** The create form for what is staged: a pack with the other picks, or the picks alone on a version that fits them. */

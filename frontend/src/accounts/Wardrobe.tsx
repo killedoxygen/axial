@@ -1,6 +1,6 @@
 import type { JSX } from 'preact';
 import { useMemo, useRef } from 'preact/hooks';
-import { DEFAULT_SKINS, type DefaultSkin } from './default-skins';
+import { DEFAULT_SKINS } from './default-skins';
 import {
   applySkin,
   cancelPendingApply,
@@ -12,7 +12,6 @@ import {
   previewProfileSkin,
   resetProfileCape,
   resetProfileSkin,
-  returnFromProfilePreview,
   savedDefaultSkin,
   saveProfileSkinLocally,
   selectDefaultSkin,
@@ -27,37 +26,46 @@ import {
 import { profileCape as accountProfileCape } from './player-skin';
 import { Notice, Status } from '../ui/Atoms';
 import type { ContextMenuItem } from '../ui/ContextMenu';
-import { Icon } from '../ui/Icons';
 import {
   boundedMessage,
   capeFileUrl,
   DEFAULT_SKIN_SOURCE,
+  lookupCapeFileUrl,
+  lookupSkinFileUrl,
   savedSkinFileUrl,
   sortSavedSkins,
   stagedSkinPreviewSrc,
   profileSkinFileUrl,
 } from './api';
 import { CapePicker } from './CapePicker';
+import { SkinDoors, type SkinDoor } from './SkinDoors';
 import { SkinEditDialog } from './SkinEditDialog';
 import { SkinFinder } from './SkinFinder';
 import { savedSkinMenuItems } from './skin-menu';
-import { SkinSnapshotImg } from './SkinSnapshotImg';
-import { SkinStage, type SkinStageModel, type StageBack } from './SkinStage';
+import { SkinFigure, SkinRoom, type SkinStageModel } from './SkinStage';
 import { SkinUploadDialog } from './SkinUploadDialog';
 import { NO_CAPE_VALUE } from './types';
 import { type SavedSkinRecord } from '../generated/SavedSkinRecord';
-import { usePaletteFit } from './use-palette-fit';
 import { useSavedSkinEditWorkflow } from './use-saved-skin-edit-workflow';
 import { useSavedSkinLookupWorkflow } from './use-saved-skin-lookup-workflow';
 import { useSavedSkinNativeDragDrop } from './use-saved-skin-native-drag-drop';
 import { useSavedSkinUploadWorkflow } from './use-saved-skin-upload-workflow';
-import { WearGrid, WearTile } from './WearTile';
+
+/** With "No cape" under them they fit beside the figure in the smallest window. */
+const CAPES_SHOWN = 5;
 
 /**
- * The active account's skins and capes: a narrow palette at the left (the player lookup, the skins, the capes of
- * the skin in hand), fitted to the page's height, and beside it the stage. The whole body takes a dropped PNG.
+ * The player's skins and those that come with the game, each behind a door of its own; the one in hand stands open and
+ * holds what can be done with it, its capes too. The first door takes a PNG. Another account wears another of the same
+ * skins, so on a switch the doors stay and that one opens.
  */
-export function Wardrobe(): JSX.Element {
+export function Wardrobe({
+  offline,
+  accountsProblem,
+}: {
+  offline: boolean;
+  accountsProblem: string | null;
+}): JSX.Element {
   const bodyRef = useRef<HTMLDivElement>(null);
   const data = wardrobeData.value;
   const selection = wardrobeSelection.value;
@@ -122,7 +130,7 @@ export function Wardrobe(): JSX.Element {
           worn: isWorn(skin),
           queued: queuedKey === skin.texture_key,
           editing: edit.editKey === skin.texture_key,
-          canWear,
+          offerWear: canWear && savedInHand !== skin,
           busy: working,
           onWear: async () => {
             if (await edit.closeSkinEditBeforeChanging()) await applySkin(skin.texture_key);
@@ -138,7 +146,12 @@ export function Wardrobe(): JSX.Element {
   const stage: SkinStageModel = lookedUp
     ? { kind: 'lookup', profile: lookedUp, variant: lookup.lookupVariant }
     : inHandDefault
-      ? { kind: 'default', skin: inHandDefault, worn: Boolean(savedOfDefault && isWorn(savedOfDefault)) }
+      ? {
+          kind: 'default',
+          skin: inHandDefault,
+          capeSrc: capeSrc(savedOfDefault?.cape_id),
+          worn: Boolean(savedOfDefault && isWorn(savedOfDefault)),
+        }
       : onProfile || (!savedInHand && onlyProfile)
         ? { kind: 'profile' }
         : savedInHand
@@ -160,19 +173,6 @@ export function Wardrobe(): JSX.Element {
           : data.state === 'ready'
             ? { kind: 'default', skin: DEFAULT_SKINS[0]!, worn: false }
             : { kind: 'loading' };
-
-  // The profile's own skin gets a tile while no saved skin is known to be it.
-  const profileTile = Boolean(profileSkin && !onlyProfile && !profileSavedKey);
-  const back: StageBack | null =
-    stage.kind === 'profile'
-      ? inHandSaved && onProfile
-        ? { label: `Back to ${inHandSaved.name}`, run: returnFromProfilePreview }
-        : null
-      : wornSkin && canWear
-        ? { label: `Back to ${wornSkin.name}`, run: () => void viewSaved(wornSkin.texture_key) }
-        : profileTile && canWear
-          ? { label: 'Back to current skin', run: previewProfileSkin }
-          : null;
 
   useSavedSkinNativeDragDrop({
     dropSurfaceRef: bodyRef,
@@ -198,48 +198,140 @@ export function Wardrobe(): JSX.Element {
   }
 
   const problems = [
-    lookup.lookupState === 'error' ? lookup.lookupError : lookup.lookupUsernameError,
+    accountsProblem,
     wardrobeNotice.value,
     pending?.error ? boundedMessage(pending.error, 'Minecraft profile apply failed.') : null,
   ].filter((text): text is string => Boolean(text));
 
   const editingSkin = edit.editKey ? (savedByKey.get(edit.editKey) ?? null) : null;
-  const defaultTile = (skin: DefaultSkin): JSX.Element => {
-    const saved = savedDefaultSkin(skin, skins);
-    return (
-      <WearTile
-        key={skin.id}
-        name={skin.name}
-        title={skin.name}
-        worn={Boolean(saved && isWorn(saved))}
-        inHand={inHandDefault?.id === skin.id || Boolean(saved && savedInHand === saved)}
-        queued={Boolean(saved && queuedKey === saved.texture_key)}
-        onSelect={() => selectDefaultSkin(skin.id)}
-      >
-        <SkinSnapshotImg
-          cacheKey={`default:${skin.id}`}
-          src={skin.src}
-          variant={skin.variant}
-          alt={`${skin.name} skin`}
-        />
-      </WearTile>
-    );
-  };
-  // Steve and Alex stand in the grid; the other built-in skins wait behind "+N" unless one is worn or in hand.
-  const [inlineDefaults, stashedDefaults] = DEFAULT_SKINS.reduce<[DefaultSkin[], DefaultSkin[]]>(
-    ([inline, stashed], skin, index) => {
-      const saved = savedDefaultSkin(skin, skins);
-      const held = inHandDefault?.id === skin.id || Boolean(saved && (isWorn(saved) || savedInHand === saved));
-      (index < 2 || held ? inline : stashed).push(skin);
-      return [inline, stashed];
+  const savedDoor = (skin: SavedSkinRecord): SkinDoor => ({
+    key: skin.texture_key,
+    name: skin.name,
+    worn: isWorn(skin),
+    queued: queuedKey === skin.texture_key,
+    disabled: op?.kind === 'delete' && op.key === skin.texture_key,
+    menuItems: menuFor(skin),
+    onOpen: () => void viewSaved(skin.texture_key),
+    art: {
+      cacheKey: `${skin.texture_key}:${skin.variant}:${capeSrc(skin.cape_id) ? skin.cape_id : ''}`,
+      src: savedSkinFileUrl(skin),
+      variant: skin.variant,
+      capeSrc: capeSrc(skin.cape_id),
+      textureIdentity: `saved:${skin.texture_key}`,
+      capeIdentity: skin.cape_id ?? undefined,
     },
-    [[], []],
-  );
+  });
+  const doors = ownSkins.map(savedDoor);
+  // The profile's own skin has a door while no saved skin is known to be it.
+  if (account && profileSkin && !profileSavedKey) {
+    doors.unshift({
+      key: `profile:${account.account_id}`,
+      name: 'Current skin',
+      worn: true,
+      menuItems: profileMenu,
+      onOpen: previewProfileSkin,
+      art: {
+        cacheKey: `profile:${account.account_id}:${profileSkin.id}:${profileSkin.url}:${profileSkin.variant}:${profileCape?.id ?? ''}`,
+        src: profileSkinFileUrl(),
+        variant: profileSkin.variant,
+        capeSrc: profileCape ? capeFileUrl(profileCape) : undefined,
+        textureIdentity: `profile:${account.account_id}:${profileSkin.id}:${profileSkin.url}`,
+        capeIdentity: profileCape?.id,
+      },
+    });
+  }
+  if (lookedUp) {
+    const src = lookupSkinFileUrl(lookedUp);
+    doors.push({
+      key: 'lookup',
+      name: lookedUp.username,
+      onOpen: () => {},
+      art: {
+        cacheKey: src,
+        src,
+        variant: lookup.lookupVariant,
+        capeSrc: lookupCapeFileUrl(lookedUp),
+        textureIdentity: src,
+      },
+    });
+  }
+  for (const skin of DEFAULT_SKINS) {
+    const saved = savedDefaultSkin(skin, skins);
+    doors.push({
+      key: skin.id,
+      name: skin.name,
+      worn: Boolean(saved && isWorn(saved)),
+      queued: Boolean(saved && queuedKey === saved.texture_key),
+      onOpen: () => selectDefaultSkin(skin.id),
+      art: {
+        cacheKey: `default:${skin.id}:${capeSrc(saved?.cape_id) ? saved?.cape_id : ''}`,
+        src: skin.src,
+        variant: skin.variant,
+        capeSrc: capeSrc(saved?.cape_id),
+        textureIdentity: skin.src,
+        capeIdentity: saved?.cape_id ?? undefined,
+      },
+    });
+  }
+  const inHand =
+    stage.kind === 'saved'
+      ? (DEFAULT_SKINS.find((skin) => savedDefaultSkin(skin, skins) === stage.skin)?.id ?? stage.skin.texture_key)
+      : stage.kind === 'default'
+        ? stage.skin.id
+        : stage.kind === 'profile'
+          ? `profile:${account?.account_id}`
+          : stage.kind;
 
-  const [skinLimit, capeLimit] = usePaletteFit(bodyRef, [
-    1 + (profileTile ? 1 : 0) + ownSkins.length + inlineDefaults.length + (stashedDefaults.length > 0 ? 1 : 0),
-    capes.length > 0 ? 1 + capes.length : 0,
-  ]);
+  // The one worn stands first when the page opens, then the one in hand; what comes later stands in front of them.
+  // Nothing else moves.
+  const order = useRef<string[]>([]);
+  if (data.state === 'ready') {
+    const late = doors.filter((door) => !order.current.includes(door.key));
+    const rank = (door: SkinDoor): number => (door.worn ? 2 : door.key === inHand ? 1 : 0);
+    late.sort((left, right) => rank(right) - rank(left));
+    order.current = [...late.map((door) => door.key), ...order.current];
+    doors.sort((left, right) => order.current.indexOf(left.key) - order.current.indexOf(right.key));
+  }
+
+  // Until the skins are those of the account now played as, the doors stand as they did.
+  const standing = useRef<JSX.Element | null>(null);
+  if (data.state === 'ready') {
+    standing.current = (
+      <SkinDoors
+        doors={doors}
+        open={inHand}
+        add={{
+          disabled: !upload.canUpload,
+          dropping: upload.uploadDragActive,
+          onAdd: upload.openUploadPicker,
+        }}
+        figure={(stands) => <SkinFigure model={stage} account={account} stands={stands} />}
+        room={
+          <SkinRoom
+            model={stage}
+            account={account}
+            canWear={canWear}
+            offline={offline}
+            capes={
+              capes.length > 0 && (
+                <CapePicker
+                  capes={capes}
+                  most={CAPES_SHOWN}
+                  value={(capeSkin ?? wornSkin)?.cape_id ?? NO_CAPE_VALUE}
+                  busy={op?.kind === 'cape'}
+                  locked={capeSkin ? undefined : 'Save or wear this skin to choose its cape'}
+                  onChange={(value) =>
+                    capeSkin && void changeSavedSkinCape(capeSkin, value === NO_CAPE_VALUE ? null : value)
+                  }
+                />
+              )
+            }
+            onSaveLookup={(wear) => void lookup.saveUsernameSkin(wear)}
+          />
+        }
+      />
+    );
+  }
 
   return (
     <>
@@ -264,107 +356,29 @@ export function Wardrobe(): JSX.Element {
         }}
       />
 
+      <SkinFinder
+        username={lookup.lookupUsername}
+        busy={lookup.lookupBusy && lookup.lookupState === 'loading'}
+        found={lookedUp !== null}
+        problem={lookup.lookupError}
+        onUsernameChange={lookup.handleLookupUsernameChange}
+        onLookup={() => void lookup.lookupSkin()}
+      />
+
       <div
         ref={bodyRef}
         class="cp-wardrobe"
-        data-drop={upload.uploadDragActive || undefined}
         onDragEnter={upload.uploadDrop.onDragEnter}
         onDragOver={upload.uploadDrop.onDragOver}
         onDragLeave={upload.uploadDrop.onDragLeave}
         onDrop={upload.uploadDrop.onDrop}
       >
-        <div class="cp-palette">
-          <div class="cp-palette-top">
-            <SkinFinder
-              username={lookup.lookupUsername}
-              busy={lookup.lookupBusy && lookup.lookupState === 'loading'}
-              previewing={lookedUp !== null}
-              invalid={Boolean(lookup.lookupUsernameError) || lookup.lookupState === 'error'}
-              onUsernameChange={lookup.handleLookupUsernameChange}
-              onLookup={() => {
-                if (lookup.canLookupSkin) void lookup.lookupSkin();
-              }}
-              onDismiss={lookup.dismissLookup}
-            />
-            {data.state === 'loading' && <Status busy>Loading saved skins</Status>}
-            {problems.map((text) => (
-              <Notice key={text} tone="err" role="alert">
-                <p>{text}</p>
-              </Notice>
-            ))}
-          </div>
-
-          <WearGrid label="Skins" limit={skinLimit} stashed={stashedDefaults.map(defaultTile)}>
-            <WearTile
-              add
-              name={upload.uploadDragActive ? 'Drop to add' : 'Add skin'}
-              title="Upload a PNG skin file, or drop one here"
-              disabled={!upload.canUpload}
-              onSelect={upload.openUploadPicker}
-            >
-              <Icon name="plus" size={20} stroke={2} />
-            </WearTile>
-            {profileTile && account && profileSkin && (
-              <WearTile
-                name="Current skin"
-                title="The skin on your Minecraft profile"
-                worn
-                inHand={onProfile}
-                menuItems={profileMenu}
-                onSelect={previewProfileSkin}
-              >
-                <SkinSnapshotImg
-                  cacheKey={`profile:${account.account_id}:${profileSkin.id}:${profileSkin.url}:${profileSkin.variant}:${profileCape?.id ?? ''}`}
-                  src={profileSkinFileUrl()}
-                  variant={profileSkin.variant}
-                  capeSrc={profileCape ? capeFileUrl(profileCape) : undefined}
-                  textureIdentity={`profile:${account.account_id}:${profileSkin.id}:${profileSkin.url}`}
-                  capeIdentity={profileCape?.id}
-                  alt={`${account.display_name} current skin`}
-                />
-              </WearTile>
-            )}
-            {ownSkins.map((skin) => (
-              <WearTile
-                key={skin.texture_key}
-                name={skin.name}
-                title={skin.name}
-                worn={isWorn(skin)}
-                inHand={savedInHand?.texture_key === skin.texture_key}
-                queued={queuedKey === skin.texture_key}
-                disabled={op?.kind === 'delete' && op.key === skin.texture_key}
-                menuItems={menuFor(skin)}
-                onSelect={() => void viewSaved(skin.texture_key)}
-              >
-                <SkinSnapshotImg
-                  cacheKey={`${skin.texture_key}:${skin.variant}:${skin.cape_id ?? ''}`}
-                  src={savedSkinFileUrl(skin)}
-                  variant={skin.variant}
-                  capeSrc={capeSrc(skin.cape_id)}
-                  textureIdentity={`saved:${skin.texture_key}`}
-                  capeIdentity={skin.cape_id ?? undefined}
-                  alt={`${skin.name} skin`}
-                />
-              </WearTile>
-            ))}
-            {inlineDefaults.map(defaultTile)}
-          </WearGrid>
-
-          {capes.length > 0 && (
-            <CapePicker
-              capes={capes}
-              value={(capeSkin ?? wornSkin)?.cape_id ?? NO_CAPE_VALUE}
-              busy={op?.kind === 'cape'}
-              locked={capeSkin ? undefined : 'Save or wear this skin to choose its cape'}
-              limit={capeLimit}
-              onChange={(value) =>
-                capeSkin && void changeSavedSkinCape(capeSkin, value === NO_CAPE_VALUE ? null : value)
-              }
-            />
-          )}
-        </div>
-
-        <SkinStage model={stage} back={back} onSaveLookup={(wear) => void lookup.saveUsernameSkin(wear)} />
+        {problems.map((text) => (
+          <Notice key={text} tone="err" role="alert">
+            <p>{text}</p>
+          </Notice>
+        ))}
+        {standing.current ?? <Status busy>Loading skins</Status>}
       </div>
 
       <SkinUploadDialog upload={upload} capes={capes} capeSrc={capeSrc} />

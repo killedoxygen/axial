@@ -24,7 +24,7 @@
 }
 .cp-cr-head h1 {
   margin: 0;
-  font-size: 13.5px;
+  font-size: var(--type-strong);
   font-weight: 650;
 }
 .cp-cr-head .cp-ibtn {
@@ -42,7 +42,7 @@
   align-items: center;
   gap: 4px;
   color: var(--text-dim);
-  font-size: 12.5px;
+  font-size: var(--type-body);
   font-weight: 500;
   line-height: 16px;
 }
@@ -56,7 +56,7 @@
   width: 100%;
 }
 .cp-cr-version {
-  font-size: 13px;
+  font-size: var(--type-body);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
@@ -68,7 +68,7 @@
 }
 .cp-cr-hint {
   color: var(--text-dim);
-  font-size: 12.5px;
+  font-size: var(--type-body);
 }
 .cp-cr-hint--err {
   color: var(--err-text);
@@ -120,7 +120,7 @@
 }
 .cp-cr-loaders b {
   margin-left: 6px;
-  font-size: 13px;
+  font-size: var(--type-body);
   font-weight: 600;
 }
 .cp-cr-loader {
@@ -242,7 +242,7 @@
 }
 .cp-cr-vrow-hint {
   color: var(--text-mute);
-  font-size: 12px;
+  font-size: var(--type-small);
 }
 .cp-cr-vrow-loader {
   flex: none;
@@ -272,7 +272,7 @@
   margin: 0;
   padding: 10px 12px;
   color: var(--text-dim);
-  font-size: 12.5px;
+  font-size: var(--type-body);
 }
 
 /* Which staged picks a version can carry. */
@@ -320,7 +320,7 @@
   gap: 6px;
   padding: 10px 12px;
   overflow-y: auto;
-  font-size: 12.5px;
+  font-size: var(--type-body);
 }
 .cp-cr-compat-item {
   display: flex;
@@ -383,7 +383,7 @@
 }
 .cp-cr-options .cp-chip {
   color: var(--text-dim);
-  font-size: 12.5px;
+  font-size: var(--type-body);
 }
 .cp-cr-memory {
   display: flex;
@@ -398,7 +398,7 @@
   flex: none;
   min-width: 40px;
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--type-body);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   text-align: right;
@@ -448,7 +448,7 @@
   border-radius: var(--hold-xl);
   background: var(--accent-soft);
   color: var(--text);
-  font-size: 13.5px;
+  font-size: var(--type-strong);
   font-weight: 650;
   pointer-events: none;
 }

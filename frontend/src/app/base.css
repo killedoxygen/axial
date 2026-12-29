@@ -80,7 +80,7 @@ html {
 body {
   margin: 0;
   font-family: var(--font-sans);
-  font-size: 13px;
+  font-size: var(--type-body);
   line-height: 1.45;
   background: var(--bg-deep);
   color: var(--text);
@@ -119,6 +119,13 @@ input::placeholder {
   --t-move: 340ms;
   --t-size: 420ms;
   color-scheme: dark;
+  /* Text, five sizes and no others: captions and chips; everything plain; the name of a row; the title of a
+     group or dialog; the title of a page. Only Home, the instance banner and onboarding scale theirs with the window. */
+  --type-small: 12px;
+  --type-body: 13px;
+  --type-strong: 14px;
+  --type-title: 16px;
+  --type-head: 20px;
   /* Neutrals, darkest first: the frame, the panel, a quiet holder, the three control fills, an overlay. */
   --bg-deep: oklch(0.155 0.012 140);
   --bg: oklch(0.185 0.012 140);

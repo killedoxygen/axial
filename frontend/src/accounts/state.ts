@@ -82,7 +82,8 @@ async function runAccountsOp(
     if (!list) return false;
     forgetReads();
     accountsSnapshot.value = ready(list);
-    if (!showOnboardingOverlay.value) toast(typeof done === 'string' ? done : done(list));
+    const message = typeof done === 'string' ? done : done(list);
+    if (message && !showOnboardingOverlay.value) toast(message);
     return true;
   } catch (err: unknown) {
     accountsNotice.value = accountsErrorText(err, fallbackError);
@@ -107,7 +108,8 @@ export async function selectAccount(account: AccountView): Promise<boolean> {
   return runAccountsOp(
     'select',
     () => accountsApi.selectAccount(account.account_id),
-    'Account selected.',
+    // Every switcher shows who is played as.
+    '',
     'Could not reach the local backend to switch account.',
   );
 }

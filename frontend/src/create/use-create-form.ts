@@ -68,8 +68,10 @@ export function useCreateForm() {
   // Opened on a version found elsewhere: the form starts on it and creates it once its defaults are in.
   const [quick] = useState(() => (pack || draft ? null : createQuick.value));
   const [sourceId, setSourceId] = useState<CreateSourceId>(quick?.sourceId ?? 'vanilla');
-  const [selectedSelectionId, setSelectedSelectionId] = useState<string | null>(quick?.selectionId ?? null);
-  const [channel, setChannel] = useState<Channel>(quick?.channel ?? 'release');
+  // The Minecraft version the player asked for. It outlives a change of loader, for as long as the loader has it.
+  const [wantedVersion, setWantedVersion] = useState<string | null>(quick?.id ?? null);
+  // The channel tab the player opened; until then the list stands where the chosen version is.
+  const [openedChannel, setChannel] = useState<Channel | null>(null);
   const [query, setQuery] = useState('');
   const [nameOverride, setNameOverride] = useState<string | null>(null);
   const [viewError, setViewError] = useState<string | null>(null);
@@ -98,7 +100,6 @@ export function useCreateForm() {
 
   const [draftCandidates, setDraftCandidates] = useState<CompatCandidate[] | null>(null);
   const [draftError, setDraftError] = useState<string | null>(null);
-  const [draftAutoPicked, setDraftAutoPicked] = useState(false);
   const draftSelections = useMemo<ResolutionSelection[]>(
     () =>
       (draft ?? []).map((item: CreateDraftItem) => ({
@@ -210,11 +211,22 @@ export function useCreateForm() {
     [sourceRows],
   );
 
-  useEffect(() => {
-    if (availableChannels.length === 0) return;
-    if (availableChannels.includes(channel)) return;
-    setChannel(availableChannels[0]!);
-  }, [availableChannels, channel]);
+  // Without a wish, or when the loader lacks it: what the staged picks fit best, else the latest release.
+  const selectedVersionRow = useMemo(() => {
+    const rows = sourceRows.filter((row) => row.createEnabled);
+    const best = openDraft && draftCandidates?.find((one) => loaderKeyFromWire(one.loader) === sourceKey);
+    return (
+      rows.find((row) => row.id === wantedVersion) ??
+      (best && rows.find((row) => row.id === best.game_version)) ??
+      rows.find((row) => row.channel === 'release') ??
+      rows[0] ??
+      null
+    );
+  }, [sourceRows, wantedVersion, openDraft, draftCandidates, sourceKey]);
+  const channel =
+    [openedChannel, selectedVersionRow?.channel].find((one) => one && availableChannels.includes(one)) ??
+    availableChannels[0] ??
+    'release';
 
   // A search reaches every channel, and the loader its letters name.
   const found = useVersionSearch(query, {
@@ -224,9 +236,6 @@ export function useCreateForm() {
     limit: SEARCH_LIMIT,
   });
   const versionRows = found ? found.rows : sourceRows.filter((row) => row.channel === channel);
-  const selectedVersionRow = selectedSelectionId
-    ? (sourceRows.find((row) => row.selectionId === selectedSelectionId) ?? null)
-    : null;
   const mcVersionId = pack ? pack.minecraft : (selectedVersionRow?.id ?? null);
   const identityKey = pack ? loaderKeyFromWire(pack.loader) : sourceKey;
   const selectionId = pack ? pack.selection_id : (selectedVersionRow?.selectionId ?? '');
@@ -243,20 +252,6 @@ export function useCreateForm() {
         values.indexOf(value) === index && (value !== 'unknown' || availableChannels.includes(value)),
     );
   }, [channelOptions, availableChannels]);
-
-  useEffect(() => {
-    if (!openDraft || !draftCandidates || draftAutoPicked) return;
-    const best = draftCandidates[0];
-    if (!best) return;
-    const bestKey = loaderKeyFromWire(best.loader);
-    if (sourceKey !== bestKey) return;
-    const row = sourceRows.find((entry) => entry.id === best.game_version && entry.createEnabled);
-    if (row) {
-      setSelectedSelectionId(row.selectionId);
-      setChannel(row.channel);
-      setDraftAutoPicked(true);
-    }
-  }, [openDraft, draftCandidates, draftAutoPicked, sourceKey, sourceRows]);
 
   const draftCandidate = openDraft && selectedVersionRow ? draftCandidateFor(sourceKey, selectedVersionRow.id) : null;
   // With a pack the picks were already checked against its loader and version, where they were staged.
@@ -303,12 +298,6 @@ export function useCreateForm() {
     Sound.ui('click');
     setPaletteSeedOverride(nextArtSeed(paletteSeed));
   };
-
-  useEffect(() => {
-    if (!selectedSelectionId) return;
-    if (sourceRows.some((row) => row.selectionId === selectedSelectionId)) return;
-    setSelectedSelectionId(null);
-  }, [sourceRows, selectedSelectionId]);
 
   const draftReady = picked ? Boolean(packDrops) : !openDraft || draftCandidates !== null;
   const versionReady = (pack ? true : Boolean(selectionId && selectedVersionRow?.createEnabled === true)) && draftReady;
@@ -483,8 +472,8 @@ export function useCreateForm() {
     }
     // Another version's builds are fetched afresh; their failure no longer speaks for this one.
     if (row.sourceId !== sourceId || row.id !== mcVersionId) setLoaderBuildsError(null);
-    setSelectedSelectionId(row.selectionId);
-    setChannel(row.channel);
+    setWantedVersion(row.id);
+    setChannel(null);
     setQuery('');
   };
 
@@ -494,14 +483,14 @@ export function useCreateForm() {
     (sourceKey !== 'vanilla' && mcVersionId != null && !currentLoaderBuilds && !loaderBuildsError);
   useEffect(() => {
     if (!queuedCreate) return;
-    if (queuedCreate !== selectedSelectionId) setQueuedCreate(null);
-    else if (appliedSource !== sourceId) return;
+    if (appliedSource !== sourceId) return;
+    if (queuedCreate !== selectionId) setQueuedCreate(null);
     else if (canCreate) {
       setQueuedCreate(null);
       void submit(true);
     } else if (!awaitingCreate) setQueuedCreate(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [queuedCreate, selectedSelectionId, appliedSource, canCreate, awaitingCreate]);
+  }, [queuedCreate, selectionId, appliedSource, sourceId, canCreate, awaitingCreate]);
 
   return {
     pack,
@@ -518,7 +507,8 @@ export function useCreateForm() {
       unsupported: (key: LoaderKey) => draftLoaders !== null && !draftLoaders.has(key),
       choose: (id: CreateSourceId) => {
         setSourceId(id);
-        setSelectedSelectionId(null);
+        setChannel(null);
+        setQueuedCreate(null);
       },
     },
     identityKey,

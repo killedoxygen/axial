@@ -9,6 +9,8 @@ export interface DiscoverSearchSnapshot {
   loadedContextKey: string;
   loadedAt: number | null;
   results: SearchItem[];
+  /** Nothing was asked for by name or category. */
+  isOverview: boolean;
   total: number;
   loading: boolean;
   loadingMore: boolean;
@@ -105,6 +107,7 @@ export function createDiscoverSearchLifecycle(
             loadedContextKey: request.contextKey,
             loadedAt: now(),
             results: page.items,
+            isOverview: !request.input.query && !request.input.category,
             total: page.total,
             searchError: null,
           });

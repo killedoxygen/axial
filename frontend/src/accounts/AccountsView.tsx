@@ -1,12 +1,13 @@
 import type { JSX } from 'preact';
 import { useEffect } from 'preact/hooks';
-import { accountsSnapshot, activeAccount, refreshAccountsData } from './state';
-import { setWardrobeContext, wardrobeContext, wardrobeData } from './wardrobe-state';
+import { accountsNotice, accountsSnapshot, activeAccount, refreshAccountsData } from './state';
+import { setWardrobeContext, wardrobeData } from './wardrobe-state';
 import { FALLBACK_SKIN_ACCOUNT_KEY, launcherSkinAccountKey } from './player-skin';
-import { AccountRow } from './AccountRow';
+import { AccountPicker } from './AccountPicker';
+import { ACCOUNTS_UNAVAILABLE } from './account-rows';
 import { Wardrobe } from './Wardrobe';
 
-/** The accounts on one line, then the wardrobe of the one being played as, down to the page's bottom edge. */
+/** The accounts on the page's first line, and under it the wardrobe, which shows the one being played as. */
 export function AccountsView(): JSX.Element {
   const snapshot = accountsSnapshot.value;
   const active = activeAccount(snapshot);
@@ -24,8 +25,11 @@ export function AccountsView(): JSX.Element {
 
   return (
     <div class="cp-view-page cp-accounts-page">
-      <AccountRow />
-      <Wardrobe key={wardrobeContext.value.accountKey} />
+      <AccountPicker />
+      <Wardrobe
+        offline={active?.kind === 'offline'}
+        accountsProblem={accountsNotice.value ?? (snapshot.state === 'unavailable' ? ACCOUNTS_UNAVAILABLE : null)}
+      />
     </div>
   );
 }

@@ -67,16 +67,16 @@ export function formatDate(iso?: string, fallback = ''): string {
   return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
-export function fmtDayLabel(iso?: string): string {
+/** A day and time of day: "Yesterday, 6:20 PM", "December 24, 6:20 PM". */
+export function fmtMoment(iso?: string): string {
   if (!iso) return 'Earlier';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return 'Earlier';
   const now = new Date();
   const dayStart = (x: Date): number => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
   const days = Math.round((dayStart(now) - dayStart(d)) / 86400000);
-  if (days === 0) return 'Today';
-  if (days === 1) return 'Yesterday';
   const opts: Intl.DateTimeFormatOptions = { month: 'long', day: 'numeric' };
   if (d.getFullYear() !== now.getFullYear()) opts.year = 'numeric';
-  return d.toLocaleDateString(undefined, opts);
+  const day = days === 0 ? 'Today' : days === 1 ? 'Yesterday' : d.toLocaleDateString(undefined, opts);
+  return `${day}, ${d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
 }

@@ -133,13 +133,13 @@ export function Tray(): JSX.Element | null {
             title={extras.length === 0 ? 'A modpack becomes an instance of its own' : undefined}
             onClick={() => void addToInstance()}
           >
-            Add to {instance.name}
+            Install into {instance.name}
           </Button>
         ) : (
           <>
             {packs.length === 0 && (
               <InstanceTargetPicker
-                placeholder="Add to existing…"
+                fits={(target) => target.version_display.supports_mods || items.every(({ kind }) => kind !== 'mod')}
                 onPick={(id) => navigate({ name: 'discover', target: id })}
               />
             )}

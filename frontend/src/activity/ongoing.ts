@@ -61,7 +61,7 @@ function ofFault(fault: Fault, inst: EnrichedInstance): Pick<Ongoing, 'label' | 
   };
 }
 
-/** Everything Axial does right now, what matters most first. */
+/** Everything Axial does right now, first what waits for the player, then what gets done. */
 export function ongoing(page: InterfaceRoute): Ongoing[] {
   const all = instances.value;
   const named = (id: string | null | undefined): EnrichedInstance | undefined => all.find((inst) => inst.id === id);
@@ -144,11 +144,11 @@ export function ongoing(page: InterfaceRoute): Ongoing[] {
   }
   const install = activeDownload.value;
   if (install) {
-    const name = install.displayName || install.item.version_id;
+    const doing = install.item.content?.action.kind === 'uninstall' ? 'Removing' : 'Downloading';
     busy.push({
       key: 'install',
-      label: name,
-      title: name,
+      label: install.pct > 0 ? `${doing} ${install.pct}%` : doing,
+      title: install.displayName || install.item.version_id,
       line: install.pct > 0 ? `${install.label}, ${install.pct}%` : install.label,
       tone: 'accent',
       mood: 'work',
@@ -174,7 +174,7 @@ export function ongoing(page: InterfaceRoute): Ongoing[] {
     const { title, summary, detail, tone } = failure.viewModel;
     failed.push({
       key: `failed ${failure.operationId}`,
-      label: title,
+      label: tone === 'err' ? 'Install failed' : title,
       title: failure.displayName,
       line: detail || summary,
       tone,
@@ -198,5 +198,5 @@ export function ongoing(page: InterfaceRoute): Ongoing[] {
       open: openInstance(prepared.id),
     });
   }
-  return [...starting, ...crashed, ...busy, ...playing, ...finished, ...failed, ...quiet];
+  return [...starting, ...crashed, ...failed, ...busy, ...playing, ...finished, ...quiet];
 }

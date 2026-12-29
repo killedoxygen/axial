@@ -27,12 +27,7 @@ export function WindowField({
   const [wDraft, setWDraft] = useState<string | null>(null);
   const [hDraft, setHDraft] = useState<string | null>(null);
 
-  const presets = useMemo<WindowPresetSpec[]>(() => {
-    const fits = buildWindowPresets()
-      .filter((preset) => preset.w > 0)
-      .reverse();
-    return [GAME_DEFAULT, ...fits];
-  }, []);
+  const presets = useMemo(() => [GAME_DEFAULT, ...buildWindowPresets().filter((preset) => preset.w > 0)], []);
 
   const inheriting = inherit?.active === true;
   const activePreset = inheriting ? '' : (presets.find((p) => p.w === width && p.h === height)?.id ?? 'custom');

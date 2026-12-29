@@ -56,7 +56,7 @@ export const SHORTCUTS: ShortcutDef[] = [
   },
   {
     id: 'launch-selected',
-    label: 'Launch selected instance',
+    label: 'Play selected instance',
     defaultCombos: [{ key: 'Enter', ctrl: true }],
     run: () => {
       const currentRoute = route.value;

@@ -132,27 +132,29 @@ function harness(saveNativeSkinPng = async (_png: Blob, _name: string): Promise<
     },
   });
   const primitives = Object.fromEntries(
-    ['CapePicker', 'SkinEditDialog', 'SkinFinder', 'SkinSnapshotImg', 'SkinStage', 'SkinUploadDialog', 'WearTile'].map(
-      (name) => [`accounts/${name}`, { [name]: name }],
-    ),
+    ['CapePicker', 'SkinDoors', 'SkinEditDialog', 'SkinFinder', 'SkinUploadDialog'].map((name) => [
+      `accounts/${name}`,
+      { [name]: name },
+    ]),
   );
-  primitives['accounts/WearTile'] = { WearTile: 'WearTile', WearGrid: 'WearGrid' };
   const { Wardrobe } = loadSource<typeof import('../src/accounts/Wardrobe')>('accounts/Wardrobe.tsx', {
     ...primitives,
+    'accounts/SkinStage': { SkinFigure: 'SkinFigure', SkinRoom: 'SkinRoom' },
     'accounts/default-skins': defaults,
     'accounts/wardrobe-state': machine,
     'accounts/player-skin': { profileCape: () => null },
     'ui/Atoms': { Notice: 'Notice', Status: 'Status' },
-    'ui/Icons': { Icon: 'Icon' },
     'accounts/api': api,
     'accounts/types': { NO_CAPE_VALUE: '__none' },
     'accounts/skin-menu': { savedSkinMenuItems: () => [] },
-    'accounts/use-palette-fit': { usePaletteFit: () => [Infinity, Infinity] },
     'accounts/use-saved-skin-edit-workflow': { useSavedSkinEditWorkflow: () => ({ editReplacementDrop: {} }) },
     'accounts/use-saved-skin-lookup-workflow': { useSavedSkinLookupWorkflow: () => ({}) },
     'accounts/use-saved-skin-upload-workflow': { useSavedSkinUploadWorkflow: () => ({ uploadDrop: {} }) },
     'accounts/use-saved-skin-native-drag-drop': { useSavedSkinNativeDragDrop() {} },
-    'preact/hooks': { useRef: <V>(value: V) => ({ current: value }), useMemo: <V>(read: () => V) => read() },
+    'preact/hooks': {
+      useMemo: <V>(read: () => V) => read(),
+      useRef: <V>(value: V) => ({ current: value }),
+    },
     'preact/jsx-runtime': {
       jsx: (type: unknown, props: Record<string, unknown>) => ({ type, props }),
       jsxs: (type: unknown, props: Record<string, unknown>) => ({ type, props }),
@@ -193,7 +195,7 @@ function harness(saveNativeSkinPng = async (_png: Blob, _name: string): Promise<
       return accountRefreshes;
     },
     view() {
-      return nodes(Wardrobe());
+      return nodes(Wardrobe({ offline: false, accountsProblem: null }));
     },
   };
 }
@@ -513,8 +515,12 @@ test('unexpected native skin rejection shapes use safe copy and later file reads
   assert.equal(await nativeSkinBoundary(async () => null).pickNativeSkinFile(), null);
 });
 
-const queuedTiles = (h: ReturnType<typeof harness>): number =>
-  h.view().filter((node) => node.type === 'WearTile' && node.props.queued === true).length;
+const queuedDoors = (h: ReturnType<typeof harness>): number =>
+  h
+    .view()
+    .filter((node) => node.type === 'SkinDoors')
+    .flatMap((node) => node.props.doors as { queued?: boolean }[])
+    .filter((door) => door.queued).length;
 
 test('an applied skin waits in the wardrobe until it has settled, and then says why it failed', async () => {
   const h = harness();
@@ -522,14 +528,14 @@ test('an applied skin waits in the wardrobe until it has settled, and then says 
   await h.machine.applySkin(skin.texture_key);
   assert.deepEqual(h.notices, ['Skin queued.']);
   await h.receive({ pending: pending() });
-  assert.equal(queuedTiles(h), 1);
+  assert.equal(queuedDoors(h), 1);
   assert.deepEqual(inlineErrors(h), []);
   await h.receive({ pending: pending({ error: 'Minecraft is temporarily unavailable.' }) });
-  assert.equal(queuedTiles(h), 1);
+  assert.equal(queuedDoors(h), 1);
   assert.deepEqual(inlineErrors(h), ['Minecraft is temporarily unavailable.']);
   assert.equal(h.accountRefreshes, 0);
   await h.receive({ pending: pending({ phase: 'failed', error: failure }) });
-  assert.equal(queuedTiles(h), 0);
+  assert.equal(queuedDoors(h), 0);
   assert.deepEqual(inlineErrors(h), [failure]);
   assert.equal(h.accountRefreshes, 1, 'the Minecraft profile may be another one now');
   assert.equal(h.calls.length, 1);
@@ -543,7 +549,7 @@ test('the wardrobe shows only the queue of the account it is open for', async ()
   assert.deepEqual(inlineErrors(h), []);
   await h.receive({ account_id: accountB, pending: null });
   assert.equal(h.machine.wardrobeData.value.state, 'ready');
-  assert.equal(queuedTiles(h), 0);
+  assert.equal(queuedDoors(h), 0);
 });
 
 test('a late cancellation of the previous account says nothing', async () => {

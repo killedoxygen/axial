@@ -1,19 +1,20 @@
-import type { JSX } from 'preact';
+import type { ComponentChildren, JSX } from 'preact';
+import { useRef, useState } from 'preact/hooks';
 import { Icon } from '../ui/Icons';
+import { Popover } from '../ui/Popover';
 import { capeFileUrl } from './api';
 import { NO_CAPE_VALUE } from './types';
 import { type MinecraftCape } from '../generated/MinecraftCape';
-import { WearGrid, WearTile } from './WearTile';
 
 const isActive = (cape: MinecraftCape): boolean => cape.state.toLowerCase() === 'active';
 
-/** "No cape", then the capes this Minecraft profile owns, the active one first. */
+/** The capes this Minecraft profile owns, each as its own cloth, the active one first; then none. */
 export function CapePicker({
   capes,
   value,
   busy = false,
   locked,
-  limit,
+  most = Infinity,
   onChange,
 }: {
   capes: MinecraftCape[];
@@ -21,54 +22,61 @@ export function CapePicker({
   busy?: boolean;
   /** Why the cape cannot be changed right now. */
   locked?: string;
-  /** How many tiles fit; the rest go behind "+N". */
-  limit?: number;
+  /** How many are shown at once; the rest go behind "+N". The chosen one always has a place. */
+  most?: number;
   onChange: (value: string) => void;
 }): JSX.Element {
+  const [open, setOpen] = useState(false);
+  const more = useRef<HTMLDivElement>(null);
   const sorted = [...capes].sort(
     (left, right) => Number(isActive(right)) - Number(isActive(left)) || left.id.localeCompare(right.id),
   );
-  return (
-    <WearGrid
-      label="Capes"
-      role="radiogroup"
-      limit={limit}
-      aria-busy={busy || undefined}
-      aria-disabled={locked ? true : undefined}
-      title={locked}
-      note={
-        value !== NO_CAPE_VALUE &&
-        !capes.some((cape) => cape.id === value) && <p class="cp-wear-note">The saved cape is not on this profile.</p>
-      }
+  const chosen = sorted.find((cape) => cape.id === value);
+  let places = sorted.length > most ? most - 1 : sorted.length;
+  if (chosen && sorted.indexOf(chosen) >= places) places -= 1;
+  const shown = sorted.filter((cape, index) => index < places || cape === chosen);
+
+  const cloth = (id: string, name: string, picture: ComponentChildren): JSX.Element => (
+    <button
+      key={id}
+      type="button"
+      class="cp-cape"
+      role="radio"
+      aria-checked={value === id}
+      aria-label={name}
+      title={locked ?? name}
+      disabled={busy || Boolean(locked)}
+      onClick={() => onChange(id)}
     >
-      <WearTile
-        role="radio"
-        name="No cape"
-        worn={value === NO_CAPE_VALUE}
-        inHand={value === NO_CAPE_VALUE}
-        disabled={busy || Boolean(locked)}
-        onSelect={() => onChange(NO_CAPE_VALUE)}
-      >
-        <span class="cp-cape" data-none>
-          <Icon name="x" size={16} />
-        </span>
-      </WearTile>
-      {sorted.map((cape, index) => (
-        <WearTile
-          key={cape.id}
-          role="radio"
-          name={isActive(cape) ? 'Active cape' : `Cape ${index + 1}`}
-          title={cape.id}
-          worn={value === cape.id}
-          inHand={value === cape.id}
-          disabled={busy || Boolean(locked)}
-          onSelect={() => onChange(cape.id)}
-        >
-          <span class="cp-cape">
-            <img src={capeFileUrl(cape)} alt="" draggable={false} />
-          </span>
-        </WearTile>
-      ))}
-    </WearGrid>
+      {picture}
+    </button>
+  );
+  const capeCloth = (cape: MinecraftCape): JSX.Element =>
+    cloth(
+      cape.id,
+      `Cape ${sorted.indexOf(cape) + 1}`,
+      <img src={capeFileUrl(cape)} alt="" decoding="sync" draggable={false} />,
+    );
+
+  return (
+    <div class="cp-capes" role="radiogroup" aria-label="Capes" aria-busy={busy || undefined}>
+      {shown.map(capeCloth)}
+      {shown.length < sorted.length && (
+        <div ref={more} class="cp-capes-more">
+          <button type="button" class="cp-cape" aria-expanded={open} title="More capes" onClick={() => setOpen(!open)}>
+            +{sorted.length - shown.length}
+          </button>
+          {open && (
+            <Popover anchor={more} side="right" onDismiss={() => setOpen(false)} class="cp-pop cp-capes-pop">
+              <div class="cp-capes" role="radiogroup" aria-label="More capes" onClick={() => setOpen(false)}>
+                {sorted.filter((cape) => !shown.includes(cape)).map(capeCloth)}
+              </div>
+            </Popover>
+          )}
+        </div>
+      )}
+      {cloth(NO_CAPE_VALUE, 'No cape', <Icon name="x" size={14} />)}
+      {value !== NO_CAPE_VALUE && !chosen && <p class="cp-capes-note">The saved cape is not on this profile.</p>}
+    </div>
   );
 }
