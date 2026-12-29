@@ -30,7 +30,7 @@ pub const MAX_TOTAL: u64 = 16 << 30;
 const SMALL: u64 = 1 << 20;
 const PARALLEL: usize = 64;
 /// What stays free for everything else that writes to the disk.
-const HEADROOM: u64 = 128 << 20;
+pub const HEADROOM: u64 = 128 << 20;
 
 pub fn has_install_space(free: u64, bytes: u64) -> bool {
     free.checked_sub(bytes).is_some_and(|left| left >= HEADROOM)

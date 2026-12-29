@@ -21,7 +21,7 @@ use crate::{
     library::GenerationPin,
     tasks::{CancellationToken, SpawnError, TaskHandle},
 };
-use axial_minecraft::files::has_install_space;
+use axial_minecraft::files::{HEADROOM, has_install_space};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeSet, HashMap},
@@ -648,7 +648,7 @@ fn problem(
         InstanceError::SettlementRequired => Problem::Unsettled,
         InstanceError::VersionUnavailable => Problem::Offline,
         _ if free.is_some_and(|free| !has_install_space(free, left)) => Problem::NoSpace {
-            needed: total,
+            needed: total + HEADROOM,
             free: free.unwrap_or_default(),
         },
         InstanceError::Conflict => Problem::Changed,
