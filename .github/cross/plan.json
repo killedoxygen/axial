@@ -19,10 +19,10 @@
  "jobs": [
   {
    "game": "vanilla-1.21.1",
-   "tag": "trial-plain-a",
+   "tag": "trial-plain-b",
    "without": "",
    "rounds": "6",
-   "order": "off:half main:half",
+   "order": "main:half off:half",
    "kinds": "main off",
    "memory": "",
    "heap": "",
