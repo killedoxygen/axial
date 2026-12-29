@@ -16,8 +16,6 @@ __pycache__/
 
 # Frontend build artifacts
 frontend/dist/
-frontend/dist.stage-*/
-frontend/dist.previous-*/
 target/
 
 # Local-only
