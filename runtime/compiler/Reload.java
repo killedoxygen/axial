@@ -11,7 +11,7 @@ import static org.objectweb.asm.Opcodes.*;
 /** The first resource reload: the call that starts it, the method that runs it and its instance. */
 record Reload(Program.Point start, Symbol run, Symbol done) {
     static final String FUTURE = "Ljava/util/concurrent/CompletableFuture;";
-    static final String EXECUTOR = "Ljava/util/concurrent/Executor;";
+    private static final String EXECUTOR = "Ljava/util/concurrent/Executor;";
     /** A listener gets threads for its preparation and the thread of the game for the rest. */
     private static final String RUN = "\\((L[^;]+;)+\\Q" + EXECUTOR + "\\E(L[^;]+;)?\\Q" + EXECUTOR + ")" + FUTURE + "\\E";
 
@@ -122,7 +122,7 @@ record Reload(Program.Point start, Symbol run, Symbol done) {
     }, (site, e) -> e.before(site.points().get(0), Edit.helper("Order", "images", "(" + EXECUTOR + ")" + EXECUTOR)));
 
     /** How a listener starts, with the only one that loads the models. */
-    static Map<Symbol, String> listeners(Program p) {
+    private static Map<Symbol, String> listeners(Program p) {
         var found = new LinkedHashMap<Symbol, String>();
         for (var run : p.facts().shaped(RUN)) {
             var models = p.type(run.owner()).isInterface() ? models(p, run.owner()) : null;
@@ -163,7 +163,7 @@ record Reload(Program.Point start, Symbol run, Symbol done) {
             && listens(p, kind.getInternalName(), listener)).distinct().count();
     }
 
-    static boolean listens(Program p, String type, String listener) {
+    private static boolean listens(Program p, String type, String listener) {
         for (var at = p.type(type); at != null; at = p.game(at.parent()) ? p.type(at.parent()) : null)
             if (at.interfaces().stream().anyMatch(api -> api.equals(listener) || p.game(api) && p.type(api).interfaces().contains(listener))) return true;
         return false;

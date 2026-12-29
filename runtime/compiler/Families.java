@@ -59,7 +59,7 @@ final class Families {
         edge(Presentation.TITLE, "splash_exit"),
         shared(StateLink.CONSTRUCTION, StateLink.TRANSITIONS),
         edge(Reload.LIFETIME),
-        new Family("model_priority", List.of("first_reload"), List.of(Reload.ORDER, Models.STEPS)),
+        edge(Reload.ORDER, "first_reload"),
         edge(Reload.FRAMES, "first_reload"),
         edge(Reload.ALONE, "model_priority"),
         edge(Edges.PACK_LISTING, "first_reload"),
@@ -70,14 +70,14 @@ final class Families {
         edge(Glyphs.SORTED),
         edge(Glyphs.UNICODE),
         edge(Glyphs.PAGES),
-        new Family("model_roots", List.of("first_reload"), List.of(Models.ROOTS, Models.CONDITIONS, Models.DEPENDENCIES,
+        new Family("model_roots", List.of("first_reload"), List.of(Models.ROOTS, Models.CONDITIONS, Models.PARTS, Models.DEPENDENCIES,
             Models.MATERIALS, Models.TURNED, Models.LOCATIONS, Models.VARIANTS, Models.COLOURS,
-            Models.DEMAND, Models.THREADED, Models.COPIED, Models.MISSING, Reload.IMAGES)),
+            Quads.FACES, Quads.AREAS, Quads.MODELS, Quads.MISSES, Reload.IMAGES)),
         edge(Models.PARENTS),
         edge(Palettes.PACK)
     );
 
     /** The same with a loader, where mods can rely on the order in which the game loads. */
     static final List<Family> LOADED = ALL.stream().filter(family -> !family.id().equals("reload_barrier"))
-        .map(family -> family.id().equals("model_priority") ? new Family(family.id(), family.requires(), List.of(Reload.MODS, Models.STEPS)) : family).toList();
+        .map(family -> family.id().equals("model_priority") ? edge(Reload.MODS, "first_reload") : family).toList();
 }

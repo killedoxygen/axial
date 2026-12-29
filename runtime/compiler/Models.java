@@ -79,6 +79,25 @@ final class Models {
         return true;
     }
 
+    /**
+     * Every state of a block bakes all parts of its model again. The game keeps what a part consists of, so a second
+     * turn asks for nothing new. Points: the part that one selector bakes. Symbols: how a part does that.
+     */
+    static final Pass PARTS = Edges.movable("multipart_parts", ONE, Models::parts,
+        (site, e) -> e.wrap(site.points().get(0), "Models", "part", Type.getObjectType(site.symbols().get(0).owner())));
+
+    private static List<Pass.Site> parts(Program p) {
+        var sites = new ArrayList<Pass.Site>();
+        for (var selector : selectors(p)) {
+            var compile = selector.points().get(0).method();
+            for (var use : p.facts().calls(selector.owner(), compile.name, compile.desc)) for (var node : use.method().instructions)
+                if (node instanceof MethodInsnNode bake && bake.getOpcode() == INVOKEVIRTUAL && bake.desc.matches("\\(L[^;]+;Ljava/util/function/Function;L[^;]+;(L[^;]+;)?\\)L[^;]+;")
+                        && p.flow(use).definition(bake, 0) instanceof MethodInsnNode part && part.owner.equals(selector.owner()) && part.desc.equals("()L" + bake.owner + ";"))
+                    sites.add(new Pass.Site(use.owner(), List.of(new Program.Point(use.owner(), use.method(), bake)), List.of(Symbol.of(bake))));
+        }
+        return sites;
+    }
+
     /** The bakery loads what a model names, once more for each state that shares the model. Symbols: how each model names it. */
     static final Pass DEPENDENCIES = asked("model_dependencies", "dependencies", NAMES, false);
 
@@ -146,126 +165,6 @@ final class Models {
         e.replace(site.points().get(2), new LdcInsnNode(Edit.handle((MethodInsnNode) test.at())), Edit.helper("Models", "variant",
             "(Ljava/util/Collection;Ljava/lang/Object;Ljava/lang/String;" + Edit.HANDLE + ")L" + STREAM + ";"));
     });
-
-    private static final String MAP = "java/util/Map", COPY = "java/util/IdentityHashMap", EACH_KEY = "(Ljava/util/function/Consumer;)V", EACH_PAIR = "(Ljava/util/function/BiConsumer;)V",
-        THREADS = "(Ljava/util/Map;Ljava/util/function/BiFunction;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;";
-
-    /**
-     * The bakery makes a model for every name and every state, and a game shows few of them. Points: where a block of
-     * code runs for each name or state, and where the table begins that it fills. Symbols: that table, when it is a field.
-     * Whoever asks makes the model, often a thread that builds the land. Mods only know that from games that make their
-     * models beside the first thread, and those collect what the models miss.
-     */
-    static final Pass DEMAND = Edges.movable("models_on_demand", EACH, p -> {
-        if (missed(p).isEmpty() || steps(p).isEmpty()) return List.of();
-        var blocks = new LinkedHashSet<>(bakes(p));
-        for (var site : LOCATIONS.match(p)) for (var named : site.points()) {
-            blocks.add(new Symbol(named.owner(), named.method().name, named.method().desc));
-            for (var use : p.facts().calls(named.owner(), named.method().name, named.method().desc)) blocks.add(new Symbol(use.owner(), use.method().name, use.method().desc));
-        }
-        return blocks.stream().map(block -> demand(p, block)).filter(Objects::nonNull).toList();
-    }, (site, e) -> {
-        var begin = site.points().get(1);
-        var table = Edit.helper("Baked", "table", "(L" + MAP + ";)L" + MAP + ";");
-        if (site.symbols().isEmpty()) {
-            e.after(begin, table);
-            each(site.points().get(0), e, new VarInsnNode(ALOAD, ((VarInsnNode) begin.at().getNext()).var));
-        } else {
-            e.before(begin, table);
-            each(site.points().get(0), e, new VarInsnNode(ALOAD, 0), e.get(site.symbols().get(0)));
-        }
-    });
-
-    private static void each(Program.Point point, Edit e, AbstractInsnNode... table) {
-        var call = (MethodInsnNode) point.at();
-        e.before(point, table);
-        e.replace(point, Edit.helper("Baked", "each", "(L" + (call.desc.equals(EACH_PAIR) ? MAP : "java/util/Collection") + ";" + call.desc.substring(1, call.desc.length() - 2) + "L" + MAP + ";)V"));
-    }
-
-    /** Newer games make the models of all states on all threads. Points: the call that does it. */
-    static final Pass THREADED = Edges.movable("models_on_demand_threaded", ONE, p -> steps(p).isEmpty() ? List.of() : bakes(p).stream().flatMap(block -> uses(p, block)).filter(use -> use.at() instanceof MethodInsnNode call
-        && call.getOpcode() == INVOKESTATIC && call.desc.equals(THREADS)).map(use -> new Pass.Site(use.owner(), List.of(use), List.of())).toList(),
-        (site, e) -> e.replace(site.points().get(0), Edit.helper("Baked", "each", THREADS)));
-
-    /** They copy that table and then look for states without a model. Points: where the look runs for each state and the three instructions of the copy. */
-    static final Pass COPIED = Edges.movable("models_on_demand_copied", ONE, p -> {
-        var sites = new ArrayList<Pass.Site>();
-        if (!THREADED.match(p).isEmpty()) for (String owner : p.facts().literal("Missing model for variant: ")) for (var block : p.code(owner).methods)
-            uses(p, new Symbol(owner, block.name, block.desc)).filter(use -> Facts.is(use.at(), "com/google/common/collect/ImmutableList", "forEach", EACH_KEY)).forEach(use -> {
-                for (var node : use.method().instructions) if (Facts.is(node, COPY, "<init>", "(L" + MAP + ";)V") && node.getPrevious() instanceof VarInsnNode && p.flow(use).source(node, 1).isEmpty()) {
-                    var made = p.flow(use).definition(node, 0);
-                    sites.add(new Pass.Site(owner, Stream.of(use.at(), made, made.getNext(), node).map(at -> new Program.Point(owner, use.method(), at)).toList(), List.of()));
-                }
-            });
-        return sites;
-    }, (site, e) -> {
-        var copy = site.points().get(3);
-        each(site.points().get(0), e, new VarInsnNode(ALOAD, ((VarInsnNode) copy.at().getPrevious()).var));
-        e.replace(site.points().get(1));
-        e.replace(site.points().get(2));
-        e.replace(copy, Edit.helper("Baked", "copy", "(L" + MAP + ";)L" + MAP + ";"));
-    });
-
-    /** The blocks that make one model of a name or state. */
-    private static List<Symbol> bakes(Program p) {
-        return p.facts().literal("Unable to bake model: ").stream().flatMap(bakery -> p.code(bakery).methods.stream().filter(method -> Stream.of(method.instructions.toArray())
-            .anyMatch(node -> node instanceof LdcInsnNode text && text.cst instanceof String name && name.startsWith("Unable to bake model: "))).map(method -> new Symbol(bakery, method.name, method.desc))).toList();
-    }
-
-    /** Who receives this block. Points: the calls. */
-    private static Stream<Program.Point> uses(Program p, Symbol block) {
-        return p.code(block.owner()).methods.stream().flatMap(method -> actions(method, block).map(action -> new Program.Point(block.owner(), method, p.flow(block.owner(), method).use(action))));
-    }
-
-    private static Stream<InvokeDynamicInsnNode> actions(MethodNode method, Symbol block) {
-        return Stream.of(method.instructions.toArray()).filter(InvokeDynamicInsnNode.class::isInstance).map(InvokeDynamicInsnNode.class::cast).filter(action -> action.bsmArgs.length > 1
-            && action.bsmArgs[1] instanceof Handle target && block.equals(new Symbol(target.getOwner(), target.getName(), target.getDesc())));
-    }
-
-    /** Where this block runs for each of many keys, if all it does is to put what it makes for a key into one table. */
-    private static Pass.Site demand(Program p, Symbol block) {
-        var body = p.method(block);
-        var puts = Stream.of(body.instructions.toArray()).filter(node -> Facts.is(node, MAP, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;")).toList();
-        if (puts.size() != 1 || !body.desc.endsWith(")V") || !(p.flow(block.owner(), body).start(puts.get(0)) instanceof VarInsnNode table)
-                || !p.flow(block.owner(), body).source(puts.get(0), 1).isEmpty()) return null;
-        for (var each : uses(p, block).toList()) {
-            if (!(each.at() instanceof MethodInsnNode call) || !call.name.equals("forEach") || !call.desc.equals(EACH_KEY) && !call.desc.equals(EACH_PAIR)) continue;
-            // The block belongs to the object that holds the table, or it received a table that this method has just made.
-            boolean fixed = (body.access & ACC_STATIC) != 0;
-            if (!fixed && table.var == 0) {
-                if (!(table.getNext() instanceof FieldInsnNode field) || field.getOpcode() != GETFIELD || !field.owner.equals(block.owner())) return null;
-                var stores = p.code(block.owner()).methods.stream().flatMap(own -> Stream.of(own.instructions.toArray()).filter(put -> put.getOpcode() == PUTFIELD
-                    && Symbol.of(put).equals(Symbol.of(field))).map(put -> new Program.Point(block.owner(), own, put))).toList();
-                return stores.size() == 1 && stores.get(0).method().name.equals("<init>") ? new Pass.Site(block.owner(), List.of(each, stores.get(0)), List.of(Symbol.of(field))) : null;
-            }
-            int captured = 0;
-            for (int slot = fixed ? 0 : 1; slot < table.var; captured++) slot += Type.getArgumentTypes(body.desc)[captured].getSize();
-            var flow = p.flow(each);
-            var made = flow.definition(actions(each.method(), block).findFirst().orElseThrow(), fixed ? captured : captured + 1);
-            for (var begin : each.method().instructions) if (made != null && made.getOpcode() == NEW && begin instanceof MethodInsnNode init && init.name.equals("<init>")
-                    && flow.definition(init, 0) == made && init.getNext().getOpcode() == ASTORE)
-                return new Pass.Site(block.owner(), List.of(each, new Program.Point(block.owner(), each.method(), init)), List.of());
-        }
-        return null;
-    }
-
-    /** The game lists the textures that its models miss once all of them are made. Points: each such list. */
-    static final Pass MISSING = Edges.movable("missing_textures", ONE, p -> DEMAND.match(p).isEmpty() && THREADED.match(p).isEmpty() ? List.of() : missed(p),
-        (site, e) -> site.points().forEach(list -> e.replace(list, Edit.helper("Baked", "missing", "(L" + MAP + ";" + EACH_PAIR.substring(1)))));
-
-    /** Points: where a reload gives the thread of the game to a listener, which finishes with it. */
-    static final Pass STEPS = Edges.movable("reload_steps", EACH, p -> DEMAND.match(p).isEmpty() && THREADED.match(p).isEmpty() ? List.of() : steps(p),
-        (site, e) -> e.before(site.points().get(0), Edit.helper("Baked", "steps", "(" + Reload.EXECUTOR + ")" + Reload.EXECUTOR)));
-
-    private static List<Pass.Site> steps(Program p) {
-        return Reload.listeners(p).keySet().stream().flatMap(run -> p.facts().calls(run.owner(), run.name(), run.descriptor()).stream().filter(call -> !Reload.listens(p, call.owner(), run.owner())))
-            .filter(call -> call.at().getPrevious() instanceof VarInsnNode).map(call -> new Pass.Site(call.owner(), List.of(call), List.of())).toList();
-    }
-
-    private static List<Pass.Site> missed(Program p) {
-        return Edges.grouped(p.facts().literal("Missing textures in model ").stream().flatMap(owner -> p.facts().calls(MAP, "forEach", EACH_PAIR).stream().filter(call -> call.owner().equals(owner)
-            && Facts.is(p.flow(call).definition(call.at(), 0), "com/google/common/collect/Multimap", "asMap", "()L" + MAP + ";"))).toList());
-    }
 
     /** The colours of most blocks depend on none of their properties. Points: each request for the values of those properties. */
     static final Pass COLOURS = Edges.movable("state_colours", ONE, p -> {

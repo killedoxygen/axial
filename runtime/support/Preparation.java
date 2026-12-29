@@ -14,6 +14,7 @@ public final class Preparation {
     private final Map<String, List<String>> listings = new TreeMap<>();
     private final Map<FileSystem, List<String>> packs = new IdentityHashMap<>();
     final Models.Shared models = new Models.Shared();
+    final Quads quads = new Quads();
     final Order order = new Order();
     final Setup setup = new Setup();
     final Map<Object, Shapes.Compared> compared = new IdentityHashMap<>();
