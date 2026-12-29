@@ -164,9 +164,12 @@ final class Speed extends World {
         Look.say("travel");
         if (number("stacks") > 0) { Thread stacks = new Thread(() -> stacks((long) (1000 * travel)), "Look stacks"); stacks.setDaemon(true); stacks.start(); }
         if (number("states") > 0 && travel > 0) states(travel);
+        Integer samples = Integer.getInteger("look.samples");
+        if (samples != null) Samples.begin(samples);
         biome();
         for (double t = 20; t < travel; t += 20) { until(first + t); account("in travel"); biome(); }
         until(first + travel);
+        if (samples != null) Samples.call("stop");
         account("rest");
         Look.say("rest");
         until(first + travel + rest);
@@ -185,6 +188,7 @@ final class Speed extends World {
         recorder.join();
         clock.shutdownNow();
         if (waits != null) Baking.write(waits, Look.out + ".jfr");
+        if (samples != null) Samples.write(Look.out + ".flight.jfr");
         write();
         collected("collected");
         if (number("reload") > 0) {

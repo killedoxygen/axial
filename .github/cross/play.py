@@ -131,6 +131,7 @@ def play(kind,tag,mode,saves,plan,limit=900,distance=8,extra=(),env=None,setting
         other=kinds['new']['args']; a[0]=other[0]; value['java']=kinds['new']['java']; a[1:1]=[x for x in other if x.startswith('--add-opens')]
     # Newer Java counts the processors of the whole job on Windows, not the two that the game may use, and makes threads for four.
     if 'half' in variant:a[1:1]=['-XX:ActiveProcessorCount=2']
+    if mode=='speed' and plan.get('samples'):a[1:1]=[f"-Dlook.samples={plan['samples']}"]
     d=Path(a[a.index('--gameDir')+1]); a[0]=re.sub(r'^\\\\\?\\','',a[0])
     for name,source in saves.items():
         shutil.rmtree(d/'saves'/name,ignore_errors=True)
@@ -189,6 +190,9 @@ def play(kind,tag,mode,saves,plan,limit=900,distance=8,extra=(),env=None,setting
         turning.join(120)
         if turning.error or turning.is_alive():emit('turns',tag=tag,error=turning.error or 'still writing')
     crashes(d,tag,a)
+    if (flight:=out/f'{tag}.flight.jfr').exists():
+        # Every different stack once is a small part of it.
+        read=sp.run([Path(os.environ['JAVA_HOME_21_X64'])/'bin'/('java.exe' if host.win else 'java'),here/'Frames.java',flight,out/f'{tag}.frames.gz'],capture_output=True); emit('frames',tag=tag,bytes=flight.stat().st_size,error=read.stderr.decode(errors='replace')[-600:]); flight.unlink()
     if (d/'options.txt').exists() and mode!='speed':shutil.copy(d/'options.txt',out/f'{tag}.options.txt')
     if old is not None:(d/'options.txt').write_bytes(old)
     hide=re.compile('token|session|password|secret',re.I)
@@ -315,7 +319,7 @@ def speed(order,rounds,java,plan,old=False):
         plan=dict(plan,first=60,travel=0,rest=0,stand=0,capped=0); rounds*=2
     else:save=primed(world(work/'plain',f'level-seed={plan["seed"]}\n',['gamerule doWeatherCycle false','weather clear 1000000',*AREA,'save-all flush'],java),
         ['gamerule doWeatherCycle false','weather clear 1000000','gamemode creative @a','time set 1000','gamerule doDaylightCycle true'],java)
-    times=dict(y=HEIGHT,speed=10.9,stacks=plan.get('stacks',0),states=plan.get('states',0),turns=plan.get('turns',0),busy=plan.get('busy',0),notbefore=int(1000*plan.get('notbefore',0)),reload=plan.get('reload',0),parks=plan.get('parks',0),**{k:plan[k] for k in('wait','first','travel','rest','stand','capped')}); limit=sum(plan[k] for k in('wait','first','travel','rest','stand','capped'))+(900 if HEAVY or os.environ.get('MEMORY_MB') else 240)+(1200 if plan.get('busy') else 0)
+    times=dict(y=HEIGHT,speed=10.9,stacks=plan.get('stacks',0),states=plan.get('states',0),samples=plan.get('samples',0),turns=plan.get('turns',0),busy=plan.get('busy',0),notbefore=int(1000*plan.get('notbefore',0)),reload=plan.get('reload',0),parks=plan.get('parks',0),**{k:plan[k] for k in('wait','first','travel','rest','stand','capped')}); limit=sum(plan[k] for k in('wait','first','travel','rest','stand','capped'))+(900 if HEAVY or os.environ.get('MEMORY_MB') else 240)+(1200 if plan.get('busy') else 0)
     holder=small(os.environ['MEMORY_MB']) if os.environ.get('MEMORY_MB') else None
     n=-1; again=0
     while (n:=n+1)<rounds:
