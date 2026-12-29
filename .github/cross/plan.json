@@ -14,27 +14,15 @@
  "stacks": 0,
  "jit": 0,
  "why": 0,
- "parallel": 3,
+ "parallel": 2,
  "budget": 19000,
  "jobs": [
   {
-   "game": "vanilla-1.16.5",
-   "tag": "test8",
-   "without": "",
-   "rounds": "1",
-   "order": "off:half main:half off:half:fps20 main:half:fps20",
-   "kinds": "main off",
-   "memory": "",
-   "heap": "",
-   "os": "windows-2025",
-   "mode": "speed"
-  },
-  {
    "game": "forge-1.20.1",
-   "tag": "testcap-f",
+   "tag": "testslow-a",
    "without": "pack=core-forge",
    "rounds": "1",
-   "order": "off:half:fps20 main:half:fps20",
+   "order": "off:half:fps20:slow main:half:fps20:slow off:half:fps10 main:half:fps10",
    "kinds": "main off",
    "memory": "",
    "heap": "4096",
@@ -42,14 +30,14 @@
    "mode": "speed"
   },
   {
-   "game": "vanilla-1.21.1",
-   "tag": "testcap-v",
-   "without": "",
+   "game": "forge-1.20.1",
+   "tag": "testslow-b",
+   "without": "pack=core-forge",
    "rounds": "1",
-   "order": "main:half:fps20 off:half:fps20",
+   "order": "main:half:fps10 off:half:fps10 main:half:fps20:slow off:half:fps20:slow",
    "kinds": "main off",
    "memory": "",
-   "heap": "",
+   "heap": "4096",
    "os": "windows-2025",
    "mode": "speed"
   }
