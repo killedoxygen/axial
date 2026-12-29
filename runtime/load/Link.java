@@ -159,11 +159,17 @@ public final class Link {
         }
     }
 
-    private void record(String name, byte[] bytes, int kind) throws IOException {
+    static long mark(byte[] bytes) {
         CRC32 sum = new CRC32();
         sum.update(bytes);
-        long mark = sum.getValue() << 24 ^ bytes.length;
+        return sum.getValue() << 24 ^ bytes.length;
+    }
+
+    private void record(String name, byte[] bytes, int kind) throws IOException {
+        long mark = mark(bytes);
         names.add(name);
+        // A mod can replace an archive that is already in use. The classes from before are the ones that count.
+        if ((kind & (PLAIN | ASIDE)) == PLAIN && Table.given.getOrDefault(name, mark) != mark) dropped.add(name);
         Long prior = known.putIfAbsent(name, mark);
         if (prior != null) {
             // Two layers define this name differently. The loader keeps the choice.
