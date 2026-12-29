@@ -1,4 +1,5 @@
-import type { JSX } from 'preact';
+import type { ComponentChildren, JSX } from 'preact';
+import { Button, Empty } from './Atoms';
 import { Item } from './Item';
 import { instanceState } from './InstanceState';
 import { InstanceTile, tileHue } from './InstanceVisual';
@@ -80,5 +81,25 @@ export function NewInstanceCard(): JSX.Element {
       </span>
       <Item title="New instance" />
     </button>
+  );
+}
+
+/** Before the first one. `title` stands in for the plain words, such as the first welcome. */
+export function NoInstances({ title = 'No instances yet' }: { title?: ComponentChildren }): JSX.Element {
+  return (
+    <Empty
+      tone="accent"
+      title={title}
+      actions={
+        <>
+          <Button size="lg" icon="plus" onClick={openCreate}>
+            New instance
+          </Button>
+          <Button size="lg" variant="secondary" icon="copy" onClick={() => navigate({ name: 'import' })}>
+            Bring in from another launcher
+          </Button>
+        </>
+      }
+    />
   );
 }

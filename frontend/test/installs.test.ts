@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { apiModule, loadSource, requireDependency } from './source';
+import { apiModule, loadSource, pageParts, requireDependency, shown } from './source';
 import { queueSnapshot } from './wire';
 import * as installItems from '../src/install/item';
 import * as installPresenters from '../src/install/presenters';
@@ -67,6 +67,7 @@ function harness() {
     'ui/Art': { Art: 'Art' },
     'ui/InstanceVisual': { InstanceTile: 'InstanceTile' },
     'ui/Item': { Item: 'Item' },
+    'ui/Page': pageParts,
     'ui/use-now': { useNowTicker: () => 0 },
     'app/route': { navigate() {}, openCreate() {} },
     'discover/shared': { KIND_ICON: {} },
@@ -85,7 +86,7 @@ function harness() {
     if (!value || typeof value !== 'object' || !('props' in value)) return [];
     const node = value as Node;
     if (typeof node.type === 'function') return nodes(node.type(node.props));
-    return [node, ...nodes(node.props.children)];
+    return [node, ...nodes(shown(node.props))];
   }
   const view = (): Node[] => nodes(DownloadsView());
   async function click(found: Node | undefined): Promise<void> {

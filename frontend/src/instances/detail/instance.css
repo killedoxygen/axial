@@ -1,9 +1,7 @@
-/* An instance reads from the top-left like Home: its name as display type, its facts, Launch; then the tabs and
-   the pane, flat on the panel. Its world stands across the top of the panel, behind none of them. */
-.cp-view-page.cp-instance {
+/* An instance reads from the top-left like Home: its name, its facts, the way in; then the tabs and the pane, flat on
+   the panel. Its world stands across the top of the panel, behind none of them. */
+.cp-instance {
   position: relative;
-  gap: 0;
-  min-height: 100%;
 }
 .cp-instance > :not(.cp-vista) {
   position: relative;
@@ -20,30 +18,11 @@
     linear-gradient(to bottom, #000 50%, #000a 65%, #0002 80%, transparent 94%);
 }
 
-.cp-instance-head {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--s2);
-  min-width: 0;
+.cp-instance > .cp-hero {
   padding-top: var(--s6);
 }
-/* Pulled left by the first letter's side bearing, so its stem shares the chips' edge. */
-.cp-instance-name {
-  max-width: 100%;
-  margin: 0 0 -0.12em -2px;
-  padding-bottom: 0.12em;
-  overflow: hidden;
-  color: var(--text);
-  font-size: 40px;
-  font-weight: 700;
-  letter-spacing: -0.025em;
-  line-height: 46px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 /* Seven tabs with their counts stay on one line in a small window without the icons. */
-@media (min-width: 641px) and (max-width: 1100px) {
+@container page (max-width: 1040px) {
   .cp-instance > .cp-tabs .cp-tab-icon {
     display: none;
   }
@@ -51,64 +30,28 @@
     padding-left: var(--s4);
   }
 }
-.cp-instance-head .cp-status {
-  margin-right: var(--s1);
-}
 .cp-instance-clock {
   font-variant-numeric: tabular-nums;
 }
-.cp-instance-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--s2);
-  margin-top: var(--s3);
-}
 /* Its words change with what it is doing: it grows to them (`settleWidth`), and keeps its colour while it works. */
-.cp-instance-actions > .cp-btn {
+.cp-instance .cp-hero-acts > .cp-btn {
   justify-content: flex-start;
   overflow: hidden;
 }
-.cp-instance-actions > .cp-btn:has(> .cp-ring):disabled {
+.cp-instance .cp-hero-acts > .cp-btn:has(> .cp-ring):disabled {
   opacity: 1;
   cursor: progress;
 }
-.cp-instance-actions > .cp-ibtn {
+.cp-instance .cp-hero-acts > .cp-ibtn {
   background: var(--fill);
   color: var(--text);
 }
-.cp-instance-actions > .cp-ibtn:hover:not([disabled]) {
+.cp-instance .cp-hero-acts > .cp-ibtn:hover:not([disabled]) {
   background: var(--fill-2);
 }
 
-.cp-instance > .cp-tabs {
-  margin: var(--s8) 0 var(--page-step);
-}
-.cp-instance > .cp-notice {
-  margin-bottom: var(--s6);
-}
-
-/* Waiting on required files: what is happening, how far along, and the way to the queue. */
-.cp-install {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s3);
-  max-width: 640px;
-  margin-top: var(--s8);
-}
-.cp-install-copy h2 {
-  margin: 0;
-  color: var(--text);
-  font: var(--type-strong);
-}
-.cp-install-copy p {
-  margin: 2px 0 0;
-  color: var(--text-dim);
-  font: var(--type-body);
-}
-.cp-install-foot {
-  color: var(--text-mute);
-  font: var(--type-small);
-  font-variant-numeric: tabular-nums;
+.cp-instance > :is(.cp-tabs, .cp-install) {
+  margin-top: var(--s4);
 }
 
 /* A pane: its toolbar on one 32px line, then its content. Nothing here sits on a holder. */
@@ -116,43 +59,13 @@
   flex: 1;
   display: flex;
   flex-direction: column;
+  gap: var(--s4);
   min-width: 0;
   border-radius: var(--rad-card);
   transition: background var(--t-quick) var(--ease-out);
 }
 .cp-pane[data-drop-state='active'] {
   background: var(--accent-soft);
-}
-.cp-pane > .cp-empty {
-  flex: 1;
-  min-height: 240px;
-  padding: 0 var(--s6) 40px;
-}
-.cp-pane > .cp-empty > .cp-face {
-  margin-bottom: var(--s3);
-}
-.cp-pane > .cp-empty .cp-empty-actions {
-  margin-top: var(--s3);
-}
-.cp-pane > .cp-empty p {
-  max-width: 420px;
-  text-wrap: balance;
-}
-.cp-pane-bar {
-  display: flex;
-  align-items: center;
-  gap: var(--s2);
-  min-height: var(--h);
-  margin-bottom: var(--s4);
-}
-.cp-pane-bar > .cp-select-trigger {
-  min-width: 118px;
-}
-.cp-pane-bar > .cp-field {
-  width: 240px;
-}
-.cp-pane-bar > .cp-btn--soft:last-child {
-  margin-left: var(--s1);
 }
 .cp-update-all.cp-btn {
   padding: 0 var(--s2) 0 var(--s3);
@@ -180,7 +93,6 @@
 .cp-resource-note {
   align-items: center;
   gap: var(--s3);
-  margin-bottom: var(--s3);
   color: var(--text-dim);
   font: var(--type-body);
 }
@@ -225,7 +137,7 @@
 /* Screenshots: groups by day, each a grid of shots with a caption under the picture. */
 .cp-shots {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(var(--shot), 1fr));
   gap: var(--s4) var(--s3);
 }
 .cp-shot {

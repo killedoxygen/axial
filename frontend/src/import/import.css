@@ -1,24 +1,3 @@
-.cp-im {
-  gap: var(--s4);
-}
-/* Nothing found: the mascot takes the middle of what is left of the page. */
-.cp-im:has(> .cp-empty) {
-  min-height: 100%;
-}
-.cp-im > .cp-empty {
-  flex: 1;
-}
-.cp-im-head {
-  display: flex;
-  align-items: center;
-  gap: var(--s2);
-  min-height: var(--h-lg);
-}
-.cp-im-note {
-  margin: calc(-1 * var(--s4)) 0 0;
-  color: var(--text-dim);
-  font: var(--type-body);
-}
 .cp-launcher {
   flex: none;
   display: inline-block;

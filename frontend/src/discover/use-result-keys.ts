@@ -55,7 +55,7 @@ export function useResultKeys({
 
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         // Focus left on the rail after arriving still walks the list.
-        const outside = !loose && !list.closest('.cp-view-page')?.contains(target);
+        const outside = !loose && !list.closest('.cp-page')?.contains(target);
         if (!loose && !outside && !inSearch && !onRow) return;
         event.preventDefault();
         const ids = listed.value.map((item) => item.canonical_id);
@@ -69,7 +69,7 @@ export function useResultKeys({
         event.preventDefault();
         // Until the search answers, the rows still belong to the one before it.
         if (loadedSearchKey.value !== searchKey) return;
-        row(held)?.querySelector<HTMLElement>('.cp-discover-act button:not(:disabled)')?.click();
+        row(held)?.querySelector<HTMLElement>('.cp-acts button:not(:disabled)')?.click();
       } else if (event.key === 'ArrowRight' && (loose || onRow)) {
         event.preventDefault();
         onOpen(held);

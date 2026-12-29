@@ -3,6 +3,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { Empty, Fact } from '../ui/Atoms';
 import { Art } from '../ui/Art';
 import { ItemGhost } from '../ui/Item';
+import { Page, PageTop } from '../ui/Page';
 import { Icon } from '../ui/Icons';
 import { Segmented } from '../ui/Segmented';
 import { formatAge, formatDate } from '../ui/format';
@@ -73,18 +74,18 @@ export function ContentDetailView(): JSX.Element {
 
   if (!detail) {
     return (
-      <div class="cp-view-page cp-content">
+      <Page>
         {error ? (
           <Empty tone="err" title="Could not load this page">
             {error}
           </Empty>
         ) : (
-          <header class="cp-content-id">
+          <PageTop>
             <ItemGhost art={<Art size={72} />} />
-          </header>
+          </PageTop>
         )}
         <Tray />
-      </div>
+      </Page>
     );
   }
 
@@ -102,12 +103,32 @@ export function ContentDetailView(): JSX.Element {
     versions.some((version) => versionFits(version, detail.kind, target));
 
   return (
-    <div class="cp-view-page cp-content">
-      <header class="cp-content-id">
+    <Page>
+      <PageTop
+        tools={
+          <>
+            {instance ? (
+              <InstallTarget instance={instance} facts />
+            ) : (
+              !isPack &&
+              tray.value.length === 0 &&
+              (contentTargets.value.some(fits) ? (
+                <InstanceTargetPicker
+                  fits={fits}
+                  onPick={(id) => navigate({ name: 'content', id: detail.canonical_id, target: id })}
+                />
+              ) : (
+                contentTargets.value.length > 0 && <Fact>Fits none of your instances</Fact>
+              ))
+            )}
+            <ContentAction item={detail} instance={instance} flow={flow} unfit={unfit} creates={isPack} lead />
+          </>
+        }
+      >
         <Art url={detail.icon_url} icon={KIND_ICON[detail.kind]} size={72} />
         <div class="cp-content-copy">
           <div class="cp-content-name">
-            <h1 class="cp-h1">{detail.title}</h1>
+            <h1>{detail.title}</h1>
             {detail.author && <Fact>by {detail.author}</Fact>}
           </div>
           <p>{detail.summary}</p>
@@ -132,49 +153,30 @@ export function ContentDetailView(): JSX.Element {
             )}
           </div>
         </div>
-        <div class="cp-content-act">
-          {instance ? (
-            <InstallTarget instance={instance} facts />
-          ) : (
-            !isPack &&
-            tray.value.length === 0 &&
-            (contentTargets.value.some(fits) ? (
-              <InstanceTargetPicker
-                fits={fits}
-                onPick={(id) => navigate({ name: 'content', id: detail.canonical_id, target: id })}
-              />
-            ) : (
-              contentTargets.value.length > 0 && <Fact>Fits none of your instances</Fact>
-            ))
-          )}
-          <ContentAction item={detail} instance={instance} flow={flow} unfit={unfit} creates={isPack} lead />
-        </div>
-      </header>
+      </PageTop>
 
-      <div class="cp-content-frame">
-        <div class="cp-content-parts" data-part={part}>
-          {gallery.length > 0 && <Gallery images={gallery} />}
-          {body && versions.length > 0 && (
-            <Segmented<Part>
-              role="tablist"
-              ariaLabel="About this project"
-              value={part}
-              onChange={setPart}
-              options={[
-                { value: 'about', label: 'About' },
-                { value: 'versions', label: 'Versions' },
-              ]}
-            />
-          )}
-          {body && <ProjectBody body={body} title={detail.title} />}
-          {versions.length > 0 && (
-            <VersionsTable key={instance?.id ?? ''} detail={detail} instance={instance} flow={flow} />
-          )}
-        </div>
+      <div class="cp-content-parts" data-part={part}>
+        {gallery.length > 0 && <Gallery images={gallery} />}
+        {body && versions.length > 0 && (
+          <Segmented<Part>
+            role="tablist"
+            ariaLabel="About this project"
+            value={part}
+            onChange={setPart}
+            options={[
+              { value: 'about', label: 'About' },
+              { value: 'versions', label: 'Versions' },
+            ]}
+          />
+        )}
+        {body && <ProjectBody body={body} title={detail.title} />}
+        {versions.length > 0 && (
+          <VersionsTable key={instance?.id ?? ''} detail={detail} instance={instance} flow={flow} />
+        )}
       </div>
 
       <InstallConflictSheet flow={flow} />
       <Tray />
-    </div>
+    </Page>
   );
 }

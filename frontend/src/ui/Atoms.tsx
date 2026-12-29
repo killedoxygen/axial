@@ -306,10 +306,10 @@ export function Empty({
   actions,
   tone = 'mute',
 }: {
-  title: string;
+  title: ComponentChildren;
   children?: ComponentChildren;
   actions?: ComponentChildren;
-  tone?: 'mute' | 'err';
+  tone?: 'mute' | 'accent' | 'err';
 }): JSX.Element {
   return (
     <div class="cp-empty">

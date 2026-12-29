@@ -1,5 +1,6 @@
 import type { JSX } from 'preact';
 import { Button, Meter, Notice } from '../../../ui/Atoms';
+import { Section } from '../../../ui/Page';
 import { DownloadFailureNotice } from '../../../install/DownloadFailureNotice';
 import { settleWidth } from '../../../ui/motion';
 import { clearLaunchNotice } from '../../../launch/state';
@@ -79,9 +80,9 @@ export function InstallBarrierPane({
 }): JSX.Element {
   if (installFailure) {
     return (
-      <section class="cp-install">
+      <div class="cp-install">
         <DownloadFailureNotice failure={installFailure} />
-      </section>
+      </div>
     );
   }
 
@@ -98,13 +99,10 @@ export function InstallBarrierPane({
   const detail = installQueued && !installProgress ? installQueuedView?.detail || '' : '';
 
   return (
-    <section class="cp-install" aria-live="polite">
-      <div class="cp-install-copy">
-        <h2>{heading}</h2>
-        {body && <p>{body}</p>}
-      </div>
+    <Section class="cp-install" title={heading} aria-live="polite">
+      {body && <p>{body}</p>}
       <Meter value={pct} height={6} ariaLabel={`Install progress for ${targetLabel}`} />
-      {detail && <div class="cp-install-foot">{detail}</div>}
-    </section>
+      {detail && <p>{detail}</p>}
+    </Section>
   );
 }

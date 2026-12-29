@@ -2,6 +2,7 @@ import { whileVisible } from '../../ui/use-now';
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { Button, Empty, Fact, IconButton, Status, Tabs, type TabItem } from '../../ui/Atoms';
+import { Hero, Page } from '../../ui/Page';
 import { Vista } from '../../vista/Vista';
 import { openContextMenu } from '../../ui/ContextMenu';
 import { contentRevision } from '../../content/activity';
@@ -143,7 +144,7 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
 
   if (!inst) {
     return (
-      <div class="cp-view-page">
+      <Page>
         <Empty
           title="Instance not found"
           actions={
@@ -154,7 +155,7 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
         >
           That instance might have been deleted.
         </Empty>
-      </div>
+      </Page>
     );
   }
 
@@ -206,72 +207,71 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
   const loader = inst.version_display;
 
   return (
-    <div class="cp-view-page cp-instance" data-running={playing} data-crashed={crashed}>
+    <Page class="cp-instance" data-running={playing} data-crashed={crashed}>
       <Vista inst={inst} />
-      <header class="cp-instance-head">
-        <h1 class="cp-instance-name" title={inst.name}>
-          {inst.name}
-        </h1>
-        <div class="cp-facts">
-          {status}
-          <Fact>Minecraft {loader.minecraft_label}</Fact>
-          {loader.supports_mods && <Fact>{loader.loader_detail_label}</Fact>}
-          {!session && inst.last_played_at && (
-            <Fact icon="clock" title={`Last played ${fmtRelative(inst.last_played_at)}`}>
-              {fmtRelative(inst.last_played_at)}
-            </Fact>
-          )}
-          <PackFacts packs={cachedModProvenance(inst.id)?.packs ?? []} instanceId={inst.id} />
-        </div>
-        <div class="cp-instance-actions">
-          {sessionActive
-            ? canStop && (
-                <Button
-                  size="lg"
-                  variant="secondary"
-                  icon="stop"
-                  disabled={session?.phase === 'stopping'}
-                  onClick={() => void killGame(inst.id)}
-                >
-                  Stop
-                </Button>
-              )
-            : (recovery ?? (
-                <LaunchButton
-                  // Axial refuses to start a dangerous mod, so starting is not the step to take.
-                  quiet={fault?.state.kind === 'dangerous'}
-                  launchAction={launchAction}
-                  installQueued={installQueued}
-                  installing={installProgress !== null}
-                  onLaunch={() => void launchGame(inst.id)}
-                  onInstall={() => installInstance(inst)}
-                  preparing={preparing}
-                />
-              ))}
-          <IconButton
-            icon="dots"
-            size={36}
-            tooltip="More"
-            onClick={(e) =>
-              openContextMenu(e, [
-                ...(installLocked
-                  ? [{ icon: 'download' as const, label: 'Downloads', onSelect: () => navigate({ name: 'downloads' }) }]
-                  : []),
-                { icon: 'folder', label: 'Open folder', onSelect: () => void openInstanceFolder(inst.id) },
-                { icon: 'copy', label: 'Duplicate', onSelect: () => void duplicateInstance(inst) },
-                { icon: 'edit', label: 'Rename', onSelect: () => void renameInstance(inst) },
-                { label: '', onSelect: () => {}, divider: true },
-                {
-                  icon: 'trash',
-                  label: 'Delete',
-                  onSelect: () => void deleteInstanceFlow(inst, () => navigate({ name: 'instances' })),
-                  danger: true,
-                },
-              ])
-            }
-          />
-        </div>
-      </header>
+      <Hero
+        name={inst.name}
+        facts={
+          <>
+            {status}
+            <Fact>Minecraft {loader.minecraft_label}</Fact>
+            {loader.supports_mods && <Fact>{loader.loader_detail_label}</Fact>}
+            {!session && inst.last_played_at && (
+              <Fact icon="clock" title={`Last played ${fmtRelative(inst.last_played_at)}`}>
+                {fmtRelative(inst.last_played_at)}
+              </Fact>
+            )}
+            <PackFacts packs={cachedModProvenance(inst.id)?.packs ?? []} instanceId={inst.id} />
+          </>
+        }
+      >
+        {sessionActive
+          ? canStop && (
+              <Button
+                size="lg"
+                variant="secondary"
+                icon="stop"
+                disabled={session?.phase === 'stopping'}
+                onClick={() => void killGame(inst.id)}
+              >
+                Stop
+              </Button>
+            )
+          : (recovery ?? (
+              <LaunchButton
+                // Axial refuses to start a dangerous mod, so starting is not the step to take.
+                quiet={fault?.state.kind === 'dangerous'}
+                launchAction={launchAction}
+                installQueued={installQueued}
+                installing={installProgress !== null}
+                onLaunch={() => void launchGame(inst.id)}
+                onInstall={() => installInstance(inst)}
+                preparing={preparing}
+              />
+            ))}
+        <IconButton
+          icon="dots"
+          size={36}
+          tooltip="More"
+          onClick={(e) =>
+            openContextMenu(e, [
+              ...(installLocked
+                ? [{ icon: 'download' as const, label: 'Downloads', onSelect: () => navigate({ name: 'downloads' }) }]
+                : []),
+              { icon: 'folder', label: 'Open folder', onSelect: () => void openInstanceFolder(inst.id) },
+              { icon: 'copy', label: 'Duplicate', onSelect: () => void duplicateInstance(inst) },
+              { icon: 'edit', label: 'Rename', onSelect: () => void renameInstance(inst) },
+              { label: '', onSelect: () => {}, divider: true },
+              {
+                icon: 'trash',
+                label: 'Delete',
+                onSelect: () => void deleteInstanceFlow(inst, () => navigate({ name: 'instances' })),
+                danger: true,
+              },
+            ])
+          }
+        />
+      </Hero>
 
       {!installLocked && (
         <Tabs
@@ -314,6 +314,6 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
       ) : (
         <SettingsPane inst={inst} />
       )}
-    </div>
+    </Page>
   );
 }

@@ -1,5 +1,6 @@
 import './base.css';
 import '../ui/atoms.css';
+import '../ui/page.css';
 import '../ui/art.css';
 import '../ui/item.css';
 import '../ui/instance-card.css';
@@ -30,7 +31,6 @@ import '../instances/detail/instance.css';
 import '../discover/discover.css';
 import '../settings/settings.css';
 import '../accounts/accounts.css';
-import './views.css';
 import '../instances/instances.css';
 import '../vista/vista.css';
 import '../home/home.css';

@@ -17,6 +17,7 @@ import {
   type TabItem,
 } from '../ui/Atoms';
 import { Item } from '../ui/Item';
+import { Section } from '../ui/Page';
 import { showConfirm } from '../ui/Dialog';
 import { Face, type FaceTone } from '../ui/Face';
 import { Segmented } from '../ui/Segmented';
@@ -44,14 +45,7 @@ const TABS: TabItem<string>[] = [
 const FILTERS = ['All mods', 'Enabled', 'Disabled', 'Updates available'].map((label) => ({ value: label, label }));
 
 function Group({ title, children }: { title: string; children: ComponentChildren }): JSX.Element {
-  return (
-    <section class="cp-spec-group">
-      <div class="cp-head">
-        <h2>{title}</h2>
-      </div>
-      {children}
-    </section>
-  );
+  return <Section title={title}>{children}</Section>;
 }
 
 function Line({ children }: { children: ComponentChildren }): JSX.Element {
@@ -268,13 +262,11 @@ export function Primitives(): JSX.Element {
 
       <Group title="Type">
         <Line>
-          <h1 class="cp-h1">Fabric Lab</h1>
-          <span class="cp-head">
-            <h2>Installed mods</h2>
-          </span>
-          <span class="cp-spec-body">Sodium</span>
-          <span class="cp-spec-dim">Rendering engine</span>
-          <span class="cp-th">Minecraft</span>
+          {(['display', 'head', 'title', 'strong', 'action', 'body', 'label', 'small', 'code'] as const).map((name) => (
+            <span key={name} style={{ font: `var(--type-${name})` }}>
+              {name}
+            </span>
+          ))}
         </Line>
       </Group>
     </div>

@@ -1,10 +1,6 @@
 /* Accounts and skins: who plays and the way to any player's skin on the first line, under it the wardrobe, down to
    the page's foot. */
-.cp-view-page.cp-accounts-page {
-  display: grid;
-  grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) auto;
-  align-items: center;
-  gap: var(--s4) var(--s6);
+.cp-accounts-page {
   height: 100%;
   overflow: clip;
 }
@@ -166,11 +162,11 @@
 
 /* ── The wardrobe: every skin a door in the colour of its clothes, all in one row on one floor. ── */
 .cp-wardrobe {
+  flex: 1;
   display: flex;
-  grid-column: 1 / -1;
   flex-direction: column;
   min-width: 0;
-  height: 100%;
+  min-height: 0;
 }
 .cp-wardrobe > .cp-notice {
   flex: none;
@@ -456,7 +452,7 @@
 .cp-stage-capes .cp-capes {
   flex-direction: column;
 }
-@media (min-width: 1800px) {
+@container page (min-width: 1700px) {
   .cp-stage-capes .cp-capes {
     --cape: 44px;
     gap: var(--s3);

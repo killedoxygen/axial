@@ -4,9 +4,10 @@ import { useCallback, useState } from 'preact/hooks';
 import { InstanceTile } from '../ui/InstanceVisual';
 import { Button, Empty, Fact, Input } from '../ui/Atoms';
 import { Segmented } from '../ui/Segmented';
-import { InstanceCard, NewInstanceCard, openOnKey } from '../ui/InstanceCard';
+import { InstanceCard, NewInstanceCard, NoInstances, openOnKey } from '../ui/InstanceCard';
 import { openContextMenu } from '../ui/ContextMenu';
 import { Item, RowMenu } from '../ui/Item';
+import { Page, PageTop } from '../ui/Page';
 import { SelectionActionTray } from '../ui/SelectionActionTray';
 import { selectionMenuItem, useSelection } from '../ui/selection';
 import { instances } from './state';
@@ -88,47 +89,39 @@ export function InstancesView(): JSX.Element {
   };
 
   return (
-    <div class="cp-view-page cp-library">
-      <header class="cp-library-head">
-        <h1 class="cp-h1">Instances</h1>
-        <span class="cp-head-fill" />
-        <Input value={q} onChange={setQ} placeholder="Search instances" icon="search" />
-        <Segmented<'grid' | 'list'>
-          value={view}
-          onChange={(next) => {
-            setView(next);
-            local.instancesAs = next;
-            saveLocalState();
-          }}
-          ariaLabel="Library view"
-          options={[
-            { value: 'grid', label: 'Grid' },
-            { value: 'list', label: 'List' },
-          ]}
-        />
-        <Button size="lg" icon="plus" onClick={openCreate}>
-          New instance
-        </Button>
-      </header>
+    <Page>
+      <PageTop
+        title="Instances"
+        tools={
+          all.length > 0 && (
+            <>
+              <Segmented<'grid' | 'list'>
+                value={view}
+                onChange={(next) => {
+                  setView(next);
+                  local.instancesAs = next;
+                  saveLocalState();
+                }}
+                ariaLabel="Library view"
+                options={[
+                  { value: 'grid', label: 'Grid' },
+                  { value: 'list', label: 'List' },
+                ]}
+              />
+              <Button size="lg" icon="plus" onClick={openCreate}>
+                New instance
+              </Button>
+            </>
+          )
+        }
+      >
+        {all.length > 0 && <Input value={q} onChange={setQ} placeholder="Search instances" icon="search" />}
+      </PageTop>
 
-      {filtered.length === 0 ? (
-        <Empty
-          title={q ? 'No matches' : 'No instances yet'}
-          actions={
-            !q && (
-              <>
-                <Button icon="plus" onClick={openCreate}>
-                  New instance
-                </Button>
-                <Button variant="secondary" icon="copy" onClick={() => navigate({ name: 'import' })}>
-                  Bring in from another launcher
-                </Button>
-              </>
-            )
-          }
-        >
-          {q ? 'Try a different search term.' : undefined}
-        </Empty>
+      {all.length === 0 ? (
+        <NoInstances />
+      ) : filtered.length === 0 ? (
+        <Empty title="No matches">Try a different search term.</Empty>
       ) : view === 'grid' ? (
         <div class="cp-covers" data-settles ref={(list) => settleChildren(list)}>
           {filtered.map((i) => (
@@ -174,6 +167,6 @@ export function InstancesView(): JSX.Element {
           },
         ]}
       />
-    </div>
+    </Page>
   );
 }

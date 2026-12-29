@@ -1,13 +1,12 @@
-/* Below each square, reserve 55px for the name and chips and the page's padding. */
+/* Below each square, reserve 51px for the name with its line and the page's padding. */
 .cp-home {
-  --home-cover: 120px;
+  --cover: clamp(120px, 7.8cqw, 200px);
   --home-art: min(
     (100vw - var(--cp-rail-w)) * 0.88 / 2.3,
-    (100vh - var(--chrome-h) - var(--home-cover) - 55px - var(--s6)) / 0.944
+    (100vh - var(--chrome-h) - var(--cover) - 55px - var(--s6)) / 0.944
   );
   position: relative;
   gap: 0;
-  min-height: 100%;
   overflow: hidden;
 }
 .cp-home > :not(.cp-vista) {
@@ -29,52 +28,18 @@
   color: var(--text-dim);
   font: var(--type-title);
 }
-.cp-home-lead {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  min-width: 0;
+.cp-home > .cp-hero {
+  --hero-name: clamp(48px, min(4.375vw, var(--home-art) * 0.13), 84px);
   /* From under the hello to 38.5% of the way down the picture; then to 94.4%, less the shelf's heading. */
-  min-height: calc(var(--home-art) * 0.559 - 40px);
+  min-height: calc(var(--home-art) * 0.559 - 36px);
   margin-top: max(40px, var(--home-art) * 0.385 - var(--s6) - var(--h-lg));
   padding-bottom: 40px;
 }
-/* Pulled left by the first letter's side bearing, so its stem shares the chips' and the buttons' edge. */
-.cp-home-name {
-  max-width: 100%;
-  margin: 0 0 -0.12em -2px;
-  /* Room for the tails of letters, which the cut for long names would take off. */
-  padding-bottom: 0.12em;
-  overflow: hidden;
-  color: var(--text);
-  font-size: clamp(48px, min(4.375vw, var(--home-art) * 0.13), 84px);
-  font-weight: 700;
-  letter-spacing: -0.028em;
-  line-height: 1.143;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.cp-home-lead > .cp-facts {
-  margin-top: var(--s3);
-}
-.cp-home-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--s2);
-  margin-top: var(--s6);
-}
-.cp-home-actions .cp-btn--primary {
+.cp-home .cp-hero-acts .cp-btn--primary {
   min-width: 104px;
 }
 
-.cp-home-shelf {
-  min-width: 0;
-}
-.cp-home-shelf .cp-head {
-  margin-bottom: var(--s3);
-}
-.cp-home-shelf .cp-head svg {
+.cp-home .cp-head svg {
   margin: 0 -4px 0 -2px;
 }
 .cp-home-row {
@@ -83,46 +48,18 @@
   gap: var(--s6);
 }
 .cp-home-row > .cp-cover {
-  flex: 0 0 var(--home-cover);
+  flex: 0 0 var(--cover);
 }
 
-/* First run: the mascot, one line, one action, in the middle of the panel. */
-.cp-home--empty {
-  align-items: center;
-  justify-content: center;
-}
-.cp-home--empty h1 {
-  margin: var(--s3) 0 var(--s4);
-  font: var(--type-strong);
-}
-.cp-home--empty:has(.cp-home-welcome) > * {
-  --enter-y: 14px;
-  animation-duration: calc(var(--t-size) + var(--t-press));
-}
-.cp-home--empty .cp-home-welcome {
-  animation-delay: 80ms;
-  max-width: 100%;
-  margin: var(--s6) 0 var(--s8);
+/* The first welcome, right after setting up. */
+.cp-home-welcome {
+  display: block;
   font-size: clamp(32px, 4.25vw, 52px);
   letter-spacing: -0.035em;
   line-height: 1.14;
-  text-align: center;
   overflow-wrap: anywhere;
 }
 .cp-home-welcome span {
   display: inline-block;
   max-width: 100%;
-}
-.cp-home--empty:has(.cp-home-welcome) > .cp-face {
-  --enter-y: -8px;
-  animation-delay: 205ms;
-}
-/* The way in, then the quieter one for someone who has played elsewhere. */
-.cp-home-start {
-  display: flex;
-  align-items: center;
-  gap: var(--s2);
-}
-.cp-home-welcome + .cp-home-start {
-  animation-delay: 245ms;
 }

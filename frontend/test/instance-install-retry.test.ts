@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { apiModule, launchActions, loadSource, requireDependency } from './source';
+import { apiModule, launchActions, loadSource, pageParts, requireDependency, shown } from './source';
 import { enrichedInstance } from './wire';
 import * as installItems from '../src/install/item';
 import * as launchPresenters from '../src/launch/presenters';
@@ -195,6 +195,7 @@ function detailHarness(inst: EnrichedInstance) {
     {
       'preact/jsx-runtime': jsx,
       'ui/Atoms': { Button: 'Button', Meter: 'Meter', Notice: 'Notice' },
+      'ui/Page': pageParts,
       'ui/motion': { settleWidth: () => {} },
       'install/DownloadFailureNotice': { DownloadFailureNotice: 'DownloadFailureNotice' },
       'ui/ContextMenu': {},
@@ -240,6 +241,7 @@ function detailHarness(inst: EnrichedInstance) {
         Status: 'Status',
         Tabs: 'Tabs',
       },
+      'ui/Page': pageParts,
       'ui/InstanceVisual': { artSeedFor: () => 0 },
       'vista/Vista': { Vista: () => null },
       'ui/ContextMenu': {},
@@ -283,7 +285,7 @@ function detailHarness(inst: EnrichedInstance) {
     if (Array.isArray(value)) return value.flatMap(nodes);
     if (!value || typeof value !== 'object' || !('props' in value)) return [];
     const node = value as Node;
-    return [node, ...nodes(node.props.children)];
+    return [node, ...nodes(shown(node.props))];
   }
   function render(): Node[] {
     cursor = 0;

@@ -1,21 +1,10 @@
 /* Discover: three levels, each quieter than the last (what you browse, the search, its refinements), then one list. */
-.cp-view-page.cp-discover {
-  gap: var(--s3);
-}
-.cp-discover-what {
-  display: flex;
-  align-items: center;
-  gap: var(--s4);
-  margin-bottom: var(--s1);
-}
 
 /* The instance content is being installed into: its name opens it, the cross leaves the mode. */
 .cp-discover-target {
   display: flex;
   align-items: center;
   gap: var(--s2);
-  flex: none;
-  margin-left: auto;
   color: var(--text-dim);
   font: var(--type-control);
   white-space: nowrap;
@@ -64,9 +53,6 @@
 .cp-discover-into .cp-select-placeholder {
   color: inherit;
 }
-.cp-discover-what > .cp-discover-into {
-  margin-left: auto;
-}
 
 .cp-discover-count {
   flex: none;
@@ -75,26 +61,8 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.cp-discover .cp-field--lead > .cp-kbd {
+.cp-field--lead > .cp-kbd {
   margin: 0 var(--s2) 0 2px;
-}
-.cp-discover > .cp-legend {
-  margin-top: 2px;
-}
-
-.cp-discover-refine {
-  display: flex;
-  align-items: center;
-  gap: var(--s2);
-  min-height: var(--h-sm);
-}
-.cp-discover-refine > :not(.cp-discover-cats, .cp-head-fill) {
-  flex: none;
-  white-space: nowrap;
-}
-/* The sort's caret sits on the content's right edge. */
-.cp-discover-refine > .cp-select-trigger--ghost {
-  margin-right: calc(-1 * var(--s2));
 }
 /* Browsing narrowed to what the picks run on: pressed while it holds. */
 .cp-discover-fit {
@@ -167,14 +135,14 @@
   background: var(--fill-2);
   color: var(--text);
 }
-.cp-discover-refine > .cp-discover-more:not(:hover, [aria-pressed='true']) {
+.cp-discover-more:not([aria-pressed='true']) {
   background: var(--fill);
 }
-.cp-discover-more:hover {
+.cp-discover-more:hover:not([aria-pressed='true']) {
   background: var(--fill-2);
 }
 /* Where not all of them fit, the one that narrows the list comes first. */
-@media (max-width: 1100px) {
+@container page (max-width: 1040px) {
   .cp-discover-cats button[aria-pressed='true'] {
     order: -1;
   }
@@ -185,26 +153,16 @@
 
 /* One list down the page, so the eye runs down a single edge and the keys can walk it. */
 .cp-discover-list {
-  container: list / inline-size;
-  margin-top: -2px;
+  grid-template-columns: minmax(540px, 1.6fr) minmax(150px, 1fr) minmax(56px, 0.4fr) minmax(56px, 0.4fr) 112px;
   transition: opacity var(--t-pop) var(--ease-out);
 }
 .cp-discover-list[data-loading='true'] {
   opacity: var(--rest);
 }
-/* Fixed columns, so the facts and the actions line up down the list. */
-.cp-discover-kinds {
-  flex: none;
-  width: 200px;
-}
-.cp-discover-list .cp-discover-stat {
-  flex: none;
-  width: 52px;
-}
-.cp-discover-act {
-  min-width: 104px;
-}
-@container list (max-width: 900px) {
+@container page (max-width: 1040px) {
+  .cp-discover-list {
+    grid-template-columns: minmax(0, 1fr) 56px 56px 104px;
+  }
   .cp-discover-kinds {
     display: none;
   }
@@ -319,11 +277,6 @@
 }
 
 /* ── One project: what it is with its action, its pictures, then what its author says next to its versions ── */
-.cp-content-id {
-  display: flex;
-  align-items: center;
-  gap: var(--s4);
-}
 .cp-content-copy {
   display: flex;
   flex: 1;
@@ -349,42 +302,16 @@
   font: var(--type-read);
   text-wrap: pretty;
 }
-.cp-content-act .cp-select-trigger {
-  min-width: 0;
-}
-.cp-content-act {
-  display: flex;
-  align-items: center;
-  gap: var(--s3);
-  flex: none;
-}
-.cp-content-act .cp-btn--lg {
-  min-width: 96px;
-}
-
-/* Narrow: the pictures, then the text or the versions. Wide: the text on its measure, and beside it all the rest. */
-.cp-content-frame {
-  container: project / inline-size;
-}
+/* The text on its measure, and beside it all the rest. Small: the pictures, then the text or the versions. */
 .cp-content-parts {
   display: grid;
   gap: var(--s6);
 }
 .cp-content-parts > .cp-seg {
+  display: none;
   justify-self: start;
 }
-@container project (max-width: 999.98px) {
-  .cp-content-parts[data-part='about'] > .cp-seg ~ .cp-content-section,
-  .cp-content-parts[data-part='versions'] > .cp-seg ~ .cp-content-body,
-  /* The tab says it already. */
-  .cp-content-parts > .cp-seg ~ .cp-content-section :is(h2, h2 + .cp-count) {
-    display: none;
-  }
-}
-@container project (min-width: 1000px) {
-  .cp-content-parts > .cp-seg {
-    display: none;
-  }
+@container page (min-width: 1040.02px) {
   .cp-content-parts:has(> .cp-content-body) {
     grid-template: auto 1fr / minmax(0, 68ch) minmax(0, 1fr);
     column-gap: 48px;
@@ -394,6 +321,17 @@
   }
   .cp-content-parts:has(> .cp-content-body) > :is(.cp-content-gallery, .cp-content-section) {
     grid-column: 2;
+  }
+}
+@container page (max-width: 1040px) {
+  .cp-content-parts > .cp-seg {
+    display: inline-flex;
+  }
+  .cp-content-parts[data-part='about'] > .cp-seg ~ .cp-content-section,
+  .cp-content-parts[data-part='versions'] > .cp-seg ~ .cp-content-body,
+  /* The tab says it already. */
+  .cp-content-parts > .cp-seg ~ .cp-content-section :is(h2, h2 + .cp-count) {
+    display: none;
   }
 }
 
@@ -505,20 +443,6 @@
 
 .cp-content-section {
   container-type: inline-size;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--s1);
-  min-width: 0;
-}
-.cp-content-section > :is(.cp-head, .cp-table) {
-  align-self: stretch;
-}
-.cp-content-section > .cp-head {
-  min-height: var(--h);
-}
-.cp-content-section .cp-count {
-  color: var(--text-dim);
 }
 .cp-content-versions {
   grid-template-columns:
@@ -547,9 +471,6 @@
   margin: var(--s2) 0 0;
   color: var(--text-dim);
   font: var(--type-body);
-}
-.cp-content-section > .cp-btn {
-  margin-top: var(--s2);
 }
 
 .cp-content-gallery {

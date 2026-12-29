@@ -3,7 +3,7 @@ import { useEffect } from 'preact/hooks';
 import { accountsNotice, accountsSnapshot, activeAccount, refreshAccountsData } from './state';
 import { setWardrobeContext, wardrobeData } from './wardrobe-state';
 import { FALLBACK_SKIN_ACCOUNT_KEY, launcherSkinAccountKey } from './player-skin';
-import { AccountPicker } from './AccountPicker';
+import { Page } from '../ui/Page';
 import { ACCOUNTS_UNAVAILABLE } from './account-rows';
 import { Wardrobe } from './Wardrobe';
 
@@ -24,12 +24,11 @@ export function AccountsView(): JSX.Element {
   }, [accountKey, skinActionsEnabled, account, wardrobeData.value]);
 
   return (
-    <div class="cp-view-page cp-accounts-page">
-      <AccountPicker />
+    <Page class="cp-accounts-page">
       <Wardrobe
         offline={active?.kind === 'offline'}
         accountsProblem={accountsNotice.value ?? (snapshot.state === 'unavailable' ? ACCOUNTS_UNAVAILABLE : null)}
       />
-    </div>
+    </Page>
   );
 }

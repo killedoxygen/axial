@@ -13,6 +13,7 @@ import { Icon } from '../ui/Icons';
 import { openOnKey } from '../ui/InstanceCard';
 import { InstanceTile, type VisualInstance } from '../ui/InstanceVisual';
 import { Item } from '../ui/Item';
+import { Page, PageTop } from '../ui/Page';
 import { SelectionCheckbox } from '../ui/SelectionActionTray';
 import { selectionToggleLabel } from '../ui/selection';
 import { fmtRelative, formatBytes, plural } from '../ui/format';
@@ -39,29 +40,24 @@ import type { Launcher } from '../generated/Launcher';
 export function ImportView(): JSX.Element {
   useEffect(() => void openImport(), []);
   const state = importing.value;
-  if (!state) return <Page />;
+  if (!state) return <Frame />;
   return brought(state).length ? <Brought state={state} /> : <Choose state={state} />;
 }
 
-function Page({
+function Frame({
   note,
-  actions,
+  tools,
   children,
 }: {
   note?: string;
-  actions?: ComponentChildren;
+  tools?: ComponentChildren;
   children?: ComponentChildren;
 }): JSX.Element {
   return (
-    <div class="cp-view-page cp-im">
-      <header class="cp-im-head">
-        <h1 class="cp-h1">Bring instances over</h1>
-        <span class="cp-head-fill" />
-        {actions}
-      </header>
-      {note && <p class="cp-im-note">{note}</p>}
+    <Page>
+      <PageTop title="Bring instances over" note={note} tools={tools} />
       {children}
-    </div>
+    </Page>
   );
 }
 
@@ -135,10 +131,10 @@ function Choose({ state }: { state: ImportState }): JSX.Element {
     </Notice>
   ));
 
-  if (!state.instances.length && looking) return <Page note="Looking for your other launchers" />;
+  if (!state.instances.length && looking) return <Frame note="Looking for your other launchers" />;
   if (!state.instances.length) {
     return (
-      <Page>
+      <Frame>
         {problems}
         <Empty
           title="No other launchers found"
@@ -154,14 +150,14 @@ function Choose({ state }: { state: ImportState }): JSX.Element {
           Axial looked where Prism Launcher, CurseForge, the Modrinth App and many others keep their instances.
           {hasNativeDesktopRuntime() && ' If yours is somewhere else, choose its folder.'}
         </Empty>
-      </Page>
+      </Frame>
     );
   }
 
   return (
-    <Page
+    <Frame
       note="Axial makes copies. Your other launchers keep everything."
-      actions={
+      tools={
         <>
           {chooseFolder('secondary')}
           <IconButton icon="refresh" tooltip="Look again" disabled={looking} onClick={() => void look()} />
@@ -220,7 +216,7 @@ function Choose({ state }: { state: ImportState }): JSX.Element {
         ))}
       </div>
       {picks.length > 0 && (
-        <FloatingTray reserveSpace class="cp-im-tray">
+        <FloatingTray reserveSpace>
           <FloatingTrayLabel>{plural(picks.length, 'instance', 'instances')}</FloatingTrayLabel>
           <span class="cp-facts">
             <Fact>{formatBytes(picks.reduce((sum, one) => sum + (one.bytes ?? 0), 0))}</Fact>
@@ -234,7 +230,7 @@ function Choose({ state }: { state: ImportState }): JSX.Element {
           </Button>
         </FloatingTray>
       )}
-    </Page>
+    </Frame>
   );
 }
 
@@ -302,9 +298,9 @@ function Brought({ state }: { state: ImportState }): JSX.Element {
     return progress.state === 'waiting' ? sum : sum + (bytes ?? 0);
   }, 0);
   return (
-    <Page
+    <Frame
       note={state.copying ? 'You can keep using Axial while this runs.' : `${outcome(came, all.length - came)}.`}
-      actions={
+      tools={
         !state.copying && (
           <>
             <Button variant="secondary" busy={state.looking} disabled={state.looking} onClick={() => void look()}>
@@ -321,7 +317,7 @@ function Brought({ state }: { state: ImportState }): JSX.Element {
         ))}
       </div>
       {state.copying && (
-        <FloatingTray reserveSpace class="cp-im-tray">
+        <FloatingTray reserveSpace>
           <FloatingTrayLabel>
             Bringing over {current(all)} of {all.length}
           </FloatingTrayLabel>
@@ -336,7 +332,7 @@ function Brought({ state }: { state: ImportState }): JSX.Element {
           </Button>
         </FloatingTray>
       )}
-    </Page>
+    </Frame>
   );
 }
 

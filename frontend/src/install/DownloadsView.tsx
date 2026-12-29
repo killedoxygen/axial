@@ -6,6 +6,7 @@ import { Face } from '../ui/Face';
 import { Icon } from '../ui/Icons';
 import { InstanceTile } from '../ui/InstanceVisual';
 import { Item } from '../ui/Item';
+import { Page, PageTop, Section } from '../ui/Page';
 import { instances } from '../instances/state';
 import { navigate, openCreate } from '../app/route';
 import { useNowTicker } from '../ui/use-now';
@@ -102,7 +103,8 @@ export function DownloadsView(): JSX.Element {
 
   if (!active && failures.length === 0 && queue.length === 0) {
     return (
-      <div class="cp-view-page cp-downloads cp-downloads--empty">
+      <Page>
+        <PageTop title="Downloads" />
         <Empty
           title={queueView.empty_title}
           actions={
@@ -116,12 +118,13 @@ export function DownloadsView(): JSX.Element {
             </>
           }
         />
-      </div>
+      </Page>
     );
   }
 
   return (
-    <div class="cp-view-page cp-downloads">
+    <Page>
+      <PageTop title="Downloads" />
       {active && (
         <section class="cp-dl-now" aria-label="Installing now" aria-live="polite">
           <Item
@@ -142,36 +145,38 @@ export function DownloadsView(): JSX.Element {
       )}
 
       {failures.length > 0 && (
-        <section class="cp-dl-group">
-          <h2>Needs attention</h2>
-          {failures.map((failure) => (
-            <FailureRow key={failure.operationId} failure={failure} />
-          ))}
-        </section>
+        <Section title="Needs attention">
+          <div class="cp-rows">
+            {failures.map((failure) => (
+              <FailureRow key={failure.operationId} failure={failure} />
+            ))}
+          </div>
+        </Section>
       )}
 
       {queue.length > 0 && (
-        <section class="cp-dl-group">
-          <h2>{queueView.section_title}</h2>
-          {queue.map((item) => (
-            <div key={item.queue_id} class="cp-row">
-              <Item art={<Lead item={item.install_item} />} title={item.label}>
-                <Target item={item.install_item} title={item.label} />
-              </Item>
-              <button
-                type="button"
-                class="cp-btn cp-btn--sm cp-btn--ghost"
-                aria-label={item.remove_action.label}
-                title={item.remove_action.disabled_reason || undefined}
-                disabled={!item.remove_action.enabled}
-                onClick={() => void removeQueuedInstall(item.queue_id)}
-              >
-                <span>Remove</span>
-              </button>
-            </div>
-          ))}
-        </section>
+        <Section title={queueView.section_title}>
+          <div class="cp-rows">
+            {queue.map((item) => (
+              <div key={item.queue_id} class="cp-row">
+                <Item art={<Lead item={item.install_item} />} title={item.label}>
+                  <Target item={item.install_item} title={item.label} />
+                </Item>
+                <button
+                  type="button"
+                  class="cp-btn cp-btn--sm cp-btn--ghost"
+                  aria-label={item.remove_action.label}
+                  title={item.remove_action.disabled_reason || undefined}
+                  disabled={!item.remove_action.enabled}
+                  onClick={() => void removeQueuedInstall(item.queue_id)}
+                >
+                  <span>Remove</span>
+                </button>
+              </div>
+            ))}
+          </div>
+        </Section>
       )}
-    </div>
+    </Page>
   );
 }

@@ -1,5 +1,6 @@
 import type { ComponentChildren, JSX, Ref } from 'preact';
 import { IconButton, Notice } from '../../../ui/Atoms';
+import { Toolbar } from '../../../ui/Page';
 import type { LoadState } from '../resources';
 import { PaneDoing, ResourceMutationStatus, ResourceStatus } from './resource-bits';
 
@@ -64,13 +65,18 @@ export function PaneBar({
   tools?: ComponentChildren;
 }): JSX.Element {
   return (
-    <div class="cp-pane-bar">
+    <Toolbar
+      tools={
+        <>
+          {fact}
+          <IconButton icon="refresh" tooltip="Refresh" onClick={() => onRefresh()} />
+          <IconButton icon="folder" tooltip={folderTip} onClick={() => onOpenFolder()} />
+          {tools}
+        </>
+      }
+    >
       {children}
       <PaneDoing instanceId={instanceId} />
-      {fact}
-      <IconButton icon="refresh" tooltip="Refresh" onClick={() => onRefresh()} />
-      <IconButton icon="folder" tooltip={folderTip} onClick={() => onOpenFolder()} />
-      {tools}
-    </div>
+    </Toolbar>
   );
 }

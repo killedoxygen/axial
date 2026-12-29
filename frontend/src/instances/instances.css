@@ -1,25 +1,7 @@
-/* The library: the page title with search, view and New instance on its line, then the instances as a shelf of
-   covers or as one table. */
-.cp-library {
-  gap: var(--s4);
-}
-.cp-library-head {
-  display: flex;
-  align-items: center;
-  gap: var(--s2);
-  min-height: var(--h-lg);
-}
-.cp-library-head .cp-field {
-  width: 220px;
-}
-.cp-library-head .cp-btn--primary {
-  margin-left: var(--s1);
-}
-
 /* Covers: the tile fills a square, the name and facts sit under it. */
 .cp-covers {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(var(--cover), 1fr));
   gap: var(--s4) var(--s3);
 }
 /* The table: the one place in the library with a header row, since four columns need naming. */

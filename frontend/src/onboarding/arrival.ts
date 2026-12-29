@@ -11,7 +11,7 @@ function arrive(frame: HTMLElement | null): void {
   window.setTimeout(() => void Music.play(), BAR * 1000);
   requestAnimationFrame(() => {
     if (document.activeElement === document.body) {
-      frame?.querySelector<HTMLElement>('.cp-home--empty > .cp-btn')?.focus({ preventScroll: true });
+      frame?.querySelector<HTMLElement>('.cp-home .cp-empty .cp-btn')?.focus({ preventScroll: true });
     }
   });
 }
@@ -38,7 +38,7 @@ export function enterHome(overlay: HTMLElement | null): void {
       frame.animate([{ backgroundColor: getComputedStyle(frame).getPropertyValue('--bg') }, {}], timing);
       enter(frame.querySelector('.cp-rail'), 0, 'translateX(-16px)');
       for (const part of frame.querySelectorAll('.cp-topbar > :not(.cp-winctrls)')) enter(part, 1, 'translateY(-12px)');
-      const sections = frame.querySelectorAll('.cp-view-page > *');
+      const sections = frame.querySelectorAll('.cp-page > :not(.cp-empty), .cp-page > .cp-empty > *');
       sections.forEach((part, i) => enter(part, Math.min(i + 2, cadence.length - 1), 'translateY(12px)'));
     } finally {
       arrive(frame);

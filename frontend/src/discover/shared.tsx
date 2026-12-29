@@ -84,10 +84,10 @@ export function tagLabel(value: string): string {
 export function ContentStats({ downloads, follows }: { downloads: number; follows: number }): JSX.Element {
   return (
     <>
-      <Fact class="cp-discover-stat" icon="download" title={`${downloads.toLocaleString()} downloads`}>
+      <Fact icon="download" title={`${downloads.toLocaleString()} downloads`}>
         {formatCount(downloads)}
       </Fact>
-      <Fact class="cp-discover-stat" icon="user" title={`${follows.toLocaleString()} followers`}>
+      <Fact icon="user" title={`${follows.toLocaleString()} followers`}>
         {formatCount(follows)}
       </Fact>
     </>

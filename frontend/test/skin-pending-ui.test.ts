@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { apiModule, loadSource } from './source';
+import { apiModule, loadSource, pageParts, shown } from './source';
 import type { PendingSkinStatus } from '../src/generated/PendingSkinStatus';
 import type { SavedSkinsResponse } from '../src/generated/SavedSkinsResponse';
 import type { WardrobeContext } from '../src/accounts/wardrobe-state';
@@ -67,7 +67,7 @@ function nodes(tree: unknown): ViewNode[] {
   if (Array.isArray(tree)) return tree.flatMap(nodes);
   if (!tree || typeof tree !== 'object' || !('props' in tree)) return [];
   const node = tree as ViewNode;
-  return [node, ...nodes(node.props.children)];
+  return [node, ...nodes(shown(node.props))];
 }
 
 function harness(saveNativeSkinPng = async (_png: Blob, _name: string): Promise<boolean | undefined> => undefined) {
@@ -132,7 +132,7 @@ function harness(saveNativeSkinPng = async (_png: Blob, _name: string): Promise<
     },
   });
   const primitives = Object.fromEntries(
-    ['CapePicker', 'SkinDoors', 'SkinEditDialog', 'SkinFinder', 'SkinUploadDialog'].map((name) => [
+    ['AccountPicker', 'CapePicker', 'SkinDoors', 'SkinEditDialog', 'SkinFinder', 'SkinUploadDialog'].map((name) => [
       `accounts/${name}`,
       { [name]: name },
     ]),
@@ -144,6 +144,7 @@ function harness(saveNativeSkinPng = async (_png: Blob, _name: string): Promise<
     'accounts/wardrobe-state': machine,
     'accounts/player-skin': { profileCape: () => null },
     'ui/Atoms': { Notice: 'Notice', Status: 'Status' },
+    'ui/Page': pageParts,
     'accounts/api': api,
     'accounts/types': { NO_CAPE_VALUE: '__none' },
     'accounts/skin-menu': { savedSkinMenuItems: () => [] },

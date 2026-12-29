@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { Button, Empty, Fact, IconButton, Input, Kbd, KeyLegend, Ring, Tabs } from '../ui/Atoms';
 import { ChoicePills } from '../ui/ChoicePills';
 import { Icon } from '../ui/Icons';
+import { Page, PageTop, Toolbar } from '../ui/Page';
 import { SelectField } from '../ui/Select';
 import { searchContent, type ContentSearchInput } from '../content/api';
 import { cachedView, listViews } from '../create/catalog';
@@ -182,22 +183,25 @@ export function DiscoverView(): JSX.Element {
   const verb = held ? actionVerb(held, instance) : null;
 
   return (
-    <div class="cp-view-page cp-discover">
-      <div class="cp-discover-what">
-        <Tabs tabs={tabs} active={currentKind} onSelect={changeKind} label="Content type" lead />
-        {instance ? (
-          <InstallTarget instance={instance} />
-        ) : (
-          // The picks ask the same in their own bar, and a modpack becomes an instance of its own.
-          tray.value.length === 0 &&
-          currentKind !== 'modpack' && (
-            <InstanceTargetPicker
-              fits={(target) => currentKind !== 'mod' || target.version_display.supports_mods}
-              onPick={(id) => navigate({ name: 'discover', target: id })}
-            />
+    <Page>
+      <PageTop
+        tools={
+          instance ? (
+            <InstallTarget instance={instance} />
+          ) : (
+            // The picks ask the same in their own bar, and a modpack becomes an instance of its own.
+            tray.value.length === 0 &&
+            currentKind !== 'modpack' && (
+              <InstanceTargetPicker
+                fits={(target) => currentKind !== 'mod' || target.version_display.supports_mods}
+                onPick={(id) => navigate({ name: 'discover', target: id })}
+              />
+            )
           )
-        )}
-      </div>
+        }
+      >
+        <Tabs tabs={tabs} active={currentKind} onSelect={changeKind} label="Content type" lead />
+      </PageTop>
 
       <Input
         lead
@@ -240,7 +244,19 @@ export function DiscoverView(): JSX.Element {
         }
       />
 
-      <div class="cp-discover-refine">
+      <Toolbar
+        tools={
+          <SelectField
+            look="ghost"
+            value={sort.value}
+            onChange={(value) => {
+              sort.value = value;
+            }}
+            options={SORT_OPTIONS}
+            ariaLabel="Sort by"
+          />
+        }
+      >
         {instance ? (
           <Fact>{instance.version_display.summary_label}</Fact>
         ) : (
@@ -312,17 +328,7 @@ export function DiscoverView(): JSX.Element {
           <Icon name="sliders" size={13} stroke={2} />
           Filters
         </button>
-        <span class="cp-head-fill" />
-        <SelectField
-          look="ghost"
-          value={sort.value}
-          onChange={(value) => {
-            sort.value = value;
-          }}
-          options={SORT_OPTIONS}
-          ariaLabel="Sort by"
-        />
-      </div>
+      </Toolbar>
 
       {filtersOpen && (
         <ChoicePills
@@ -351,7 +357,7 @@ export function DiscoverView(): JSX.Element {
           {error}
         </Empty>
       ) : isLoading && items.length === 0 ? (
-        <div class="cp-rows cp-discover-list" data-covers={covers}>
+        <div class="cp-table cp-discover-list" data-covers={covers}>
           {Array.from({ length: 6 }, (_, index) => (
             <ResultGhost key={index} covers={covers} />
           ))}
@@ -379,7 +385,13 @@ export function DiscoverView(): JSX.Element {
         </Empty>
       ) : (
         <>
-          <div class="cp-rows cp-discover-list" role="list" ref={listRef} data-loading={isLoading} data-covers={covers}>
+          <div
+            class="cp-table cp-discover-list"
+            role="list"
+            ref={listRef}
+            data-loading={isLoading}
+            data-covers={covers}
+          >
             {items.map((item) => (
               <ResultRow
                 key={item.canonical_id}
@@ -425,6 +437,6 @@ export function DiscoverView(): JSX.Element {
 
       <InstallConflictSheet flow={flow} />
       <Tray />
-    </div>
+    </Page>
   );
 }

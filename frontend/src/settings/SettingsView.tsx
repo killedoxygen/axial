@@ -3,6 +3,7 @@ import { useState } from 'preact/hooks';
 import { resetViewScroll } from '../app/route';
 import { devMode } from '../app/store';
 import { Tabs, type TabItem } from '../ui/Atoms';
+import { Page, PageTop } from '../ui/Page';
 import { AboutSettingsSection } from './AboutSettingsSection';
 import { DevActions } from './DevActions';
 import { GameSettings } from './GameSettings';
@@ -19,23 +20,25 @@ const SECTIONS: TabItem<Section>[] = [
 export function SettingsView(): JSX.Element {
   const [section, setSection] = useState<Section>('game');
   return (
-    <div class="cp-view-page">
-      <Tabs
-        lead
-        tabs={SECTIONS}
-        active={section}
-        label="Settings sections"
-        onSelect={(id) => {
-          setSection(id);
-          resetViewScroll();
-        }}
-      />
+    <Page>
+      <PageTop>
+        <Tabs
+          lead
+          tabs={SECTIONS}
+          active={section}
+          label="Settings sections"
+          onSelect={(id) => {
+            setSection(id);
+            resetViewScroll();
+          }}
+        />
+      </PageTop>
       <div key={section} class="cp-settings" role="tabpanel">
         {section === 'game' && <GameSettings />}
         {section === 'launcher' && <LauncherSettings />}
         {section === 'about' && <AboutSettingsSection />}
         {section === 'about' && devMode.value && <DevActions />}
       </div>
-    </div>
+    </Page>
   );
 }

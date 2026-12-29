@@ -2,6 +2,7 @@ import type { JSX } from 'preact';
 import { useMemo, useState } from 'preact/hooks';
 import { Button, Chip, Count, Fact } from '../ui/Atoms';
 import { Item } from '../ui/Item';
+import { Section } from '../ui/Page';
 import { SelectField, type SelectFieldOption } from '../ui/Select';
 import { formatBytes, formatCount, formatDate, plural } from '../ui/format';
 import type { ContentDetail } from '../generated/ContentDetail';
@@ -79,26 +80,29 @@ export function VersionsTable({
   const older = filtered.length - shown.length;
 
   return (
-    <section class="cp-content-section" aria-label="Versions">
-      <div class="cp-head">
-        <h2>Versions</h2>
-        <Count label={plural(filtered.length, 'version', 'versions')}>{filtered.length}</Count>
-        <span class="cp-head-fill" />
-        {options.channel.length > 2 && (
-          <SelectField value={channel} onChange={setChannel} options={options.channel} ariaLabel="Channel" />
-        )}
-        {options.loader.length > 2 && (
-          <SelectField value={loader} onChange={setLoader} options={options.loader} ariaLabel="Loader" />
-        )}
-        {options.minecraft.length > 2 && (
-          <SelectField
-            value={minecraft}
-            onChange={setMinecraft}
-            options={options.minecraft}
-            ariaLabel="Minecraft version"
-          />
-        )}
-      </div>
+    <Section
+      class="cp-content-section"
+      title="Versions"
+      beside={<Count label={plural(filtered.length, 'version', 'versions')}>{filtered.length}</Count>}
+      tools={
+        <>
+          {options.channel.length > 2 && (
+            <SelectField value={channel} onChange={setChannel} options={options.channel} ariaLabel="Channel" />
+          )}
+          {options.loader.length > 2 && (
+            <SelectField value={loader} onChange={setLoader} options={options.loader} ariaLabel="Loader" />
+          )}
+          {options.minecraft.length > 2 && (
+            <SelectField
+              value={minecraft}
+              onChange={setMinecraft}
+              options={options.minecraft}
+              ariaLabel="Minecraft version"
+            />
+          )}
+        </>
+      }
+    >
       <div class="cp-table cp-table--sm cp-content-versions" role="table">
         <div class="cp-tr cp-th" role="row">
           <span role="columnheader">Version</span>
@@ -181,6 +185,6 @@ export function VersionsTable({
           Show {plural(older, 'older version', 'older versions')}
         </Button>
       )}
-    </section>
+    </Section>
   );
 }

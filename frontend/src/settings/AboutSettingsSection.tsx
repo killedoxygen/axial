@@ -1,7 +1,9 @@
 import type { JSX } from 'preact';
 import { useState } from 'preact/hooks';
-import { Button, Chip } from '../ui/Atoms';
+import { Button } from '../ui/Atoms';
 import { Face } from '../ui/Face';
+import { Item } from '../ui/Item';
+import { Section } from '../ui/Page';
 import { hasNativeDesktopRuntime, openExternalURL } from '../platform/native';
 import { appVersion } from '../app/store';
 import {
@@ -119,18 +121,12 @@ export function AboutSettingsSection(): JSX.Element {
 
   return (
     <>
-      <div class="cp-about">
-        <Face size={48} />
-        <div class="cp-about-name">
-          <h2>Axial</h2>
-          <span class="cp-chips">
-            <Chip>{displayReleaseVersion(appVersion.value)}</Chip>
-            <Chip>{releaseChannel}</Chip>
-          </span>
-        </div>
-      </div>
-      <section class="cp-update">
-        <h3>{status}</h3>
+      <Item
+        art={<Face size={48} />}
+        title="Axial"
+        line={`${displayReleaseVersion(appVersion.value)}, ${releaseChannel}`}
+      />
+      <Section title={status}>
         <p data-tone={failure ? 'err' : undefined}>{failure || progress || checkedLabel(info?.checked_at)}</p>
         <div class="cp-update-acts">
           {flowState.phase === 'ready' && (
@@ -189,7 +185,7 @@ export function AboutSettingsSection(): JSX.Element {
             </Button>
           )}
         </div>
-      </section>
+      </Section>
       <div>
         <Button variant="secondary" onClick={() => void openHomepage()}>
           Homepage

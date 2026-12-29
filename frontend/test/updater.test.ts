@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { apiModule, loadSource, requireDependency } from './source';
+import { apiModule, loadSource, pageParts, requireDependency } from './source';
 import { queueSnapshot } from './wire';
 import type { ActiveDownload } from '../src/install/queue';
 import type { SessionSnapshot } from '../src/generated/SessionSnapshot';
@@ -105,6 +105,7 @@ function renderControls(h: ReturnType<typeof harness>, surface: 'widget' | 'abou
     'ui/Atoms': { Button: 'Button', Meter: 'Meter', Ring: 'Ring', Chip: 'Chip' },
     'ui/Face': { Face: 'Face' },
     'ui/Item': { Item: 'Item' },
+    'ui/Page': pageParts,
     'ui/Icons': { Icon: 'Icon' },
     'ui/format': { formatBytes: String },
     'platform/native': { hasNativeDesktopRuntime: () => true, openExternalURL: async () => {} },

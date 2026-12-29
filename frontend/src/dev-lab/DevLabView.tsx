@@ -21,6 +21,7 @@ import { toast } from '../app/toast';
 import type { FlagViewModel } from '../generated/FlagViewModel';
 import type { Tone } from '../generated/Tone';
 import { Button, Chip, Empty, Status, Tabs, Toggle, type TabItem } from '../ui/Atoms';
+import { Page, PageTop } from '../ui/Page';
 import { Icon } from '../ui/Icons';
 import { Primitives } from './Primitives';
 import { Reset } from '../ui/Field';
@@ -243,8 +244,8 @@ export function DevLabView(): JSX.Element | null {
   ];
 
   return (
-    <div class="cp-view-page">
-      <h1 class="cp-h1">Dev lab</h1>
+    <Page>
+      <PageTop title="Dev lab" />
       <Tabs tabs={tabs} active={activeTab} label="Dev lab sections" onSelect={setTab} />
       <div role="tabpanel">
         {activeTab === 'flags' && <FlagsPanel onRetry={() => loadFlags(true)} />}
@@ -252,6 +253,6 @@ export function DevLabView(): JSX.Element | null {
         {activeTab === 'playground' && <PlaygroundPanel />}
         {activeTab === 'primitives' && <Primitives />}
       </div>
-    </div>
+    </Page>
   );
 }

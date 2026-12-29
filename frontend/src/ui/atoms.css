@@ -650,14 +650,6 @@
 .cp-tabs button[data-active='true'] .cp-count {
   color: var(--text);
 }
-@media (max-width: 640px) {
-  .cp-tabs button {
-    padding: 0 var(--s3);
-  }
-  .cp-tabs .cp-tab-label {
-    display: none;
-  }
-}
 
 /* ── Notice and empty state: the face speaks, on the open panel ── */
 .cp-notice {
@@ -803,13 +795,16 @@
 .cp-notice-details li + li {
   margin-top: var(--s1);
 }
+/* It takes the middle of what is left of its page, its pane or its dialog. */
 .cp-empty {
+  flex: 1;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: var(--s1);
-  padding: var(--s8) var(--s6);
+  min-height: 240px;
+  padding: var(--s6);
   color: var(--text-dim);
   text-align: center;
 }
@@ -823,8 +818,9 @@
 }
 .cp-empty p {
   margin: 0;
-  max-width: 44ch;
+  max-width: 60ch;
   font: var(--type-body);
+  text-wrap: balance;
 }
 .cp-empty-actions {
   display: flex;
@@ -839,23 +835,6 @@
   background: var(--bg);
 }
 
-/* ── Page furniture ── */
-.cp-h1 {
-  margin: 0;
-  color: var(--text);
-  font: var(--type-head);
-}
-.cp-head {
-  display: flex;
-  align-items: center;
-  gap: var(--s2);
-  min-height: 28px;
-}
-.cp-head h2 {
-  margin: 0;
-  color: var(--text);
-  font: var(--type-strong);
-}
 .cp-head-fill {
   flex: 1;
 }

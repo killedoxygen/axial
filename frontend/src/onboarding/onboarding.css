@@ -213,20 +213,7 @@
   opacity: 1;
 }
 
-@media (max-width: 600px) {
-  .cp-ob[data-step='identity'] .cp-ob-layout {
-    padding-bottom: 104px;
-  }
-  .cp-ob-prefs {
-    bottom: 60px;
-    gap: var(--s3);
-  }
-  .cp-ob-prefs label {
-    font: var(--type-control);
-    gap: var(--s2);
-  }
-}
-@media (max-width: 670px), (max-height: 630px) {
+@media (max-height: 630px) {
   .cp-ob-welcome h1 {
     font-size: clamp(30px, 8vw, 40px);
   }
@@ -382,18 +369,6 @@
 }
 .cp-ob-field[data-long='true'] .cp-btn span {
   display: none;
-}
-@media (max-width: 380px) {
-  .cp-ob-field .cp-btn {
-    width: 34px;
-    padding: 0;
-  }
-  .cp-ob-field .cp-btn span {
-    display: none;
-  }
-  .cp-ob-field input {
-    font: var(--type-strong);
-  }
 }
 .cp-ob-help {
   position: relative;

@@ -25,6 +25,8 @@ import {
 } from './wardrobe-state';
 import { profileCape as accountProfileCape } from './player-skin';
 import { Notice, Status } from '../ui/Atoms';
+import { PageTop } from '../ui/Page';
+import { AccountPicker } from './AccountPicker';
 import type { ContextMenuItem } from '../ui/ContextMenu';
 import {
   boundedMessage,
@@ -356,14 +358,20 @@ export function Wardrobe({
         }}
       />
 
-      <SkinFinder
-        username={lookup.lookupUsername}
-        busy={lookup.lookupBusy && lookup.lookupState === 'loading'}
-        found={lookedUp !== null}
-        problem={lookup.lookupError}
-        onUsernameChange={lookup.handleLookupUsernameChange}
-        onLookup={() => void lookup.lookupSkin()}
-      />
+      <PageTop
+        tools={
+          <SkinFinder
+            username={lookup.lookupUsername}
+            busy={lookup.lookupBusy && lookup.lookupState === 'loading'}
+            found={lookedUp !== null}
+            problem={lookup.lookupError}
+            onUsernameChange={lookup.handleLookupUsernameChange}
+            onLookup={() => void lookup.lookupSkin()}
+          />
+        }
+      >
+        <AccountPicker />
+      </PageTop>
 
       <div
         ref={bodyRef}

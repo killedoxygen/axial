@@ -19,47 +19,13 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* ── About: who this is ── */
-.cp-about {
-  display: flex;
-  align-items: center;
-  gap: var(--s3);
-  min-width: 0;
-}
-.cp-about-name {
-  display: grid;
-  gap: var(--s1);
-}
-.cp-about-name h2 {
-  margin: 0;
-  color: var(--text);
-  font: var(--type-head);
-}
-
-.cp-update {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.cp-update h3 {
-  margin: 0;
-  color: var(--text);
-  font: var(--type-strong);
-}
-.cp-update > p {
-  margin: 0;
-  color: var(--text-dim);
-  font: var(--type-body);
-  font-variant-numeric: tabular-nums;
-}
-.cp-update > p[data-tone='err'] {
+.cp-section > p[data-tone='err'] {
   color: var(--err-text);
 }
 .cp-update-acts {
   display: flex;
   flex-wrap: wrap;
   gap: var(--s2);
-  margin-top: var(--s3);
 }
 
 /* ── Shortcuts: a legend, the keys on the page's left edge, then what they do ── */

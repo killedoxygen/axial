@@ -78,7 +78,7 @@ export function ResultRow({
 
   return (
     <article
-      class="cp-row"
+      class="cp-tr"
       role="listitem"
       data-press="true"
       data-result={item.canonical_id}
@@ -107,7 +107,7 @@ export function ResultRow({
       </Item>
       <Fact class="cp-discover-kinds">{item.categories.slice(0, 3).map(tagLabel).join(', ')}</Fact>
       <ContentStats downloads={item.downloads} follows={item.follows} />
-      <span class="cp-acts cp-discover-act">
+      <span class="cp-acts">
         <ContentAction item={item} instance={instance} flow={flow} inHand={inHand} />
       </span>
     </article>
@@ -117,7 +117,7 @@ export function ResultRow({
 /** A row's shape while the first page is on its way. */
 export function ResultGhost({ covers }: { covers: boolean }): JSX.Element {
   return (
-    <div class="cp-row">
+    <div class="cp-tr">
       <ItemGhost art={covers ? <Cover /> : <Art />} />
     </div>
   );
