@@ -27,7 +27,7 @@ use axial_minecraft::{
     managed_path::{ManagedLibraryFile, ManagedLibraryOperation, PublishedUse},
 };
 pub(super) use prepare::{LOADER_CACHES, Preparation, folder, has_other_java};
-use records::{REFUSED, Record, Store};
+use records::{Record, Store};
 use sha2::Digest;
 use std::{
     borrow::Cow,
@@ -152,14 +152,17 @@ pub(crate) struct Linked {
     _published: PublishedUse,
 }
 
+/// What was prepared for a launch, or an error if nobody tries that again until its inputs change.
 pub(super) async fn lookup(
     storage: &Arc<MetadataStore>,
     instance: &InstanceId,
     command: &ValidatedLaunchCommand,
     mods: Option<&ModSet>,
     game: &ScopedDirectory,
-) -> Option<Linked> {
-    let launch = Launch::of(command, mods).ok()??;
+) -> io::Result<Option<Linked>> {
+    let Ok(Some(launch)) = Launch::of(command, mods) else {
+        return Ok(None);
+    };
     let store = Store {
         db: storage.clone(),
         instance: instance.to_string(),
@@ -169,11 +172,14 @@ pub(super) async fn lookup(
     let game = game.clone();
     let mods = mods.cloned();
     let find = move || {
-        let (failures, record) = store.get(&launch.inputs)?;
-        let record = record.filter(|record| failures != REFUSED && record.holds(&game))?;
-        Linked::of(&record, store, launch, mods, &op, &library)
+        let (failures, record) = store.get(&launch.inputs).unwrap_or_default();
+        if prepare::is_over(failures, record.as_ref()) {
+            return Err(refused());
+        }
+        let record = record.filter(|record| record.holds(&game));
+        Ok(record.and_then(|record| Linked::of(&record, store, launch, mods, &op, &library)))
     };
-    tokio::task::spawn_blocking(find).await.ok()?
+    tokio::task::spawn_blocking(find).await.unwrap_or(Ok(None))
 }
 
 /// The classes of another launch, for a private copy of a game that has nearly the same mods.

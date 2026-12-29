@@ -580,6 +580,9 @@ async fn settle(
         || !ending.hung && is_early_crash(&facts, &entry.evidence(), &report, at_loader_page);
     let blame = if ending.hung {
         Blame::Preparation
+    } else if entry.evidence().lacks_window {
+        // The graphics driver came too late or not at all, whatever the game was started with.
+        Blame::Nothing
     } else if is_early_crash
         || at_loader_page
         || !ending.stop_requested

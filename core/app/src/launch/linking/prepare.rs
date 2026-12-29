@@ -3,7 +3,7 @@
 use super::{
     Launch,
     arguments::{archives, class_path, module_paths, own_classes, replace},
-    records::{Classes, Image, Record, Store},
+    records::{Classes, Image, REFUSED, Record, Store},
     refused, settings,
     translated::{self, Translated, Untranslated, waits_for_start},
 };
@@ -34,6 +34,12 @@ use std::{
 
 /// The same launch failed this often, so it stays as it is.
 pub(super) const PATIENCE: i64 = 2;
+
+/// Whether a launch stays an ordinary one. Without its image alone it still has its table.
+pub(super) fn is_over(failures: i64, record: Option<&Record>) -> bool {
+    failures == REFUSED || failures >= PATIENCE && record.is_none()
+}
+
 /// The system allocator on Apple Silicon spreads over the address that the VM
 /// prefers for an image. Nothing else uses this one.
 const BASE: Option<&str> = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
@@ -278,6 +284,9 @@ impl Preparation {
             Ok((failures, record, complete))
         })
         .await?;
+        if is_over(failures, record.as_ref()) {
+            return Err(refused());
+        }
         if complete || failures >= PATIENCE {
             return Ok(());
         }

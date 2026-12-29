@@ -28,6 +28,7 @@ use super::session::SessionSnapshot;
 use super::{
     QuickPlay,
     delivery::Offer,
+    linking,
     model::{LaunchAuthContext, LaunchOptions, LaunchPlanRequest, NO_TOKEN},
     mods::ModSet,
     newer::NewerJava,
@@ -487,14 +488,17 @@ impl LaunchCoordinator {
                     );
                 }
                 if linkable {
-                    command.linked = super::linking::lookup(
+                    let found = linking::lookup(
                         &self.storage,
                         &instance.id,
                         &command,
                         mods.as_ref(),
                         admitted.game_directory(),
-                    )
-                    .await;
+                    );
+                    match found.await {
+                        Ok(linked) => command.linked = linked,
+                        Err(_) => fallback = "failed",
+                    }
                 }
                 if let Some(linked) = &command.linked {
                     let reserved = work.activity().reserved_mib;
