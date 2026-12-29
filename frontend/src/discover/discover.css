@@ -21,7 +21,7 @@
   white-space: nowrap;
 }
 .cp-discover-target-pill {
-  --chip-bg: var(--fill-2);
+  --pic: 20px;
   display: inline-flex;
   align-items: center;
   height: var(--h-sm);
@@ -55,22 +55,6 @@
 .cp-discover-target-pill button:last-child:hover {
   background: var(--fill-3);
   color: var(--text);
-}
-.cp-discover-target-pill .cp-tile {
-  width: 20px;
-  height: 20px;
-  border-radius: var(--rad-tile);
-}
-.cp-discover-target-pill .cp-tile-glyph {
-  width: 11px;
-  height: 11px;
-}
-.cp-discover-target-pill .cp-chip {
-  height: 18px;
-  padding: 0 var(--s2);
-}
-.cp-discover-target-pill .cp-chip + .cp-chip {
-  margin-left: -2px;
 }
 
 /* Asks where content goes, so it reads as an action and not as an empty field. */
@@ -201,61 +185,46 @@
 
 /* One list down the page, so the eye runs down a single edge and the keys can walk it. */
 .cp-discover-list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+  container: list / inline-size;
   margin-top: -2px;
   transition: opacity var(--t-pop) var(--ease-out);
 }
 .cp-discover-list[data-loading='true'] {
   opacity: var(--rest);
 }
-.cp-discover-row {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto minmax(104px, auto);
-  gap: var(--s3);
-  min-height: 64px;
-  margin: 0 calc(-1 * var(--s3));
-  padding: var(--s3) var(--s3);
+/* Fixed columns, so the facts and the actions line up down the list. */
+.cp-discover-kinds {
+  flex: none;
+  width: 200px;
+}
+.cp-discover-list .cp-discover-stat {
+  flex: none;
+  width: 52px;
+}
+.cp-discover-act {
+  min-width: 104px;
+}
+@container list (max-width: 900px) {
+  .cp-discover-kinds {
+    display: none;
+  }
+}
+/* The title is a button of its own for the keyboard. WebKit ends only a box's own text in an ellipsis. */
+.cp-discover-list .cp-item-name button {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  background: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   cursor: pointer;
 }
-.cp-discover-row-id {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-/* A screenshot leads the row with the project's art in its corner; with none, the art stands alone in the holder. */
-.cp-discover-list[data-covers='true'] .cp-discover-row {
-  gap: var(--s4);
-}
+/* A screenshot leads with the project's art in its corner; with none, the art stands alone on a ground of its own. */
 .cp-discover-cover {
-  position: relative;
-  display: grid;
-  place-items: center;
   width: 152px;
-  aspect-ratio: 16 / 9;
-  overflow: hidden;
   border-radius: var(--rad-row);
-  background: var(--chip-bg, var(--fill));
-  transition: background var(--t-quick) var(--ease-out);
-}
-.cp-discover-cover > img {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  opacity: 0;
-  transition:
-    opacity var(--t-pop) var(--ease-out),
-    scale var(--t-move) var(--ease-out);
-}
-.cp-discover-cover > img[data-loaded] {
-  opacity: 1;
-}
-.cp-discover-row:is(:hover, [data-active='true']) .cp-discover-cover > img {
-  scale: 1.04;
 }
 .cp-discover-cover.cp-tile-ground {
   background: var(--cp-tile-wash);
@@ -263,84 +232,14 @@
 .cp-discover-cover.cp-tile-ground .cp-art {
   color: var(--cp-tile-ink);
 }
-.cp-discover-cover.cp-tile-ground .cp-art:not(:has(img)) {
+.cp-discover-cover.cp-tile-ground .cp-art:not(:has(> .cp-picture)) {
   background: none;
 }
-.cp-discover-cover[data-shown='true'] .cp-art {
+.cp-discover-cover > .cp-picture + .cp-art {
   position: absolute;
   bottom: 6px;
   left: 6px;
   box-shadow: 0 0 0 2px color-mix(in oklab, var(--bg-deep) 55%, transparent);
-}
-.cp-discover-row-name {
-  display: flex;
-  align-items: center;
-  gap: var(--s2);
-  height: 22px;
-  min-width: 0;
-}
-.cp-discover-row-name h3 {
-  flex: 0 1 auto;
-  min-width: 0;
-  margin: 0;
-  font: var(--type-strong);
-}
-/* WebKit ends only a box's own text in an ellipsis, not a button within it. */
-.cp-discover-row-name h3 button {
-  display: block;
-  max-width: 100%;
-  padding: 0;
-  overflow: hidden;
-  border: 0;
-  background: none;
-  color: inherit;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  cursor: pointer;
-}
-.cp-discover-by {
-  flex: 0 9999 auto;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text-dim);
-  font: var(--type-body);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.cp-discover-row-name .cp-chips {
-  flex: none;
-  flex-wrap: nowrap;
-  gap: var(--s1);
-  margin-left: var(--s1);
-}
-.cp-discover-row-id p {
-  margin: 0;
-  overflow: hidden;
-  color: var(--text-dim);
-  font: var(--type-body);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.cp-discover-stats {
-  display: flex;
-  align-items: center;
-  gap: var(--s3);
-}
-.cp-discover-stats .cp-chip {
-  font: var(--type-body);
-  font-variant-numeric: tabular-nums;
-}
-/* Fixed columns, so the numbers line up down the list. */
-.cp-discover-row .cp-discover-stats .cp-chip {
-  width: 54px;
-}
-.cp-discover-act {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-}
-.cp-discover-act .cp-btn--sm {
-  min-width: 84px;
 }
 .cp-discover-standing {
   display: inline-flex;
@@ -353,23 +252,6 @@
 }
 .cp-discover-standing :is(svg, .cp-ring) {
   color: var(--accent);
-}
-
-/* A row or header on its way: its shape, breathing. */
-:is(.cp-discover-row, .cp-content-id)[data-ghost] {
-  cursor: default;
-  animation: cp-pulse 1400ms ease-in-out infinite;
-}
-[data-ghost] > div > span {
-  width: 56%;
-  height: 12px;
-  border-radius: var(--rad-chip);
-  background: var(--fill);
-}
-[data-ghost] > div > span:first-child {
-  width: 22%;
-  height: 14px;
-  margin-bottom: var(--s2);
 }
 
 /* The picks: what is staged (opens to review), what it runs on, then the one way to make it real. */
@@ -435,29 +317,6 @@
   overflow-y: auto;
   border-radius: var(--rad-pop);
 }
-.cp-tray-review .cp-row {
-  flex: none;
-  gap: var(--s2);
-  margin: 0;
-  padding: var(--s1) var(--s1) var(--s1) var(--s2);
-}
-.cp-tray-review .cp-row:hover {
-  --chip-bg: var(--fill-3);
-  background: var(--fill-2);
-}
-.cp-tray-review strong {
-  min-width: 0;
-  overflow: hidden;
-  font: var(--type-action);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.cp-tray-review .cp-chip {
-  flex: none;
-}
-.cp-tray-review [data-out] > :is(.cp-art, strong) {
-  opacity: var(--rest);
-}
 
 /* ── One project: what it is with its action, its pictures, then what its author says next to its versions ── */
 .cp-content-id {
@@ -490,41 +349,8 @@
   font: var(--type-read);
   text-wrap: pretty;
 }
-.cp-content-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--s2) var(--s3);
-}
-.cp-content-meta .cp-chips {
-  flex-wrap: nowrap;
-}
-.cp-content-meta .cp-discover-stats {
-  gap: var(--s3);
-}
 .cp-content-act .cp-select-trigger {
   min-width: 0;
-}
-.cp-content-meta .cp-chip--bare {
-  gap: var(--s1);
-  font: var(--type-small);
-}
-.cp-content-meta .cp-chip--bare svg {
-  width: 12px;
-  height: 12px;
-}
-.cp-content-meta .cp-chip--bare b {
-  color: var(--text-dim);
-  font: var(--type-small);
-  font-variant-numeric: tabular-nums;
-}
-.cp-content-meta a {
-  color: var(--text-dim);
-  text-decoration: none;
-  transition: color var(--t-quick) var(--ease-out);
-}
-.cp-content-meta a:hover {
-  color: var(--accent);
 }
 .cp-content-act {
   display: flex;
@@ -696,49 +522,23 @@
 }
 .cp-content-versions {
   grid-template-columns:
-    minmax(150px, 1.3fr) minmax(220px, 2.4fr) minmax(96px, 1fr) minmax(80px, 0.8fr) minmax(64px, 0.7fr)
-    minmax(72px, max-content);
-  color: var(--text-dim);
-  font-variant-numeric: tabular-nums;
+    minmax(150px, 1.3fr) minmax(72px, 0.8fr) minmax(140px, 1.6fr) minmax(96px, 1fr) minmax(80px, 0.8fr)
+    minmax(64px, 0.7fr) minmax(72px, max-content);
+}
+.cp-content-versions [role='cell'] {
+  min-width: 0;
+  overflow: hidden;
+}
+.cp-content-versions .cp-fact {
+  display: block;
 }
 @container (max-width: 760px) {
   .cp-content-versions {
-    grid-template-columns: minmax(110px, 1fr) minmax(0, 2fr) minmax(72px, max-content);
+    grid-template-columns: minmax(110px, 1.4fr) minmax(64px, 0.8fr) minmax(0, 1.4fr) minmax(72px, max-content);
   }
   .cp-content-versions .cp-tr > [data-extra] {
     display: none;
   }
-}
-.cp-content-versions .cp-tr:not(.cp-th) {
-  font: var(--type-body);
-}
-.cp-content-versions .cp-tr[data-fits='false'] > :not(.cp-discover-act) {
-  opacity: var(--rest);
-}
-.cp-content-version {
-  display: flex;
-  align-items: center;
-  gap: var(--s2);
-  min-width: 0;
-}
-.cp-content-version strong {
-  overflow: hidden;
-  color: var(--text);
-  font: var(--type-action);
-  font-variant-numeric: tabular-nums;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.cp-content-versions .cp-chips {
-  flex-wrap: nowrap;
-  gap: var(--s1);
-  overflow: hidden;
-}
-.cp-content-versions .cp-chips .cp-chip {
-  font: var(--type-label);
-}
-.cp-content-versions .cp-btn--sm {
-  min-width: 72px;
 }
 .cp-content-none {
   display: flex;
@@ -757,27 +557,6 @@
   grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
   gap: var(--s2);
   max-width: calc(var(--n) * 480px);
-}
-.cp-content-gallery button {
-  position: relative;
-  overflow: hidden;
-  width: 100%;
-  aspect-ratio: 16 / 9;
-  padding: 0;
-  border: 0;
-  border-radius: var(--rad-row);
-  background: var(--tile);
-  cursor: zoom-in;
-}
-.cp-content-gallery img {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  transition: scale var(--t-move) var(--ease-out);
-}
-.cp-content-gallery button:hover img {
-  scale: 1.03;
 }
 /* How many more there are, over the last one shown. */
 .cp-content-gallery span {
@@ -830,33 +609,6 @@
   gap: 2px;
   max-height: 46vh;
   overflow-y: auto;
-}
-.cp-pack-files .cp-row {
-  margin: 0;
-  cursor: pointer;
-}
-.cp-pack-files .cp-row:hover {
-  --chip-bg: var(--fill-3);
-  background: var(--fill-2);
-}
-.cp-pack-file {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
-}
-.cp-pack-file strong {
-  overflow: hidden;
-  font: var(--type-action);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.cp-pack-file small {
-  overflow: hidden;
-  color: var(--text-mute);
-  font: var(--type-small);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .cp-pack-picker .cp-dialog-actions {
   align-items: center;

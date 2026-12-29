@@ -151,13 +151,6 @@ export interface IconProps {
 export function Icon({ name, size = 18, stroke = 2, color = 'currentColor', style }: IconProps): JSX.Element {
   const Component = REGISTRY[name];
   return (
-    <Component
-      size={size}
-      strokeWidth={stroke}
-      color={color}
-      aria-hidden={true}
-      focusable="false"
-      style={{ display: 'block', flexShrink: 0, ...style }}
-    />
+    <Component size={size} strokeWidth={stroke} color={color} aria-hidden={true} focusable="false" style={style} />
   );
 }

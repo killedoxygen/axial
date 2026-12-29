@@ -72,18 +72,9 @@
 
 /* Identity: the art tile with its reroll on the corner, and the name. */
 .cp-cr-art {
+  --pic: 48px;
   position: relative;
-  width: 48px;
-  height: 48px;
-}
-.cp-cr-art .cp-tile {
-  width: 100%;
-  height: 100%;
-  border-radius: var(--rad-tile);
-}
-.cp-cr-art .cp-tile-glyph {
-  width: 22px;
-  height: 22px;
+  width: var(--pic);
 }
 .cp-cr-reroll {
   position: absolute;
@@ -145,10 +136,7 @@
 .cp-cr-loader:disabled {
   cursor: default;
 }
-.cp-cr-loader:disabled:not([aria-checked='true']) .cp-cr-loader-mark {
-  opacity: var(--rest);
-}
-.cp-cr-loader-mark {
+.cp-cr-loader:disabled:not([aria-checked='true']) .cp-loader {
   background-color: currentColor;
   mask: var(--cp-loader-src) center / contain no-repeat;
 }
@@ -367,13 +355,6 @@
 }
 .cp-cr-options[aria-expanded='true'] .cp-cr-key svg {
   rotate: 90deg;
-}
-.cp-cr-options .cp-chips {
-  gap: var(--s3);
-}
-.cp-cr-options .cp-chip {
-  color: var(--text-dim);
-  font: var(--type-body);
 }
 .cp-cr-memory {
   display: flex;

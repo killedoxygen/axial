@@ -233,8 +233,8 @@ function detailHarness(inst: EnrichedInstance) {
       'preact/jsx-runtime': jsx,
       'ui/Atoms': {
         Button: 'Button',
-        Chip: 'Chip',
         Empty: 'Empty',
+        Fact: 'Fact',
         IconButton: 'IconButton',
         Notice: 'Notice',
         Status: 'Status',
@@ -271,7 +271,7 @@ function detailHarness(inst: EnrichedInstance) {
         InstallBarrierPane: 'InstallBarrierPane',
         LaunchOutcomeNotice: 'LaunchOutcomeNotice',
       },
-      'instances/detail/components/pack-origin': { PackChips: 'PackChips' },
+      'instances/detail/components/pack-origin': { PackFacts: 'PackFacts' },
       'instances/detail/mod-provenance-cache': { cachedModProvenance: () => null },
     },
     { window: { setInterval, clearInterval } },

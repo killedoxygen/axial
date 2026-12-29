@@ -1,7 +1,7 @@
 import { whileVisible } from '../../../ui/use-now';
 import type { JSX } from 'preact';
 import { useEffect, useMemo, useState } from 'preact/hooks';
-import { Button, Chip, Empty } from '../../../ui/Atoms';
+import { Button, Empty, Fact } from '../../../ui/Atoms';
 import { Segmented } from '../../../ui/Segmented';
 import { SelectField } from '../../../ui/Select';
 import { formatBytes, fmtRelative } from '../../../ui/format';
@@ -119,9 +119,9 @@ function InstanceLogsPane({ inst, resources, processLive, onRefresh }: LogsPaneP
             instanceId={inst.id}
             fact={
               selectedEntry && (
-                <Chip tone="bare">
+                <Fact>
                   {formatBytes(selectedEntry.size)}, {fmtRelative(selectedEntry.modified_at)}
-                </Chip>
+                </Fact>
               )
             }
             onRefresh={refresh}

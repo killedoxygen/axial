@@ -136,7 +136,7 @@ function harness() {
       'preact/hooks': hooks,
       'ui/use-now': ticker,
       'preact/jsx-runtime': requireDependency('preact/jsx-runtime'),
-      'ui/Atoms': { Button: 'Button', Chip: 'Chip', Empty: 'Empty', IconButton: 'IconButton' },
+      'ui/Atoms': { Button: 'Button', Empty: 'Empty', Fact: 'Fact', IconButton: 'IconButton' },
       'ui/Segmented': { Segmented: 'Segmented' },
       'ui/Select': { SelectField: 'SelectField' },
       'ui/format': { formatBytes: String, fmtRelative: String },
@@ -282,7 +282,7 @@ test('a retained session keeps reading output after the process exits until sett
   await flush();
   assert.equal(h.intervals.size, 1);
   assert.equal(
-    nodes(h.render()).some((entry) => entry.type === 'Chip'),
+    nodes(h.render()).some((entry) => entry.type === 'Fact'),
     false,
   );
   h.read(async () => history('Final drained output'));

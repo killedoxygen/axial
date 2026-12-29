@@ -14,7 +14,7 @@ import {
 import { openContextMenu, type ContextMenuItem } from '../ui/ContextMenu';
 import { Icon } from '../ui/Icons';
 import { MicrosoftMark } from '../ui/MicrosoftMark';
-import { RowMenu } from '../ui/Rows';
+import { RowMenu } from '../ui/Item';
 import { AccountHead, AccountKindChip } from './account-face';
 import type { AccountView } from '../generated/AccountView';
 

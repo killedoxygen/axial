@@ -4,8 +4,9 @@ import { getModpackFiles, installModpack } from '../content/api';
 import { contentRevision } from '../content/activity';
 import { formatBytes, plural } from '../ui/format';
 import { showInstallNotice } from '../install/queue';
-import { Button, Chip, Empty, Notice, Status } from '../ui/Atoms';
+import { Button, Chip, Empty, Fact, Notice, Status } from '../ui/Atoms';
 import { Art } from '../ui/Art';
+import { Item } from '../ui/Item';
 import { Modal, ModalContent, ModalHeader, ModalTitle } from '../ui/Modal';
 import { SelectionCheckbox } from '../ui/SelectionActionTray';
 import { errMessage } from '../app/toast';
@@ -178,7 +179,7 @@ export function ModpackPicker({
             <Empty title="Nothing to add">This pack has no compatible files that are not already installed.</Empty>
           )}
           {files.map((file) => (
-            <div class="cp-row" key={file.selection_id} onClick={() => toggle(file.selection_id)}>
+            <div class="cp-row" data-press="true" key={file.selection_id} onClick={() => toggle(file.selection_id)}>
               <SelectionCheckbox
                 selected={selected.has(file.selection_id)}
                 label={`Include ${file.title}`}
@@ -187,13 +188,9 @@ export function ModpackPicker({
                   toggle(file.selection_id);
                 }}
               />
-              <Art icon={KIND_ICON[file.kind]} size={28} />
-              <span class="cp-pack-file">
-                <strong>{file.title}</strong>
-                <small>{file.filename}</small>
-              </span>
+              <Item art={<Art icon={KIND_ICON[file.kind]} />} title={file.title} line={file.filename} />
               {file.installed_version_id && <Chip>Other version installed</Chip>}
-              {file.size != null && <Chip tone="bare">{formatBytes(file.size)}</Chip>}
+              {file.size != null && <Fact>{formatBytes(file.size)}</Fact>}
             </div>
           ))}
         </div>
@@ -212,10 +209,10 @@ export function ModpackPicker({
               {allSelected ? 'Clear' : 'Select all'}
             </Button>
           )}
-          <span class="cp-chips cp-head-fill">
-            <Chip tone="bare">{plural(selected.size, 'file', 'files')}</Chip>
-            {selectedUpdates > 0 && <Chip tone="bare">{plural(selectedUpdates, 'update', 'updates')}</Chip>}
-            {selectedBytes > 0 && <Chip tone="bare">{formatBytes(selectedBytes)}</Chip>}
+          <span class="cp-facts cp-head-fill">
+            <Fact>{plural(selected.size, 'file', 'files')}</Fact>
+            {selectedUpdates > 0 && <Fact>{plural(selectedUpdates, 'update', 'updates')}</Fact>}
+            {selectedBytes > 0 && <Fact>{formatBytes(selectedBytes)}</Fact>}
           </span>
           <Button variant="ghost" onClick={onClose} disabled={busy}>
             Cancel

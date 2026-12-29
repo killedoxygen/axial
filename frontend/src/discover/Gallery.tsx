@@ -1,5 +1,6 @@
 import type { JSX } from 'preact';
 import { useState } from 'preact/hooks';
+import { Picture } from '../ui/Art';
 import { IconButton } from '../ui/Atoms';
 import { Modal, ModalContent } from '../ui/Modal';
 import type { GalleryImage } from '../generated/GalleryImage';
@@ -23,11 +24,12 @@ export function Gallery({ images }: { images: GalleryImage[] }): JSX.Element {
         <button
           key={one.url}
           type="button"
+          class="cp-wide"
           aria-label={nameOf(images, index)}
           title={one.title}
           onClick={() => setOpen(index)}
         >
-          <img src={one.url} alt="" loading="lazy" decoding="async" />
+          <Picture url={one.url} />
           {index === SHOWN - 1 && images.length > SHOWN && <span>+{images.length - SHOWN}</span>}
         </button>
       ))}

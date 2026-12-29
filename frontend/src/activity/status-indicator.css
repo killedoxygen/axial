@@ -182,27 +182,11 @@
   width: 300px;
   padding: var(--s2);
 }
-.cp-status-list .cp-row {
-  width: 100%;
-  margin: 0;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.cp-status-list .cp-row:hover {
-  background: var(--fill-3);
-}
-.cp-status-list .cp-row[data-tone='err'] .cp-row-by {
-  color: var(--err-text);
-}
-/* Why something failed needs more room than how far it is. */
-.cp-status-list .cp-row:is([data-tone='err'], [data-tone='warn']) .cp-row-by {
+/* Why something failed needs more room than how far it is, but not all of it here. */
+.cp-status-list .cp-item[data-wrap='true'] .cp-item-line {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
-  white-space: normal;
 }
 .cp-status-list > .cp-btn {
   margin-top: var(--s2);

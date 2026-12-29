@@ -1,7 +1,8 @@
 import type { JSX } from 'preact';
 import { useCallback, useEffect, useMemo, useState } from 'preact/hooks';
-import { Button, Chip, Empty } from '../../../ui/Atoms';
-import { RowId, RowMenu } from '../../../ui/Rows';
+import { Picture } from '../../../ui/Art';
+import { Button, Empty, Fact } from '../../../ui/Atoms';
+import { Item, RowMenu } from '../../../ui/Item';
 import { Segmented } from '../../../ui/Segmented';
 import { openContextMenu } from '../../../ui/ContextMenu';
 import { SelectionActionTray, SelectionCheckbox } from '../../../ui/SelectionActionTray';
@@ -32,9 +33,9 @@ function Caption({ shot }: { shot: InstanceScreenshotInfo }): JSX.Element {
   const taken = fmtMoment(shot.modified_at);
   const size = formatBytes(shot.size);
   return GIVEN_NAME.test(shot.name) ? (
-    <RowId title={taken} tip={shot.name} byline={size} />
+    <Item title={taken} tip={shot.name} line={size} />
   ) : (
-    <RowId title={shot.name.replace(/\.[^.]+$/, '')} tip={shot.name} byline={`${taken}, ${size}`} />
+    <Item title={shot.name.replace(/\.[^.]+$/, '')} tip={shot.name} line={`${taken}, ${size}`} />
   );
 }
 
@@ -119,7 +120,7 @@ export function ScreenshotsPane({
         !empty && (
           <PaneBar
             instanceId={inst.id}
-            fact={totalBytes > 0 && <Chip tone="bare">{formatBytes(totalBytes)}</Chip>}
+            fact={totalBytes > 0 && <Fact>{formatBytes(totalBytes)}</Fact>}
             onRefresh={onRefresh}
             onOpenFolder={openFolder}
             folderTip="Open screenshots"
@@ -161,12 +162,12 @@ export function ScreenshotsPane({
               onContextMenu={(e) => openContextMenu(e, menuItems(shot))}
             >
               <button
-                class="cp-shot-thumb"
+                class="cp-wide"
                 type="button"
                 aria-label={`View ${shot.name}`}
                 onClick={() => setViewer({ name: shot.name })}
               >
-                <img src={screenshotFileUrl(inst, shot.name)} alt="" loading="lazy" />
+                <Picture url={screenshotFileUrl(inst, shot.name)} />
               </button>
               <SelectionCheckbox
                 over

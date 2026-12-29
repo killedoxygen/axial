@@ -1434,8 +1434,8 @@ const instanceFixtures: InstanceFixture[] = [
       loader_label: 'Fabric',
       minecraft_label: '1.21.5',
       loader_version_label: '0.16.14',
-      loader_detail_label: 'Fabric - 0.16.14',
-      summary_label: 'Fabric - 1.21.5',
+      loader_detail_label: 'Fabric 0.16.14',
+      summary_label: 'Fabric 1.21.5',
       supports_mods: true,
     },
   }),
@@ -1852,7 +1852,7 @@ function versionDisplay(
     minecraft_label: minecraftLabel,
     loader_version_label: loaderVersionLabel,
     loader_detail_label: loaderDetailLabel,
-    summary_label: `${loaderLabel} - ${minecraftLabel}`,
+    summary_label: `${loaderLabel} ${minecraftLabel}`,
     supports_mods: supportsMods,
   };
 }

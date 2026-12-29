@@ -159,9 +159,7 @@
   scale: 0.92;
 }
 .cp-rail-tile-art {
-  width: 38px;
-  height: 38px;
-  border-radius: var(--rad-tile);
+  --pic: 38px;
   opacity: var(--rest);
   filter: saturate(0.85);
   transition:

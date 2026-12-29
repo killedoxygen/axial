@@ -54,7 +54,7 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.cp-home-lead > .cp-chips {
+.cp-home-lead > .cp-facts {
   margin-top: var(--s3);
 }
 .cp-home-actions {

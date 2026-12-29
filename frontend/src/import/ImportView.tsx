@@ -5,13 +5,14 @@ import { LOADER_LABELS, loaderKeyFromWire } from '../create/defaults';
 import { InstanceAction } from '../instances/InstanceAction';
 import { instances } from '../instances/state';
 import { hasNativeDesktopRuntime } from '../platform/native';
-import { Button, Chip, Empty, IconButton, Meter, Notice, Ring } from '../ui/Atoms';
+import { Art } from '../ui/Art';
+import { Button, Empty, Fact, IconButton, Meter, Notice, Ring } from '../ui/Atoms';
 import { showChoice } from '../ui/Dialog';
 import { FloatingTray, FloatingTrayLabel } from '../ui/FloatingTray';
 import { Icon } from '../ui/Icons';
 import { openOnKey } from '../ui/InstanceCard';
 import { InstanceTile, type VisualInstance } from '../ui/InstanceVisual';
-import { RowId } from '../ui/Rows';
+import { Item } from '../ui/Item';
 import { SelectionCheckbox } from '../ui/SelectionActionTray';
 import { selectionToggleLabel } from '../ui/selection';
 import { fmtRelative, formatBytes, plural } from '../ui/format';
@@ -64,35 +65,22 @@ function Page({
   );
 }
 
-function Art({
-  one,
-  instance,
-  children,
-}: {
-  one: ImportInstance;
-  instance?: VisualInstance;
-  children?: ComponentChildren;
-}): JSX.Element {
-  const [missing, setMissing] = useState(false);
+/** Its picture in the other launcher, or the tile it gets here. */
+function Look({ one, instance }: { one: ImportInstance; instance?: VisualInstance }): JSX.Element {
   return (
-    <span class="cp-lead">
-      {one.picture && !missing ? (
-        <img class="cp-im-art" src={importPictureUrl(one.id)} alt="" onError={() => setMissing(true)} />
-      ) : (
-        <InstanceTile
-          inst={
-            instance ?? {
-              id: '',
-              name: one.name,
-              version_id: '',
-              art_seed: 0,
-              version_display: { loader_key: one.loader_key },
-            }
+    <Art url={one.picture ? importPictureUrl(one.id) : undefined}>
+      <InstanceTile
+        inst={
+          instance ?? {
+            id: '',
+            name: one.name,
+            version_id: '',
+            art_seed: 0,
+            version_display: { loader_key: one.loader_key },
           }
-        />
-      )}
-      {children}
-    </span>
+        }
+      />
+    </Art>
   );
 }
 
@@ -207,17 +195,13 @@ function Choose({ state }: { state: ImportState }): JSX.Element {
       )}
       <div class="cp-table cp-im-table">
         <div class="cp-tr cp-th">
-          <span class="cp-library-name">
-            <span class="cp-im-pick">
-              <SelectionCheckbox
-                selected={open.length > 0 && open.every(isPicked)}
-                mixed={open.some(isPicked) && !open.every(isPicked)}
-                label={selectionToggleLabel(open.every(isPicked), 'all')}
-                onToggle={() => mark(open, !open.every(isPicked))}
-              />
-            </span>
-            Name
-          </span>
+          <SelectionCheckbox
+            selected={open.length > 0 && open.every(isPicked)}
+            mixed={open.some(isPicked) && !open.every(isPicked)}
+            label={selectionToggleLabel(open.every(isPicked), 'all')}
+            onToggle={() => mark(open, !open.every(isPicked))}
+          />
+          <span>Name</span>
           <span>Loader</span>
           <span>Minecraft</span>
           <span>Mods</span>
@@ -238,9 +222,9 @@ function Choose({ state }: { state: ImportState }): JSX.Element {
       {picks.length > 0 && (
         <FloatingTray reserveSpace class="cp-im-tray">
           <FloatingTrayLabel>{plural(picks.length, 'instance', 'instances')}</FloatingTrayLabel>
-          <span class="cp-chips">
-            <Chip>{formatBytes(picks.reduce((sum, one) => sum + (one.bytes ?? 0), 0))}</Chip>
-            {free !== null && <Chip>{formatBytes(free)} free</Chip>}
+          <span class="cp-facts">
+            <Fact>{formatBytes(picks.reduce((sum, one) => sum + (one.bytes ?? 0), 0))}</Fact>
+            {free !== null && <Fact>{formatBytes(free)} free</Fact>}
           </span>
           <Button variant="ghost" size="sm" icon="x" onClick={() => mark(picks, false)}>
             Clear
@@ -267,37 +251,44 @@ function ChoiceRow({
 }): JSX.Element {
   const { problem } = one;
   return (
-    <div class="cp-tr" data-selected={picked} data-off={problem !== null} onClick={problem ? undefined : onToggle}>
-      <span class="cp-library-name">
-        <span class="cp-im-pick">
-          {!problem && (
-            <SelectionCheckbox
-              selected={picked}
-              label={selectionToggleLabel(picked, one.name)}
-              onToggle={(event) => {
-                event.stopPropagation();
-                onToggle();
-              }}
-            />
-          )}
-        </span>
-        <Art one={one} />
-        <RowId
-          title={one.name}
-          byline={
-            <span class="cp-im-by" title={problem ?? undefined}>
-              {problem ? <Icon name="alert" size={13} /> : <LauncherMark launcher={one.launcher} />}
-              <span>{problem ?? from}</span>
-            </span>
-          }
+    <div
+      class="cp-tr"
+      data-press={problem === null}
+      data-selected={picked}
+      data-off={problem !== null}
+      onClick={problem ? undefined : onToggle}
+    >
+      {problem ? (
+        <span />
+      ) : (
+        <SelectionCheckbox
+          selected={picked}
+          label={selectionToggleLabel(picked, one.name)}
+          onToggle={(event) => {
+            event.stopPropagation();
+            onToggle();
+          }}
         />
-      </span>
-      <span class="cp-library-cell">{one.minecraft && loaderLabel(one)}</span>
-      <span class="cp-library-num">{one.minecraft}</span>
-      <span class="cp-library-num">{one.mods || null}</span>
-      <span class="cp-library-num">{one.worlds || null}</span>
-      <span class="cp-library-num">{one.bytes !== null && formatBytes(one.bytes)}</span>
-      <span class="cp-library-cell">{one.last_played && fmtRelative(one.last_played)}</span>
+      )}
+      <Item
+        art={<Look one={one} />}
+        title={one.name}
+        tip={one.name}
+        warn={problem !== null}
+        line={
+          problem ?? (
+            <>
+              <LauncherMark launcher={one.launcher} /> {from}
+            </>
+          )
+        }
+      />
+      <Fact>{one.minecraft && loaderLabel(one)}</Fact>
+      <Fact>{one.minecraft}</Fact>
+      <Fact>{one.mods || null}</Fact>
+      <Fact>{one.worlds || null}</Fact>
+      <Fact>{one.bytes !== null && formatBytes(one.bytes)}</Fact>
+      <Fact>{one.last_played && fmtRelative(one.last_played)}</Fact>
     </div>
   );
 }
@@ -337,9 +328,9 @@ function Brought({ state }: { state: ImportState }): JSX.Element {
           <span class="cp-im-run">
             <Meter value={total ? (copied / total) * 100 : 0} height={6} ariaLabel="Copied" />
           </span>
-          <Chip>
+          <Fact>
             {formatBytes(copied)} of {formatBytes(total)}
-          </Chip>
+          </Fact>
           <Button size="sm" variant="secondary" onClick={() => void stop()}>
             Stop
           </Button>
@@ -373,37 +364,37 @@ function BroughtRow({ one, copying }: { one: ImportInstance; copying: boolean })
   const open = instance && ((): void => navigate({ name: 'instance', id: instance.id }));
   return (
     <div
-      class="cp-row cp-im-row"
-      data-state={progress.state}
+      class="cp-row"
+      data-off={progress.state === 'waiting'}
       role={open && 'button'}
       tabIndex={open && 0}
       onClick={open}
       onKeyDown={open && ((event) => openOnKey(event, open))}
     >
-      <Art one={one} instance={instance}>
-        {progress.state === 'copying' && (
-          <Ring progress={progress.copied ? (progress.copied / progress.total) * 100 : null} size={36} edge={10} />
+      <Item
+        art={
+          <>
+            <Look one={one} instance={instance} />
+            {progress.state === 'copying' && (
+              <Ring progress={progress.copied ? (progress.copied / progress.total) * 100 : null} size={40} edge={11} />
+            )}
+          </>
+        }
+        title={instance?.name ?? one.name}
+        warn={progress.state === 'failed'}
+        wrap
+        line={status(one).join(' ')}
+      >
+        <Fact>{[loaderLabel(one), one.minecraft].filter(Boolean).join(' ')}</Fact>
+      </Item>
+      <span class="cp-acts">
+        {instance && <InstanceAction inst={instance} />}
+        {stayedBehind(one) && (
+          <Button size="sm" variant="ghost" icon="refresh" disabled={copying} onClick={() => void bringOver([one.id])}>
+            Try again
+          </Button>
         )}
-      </Art>
-      <span class="cp-row-id">
-        <span class="cp-row-title">
-          <strong>{instance?.name ?? one.name}</strong>
-          <Chip>{loaderLabel(one)}</Chip>
-          <Chip>{one.minecraft}</Chip>
-        </span>
-        {status(one).map((line) => (
-          <span key={line} class="cp-im-line">
-            {line}
-          </span>
-        ))}
       </span>
-      <span class="cp-head-fill" />
-      {instance && <InstanceAction inst={instance} />}
-      {stayedBehind(one) && (
-        <Button size="sm" variant="ghost" icon="refresh" disabled={copying} onClick={() => void bringOver([one.id])}>
-          Try again
-        </Button>
-      )}
     </div>
   );
 }

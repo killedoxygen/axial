@@ -58,13 +58,15 @@ function harness() {
     'install/item': installItems,
     'install/presenters': installPresenters,
   });
-  const atoms = { Button: 'Button', Empty: 'Empty', Meter: 'Meter', Notice: 'Notice' };
+  const atoms = { Button: 'Button', Empty: 'Empty', Fact: 'Fact', Meter: 'Meter', Notice: 'Notice' };
   const { DownloadsView } = loadSource<typeof import('../src/install/DownloadsView')>('install/DownloadsView.tsx', {
     'preact/jsx-runtime': jsx,
     'ui/Atoms': atoms,
     'ui/Face': { Face: 'Face' },
     'ui/Icons': { Icon: 'Icon' },
+    'ui/Art': { Art: 'Art' },
     'ui/InstanceVisual': { InstanceTile: 'InstanceTile' },
+    'ui/Item': { Item: 'Item' },
     'ui/use-now': { useNowTicker: () => 0 },
     'app/route': { navigate() {}, openCreate() {} },
     'discover/shared': { KIND_ICON: {} },
@@ -117,9 +119,7 @@ test('Downloads shows names instead of identities, and removes exactly the chose
     }),
   );
   const view = h.view();
-  const shows = (type: string, value: unknown) =>
-    view.filter((node) => node.type === type && node.props.children === value).length;
-  assert.equal(shows('strong', label), 2);
+  assert.equal(view.filter((node) => node.type === 'Item' && node.props.title === label).length, 2);
   assert.equal(view.find((node) => node.type === 'Meter')?.props.value, 80);
   assert.ok(view.every((node) => node.props.children !== loader.version_id));
   await h.click(view.find((node) => node.props['aria-label'] === 'Remove from queue'));

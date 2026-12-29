@@ -1,5 +1,8 @@
 import './base.css';
 import '../ui/atoms.css';
+import '../ui/art.css';
+import '../ui/item.css';
+import '../ui/instance-card.css';
 import '../ui/segmented.css';
 import '../ui/choice-pills.css';
 import './shell/chrome.css';
@@ -7,7 +10,6 @@ import './shell/shell.css';
 import './shell/rail-icons.css';
 import '../activity/status-indicator.css';
 import '../update/update-card.css';
-import '../ui/instance-visual.css';
 import '../ui/slider.css';
 import '../ui/select.css';
 import '../ui/field.css';

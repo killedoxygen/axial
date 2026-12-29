@@ -1,9 +1,8 @@
 import type { JSX } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { Button, Empty, IconButton, Input, Kbd, KeyLegend, Ring, Tabs } from '../ui/Atoms';
+import { Button, Empty, Fact, IconButton, Input, Kbd, KeyLegend, Ring, Tabs } from '../ui/Atoms';
 import { ChoicePills } from '../ui/ChoicePills';
 import { Icon } from '../ui/Icons';
-import { InstanceFacts } from '../ui/InstanceFacts';
 import { SelectField } from '../ui/Select';
 import { searchContent, type ContentSearchInput } from '../content/api';
 import { cachedView, listViews } from '../create/catalog';
@@ -243,7 +242,7 @@ export function DiscoverView(): JSX.Element {
 
       <div class="cp-discover-refine">
         {instance ? (
-          <InstanceFacts inst={instance} />
+          <Fact>{instance.version_display.summary_label}</Fact>
         ) : (
           <>
             {fit && (
@@ -352,7 +351,7 @@ export function DiscoverView(): JSX.Element {
           {error}
         </Empty>
       ) : isLoading && items.length === 0 ? (
-        <div class="cp-discover-list" data-covers={covers}>
+        <div class="cp-rows cp-discover-list" data-covers={covers}>
           {Array.from({ length: 6 }, (_, index) => (
             <ResultGhost key={index} covers={covers} />
           ))}
@@ -380,7 +379,7 @@ export function DiscoverView(): JSX.Element {
         </Empty>
       ) : (
         <>
-          <div class="cp-discover-list" role="list" ref={listRef} data-loading={isLoading} data-covers={covers}>
+          <div class="cp-rows cp-discover-list" role="list" ref={listRef} data-loading={isLoading} data-covers={covers}>
             {items.map((item) => (
               <ResultRow
                 key={item.canonical_id}

@@ -1,6 +1,7 @@
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { Button, Meter, Ring } from '../ui/Atoms';
+import { Item } from '../ui/Item';
 import { Face } from '../ui/Face';
 import { Icon } from '../ui/Icons';
 import {
@@ -82,12 +83,7 @@ function UpdateCard({ latest, onClose }: { latest: string; onClose: () => void }
       : phase === 'applying'
         ? `Installing ${version}`
         : `Downloading ${version}`;
-    head = (
-      <div class="cp-update-card-head">
-        {(phase !== 'downloading' || pct == null) && <Ring />}
-        <strong>{title}</strong>
-      </div>
-    );
+    head = <Item art={phase !== 'downloading' || pct == null ? <Ring /> : undefined} title={title} />;
   } else {
     const failed = phase === 'failed';
     const staged = phase === 'ready' || phase === 'restart-pending';
@@ -102,13 +98,7 @@ function UpdateCard({ latest, onClose }: { latest: string; onClose: () => void }
           ? `You have ${info.current_version}`
           : null;
     head = (
-      <div class="cp-update-card-head">
-        <Face size={32} tone={failed ? 'err' : staged ? 'ok' : 'info'} />
-        <div class="cp-update-card-id">
-          <strong>{title}</strong>
-          {sub && <span data-tone={failed ? 'err' : undefined}>{sub}</span>}
-        </div>
-      </div>
+      <Item art={<Face size={36} tone={failed ? 'err' : staged ? 'ok' : 'info'} />} title={title} line={sub} wrap />
     );
   }
 

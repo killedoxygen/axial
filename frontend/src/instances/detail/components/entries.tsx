@@ -2,9 +2,9 @@ import type { ComponentChildren, JSX, Ref } from 'preact';
 import { memo } from 'preact/compat';
 import { useCallback, useMemo, useRef, useState } from 'preact/hooks';
 import { Icon, type IconName } from '../../../ui/Icons';
-import { Chip, Count, Empty, Input } from '../../../ui/Atoms';
+import { Chip, Count, Empty, Fact, Input } from '../../../ui/Atoms';
 import { Art } from '../../../ui/Art';
-import { RowId, RowLead, RowMenu } from '../../../ui/Rows';
+import { Item, RowMenu } from '../../../ui/Item';
 import { openContextMenu, type ContextMenuItem } from '../../../ui/ContextMenu';
 import { SelectionActionTray, type SelectionAction } from '../../../ui/SelectionActionTray';
 import { selectionMenuItem, useSelection } from '../../../ui/selection';
@@ -81,15 +81,18 @@ const Entry = memo(
     const { num, update } = view;
     const menu = (event: MouseEvent): void => onMenu(event, view.key);
     return (
-      <div class="cp-row cp-entry" data-disabled={view.disabled === true} data-selected={selected} onContextMenu={menu}>
-        <RowLead name={view.title} selected={selected} onToggle={() => onToggle(view.key)}>
-          <Art url={view.artUrl} icon={view.icon} />
-        </RowLead>
-        <RowId title={view.title} tip={view.fileName} byline={view.byline}>
+      <div class="cp-row" data-off={view.disabled === true} data-selected={selected} onContextMenu={menu}>
+        <Item
+          art={<Art url={view.artUrl} icon={view.icon} />}
+          title={view.title}
+          tip={view.fileName}
+          line={view.byline}
+          select={{ name: view.title, selected, onToggle: () => onToggle(view.key) }}
+        >
           {view.disabled && <Chip>Disabled</Chip>}
           {view.folder && <Chip icon="folder">Folder</Chip>}
-        </RowId>
-        {update ? (
+        </Item>
+        {update && (
           <button
             type="button"
             class="cp-btn cp-btn--sm cp-btn--soft cp-entry-update"
@@ -106,12 +109,10 @@ const Entry = memo(
               <Version label={update} />
             </span>
           </button>
-        ) : (
-          <span />
         )}
-        <span class="cp-entry-num" title={num && versionText(num)}>
+        <Fact class="cp-entry-num" title={num && versionText(num)}>
           {num && <Version label={num} />}
-        </span>
+        </Fact>
         <RowMenu onOpen={menu} />
       </div>
     );

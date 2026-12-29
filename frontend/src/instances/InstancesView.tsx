@@ -1,12 +1,12 @@
 import type { JSX } from 'preact';
-import { SessionChip } from '../ui/InstanceFacts';
+import { SessionChip } from '../ui/InstanceState';
 import { useCallback, useState } from 'preact/hooks';
 import { InstanceTile } from '../ui/InstanceVisual';
-import { Button, Empty, Input } from '../ui/Atoms';
+import { Button, Empty, Fact, Input } from '../ui/Atoms';
 import { Segmented } from '../ui/Segmented';
 import { InstanceCard, NewInstanceCard, openOnKey } from '../ui/InstanceCard';
 import { openContextMenu } from '../ui/ContextMenu';
-import { RowLead, RowMenu } from '../ui/Rows';
+import { Item, RowMenu } from '../ui/Item';
 import { SelectionActionTray } from '../ui/SelectionActionTray';
 import { selectionMenuItem, useSelection } from '../ui/selection';
 import { instances } from './state';
@@ -46,20 +46,21 @@ function ListRow({
       onKeyDown={(e) => openOnKey(e, open)}
       onContextMenu={onContextMenu}
     >
-      <span class="cp-library-name">
-        <RowLead name={inst.name} selected={selected} onToggle={onToggleSelect}>
-          <InstanceTile inst={inst} />
-        </RowLead>
-        <strong>{inst.name}</strong>
+      <Item
+        art={<InstanceTile inst={inst} />}
+        title={inst.name}
+        tip={inst.name}
+        select={{ name: inst.name, selected, onToggle: onToggleSelect }}
+      >
         {session && <SessionChip session={session} />}
-      </span>
-      <span class="cp-library-cell">
+      </Item>
+      <Fact>
         {inst.version_display.loader_label}
         {inst.version_display.loader_version_label ? ` ${inst.version_display.loader_version_label}` : ''}
-      </span>
-      <span class="cp-library-num">{inst.version_display.minecraft_label}</span>
-      <span class="cp-library-cell">{!session && inst.last_played_at ? fmtRelative(inst.last_played_at) : null}</span>
-      <span class="cp-library-acts">
+      </Fact>
+      <Fact>{inst.version_display.minecraft_label}</Fact>
+      <Fact>{!session && inst.last_played_at ? fmtRelative(inst.last_played_at) : null}</Fact>
+      <span class="cp-acts">
         <InstanceAction inst={inst} />
         <RowMenu label={`Actions for ${inst.name}`} onOpen={onContextMenu} />
       </span>
@@ -142,7 +143,7 @@ export function InstancesView(): JSX.Element {
           <NewInstanceCard />
         </div>
       ) : (
-        <div class="cp-table cp-library-table">
+        <div class="cp-table cp-table--sm cp-library-table">
           <div class="cp-tr cp-th">
             <span>Name</span>
             <span>Loader</span>

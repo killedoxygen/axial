@@ -1,7 +1,8 @@
 import type { JSX } from 'preact';
 import { useRef, useState } from 'preact/hooks';
-import { Button, Chip, IconButton, Ring } from '../ui/Atoms';
+import { Button, Chip, Fact, IconButton, Ring } from '../ui/Atoms';
 import { Art } from '../ui/Art';
+import { Item } from '../ui/Item';
 import { FloatingTray, FloatingTrayLabel } from '../ui/FloatingTray';
 import { Icon } from '../ui/Icons';
 import { Popover } from '../ui/Popover';
@@ -11,7 +12,7 @@ import { navigate } from '../app/route';
 import { type Fit, recheck, staging } from './fit';
 import { InstallConflictSheet, useInstallFlow } from './install-flow';
 import { createEach, openStaged, type StagedPack } from './make';
-import { FitFacts, InstanceTargetPicker, KIND_ICON, KIND_NOUN, tagLabel } from './shared';
+import { InstanceTargetPicker, KIND_ICON, KIND_NOUN, tagLabel } from './shared';
 import { clearTray, selectionOf, targetInstance, tray, unstage, unstageAll, type TrayItem } from './state';
 
 const PREVIEW_LIMIT = 5;
@@ -89,13 +90,17 @@ export function Tray(): JSX.Element | null {
         </button>
 
         {!instance && (
-          <span class="cp-chips cp-tray-fit" aria-live="polite">
+          <span class="cp-facts cp-tray-fit" aria-live="polite">
             {pending ? (
               <Ring size={14} />
             ) : (
               <>
-                {fit && <FitFacts fit={fit} />}
-                {packs.length > 1 && <Chip icon="stack">{packs.length} instances</Chip>}
+                {fit && (
+                  <Fact>
+                    {fit.loaderLabel} {fit.gameVersion}
+                  </Fact>
+                )}
+                {packs.length > 1 && <Fact>{packs.length} instances</Fact>}
                 {fit?.drops && fit.drops.size > 0 && (
                   <Chip tone="warn" icon="alert" title="Open your picks to see which">
                     {fit.drops.size} will not fit
@@ -170,15 +175,16 @@ export function Tray(): JSX.Element | null {
             const pack = packs.find((entry) => entry.item === item);
             const out = pack || instance ? null : leftOut(item, packs, fit);
             return (
-              <div key={item.canonical_id} class="cp-row" data-out={out ? true : undefined}>
-                <Art url={item.icon_url} icon={KIND_ICON[item.kind]} size={28} />
-                <strong title={item.title}>{item.title}</strong>
-                <Chip tone="bare" icon={KIND_ICON[item.kind]}>
-                  {tagLabel(KIND_NOUN[item.kind])}
-                </Chip>
-                <span class="cp-head-fill" />
-                {item.version_label && <Chip title="Pinned to this version">{item.version_label}</Chip>}
-                {pack?.fit && <FitFacts fit={pack.fit} />}
+              <div key={item.canonical_id} class="cp-row cp-row--sm" data-off={out !== null}>
+                <Item art={<Art url={item.icon_url} icon={KIND_ICON[item.kind]} />} title={item.title} tip={item.title}>
+                  <Fact>{tagLabel(KIND_NOUN[item.kind])}</Fact>
+                </Item>
+                {item.version_label && <Fact title="Pinned to this version">{item.version_label}</Fact>}
+                {pack?.fit && (
+                  <Fact>
+                    {pack.fit.loaderLabel} {pack.fit.gameVersion}
+                  </Fact>
+                )}
                 {out && (
                   <Chip tone="warn" icon="alert" title={out.why}>
                     {out.label}

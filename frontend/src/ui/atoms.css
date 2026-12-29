@@ -257,43 +257,7 @@
   font: var(--type-label);
 }
 
-/* ── Art: a holder at the rail button's corner, sized by --art ── */
-.cp-art {
-  --art: 36px;
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: var(--art);
-  height: var(--art);
-  overflow: hidden;
-  border-radius: var(--rad-tile);
-  background: var(--chip-bg, var(--fill));
-  color: var(--text-mute);
-  transition: background var(--t-quick) var(--ease-out);
-}
-.cp-art:has(img[data-loaded]) {
-  background: none;
-}
-/* Art fades in once it has loaded, over its holder, so a list filling with art never flickers. */
-.cp-art img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  opacity: 0;
-  transition: opacity var(--t-pop) var(--ease-out);
-}
-.cp-art img[data-loaded] {
-  opacity: 1;
-}
-.cp-art img[data-pixel] {
-  image-rendering: pixelated;
-}
-.cp-art svg {
-  width: 45%;
-  height: 45%;
-}
-
-/* ── Chips and keycaps. A chip holds a fact; it is never a status. ── */
+/* ── Chips and keycaps. A chip holds what is unusual; a plain fact is a `.cp-fact`. ── */
 .cp-chips {
   display: flex;
   align-items: center;
@@ -319,12 +283,6 @@
   flex: none;
   width: 11px;
   height: 11px;
-}
-.cp-chip--bare {
-  padding: 0;
-  background: none;
-  color: var(--text-mute);
-  font: var(--type-small);
 }
 .cp-chip--accent {
   background: var(--accent-soft);
@@ -485,6 +443,7 @@
 
 /* ── Checkbox ── */
 .cp-check {
+  position: relative;
   display: inline-grid;
   place-items: center;
   flex: none;
@@ -499,6 +458,12 @@
   transition:
     background var(--t-quick) var(--ease-out),
     color var(--t-quick) var(--ease-out);
+}
+/* The mark is small, so a little of what is around it answers too. */
+.cp-check::after {
+  content: '';
+  position: absolute;
+  inset: -6px;
 }
 .cp-check:hover {
   background: oklch(from var(--fill-3) calc(l + 0.07) c h);
@@ -894,127 +859,6 @@
 .cp-head-fill {
   flex: 1;
 }
-/* ── Rows. Every line of a list is one surface: no container and no rule. It lights as a whole while it is in
-   hand (under the pointer, or reached with the arrow keys), and once chosen it carries a breath of accent, so
-   chosen never reads as a hover. A `.cp-row` lays its cells out in a line; a `.cp-tr` takes its table's columns.
-   Whatever a row holds (chips, art, its mark, its menu) answers in the same time as the row. ── */
-.cp-row,
-.cp-tr {
-  border-radius: var(--rad-row);
-  transition: background var(--t-quick) var(--ease-out);
-}
-:is(.cp-row, .cp-tr:not(.cp-th)):is(:hover, [data-active='true'], [data-selected='true']) {
-  --chip-bg: var(--fill-2);
-  --chip-bg-hover: var(--fill-3);
-  background: var(--fill);
-}
-:is(.cp-row, .cp-tr:not(.cp-th))[data-selected='true'] {
-  background: color-mix(in oklab, var(--accent) 9%, var(--fill));
-}
-/* A list: its rows one under another, a hair apart, so the fills never touch. */
-.cp-rows {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.cp-row {
-  display: flex;
-  align-items: center;
-  gap: var(--s3);
-  min-height: 40px;
-  margin: 0 calc(-1 * var(--s2));
-  padding: var(--s1) var(--s2);
-}
-/* A table: one grid sets the columns, rows are subgrids. */
-.cp-table {
-  display: grid;
-  column-gap: var(--s4);
-  row-gap: 2px;
-}
-.cp-tr {
-  grid-column: 1 / -1;
-  display: grid;
-  grid-template-columns: subgrid;
-  align-items: center;
-  min-height: 40px;
-  margin: 0 calc(-1 * var(--s3));
-  padding: 0 var(--s3);
-  font: var(--type-body);
-}
-/* A row's first cell: the item's art, which stays put, with its selection mark on the corner. */
-.cp-lead {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 36px;
-  height: 36px;
-}
-.cp-lead > * {
-  grid-area: 1 / 1;
-}
-.cp-lead > .cp-tile {
-  width: 32px;
-  height: 32px;
-  border-radius: var(--rad-tile);
-}
-.cp-lead > .cp-check {
-  position: relative;
-  place-self: start;
-  margin: -2px 0 0 -2px;
-}
-/* The mark is small, so a little of the art around it answers too. */
-.cp-lead > .cp-check::after {
-  content: '';
-  position: absolute;
-  inset: -5px;
-}
-/* What a row is: its name with the facts that qualify it, over one quiet line. */
-.cp-row-id {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  min-width: 0;
-}
-.cp-row-title {
-  display: flex;
-  align-items: center;
-  gap: var(--s2);
-  min-width: 0;
-}
-.cp-row-title > strong {
-  min-width: 0;
-  overflow: hidden;
-  font: var(--type-strong);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.cp-row-title > .cp-chip {
-  flex: none;
-}
-.cp-row-by {
-  overflow: hidden;
-  color: var(--text-dim);
-  font: var(--type-body);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-/* A row's menu stays quiet until the row is in hand. */
-.cp-row-more {
-  opacity: var(--rest);
-  transition:
-    opacity var(--t-quick) var(--ease-out),
-    background var(--t-quick) var(--ease-out),
-    color var(--t-quick) var(--ease-out),
-    scale var(--t-press) var(--ease-spring);
-}
-:is(.cp-row, .cp-tr, .cp-shot, .cp-account-item):is(:hover, :focus-within, [data-active='true']) .cp-row-more {
-  opacity: 1;
-}
-.cp-th {
-  min-height: 28px;
-  color: var(--text-mute);
-  font: var(--type-label);
-}
 .cp-tip {
   display: inline-flex;
   align-items: center;
@@ -1051,7 +895,7 @@
 }
 
 /* ── Press: whatever can be pressed gives a little under the hand, tiles by their holder ── */
-:is(.cp-account, .cp-swatch, .cp-topbar-search):active:not(:disabled),
+:is(.cp-swatch, .cp-topbar-search):active:not(:disabled),
 .cp-cover:active .cp-cover-art {
   scale: 0.97;
 }

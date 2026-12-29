@@ -1,7 +1,8 @@
 import type { JSX } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
-import { Chip, Empty } from '../ui/Atoms';
+import { Empty, Fact } from '../ui/Atoms';
 import { Art } from '../ui/Art';
+import { ItemGhost } from '../ui/Item';
 import { Icon } from '../ui/Icons';
 import { Segmented } from '../ui/Segmented';
 import { formatAge, formatDate } from '../ui/format';
@@ -78,12 +79,8 @@ export function ContentDetailView(): JSX.Element {
             {error}
           </Empty>
         ) : (
-          <header class="cp-content-id" data-ghost aria-hidden="true">
-            <span class="cp-art" />
-            <div class="cp-content-copy">
-              <span />
-              <span />
-            </div>
+          <header class="cp-content-id">
+            <ItemGhost art={<Art size={72} />} />
           </header>
         )}
         <Tray />
@@ -111,31 +108,26 @@ export function ContentDetailView(): JSX.Element {
         <div class="cp-content-copy">
           <div class="cp-content-name">
             <h1 class="cp-h1">{detail.title}</h1>
-            {detail.author && <span class="cp-discover-by">by {detail.author}</span>}
+            {detail.author && <Fact>by {detail.author}</Fact>}
           </div>
           <p>{detail.summary}</p>
-          <div class="cp-content-meta">
-            <span class="cp-chips">
-              <Chip>{tagLabel(KIND_NOUN[detail.kind])}</Chip>
-              {detail.categories.slice(0, 3).map((category) => (
-                <Chip key={category}>{tagLabel(category)}</Chip>
-              ))}
-            </span>
+          <div class="cp-facts">
+            <Fact>{[KIND_NOUN[detail.kind], ...detail.categories.slice(0, 3)].map(tagLabel).join(', ')}</Fact>
             <ContentStats downloads={detail.downloads} follows={detail.follows} />
             {detail.updated && (
-              <Chip tone="bare" icon="clock" title={`Updated ${formatDate(detail.updated)}`}>
+              <Fact icon="clock" title={`Updated ${formatDate(detail.updated)}`}>
                 {formatAge(detail.updated)}
-              </Chip>
+              </Fact>
             )}
             {candidate && (
-              <Chip tone="bare" icon="check" title={`What goes into ${instance.name}`}>
+              <Fact icon="check" title={`What goes into ${instance.name}`}>
                 {candidate.version_number} fits
-              </Chip>
+              </Fact>
             )}
             {detail.slug && (
-              <ExternalLink href={`https://modrinth.com/project/${detail.slug}`} class="cp-chip cp-chip--bare">
-                Modrinth
+              <ExternalLink href={`https://modrinth.com/project/${detail.slug}`} class="cp-fact">
                 <Icon name="expand" size={12} />
+                Modrinth
               </ExternalLink>
             )}
           </div>
@@ -152,7 +144,7 @@ export function ContentDetailView(): JSX.Element {
                 onPick={(id) => navigate({ name: 'content', id: detail.canonical_id, target: id })}
               />
             ) : (
-              contentTargets.value.length > 0 && <span class="cp-discover-by">Fits none of your instances</span>
+              contentTargets.value.length > 0 && <Fact>Fits none of your instances</Fact>
             ))
           )}
           <ContentAction item={detail} instance={instance} flow={flow} unfit={unfit} creates={isPack} lead />

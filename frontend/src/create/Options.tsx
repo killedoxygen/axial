@@ -1,5 +1,5 @@
 import type { JSX } from 'preact';
-import { Chip, Toggle } from '../ui/Atoms';
+import { Fact, Toggle } from '../ui/Atoms';
 import { Icon } from '../ui/Icons';
 import { Segmented } from '../ui/Segmented';
 import { SelectField } from '../ui/Select';
@@ -33,10 +33,10 @@ export function Options({
           <Icon name="chevron-right" size={13} stroke={2} />
         </span>
         {!open && (
-          <span class="cp-chips">
-            <Chip tone="bare">{memory}</Chip>
-            <Chip tone="bare">{windowPreset.label}</Chip>
-            {presetOption && <Chip tone="bare">{presetOption.label}</Chip>}
+          <span class="cp-facts">
+            <Fact>{memory}</Fact>
+            <Fact>{windowPreset.label}</Fact>
+            {presetOption && <Fact>{presetOption.label}</Fact>}
           </span>
         )}
       </button>

@@ -1,6 +1,7 @@
 import type { JSX } from 'preact';
 import { useMemo, useState } from 'preact/hooks';
-import { Button, Chip, Count } from '../ui/Atoms';
+import { Button, Chip, Count, Fact } from '../ui/Atoms';
+import { Item } from '../ui/Item';
 import { SelectField, type SelectFieldOption } from '../ui/Select';
 import { formatBytes, formatCount, formatDate, plural } from '../ui/format';
 import type { ContentDetail } from '../generated/ContentDetail';
@@ -98,10 +99,11 @@ export function VersionsTable({
           />
         )}
       </div>
-      <div class="cp-table cp-content-versions" role="table">
+      <div class="cp-table cp-table--sm cp-content-versions" role="table">
         <div class="cp-tr cp-th" role="row">
           <span role="columnheader">Version</span>
-          <span role="columnheader">Supports</span>
+          <span role="columnheader">Loader</span>
+          <span role="columnheader">Minecraft</span>
           <span role="columnheader" data-extra>
             Published
           </span>
@@ -118,34 +120,33 @@ export function VersionsTable({
           const file = version.files.find((entry) => entry.primary) ?? version.files[0];
           const hidden = version.game_versions.length - GAME_VERSIONS_SHOWN;
           return (
-            <div key={version.id} class="cp-tr" role="row" data-fits={fits}>
-              <span class="cp-content-version" role="cell">
-                <strong title={version.name}>{version.version_number}</strong>
-                {version.channel !== 'release' && (
-                  <Chip tone={version.channel === 'beta' ? 'warn' : 'err'}>{tagLabel(version.channel)}</Chip>
-                )}
+            <div key={version.id} class="cp-tr" role="row" data-off={!fits}>
+              <span role="cell">
+                <Item title={version.version_number} tip={version.name}>
+                  {version.channel !== 'release' && (
+                    <Chip tone={version.channel === 'beta' ? 'warn' : 'err'}>{tagLabel(version.channel)}</Chip>
+                  )}
+                </Item>
               </span>
-              <span class="cp-chips" role="cell">
-                {version.loaders.map((entry) => (
-                  <Chip key={entry}>{tagLabel(entry)}</Chip>
-                ))}
-                {version.game_versions.slice(0, GAME_VERSIONS_SHOWN).map((entry) => (
-                  <Chip key={entry}>{entry}</Chip>
-                ))}
-                {hidden > 0 && (
-                  <Chip title={version.game_versions.slice(GAME_VERSIONS_SHOWN).join(', ')}>+{hidden}</Chip>
-                )}
+              <span role="cell">
+                <Fact>{version.loaders.map(tagLabel).join(', ')}</Fact>
               </span>
-              <span role="cell" data-extra>
-                {formatDate(version.published)}
+              <span role="cell">
+                <Fact title={version.game_versions.join(', ')}>
+                  {version.game_versions.slice(0, GAME_VERSIONS_SHOWN).join(', ')}
+                  {hidden > 0 && ` +${hidden}`}
+                </Fact>
               </span>
               <span role="cell" data-extra>
-                {formatCount(version.downloads)}
+                <Fact>{formatDate(version.published)}</Fact>
               </span>
               <span role="cell" data-extra>
-                {file?.size ? formatBytes(file.size) : ''}
+                <Fact>{formatCount(version.downloads)}</Fact>
               </span>
-              <span class="cp-discover-act" role="cell">
+              <span role="cell" data-extra>
+                <Fact>{file?.size ? formatBytes(file.size) : ''}</Fact>
+              </span>
+              <span class="cp-acts" role="cell">
                 <ContentAction
                   item={detail}
                   version={version}

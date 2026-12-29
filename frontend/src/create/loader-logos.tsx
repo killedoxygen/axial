@@ -15,10 +15,11 @@ export function loaderLogoSrc(loader: LoaderKey): string {
 
 export function LoaderLogo({
   loader,
-  size = 16,
+  size,
   class: className,
 }: {
   loader: LoaderKey;
+  /** Its side, where its holder does not set it. */
   size?: number;
   class?: string;
 }): JSX.Element {
@@ -26,11 +27,10 @@ export function LoaderLogo({
   return (
     <span
       aria-hidden="true"
-      class={className}
+      class={className ? `cp-loader ${className}` : 'cp-loader'}
       style={{
         ['--cp-loader-src' as any]: `url("${src}")`,
-        width: `${size}px`,
-        height: `${size}px`,
+        ...(size && { width: `${size}px`, height: `${size}px` }),
       }}
     />
   );

@@ -1,4 +1,4 @@
-/* One icon column at 16px and one text edge at 46px, shared by the field, the group names and the rows. */
+/* The field, the group names and the rows share one column for icons and one edge for text: a row's own. */
 .cp-cmd-overlay {
   position: fixed;
   inset: 0;
@@ -30,7 +30,7 @@
 .cp-cmd-search {
   display: flex;
   align-items: center;
-  gap: var(--s2);
+  gap: var(--s4);
   height: var(--h-lg);
   padding: 0 var(--s2) 0 var(--s4);
   border-radius: var(--rad-row);
@@ -63,69 +63,9 @@
 }
 .cp-cmd-group {
   /* Under the names: past the row's picture. */
-  padding: var(--s3) var(--s4) var(--s1) calc(var(--s4) + 20px + var(--s2));
+  padding: var(--s3) var(--s3) var(--s1) calc(var(--s3) + 28px + var(--s3));
   color: var(--text-mute);
   font: var(--type-label);
-}
-.cp-cmd-item {
-  --chip-bg: var(--fill-2);
-  display: flex;
-  align-items: center;
-  gap: var(--s2);
-  width: 100%;
-  height: 34px;
-  padding: 0 var(--s2) 0 var(--s4);
-  border: 0;
-  border-radius: var(--rad-row);
-  background: none;
-  color: var(--text);
-  font: var(--type-control);
-  text-align: left;
-  cursor: pointer;
-}
-/* In hand: the neutral fill and an accent icon, as an active tab. */
-.cp-cmd-item[data-active='true'] {
-  --chip-bg: var(--fill-3);
-  background: var(--fill-2);
-}
-.cp-cmd-lead {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 20px;
-  height: 20px;
-  color: var(--text-dim);
-}
-.cp-cmd-item[data-active='true'] .cp-cmd-lead {
-  color: var(--accent);
-}
-.cp-cmd-lead .cp-tile {
-  width: 20px;
-  height: 20px;
-  border-radius: var(--rad-tile);
-}
-.cp-cmd-lead .cp-tile-glyph {
-  width: 56%;
-  height: 56%;
-}
-.cp-cmd-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.cp-cmd-item .cp-chips {
-  flex: none;
-  flex-wrap: nowrap;
-  gap: var(--s1);
-  margin-left: -2px;
-}
-.cp-cmd-end {
-  display: flex;
-  align-items: center;
-  gap: var(--s3);
-  flex: none;
-  margin-left: auto;
 }
 .cp-cmd-verb {
   display: inline-flex;
@@ -134,8 +74,16 @@
   color: var(--text-mute);
   font: var(--type-small);
 }
+/* In hand: an accent icon, as an active tab. */
+.cp-cmd .cp-row[data-active='true'] .cp-item-art {
+  color: var(--accent);
+}
+/* Two instances can share a name, so the version stays whole and the name is cut. */
+.cp-cmd .cp-item-name > .cp-fact {
+  flex: none;
+}
 /* An instance keeps the room for its actions, so its name is as long in hand as it was before. */
-.cp-cmd-item:not([data-active='true']) :is(.cp-cmd-verb, .cp-btn) {
+.cp-cmd .cp-row:not([data-active='true']) :is(.cp-cmd-verb, .cp-btn) {
   visibility: hidden;
 }
 .cp-cmd-verb .cp-kbd {
@@ -167,9 +115,4 @@
 .cp-cmd .cp-kbd--key {
   width: 18px;
   padding: 0;
-}
-/* A loader's mark leads the instance it would make. */
-.cp-cmd-loader {
-  background-color: currentColor;
-  mask: var(--cp-loader-src) center / contain no-repeat;
 }

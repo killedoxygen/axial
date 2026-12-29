@@ -1,5 +1,5 @@
 import type { JSX } from 'preact';
-import { Chip, type TabItem } from '../ui/Atoms';
+import { Fact, type TabItem } from '../ui/Atoms';
 import type { IconName } from '../ui/Icons';
 import { SelectField } from '../ui/Select';
 import { formatCount } from '../ui/format';
@@ -80,27 +80,17 @@ export function tagLabel(value: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-/** A loader and Minecraft version, as the facts an instance shows. */
-export function FitFacts({ fit }: { fit: { loaderLabel: string; gameVersion: string } }): JSX.Element {
-  return (
-    <>
-      <Chip>{fit.loaderLabel}</Chip>
-      <Chip>{fit.gameVersion}</Chip>
-    </>
-  );
-}
-
 /** How used a project is. */
 export function ContentStats({ downloads, follows }: { downloads: number; follows: number }): JSX.Element {
   return (
-    <span class="cp-discover-stats">
-      <Chip tone="bare" icon="download" title={`${downloads.toLocaleString()} downloads`}>
+    <>
+      <Fact class="cp-discover-stat" icon="download" title={`${downloads.toLocaleString()} downloads`}>
         {formatCount(downloads)}
-      </Chip>
-      <Chip tone="bare" icon="user" title={`${follows.toLocaleString()} followers`}>
+      </Fact>
+      <Fact class="cp-discover-stat" icon="user" title={`${follows.toLocaleString()} followers`}>
         {formatCount(follows)}
-      </Chip>
-    </span>
+      </Fact>
+    </>
   );
 }
 

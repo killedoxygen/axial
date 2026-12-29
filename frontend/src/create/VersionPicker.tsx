@@ -1,6 +1,6 @@
 import type { JSX } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { Button, Chip, Ring } from '../ui/Atoms';
+import { Button, Chip, Fact, Ring } from '../ui/Atoms';
 import { Icon } from '../ui/Icons';
 import { Popover } from '../ui/Popover';
 import { Segmented } from '../ui/Segmented';
@@ -235,11 +235,7 @@ export function VersionPicker({
                     onClick={() => accept(row, false)}
                   >
                     {versions.acrossLoaders && (
-                      <LoaderLogo
-                        loader={loaderKeyFromSourceId(row.sourceId)}
-                        size={14}
-                        class="cp-cr-loader-mark cp-cr-vrow-loader"
-                      />
+                      <LoaderLogo loader={loaderKeyFromSourceId(row.sourceId)} size={14} class="cp-cr-vrow-loader" />
                     )}
                     <span class="cp-cr-version">{row.displayName}</span>
                     {row.hint && <span class="cp-cr-vrow-hint">{row.hint}</span>}
@@ -247,9 +243,7 @@ export function VersionPicker({
                     {draft && candidate && <CompatibilityPreview candidate={candidate} draft={draft} />}
                     <span class="cp-head-fill" />
                     {row.downloadState !== 'none' && (
-                      <Chip tone="bare" title={installedTitle(row)}>
-                        {INSTALLED_LABEL[row.downloadState]}
-                      </Chip>
+                      <Fact title={installedTitle(row)}>{INSTALLED_LABEL[row.downloadState]}</Fact>
                     )}
                     {searching ? (
                       // Every row keeps the action's place, so nothing moves as the hand does.

@@ -6,7 +6,7 @@ import { Button, Chip } from '../ui/Atoms';
 import { Face } from '../ui/Face';
 import { InstanceTile } from '../ui/InstanceVisual';
 import { Popover } from '../ui/Popover';
-import { RowId } from '../ui/Rows';
+import { Item } from '../ui/Item';
 import { ongoing, type Ongoing } from './ongoing';
 
 /** Preparations that end at once never show, and those that take longer say what they are and then step back. */
@@ -52,18 +52,16 @@ function Row({ item, onOpen }: { item: Ongoing; onOpen: () => void }): JSX.Eleme
     <button
       type="button"
       class="cp-row"
-      data-tone={item.tone}
       onClick={() => {
         onOpen();
         item.open();
       }}
     >
-      <span class="cp-lead">
-        {item.inst ? <InstanceTile inst={item.inst} /> : <Face tone={item.tone} look={item.look} />}
-      </span>
-      <RowId
+      <Item
+        art={item.inst ? <InstanceTile inst={item.inst} /> : <Face tone={item.tone} look={item.look} />}
         title={item.title}
-        byline={
+        wrap={item.tone === 'err' || item.tone === 'warn'}
+        line={
           item.since ? (
             <>
               {item.line} <PlayClock since={item.since} />

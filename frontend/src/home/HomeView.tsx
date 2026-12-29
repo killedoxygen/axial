@@ -1,11 +1,10 @@
 import type { JSX } from 'preact';
-import { InstanceFacts, SessionChip } from '../ui/InstanceFacts';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { Button, Chip } from '../ui/Atoms';
+import { Button, Fact } from '../ui/Atoms';
 import { Face } from '../ui/Face';
 import { Icon } from '../ui/Icons';
-import { NewInstanceCard } from '../ui/InstanceCard';
-import { InstanceTile } from '../ui/InstanceVisual';
+import { InstanceCard, NewInstanceCard } from '../ui/InstanceCard';
+import { instanceState } from '../ui/InstanceState';
 import { Vista, warmVistas } from '../vista/Vista';
 import { activeAccount } from '../accounts/snapshot';
 import { instances } from '../instances/state';
@@ -105,16 +104,10 @@ function Lead({ inst }: { inst: EnrichedInstance }): JSX.Element {
       <h2 class="cp-home-name" title={inst.name}>
         {inst.name}
       </h2>
-      <div class="cp-chips">
-        <InstanceFacts inst={inst} />
-        {session ? (
-          <SessionChip session={session} />
-        ) : install.installing ? (
-          <Chip tone="accent" icon={install.state === 'queued' ? 'clock' : 'download'}>
-            {install.state === 'queued' ? 'Queued' : 'Installing'}
-          </Chip>
-        ) : (
-          <Chip icon="clock">{inst.last_played_at ? fmtRelative(inst.last_played_at) : 'Not played yet'}</Chip>
+      <div class="cp-facts">
+        <Fact>{inst.version_display.summary_label}</Fact>
+        {instanceState(inst) ?? (
+          <Fact icon="clock">{inst.last_played_at ? fmtRelative(inst.last_played_at) : 'Not played yet'}</Fact>
         )}
       </div>
       <div class="cp-home-actions">
@@ -181,30 +174,9 @@ function Shelf({ list, total }: { list: EnrichedInstance[]; total: number }): JS
         </Button>
       </div>
       <div class="cp-home-row" ref={rowRef}>
-        {shown.map((inst) => {
-          const version = `${inst.version_display.loader_label} ${inst.version_display.minecraft_label}`;
-          return (
-            <button
-              key={inst.id}
-              type="button"
-              class="cp-cover"
-              aria-label={`Open ${inst.name}`}
-              aria-description={version}
-              onClick={() => navigate({ name: 'instance', id: inst.id })}
-              onContextMenu={(e) => openInstanceContextMenu(e, inst)}
-            >
-              <span class="cp-cover-art">
-                <InstanceTile inst={inst} />
-              </span>
-              <strong class="cp-cover-name" title={inst.name}>
-                {inst.name}
-              </strong>
-              <span class="cp-chips" title={version}>
-                <InstanceFacts inst={inst} />
-              </span>
-            </button>
-          );
-        })}
+        {shown.map((inst) => (
+          <InstanceCard key={inst.id} inst={inst} onContextMenu={(e) => openInstanceContextMenu(e, inst)} />
+        ))}
         <NewInstanceCard />
       </div>
     </section>

@@ -27,7 +27,7 @@ export function LoaderTiles({ form }: { form: CreateForm }): JSX.Element {
             disabled={!enabled}
             onClick={() => source.choose(option.id as CreateSourceId)}
           >
-            <LoaderLogo loader={key} size={18} class="cp-cr-loader-mark" />
+            <LoaderLogo loader={key} size={18} />
           </button>
         );
       })}

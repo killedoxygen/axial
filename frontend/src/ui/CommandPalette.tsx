@@ -19,10 +19,11 @@ import { LOADER_LABELS, type LoaderKey } from '../create/defaults';
 import { useVersionSearch } from '../create/find';
 import { loaderKeyFromSourceId, type VersionRowModel } from '../create/versions';
 import { LoaderLogo } from '../create/loader-logos';
-import { Button, Kbd, KeyLegend, Keys } from './Atoms';
+import { Button, Fact, Kbd, KeyLegend, Keys } from './Atoms';
 import { Face } from './Face';
 import { Icon, type IconName } from './Icons';
-import { InstanceFacts, SessionChip } from './InstanceFacts';
+import { SessionChip } from './InstanceState';
+import { Item } from './Item';
 import { InstanceTile } from './InstanceVisual';
 
 type Group = 'instance' | 'create' | 'jump' | 'action';
@@ -251,7 +252,7 @@ function CommandRow({
   return (
     <div
       id={`cp-cmd-${command.id}`}
-      class="cp-cmd-item"
+      class="cp-row cp-row--sm"
       role="option"
       tabIndex={-1}
       aria-selected={active}
@@ -260,23 +261,22 @@ function CommandRow({
       onMouseMove={onHold}
       onClick={() => void command.perform()}
     >
-      <span class="cp-cmd-lead">
-        {instance ? (
-          <InstanceTile inst={instance} />
-        ) : command.loader ? (
-          <LoaderLogo loader={command.loader} size={16} class="cp-cmd-loader" />
-        ) : (
-          command.icon && <Icon name={command.icon} size={16} stroke={1.8} />
-        )}
-      </span>
-      <span class="cp-cmd-name">{command.label}</span>
-      {instance && (
-        <span class="cp-chips">
-          {command.session && <SessionChip session={command.session} />}
-          <InstanceFacts inst={instance} />
-        </span>
-      )}
-      <span class="cp-cmd-end">
+      <Item
+        art={
+          instance ? (
+            <InstanceTile inst={instance} />
+          ) : command.loader ? (
+            <LoaderLogo loader={command.loader} size={16} />
+          ) : (
+            command.icon && <Icon name={command.icon} size={16} stroke={1.8} />
+          )
+        }
+        title={command.label}
+      >
+        {instance && <Fact>{instance.version_display.summary_label}</Fact>}
+        {command.session && <SessionChip session={command.session} />}
+      </Item>
+      <span class="cp-acts">
         {command.keys && <Keys parts={command.keys} />}
         {command.play && (
           <Button

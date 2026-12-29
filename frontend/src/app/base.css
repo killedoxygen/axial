@@ -107,6 +107,10 @@ strong,
 b {
   font-weight: 600;
 }
+svg {
+  display: block;
+  flex-shrink: 0;
+}
 input::placeholder {
   color: var(--text-mute);
 }
@@ -188,6 +192,12 @@ input::placeholder {
   --rad-pop: 16px; /* what floats: a row and the space around it */
   --rad-card: 24px; /* a cover, a dialog */
 
+  /* A row in hand, and what rests on it. The row sticks out of its page by the bleed, so its content does not.
+     On an overlay all of it is one fill higher, and there is no room to stick out. */
+  --lit: var(--fill);
+  --lit-2: var(--fill-2);
+  --bleed: var(--s3);
+
   /* The one shadow, for overlays only. */
   --shadow-pop: 0 16px 40px -16px oklch(0 0 0 / 0.62);
 
@@ -202,6 +212,7 @@ input::placeholder {
 
   /* Motion: fluid, never abrupt and never slow. Things start at once, travel far enough to be seen, and land
      with a little spring.
+     A picture in hand grows by --grow.
      Curves: --ease-out for colour and anything answering the pointer; --ease-in for what leaves; --ease-spring for what lands (it passes
      its rest by a hair and settles); --ease-glide for what travels or changes size.
      Times: a press, a hover or colour, something popping in, a surface moving, a size changing. */
@@ -209,6 +220,7 @@ input::placeholder {
   --ease-spring: cubic-bezier(0.3, 1.28, 0.5, 1);
   --ease-glide: cubic-bezier(0.32, 0.72, 0, 1);
   --ease-in: cubic-bezier(0.4, 0, 1, 1);
+  --grow: 1.03;
   --t-press: 130ms;
   --t-quick: 170ms;
   --t-pop: 240ms;

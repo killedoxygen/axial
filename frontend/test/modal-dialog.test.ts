@@ -284,6 +284,7 @@ function harness(
     'instances/detail/components/screenshot-lightbox.tsx',
     {
       'preact/hooks': lightboxHooks,
+      'ui/Item': { Item: 'Item' },
       'ui/Modal': modal,
       'ui/Atoms': atoms,
       'ui/format': source('ui/format.ts', {}, globals),
@@ -307,7 +308,8 @@ function harness(
       'preact/hooks': paneHooks,
       'ui/Icons': { Icon: 'Icon' },
       'ui/Atoms': atoms,
-      'ui/Rows': { RowId: 'RowId', RowMenu: 'RowMenu' },
+      'ui/Art': { Picture: 'Picture' },
+      'ui/Item': { Item: 'Item', RowMenu: 'RowMenu' },
       'ui/Segmented': { Segmented: 'Segmented' },
       'ui/ContextMenu': {},
       'ui/SelectionActionTray': {

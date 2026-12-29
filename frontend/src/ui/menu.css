@@ -4,6 +4,11 @@
   background: var(--pop);
   box-shadow: var(--shadow-pop);
   color: var(--text);
+  --lit: var(--fill-2);
+  --lit-2: var(--fill-3);
+  --chip-bg: var(--fill-2);
+  --chip-bg-hover: var(--fill-3);
+  --bleed: 0px;
 }
 /* Every popover arrives the same way: out of the edge it hangs from. */
 .cp-popover {

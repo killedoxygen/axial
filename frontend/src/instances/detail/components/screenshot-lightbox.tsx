@@ -1,7 +1,8 @@
 import type { JSX } from 'preact';
 import { useEffect } from 'preact/hooks';
 import { Modal, ModalContent } from '../../../ui/Modal';
-import { Chip, IconButton } from '../../../ui/Atoms';
+import { Fact, IconButton } from '../../../ui/Atoms';
+import { Item } from '../../../ui/Item';
 import { formatBytes, fmtRelative } from '../../../ui/format';
 import type { EnrichedInstance } from '../../../generated/EnrichedInstance';
 import type { InstanceScreenshotInfo } from '../../../generated/InstanceScreenshotInfo';
@@ -72,17 +73,15 @@ export function ScreenshotLightbox({
         }}
       >
         <div class="cp-shot-lightbox-bar">
-          <div class="cp-shot-lightbox-title">
-            <strong title={shot.name}>{shot.name}</strong>
-            <div class="cp-chips">
-              <Chip>{formatBytes(shot.size)}</Chip>
-              <Chip icon="clock">{fmtRelative(shot.modified_at)}</Chip>
-            </div>
-          </div>
+          <Item
+            title={shot.name}
+            tip={shot.name}
+            line={`${formatBytes(shot.size)}, ${fmtRelative(shot.modified_at)}`}
+          />
           <div class="cp-shot-lightbox-actions">
-            <Chip tone="bare">
+            <Fact>
               {index + 1} of {shots.length}
-            </Chip>
+            </Fact>
             <IconButton icon="edit" tooltip="Rename" disabled={busy} onClick={rename} />
             <IconButton icon="trash" danger tooltip="Delete" disabled={busy} onClick={remove} />
             <IconButton icon="x" tooltip="Close" onClick={onClose} />

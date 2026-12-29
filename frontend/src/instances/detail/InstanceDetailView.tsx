@@ -1,7 +1,7 @@
 import { whileVisible } from '../../ui/use-now';
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { Button, Chip, Empty, IconButton, Status, Tabs, type TabItem } from '../../ui/Atoms';
+import { Button, Empty, Fact, IconButton, Status, Tabs, type TabItem } from '../../ui/Atoms';
 import { Vista } from '../../vista/Vista';
 import { openContextMenu } from '../../ui/ContextMenu';
 import { contentRevision } from '../../content/activity';
@@ -38,7 +38,7 @@ import { SettingsPane } from './tabs/SettingsPane';
 import { FaultNotice } from './components/fault';
 import { InstallBarrierPane, LaunchButton, LaunchOutcomeNotice } from './components/launch';
 import { faultOf, isCrash } from '../../activity/state';
-import { PackChips } from './components/pack-origin';
+import { PackFacts } from './components/pack-origin';
 import { cachedModProvenance } from './mod-provenance-cache';
 
 type Tab = 'mods' | 'resourcepacks' | 'shaderpacks' | 'worlds' | 'screenshots' | 'logs' | 'settings';
@@ -212,19 +212,16 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
         <h1 class="cp-instance-name" title={inst.name}>
           {inst.name}
         </h1>
-        <div class="cp-chips">
+        <div class="cp-facts">
           {status}
-          <Chip>
-            {loader.loader_label}
-            {loader.loader_version_label ? ` ${loader.loader_version_label}` : ''}
-          </Chip>
-          <Chip>{loader.minecraft_label}</Chip>
+          <Fact>Minecraft {loader.minecraft_label}</Fact>
+          {loader.supports_mods && <Fact>{loader.loader_detail_label}</Fact>}
           {!session && inst.last_played_at && (
-            <Chip icon="clock" title={`Last played ${fmtRelative(inst.last_played_at)}`}>
+            <Fact icon="clock" title={`Last played ${fmtRelative(inst.last_played_at)}`}>
               {fmtRelative(inst.last_played_at)}
-            </Chip>
+            </Fact>
           )}
-          <PackChips packs={cachedModProvenance(inst.id)?.packs ?? []} instanceId={inst.id} />
+          <PackFacts packs={cachedModProvenance(inst.id)?.packs ?? []} instanceId={inst.id} />
         </div>
         <div class="cp-instance-actions">
           {sessionActive

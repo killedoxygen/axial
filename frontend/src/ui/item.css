@@ -1,0 +1,222 @@
+/* ── Item: what a thing is. Its picture, its name with what is unusual about it, and one quiet line under them. ── */
+.cp-item {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  min-width: 0;
+}
+/* Everything here shares one place: the art, a ring that runs along it, the mark that selects it. */
+.cp-item-art {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  min-width: var(--pic, 40px);
+  color: var(--text-dim);
+}
+.cp-item-art > * {
+  grid-area: 1 / 1;
+}
+.cp-item-art > .cp-ring {
+  color: var(--accent);
+}
+.cp-item-art > .cp-check {
+  place-self: start;
+  margin: -2px 0 0 -2px;
+}
+.cp-item-text {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.cp-item-name {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-width: 0;
+}
+.cp-item-name > strong {
+  min-width: 0;
+  overflow: hidden;
+  font: var(--type-strong);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Short of room, a fact beside the name goes before the name does, and a chip never. */
+.cp-item-name > .cp-fact {
+  flex: 0 9999 auto;
+}
+.cp-item-name > .cp-chip {
+  flex: none;
+}
+.cp-item-line {
+  overflow: hidden;
+  color: var(--text-dim);
+  font: var(--type-body);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Why something went wrong is read whole. */
+.cp-item[data-wrap='true'] .cp-item-line {
+  white-space: normal;
+  text-wrap: pretty;
+}
+.cp-item[data-warn='true'] .cp-item-line {
+  color: var(--warn-text);
+}
+
+/* ── Facts: a version, a size, how used something is. Quiet text, with an icon where the figure alone says nothing. ── */
+.cp-fact {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-dim);
+  font: var(--type-body);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cp-fact > :is(svg, .cp-art) {
+  display: inline-block;
+  margin-right: var(--s1);
+  vertical-align: -1.5px;
+}
+.cp-fact > svg {
+  width: 12px;
+  height: 12px;
+  color: var(--text-mute);
+}
+/* An instance's tile, at the size of a word. */
+.cp-fact > .cp-tile {
+  --pic: 14px;
+  display: inline-grid;
+  vertical-align: -3px;
+}
+:is(a, button).cp-fact {
+  padding: 0;
+  border: 0;
+  background: none;
+  text-decoration: none;
+  cursor: pointer;
+  transition: color var(--t-quick) var(--ease-out);
+}
+:is(a, button).cp-fact:hover {
+  color: var(--accent);
+}
+.cp-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s1) var(--s3);
+  min-width: 0;
+}
+/* What can be done with a row, at its end. */
+.cp-acts {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--s2);
+}
+
+/* ── Rows. Every line of a list is one surface: no container and no rule. It lights as a whole while it is in
+   hand (under the pointer, or reached with the arrow keys), and once chosen it carries a breath of accent, so
+   chosen never reads as a hover. Whatever it holds (chips, art, its mark, its menu) answers in the same time.
+   Two sizes: a name with a line under it, or (`--sm`) a name alone. A `.cp-row` lays its cells out in a line; a
+   `.cp-tr` takes its table's columns. What rests in a row starts on the page's edge: the row sticks out by `--bleed`. ── */
+.cp-row,
+.cp-tr {
+  --pic: 40px;
+  align-items: center;
+  min-height: 56px;
+  margin: 0 calc(-1 * var(--bleed));
+  padding: var(--s2) var(--s3);
+  border-radius: var(--rad-row);
+  transition: background var(--t-quick) var(--ease-out);
+}
+.cp-row--sm,
+.cp-table--sm > .cp-tr {
+  --pic: 28px;
+  min-height: 40px;
+  padding-block: var(--s1);
+}
+.cp-row {
+  display: flex;
+  gap: var(--s3);
+}
+button.cp-row {
+  width: 100%;
+  border: 0;
+  background: none;
+  color: inherit;
+  text-align: left;
+}
+:is(.cp-row, .cp-tr):is(button, [role='button'], [role='option'], [data-press='true']) {
+  cursor: pointer;
+}
+:is(.cp-row, .cp-tr:not(.cp-th)):is(:hover, [data-active='true'], [data-selected='true']) {
+  --chip-bg: var(--lit-2);
+  --chip-bg-hover: var(--fill-3);
+  background: var(--lit);
+}
+:is(.cp-row, .cp-tr:not(.cp-th))[data-selected='true'] {
+  background: color-mix(in oklab, var(--accent) 9%, var(--lit));
+}
+/* Switched off, or not to be had: what it is steps back, why and what can be done about it do not. */
+:is(.cp-row, .cp-tr)[data-off='true'] :is(.cp-item-art, .cp-item-name > strong, .cp-fact) {
+  opacity: var(--rest);
+}
+/* A list: its rows one under another, a hair apart, so the fills never touch. */
+.cp-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+/* A table: one grid sets the columns, rows are subgrids. */
+.cp-table {
+  display: grid;
+  column-gap: var(--s4);
+  row-gap: 2px;
+}
+.cp-tr {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: subgrid;
+}
+.cp-table > .cp-th {
+  min-height: 28px;
+  padding-block: 0;
+  color: var(--text-mute);
+  font: var(--type-label);
+}
+/* A row's menu stays quiet until the row is in hand. */
+.cp-row-more {
+  opacity: var(--rest);
+  transition:
+    opacity var(--t-quick) var(--ease-out),
+    background var(--t-quick) var(--ease-out),
+    color var(--t-quick) var(--ease-out),
+    scale var(--t-press) var(--ease-spring);
+}
+:is(.cp-row, .cp-tr, .cp-shot, .cp-account-item):is(:hover, :focus-within, [data-active='true']) .cp-row-more {
+  opacity: 1;
+}
+
+/* An item on its way: its shape, breathing. */
+.cp-ghost {
+  animation: cp-pulse 1400ms ease-in-out infinite;
+}
+.cp-ghost .cp-item-text {
+  gap: var(--s2);
+}
+.cp-ghost .cp-item-text > span {
+  width: 56%;
+  height: 12px;
+  border-radius: var(--rad-chip);
+  background: var(--fill);
+}
+.cp-ghost .cp-item-text > span:first-child {
+  width: 22%;
+  height: 14px;
+}

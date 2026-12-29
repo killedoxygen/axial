@@ -104,6 +104,7 @@ function renderControls(h: ReturnType<typeof harness>, surface: 'widget' | 'abou
     'app/store': h.store,
     'ui/Atoms': { Button: 'Button', Meter: 'Meter', Ring: 'Ring', Chip: 'Chip' },
     'ui/Face': { Face: 'Face' },
+    'ui/Item': { Item: 'Item' },
     'ui/Icons': { Icon: 'Icon' },
     'ui/format': { formatBytes: String },
     'platform/native': { hasNativeDesktopRuntime: () => true, openExternalURL: async () => {} },

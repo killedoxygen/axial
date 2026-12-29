@@ -1,7 +1,8 @@
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { Chip } from '../ui/Atoms';
-import { Art } from '../ui/Art';
+import { Chip, Fact } from '../ui/Atoms';
+import { Art, Picture } from '../ui/Art';
+import { Item, ItemGhost } from '../ui/Item';
 import { hashStr } from '../app/tokens';
 import { accentHue } from '../app/theme';
 import { resolveTileHue } from '../ui/look-guardian';
@@ -26,32 +27,19 @@ function Cover({ item }: { item?: SearchItem }): JSX.Element {
   const shown = url !== undefined && failed !== url;
   return (
     <span
-      class={item && !shown ? 'cp-discover-cover cp-tile-ground' : 'cp-discover-cover'}
-      data-shown={shown}
+      class={item && !shown ? 'cp-wide cp-discover-cover cp-tile-ground' : 'cp-wide cp-discover-cover'}
       style={item && !shown ? { '--cp-tile-h': resolveTileHue(hashStr(item.title) % 360, accentHue.value) } : undefined}
       aria-hidden="true"
     >
-      {shown && (
-        <img
-          src={url}
-          alt=""
-          loading="lazy"
-          decoding="async"
-          draggable={false}
-          onLoad={(event) => {
-            event.currentTarget.dataset.loaded = 'true';
-          }}
-          onError={() => setFailed(url)}
-        />
-      )}
+      {shown && <Picture url={url} onFail={() => setFailed(url)} />}
       {item && <Art url={item.icon_url} icon={KIND_ICON[item.kind]} size={shown ? 28 : 52} />}
     </span>
   );
 }
 
 /**
- * One result, read left to right: what it is (art, name, author, kinds) over one line of what it does, how used it
- * is, and the one action on the page's right edge. The row opens its details; the action never does.
+ * One result, read left to right: what it is (art, name, author) over one line of what it does, its kinds, how used
+ * it is, and the one action on the page's right edge. The row opens its details; the action never does.
  */
 export function ResultRow({
   item,
@@ -90,8 +78,9 @@ export function ResultRow({
 
   return (
     <article
-      class="cp-row cp-discover-row"
+      class="cp-row"
       role="listitem"
+      data-press="true"
       data-result={item.canonical_id}
       data-active={inHand}
       onMouseMove={inHand ? undefined : onHold}
@@ -99,30 +88,26 @@ export function ResultRow({
         if (!(event.target as Element).closest('button, a')) onOpen();
       }}
     >
-      {covers ? <Cover item={item} /> : <Art url={item.icon_url} icon={KIND_ICON[item.kind]} size={44} />}
-      <div class="cp-discover-row-id">
-        <div class="cp-discover-row-name">
-          <h3 title={item.title}>
-            <button type="button" onClick={onOpen} onFocus={() => prefetch(PREFETCH_FOCUS_MS)} onBlur={stopPrefetch}>
-              {item.title}
-            </button>
-          </h3>
-          {item.author && <span class="cp-discover-by">by {item.author}</span>}
-          <span class="cp-chips">
-            {item.kind !== browsing && (
-              <Chip tone="accent" icon={KIND_ICON[item.kind]} title={`Installs as a ${KIND_NOUN[item.kind]}`}>
-                {tagLabel(KIND_NOUN[item.kind])}
-              </Chip>
-            )}
-            {item.categories.slice(0, 3).map((category) => (
-              <Chip key={category}>{tagLabel(category)}</Chip>
-            ))}
-          </span>
-        </div>
-        <p>{item.summary}</p>
-      </div>
+      <Item
+        art={covers ? <Cover item={item} /> : <Art url={item.icon_url} icon={KIND_ICON[item.kind]} />}
+        title={
+          <button type="button" onClick={onOpen} onFocus={() => prefetch(PREFETCH_FOCUS_MS)} onBlur={stopPrefetch}>
+            {item.title}
+          </button>
+        }
+        tip={item.title}
+        line={item.summary}
+      >
+        {item.author && <Fact>by {item.author}</Fact>}
+        {item.kind !== browsing && (
+          <Chip tone="accent" icon={KIND_ICON[item.kind]} title={`Installs as a ${KIND_NOUN[item.kind]}`}>
+            {tagLabel(KIND_NOUN[item.kind])}
+          </Chip>
+        )}
+      </Item>
+      <Fact class="cp-discover-kinds">{item.categories.slice(0, 3).map(tagLabel).join(', ')}</Fact>
       <ContentStats downloads={item.downloads} follows={item.follows} />
-      <span class="cp-discover-act">
+      <span class="cp-acts cp-discover-act">
         <ContentAction item={item} instance={instance} flow={flow} inHand={inHand} />
       </span>
     </article>
@@ -132,12 +117,8 @@ export function ResultRow({
 /** A row's shape while the first page is on its way. */
 export function ResultGhost({ covers }: { covers: boolean }): JSX.Element {
   return (
-    <div class="cp-row cp-discover-row" data-ghost aria-hidden="true">
-      {covers ? <Cover /> : <span class="cp-art" />}
-      <div class="cp-discover-row-id">
-        <span />
-        <span />
-      </div>
+    <div class="cp-row">
+      <ItemGhost art={covers ? <Cover /> : <Art />} />
     </div>
   );
 }

@@ -6,7 +6,7 @@ import { Face, type FaceTone } from './Face';
 import { glideThumb } from './motion';
 import { Icon, type IconName } from './Icons';
 
-type ChipTone = Tone | 'neutral' | 'accent' | 'bare';
+type ChipTone = Tone | 'neutral' | 'accent';
 type BtnVariant = 'primary' | 'secondary' | 'soft' | 'off' | 'ghost' | 'danger';
 type BtnSize = 'sm' | 'md' | 'lg';
 
@@ -104,7 +104,27 @@ export function IconButton({
   );
 }
 
-/** A fact, never a status. */
+/** A plain fact in quiet text: a version, a size, how used something is. */
+export function Fact({
+  children,
+  icon,
+  title,
+  class: extra,
+}: {
+  children?: ComponentChildren;
+  icon?: IconName;
+  title?: string;
+  class?: string;
+}): JSX.Element {
+  return (
+    <span class={extra ? `cp-fact ${extra}` : 'cp-fact'} title={title}>
+      {icon && <Icon name={icon} size={12} />}
+      {children}
+    </span>
+  );
+}
+
+/** What is unusual about something: a state, a kind, a problem. */
 export function Chip({
   children,
   tone = 'neutral',

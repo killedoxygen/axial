@@ -4,6 +4,7 @@ import {
   Button,
   Chip,
   Empty,
+  Fact,
   IconButton,
   Input,
   Keys,
@@ -15,6 +16,7 @@ import {
   Toggle,
   type TabItem,
 } from '../ui/Atoms';
+import { Item } from '../ui/Item';
 import { showConfirm } from '../ui/Dialog';
 import { Face, type FaceTone } from '../ui/Face';
 import { Segmented } from '../ui/Segmented';
@@ -154,9 +156,7 @@ export function Primitives(): JSX.Element {
           </Chip>
           <Chip tone="warn">Beta</Chip>
           <Chip tone="err">Alpha</Chip>
-          <Chip tone="bare" icon="download">
-            182M
-          </Chip>
+          <Fact icon="download">182M</Fact>
           <Keys parts={['⌘', 'K']} />
           <Keys parts={['esc']} />
           <Slider value={level} onChange={setLevel} ariaLabel="Slider" class="cp-spec-wide" />
@@ -213,19 +213,13 @@ export function Primitives(): JSX.Element {
           </Empty>
           <div>
             <div class="cp-row">
-              <Face tone="err" />
-              <strong>Simple Voice Chat</strong>
-              <Chip>Conflicts with Lithium</Chip>
-              <span class="cp-head-fill" />
+              <Item art={<Face tone="err" />} title="Simple Voice Chat" line="Conflicts with Lithium" />
               <Button variant="secondary" size="sm">
                 Review
               </Button>
             </div>
             <div class="cp-row" data-active="true">
-              <Face tone="ok" />
-              <strong>Update 9.9.9</strong>
-              <Chip>Downloaded</Chip>
-              <span class="cp-head-fill" />
+              <Item art={<Face tone="ok" />} title="Update 9.9.9" line="Downloaded" />
               <Button variant="soft" size="sm">
                 Restart
               </Button>

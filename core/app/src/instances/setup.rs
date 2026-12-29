@@ -1004,11 +1004,7 @@ impl SetupService {
                 } else {
                     String::new()
                 },
-                summary_label: if supports_mods {
-                    format!("{minecraft_label}, {loader_label}")
-                } else {
-                    minecraft_label
-                },
+                summary_label: format!("{loader_label} {minecraft_label}"),
                 supports_mods,
             },
             launch_action: InstanceLaunchAction {

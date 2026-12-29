@@ -1,5 +1,5 @@
 import type { JSX } from 'preact';
-import { Chip } from '../../../ui/Atoms';
+import { Fact } from '../../../ui/Atoms';
 import { Icon } from '../../../ui/Icons';
 import { navigate } from '../../../app/route';
 import type { InstalledPack } from '../../../generated/InstalledPack';
@@ -18,24 +18,24 @@ export function packLabel(pack: InstalledPack): string {
   return pack.version_number ? `${title} ${pack.version_number}` : title;
 }
 
-/** The modpacks an instance was installed from, as chips; a pack with a Modrinth page opens it. */
-export function PackChips({ packs, instanceId }: { packs: InstalledPack[]; instanceId: string }): JSX.Element {
+/** The modpacks an instance was installed from; a pack with a Modrinth page opens it. */
+export function PackFacts({ packs, instanceId }: { packs: InstalledPack[]; instanceId: string }): JSX.Element {
   return (
     <>
       {packs.map((pack) =>
         pack.provider === 'local' ? (
-          <Chip key={pack.canonical_id} icon="stack" title={`Installed from ${packLabel(pack)}`}>
+          <Fact key={pack.canonical_id} icon="stack" title={`Installed from ${packLabel(pack)}`}>
             {packLabel(pack)}
-          </Chip>
+          </Fact>
         ) : (
           <button
             key={pack.canonical_id}
             type="button"
-            class="cp-chip cp-pack-chip"
+            class="cp-fact"
             title={`Installed from ${packLabel(pack)}`}
             onClick={() => navigate({ name: 'content', id: pack.canonical_id, target: instanceId })}
           >
-            <Icon name="stack" size={11} />
+            <Icon name="stack" size={12} />
             {packLabel(pack)}
           </button>
         ),

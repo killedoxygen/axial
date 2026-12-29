@@ -1,19 +1,19 @@
 .cp-dev-list {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--s1);
 }
 
 /* Flags: the switch leads each row, as on the settings pages. */
 .cp-dev-flags {
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: var(--s4);
 }
 .cp-dev-flag {
   display: flex;
   align-items: flex-start;
-  gap: 12px;
+  gap: var(--s3);
 }
 .cp-dev-flag > .cp-toggle {
   flex: none;
@@ -28,34 +28,30 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: var(--s2);
   min-width: 0;
 }
 .cp-dev-flag-title {
   color: var(--text);
-  font-size: var(--type-strong);
-  font-weight: 650;
-  line-height: 20px;
+  font: var(--type-strong);
 }
 .cp-dev-flag-key {
   color: var(--text-mute);
-  font-family: var(--font-mono);
-  font-size: var(--type-small);
+  font: var(--type-code);
 }
 .cp-dev-flag-description {
   max-width: 110ch;
   color: var(--text-dim);
-  font-size: var(--type-body);
-  line-height: 18px;
+  font: var(--type-body);
 }
 
 /* Inspector */
 .cp-dev-inspector-row summary {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--s2);
   min-height: 36px;
-  padding: 0 10px;
+  padding: 0 var(--s3);
   border-radius: var(--rad-row);
   color: var(--text-dim);
   list-style: none;
@@ -84,21 +80,17 @@
   rotate: 90deg;
 }
 .cp-dev-inspector-name {
-  font-family: var(--font-mono);
-  font-size: var(--type-small);
-  font-weight: 600;
+  font: var(--type-code);
 }
 .cp-dev-inspector-body pre {
   max-height: 320px;
   overflow: auto;
-  margin: 4px 0 8px;
-  padding: 12px 14px;
-  border-radius: var(--hold-sm);
+  margin: var(--s1) 0 var(--s2);
+  padding: var(--s3) var(--s4);
+  border-radius: var(--rad-row);
   background: var(--tile);
   color: var(--text-dim);
-  font-family: var(--font-mono);
-  font-size: var(--type-small);
-  line-height: 1.55;
+  font: var(--type-code);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -108,39 +100,38 @@
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
   align-items: start;
-  gap: 24px;
+  gap: var(--s6);
 }
 .cp-dev-play-card {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--s3);
   min-width: 0;
 }
 .cp-dev-play-title {
   color: var(--text);
-  font-size: var(--type-strong);
-  font-weight: 650;
+  font: var(--type-strong);
 }
 .cp-dev-play-hint {
   margin-top: 2px;
   color: var(--text-dim);
-  font-size: var(--type-body);
+  font: var(--type-body);
 }
 .cp-dev-play-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--s2);
 }
 .cp-dev-theme-button {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--s2);
 }
 .cp-dev-theme-swatch {
   flex: none;
   width: 12px;
   height: 12px;
-  border-radius: var(--rad-xs);
+  border-radius: var(--rad-mark);
   background: oklch(0.72 0.13 var(--hue));
 }
 
@@ -148,18 +139,18 @@
 .cp-spec {
   display: flex;
   flex-direction: column;
-  gap: 28px;
+  gap: var(--s6);
 }
 .cp-spec-group {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--s3);
 }
 .cp-spec-line {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 14px;
+  gap: var(--s4);
 }
 .cp-spec-line > .cp-field {
   width: 190px;
@@ -172,9 +163,9 @@
   grid-template-columns: auto auto auto;
   align-items: center;
   gap: 2px 8px;
-  margin-right: 24px;
+  margin-right: var(--s6);
   color: var(--text-dim);
-  font-size: var(--type-body);
+  font: var(--type-body);
 }
 .cp-spec-face > :first-child {
   grid-row: span 2;
@@ -188,18 +179,17 @@
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   align-items: start;
-  gap: 32px;
+  gap: var(--s8);
 }
 .cp-spec-columns > div {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: var(--s4);
 }
 .cp-spec-body {
-  font-size: var(--type-body);
-  font-weight: 500;
+  font: var(--type-control);
 }
 .cp-spec-dim {
   color: var(--text-dim);
-  font-size: var(--type-body);
+  font: var(--type-body);
 }

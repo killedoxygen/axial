@@ -177,7 +177,7 @@ export function GameStep({
                 >
                   {(name) => (
                     <>
-                      <LoaderLogo loader={name} size={18} class="cp-cr-loader-mark" />
+                      <LoaderLogo loader={name} size={18} />
                       {LOADER_LABELS[name]}
                     </>
                   )}

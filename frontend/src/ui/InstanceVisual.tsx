@@ -2,7 +2,7 @@ import type { JSX } from 'preact';
 import { hashStr } from '../app/tokens';
 import { accentHue } from '../app/theme';
 import type { LoaderKey } from '../create/defaults';
-import { loaderLogoSrc } from '../create/loader-logos';
+import { LoaderLogo } from '../create/loader-logos';
 import { resolveTileHue } from './look-guardian';
 import type { EnrichedInstance } from '../generated/EnrichedInstance';
 import type { InstanceVersionDisplay } from '../generated/InstanceVersionDisplay';
@@ -34,14 +34,13 @@ function isLoaderKey(value: string | undefined): value is LoaderKey {
 
 export function InstanceTile({ inst, className }: { inst: VisualInstance; className?: string }): JSX.Element {
   const loader = inst.version_display?.loader_key;
-  const logo = loaderLogoSrc(isLoaderKey(loader) ? loader : 'vanilla');
   return (
-    <div
-      class={className ? `cp-tile ${className}` : 'cp-tile'}
+    <span
+      class={className ? `cp-art cp-tile ${className}` : 'cp-art cp-tile'}
       style={{ '--cp-tile-h': tileHue(inst) }}
       aria-hidden="true"
     >
-      <span class="cp-tile-glyph" style={{ '--cp-loader-src': `url("${logo}")` }} />
-    </div>
+      <LoaderLogo loader={isLoaderKey(loader) ? loader : 'vanilla'} />
+    </span>
   );
 }
