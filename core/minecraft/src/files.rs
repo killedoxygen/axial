@@ -519,8 +519,12 @@ impl GameFolder {
                 memlimit: Some(MAX_DICTIONARY),
                 ..Default::default()
             };
-            lzma_rs::lzma_decompress_with_options(&mut from, &mut to, &options)
-                .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+            lzma_rs::lzma_decompress_with_options(&mut from, &mut to, &options).map_err(
+                |error| match error {
+                    lzma_rs::error::Error::IoError(error) => error,
+                    _ => io::ErrorKind::InvalidData.into(),
+                },
+            )?;
             axial_fs::hand_over(&to.file)?;
             if <[u8; 20]>::from(to.hash.finalize()) != sha1 {
                 return Err(io::ErrorKind::InvalidData.into());
