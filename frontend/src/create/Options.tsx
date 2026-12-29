@@ -79,7 +79,7 @@ export function Options({
           <span class="cp-cr-key">Profile</span>
           <div title={presetOption?.detail}>
             <SelectField
-              value={options.jvmPreset}
+              value={presetOption?.id ?? ''}
               onChange={options.setJvmPreset}
               options={options.presetOptions.map((option) => ({
                 value: option.id,

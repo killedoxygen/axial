@@ -332,6 +332,7 @@ async fn early_java_search_never_provisions_and_keeps_cancellation() {
             &cancellation,
             &native_retention,
             super::super::session::LaunchAttemptTelemetry::started(None, "vanilla"),
+            None,
         )
         .await;
     assert!(matches!(
@@ -496,6 +497,7 @@ async fn a_prepared_launch_ignores_what_others_put_into_the_versions_folder() {
                 &cancellation,
                 &native_retention,
                 super::super::session::LaunchAttemptTelemetry::started(None, "vanilla"),
+                None,
             )
             .await
             .unwrap();
@@ -637,6 +639,7 @@ fn account_change_during_install_readiness_rejects_the_captured_launch() {
             &cancellation,
             &native_retention,
             telemetry,
+            None,
         );
         tokio::pin!(preparation);
         // Poll the actual owner once: ready_version cannot finish while

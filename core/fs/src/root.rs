@@ -310,6 +310,15 @@ impl RootSession {
         platform::validate_root(&self.authority.root)
     }
 
+    /// Gives the folder back. What cannot be settled now, such as a file that
+    /// cannot be deleted, is left to the end of this process.
+    pub fn release(self) {
+        let outcome = self.revoke();
+        if !matches!(outcome, RootRevokeOutcome::Revoked) {
+            std::mem::forget(outcome);
+        }
+    }
+
     pub fn revoke(self) -> RootRevokeOutcome {
         let start = self.authority.begin_terminal_drain();
         match start {

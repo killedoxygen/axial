@@ -12,6 +12,7 @@ import { selectionMenuItem, useSelection } from '../ui/selection';
 import { instances } from './state';
 import { launchSessions } from '../launch/state';
 import { InstanceAction, pendingInstall } from './InstanceAction';
+import { local, saveLocalState } from '../app/local-state';
 import { navigate, openCreate } from '../app/route';
 import { instanceMenuItems } from './detail/instance-menu';
 import { deleteInstancesFlow } from './detail/instance-actions';
@@ -56,7 +57,6 @@ function ListRow({
         {inst.version_display.loader_version_label ? ` ${inst.version_display.loader_version_label}` : ''}
       </span>
       <span class="cp-library-num">{inst.version_display.minecraft_label}</span>
-      <span class="cp-library-cell" />
       <span class="cp-library-cell">{inst.last_played_at ? fmtRelative(inst.last_played_at) : null}</span>
       <span class="cp-library-acts">
         <InstanceAction inst={inst} />
@@ -67,7 +67,7 @@ function ListRow({
 }
 
 export function InstancesView(): JSX.Element {
-  const [view, setView] = useState<'grid' | 'list'>('grid');
+  const [view, setView] = useState(local.instancesAs);
   const [q, setQ] = useState('');
   const all = instances.value;
   const query = q.trim().toLowerCase();
@@ -93,7 +93,11 @@ export function InstancesView(): JSX.Element {
         <Input value={q} onChange={setQ} placeholder="Search instances" icon="search" />
         <Segmented<'grid' | 'list'>
           value={view}
-          onChange={setView}
+          onChange={(next) => {
+            setView(next);
+            local.instancesAs = next;
+            saveLocalState();
+          }}
           ariaLabel="Library view"
           options={[
             { value: 'grid', label: 'Grid' },
@@ -142,7 +146,6 @@ export function InstancesView(): JSX.Element {
             <span>Name</span>
             <span>Loader</span>
             <span>Minecraft</span>
-            <span>Mods</span>
             <span>Last played</span>
             <span />
           </div>

@@ -29,8 +29,7 @@ use axial_fs::FileTrouble;
 #[cfg(feature = "test-support")]
 pub use axial_minecraft::download::InstallTestEndpoints;
 use axial_minecraft::fetch::FetchError;
-use axial_minecraft::files::GameFolder;
-use axial_minecraft::files::has_install_space;
+use axial_minecraft::files::{GameFolder, require_space};
 use axial_minecraft::loaders::{LoaderBuildRecord, LoaderError};
 use axial_minecraft::{
     DownloadError, DownloadProgress, Downloader, InstalledFiles, LoaderComponentId,
@@ -684,7 +683,7 @@ impl InstallQueue {
     pub async fn clear_parts(&self) {
         let is_wanted = {
             let state = self.inner.state.lock().expect("install queue lock");
-            state.active.is_some() || !state.queued.is_empty()
+            self.inner.owner.is_closing() || state.active.is_some() || !state.queued.is_empty()
         };
         let Some(root) = (!is_wanted)
             .then(|| self.inner.library.admit().ok()?.read_projection().ok())
@@ -703,14 +702,10 @@ impl InstallQueue {
         let library = pin
             .read_projection()
             .map_err(|_| InstallError::LibraryUnavailable)?;
-        let is_full = [library.as_path(), self.inner.runtime.root()]
+        [library.as_path(), self.inner.runtime.root()]
             .into_iter()
-            .filter_map(axial_fs::free_space)
-            .any(|free| !has_install_space(free, 0));
-        if is_full {
-            return Err(InstallError::Files(FileTrouble::DiskFull));
-        }
-        Ok(())
+            .try_for_each(|folder| require_space(folder, 0))
+            .map_err(|error| InstallError::Files(error.into()))
     }
 
     /// What the end of the process does to a queue.

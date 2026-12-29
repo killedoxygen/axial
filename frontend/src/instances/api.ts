@@ -31,6 +31,11 @@ export function deleteInstance(id: string, keepFiles: boolean): Promise<void> {
   return request('DELETE', `${instance(id)}?keep_files=${keepFiles}`);
 }
 
+/** Shows the folder that all instances share. */
+export function openLibraryFolder(): Promise<StatusResponse> {
+  return request('POST', '/instances/open-folder');
+}
+
 export function openFolder(id: string, sub?: string): Promise<StatusResponse> {
   const query = sub ? `?${new URLSearchParams({ sub })}` : '';
   return request('POST', `${instance(id)}/open-folder${query}`);

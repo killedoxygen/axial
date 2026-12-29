@@ -290,6 +290,7 @@ function libraryHarness(initialInstances = [], recent = []) {
     'instances/detail/instance-actions': {
       deleteInstancesFlow: async () => {},
     },
+    'app/local-state': { local: { instancesAs: 'grid' }, saveLocalState() {} },
     'ui/format': {
       /** @param {string | undefined} iso */
       fmtRelative: (iso) => iso ?? 'Never',

@@ -1,5 +1,11 @@
-import { errMessage, toast } from '../../app/toast';
-import { deleteInstance, duplicateInstance as duplicateInstanceCommand, openFolder, updateInstance } from '../api';
+import { errMessage, toast, toastFolder } from '../../app/toast';
+import {
+  deleteInstance,
+  duplicateInstance as duplicateInstanceCommand,
+  openFolder,
+  openLibraryFolder,
+  updateInstance,
+} from '../api';
 import { isApiError } from '../../platform/transport';
 import { prompt, showChoice } from '../../ui/Dialog';
 import { updateInstanceInList } from '../state';
@@ -7,8 +13,12 @@ import type { EnrichedInstance } from '../../generated/EnrichedInstance';
 import { partialFailureMessage, runBulkMutation } from './bulk-actions';
 
 export async function openInstanceFolder(id: string, sub?: string): Promise<void> {
+  await showFolder(() => openFolder(id, sub));
+}
+
+async function showFolder(open: () => Promise<unknown>): Promise<void> {
   try {
-    await openFolder(id, sub);
+    await open();
   } catch (err) {
     toast(`Could not open the instance folder: ${errMessage(err)}`, 'err');
   }
@@ -51,7 +61,11 @@ export async function deleteInstanceFlow(inst: EnrichedInstance, onDone?: () => 
   const keepFiles = choice === 'keep-files';
   try {
     await deleteInstance(inst.id, keepFiles);
-    toast(keepFiles ? 'Removed from launcher; files kept on disk' : 'Instance deleted');
+    if (keepFiles)
+      toastFolder('Instance removed', `Its files are still in instances/${inst.id}.`, () =>
+        openInstanceFolder(inst.id),
+      );
+    else toast('Instance deleted');
     onDone?.();
   } catch (err) {
     // A lost answer says nothing about the removal. The list shows what became of it.
@@ -83,9 +97,15 @@ export async function deleteInstancesFlow(selected: EnrichedInstance[], onDone?:
     await runBulkMutation({
       items: selected,
       action: (inst) => deleteInstance(inst.id, keepFiles),
-      success: (count) => (keepFiles ? `${count} instances removed; files kept on disk` : `${count} instances deleted`),
+      success: (count) => (keepFiles ? null : `${count} instances deleted`),
       partial: (done, total, err) => partialFailureMessage('Removal', done, total, err),
-      onDone: () => onDone?.(),
+      onDone: () => {
+        if (keepFiles) {
+          const message = `${selected.length} instances removed`;
+          toastFolder(message, 'Their files are still in the folder instances.', () => showFolder(openLibraryFolder));
+        }
+        onDone?.();
+      },
     });
   } catch (error) {
     toast(errMessage(error), 'err');

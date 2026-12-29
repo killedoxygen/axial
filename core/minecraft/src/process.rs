@@ -11,7 +11,7 @@ use std::io;
 use std::path::Path;
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
-use tokio::process::{Child, ChildStderr, ChildStdout, Command};
+use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 
 /// Gives a program the player's own environment. An AppImage puts its folders
 /// into `LD_LIBRARY_PATH`, `PATH` and others for Axial's window, and whatever
@@ -44,9 +44,10 @@ fn without_folder(paths: &OsStr, folder: &Path) -> Option<OsString> {
     .ok()
 }
 
-/// A VM without the options that others can give it through variables.
+/// A VM without input, and without the options that others can give it through variables.
 pub fn java(program: &Path) -> Command {
     let mut command = Command::new(program);
+    command.stdin(Stdio::null());
     leave_own_libraries_out(command.as_std_mut());
     for key in [
         "JAVA_TOOL_OPTIONS",
@@ -85,6 +86,8 @@ enum Leader {
 }
 
 pub struct ProcessOutput {
+    /// Only if the command asked for it.
+    pub stdin: Option<ChildStdin>,
     pub stdout: ChildStdout,
     pub stderr: ChildStderr,
 }
@@ -106,6 +109,7 @@ impl OwnedProcess {
         };
         // Both pipes were configured above and cannot be missing.
         let output = ProcessOutput {
+            stdin: child.stdin.take(),
             stdout: child.stdout.take().expect("spawned stdout pipe"),
             stderr: child.stderr.take().expect("spawned stderr pipe"),
         };
@@ -114,7 +118,6 @@ impl OwnedProcess {
 
     /// Starts a process that prints to where the command says.
     pub fn start(mut command: Command) -> Result<Self, SpawnError> {
-        command.stdin(Stdio::null());
         let tree = Tree::prepare(&mut command).map_err(SpawnError::BeforeSpawn)?;
         let child = command.spawn().map_err(SpawnError::BeforeSpawn)?;
         let mut process = Self {

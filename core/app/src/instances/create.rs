@@ -5,7 +5,7 @@
 
 use super::{
     copy::check_cancel,
-    directory::{InstanceDirectories, Registry, bring_back, instances_folder},
+    directory::{InstanceDirectories, Registry, bring_back, instances_folder, open_folder},
     model::{
         Instance, InstanceError, InstanceId, InstanceRecord, InstanceResult, JavaSelection,
         validate_label, validate_name,
@@ -377,7 +377,15 @@ impl InstanceService {
                     super::duplicate::copy_game(source.folder(), &unfinished, cancel)?;
                     source.validate_current()
                 }
-                Contents::Import(payload) => payload.fill(&unfinished, cancel),
+                Contents::Import(payload) => {
+                    payload.fill(&unfinished, cancel)?;
+                    let trusted = open_folder(pin, &format!("{UNFINISHED}{id}"))
+                        .and_then(|game| Ok(payload.trust_downloads(&game)?));
+                    if let Err(error) = trusted {
+                        tracing::warn!(?error, "The player may be asked about known mods");
+                    }
+                    Ok(())
+                }
             })
             .and_then(|()| {
                 for name in INITIAL_DIRECTORIES {

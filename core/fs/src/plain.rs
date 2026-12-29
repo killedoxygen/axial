@@ -3,8 +3,9 @@
 use crate::EntryKind;
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// Begins the name of a folder that is still being filled. The next start removes it.
 pub const UNFINISHED: &str = ".axial-new-";
@@ -130,6 +131,27 @@ pub fn remove_file(path: &Path) -> io::Result<()> {
     patiently(|| fs::remove_file(path))
 }
 
+/// Whether the disk moves its parts for small reads from this large file. Only such a disk
+/// takes this long. Most of seven reads decide, because one alone can be lucky or wait for
+/// others. They go past the memory, which may still hold a new file.
+pub fn is_far(path: &Path) -> io::Result<bool> {
+    #[repr(align(4096))]
+    struct Page([u8; 4096]);
+    let mut page = Page([0; 4096]);
+    let mut options = File::options();
+    platform::OpenOptionsExt::custom_flags(&mut options, platform::PAST_MEMORY);
+    let mut file = options.read(true).open(path)?;
+    let pages = file.metadata()?.len() / 4096;
+    let mut slow = 0;
+    for part in 1..=7 {
+        file.seek(io::SeekFrom::Start(pages * part / 8 * 4096))?;
+        let began = Instant::now();
+        file.read_exact(&mut page.0)?;
+        slow += usize::from(began.elapsed() > Duration::from_millis(3));
+    }
+    Ok(slow > 3)
+}
+
 /// Removes a folder with all that is in it. A link goes, what it leads to stays.
 pub fn remove_tree(path: &Path) -> io::Result<()> {
     patiently(|| match fs::remove_dir_all(path) {
@@ -193,6 +215,12 @@ fn patiently<T>(action: impl Fn() -> io::Result<T>) -> io::Result<T> {
 mod platform {
     use super::*;
     use rustix::{fs as unix, io::Errno};
+    pub use std::os::unix::fs::OpenOptionsExt;
+
+    #[cfg(target_os = "linux")]
+    pub const PAST_MEMORY: i32 = libc::O_DIRECT;
+    #[cfg(target_os = "macos")]
+    pub const PAST_MEMORY: i32 = 0;
 
     pub fn move_new(from: &Path, to: &Path) -> io::Result<()> {
         let flags = unix::RenameFlags::NOREPLACE;
@@ -270,6 +298,8 @@ mod platform {
 mod platform {
     use super::*;
     use std::os::windows::ffi::OsStrExt;
+    pub use std::os::windows::fs::OpenOptionsExt;
+    pub use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_NO_BUFFERING as PAST_MEMORY;
     use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
 
     pub fn move_new(from: &Path, to: &Path) -> io::Result<()> {

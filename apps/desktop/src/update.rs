@@ -260,17 +260,7 @@ impl NativeUpdateAdapter for NativeUpdates {
             #[cfg(windows)]
             let (accepted, response) = tokio::sync::oneshot::channel();
             let worker = tokio::spawn(async move {
-                let installing = match native.lifecycle.prepare_update().await {
-                    Ok(installing) => installing,
-                    Err(message) => {
-                        native
-                            .state
-                            .lock()
-                            .expect("native update state poisoned")
-                            .applying = false;
-                        return Err(UpdateError::Failed(message));
-                    }
-                };
+                let installing = native.lifecycle.prepare_update().await;
                 let attempt = service.begin_apply()?;
                 let guard = AttemptGuard::new(service.clone(), attempt);
                 #[cfg(windows)]
@@ -761,7 +751,7 @@ mod tests {
         };
         assert_eq!(native.apply(service).await, Err(UpdateError::NotReady));
         // Axial is not left waiting for it.
-        lifecycle.prepare_update().await.unwrap();
+        lifecycle.prepare_update().await;
     }
 
     #[test]

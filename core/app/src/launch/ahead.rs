@@ -48,7 +48,7 @@ fn latched(condition: impl Fn() -> bool + Send + Sync + 'static) -> Stop {
 pub(super) struct Ahead {
     wanted: Mutex<VecDeque<InstanceId>>,
     pub(super) changed: Notify,
-    /// Deliveries that failed in this run of the application.
+    /// Deliveries that failed in this run of the application, and mods that wait for the game to translate them.
     failed: Mutex<BTreeSet<[u8; 32]>>,
     /// The instance that is prepared right now.
     pub(super) working: watch::Sender<Option<InstanceId>>,
@@ -143,7 +143,7 @@ impl LaunchCoordinator {
         let this = self.clone();
         if self
             .tasks
-            .try_observe(
+            .try_spawn(
                 (),
                 move |cancel| async move { this.look_ahead(cancel).await },
             )
@@ -271,6 +271,14 @@ impl LaunchCoordinator {
             _library,
         } = Box::pin(self.plan_copy(id, Help::Make(stop), None, cancel)).await?;
         let natives = command.prepared_natives.clone();
+        let (own, folder) = (mods.clone(), game.clone());
+        let state =
+            blocking(move || Ok(own.and_then(|mods| linking::translations(&mods, &folder))));
+        let state = state.await.ok().flatten();
+        if state.is_some_and(|state| self.ahead.failed().contains(&state)) {
+            super::prepare::settle_natives(natives).await;
+            return None;
+        }
         let prepared = linking::Preparation {
             storage,
             instance: id.clone(),
@@ -286,6 +294,9 @@ impl LaunchCoordinator {
         .await;
         if prepared.as_ref().is_err_and(linking::has_other_java) {
             self.ahead.want(id.clone(), false);
+        }
+        if prepared.as_ref().is_err_and(linking::waits_for_start) {
+            self.ahead.failed().extend(state);
         }
         super::prepare::settle_natives(natives).await;
         prepared.ok()
@@ -344,9 +355,17 @@ impl LaunchCoordinator {
         let mut newer = None;
         let mut host = None;
         if is_helped {
-            newer = self
-                .newer_java(&options, instance, &installed, mods.as_ref(), cancel)
-                .await;
+            let installs = matches!(help, Help::Make(_));
+            let find = NewerJava::find(
+                self,
+                &installed,
+                instance,
+                &options,
+                mods.as_ref(),
+                installs,
+                cancel,
+            );
+            newer = Box::pin(find).await;
         }
         if let Help::Make(stop) = help {
             let publication = operation.clone();

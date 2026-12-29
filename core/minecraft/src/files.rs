@@ -36,6 +36,14 @@ pub fn has_install_space(free: u64, bytes: u64) -> bool {
     free.checked_sub(bytes).is_some_and(|left| left >= HEADROOM)
 }
 
+/// An unknown amount is not a full disk.
+pub fn require_space(folder: &Path, bytes: u64) -> io::Result<()> {
+    match axial_fs::free_space(folder) {
+        Some(free) if !has_install_space(free, bytes) => Err(io::ErrorKind::StorageFull.into()),
+        _ => Ok(()),
+    }
+}
+
 /// A file that a version needs, and where it comes from.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Wanted {
@@ -227,13 +235,7 @@ impl GameFolder {
         }
         let parts = self.part("")?;
         let bytes = missing.iter().filter_map(|file| file.size).sum();
-        match axial_fs::free_space(&parts) {
-            Some(free) if !has_install_space(free, bytes) => {
-                Err(io::Error::from(io::ErrorKind::StorageFull).into())
-            }
-            // An unknown amount is not a full disk.
-            _ => Ok(()),
-        }
+        Ok(require_space(&parts, bytes)?)
     }
 
     /// Which of these files are right, and which are missing.

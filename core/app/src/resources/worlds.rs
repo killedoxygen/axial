@@ -213,15 +213,18 @@ fn contents(world: PathBuf, left: &mut usize) -> (Option<u64>, Option<SystemTime
     let (mut bytes, mut latest) = (0, None);
     let mut folders = vec![world];
     while let Some(folder) = folders.pop() {
-        let Ok(entries) = fs::read_dir(folder) else {
-            return (None, latest);
+        let entries = match fs::read_dir(folder) {
+            Ok(entries) => entries,
+            // The game may be saving.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => return (None, latest),
         };
         for entry in entries.flatten() {
             if *left == 0 {
                 return (None, latest);
             }
             *left -= 1;
-            // The game may be saving. Links are only missing from the sum.
+            // Links and what just went are only missing from the sum.
             match entry.metadata() {
                 Ok(found) if found.is_dir() => folders.push(entry.path()),
                 Ok(found) if found.is_file() => {

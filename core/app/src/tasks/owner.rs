@@ -22,21 +22,16 @@ pub enum SpawnError {
 #[error("the work crashed")]
 pub struct TaskCrashed;
 
-/// Work still runs that the player waits for.
+/// Some work went on for longer than closing waits.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 #[error("work is still running")]
 pub struct StillBusy;
-
-struct Record {
-    cancellation: CancellationToken,
-    keeps_open: bool,
-}
 
 #[derive(Default)]
 struct State {
     closing: bool,
     last_id: u64,
-    tasks: BTreeMap<TaskId, Record>,
+    tasks: BTreeMap<TaskId, CancellationToken>,
 }
 
 struct Inner {
@@ -68,18 +63,6 @@ impl TaskOwner {
         }
     }
 
-    /// `guards` normally holds the library pin and the exclusion lease. The
-    /// work must not start anything that goes on without them.
-    pub fn try_spawn<G, F, Fut, T>(&self, guards: G, work: F) -> Result<TaskHandle<T>, SpawnError>
-    where
-        G: Send + 'static,
-        F: FnOnce(CancellationToken) -> Fut + Send + 'static,
-        Fut: Future<Output = T> + Send + 'static,
-        T: Send + 'static,
-    {
-        self.spawn(true, guards, work)
-    }
-
     /// Work that waits for the disk. It runs beside the async workers.
     pub(crate) fn try_spawn_blocking<T: Send + 'static>(
         &self,
@@ -94,21 +77,15 @@ impl TaskOwner {
         })
     }
 
-    /// Such work never keeps the app open.
-    pub(crate) fn try_observe<T: Send + 'static, Fut: Future<Output = T> + Send + 'static>(
-        &self,
-        guards: impl Send + 'static,
-        work: impl FnOnce(CancellationToken) -> Fut + Send + 'static,
-    ) -> Result<TaskHandle<T>, SpawnError> {
-        self.spawn(false, guards, work)
-    }
-
-    fn spawn<T: Send + 'static, Fut: Future<Output = T> + Send + 'static>(
-        &self,
-        keeps_open: bool,
-        guards: impl Send + 'static,
-        work: impl FnOnce(CancellationToken) -> Fut + Send + 'static,
-    ) -> Result<TaskHandle<T>, SpawnError> {
+    /// `guards` normally holds the library pin and the exclusion lease. The
+    /// work must not start anything that goes on without them.
+    pub fn try_spawn<G, F, Fut, T>(&self, guards: G, work: F) -> Result<TaskHandle<T>, SpawnError>
+    where
+        G: Send + 'static,
+        F: FnOnce(CancellationToken) -> Fut + Send + 'static,
+        Fut: Future<Output = T> + Send + 'static,
+        T: Send + 'static,
+    {
         let cancellation = CancellationToken::new();
         let id = {
             let mut state = self.inner.state();
@@ -120,14 +97,7 @@ impl TaskOwner {
             }
             state.last_id += 1;
             let id = TaskId(state.last_id);
-            let cancellation = cancellation.clone();
-            state.tasks.insert(
-                id,
-                Record {
-                    cancellation,
-                    keeps_open,
-                },
-            );
+            state.tasks.insert(id, cancellation.clone());
             id
         };
         self.inner.changed.send_replace(());
@@ -168,21 +138,9 @@ impl TaskOwner {
     }
 
     pub fn cancel(&self, id: TaskId) {
-        if let Some(record) = self.inner.state().tasks.get(&id) {
-            record.cancellation.cancel();
+        if let Some(cancellation) = self.inner.state().tasks.get(&id) {
+            cancellation.cancel();
         }
-    }
-
-    /// Accepts no more work, unless something runs that the player waits for.
-    pub fn try_close(&self) -> Result<(), StillBusy> {
-        let mut state = self.inner.state();
-        if !state.closing && state.tasks.values().any(|record| record.keeps_open) {
-            return Err(StillBusy);
-        }
-        state.closing = true;
-        drop(state);
-        self.inner.changed.send_replace(());
-        Ok(())
     }
 
     /// Accepts no more work, cancels what runs and waits for its end.
@@ -191,8 +149,8 @@ impl TaskOwner {
         {
             let mut state = self.inner.state();
             state.closing = true;
-            for record in state.tasks.values() {
-                record.cancellation.cancel();
+            for cancellation in state.tasks.values() {
+                cancellation.cancel();
             }
         }
         self.inner.changed.send_replace(());
@@ -226,6 +184,16 @@ impl<T> TaskHandle<T> {
     pub async fn join(self) -> Result<T, TaskCrashed> {
         self.result.await.unwrap_or(Err(TaskCrashed))
     }
+
+    /// The same, but the work is cancelled once `stop` is over.
+    pub async fn join_or_stop(mut self, stop: impl Future) -> Result<T, TaskCrashed> {
+        tokio::select! {
+            biased;
+            ended = &mut self.result => return ended.unwrap_or(Err(TaskCrashed)),
+            _ = stop => self.cancel(),
+        };
+        self.join().await
+    }
 }
 
 #[cfg(test)]
@@ -234,31 +202,21 @@ mod tests {
     use crate::tasks::Exclusions;
 
     #[tokio::test]
-    async fn closing_waits_for_what_the_player_waits_for_and_for_nothing_else() {
-        let owner = TaskOwner::new(2);
-        let observing = owner
-            .try_observe((), |cancel| async move { cancel.cancelled().await })
-            .unwrap();
-        let (done, waiting) = oneshot::channel::<()>();
+    async fn closing_ends_what_runs_and_accepts_nothing_more() {
+        let owner = TaskOwner::new(1);
         let work = owner
-            .try_spawn((), |_| async move { waiting.await.unwrap() })
+            .try_spawn((), |cancel| async move { cancel.cancelled().await })
             .unwrap();
         assert_eq!(
             owner.try_spawn((), |_| async {}).err(),
             Some(SpawnError::AtCapacity)
         );
-        assert_eq!(owner.try_close(), Err(StillBusy));
-        assert!(!owner.is_closing());
-
-        done.send(()).unwrap();
+        owner.shutdown(Duration::from_secs(5)).await.unwrap();
         work.join().await.unwrap();
-        owner.try_close().unwrap();
         assert_eq!(
             owner.try_spawn((), |_| async {}).err(),
             Some(SpawnError::Closed)
         );
-        owner.shutdown(Duration::from_secs(5)).await.unwrap();
-        observing.join().await.unwrap();
     }
 
     #[tokio::test]
@@ -269,7 +227,6 @@ mod tests {
             .unwrap();
         let ended = owner.shutdown(Duration::from_millis(10)).await;
         assert_eq!(ended, Err(StillBusy));
-        owner.try_close().unwrap();
     }
 
     #[tokio::test]
@@ -282,6 +239,5 @@ mod tests {
             .unwrap();
         assert_eq!(work.join().await, Err::<(), _>(TaskCrashed));
         assert!(exclusions.try_acquire(["instance"], []).is_err());
-        owner.try_close().unwrap();
     }
 }

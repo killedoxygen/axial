@@ -7,7 +7,7 @@ use crate::instances::{
 use axial_fs::FileTrouble;
 use std::{fs, io, path::PathBuf};
 
-const SUBFOLDERS: [&str; 7] = [
+const SUBFOLDERS: [&str; 8] = [
     "mods",
     "saves",
     "resourcepacks",
@@ -15,6 +15,7 @@ const SUBFOLDERS: [&str; 7] = [
     "config",
     "screenshots",
     "logs",
+    "backups",
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -31,6 +32,18 @@ pub enum FolderError {
     Spawn,
 }
 
+/// The folder that all instances share.
+pub fn library(instances: &InstanceService) -> Result<PathBuf, FolderError> {
+    instances.directories().parent().map_err(instance_error)
+}
+
+/// What a removal left of an instance.
+fn kept(instances: &InstanceService, id: &InstanceId) -> Result<PathBuf, FolderError> {
+    let folder = library(instances)?.join(id.as_str());
+    let is_there = fs::symlink_metadata(&folder).is_ok_and(|found| found.is_dir());
+    is_there.then_some(folder).ok_or(FolderError::NotFound)
+}
+
 /// The game folder or one inside it. The game makes some of them only when it
 /// needs them, so a missing one is made here.
 pub fn folder(
@@ -39,7 +52,10 @@ pub fn folder(
     sub: Option<&str>,
 ) -> Result<PathBuf, FolderError> {
     let directories = instances.directories();
-    let instance = directories.admit_read(id).map_err(instance_error)?;
+    let instance = match directories.admit_read(id) {
+        Err(InstanceError::NotFound) if sub.is_none() => return kept(instances, id),
+        instance => instance.map_err(instance_error)?,
+    };
     let Some(sub) = sub else {
         return Ok(instance.folder().into());
     };
@@ -100,6 +116,17 @@ mod tests {
         );
         drop(playing);
         assert!(folder(&instances, &id, Some("logs")).is_ok());
+    }
+
+    #[tokio::test]
+    async fn kept_files_can_be_opened_after_the_removal() {
+        let (_root, instances, id, game) = created().await;
+        let removal = instances.delete(&id, true).unwrap();
+        removal.join().await.unwrap().unwrap();
+        assert_eq!(folder(&instances, &id, None), Ok(game.clone()));
+        let refused = folder(&instances, &id, Some("mods"));
+        assert_eq!(refused, Err(FolderError::NotFound));
+        assert_eq!(library(&instances), Ok(game.parent().unwrap().to_owned()));
     }
 
     #[tokio::test]

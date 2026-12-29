@@ -52,6 +52,15 @@ impl InstanceDirectories {
         self.admit_checked(id, true, true)
     }
 
+    /// Where the folders of all instances lie, also those that a removal kept.
+    pub(crate) fn parent(&self) -> InstanceResult<PathBuf> {
+        let pin = self
+            .library
+            .admit()
+            .map_err(|_| InstanceError::LibraryUnavailable)?;
+        instances_folder(&pin)
+    }
+
     pub(crate) fn admit_read(&self, id: &InstanceId) -> InstanceResult<ReadInstance> {
         let pin = self
             .library
@@ -163,9 +172,13 @@ fn open_registered_directory(
     if record.library_id != pin.library_id().to_string() {
         return Err(InstanceError::LibraryUnavailable);
     }
-    let parent = instances_parent(pin)?;
-    let name = PortableName::new_exact(&record.directory_name).map_err(|_| FileTrouble::Unknown)?;
-    Ok(parent.open_directory(&name)?)
+    open_folder(pin, &record.directory_name)
+}
+
+/// One of the folders beside each other in `instances`.
+pub(super) fn open_folder(pin: &GenerationPin, name: &str) -> InstanceResult<ScopedDirectory> {
+    let name = PortableName::new_exact(name).map_err(|_| FileTrouble::Unknown)?;
+    Ok(instances_parent(pin)?.open_directory(&name)?)
 }
 
 /// Bounded resource reads retain the directory's generation pin, not a mutation
@@ -275,6 +288,12 @@ impl RegisteredInstance {
         self.validate_current()
     }
 
+    /// The same admission, with the record as it is now.
+    pub(crate) fn with_current_record(self) -> InstanceResult<Self> {
+        let record = self.registry.get_live(&self.record.instance.id)?;
+        Ok(Self { record, ..self })
+    }
+
     /// The session calls this only after observing successful startup, while
     /// retaining the same admission that was validated before process spawn.
     pub(crate) fn record_successful_launch(&self, launched_at: &str) -> InstanceResult<()> {
@@ -301,7 +320,7 @@ pub(crate) fn instances_folder(pin: &GenerationPin) -> InstanceResult<PathBuf> {
     Ok(root.join("instances"))
 }
 
-pub(crate) fn instances_parent(pin: &GenerationPin) -> InstanceResult<ScopedDirectory> {
+fn instances_parent(pin: &GenerationPin) -> InstanceResult<ScopedDirectory> {
     let root = pin.files().map_err(|_| InstanceError::LibraryUnavailable)?;
     Ok(root.open_directory(&PortableName::new_exact("instances").expect("fixed portable name"))?)
 }

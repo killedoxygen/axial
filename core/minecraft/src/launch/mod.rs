@@ -864,6 +864,12 @@ fn inferred_java_version_for(version_id: &str, raw_kind: &str) -> JavaVersion {
         // Some 2013 manifests omit javaVersion. Weekly builds used Java 8 through 21w18a.
         return match crate::version_meta::weekly_snapshot(version_id) {
             Some((13..=20, _) | (21, 1..=18)) => java_version(JAVA_RUNTIME_LEGACY, 8),
+            None if ["a1.", "b1.", "c0.", "inf-", "rd-"]
+                .iter()
+                .any(|old| version_id.starts_with(old)) =>
+            {
+                java_version(JAVA_RUNTIME_LEGACY, 8)
+            }
             _ => java_version(JAVA_RUNTIME_DELTA, 21),
         };
     };
@@ -1359,6 +1365,10 @@ mod tests {
             ("13w24a", "snapshot"),
             ("13w38c", "snapshot"),
             ("21w18a", "snapshot"),
+            ("b1.7.3", ""),
+            ("a1.2.6", ""),
+            ("c0.30_01c", ""),
+            ("rd-132211", ""),
         ] {
             let java = effective_java_version_for(version_id, kind, &JavaVersion::default());
             assert_eq!(java.component, JAVA_RUNTIME_LEGACY);

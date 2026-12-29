@@ -13,6 +13,7 @@ public final class Preparation {
     final Models.Shared models = new Models.Shared();
     final Quads quads = new Quads();
     final Order order = new Order();
+    final Setup setup = new Setup();
     private Shaders shaders;
     private int names, hits;
 

@@ -12,7 +12,6 @@ import {
   previewProfileSkin,
   resetProfileCape,
   resetProfileSkin,
-  resetWardrobePreview,
   returnFromProfilePreview,
   savedDefaultSkin,
   saveProfileSkinLocally,
@@ -58,7 +57,7 @@ import { WearGrid, WearTile } from './WearTile';
  * The active account's skins and capes: a narrow palette at the left (the player lookup, the skins, the capes of
  * the skin in hand), fitted to the page's height, and beside it the stage. The whole body takes a dropped PNG.
  */
-export function Wardrobe({ skinActionDisabledReason }: { skinActionDisabledReason: string }): JSX.Element {
+export function Wardrobe(): JSX.Element {
   const bodyRef = useRef<HTMLDivElement>(null);
   const data = wardrobeData.value;
   const selection = wardrobeSelection.value;
@@ -173,9 +172,7 @@ export function Wardrobe({ skinActionDisabledReason }: { skinActionDisabledReaso
         ? { label: `Back to ${wornSkin.name}`, run: () => void viewSaved(wornSkin.texture_key) }
         : profileTile && canWear
           ? { label: 'Back to current skin', run: previewProfileSkin }
-          : stage.kind === 'saved' || (stage.kind === 'default' && stage.skin.id !== 'steve')
-            ? { label: 'Back to Steve', run: resetWardrobePreview }
-            : null;
+          : null;
 
   useSavedSkinNativeDragDrop({
     dropSurfaceRef: bodyRef,
@@ -370,14 +367,13 @@ export function Wardrobe({ skinActionDisabledReason }: { skinActionDisabledReaso
         <SkinStage model={stage} back={back} onSaveLookup={(wear) => void lookup.saveUsernameSkin(wear)} />
       </div>
 
-      <SkinUploadDialog upload={upload} capes={capes} capeSrc={capeSrc} disabledReason={skinActionDisabledReason} />
+      <SkinUploadDialog upload={upload} capes={capes} capeSrc={capeSrc} />
       <SkinEditDialog
         skin={editingSkin}
         edit={edit}
         capes={capes}
         capeSrc={capeSrc}
         deleting={op?.kind === 'delete' && op.key === editingSkin?.texture_key}
-        disabledReason={skinActionDisabledReason}
       />
     </>
   );

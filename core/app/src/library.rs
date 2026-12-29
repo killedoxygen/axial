@@ -7,8 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use axial_fs::{
-    Directory, EntryKind, FileTrouble, RootRevokeOutcome, RootSession, RootSessionAcquireOutcome,
-    RootSessionError,
+    Directory, EntryKind, FileTrouble, RootSession, RootSessionAcquireOutcome, RootSessionError,
 };
 use axial_minecraft::ManagedRuntimeCache;
 use axial_minecraft::managed_path::{ManagedLibraryOperation, ManagedLibraryRoot};
@@ -91,10 +90,8 @@ impl Drop for Root {
             return std::mem::forget((managed, session));
         }
         drop(managed);
-        if let Some(outcome) = session.map(RootSession::revoke)
-            && !matches!(outcome, RootRevokeOutcome::Revoked)
-        {
-            std::mem::forget(outcome);
+        if let Some(session) = session {
+            session.release();
         }
     }
 }

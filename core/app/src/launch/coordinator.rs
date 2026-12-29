@@ -30,7 +30,7 @@ use super::{
     model::{LaunchAuthContext, LaunchOptions, LaunchPlanRequest},
     mods::ModSet,
     newer::NewerJava,
-    prepare::PreparedSession,
+    prepare::{Again, Memory, PreparedSession},
     session::{SessionError, SessionManager},
 };
 use crate::{
@@ -49,7 +49,7 @@ use crate::{
     },
     runtime::{discovery::RuntimeDiscovery, model::JavaDiscoveryError},
     settings::{EffectiveLaunchSettings, SettingsStore},
-    tasks::{CancellationToken, TaskOwner},
+    tasks::{CancellationToken, TaskHandle, TaskOwner},
 };
 
 /// How long a start gives a new skin to reach Mojang.
@@ -178,37 +178,87 @@ impl LaunchCoordinator {
                 return Ok(());
             }
         };
+        let telemetry = super::session::LaunchAttemptTelemetry::begin(
+            clock,
+            self.telemetry.clone(),
+            &admitted.record().instance.loader_key,
+        );
+        let start = async move |this: Self, request: LaunchRequest, prepared| {
+            let result = match prepared {
+                Ok(prepared) => this.start(prepared, request).await,
+                Err(error) => Err(error),
+            };
+            intent.settle(result);
+        };
+        self.prepare_owned(admitted, request, telemetry, None, start)
+            .map(drop)
+    }
+
+    async fn start(
+        &self,
+        prepared: PreparedSession,
+        request: LaunchRequest,
+    ) -> Result<SessionSnapshot, LaunchError> {
+        let (natives, target) = (prepared.natives(), request.quick_play.clone());
+        let again = self.again(&prepared, request);
+        let started = self.sessions.start(prepared, target, Some(again)).await;
+        if started.is_err() {
+            super::prepare::settle_natives(natives).await;
+        }
+        started.map_err(session_error)
+    }
+
+    fn again(&self, first: &PreparedSession, request: LaunchRequest) -> Again {
+        let (this, admitted) = (self.clone(), first.instance().clone());
+        let (telemetry, memory) = (first.telemetry(), first.memory().clone());
+        Box::new(move || {
+            // The first start may have counted as played.
+            let admitted = admitted.with_current_record().map_err(instance_error)?;
+            this.prepare_owned(
+                admitted,
+                request,
+                telemetry,
+                Some(memory),
+                async |_, _, prepared| prepared,
+            )
+        })
+    }
+
+    /// Prepares a game and hands it on, as a task of its own. The second start of a Play
+    /// brings the memory of the first.
+    fn prepare_owned<T, F>(
+        &self,
+        admitted: RegisteredInstance,
+        request: LaunchRequest,
+        telemetry: Arc<super::session::LaunchAttemptTelemetry>,
+        memory: Option<Memory>,
+        then: impl FnOnce(Self, LaunchRequest, Result<PreparedSession, LaunchError>) -> F
+        + Send
+        + 'static,
+    ) -> Result<TaskHandle<T>, LaunchError>
+    where
+        T: Send + 'static,
+        F: Future<Output = T> + Send,
+    {
         // The task owner keeps the exact extraction even if a later
         // preparation step panics before handing it to the session.
         let native_retention = Arc::new(Mutex::new(None));
         let retained = (admitted.clone(), native_retention.clone());
         let coordinator = self.clone();
         let task = self.tasks.try_spawn(retained, move |cancel| async move {
-            let telemetry = super::session::LaunchAttemptTelemetry::begin(
-                clock,
-                coordinator.telemetry.clone(),
-                &admitted.record().instance.loader_key,
-            );
             let prepared = coordinator
-                .prepare(admitted, &request, &cancel, &native_retention, telemetry)
+                .prepare(
+                    admitted,
+                    &request,
+                    &cancel,
+                    &native_retention,
+                    telemetry,
+                    memory,
+                )
                 .await;
-            let result = match prepared {
-                Ok(prepared) => {
-                    let natives = prepared.natives();
-                    let started = coordinator
-                        .sessions
-                        .start(prepared, request.quick_play)
-                        .await;
-                    if started.is_err() {
-                        super::prepare::settle_natives(natives).await;
-                    }
-                    started.map_err(session_error)
-                }
-                Err(error) => Err(error),
-            };
-            intent.settle(result);
+            then(coordinator, request, prepared).await
         });
-        task.map(drop).map_err(|error| match error {
+        task.map_err(|error| match error {
             crate::tasks::SpawnError::Closed => LaunchError::Closed,
             _ => LaunchError::AtCapacity,
         })
@@ -290,9 +340,17 @@ impl LaunchCoordinator {
         cancellation: &CancellationToken,
         native_retention: &Mutex<Option<Arc<crate::install::vanilla::PreparedNatives>>>,
         telemetry: Arc<super::session::LaunchAttemptTelemetry>,
+        memory: Option<Memory>,
     ) -> Result<PreparedSession, LaunchError> {
         let result = self
-            .prepare_admitted(admitted, request, cancellation, native_retention, telemetry)
+            .prepare_admitted(
+                admitted,
+                request,
+                cancellation,
+                native_retention,
+                telemetry,
+                memory,
+            )
             .await;
         if result.is_err() {
             let natives = native_retention
@@ -312,6 +370,7 @@ impl LaunchCoordinator {
         cancellation: &CancellationToken,
         native_retention: &Mutex<Option<Arc<crate::install::vanilla::PreparedNatives>>>,
         telemetry: Arc<super::session::LaunchAttemptTelemetry>,
+        memory: Option<Memory>,
     ) -> Result<PreparedSession, LaunchError> {
         let stages = super::reports::StageTimings::default();
         stages.record(telemetry.admission());
@@ -341,10 +400,19 @@ impl LaunchCoordinator {
         // The heap is decided against every other running game's reservation
         // and reserved for this session's life in the same step.
         let work = axial_resource::process_physical_work();
-        let mods = ModSet::count(&instance, admitted.game_directory()).await;
-        let (activity, max_memory_mb) =
-            super::resources::reserve_heap(&work, effective.heap, &host, mods);
-        let mut options = launch_options(&effective, max_memory_mb)?;
+        let is_second = memory.is_some();
+        let memory = match memory {
+            Some(memory) => {
+                // Without this setting Play uses the original command.
+                effective.auto_optimize = false;
+                memory
+            }
+            None => {
+                let mods = ModSet::count(&instance, admitted.game_directory()).await;
+                super::resources::reserve_heap(&work, effective.heap, &host, mods)
+            }
+        };
+        let mut options = launch_options(&effective, memory.heap)?;
         let library_operation = admitted
             .generation()
             .managed_library()
@@ -391,7 +459,9 @@ impl LaunchCoordinator {
         let began = std::time::Instant::now();
         let linkable =
             optimizes(&effective, &options) && runtime.managed.is_some() && !offer.refused;
-        let fallback = if !effective.auto_optimize {
+        let mut fallback = if is_second {
+            "crashed"
+        } else if !effective.auto_optimize {
             "disabled"
         } else if runtime.managed.is_some() {
             if offer.ready.is_some() {
@@ -447,6 +517,16 @@ impl LaunchCoordinator {
                     )
                     .await;
                 }
+                if let Some(linked) = &command.linked {
+                    let reserved = work.activity().reserved_mib;
+                    let crowded = super::resources::crowds_out(&host, reserved, linked.size());
+                    if crowded && linked.is_far().await {
+                        command.linked = None;
+                        fallback = "little_memory";
+                    } else {
+                        linked.read_ahead();
+                    }
+                }
                 Ok::<_, LaunchError>(command)
             })
             .await?;
@@ -460,7 +540,7 @@ impl LaunchCoordinator {
         let mut scenario = super::reports::LaunchProofScenario::default();
         scenario.performance_mode = effective.performance_mode.as_str().into();
         scenario.version_id = Some(instance.version_id.clone());
-        scenario.requested_memory_mb = Some(max_memory_mb);
+        scenario.requested_memory_mb = Some(memory.heap);
         let mut stages = stages.take();
         if let Some(stage) = stages.iter_mut().find(|s| s.stage == "runtime_selection") {
             stage.result = None;
@@ -480,30 +560,10 @@ impl LaunchCoordinator {
             credential_expires_at,
             telemetry,
             stages,
-            activity,
+            memory,
         )?;
         prepared.record(super::reports::since("session", "Session checks", began));
         Ok(prepared)
-    }
-
-    pub(super) async fn newer_java(
-        &self,
-        options: &LaunchOptions,
-        instance: &crate::instances::model::Instance,
-        installed: &crate::install::artifacts::InstalledVersionReceipt,
-        mods: Option<&ModSet>,
-        cancellation: &CancellationToken,
-    ) -> Option<NewerJava> {
-        let find = NewerJava::find(
-            &self.runtimes,
-            &self.storage,
-            installed,
-            instance,
-            options,
-            mods,
-            cancellation,
-        );
-        Box::pin(find).await
     }
 
     async fn signed_in(

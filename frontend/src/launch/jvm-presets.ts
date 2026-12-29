@@ -1,22 +1,37 @@
 import { useEffect } from 'preact/hooks';
 import { cachedView, listViews } from '../create/catalog';
+import type { CreateView } from '../generated/CreateView';
 import type { PresetOption } from '../generated/PresetOption';
 
-export function useJvmPresets(): PresetOption[] {
+/**
+ * The presets that suit a Minecraft version, or every version when none is named. A saved one that doesn't suit it
+ * stays listed and says so, because Launch refuses it.
+ */
+export function offeredPresets(
+  view: CreateView | null,
+  { version, saved, global }: { version?: string; saved?: string; global?: string },
+): PresetOption[] {
+  const options = view?.preset_options ?? [];
+  const java = view?.versions.find((row) => row.minecraft_version_id === version)?.java;
+  const suits = (option: PresetOption): boolean => !option.java || (!!java && option.java.includes(java));
+  const inherited = options.find((option) => option.id && option.id === global);
+  const misfit = version
+    ? "This preset doesn't work with this Minecraft version."
+    : "Some Minecraft versions don't start with this preset.";
+  return options
+    .filter((option) => option.id === saved || suits(option))
+    .map((option) => {
+      const effective = (!option.id && inherited) || option;
+      const refused = !suits(effective) && (java || !version);
+      return {
+        ...option,
+        label: effective === option ? option.label : `Global (${effective.label})`,
+        detail: refused ? misfit : effective.detail,
+      };
+    });
+}
+
+export function useJvmPresets(scope: { version?: string; saved?: string; global?: string }): PresetOption[] {
   useEffect(() => listViews(['vanilla']), []);
-  return cachedView('vanilla')?.preset_options ?? [];
-}
-
-export function instancePresets(options: PresetOption[], globalId?: string): PresetOption[] {
-  const inherited = globalId && options.find((option) => option.id === globalId);
-  if (!inherited) return options;
-  return options.map((option) =>
-    option.id ? option : { ...option, label: `Global (${inherited.label})`, detail: inherited.detail },
-  );
-}
-
-export function normalizeJvmPreset(value: string | undefined, options: PresetOption[]): string {
-  const trimmed = (value ?? '').trim();
-  if (options.length === 0) return trimmed;
-  return options.some((option) => option.id === trimmed) ? trimmed : '';
+  return offeredPresets(cachedView('vanilla'), scope);
 }
