@@ -1,7 +1,6 @@
-//! Creates an instance. Its record is there first, but nobody sees it yet. Then a
-//! private folder is filled and gets its name in one move, and the record says so.
-//! After an exit a folder with its name is a finished instance; everything else
-//! goes.
+//! Creates an instance. A private folder is filled first. Then the instance gets its
+//! record, and the folder its name in one move. After an exit a folder that has a
+//! record gets its name; the others go.
 
 use super::{
     copy::check_cancel,
