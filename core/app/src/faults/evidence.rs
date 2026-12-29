@@ -2,6 +2,7 @@
 //! clearly. It is text from mods, so nothing in it is trusted or run.
 
 use super::pack::Pack;
+use crate::launch::bench::Stage;
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -14,6 +15,8 @@ pub(super) struct Left {
     pub(super) report: String,
     /// The calls that ended the game, or that it stood still at.
     pub(super) last: String,
+    /// How far it came, if it stood still there.
+    pub(super) stuck: Option<Stage>,
 }
 
 /// How something names a mod, the clearest first.
@@ -300,11 +303,24 @@ pub(super) fn read(left: &Left, pack: &Pack) -> Reading {
             }
         }
     }
-    if !reader.needs(&log, report, &both) && !reader.native(&both, report) {
+    let is_told = reader.needs(&log, report, &both) || reader.native(&both, report);
+    if !is_told {
         reader.error(&log, report);
     }
-    if reader.out.points.is_empty() && reader.out.outside.is_none() {
-        reader.last(&left.last);
+    let is_firm = is_told || reader.out.points.iter().any(|point| point.how.is_firm());
+    match left.stuck.filter(|_| !is_firm) {
+        // A stuck game survived the errors in its log. Where it waits says more, but that also
+        // changes with mods that have nothing to do with it.
+        Some(stage) => {
+            let survived = std::mem::take(&mut reader.out.points);
+            reader.last(&left.last);
+            reader.out.points.extend(survived);
+            reader.out.signature = format!("stuck at {stage:?}");
+        }
+        None if reader.out.points.is_empty() && reader.out.outside.is_none() => {
+            reader.last(&left.last);
+        }
+        None => (),
     }
     reader.out
 }
@@ -890,6 +906,41 @@ mod tests {
         left.report =
             "Description: Ticking\n\njava.lang.Error: no\n\tat net.b.Main.b(B.java:1)\n".into();
         assert_eq!(read(&left, &pack).named()[0].who, 1);
+    }
+
+    #[test]
+    fn a_stuck_game_fails_in_the_same_way_wherever_it_waits() {
+        let pack = pack(&[
+            ("a", "a.mixins.json", "net.a"),
+            ("b", "b.mixins.json", "net.b"),
+        ]);
+        let of = |log: &str, last: &str, stage| {
+            let left = Left {
+                log: log.into(),
+                last: last.into(),
+                stuck: Some(stage),
+                ..Left::default()
+            };
+            let reading = read(&left, &pack);
+            let named: Vec<_> = reading.named().iter().map(|point| point.who).collect();
+            (reading.signature, named)
+        };
+        let waits = "main\n\tat net.a.Queue.poll(Queue.java:22)\n";
+        let survived =
+            "[10:19:09] [main/ERROR]: java.lang.Error: no\n\tat net.minecraft.Some.b(B.java:1)\n";
+        let of_b = "[10:19:09] [main/ERROR]: java.lang.Error: no\n\tat net.b.Main.b(B.java:1)\n";
+        let (with, named) = of("", waits, Stage::Created);
+        assert_eq!(named, [0]);
+        assert_eq!(of(survived, "", Stage::Created), (with.clone(), vec![]));
+        assert_eq!(of(of_b, "", Stage::Created), (with.clone(), vec![1]));
+        assert_eq!(of(of_b, waits, Stage::Created), (with.clone(), vec![0, 1]));
+        assert_ne!(of("", waits, Stage::Loading).0, with);
+        // The log says who it was.
+        let refused = "[10:19:09] [main/ERROR]: Failed to create mod instance. ModID: b, class b\n\
+            java.lang.Error: no\n\tat net.b.Main.b(B.java:1)\n";
+        let (told, named) = of(refused, waits, Stage::Created);
+        assert_eq!(named, [1]);
+        assert_ne!(told, with);
     }
 
     #[test]
