@@ -245,8 +245,9 @@ export function DevLabView(): JSX.Element | null {
 
   return (
     <Page>
-      <PageTop title="Dev lab" />
-      <Tabs tabs={tabs} active={activeTab} label="Dev lab sections" onSelect={setTab} />
+      <PageTop>
+        <Tabs tabs={tabs} active={activeTab} label="Dev lab sections" onSelect={setTab} />
+      </PageTop>
       <div role="tabpanel">
         {activeTab === 'flags' && <FlagsPanel onRetry={() => loadFlags(true)} />}
         {activeTab === 'inspector' && inspectorAvailable && <InspectorPanel />}

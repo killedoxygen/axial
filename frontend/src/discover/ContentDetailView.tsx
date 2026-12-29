@@ -3,6 +3,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { Chip, Empty, Fact } from '../ui/Atoms';
 import { Art } from '../ui/Art';
 import { ItemGhost } from '../ui/Item';
+import { OwnName } from '../ui/OwnName';
 import { Page, PageTop } from '../ui/Page';
 import { Icon } from '../ui/Icons';
 import { Segmented } from '../ui/Segmented';
@@ -128,7 +129,7 @@ export function ContentDetailView(): JSX.Element {
         <Art url={detail.icon_url} icon={KIND_ICON[detail.kind]} size={72} />
         <div class="cp-content-copy">
           <div class="cp-content-name">
-            <h1>{detail.title}</h1>
+            <OwnName name={detail.title} />
             {detail.author && <Fact>by {detail.author}</Fact>}
           </div>
           <p>{detail.summary}</p>

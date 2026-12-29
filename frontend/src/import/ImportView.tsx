@@ -54,7 +54,7 @@ function Frame({
 }): JSX.Element {
   return (
     <Page>
-      <PageTop title="Bring instances over" note={note} tools={tools} />
+      {note && <PageTop note={note} tools={tools} />}
       {children}
     </Page>
   );

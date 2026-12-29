@@ -1,5 +1,6 @@
 import type { ComponentChildren, JSX } from 'preact';
 import { cn } from './cn';
+import { OwnName } from './OwnName';
 
 /* What every page is made of. `page.css` holds the one distance between the parts, the heights of their lines and
    what a wide window is used for. */
@@ -18,14 +19,15 @@ export function Page({ class: cls, children, ...rest }: Attributes & { children?
   );
 }
 
-/** A page's first line: its name, or the tabs that are its views, and its tools at the right. */
+/**
+ * A page's first line: the tabs that are its views or what searches it, and its tools at the right. What the page is
+ * called stands in the bar above and is not said again; only a thing has a name of its own here (`OwnName`).
+ */
 export function PageTop({
-  title,
   note,
   tools,
   children,
 }: {
-  title?: string;
   /** What has to be known before anything is done here. */
   note?: string;
   tools?: ComponentChildren;
@@ -33,12 +35,7 @@ export function PageTop({
 }): JSX.Element {
   return (
     <header class="cp-top">
-      {title && (
-        <div>
-          <h1>{title}</h1>
-          {note && <p>{note}</p>}
-        </div>
-      )}
+      {note && <p>{note}</p>}
       {children}
       <Tools>{tools}</Tools>
     </header>
@@ -54,7 +51,7 @@ export function Hero({
 }: Attributes & { name: string; facts: ComponentChildren; children: ComponentChildren }): JSX.Element {
   return (
     <header class="cp-hero" {...(rest as object)}>
-      <h1 title={name}>{name}</h1>
+      <OwnName name={name} />
       <div class="cp-facts">{facts}</div>
       <div class="cp-hero-acts">{children}</div>
     </header>

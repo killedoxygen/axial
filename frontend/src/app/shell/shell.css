@@ -272,6 +272,11 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* The page's name, and the only place it stands. */
+.cp-topbar-crumb:disabled {
+  color: var(--text);
+  font: var(--type-action);
+}
 .cp-topbar-crumb:enabled {
   cursor: pointer;
 }

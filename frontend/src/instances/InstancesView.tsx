@@ -90,10 +90,9 @@ export function InstancesView(): JSX.Element {
 
   return (
     <Page>
-      <PageTop
-        title="Instances"
-        tools={
-          all.length > 0 && (
+      {all.length > 0 && (
+        <PageTop
+          tools={
             <>
               <Segmented<'grid' | 'list'>
                 value={view}
@@ -112,11 +111,11 @@ export function InstancesView(): JSX.Element {
                 New instance
               </Button>
             </>
-          )
-        }
-      >
-        {all.length > 0 && <Input value={q} onChange={setQ} placeholder="Search instances" icon="search" />}
-      </PageTop>
+          }
+        >
+          <Input value={q} onChange={setQ} placeholder="Search instances" icon="search" />
+        </PageTop>
+      )}
 
       {all.length === 0 ? (
         <NoInstances />
