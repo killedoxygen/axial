@@ -31,7 +31,6 @@ def key():
     for item in [job, str(root), os.environ["ImageOS"], os.environ["ImageVersion"], *args]:
         digest.update(item.encode() + b"\0")
     if job == "workspace":
-        digest.update((root / "frontend/dist/generation.json").read_bytes())
         # Only stage additional shared libraries the stock runner does not provide.
         listing = subprocess.check_output(["ldconfig", "-p"], text=True)
         Path(os.environ["RUNNER_TEMP"], "base-libraries").write_text(listing)
