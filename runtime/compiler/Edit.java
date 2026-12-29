@@ -258,6 +258,8 @@ final class Edit {
     Symbol field(String name, String desc) { return field(ACC_PRIVATE | ACC_SYNTHETIC, name, desc); }
     /** Add state that another class of the same capability fills. */
     Symbol shared(String name, String desc) { return field(ACC_SYNTHETIC, name, desc); }
+    /** Add state that classes of the same capability in other packages use. */
+    Symbol open(String name, String desc) { return field(ACC_PUBLIC | ACC_SYNTHETIC, name, desc); }
     Symbol constant(String name, String desc) { return field(ACC_PRIVATE | ACC_STATIC | ACC_FINAL | ACC_SYNTHETIC, name, desc); }
 
     private Symbol field(int access, String name, String desc) {

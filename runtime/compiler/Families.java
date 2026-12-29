@@ -72,7 +72,9 @@ final class Families {
             Models.MATERIALS, Models.TURNED, Models.LOCATIONS, Models.VARIANTS, Models.COLOURS,
             Quads.FACES, Quads.AREAS, Quads.MODELS, Quads.MISSES, Reload.IMAGES)),
         edge(Models.PARENTS),
-        edge(Palettes.PACK)
+        edge(Palettes.PACK),
+        edge(Climate.NOISES),
+        edge(Climate.TURNS, "climate_noises")
     );
 
     /** The same with a loader, where mods can rely on the order in which the game loads. */

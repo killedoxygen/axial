@@ -147,6 +147,56 @@ final class TestPasses {
         public CompletableFuture<?> done() { return CompletableFuture.completedFuture(null); }
     }
 
+    public interface Spot { int x(); }
+
+    public interface Formula { double at(Spot spot); }
+
+    /** Two of these share the noise below. */
+    public static class Sum implements Formula {
+        final Formula first, second;
+        public Sum(Formula first, Formula second) {
+            this.first = first;
+            this.second = second;
+        }
+        public double at(Spot spot) { return first.at(spot) + second.at(spot); }
+    }
+
+    public static class Noise implements Formula {
+        public static int asked;
+        public double at(Spot spot) { return value(spot.x(), 0, 0.5); }
+        private double value(double x, double y, double z) {
+            asked++;
+            return x < 0 ? Double.NaN : x + y + z;
+        }
+    }
+
+    public static class Place implements Spot {
+        final int x;
+        public Place(int x, int y, int z) { this.x = x + y + z; }
+        public int x() { return x; }
+    }
+
+    public static class Weather {
+        final Formula noise = new Noise(), sum = new Sum(noise, new Sum(noise, new Noise()));
+        public String at(int x, int y, int z) {
+            var place = new Place(x, y, z);
+            return noise.at(place) + " " + sum.at(place) + " " + noise.at(place) + " " + sum.at(place) + " " + noise.at(place) + " " + sum.at(place);
+        }
+        public double elsewhere(int x) { return sum.at(() -> x); }
+    }
+
+    public static class Ring {
+        public static CompletableFuture<List<Integer>> search(int count, Executor threads) {
+            var found = new ArrayList<CompletableFuture<Integer>>();
+            for (int i = 0; i < count; i++) {
+                int turn = i;
+                double side = Math.cos(Math.PI * i);
+                found.add(CompletableFuture.supplyAsync(() -> (int) side * (1000 / (turn - 700)), threads));
+            }
+            return CompletableFuture.allOf(found.toArray(CompletableFuture[]::new)).thenApply(done -> found.stream().map(CompletableFuture::join).toList());
+        }
+    }
+
     public static class Library { public static void initialize() {} }
 
     public static class Kinds { public static final Set<String> ALL = Set.of("level"); }
@@ -287,7 +337,8 @@ final class TestPasses {
             var library = new TreeMap<String, byte[]>();
             game.put(Startup.MAIN, type(main, Startup.MAIN));
             for (var type : List.of(Mode.class, Screen.class, Kinds.class, Natives.class, Schemas.class,
-                    Reports.class, Reserve.class, Registries.class, Game.class, Icon.class, Resources.class, Condition.class, Property.class, Selector.class, Reload.class))
+                    Reports.class, Reserve.class, Registries.class, Game.class, Icon.class, Resources.class, Condition.class, Property.class, Selector.class, Reload.class,
+                    Spot.class, Formula.class, Sum.class, Noise.class, Place.class, Weather.class, Ring.class))
                 game.put("game/" + type.getSimpleName(), type(type, "game/" + type.getSimpleName()));
             game.put("game/Speaker", type(speaker, "game/Speaker"));
             game.put("game/Sound", type(sound, "game/Sound"));
@@ -412,6 +463,39 @@ final class TestPasses {
         assert messages.subList(early, messages.size()).equals(Arrays.asList(entry, null, null)) && (early == 0 || messages.get(0) != entry);
     }
 
+    /** Every sum asks both noises. One place asks each of them once and forgets nothing but a value that is no number. */
+    private static void climate(Client client) throws Exception {
+        assert client.refusal("climate_noises") == null;
+        var type = client.loadClass("game.Weather");
+        Object weather = type.getConstructor().newInstance();
+        var at = type.getMethod("at", int.class, int.class, int.class);
+        assert at.invoke(weather, 1, 2, 3).equals("6.5 19.5 6.5 19.5 6.5 19.5") && client.count("game.Noise", "asked") == 2;
+        assert at.invoke(weather, 1, 2, 4).equals("7.5 22.5 7.5 22.5 7.5 22.5") && client.count("game.Noise", "asked") == 4;
+        assert at.invoke(weather, -9, 0, 0).equals("NaN NaN NaN NaN NaN NaN") && client.count("game.Noise", "asked") == 16;
+        assert (double) type.getMethod("elsewhere", int.class).invoke(weather, 1) == 4.5 && client.count("game.Noise", "asked") == 19;
+    }
+
+    /** Other work gets its turn between the searches, and a search that fails tells the game why. */
+    private static void turns(Client client) throws Exception {
+        assert client.refusal("search_turns") == null;
+        var search = client.loadClass("game.Ring").getMethod("search", int.class, Executor.class);
+        var threads = Executors.newSingleThreadExecutor();
+        try {
+            var found = (CompletableFuture<?>) search.invoke(null, 600, threads);
+            assert CompletableFuture.supplyAsync(() -> !found.isDone(), threads).get();
+            var values = (List<?>) found.get();
+            for (int i = 0; i < 600; i++) assert (int) values.get(i) == (i % 2 == 0 ? 1 : -1) * (1000 / (i - 700));
+            try {
+                ((CompletableFuture<?>) search.invoke(null, 701, threads)).join();
+                assert false;
+            } catch (CompletionException failure) {
+                assert failure.getCause() instanceof ArithmeticException;
+            }
+        } finally {
+            threads.shutdown();
+        }
+    }
+
     static void verify(Path root) throws Exception {
         for (int i = 0; i < 256; i++) {
             double channel = i / 255f;
@@ -431,6 +515,8 @@ final class TestPasses {
         audio(client);
         for (var main : List.of(Main.class, Early.class)) startup(new Client(root, main, Speaker.class, Sound.class), main == Main.class);
         files(client);
+        climate(client);
+        turns(client);
         devices(root, null);
         devices(root, "headphones");
         assert client.refusal("archive_index") == Reason.MISSING;
