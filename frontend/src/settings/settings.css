@@ -1,9 +1,23 @@
-.cp-settings-page {
-  min-width: 0;
+/* Switches stand closer than fields. */
+.cp-switches {
+  display: grid;
+  gap: 16px;
 }
-.cp-volume {
-  flex: none;
+.cp-music {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 24px;
+}
+.cp-music .cp-slider {
   width: 240px;
+}
+.cp-music output {
+  margin-left: -8px;
+  color: var(--text-dim);
+  font-size: var(--type-small);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 /* ── About: who this is ── */
@@ -25,14 +39,34 @@
   line-height: 26px;
   letter-spacing: -0.015em;
 }
-.cp-about-line {
+
+.cp-update {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.cp-update h3 {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--type-strong);
+  font-weight: 650;
+  line-height: 20px;
+}
+.cp-update > p {
   margin: 0;
   color: var(--text-dim);
   font-size: var(--type-body);
   font-variant-numeric: tabular-nums;
+  line-height: 18px;
 }
-.cp-about-line[data-tone='err'] {
+.cp-update > p[data-tone='err'] {
   color: var(--err-text);
+}
+.cp-update-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
 }
 
 /* ── Shortcuts: a legend, the keys on the page's left edge, then what they do ── */
@@ -66,7 +100,7 @@ button.cp-shortcut-keys {
   transition: background var(--t-quick) var(--ease-out);
 }
 button.cp-shortcut-keys:hover,
-button.cp-shortcut-keys[data-recording='true'] {
+button.cp-shortcut-keys[data-recording] {
   background: var(--fill);
 }
 .cp-shortcut-name {
@@ -76,23 +110,4 @@ button.cp-shortcut-keys[data-recording='true'] {
   color: var(--text);
   font-size: var(--type-body);
   font-weight: 500;
-}
-.cp-shortcut-listening {
-  color: var(--text-dim);
-  font-size: var(--type-small);
-  font-weight: 600;
-}
-.cp-shortcut-hud-combo {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 170px;
-  padding: 0 6px;
-}
-.cp-shortcut-hud-hint {
-  padding: 0 6px;
-  color: var(--text-mute);
-  font-size: var(--type-small);
-  font-weight: 600;
-  white-space: nowrap;
 }

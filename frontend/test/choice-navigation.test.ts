@@ -14,14 +14,9 @@ const { Segmented } = loadSource<typeof import('../src/ui/Segmented')>('ui/Segme
   'ui/Icons': {},
   'ui/motion': {},
 });
-const { OptionTiles } = loadSource<typeof import('../src/ui/SettingsSheet')>('ui/SettingsSheet.tsx', {
-  ...stubs,
-  'ui/Atoms': { Chip: 'span' },
-  'ui/Icons': {},
-});
 
 const choices = 'abcdef';
-for (const mode of ['ChoicePills', 'OptionTiles', 'radiogroup', 'tablist'] as const) {
+for (const mode of ['ChoicePills', 'radiogroup', 'tablist'] as const) {
   const control = mode === 'tablist' || mode === 'radiogroup' ? `Segmented ${mode}` : mode;
 
   function render(value: string, unavailable = false) {
@@ -29,12 +24,11 @@ for (const mode of ['ChoicePills', 'OptionTiles', 'radiogroup', 'tablist'] as co
     const options = [...choices].map((value) => ({
       value,
       label: value,
-      disabled: (unavailable && mode !== 'ChoicePills' && mode !== 'OptionTiles') || 'acf'.includes(value),
+      disabled: (unavailable && mode !== 'ChoicePills') || 'acf'.includes(value),
     }));
     const props = { value, options, ariaLabel: 'Choices', onChange: (next: string) => actions.push(`select ${next}`) };
     let group: JSX.Element;
     if (mode === 'ChoicePills') group = ChoicePills({ ...props, disabled: unavailable });
-    else if (mode === 'OptionTiles') group = OptionTiles({ ...props, disabled: unavailable });
     else group = Segmented({ ...props, role: mode });
     const buttons = toChildArray(group.props.children)
       .filter((child): child is JSX.Element => typeof child === 'object' && child !== null && child.type === 'button')

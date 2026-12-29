@@ -411,10 +411,6 @@
   color: var(--err-text);
 }
 
-.cp-settings-pane > .cp-notice {
-  margin-bottom: 18px;
-}
-
 /* A crash is told in words below; the world behind it has lost its colour, and gets it back with the answer. */
 .cp-instance > .cp-vista {
   transition: filter 600ms var(--ease-out);

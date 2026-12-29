@@ -25,8 +25,7 @@
 }
 
 /* What a tab shows swaps in with a short rise of its own, with no wait. */
-.cp-view-page > .cp-pane,
-.cp-settings-page > * {
+.cp-view-page > :is(.cp-pane, .cp-settings) {
   --enter-y: 6px;
   animation: cp-enter var(--t-pop) var(--ease-out) backwards;
 }

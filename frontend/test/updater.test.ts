@@ -105,7 +105,6 @@ function renderControls(h: ReturnType<typeof harness>, surface: 'widget' | 'abou
     'ui/Atoms': { Button: 'Button', Meter: 'Meter', Ring: 'Ring', Chip: 'Chip' },
     'ui/Face': { Face: 'Face' },
     'ui/Icons': { Icon: 'Icon' },
-    'ui/SettingsSheet': { SettingRow: 'SettingRow', SettingsSection: 'SettingsSection' },
     'ui/format': { formatBytes: String },
     'platform/native': { hasNativeDesktopRuntime: () => true, openExternalURL: async () => {} },
     'app/toast': { toast() {}, errMessage: String },

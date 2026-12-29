@@ -23,7 +23,7 @@ import type { Tone } from '../generated/Tone';
 import { Button, Chip, Empty, Status, Tabs, Toggle, type TabItem } from '../ui/Atoms';
 import { Icon } from '../ui/Icons';
 import { Primitives } from './Primitives';
-import { OverrideChip } from '../ui/SettingsSheet';
+import { Reset } from '../ui/Field';
 import { route } from '../app/route';
 
 type LabTab = 'flags' | 'inspector' | 'playground' | 'primitives';
@@ -74,7 +74,7 @@ function FlagRow({ flag }: { flag: FlagViewModel }): JSX.Element {
           <code class="cp-dev-flag-key">{flag.key}</code>
           <Chip tone={flag.stage === 'beta' ? 'info' : 'warn'}>{flag.stage}</Chip>
           {flag.dev_only && <Chip>dev only</Chip>}
-          {custom && <OverrideChip label="Custom" onReset={() => void setFlagOverride(flag.key, null)} />}
+          {custom && <Reset what={flag.key} onReset={() => void setFlagOverride(flag.key, null)} />}
         </div>
         <div class="cp-dev-flag-description">{flag.description}</div>
       </div>

@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { SelectField } from '../ui/Select';
 import { Icon } from '../ui/Icons';
 import { Popover } from '../ui/Popover';
+import { Field } from '../ui/Field';
 import { listJavaRuntimes } from '../instances/api';
 import type { JavaSelection } from '../generated/JavaSelection';
 
@@ -25,18 +26,16 @@ export function JavaPathField({
   value,
   onChange,
   onCommit,
-  disabled,
-  className,
-  label = 'Java runtime',
   selection,
+  inherited = '',
 }: {
   value: string;
   onChange: (value: string) => void;
-  onCommit?: (value: string) => void;
-  disabled?: boolean;
-  className?: string;
-  label?: string;
+  onCommit: (value: string) => void;
+  /** What an instance has chosen; its own path is never told. */
   selection?: JavaSelection;
+  /** The Java that Settings gives to every instance. */
+  inherited?: string;
 }): JSX.Element {
   const [runtimes, setRuntimes] = useState<string[] | null>(null);
   const component = selection?.kind === 'component' ? selection.component : undefined;
@@ -69,12 +68,14 @@ export function JavaPathField({
     customOpen || isCustom || savedCustom ? CUSTOM_VALUE : matchesDetected ? trimmed : (component ?? MANAGED_VALUE);
 
   const options = useMemo(() => {
-    const base = [{ value: MANAGED_VALUE, label: selection ? 'Inherit global Java' : 'Managed (automatic)' }];
+    const isPath = inherited !== '' && runtimes !== null && !runtimes.includes(inherited);
+    const base = [{ value: MANAGED_VALUE, label: isPath ? 'Path from Settings' : inherited || 'Automatic' }];
     const components = new Set(runtimes);
     if (component) components.add(component);
+    components.delete(inherited);
     const detected = [...components].map((value) => ({ value, label: value }));
     return [...base, ...detected, { value: CUSTOM_VALUE, label: 'Custom path…' }];
-  }, [runtimes, Boolean(selection), component]);
+  }, [runtimes, inherited, component]);
 
   const handleSelect = (next: string): void => {
     if (next === CUSTOM_VALUE) {
@@ -84,21 +85,18 @@ export function JavaPathField({
     setCustomOpen(false);
     edited.current = false;
     onChange(next);
-    onCommit?.(next);
+    onCommit(next);
   };
 
+  const isPath = customOpen || isCustom || savedCustom;
   return (
-    <label class={`cp-ovr-field${className ? ` ${className}` : ''}`}>
-      {label && <span>{label}</span>}
-      <SelectField
-        value={selectValue}
-        disabled={disabled}
-        ariaLabel="Java runtime"
-        onChange={handleSelect}
-        options={options}
-      />
-      {(customOpen || isCustom || savedCustom) && (
-        <div class="cp-field cp-ovr-path">
+    <Field
+      name="Java version"
+      onReset={selection && selection.kind !== 'inherited' ? () => handleSelect(MANAGED_VALUE) : undefined}
+    >
+      <SelectField value={selectValue} ariaLabel="Java version" onChange={handleSelect} options={options} />
+      {isPath && (
+        <div class="cp-field">
           <Icon name="folder" size={15} />
           <input
             type="text"
@@ -106,7 +104,6 @@ export function JavaPathField({
             placeholder={savedCustom ? 'Saved custom path (hidden). Type to replace.' : '/path/to/java'}
             autocomplete="off"
             spellcheck={false}
-            disabled={disabled}
             aria-label="Custom Java path"
             onInput={(event) => {
               edited.current = true;
@@ -117,7 +114,7 @@ export function JavaPathField({
               if (!edited.current) return;
               edited.current = false;
               setCustomOpen(false);
-              onCommit?.(trimmed);
+              onCommit(trimmed);
             }}
             onKeyDown={(event) => {
               if (event.key === 'Enter') (event.currentTarget as HTMLInputElement).blur();
@@ -125,7 +122,7 @@ export function JavaPathField({
           />
         </div>
       )}
-    </label>
+    </Field>
   );
 }
 
@@ -163,17 +160,7 @@ function tokenize(value: string): string[] {
   return value.trim().length ? value.trim().split(/\s+/) : [];
 }
 
-export function JvmArgsInput({
-  value,
-  onChange,
-  disabled,
-  label = 'Extra JVM arguments',
-}: {
-  value: string;
-  onChange: (value: string) => void;
-  disabled?: boolean;
-  label?: string;
-}): JSX.Element {
+export function JvmArgsInput({ value, onChange }: { value: string; onChange: (value: string) => void }): JSX.Element {
   const tokens = useMemo(() => tokenize(value), [value]);
   const [draft, setDraft] = useState('');
   const [focused, setFocused] = useState(false);
@@ -220,13 +207,8 @@ export function JvmArgsInput({
   };
 
   return (
-    <div class="cp-ovr-field cp-ovr-args">
-      {label && <span>{label}</span>}
-      <div
-        ref={boxRef}
-        class={`cp-argbox${focused ? ' cp-argbox--focus' : ''}`}
-        data-disabled={disabled ? 'true' : 'false'}
-      >
+    <Field name="More Java arguments" wide>
+      <div ref={boxRef} class={`cp-argbox${focused ? ' cp-argbox--focus' : ''}`}>
         <div class="cp-argbox-tokens" onMouseDown={() => inputRef.current?.focus()}>
           {tokens.map((token, index) => {
             const info = classifyArg(token);
@@ -235,7 +217,6 @@ export function JvmArgsInput({
                 <button
                   type="button"
                   class="cp-argchip-text"
-                  disabled={disabled}
                   onClick={() => editAt(index)}
                   title={`${info.label}; click to edit`}
                 >
@@ -245,7 +226,6 @@ export function JvmArgsInput({
                   type="button"
                   class="cp-argchip-x"
                   aria-label={`Remove ${token}`}
-                  disabled={disabled}
                   onClick={() => removeAt(index)}
                 >
                   <Icon name="x" size={11} />
@@ -261,7 +241,6 @@ export function JvmArgsInput({
             placeholder={tokens.length ? '' : '-Xmx4G -XX:+UseG1GC ...'}
             autocomplete="off"
             spellcheck={false}
-            disabled={disabled}
             aria-label="Add JVM argument"
             onInput={(event) => {
               setDismissed(false);
@@ -314,6 +293,6 @@ export function JvmArgsInput({
           </Popover>
         )}
       </div>
-    </div>
+    </Field>
   );
 }

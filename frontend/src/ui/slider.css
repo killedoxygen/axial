@@ -1,9 +1,8 @@
-/* One track for every slider. A thumb's place is the ratio --r0 (and --r1 for a range), which the fill and band
-   follow. Everything that moves is a transform, so dragging never lays anything out. While dragged a thumb
-   follows the pointer; let go, it glides to the step it settled on. */
+/* One track for every slider. The thumb's place is the ratio --r, which the fill follows. Everything that moves is
+   a transform, so dragging never lays anything out. While dragged the thumb follows the pointer; let go, it glides
+   to the step it settled on. */
 .cp-slider {
-  --r0: 0;
-  --r1: 1;
+  --r: 0;
   --settle: var(--t-pop) var(--ease-spring);
   position: relative;
   display: flex;
@@ -22,20 +21,14 @@
   border-radius: 999px;
   background: var(--fill-2);
 }
-.cp-slider-fill,
-.cp-slider-band {
+.cp-slider-fill {
   position: absolute;
   inset: 0;
   z-index: 2;
   background: var(--accent);
+  transform: scaleX(var(--r));
   transform-origin: left;
   transition: transform var(--settle);
-}
-.cp-slider-fill {
-  transform: scaleX(var(--r0));
-}
-.cp-slider-band {
-  transform: translateX(calc(var(--r0) * 100%)) scaleX(calc(var(--r1) - var(--r0)));
 }
 .cp-slider-zone {
   position: absolute;
@@ -65,13 +58,13 @@
   margin: 0 auto;
   border-radius: 4.4px;
   background: var(--text);
-  translate: calc(var(--at) * 100cqw) -50%;
+  translate: calc(var(--r) * 100cqw) -50%;
   transition:
     translate var(--settle),
     scale var(--t-press) var(--ease-spring);
   pointer-events: none;
 }
-.cp-slider[data-dragging] :is(.cp-slider-thumb, .cp-slider-fill, .cp-slider-band) {
+.cp-slider[data-dragging] :is(.cp-slider-thumb, .cp-slider-fill) {
   transition: scale var(--t-press) var(--ease-spring);
 }
 .cp-slider:hover .cp-slider-thumb {
@@ -80,12 +73,11 @@
 .cp-slider:active .cp-slider-thumb {
   scale: 1.04;
 }
-.cp-slider:has(input[data-thumb='0']:focus-visible) .cp-slider-thumb[data-thumb='0'],
-.cp-slider:has(input[data-thumb='1']:focus-visible) .cp-slider-thumb[data-thumb='1'] {
+.cp-slider:has(input:focus-visible) .cp-slider-thumb {
   outline: 1.5px solid var(--accent);
   outline-offset: 2px;
 }
-/* The native inputs take the keys and nothing else. */
+/* The native input takes the keys and nothing else. */
 .cp-slider > input {
   position: absolute;
   inset: 0;

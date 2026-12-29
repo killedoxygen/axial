@@ -1,36 +1,3 @@
-/* The runtime group: each field keeps its small name above its control. */
-.cp-runtime-grid {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  gap: 14px 12px;
-  min-width: 0;
-}
-.cp-ovr-field {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  width: 220px;
-  min-width: 0;
-}
-.cp-ovr-field > span {
-  color: var(--text-dim);
-  font-size: var(--type-small);
-  font-weight: 600;
-  line-height: 16px;
-}
-.cp-ovr-field > .cp-select-trigger {
-  width: 100%;
-}
-/* A typed path and the argument list want the whole line. */
-.cp-ovr-field:has(.cp-ovr-path),
-.cp-ovr-args {
-  flex: 1 1 100%;
-}
-.cp-ovr-field:has(.cp-ovr-path) > .cp-select-trigger {
-  width: 220px;
-}
-
 /* Arguments: a pill field that keeps its corner as its chips wrap. */
 .cp-argbox {
   position: relative;
@@ -42,10 +9,6 @@
 }
 .cp-argbox--focus {
   box-shadow: inset 0 0 0 1.5px var(--accent);
-}
-.cp-argbox[data-disabled='true'] {
-  opacity: 0.38;
-  pointer-events: none;
 }
 .cp-argbox-tokens {
   display: flex;

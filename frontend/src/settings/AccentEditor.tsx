@@ -1,10 +1,9 @@
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { Button } from '../ui/Atoms';
 import { Icon } from '../ui/Icons';
 import { Slider } from '../ui/Slider';
-import { applyTheme, resetThemeToDefault } from '../app/theme';
-import { defaults, local } from '../app/local-state';
+import { applyTheme } from '../app/theme';
+import { local } from '../app/local-state';
 import { PRESET_HUES } from '../app/tokens';
 import { useTheme } from '../app/use-theme';
 
@@ -12,7 +11,7 @@ export function AccentField({
   compact = false,
   feedback,
 }: {
-  /** Without Reset, for onboarding. */
+  /** The hue behind a swatch of its own, for onboarding. */
   compact?: boolean;
   feedback?: (hue: number) => void;
 } = {}): JSX.Element {
@@ -53,12 +52,6 @@ export function AccentField({
     latest.current = value;
     setHue(value);
     applyTheme(id, value, { feedback: feedback && (() => feedback(value)) });
-  };
-
-  const resetToDefault = (): void => {
-    latest.current = defaults.customHue;
-    setHue(defaults.customHue);
-    resetThemeToDefault();
   };
 
   const onDrag = (h: number): void => {
@@ -111,11 +104,6 @@ export function AccentField({
           onChange={onDrag}
           onCommit={(value) => commit('custom', value)}
         />
-      )}
-      {!compact && (
-        <Button variant="ghost" onClick={resetToDefault}>
-          Reset
-        </Button>
       )}
     </div>
   );

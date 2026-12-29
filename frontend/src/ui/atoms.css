@@ -1126,8 +1126,7 @@
 }
 
 /* ── Press: whatever can be pressed gives a little under the hand, tiles by their holder ── */
-:is(.cp-account, .cp-option, .cp-swatch, .cp-topbar-search):active:not(:disabled),
-.cp-wear:active:not(:disabled) .cp-wear-holder,
+:is(.cp-account, .cp-swatch, .cp-topbar-search):active:not(:disabled),
 .cp-cover:active .cp-cover-art {
   scale: 0.97;
 }
