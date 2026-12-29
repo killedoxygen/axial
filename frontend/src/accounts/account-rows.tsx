@@ -15,6 +15,7 @@ import {
 import { openContextMenu, type ContextMenuItem } from '../ui/ContextMenu';
 import { Icon } from '../ui/Icons';
 import { MicrosoftMark } from '../ui/MicrosoftMark';
+import { RowMenu } from '../ui/Rows';
 import { AccountHead, AccountKindChip } from './account-face';
 import type { AccountView } from '../generated/AccountView';
 
@@ -60,7 +61,7 @@ export function accountMenuItems(account: AccountView): ContextMenuItem[] {
   return items;
 }
 
-/** Accounts as a list: switch on click, the rest from the context menu. */
+/** Accounts as a list: switch on click, the rest from the row's menu. */
 export function AccountList({
   accounts,
   label,
@@ -75,25 +76,27 @@ export function AccountList({
     <div class="cp-account-list" role="listbox" aria-label={label}>
       {accounts.map((account) => {
         const { ok, title } = accountSwitch(account);
+        const openMenu = (event: MouseEvent): void => openContextMenu(event, accountMenuItems(account));
         return (
-          <button
-            key={account.account_id}
-            type="button"
-            class="cp-menu-item"
-            role="option"
-            aria-selected={account.active}
-            disabled={busy || (!account.active && !ok)}
-            title={account.active ? undefined : title}
-            onClick={() => {
-              if (!account.active) void selectAccount(account).then((switched) => switched && onSwitched?.());
-            }}
-            onContextMenu={(event) => openContextMenu(event, accountMenuItems(account))}
-          >
-            <AccountHead account={account} />
-            <strong>{account.display_name}</strong>
-            {account.active && <Icon name="check" size={14} stroke={2.6} />}
-            <AccountKindChip account={account} />
-          </button>
+          <div key={account.account_id} class="cp-account-item" role="none" onContextMenu={openMenu}>
+            <button
+              type="button"
+              class="cp-menu-item"
+              role="option"
+              aria-selected={account.active}
+              disabled={busy || (!account.active && !ok)}
+              title={account.active ? undefined : title}
+              onClick={() => {
+                if (!account.active) void selectAccount(account).then((switched) => switched && onSwitched?.());
+              }}
+            >
+              <AccountHead account={account} />
+              <strong>{account.display_name}</strong>
+              {account.active && <Icon name="check" size={14} stroke={2.6} />}
+              <AccountKindChip account={account} />
+            </button>
+            <RowMenu label={`Actions for ${account.display_name}`} onOpen={openMenu} />
+          </div>
         );
       })}
     </div>

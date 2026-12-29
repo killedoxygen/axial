@@ -112,7 +112,7 @@ impl ProfileMedia {
         let sender = service.clone();
         service
             .tasks
-            .try_observe(service.root.clone(), move |cancel| {
+            .try_spawn(service.root.clone(), move |cancel| {
                 sender.send_chosen(cancel)
             })
             .map_err(refused)?;
@@ -311,7 +311,7 @@ impl ProfileMedia {
             .revalidate()
             .map_err(|_| ProfileMediaError::ShuttingDown)?;
         self.tasks
-            .try_observe(self.root.clone(), move |_| async move {
+            .try_spawn(self.root.clone(), move |_| async move {
                 let outcome = apply(service.clone()).await;
                 // The interface saves the worn skin after every change, so a save that failed is none.
                 if outcome.is_ok() {
@@ -596,6 +596,7 @@ mod tests {
         worn.ok().map(str::to_owned)
     }
     use crate::skins::{
+        library::{DEFAULT_SKIN_SOURCE, LOCAL_UPLOAD_SOURCE},
         pending::PendingSkinPhase,
         store::{LIBRARY, WORN},
         tests::{Reply, png, server},
@@ -777,6 +778,34 @@ mod tests {
         service.update_saved(&first, bare).await.unwrap();
         choose(&service, &first);
         assert_eq!(service.save_profile(&account).await.unwrap().cape_id, None);
+        close(&service).await;
+    }
+
+    #[tokio::test]
+    async fn a_saved_skin_keeps_its_name_when_it_is_saved_again() {
+        let (_directory, service, _, first, _) =
+            fixture("http://127.0.0.1:9", profile(None, false)).await;
+        let library = &service.library;
+        let save = |png: &[u8], name: &str, source| {
+            let name = name.into();
+            let options = SaveSkinOptions {
+                name,
+                ..Default::default()
+            };
+            let saved = library.save_upload(png, options, source).unwrap();
+            (saved.name, saved.source)
+        };
+        let png = library.read_png(&first).unwrap().unwrap();
+        let before = library.get(&first).unwrap().unwrap();
+        let default = Some(DEFAULT_SKIN_SOURCE);
+        for source in [None, default] {
+            let saved = save(&png, "Again", source);
+            assert_eq!(saved, (before.name.clone(), before.source.clone()));
+        }
+        let alex = crate::skins::tests::png(33);
+        assert_eq!(save(&alex, "Alex", default).0, "Alex");
+        let own = ("Mine".to_owned(), LOCAL_UPLOAD_SOURCE.to_owned());
+        assert_eq!(save(&alex, "Mine", None), own);
         close(&service).await;
     }
 
@@ -1150,11 +1179,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_waiting_skin_change_does_not_keep_the_app_open() {
+    async fn a_waiting_skin_change_ends_with_the_app() {
         let (base, _requests, server) = server(Vec::new()).await;
         let (_directory, service, _, first, _) = fixture(&base, profile(None, false)).await;
         choose(&service, &first);
-        service.tasks.try_close().unwrap();
         let patience = Duration::from_secs(1);
         service.tasks.shutdown(patience).await.unwrap();
         server.await.unwrap();

@@ -49,6 +49,15 @@ impl InstanceDirectories {
         self.admit_checked(id, true, true)
     }
 
+    /// Where the folders of all instances lie, also those that a removal kept.
+    pub(crate) fn parent(&self) -> InstanceResult<ScopedDirectory> {
+        let pin = self
+            .library
+            .admit()
+            .map_err(|_| InstanceError::LibraryUnavailable)?;
+        instances_parent(&pin)
+    }
+
     pub(crate) fn admit_read(&self, id: &InstanceId) -> InstanceResult<ReadInstance> {
         let pin = self
             .library
@@ -258,6 +267,12 @@ impl RegisteredInstance {
 
     pub fn revalidate(&self) -> InstanceResult<()> {
         self.validate_current()
+    }
+
+    /// The same admission, with the record as it is now.
+    pub(crate) fn with_current_record(self) -> InstanceResult<Self> {
+        let record = self.registry.get_live(&self.record.instance.id)?;
+        Ok(Self { record, ..self })
     }
 
     /// The session calls this only after observing successful startup, while

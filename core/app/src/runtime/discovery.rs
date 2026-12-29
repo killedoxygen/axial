@@ -363,7 +363,7 @@ impl RuntimeDiscovery {
         let discovery = self.clone();
         let task = self
             .tasks
-            .try_observe(admitted.clone(), move |cancel| async move {
+            .try_spawn(admitted.clone(), move |cancel| async move {
                 let mut proven = slot.lock().await;
                 let checked = admitted.clone();
                 let started = tracing::enabled!(tracing::Level::DEBUG).then(Instant::now);

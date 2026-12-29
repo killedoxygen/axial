@@ -2,7 +2,7 @@
 //! and on request it looks for the mods at fault in a private copy.
 
 use super::{
-    evidence::{self, How, Kind, Left, Point},
+    evidence::{self, How, Kind, Left, Outside, Point},
     folder::{self, GAME_SETTINGS, jars, known_versions, place, read_pack, settings_of},
     model::{
         Activity, Fault, FaultMod, FaultPlace, FaultReason, FaultState, MissingNeed, ModChange,
@@ -180,7 +180,7 @@ impl Finder {
     pub fn follow_games(&self) {
         let this = self.clone();
         let follow = move |cancel| async move { this.follow(cancel).await };
-        if self.tasks.try_observe((), follow).is_err() {
+        if self.tasks.try_spawn((), follow).is_err() {
             tracing::warn!("Games that fail will not be explained");
         }
     }
@@ -240,7 +240,7 @@ impl Finder {
             let explain = move |cancel: CancellationToken| async move {
                 cancel.run(this.explain(session)).await;
             };
-            let _ = self.tasks.try_observe((), explain);
+            let _ = self.tasks.try_spawn((), explain);
         }
     }
 
@@ -377,7 +377,13 @@ impl Finder {
                     .map(|need| missing(&pack, need))
                     .collect(),
             },
-            _ => named_state(&pack, &reading),
+            _ => match &reading.outside {
+                Some(Outside { file, is_graphics }) => FaultState::Outside {
+                    file: file.clone(),
+                    is_graphics: *is_graphics,
+                },
+                None => named_state(&pack, &reading),
+            },
         };
         let can_search = view.place != FaultPlace::Server
             && !matches!(
@@ -611,8 +617,7 @@ impl Finder {
             }
             this.changed.send_replace(());
         };
-        // It ends with the application instead of keeping it open.
-        let search = self.tasks.try_observe((), run);
+        let search = self.tasks.try_spawn((), run);
         record.search = Some(search.map_err(|_| FaultError::Closing)?.id());
         Ok(())
     }

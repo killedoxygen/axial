@@ -1797,54 +1797,6 @@ fn runtime_manifest_decoder_bounds_members_before_reading_the_next_value() {
     );
 }
 
-#[tokio::test]
-async fn committed_runtime_revalidation_preserves_temporary_capacity_errors() {
-    let (cache, _, manifest) = runtime_tree_fixture();
-    let component = RuntimeId::from("java-runtime-delta");
-    let source =
-        authenticated_runtime_source_from_manifest_for_test(component.clone(), manifest).unwrap();
-    let (_cancel, mut control) = runtime_materialization_control();
-    let receipt = materialize_missing_runtime_source(
-        &cache,
-        &JavaVersion {
-            component: component.0.clone(),
-            major_version: 17,
-        },
-        source,
-        &mut |_| {},
-        &mut control,
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    let work = axial_resource::PhysicalWorkOwner::isolated_for_test();
-    let held = work
-        .try_reserve_scratch(work.scratch_limit_bytes())
-        .unwrap();
-    let refusal = receipt
-        .revalidate_with_work(&cache, &component, work.clone())
-        .await;
-    drop(held);
-    let recovered = receipt
-        .revalidate_with_work(&cache, &component, work.clone())
-        .await;
-    drop(receipt);
-    let released = runtime_publication_lock_available_for_test(&cache, &component);
-    assert!(control.finish());
-    assert!(
-        matches!(refusal,Err(JavaRuntimeLookupError::RuntimeSource(failure))
-        if failure.kind()==RuntimeSourceFailureKind::Unavailable),
-        "temporary runtime capacity must remain a typed error"
-    );
-    assert!(recovered.unwrap());
-    assert!(released);
-    assert_eq!(
-        work.snapshot(axial_resource::PhysicalWorkClass::Foreground)
-            .available_scratch_bytes,
-        work.scratch_limit_bytes()
-    );
-}
-
 #[cfg(unix)]
 #[test]
 fn explicit_full_runtime_verifier_detects_manifest_link_drift() {

@@ -31,6 +31,43 @@ final class Plugins {
         @Override public boolean remove(Object name) { return all().remove(name); }
     }
 
+    /**
+     * What a plugin of this launch answered. Mixin gets it once it reads its classes after all. No game asks a plugin
+     * twice, and its code would run while other threads already load the game.
+     */
+    private static final class Answers implements InvocationHandler {
+        private final Object owner, plugin;
+        private final Map<Object, Object> given = new HashMap<>();
+        private int left;
+
+        Answers(Object owner) throws ReflectiveOperationException {
+            this.owner = owner;
+            plugin = Decisions.field(owner, "plugin");
+        }
+
+        private static Object question(Method method, Object[] arguments) { return method.getName().equals("shouldApplyMixin") ? Arrays.asList(arguments) : method.getName(); }
+
+        Object ask(Method method, Object... arguments) throws ReflectiveOperationException {
+            Object answer = method.invoke(plugin, arguments);
+            given.put(question(method, arguments), answer);
+            Class<?> type = method.getDeclaringClass();
+            if (left++ == 0) set(owner, Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type}, this));
+            return answer;
+        }
+
+        @Override public Object invoke(Object proxy, Method method, Object[] arguments) throws Throwable {
+            Object question = question(method, arguments);
+            if (!given.containsKey(question)) try {
+                return method.invoke(plugin, arguments);
+            } catch (InvocationTargetException failure) {
+                throw failure.getCause();
+            }
+            // Mixin knows everything now. A mod can have put something else here.
+            if (--left == 0 && Decisions.field(owner, "plugin") == proxy) set(owner, plugin);
+            return given.get(question);
+        }
+    }
+
     private final List<Object[]> asked = new ArrayList<>();
     /** The owner of each replaced field with the plugin that belongs there. */
     private final Map<Object, Object> replaced = new IdentityHashMap<>();
@@ -50,6 +87,20 @@ final class Plugins {
             throw Plugins.<RuntimeException>unchecked(failure.getCause());
         }
         return new ArrayList<Object>((List<?>) Decisions.field(processor, "pendingConfigs"));
+    }
+
+    /**
+     * Lets Mixin read the classes of the chosen configs now, as it does for the class that makes it choose them. A plugin
+     * can start threads, and with one of those as the first the next plugin would not find its own files.
+     */
+    private static void read(Object environment, Object processor) throws ReflectiveOperationException {
+        Method read = processor.getClass().getDeclaredMethod("checkSelect", environment.getClass());
+        read.setAccessible(true);
+        try {
+            read.invoke(processor, environment);
+        } catch (InvocationTargetException failure) {
+            throw Plugins.<RuntimeException>unchecked(failure.getCause());
+        }
     }
 
     @SuppressWarnings("unchecked")
@@ -74,6 +125,12 @@ final class Plugins {
         return plugin == null || Class.forName(INTERFACE, false, config.getClass().getClassLoader()).isInstance(plugin) ? config : plugin;
     }
 
+    /** The plugin of a mod, also while this listens to it. */
+    Object of(Object config) throws ReflectiveOperationException {
+        Object owner = owner(config);
+        return replaced.getOrDefault(owner, Decisions.field(owner, "plugin"));
+    }
+
     void listen(Object environment, Object processor) throws ReflectiveOperationException {
         locked(environment, processor, () -> {
             List<?> selected = select(environment, processor);
@@ -86,6 +143,7 @@ final class Plugins {
                 Class<?> type = Class.forName(INTERFACE, false, owner.getClass().getClassLoader());
                 set(owner, Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type}, (proxy, method, arguments) -> ask(config, plugin, method, arguments)));
             }
+            read(environment, processor);
             return true;
         });
     }
@@ -177,29 +235,42 @@ final class Plugins {
         return answers.length > 0 && locked(environment, processor, () -> {
             List<?> selected = select(environment, processor);
             if (selected == null) return false;
-            try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(answers))) {
-                if (!texts(in).equals(Decisions.transformers) || !texts(in).equals(names(selected))) return false;
-                Class<?> type = Class.forName(INTERFACE, false, processor.getClass().getClassLoader());
-                Method applies = type.getMethod("shouldApplyMixin", String.class, String.class), brings = type.getMethod("getMixins"), accepts = type.getMethod("acceptTargets", Set.class, Set.class);
-                for (int i = in.readInt(); i > 0; i--) {
-                    Object plugin = Decisions.field(owner(selected.get(in.readInt())), "plugin");
-                    switch (in.readByte()) {
-                        case APPLIES:
-                            if (!applies.invoke(plugin, in.readUTF(), in.readUTF()).equals(in.readBoolean())) return false;
-                            break;
-                        case BRINGS:
-                            if (!Objects.equals(brings.invoke(plugin), in.readBoolean() ? texts(in) : null)) return false;
-                            break;
-                        default:
-                            Targets mine = new Targets(new HashSet<>()), others = new Targets(new HashSet<>());
-                            accepts.invoke(plugin, mine, others);
-                            if (mine.read || others.read) return false;
-                    }
-                }
-                return true;
-            } catch (IOException invalid) {
-                return false;
-            }
+            // A plugin can be what replaces its mod.
+            boolean same = same(selected, processor, answers) && Brought.same();
+            if (!same) read(environment, processor);
+            return same;
         });
+    }
+
+    private static boolean same(List<?> selected, Object processor, byte[] answers) throws ReflectiveOperationException {
+        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(answers))) {
+            if (!texts(in).equals(Decisions.transformers) || !texts(in).equals(names(selected))) return false;
+            Class<?> type = Class.forName(INTERFACE, false, processor.getClass().getClassLoader());
+            Method applies = type.getMethod("shouldApplyMixin", String.class, String.class), brings = type.getMethod("getMixins"), accepts = type.getMethod("acceptTargets", Set.class, Set.class);
+            List<Answers> plugins = new ArrayList<>();
+            for (Object config : selected) plugins.add(new Answers(owner(config)));
+            for (int i = in.readInt(); i > 0; i--) {
+                Answers plugin = plugins.get(in.readInt());
+                switch (in.readByte()) {
+                    case APPLIES:
+                        if (!plugin.ask(applies, in.readUTF(), in.readUTF()).equals(in.readBoolean())) return false;
+                        break;
+                    case BRINGS:
+                        if (!Objects.equals(plugin.ask(brings), in.readBoolean() ? texts(in) : null)) return false;
+                        break;
+                    default:
+                        Targets mine = new Targets(new HashSet<>()), others = new Targets(new HashSet<>());
+                        plugin.ask(accepts, mine, others);
+                        if (mine.read || others.read) {
+                            // Only Mixin can answer that one.
+                            plugin.given.remove(accepts.getName());
+                            return false;
+                        }
+                }
+            }
+            return true;
+        } catch (IOException | InvocationTargetException unknown) {
+            return false;
+        }
     }
 }

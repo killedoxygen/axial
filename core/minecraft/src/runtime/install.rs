@@ -189,16 +189,6 @@ impl ManagedRuntimeCommitReceipt {
         cache: &ManagedRuntimeCache,
         expected_component: &RuntimeId,
     ) -> Result<bool, JavaRuntimeLookupError> {
-        self.revalidate_with_work(cache, expected_component, process_physical_work())
-            .await
-    }
-
-    pub(super) async fn revalidate_with_work(
-        &self,
-        cache: &ManagedRuntimeCache,
-        expected_component: &RuntimeId,
-        work: PhysicalWorkOwner,
-    ) -> Result<bool, JavaRuntimeLookupError> {
         if !self.matches_cache(cache)
             || &self.component != expected_component
             || self
@@ -220,15 +210,11 @@ impl ManagedRuntimeCommitReceipt {
         else {
             return Ok(false);
         };
-        let (_sender, cancellation) = crate::cancellation::channel();
-        Ok(
-            runtime_tree_matches_source_inner(&canonical, source, cancellation.thread(), work)
-                .await?
-                && self
-                    .quarantine
-                    .as_ref()
-                    .is_none_or(|obligation| obligation.path_observation().is_present()),
-        )
+        Ok(runtime_tree_matches_source(&canonical, source).await?
+            && self
+                .quarantine
+                .as_ref()
+                .is_none_or(|obligation| obligation.path_observation().is_present()))
     }
 
     pub(super) fn into_verified_runtime(
@@ -1167,23 +1153,18 @@ pub(super) async fn runtime_tree_matches_source_inner(
     let root = root.clone();
     let component = source.component().clone();
     let worker_cancellation = cancellation.clone();
-    // Source checks can hold publication leases and retained archive bytes.
-    // Reserve scratch without waiting; a memory holder may need this lease
-    // to finish and release its own reservation. Worker admission may wait.
-    let capacity_error = || {
-        runtime_source_failure(
-            &component,
-            RuntimeSourceFailureKind::Unavailable,
-            "runtime verification capacity is unavailable",
-        )
-    };
-    let scratch = work
-        .try_reserve_scratch(source_verification_scratch_bytes(source))
-        .map_err(|_| capacity_error())?;
+    // The same installation can hold all of it, so the check goes on without.
+    let scratch = work.try_reserve_scratch(source_verification_scratch_bytes(source));
     let admission = work
         .admit(PhysicalWorkRequest::foreground(PhysicalIoClass::Heavy, 0))
         .await
-        .map_err(|_| capacity_error())?;
+        .map_err(|_| {
+            runtime_source_failure(
+                &component,
+                RuntimeSourceFailureKind::Unavailable,
+                "runtime verification capacity is unavailable",
+            )
+        })?;
     let source_manifest = source.manifest().clone();
     admission
         .run(move |_| {
@@ -2907,22 +2888,14 @@ impl RuntimeFileInstall {
             PhysicalIoClass::Write
         };
         let work = process_physical_work();
-        // An expanded archive retains its own reservation. Never queue behind
-        // a request that needs those bytes to become available first.
-        let archive_scratch = if matches!(source, RuntimeVerifiedSource::Archive(_)) {
-            work.try_reserve_scratch(scratch).map_err(|_| {
-                runtime_source_failure(
-                    &self.component,
-                    RuntimeSourceFailureKind::Unavailable,
-                    "runtime import capacity is unavailable",
-                )
-            })?
-        } else {
-            None
+        // An expanded archive keeps its own bytes until every file is written.
+        // Waiting for more could wait for those, so its files go on without.
+        let (archive_scratch, scratch) = match source {
+            RuntimeVerifiedSource::Archive(_) => (work.try_reserve_scratch(scratch).ok(), 0),
+            RuntimeVerifiedSource::Buffered { .. } => (None, 0),
+            _ => (None, scratch),
         };
-        let reserved =
-            archive_scratch.is_some() || matches!(source, RuntimeVerifiedSource::Buffered { .. });
-        let request = PhysicalWorkRequest::foreground(io, if reserved { 0 } else { scratch });
+        let request = PhysicalWorkRequest::foreground(io, scratch);
         let admission = match work.admit(request).await {
             Ok(admission) => admission,
             Err(error) => {

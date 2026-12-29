@@ -48,6 +48,10 @@ impl StatusResponse {
 pub struct ApplicationStatus {
     pub version: &'static str,
     pub dev_mode: bool,
+    /// Whether this build can show Discord activity.
+    pub discord: bool,
+    /// Whether this build can send usage stats.
+    pub telemetry: bool,
     pub warnings: Vec<String>,
 }
 

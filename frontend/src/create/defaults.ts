@@ -56,6 +56,13 @@ export function defaultNameFor(loader: LoaderKey, mcVersion: string): string {
   return `${LOADER_LABELS[loader]} ${trimmed}`;
 }
 
+/** `name`, or the first of `name 2`, `name 3`, ... that is not taken. Axial numbers its copies the same way. */
+export function freeName(name: string, taken: readonly string[]): string {
+  let free = name;
+  for (let index = 2; taken.includes(free); index++) free = `${name} ${index}`;
+  return free;
+}
+
 export function defaultIconFor(loader: LoaderKey): string {
   return LOADER_DEFAULT_ICON[loader] ?? 'stack';
 }

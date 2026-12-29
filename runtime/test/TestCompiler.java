@@ -116,6 +116,7 @@ public final class TestCompiler {
         TestPasses.verify(folder);
         TestStartup.verify(folder);
         TestLambdas.verify(folder);
+        TestHooks.verify();
         TestLoading.verify(folder);
         visibility();
         var base = jar("", MAIN, "a/Owner", "a/Next");

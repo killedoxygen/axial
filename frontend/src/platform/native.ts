@@ -115,7 +115,6 @@ export async function loadDesktopChrome(): Promise<void> {
   desktopChrome = await getNativeDesktopChrome().catch(() => browserDesktopChrome);
 }
 
-export const nativeDesktopCloseBlockedEventName = 'axial:desktop:close-blocked';
 export const saveEditsEventName = 'axial:desktop:save-edits';
 
 export async function nativeEditsSaved(): Promise<void> {

@@ -10,8 +10,8 @@ use crate::storage::{MetadataStore, Migration, StorageError, rusqlite};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use super::library::{
-    SavedSkinDeleteResult, SavedSkinRecord, SkinLibraryError, portable_token, validate_cape_id,
-    validate_name, validate_texture_key,
+    DEFAULT_SKIN_SOURCE, SavedSkinDeleteResult, SavedSkinRecord, SkinLibraryError, portable_token,
+    validate_cape_id, validate_name, validate_texture_key,
 };
 
 pub const MAX_SAVED_SKINS: usize = 32_768;
@@ -96,6 +96,20 @@ pub(super) struct NewSkin<'a> {
     pub cape_id: Option<String>,
 }
 
+impl<'a> NewSkin<'a> {
+    /// A skin that is already saved keeps its name and source.
+    fn known_as(self, saved: Option<&'a SavedSkinRecord>) -> Self {
+        match saved {
+            Some(saved) => NewSkin {
+                name: saved.name.clone(),
+                source: &saved.source,
+                ..self
+            },
+            None => self,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct SavedSkinStore {
     metadata: Arc<MetadataStore>,
@@ -147,12 +161,16 @@ impl SavedSkinStore {
     }
 
     pub fn save(&self, skin: NewSkin<'_>, png: &[u8]) -> Result<SavedSkinRecord, SkinLibraryError> {
-        self.metadata
-            .transaction(|transaction| save(transaction, skin, png))
+        self.metadata.transaction(|transaction| {
+            // Wearing a default skin saves it too, but that is not the player's own entry yet.
+            let saved = get(transaction, &texture_key(png))?
+                .filter(|saved| saved.source != DEFAULT_SKIN_SOURCE);
+            save(transaction, skin.known_as(saved.as_ref()), png)
+        })
     }
 
-    /// Saves what the account wears. A skin that is already saved keeps its name,
-    /// and one that still has to be sent keeps the model and cape to send.
+    /// Saves what the account wears. A skin that still has to be sent keeps the
+    /// model and cape to send.
     pub fn save_worn(
         &self,
         account_id: &AccountId,
@@ -170,15 +188,7 @@ impl SavedSkinStore {
             if waits && let Some(saved) = saved {
                 return Ok(saved);
             }
-            let skin = match &saved {
-                Some(saved) => NewSkin {
-                    name: saved.name.clone(),
-                    source: &saved.source,
-                    ..skin
-                },
-                None => skin,
-            };
-            save(transaction, skin, png)?;
+            save(transaction, skin.known_as(saved.as_ref()), png)?;
             wear(transaction, account_id, &key)?;
             require_record(transaction, &key)
         })
@@ -712,7 +722,7 @@ mod tests {
         let (key, applied_at) = {
             let store = SavedSkinStore::new(fixture.storage.clone());
             let key = save(&store, &bytes, "A retained skin").texture_key;
-            save(&store, &bytes, "Renamed without a duplicate");
+            save(&store, &bytes, "Saved again without a duplicate");
             mark_worn(&store, &alice(), &key);
             let applied_at = store.get(&key).unwrap().unwrap().applied_at;
             (key, applied_at)
@@ -722,7 +732,7 @@ mod tests {
         assert!(applied_at.is_some());
         let records = reopened.list(Some(&alice())).unwrap();
         assert_eq!(records.len(), 1);
-        assert_eq!(records[0].name, "Renamed without a duplicate");
+        assert_eq!(records[0].name, "A retained skin");
         assert_eq!(records[0].applied_at, applied_at);
         assert_eq!(reopened.read_png(&key).unwrap().unwrap(), bytes);
     }

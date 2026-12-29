@@ -644,9 +644,10 @@ let mockQueueFailures: InstallQueueFailureViewModel[] = [
     },
     failure_view_model: {
       state_id: 'failed',
-      title: 'Install failed',
+      title: "It doesn't fit",
       tone: 'err',
-      summary: 'Simple Voice Chat is incompatible with Lithium, which is already installed.',
+      summary: 'This would stop the game from loading, so nothing was changed.',
+      detail: "Simple Voice Chat can't be used with lithium 0.15.0.",
       details: [],
       retry_action: { action: 'retry', label: 'Retry', enabled: true },
       dismiss_action: { action: 'dismiss', label: 'Dismiss', enabled: true },
@@ -1161,6 +1162,8 @@ const handlers: Record<string, Handler> = {
   'GET /status': (): ApplicationStatus => ({
     version: 'mock-dev',
     dev_mode: true,
+    discord: true,
+    telemetry: true,
     warnings: [],
   }),
   'GET /system': (): SystemResourceResponse => ({
@@ -1261,7 +1264,7 @@ const handlers: Record<string, Handler> = {
             canonical_id: selection.canonical_id,
             title: mockCatalogItem(selection.canonical_id)?.title,
             kind: 'unavailable' as const,
-            detail: 'Content has no compatible version for this loader and Minecraft version.',
+            detail: 'There is no version for this loader and Minecraft version.',
           })),
       ],
     };
@@ -1728,6 +1731,7 @@ function createVersionRows(): CreateVersionRow[] {
     source_id: 'vanilla',
     selection_id: `vanilla|${id}`,
     minecraft_version_id: id,
+    java: 21,
     display_name: id,
     hint: null,
     channel: 'stable',
@@ -1741,6 +1745,7 @@ function createVersionRows(): CreateVersionRow[] {
       source_id: FABRIC_COMPONENT_ID,
       selection_id: `loader_version|${FABRIC_COMPONENT_ID}|${MOCK_FABRIC_MC_VERSION}`,
       minecraft_version_id: MOCK_FABRIC_MC_VERSION,
+      java: 21,
       display_name: MOCK_FABRIC_MC_VERSION,
       hint: null,
       channel: 'stable',
@@ -1752,6 +1757,7 @@ function createVersionRows(): CreateVersionRow[] {
       source_id: FABRIC_COMPONENT_ID,
       selection_id: `loader_version|${FABRIC_COMPONENT_ID}|${MOCK_FABRIC_MC_ALT}`,
       minecraft_version_id: MOCK_FABRIC_MC_ALT,
+      java: 21,
       display_name: MOCK_FABRIC_MC_ALT,
       hint: null,
       channel: 'stable',
@@ -1769,18 +1775,21 @@ function createPresetOptions(): PresetOption[] {
       label: 'Auto',
       detail: 'Axial picks safe JVM flags automatically.',
       default: true,
+      java: null,
     },
     {
       id: 'smooth',
       label: 'Smooth',
       detail: 'Balances throughput and steady frame times.',
       default: false,
+      java: [16, 17, 21, 25],
     },
     {
       id: 'performance',
       label: 'Performance',
       detail: 'Pushes higher throughput on modern hardware.',
       default: false,
+      java: null,
     },
   ];
 }

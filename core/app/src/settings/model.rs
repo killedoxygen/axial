@@ -33,7 +33,7 @@ pub const HEAP_MAX_MB: i32 = 1024 * 1024;
 setting_enum!(ConfigPerformanceMode { Managed => "managed", Vanilla => "vanilla", Custom => "custom" });
 setting_enum!(ConfigJvmPreset {
     Automatic => "", Smooth => "smooth", Performance => "performance",
-    UltraLowLatency => "ultra_low_latency", GraalVm => "graalvm", Legacy => "legacy",
+    UltraLowLatency => "ultra_low_latency", Legacy => "legacy",
     LegacyPvp => "legacy_pvp", LegacyHeavy => "legacy_heavy"
 });
 

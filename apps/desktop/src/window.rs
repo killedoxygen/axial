@@ -1,8 +1,18 @@
+#[cfg(target_os = "macos")]
+mod front;
+#[cfg(any(target_os = "linux", windows))]
+mod page;
+
+#[cfg(target_os = "macos")]
+pub use front::bring_games_to_front;
+
 use crate::bootstrap::DesktopBootstrap;
+use crate::lifecycle::DesktopLifecycle;
 use serde::Serialize;
 use std::path::PathBuf;
-use tauri::webview::{Color, NewWindowResponse};
-use tauri::{AppHandle, State, WebviewWindow, WebviewWindowBuilder};
+use std::time::Duration;
+use tauri::webview::{Color, NewWindowResponse, PageLoadEvent};
+use tauri::{AppHandle, Manager, State, Webview, WebviewWindow, WebviewWindowBuilder};
 
 pub const MAIN_WINDOW: &str = "main";
 
@@ -46,7 +56,14 @@ pub fn build_main_window(
         .incognito(config.incognito || cfg!(target_os = "macos"))
         .decorations(!cfg!(any(target_os = "windows", target_os = "linux")))
         .on_navigation(move |url| bootstrap.allows_main_url(url))
-        .on_new_window(|_, _| NewWindowResponse::Deny);
+        .on_new_window(|_, _| NewWindowResponse::Deny)
+        .on_page_load(|window, load| {
+            // On Windows a page that replaces an ended one gets no keys otherwise, not even Alt+F4.
+            if cfg!(windows) && load.event() == PageLoadEvent::Finished {
+                let page: &Webview = window.as_ref();
+                let _ = page.set_focus();
+            }
+        });
     #[cfg(target_os = "macos")]
     let builder = builder
         .title_bar_style(tauri::TitleBarStyle::Overlay)
@@ -54,7 +71,41 @@ pub fn build_main_window(
         // Centred on the rail (72 wide) and on the top bar (46 tall), as `frontend/src/shell/chrome.css` lays out.
         // `y` moves the lights point for point; measured in the running app, 24.5 puts their centre on the bar's.
         .traffic_light_position(tauri::LogicalPosition::new(7.0, 24.5));
-    builder.build()
+    let window = builder.build()?;
+    #[cfg(any(target_os = "linux", windows))]
+    page::watch(&window)?;
+    Ok(window)
+}
+
+/// Starting Axial again brings this window to the front.
+pub fn answer_later_starts(app: AppHandle, profile: PathBuf, lifecycle: DesktopLifecycle) {
+    tokio::spawn(async move {
+        let show = || show(&app, &lifecycle);
+        // Windows and macOS open it behind the others after an update.
+        if cfg!(any(windows, target_os = "macos")) {
+            show().await;
+        }
+        if let Err(error) = axial_api::second_start::listen(&profile, show).await {
+            tracing::warn!(%error, "Later starts cannot show this window");
+        }
+    });
+}
+
+/// Returns once the window is in front, and never if Axial hangs or ends.
+async fn show(app: &AppHandle, lifecycle: &DesktopLifecycle) -> bool {
+    lifecycle.stays_open().await;
+    let Some(window) = app.get_webview_window(MAIN_WINDOW) else {
+        return false;
+    };
+    let _ = window.unminimize();
+    // Linux takes a moment to count the window as open again.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let _ = window.set_focus();
+    let (shown, done) = tokio::sync::oneshot::channel();
+    let _ = app.run_on_main_thread(move || {
+        let _ = shown.send(());
+    });
+    done.await.is_ok()
 }
 
 #[tauri::command]

@@ -25,6 +25,7 @@ use crate::{
         },
         queue::{InstallError, InstallQueue},
     },
+    launch::jvm::preset_targets,
     library::GenerationPin,
     public::Tone,
     settings::SettingsStore,
@@ -33,12 +34,13 @@ use crate::{
 use axial_fs::FileTrouble;
 use axial_minecraft::{
     analyze_minecraft_version,
+    launch::{JAVA_RUNTIMES, expected_java},
     loaders::{self, LoaderBuildRecord, LoaderComponentId, LoaderSelectionReason},
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
 };
 use ts_rs::TS;
@@ -403,7 +405,7 @@ impl SetupService {
                 () = this.resume_each_interrupted() => {}
             }
         };
-        if self.instances.tasks.try_observe((), resume).is_err() {
+        if self.instances.tasks.try_spawn((), resume).is_err() {
             tracing::warn!("Interrupted setups stay unfinished until the next start");
         }
     }
@@ -1177,6 +1179,7 @@ impl SetupService {
                         source_id: source.to_owned(),
                         selection_id: format!("loader_auto|{source}|{}", entry.id),
                         minecraft_version_id: entry.id.clone(),
+                        java: expected_java(&entry.id).major_version,
                         display_name: display_name(&entry.id, &entry.minecraft_meta.display_name),
                         hint: nonempty(entry.minecraft_meta.display_hint),
                         channel: entry.lifecycle.channel,
@@ -1213,6 +1216,7 @@ impl SetupService {
                         source_id: "vanilla".into(),
                         selection_id: format!("vanilla|{}", entry.id),
                         minecraft_version_id: entry.id.clone(),
+                        java: expected_java(&entry.id).major_version,
                         display_name: display_name(
                             &entry.id,
                             &entry.meta.minecraft_meta.display_name,
@@ -1546,6 +1550,8 @@ pub struct CreateVersionRow {
     pub source_id: String,
     pub selection_id: String,
     pub minecraft_version_id: String,
+    /// The Java generation it runs on.
+    pub java: i32,
     pub display_name: String,
     pub hint: Option<String>,
     pub channel: axial_minecraft::LifecycleChannel,
@@ -1575,6 +1581,8 @@ pub struct PresetOption {
     pub label: &'static str,
     pub detail: &'static str,
     pub default: bool,
+    /// The Java generations it suits. None when it suits all of them.
+    pub java: Option<BTreeSet<u32>>,
 }
 #[derive(Serialize, TS)]
 pub struct CreateView {
@@ -1628,7 +1636,6 @@ fn preset_options() -> Vec<PresetOption> {
             "Ultra low latency",
             "Favor low pause times on supported Java runtimes.",
         ),
-        ("graalvm", "GraalVM", "Use a compatible GraalVM runtime."),
         ("legacy", "Legacy", "Settings for older Minecraft versions."),
         (
             "legacy_pvp",
@@ -1642,11 +1649,16 @@ fn preset_options() -> Vec<PresetOption> {
         ),
     ]
     .into_iter()
-    .map(|(id, label, detail)| PresetOption {
-        id,
-        label,
-        detail,
-        default: id.is_empty(),
+    .map(|(id, label, detail)| {
+        let every: BTreeSet<_> = JAVA_RUNTIMES.iter().map(|&(_, java)| java as u32).collect();
+        let suits = |java: &u32| preset_targets(id, *java);
+        PresetOption {
+            id,
+            label,
+            detail,
+            default: id.is_empty(),
+            java: (!every.iter().all(suits)).then(|| every.into_iter().filter(suits).collect()),
+        }
     })
     .collect()
 }

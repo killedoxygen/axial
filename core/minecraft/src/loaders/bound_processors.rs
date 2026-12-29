@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{Cursor, Read};
 use std::path::Path;
+use std::process::Stdio;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -822,6 +823,7 @@ async fn run_java_step(
     let bootstrap_environment = processor_bootstrap_environment()?;
     let mut command = Command::new(runtime.cli_executable_path());
     command
+        .stdin(Stdio::null())
         .env_clear()
         .current_dir(java_path(workspace.root_path())?)
         .arg("-cp")

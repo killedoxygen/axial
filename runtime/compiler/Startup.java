@@ -53,7 +53,7 @@ final class Startup {
 
     /** The game writes an unused crash report to have everything in memory for a real one. It asks the system about all its hardware for that. */
     static final Pass REPORT = Edges.movable("crash_report", ONE, Startup::reports,
-        (site, e) -> e.wrap(site.points().get(0), "Startup", "report"));
+        (site, e) -> e.wrap(site.points().get(0), "Startup", "report", site.symbols().stream().map(reserve -> Edit.handle(e.call(reserve))).toArray()));
 
     private static final String HARDWARE = "oshi/SystemInfo";
 
@@ -180,8 +180,16 @@ final class Startup {
         var sites = new ArrayList<Pass.Site>();
         for (String type : p.facts().literal(UNUSED)) for (var method : p.code(type).methods)
             if (method.desc.equals("()V") && Facts.mentions(method, UNUSED)) for (var call : p.facts().calls(type, method.name, method.desc))
-                if (call.owner().equals(MAIN)) sites.add(new Pass.Site(MAIN, List.of(call), List.of()));
+                if (call.owner().equals(MAIN)) sites.add(new Pass.Site(MAIN, List.of(call), reserves(p, method)));
         return sites;
+    }
+
+    /** The memory that the game sets aside there, to have some left once it runs out. */
+    private static List<Symbol> reserves(Program p, MethodNode method) {
+        var found = new ArrayList<Symbol>();
+        for (var node : method.instructions) if (node instanceof MethodInsnNode call && call.getOpcode() == INVOKESTATIC && call.desc.equals("()V") && p.game(call.owner)
+            && p.code(call.owner).fields.stream().anyMatch(field -> field.desc.equals("[B"))) found.add(Symbol.of(call));
+        return found;
     }
 
     // Later releases ask in the background themselves. Nothing can fail in this method then.

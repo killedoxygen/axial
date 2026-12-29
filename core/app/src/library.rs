@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use axial_fs::{
-    AbsoluteDirectoryOutsideRootAdmission, Directory, FileTrouble, RootRevokeOutcome, RootSession,
+    AbsoluteDirectoryOutsideRootAdmission, Directory, FileTrouble, RootSession,
     RootSessionAcquireOutcome, RootSessionError,
 };
 use axial_minecraft::managed_path::{ManagedLibraryOperation, ManagedLibraryRoot};
@@ -44,7 +44,7 @@ impl fmt::Display for LibraryId {
 /// Why the profile folder could not be opened.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum OpenError {
-    #[error("Axial is already open. Close it, then open it again.")]
+    #[error("Axial is already open, but it doesn't answer. End it, then open it again.")]
     InUse,
     #[error("Axial couldn't open its folder. {0}")]
     Files(FileTrouble),
@@ -90,10 +90,8 @@ impl Drop for Root {
             return std::mem::forget((managed, session));
         }
         drop(managed);
-        if let Some(outcome) = session.map(RootSession::revoke)
-            && !matches!(outcome, RootRevokeOutcome::Revoked)
-        {
-            std::mem::forget(outcome);
+        if let Some(session) = session {
+            session.release();
         }
     }
 }
@@ -226,17 +224,19 @@ impl LibraryLifecycle {
         )
     }
 
-    /// Deletes the folders that an exit left on their way out. Blocking I/O
-    /// for startup, before anything else removes folders.
+    /// Deletes the folders that an exit left on their way out, and unfinished
+    /// backups. Blocking I/O for startup, before anything else removes folders.
     pub fn finish_removals(&self) -> io::Result<()> {
         let root = self.admit()?.read_projection()?;
         let mut parents = vec![
             root.join("runtime"),
             root.join("compiled"),
             root.join("cache/natives"),
+            root.join(".axial-publication"),
         ];
         for instance in subfolders(&root.join("instances")) {
             parents.push(instance.join("saves"));
+            parents.push(instance.join("backups/worlds"));
             parents.push(instance);
         }
         let mut result = Ok(());
@@ -296,6 +296,7 @@ mod tests {
             "cache/natives",
             "instances/one",
             "instances/one/saves",
+            "instances/one/backups/worlds",
         ];
         for parent in parents {
             for name in [".axial-dir-park-0a1b/inner", "stays"] {

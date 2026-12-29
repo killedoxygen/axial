@@ -9,8 +9,8 @@ use super::{
     },
     provenance::{ContentManifest, LiveManagedContent},
     resolve::{
-        self, ContentResolution, ResolutionConflictKind, ResolutionConflictReason, ResolutionError,
-        ResolutionReason, ResolutionSelection, ResolutionTarget, TargetedPlan,
+        self, ContentResolution, ResolutionConflictKind, ResolutionError, ResolutionReason,
+        ResolutionSelection, ResolutionTarget, TargetedPlan,
     },
 };
 use crate::instances::model::InstanceId;
@@ -149,27 +149,7 @@ pub fn into_plan(
                         .map(|item| item.title.clone())
                 }),
                 kind: conflict.kind(),
-                detail: match conflict.reason {
-                    ResolutionConflictReason::NoCompatibleVersion => {
-                        "Content has no compatible version for this loader and Minecraft version."
-                    }
-                    ResolutionConflictReason::RequiredDependencyUnidentified => {
-                        "A required dependency could not be identified."
-                    }
-                    ResolutionConflictReason::StabilizationFailed => {
-                        "Exact dependency requirements could not be stabilized."
-                    }
-                    ResolutionConflictReason::ExactVersionConflict { .. } => {
-                        "Content has conflicting exact version requirements."
-                    }
-                    ResolutionConflictReason::SelectedIncompatibility { .. } => {
-                        "Content is incompatible with other selected content."
-                    }
-                    ResolutionConflictReason::InstalledIncompatibility { .. } => {
-                        "Content is incompatible with already installed content."
-                    }
-                }
-                .into(),
+                detail: conflict.reason.detail(),
                 path: None,
             })
             .collect(),

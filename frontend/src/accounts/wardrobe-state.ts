@@ -4,6 +4,7 @@ import {
   FALLBACK_SKIN_ACCOUNT_KEY,
   hasSelectedSkinForAccount,
   launcherSkinAccountKey,
+  moveSavedSkin,
   resetSelectedSkin,
   selectedSkinForAccount,
   setSelectedSkin,
@@ -278,12 +279,6 @@ export function returnFromProfilePreview(): void {
   reconcileWardrobeSelection();
 }
 
-export function resetWardrobePreview(): void {
-  wardrobeNotice.value = null;
-  resetSelectedSkin(wardrobeContext.value.accountKey);
-  wardrobeSelection.value = { kind: 'default', id: 'steve' };
-}
-
 export async function runWardrobeOp<T>(op: WardrobeOp, task: () => Promise<T>): Promise<T | undefined> {
   if (wardrobeOp.value) return undefined;
   wardrobeOp.value = op;
@@ -362,9 +357,8 @@ export async function deleteSavedSkin(skin: SavedSkinRecord): Promise<void> {
   if (!ok) return;
   await wardrobeAction({ kind: 'delete', key: skin.texture_key }, 'Could not delete skin.', async () => {
     await deleteSavedSkinRecord(skin.texture_key);
+    moveSavedSkin(skin.texture_key);
     if (!isWardrobeContextCurrent(capture)) return null;
-    const accountKey = capture.context.accountKey;
-    if (selectedSkinForAccount(accountKey) === `saved:${skin.texture_key}`) resetSelectedSkin(accountKey);
     if (wardrobeSelection.value.kind === 'saved' && wardrobeSelection.value.key === skin.texture_key) {
       wardrobeSelection.value = { kind: 'none' };
     }

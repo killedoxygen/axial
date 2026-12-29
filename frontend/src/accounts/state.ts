@@ -71,7 +71,7 @@ function accountsErrorText(error: unknown, fallback: string): string {
 async function runAccountsOp(
   kind: AccountsOpKind,
   command: () => Promise<AccountListResponse | null>,
-  done: string,
+  done: string | ((list: AccountListResponse) => string),
   fallbackError: string,
 ): Promise<boolean> {
   if (accountsOp.value) return false;
@@ -82,7 +82,7 @@ async function runAccountsOp(
     if (!list) return false;
     forgetReads();
     accountsSnapshot.value = ready(list);
-    if (!showOnboardingOverlay.value) toast(done);
+    if (!showOnboardingOverlay.value) toast(typeof done === 'string' ? done : done(list));
     return true;
   } catch (err: unknown) {
     accountsNotice.value = accountsErrorText(err, fallbackError);
@@ -114,13 +114,15 @@ export async function selectAccount(account: AccountView): Promise<boolean> {
 
 /** Adds an offline identity and selects it; asks for its name when none is given. */
 export function createOfflineAccount(username?: string): Promise<boolean> {
+  const known = accountsSnapshot.value.accounts.length;
   return runAccountsOp(
     'create-offline',
     async () => {
       const name = username ?? (await promptNewPlayerName());
       return name ? accountsApi.createOfflineAccount(name) : null;
     },
-    'Offline identity created.',
+    (list) =>
+      list.accounts.length > known ? 'Offline identity created.' : 'You already had this identity. It is selected now.',
     'Could not reach the local backend to create offline identity.',
   );
 }

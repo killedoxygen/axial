@@ -52,7 +52,7 @@ pub(super) struct Receipt {
     pub(super) instance_id: InstanceId,
     pub(super) changes: Vec<Change>,
     #[serde(skip)]
-    before_manifest: Option<Vec<u8>>,
+    pub(super) before_manifest: Option<Vec<u8>>,
     #[serde(skip)]
     after_manifest: Vec<u8>,
     /// Other files that the plan relies on, as they were found.
@@ -307,7 +307,7 @@ async fn prepare(mut work: Work<'_>, game: &Path, folder: &Path) -> Result<(), M
     let downloaded = work.cancel.run(downloads).await;
     downloaded.ok_or(MutationError::Cancelled)??;
     if let Some(screen) = work.screen {
-        let refused = screen.refusals(work.receipt, &loading);
+        let refused = screen.refused(work.receipt, &loading);
         if !refused.is_empty() {
             return Err(MutationError::Incompatible(refused));
         }

@@ -23,16 +23,21 @@ export function InstanceAction({ inst }: { inst: EnrichedInstance }): JSX.Elemen
   const pending = pendingInstall(inst);
   const action = launchActionOf(inst);
   const canPlay = action.primary_action === 'launch' && !session && !pending;
-  const icons = {
-    launch: session ? undefined : 'play',
-    install: 'download',
-    wait: 'clock',
-  } as const;
+  const icons = { launch: 'play', install: 'download', wait: 'clock' } as const;
   return (
     <Button
       size="sm"
       variant="ghost"
-      icon={instanceInstallStatus(inst).queuedItem ? 'clock' : pending ? 'download' : icons[action.primary_action]}
+      icon={
+        instanceInstallStatus(inst).queuedItem
+          ? 'clock'
+          : pending
+            ? 'download'
+            : session
+              ? undefined
+              : icons[action.primary_action]
+      }
+      title={action.primary_action === 'wait' && !session ? action.label : undefined}
       disabled={pending !== null || (canPlay && launchState.value.status === 'preparing')}
       onClick={(event) => {
         event.stopPropagation();
@@ -40,7 +45,9 @@ export function InstanceAction({ inst }: { inst: EnrichedInstance }): JSX.Elemen
         else navigate({ name: 'instance', id: inst.id });
       }}
     >
-      {session ? 'Open' : (pending ?? (canPlay ? 'Play' : action.label))}
+      {session
+        ? 'Open'
+        : (pending ?? { launch: 'Play', install: action.label, wait: 'Waiting' }[action.primary_action])}
     </Button>
   );
 }
