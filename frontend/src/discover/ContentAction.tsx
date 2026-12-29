@@ -60,7 +60,7 @@ export function ContentAction({
   const [picking, setPicking] = useState(false);
   const look = {
     variant: lead || inHand ? ('primary' as const) : ('secondary' as const),
-    trailing: inHand ? <Kbd>↵</Kbd> : undefined,
+    trailing: inHand ? <Kbd>Enter</Kbd> : undefined,
   };
 
   const stands = standing(instance, item, version?.id);

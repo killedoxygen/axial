@@ -88,9 +88,6 @@
 .cp-cmd .cp-row:not([data-active='true']) :is(.cp-cmd-verb, .cp-btn) {
   visibility: hidden;
 }
-.cp-cmd-verb .cp-kbd {
-  color: var(--text-mute);
-}
 .cp-cmd-none {
   display: flex;
   align-items: center;
@@ -109,12 +106,4 @@
 }
 .cp-cmd > .cp-legend > span {
   gap: var(--s2);
-}
-.cp-cmd > .cp-legend .cp-kbd {
-  color: var(--text-mute);
-}
-/* Here a one-glyph key is a square cap, whatever the glyph's own width. */
-.cp-cmd .cp-kbd--key {
-  width: 18px;
-  padding: 0;
 }

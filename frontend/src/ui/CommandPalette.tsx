@@ -6,7 +6,7 @@ import { useDraggableOverlay } from './use-draggable-overlay';
 import { useScrollEdges } from './scroll-edges';
 import { Music } from '../music/music';
 import { reloadApplication } from '../settings/autosave';
-import { comboParts, effectiveCombos, shortcutById, shortcutMatches, type ShortcutId } from '../app/shortcuts';
+import { shortcutById, shortcutKeys, shortcutMatches } from '../app/shortcuts';
 import { Sound } from '../app/sound';
 import { local, saveLocalState } from '../app/local-state';
 import { instances } from '../instances/state';
@@ -38,8 +38,8 @@ const GROUPS: ReadonlyArray<{ id: Group; label: string; verb: string }> = [
 const INSTANCE_LIMIT = 12;
 const CREATE_LIMIT = 3;
 const LEGEND = [
-  [['↑', '↓'], 'move'],
-  [['↵'], 'select'],
+  [['ArrowUp', 'ArrowDown'], 'move'],
+  [['Enter'], 'select'],
 ] as const;
 
 interface Command {
@@ -59,13 +59,6 @@ interface Command {
   /** Starts the instance instead of opening it, when that is possible now. */
   play?: () => void;
 }
-
-function shortcutKeys(id: ShortcutId): string[] {
-  return comboParts(effectiveCombos(shortcutById(id))[0]!);
-}
-
-/** Playing keeps its own shortcut here, for the row in hand. */
-const playKeys = (): string[] => shortcutKeys('launch-selected').map((key) => (key === 'Enter' ? '↵' : key));
 
 function close(): void {
   commandPaletteOpen.value = false;
@@ -294,7 +287,7 @@ function CommandRow({
         {(active || instance) && (
           <span class="cp-cmd-verb">
             {verb}
-            <Kbd>↵</Kbd>
+            <Kbd>Enter</Kbd>
           </span>
         )}
       </span>
@@ -431,7 +424,7 @@ export function CommandPalette(): JSX.Element | null {
                 </div>
               ))}
             </div>
-            <KeyLegend keys={active?.play ? [...LEGEND, [playKeys(), 'play']] : LEGEND} />
+            <KeyLegend keys={active?.play ? [...LEGEND, [shortcutKeys('launch-selected'), 'play']] : LEGEND} />
           </>
         )}
       </div>

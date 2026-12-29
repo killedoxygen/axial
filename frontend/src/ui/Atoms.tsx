@@ -4,7 +4,7 @@ import { useState } from 'preact/hooks';
 import type { SoundKind } from '../app/sound';
 import { Face, type FaceTone } from './Face';
 import { glideThumb } from './motion';
-import { Icon, type IconName } from './Icons';
+import { Icon, isKeyMark, KeyMark, type IconName } from './Icons';
 
 type ChipTone = Tone | 'neutral' | 'accent';
 /** The main thing to do, a normal one, a quiet one, a dangerous one. */
@@ -342,31 +342,14 @@ export function Toggle({
   );
 }
 
-/* Keys with a drawn form are shown by their icon; the glyphs are only how callers name them. */
-const KEY_ICONS: Record<string, IconName> = {
-  '↵': 'enter',
-  '↑': 'arrow-up',
-  '↓': 'arrow-down',
-  '←': 'arrow-left',
-  '→': 'arrow-right',
-  '⌘': 'command',
-  '⇧': 'shift',
-  '⌥': 'option',
-};
-
-export function Kbd({ children }: { children: ComponentChildren }): JSX.Element {
-  if (typeof children !== 'string') return <span class="cp-kbd">{children}</span>;
-  const keys = [...children];
-  const drawn = keys.some((key) => key in KEY_ICONS);
-  return (
-    <span class={keys.length === 1 ? 'cp-kbd cp-kbd--key' : 'cp-kbd'} aria-label={drawn ? children : undefined}>
-      {drawn
-        ? keys.map((key) => {
-            const icon = KEY_ICONS[key];
-            return icon ? <Icon name={icon} size={11} stroke={2.4} /> : key;
-          })
-        : children}
+/** One key as a small cap: a letter or a word, or the mark a keyboard prints on it. */
+export function Kbd({ children: key }: { children: string }): JSX.Element {
+  return isKeyMark(key) ? (
+    <span class="cp-kbd" role="img" aria-label={key}>
+      <KeyMark name={key} />
     </span>
+  ) : (
+    <span class="cp-kbd">{key}</span>
   );
 }
 

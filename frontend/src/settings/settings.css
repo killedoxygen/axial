@@ -44,9 +44,6 @@
   gap: var(--s3);
   min-height: 30px;
 }
-.cp-shortcut-keys .cp-keys {
-  gap: var(--s1);
-}
 button.cp-shortcut-keys {
   justify-self: start;
   margin: 0 calc(-1 * var(--s2));

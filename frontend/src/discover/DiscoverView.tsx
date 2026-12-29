@@ -401,9 +401,9 @@ export function DiscoverView(): JSX.Element {
           )}
           <KeyLegend
             keys={[
-              [['↑', '↓'], 'move'],
-              ...(verb ? ([[['↵'], verb]] as const) : []),
-              [['→'], 'details'],
+              [['ArrowUp', 'ArrowDown'], 'move'],
+              ...(verb ? ([[['Enter'], verb]] as const) : []),
+              [['ArrowRight'], 'details'],
               [['/'], 'search'],
             ]}
           />

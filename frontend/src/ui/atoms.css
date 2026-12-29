@@ -135,10 +135,13 @@
   background: var(--in-eye);
   stroke-width: 2.6;
 }
-/* An action that Enter runs carries the key at its end, set in like the eye. */
+/* An action that Enter runs carries the key at its end, its face level with the eye. */
 .cp-btn > .cp-kbd {
-  margin-right: calc((var(--size) - 18px) / 2 - var(--pad));
-  box-shadow: inset 0 0 0 1px color-mix(in oklab, currentColor 40%, transparent);
+  min-width: var(--eye);
+  height: calc(var(--eye) + 2px);
+  margin: 2px calc((var(--size) - var(--eye)) / 2 - var(--pad)) 0 0;
+  padding-inline: 0;
+  background: var(--in-eye);
   color: inherit;
 }
 /* A busy button swaps its icon for the ring; a solid one keeps it in the eye. */
@@ -314,28 +317,35 @@
   background: var(--err-soft);
   color: var(--err-text);
 }
+/* A raised key: its front edge catches the light, and what is printed stands on the face above it. */
 .cp-kbd {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 1.5px;
   box-sizing: border-box;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 var(--s1);
+  flex: none;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 var(--s1) 2px;
   border-radius: var(--rad-chip);
-  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--text-mute) 55%, transparent);
+  background: color-mix(in oklab, var(--text) 12%, transparent);
+  box-shadow: inset 0 -2px color-mix(in oklab, var(--text) 12%, transparent);
   color: var(--text-dim);
   font: var(--type-label);
 }
-.cp-kbd svg {
-  width: 11px;
-  height: 11px;
+.cp-key-mark {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 .cp-keys {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: var(--s1);
 }
 .cp-legend {
   display: flex;
@@ -348,9 +358,6 @@
   display: inline-flex;
   align-items: center;
   gap: var(--s2);
-}
-.cp-legend .cp-keys {
-  gap: var(--s1);
 }
 
 /* ── The face, the ring, and a status: one of them beside a word ── */
@@ -848,11 +855,6 @@
 .cp-popover.cp-tip--float {
   --enter-scale: 0.96;
   animation-duration: var(--t-quick);
-}
-.cp-tip .cp-kbd {
-  margin-right: calc(-1 * var(--s1));
-  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--text) 30%, transparent);
-  color: var(--text);
 }
 .cp-tip .cp-chip {
   margin-right: calc(-1 * var(--s1));

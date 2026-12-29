@@ -1,14 +1,14 @@
 import type { JSX } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { Icon } from '../../ui/Icons';
-import { IconButton, Kbd } from '../../ui/Atoms';
+import { IconButton, Keys } from '../../ui/Atoms';
 import { nameOutOfSight } from '../../ui/OwnName';
 import { WindowControls } from './WindowControls';
 import { StatusIndicator } from '../../activity/StatusIndicator';
 import { MusicWidget } from '../../music/MusicWidget';
 import { UpdateWidget } from '../../update/UpdateWidget';
 import { commandPaletteOpen, goBack, goForward, navigate, route } from '../route';
-import { shortcutHint } from '../shortcuts';
+import { shortcutKeys } from '../shortcuts';
 import { launchSessions } from '../../launch/state';
 import { instances } from '../../instances/state';
 import { hasVisibleUpdate, updateFlow, updateFlowActive } from '../../update/updater';
@@ -131,7 +131,7 @@ export function Topbar(): JSX.Element {
       >
         <Icon name="search" size={13} stroke={2} />
         <span>Search or jump to</span>
-        <Kbd>{shortcutHint('command-palette')}</Kbd>
+        <Keys parts={shortcutKeys('command-palette')} />
       </button>
       <div class="cp-topbar-spacer" />
       <div

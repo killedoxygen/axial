@@ -144,7 +144,9 @@ export function Primitives(): JSX.Element {
           <Chip tone="warn">Beta</Chip>
           <Chip tone="err">Alpha</Chip>
           <Fact icon="download">182M</Fact>
-          <Keys parts={['⌘', 'K']} />
+          <Keys parts={['command', 'K']} />
+          <Keys parts={['control', 'option', 'shift', 'Enter']} />
+          <Keys parts={['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']} />
           <Keys parts={['esc']} />
           <Slider value={level} onChange={setLevel} ariaLabel="Slider" class="cp-spec-wide" />
           <Meter value={62} style={{ width: 200 }} ariaLabel="Progress" />

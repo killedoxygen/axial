@@ -1,7 +1,7 @@
 import type { JSX } from 'preact';
 import { useRef, useState } from 'preact/hooks';
 import { InstanceTile } from '../../ui/InstanceVisual';
-import { Kbd, Ring } from '../../ui/Atoms';
+import { Keys, Ring } from '../../ui/Atoms';
 import { Icon, type IconName } from '../../ui/Icons';
 import { Logo } from '../../ui/Logo';
 import { PlayerHeadPreview } from '../../ui/PlayerHeadPreview';
@@ -20,7 +20,7 @@ import { local, saveLocalState } from '../local-state';
 import { Sound } from '../sound';
 import { openInstanceContextMenu } from '../../instances/detail/instance-menu';
 import type { EnrichedInstance } from '../../generated/EnrichedInstance';
-import { shortcutHint } from '../shortcuts';
+import { shortcutKeys } from '../shortcuts';
 import { launchSessionActivityLabel, launchSessionIsPlaying } from '../../launch/presenters';
 import { settleChildren } from '../../ui/motion';
 import { useScrollEdges } from '../../ui/scroll-edges';
@@ -268,7 +268,7 @@ function UserMenu({ onClose }: { onClose: () => void }): JSX.Element {
           navigate({ name: 'settings' });
           onClose();
         }}
-        right={<Kbd>{shortcutHint('open-settings')}</Kbd>}
+        right={<Keys parts={shortcutKeys('open-settings')} />}
       />
     </>
   );
