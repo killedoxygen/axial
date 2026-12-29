@@ -2,7 +2,6 @@ use serde::{Deserialize, Deserializer, Serialize};
 use ts_rs::TS;
 
 use super::SettingsError;
-use crate::accounts::model::is_name_text;
 
 macro_rules! setting_enum {
     ($name:ident { $($variant:ident => $value:literal),+ $(,)? }) => {
@@ -31,7 +30,6 @@ pub const GLOBAL_HEAP_MAX_MB: i32 = 32768;
 /// The largest heap any instance override or launch request may carry.
 pub const HEAP_MAX_MB: i32 = 1024 * 1024;
 
-setting_enum!(ConfigLaunchAuthMode { Offline => "offline", Online => "online" });
 setting_enum!(ConfigPerformanceMode { Managed => "managed", Vanilla => "vanilla", Custom => "custom" });
 setting_enum!(ConfigJvmPreset {
     Automatic => "", Smooth => "smooth", Performance => "performance",
@@ -44,10 +42,6 @@ setting_enum!(ConfigJvmPreset {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
 pub struct ConfigView {
     pub revision: u64,
-    /// Projected by the account owner. Never used as persisted selection authority.
-    pub account_selection_revision: u64,
-    pub username: String,
-    pub launch_auth_mode: ConfigLaunchAuthMode,
     pub max_memory_mb: i32,
     pub min_memory_mb: i32,
     pub java_path_override: String,
@@ -68,9 +62,6 @@ impl Default for ConfigView {
     fn default() -> Self {
         Self {
             revision: 0,
-            account_selection_revision: 0,
-            username: "Player".into(),
-            launch_auth_mode: ConfigLaunchAuthMode::Offline,
             max_memory_mb: AUTOMATIC_HEAP_MB,
             min_memory_mb: 512,
             java_path_override: String::new(),
@@ -149,32 +140,12 @@ impl ConfigPatch {
         config.music_enabled = self.music_enabled.or(config.music_enabled);
         config.music_volume = self.music_volume.or(config.music_volume);
         config.java_path_override = config.java_path_override.trim().to_owned();
-        // The account owner projects the name and launch mode after this.
-        config.validate_preferences()
+        config.validate()
     }
 }
 
 impl ConfigView {
-    pub fn offline_username(&self) -> &str {
-        if validate_username(&self.username).is_ok() {
-            &self.username
-        } else {
-            "Player"
-        }
-    }
-
     pub fn validate(&self) -> Result<(), SettingsError> {
-        match self.launch_auth_mode {
-            ConfigLaunchAuthMode::Offline => validate_username(&self.username)?,
-            ConfigLaunchAuthMode::Online => ensure(
-                (1..=16).contains(&self.username.len()) && is_name_text(&self.username),
-                "Authenticated profile name must contain 1 to 16 letters, numbers, or underscores.",
-            )?,
-        }
-        self.validate_preferences()
-    }
-
-    fn validate_preferences(&self) -> Result<(), SettingsError> {
         ensure(
             self.max_memory_mb == AUTOMATIC_HEAP_MB
                 || (HEAP_MIN_MB..=GLOBAL_HEAP_MAX_MB).contains(&self.max_memory_mb),
@@ -202,13 +173,6 @@ impl ConfigView {
             "Music track must be between 0 and 1023.",
         )
     }
-}
-
-pub fn validate_username(value: &str) -> Result<(), SettingsError> {
-    ensure(
-        (3..=16).contains(&value.len()) && is_name_text(value),
-        "Username must contain 3 to 16 letters, numbers, or underscores.",
-    )
 }
 
 fn validate_java_path(value: &str) -> Result<(), SettingsError> {

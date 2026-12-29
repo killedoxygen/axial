@@ -1,16 +1,9 @@
-//! The settings workflow. A commit projects the selected account under the
-//! same transaction, and telemetry consent changes only after a durable commit.
+//! The settings workflow. Telemetry consent changes only after a durable commit.
 
 use super::{
-    ConfigLaunchAuthMode, ConfigPatch, ConfigView, FlagOverridePatch, FlagsResponse, SettingsError,
-    SettingsStore,
+    ConfigPatch, ConfigView, FlagOverridePatch, FlagsResponse, SettingsError, SettingsStore,
 };
 use crate::{
-    accounts::{
-        directory::AccountDirectory,
-        model::{AccountError, LaunchAuthMode},
-    },
-    storage::rusqlite::Connection,
     tasks::{CancellationToken, TaskOwner},
     telemetry::{Telemetry, TelemetryErrorKind, TelemetryEvent},
 };
@@ -20,7 +13,6 @@ use std::{future::Future, sync::Arc};
 #[derive(Clone)]
 pub struct SettingsService {
     store: Arc<SettingsStore>,
-    accounts: Arc<AccountDirectory>,
     telemetry: Arc<Telemetry>,
     tasks: TaskOwner,
 }
@@ -28,31 +20,21 @@ pub struct SettingsService {
 impl SettingsService {
     pub fn new(
         store: Arc<SettingsStore>,
-        accounts: Arc<AccountDirectory>,
         telemetry: Arc<Telemetry>,
         tasks: TaskOwner,
     ) -> Result<Self, SettingsError> {
-        if !accounts.uses_metadata(store.metadata())
-            || store.telemetry_identity_enabled() != telemetry.export_configured()
-        {
+        if store.telemetry_identity_enabled() != telemetry.export_configured() {
             return Err(SettingsError::Unavailable);
         }
         Ok(Self {
             store,
-            accounts,
             telemetry,
             tasks,
         })
     }
 
     pub async fn config(&self) -> Result<ConfigView, SettingsError> {
-        self.clone()
-            .blocking(|owner| {
-                owner.store.current_with_projection(|connection, config| {
-                    owner.project_accounts(connection, config)
-                })
-            })
-            .await
+        self.clone().blocking(|owner| owner.store.current()).await
     }
 
     pub async fn commit(&self, patch: ConfigPatch) -> Result<ConfigView, SettingsError> {
@@ -69,16 +51,11 @@ impl SettingsService {
                 .blocking(move |owner| {
                     // An opt-out that fails must not export its own failure.
                     let report = patch.telemetry_enabled != Some(false);
-                    let commit = owner
-                        .store
-                        .commit_with_transaction(patch, |transaction, config| {
-                            owner.project_accounts(transaction, config)
-                        })
-                        .inspect_err(|error| {
-                            if report {
-                                owner.report_save_failure(error);
-                            }
-                        })?;
+                    let commit = owner.store.commit(patch).inspect_err(|error| {
+                        if report {
+                            owner.report_save_failure(error);
+                        }
+                    })?;
                     consent.publish(
                         commit.config.telemetry_enabled,
                         commit.telemetry_identity.as_deref(),
@@ -160,34 +137,6 @@ impl SettingsService {
             .map_err(|_| SettingsError::Unavailable)?
     }
 
-    fn project_accounts(
-        &self,
-        connection: &Connection,
-        config: &mut ConfigView,
-    ) -> Result<(), SettingsError> {
-        // Construction verifies both owners use this exact metadata connection.
-        debug_assert!(self.accounts.uses_metadata(self.store.metadata()));
-        config.account_selection_revision =
-            AccountDirectory::selection_revision_in_transaction(connection)
-                .map_err(account_error)?;
-        match AccountDirectory::selection_in_transaction(connection).map_err(account_error)? {
-            Some((username, mode)) => {
-                config.username = username;
-                config.launch_auth_mode = match mode {
-                    LaunchAuthMode::Offline => ConfigLaunchAuthMode::Offline,
-                    LaunchAuthMode::Online => ConfigLaunchAuthMode::Online,
-                };
-            }
-            None => {
-                config.launch_auth_mode = ConfigLaunchAuthMode::Offline;
-                // The last persisted projection may belong to a removed online
-                // account whose provider name is too short for offline input.
-                config.username = config.offline_username().to_owned();
-            }
-        }
-        Ok(())
-    }
-
     fn report_save_failure(&self, error: &SettingsError) {
         if matches!(
             error,
@@ -200,40 +149,20 @@ impl SettingsService {
     }
 }
 
-fn account_error(error: AccountError) -> SettingsError {
-    match error {
-        AccountError::InvalidInput(message) => SettingsError::Validation(message),
-        AccountError::NoSelection | AccountError::NotFound => {
-            SettingsError::Validation("Select an account for the requested launch mode.")
-        }
-        AccountError::NotOffline | AccountError::NotMicrosoft => {
-            SettingsError::Validation("The selected account does not support this change.")
-        }
-        AccountError::StaleCapture | AccountError::AlreadyExists => SettingsError::Conflict,
-        AccountError::InvalidStoredData => SettingsError::Corrupt,
-        AccountError::Storage => SettingsError::Unavailable,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        accounts::{microsoft::MinecraftProfile, model::MicrosoftIdentity},
-        storage::{MetadataStore, StorageError},
-    };
+    use crate::storage::{MetadataStore, StorageError};
     use serde_json::json;
 
     struct Fixture {
         metadata: Arc<MetadataStore>,
-        accounts: Arc<AccountDirectory>,
         telemetry: Arc<Telemetry>,
         settings: SettingsService,
     }
 
     fn fixture(telemetry: Arc<Telemetry>) -> Fixture {
         let metadata = Arc::new(MetadataStore::in_memory().unwrap());
-        let accounts = Arc::new(AccountDirectory::new(metadata.clone()).unwrap());
         let store = Arc::new(
             SettingsStore::new_with_telemetry_identity(
                 metadata.clone(),
@@ -241,16 +170,9 @@ mod tests {
             )
             .unwrap(),
         );
-        let settings = SettingsService::new(
-            store,
-            accounts.clone(),
-            telemetry.clone(),
-            TaskOwner::new(8),
-        )
-        .unwrap();
+        let settings = SettingsService::new(store, telemetry.clone(), TaskOwner::new(8)).unwrap();
         Fixture {
             metadata,
-            accounts,
             telemetry,
             settings,
         }
@@ -271,140 +193,9 @@ mod tests {
         }).unwrap();
     }
 
-    fn select_microsoft(accounts: &AccountDirectory, name: &str) {
-        let profile_id = "12345678-1234-4234-8234-123456789abc".to_owned();
-        accounts
-            .commit_microsoft(
-                accounts.selection_revision().unwrap(),
-                MicrosoftIdentity {
-                    login_id: "23456789-1234-4234-8234-123456789abc".into(),
-                    profile_id: profile_id.clone(),
-                    display_name: name.into(),
-                    credential_revision: 1,
-                    owns_minecraft_java: true,
-                    profile: MinecraftProfile {
-                        id: profile_id,
-                        name: name.into(),
-                        skins: Vec::new(),
-                        capes: Vec::new(),
-                    },
-                },
-            )
-            .unwrap();
-    }
-
-    #[test]
-    fn mismatched_storage_or_exporter_policy_is_rejected() {
-        let settings =
-            Arc::new(SettingsStore::new(Arc::new(MetadataStore::in_memory().unwrap())).unwrap());
-        let accounts =
-            Arc::new(AccountDirectory::new(Arc::new(MetadataStore::in_memory().unwrap())).unwrap());
-        assert!(
-            SettingsService::new(
-                settings,
-                accounts,
-                Arc::new(Telemetry::new(None)),
-                TaskOwner::new(1)
-            )
-            .is_err()
-        );
-    }
-
     #[tokio::test]
-    async fn account_selection_is_authoritative_over_saved_settings() {
+    async fn a_failed_commit_keeps_the_settings_and_names_no_path() {
         let f = unconfigured();
-        f.accounts
-            .create_offline_with_preconditions(
-                "Alex",
-                crate::accounts::model::AccountPreconditions::default(),
-            )
-            .unwrap();
-        let current = f.settings.config().await.unwrap();
-        assert_eq!(
-            (
-                current.username.as_str(),
-                current.launch_auth_mode,
-                current.revision
-            ),
-            ("Alex", ConfigLaunchAuthMode::Offline, 0)
-        );
-        let saved = f
-            .settings
-            .commit(patch(json!({"music_track":2})))
-            .await
-            .unwrap();
-        assert_eq!((saved.username.as_str(), saved.revision), ("Alex", 1));
-        f.accounts
-            .create_offline_with_preconditions(
-                "Third",
-                crate::accounts::model::AccountPreconditions::default(),
-            )
-            .unwrap();
-        assert_eq!(f.settings.config().await.unwrap().username, "Third");
-        assert_eq!(f.settings.store.current().unwrap().revision, 1);
-    }
-
-    #[tokio::test]
-    async fn short_authenticated_names_survive_settings_edits() {
-        for name in ["A", "A1"] {
-            let f = unconfigured();
-            f.accounts
-                .create_offline_with_preconditions(
-                    "Alex",
-                    crate::accounts::model::AccountPreconditions::default(),
-                )
-                .unwrap();
-            select_microsoft(&f.accounts, name);
-            let accounts = f.accounts.snapshot().unwrap();
-            let current = f.settings.config().await.unwrap();
-            assert_eq!(current.username, name);
-            assert_eq!(current.launch_auth_mode, ConfigLaunchAuthMode::Online);
-            let saved = f
-                .settings
-                .commit(patch(json!({"music_track":2})))
-                .await
-                .unwrap();
-            assert_eq!(saved.username, name);
-            assert_eq!(saved.launch_auth_mode, ConfigLaunchAuthMode::Online);
-            assert_eq!(f.accounts.snapshot().unwrap(), accounts);
-            let reopened = SettingsStore::new(f.metadata.clone()).unwrap();
-            assert_eq!(reopened.current().unwrap().username, name);
-        }
-    }
-
-    #[tokio::test]
-    async fn removing_the_last_short_named_online_account_restores_offline_defaults() {
-        let f = unconfigured();
-        select_microsoft(&f.accounts, "A");
-        f.settings
-            .commit(patch(json!({"music_track":2})))
-            .await
-            .unwrap();
-        let capture = f.accounts.capture_selected().unwrap();
-        f.accounts.remove_microsoft(&capture).unwrap();
-        let defaults = ConfigView::default();
-        for config in [
-            f.settings.config().await.unwrap(),
-            f.settings
-                .commit(patch(json!({"music_track":1})))
-                .await
-                .unwrap(),
-        ] {
-            assert_eq!(config.username, defaults.username);
-            assert_eq!(config.launch_auth_mode, ConfigLaunchAuthMode::Offline);
-        }
-    }
-
-    #[tokio::test]
-    async fn failed_commit_preserves_accounts_and_settings() {
-        let f = unconfigured();
-        f.accounts
-            .create_offline_with_preconditions(
-                "Alex",
-                crate::accounts::model::AccountPreconditions::default(),
-            )
-            .unwrap();
-        let accounts = f.accounts.snapshot().unwrap();
         reject_settings_writes(&f.metadata);
         let error = f
             .settings
@@ -413,7 +204,6 @@ mod tests {
             .unwrap_err();
         assert!(matches!(error, SettingsError::Storage(_)));
         assert!(!error.to_string().contains("private-path"));
-        assert_eq!(f.accounts.snapshot().unwrap(), accounts);
         assert_eq!(f.settings.store.current().unwrap().revision, 0);
     }
 

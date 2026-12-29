@@ -488,11 +488,8 @@ impl Journey {
             .open_profile(&temporary.path().join("profile"))
             .await;
         let api = Api::new(&services);
-        api.post(
-            "/api/v1/accounts/offline",
-            json!({"username":PLAYER,"expected_selection_revision":0}),
-        )
-        .await;
+        api.post("/api/v1/accounts/offline", json!({"username":PLAYER}))
+            .await;
         api.put("/api/v1/config", json!({"performance_mode":"vanilla"}))
             .await;
         Self {
@@ -732,22 +729,20 @@ async fn a_game_is_installed_played_and_stopped_again_after_a_restart() {
     let report = api.get(&format!("/api/v1/launch/reports/{first}")).await;
     assert_eq!(report["scenario"]["requested_memory_mb"], 2048);
 
-    // Somebody who plays offline needs no account.
+    // Nobody plays under a name they did not choose.
     let accounts = api.get("/api/v1/accounts").await;
-    let account = &accounts["accounts"][0];
-    let removed = api
-        .request(
-            reqwest::Method::DELETE,
-            &format!(
-                "/api/v1/accounts/{}?expected_selection_revision={}&expected_account_revision={}",
-                account["account_id"].as_str().unwrap(),
-                accounts["selection_revision"],
-                account["account_revision"],
-            ),
-            None,
-        )
+    let account = accounts["accounts"][0]["account_id"].as_str().unwrap();
+    let account = format!("/api/v1/accounts/{account}");
+    let left = api.request(reqwest::Method::DELETE, &account, None).await;
+    assert_eq!(left["accounts"], json!([]));
+    let play = json!({"instance_id":instance});
+    let (status, refused) = api
+        .response(reqwest::Method::POST, "/api/v1/launch", Some(play))
         .await;
-    assert_eq!(removed["status"], "account_removed");
+    assert_eq!(status, reqwest::StatusCode::CONFLICT);
+    assert_eq!(refused["code"], "no_account");
+    api.post("/api/v1/accounts/offline", json!({"username":PLAYER}))
+        .await;
     let second = journey.play_and_stop(&instance).await;
     assert_ne!(first, second);
     journey.provider.assert_every_file_was_loaded();
@@ -758,9 +753,7 @@ async fn a_game_is_installed_played_and_stopped_again_after_a_restart() {
     let kept = api.get(&format!("/api/v1/launch/reports/{first}")).await;
     assert_eq!(kept, report);
     let accounts = api.get("/api/v1/accounts").await;
-    assert_eq!(accounts["accounts"], json!([]));
-    assert_eq!(accounts["launch_auth_mode"], "offline");
-    assert_eq!(api.get("/api/v1/config").await["username"], PLAYER);
+    assert_eq!(accounts["accounts"][0]["display_name"], PLAYER);
     journey.play_and_stop(&instance).await;
     assert_eq!(journey.requests(), requests, "nothing is loaded again");
     assert_eq!(std::fs::read(save).unwrap(), CANARY);

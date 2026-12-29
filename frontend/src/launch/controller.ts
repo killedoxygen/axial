@@ -1,14 +1,15 @@
 import { isApiError } from '../platform/transport';
 import { Sound } from '../app/sound';
 import { Music } from '../music/music';
+import { openAccountSwitcher } from '../app/route';
 import { errMessage, showError } from '../app/toast';
-import { config } from '../settings/state';
 import { instances, selectedInstance, selectInstance, updateInstanceInList } from '../instances/state';
 import { flushEdits } from '../settings/autosave';
 import { launchActionOf } from './action';
 import { clearLaunchNotice, launchSessions, launchState, setLaunchNotice } from './state';
 import { launch, launchIntent, stopSession, warmLaunch } from './api';
 import type { EnrichedInstance } from '../generated/EnrichedInstance';
+import type { LaunchError } from '../generated/LaunchError';
 import type { LaunchRequest } from '../generated/LaunchRequest';
 import type { QuickPlay } from '../generated/QuickPlay';
 import type { SessionSnapshot } from '../generated/SessionSnapshot';
@@ -131,7 +132,6 @@ async function startGame(instanceId?: string, target?: QuickPlay): Promise<void>
       {
         instance_id: inst.id,
         ...(target && { quick_play: target, version_id: inst.version_id }),
-        username: config.value?.username,
         intent_key: crypto.randomUUID(),
         client_started_at_ms: clicked,
       },
@@ -142,8 +142,14 @@ async function startGame(instanceId?: string, target?: QuickPlay): Promise<void>
     receiveSessions(latest);
   } catch (error) {
     if (isPreparing(inst.id)) launchState.value = { status: 'idle' };
-    showError(errMessage(error));
+    if (refusalOf(error) === 'no_account') openAccountSwitcher(errMessage(error));
+    else showError(errMessage(error));
   }
+}
+
+/** Why the backend refused a launch. */
+function refusalOf(error: unknown): LaunchError | undefined {
+  return (error as { payload?: { code?: LaunchError } }).payload?.code;
 }
 
 /** A launch is requested once. When the answer gets lost, what became of the request is asked for. */
@@ -161,7 +167,7 @@ async function requestLaunch(request: LaunchRequest & { intent_key: string }, on
       return null;
     });
     if (intent?.state === 'accepted') return intent.session.session_id;
-    if (intent?.state === 'rejected') throw new Error(intent.error || 'The launch request was rejected.');
+    if (intent?.state === 'rejected') throw Object.assign(new Error(intent.error), { payload: intent });
     await new Promise((resolve) => window.setTimeout(resolve, 1000));
   }
 }

@@ -10,12 +10,11 @@ import { hideTip, tipProps } from '../../ui/Tip';
 import { route, navigate, openCreate, openAccountSwitcher } from '../route';
 import type { InterfaceRoute } from '../local-state';
 import { launchSessions } from '../../launch/state';
-import { config } from '../../settings/state';
 import { instances } from '../../instances/state';
 import { instanceInstallStatus } from '../../install/status';
 import { activeAccount } from '../../accounts/snapshot';
-import { accountDisplayName, accountSkinSrc } from '../../accounts/player-skin';
-import { AccountHead, AccountKindChip, accountName } from '../../accounts/account-face';
+import { accountSkinSrc } from '../../accounts/player-skin';
+import { AccountHead, AccountKindChip } from '../../accounts/account-face';
 import { Music, musicStateVersion } from '../../music/music';
 import { local, saveLocalState } from '../local-state';
 import { Sound } from '../sound';
@@ -222,7 +221,7 @@ function UserMenu({ onClose }: { onClose: () => void }): JSX.Element {
       {account && (
         <div class="cp-userm-me">
           <AccountHead account={account} />
-          <strong>{accountName(account)}</strong>
+          <strong>{account.display_name}</strong>
           <AccountKindChip account={account} />
         </div>
       )}
@@ -267,7 +266,7 @@ function UserMenu({ onClose }: { onClose: () => void }): JSX.Element {
 
 function UserTrigger(): JSX.Element {
   const [open, setOpen] = useState(false);
-  const username = (accountDisplayName.value || config.value?.username || 'Player').slice(0, 24);
+  const username = activeAccount()?.display_name ?? 'No account';
   const triggerRef = useRef<HTMLButtonElement>(null);
   const close = (): void => setOpen(false);
 
