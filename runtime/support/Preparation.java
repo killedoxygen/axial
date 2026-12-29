@@ -17,8 +17,6 @@ public final class Preparation {
     final Quads quads = new Quads();
     final Order order = new Order();
     final Setup setup = new Setup();
-    final Map<Object, Shapes.Compared> compared = new IdentityHashMap<>();
-    final Map<Object, Object> glyphs = new IdentityHashMap<>();
     private Shaders shaders;
     private int names, hits;
 

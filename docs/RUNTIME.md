@@ -363,7 +363,6 @@ Counts cover the 105 cataloged releases. Outside its range, a client has no matc
 | `lazy_dfu` | 26 | 1.13–1.19.3 |
 | `glyph_pages` | 25 | 1.13–1.19.2 |
 | `audio_init` | 50 | 1.14–26.4.1 |
-| `support_shapes` | 50 | 1.14–26.4.1 |
 | `splash_exit`, `initial_title`, `first_reload`, `model_priority`, `reload_barrier` | 50 | 1.14–26.4.1 |
 | `model_roots` | 50 | 1.14–26.4.1 |
 | `state_geometry` | 47 | 1.14.3–26.4.1 |
@@ -371,9 +370,9 @@ Counts cover the 105 cataloged releases. Outside its range, a client has no matc
 | `reload_frames` | 38 | 1.15–1.21.11 |
 | `face_support` | 40 | 1.16.2–26.4.1 |
 | `screen_narration` | 36 | 1.17–26.4.1 |
-| `palette_storage`, `sorted_glyphs` | 34 | 1.18–26.4.1 |
+| `palette_storage` | 34 | 1.18–26.4.1 |
 | `preparation_cache`, `pack_reads` | 28 | 1.19.3–26.4.1 |
-| `glyph_warmup`, `unicode_font` | 26 | 1.20–26.4.1 |
+| `glyph_warmup`, `glyph_digits` | 26 | 1.20–26.4.1 |
 | `parent_chains` | 14 | 1.21.5–26.4.1 |
 | `atlas_upload` | 8 | 1.21.11–26.4.1 |
 | `cutout_coverage` | 8 | 1.21.11–26.4.1 |

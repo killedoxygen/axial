@@ -59,11 +59,8 @@ public final class TestPreparation {
     }
 
     private static void glyphs() throws Throwable {
-        var font = new Unicode(new ByteArrayInputStream(("0041:" + "18".repeat(16) + "\n1F600:" + "8001".repeat(16)).getBytes()));
-        assert font.read() && font.count == 2 && font.characters[1] == 0x1f600 && font.widths[1] == 16;
-        assert ((byte[]) font.rows[0])[15] == 0x18 && ((short[]) font.rows[1])[0] == (short) 0x8001;
-        for (String other : List.of("41:" + "18".repeat(16), "0041:" + "18".repeat(15), "0041:" + "1g".repeat(16), "0041"))
-            assert !new Unicode(new ByteArrayInputStream(other.getBytes())).read();
+        for (int i = 0; i < 256; i++)
+            assert Glyphs.digit((byte)i) == "0123456789ABCDEF".indexOf(i);
         var pages = Glyphs.keep("first", null, 0x1ff);
         assert Glyphs.page(null, 0) == null && Glyphs.page(pages, 0xff) == null && Glyphs.page(pages, 0x100).equals("first");
         assert Glyphs.page(pages, -1) == null && Glyphs.page(Glyphs.keep("far", pages, 0x10000), 0x10000) == null;
