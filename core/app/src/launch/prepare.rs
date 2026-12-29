@@ -2,7 +2,10 @@
 //! capability inside the validated command until the session settles.
 
 use crate::{
-    accounts::{directory::AccountDirectory, model::AccountId},
+    accounts::{
+        directory::AccountDirectory,
+        model::{AccountId, AccountKind},
+    },
     instances::directory::RegisteredInstance,
     instances::model::InstanceId,
     settings::SettingsStore,
@@ -99,6 +102,11 @@ impl PreparedSession {
     }
     pub(super) fn scenario(&self) -> &super::reports::LaunchProofScenario {
         &self.scenario
+    }
+
+    /// A Microsoft account that plays without a sign-in.
+    pub(super) fn is_signed_out(&self) -> bool {
+        self.account.kind() == AccountKind::Microsoft && self.credential_expires_at.is_none()
     }
 
     pub(super) fn memory(&self) -> &Memory {

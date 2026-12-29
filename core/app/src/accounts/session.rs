@@ -270,6 +270,12 @@ impl AuthService {
             .unwrap();
     }
 
+    /// Microsoft does not take the sign-in of this account any more.
+    pub(crate) fn expired_fixture(&self, id: &AccountId) {
+        let (_, sealed) = self.directory.get_signed(id).unwrap();
+        self.directory.forget_sign_in(id, &sealed.unwrap()).unwrap();
+    }
+
     /// Microsoft renews the sign-in of this account.
     pub(crate) async fn renewal_fixture(&self, id: &AccountId) -> Result<Account, AuthError> {
         let previous = self.signed_in(id).await?;

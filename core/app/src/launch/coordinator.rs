@@ -26,8 +26,9 @@ use ts_rs::TS;
 
 use super::session::SessionSnapshot;
 use super::{
+    QuickPlay,
     delivery::Offer,
-    model::{LaunchAuthContext, LaunchOptions, LaunchPlanRequest},
+    model::{LaunchAuthContext, LaunchOptions, LaunchPlanRequest, NO_TOKEN},
     mods::ModSet,
     newer::NewerJava,
     prepare::{Again, Memory, PreparedSession},
@@ -421,7 +422,7 @@ impl LaunchCoordinator {
                 _ => LaunchError::LibraryUnavailable,
             })?;
         stages.since("capture", "Settings and heap", began);
-        let account = stages.time("account", "Account", self.signed_in(account));
+        let account = stages.time("account", "Account", self.signed_in(account, request));
         let preparing = Preparing {
             admitted: &admitted,
             settings: &effective,
@@ -568,28 +569,28 @@ impl LaunchCoordinator {
     async fn signed_in(
         &self,
         account: Account,
+        request: &LaunchRequest,
     ) -> Result<(LaunchAuthContext, Vec<String>, Option<u64>), LaunchError> {
         if account.id.kind() == AccountKind::Offline {
             return Ok((LaunchAuthContext::offline(account.name), Vec::new(), None));
         }
-        let (account, sign_in) = self
-            .auth
-            .ready_sign_in(&account.id)
-            .await
-            .map_err(|_| LaunchError::OnlineAccountUnavailable)?;
+        let Ok((account, sign_in)) = self.auth.ready_sign_in(&account.id).await else {
+            // The player's own worlds need no sign-in. The attempt may have shown that
+            // the game isn't theirs any more.
+            let to_server = matches!(request.quick_play, Some(QuickPlay::Server { .. }));
+            let account = self.accounts.get(&account.id).ok();
+            let account = account
+                .filter(|account| account.owns_minecraft_java && !to_server)
+                .ok_or(LaunchError::OnlineAccountUnavailable)?;
+            let auth = LaunchAuthContext::player(account, NO_TOKEN.into());
+            return Ok((auth, Vec::new(), None));
+        };
         // The game shows a new skin that settles soon. It never waits for more:
         // the change goes on beside it, and Skins shows how it went.
         let settled = self.skins.flush_account(&account.id);
         let _ = tokio::time::timeout(SKIN_WAIT, settled).await;
         let token = sign_in.game_token().to_owned();
-        let auth = LaunchAuthContext {
-            uuid: account.id.minecraft_uuid(),
-            player_name: account.name,
-            access_token: token.clone(),
-            client_id: String::new(),
-            xuid: String::new(),
-            user_type: "msa".into(),
-        };
+        let auth = LaunchAuthContext::player(account, token.clone());
         Ok((auth, vec![token], Some(sign_in.game_expires_at())))
     }
 }

@@ -366,6 +366,46 @@ async fn play_starts_nothing_until_an_account_is_chosen() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn without_a_sign_in_a_player_gets_into_their_own_worlds_only() {
+    use crate::accounts::microsoft::MinecraftProfile;
+
+    const PLAYER: &str = "12345678123442348234123456789abc";
+    let (_root, coordinator, _id) = launch_fixture().await;
+    let profile = MinecraftProfile::fixture(PLAYER, "SavedPlayer");
+    let account = coordinator.auth.login_fixture(profile).await;
+    let to = |quick_play| LaunchRequest {
+        quick_play,
+        ..request()
+    };
+    let server = to(Some(QuickPlay::Server {
+        address: "example.org".into(),
+    }));
+    let world = to(Some(QuickPlay::World {
+        name: "Valley".into(),
+    }));
+    let sign_in = async |request| coordinator.signed_in(account.clone(), request).await;
+    let (auth, secrets, expires_at) = sign_in(&server).await.unwrap();
+    assert_eq!(secrets, [auth.access_token]);
+    assert!(expires_at.is_some());
+
+    coordinator.auth.expired_fixture(&account.id);
+    let menu = to(None);
+    for request in [&menu, &world] {
+        let (auth, secrets, expires_at) = sign_in(request).await.unwrap();
+        assert_eq!((&*auth.uuid, &*auth.player_name), (PLAYER, "SavedPlayer"));
+        assert_eq!(auth.access_token, NO_TOKEN);
+        assert!(secrets.is_empty() && expires_at.is_none());
+    }
+    let refused = sign_in(&server).await.map(drop);
+    assert_eq!(refused, Err(LaunchError::OnlineAccountUnavailable));
+
+    coordinator.auth.unowned_fixture(&account);
+    let refused = sign_in(&menu).await.map(drop);
+    assert_eq!(refused, Err(LaunchError::OnlineAccountUnavailable));
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn a_prepared_launch_ignores_what_others_put_into_the_versions_folder() {
     use futures_util::FutureExt;
     use std::time::Duration;
