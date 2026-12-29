@@ -22,9 +22,9 @@ pub(super) struct Disk {
 
 impl Disk {
     pub(super) fn of(installed: &InstalledVersionReceipt) -> Self {
-        let game = std::iter::once(installed.client_jar().to_owned());
         Self {
-            files: Arc::new(game.chain(installed.libraries()).collect()),
+            // No start needs more than a few of them.
+            files: Arc::new(installed.objects().collect()),
             is_far: Arc::default(),
         }
     }
