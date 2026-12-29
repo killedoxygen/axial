@@ -19,10 +19,10 @@
  "jobs": [
   {
    "game": "vanilla-1.21.1",
-   "tag": "plain2-a",
+   "tag": "plain2-b",
    "without": "",
    "rounds": "3",
-   "order": "off:half main:half",
+   "order": "main:half off:half",
    "kinds": "main off",
    "memory": "",
    "heap": "",
