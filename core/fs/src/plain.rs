@@ -134,7 +134,8 @@ pub fn remove_file(path: &Path) -> io::Result<()> {
 /// Whether the disk moves its parts to read from these files. Only such a disk takes this long.
 /// Most of seven reads decide, because one alone can be lucky or wait for others. Each is from
 /// another file, because within one the arm hardly moves. They go past the memory, which may
-/// still hold a new file.
+/// still hold a new file. Windows then forgets what it had of it, so nobody should need these
+/// files soon.
 pub fn is_far(files: &[PathBuf]) -> io::Result<bool> {
     #[repr(align(4096))]
     struct Page([u8; 4096]);
