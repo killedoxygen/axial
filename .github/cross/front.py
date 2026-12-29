@@ -1,5 +1,5 @@
 """Which program has the window in front. Windows raises the threads of that one, so a game behind another window gets less of a full processor."""
-import ctypes as c, json, os, subprocess as sp, sys, threading, time
+import ctypes as c, os, subprocess as sp, sys, threading, time
 from ctypes import wintypes as w
 
 def owner():
@@ -42,14 +42,8 @@ def cover():
     """A small window of another program in front of the game, as when the player reads something else."""
     return sp.Popen([sys.executable,'-c',COVER],stdin=sp.DEVNULL)
 
-def below(rows,pid):
-    """All that a process started, and what that started."""
-    found=[pid]
-    for parent in found:found+=[r['ProcessId'] for r in rows if r['ParentProcessId']==parent and r['ProcessId'] not in found]
-    return found[1:]
-def started(pid):
-    text=sp.run(['powershell','-NoProfile','-NonInteractive','-Command','ConvertTo-Json -Compress @(Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name)'],capture_output=True,timeout=60).stdout.decode(errors='replace')
-    rows=json.loads(text or '[]'); kids=below(rows,pid); return {r['ProcessId']:r['Name'] for r in rows if r['ProcessId'] in kids}
-def end(programs):
-    """A mod's own program outlives the game and later puts its window in front of the next one."""
-    for pid in programs:sp.run(['taskkill','/F','/T','/PID',str(pid)],capture_output=True)
+def end():
+    """The program of a mod can outlive the game and put its window in front of the next one. Crash Assistant's has no parent that still lives, but between two plays no other Java runs on this machine."""
+    text=sp.run(['tasklist','/FO','CSV','/NH'],capture_output=True,timeout=60).stdout.decode(errors='replace'); left=[l.split('"')[1] for l in text.splitlines() if l.lower().startswith(('"java.exe"','"javaw.exe"'))]
+    for name in set(left):sp.run(['taskkill','/F','/IM',name],capture_output=True)
+    return left

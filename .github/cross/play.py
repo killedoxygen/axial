@@ -171,12 +171,9 @@ def play(kind,tag,mode,saves,plan,limit=900,distance=8,extra=(),env=None,setting
     if 'stopping' in seen:
         try:p.wait(90)
         except sp.TimeoutExpired:pass
-    timer.cancel(); late.cancel(); code=p.poll()
-    try:left=front.started(p.pid) if host.win else {}
-    except Exception as e:left={}; emit('left',tag=tag,error=repr(e))
-    p.kill(); p.wait()
+    timer.cancel(); late.cancel(); code=p.poll(); p.kill(); p.wait()
     if ahead:
-        front.end(left); ahead.join(5); emit('front',tag=tag,rows=ahead.rows[:60],left=sorted(left.values()))
+        ahead.join(5); emit('front',tag=tag,rows=ahead.rows[:60],left=front.end())
         if covered:covered.kill()
     if turning:
         turning.join(120)
@@ -281,6 +278,12 @@ def disturbed(tag):
     s=json.loads((out/f'{tag}.samples.json').read_text()); others=[(x[0],x[3]-x[1]-x[2]) for x in s]
     return sum((q[0]-p[0])/1000 for p,q in zip(others,others[1:]) if q[1]-p[1]>.4*max(.001,(q[0]-p[0])/1000))>30
 
+def covered(tag):
+    """Whether another window was in front of the game for more than a second from the click on. Windows gives the game less of a processor then."""
+    rows=[json.loads(l) for l in (out/'play.jsonl').read_text(encoding='utf8').splitlines()]; ahead=next((r['rows'] for r in rows if r['event']=='front' and r['tag']==tag),[]); marks=next(r['marks'] for r in rows if r['event']=='play' and r['tag']==tag)
+    at=lambda w:next((m[0] for m in marks if m[1].startswith(w)),None); a,b=at('open'),at('done')
+    return bool(a and b) and sum(max(0,min(q[0],b)-max(p[0],a)) for p,q in zip(ahead,ahead[1:]+[[b]]) if p[1]!='game')>1000
+
 def moment():
     """When the prepared game has to open the world, in milliseconds after Play, so that its flight begins when the last ordinary one did."""
     plays=[r for r in map(json.loads,(out/'play.jsonl').read_text(encoding='utf8').splitlines()) if r['event']=='play' and r['mode']=='speed']
@@ -316,7 +319,7 @@ def speed(order,rounds,java,plan,old=False):
             if plan.get('why'):reasons(tag,n)
             shutil.rmtree(Path(kinds[base]['args'][kinds[base]['args'].index('--gameDir')+1])/'saves/studied',ignore_errors=True)
             if time.monotonic()-began>plan.get('budget',18000):emit('budget'); return
-        spoilt=[k for k in order if disturbed(f'{k.replace(":","-")}.{n}')]
+        spoilt=[k for k in order if ':behind' not in k and (disturbed(f'{k.replace(":","-")}.{n}') or covered(f'{k.replace(":","-")}.{n}'))]
         # The recorder of the turns works beside the game itself and says whether others did.
         if spoilt and again<3 and not plan.get('turns'):again+=1; rounds+=1; emit('disturbed',round=n,plays=spoilt)
 
