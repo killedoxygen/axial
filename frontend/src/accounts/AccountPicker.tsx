@@ -7,7 +7,7 @@ import { glideThumb, settleChildren } from '../ui/motion';
 import { Popover } from '../ui/Popover';
 import { tipProps } from '../ui/Tip';
 import { AccountHead, AccountKindChip, AccountKindMark } from './account-face';
-import { AccountAdders, AccountList, accountMenuItems, accountSwitch } from './account-rows';
+import { AccountAdders, AccountList, accountMenuItems } from './account-rows';
 
 /**
  * The accounts as the page's tabs, then the way to add one. The tab of the one being played as opens what can be done
@@ -77,7 +77,6 @@ export function AccountPicker(): JSX.Element {
       {accounts.map((account) => {
         const { active } = account;
         const name = account.display_name;
-        const { ok, title } = accountSwitch(account);
         const headOnly = layout.compact && !active;
         return (
           <button
@@ -89,8 +88,8 @@ export function AccountPicker(): JSX.Element {
             aria-label={`${name}, ${account.kind === 'microsoft' ? 'Microsoft' : 'Offline'}`}
             data-active={active}
             hidden={behind.has(account)}
-            disabled={snapshot.state !== 'ready' || (!active && !ok)}
-            title={headOnly ? undefined : active ? `Actions for ${name}` : title}
+            disabled={snapshot.state !== 'ready'}
+            title={headOnly ? undefined : active ? `Actions for ${name}` : `Switch to ${name}`}
             onClick={(event) => {
               if (active) openContextMenu(event, accountMenuItems(account), event.currentTarget);
               else void selectAccount(account);

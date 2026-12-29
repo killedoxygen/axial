@@ -13,7 +13,7 @@ active: boolean, minecraft_profile?: MinecraftProfile, profile_skin?: ProfileSki
 /**
  * It gets into the game without another word to Microsoft.
  */
-online_mode_ready: boolean, online_action: AccountActionState, refresh_action: AccountActionState, profile_sync_action: AccountActionState, 
+online_mode_ready: boolean, refresh_action: AccountActionState, profile_sync_action: AccountActionState, 
 /**
  * Changing the Minecraft profile's skin or cape.
  */

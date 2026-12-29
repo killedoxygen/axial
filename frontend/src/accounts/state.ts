@@ -8,7 +8,6 @@ import { showOnboardingOverlay } from '../app/route';
 import { showConfirm } from '../ui/Dialog';
 import * as accountsApi from './api';
 import { boundedMessage } from './api';
-import type { AccountActionState } from '../generated/AccountActionState';
 import type { AccountListResponse } from '../generated/AccountListResponse';
 import type { AccountView } from '../generated/AccountView';
 import { accountsSnapshot, type AccountsSnapshot } from './snapshot';
@@ -21,10 +20,6 @@ export const accountsNotice = signal<string | null>(null);
 
 let accountsRequestId = 0;
 let accountsRefresh: Promise<void> | null = null;
-
-export function actionUnavailableMessage(action: AccountActionState | undefined, fallback: string): string {
-  return action?.disabled_reason || fallback;
-}
 
 export function microsoftSignInAvailable(snapshot = accountsSnapshot.value): boolean {
   return snapshot.state === 'ready' && snapshot.signInAvailable;
@@ -98,13 +93,6 @@ async function runAccountsOp(
 export async function selectAccount(account: AccountView): Promise<boolean> {
   if (accountsOp.value) return false;
   if (account.active) return true;
-  if (account.kind === 'microsoft' && !account.online_action.enabled) {
-    accountsNotice.value = actionUnavailableMessage(
-      account.online_action,
-      'This Microsoft account is not available for Online mode.',
-    );
-    return false;
-  }
   return runAccountsOp(
     'select',
     () => accountsApi.selectAccount(account.account_id),
@@ -195,12 +183,7 @@ export async function signInWithMicrosoftAccount(): Promise<boolean> {
       const list = await accountsApi.listAccounts();
       const active = list.accounts.find((account) => account.active);
       if (!active?.online_mode_ready) {
-        throw new Error(
-          actionUnavailableMessage(
-            active?.online_action,
-            'Microsoft sign-in completed, but account state is unavailable.',
-          ),
-        );
+        throw new Error('Microsoft sign-in completed, but account state is unavailable.');
       }
       return list;
     },
