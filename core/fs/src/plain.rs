@@ -3,7 +3,7 @@
 use crate::EntryKind;
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::{self, Read, Seek, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -131,25 +131,30 @@ pub fn remove_file(path: &Path) -> io::Result<()> {
     patiently(|| fs::remove_file(path))
 }
 
-/// Whether the disk moves its parts for small reads from this large file. Only such a disk
-/// takes this long. Most of seven reads decide, because one alone can be lucky or wait for
-/// others. They go past the memory, which may still hold a new file.
-pub fn is_far(path: &Path) -> io::Result<bool> {
+/// Whether the disk moves its parts to read from these files. Only such a disk takes this long.
+/// Most of seven reads decide, because one alone can be lucky or wait for others. Each is from
+/// another file, because within one the arm hardly moves. They go past the memory, which may
+/// still hold a new file.
+pub fn is_far(files: &[PathBuf]) -> io::Result<bool> {
     #[repr(align(4096))]
     struct Page([u8; 4096]);
     let mut page = Page([0; 4096]);
     let mut options = File::options();
     platform::OpenOptionsExt::custom_flags(&mut options, platform::PAST_MEMORY);
-    let mut file = options.read(true).open(path)?;
-    let pages = file.metadata()?.len() / 4096;
+    options.read(true);
     let mut slow = 0;
-    for part in 1..=7 {
-        file.seek(io::SeekFrom::Start(pages * part / 8 * 4096))?;
+    for path in (0..7).filter_map(|part| files.get(files.len() * part / 7)) {
+        let mut file = options.open(path)?;
         let began = Instant::now();
-        file.read_exact(&mut page.0)?;
-        slow += usize::from(began.elapsed() > Duration::from_millis(3));
+        let _ = file.read(&mut page.0)?;
+        slow += usize::from(began.elapsed() > Duration::from_millis(2));
     }
     Ok(slow > 3)
+}
+
+/// Asks for a whole file before somebody needs its parts.
+pub fn read_ahead(path: &Path) -> io::Result<()> {
+    crate::platform::read_ahead(&File::open(path)?)
 }
 
 /// Removes a folder with all that is in it. A link goes, what it leads to stays.

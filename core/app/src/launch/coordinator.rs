@@ -274,8 +274,9 @@ impl LaunchCoordinator {
             && settings.jvm_preset == ConfigJvmPreset::Automatic
         {
             let major = u32::try_from(required.major_version).unwrap_or_default();
+            let is_small = super::resources::is_small(settings);
             self.runtimes
-                .with_probe_options(super::jvm::automatic_args(major))
+                .with_probe_options(super::jvm::automatic_args(major, is_small))
         } else {
             self.runtimes.clone()
         }
@@ -498,11 +499,9 @@ impl LaunchCoordinator {
                 if let Some(linked) = &command.linked {
                     let reserved = work.activity().reserved_mib;
                     let crowded = super::resources::crowds_out(&host, reserved, linked.size());
-                    if crowded && linked.is_far().await {
+                    if crowded && command.disk.is_far().await {
                         command.linked = None;
                         fallback = "little_memory";
-                    } else {
-                        linked.read_ahead();
                     }
                 }
                 Ok::<_, LaunchError>(command)

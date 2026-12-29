@@ -287,7 +287,6 @@ fn anything_that_changed_leaves_the_command_as_it_was() {
         properties: vec!["-Daxial.table=t".into()],
         mods: Some(ModSet::observe(&game).unwrap()),
         files: Arc::new(vec![file]),
-        largest: jar.clone(),
         _published: op.use_published([]).unwrap(),
     };
     let expected = |added, limits: &[&str]| {

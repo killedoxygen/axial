@@ -400,6 +400,12 @@ impl InstalledVersionReceipt {
         paths.filter(|path| path.starts_with("libraries/"))
     }
 
+    /// Where the libraries are.
+    pub(crate) fn libraries(&self) -> impl Iterator<Item = PathBuf> {
+        let paths = self.library_paths().filter(|path| path.ends_with(".jar"));
+        paths.map(|path| self.checked.root.join(path))
+    }
+
     /// Identifies every installed file that can hold code or name it.
     pub(crate) fn code_digest(&self) -> [u8; 32] {
         let mut digest = sha2::Sha256::new();
