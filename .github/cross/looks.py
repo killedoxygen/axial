@@ -140,7 +140,7 @@ def main(p,java,plan):
         for kind in order:
             t=tag(kind,'land'); ok,d,_=p.play(base(kind),t,'picture',dict(studied=studied),steps('title','join studied','sleep 3',*call,'command kill @e[type=!player]',f'at 32 {H} 0 0 35','picture land-a',f'at -60 {H} 90 140 20','picture land-b',f'at 100 90 -100 -45 10','picture land-c','screen language','sleep 2','picture language','stop'),900,env=raster,settings=look)
             shutil.rmtree(d/'saves/studied',ignore_errors=True)
-            t=tag(kind,'debug'); ok,d,_=p.play(base(kind),t,'picture',dict(debug=empty),steps('join debug','sleep 3',*call,*spots,'stop'),1500,distance=12,env=raster,settings=look)
+            t=tag(kind,'debug'); ok,d,_=p.play(base(kind),t,'picture',dict(debug=empty),steps('join debug','sleep 3',*call,*spots,'reload',*[x.replace('picture debug','picture reloaded') for x in spots[:len(spots)//2]],'title','stop'),2400,distance=12,env=raster,settings=look)
             finish(kind,d,'debug',t)
 
 RASTER=dict(LP_NO_RAST=None)
@@ -161,8 +161,8 @@ def played(p,java,plan,order,tag,base,steps,finish,plain):
     finally:p.version=version
     H=p.HEIGHT
     for kind in order:
-        t=tag(kind,'scene'); ok,d,_=p.play(base(kind),t,'scene',dict(studied=studied),steps('title','join studied','sleep 3',near,'command kill @e[type=!player]',f'file {file.as_posix()}','sleep 6',*scene.spots('first'),
-            'reload','digest reloaded',*scene.spots('reloaded'),'pack look on','digest pack',*scene.spots('pack'),'shader on',*scene.spots('shader'),'reload',*scene.spots('shader-reloaded'),'shader off','pack look off',*scene.spots('plain'),
+        t=tag(kind,'scene'); ok,d,_=p.play(base(kind),t,'scene',dict(studied=studied),steps('join studied','sleep 3',near,'command kill @e[type=!player]',f'file {file.as_posix()}','sleep 6',*scene.spots('first'),'title',
+            'reload',*scene.spots('reloaded'),'reload',*scene.spots('again'),'digest reloaded','pack look on',*scene.spots('pack'),'digest pack','shader on',*scene.spots('shader'),'reload',*scene.spots('shader-reloaded'),'shader off','pack look off',*scene.spots('plain'),
             'language ja_jp','screen language','sleep 2','picture japanese','language ar_sa','screen language','sleep 2','picture arabic','language de_de','digest german','screen language','sleep 2','picture german','stop'),2400,env=RASTER,settings=look,variant=kind.split(':')[1:])
         finish(kind,d,'studied',t)
         t=tag(kind,'old'); ok,d,_=p.play(base(kind),t,'scene',dict(old=old),steps('join old','sleep 3',*[f'command {c}' for c in STILL],'command kill @e[type=!player]',f'at 0 {H} 0 0 30','sleep 8','picture old-a',f'at -60 {H} 90 140 20','picture old-b','stop'),900,env=RASTER,settings=look,variant=kind.split(':')[1:])
