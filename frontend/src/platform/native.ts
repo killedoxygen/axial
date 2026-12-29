@@ -273,10 +273,3 @@ export async function openExternalURL(url: string): Promise<void> {
 
   window.open(externalUrl.href, '_blank', 'noopener,noreferrer');
 }
-
-export async function windowSetResizeBackground(dark: boolean): Promise<boolean> {
-  const core = nativeCommands();
-  if (!core) return false;
-  await core.invoke('window_set_resize_background', { dark });
-  return true;
-}

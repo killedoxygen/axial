@@ -1,41 +1,22 @@
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { Button } from '../ui/Atoms';
 import { Icon } from '../ui/Icons';
 import { Slider } from '../ui/Slider';
-import { ThemeTiles } from '../ui/SettingsSheet';
-import { applyTheme, resetThemeToDefault, setThemeMode, themeModeUnavailable, type ThemeMode } from '../app/theme';
-import { defaults, local } from '../app/local-state';
+import { accentHue, applyTheme, previewHue } from '../app/theme';
+import { local } from '../app/local-state';
 import { PRESET_HUES } from '../app/tokens';
-import { useTheme } from '../app/use-theme';
-
-export function ThemeChoice(): JSX.Element {
-  const mode: ThemeMode = useTheme().dark ? 'dark' : 'light';
-  return (
-    <ThemeTiles<ThemeMode>
-      value={mode}
-      ariaLabel="Theme mode"
-      onChange={(next) => void setThemeMode(next)}
-      options={[
-        { value: 'dark', label: 'Dark', disabledReason: themeModeUnavailable('dark') ?? undefined },
-        { value: 'light', label: 'Light', disabledReason: themeModeUnavailable('light') ?? undefined },
-      ]}
-    />
-  );
-}
 
 export function AccentField({
   compact = false,
   feedback,
 }: {
-  /** Without Reset, for onboarding. */
+  /** The hue behind a swatch of its own, for onboarding. */
   compact?: boolean;
   feedback?: (hue: number) => void;
 } = {}): JSX.Element {
-  useTheme();
+  const initialHue = accentHue.value;
   const [customOpen, setCustomOpen] = useState(compact && local.theme === 'custom');
 
-  const initialHue = PRESET_HUES[local.theme] ?? local.customHue;
   const [hue, setHue] = useState<number>(initialHue);
   const latest = useRef(initialHue);
   const previewFrame = useRef<number | null>(null);
@@ -51,12 +32,7 @@ export function AccentField({
     previewFrame.current = requestAnimationFrame(() => {
       previewFrame.current = null;
       setHue(latest.current);
-      applyTheme('custom', latest.current, {
-        vibrancy: local.customVibrancy,
-        lightness: local.lightness,
-        silent: true,
-        transient: true,
-      });
+      previewHue(latest.current);
     });
   };
 
@@ -68,13 +44,7 @@ export function AccentField({
     if (id !== 'custom') setCustomOpen(false);
     latest.current = value;
     setHue(value);
-    applyTheme(id, value, { feedback: feedback && (() => feedback(value)) });
-  };
-
-  const resetToDefault = (): void => {
-    latest.current = defaults.customHue;
-    setHue(defaults.customHue);
-    resetThemeToDefault();
+    applyTheme(id, value, feedback && (() => feedback(value)));
   };
 
   const onDrag = (h: number): void => {
@@ -127,11 +97,6 @@ export function AccentField({
           onChange={onDrag}
           onCommit={(value) => commit('custom', value)}
         />
-      )}
-      {!compact && (
-        <Button variant="ghost" onClick={resetToDefault}>
-          Reset
-        </Button>
       )}
     </div>
   );

@@ -172,7 +172,7 @@ export function lookupMinecraftSkin(username: string): Promise<UsernameProfile> 
 export function boundedMessage(value: string | undefined, fallback: string): string {
   const trimmed = value?.trim();
   if (!trimmed) return fallback;
-  return trimmed.length > 180 ? `${trimmed.slice(0, 177)}...` : trimmed;
+  return trimmed.length > 180 ? `${trimmed.slice(0, 177)}…` : trimmed;
 }
 
 export function savedSkinSourceLabel(source: string): string {
@@ -184,7 +184,7 @@ export function savedSkinSourceLabel(source: string): string {
     case 'minecraft_username_skin':
       return 'Player lookup';
     case 'local_upload':
-      return 'Upload';
+      return 'Your file';
     default:
       return 'Saved skin';
   }

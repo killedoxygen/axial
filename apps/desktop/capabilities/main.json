@@ -19,7 +19,6 @@
     "allow-window-toggle-maximize",
     "allow-window-is-maximized",
     "allow-window-start-dragging",
-    "allow-window-set-resize-background",
     "allow-window-close",
     "allow-app-restart",
     "allow-edits-saved"

@@ -77,7 +77,8 @@ async function runAccountsOp(
     if (!list) return false;
     forgetReads();
     accountsSnapshot.value = ready(list);
-    if (!showOnboardingOverlay.value) toast(typeof done === 'string' ? done : done(list));
+    const message = typeof done === 'string' ? done : done(list);
+    if (message && !showOnboardingOverlay.value) toast(message);
     return true;
   } catch (err: unknown) {
     accountsNotice.value = accountsErrorText(err, fallbackError);
@@ -95,12 +96,13 @@ export async function selectAccount(account: AccountView): Promise<boolean> {
   return runAccountsOp(
     'select',
     () => accountsApi.selectAccount(account.account_id),
-    'Account selected.',
-    'Could not reach the local backend to switch account.',
+    // Every switcher shows who is played as.
+    '',
+    'Could not switch the account. Try again.',
   );
 }
 
-/** Adds an offline identity and selects it; asks for its name when none is given. */
+/** Adds an offline account and selects it; asks for its name when none is given. */
 export function createOfflineAccount(username?: string): Promise<boolean> {
   const known = accountsSnapshot.value.accounts.length;
   return runAccountsOp(
@@ -110,12 +112,12 @@ export function createOfflineAccount(username?: string): Promise<boolean> {
       return name ? accountsApi.createOfflineAccount(name) : null;
     },
     (list) =>
-      list.accounts.length > known ? 'Offline identity created.' : 'You already had this identity. It is selected now.',
-    'Could not reach the local backend to create offline identity.',
+      list.accounts.length > known ? 'Offline account added' : 'You already had this account. It is selected now.',
+    'Could not add the offline account. Try again.',
   );
 }
 
-/** Renames an offline identity. That gives it a new id, so its chosen look moves with it. */
+/** Renames an offline account. That gives it a new id, so its chosen look moves with it. */
 export function renameOfflineAccount(account: AccountView): Promise<boolean> {
   return runAccountsOp(
     'rename-offline',
@@ -127,8 +129,8 @@ export function renameOfflineAccount(account: AccountView): Promise<boolean> {
       if (renamed) moveAccountSkin(account.account_id, renamed.account_id);
       return list;
     },
-    'Offline identity updated.',
-    'Could not reach the local backend to rename offline identity.',
+    'Account renamed',
+    'Could not rename the account. Try again.',
   );
 }
 
@@ -137,9 +139,8 @@ export async function removeAccount(account: AccountView): Promise<void> {
   await runAccountsOp(
     'remove',
     async () => {
-      const ok = await showConfirm(`${actionText} ${account.display_name} from this launcher?`, {
-        title:
-          account.kind === 'microsoft' ? (account.active ? 'Sign out' : 'Remove Microsoft account') : 'Remove identity',
+      const ok = await showConfirm(`${actionText} ${account.display_name} from Axial?`, {
+        title: actionText === 'Sign out' ? 'Sign out' : 'Remove account',
         destructive: true,
         confirmText: actionText,
       });
@@ -148,8 +149,8 @@ export async function removeAccount(account: AccountView): Promise<void> {
       forgetAccountSkin(account.account_id);
       return list;
     },
-    'Account removed.',
-    'Could not reach the local backend to remove account.',
+    'Account removed',
+    'Could not remove the account. Try again.',
   );
 }
 
@@ -157,8 +158,8 @@ export async function refreshMicrosoftSignIn(account: AccountView): Promise<void
   await runAccountsOp(
     'refresh',
     () => accountsApi.refreshMicrosoftSignIn(account.account_id),
-    'Microsoft sign-in refreshed.',
-    'Could not reach the local backend to refresh Microsoft sign-in.',
+    'Microsoft sign-in renewed',
+    'Could not renew the Microsoft sign-in. Try again.',
   );
 }
 
@@ -166,8 +167,8 @@ export async function syncMinecraftProfile(account: AccountView): Promise<void> 
   await runAccountsOp(
     'sync',
     () => accountsApi.syncMinecraftProfile(account.account_id),
-    'Minecraft profile synced.',
-    'Could not reach the local backend to sync Minecraft profile.',
+    'Minecraft profile synced',
+    'Could not sync the Minecraft profile. Try again.',
   );
 }
 

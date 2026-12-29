@@ -1,7 +1,7 @@
 import type { ComponentChildren, JSX } from 'preact';
 import { useState } from 'preact/hooks';
 import { USERNAME_MAX_LEN, USERNAME_MIN_LEN } from '../accounts/player-name';
-import { Ring } from '../ui/Atoms';
+import { Button, Ring } from '../ui/Atoms';
 import { Logo } from '../ui/Logo';
 import { Icon } from '../ui/Icons';
 import { MicrosoftMark } from '../ui/MicrosoftMark';
@@ -61,16 +61,18 @@ export function Identity({
         {offline ? (
           <div class="cp-ob-body">
             {canSignIn && (
-              <button
-                type="button"
-                class={`cp-btn cp-btn--lg cp-ob-msa cp-btn--${name ? 'soft' : 'primary'}`}
+              <Button
+                full
+                variant={name ? 'secondary' : 'primary'}
+                icon={
+                  <span class="cp-ob-msa-mark">
+                    <MicrosoftMark />
+                  </span>
+                }
                 onClick={() => void identity.signIn()}
               >
-                <span class="cp-ob-msa-mark">
-                  <MicrosoftMark />
-                </span>
                 Sign in with Microsoft
-              </button>
+              </Button>
             )}
             <label class="cp-ob-prompt" for="cp-player-name">
               {canSignIn ? 'or play offline' : 'Play offline'}
@@ -102,10 +104,9 @@ export function Identity({
                 aria-invalid={!!nameError || undefined}
               />
               {ready && (
-                <button type="submit" class="cp-btn cp-btn--primary" aria-label="Continue">
-                  <span>Continue</span>
-                  <Icon name="arrow-right" size={16} />
-                </button>
+                <Button type="submit" label="Continue" trailing={<Icon name="arrow-right" size={16} />}>
+                  Continue
+                </Button>
               )}
             </div>
             <div class="cp-ob-help" id="cp-name-help" role="status">
@@ -134,9 +135,9 @@ export function Identity({
             {waiting && <Ring size={24} />}
             {!waiting && <Next label="Continue" disabled={!ready} />}
             {!waiting && canSignIn && (
-              <button class="cp-btn cp-btn--ghost" type="button" onClick={() => void identity.signIn()}>
+              <Button variant="ghost" onClick={() => void identity.signIn()}>
                 Switch account
-              </button>
+              </Button>
             )}
           </div>
         )}

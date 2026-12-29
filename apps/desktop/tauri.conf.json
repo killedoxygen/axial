@@ -22,7 +22,7 @@
       "decorations": true,
       "transparent": false,
       "shadow": true,
-      "backgroundColor": "#100D0AFF"
+      "backgroundColor": "#0A0D09FF"
     }],
     "security": {
       "capabilities": ["main-capability"],

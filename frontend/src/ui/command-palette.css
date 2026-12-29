@@ -1,8 +1,8 @@
-/* One icon column at 16px and one text edge at 46px, shared by the field, the group names and the rows. */
+/* The field, the group names and the rows share one column for icons and one edge for text: a row's own. */
 .cp-cmd-overlay {
   position: fixed;
   inset: 0;
-  z-index: 2000;
+  z-index: var(--z-top);
   display: flex;
   align-items: flex-start;
   justify-content: center;
@@ -15,12 +15,11 @@
   animation: cp-leave var(--t-quick) var(--ease-in) both !important;
 }
 .cp-cmd {
-  --inner: 8px;
   display: flex;
   flex-direction: column;
   width: 540px;
   max-width: calc(100vw - 32px);
-  padding: 6px;
+  padding: var(--s1);
   --enter-y: 10px;
   --enter-scale: 0.96;
   animation: cp-enter var(--t-pop) var(--ease-spring) backwards;
@@ -31,17 +30,18 @@
 .cp-cmd-search {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--s3);
   height: var(--h-lg);
-  padding: 0 8px 0 18px;
-  border-radius: var(--inner);
+  padding: 0 var(--s2) 0 var(--s3);
+  border-radius: var(--rad-row);
   background: var(--fill);
   color: var(--text-mute);
   cursor: grab;
 }
 .cp-cmd-search svg {
   flex: none;
-  margin-right: 2px;
+  width: 20px;
+  height: 16px;
 }
 .cp-cmd-search input {
   flex: 1;
@@ -52,126 +52,58 @@
   outline: none;
   background: none;
   color: var(--text);
-  font-size: 13px;
-  font-weight: 500;
+  font: var(--type-control);
 }
 .cp-cmd-list {
+  --fade: 44px;
+  scroll-padding-block: var(--fade);
   max-height: min(420px, 86vh - 120px);
   overflow-y: auto;
   scrollbar-width: none;
 }
-.cp-cmd-list[data-more='true'] {
-  mask-image: linear-gradient(to bottom, #000 calc(100% - 44px), transparent);
-}
 .cp-cmd-group {
-  padding: 10px 16px 4px 46px;
+  /* Under the names: past the row's picture. */
+  padding: 10px var(--s3) var(--s1) calc(var(--s3) + 20px + var(--s3));
   color: var(--text-mute);
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 16px;
-}
-.cp-cmd-item {
-  --chip-bg: var(--fill-2);
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  height: 34px;
-  padding: 0 8px 0 16px;
-  border: 0;
-  border-radius: var(--inner);
-  background: none;
-  color: var(--text);
-  font-family: inherit;
-  font-size: 13px;
-  font-weight: 500;
-  text-align: left;
-  cursor: pointer;
-}
-/* In hand: the neutral fill and an accent icon, as an active tab. */
-.cp-cmd-item[data-active='true'] {
-  --chip-bg: var(--fill-3);
-  background: var(--fill-2);
-}
-.cp-cmd-lead {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 20px;
-  height: 20px;
-  color: var(--text-dim);
-}
-.cp-cmd-item[data-active='true'] .cp-cmd-lead {
-  color: var(--accent);
-}
-.cp-cmd-lead .cp-tile {
-  width: 20px;
-  height: 20px;
-  border-radius: var(--rad-chip);
-}
-.cp-cmd-lead .cp-tile-glyph {
-  width: 56%;
-  height: 56%;
-}
-.cp-cmd-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.cp-cmd-item .cp-chips {
-  flex: none;
-  flex-wrap: nowrap;
-  gap: 4px;
-  margin-left: -2px;
-}
-.cp-cmd-end {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex: none;
-  margin-left: auto;
+  font: var(--type-label);
 }
 .cp-cmd-verb {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--s2);
   color: var(--text-mute);
-  font-size: 12px;
+  font: var(--type-small);
 }
-.cp-cmd-verb .cp-kbd {
-  color: var(--text-mute);
+/* Read by its words: a small picture, and rows as close as a menu's. */
+.cp-cmd .cp-row {
+  --pic: 20px;
+  min-height: 34px;
+  padding-block: 2px;
+}
+/* In hand: an accent icon, as an active tab. */
+.cp-cmd .cp-row[data-active='true'] .cp-item-art {
+  color: var(--accent);
+}
+/* An instance keeps the room for its actions, so its name is as long in hand as it was before. */
+.cp-cmd .cp-row:not([data-active='true']) :is(.cp-cmd-verb, .cp-btn) {
+  visibility: hidden;
 }
 .cp-cmd-none {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 10px;
+  gap: var(--s3);
   height: 64px;
   margin: 0;
   color: var(--text-dim);
-  font-size: 13px;
-  font-weight: 500;
+  font: var(--type-body);
 }
 .cp-cmd > .cp-legend {
-  gap: 14px;
+  gap: var(--s3);
   height: 28px;
   margin-top: 2px;
-  padding: 0 16px;
+  padding: 0 var(--s4);
 }
 .cp-cmd > .cp-legend > span {
-  gap: 6px;
-}
-.cp-cmd > .cp-legend .cp-kbd {
-  color: var(--text-mute);
-}
-/* Here a one-glyph key is a square cap, whatever the glyph's own width. */
-.cp-cmd .cp-kbd--key {
-  width: 18px;
-  padding: 0;
-}
-/* A loader's mark leads the instance it would make. */
-.cp-cmd-loader {
-  background-color: currentColor;
-  mask: var(--cp-loader-src) center / contain no-repeat;
+  gap: var(--s2);
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { apiModule, loadSource, requireDependency } from './source';
+import { apiModule, loadSource, pageParts, requireDependency } from './source';
 import { queueSnapshot } from './wire';
 import type { ActiveDownload } from '../src/install/queue';
 import type { SessionSnapshot } from '../src/generated/SessionSnapshot';
@@ -104,8 +104,9 @@ function renderControls(h: ReturnType<typeof harness>, surface: 'widget' | 'abou
     'app/store': h.store,
     'ui/Atoms': { Button: 'Button', Meter: 'Meter', Ring: 'Ring', Chip: 'Chip' },
     'ui/Face': { Face: 'Face' },
+    'ui/Item': { Item: 'Item' },
+    'ui/Page': pageParts,
     'ui/Icons': { Icon: 'Icon' },
-    'ui/SettingsSheet': { SettingRow: 'SettingRow', SettingsSection: 'SettingsSection' },
     'ui/format': { formatBytes: String },
     'platform/native': { hasNativeDesktopRuntime: () => true, openExternalURL: async () => {} },
     'app/toast': { toast() {}, errMessage: String },
@@ -219,7 +220,7 @@ test('a check says what it found, and a background check stays quiet', async () 
   assert.equal(h.updater.updateCheckState.value, 'error');
   assert.equal(h.notices.length, 1);
   await h.updater.checkForUpdates();
-  assert.equal(h.notices[1], 'Failed to check updates: Offline');
+  assert.equal(h.notices[1], 'Could not check for updates: Offline');
 });
 
 test('the update dock owns a visible failure and the toast covers a collapsed dock', () => {

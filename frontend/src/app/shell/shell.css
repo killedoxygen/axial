@@ -1,5 +1,4 @@
 .cp-frame {
-  --cp-rail-w: 72px;
   width: 100%;
   height: 100%;
   background: var(--bg-deep);
@@ -11,7 +10,7 @@
 /* ── Rail ── */
 .cp-rail {
   position: relative;
-  z-index: 20;
+  z-index: 1;
   width: var(--cp-rail-w);
   height: 100%;
   flex-shrink: 0;
@@ -19,9 +18,7 @@
   flex-direction: column;
   align-items: center;
   gap: 6px;
-  padding: 10px 0 12px;
-  /* Depth by tone, like the solid button's socket: a lit top edge over a darker foot. Nothing casts. */
-  --rail-depth: inset 0 1px 0 oklch(1 0 0 / 0.05), inset 0 -1px 0 oklch(0 0 0 / 0.16);
+  padding: 10px 0 var(--s3);
 }
 .cp-rail-brand {
   width: 44px;
@@ -39,6 +36,8 @@
 }
 .cp-mark {
   overflow: visible;
+  /* Drawn in the brand's green, turned to the accent. */
+  filter: hue-rotate(calc((var(--hue) - 140) * 1deg));
 }
 .cp-mark-face,
 .cp-mark-left,
@@ -64,14 +63,13 @@
   height: 44px;
   padding: 0;
   border: 0;
-  border-radius: var(--hold);
+  border-radius: var(--rad-tile);
   background: transparent;
   color: var(--text-mute);
   cursor: pointer;
   transition:
     background var(--t-quick) var(--ease-out),
     color var(--t-quick) var(--ease-out),
-    box-shadow var(--t-quick) var(--ease-out),
     scale var(--t-press) var(--ease-spring);
 }
 .cp-rail-btn:hover,
@@ -87,7 +85,6 @@
 .cp-rail-btn[data-active='true'] {
   background: var(--fill-2);
   color: var(--accent);
-  box-shadow: var(--rail-depth);
 }
 .cp-rail-btn[data-accent='true'] {
   color: var(--accent);
@@ -99,7 +96,7 @@
 .cp-rail-slot {
   flex: 1;
   min-height: 0;
-  margin: 8px 0 14px;
+  margin: var(--s2) 0 var(--s4);
 }
 /* Reserve the add button and padding, then fit whole tiles with one gap apiece. */
 .cp-rail-tray {
@@ -115,15 +112,15 @@
   width: 52px;
   max-height: calc(var(--tray-base) + round(down, 100% - var(--tray-base), var(--tile-size) + var(--tile-gap)));
   padding: var(--tray-pad) 0;
-  border-radius: var(--hold-lg);
+  border-radius: var(--rad-pop);
   background: var(--tile);
-  box-shadow: var(--rail-depth);
 }
 .cp-rail-tray .cp-rail-btn {
   width: var(--add-size);
   height: var(--add-size);
 }
 .cp-rail-instances {
+  --fade: 30px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -147,7 +144,7 @@
   scroll-snap-align: start;
   padding: 0;
   border: 0;
-  border-radius: var(--hold);
+  border-radius: var(--rad-tile);
   background: transparent;
   cursor: pointer;
   transition: scale var(--t-press) var(--ease-spring);
@@ -156,10 +153,8 @@
   scale: 0.92;
 }
 .cp-rail-tile-art {
-  width: 38px;
-  height: 38px;
-  border-radius: var(--hold-sm);
-  opacity: 0.62;
+  --pic: 38px;
+  opacity: var(--rest);
   filter: saturate(0.85);
   transition:
     opacity var(--t-pop) var(--ease-out),
@@ -172,11 +167,10 @@
 }
 .cp-rail-tile[data-active='true'] {
   background: var(--fill-3);
-  box-shadow: var(--rail-depth);
 }
 /* Installing: the cover dims and the ring runs along the tile's own edge, where the current one has its fill. */
 .cp-rail-tile[data-installing='true'] .cp-rail-tile-art {
-  opacity: 0.42;
+  opacity: var(--rest);
   filter: saturate(0.55);
 }
 .cp-rail-tile > .cp-ring {
@@ -191,7 +185,7 @@
   width: 10px;
   height: 10px;
   border: 2px solid var(--tile);
-  border-radius: 4px;
+  border-radius: var(--rad-mark);
   background: var(--accent);
 }
 .cp-rail-tile[data-session-active='true']:not([data-running='true']) .cp-rail-tile-dot {
@@ -202,7 +196,7 @@
   width: 240px;
 }
 .cp-userm .cp-menu-item {
-  padding: 0 8px 0 11px;
+  padding: 0 var(--s2) 0 var(--s3);
 }
 .cp-userm .cp-menu-item > svg:first-child {
   margin-right: 5px;
@@ -218,17 +212,17 @@
   --chip-bg: var(--fill-2);
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--s2);
   height: 36px;
-  margin-bottom: 4px;
-  padding: 0 8px 0 6px;
-  font-size: 13px;
+  margin-bottom: var(--s1);
+  padding: 0 var(--s2) 0 var(--s2);
+  font: var(--type-body);
 }
 .cp-userm-me strong {
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  font-weight: 650;
+  font: var(--type-action);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -238,10 +232,10 @@
   position: relative;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--s2);
   flex-shrink: 0;
   height: var(--chrome-h);
-  padding: 0 10px 0 6px;
+  padding: 0 var(--s3) 0 var(--s2);
 }
 .cp-topbar-nav {
   display: flex;
@@ -252,12 +246,12 @@
 .cp-topbar-crumbs {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--s2);
   min-width: 0;
   max-width: calc(50% - var(--cp-rail-w) / 2 - 120px - 16px - 68px);
   overflow: hidden;
   color: var(--text-dim);
-  font-size: 13px;
+  font: var(--type-body);
   white-space: nowrap;
 }
 .cp-topbar-crumbs > svg {
@@ -269,9 +263,13 @@
   border: 0;
   background: none;
   color: var(--text-dim);
-  font: inherit;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+/* The page's name, and the only place it stands. */
+.cp-topbar-crumb:disabled {
+  color: var(--text);
+  font: var(--type-action);
 }
 .cp-topbar-crumb:enabled {
   cursor: pointer;
@@ -289,17 +287,15 @@
   translate: -50% -50%;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--s2);
   width: 240px;
   height: var(--h-sm);
-  padding: 0 5px 0 10px;
+  padding: 0 var(--s1) 0 var(--s3);
   border: 0;
   border-radius: var(--rad-ctl);
   background: var(--tile);
   color: var(--text-mute);
-  font-family: inherit;
-  font-size: 12.5px;
-  font-weight: 500;
+  font: var(--type-control);
   cursor: pointer;
   transition:
     background var(--t-quick) var(--ease-out),
@@ -312,32 +308,21 @@
 }
 .cp-topbar-search > span:first-of-type {
   flex: 1;
+  min-width: 0;
+  overflow: hidden;
   text-align: left;
-}
-@media (max-width: 860px) {
-  .cp-topbar-search {
-    position: static;
-    translate: none;
-    width: var(--h-sm);
-    padding: 0;
-    justify-content: center;
-  }
-  .cp-topbar-search > span {
-    display: none;
-  }
-  .cp-topbar-crumbs {
-    max-width: none;
-  }
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .cp-topbar-actions {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--s2);
   flex: 0 0 auto;
 }
 
 .cp-update-dock[data-tone='err'] {
-  background: color-mix(in oklab, var(--err) 15%, transparent);
+  background: var(--err-soft);
   color: var(--err-text);
 }
 
@@ -374,7 +359,7 @@
   background: color-mix(in oklab, currentColor 12%, transparent);
 }
 .cp-music-btn--skip {
-  opacity: 0.68;
+  opacity: var(--rest);
 }
 .cp-music-btn--skip:hover {
   opacity: 1;
@@ -412,7 +397,7 @@
 }
 .cp-update-collapse[data-collapsed='true'] {
   grid-template-columns: 0fr;
-  margin-left: -6px;
+  margin-left: calc(-1 * var(--s2));
 }
 .cp-update-collapse[data-collapsed='true'] .cp-update-dock-wrap {
   opacity: 0;
@@ -428,9 +413,9 @@
 .cp-update-dock {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--s2);
   height: var(--h-sm);
-  padding: 0 11px 0 9px;
+  padding: 0 var(--s3) 0 var(--s2);
   border: 0;
   border-radius: var(--rad-ctl);
   background: linear-gradient(
@@ -439,9 +424,7 @@
     var(--accent-soft) 0
   );
   color: var(--accent);
-  font-family: inherit;
-  font-size: 12.5px;
-  font-weight: 600;
+  font: var(--type-action);
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
   cursor: pointer;
@@ -460,6 +443,7 @@
 }
 
 .cp-main {
+  container: page / inline-size;
   position: relative;
   z-index: 0;
   display: flex;
@@ -475,7 +459,7 @@
   overflow: auto;
   width: 100%;
   background-color: var(--bg);
-  border-top-left-radius: 20px;
+  border-top-left-radius: var(--rad-card);
 }
 /* A place's page sits straight in the view. When it is left, its copy lies over the view and fades. */
 .cp-route {
@@ -486,14 +470,14 @@
   position: absolute;
   z-index: 1;
   overflow: hidden;
-  border-top-left-radius: 20px;
+  border-top-left-radius: var(--rad-card);
   background: var(--bg);
 }
 
 .cp-boot {
   position: fixed;
   inset: 0;
-  z-index: 2000;
+  z-index: var(--z-top);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -512,7 +496,7 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 18px;
+  gap: var(--s4);
   width: min(360px, 80vw);
   animation: cp-boot-enter 480ms var(--ease-out) both;
 }
@@ -540,7 +524,7 @@
 .cp-boot-bar {
   width: min(260px, 100%);
   height: 4px;
-  border-radius: 999px;
+  border-radius: var(--rad-ctl);
   background: var(--fill-2);
   overflow: hidden;
 }
@@ -552,18 +536,16 @@
   transition: transform var(--t-move) var(--ease-out);
 }
 .cp-boot-label {
-  font-size: 13px;
+  font: var(--type-body);
   color: var(--text-dim);
 }
 .cp-boot-error-title {
-  font-size: 15px;
-  font-weight: 600;
+  font: var(--type-title);
 }
 .cp-boot-error-msg {
-  font-size: 13px;
+  font: var(--type-body);
   color: var(--text-dim);
   text-align: center;
-  line-height: 1.5;
   max-width: 360px;
 }
 @keyframes cp-boot-enter {

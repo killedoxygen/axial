@@ -1,7 +1,8 @@
 import type { JSX } from 'preact';
-import { Meter, Notice, SplitButton } from '../../../ui/Atoms';
+import { Button, Meter, Notice } from '../../../ui/Atoms';
+import { Section } from '../../../ui/Page';
 import { DownloadFailureNotice } from '../../../install/DownloadFailureNotice';
-import { openContextMenu } from '../../../ui/ContextMenu';
+import { settleWidth } from '../../../ui/motion';
 import { clearLaunchNotice } from '../../../launch/state';
 import type { LaunchAction } from '../../../launch/action';
 import type { LaunchState } from '../../../launch/state';
@@ -11,7 +12,6 @@ import type { SessionNotice } from '../../../generated/SessionNotice';
 import type { EnrichedInstance } from '../../../generated/EnrichedInstance';
 import type { InstallQueuedItemViewModel } from '../../../generated/InstallQueuedItemViewModel';
 import { launchActionPresentation } from '../../../launch/presenters';
-import { openInstanceFolder } from '../instance-actions';
 
 export function LaunchOutcomeNotice({ inst, notice }: { inst: EnrichedInstance; notice: SessionNotice }): JSX.Element {
   return (
@@ -24,71 +24,41 @@ export function LaunchOutcomeNotice({ inst, notice }: { inst: EnrichedInstance; 
   );
 }
 
-export function LaunchSplitButton({
-  inst,
+export function LaunchButton({
+  quiet,
   launchAction,
   installQueued,
-  installQueuedView,
-  installProgress,
+  installing,
   onLaunch,
   onInstall,
-  onOpenLogs,
-  onOpenSettings,
   preparing,
 }: {
-  inst: EnrichedInstance;
+  quiet: boolean;
   launchAction: LaunchAction;
   installQueued: boolean;
-  installQueuedView?: InstallQueuedItemViewModel;
-  installProgress: { pct: number; label: string } | null;
+  installing: boolean;
   onLaunch: () => void;
   onInstall: () => void;
-  onOpenLogs: () => void;
-  onOpenSettings: () => void;
   preparing: Extract<LaunchState, { status: 'preparing' }> | null;
 }): JSX.Element {
-  const { progress, usesInstallAction, label, icon, pct, disabled } = launchActionPresentation({
+  const { usesInstallAction, label, icon, disabled } = launchActionPresentation({
     launchAction,
     installQueued,
-    installQueuedView,
-    installProgress,
+    installing,
     preparing,
   });
-  const primaryAction = usesInstallAction ? onInstall : onLaunch;
   return (
-    <SplitButton
-      size="lg"
-      label="Instance actions"
-      menuLabel="Instance options"
+    <Button
+      variant={quiet ? 'secondary' : 'primary'}
       icon={icon}
-      busy={Boolean(progress)}
-      progress={progress?.determinate ? pct : null}
-      // A launch being prepared reports a measured figure; an install's fill is an estimate, so it has no number.
-      trailing={preparing && progress?.determinate && <span class="cp-btn-note">{Math.round(pct)}%</span>}
+      busy={Boolean(preparing)}
       disabled={disabled}
       sound={usesInstallAction ? 'bright' : 'launchPress'}
-      onClick={primaryAction}
-      onMenu={(e) =>
-        openContextMenu(e, [
-          { icon: 'settings', label: 'Launch settings', onSelect: onOpenSettings },
-          { icon: 'terminal', label: 'View launch logs', onSelect: onOpenLogs },
-          { label: '', onSelect: () => {}, divider: true },
-          { icon: 'folder', label: 'Open instance folder', onSelect: () => void openInstanceFolder(inst.id) },
-          {
-            icon: 'folder',
-            label: 'Open resource packs folder',
-            onSelect: () => void openInstanceFolder(inst.id, 'resourcepacks'),
-          },
-          {
-            icon: 'folder',
-            label: 'Open shader packs folder',
-            onSelect: () => void openInstanceFolder(inst.id, 'shaderpacks'),
-          },
-        ])
-      }
+      buttonRef={(button) => settleWidth(button)}
+      onClick={usesInstallAction ? onInstall : onLaunch}
     >
       {label}
-    </SplitButton>
+    </Button>
   );
 }
 
@@ -109,16 +79,17 @@ export function InstallBarrierPane({
 }): JSX.Element {
   if (installFailure) {
     return (
-      <section class="cp-install">
+      <div class="cp-install">
         <DownloadFailureNotice failure={installFailure} />
-      </section>
+      </div>
     );
   }
 
-  // The Launch button already names the step and how far it is; this says why the tabs are away, and shows it.
   const pct = installProgress ? Math.max(0, Math.min(100, Math.round(installProgress.pct))) : 0;
   const targetLabel = installLabel || installTarget;
-  const heading = installQueued ? installQueuedView?.title || installLabel : 'Installing required files';
+  const heading = installQueued
+    ? installQueuedView?.title || installLabel
+    : installProgress?.label || 'Installing required files';
   const body = installProgress
     ? ''
     : installQueued
@@ -127,13 +98,10 @@ export function InstallBarrierPane({
   const detail = installQueued && !installProgress ? installQueuedView?.detail || '' : '';
 
   return (
-    <section class="cp-install" aria-live="polite">
-      <div class="cp-install-copy">
-        <h2>{heading}</h2>
-        {body && <p>{body}</p>}
-      </div>
+    <Section class="cp-install" title={heading} aria-live="polite">
+      {body && <p>{body}</p>}
       <Meter value={pct} height={6} ariaLabel={`Install progress for ${targetLabel}`} />
-      {detail && <div class="cp-install-foot">{detail}</div>}
-    </section>
+      {detail && <p>{detail}</p>}
+    </Section>
   );
 }

@@ -1,0 +1,47 @@
+/* ── The tray: what is chosen in the list above it and what can be done with it, or how far a long job is. One line, so a
+   pill like the controls in it, centred on the content area. ── */
+.cp-tray-place {
+  position: fixed;
+  left: var(--cp-rail-w);
+  right: 0;
+  bottom: 20px;
+  z-index: var(--z-tray);
+  display: flex;
+  justify-content: center;
+  padding: 0 var(--s6);
+  pointer-events: none;
+}
+.cp-tray {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  padding: var(--s1);
+  border-radius: var(--rad-ctl);
+  pointer-events: auto;
+}
+.cp-tray-label {
+  padding-left: var(--s4);
+  font: var(--type-action);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.cp-tray > .cp-facts {
+  flex-wrap: nowrap;
+  padding-left: var(--s1);
+}
+.cp-tray > .cp-meter {
+  width: 150px;
+}
+/* What changes the choice stands apart from what is done with it. */
+.cp-tray > .cp-tray-quiet {
+  display: flex;
+  margin-left: var(--s1);
+}
+/* The list ends above it. */
+.cp-tray-room {
+  flex: none;
+  width: 100%;
+  height: 58px;
+  pointer-events: none;
+  animation: none !important;
+}

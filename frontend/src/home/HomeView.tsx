@@ -1,11 +1,10 @@
 import type { JSX } from 'preact';
-import { InstanceFacts, SessionChip } from '../ui/InstanceFacts';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { Button, Chip } from '../ui/Atoms';
-import { Face } from '../ui/Face';
 import { Icon } from '../ui/Icons';
-import { NewInstanceCard } from '../ui/InstanceCard';
-import { InstanceTile } from '../ui/InstanceVisual';
+import { InstanceCard, NewInstanceCard, NoInstances } from '../ui/InstanceCard';
+import { InstanceFacts, instanceState } from '../ui/InstanceState';
+import { Hero, Page, Section } from '../ui/Page';
 import { Vista, warmVistas } from '../vista/Vista';
 import { activeAccount } from '../accounts/snapshot';
 import { instances } from '../instances/state';
@@ -14,14 +13,13 @@ import { recentDestinations } from '../launch/api';
 import type { QuickPlay } from '../generated/QuickPlay';
 import { launchActionOf } from '../launch/action';
 import { launchGame, quickPlay, warmGame } from '../launch/controller';
-import { navigate, openCreate } from '../app/route';
+import { navigate } from '../app/route';
 import { config } from '../settings/state';
 import { launchSessions, launchState } from '../launch/state';
 import { instanceInstallStatus } from '../install/status';
 import { joinServer, openInstanceContextMenu } from '../instances/detail/instance-menu';
 import type { EnrichedInstance } from '../generated/EnrichedInstance';
 
-const GAP = 28;
 const SHELF_LIMIT = 6;
 
 function greetingFor(date: Date): string {
@@ -46,7 +44,6 @@ export async function warmHome(): Promise<void> {
 function PlayButton({ instanceId }: { instanceId: string }): JSX.Element {
   return (
     <Button
-      size="lg"
       icon="play"
       sound="launchPress"
       busy={launchState.value.status === 'preparing'}
@@ -75,7 +72,6 @@ function Destinations({ inst }: { inst: EnrichedInstance }): JSX.Element {
       {targets.map((target) => (
         <Button
           key={target.kind}
-          size="lg"
           variant="secondary"
           title={target.kind === 'world' ? target.name : target.address}
           sound="launchPress"
@@ -101,49 +97,42 @@ function Lead({ inst }: { inst: EnrichedInstance }): JSX.Element {
   // Just after an install the instance is still as it was before it; it stays busy until it is re-read.
   const busy = install.installing || (install.settling && action.primary_action === 'install');
   return (
-    <section class="cp-home-lead" aria-label={inst.name} onContextMenu={(e) => openInstanceContextMenu(e, inst)}>
-      <h2 class="cp-home-name" title={inst.name}>
-        {inst.name}
-      </h2>
-      <div class="cp-chips">
-        <InstanceFacts inst={inst} />
-        {session ? (
-          <SessionChip session={session} />
-        ) : install.installing ? (
-          <Chip tone="accent" icon={install.state === 'queued' ? 'clock' : 'download'}>
-            {install.state === 'queued' ? install.queuedItem?.title || install.label : 'Installing'}
-          </Chip>
-        ) : (
-          <Chip icon="clock">{inst.last_played_at ? fmtRelative(inst.last_played_at) : 'Not played yet'}</Chip>
-        )}
-      </div>
-      <div class="cp-home-actions">
-        {canPlay ? (
-          <>
-            <PlayButton instanceId={inst.id} />
-            {action.quick_play && (
-              <Destinations key={JSON.stringify([inst.id, inst.version_id, inst.revision])} inst={inst} />
-            )}
-            {action.quick_play && (
-              <Button size="lg" variant="secondary" onClick={() => void joinServer(inst)}>
-                Join server
-              </Button>
-            )}
-            <Button size="lg" variant="secondary" onClick={open}>
-              Open
+    <Hero
+      name={inst.name}
+      facts={
+        <>
+          <InstanceFacts inst={inst} />
+          {instanceState(inst) ?? (
+            <Chip icon="clock">{inst.last_played_at ? fmtRelative(inst.last_played_at) : 'Not played yet'}</Chip>
+          )}
+        </>
+      }
+      onContextMenu={(e) => openInstanceContextMenu(e, inst)}
+    >
+      {canPlay ? (
+        <>
+          <PlayButton instanceId={inst.id} />
+          {action.quick_play && (
+            <Destinations key={JSON.stringify([inst.id, inst.version_id, inst.revision])} inst={inst} />
+          )}
+          {action.quick_play && (
+            <Button variant="secondary" onClick={() => void joinServer(inst)}>
+              Join server
             </Button>
-          </>
-        ) : (
-          <Button
-            size="lg"
-            icon={session || busy ? undefined : action.primary_action === 'wait' ? 'clock' : 'download'}
-            onClick={open}
-          >
-            {session || busy ? 'Open' : action.label}
+          )}
+          <Button variant="secondary" onClick={open}>
+            Open
           </Button>
-        )}
-      </div>
-    </section>
+        </>
+      ) : (
+        <Button
+          icon={session || busy ? undefined : action.primary_action === 'wait' ? 'clock' : 'download'}
+          onClick={open}
+        >
+          {session || busy ? 'Open' : action.label}
+        </Button>
+      )}
+    </Hero>
   );
 }
 
@@ -154,13 +143,11 @@ function Shelf({ list, total }: { list: EnrichedInstance[]; total: number }): JS
   useLayoutEffect(() => {
     const row = rowRef.current;
     if (!row) return undefined;
-    const measure = (): void =>
-      setFit(
-        Math.max(
-          1,
-          Math.min(SHELF_LIMIT, Math.floor((row.clientWidth + GAP) / (row.lastElementChild!.clientWidth + GAP)) - 1),
-        ),
-      );
+    const measure = (): void => {
+      const gap = parseFloat(getComputedStyle(row).columnGap);
+      const fits = Math.floor((row.clientWidth + gap) / (row.lastElementChild!.clientWidth + gap)) - 1;
+      setFit(Math.max(1, Math.min(SHELF_LIMIT, fits)));
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(row);
@@ -168,46 +155,25 @@ function Shelf({ list, total }: { list: EnrichedInstance[]; total: number }): JS
   }, []);
   const shown = list.slice(0, fit);
   return (
-    <section class="cp-home-shelf">
-      <div class="cp-head">
-        <h2>Library</h2>
+    <Section
+      title="Library"
+      beside={
         <Button
           variant="ghost"
-          size="sm"
           trailing={<Icon name="chevron-right" size={13} />}
           onClick={() => navigate({ name: 'instances' })}
         >
           {total > shown.length + 1 ? `See all ${total}` : 'See all'}
         </Button>
-      </div>
+      }
+    >
       <div class="cp-home-row" ref={rowRef}>
-        {shown.map((inst) => {
-          const version = `${inst.version_display.loader_label} ${inst.version_display.minecraft_label}`;
-          return (
-            <button
-              key={inst.id}
-              type="button"
-              class="cp-cover"
-              aria-label={`Open ${inst.name}`}
-              aria-description={version}
-              onClick={() => navigate({ name: 'instance', id: inst.id })}
-              onContextMenu={(e) => openInstanceContextMenu(e, inst)}
-            >
-              <span class="cp-cover-art">
-                <InstanceTile inst={inst} />
-              </span>
-              <strong class="cp-cover-name" title={inst.name}>
-                {inst.name}
-              </strong>
-              <span class="cp-chips" title={version}>
-                <InstanceFacts inst={inst} />
-              </span>
-            </button>
-          );
-        })}
+        {shown.map((inst) => (
+          <InstanceCard key={inst.id} inst={inst} onContextMenu={(e) => openInstanceContextMenu(e, inst)} />
+        ))}
         <NewInstanceCard />
       </div>
-    </section>
+    </Section>
   );
 }
 
@@ -221,30 +187,28 @@ export function HomeView(): JSX.Element {
 
   if (!lead) {
     return (
-      <div class="cp-view-page cp-home cp-home--empty">
-        <Face size={96} />
-        {firstVisit && username ? (
-          <h1 class="cp-home-welcome">
-            <span>Welcome,</span> <span>{username}</span>
-          </h1>
-        ) : (
-          <h1>No instances yet</h1>
-        )}
-        <Button size="lg" icon="plus" onClick={openCreate}>
-          New instance
-        </Button>
-      </div>
+      <Page class="cp-home">
+        <NoInstances
+          title={
+            firstVisit && username ? (
+              <span class="cp-home-welcome">
+                <span>Welcome,</span> <span>{username}</span>
+              </span>
+            ) : undefined
+          }
+        />
+      </Page>
     );
   }
   return (
-    <div class="cp-view-page cp-home">
+    <Page class="cp-home">
       <Vista inst={lead} />
-      <h1 class="cp-home-hello">
+      <p class="cp-home-hello">
         {greetingFor(new Date())}
         {username ? `, ${username}` : ''}
-      </h1>
+      </p>
       <Lead inst={lead} />
       <Shelf list={recent.slice(1)} total={all.length} />
-    </div>
+    </Page>
   );
 }

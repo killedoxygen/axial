@@ -79,9 +79,7 @@ html {
 }
 body {
   margin: 0;
-  font-family: var(--font-sans);
-  font-size: 13px;
-  line-height: 1.45;
+  font: var(--type-body);
   background: var(--bg-deep);
   color: var(--text);
   overflow: hidden;
@@ -99,13 +97,129 @@ textarea {
   font: inherit;
   color: inherit;
 }
+h1,
+h2,
+h3,
+h4 {
+  font: inherit;
+}
+strong,
+b {
+  font-weight: 600;
+}
+svg {
+  display: block;
+  flex-shrink: 0;
+}
 input::placeholder {
   color: var(--text-mute);
 }
 
+/* The three control fills, each as far above what it stands on: the panel, or an overlay. */
+:root,
+.cp-pop {
+  --fill: oklch(calc(0.232 + var(--lift)) 0.013 var(--hue));
+  --fill-2: oklch(calc(0.272 + var(--lift)) 0.014 var(--hue));
+  --fill-3: oklch(calc(0.33 + var(--lift)) 0.015 var(--hue));
+}
+.cp-pop {
+  --lift: 0.055;
+}
 :root {
+  color-scheme: dark;
+  --lift: 0;
+
+  /* Colour. The hue is the only input: Settings changes it and every tone here follows. */
+  --hue: 140;
+  /* The ground, darkest first: the frame, the panel, a quiet holder, an overlay. */
+  --bg-deep: oklch(0.155 0.012 var(--hue));
+  --bg: oklch(0.185 0.012 var(--hue));
+  --tile: oklch(0.218 0.013 var(--hue));
+  --pop: oklch(0.248 0.014 var(--hue));
+  /* Text: what is read first, what goes with it, what is only looked up. All three are readable on every fill. */
+  --text: oklch(0.96 0.005 var(--hue));
+  --text-dim: oklch(0.74 0.01 var(--hue));
+  --text-mute: oklch(0.65 0.012 var(--hue));
+  /* The accent: the main action, what is chosen and what is running. Nothing else. */
+  --accent: oklch(0.78 0.14 var(--hue));
+  --accent-fill: oklch(0.53 0.15 var(--hue));
+  --accent-fill-hover: oklch(0.58 0.15 var(--hue));
+  --accent-on: oklch(0.985 0.015 var(--hue));
+  --ok: oklch(0.78 0.14 150);
+  --info: oklch(0.78 0.1 240);
+  --warn: oklch(0.8 0.14 70);
+  --err: oklch(0.7 0.18 25);
+  --warn-text: color-mix(in oklab, var(--warn) 86%, var(--text));
+  --err-text: color-mix(in oklab, var(--err) 80%, var(--text));
+  --err-fill: oklch(0.55 0.17 25);
+  --err-fill-hover: oklch(0.6 0.17 25);
+  /* The ground under a coloured word. */
+  --accent-soft: color-mix(in oklab, var(--accent) 16%, transparent);
+  --ok-soft: color-mix(in oklab, var(--ok) 16%, transparent);
+  --warn-soft: color-mix(in oklab, var(--warn) 16%, transparent);
+  --err-soft: color-mix(in oklab, var(--err) 16%, transparent);
+  /* What dims a whole part: it can't be used, or it waits until it is needed. */
+  --off: 0.4;
+  --rest: 0.62;
+
+  /* Text, as whole styles: weight, size and line together. Only Home, the instance's name and onboarding
+     scale theirs with the window. */
+  --type-small: 500 12px/16px var(--font-sans); /* a caption, a hint */
+  --type-label: 600 12px/16px var(--font-sans); /* a chip, a count, the head of a column */
+  --type-body: 400 13px/18px var(--font-sans); /* everything that is read */
+  --type-control: 500 13px/18px var(--font-sans); /* what is typed or picked */
+  --type-action: 600 13px/18px var(--font-sans); /* what is pressed */
+  --type-strong: 600 14px/20px var(--font-sans); /* a name, a section */
+  --type-title: 600 16px/24px var(--font-sans); /* a dialog, a group that leads */
+  --type-head: 700 20px/28px var(--font-sans); /* a page */
+  --type-read: 400 14px/22px var(--font-sans); /* a long text */
+  --type-code: 400 12px/20px var(--font-mono);
+  --font-sans: 'Manrope', ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Space, named by how many times four pixels it is. Closer means it belongs together: 1 and 2 inside a part,
+     3 and 4 between parts, 6 and 8 between groups. */
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s6: 24px;
+  --s8: 32px;
+
+  /* Control heights. */
+  --h-sm: 28px;
+  --h: 32px;
+  --h-lg: 36px;
+
+  /* Corners, one per kind. Marks and tiles are square, so theirs is a share of the side. */
+  --rad-ctl: 999px; /* anything pressed or typed in */
+  --rad-mark: 31.25%; /* a check, a socket, a thumb: the brand mark's eye */
+  --rad-tile: 27%; /* a picture that stands for something */
+  --rad-chip: 6px;
+  --rad-row: 12px; /* a row, a box in the page */
+  --rad-pop: 16px; /* what floats: a row and the space around it */
+  --rad-card: 24px; /* a cover, a dialog */
+
+  --cp-rail-w: 72px;
+
+  /* A row in hand sticks out of its page by the bleed, so its content does not. */
+  --bleed: var(--s3);
+
+  /* The one shadow, for overlays only. */
+  --shadow-pop: 0 16px 40px -16px oklch(0 0 0 / 0.62);
+
+  /* What lies over the page, lowest first. */
+  --z-tray: 10;
+  --z-screen: 20;
+  --z-dialog: 30;
+  --z-toast: 40;
+  --z-menu: 50;
+  --z-tip: 60;
+  --z-top: 70;
+
   /* Motion: fluid, never abrupt and never slow. Things start at once, travel far enough to be seen, and land
      with a little spring.
+     A picture in hand grows by --grow.
      Curves: --ease-out for colour and anything answering the pointer; --ease-in for what leaves; --ease-spring for what lands (it passes
      its rest by a hair and settles); --ease-glide for what travels or changes size.
      Times: a press, a hover or colour, something popping in, a surface moving, a size changing. */
@@ -113,80 +227,12 @@ input::placeholder {
   --ease-spring: cubic-bezier(0.3, 1.28, 0.5, 1);
   --ease-glide: cubic-bezier(0.32, 0.72, 0, 1);
   --ease-in: cubic-bezier(0.4, 0, 1, 1);
+  --grow: 1.03;
   --t-press: 130ms;
   --t-quick: 170ms;
   --t-pop: 240ms;
   --t-move: 340ms;
   --t-size: 420ms;
-  color-scheme: dark;
-  /* Neutrals, darkest first: the frame, the panel, a quiet holder, the three control fills, an overlay. */
-  --bg-deep: oklch(0.155 0.012 140);
-  --bg: oklch(0.185 0.012 140);
-  --tile: oklch(0.218 0.013 140);
-  --fill: oklch(0.232 0.013 140);
-  --fill-2: oklch(0.272 0.014 140);
-  --fill-3: oklch(0.33 0.015 140);
-  --pop: oklch(0.248 0.014 140);
-  --text: oklch(0.96 0.005 140);
-  --text-dim: oklch(0.74 0.01 140);
-  --text-mute: oklch(0.58 0.012 140);
-  --accent: oklch(0.78 0.14 140);
-  --accent-strong: oklch(0.7 0.14 140);
-  --accent-hover: oklch(0.82 0.14 140);
-  --accent-fill: oklch(0.58 0.15 140);
-  --accent-fill-hover: oklch(0.63 0.15 140);
-  --accent-on: oklch(0.985 0.015 140);
-  --accent-soft: oklch(0.78 0.14 140 / 0.16);
-  --accent-softer: oklch(0.78 0.14 140 / 0.08);
-  --accent-line: oklch(0.78 0.14 140 / 0.28);
-  --logo-filter: none;
-  --ok: oklch(0.78 0.14 150);
-  --info: oklch(0.78 0.1 240);
-  --warn: oklch(0.8 0.14 70);
-  --err: oklch(0.7 0.18 25);
-  --warn-text: color-mix(in oklab, var(--warn) 86%, var(--text));
-  --err-text: color-mix(in oklab, var(--err) 80%, var(--text));
-  --err-fill: oklch(from var(--err) 0.55 0.17 h);
-  /* Control heights. */
-  --h-sm: 28px;
-  --h: 32px;
-  --h-lg: 36px;
-  /* Corners. Controls are pills; holders (tiles, covers, avatars) take the rail button's corner, 27% of the side;
-     marks (chips, checks, keycaps, thumbs) take 5/16 of the side. */
-  --rad-ctl: 999px;
-  --rad-xs: 5px;
-  --rad-chip: 6.5px;
-  --hold-xs: 7px;
-  --hold-sm: 10px;
-  --hold: 12px;
-  --hold-lg: 18px;
-  --hold-xl: 24px;
-  --rad-row: 14px;
-  --rad-pop: 18px;
-  --rad-dialog: 22px;
-  /* The one shadow, for overlays only. */
-  --shadow-pop: 0 16px 40px -16px oklch(0 0 0 / 0.62);
-  --font-sans: 'Manrope', ui-sans-serif, system-ui, -apple-system, sans-serif;
-  --font-mono: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
-}
-
-html[data-color-mode='light'] {
-  color-scheme: light;
-  --ok: oklch(0.48 0.13 150);
-  --info: oklch(0.49 0.12 240);
-  --warn: oklch(0.57 0.14 65);
-  --err: oklch(0.59 0.18 25);
-  --bg-deep: oklch(0.925 0.008 140);
-  --bg: oklch(0.975 0.004 140);
-  --tile: oklch(0.948 0.006 140);
-  --fill: oklch(0.935 0.007 140);
-  --fill-2: oklch(0.905 0.008 140);
-  --fill-3: oklch(0.87 0.009 140);
-  --pop: oklch(0.995 0.003 140);
-  --text: oklch(0.21 0.01 140);
-  --text-dim: oklch(0.45 0.01 140);
-  --text-mute: oklch(0.58 0.01 140);
-  --shadow-pop: 0 16px 40px -16px oklch(0 0 0 / 0.28);
 }
 
 /* One focus ring for everything that takes focus. */
@@ -208,7 +254,7 @@ textarea:focus-visible {
 }
 ::-webkit-scrollbar-thumb {
   background: oklch(0.5 0 0 / 0.28);
-  border-radius: 999px;
+  border-radius: var(--rad-ctl);
   border: 2px solid transparent;
   background-clip: padding-box;
 }

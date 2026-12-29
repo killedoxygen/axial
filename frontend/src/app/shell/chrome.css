@@ -49,7 +49,7 @@ html[data-desktop-platform='windows'] .cp-winctrls {
   align-items: stretch;
 }
 html[data-desktop-platform='windows'] .cp-topbar > .cp-winctrls {
-  margin: 0 -10px 0 2px;
+  margin: 0 calc(-1 * var(--s3)) 0 2px;
 }
 html[data-desktop-platform='windows'] .cp-winctrl {
   width: 46px;
@@ -64,8 +64,8 @@ html[data-desktop-platform='windows'] .cp-winctrl[data-close]:hover {
 
 /* Linux: round buttons with room between them. */
 html[data-desktop-platform='linux'] .cp-winctrls {
-  gap: 8px;
-  padding: 0 11px 0 6px;
+  gap: var(--s2);
+  padding: 0 var(--s3) 0 var(--s2);
 }
 html[data-desktop-platform='linux'] .cp-topbar > .cp-winctrls {
   padding-right: 1px;

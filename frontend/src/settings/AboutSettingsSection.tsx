@@ -1,7 +1,9 @@
 import type { JSX } from 'preact';
 import { useState } from 'preact/hooks';
-import { Button, Chip } from '../ui/Atoms';
+import { Button } from '../ui/Atoms';
 import { Face } from '../ui/Face';
+import { Item } from '../ui/Item';
+import { Section } from '../ui/Page';
 import { hasNativeDesktopRuntime, openExternalURL } from '../platform/native';
 import { appVersion } from '../app/store';
 import {
@@ -23,10 +25,9 @@ import {
 } from '../update/updater';
 import { toast, errMessage } from '../app/toast';
 import { formatBytes } from '../ui/format';
-import { SettingRow, SettingsSection } from '../ui/SettingsSheet';
 
 function displayReleaseVersion(version: string): string {
-  return version.startsWith('v') || version.startsWith('V') ? version : `v${version}`;
+  return version.replace(/^[vV]/, '');
 }
 
 function displayReleaseChannel(version: string): string {
@@ -58,7 +59,7 @@ async function openHomepage(): Promise<void> {
   try {
     await openExternalURL('https://github.com/killedoxygen/axial');
   } catch (err: unknown) {
-    toast(`Failed to open homepage: ${errMessage(err)}`, 'err');
+    toast(`Could not open the homepage: ${errMessage(err)}`, 'err');
   }
 }
 
@@ -75,11 +76,11 @@ export function AboutSettingsSection(): JSX.Element {
   const releaseChannel = displayReleaseChannel(appVersion.value);
   const status = flowBusy
     ? flowState.phase === 'applying'
-      ? `Installing ${displayReleaseVersion(latestVersion)}...`
-      : `Downloading ${displayReleaseVersion(latestVersion)}...`
+      ? `Installing ${displayReleaseVersion(latestVersion)}…`
+      : `Downloading ${displayReleaseVersion(latestVersion)}…`
     : restartRequired
       ? updateRestartRequested.value
-        ? 'Restarting Axial...'
+        ? 'Restarting Axial…'
         : 'Restart Axial before continuing'
       : flowStaged
         ? flowState.phase === 'restart-pending'
@@ -90,14 +91,28 @@ export function AboutSettingsSection(): JSX.Element {
         : flowState.phase === 'failed'
           ? 'Update failed'
           : checking
-            ? 'Checking for updates...'
+            ? 'Checking for updates…'
             : info
               ? info.available
-                ? `${latestVersion.replace(/^[vV]/, '')} is available`
+                ? `${displayReleaseVersion(latestVersion)} is available`
                 : 'Axial is up to date'
               : 'Updates have not been checked yet';
   const visibleUpdate = hasVisibleUpdate() && !flowBusy && !flowStaged;
   const restartRequested = updateRestartRequested.value;
+  const failure =
+    flowState.phase === 'failed'
+      ? flowState.message
+      : checkState === 'error' && !flowBusy && !flowStaged
+        ? 'Could not check for updates.'
+        : undefined;
+  const progress =
+    flowState.phase === 'downloading'
+      ? flowState.total_bytes
+        ? `${flowState.percent ?? 0}%, ${formatBytes(flowState.received_bytes)} of ${formatBytes(flowState.total_bytes)}`
+        : formatBytes(flowState.received_bytes)
+      : updateWaits()
+        ? 'Waiting for downloads and running games to finish.'
+        : undefined;
 
   const dismiss = (): void => {
     dismissAvailableUpdate();
@@ -105,19 +120,15 @@ export function AboutSettingsSection(): JSX.Element {
   };
 
   return (
-    <SettingsSection>
-      <div class="cp-about">
-        <Face size={48} />
-        <div class="cp-about-name">
-          <h2>Axial</h2>
-          <span class="cp-chips">
-            <Chip>{appVersion.value.replace(/^[vV]/, '')}</Chip>
-            <Chip>{releaseChannel}</Chip>
-          </span>
-        </div>
-      </div>
-      <SettingRow title={status} description={checkedLabel(info?.checked_at)}>
-        <div class="cp-setting-control">
+    <>
+      <Item
+        art={<Face size={48} />}
+        title="Axial"
+        line={`${displayReleaseVersion(appVersion.value)}, ${releaseChannel}`}
+      />
+      <Section title={status}>
+        <p data-tone={failure ? 'err' : undefined}>{failure || progress || checkedLabel(info?.checked_at)}</p>
+        <div class="cp-update-acts">
           {flowState.phase === 'ready' && (
             <Button variant="primary" icon="refresh" onClick={() => void applyUpdateAndRestart()}>
               Restart to update
@@ -148,7 +159,7 @@ export function AboutSettingsSection(): JSX.Element {
                 {info?.action_label || 'Open release'}
               </Button>
             ))}
-          {(flowStaged || visibleUpdate) && (
+          {(flowBusy || flowStaged || visibleUpdate) && (
             <Button variant="secondary" onClick={() => void openUpdateNotes()}>
               Release notes
             </Button>
@@ -158,10 +169,12 @@ export function AboutSettingsSection(): JSX.Element {
               Checksum
             </Button>
           )}
-          <Button variant="secondary" disabled={checking} onClick={() => void checkForUpdates()}>
-            {checking ? 'Checking...' : 'Check'}
-          </Button>
-          {hasNativeDesktopRuntime() && !flowStaged && (
+          {!flowBusy && !flowStaged && (
+            <Button variant="secondary" busy={checking} onClick={() => void checkForUpdates()}>
+              Check for updates
+            </Button>
+          )}
+          {hasNativeDesktopRuntime() && !flowBusy && !flowStaged && (
             <Button variant="secondary" onClick={() => void restartDesktopApp()}>
               Restart
             </Button>
@@ -172,32 +185,12 @@ export function AboutSettingsSection(): JSX.Element {
             </Button>
           )}
         </div>
-        {checkState === 'error' && !flowBusy && !flowStaged && (
-          <p class="cp-about-line" data-tone="err">
-            Could not check for updates.
-          </p>
-        )}
-        {flowState.phase === 'failed' && flowState.message && (
-          <p class="cp-about-line" data-tone="err">
-            {flowState.message}
-          </p>
-        )}
-        {flowBusy && (
-          <p class="cp-about-line">
-            {flowState.phase === 'applying'
-              ? 'Installing...'
-              : flowState.total_bytes
-                ? `${flowState.percent ?? 0}%, ${formatBytes(flowState.received_bytes)} of ${formatBytes(flowState.total_bytes)}`
-                : formatBytes(flowState.received_bytes)}
-          </p>
-        )}
-        {updateWaits() && <p class="cp-about-line">Waiting for downloads and running games to finish.</p>}
-      </SettingRow>
+      </Section>
       <div>
         <Button variant="secondary" onClick={() => void openHomepage()}>
           Homepage
         </Button>
       </div>
-    </SettingsSection>
+    </>
   );
 }

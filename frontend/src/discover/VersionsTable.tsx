@@ -1,6 +1,8 @@
 import type { JSX } from 'preact';
 import { useMemo, useState } from 'preact/hooks';
-import { Button, Chip, Count } from '../ui/Atoms';
+import { Button, Chip, Count, Empty, Fact } from '../ui/Atoms';
+import { Item } from '../ui/Item';
+import { Section } from '../ui/Page';
 import { SelectField, type SelectFieldOption } from '../ui/Select';
 import { formatBytes, formatCount, formatDate, plural } from '../ui/format';
 import type { ContentDetail } from '../generated/ContentDetail';
@@ -78,33 +80,42 @@ export function VersionsTable({
   const older = filtered.length - shown.length;
 
   return (
-    <section class="cp-content-section">
-      <div class="cp-head">
-        <h2>Versions</h2>
-        <Count label={plural(filtered.length, 'version', 'versions')}>{filtered.length}</Count>
-        <span class="cp-head-fill" />
-        {options.channel.length > 2 && (
-          <SelectField value={channel} onChange={setChannel} options={options.channel} ariaLabel="Channel" />
-        )}
-        {options.loader.length > 2 && (
-          <SelectField value={loader} onChange={setLoader} options={options.loader} ariaLabel="Loader" />
-        )}
-        {options.minecraft.length > 1 && (
-          <SelectField
-            value={minecraft}
-            onChange={setMinecraft}
-            options={options.minecraft}
-            ariaLabel="Minecraft version"
-          />
-        )}
-      </div>
-      <div class="cp-table cp-content-versions" role="table">
+    <Section
+      class="cp-content-section"
+      title="Versions"
+      beside={<Count label={plural(filtered.length, 'version', 'versions')}>{filtered.length}</Count>}
+      tools={
+        <>
+          {options.channel.length > 2 && (
+            <SelectField value={channel} onChange={setChannel} options={options.channel} ariaLabel="Channel" />
+          )}
+          {options.loader.length > 2 && (
+            <SelectField value={loader} onChange={setLoader} options={options.loader} ariaLabel="Loader" />
+          )}
+          {options.minecraft.length > 2 && (
+            <SelectField
+              value={minecraft}
+              onChange={setMinecraft}
+              options={options.minecraft}
+              ariaLabel="Minecraft version"
+            />
+          )}
+        </>
+      }
+    >
+      <div class="cp-table cp-table--sm cp-content-versions" role="table">
         <div class="cp-tr cp-th" role="row">
           <span role="columnheader">Version</span>
           <span role="columnheader">Supports</span>
-          <span role="columnheader">Published</span>
-          <span role="columnheader">Downloads</span>
-          <span role="columnheader">Size</span>
+          <span role="columnheader" data-extra>
+            Published
+          </span>
+          <span role="columnheader" data-extra>
+            Downloads
+          </span>
+          <span role="columnheader" data-extra>
+            Size
+          </span>
           <span />
         </div>
         {shown.map((version) => {
@@ -112,14 +123,15 @@ export function VersionsTable({
           const file = version.files.find((entry) => entry.primary) ?? version.files[0];
           const hidden = version.game_versions.length - GAME_VERSIONS_SHOWN;
           return (
-            <div key={version.id} class="cp-tr" role="row" data-fits={fits}>
-              <span class="cp-content-version" role="cell">
-                <strong title={version.name}>{version.version_number}</strong>
-                {version.channel !== 'release' && (
-                  <Chip tone={version.channel === 'beta' ? 'warn' : 'err'}>{tagLabel(version.channel)}</Chip>
-                )}
+            <div key={version.id} class="cp-tr" role="row" data-off={!fits}>
+              <span role="cell">
+                <Item title={version.version_number} tip={version.name}>
+                  {version.channel !== 'release' && (
+                    <Chip tone={version.channel === 'beta' ? 'warn' : 'err'}>{tagLabel(version.channel)}</Chip>
+                  )}
+                </Item>
               </span>
-              <span class="cp-chips" role="cell">
+              <span class="cp-facts" role="cell">
                 {version.loaders.map((entry) => (
                   <Chip key={entry}>{tagLabel(entry)}</Chip>
                 ))}
@@ -130,15 +142,22 @@ export function VersionsTable({
                   <Chip title={version.game_versions.slice(GAME_VERSIONS_SHOWN).join(', ')}>+{hidden}</Chip>
                 )}
               </span>
-              <span role="cell">{formatDate(version.published)}</span>
-              <span role="cell">{formatCount(version.downloads)}</span>
-              <span role="cell">{file?.size ? formatBytes(file.size) : ''}</span>
-              <span class="cp-discover-act" role="cell">
+              <span role="cell" data-extra>
+                <Fact>{formatDate(version.published)}</Fact>
+              </span>
+              <span role="cell" data-extra>
+                <Fact>{formatCount(version.downloads)}</Fact>
+              </span>
+              <span role="cell" data-extra>
+                <Fact>{file?.size ? formatBytes(file.size) : ''}</Fact>
+              </span>
+              <span class="cp-acts" role="cell">
                 <ContentAction
                   item={detail}
                   version={version}
                   instance={instance}
                   flow={flow}
+                  creates={detail.kind === 'modpack'}
                   unfit={instance && !fits ? `Does not fit ${instance.version_display.summary_label}` : undefined}
                 />
               </span>
@@ -147,26 +166,27 @@ export function VersionsTable({
         })}
       </div>
       {filtered.length === 0 && (
-        <p class="cp-content-none">
-          Nothing matches these filters.
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => {
-              setChannel('');
-              setMinecraft('');
-              setLoader('');
-            }}
-          >
-            Clear filters
-          </Button>
-        </p>
+        <Empty
+          title="No versions match"
+          actions={
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setChannel('');
+                setMinecraft('');
+                setLoader('');
+              }}
+            >
+              Clear filters
+            </Button>
+          }
+        />
       )}
       {older > 0 && (
-        <Button variant="secondary" size="sm" onClick={() => setShowAll(true)}>
+        <Button variant="secondary" onClick={() => setShowAll(true)}>
           Show {plural(older, 'older version', 'older versions')}
         </Button>
       )}
-    </section>
+    </Section>
   );
 }

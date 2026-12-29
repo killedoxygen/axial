@@ -1,39 +1,21 @@
 import type { JSX } from 'preact';
-import { Button, Notice, Ring } from '../../../ui/Atoms';
+import { Button, Notice, Status } from '../../../ui/Atoms';
 import type { LoadState } from '../resources';
 import { resourceMutationState } from '../bulk-actions';
 
-/** What is being done to the instance's files, or why it was refused. A toolbar that says the first asks only for the refusal. */
-export function ResourceMutationStatus({
-  instanceId,
-  refusalOnly,
-}: {
-  instanceId: string;
-  refusalOnly?: boolean;
-}): JSX.Element | null {
-  const state = resourceMutationState(instanceId);
-  if (state.status === 'idle' || (refusalOnly && state.status === 'pending')) return null;
-  return state.status === 'error' ? (
-    <Notice class="cp-resource-note" tone="err" role="alert" title={state.error} />
-  ) : (
-    <div class="cp-resource-note" role="status">
-      <Ring />
-      {state.label}…
-    </div>
-  );
-}
-
-/** A toolbar's free space, which says what is being done to the files, so the rows under it never move for it. */
+/** What is being done to the instance's files. It stands in a line that is there anyway, so nothing moves for it. */
 export function PaneDoing({ instanceId }: { instanceId: string }): JSX.Element {
   const state = resourceMutationState(instanceId);
-  return (
-    <span class="cp-pane-doing" role="status">
-      {state.status === 'pending' && `${state.label}…`}
-    </span>
-  );
+  return <span class="cp-pane-doing">{state.status === 'pending' && <Status busy>{state.label}</Status>}</span>;
 }
 
-/** A listing that has nothing to show yet, or was refused. The wait is said only once it has lasted. */
+/** Why something could not be done to the instance's files. */
+export function PaneRefusal({ instanceId }: { instanceId: string }): JSX.Element | null {
+  const state = resourceMutationState(instanceId);
+  return state.status === 'error' ? <Notice tone="err" role="alert" title={state.error} /> : null;
+}
+
+/** A listing that has nothing to show yet, or was refused. */
 export function ResourceStatus({
   state,
   noun = 'files',
@@ -44,18 +26,21 @@ export function ResourceStatus({
   onRetry: () => void;
 }): JSX.Element | null {
   if (state.status === 'loading' && !state.data) {
-    return <div class="cp-resource-note cp-resource-note--wait">Loading {noun}…</div>;
+    return (
+      <Status busy late>
+        Loading {noun}
+      </Status>
+    );
   }
   if (state.status === 'error') {
     return (
       <Notice
-        class="cp-resource-note"
         tone="err"
         role="alert"
         title={state.error}
         actions={
-          <Button variant="secondary" size="sm" icon="refresh" onClick={onRetry}>
-            Retry
+          <Button variant="secondary" onClick={onRetry}>
+            Try again
           </Button>
         }
       />

@@ -61,6 +61,17 @@ export function loadSource<T>(
   return exports as T;
 }
 
+/** The parts every page is made of, for real. */
+export const pageParts = loadSource<typeof import('../src/ui/Page')>('ui/Page.tsx', {
+  'ui/cn': loadSource('ui/cn.ts'),
+  'ui/OwnName': { OwnName: 'OwnName' },
+});
+
+/** Everything a node shows: a part of a page has more places than its children. */
+export function shown({ title, facts, beside, tools, actions, children }: Record<string, unknown>): unknown[] {
+  return [title, facts, beside, tools, actions, children];
+}
+
 function sourceKey(file: string): string {
   return relative(sourceRoot, file)
     .split(/[\\/]/)

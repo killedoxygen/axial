@@ -18,8 +18,8 @@ export function packLabel(pack: InstalledPack): string {
   return pack.version_number ? `${title} ${pack.version_number}` : title;
 }
 
-/** The modpacks an instance was installed from, as chips; a pack with a Modrinth page opens it. */
-export function PackChips({ packs, instanceId }: { packs: InstalledPack[]; instanceId: string }): JSX.Element {
+/** The modpacks an instance was installed from; a pack with a Modrinth page opens it. */
+export function PackFacts({ packs, instanceId }: { packs: InstalledPack[]; instanceId: string }): JSX.Element {
   return (
     <>
       {packs.map((pack) =>
@@ -31,11 +31,11 @@ export function PackChips({ packs, instanceId }: { packs: InstalledPack[]; insta
           <button
             key={pack.canonical_id}
             type="button"
-            class="cp-chip cp-pack-chip"
+            class="cp-chip"
             title={`Installed from ${packLabel(pack)}`}
             onClick={() => navigate({ name: 'content', id: pack.canonical_id, target: instanceId })}
           >
-            <Icon name="stack" size={11} />
+            <Icon name="stack" size={12} />
             {packLabel(pack)}
           </button>
         ),

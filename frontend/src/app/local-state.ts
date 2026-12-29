@@ -27,8 +27,6 @@ export interface OverlayPosition {
 export interface LocalPreferences {
   theme: string;
   customHue: number;
-  customVibrancy: number;
-  lightness: number;
   sounds: boolean;
   hideSkinNametag: boolean;
   instancesAs: 'grid' | 'list';
@@ -47,8 +45,6 @@ export interface LocalPreferences {
 export const defaults: LocalPreferences = {
   theme: 'obsidian',
   customHue: 140,
-  customVibrancy: 100,
-  lightness: 0,
   sounds: true,
   hideSkinNametag: false,
   instancesAs: 'grid',

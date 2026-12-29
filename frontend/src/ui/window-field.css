@@ -1,26 +1,35 @@
-/* Presets, then width × height, on one line. */
+/* A size by its name, then width × height, on one line. */
 .cp-winfield {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 12px;
+  gap: var(--s2) var(--s3);
   min-width: 0;
+}
+.cp-winfield > .cp-select-trigger {
+  width: 118px;
+}
+/* On a line of a dialog the size takes what the numbers leave. */
+.cp-lines .cp-winfield {
+  flex-wrap: nowrap;
+}
+.cp-lines .cp-winfield > .cp-select-trigger {
+  flex: 1;
 }
 .cp-winfield-dims {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--s2);
 }
 .cp-winfield-dims label + label::before {
   content: '×';
   color: var(--text-mute);
-  font-size: 13px;
-  font-weight: 500;
+  font: var(--type-control);
 }
 .cp-winfield-dims label {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--s2);
 }
 /* The field's name is for assistive technology; the × between the two says which is which. */
 .cp-winfield-dims label > span {
@@ -32,7 +41,7 @@
 }
 .cp-winfield-dims .cp-field {
   width: 64px;
-  padding: 0 6px;
+  padding: 0 var(--s2);
 }
 .cp-winfield-dims input {
   text-align: center;

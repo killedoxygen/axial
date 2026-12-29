@@ -13,7 +13,8 @@ import test from 'node:test';
  * @property {ActionProps} IconButton
  * @property {{ onChange: (value: string) => void }} Input
  * @property {{ icon?: string, tone?: string, children?: unknown }} Chip
- * @property {{ title: string, actions?: unknown, children?: unknown }} Empty
+ * @property {{ icon?: string, children?: unknown }} Fact
+ * @property {{ title: unknown, actions?: unknown, children?: unknown }} Empty
  * @property {Record<string, unknown>} Icon
  * @property {InstanceCardProps} InstanceCard
  * @property {Record<string, unknown>} InstanceTile
@@ -22,11 +23,11 @@ import test from 'node:test';
  * @property {{ onToggle: (event: TestEvent) => void }} SelectionCheckbox
  */
 /** @typedef {{ [K in keyof PartProps]: (props: PartProps[K]) => unknown }} Parts */
-/** @typedef {{ Lead: RowProps, PlayButton: PartProps['Button'], Destinations: { inst: LibraryInstance }, Shelf: RowProps, InstanceFacts: { inst: LibraryInstance }, ListRow: RowProps, InstanceAction: PartProps['Button'], SessionChip: PartProps['Chip'] }} OwnComponents */
+/** @typedef {{ Lead: RowProps & { name: string }, NoInstances: PartProps['Empty'], PlayButton: PartProps['Button'], Destinations: { inst: LibraryInstance }, Shelf: RowProps, InstanceFacts: object, VersionChips: object, ListRow: RowProps, InstanceAction: PartProps['Button'], SessionChip: PartProps['Chip'] }} OwnComponents */
 /** @typedef {{ label: string, onSelect?: () => void }} MenuItem */
 /** @typedef {{ e: TestEvent, menu: MenuItem[] } | { e: TestEvent, inst: LibraryInstance }} MenuCall */
 
-import { launchActions, loadSource as load, requireDependency } from './source';
+import { launchActions, loadSource as load, pageParts, requireDependency, shown } from './source';
 import { enrichedInstance } from './wire';
 
 const jsxRuntime = /** @type {typeof import('preact/jsx-runtime')} */ (requireDependency('preact/jsx-runtime'));
@@ -45,6 +46,7 @@ const parts = /** @type {Parts} */ (
         'IconButton',
         'Input',
         'Chip',
+        'Fact',
         'Empty',
         'Icon',
         'InstanceCard',
@@ -57,9 +59,8 @@ const parts = /** @type {Parts} */ (
   )
 );
 
-const facts = loadSource('src/ui/InstanceFacts.tsx', { 'ui/Atoms': parts, 'launch/presenters': presenters });
-const rows = /** @type {{ RowLead: (props: object) => unknown, RowMenu: (props: object) => unknown }} */ (
-  loadSource('src/ui/Rows.tsx', {
+const items = /** @type {{ Item: (props: { line?: unknown }) => unknown, RowMenu: (props: object) => unknown }} */ (
+  loadSource('src/ui/Item.tsx', {
     'ui/Atoms': parts,
     'ui/SelectionActionTray': parts,
     'ui/selection': {
@@ -73,8 +74,9 @@ const rows = /** @type {{ RowLead: (props: object) => unknown, RowMenu: (props: 
 function nodes(tree, predicate) {
   if (tree == null || typeof tree !== 'object') return [];
   if (Array.isArray(tree)) return tree.flatMap((child) => nodes(child, predicate));
+  if (!('type' in tree)) return [];
   const node = viewNode(tree);
-  return [...(predicate(node) ? [node] : []), ...nodes(node.props.children, predicate)];
+  return [...(predicate(node) ? [node] : []), ...nodes(shown(node.props), predicate)];
 }
 
 /** @param {unknown} value @returns {ViewNode} */
@@ -147,7 +149,7 @@ function instance(id, overrides = {}) {
       quick_play: false,
       state_id: 'ready',
       primary_action: 'launch',
-      label: 'Launch game',
+      label: 'Play',
       ...overrides.launch_action,
     },
   });
@@ -225,24 +227,9 @@ function libraryHarness(initialInstances = [], recent = []) {
       },
     },
     'ui/Icons': parts,
-    'ui/InstanceCard': {
-      ...loadSource('src/ui/InstanceCard.tsx', {
-        'ui/InstanceVisual': parts,
-        'ui/InstanceFacts': facts,
-        'ui/Atoms': parts,
-        'ui/Icons': parts,
-        'ui/SelectionActionTray': parts,
-        'ui/selection': {},
-        'app/route': {},
-        'launch/action': {},
-        'launch/state': {},
-        'install/status': {},
-      }),
-      InstanceCard: parts.InstanceCard,
-    },
-    'ui/InstanceFacts': facts,
-    'ui/InstanceVisual': { ...parts, guardedInstanceHue: () => 40, artSeedFor: () => 0 },
-    'ui/Rows': rows,
+    'ui/InstanceVisual': { ...parts, tileHue: () => 40, artSeedFor: () => 0 },
+    'ui/Item': items,
+    'ui/Page': pageParts,
     'ui/Segmented': parts,
     'ui/motion': { settleChildren() {} },
     'ui/SelectionActionTray': parts,
@@ -298,16 +285,36 @@ function libraryHarness(initialInstances = [], recent = []) {
       fmtRelative: (iso) => iso ?? 'Never',
     },
   };
+  const action = loadSource('src/instances/action.ts', {
+    ...imports,
+    'install/queue': {},
+    'instances/setup': {},
+    'launch/presenters': presenters,
+  });
+  const collaborators = { 'instances/action': action, 'launch/presenters': presenters };
+  const instanceState = loadSource('src/ui/InstanceState.tsx', { ...imports, ...collaborators });
+  const cards = /** @type {{ InstanceCard: (props: InstanceCardProps) => unknown }} */ (
+    loadSource('src/ui/InstanceCard.tsx', { ...imports, ...collaborators, 'ui/InstanceState': instanceState })
+  );
+  Object.assign(imports, {
+    'ui/InstanceState': instanceState,
+    'ui/InstanceCard': { ...cards, InstanceCard: parts.InstanceCard },
+  });
   const { HomeView } = /** @type {typeof import('../src/home/HomeView')} */ (
     loadSource('src/home/HomeView.tsx', imports)
   );
   const { InstancesView } = /** @type {typeof import('../src/instances/InstancesView')} */ (
     loadSource('src/instances/InstancesView.tsx', {
       ...imports,
-      'instances/InstanceAction': loadSource('src/instances/InstanceAction.tsx', imports),
+      'instances/action': action,
+      'instances/InstanceAction': loadSource('src/instances/InstanceAction.tsx', {
+        ...imports,
+        'instances/action': action,
+      }),
     })
   );
   return {
+    card: cards.InstanceCard,
     store,
     calls,
     installs,
@@ -336,10 +343,10 @@ test('home retains newest lead, six recent covers and See all without mutating t
   );
   const h = libraryHarness(records);
   const home = h.home();
-  assert.equal(textOf(nodes(ownComponent(home, 'Lead'), (n) => n.props.class === 'cp-home-name')[0]), 'Instance 17');
+  assert.equal(ownComponent(home, 'Lead').props.name, 'Instance 17');
   const shelf = ownComponent(home, 'Shelf');
   assert.deepEqual(
-    ofType(shelf, parts.InstanceTile).map((n) => /** @type {LibraryInstance} */ (n.props.inst).id),
+    ofType(shelf, parts.InstanceCard).map((n) => n.props.inst.id),
     ['16', '15', '14', '13', '12', '11'],
   );
   assert.equal(records[0].id, '0');
@@ -359,18 +366,21 @@ test('Home distinguishes identically named instances by their loader and Minecra
         loader_key: 'fabric',
         loader_label: 'Fabric',
         minecraft_label,
+        summary_label: `Fabric ${minecraft_label}`,
       },
     }),
   );
   const h = libraryHarness([instance('lead'), ...profiles]);
-  const covers = nodes(ownComponent(h.home(), 'Shelf'), (n) => n.props['aria-label'] === 'Open Workshop');
-  assert.equal(covers.length, 2);
-  for (const [index, cover] of covers.entries()) {
-    const version = profiles[index].version_display.minecraft_label;
-    const badges = ownComponent(cover, 'InstanceFacts');
-    assert.deepEqual(ofType(badges, parts.Chip).map(textOf), ['Fabric', version]);
-    assert.equal(cover.props['aria-description'], `Fabric ${version}`);
-  }
+  const covers = ofType(ownComponent(h.home(), 'Shelf'), parts.InstanceCard).map((n) => h.card(n.props));
+  const chips = (/** @type {unknown} */ line) =>
+    ofType(ownComponent(ownComponent(line, 'InstanceFacts'), 'VersionChips'), parts.Chip).map(textOf);
+  assert.deepEqual(
+    covers.map((cover) => chips(ofType(cover, items.Item)[0].props.line)),
+    [
+      ['Fabric', '1.20.1'],
+      ['Fabric', '1.21.4'],
+    ],
+  );
 });
 
 test('the first empty Home greets the player and retains the real create action', () => {
@@ -378,17 +388,19 @@ test('the first empty Home greets the player and retains the real create action'
   h.store.player = 'Juniper';
   h.store.config.value = { onboarding_done: false };
   const home = h.home();
-  assert.match(textOf(home), /Welcome, Juniper(?!\.)/);
-  ofType(home, parts.Button)[0].props.onClick();
+  const empty = ownComponent(home, 'NoInstances');
+  assert.match(textOf(empty.props.title), /Welcome, Juniper(?!\.)/);
+  ofType(empty, parts.Button)[0].props.onClick();
   assert.equal(h.calls.create, 1);
 });
 
 test('empty home keeps its create entrypoint and no lead', () => {
   const h = libraryHarness();
   const home = h.home();
-  assert.match(textOf(home), /No instances yet/);
+  const empty = ownComponent(home, 'NoInstances');
+  assert.equal(empty.props.title, 'No instances yet');
   assert.equal(nodes(home, (n) => typeof n.type === 'function' && n.type.name === 'Lead').length, 0);
-  ofType(home, parts.Button)[0].props.onClick();
+  ofType(empty, parts.Button)[0].props.onClick();
   assert.equal(h.calls.create, 1);
 });
 
@@ -447,14 +459,14 @@ test('Home and List play the clicked instance while shelf buttons navigate with 
   assert.deepEqual(h.launches, { selected: 'keyboard', count: 1 });
   ofType(lead, parts.Button)[0].props.onClick();
   const shelf = ownComponent(h.home(), 'Shelf');
-  const cover = nodes(shelf, (n) => n.type === 'button' && n.props['aria-label'] === 'Open Instance shelf')[0];
-  assert.equal(cover.type, 'button');
+  const card = ofType(shelf, parts.InstanceCard)[0];
+  const cover = nodes(h.card(card.props), (n) => n.props['aria-label'] === 'Open Instance shelf')[0];
   /** @type {() => void} */ (cover.props.onClick)();
   assert.deepEqual(
     h.calls.navigations.map((n) => n.id),
     ['keyboard', 'shelf'],
   );
-  /** @type {(e: TestEvent) => void} */ (cover.props.onContextMenu)(event());
+  card.props.onContextMenu(event());
   const menu = h.calls.menus[0];
   assert.ok('inst' in menu);
   assert.equal(menu.inst.id, 'shelf');
@@ -467,7 +479,7 @@ test('Home and List play the clicked instance while shelf buttons navigate with 
   assert.equal(h.calls.navigations.length, 2);
 });
 
-test('home preserves queue title and backend session label without inferring playing from existence', () => {
+test('home says Queued and keeps the backend session label without inferring playing from existence', () => {
   const h = libraryHarness([instance('busy')]);
   h.installs.set('busy', {
     state: 'queued',
@@ -479,14 +491,14 @@ test('home preserves queue title and backend session label without inferring pla
   let banner = ownComponent(h.home(), 'Lead');
   let button = ofType(banner, parts.Button)[0];
   assert.equal(textOf(button), 'Open');
-  assert.equal(banner.props['aria-label'], 'Instance busy');
+  assert.equal(banner.props.name, 'Instance busy');
   const sessionPill = ownComponent(banner, 'SessionChip');
   assert.equal(textOf(sessionPill), 'Settling process output');
   assert.equal(sessionPill.props.icon, 'clock');
   assert.equal(sessionPill.props.tone, 'accent');
   delete h.store.launchSessions.value.busy;
   banner = ownComponent(h.home(), 'Lead');
-  assert.ok(ofType(banner, parts.Chip).some((n) => textOf(n) === 'Waiting for Java'));
+  assert.ok(ofType(banner, parts.Chip).some((n) => textOf(n) === 'Queued'));
   h.store.launchSessions.value.busy = { view_model: { playing: false, label: 'Settling process output' } };
   h.installs.clear();
   banner = ownComponent(h.home(), 'Lead');
@@ -550,12 +562,12 @@ test('list rows preserve backend labels, keyboard access and independent selecti
   row.props.onKeyDown(event('ArrowDown'));
   assert.equal(h.calls.navigations.length, 2);
   const selectEvent = event();
-  const lead = rows.RowLead(ofType(row, rows.RowLead)[0].props);
-  ofType(lead, parts.SelectionCheckbox)[0].props.onToggle(selectEvent);
+  const item = items.Item(ofType(row, items.Item)[0].props);
+  ofType(item, parts.SelectionCheckbox)[0].props.onToggle(selectEvent);
   assert.equal(selectEvent.stopped, 1);
   assert.ok(h.selectedIds.has('row'));
   const menuEvent = event();
-  const overflow = ofType(rows.RowMenu(ofType(row, rows.RowMenu)[0].props), parts.IconButton)[0];
+  const overflow = ofType(items.RowMenu(ofType(row, items.RowMenu)[0].props), parts.IconButton)[0];
   assert.equal(overflow.props.tooltip, 'Actions for Instance row');
   overflow.props.onClick(menuEvent);
   assert.equal(menuEvent.stopped, 1);
@@ -566,13 +578,11 @@ test('list rows preserve backend labels, keyboard access and independent selecti
 test('library distinguishes an empty library from an unmatched filter', () => {
   const h = libraryHarness();
   let library = h.library();
-  assert.equal(ofType(library, parts.Empty)[0].props.title, 'No instances yet');
-  assert.ok(ofType(library, parts.Empty)[0].props.actions);
-  assert.equal(ofType(library, parts.Button).length, 1);
+  assert.equal(ownComponent(library, 'NoInstances').props.title, 'No instances yet');
+  assert.equal(ofType(library, parts.Input).length, 0);
   h.store.instances.value = [instance('existing')];
-  ofType(library, parts.Input)[0].props.onChange('unmatched');
+  ofType(h.library(), parts.Input)[0].props.onChange('unmatched');
   library = h.library();
   assert.equal(ofType(library, parts.Empty)[0].props.title, 'No matches');
-  assert.equal(ofType(library, parts.Empty)[0].props.actions, false);
   assert.equal(ofType(library, parts.Button).length, 1);
 });

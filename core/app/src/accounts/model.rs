@@ -95,9 +95,9 @@ pub enum AccountError {
     InvalidInput(&'static str),
     #[error("Account is not available.")]
     NotFound,
-    #[error("Account changed. Refresh and try again.")]
+    #[error("The account changed meanwhile. Try again.")]
     Changed,
-    #[error("An account with this identity already exists.")]
+    #[error("You already have this account.")]
     AlreadyExists,
     #[error("Account data is invalid. The existing data was preserved.")]
     InvalidStoredData,

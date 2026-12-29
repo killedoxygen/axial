@@ -31,7 +31,6 @@ use crate::{
     launch::jvm::preset_targets,
     library::GenerationPin,
     public::Tone,
-    settings::SettingsStore,
     tasks::{CancellationToken, TaskHandle},
 };
 use axial_fs::FileTrouble;
@@ -59,7 +58,6 @@ pub struct SetupService {
     pub(super) instances: Arc<InstanceService>,
     catalog: Arc<Catalog>,
     pub(super) installs: Arc<InstallQueue>,
-    settings: Arc<SettingsStore>,
     pub(super) content: Option<(Arc<ContentService>, Arc<ContentMutations>)>,
     plans: Mutex<BTreeMap<String, SetupOffer>>,
     pub(super) pending: Mutex<BTreeMap<InstanceId, RegisteredInstance>>,
@@ -177,13 +175,11 @@ impl SetupService {
         instances: Arc<InstanceService>,
         catalog: Arc<Catalog>,
         installs: Arc<InstallQueue>,
-        settings: Arc<SettingsStore>,
     ) -> Self {
         Self {
             instances,
             catalog,
             installs,
-            settings,
             content: None,
             plans: Mutex::new(BTreeMap::new()),
             pending: Mutex::new(BTreeMap::new()),
@@ -977,7 +973,7 @@ impl SetupService {
                     None => ("setup_pending", "Resume setup", Install, None),
                 }
             } else if quick_play.is_some() {
-                ("ready", "Launch", Launch, Some(item))
+                ("ready", "Play", Launch, Some(item))
             } else {
                 ("install", "Install", Install, Some(item))
             };
@@ -1004,11 +1000,7 @@ impl SetupService {
                 } else {
                     String::new()
                 },
-                summary_label: if supports_mods {
-                    format!("{minecraft_label}, {loader_label}")
-                } else {
-                    minecraft_label
-                },
+                summary_label: format!("{loader_label} {minecraft_label}"),
                 supports_mods,
             },
             launch_action: InstanceLaunchAction {
@@ -1097,9 +1089,8 @@ impl SetupService {
                         channel: entry.lifecycle.channel,
                         download_state: download_state(ready.contains_key(&entry.id), full).into(),
                         create_enabled: fresh || full,
-                        disabled_reason: (!(fresh || full)).then(|| {
-                            "Refresh the loader catalog before creating this instance.".into()
-                        }),
+                        disabled_reason: (!(fresh || full))
+                            .then(|| "The loader's versions could not be read. Try again.".into()),
                     }
                 })
                 .collect()
@@ -1137,17 +1128,12 @@ impl SetupService {
                         channel: entry.meta.lifecycle.channel,
                         download_state: download_state(present, present).into(),
                         create_enabled: fresh || present,
-                        disabled_reason: (!(fresh || present)).then(|| {
-                            "Refresh the version catalog before creating this instance.".into()
-                        }),
+                        disabled_reason: (!(fresh || present))
+                            .then(|| "The Minecraft versions could not be read. Try again.".into()),
                     }
                 })
                 .collect()
         };
-        let config = self
-            .settings
-            .current()
-            .map_err(|_| InstanceError::InvalidSettings)?;
         let mut sources = vec![CreateOption {
             id: "vanilla".into(),
             label: "Vanilla".into(),
@@ -1180,20 +1166,9 @@ impl SetupService {
             .collect(),
             versions,
             preset_options: preset_options(),
-            optimize_option: OptimizeOption {
-                id: "auto_optimize",
-                label: "Optimize automatically",
-                detail: "Reduce startup work and show launch stats in the game menu on supported vanilla versions.",
-                default_enabled: true,
-            },
             notices,
             defaults: CreateDefaults {
                 source_id: source.into(),
-                channel_id: "stable",
-                jvm_preset_id: config.jvm_preset.as_str().into(),
-                max_memory_mb: config.max_memory_mb,
-                window_width: config.window_width,
-                window_height: config.window_height,
             },
         })
     }
@@ -1253,7 +1228,7 @@ impl SetupService {
                     if preferred.is_none() {
                         "No compatible loader build is available for this Minecraft version."
                     } else {
-                        "Refresh the loader catalog before installing the automatic build."
+                        "The loader's versions could not be read. Try again."
                     }
                     .into()
                 }),
@@ -1274,7 +1249,7 @@ impl SetupService {
                             build.minecraft_version
                         ))
                     } else if !fresh && !present {
-                        Some("Refresh the loader catalog before installing this build.".into())
+                        Some("The loader's versions could not be read. Try again.".into())
                     } else {
                         None
                     };
@@ -1451,7 +1426,7 @@ impl CreateNotice {
         Self {
             state_id: "catalog_unavailable",
             tone: Tone::Warn,
-            message: "The catalog could not be refreshed. Previously installed versions remain available.",
+            message: "The list of versions could not be loaded. Installed versions still work.",
             detail: None,
         }
     }
@@ -1473,18 +1448,6 @@ pub struct CreateVersionRow {
 #[derive(Serialize, TS)]
 pub struct CreateDefaults {
     pub source_id: String,
-    pub channel_id: &'static str,
-    pub jvm_preset_id: String,
-    pub max_memory_mb: i32,
-    pub window_width: i32,
-    pub window_height: i32,
-}
-#[derive(Serialize, TS)]
-pub struct OptimizeOption {
-    pub id: &'static str,
-    pub label: &'static str,
-    pub detail: &'static str,
-    pub default_enabled: bool,
 }
 #[derive(Serialize, TS)]
 pub struct PresetOption {
@@ -1501,7 +1464,6 @@ pub struct CreateView {
     pub channels: Vec<CreateOption>,
     pub versions: Vec<CreateVersionRow>,
     pub preset_options: Vec<PresetOption>,
-    pub optimize_option: OptimizeOption,
     pub notices: Vec<CreateNotice>,
     pub defaults: CreateDefaults,
 }

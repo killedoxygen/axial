@@ -3,50 +3,48 @@ import type { JSX, ComponentChildren } from 'preact';
 import { useState } from 'preact/hooks';
 import type { SoundKind } from '../app/sound';
 import { Face, type FaceTone } from './Face';
-import { glideThumb, settleWidth } from './motion';
-import { Icon, type IconName } from './Icons';
+import { glideThumb } from './motion';
+import { Icon, isKeyMark, KeyMark, type IconName } from './Icons';
 
-type ChipTone = Tone | 'neutral' | 'accent' | 'bare';
-type BtnVariant = 'primary' | 'secondary' | 'soft' | 'off' | 'ghost' | 'danger';
-type BtnSize = 'sm' | 'md' | 'lg';
+type ChipTone = Tone | 'neutral' | 'accent';
+/** The main thing to do, a normal one, a quiet one, a dangerous one. */
+export type BtnVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
 
 export function Button({
   children,
   variant = 'primary',
-  size = 'md',
   icon,
   trailing,
   onClick,
-  style,
   disabled,
   full,
   title,
+  label,
   buttonRef,
   sound,
   pressed,
   busy,
-  progress,
   type = 'button',
 }: {
   children?: ComponentChildren;
   variant?: BtnVariant;
-  size?: BtnSize;
-  icon?: IconName;
+  /** Or a mark of its own. */
+  icon?: IconName | JSX.Element;
   trailing?: ComponentChildren;
   onClick?: (e: MouseEvent) => void;
-  style?: JSX.CSSProperties;
   disabled?: boolean;
   full?: boolean;
   title?: string;
+  /** Read out in place of its words, where those alone don't say what it is about. */
+  label?: string;
   buttonRef?: { current: HTMLButtonElement | null } | ((button: HTMLButtonElement | null) => void);
   sound?: SoundKind | false;
   pressed?: boolean;
-  /** Still working: the ring stands in for the icon, and with `progress` (0 to 100) shows how far. */
+  /** Still working: the ring stands in for the icon. */
   busy?: boolean;
-  progress?: number | null;
   type?: 'button' | 'submit';
 }): JSX.Element {
-  const cls = `cp-btn cp-btn--${size} cp-btn--${variant}${full ? ' cp-btn--full' : ''}`;
+  const cls = `cp-btn cp-btn--${variant}${full ? ' cp-btn--full' : ''}`;
   return (
     <button
       ref={buttonRef}
@@ -54,65 +52,23 @@ export function Button({
       class={cls}
       onClick={disabled ? undefined : onClick}
       disabled={disabled}
-      style={style}
       title={title}
+      aria-label={label}
       aria-pressed={pressed}
       data-sound={sound || undefined}
       data-sound-silent={sound === false ? 'true' : undefined}
     >
-      {busy ? <Ring progress={progress} /> : icon && <Icon name={icon} size={16} stroke={1.8} />}
+      {busy ? <Ring /> : typeof icon === 'string' ? <Icon name={icon} size={16} stroke={1.8} /> : icon}
       {children != null && <span>{children}</span>}
       {trailing}
     </button>
   );
 }
 
-/** A solid action with its menu joined on as a darker cap. While it is busy both halves keep their colour. */
-export function SplitButton({
-  children,
-  label,
-  menuLabel,
-  onMenu,
-  size = 'md',
-  busy,
-  ...button
-}: {
-  children: ComponentChildren;
-  /** Names the pair. */
-  label: string;
-  menuLabel: string;
-  onMenu: (e: MouseEvent) => void;
-  size?: BtnSize;
-  busy?: boolean;
-} & Pick<
-  Parameters<typeof Button>[0],
-  'icon' | 'progress' | 'trailing' | 'disabled' | 'sound' | 'onClick'
->): JSX.Element {
-  return (
-    <div class={`cp-split cp-split--${size}`} role="group" aria-label={label} data-busy={busy || undefined}>
-      <Button size={size} busy={busy} buttonRef={(main) => settleWidth(main)} {...button}>
-        {children}
-      </Button>
-      <button
-        type="button"
-        class="cp-split-cap"
-        aria-label={menuLabel}
-        aria-haspopup="menu"
-        disabled={busy}
-        onClick={onMenu}
-      >
-        <Icon name="chevron-down" size={14} stroke={2.3} />
-      </button>
-    </div>
-  );
-}
-
 export function IconButton({
   icon,
   onClick,
-  size = 32,
   active,
-  style,
   tooltip,
   disabled,
   danger,
@@ -121,16 +77,13 @@ export function IconButton({
 }: {
   icon: IconName;
   onClick?: (e: MouseEvent) => void;
-  size?: number;
   active?: boolean;
-  style?: JSX.CSSProperties;
   tooltip?: string;
   disabled?: boolean;
   danger?: boolean;
   variant?: 'overlay';
   class?: string;
 }): JSX.Element {
-  const inner = Math.round(size / 2);
   const cls = `cp-ibtn${active ? ' cp-ibtn--active' : ''}${danger ? ' cp-ibtn--danger' : ''}${variant ? ` cp-ibtn--${variant}` : ''}${extra ? ` ${extra}` : ''}`;
   return (
     <button
@@ -139,14 +92,33 @@ export function IconButton({
       title={tooltip}
       aria-label={tooltip}
       disabled={disabled}
-      style={{ width: size, height: size, ...style }}
     >
-      <Icon name={icon} size={inner} stroke={1.8} />
+      <Icon name={icon} size={16} stroke={1.8} />
     </button>
   );
 }
 
-/** A fact, never a status. */
+/** A plain fact in quiet text: a version, a size, how used something is. */
+export function Fact({
+  children,
+  icon,
+  title,
+  class: extra,
+}: {
+  children?: ComponentChildren;
+  icon?: IconName;
+  title?: string;
+  class?: string;
+}): JSX.Element {
+  return (
+    <span class={extra ? `cp-fact ${extra}` : 'cp-fact'} title={title}>
+      {icon && <Icon name={icon} size={12} />}
+      {children}
+    </span>
+  );
+}
+
+/** What is unusual about something: a state, a kind, a problem. */
 export function Chip({
   children,
   tone = 'neutral',
@@ -244,14 +216,17 @@ export function Ring({
 export function Status({
   children,
   busy,
+  late,
   tone,
 }: {
   children: ComponentChildren;
   busy?: boolean;
+  /** A wait that is said only once it has lasted, so a quick read never flashes a line. */
+  late?: boolean;
   tone?: FaceTone;
 }): JSX.Element {
   return (
-    <span class="cp-status" data-tone={tone}>
+    <span class="cp-status" data-tone={tone} data-late={late || undefined} role={busy ? 'status' : undefined}>
       {busy ? <Ring size={14} /> : tone && <Face tone={tone} size={24} />}
       {children}
     </span>
@@ -307,13 +282,12 @@ export function Notice({
           {details != null && (
             <IconButton
               icon="info"
-              size={28}
               active={open}
               tooltip={open ? 'Hide details' : 'Show details'}
               onClick={() => setOpen(!open)}
             />
           )}
-          {onDismiss && <IconButton icon="x" size={28} tooltip="Dismiss" onClick={onDismiss} />}
+          {onDismiss && <IconButton icon="x" tooltip="Dismiss" onClick={onDismiss} />}
         </div>
       )}
       {open && <div class="cp-notice-log">{details}</div>}
@@ -328,10 +302,10 @@ export function Empty({
   actions,
   tone = 'mute',
 }: {
-  title: string;
+  title: ComponentChildren;
   children?: ComponentChildren;
   actions?: ComponentChildren;
-  tone?: 'mute' | 'err';
+  tone?: 'mute' | 'accent' | 'err';
 }): JSX.Element {
   return (
     <div class="cp-empty">
@@ -368,31 +342,14 @@ export function Toggle({
   );
 }
 
-/* Keys with a drawn form are shown by their icon; the glyphs are only how callers name them. */
-const KEY_ICONS: Record<string, IconName> = {
-  '↵': 'enter',
-  '↑': 'arrow-up',
-  '↓': 'arrow-down',
-  '←': 'arrow-left',
-  '→': 'arrow-right',
-  '⌘': 'command',
-  '⇧': 'shift',
-  '⌥': 'option',
-};
-
-export function Kbd({ children }: { children: ComponentChildren }): JSX.Element {
-  if (typeof children !== 'string') return <span class="cp-kbd">{children}</span>;
-  const keys = [...children];
-  const drawn = keys.some((key) => key in KEY_ICONS);
-  return (
-    <span class={keys.length === 1 ? 'cp-kbd cp-kbd--key' : 'cp-kbd'} aria-label={drawn ? children : undefined}>
-      {drawn
-        ? keys.map((key) => {
-            const icon = KEY_ICONS[key];
-            return icon ? <Icon name={icon} size={11} stroke={2.4} /> : key;
-          })
-        : children}
+/** One key as a small cap: a letter or a word, or the mark a keyboard prints on it. */
+export function Kbd({ children: key }: { children: string }): JSX.Element {
+  return isKeyMark(key) ? (
+    <span class="cp-kbd" role="img" aria-label={key}>
+      <KeyMark name={key} />
     </span>
+  ) : (
+    <span class="cp-kbd">{key}</span>
   );
 }
 
@@ -428,7 +385,8 @@ export function KeyLegend({
 export interface TabItem<T extends string> {
   id: T;
   label: string;
-  icon: IconName;
+  /** An icon by its name, or a mark of its own. */
+  icon: IconName | JSX.Element;
   count?: number | null;
   disabled?: boolean;
   /** Why it is disabled, or more than the label says. */
@@ -464,7 +422,7 @@ export function Tabs<T extends string>({
           onClick={() => onSelect(tab.id)}
         >
           <span class="cp-tab-icon">
-            <Icon name={tab.icon} size={15} stroke={1.8} />
+            {typeof tab.icon === 'string' ? <Icon name={tab.icon} size={15} stroke={1.8} /> : tab.icon}
           </span>
           <span class="cp-tab-label">{tab.label}</span>
           {tab.count != null && <Count>{tab.count}</Count>}

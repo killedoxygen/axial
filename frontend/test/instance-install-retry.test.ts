@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { apiModule, launchActions, loadSource, requireDependency } from './source';
+import { apiModule, launchActions, loadSource, pageParts, requireDependency, shown } from './source';
 import { enrichedInstance } from './wire';
 import * as installItems from '../src/install/item';
 import * as launchPresenters from '../src/launch/presenters';
@@ -194,14 +194,15 @@ function detailHarness(inst: EnrichedInstance) {
     'instances/detail/components/launch.tsx',
     {
       'preact/jsx-runtime': jsx,
-      'ui/Atoms': { Button: 'Button', Meter: 'Meter', Notice: 'Notice', SplitButton: 'SplitButton' },
+      'ui/Atoms': { Button: 'Button', Meter: 'Meter', Notice: 'Notice' },
+      'ui/Page': pageParts,
+      'ui/motion': { settleWidth: () => {} },
       'install/DownloadFailureNotice': { DownloadFailureNotice: 'DownloadFailureNotice' },
       'ui/ContextMenu': {},
       'app/route': {},
       'launch/state': launchState,
       'app/toast': {},
       'launch/presenters': launchPresenters,
-      'instances/detail/instance-actions': {},
     },
   );
   const view = loadSource<typeof import('../src/instances/detail/InstanceDetailView')>(
@@ -233,14 +234,16 @@ function detailHarness(inst: EnrichedInstance) {
       'preact/jsx-runtime': jsx,
       'ui/Atoms': {
         Button: 'Button',
-        Chip: 'Chip',
         Empty: 'Empty',
+        Fact: 'Fact',
         IconButton: 'IconButton',
         Notice: 'Notice',
         Status: 'Status',
         Tabs: 'Tabs',
       },
+      'ui/Page': pageParts,
       'ui/InstanceVisual': { artSeedFor: () => 0 },
+      'ui/InstanceState': { InstanceFacts: 'InstanceFacts' },
       'vista/Vista': { Vista: () => null },
       'ui/ContextMenu': {},
       'content/activity': { contentRevision: { value: 0 } },
@@ -249,15 +252,15 @@ function detailHarness(inst: EnrichedInstance) {
       'app/route': { navigate: () => {}, resetViewScroll: () => {} },
       'launch/action': launchActions(h.downloads.activeDownload),
       'launch/controller': { warmGame: () => undefined },
-      'install/queue': {},
       'install/DownloadFailureNotice': { RetryInstall: 'RetryInstall' },
       'app/toast': { errMessage: (error: Error) => error.message },
       'ui/format': { fmtRelative: () => 'Never' },
       'install/status': h,
-      'instances/setup': {},
+      'instances/action': {},
       'launch/presenters': launchPresenters,
       'instances/api': instanceApi,
       'instances/detail/listing-cache': { lastListing: () => null, readListing: () => () => undefined },
+      'instances/detail/listings': { useListing: () => ({ data: null }) },
       'instances/detail/logs': { LOG_RESOURCE_POLL_MS: 2500 },
       'instances/detail/instance-actions': {},
       ...Object.fromEntries(
@@ -267,23 +270,23 @@ function detailHarness(inst: EnrichedInstance) {
         ]),
       ),
       'instances/detail/components/launch': {
-        LaunchSplitButton: 'LaunchSplitButton',
+        LaunchButton: 'LaunchButton',
         InstallBarrierPane: 'InstallBarrierPane',
         LaunchOutcomeNotice: 'LaunchOutcomeNotice',
       },
-      'instances/detail/components/pack-origin': { PackChips: 'PackChips' },
+      'instances/detail/components/pack-origin': { PackFacts: 'PackFacts' },
       'instances/detail/mod-provenance-cache': { cachedModProvenance: () => null },
     },
     { window: { setInterval, clearInterval } },
   );
-  const { LaunchSplitButton } = launchControls;
+  const { LaunchButton } = launchControls;
   const { InstanceDetailView } = view;
   type Node = { type: unknown; props: Record<string, unknown> };
   function nodes(value: unknown): Node[] {
     if (Array.isArray(value)) return value.flatMap(nodes);
     if (!value || typeof value !== 'object' || !('props' in value)) return [];
     const node = value as Node;
-    return [node, ...nodes(node.props.children)];
+    return [node, ...nodes(shown(node.props))];
   }
   function render(): Node[] {
     cursor = 0;
@@ -294,10 +297,10 @@ function detailHarness(inst: EnrichedInstance) {
     return nodes(render({ id: inst.id }));
   }
   function primaryLabel(): unknown {
-    const control = render().find((node) => node.type === 'LaunchSplitButton');
+    const control = render().find((node) => node.type === 'LaunchButton');
     assert.ok(control);
-    const tree = LaunchSplitButton(control.props as Parameters<typeof LaunchSplitButton>[0]);
-    const button = nodes(tree).find((node) => node.type === 'SplitButton');
+    const tree = LaunchButton(control.props as Parameters<typeof LaunchButton>[0]);
+    const button = nodes(tree).find((node) => node.type === 'Button');
     assert.ok(button);
     return button.props.children;
   }
@@ -357,16 +360,16 @@ test('the real instance header follows installation and backend readiness instea
     startedAt: 1,
   };
   assert.equal(status(), undefined);
-  assert.equal(h.primaryLabel(), 'Preparing Minecraft');
+  assert.equal(h.primaryLabel(), 'Installing');
   h.downloads.activeDownload.value = null;
   h.downloads.downloadQueue.value.items = [{ ...queued(installTarget), title: 'Queued install' }];
   assert.equal(status(), undefined);
-  assert.equal(h.primaryLabel(), 'Queued install');
+  assert.equal(h.primaryLabel(), 'Queued');
   h.downloads.downloadQueue.value.items = [];
   h.downloads.downloadFailures.value = [failed(installTarget)];
   assert.equal(status(), undefined);
   const failedPage = h.render();
-  assert.ok(!failedPage.some((node) => node.type === 'LaunchSplitButton'));
+  assert.ok(!failedPage.some((node) => node.type === 'LaunchButton'));
   assert.equal(
     failedPage.find((node) => node.type === 'RetryInstall')?.props.failure,
     h.downloads.downloadFailures.value[0],
@@ -378,11 +381,11 @@ test('the real instance header follows installation and backend readiness instea
   store.instances.value = [
     {
       ...inst,
-      launch_action: { quick_play: false, state_id: 'ready', primary_action: 'launch', label: 'Launch' },
+      launch_action: { quick_play: false, state_id: 'ready', primary_action: 'launch', label: 'Play' },
     },
   ];
   assert.equal(status(), undefined);
-  assert.equal(h.primaryLabel(), 'Launch');
+  assert.equal(h.primaryLabel(), 'Play');
   store.launchState.value = { status: 'preparing', instanceId: inst.id, label: 'Preparing launch' };
   assert.equal(status(), undefined);
   assert.equal(h.primaryLabel(), 'Preparing launch');
@@ -412,7 +415,7 @@ test('instance details reread resources once setup releases the instance', async
   };
   const ready: EnrichedInstance = {
     ...pending,
-    launch_action: { quick_play: false, state_id: 'ready', primary_action: 'launch', label: 'Launch' },
+    launch_action: { quick_play: false, state_id: 'ready', primary_action: 'launch', label: 'Play' },
   };
   const h = detailHarness(settling);
   h.mount();

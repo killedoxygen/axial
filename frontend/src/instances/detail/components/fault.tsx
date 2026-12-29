@@ -48,8 +48,7 @@ function Disable({
   const files = mods.map((mod) => ({ name: mod.file, enabled: true }));
   return (
     <Button
-      size="sm"
-      variant="off"
+      variant="danger"
       icon="power"
       trailing={named ? undefined : several(count)}
       title={`Disable ${listed(mods.map((mod) => mod.name))}`}
@@ -81,14 +80,12 @@ function FaultActions({
 
   const search = (label: string): JSX.Element | null =>
     fault.search && (
-      <Button size="sm" variant="soft" icon="search" onClick={() => void startSearch(inst.id)}>
+      <Button icon="search" onClick={() => void startSearch(inst.id)}>
         {label}
       </Button>
     );
   const reset = (
     <Button
-      size="sm"
-      variant="soft"
       icon="reset"
       title="Use fresh settings. The current ones are kept."
       onClick={() => void resetSettings(inst.id)}
@@ -97,7 +94,7 @@ function FaultActions({
     </Button>
   );
   const settings = (
-    <Button size="sm" variant="soft" icon="settings" onClick={onOpenSettings}>
+    <Button icon="settings" onClick={onOpenSettings}>
       Settings
     </Button>
   );
@@ -110,8 +107,6 @@ function FaultActions({
     const to = version(first.latest_version_number);
     return (
       <Button
-        size="sm"
-        variant="soft"
         icon="arrow-up"
         trailing={several(found.length)}
         title={found.length === 1 ? `Update ${names} to ${to}` : `Update ${names}`}
@@ -129,8 +124,6 @@ function FaultActions({
     return (
       <Button
         key={name}
-        size="sm"
-        variant="soft"
         icon="undo"
         title={`Go back to ${name} ${to}`}
         disabled={busy}
@@ -166,8 +159,6 @@ function FaultActions({
     const names = listed(steps.map((step) => `${step.title} ${version(step.version)}`));
     return (
       <Button
-        size="sm"
-        variant="soft"
         icon="arrow-up"
         trailing={several(steps.length)}
         title={`Install ${names}`}
@@ -193,8 +184,6 @@ function FaultActions({
       const name = neededOf(unknown);
       return (
         <Button
-          size="sm"
-          variant="soft"
           icon="compass"
           title={`Look for ${name} in Discover`}
           onClick={() => {
@@ -210,8 +199,6 @@ function FaultActions({
     }
     return (
       <Button
-        size="sm"
-        variant="soft"
         icon="plus"
         trailing={several(needs.length)}
         disabled={busy}
@@ -236,16 +223,14 @@ function FaultActions({
     case 'dangerous':
       return (
         <>
+          <Disable inst={inst} mods={state.mods} />
           <Button
-            size="sm"
-            variant="soft"
-            icon="check"
-            title={`Start the game with ${state.mods.length > 1 ? 'them' : 'it'} anyway`}
+            variant="ghost"
+            title={`Let the game start with ${state.mods.length > 1 ? 'them' : 'it'}`}
             onClick={() => void allowMods(inst.id)}
           >
             Allow
           </Button>
-          <Disable inst={inst} mods={state.mods} />
         </>
       );
     case 'needs': {
@@ -290,7 +275,7 @@ function FaultActions({
       return search('Find the mod') ?? <>{undo()}</>;
     case 'searching':
       return (
-        <Button size="sm" variant="soft" icon="stop" onClick={() => void stopSearch(inst.id)}>
+        <Button icon="stop" onClick={() => void stopSearch(inst.id)}>
           Stop
         </Button>
       );
@@ -319,8 +304,8 @@ function FaultActions({
       const undone = state.cause === 'faster_start' ? null : undo();
       if (undone) return <>{undone}</>;
       return (
-        <Button size="sm" variant="soft" icon="play" onClick={() => void launchGame(inst.id)}>
-          Launch
+        <Button icon="play" onClick={() => void launchGame(inst.id)}>
+          Play
         </Button>
       );
     }

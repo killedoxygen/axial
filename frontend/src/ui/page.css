@@ -1,0 +1,138 @@
+/* A place: its first line, then what it holds, one step apart. Everything filled starts on the page's left edge.
+   A page measures itself (`page`, on the panel in `shell.css`): small up to 1040px, large from 1700px. In a wide
+   window lists give the width to their columns by share, and pictures grow: --cover, --shot. */
+.cp-page {
+  --cover: max(136px, 7.2cqw);
+  --shot: max(240px, 13cqw);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 100%;
+  padding: var(--s6);
+}
+/* A page arrives as one. */
+.cp-page > * {
+  --enter-y: 10px;
+  animation: cp-enter var(--t-move) var(--ease-out) backwards;
+}
+/* What a tab shows swaps in with a shorter rise. */
+.cp-page > :is(.cp-pane, .cp-settings) {
+  --enter-y: 6px;
+  animation: cp-enter var(--t-pop) var(--ease-out) backwards;
+}
+
+/* ── Its lines: a page's top, the toolbar over a list, a section's heading. What it is stands at the left, what can
+   be done at the right. ── */
+.cp-top,
+.cp-toolbar,
+.cp-head,
+.cp-tools {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-width: 0;
+}
+.cp-tools {
+  flex: none;
+  margin-left: auto;
+}
+.cp-tools > * {
+  flex: none;
+}
+.cp-top {
+  gap: var(--s4);
+  min-height: var(--h-lg);
+}
+.cp-top > .cp-tabs {
+  flex: 1;
+}
+.cp-top h1 {
+  margin: 0;
+  color: var(--text);
+  font: var(--type-head);
+}
+.cp-top p {
+  margin: 0;
+  color: var(--text-dim);
+  font: var(--type-body);
+}
+.cp-toolbar {
+  min-height: var(--h);
+}
+:is(.cp-top, .cp-toolbar) > .cp-field {
+  flex: 0 1 240px;
+}
+.cp-toolbar > :is(.cp-seg, .cp-select-trigger) {
+  flex: none;
+}
+.cp-toolbar:not(.cp-toolbar--filters) > .cp-select-trigger {
+  min-width: 118px;
+}
+/* What narrows a list, on a line of its own: small, and close to the search over it. */
+.cp-toolbar--filters {
+  min-height: var(--h-sm);
+  margin-top: calc(-1 * var(--s1));
+}
+/* ── A section: its heading and what is under it. ── */
+.cp-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  min-width: 0;
+}
+.cp-section + .cp-section {
+  margin-top: var(--s2);
+}
+.cp-head {
+  min-height: var(--h-sm);
+}
+.cp-head h2 {
+  margin: 0;
+  color: var(--text);
+  font: var(--type-strong);
+}
+.cp-section > .cp-btn {
+  align-self: flex-start;
+}
+.cp-section > p {
+  margin: 0;
+  color: var(--text-dim);
+  font: var(--type-body);
+}
+
+/* ── A hero: an instance's name in front of its world. ── */
+.cp-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+}
+/* Pulled left by the first letter's side bearing, so its stem shares the buttons' edge, with room under it for the
+   tails of letters, which the cut for long names would take off. */
+.cp-hero h1 {
+  max-width: 100%;
+  margin: 0 0 -0.12em -2px;
+  padding-bottom: 0.12em;
+  overflow: hidden;
+  color: var(--text);
+  font-size: var(--hero-name, 40px);
+  font-weight: 700;
+  letter-spacing: -0.026em;
+  line-height: 1.15;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  /* A long one can reach the sun or a shadowed cliff. */
+  filter: drop-shadow(0 1px 2px var(--bg)) drop-shadow(0 1px 6px var(--bg));
+}
+.cp-hero > .cp-facts {
+  margin-top: var(--s2);
+}
+.cp-hero-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+  margin-top: var(--s6);
+}

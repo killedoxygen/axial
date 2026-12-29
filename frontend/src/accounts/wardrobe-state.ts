@@ -138,7 +138,7 @@ function skinCommandQuery(capture: WardrobeCapture): URLSearchParams {
   requireCurrentWardrobeContext(capture);
   const { accountKey } = capture.context;
   if (accountKey === FALLBACK_SKIN_ACCOUNT_KEY) {
-    throw new Error('Refresh the selected account before changing its skin.');
+    throw new Error('Sync your Minecraft profile before changing its skin.');
   }
   return new URLSearchParams({ account_id: accountKey.slice('account:'.length) });
 }
@@ -150,7 +150,7 @@ function pendingSkinCommandQuery(capture: WardrobeCapture): URLSearchParams {
     !pending.texture_key ||
     launcherSkinAccountKey(pending.account_id) !== capture.context.accountKey
   ) {
-    throw new Error('Refresh the queued skin change before trying again.');
+    throw new Error('Sync your Minecraft profile before trying again.');
   }
   const query = skinCommandQuery(capture);
   query.set('texture_key', pending.texture_key);
@@ -273,12 +273,6 @@ export function endLookupPreview(): void {
   reconcileWardrobeSelection();
 }
 
-export function returnFromProfilePreview(): void {
-  if (wardrobeSelection.value.kind !== 'profile') return;
-  wardrobeSelection.value = { kind: 'none' };
-  reconcileWardrobeSelection();
-}
-
 export async function runWardrobeOp<T>(op: WardrobeOp, task: () => Promise<T>): Promise<T | undefined> {
   if (wardrobeOp.value) return undefined;
   wardrobeOp.value = op;
@@ -350,9 +344,9 @@ export async function deleteSavedSkin(skin: SavedSkinRecord): Promise<void> {
   const name = skin.name.trim();
   const ok = await showConfirm(
     name
-      ? `Delete saved skin "${name}"? This removes it from local saved skins only.`
-      : 'Delete this saved skin? This removes it from local saved skins only.',
-    { title: 'Delete saved skin', destructive: true, confirmText: 'Delete' },
+      ? `"${name}" is removed from Axial. Your Minecraft profile keeps its skin.`
+      : 'It is removed from Axial. Your Minecraft profile keeps its skin.',
+    { title: 'Delete skin', destructive: true, confirmText: 'Delete' },
   );
   if (!ok) return;
   await wardrobeAction({ kind: 'delete', key: skin.texture_key }, 'Could not delete skin.', async () => {
@@ -428,8 +422,8 @@ export async function resetProfileSkin(): Promise<void> {
   const { skinActionsEnabled, account } = wardrobeContext.value;
   if (!skinActionsEnabled || !account?.profile_skin) return;
   const ok = await showConfirm(
-    'Reset the active Minecraft profile skin to the default skin? Axial will save the current profile skin locally first.',
-    { title: 'Reset profile skin', destructive: true, confirmText: 'Reset' },
+    'Your Minecraft profile goes back to its default skin. Axial keeps the current one in your library.',
+    { title: 'Reset skin', destructive: true, confirmText: 'Reset' },
   );
   if (!ok) return;
   await wardrobeAction({ kind: 'reset-profile-skin' }, 'Could not reset Minecraft profile skin.', async () => {
@@ -443,8 +437,8 @@ export async function resetProfileCape(): Promise<void> {
   const capture = captureWardrobeContext();
   if (!wardrobeContext.value.skinActionsEnabled) return;
   const ok = await showConfirm(
-    'Remove the active Minecraft profile cape? Axial will save the current skin and cape pairing locally first.',
-    { title: 'Reset profile cape', destructive: true, confirmText: 'Reset cape' },
+    'Your Minecraft profile shows no cape. Axial keeps the current skin and cape in your library.',
+    { title: 'Remove cape', destructive: true, confirmText: 'Remove' },
   );
   if (!ok) return;
   await wardrobeAction({ kind: 'reset-profile-cape' }, 'Could not reset Minecraft profile cape.', async () => {
@@ -468,7 +462,7 @@ export async function changeSavedSkinCape(skin: SavedSkinRecord, capeId: string 
     if (skin.applied_at && wardrobeContext.value.skinActionsEnabled) {
       return await applySavedSkin(updated.texture_key, { capture });
     }
-    return 'Cape updated';
+    return null;
   });
 }
 

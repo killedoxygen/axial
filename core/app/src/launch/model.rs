@@ -196,7 +196,7 @@ impl fmt::Debug for ValidatedLaunchCommand {
 /// Deliberately contains no raw paths, arguments, provider errors, or tokens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum LaunchPlanError {
-    #[error("The selected library changed. Refresh the instance before launching.")]
+    #[error("The library changed meanwhile. Try again.")]
     LibraryChanged,
     #[error("Game files changed during preparation. Try launching again.")]
     ArtifactChanged,

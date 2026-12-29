@@ -134,7 +134,7 @@ export const Music = {
     persistTimer = undefined;
     void saveConfigPatch({ music_enabled: this.enabled, music_volume: this.volume, music_track: this.track }).catch(
       () => {
-        toast('Failed to save music preferences', 'err');
+        toast('Could not save the music preferences', 'err');
         // A newer edit is still to be saved.
         if (persistTimer !== undefined || !config.value) return;
         const track = this.track;

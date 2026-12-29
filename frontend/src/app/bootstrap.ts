@@ -9,7 +9,7 @@ import { loadLocalState, local } from './local-state';
 import { Sound, bindButtonSounds } from './sound';
 import { appVersion, bootstrapError, bootstrapState, devMode, offers } from './store';
 import { config, systemInfo } from '../settings/state';
-import { applyTheme } from './theme';
+import { restoreTheme } from './theme';
 import { errMessage, toast } from './toast';
 import { route, showOnboardingOverlay } from './route';
 import { scheduleAutoUpdateCheck } from '../update/updater';
@@ -68,11 +68,7 @@ async function runApplicationBootstrap(): Promise<void> {
   config.value = configRes;
   if (!interfaceReady) {
     route.value = local.route;
-    applyTheme(local.theme, local.customHue, {
-      silent: true,
-      vibrancy: local.customVibrancy,
-      lightness: local.lightness,
-    });
+    restoreTheme();
     Sound.enabled = local.sounds;
     void Sound.warmup();
     bindButtonSounds();

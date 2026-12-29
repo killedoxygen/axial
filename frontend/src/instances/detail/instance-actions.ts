@@ -50,7 +50,7 @@ export async function duplicateInstance(inst: EnrichedInstance): Promise<void> {
 
 export async function deleteInstanceFlow(inst: EnrichedInstance, onDone?: () => void): Promise<void> {
   const choice = await showChoice<'keep-files' | 'delete-files'>(
-    `Remove "${inst.name}" from the launcher but keep files on disk, or delete the instance and its saves, mods, and config.`,
+    `Remove "${inst.name}" from Axial but keep files on disk, or delete the instance and its saves, mods, and config.`,
     [
       { value: 'keep-files', label: 'Remove, keep files', variant: 'secondary' },
       { value: 'delete-files', label: 'Delete instance and files', variant: 'danger' },
@@ -84,7 +84,7 @@ export async function deleteInstancesFlow(selected: EnrichedInstance[], onDone?:
     return;
   }
   const choice = await showChoice<'keep-files' | 'delete-files'>(
-    `Remove ${selected.length} instances from the launcher. You can keep files on disk, or delete the selected instances and their saves, mods, and config.`,
+    `Remove ${selected.length} instances from Axial. You can keep files on disk, or delete the selected instances and their saves, mods, and config.`,
     [
       { value: 'keep-files', label: 'Remove, keep files', variant: 'secondary' },
       { value: 'delete-files', label: 'Delete instances and files', variant: 'danger' },

@@ -278,7 +278,7 @@ test('lost bulk deletion responses report only confirmed outcomes without replay
     assert.equal(completed, 0);
     assert.equal(refreshed, 1);
     assert.match(mutationError(actions), new RegExp(`Deletion confirmed for ${lostResponseAt} of 3\\.`));
-    assert.match(mutationError(actions), /Refresh the list before trying again.*Response lost/);
+    assert.match(mutationError(actions), /Look at the list before trying again.*Response lost/);
     assert.equal(io.notices.length, 1);
     assert.equal(io.notices[0][1], 'err');
   }
@@ -462,7 +462,7 @@ test('removing a mod others need names them and removes them together only when 
   await actions.removeManagedMod(instance, sodium);
   assert.deepEqual(removals, [[instance.id, ['modrinth:sodium', 'modrinth:extra']]]);
   assert.match(String(choices[0]?.[0]), /extra depends on it/);
-  assert.deepEqual(choices[0]?.[2], { title: 'Other mods need sodium', cancelText: 'Keep sodium' });
+  assert.deepEqual(choices[0]?.[2], { title: 'Other mods need sodium' });
   await actions.removeManagedMod(instance, sodium);
   assert.equal(removals.length, 1);
 });

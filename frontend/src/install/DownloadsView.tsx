@@ -1,9 +1,12 @@
-import type { ComponentChildren, JSX } from 'preact';
-import { Button, Chip, Empty, Meter, Ring } from '../ui/Atoms';
+import type { JSX } from 'preact';
+import { Art } from '../ui/Art';
+import { Button, Chip, Empty, Fact, Meter } from '../ui/Atoms';
 import { formatFailureTime, RetryInstall } from './DownloadFailureNotice';
 import { Face } from '../ui/Face';
 import { Icon } from '../ui/Icons';
 import { InstanceTile } from '../ui/InstanceVisual';
+import { Item } from '../ui/Item';
+import { Page, Section } from '../ui/Page';
 import { instances } from '../instances/state';
 import { navigate, openCreate } from '../app/route';
 import { useNowTicker } from '../ui/use-now';
@@ -31,17 +34,12 @@ function formatElapsedTime(startedAt: number, now: number): string {
   return `${hours}h ${remainingMinutes.toString().padStart(2, '0')}m elapsed`;
 }
 
-function stepRatio(current: number | undefined, total: number | undefined): string {
-  if (typeof current !== 'number' || typeof total !== 'number' || total <= 0) return '';
-  return `${current}/${total}`;
-}
-
 /** What is being installed: the loader's mark for a game install, the content kind for content. */
 function Lead({ item }: { item: InstallItem }): JSX.Element {
   const content = item.content?.action;
   let mark: JSX.Element;
   if (!content) {
-    mark = <LoaderLogo loader={loaderKeyFromComponentId(item.loader?.component_id)} size={18} class="cp-dl-logo" />;
+    mark = <LoaderLogo loader={loaderKeyFromComponentId(item.loader?.component_id)} />;
   } else if (content.kind === 'uninstall') {
     mark = <Icon name="trash" size={16} />;
   } else {
@@ -50,51 +48,20 @@ function Lead({ item }: { item: InstallItem }): JSX.Element {
       <Icon name={kinds.every((kind) => kind === kinds[0]) && kinds[0] ? KIND_ICON[kinds[0]] : 'download'} size={16} />
     );
   }
-  return (
-    <span class="cp-dl-lead" aria-hidden="true">
-      {mark}
-    </span>
-  );
+  return <Art>{mark}</Art>;
 }
 
-/** Where it goes: the target instance for content, the Minecraft version for a loader. */
-function Target({ item }: { item: InstallItem }): JSX.Element | null {
+/** The instance it goes into, unless that is what the entry is called. */
+function Target({ item, title }: { item: InstallItem; title: string }): JSX.Element | null {
   const instanceId = item.content?.instance_id;
-  if (instanceId) {
-    const instance = instances.value.find((entry) => entry.id === instanceId);
-    return (
-      <span class="cp-chip cp-dl-into">
-        {instance && <InstanceTile inst={instance} />}
-        {instance?.name ?? 'A removed instance'}
-      </span>
-    );
-  }
-  return item.loader ? <Chip>{item.loader.minecraft_version}</Chip> : null;
-}
-
-function Row({
-  item,
-  title,
-  children,
-  end,
-}: {
-  item: InstallItem;
-  title: string;
-  children?: ComponentChildren;
-  end: ComponentChildren;
-}): JSX.Element {
+  if (!instanceId) return null;
+  const instance = instances.value.find((entry) => entry.id === instanceId);
+  if (instance?.name === title) return null;
   return (
-    <div class="cp-row cp-dl-row">
-      <Lead item={item} />
-      <div class="cp-dl-id">
-        <div class="cp-dl-top">
-          <strong>{title}</strong>
-          <Target item={item} />
-        </div>
-        {children}
-      </div>
-      <div class="cp-dl-end">{end}</div>
-    </div>
+    <Chip>
+      {instance && <InstanceTile inst={instance} />}
+      {instance?.name ?? 'A removed instance'}
+    </Chip>
   );
 }
 
@@ -102,31 +69,25 @@ function FailureRow({ failure }: { failure: DownloadFailure }): JSX.Element {
   const view = failure.viewModel;
   const reasons = [view.summary || 'Install failed.', view.detail, ...view.details.slice(1)].filter(Boolean);
   const dismiss = view.dismiss_action;
+  const title = failure.displayName || view.title || 'Install failed';
   return (
-    <Row
-      item={failure.item}
-      title={failure.displayName || view.title || 'Install failed'}
-      end={
-        <>
-          <span class="cp-dl-time">{formatFailureTime(failure.failedAt)}</span>
-          {view.tone === 'err' && <RetryInstall failure={failure} size="sm" />}
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => void dismissInstallFailure(failure)}
-            disabled={dismiss?.enabled !== true}
-            title={dismiss?.disabled_reason || undefined}
-          >
-            {dismiss?.label || 'Dismiss'}
-          </Button>
-        </>
-      }
-    >
-      <div class="cp-dl-why">
-        <Face tone={view.tone} size={24} />
-        <span>{reasons.join(' ')}</span>
-      </div>
-    </Row>
+    <div class="cp-row">
+      <Item art={<Face tone={view.tone} size={36} />} title={title} line={reasons.join(' ')} wrap>
+        <Target item={failure.item} title={title} />
+      </Item>
+      <Fact>{formatFailureTime(failure.failedAt)}</Fact>
+      <span class="cp-acts">
+        {view.tone === 'err' && <RetryInstall failure={failure} />}
+        <Button
+          variant="ghost"
+          onClick={() => void dismissInstallFailure(failure)}
+          disabled={dismiss?.enabled !== true}
+          title={dismiss?.disabled_reason || undefined}
+        >
+          {dismiss?.label || 'Dismiss'}
+        </Button>
+      </span>
+    </div>
   );
 }
 
@@ -138,12 +99,10 @@ export function DownloadsView(): JSX.Element {
 
   const title = active ? active.displayName || active.item.version_id : '';
   const pct = active?.pct ?? 0;
-  const step = active?.activeStep ?? null;
-  const ratio = step ? stepRatio(step.current, step.total) : '';
 
   if (!active && failures.length === 0 && queue.length === 0) {
     return (
-      <div class="cp-view-page cp-downloads cp-downloads--empty">
+      <Page>
         <Empty
           title={queueView.empty_title}
           actions={
@@ -157,72 +116,63 @@ export function DownloadsView(): JSX.Element {
             </>
           }
         />
-      </div>
+      </Page>
     );
   }
 
   return (
-    <div class="cp-view-page cp-downloads">
+    <Page>
       {active && (
         <section class="cp-dl-now" aria-label="Installing now" aria-live="polite">
-          <div class="cp-dl-now-row">
-            <Lead item={active.item} />
-            <div class="cp-dl-id">
-              <div class="cp-dl-top">
-                <strong>{title}</strong>
-                <Target item={active.item} />
-              </div>
-              <div class="cp-dl-step">
-                <Ring progress={step ? step.progress_pct : null} size={14} />
-                <span>{step?.label ?? active.label}</span>
-                {ratio && <Chip>{ratio}</Chip>}
-                {active.startedAt !== null && (
-                  <span class="cp-dl-elapsed">{formatElapsedTime(active.startedAt, now)}</span>
-                )}
-              </div>
-            </div>
-            <span class="cp-dl-pct" title="Estimated install progress">
-              {pct}
-              <small>%</small>
-            </span>
-          </div>
+          <Item
+            art={<Lead item={active.item} />}
+            title={title}
+            line={
+              <span class="cp-dl-step">
+                <b>{pct}%</b>
+                <span>{active.activeStep?.label ?? active.label}</span>
+                {active.startedAt !== null && <span>{formatElapsedTime(active.startedAt, now)}</span>}
+              </span>
+            }
+          >
+            <Target item={active.item} title={title} />
+          </Item>
           <Meter value={pct} height={6} ariaLabel={`Estimated install progress for ${title}`} />
         </section>
       )}
 
       {failures.length > 0 && (
-        <section class="cp-dl-group">
-          <h2>Needs attention</h2>
-          {failures.map((failure) => (
-            <FailureRow key={failure.operationId} failure={failure} />
-          ))}
-        </section>
+        <Section title="Needs attention">
+          <div class="cp-rows">
+            {failures.map((failure) => (
+              <FailureRow key={failure.operationId} failure={failure} />
+            ))}
+          </div>
+        </Section>
       )}
 
       {queue.length > 0 && (
-        <section class="cp-dl-group">
-          <h2>{queueView.section_title}</h2>
-          {queue.map((item) => (
-            <Row
-              key={item.queue_id}
-              item={item.install_item}
-              title={item.label}
-              end={
-                <button
-                  type="button"
-                  class="cp-btn cp-btn--sm cp-btn--ghost"
-                  aria-label={item.remove_action.label}
+        <Section title={queueView.section_title}>
+          <div class="cp-rows">
+            {queue.map((item) => (
+              <div key={item.queue_id} class="cp-row">
+                <Item art={<Lead item={item.install_item} />} title={item.label}>
+                  <Target item={item.install_item} title={item.label} />
+                </Item>
+                <Button
+                  variant="ghost"
+                  label={item.remove_action.label}
                   title={item.remove_action.disabled_reason || undefined}
                   disabled={!item.remove_action.enabled}
                   onClick={() => void removeQueuedInstall(item.queue_id)}
                 >
-                  <span>Remove</span>
-                </button>
-              }
-            />
-          ))}
-        </section>
+                  Remove
+                </Button>
+              </div>
+            ))}
+          </div>
+        </Section>
       )}
-    </div>
+    </Page>
   );
 }

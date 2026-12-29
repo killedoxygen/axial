@@ -1,12 +1,11 @@
 import type { JSX } from 'preact';
 import { useMemo, useState } from 'preact/hooks';
-import { Chip, Input } from './Atoms';
-import { Segmented } from './Segmented';
-import { buildWindowPresets, type WindowPresetSpec } from './screen-presets';
+import { Input } from './Atoms';
+import { SelectField } from './Select';
+import { buildWindowPresets } from './screen-presets';
 
 const MIN_DIM = 320;
 const MAX_DIM = 8192;
-const GAME_DEFAULT: WindowPresetSpec = { id: 'default', label: 'Default', w: 854, h: 480 };
 
 function clampDim(value: number): number {
   const even = Math.round(value / 2) * 2;
@@ -16,26 +15,18 @@ function clampDim(value: number): number {
 export function WindowField({
   width,
   height,
-  inherit,
   onCommit,
 }: {
   width: number;
   height: number;
-  inherit?: { active: boolean; label: string };
   onCommit: (w: number, h: number) => void;
 }): JSX.Element {
   const [wDraft, setWDraft] = useState<string | null>(null);
   const [hDraft, setHDraft] = useState<string | null>(null);
 
-  const presets = useMemo<WindowPresetSpec[]>(() => {
-    const fits = buildWindowPresets()
-      .filter((preset) => preset.w > 0)
-      .reverse();
-    return [GAME_DEFAULT, ...fits];
-  }, []);
+  const presets = useMemo(() => buildWindowPresets(), []);
 
-  const inheriting = inherit?.active === true;
-  const activePreset = inheriting ? '' : (presets.find((p) => p.w === width && p.h === height)?.id ?? 'custom');
+  const activePreset = presets.find((p) => p.w === width && p.h === height)?.id ?? 'custom';
 
   const commitDrafts = (event: JSX.TargetedFocusEvent<HTMLDivElement>): void => {
     if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
@@ -52,17 +43,15 @@ export function WindowField({
 
   return (
     <div class="cp-winfield">
-      <Segmented<string>
-        ariaLabel="Window size preset"
+      <SelectField<string>
+        ariaLabel="Window size"
         value={activePreset}
         onChange={(presetId) => {
           const preset = presets.find((item) => item.id === presetId);
-          if (!preset) return;
-          if (!inheriting && preset.w === width && preset.h === height) return;
-          onCommit(preset.w, preset.h);
+          if (preset && preset.id !== activePreset) onCommit(preset.w, preset.h);
         }}
         options={[
-          ...presets.map((preset) => ({ value: preset.id, label: preset.label, title: `${preset.w} × ${preset.h}` })),
+          ...presets.map((preset) => ({ value: preset.id, label: preset.label })),
           ...(activePreset === 'custom' ? [{ value: 'custom', label: 'Custom' }] : []),
         ]}
       />
@@ -76,7 +65,6 @@ export function WindowField({
           <Input type="number" value={hDraft ?? String(height)} onChange={setHDraft} onKeyDown={onDimKeyDown} />
         </label>
       </div>
-      {inherit?.active && <Chip title={inherit.label}>Global</Chip>}
     </div>
   );
 }

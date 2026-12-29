@@ -16,11 +16,11 @@ export interface ClassifiedLogLine {
 }
 
 export const LOG_FILTER_LABELS: Record<LogFilter, string> = {
-  all: 'All',
+  all: 'All lines',
   important: 'Important',
   errors: 'Errors',
   warnings: 'Warnings',
-  'system-info': 'System/info',
+  'system-info': 'Everything else',
 };
 
 export const LOG_TAIL_POLL_MS = 2500;

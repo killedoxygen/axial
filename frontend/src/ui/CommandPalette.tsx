@@ -3,14 +3,15 @@ import type { JSX } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { useLeave } from './use-leave';
 import { useDraggableOverlay } from './use-draggable-overlay';
+import { useScrollEdges } from './scroll-edges';
 import { Music } from '../music/music';
 import { reloadApplication } from '../settings/autosave';
-import { comboParts, effectiveCombos, shortcutById, type ShortcutId } from '../app/shortcuts';
+import { shortcutById, shortcutKeys, shortcutMatches } from '../app/shortcuts';
 import { Sound } from '../app/sound';
 import { local, saveLocalState } from '../app/local-state';
 import { instances } from '../instances/state';
 import { launchSessions } from '../launch/state';
-import { setThemeMode, themeModeUnavailable, type ThemeMode } from '../app/theme';
+import { instanceActionOf } from '../instances/action';
 import type { EnrichedInstance } from '../generated/EnrichedInstance';
 import { commandPaletteOpen, navigate, openAccountSwitcher, openCreate, quickCreate } from '../app/route';
 import type { InterfaceRoute } from '../app/local-state';
@@ -18,10 +19,11 @@ import { LOADER_LABELS, type LoaderKey } from '../create/defaults';
 import { useVersionSearch } from '../create/find';
 import { loaderKeyFromSourceId, type VersionRowModel } from '../create/versions';
 import { LoaderLogo } from '../create/loader-logos';
-import { Kbd, KeyLegend, Keys } from './Atoms';
+import { Button, Kbd, KeyLegend, Keys } from './Atoms';
 import { Face } from './Face';
 import { Icon, type IconName } from './Icons';
-import { InstanceFacts, SessionChip } from './InstanceFacts';
+import { InstanceFacts, SessionChip } from './InstanceState';
+import { Item } from './Item';
 import { InstanceTile } from './InstanceVisual';
 
 type Group = 'instance' | 'create' | 'jump' | 'action';
@@ -36,8 +38,8 @@ const GROUPS: ReadonlyArray<{ id: Group; label: string; verb: string }> = [
 const INSTANCE_LIMIT = 12;
 const CREATE_LIMIT = 3;
 const LEGEND = [
-  [['↑', '↓'], 'move'],
-  [['↵'], 'select'],
+  [['ArrowUp', 'ArrowDown'], 'move'],
+  [['Enter'], 'select'],
 ] as const;
 
 interface Command {
@@ -54,10 +56,8 @@ interface Command {
   session?: SessionSnapshot;
   keys?: string[];
   perform: () => void | Promise<void>;
-}
-
-function shortcutKeys(id: ShortcutId): string[] {
-  return comboParts(effectiveCombos(shortcutById(id))[0]!);
+  /** Starts the instance instead of opening it, when that is possible now. */
+  play?: () => void;
 }
 
 function close(): void {
@@ -70,12 +70,12 @@ function buildCommands(): Command[] {
     close();
   };
   const sessions = launchSessions.value;
-  const otherMode: ThemeMode = local.lightness < 50 ? 'light' : 'dark';
 
   return [
-    ...instances.value.slice(0, INSTANCE_LIMIT).map((instance): Command => {
+    ...instances.value.map((instance): Command => {
       const session = sessions[instance.id];
       const { loader_label, minecraft_label } = instance.version_display;
+      const action = instanceActionOf(instance);
       return {
         id: `instance:${instance.id}`,
         group: 'instance',
@@ -84,6 +84,13 @@ function buildCommands(): Command[] {
         instance,
         session,
         perform: go({ name: 'instance', id: instance.id }),
+        play:
+          action.kind === 'play' && !action.disabled
+            ? () => {
+                action.run();
+                close();
+              }
+            : undefined,
       };
     }),
     { id: 'jump:home', group: 'jump', icon: 'home', label: 'Home', perform: go({ name: 'home' }) },
@@ -131,20 +138,6 @@ function buildCommands(): Command[] {
       keys: shortcutKeys('open-settings'),
       perform: go({ name: 'settings' }),
     },
-    ...(themeModeUnavailable(otherMode)
-      ? []
-      : [
-          {
-            id: 'action:mode',
-            group: 'action',
-            icon: 'palette',
-            label: otherMode === 'light' ? 'Switch to light mode' : 'Switch to dark mode',
-            perform: () => {
-              setThemeMode(otherMode);
-              close();
-            },
-          } satisfies Command,
-        ]),
     {
       id: 'action:music',
       group: 'action',
@@ -182,7 +175,7 @@ function buildCommands(): Command[] {
       id: 'action:reload',
       group: 'action',
       icon: 'refresh',
-      label: 'Reload launcher',
+      label: 'Reload Axial',
       keys: ['F5'],
       perform: () => void reloadApplication(),
     },
@@ -230,7 +223,10 @@ function matchSections(commands: Command[], query: string): Array<{ label: strin
   return GROUPS.map(({ id, label, verb }) => ({
     label,
     verb,
-    items: scored.filter((match) => match.command.group === id).map((match) => match.command),
+    items: scored
+      .filter((match) => match.command.group === id)
+      .slice(0, id === 'instance' ? INSTANCE_LIMIT : undefined)
+      .map((match) => match.command),
   })).filter((section) => section.items.length > 0);
 }
 
@@ -247,10 +243,9 @@ function CommandRow({
 }): JSX.Element {
   const { instance } = command;
   return (
-    <button
-      type="button"
+    <div
       id={`cp-cmd-${command.id}`}
-      class="cp-cmd-item"
+      class="cp-row cp-row--sm"
       role="option"
       tabIndex={-1}
       aria-selected={active}
@@ -259,32 +254,44 @@ function CommandRow({
       onMouseMove={onHold}
       onClick={() => void command.perform()}
     >
-      <span class="cp-cmd-lead">
-        {instance ? (
-          <InstanceTile inst={instance} />
-        ) : command.loader ? (
-          <LoaderLogo loader={command.loader} size={16} class="cp-cmd-loader" />
-        ) : (
-          command.icon && <Icon name={command.icon} size={16} stroke={1.8} />
-        )}
-      </span>
-      <span class="cp-cmd-name">{command.label}</span>
-      {instance && (
-        <span class="cp-chips">
-          {command.session && <SessionChip session={command.session} />}
-          <InstanceFacts inst={instance} />
-        </span>
-      )}
-      <span class="cp-cmd-end">
+      <Item
+        art={
+          instance ? (
+            <InstanceTile inst={instance} />
+          ) : command.loader ? (
+            <LoaderLogo loader={command.loader} size={16} />
+          ) : (
+            command.icon && <Icon name={command.icon} size={16} stroke={1.8} />
+          )
+        }
+        title={command.label}
+      >
+        {instance && <InstanceFacts inst={instance} />}
+        {command.session && <SessionChip session={command.session} />}
+      </Item>
+      <span class="cp-acts">
         {command.keys && <Keys parts={command.keys} />}
-        {active && (
+        {command.play && (
+          <Button
+            variant="secondary"
+            icon="play"
+            sound="launchPress"
+            onClick={(event) => {
+              event.stopPropagation();
+              command.play!();
+            }}
+          >
+            Play
+          </Button>
+        )}
+        {(active || instance) && (
           <span class="cp-cmd-verb">
             {verb}
-            <Kbd>↵</Kbd>
+            <Kbd>Enter</Kbd>
           </span>
         )}
       </span>
-    </button>
+    </div>
   );
 }
 
@@ -292,7 +299,6 @@ export function CommandPalette(): JSX.Element | null {
   const open = commandPaletteOpen.value;
   const [query, setQuery] = useState('');
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [more, setMore] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const leaving = useLeave<HTMLDivElement>();
@@ -333,6 +339,8 @@ export function CommandPalette(): JSX.Element | null {
         const at = active ? flat.indexOf(active) : -1;
         const next = flat[Math.max(0, Math.min(flat.length - 1, at + step))];
         if (next) setActiveId(next.id);
+      } else if (active?.play && shortcutMatches(shortcutById('launch-selected'), event)) {
+        active.play();
       } else if (event.key === 'Enter') {
         if (active) void active.perform();
       } else if (event.key === 'Escape') {
@@ -348,14 +356,9 @@ export function CommandPalette(): JSX.Element | null {
     return () => window.removeEventListener('keydown', onKey);
   }, [open, active, flat]);
 
-  // Rows past the fold fade out instead of ending on a hard edge.
-  const measureMore = (): void => {
-    const list = listRef.current;
-    if (list) setMore(list.scrollHeight - list.scrollTop - list.clientHeight > 4);
-  };
+  useScrollEdges(listRef, [flat]);
   useLayoutEffect(() => {
     if (active) document.getElementById(`cp-cmd-${active.id}`)?.scrollIntoView({ block: 'nearest' });
-    measureMore();
   }, [active?.id, flat.length]);
 
   if (!open) return null;
@@ -405,15 +408,7 @@ export function CommandPalette(): JSX.Element | null {
           </p>
         ) : (
           <>
-            <div
-              class="cp-cmd-list"
-              id="cp-cmd-list"
-              ref={listRef}
-              role="listbox"
-              aria-label="Results"
-              data-more={more}
-              onScroll={measureMore}
-            >
+            <div class="cp-cmd-list cp-fades" id="cp-cmd-list" ref={listRef} role="listbox" aria-label="Results">
               {sections.map((section) => (
                 <div key={section.label} role="group" aria-label={section.label}>
                   <div class="cp-cmd-group">{section.label}</div>
@@ -429,7 +424,7 @@ export function CommandPalette(): JSX.Element | null {
                 </div>
               ))}
             </div>
-            <KeyLegend keys={LEGEND} />
+            <KeyLegend keys={active?.play ? [...LEGEND, [shortcutKeys('launch-selected'), 'play']] : LEGEND} />
           </>
         )}
       </div>

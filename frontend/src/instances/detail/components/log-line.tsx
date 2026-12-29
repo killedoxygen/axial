@@ -1,6 +1,7 @@
 import type { JSX } from 'preact';
 import { memo } from 'preact/compat';
 import { useMemo } from 'preact/hooks';
+import { Empty } from '../../../ui/Atoms';
 import { classifyLogText, logLineMatchesFilter } from '../logs';
 import type { ClassifiedLogLine, LogFilter } from '../logs';
 
@@ -12,7 +13,7 @@ export const LogLine = memo(
   function LogLine({ line }: { line: ClassifiedLogLine }): JSX.Element {
     const [, time = '', source = '', message = line.text] = LINE.exec(line.text) ?? [];
     return (
-      <div class="cp-tr" data-kind={line.kind}>
+      <div class="cp-log-line" data-kind={line.kind}>
         <span class="cp-log-time">{time}</span>
         <span class="cp-log-source" aria-label={`${line.kind} log line`}>
           {source}
@@ -29,13 +30,13 @@ export function LogLines({ text, filter }: { text: string; filter: LogFilter }):
   const filteredLines = useMemo(() => lines.filter((line) => logLineMatchesFilter(line, filter)), [filter, lines]);
 
   if (lines.length === 0) {
-    return <div class="cp-resource-note">Log file is empty.</div>;
+    return <Empty title="Nothing in this log yet" />;
   }
   if (filteredLines.length === 0) {
-    return <div class="cp-resource-note">No lines match this filter.</div>;
+    return <Empty title="No lines match">Try a different filter.</Empty>;
   }
   return (
-    <div class="cp-table cp-log" role="log" aria-label="Log preview">
+    <div class="cp-log" role="log" aria-label="Log preview">
       {filteredLines.map((line) => (
         <LogLine line={line} key={line.index} />
       ))}

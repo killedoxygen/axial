@@ -60,9 +60,9 @@ pub struct CatalogSnapshot {
 pub enum CatalogError {
     #[error("Minecraft versions are temporarily unavailable. Try again.")]
     Unavailable,
-    #[error("Minecraft version metadata is invalid. Try refreshing the catalog.")]
+    #[error("The list of Minecraft versions could not be read. Try again.")]
     Malformed,
-    #[error("The selected Minecraft version is not in the current catalog.")]
+    #[error("This Minecraft version isn't in the list.")]
     UnknownVersion,
     #[error("The version request was cancelled.")]
     Cancelled,

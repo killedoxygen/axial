@@ -1,6 +1,4 @@
-import { PRESET_HUES, type Theme, wrapHue } from '../app/tokens';
-
-export type Light = Pick<Theme, 'hue' | 'vibrancy'>;
+import { PRESET_HUES, wrapHue } from '../app/tokens';
 
 // Each row is one ink under five kinds of light, in hue order around the wheel.
 type Swatch = [nether: number, birch: number, obsidian: number, deepslate: number, end: number];
@@ -86,10 +84,10 @@ const palette = {
 } satisfies Record<string, Swatch>;
 export type Tone = keyof typeof palette;
 
+const STRENGTH = 0.82;
+
 /** Resolve the two neighbouring lights once per print. Custom reds cross the 360° seam. */
-export function lighting({ hue, vibrancy }: Light) {
-  if (!Number.isFinite(hue) || !Number.isFinite(vibrancy) || vibrancy <= 0) return;
-  const strength = 0.82 * Math.min(vibrancy / 100, 1);
+export function lighting(hue: number) {
   const position = nether + wrapHue(hue - nether);
   const right = hues.findIndex((stop) => stop > position);
   const left = right - 1;
@@ -103,7 +101,7 @@ export function lighting({ hue, vibrancy }: Light) {
       const base = (rgb >> shift) & 255;
       const from = (a >> shift) & 255;
       const target = from + (((b >> shift) & 255) - from) * fraction;
-      result |= Math.round(base + (target - base) * strength * amount) << shift;
+      result |= Math.round(base + (target - base) * STRENGTH * amount) << shift;
     }
     return result;
   };

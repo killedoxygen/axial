@@ -4,18 +4,49 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { openExternalURL } from '../platform/native';
 
+/** The part of the parsed text that is looked at here. */
+interface TextNode {
+  type: string;
+  tagName?: string;
+  value?: string;
+  children?: TextNode[];
+}
+
+const HEADING = /^h[1-6]$/;
+const words = (node: TextNode): string => node.value ?? (node.children ?? []).map(words).join('');
+const hasWords = (node: TextNode): boolean => words(node).trim() !== '';
+
+/** Leaves the words: no rules, pictures or HTML, nothing that only held those, and no second title. */
+function onlyWords(title: string): () => (tree: TextNode) => void {
+  const prune = (node: TextNode): void => {
+    node.children = node.children?.filter((child) => {
+      if (child.type === 'raw' || child.type === 'comment') return false;
+      if (child.type !== 'element' || child.tagName === 'br' || child.tagName === 'input') return true;
+      prune(child);
+      return child.tagName === 'td' || child.tagName === 'th' || hasWords(child);
+    });
+  };
+  return () => (tree) => {
+    prune(tree);
+    const first = tree.children?.find(hasWords);
+    if (first && HEADING.test(first.tagName ?? '') && words(first).trim().toLowerCase() === title.toLowerCase())
+      tree.children = tree.children?.filter((child) => child !== first);
+  };
+}
+
 /**
  * Project descriptions are untrusted, author-written Markdown. ReactMarkdown
  * builds elements instead of using innerHTML; raw HTML and remote images stay
  * disabled, while GFM covers the syntax commonly used by content providers.
  */
-export function ProjectBody({ body }: { body: string }): JSX.Element | null {
+export function ProjectBody({ body, title }: { body: string; title: string }): JSX.Element | null {
   if (!body.trim()) return null;
 
   return (
     <div class="cp-content-body">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
+        rehypePlugins={[onlyWords(title)]}
         skipHtml
         components={{
           a: MarkdownLink,

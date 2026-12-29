@@ -1,0 +1,113 @@
+/* Settings: lines of fields on the page's left edge. A field is as wide as its control. */
+.cp-settings {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s6);
+  min-width: 0;
+}
+.cp-setting-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--s6) var(--s6);
+  min-width: 0;
+}
+.cp-setting {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  min-width: 0;
+}
+.cp-setting[data-wide] {
+  flex: 1 1 100%;
+}
+.cp-setting-name {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  height: 16px;
+  color: var(--text-dim);
+  font: var(--type-label);
+  white-space: nowrap;
+}
+/* Several controls for one setting. */
+.cp-setting-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+}
+.cp-setting > .cp-select-trigger {
+  width: 220px;
+}
+.cp-setting > .cp-field {
+  width: 440px;
+  max-width: 100%;
+}
+.cp-setting > p {
+  margin: 0;
+  color: var(--warn-text);
+  font: var(--type-small);
+}
+
+/* A form in a dialog: a line each, the name at the left and its control beside it. */
+.cp-lines {
+  --name: 104px;
+  display: grid;
+  grid-template-columns: var(--name) minmax(0, 1fr);
+  align-items: center;
+  gap: var(--s3) 0;
+}
+.cp-lines :is(.cp-lines, .cp-setting, .cp-setting-line) {
+  display: contents;
+}
+.cp-lines .cp-select-trigger {
+  width: 100%;
+}
+.cp-lines .cp-setting > .cp-field {
+  width: auto;
+}
+.cp-lines > .cp-notice {
+  grid-column: 1 / -1;
+}
+.cp-lines .cp-setting > p {
+  grid-column: 2;
+  margin-top: calc(-1 * var(--s2));
+}
+
+.cp-switch {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s3);
+  width: fit-content;
+  color: var(--text);
+  font: var(--type-action);
+  cursor: pointer;
+}
+.cp-switch > .cp-toggle {
+  flex: none;
+}
+.cp-switch small {
+  display: block;
+  color: var(--text-dim);
+  font: var(--type-small);
+}
+
+.cp-reset {
+  height: 20px;
+  margin: -2px 0;
+  padding: 0 var(--s2);
+  border: 0;
+  border-radius: var(--rad-chip);
+  background: var(--fill);
+  color: var(--text-dim);
+  font: var(--type-label);
+  cursor: pointer;
+  transition:
+    background var(--t-quick) var(--ease-out),
+    color var(--t-quick) var(--ease-out);
+}
+.cp-reset:hover {
+  background: var(--fill-2);
+  color: var(--text);
+}

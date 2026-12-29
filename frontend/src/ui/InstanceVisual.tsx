@@ -1,10 +1,9 @@
 import type { JSX } from 'preact';
 import { hashStr } from '../app/tokens';
-import { useTheme } from '../app/use-theme';
+import { accentHue } from '../app/theme';
 import type { LoaderKey } from '../create/defaults';
-import { loaderLogoSrc } from '../create/loader-logos';
+import { LoaderLogo } from '../create/loader-logos';
 import { resolveTileHue } from './look-guardian';
-import type { Theme } from '../app/tokens';
 import type { EnrichedInstance } from '../generated/EnrichedInstance';
 import type { InstanceVersionDisplay } from '../generated/InstanceVersionDisplay';
 
@@ -23,14 +22,10 @@ export function nextArtSeed(seed: number): number {
   return next || 1;
 }
 
-/** The seed's hue, moved off the accent's neighbourhood so a tile never reads as the theme. */
-function tileHue(inst: VisualInstance, theme: Theme): number {
-  return resolveTileHue(artSeedFor(inst) % 360, theme);
-}
-
-/** The tile's hue, for what stands around the tile and draws its marks in the tile's colours. */
-export function useTileHue(inst: VisualInstance): number {
-  return tileHue(inst, useTheme());
+/** The seed's hue, moved off the accent's neighbourhood so a tile never reads as the theme. What stands around the
+    tile and draws its marks in the tile's colours asks for it too. */
+export function tileHue(inst: VisualInstance): number {
+  return resolveTileHue(artSeedFor(inst) % 360, accentHue.value);
 }
 
 function isLoaderKey(value: string | undefined): value is LoaderKey {
@@ -38,16 +33,14 @@ function isLoaderKey(value: string | undefined): value is LoaderKey {
 }
 
 export function InstanceTile({ inst, className }: { inst: VisualInstance; className?: string }): JSX.Element {
-  const theme = useTheme();
   const loader = inst.version_display?.loader_key;
-  const logo = loaderLogoSrc(isLoaderKey(loader) ? loader : 'vanilla');
   return (
-    <div
-      class={className ? `cp-tile ${className}` : 'cp-tile'}
-      style={{ '--cp-tile-h': tileHue(inst, theme) }}
+    <span
+      class={className ? `cp-art cp-tile ${className}` : 'cp-art cp-tile'}
+      style={{ '--cp-tile-h': tileHue(inst) }}
       aria-hidden="true"
     >
-      <span class="cp-tile-glyph" style={{ '--cp-loader-src': `url("${logo}")` }} />
-    </div>
+      <LoaderLogo loader={isLoaderKey(loader) ? loader : 'vanilla'} />
+    </span>
   );
 }

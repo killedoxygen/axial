@@ -9,7 +9,13 @@ import type { CreateInstanceResponse } from '../generated/CreateInstanceResponse
 
 export type InitialInstanceSettings = Pick<
   CreateInstanceRequest,
-  'max_memory_mb' | 'art_seed' | 'window_width' | 'window_height' | 'jvm_preset_id' | 'auto_optimize'
+  | 'art_seed'
+  | 'max_memory_mb'
+  | 'window_width'
+  | 'window_height'
+  | 'jvm_preset_id'
+  | 'performance_mode'
+  | 'auto_optimize'
 >;
 
 export interface CreateInstanceArgs {

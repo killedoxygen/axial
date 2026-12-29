@@ -56,7 +56,7 @@ export const SHORTCUTS: ShortcutDef[] = [
   },
   {
     id: 'launch-selected',
-    label: 'Launch selected instance',
+    label: 'Play selected instance',
     defaultCombos: [{ key: 'Enter', ctrl: true }],
     run: () => {
       const currentRoute = route.value;
@@ -165,14 +165,14 @@ function displayKey(key: string): string {
   return key.length === 1 ? key.toUpperCase() : key;
 }
 
-/** Modifier labels in each platform's conventional order (macOS: ⌃ ⌥ ⇧ ⌘). */
+/** The modifiers in each platform's own order. A Mac prints marks on them, named in lower case (`KeyMark`). */
 function modifierParts(mods: { ctrl?: boolean; alt?: boolean; shift?: boolean; meta?: boolean }): string[] {
   const mac = isMacPlatform();
   const parts: string[] = [];
-  if (mods.ctrl) parts.push(mac ? '⌃' : 'Ctrl');
-  if (mods.alt) parts.push(mac ? '⌥' : 'Alt');
-  if (mods.shift) parts.push(mac ? '⇧' : 'Shift');
-  if (mods.meta) parts.push(mac ? '⌘' : desktopPlatform() === 'windows' ? 'Win' : 'Super');
+  if (mods.ctrl) parts.push(mac ? 'control' : 'Ctrl');
+  if (mods.alt) parts.push(mac ? 'option' : 'Alt');
+  if (mods.shift) parts.push(mac ? 'shift' : 'Shift');
+  if (mods.meta) parts.push(mac ? 'command' : desktopPlatform() === 'windows' ? 'Win' : 'Super');
   return parts;
 }
 
@@ -187,6 +187,6 @@ export function eventComboParts(e: KeyboardEvent, includeKey = true): string[] {
   return parts;
 }
 
-export function shortcutHint(id: ShortcutId, separator = isMacPlatform() ? '' : ' '): string {
-  return comboParts(effectiveCombos(shortcutById(id))[0]!).join(separator);
+export function shortcutKeys(id: ShortcutId): string[] {
+  return comboParts(effectiveCombos(shortcutById(id))[0]!);
 }

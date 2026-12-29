@@ -28,12 +28,7 @@ export function Logo({
       xmlns="http://www.w3.org/2000/svg"
       aria-hidden="true"
       focusable="false"
-      style={{
-        width: size,
-        height: size,
-        filter: 'var(--logo-filter, none)',
-        ...style,
-      }}
+      style={{ width: size, height: size, ...style }}
     >
       <g class="cp-mark-left">
         <path fill={brandMark.color} d={brandMark.paths.left_gills} />

@@ -1,6 +1,5 @@
 import { hashStr } from '../app/tokens';
 import type { EnrichedInstance } from '../generated/EnrichedInstance';
-import type { Light } from './lighting';
 import { Print, texture } from './print';
 import { views } from './views';
 import { badlands, desert, savanna } from './drylands';
@@ -80,12 +79,12 @@ export function draw(
   { seed, slot }: Poster,
   width: number,
   height: number,
-  light: Light,
+  hue?: number,
 ): void {
   const biome = slot % landscapes.length;
   const edition = Math.floor(slot / landscapes.length);
   const view = edition ? views[(biome + edition - 1) % views.length] : undefined;
-  const p = new Print(ctx, seed, light, edition ? biome * 3 + edition : 0);
+  const p = new Print(ctx, seed, hue, edition ? biome * 3 + edition : 0);
   const scale = Math.min(height / 500, width / 1240) * (view?.zoom ?? 1);
   const reverse = edition % 2 === 1;
   const shift = ((seed >>> 16) / 65536) * 48 - 42;

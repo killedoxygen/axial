@@ -16,15 +16,16 @@ export interface WindowPresetSpec {
 }
 
 const CANDIDATES: WindowPresetSpec[] = [
-  { id: '5k', label: '5K', w: 5120, h: 2880 },
-  { id: '4k', label: '4K', w: 3840, h: 2160 },
-  { id: '3k', label: '3K', w: 3200, h: 1800 },
-  { id: '2k', label: '2K', w: 2560, h: 1440 },
-  { id: 'fhd', label: '1080p', w: 1920, h: 1080 },
   { id: 'hd', label: '720p', w: 1280, h: 720 },
+  { id: 'fhd', label: '1080p', w: 1920, h: 1080 },
+  { id: 'qhd', label: '1440p', w: 2560, h: 1440 },
+  { id: '3k', label: '1800p', w: 3200, h: 1800 },
+  { id: '4k', label: '4K', w: 3840, h: 2160 },
+  { id: '5k', label: '5K', w: 5120, h: 2880 },
 ];
 
-const DEFAULT_PRESET: WindowPresetSpec = { id: 'default', label: 'Default', w: 0, h: 0 };
+/** What Minecraft itself opens with. */
+const GAME_DEFAULT: WindowPresetSpec = { id: 'default', label: 'Default', w: 854, h: 480 };
 
 function detectMaxScreenSize(): ScreenSize {
   const dpr = window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
@@ -33,7 +34,7 @@ function detectMaxScreenSize(): ScreenSize {
   return { w: Math.round(sw * dpr), h: Math.round(sh * dpr) };
 }
 
+/** The game's own first, then the sizes this screen has room for, small to large. */
 export function buildWindowPresets(max = detectMaxScreenSize()): WindowPresetSpec[] {
-  const fits = CANDIDATES.filter((p) => p.w <= max.w && p.h <= max.h);
-  return [...fits, DEFAULT_PRESET];
+  return [GAME_DEFAULT, ...CANDIDATES.filter((p) => p.w <= max.w && p.h <= max.h)];
 }

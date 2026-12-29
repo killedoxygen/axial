@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { comboMatches, effectiveCombos, shortcutById, shortcutHint } from '../src/app/shortcuts';
+import { comboMatches, effectiveCombos, shortcutById, shortcutKeys } from '../src/app/shortcuts';
 import { launchActions, loadSource } from './source';
 import { enrichedInstance } from './wire';
 
@@ -42,7 +42,7 @@ test('built-in shortcuts use Cmd and macOS symbols on a Mac', () => {
   onPlatform('MacIntel', () => {
     const settings = shortcutById('open-settings');
     assert.deepEqual(effectiveCombos(settings), [{ key: ',', meta: true }]);
-    assert.equal(shortcutHint('open-settings'), '⌘,');
+    assert.deepEqual(shortcutKeys('open-settings'), ['command', ',']);
     const [combo] = effectiveCombos(settings);
     assert.ok(comboMatches(combo!, key({ key: ',', metaKey: true })));
     assert.ok(!comboMatches(combo!, key({ key: ',', ctrlKey: true })));
@@ -54,7 +54,7 @@ test('built-in shortcuts keep Ctrl elsewhere', () => {
   onPlatform('Win32', () => {
     const [combo] = effectiveCombos(shortcutById('new-instance'));
     assert.deepEqual(combo, { key: 'n', ctrl: true });
-    assert.equal(shortcutHint('new-instance'), 'Ctrl N');
+    assert.deepEqual(shortcutKeys('new-instance'), ['Ctrl', 'N']);
     assert.ok(comboMatches(combo!, key({ key: 'n', ctrlKey: true })));
   });
 });

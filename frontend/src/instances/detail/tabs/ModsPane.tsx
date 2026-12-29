@@ -161,7 +161,7 @@ export function ModsPane({
       tools={
         <>
           <IconButton icon="archive" tooltip="Add jar files" disabled={modImport.busy} onClick={modImport.pick} />
-          <Button variant="soft" icon="plus" onClick={browse}>
+          <Button icon="plus" onClick={browse}>
             Add mods
           </Button>
         </>

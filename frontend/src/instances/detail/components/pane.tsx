@@ -1,7 +1,8 @@
 import type { ComponentChildren, JSX, Ref } from 'preact';
 import { IconButton, Notice } from '../../../ui/Atoms';
+import { Toolbar } from '../../../ui/Page';
 import type { LoadState } from '../resources';
-import { PaneDoing, ResourceMutationStatus, ResourceStatus } from './resource-bits';
+import { PaneDoing, PaneRefusal, ResourceStatus } from './resource-bits';
 
 /**
  * What an instance tab shows: its toolbar on one line, what its listing says of itself, then its content. Every
@@ -35,8 +36,8 @@ export function Pane({
     <div class="cp-pane" {...surface}>
       {bar}
       {state && <ResourceStatus state={state} noun={noun} onRetry={onRetry} />}
-      <ResourceMutationStatus instanceId={instanceId} refusalOnly />
-      {note && <Notice class="cp-resource-note" tone="err" role="alert" title={note} />}
+      <PaneRefusal instanceId={instanceId} />
+      {note && <Notice tone="err" role="alert" title={note} />}
       {children}
     </div>
   );
@@ -64,13 +65,18 @@ export function PaneBar({
   tools?: ComponentChildren;
 }): JSX.Element {
   return (
-    <div class="cp-pane-bar">
+    <Toolbar
+      tools={
+        <>
+          {fact}
+          <IconButton icon="refresh" tooltip="Refresh" onClick={() => onRefresh()} />
+          <IconButton icon="folder" tooltip={folderTip} onClick={() => onOpenFolder()} />
+          {tools}
+        </>
+      }
+    >
       {children}
       <PaneDoing instanceId={instanceId} />
-      {fact}
-      <IconButton icon="refresh" tooltip="Refresh" onClick={() => onRefresh()} />
-      <IconButton icon="folder" tooltip={folderTip} onClick={() => onOpenFolder()} />
-      {tools}
-    </div>
+    </Toolbar>
   );
 }

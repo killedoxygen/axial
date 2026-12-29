@@ -1,12 +1,13 @@
 import type { JSX } from 'preact';
 import { useCallback, useEffect, useMemo, useState } from 'preact/hooks';
-import { Button, Chip, Empty } from '../../../ui/Atoms';
-import { RowId, RowMenu } from '../../../ui/Rows';
+import { Picture } from '../../../ui/Art';
+import { Button, Empty, Fact } from '../../../ui/Atoms';
+import { Item, RowMenu } from '../../../ui/Item';
 import { Segmented } from '../../../ui/Segmented';
 import { openContextMenu } from '../../../ui/ContextMenu';
 import { SelectionActionTray, SelectionCheckbox } from '../../../ui/SelectionActionTray';
 import { selectionMenuItem, selectionToggleLabel, useSelection } from '../../../ui/selection';
-import { formatBytes, fmtDayLabel, fmtRelative } from '../../../ui/format';
+import { formatBytes, fmtMoment } from '../../../ui/format';
 import type { EnrichedInstance } from '../../../generated/EnrichedInstance';
 import type { InstanceScreenshotInfo } from '../../../generated/InstanceScreenshotInfo';
 import type { ResourceLoadState } from '../resources';
@@ -23,6 +24,20 @@ const SCREENSHOT_SORT_LABELS: Record<ScreenshotSort, string> = {
   name: 'Name',
   size: 'Size',
 };
+
+/** The name Minecraft gives: the moment it was taken, and a number for more in the same second. */
+const GIVEN_NAME = /^\d{4}-\d{2}-\d{2}_\d{2}\.\d{2}\.\d{2}(_\d+)?\.png$/;
+
+/** When it was taken, under the name if the player gave it one. The name Minecraft gives only says the same again. */
+function Caption({ shot }: { shot: InstanceScreenshotInfo }): JSX.Element {
+  const taken = fmtMoment(shot.modified_at);
+  const size = formatBytes(shot.size);
+  return GIVEN_NAME.test(shot.name) ? (
+    <Item title={taken} tip={shot.name} line={size} />
+  ) : (
+    <Item title={shot.name.replace(/\.[^.]+$/, '')} tip={shot.name} line={`${taken}, ${size}`} />
+  );
+}
 
 type OptimisticScreenshotRename = {
   previousName: string;
@@ -57,21 +72,6 @@ export function ScreenshotsPane({
     });
     return next;
   }, [screenshots, sort]);
-  const groups = useMemo(() => {
-    if (sort !== 'newest') return [{ key: 'all', label: '', shots: sortedScreenshots }];
-    const byDay = new Map<string, { key: string; label: string; shots: InstanceScreenshotInfo[] }>();
-    for (const shot of sortedScreenshots) {
-      const day = new Date(shot.modified_at);
-      const key = Number.isNaN(day.getTime()) ? 'earlier' : `${day.getFullYear()}-${day.getMonth()}-${day.getDate()}`;
-      let group = byDay.get(key);
-      if (!group) {
-        group = { key, label: fmtDayLabel(shot.modified_at), shots: [] };
-        byDay.set(key, group);
-      }
-      group.shots.push(shot);
-    }
-    return [...byDay.values()];
-  }, [sortedScreenshots, sort]);
   const totalBytes = useMemo(() => screenshots.reduce((sum, shot) => sum + shot.size, 0), [screenshots]);
   const selection = useSelection(
     sortedScreenshots,
@@ -120,13 +120,12 @@ export function ScreenshotsPane({
         !empty && (
           <PaneBar
             instanceId={inst.id}
-            fact={totalBytes > 0 && <Chip tone="bare">{formatBytes(totalBytes)}</Chip>}
+            fact={totalBytes > 0 && <Fact>{formatBytes(totalBytes)}</Fact>}
             onRefresh={onRefresh}
             onOpenFolder={openFolder}
             folderTip="Open screenshots"
           >
             <Segmented<ScreenshotSort>
-              role="tablist"
               ariaLabel="Sort screenshots"
               value={sort}
               onChange={setSort}
@@ -153,55 +152,39 @@ export function ScreenshotsPane({
           Minecraft saves screenshots here after you capture them in game.
         </Empty>
       ) : (
-        <div class="cp-shot-groups">
-          {groups.map((group) => (
-            <section key={group.key}>
-              {group.label ? (
-                <div class="cp-head">
-                  <h2>{group.label}</h2>
-                  <Chip>{group.shots.length}</Chip>
-                </div>
-              ) : null}
-              <div class="cp-shots">
-                {group.shots.map((shot) => (
-                  <div
-                    class="cp-shot"
-                    data-selected={selection.isSelected(shot.name)}
-                    key={shot.name}
-                    onContextMenu={(e) => openContextMenu(e, menuItems(shot))}
-                  >
-                    <button
-                      class="cp-shot-thumb"
-                      type="button"
-                      aria-label={`View ${shot.name}`}
-                      onClick={() => setViewer({ name: shot.name })}
-                    >
-                      <img src={screenshotFileUrl(inst, shot.name)} alt="" loading="lazy" />
-                    </button>
-                    <SelectionCheckbox
-                      over
-                      selected={selection.isSelected(shot.name)}
-                      label={selectionToggleLabel(selection.isSelected(shot.name), shot.name)}
-                      onToggle={(e) => {
-                        e.stopPropagation();
-                        selection.toggle(shot.name);
-                      }}
-                    />
-                    <div class="cp-shot-caption">
-                      <RowId
-                        title={shot.name}
-                        tip={shot.name}
-                        byline={`${formatBytes(shot.size)}, ${fmtRelative(shot.modified_at)}`}
-                      />
-                      <RowMenu
-                        label={`Screenshot actions for ${shot.name}`}
-                        onOpen={(e) => openContextMenu(e, menuItems(shot))}
-                      />
-                    </div>
-                  </div>
-                ))}
+        <div class="cp-shots">
+          {sortedScreenshots.map((shot) => (
+            <div
+              class="cp-shot"
+              data-selected={selection.isSelected(shot.name)}
+              key={shot.name}
+              onContextMenu={(e) => openContextMenu(e, menuItems(shot))}
+            >
+              <button
+                class="cp-wide"
+                type="button"
+                aria-label={`View ${shot.name}`}
+                onClick={() => setViewer({ name: shot.name })}
+              >
+                <Picture url={screenshotFileUrl(inst, shot.name)} />
+              </button>
+              <SelectionCheckbox
+                over
+                selected={selection.isSelected(shot.name)}
+                label={selectionToggleLabel(selection.isSelected(shot.name), shot.name)}
+                onToggle={(e) => {
+                  e.stopPropagation();
+                  selection.toggle(shot.name);
+                }}
+              />
+              <div class="cp-shot-caption">
+                <Caption shot={shot} />
+                <RowMenu
+                  label={`Screenshot actions for ${shot.name}`}
+                  onOpen={(e) => openContextMenu(e, menuItems(shot))}
+                />
               </div>
-            </section>
+            </div>
           ))}
         </div>
       )}

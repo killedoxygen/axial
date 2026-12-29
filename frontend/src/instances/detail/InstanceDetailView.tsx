@@ -2,32 +2,33 @@ import { whileVisible } from '../../ui/use-now';
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { Button, Chip, Empty, IconButton, Status, Tabs, type TabItem } from '../../ui/Atoms';
+import { VersionChips } from '../../ui/InstanceState';
+import { Hero, Page } from '../../ui/Page';
 import { Vista } from '../../vista/Vista';
 import { openContextMenu } from '../../ui/ContextMenu';
 import { contentRevision } from '../../content/activity';
-import { instances, selectInstance } from '../state';
+import { instances } from '../state';
+import { installInstance } from '../action';
 import { launchNotices, launchSessions, launchState } from '../../launch/state';
 import { navigate, resetViewScroll } from '../../app/route';
 import { launchActionOf } from '../../launch/action';
 import { launchGame, killGame, warmGame } from '../../launch/controller';
-import { handleInstallClick } from '../../install/queue';
 import { PlayClock } from '../../launch/PlayClock';
 import { RetryInstall } from '../../install/DownloadFailureNotice';
 import { errMessage } from '../../app/toast';
 import { fmtRelative } from '../../ui/format';
 import { instanceInstallStatus } from '../../install/status';
-import { resumeInstanceSetup } from '../setup';
 import {
-  launchActionPresentation,
   launchSessionActivityLabel,
   launchSessionCanStop,
   launchSessionHasLiveProcess,
   launchSessionIsPlaying,
 } from '../../launch/presenters';
 import type { EnrichedInstance } from '../../generated/EnrichedInstance';
-import { resources as fetchInstanceResources } from '../api';
+import { packs, resources as fetchInstanceResources } from '../api';
 import { type ResourceLoadState } from './resources';
 import { lastListing, readListing } from './listing-cache';
+import { useListing } from './listings';
 import { LOG_RESOURCE_POLL_MS } from './logs';
 import { deleteInstanceFlow, duplicateInstance, openInstanceFolder, renameInstance } from './instance-actions';
 import { ModsPane } from './tabs/ModsPane';
@@ -37,9 +38,9 @@ import { ScreenshotsPane } from './tabs/ScreenshotsPane';
 import { LogsPane } from './tabs/LogsPane';
 import { SettingsPane } from './tabs/SettingsPane';
 import { FaultNotice } from './components/fault';
-import { InstallBarrierPane, LaunchOutcomeNotice, LaunchSplitButton } from './components/launch';
+import { InstallBarrierPane, LaunchButton, LaunchOutcomeNotice } from './components/launch';
 import { faultOf, isCrash } from '../../activity/state';
-import { PackChips } from './components/pack-origin';
+import { PackFacts } from './components/pack-origin';
 import { cachedModProvenance } from './mod-provenance-cache';
 
 type Tab = 'mods' | 'resourcepacks' | 'shaderpacks' | 'worlds' | 'screenshots' | 'logs' | 'settings';
@@ -50,7 +51,7 @@ const TABS: TabItem<Tab>[] = [
   { id: 'resourcepacks', icon: 'image', label: 'Resource packs' },
   { id: 'shaderpacks', icon: 'palette', label: 'Shaders' },
   { id: 'worlds', icon: 'globe', label: 'Worlds' },
-  { id: 'screenshots', icon: 'image', label: 'Screenshots' },
+  { id: 'screenshots', icon: 'camera', label: 'Screenshots' },
   { id: 'logs', icon: 'terminal', label: 'Logs' },
   { id: 'settings', icon: 'settings', label: 'Settings' },
 ];
@@ -71,6 +72,8 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
     status: 'loading',
     data: lastListing(id, 'resources'),
   }));
+  const resourcePacks = useListing(id, 'resourcepacks', () => packs(id, 'resourcepacks'));
+  const shaderPacks = useListing(id, 'shaderpacks', () => packs(id, 'shaderpacks'));
   const resourceRequest = useRef(0);
   const readingResources = useRef(false);
   const session = inst ? launchSessions.value[inst.id] : undefined;
@@ -142,7 +145,7 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
 
   if (!inst) {
     return (
-      <div class="cp-view-page">
+      <Page>
         <Empty
           title="Instance not found"
           actions={
@@ -153,7 +156,7 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
         >
           That instance might have been deleted.
         </Empty>
-      </div>
+      </Page>
     );
   }
 
@@ -176,17 +179,8 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
   const installLabel = installStatus.label;
   const installLocked =
     launchAction.primary_action === 'install' && (installStatus.installing || Boolean(matchingInstallFailure));
-  const launchPresentation = launchActionPresentation({
-    launchAction,
-    installQueued,
-    installQueuedView,
-    installProgress,
-    preparing,
-  });
   const recovery =
-    installLocked && matchingInstallFailure && !launchPresentation.progress ? (
-      <RetryInstall failure={matchingInstallFailure} size="lg" />
-    ) : null;
+    installLocked && matchingInstallFailure && !preparing ? <RetryInstall failure={matchingInstallFailure} /> : null;
   const fault = faultOf(inst.id);
   const launchNotice = launchNotices.value[inst.id];
   const crashed = !session && fault !== undefined && isCrash(fault);
@@ -198,134 +192,89 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
     ) : (
       <Status busy>{sessionLabel}</Status>
     )
-  ) : crashed ? (
-    <Status tone="err">{fault.state.kind === 'dangerous' ? 'Dangerous mod' : 'Crashed'}</Status>
   ) : null;
 
-  const onInstall = (): void => {
-    if (launchAction.state_id === 'setup_pending') {
-      void resumeInstanceSetup(inst.id);
-      return;
-    }
-    if (!installStatus.item) return;
-    selectInstance(inst.id);
-    handleInstallClick(installStatus.item);
-  };
-  const onStop = (): void => {
-    selectInstance(inst.id);
-    void killGame();
+  const counts: Partial<Record<Tab, number>> = {
+    mods: resources.data?.mods_count,
+    resourcepacks: resourcePacks.data?.length,
+    shaderpacks: shaderPacks.data?.length,
+    worlds: resources.data?.worlds_count,
+    screenshots: resources.data?.screenshots_count,
+    logs: resources.data?.logs_count,
   };
 
-  const tabCount = (t: Tab): number | undefined => {
-    if (t === 'mods') {
-      if (!showModsTab) return undefined;
-      const n = resources.data?.mods_count ?? 0;
-      return n > 0 ? n : undefined;
-    }
-    if (t === 'worlds') {
-      const n = resources.data?.worlds_count ?? 0;
-      return n > 0 ? n : undefined;
-    }
-    if (t === 'screenshots') {
-      const n = resources.data?.screenshots_count ?? 0;
-      return n > 0 ? n : undefined;
-    }
-    if (t === 'logs') {
-      const n = resources.data?.logs_count ?? 0;
-      return n > 0 ? n : undefined;
-    }
-    return undefined;
-  };
-
-  const packs = cachedModProvenance(inst.id)?.packs ?? [];
   const loader = inst.version_display;
 
   return (
-    <div class="cp-view-page cp-instance" data-running={playing} data-crashed={crashed}>
+    <Page class="cp-instance" data-running={playing} data-crashed={crashed}>
       <Vista inst={inst} />
-      <header class="cp-instance-head">
-        <h1 class="cp-instance-name" title={inst.name}>
-          {inst.name}
-        </h1>
-        <div class="cp-chips">
-          {status}
-          <Chip>
-            {loader.loader_label}
-            {loader.loader_version_label ? ` ${loader.loader_version_label}` : ''}
-          </Chip>
-          <Chip>{loader.minecraft_label}</Chip>
-          {inst.last_played_at && (
-            <Chip icon="clock" title={`Last played ${fmtRelative(inst.last_played_at)}`}>
-              {fmtRelative(inst.last_played_at)}
-            </Chip>
-          )}
-          <PackChips packs={packs} instanceId={inst.id} />
-        </div>
-        <div class="cp-instance-actions">
-          {sessionActive
-            ? canStop && (
-                <Button
-                  size="lg"
-                  variant="secondary"
-                  icon="stop"
-                  disabled={session?.phase === 'stopping'}
-                  onClick={onStop}
-                >
-                  Stop
-                </Button>
-              )
-            : (recovery ?? (
-                <LaunchSplitButton
-                  inst={inst}
-                  launchAction={launchAction}
-                  installQueued={installQueued}
-                  installQueuedView={installQueuedView}
-                  installProgress={installProgress}
-                  onLaunch={() => void launchGame(inst.id)}
-                  onInstall={onInstall}
-                  onOpenLogs={() => selectTab('logs')}
-                  onOpenSettings={() => selectTab('settings')}
-                  preparing={preparing}
-                />
-              ))}
-          <IconButton
-            icon="dots"
-            size={36}
-            tooltip="More"
-            onClick={(e) =>
-              openContextMenu(e, [
-                ...(installLocked
-                  ? [{ icon: 'download' as const, label: 'Downloads', onSelect: () => navigate({ name: 'downloads' }) }]
-                  : []),
-                { icon: 'folder', label: 'Open folder', onSelect: () => void openInstanceFolder(inst.id) },
-                {
-                  icon: 'folder',
-                  label: 'Open resource packs folder',
-                  onSelect: () => void openInstanceFolder(inst.id, 'resourcepacks'),
-                },
-                {
-                  icon: 'folder',
-                  label: 'Open shader packs folder',
-                  onSelect: () => void openInstanceFolder(inst.id, 'shaderpacks'),
-                },
-                { icon: 'copy', label: 'Duplicate', onSelect: () => void duplicateInstance(inst) },
-                { icon: 'edit', label: 'Rename', onSelect: () => void renameInstance(inst) },
-                { label: '', onSelect: () => {}, divider: true },
-                {
-                  icon: 'trash',
-                  label: 'Delete',
-                  onSelect: () => void deleteInstanceFlow(inst, () => navigate({ name: 'instances' })),
-                  danger: true,
-                },
-              ])
-            }
-          />
-        </div>
-      </header>
+      <Hero
+        name={inst.name}
+        facts={
+          <>
+            {status}
+            <VersionChips
+              loader={loader.supports_mods ? loader.loader_detail_label : loader.loader_label}
+              minecraft={loader.minecraft_label}
+            />
+            {!session && inst.last_played_at && (
+              <Chip icon="clock" title={`Last played ${fmtRelative(inst.last_played_at)}`}>
+                {fmtRelative(inst.last_played_at)}
+              </Chip>
+            )}
+            <PackFacts packs={cachedModProvenance(inst.id)?.packs ?? []} instanceId={inst.id} />
+          </>
+        }
+      >
+        {sessionActive
+          ? canStop && (
+              <Button
+                variant="secondary"
+                icon="stop"
+                disabled={session?.phase === 'stopping'}
+                onClick={() => void killGame(inst.id)}
+              >
+                Stop
+              </Button>
+            )
+          : (recovery ?? (
+              <LaunchButton
+                // Axial refuses to start a dangerous mod, so starting is not the step to take.
+                quiet={fault?.state.kind === 'dangerous'}
+                launchAction={launchAction}
+                installQueued={installQueued}
+                installing={installProgress !== null}
+                onLaunch={() => void launchGame(inst.id)}
+                onInstall={() => installInstance(inst)}
+                preparing={preparing}
+              />
+            ))}
+        <IconButton
+          icon="dots"
+          tooltip="More"
+          onClick={(e) =>
+            openContextMenu(e, [
+              ...(installLocked
+                ? [{ icon: 'download' as const, label: 'Downloads', onSelect: () => navigate({ name: 'downloads' }) }]
+                : []),
+              { icon: 'folder', label: 'Open folder', onSelect: () => void openInstanceFolder(inst.id) },
+              { icon: 'copy', label: 'Duplicate', onSelect: () => void duplicateInstance(inst) },
+              { icon: 'edit', label: 'Rename', onSelect: () => void renameInstance(inst) },
+              { label: '', onSelect: () => {}, divider: true },
+              {
+                icon: 'trash',
+                label: 'Delete',
+                onSelect: () => void deleteInstanceFlow(inst, () => navigate({ name: 'instances' })),
+                danger: true,
+              },
+            ])
+          }
+        />
+      </Hero>
 
       {!installLocked && (
         <Tabs
-          tabs={visibleTabs.map((tab) => ({ ...tab, count: tabCount(tab.id) }))}
+          tabs={visibleTabs.map((tab) => ({ ...tab, count: counts[tab.id] || undefined }))}
           active={activeTab}
           onSelect={selectTab}
         />
@@ -349,7 +298,12 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
       ) : activeTab === 'mods' ? (
         <ModsPane inst={inst} resources={resources} onRefresh={reloadResources} />
       ) : activeTab === 'resourcepacks' || activeTab === 'shaderpacks' ? (
-        <PacksPane key={activeTab} inst={inst} folder={activeTab} />
+        <PacksPane
+          key={activeTab}
+          inst={inst}
+          folder={activeTab}
+          listing={activeTab === 'resourcepacks' ? resourcePacks : shaderPacks}
+        />
       ) : activeTab === 'worlds' ? (
         <WorldsPane inst={inst} resources={resources} onRefresh={reloadResources} />
       ) : activeTab === 'screenshots' ? (
@@ -359,6 +313,6 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
       ) : (
         <SettingsPane inst={inst} />
       )}
-    </div>
+    </Page>
   );
 }

@@ -1,17 +1,19 @@
 import type { JSX } from 'preact';
-import { SessionChip } from '../ui/InstanceFacts';
+import { SessionChip } from '../ui/InstanceState';
 import { useCallback, useState } from 'preact/hooks';
 import { InstanceTile } from '../ui/InstanceVisual';
-import { Button, Empty, Input } from '../ui/Atoms';
+import { Button, Empty, Fact, Input } from '../ui/Atoms';
 import { Segmented } from '../ui/Segmented';
-import { InstanceCard, NewInstanceCard, openOnKey } from '../ui/InstanceCard';
+import { InstanceCard, NewInstanceCard, NoInstances, openOnKey } from '../ui/InstanceCard';
 import { openContextMenu } from '../ui/ContextMenu';
-import { RowLead, RowMenu } from '../ui/Rows';
+import { Item, RowMenu } from '../ui/Item';
+import { Page, PageTop } from '../ui/Page';
 import { SelectionActionTray } from '../ui/SelectionActionTray';
 import { selectionMenuItem, useSelection } from '../ui/selection';
 import { instances } from './state';
 import { launchSessions } from '../launch/state';
-import { InstanceAction, pendingInstall } from './InstanceAction';
+import { pendingInstall } from './action';
+import { InstanceAction } from './InstanceAction';
 import { local, saveLocalState } from '../app/local-state';
 import { navigate, openCreate } from '../app/route';
 import { instanceMenuItems } from './detail/instance-menu';
@@ -45,20 +47,21 @@ function ListRow({
       onKeyDown={(e) => openOnKey(e, open)}
       onContextMenu={onContextMenu}
     >
-      <span class="cp-library-name">
-        <RowLead name={inst.name} selected={selected} onToggle={onToggleSelect}>
-          <InstanceTile inst={inst} />
-        </RowLead>
-        <strong>{inst.name}</strong>
+      <Item
+        art={<InstanceTile inst={inst} />}
+        title={inst.name}
+        tip={inst.name}
+        select={{ name: inst.name, selected, onToggle: onToggleSelect }}
+      >
         {session && <SessionChip session={session} />}
-      </span>
-      <span class="cp-library-cell">
+      </Item>
+      <Fact>
         {inst.version_display.loader_label}
         {inst.version_display.loader_version_label ? ` ${inst.version_display.loader_version_label}` : ''}
-      </span>
-      <span class="cp-library-num">{inst.version_display.minecraft_label}</span>
-      <span class="cp-library-cell">{inst.last_played_at ? fmtRelative(inst.last_played_at) : null}</span>
-      <span class="cp-library-acts">
+      </Fact>
+      <Fact>{inst.version_display.minecraft_label}</Fact>
+      <Fact>{!session && inst.last_played_at ? fmtRelative(inst.last_played_at) : null}</Fact>
+      <span class="cp-acts">
         <InstanceAction inst={inst} />
         <RowMenu label={`Actions for ${inst.name}`} onOpen={onContextMenu} />
       </span>
@@ -86,47 +89,38 @@ export function InstancesView(): JSX.Element {
   };
 
   return (
-    <div class="cp-view-page cp-library">
-      <header class="cp-library-head">
-        <h1 class="cp-h1">Instances</h1>
-        <span class="cp-head-fill" />
-        <Input value={q} onChange={setQ} placeholder="Search instances" icon="search" />
-        <Segmented<'grid' | 'list'>
-          value={view}
-          onChange={(next) => {
-            setView(next);
-            local.instancesAs = next;
-            saveLocalState();
-          }}
-          ariaLabel="Library view"
-          options={[
-            { value: 'grid', label: 'Grid' },
-            { value: 'list', label: 'List' },
-          ]}
-        />
-        <Button size="lg" icon="plus" onClick={openCreate}>
-          New instance
-        </Button>
-      </header>
-
-      {filtered.length === 0 ? (
-        <Empty
-          title={q ? 'No matches' : 'No instances yet'}
-          actions={
-            !q && (
-              <>
-                <Button icon="plus" onClick={openCreate}>
-                  New instance
-                </Button>
-                <Button variant="secondary" icon="copy" onClick={() => navigate({ name: 'import' })}>
-                  Bring instances over
-                </Button>
-              </>
-            )
+    <Page>
+      {all.length > 0 && (
+        <PageTop
+          tools={
+            <>
+              <Segmented<'grid' | 'list'>
+                value={view}
+                onChange={(next) => {
+                  setView(next);
+                  local.instancesAs = next;
+                  saveLocalState();
+                }}
+                ariaLabel="Library view"
+                options={[
+                  { value: 'grid', label: 'Grid' },
+                  { value: 'list', label: 'List' },
+                ]}
+              />
+              <Button icon="plus" onClick={openCreate}>
+                New instance
+              </Button>
+            </>
           }
         >
-          {q ? 'Try a different search term.' : 'Create one, or bring yours over from another launcher.'}
-        </Empty>
+          <Input value={q} onChange={setQ} placeholder="Search instances" icon="search" />
+        </PageTop>
+      )}
+
+      {all.length === 0 ? (
+        <NoInstances />
+      ) : filtered.length === 0 ? (
+        <Empty title="No matches">Try a different search term.</Empty>
       ) : view === 'grid' ? (
         <div class="cp-covers" data-settles ref={(list) => settleChildren(list)}>
           {filtered.map((i) => (
@@ -141,7 +135,7 @@ export function InstancesView(): JSX.Element {
           <NewInstanceCard />
         </div>
       ) : (
-        <div class="cp-table cp-library-table">
+        <div class="cp-table cp-table--sm cp-library-table">
           <div class="cp-tr cp-th">
             <span>Name</span>
             <span>Loader</span>
@@ -172,6 +166,6 @@ export function InstancesView(): JSX.Element {
           },
         ]}
       />
-    </div>
+    </Page>
   );
 }

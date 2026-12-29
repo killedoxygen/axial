@@ -6,7 +6,6 @@ export function Next({ label, disabled }: { label: string; disabled?: boolean })
   return (
     <Button
       type="submit"
-      size="lg"
       sound={false}
       disabled={disabled}
       trailing={<Icon name="arrow-right" size={16} stroke={2.2} />}

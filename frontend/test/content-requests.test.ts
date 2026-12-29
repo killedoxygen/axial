@@ -111,8 +111,16 @@ function harness() {
     'app/route': { route: { value: { name: 'instance', id: 'instance-a' } }, navigate: () => {} },
     'instances/detail/instance-actions': { openInstanceFolder: async () => {} },
     'ui/Art': { Art: 'Art' },
-    'ui/Atoms': { Button: 'Button', Chip: 'Chip', Empty: 'Empty', Notice: 'Notice', Status: 'Status' },
-    'ui/Modal': { Modal: 'Modal', ModalContent: 'ModalContent', ModalHeader: 'ModalHeader', ModalTitle: 'ModalTitle' },
+    'ui/Atoms': {
+      Button: 'Button',
+      Chip: 'Chip',
+      Empty: 'Empty',
+      Fact: 'Fact',
+      Notice: 'Notice',
+      Status: 'Status',
+    },
+    'ui/Item': { Item: 'Item' },
+    'ui/Modal': { Dialog: 'Dialog' },
     'ui/SelectionActionTray': { SelectionCheckbox: 'SelectionCheckbox' },
     'discover/shared': { KIND_ICON: {} },
   };
@@ -214,14 +222,15 @@ function nodes(value: unknown): ViewNode[] {
   if (Array.isArray(value)) return value.flatMap(nodes);
   if (!value || typeof value !== 'object') return [];
   const node = value as ViewNode;
-  return [node, ...nodes(node.props.children)];
+  return [node, ...nodes(node.props.actions), ...nodes(node.props.children)];
 }
 
 function text(value: unknown): string {
   if (Array.isArray(value)) return value.map(text).join(' ');
   if (value == null || typeof value === 'boolean') return '';
   if (typeof value !== 'object') return String(value);
-  return text((value as ViewNode).props.children);
+  const { title, line, children } = (value as ViewNode).props;
+  return text([title, line, children]);
 }
 
 function addButton(tree: unknown): ViewNode {
