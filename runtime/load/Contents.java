@@ -5,7 +5,7 @@ import java.net.MalformedURLException;
 import java.nio.*;
 import java.nio.channels.*;
 import java.nio.file.*;
-import java.util.Map;
+import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -14,11 +14,13 @@ import java.util.concurrent.ConcurrentHashMap;
  * this class.
  */
 public final class Contents {
-    static final String QUESTION = "contents ", ROOT = "assets/", DETAILS = ".mcmeta";
+    static final String QUESTION = "contents ", ROOT = "assets/", DETAILS = ".mcmeta", UNION = "cpw.mods.niofs.union.UnionFileSystem";
+    static final String ITSELF = ".";
     /** In the address of a file of the game, the folder in which the game runs. A loader keeps its own copy of the client there. */
     private static final String HERE = "jar:./";
     private static final Contents NONE = new Contents(ByteBuffer.allocate(12));
     private static final Map<String, Contents> known = new ConcurrentHashMap<>();
+    private static final Map<FileSystem, String> packs = Collections.synchronizedMap(new WeakHashMap<>());
 
     private final long size;
     private final LongBuffer names;
@@ -58,7 +60,42 @@ public final class Contents {
     private static ByteBuffer find(Path file) {
         FileSystem files = file.getFileSystem();
         String path = file.toString(), name = path.startsWith("/") ? path.substring(1) : path;
-        return files.getClass().getName().endsWith(".zipfs.ZipFileSystem") && name.startsWith(ROOT) ? find(files.toString(), name) : null;
+        if (!name.startsWith(ROOT)) return null;
+        String archive = archived(files) ? files.toString() : packs.computeIfAbsent(files, Contents::archive);
+        return archive.isEmpty() ? null : find(archive, name);
+    }
+
+    static boolean archived(FileSystem files) { return files.getClass().getName().endsWith(".zipfs.ZipFileSystem"); }
+
+    /** The archive on disk with the files of a pack, or nothing when they are in several places. */
+    private static String archive(FileSystem files) {
+        ByteBuffer pack = pack(files);
+        String archive = pack == null ? "" : Found.text(pack);
+        try { return archive.equals(ITSELF) ? first(files).toString() : archive.isEmpty() ? archive : Paths.get("").toAbsolutePath().resolve(archive).toString(); }
+        catch (ReflectiveOperationException unknown) { return ""; }
+    }
+
+    /** The path of an archive from the folder in which the game runs. */
+    static String near(Path archive) {
+        Path here = Paths.get("").toAbsolutePath();
+        return (archive.startsWith(here) ? here.relativize(archive) : archive).toString();
+    }
+
+    /** What the table knows about a pack, or null. */
+    static ByteBuffer pack(FileSystem files) {
+        try {
+            Path first = first(files);
+            ByteBuffer pack = first == null ? null : Found.about(Found.PACK + first.getFileName());
+            return pack != null && pack.getLong() == Files.size(first) ? pack : null;
+        } catch (IOException | ReflectiveOperationException | RuntimeException unknown) {
+            return null;
+        }
+    }
+
+    /** The archive that a file system is named after. */
+    static Path first(FileSystem files) throws ReflectiveOperationException {
+        if (archived(files)) return Paths.get(files.toString());
+        return files.getClass().getName().equals(UNION) ? (Path) files.getClass().getMethod("getPrimaryPath").invoke(files) : null;
     }
 
     public static InputStream stream(ByteBuffer file) {

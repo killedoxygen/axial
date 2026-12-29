@@ -17,6 +17,8 @@ public final class Found {
     public static final String SAME = "same";
     /** The address before the names of the game's own files, and those names. */
     public static final String FILES = "files";
+    /** The names of all files in a pack of the game or a mod, and the archive with those files. */
+    static final String PACK = "pack ";
     /** The code of mods that Mixin runs with each class, and those classes. Only the compiler asks. */
     public static final String HOOKS = "hooks";
     /** The name of every property that is set. Only the compiler asks. */
@@ -63,7 +65,7 @@ public final class Found {
             String others = System.getProperty("axial.others");
             if (others != null) {
                 facts.keySet().removeAll(Arrays.asList(SAME, FILES, "scripts"));
-                facts.keySet().removeIf(question -> question.startsWith("resource "));
+                facts.keySet().removeIf(question -> question.startsWith("resource ") || question.startsWith("modules "));
                 for (String other : Files.readAllLines(Paths.get(others))) if (other.endsWith(".jar")) facts.keySet().removeIf(question -> question.contains(" " + other));
             }
         } catch (IOException | RuntimeException unavailable) {
