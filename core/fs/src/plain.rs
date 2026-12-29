@@ -321,7 +321,9 @@ mod platform {
     use std::os::windows::ffi::OsStrExt;
     pub use std::os::windows::fs::OpenOptionsExt;
     pub use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_NO_BUFFERING as PAST_MEMORY;
-    use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_DELETE_ON_CLOSE, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    };
 
     pub fn move_new(from: &Path, to: &Path) -> io::Result<()> {
         // The long form has no limit of 260 characters.
@@ -383,10 +385,11 @@ mod platform {
     }
 
     pub fn flush(folder: &Path) -> io::Result<()> {
-        let last = folder.join(".flush");
-        let flushed = File::create(&last).and_then(|file| file.sync_all());
-        let _ = fs::remove_file(last);
-        flushed
+        // Windows removes the file when it closes, also if Axial is killed.
+        let mut options = File::options();
+        options.write(true).create(true);
+        options.custom_flags(FILE_FLAG_DELETE_ON_CLOSE);
+        patiently(|| options.open(folder.join(".flush")))?.sync_all()
     }
 
     pub fn hand_over(file: &File) -> io::Result<()> {
