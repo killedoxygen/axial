@@ -48,6 +48,11 @@ class World {
         int helpers = 0;
         for (Thread thread : Thread.getAllStackTraces().keySet()) if (thread.getName().startsWith("Worker-Main")) helpers++;
         Look.say("processors " + Runtime.getRuntime().availableProcessors() + " helpers " + helpers);
+        // How much room Java leaves in its records of a method for guesses that failed. It names this option only once it is unlocked.
+        String room;
+        try { room = java.lang.management.ManagementFactory.getPlatformMXBean(com.sun.management.HotSpotDiagnosticMXBean.class).getVMOption("SpecTrapLimitExtraEntries").getValue(); }
+        catch (RuntimeException locked) { room = "as Java has it, " + locked; }
+        Look.say("room " + room);
         // Which face of a flat item comes first goes by the numbers that Java gave to the directions. The game asks in a table like this one.
         Object[] sides = G.c("Direction").getEnumConstants();
         Map<Object, Object> faces = new HashMap<>();
