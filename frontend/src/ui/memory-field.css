@@ -6,29 +6,24 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 20px;
+  gap: var(--s2) var(--s6);
   min-height: 32px;
 }
 .cp-memfield-readout > strong {
   color: var(--text);
-  font-size: 28px;
-  font-weight: 700;
-  line-height: 32px;
-  letter-spacing: -0.02em;
+  font: var(--type-head);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 .cp-memfield-readout > strong + span {
-  margin-left: -12px;
+  margin-left: calc(-1 * var(--s3));
   color: var(--text-dim);
-  font-size: var(--type-title);
-  font-weight: 600;
+  font: var(--type-title);
 }
 .cp-memfield-readout > em {
   color: var(--warn-text);
-  font-size: var(--type-body);
+  font: var(--type-body);
   font-style: normal;
-  font-weight: 500;
 }
 .cp-memfield-readout > em[data-zone='err'] {
   color: var(--err-text);
@@ -36,7 +31,7 @@
 /* The gauge is a slider whose track is the blocks. The slider spans the boundaries between blocks, the two outer
    edges included; the handle is a bar the width of a gap, so it stands half a gap outside the page's edges there. */
 .cp-memfield-gauge {
-  margin: 12px calc(var(--gap) / -2) 0;
+  margin: var(--s3) calc(var(--gap) / -2) 0;
 }
 .cp-memfield-gauge .cp-slider-track {
   inset: 0;
@@ -66,7 +61,7 @@
 .cp-memfield-blocks > i {
   display: flex;
   overflow: hidden;
-  border-radius: var(--hold-xs);
+  border-radius: var(--rad-chip);
 }
 .cp-memfield-blocks b {
   flex: 1;

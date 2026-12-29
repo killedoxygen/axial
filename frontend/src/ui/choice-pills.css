@@ -2,18 +2,16 @@
 .cp-pills {
   display: inline-flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: var(--s1);
 }
 .cp-pills > button {
   height: var(--h-sm);
-  padding: 0 12px;
+  padding: 0 var(--s3);
   border: 0;
   border-radius: var(--rad-ctl);
   background: var(--fill);
   color: var(--text-dim);
-  font: inherit;
-  font-size: var(--type-body);
-  font-weight: 600;
+  font: var(--type-action);
   cursor: pointer;
   transition:
     background var(--t-quick) var(--ease-out),
@@ -28,7 +26,7 @@
   scale: 0.96;
 }
 .cp-pills > button:disabled {
-  opacity: 0.38;
+  opacity: var(--off);
   cursor: not-allowed;
 }
 .cp-pills > button[data-active='true'] {

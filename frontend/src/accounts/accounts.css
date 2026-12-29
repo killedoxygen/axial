@@ -4,7 +4,7 @@
   display: grid;
   grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) auto;
   align-items: center;
-  gap: 16px 24px;
+  gap: var(--s4) var(--s6);
   height: 100%;
   overflow: clip;
 }
@@ -15,10 +15,10 @@
 }
 .cp-accounts > button {
   flex: none;
-  padding: 0 14px 0 6px;
+  padding: 0 var(--s4) 0 var(--s2);
 }
 .cp-accounts > button[data-active='true'] {
-  padding-right: 10px;
+  padding-right: var(--s3);
 }
 .cp-accounts > button[hidden] {
   display: none;
@@ -40,14 +40,14 @@
   text-overflow: ellipsis;
 }
 .cp-accounts > button:not([data-active='true']) .cp-player-head {
-  opacity: 0.62;
+  opacity: var(--rest);
   transition: opacity var(--t-pop) var(--ease-out);
 }
 .cp-accounts > button:hover .cp-player-head {
   opacity: 1;
 }
 .cp-accounts[data-compact] > [role='tab']:not([data-active='true']) {
-  padding-right: 6px;
+  padding-right: var(--s2);
 }
 .cp-accounts[data-compact] > [role='tab']:not([data-active='true']) > :not(.cp-player-head) {
   display: none !important;
@@ -73,7 +73,7 @@
   flex: none;
   width: 24px;
   height: 24px;
-  border-radius: var(--hold-xs);
+  border-radius: var(--rad-tile);
 }
 
 /* ── Accounts as a list, in a menu: the rail's switcher and the row's "+N" ── */
@@ -91,7 +91,7 @@
 .cp-account-list .cp-menu-item {
   --chip-bg: var(--fill-2);
   min-height: 36px;
-  padding: 0 38px 0 6px;
+  padding: 0 38px 0 var(--s2);
 }
 .cp-account-item:hover .cp-menu-item,
 .cp-account-list .cp-menu-item[aria-selected='true'] {
@@ -105,7 +105,6 @@
 }
 .cp-account-list .cp-menu-item[aria-selected='true'] {
   background: var(--fill-2);
-  font-weight: 600;
 }
 .cp-account-list strong {
   min-width: 0;
@@ -127,20 +126,20 @@
 }
 .cp-account-adders .cp-menu-item {
   min-height: 32px;
-  padding: 0 8px 0 6px;
+  padding: 0 var(--s2) 0 var(--s2);
   color: var(--text-dim);
 }
 .cp-account-adders .cp-menu-item:hover:not(:disabled) {
   color: var(--text);
 }
 .cp-account-adders .cp-menu-item:disabled {
-  opacity: 0.38;
+  opacity: var(--off);
   cursor: not-allowed;
 }
 /* The switcher hangs beside the rail's account button, never as a centred dialog. */
 .cp-modal-panel.cp-account-switcher {
   inset: auto auto 12px 82px;
-  gap: 6px;
+  gap: var(--s2);
   width: 310px;
   margin: 0;
   transform-origin: bottom left;
@@ -149,7 +148,7 @@
   background: none;
 }
 .cp-account-switcher .cp-notice {
-  padding: 4px 6px;
+  padding: var(--s1) var(--s2);
 }
 
 /* ── The way to any player's skin ── */
@@ -160,10 +159,9 @@
   background: var(--fill-3);
 }
 .cp-skin-problem {
-  padding: 8px 12px;
+  padding: var(--s2) var(--s3);
   color: var(--err-text);
-  font-size: var(--type-body);
-  line-height: 18px;
+  font: var(--type-body);
 }
 
 /* ── The wardrobe: every skin a door in the colour of its clothes, all in one row on one floor. ── */
@@ -176,7 +174,7 @@
 }
 .cp-wardrobe > .cp-notice {
   flex: none;
-  margin-bottom: 8px;
+  margin-bottom: var(--s2);
 }
 .cp-wardrobe > .cp-status {
   margin: auto;
@@ -189,7 +187,7 @@
   flex: 1;
   min-height: 0;
   /* On to the panel's edge, on both sides. */
-  margin: 0 -28px;
+  margin: 0 calc(-1 * var(--s6));
   overflow: auto hidden;
   overscroll-behavior: contain;
   scrollbar-width: none;
@@ -208,7 +206,7 @@
   top: 0;
   bottom: 0;
   overflow: hidden;
-  border-radius: var(--hold-xl);
+  border-radius: var(--rad-card);
 }
 /* Whatever a door holds slides, grows and turns up with it, all on one curve. */
 .cp-doors[data-sliding] :is(.cp-door, .cp-door-live) {
@@ -244,7 +242,6 @@
   border-radius: inherit;
   background: none;
   color: var(--text);
-  font-family: inherit;
   cursor: pointer;
 }
 .cp-door[data-open] .cp-door-face {
@@ -255,7 +252,7 @@
   outline-offset: -4px;
 }
 .cp-door-face:disabled {
-  opacity: 0.5;
+  opacity: var(--rest);
 }
 /* The still figure stands exactly where the live one will. */
 .cp-door .cp-figure {
@@ -291,11 +288,10 @@
   left: 24px;
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--s3);
   width: calc((100% - 19px) / 0.8125);
   color: var(--text-dim);
-  font-size: var(--type-title);
-  line-height: 24px;
+  font: var(--type-title);
   white-space: nowrap;
   pointer-events: none;
   translate: -10px 46px;
@@ -313,7 +309,6 @@
 .cp-door-title > strong {
   min-width: 0;
   overflow: hidden;
-  font-weight: 650;
   text-overflow: ellipsis;
 }
 .cp-door-title > .cp-status {
@@ -336,7 +331,7 @@
   place-items: center;
   width: 20px;
   height: 20px;
-  border-radius: var(--rad-chip);
+  border-radius: var(--rad-mark);
   background: var(--cp-tile-ink);
   color: var(--bg);
   transition: opacity var(--t-pop) var(--ease-out);
@@ -388,15 +383,14 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: var(--s2);
   width: calc(100% - 44px);
   min-height: var(--h-lg);
 }
 .cp-stage-state p {
   margin: 0;
   color: var(--text-dim);
-  font-size: var(--type-body);
-  line-height: 18px;
+  font: var(--type-body);
 }
 .cp-stage-capes {
   top: 20px;
@@ -457,7 +451,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: var(--s3);
 }
 .cp-stage-capes .cp-capes {
   flex-direction: column;
@@ -465,7 +459,7 @@
 @media (min-width: 1800px) {
   .cp-stage-capes .cp-capes {
     --cape: 44px;
-    gap: 12px;
+    gap: var(--s3);
   }
 }
 .cp-cape {
@@ -477,12 +471,10 @@
   height: calc(var(--cape) * 1.6);
   padding: 0;
   border: 0;
-  border-radius: 5px;
+  border-radius: var(--rad-chip);
   background: oklch(0 0 0 / 0.22);
   color: var(--text-dim);
-  font-family: inherit;
-  font-size: var(--type-small);
-  font-weight: 600;
+  font: var(--type-label);
   cursor: pointer;
   transition: scale var(--t-pop) var(--ease-out);
 }
@@ -490,7 +482,7 @@
   scale: 1.08;
 }
 .cp-cape:disabled {
-  opacity: 0.5;
+  opacity: var(--rest);
   cursor: default;
 }
 .cp-cape[aria-checked='true'] {
@@ -513,10 +505,10 @@
   flex-basis: 100%;
   margin: 0;
   color: var(--text-mute);
-  font-size: var(--type-small);
+  font: var(--type-small);
 }
 .cp-capes-pop {
-  padding: 14px;
+  padding: var(--s4);
 }
 .cp-capes-pop .cp-capes {
   max-width: 200px;
@@ -547,10 +539,9 @@
   inset: 0;
   display: grid;
   place-items: center;
-  padding: 12px;
+  padding: var(--s3);
   color: var(--text-mute);
-  font-size: var(--type-small);
-  font-weight: 600;
+  font: var(--type-label);
   text-align: center;
 }
 
@@ -564,32 +555,30 @@
 .cp-skin-dialog-body {
   display: grid;
   grid-template-columns: 120px minmax(0, 1fr);
-  gap: 16px;
+  gap: var(--s4);
 }
 .cp-skin-dialog-body > .cp-skin-three {
   overflow: hidden;
   height: 180px;
-  border-radius: var(--hold-xl);
+  border-radius: var(--rad-card);
   background: var(--fill);
 }
 .cp-skin-dialog-form {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: var(--s3);
   min-width: 0;
 }
 .cp-skin-field {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: var(--s2);
 }
 .cp-skin-field > span:first-child {
   flex-basis: 100%;
   color: var(--text-dim);
-  font-size: var(--type-body);
-  font-weight: 500;
-  line-height: 16px;
+  font: var(--type-control);
 }
 .cp-skin-field > .cp-field {
   flex: 1;

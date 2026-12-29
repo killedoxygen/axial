@@ -2,7 +2,7 @@
 .cp-cmd-overlay {
   position: fixed;
   inset: 0;
-  z-index: 2000;
+  z-index: var(--z-top);
   display: flex;
   align-items: flex-start;
   justify-content: center;
@@ -15,12 +15,11 @@
   animation: cp-leave var(--t-quick) var(--ease-in) both !important;
 }
 .cp-cmd {
-  --inner: 8px;
   display: flex;
   flex-direction: column;
   width: 540px;
   max-width: calc(100vw - 32px);
-  padding: 6px;
+  padding: var(--s1);
   --enter-y: 10px;
   --enter-scale: 0.96;
   animation: cp-enter var(--t-pop) var(--ease-spring) backwards;
@@ -31,17 +30,18 @@
 .cp-cmd-search {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--s2);
   height: var(--h-lg);
-  padding: 0 8px 0 18px;
-  border-radius: var(--inner);
+  padding: 0 var(--s2) 0 var(--s4);
+  border-radius: var(--rad-row);
   background: var(--fill);
   color: var(--text-mute);
   cursor: grab;
 }
 .cp-cmd-search svg {
   flex: none;
-  margin-right: 2px;
+  width: 20px;
+  height: 16px;
 }
 .cp-cmd-search input {
   flex: 1;
@@ -52,8 +52,7 @@
   outline: none;
   background: none;
   color: var(--text);
-  font-size: var(--type-body);
-  font-weight: 500;
+  font: var(--type-control);
 }
 .cp-cmd-list {
   --fade: 44px;
@@ -63,27 +62,24 @@
   scrollbar-width: none;
 }
 .cp-cmd-group {
-  padding: 10px 16px 4px 46px;
+  /* Under the names: past the row's picture. */
+  padding: var(--s3) var(--s4) var(--s1) calc(var(--s4) + 20px + var(--s2));
   color: var(--text-mute);
-  font-size: var(--type-small);
-  font-weight: 600;
-  line-height: 16px;
+  font: var(--type-label);
 }
 .cp-cmd-item {
   --chip-bg: var(--fill-2);
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--s2);
   width: 100%;
   height: 34px;
-  padding: 0 8px 0 16px;
+  padding: 0 var(--s2) 0 var(--s4);
   border: 0;
-  border-radius: var(--inner);
+  border-radius: var(--rad-row);
   background: none;
   color: var(--text);
-  font-family: inherit;
-  font-size: var(--type-body);
-  font-weight: 500;
+  font: var(--type-control);
   text-align: left;
   cursor: pointer;
 }
@@ -106,7 +102,7 @@
 .cp-cmd-lead .cp-tile {
   width: 20px;
   height: 20px;
-  border-radius: var(--rad-chip);
+  border-radius: var(--rad-tile);
 }
 .cp-cmd-lead .cp-tile-glyph {
   width: 56%;
@@ -121,22 +117,22 @@
 .cp-cmd-item .cp-chips {
   flex: none;
   flex-wrap: nowrap;
-  gap: 4px;
+  gap: var(--s1);
   margin-left: -2px;
 }
 .cp-cmd-end {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--s3);
   flex: none;
   margin-left: auto;
 }
 .cp-cmd-verb {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--s2);
   color: var(--text-mute);
-  font-size: var(--type-small);
+  font: var(--type-small);
 }
 /* An instance keeps the room for its actions, so its name is as long in hand as it was before. */
 .cp-cmd-item:not([data-active='true']) :is(.cp-cmd-verb, .cp-btn) {
@@ -149,21 +145,20 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 10px;
+  gap: var(--s3);
   height: 64px;
   margin: 0;
   color: var(--text-dim);
-  font-size: var(--type-body);
-  font-weight: 500;
+  font: var(--type-body);
 }
 .cp-cmd > .cp-legend {
-  gap: 14px;
+  gap: var(--s3);
   height: 28px;
   margin-top: 2px;
-  padding: 0 16px;
+  padding: 0 var(--s4);
 }
 .cp-cmd > .cp-legend > span {
-  gap: 6px;
+  gap: var(--s2);
 }
 .cp-cmd > .cp-legend .cp-kbd {
   color: var(--text-mute);

@@ -1,5 +1,5 @@
 .cp-im {
-  gap: 16px;
+  gap: var(--s4);
 }
 /* Nothing found: the mascot takes the middle of what is left of the page. */
 .cp-im:has(> .cp-empty) {
@@ -11,13 +11,13 @@
 .cp-im-head {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--s2);
   min-height: var(--h-lg);
 }
 .cp-im-note {
-  margin: -14px 0 0;
+  margin: calc(-1 * var(--s4)) 0 0;
   color: var(--text-dim);
-  font-size: var(--type-body);
+  font: var(--type-body);
 }
 .cp-launcher {
   flex: none;
@@ -33,7 +33,7 @@
     minmax(68px, 0.7fr) minmax(88px, 0.9fr);
 }
 .cp-im-table .cp-library-name {
-  gap: 12px;
+  gap: var(--s3);
 }
 .cp-im-table > .cp-tr:not(.cp-th) {
   min-height: 52px;
@@ -57,12 +57,12 @@
   cursor: default;
 }
 .cp-im-table > .cp-tr[data-off='true'] :is(.cp-lead, .cp-row-title, .cp-library-cell, .cp-library-num) {
-  opacity: 0.5;
+  opacity: var(--rest);
 }
 .cp-im-art {
   width: 32px;
   height: 32px;
-  border-radius: var(--hold-sm);
+  border-radius: var(--rad-tile);
   object-fit: cover;
 }
 .cp-im .cp-lead > .cp-ring {
@@ -71,7 +71,7 @@
 .cp-im-by {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--s2);
 }
 .cp-im-by > .cp-launcher {
   width: 12px;
@@ -85,30 +85,29 @@
   color: var(--warn);
 }
 .cp-im-tray > .cp-chips {
-  margin-right: 4px;
+  margin-right: var(--s1);
 }
 .cp-im-run {
   width: 150px;
-  margin: 0 8px 0 4px;
+  margin: 0 var(--s2) 0 var(--s1);
 }
 /* With or without a note a row is as high, so nothing moves when one comes over. */
 .cp-im-row {
-  gap: 12px;
+  gap: var(--s3);
   min-height: 56px;
-  margin: 0 -10px;
-  padding: 8px 10px;
+  margin: 0 calc(-1 * var(--s3));
+  padding: var(--s2) var(--s3);
 }
 .cp-im-row[role='button'] {
   cursor: pointer;
 }
 .cp-im-row[data-state='waiting'] {
-  opacity: 0.5;
+  opacity: var(--rest);
 }
 .cp-im-line {
   color: var(--text-dim);
-  font-size: var(--type-body);
+  font: var(--type-body);
   font-variant-numeric: tabular-nums;
-  line-height: 18px;
 }
 .cp-im-row[data-state='failed'] .cp-im-line {
   color: var(--warn);

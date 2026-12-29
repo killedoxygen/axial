@@ -1,7 +1,7 @@
 .cp-ob {
   position: fixed;
   inset: 0;
-  z-index: 1000;
+  z-index: var(--z-screen);
   background: var(--bg);
   color: var(--text);
   transition: background-color var(--t-quick) var(--ease-out);
@@ -35,7 +35,7 @@
   position: relative;
   min-height: 100%;
   --top: max(24px, var(--chrome-h));
-  padding: var(--top) 24px 44px;
+  padding: var(--top) var(--s6) 44px;
 }
 
 .cp-ob h1 {
@@ -47,7 +47,7 @@
 }
 
 .cp-ob-lead {
-  margin: 10px 0 0;
+  margin: var(--s3) 0 0;
   color: var(--text-dim);
   font-size: clamp(15px, 1.35vw, 17px);
   line-height: 1.5;
@@ -120,23 +120,22 @@
 }
 
 .cp-ob-welcome h1 {
-  margin-top: 14px;
+  margin-top: var(--s4);
   font-size: clamp(36px, 5vw, 62px);
   letter-spacing: -0.045em;
 }
 
 .cp-ob-welcome .cp-ob-lead {
-  margin-top: 20px;
-  font-size: var(--type-title);
+  margin-top: var(--s6);
 }
 
 .cp-ob-welcome .cp-accent-presets {
-  gap: clamp(10px, 1.3vw, 16px);
+  gap: clamp(var(--s3), 1.3vw, var(--s4));
 }
 
 .cp-ob-welcome .cp-accent {
   position: relative;
-  margin: 20px 0 52px;
+  margin: var(--s6) 0 52px;
   justify-content: center;
 }
 
@@ -151,7 +150,7 @@
   place-items: center;
   width: 32px;
   height: 32px;
-  border-radius: var(--hold-sm);
+  border-radius: var(--rad-tile);
 }
 
 .cp-ob-welcome .cp-swatch[data-active='true'] {
@@ -175,7 +174,7 @@
 .cp-ob-prefs {
   display: flex;
   align-items: center;
-  gap: clamp(16px, 3vw, 34px);
+  gap: clamp(var(--s4), 3vw, var(--s8));
   position: absolute;
   bottom: clamp(16px, 3.5vh, 36px);
   left: 50%;
@@ -185,11 +184,10 @@
 .cp-ob-prefs label {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--s3);
   height: var(--h);
   color: var(--text-dim);
-  font-size: var(--type-body);
-  font-weight: 500;
+  font: var(--type-control);
   cursor: pointer;
 }
 .cp-ob-prefs label:is(:hover, :focus-within) {
@@ -203,8 +201,7 @@
   width: max-content;
   max-width: min(460px, 100vw - 32px);
   color: var(--text-dim);
-  font-size: var(--type-small);
-  font-weight: 400;
+  font: var(--type-small);
   opacity: 0;
   white-space: normal;
   text-align: center;
@@ -222,11 +219,11 @@
   }
   .cp-ob-prefs {
     bottom: 60px;
-    gap: 14px;
+    gap: var(--s3);
   }
   .cp-ob-prefs label {
-    font-size: var(--type-small);
-    gap: 6px;
+    font: var(--type-control);
+    gap: var(--s2);
   }
 }
 @media (max-width: 670px), (max-height: 630px) {
@@ -254,7 +251,7 @@
 .cp-ob-pane h1 {
   font-size: clamp(36px, 5vw, 62px);
   letter-spacing: -0.045em;
-  margin-top: 14px;
+  margin-top: var(--s4);
   max-width: 100%;
   overflow-wrap: anywhere;
 }
@@ -290,7 +287,7 @@
 .cp-ob-player {
   position: absolute;
   inset: 4px;
-  border-radius: 27%;
+  border-radius: var(--rad-tile);
 }
 .cp-ob-pixels {
   width: 100%;
@@ -324,7 +321,7 @@
   from {
     transform: translate(var(--eye-x), -2.54px) scale(0.56);
     background-color: var(--bg);
-    border-radius: 31%;
+    border-radius: var(--rad-mark);
   }
 }
 .cp-ob-pixels > .cp-player-head {
@@ -335,19 +332,19 @@
   flex-direction: column;
   align-items: center;
   width: min(100%, 320px);
-  margin-top: 24px;
-  gap: 10px;
+  margin-top: var(--s6);
+  gap: var(--s3);
 }
 .cp-ob-msa {
   width: 100%;
-  gap: 9px;
+  gap: var(--s2);
 }
 .cp-ob-msa-mark {
   display: grid;
   place-items: center;
   width: 22px;
   height: 22px;
-  border-radius: var(--rad-chip);
+  border-radius: var(--rad-mark);
   background: #fff;
 }
 .cp-ob-msa-mark img {
@@ -362,21 +359,18 @@
 .cp-ob-field.cp-field {
   width: 100%;
   height: 46px;
-  padding: 0 6px 0 18px;
-  gap: 6px;
+  padding: 0 var(--s2) 0 var(--s4);
+  gap: var(--s2);
 }
 .cp-ob-field input {
   text-align: left;
   padding: 0;
-  font-size: var(--type-title);
-  font-weight: 600;
+  font: var(--type-title);
   flex: 1;
   caret-color: var(--accent);
 }
 .cp-ob-field input::placeholder {
-  font-size: var(--type-title);
   color: var(--text-dim);
-  font-weight: 500;
 }
 .cp-ob-field .cp-btn {
   flex: none;
@@ -398,12 +392,12 @@
     display: none;
   }
   .cp-ob-field input {
-    font-size: var(--type-strong);
+    font: var(--type-strong);
   }
 }
 .cp-ob-help {
   position: relative;
-  gap: 6px;
+  gap: var(--s2);
   height: 32px;
   display: flex;
   align-items: center;
@@ -443,11 +437,11 @@
   translate: -50% 0;
   width: max-content;
   max-width: calc(100vw - 48px);
-  font-size: var(--type-body);
+  font: var(--type-body);
 }
 /* The last step: the face moves up to make room, and the choices take the window. */
 .cp-ob[data-step='game'] .cp-ob-layout {
-  padding-inline: clamp(24px, 7vw, 168px);
+  padding-inline: clamp(var(--s6), 7vw, 168px);
 }
 .cp-ob-play {
   width: 100%;
@@ -460,15 +454,15 @@
 }
 .cp-ob-play h1,
 .cp-ob-pane.cp-ob-play h1 {
-  margin-top: 12px;
+  margin-top: var(--s3);
   font-size: clamp(32px, 3.4vw, 60px);
 }
 .cp-ob-games {
   display: flex;
-  gap: 12px;
+  gap: var(--s3);
   width: 100%;
   height: clamp(280px, 54vh, 900px);
-  margin-top: clamp(20px, 3.6vh, 44px);
+  margin-top: clamp(var(--s6), 3.6vh, 44px);
   /* What the open panel measures, so its picture is laid out once and only uncovered. */
   --open: calc((100% - 48px) * 2.8 / 6.8);
   container-type: inline-size;
@@ -478,7 +472,7 @@
   flex: 1 1 0;
   min-width: 0;
   overflow: hidden;
-  border-radius: var(--hold-xl);
+  border-radius: var(--rad-card);
   background: var(--fill);
   isolation: isolate;
   transition: flex-grow var(--t-size) var(--ease-glide);
@@ -525,7 +519,7 @@
   z-index: 3;
   display: flex;
   align-items: end;
-  gap: 16px;
+  gap: var(--s4);
   color: #fff;
   text-align: left;
   pointer-events: none;
@@ -559,7 +553,7 @@
   letter-spacing: -0.025em;
 }
 .cp-ob-pick p {
-  margin: 4px 0 0;
+  margin: var(--s1) 0 0;
   color: #fffc;
   font-size: clamp(13px, 1.27cqw, 18px);
   line-height: 1.45;
@@ -568,7 +562,7 @@
 }
 .cp-ob-words {
   display: flex;
-  gap: 14px;
+  gap: var(--s3);
   /* As tall as the button they share the last line with. */
   height: var(--h-lg);
   animation: cp-enter var(--t-pop) var(--ease-out) var(--t-quick) backwards;
@@ -576,11 +570,11 @@
 .cp-ob-word {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--s1);
   margin: 0;
   padding: 0;
   border: 0;
-  border-radius: var(--hold-xs);
+  border-radius: var(--rad-chip);
   background: none;
   color: #fff;
   font: inherit;
@@ -592,7 +586,7 @@
 }
 .cp-ob-words:has(> .cp-launcher) {
   align-items: center;
-  gap: 10px;
+  gap: var(--s3);
 }
 .cp-ob-words > .cp-launcher {
   width: clamp(16px, 1.6cqw, 22px);
@@ -600,7 +594,7 @@
   pointer-events: auto;
 }
 .cp-ob-word svg {
-  opacity: 0.7;
+  opacity: var(--rest);
   transition:
     opacity var(--t-quick) var(--ease-out),
     rotate var(--t-pop) var(--ease-glide);
@@ -631,14 +625,12 @@
   --middle: calc((100cqh - var(--foot)) / 2);
   height: 100%;
   margin: 0;
-  padding: calc(var(--middle) - 21px) 0 calc(var(--middle) + var(--foot) - 21px);
+  padding: calc(var(--middle) - var(--s6)) 0 calc(var(--middle) + var(--foot) - var(--s6));
   scroll-padding-bottom: var(--foot);
   overflow-y: auto;
   outline: 0;
   color: #fff;
-  font-size: var(--type-head);
-  font-weight: 600;
-  letter-spacing: -0.02em;
+  font: var(--type-head);
   list-style: none;
   text-align: center;
   scroll-snap-type: y mandatory;
@@ -652,12 +644,12 @@
 .cp-ob-dial li {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--s2);
   width: fit-content;
   height: 42px;
   margin: 0 auto;
-  padding: 0 12px;
-  opacity: 0.55;
+  padding: 0 var(--s3);
+  opacity: var(--rest);
   scroll-snap-align: center;
   cursor: pointer;
   transition:
@@ -665,7 +657,7 @@
     scale var(--t-quick) var(--ease-out);
 }
 .cp-ob-dial li:hover {
-  opacity: 0.85;
+  opacity: 1;
 }
 .cp-ob-dial [aria-selected='true'] {
   opacity: 1;

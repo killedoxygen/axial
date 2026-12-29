@@ -1,6 +1,6 @@
 import type { JSX } from 'preact';
 import { InstanceFacts, SessionChip } from './InstanceFacts';
-import { InstanceTile, useTileHue } from './InstanceVisual';
+import { InstanceTile, tileHue } from './InstanceVisual';
 import { Chip } from './Atoms';
 import { Icon } from './Icons';
 import { SelectionCheckbox } from './SelectionActionTray';
@@ -35,7 +35,7 @@ export function InstanceCard({
   const installLabel = install.state === 'queued' ? 'Queued' : 'Installing';
   const action = launchActionOf(inst).primary_action;
   const open = (): void => navigate({ name: 'instance', id: inst.id });
-  const hue = useTileHue(inst);
+  const hue = tileHue(inst);
   return (
     <div
       class="cp-cover"

@@ -3,24 +3,23 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 12px;
+  gap: var(--s2) var(--s3);
   min-width: 0;
 }
 .cp-winfield-dims {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--s2);
 }
 .cp-winfield-dims label + label::before {
   content: '×';
   color: var(--text-mute);
-  font-size: var(--type-body);
-  font-weight: 500;
+  font: var(--type-control);
 }
 .cp-winfield-dims label {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--s2);
 }
 /* The field's name is for assistive technology; the × between the two says which is which. */
 .cp-winfield-dims label > span {
@@ -32,7 +31,7 @@
 }
 .cp-winfield-dims .cp-field {
   width: 64px;
-  padding: 0 6px;
+  padding: 0 var(--s2);
 }
 .cp-winfield-dims input {
   text-align: center;

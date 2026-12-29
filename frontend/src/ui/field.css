@@ -2,20 +2,20 @@
 .cp-settings {
   display: flex;
   flex-direction: column;
-  gap: 28px;
+  gap: var(--s6);
   min-width: 0;
 }
 .cp-setting-line {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
-  gap: 20px 24px;
+  gap: var(--s6) var(--s6);
   min-width: 0;
 }
 .cp-setting {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--s2);
   min-width: 0;
 }
 .cp-setting[data-wide] {
@@ -24,11 +24,10 @@
 .cp-setting-name {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--s2);
   height: 16px;
   color: var(--text-dim);
-  font-size: var(--type-small);
-  font-weight: 600;
+  font: var(--type-label);
   white-space: nowrap;
 }
 .cp-setting > .cp-select-trigger {
@@ -41,20 +40,16 @@
 .cp-setting > p {
   margin: 0;
   color: var(--warn-text);
-  font-size: var(--type-small);
-  font-weight: 500;
-  line-height: 16px;
+  font: var(--type-small);
 }
 
 .cp-switch {
   display: flex;
   align-items: flex-start;
-  gap: 12px;
+  gap: var(--s3);
   width: fit-content;
   color: var(--text);
-  font-size: var(--type-body);
-  font-weight: 600;
-  line-height: 20px;
+  font: var(--type-action);
   cursor: pointer;
 }
 .cp-switch > .cp-toggle {
@@ -63,22 +58,18 @@
 .cp-switch small {
   display: block;
   color: var(--text-dim);
-  font-size: var(--type-small);
-  font-weight: 500;
-  line-height: 16px;
+  font: var(--type-small);
 }
 
 .cp-reset {
   height: 20px;
   margin: -2px 0;
-  padding: 0 6px;
+  padding: 0 var(--s2);
   border: 0;
   border-radius: var(--rad-chip);
   background: var(--fill);
   color: var(--text-dim);
-  font: inherit;
-  font-size: var(--type-small);
-  font-weight: 600;
+  font: var(--type-label);
   cursor: pointer;
   transition:
     background var(--t-quick) var(--ease-out),

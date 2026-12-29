@@ -172,7 +172,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             window::window_toggle_maximize,
             window::window_is_maximized,
             window::window_start_dragging,
-            window::window_set_resize_background,
             lifecycle::window_close,
             lifecycle::app_restart,
             lifecycle::edits_saved,

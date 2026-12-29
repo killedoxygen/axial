@@ -1,24 +1,23 @@
 /* Discover: three levels, each quieter than the last (what you browse, the search, its refinements), then one list. */
 .cp-view-page.cp-discover {
-  gap: 12px;
+  gap: var(--s3);
 }
 .cp-discover-what {
   display: flex;
   align-items: center;
-  gap: 16px;
-  margin-bottom: 4px;
+  gap: var(--s4);
+  margin-bottom: var(--s1);
 }
 
 /* The instance content is being installed into: its name opens it, the cross leaves the mode. */
 .cp-discover-target {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--s2);
   flex: none;
   margin-left: auto;
   color: var(--text-dim);
-  font-size: var(--type-body);
-  font-weight: 500;
+  font: var(--type-control);
   white-space: nowrap;
 }
 .cp-discover-target-pill {
@@ -26,23 +25,21 @@
   display: inline-flex;
   align-items: center;
   height: var(--h-sm);
-  padding-right: 3px;
+  padding-right: 2px;
   border-radius: var(--rad-ctl);
   background: var(--fill);
 }
 .cp-discover-target-pill button {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: var(--s2);
   height: 100%;
-  padding: 0 6px 0 4px;
+  padding: 0 var(--s2) 0 var(--s1);
   border: 0;
   border-radius: var(--rad-ctl);
   background: none;
   color: var(--text);
-  font-family: inherit;
-  font-size: var(--type-body);
-  font-weight: 600;
+  font: var(--type-action);
   cursor: pointer;
 }
 .cp-discover-target-pill button:last-child {
@@ -62,7 +59,7 @@
 .cp-discover-target-pill .cp-tile {
   width: 20px;
   height: 20px;
-  border-radius: var(--hold-xs);
+  border-radius: var(--rad-tile);
 }
 .cp-discover-target-pill .cp-tile-glyph {
   width: 11px;
@@ -70,7 +67,7 @@
 }
 .cp-discover-target-pill .cp-chip {
   height: 18px;
-  padding: 0 6px;
+  padding: 0 var(--s2);
 }
 .cp-discover-target-pill .cp-chip + .cp-chip {
   margin-left: -2px;
@@ -90,13 +87,12 @@
 .cp-discover-count {
   flex: none;
   color: var(--text-mute);
-  font-size: var(--type-body);
-  font-weight: 500;
+  font: var(--type-body);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 .cp-discover .cp-field--lead > .cp-kbd {
-  margin: 0 8px 0 2px;
+  margin: 0 var(--s2) 0 2px;
 }
 .cp-discover > .cp-legend {
   margin-top: 2px;
@@ -105,7 +101,7 @@
 .cp-discover-refine {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--s2);
   min-height: var(--h-sm);
 }
 .cp-discover-refine > :not(.cp-discover-cats, .cp-head-fill) {
@@ -114,22 +110,20 @@
 }
 /* The sort's caret sits on the content's right edge. */
 .cp-discover-refine > .cp-select-trigger--ghost {
-  margin-right: -8px;
+  margin-right: calc(-1 * var(--s2));
 }
 /* Browsing narrowed to what the picks run on: pressed while it holds. */
 .cp-discover-fit {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--s2);
   height: var(--h-sm);
-  padding: 0 11px 0 10px;
+  padding: 0 var(--s3) 0 var(--s3);
   border: 0;
   border-radius: var(--rad-ctl);
   background: var(--fill);
   color: var(--text-dim);
-  font-family: inherit;
-  font-size: var(--type-body);
-  font-weight: 600;
+  font: var(--type-action);
   cursor: pointer;
   transition:
     background var(--t-quick) var(--ease-out),
@@ -141,7 +135,7 @@
 }
 .cp-discover-fit > svg {
   color: var(--text-mute);
-  opacity: 0.5;
+  opacity: var(--rest);
 }
 .cp-discover-fit[aria-pressed='true'] {
   color: var(--text);
@@ -154,28 +148,26 @@
 .cp-discover-cats {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: var(--s1);
   box-sizing: border-box;
   height: calc(var(--h-sm) + 6px);
   min-width: 0;
-  margin: -3px -3px -3px 3px;
-  padding: 3px;
+  margin: -2px -2px -2px 2px;
+  padding: 2px;
   overflow: hidden;
 }
 .cp-discover-cats button,
 .cp-discover-more {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--s2);
   height: var(--h-sm);
-  padding: 0 11px;
+  padding: 0 var(--s3);
   border: 0;
   border-radius: var(--rad-ctl);
   background: none;
   color: var(--text-dim);
-  font-family: inherit;
-  font-size: var(--type-body);
-  font-weight: 500;
+  font: var(--type-control);
   cursor: pointer;
   transition:
     background var(--t-quick) var(--ease-out),
@@ -216,15 +208,15 @@
   transition: opacity var(--t-pop) var(--ease-out);
 }
 .cp-discover-list[data-loading='true'] {
-  opacity: 0.55;
+  opacity: var(--rest);
 }
 .cp-discover-row {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto minmax(104px, auto);
-  gap: 14px;
+  gap: var(--s3);
   min-height: 64px;
-  margin: 0 -12px;
-  padding: 10px 12px;
+  margin: 0 calc(-1 * var(--s3));
+  padding: var(--s3) var(--s3);
   cursor: pointer;
 }
 .cp-discover-row-id {
@@ -235,7 +227,7 @@
 }
 /* A screenshot leads the row with the project's art in its corner; with none, the art stands alone in the holder. */
 .cp-discover-list[data-covers='true'] .cp-discover-row {
-  gap: 16px;
+  gap: var(--s4);
 }
 .cp-discover-cover {
   position: relative;
@@ -244,7 +236,7 @@
   width: 152px;
   aspect-ratio: 16 / 9;
   overflow: hidden;
-  border-radius: var(--hold-sm);
+  border-radius: var(--rad-row);
   background: var(--chip-bg, var(--fill));
   transition: background var(--t-quick) var(--ease-out);
 }
@@ -283,7 +275,7 @@
 .cp-discover-row-name {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: var(--s2);
   height: 22px;
   min-width: 0;
 }
@@ -291,10 +283,7 @@
   flex: 0 1 auto;
   min-width: 0;
   margin: 0;
-  font-size: var(--type-strong);
-  font-weight: 650;
-  line-height: 22px;
-  letter-spacing: -0.005em;
+  font: var(--type-strong);
 }
 /* WebKit ends only a box's own text in an ellipsis, not a button within it. */
 .cp-discover-row-name h3 button {
@@ -305,8 +294,6 @@
   border: 0;
   background: none;
   color: inherit;
-  font: inherit;
-  letter-spacing: inherit;
   text-overflow: ellipsis;
   white-space: nowrap;
   cursor: pointer;
@@ -316,32 +303,31 @@
   min-width: 0;
   overflow: hidden;
   color: var(--text-dim);
-  font-size: var(--type-body);
+  font: var(--type-body);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .cp-discover-row-name .cp-chips {
   flex: none;
   flex-wrap: nowrap;
-  gap: 4px;
-  margin-left: 4px;
+  gap: var(--s1);
+  margin-left: var(--s1);
 }
 .cp-discover-row-id p {
   margin: 0;
   overflow: hidden;
   color: var(--text-dim);
-  font-size: var(--type-body);
-  line-height: 18px;
+  font: var(--type-body);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .cp-discover-stats {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--s3);
 }
 .cp-discover-stats .cp-chip {
-  font-size: var(--type-body);
+  font: var(--type-body);
   font-variant-numeric: tabular-nums;
 }
 /* Fixed columns, so the numbers line up down the list. */
@@ -359,12 +345,11 @@
 .cp-discover-standing {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--s1);
   height: var(--h-sm);
-  padding-right: 6px;
+  padding-right: var(--s2);
   color: var(--text-dim);
-  font-size: var(--type-body);
-  font-weight: 600;
+  font: var(--type-action);
 }
 .cp-discover-standing :is(svg, .cp-ring) {
   color: var(--accent);
@@ -378,13 +363,13 @@
 [data-ghost] > div > span {
   width: 56%;
   height: 12px;
-  border-radius: var(--rad-xs);
+  border-radius: var(--rad-chip);
   background: var(--fill);
 }
 [data-ghost] > div > span:first-child {
   width: 22%;
   height: 14px;
-  margin-bottom: 6px;
+  margin-bottom: var(--s2);
 }
 
 /* The picks: what is staged (opens to review), what it runs on, then the one way to make it real. */
@@ -393,26 +378,22 @@
 }
 .cp-tray {
   --chip-bg: var(--fill-3);
-  gap: 8px;
-  padding: 6px;
-}
-.cp-tray .cp-btn {
-  font-size: var(--type-body);
+  gap: var(--s2);
+  padding: var(--s1);
 }
 .cp-tray .cp-btn--ghost {
-  padding: 0 12px;
+  padding: 0 var(--s3);
 }
 .cp-tray-items {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--s1);
   height: var(--h);
-  padding: 0 8px 0 6px;
+  padding: 0 var(--s2) 0 var(--s2);
   border: 0;
   border-radius: var(--rad-ctl);
   background: none;
   color: var(--text);
-  font-family: inherit;
   cursor: pointer;
   transition: background var(--t-quick) var(--ease-out);
 }
@@ -424,9 +405,8 @@
   background: var(--fill-3);
 }
 .cp-tray-items .cp-floating-tray-label {
-  padding: 0 2px 0 6px;
-  font-size: var(--type-body);
-  font-weight: 600;
+  padding: 0 2px 0 var(--s2);
+  font: var(--type-action);
 }
 .cp-tray-items > svg {
   color: var(--text-mute);
@@ -438,7 +418,7 @@
 .cp-tray-fit {
   flex-wrap: nowrap;
   min-height: 20px;
-  margin-right: 4px;
+  margin-right: var(--s1);
 }
 .cp-tray-fit:empty {
   display: none;
@@ -451,15 +431,15 @@
   flex-direction: column;
   gap: 2px;
   width: min(460px, calc(100vw - 120px));
-  padding: 6px;
+  padding: var(--s1);
   overflow-y: auto;
   border-radius: var(--rad-pop);
 }
 .cp-tray-review .cp-row {
   flex: none;
-  gap: 8px;
+  gap: var(--s2);
   margin: 0;
-  padding: 4px 4px 4px 6px;
+  padding: var(--s1) var(--s1) var(--s1) var(--s2);
 }
 .cp-tray-review .cp-row:hover {
   --chip-bg: var(--fill-3);
@@ -468,8 +448,7 @@
 .cp-tray-review strong {
   min-width: 0;
   overflow: hidden;
-  font-size: var(--type-body);
-  font-weight: 600;
+  font: var(--type-action);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -477,59 +456,58 @@
   flex: none;
 }
 .cp-tray-review [data-out] > :is(.cp-art, strong) {
-  opacity: 0.55;
+  opacity: var(--rest);
 }
 
 /* ── One project: what it is with its action, its pictures, then what its author says next to its versions ── */
 .cp-content-id {
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: var(--s4);
 }
 .cp-content-copy {
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--s2);
   min-width: 0;
 }
 .cp-content-name {
   display: flex;
   align-items: baseline;
-  gap: 8px;
+  gap: var(--s2);
   min-width: 0;
 }
 .cp-content-name h1 {
   overflow: hidden;
-  line-height: 26px;
+  font: var(--type-head);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .cp-content-copy > p {
-  margin: -4px 0 0;
+  margin: calc(-1 * var(--s1)) 0 0;
   color: var(--text-dim);
-  font-size: var(--type-strong);
-  line-height: 1.45;
+  font: var(--type-read);
   text-wrap: pretty;
 }
 .cp-content-meta {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 14px;
+  gap: var(--s2) var(--s3);
 }
 .cp-content-meta .cp-chips {
   flex-wrap: nowrap;
 }
 .cp-content-meta .cp-discover-stats {
-  gap: 14px;
+  gap: var(--s3);
 }
 .cp-content-act .cp-select-trigger {
   min-width: 0;
 }
 .cp-content-meta .cp-chip--bare {
-  gap: 5px;
-  font-size: var(--type-small);
+  gap: var(--s1);
+  font: var(--type-small);
 }
 .cp-content-meta .cp-chip--bare svg {
   width: 12px;
@@ -537,9 +515,8 @@
 }
 .cp-content-meta .cp-chip--bare b {
   color: var(--text-dim);
-  font-size: var(--type-small);
+  font: var(--type-small);
   font-variant-numeric: tabular-nums;
-  font-weight: 500;
 }
 .cp-content-meta a {
   color: var(--text-dim);
@@ -552,7 +529,7 @@
 .cp-content-act {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--s3);
   flex: none;
 }
 .cp-content-act .cp-btn--lg {
@@ -565,7 +542,7 @@
 }
 .cp-content-parts {
   display: grid;
-  gap: 20px;
+  gap: var(--s6);
 }
 .cp-content-parts > .cp-seg {
   justify-self: start;
@@ -599,21 +576,17 @@
   max-width: 68ch;
   margin: 0;
   color: var(--text-dim);
-  font-size: var(--type-strong);
-  line-height: 1.6;
+  font: var(--type-read);
   overflow-wrap: anywhere;
 }
 .cp-content-body :is(h3, h4) {
-  margin: 20px 0 6px;
+  margin: var(--s6) 0 var(--s2);
   color: var(--text);
-  font-size: var(--type-strong);
-  font-weight: 650;
-  line-height: 20px;
+  font: var(--type-strong);
 }
 .cp-content-body h3 {
-  margin: 30px 0 8px;
-  font-size: var(--type-title);
-  line-height: 24px;
+  margin: var(--s8) 0 var(--s2);
+  font: var(--type-title);
 }
 .cp-content-body h3 + h4 {
   margin-top: 0;
@@ -627,18 +600,18 @@
 .cp-content-body p,
 .cp-content-body ul,
 .cp-content-body ol {
-  margin: 0 0 10px;
+  margin: 0 0 var(--s3);
 }
 .cp-content-body ul {
   padding: 0;
   list-style: none;
 }
 .cp-content-body ol {
-  padding-left: 22px;
+  padding-left: var(--s6);
 }
 .cp-content-body ul > li {
   position: relative;
-  padding: 2px 0 2px 16px;
+  padding: 2px 0 2px var(--s4);
 }
 .cp-content-body ul > li::before {
   content: '';
@@ -647,7 +620,7 @@
   left: 2px;
   width: 5px;
   height: 5px;
-  border-radius: 2px;
+  border-radius: var(--rad-mark);
   background: var(--fill-3);
 }
 .cp-content-body a {
@@ -655,16 +628,15 @@
 }
 .cp-content-body code {
   color: var(--text);
-  padding: 1px 5px;
-  border-radius: var(--rad-xs);
+  padding: 1px var(--s1);
+  border-radius: var(--rad-chip);
   background: var(--fill);
-  font-family: var(--font-mono);
-  font-size: var(--type-small);
+  font: var(--type-code);
 }
 .cp-content-body pre {
   overflow-x: auto;
-  padding: 10px 12px;
-  border-radius: var(--hold-sm);
+  padding: var(--s3) var(--s3);
+  border-radius: var(--rad-row);
   background: var(--fill);
 }
 .cp-content-body pre code {
@@ -673,8 +645,8 @@
 }
 .cp-content-body blockquote {
   position: relative;
-  margin: 14px 0;
-  padding-left: 16px;
+  margin: var(--s4) 0;
+  padding-left: var(--s4);
 }
 .cp-content-body blockquote::before {
   content: '';
@@ -692,16 +664,16 @@
 .cp-content-body table {
   display: block;
   overflow-x: auto;
-  margin: 0 0 14px;
+  margin: 0 0 var(--s4);
   border-collapse: collapse;
-  font-size: var(--type-body);
+  font: var(--type-body);
 }
 .cp-content-body th {
   color: var(--text);
-  font-weight: 600;
+  font: var(--type-action);
 }
 .cp-content-body :is(th, td) {
-  padding: 4px 16px 4px 0;
+  padding: var(--s1) var(--s4) var(--s1) 0;
   text-align: left;
 }
 
@@ -710,7 +682,7 @@
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 4px;
+  gap: var(--s1);
   min-width: 0;
 }
 .cp-content-section > :is(.cp-head, .cp-table) {
@@ -738,33 +710,32 @@
   }
 }
 .cp-content-versions .cp-tr:not(.cp-th) {
-  font-size: var(--type-body);
+  font: var(--type-body);
 }
 .cp-content-versions .cp-tr[data-fits='false'] > :not(.cp-discover-act) {
-  opacity: 0.5;
+  opacity: var(--rest);
 }
 .cp-content-version {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: var(--s2);
   min-width: 0;
 }
 .cp-content-version strong {
   overflow: hidden;
   color: var(--text);
-  font-weight: 600;
+  font: var(--type-action);
   font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .cp-content-versions .cp-chips {
   flex-wrap: nowrap;
-  gap: 4px;
+  gap: var(--s1);
   overflow: hidden;
 }
 .cp-content-versions .cp-chips .cp-chip {
-  font-size: var(--type-small);
-  font-weight: 600;
+  font: var(--type-label);
 }
 .cp-content-versions .cp-btn--sm {
   min-width: 72px;
@@ -772,19 +743,19 @@
 .cp-content-none {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin: 6px 0 0;
+  gap: var(--s2);
+  margin: var(--s2) 0 0;
   color: var(--text-dim);
-  font-size: var(--type-body);
+  font: var(--type-body);
 }
 .cp-content-section > .cp-btn {
-  margin-top: 6px;
+  margin-top: var(--s2);
 }
 
 .cp-content-gallery {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-  gap: 8px;
+  gap: var(--s2);
   max-width: calc(var(--n) * 480px);
 }
 .cp-content-gallery button {
@@ -794,7 +765,7 @@
   aspect-ratio: 16 / 9;
   padding: 0;
   border: 0;
-  border-radius: var(--hold);
+  border-radius: var(--rad-row);
   background: var(--tile);
   cursor: zoom-in;
 }
@@ -816,13 +787,12 @@
   place-items: center;
   background: rgb(0 0 0 / 0.55);
   color: #fff;
-  font-size: var(--type-title);
-  font-weight: 650;
+  font: var(--type-title);
   font-variant-numeric: tabular-nums;
 }
 .cp-content-lightbox {
   overflow: hidden;
-  border-radius: var(--rad-pop);
+  border-radius: var(--rad-card);
   background: var(--pop);
 }
 /* One stage for all of them, so the arrows stay under the pointer. */
@@ -844,9 +814,9 @@
 }
 .cp-content-lightbox p {
   margin: 0;
-  padding: 10px 14px;
+  padding: var(--s3) var(--s4);
   color: var(--text-dim);
-  font-size: var(--type-body);
+  font: var(--type-body);
 }
 
 /* ── Choosing which of a modpack's files go into an instance ── */
@@ -877,15 +847,14 @@
 }
 .cp-pack-file strong {
   overflow: hidden;
-  font-size: var(--type-body);
-  font-weight: 600;
+  font: var(--type-action);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .cp-pack-file small {
   overflow: hidden;
   color: var(--text-mute);
-  font-size: var(--type-small);
+  font: var(--type-small);
   text-overflow: ellipsis;
   white-space: nowrap;
 }

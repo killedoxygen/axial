@@ -1,11 +1,11 @@
 .cp-dialog-overlay {
   position: fixed;
   inset: 0;
-  z-index: 1200;
+  z-index: var(--z-dialog);
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 24px;
+  padding: var(--s6);
   background: color-mix(in oklab, var(--bg-deep) 62%, transparent);
   animation: cp-fade-in var(--t-pop) var(--ease-out);
   --enter-y: 0;
@@ -16,10 +16,10 @@
 .cp-dialog {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: var(--s3);
   width: min(420px, 100%);
-  padding: 20px;
-  border-radius: var(--rad-dialog);
+  padding: var(--s6);
+  border-radius: var(--rad-card);
   --enter-y: 10px;
   --enter-scale: 0.96;
   animation: cp-enter var(--t-pop) var(--ease-spring) backwards;
@@ -30,23 +30,20 @@
 .cp-dialog-title {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--s3);
   margin: 0;
-  font-size: var(--type-title);
-  font-weight: 650;
-  letter-spacing: -0.005em;
+  font: var(--type-title);
 }
 .cp-dialog-body {
   margin: 0;
   color: var(--text-dim);
-  font-size: var(--type-body);
-  line-height: 1.5;
+  font: var(--type-body);
   white-space: pre-wrap;
 }
 .cp-dialog-actions {
   display: flex;
   justify-content: flex-end;
-  gap: 8px;
+  gap: var(--s2);
 }
 .cp-dialog-actions--choice {
   flex-wrap: wrap;
@@ -60,8 +57,7 @@
   background: oklch(from var(--fill-3) calc(l + 0.04) c h);
 }
 .cp-dialog-error {
-  margin-top: -6px;
+  margin-top: calc(-1 * var(--s2));
   color: var(--err-text);
-  font-size: var(--type-small);
-  font-weight: 500;
+  font: var(--type-small);
 }

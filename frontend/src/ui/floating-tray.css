@@ -4,17 +4,17 @@
   left: 72px;
   right: 0;
   bottom: 20px;
-  z-index: 850;
+  z-index: var(--z-tray);
   display: flex;
   justify-content: center;
-  padding: 0 28px;
+  padding: 0 var(--s6);
   pointer-events: none;
 }
 .cp-floating-tray {
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  padding: 4px;
+  padding: var(--s1);
   border-radius: var(--rad-ctl);
   pointer-events: auto;
 }
@@ -28,13 +28,13 @@
   background: var(--fill-3);
 }
 .cp-floating-tray .cp-btn.cp-btn--danger {
-  padding-left: 11px;
+  padding-left: var(--s3);
   background: color-mix(in oklab, var(--err) 20%, var(--pop));
   color: var(--err-text);
 }
 /* What changes the selection, then what acts on it. */
 .cp-floating-tray .cp-btn--ghost + .cp-btn:not(.cp-btn--ghost) {
-  margin-left: 6px;
+  margin-left: var(--s2);
 }
 /* A soft destructive action carries a plain icon, not a socket. */
 .cp-floating-tray .cp-btn--danger > svg:first-child {
@@ -46,9 +46,8 @@
   stroke-width: 2;
 }
 .cp-floating-tray-label {
-  padding: 0 8px 0 14px;
-  font-size: var(--type-body);
-  font-weight: 650;
+  padding: 0 var(--s2) 0 var(--s4);
+  font: var(--type-action);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }

@@ -2,18 +2,16 @@
   display: inline-flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: var(--s3);
   min-width: 0;
   max-width: 100%;
   height: var(--h);
-  padding: 0 6px 0 14px;
+  padding: 0 var(--s2) 0 var(--s4);
   border: 0;
   border-radius: var(--rad-ctl);
   background: var(--fill);
   color: var(--text);
-  font: inherit;
-  font-size: var(--type-body);
-  font-weight: 500;
+  font: var(--type-control);
   cursor: pointer;
   transition: box-shadow var(--t-quick) var(--ease-out);
 }
@@ -22,7 +20,7 @@
   box-shadow: inset 0 0 0 1.5px var(--accent);
 }
 .cp-select-trigger:disabled {
-  opacity: 0.38;
+  opacity: var(--off);
   cursor: not-allowed;
 }
 .cp-select-value {
@@ -41,7 +39,7 @@
   flex: none;
   width: 20px;
   height: 20px;
-  border-radius: 6.25px;
+  border-radius: var(--rad-mark);
   background: var(--fill-2);
   color: var(--text-mute);
   transition:
@@ -63,12 +61,11 @@
 }
 /* A refinement: small, sized to its value, a bare caret. */
 .cp-select-trigger:is(.cp-select-trigger--quiet, .cp-select-trigger--ghost) {
-  gap: 5px;
+  gap: var(--s1);
   min-width: 0;
   height: var(--h-sm);
-  padding: 0 8px 0 12px;
+  padding: 0 var(--s2) 0 var(--s3);
   color: var(--text-dim);
-  font-size: var(--type-body);
   transition:
     background var(--t-quick) var(--ease-out),
     color var(--t-quick) var(--ease-out);
@@ -101,7 +98,7 @@
 }
 .cp-select-item {
   justify-content: space-between;
-  padding-left: 12px;
+  padding-left: var(--s3);
 }
 .cp-select-item-label {
   min-width: 0;
@@ -110,14 +107,11 @@
   white-space: nowrap;
 }
 /* Chosen is neutral with an accent eye, never a solid row. */
-.cp-select-item[data-state='checked'] {
-  font-weight: 600;
-}
 .cp-select-item[data-state='checked']::after {
   content: '';
   flex: none;
   width: 6px;
   height: 6px;
-  border-radius: 1.9px;
+  border-radius: var(--rad-mark);
   background: var(--accent);
 }

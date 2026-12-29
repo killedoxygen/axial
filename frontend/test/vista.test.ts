@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildTheme, PRESET_HUES } from '../src/app/tokens';
+import { PRESET_HUES } from '../src/app/tokens';
 import { assign, draw } from '../src/vista/posters';
 import { Print } from '../src/vista/print';
 
@@ -140,13 +140,12 @@ test('instance posters', async (t) => {
   await t.test('Home and instance pages retain the same drawing at different scales', () => {
     const prints = new Set<string>();
     const landscapes = new Set<string>();
-    const theme = buildTheme();
     for (let slot = 0; slot < 350; slot++) {
       const home = canvas(1350, 516);
       const header = canvas(1550, 288);
       const poster = { seed: 0xabcdef, slot };
-      draw(home.ctx, poster, 1350, 516, theme);
-      draw(header.ctx, poster, 1550, 288, theme);
+      draw(home.ctx, poster, 1350, 516, 140);
+      draw(header.ctx, poster, 1550, 288, 140);
       assert.deepEqual(header.marks, home.marks);
       const print = JSON.stringify(home.marks);
       assert.doesNotMatch(print, /NaN|Infinity|undefined/);
@@ -157,9 +156,9 @@ test('instance posters', async (t) => {
     assert.equal(prints.size, 350);
   });
 
-  function render(slot: number, hue: number, vibrancy = 100, seed = 438003221) {
+  function render(slot: number, hue?: number, seed = 438003221) {
     const { ctx, marks } = canvas(1350, 516);
-    draw(ctx, { slot, seed }, 1350, 516, buildTheme({ hue, vibrancy }));
+    draw(ctx, { slot, seed }, 1350, 516, hue);
     const colors = new Set<string>();
     const drawing = JSON.stringify(marks, (_, value) => {
       if (typeof value !== 'string' || !value.startsWith('#')) return value;
@@ -174,10 +173,10 @@ test('instance posters', async (t) => {
     const hues = Object.values(PRESET_HUES);
     for (const seed of [0, 438003221]) {
       for (let slot = 0; slot < 50; slot++) {
-        const original = render(slot, 0, 0, seed);
+        const original = render(slot, undefined, seed);
         const palettes = new Set([JSON.stringify([...original.colors])]);
         for (const hue of hues) {
-          const { drawing, colors } = render(slot, hue, 100, seed);
+          const { drawing, colors } = render(slot, hue, seed);
           assert.equal(drawing, original.drawing, 'Changed drawing for slot ' + slot);
           palettes.add(JSON.stringify([...colors]));
         }
@@ -186,23 +185,20 @@ test('instance posters', async (t) => {
     }
   });
 
-  await t.test('custom lighting wraps, fades to the original print and applies to later editions', () => {
+  await t.test('custom lighting wraps and applies to later editions', () => {
     for (const slot of [0, 7, 22, 50, 173, 349]) {
-      const base = render(slot, 15, 0);
-      assert.deepEqual(render(slot, 268, 0), base);
+      const base = render(slot);
       assert.deepEqual(render(slot, 0), render(slot, 360));
       assert.deepEqual(render(slot, -0.5), render(slot, 359.5));
-      const custom = render(slot, 243.875, 62.25);
+      const custom = render(slot, 243.875);
       assert.equal(custom.drawing, base.drawing);
       assert.notDeepEqual(custom.colors, base.colors);
-      assert.notDeepEqual(custom.colors, render(slot, 243.875).colors);
-      assert.notDeepEqual(custom.colors, render(slot, 15, 62.25).colors);
-      assert.deepEqual(render(slot, 243.875, 62.25), custom);
+      assert.notDeepEqual(custom.colors, render(slot, 15).colors);
     }
   });
 
   await t.test('the sky picks up End light while sunlit sandstone and lava keep their inks', () => {
-    const original = render(0, PRESET_HUES.end, 0);
+    const original = render(0);
     const lit = render(0, PRESET_HUES.end);
     assert.ok(original.colors.has('#327588'));
     assert.ok(lit.colors.has('#3d458a'));

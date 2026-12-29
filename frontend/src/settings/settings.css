@@ -1,22 +1,21 @@
 /* Switches stand closer than fields. */
 .cp-switches {
   display: grid;
-  gap: 16px;
+  gap: var(--s4);
 }
 .cp-music {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 24px;
+  gap: var(--s1) var(--s6);
 }
 .cp-music .cp-slider {
   width: 240px;
 }
 .cp-music output {
-  margin-left: -8px;
+  margin-left: calc(-1 * var(--s2));
   color: var(--text-dim);
-  font-size: var(--type-small);
-  font-weight: 600;
+  font: var(--type-label);
   font-variant-numeric: tabular-nums;
 }
 
@@ -24,20 +23,17 @@
 .cp-about {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: var(--s3);
   min-width: 0;
 }
 .cp-about-name {
   display: grid;
-  gap: 4px;
+  gap: var(--s1);
 }
 .cp-about-name h2 {
   margin: 0;
   color: var(--text);
-  font-size: var(--type-head);
-  font-weight: 700;
-  line-height: 26px;
-  letter-spacing: -0.015em;
+  font: var(--type-head);
 }
 
 .cp-update {
@@ -48,16 +44,13 @@
 .cp-update h3 {
   margin: 0;
   color: var(--text);
-  font-size: var(--type-strong);
-  font-weight: 650;
-  line-height: 20px;
+  font: var(--type-strong);
 }
 .cp-update > p {
   margin: 0;
   color: var(--text-dim);
-  font-size: var(--type-body);
+  font: var(--type-body);
   font-variant-numeric: tabular-nums;
-  line-height: 18px;
 }
 .cp-update > p[data-tone='err'] {
   color: var(--err-text);
@@ -65,8 +58,8 @@
 .cp-update-acts {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 10px;
+  gap: var(--s2);
+  margin-top: var(--s3);
 }
 
 /* ── Shortcuts: a legend, the keys on the page's left edge, then what they do ── */
@@ -74,7 +67,7 @@
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
   align-items: center;
-  gap: 6px 16px;
+  gap: var(--s2) var(--s4);
 }
 .cp-shortcut {
   display: contents;
@@ -82,20 +75,19 @@
 .cp-shortcut-keys {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--s3);
   min-height: 30px;
 }
 .cp-shortcut-keys .cp-keys {
-  gap: 4px;
+  gap: var(--s1);
 }
 button.cp-shortcut-keys {
   justify-self: start;
-  margin: 0 -6px;
-  padding: 0 6px;
+  margin: 0 calc(-1 * var(--s2));
+  padding: 0 var(--s2);
   border: 0;
-  border-radius: var(--rad-xs);
+  border-radius: var(--rad-chip);
   background: none;
-  font: inherit;
   cursor: pointer;
   transition: background var(--t-quick) var(--ease-out);
 }
@@ -106,8 +98,7 @@ button.cp-shortcut-keys[data-recording] {
 .cp-shortcut-name {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--s2);
   color: var(--text);
-  font-size: var(--type-body);
-  font-weight: 500;
+  font: var(--type-control);
 }

@@ -1,9 +1,9 @@
-/* Below each square, reserve 55px for the name and chips and 28px for page padding. */
+/* Below each square, reserve 55px for the name and chips and the page's padding. */
 .cp-home {
   --home-cover: 120px;
   --home-art: min(
     (100vw - var(--cp-rail-w)) * 0.88 / 2.3,
-    (100vh - var(--chrome-h) - var(--home-cover) - 83px) / 0.944
+    (100vh - var(--chrome-h) - var(--home-cover) - 55px - var(--s6)) / 0.944
   );
   position: relative;
   gap: 0;
@@ -27,9 +27,7 @@
   min-height: var(--h-lg);
   margin: 0;
   color: var(--text-dim);
-  font-size: var(--type-title);
-  font-weight: 600;
-  letter-spacing: -0.005em;
+  font: var(--type-title);
 }
 .cp-home-lead {
   display: flex;
@@ -38,13 +36,13 @@
   min-width: 0;
   /* From under the hello to 38.5% of the way down the picture; then to 94.4%, less the shelf's heading. */
   min-height: calc(var(--home-art) * 0.559 - 40px);
-  margin-top: max(40px, var(--home-art) * 0.385 - 22px - var(--h-lg));
+  margin-top: max(40px, var(--home-art) * 0.385 - var(--s6) - var(--h-lg));
   padding-bottom: 40px;
 }
 /* Pulled left by the first letter's side bearing, so its stem shares the chips' and the buttons' edge. */
 .cp-home-name {
   max-width: 100%;
-  margin: 0 0 -0.12em -3px;
+  margin: 0 0 -0.12em -2px;
   /* Room for the tails of letters, which the cut for long names would take off. */
   padding-bottom: 0.12em;
   overflow: hidden;
@@ -57,14 +55,14 @@
   text-overflow: ellipsis;
 }
 .cp-home-lead > .cp-chips {
-  margin-top: 10px;
+  margin-top: var(--s3);
 }
 .cp-home-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  margin-top: 24px;
+  gap: var(--s2);
+  margin-top: var(--s6);
 }
 .cp-home-actions .cp-btn--primary {
   min-width: 104px;
@@ -74,7 +72,7 @@
   min-width: 0;
 }
 .cp-home-shelf .cp-head {
-  margin-bottom: 12px;
+  margin-bottom: var(--s3);
 }
 .cp-home-shelf .cp-head svg {
   margin: 0 -4px 0 -2px;
@@ -82,7 +80,7 @@
 .cp-home-row {
   display: flex;
   align-items: flex-start;
-  gap: 28px;
+  gap: var(--s6);
 }
 .cp-home-row > .cp-cover {
   flex: 0 0 var(--home-cover);
@@ -94,10 +92,8 @@
   justify-content: center;
 }
 .cp-home--empty h1 {
-  margin: 12px 0 16px;
-  font-size: var(--type-strong);
-  font-weight: 600;
-  line-height: 20px;
+  margin: var(--s3) 0 var(--s4);
+  font: var(--type-strong);
 }
 .cp-home--empty:has(.cp-home-welcome) > * {
   --enter-y: 14px;
@@ -106,7 +102,7 @@
 .cp-home--empty .cp-home-welcome {
   animation-delay: 80ms;
   max-width: 100%;
-  margin: 22px 0 32px;
+  margin: var(--s6) 0 var(--s8);
   font-size: clamp(32px, 4.25vw, 52px);
   letter-spacing: -0.035em;
   line-height: 1.14;
@@ -125,7 +121,7 @@
 .cp-home-start {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--s2);
 }
 .cp-home-welcome + .cp-home-start {
   animation-delay: 245ms;

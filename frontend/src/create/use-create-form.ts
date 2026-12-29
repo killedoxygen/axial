@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { nextArtSeed } from '../ui/InstanceVisual';
 import { harmoniousTilePalette, seedForTileHue } from '../ui/look-guardian';
-import { useTheme } from '../app/use-theme';
+import { accentHue } from '../app/theme';
 import { config, systemInfo } from '../settings/state';
 import { instances } from '../instances/state';
 import {
@@ -64,7 +64,7 @@ export function useCreateForm() {
   const draft = createDraft.value;
   // Picks alone choose their loader and version; with a pack they follow the pack's.
   const openDraft = pack ? null : draft;
-  const theme = useTheme();
+  const accent = accentHue.value;
   // Opened on a version found elsewhere: the form starts on it and creates it once its defaults are in.
   const [quick] = useState(() => (pack || draft ? null : createQuick.value));
   const [sourceId, setSourceId] = useState<CreateSourceId>(quick?.sourceId ?? 'vanilla');
@@ -285,8 +285,8 @@ export function useCreateForm() {
     return hashStr(`${previewId}:${displayName}:${mcVersionId ?? 'preview'}`) || 1;
   }, [sourceId, mcVersionId, displayName]);
   const paletteSeed = paletteSeedOverride ?? baseSeed;
-  const tileHues = useMemo(() => harmoniousTilePalette(theme, paletteSeed), [theme, paletteSeed]);
-  const previewSeed = seedForTileHue(tileHues[paletteSeed % tileHues.length] ?? theme.hue + 180);
+  const tileHues = useMemo(() => harmoniousTilePalette(accent, paletteSeed), [accent, paletteSeed]);
+  const previewSeed = seedForTileHue(tileHues[paletteSeed % tileHues.length] ?? accent + 180);
   const previewInstance = {
     id: `preview:${sourceId}:${mcVersionId ?? 'none'}`,
     name: displayName,

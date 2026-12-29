@@ -3,13 +3,13 @@
   position: absolute;
   top: calc(100% + 8px);
   right: 0;
-  z-index: 60;
+  z-index: 2;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--s3);
   width: 272px;
-  padding: 14px;
+  padding: var(--s4);
   transform-origin: top right;
   --enter-y: -6px;
   --enter-scale: 0.95;
@@ -18,7 +18,7 @@
 .cp-update-card-head {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--s3);
   min-height: 20px;
 }
 .cp-update-card-head > .cp-ring {
@@ -28,10 +28,7 @@
 }
 .cp-update-card-head strong {
   color: var(--text);
-  font-size: var(--type-strong);
-  font-weight: 650;
-  letter-spacing: -0.005em;
-  line-height: 18px;
+  font: var(--type-strong);
 }
 .cp-update-card-id {
   display: flex;
@@ -41,9 +38,7 @@
 .cp-update-card-id span,
 .cp-update-progress-line {
   color: var(--text-dim);
-  font-size: var(--type-body);
-  font-weight: 500;
-  line-height: 17px;
+  font: var(--type-body);
   font-variant-numeric: tabular-nums;
 }
 .cp-update-card-id span[data-tone='err'] {
@@ -52,16 +47,16 @@
 .cp-update-progress {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--s2);
 }
 .cp-update-progress-line {
   display: flex;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--s3);
 }
 /* The ghost labels, not their padding, meet the card's content edges. */
 .cp-update-card-links {
   display: flex;
   justify-content: space-between;
-  margin: -4px -11px -6px;
+  margin: calc(-1 * var(--s1)) calc(-1 * var(--s3)) calc(-1 * var(--s2));
 }

@@ -2,8 +2,8 @@
 .cp-argbox {
   position: relative;
   min-height: var(--h);
-  padding: 4px 14px;
-  border-radius: calc(var(--h) / 2);
+  padding: var(--s1) var(--s4);
+  border-radius: var(--rad-pop);
   background: var(--fill);
   transition: box-shadow var(--t-quick) var(--ease-out);
 }
@@ -14,7 +14,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
+  gap: var(--s1);
   min-width: 0;
   min-height: 24px;
   cursor: text;
@@ -25,7 +25,7 @@
   gap: 1px;
   max-width: 100%;
   height: 20px;
-  padding: 0 1px 0 7px;
+  padding: 0 1px 0 var(--s2);
   border-radius: var(--rad-chip);
   background: var(--fill-3);
 }
@@ -39,8 +39,7 @@
   border: 0;
   background: none;
   color: var(--text);
-  font-family: var(--font-mono);
-  font-size: var(--type-small);
+  font: var(--type-code);
   text-overflow: ellipsis;
   white-space: nowrap;
   cursor: pointer;
@@ -55,7 +54,7 @@
   height: 18px;
   padding: 0;
   border: 0;
-  border-radius: var(--rad-xs);
+  border-radius: var(--rad-mark);
   background: none;
   color: var(--text-mute);
   cursor: pointer;
@@ -75,19 +74,17 @@
   outline: none;
   background: transparent;
   color: var(--text);
-  font-family: var(--font-mono);
-  font-size: var(--type-small);
+  font: var(--type-code);
 }
 .cp-argbox-suggest-row code {
   flex: none;
-  font-family: var(--font-mono);
-  font-size: var(--type-small);
+  font: var(--type-code);
 }
 .cp-argbox-suggest-row span {
   min-width: 0;
   overflow: hidden;
   color: var(--text-mute);
-  font-size: var(--type-small);
+  font: var(--type-small);
   text-overflow: ellipsis;
   white-space: nowrap;
 }

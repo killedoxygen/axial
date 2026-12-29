@@ -7,14 +7,12 @@
   flex: 0 0 auto;
   max-width: min(280px, 32vw);
   height: var(--h-sm);
-  padding: 0 5px;
+  padding: 0 var(--s1);
   border: 0;
   border-radius: var(--rad-ctl);
   background-color: var(--tile);
   color: var(--text-dim);
-  font-family: inherit;
-  font-size: var(--type-body);
-  font-weight: 600;
+  font: var(--type-action);
   overflow: hidden;
   isolation: isolate;
   cursor: pointer;
@@ -34,11 +32,11 @@
   color: var(--accent);
 }
 .cp-status-pill[data-tone='ok'] {
-  background-color: color-mix(in oklab, var(--ok) 15%, transparent);
+  background-color: var(--ok-soft);
   color: var(--ok);
 }
 .cp-status-pill[data-tone='err'] {
-  background-color: color-mix(in oklab, var(--err) 16%, transparent);
+  background-color: var(--err-soft);
   color: var(--err-text);
 }
 .cp-status-face {
@@ -68,10 +66,10 @@
 .cp-status-words {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--s2);
   width: max-content;
   max-width: min(242px, calc(32vw - 38px));
-  padding: 0 6px 0 7px;
+  padding: 0 var(--s2) 0 var(--s2);
   box-sizing: border-box;
   vertical-align: top;
 }
@@ -86,7 +84,7 @@
   --chip-bg: color-mix(in oklab, currentColor 16%, transparent);
   flex: none;
   height: 18px;
-  margin-right: -5px;
+  margin-right: calc(-1 * var(--s1));
   color: inherit;
 }
 
@@ -182,7 +180,7 @@
 
 .cp-status-list {
   width: 300px;
-  padding: 8px;
+  padding: var(--s2);
 }
 .cp-status-list .cp-row {
   width: 100%;
@@ -190,7 +188,6 @@
   border: 0;
   background: transparent;
   color: inherit;
-  font: inherit;
   text-align: left;
   cursor: pointer;
 }
@@ -208,13 +205,12 @@
   white-space: normal;
 }
 .cp-status-list > .cp-btn {
-  margin-top: 8px;
+  margin-top: var(--s2);
 }
 .cp-status-list > p {
   margin: 0;
-  padding: 6px 8px;
+  padding: var(--s2) var(--s2);
   color: var(--text-dim);
-  font-size: var(--type-body);
-  line-height: 1.45;
+  font: var(--type-body);
   text-wrap: pretty;
 }

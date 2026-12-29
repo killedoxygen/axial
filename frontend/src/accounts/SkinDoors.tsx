@@ -32,7 +32,7 @@ const NAMED = 80;
 /** `--t-size`: how long the doors slide. */
 const SLIDE_MS = 420;
 /** The row runs on under the page's padding, to the panel's edge. */
-const PAGE_EDGE = 28;
+const PAGE_EDGE = 24;
 
 interface Place {
   left: number;

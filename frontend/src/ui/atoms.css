@@ -9,25 +9,50 @@
 
 /* ── Buttons ── */
 .cp-btn {
+  --size: var(--h);
+  --pad: var(--s4);
+  --start: var(--s3);
+  --eye: 20px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  height: var(--h);
-  padding: 0 14px;
+  gap: var(--s2);
+  height: var(--size);
+  padding: 0 var(--pad);
   border: 0;
   border-radius: var(--rad-ctl);
   background: var(--chip-bg, var(--fill));
   color: var(--text);
-  font-family: inherit;
-  font-size: var(--type-body);
-  font-weight: 600;
+  font: var(--type-action);
   white-space: nowrap;
   cursor: pointer;
   transition:
     background var(--t-quick) var(--ease-out),
     color var(--t-quick) var(--ease-out),
     scale var(--t-press) var(--ease-spring);
+}
+.cp-btn--sm {
+  --size: var(--h-sm);
+  --pad: var(--s3);
+  --start: var(--s2);
+  --eye: 18px;
+}
+.cp-btn--lg {
+  --size: var(--h-lg);
+  --eye: 24px;
+  font: var(--type-strong);
+}
+.cp-btn--full {
+  width: 100%;
+}
+/* A plain leading icon sits closer to the edge than text does. */
+.cp-btn:has(> svg:first-child) {
+  padding-left: var(--start);
+}
+.cp-btn svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
 }
 .cp-btn:hover:not([disabled]) {
   background: var(--chip-bg-hover, var(--fill-2));
@@ -37,42 +62,8 @@
   scale: 0.96;
 }
 .cp-btn[disabled] {
-  opacity: 0.38;
+  opacity: var(--off);
   cursor: not-allowed;
-}
-.cp-btn svg {
-  flex: none;
-  width: 15px;
-  height: 15px;
-}
-.cp-btn--sm {
-  height: var(--h-sm);
-  padding: 0 11px;
-  gap: 5px;
-  font-size: var(--type-body);
-}
-.cp-btn--sm svg {
-  width: 14px;
-  height: 14px;
-}
-.cp-btn--lg {
-  height: var(--h-lg);
-  padding: 0 18px;
-  gap: 7px;
-  font-size: var(--type-strong);
-}
-.cp-btn--full {
-  width: 100%;
-}
-/* A plain leading icon sits closer to the edge than text does. */
-.cp-btn:has(> svg:first-child) {
-  padding-left: 11px;
-}
-.cp-btn--sm:has(> svg:first-child) {
-  padding-left: 9px;
-}
-.cp-btn--lg:has(> svg:first-child) {
-  padding-left: 14px;
 }
 .cp-btn--ghost {
   background: transparent;
@@ -85,26 +76,19 @@
 .cp-btn--ghost:active:not([disabled]) {
   background: var(--fill-2);
 }
-.cp-btn--soft {
-  background: var(--accent-soft);
+/* Soft: the accent, or red for what takes something out of the game and can be undone. */
+.cp-btn--soft,
+.cp-btn--off {
+  --tint: var(--accent);
+  background: color-mix(in oklab, var(--tint) 16%, transparent);
   color: var(--accent);
 }
-.cp-btn--soft:hover:not([disabled]) {
-  background: color-mix(in oklab, var(--accent) 24%, transparent);
-}
-.cp-btn--soft:active:not([disabled]) {
-  background: color-mix(in oklab, var(--accent) 30%, transparent);
-}
-/* The soft button in red: it takes something out of the game, and that can be undone. */
 .cp-btn--off {
-  background: color-mix(in oklab, var(--err) 15%, transparent);
+  --tint: var(--err);
   color: var(--err-text);
 }
-.cp-btn--off:hover:not([disabled]) {
-  background: color-mix(in oklab, var(--err) 24%, transparent);
-}
-.cp-btn--off:active:not([disabled]) {
-  background: color-mix(in oklab, var(--err) 30%, transparent);
+:is(.cp-btn--soft, .cp-btn--off):is(:hover, :active):not([disabled]) {
+  background: color-mix(in oklab, var(--tint) 24%, transparent);
 }
 /* The solid actions are the mascot: a head whose leading icon sits in its eye. */
 .cp-btn--primary,
@@ -116,59 +100,37 @@
 }
 .cp-btn--danger {
   --solid: var(--err-fill);
-  --solid-hover: oklch(from var(--err) 0.6 0.17 h);
-  color: oklch(0.985 0.015 25);
+  --solid-hover: var(--err-fill-hover);
+  color: var(--text);
 }
-.cp-btn--primary:hover:not([disabled]),
-.cp-btn--danger:hover:not([disabled]) {
+:is(.cp-btn--primary, .cp-btn--danger):hover:not([disabled]) {
   background: var(--solid-hover);
 }
-.cp-btn--primary:active:not([disabled]),
-.cp-btn--danger:active:not([disabled]) {
+:is(.cp-btn--primary, .cp-btn--danger):active:not([disabled]) {
   background: var(--solid);
 }
-.cp-btn--primary > svg:first-child,
-.cp-btn--danger > svg:first-child {
+/* The eye stands as far from the end as from the top. */
+:is(.cp-btn--primary, .cp-btn--danger) > svg:first-child {
   box-sizing: border-box;
-  width: 20px;
-  height: 20px;
-  padding: 4px;
-  margin: 0 1px 0 -5px;
-  border-radius: 6.25px;
-  background: oklch(from var(--solid) calc(l - 0.2) calc(c - 0.05) h);
+  width: var(--eye);
+  height: var(--eye);
+  padding: calc(var(--eye) / 5);
+  margin-left: calc((var(--size) - var(--eye)) / 2 - var(--start));
+  border-radius: var(--rad-mark);
+  background: oklch(from var(--solid) calc(l - 0.18) calc(c - 0.05) h);
   stroke-width: 2.6;
 }
-.cp-btn--sm:is(.cp-btn--primary, .cp-btn--danger) > svg:first-child {
-  width: 18px;
-  height: 18px;
-  padding: 3.5px;
-  margin-left: -4px;
-  border-radius: 5.6px;
-}
-.cp-btn--lg:is(.cp-btn--primary, .cp-btn--danger) > svg:first-child {
-  width: 24px;
-  height: 24px;
-  padding: 5px;
-  margin-left: -8px;
-  border-radius: 7.5px;
-}
-/* An action that Enter runs carries the key at its end. */
+/* An action that Enter runs carries the key at its end, set in like the eye. */
 .cp-btn > .cp-kbd {
-  margin: 0 -5px 0 2px;
+  margin-right: calc((var(--size) - 18px) / 2 - var(--pad));
   box-shadow: inset 0 0 0 1px color-mix(in oklab, currentColor 40%, transparent);
   color: inherit;
 }
-.cp-btn--lg > .cp-kbd {
-  margin-right: -9px;
-}
-/* A busy button swaps its icon for the ring; a solid one keeps it in the socket. */
+/* A busy button swaps its icon for the ring; a solid one keeps it in the eye. */
 .cp-btn > .cp-ring:first-child {
   color: inherit;
 }
-.cp-btn:not(.cp-btn--primary, .cp-btn--danger) > .cp-ring:first-child {
-  margin: 0 2px 0 -2px;
-}
-.cp-btn:is(.cp-btn--primary, .cp-btn--danger) > .cp-ring:first-child {
+:is(.cp-btn--primary, .cp-btn--danger) > .cp-ring:first-child {
   padding: 3px;
 }
 
@@ -204,7 +166,7 @@
   color: var(--accent);
 }
 .cp-ibtn--danger:hover:not([disabled]) {
-  background: color-mix(in oklab, var(--err) 15%, transparent);
+  background: var(--err-soft);
   color: var(--err-text);
 }
 .cp-ibtn--overlay {
@@ -212,7 +174,7 @@
   color: #fff;
 }
 .cp-ibtn[disabled] {
-  opacity: 0.38;
+  opacity: var(--off);
   cursor: not-allowed;
 }
 
@@ -220,22 +182,22 @@
 .cp-field {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--s2);
   min-width: 0;
   height: var(--h);
-  padding: 0 14px;
+  padding: 0 var(--s4);
   border-radius: var(--rad-ctl);
   background: var(--fill);
   transition: box-shadow var(--t-quick) var(--ease-out);
 }
 .cp-field:has(> svg:first-child, > .cp-face:first-child) {
-  padding-left: 11px;
+  padding-left: var(--s3);
 }
 .cp-field:has(> .cp-face:first-child) {
-  padding-left: 6px;
+  padding-left: var(--s2);
 }
 .cp-field:has(> .cp-unit:last-child) {
-  padding-right: 6px;
+  padding-right: var(--s2);
 }
 .cp-field > svg:first-child:not(.cp-face) {
   flex: none;
@@ -261,8 +223,7 @@
   outline: none;
   background: transparent;
   color: var(--text);
-  font-size: var(--type-body);
-  font-weight: 500;
+  font: var(--type-control);
 }
 .cp-field:focus-within {
   box-shadow: inset 0 0 0 1.5px var(--accent);
@@ -277,14 +238,11 @@
   width: 16px;
   height: 16px;
 }
-.cp-field--lead input {
-  font-size: var(--type-strong);
-}
 .cp-field[aria-invalid='true'] {
   box-shadow: inset 0 0 0 1.5px var(--err-text);
 }
 .cp-field:has(input:disabled) {
-  opacity: 0.38;
+  opacity: var(--off);
 }
 .cp-unit {
   flex: none;
@@ -292,13 +250,11 @@
   place-items: center;
   min-width: 20px;
   height: 20px;
-  padding: 0 6px;
-  border-radius: 6.25px;
+  padding: 0 var(--s2);
+  border-radius: var(--rad-chip);
   background: var(--fill-2);
   color: var(--text-dim);
-  font-size: var(--type-small);
-  font-weight: 600;
-  line-height: 1;
+  font: var(--type-label);
 }
 
 /* ── Art: a holder at the rail button's corner, sized by --art ── */
@@ -310,7 +266,7 @@
   width: var(--art);
   height: var(--art);
   overflow: hidden;
-  border-radius: min(calc(var(--art) * 0.27), var(--hold-xl));
+  border-radius: var(--rad-tile);
   background: var(--chip-bg, var(--fill));
   color: var(--text-mute);
   transition: background var(--t-quick) var(--ease-out);
@@ -342,22 +298,20 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: var(--s1);
   min-width: 0;
 }
 .cp-chip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--s1);
   min-width: 0;
   height: 20px;
-  padding: 0 7px;
+  padding: 0 var(--s2);
   border-radius: var(--rad-chip);
   background: var(--chip-bg, var(--fill));
   color: var(--text-dim);
-  font-size: var(--type-small);
-  font-weight: 600;
-  line-height: 1;
+  font: var(--type-label);
   white-space: nowrap;
   transition: background var(--t-quick) var(--ease-out);
 }
@@ -370,18 +324,18 @@
   padding: 0;
   background: none;
   color: var(--text-mute);
-  font-weight: 500;
+  font: var(--type-small);
 }
 .cp-chip--accent {
   background: var(--accent-soft);
   color: var(--accent);
 }
 .cp-chip--warn {
-  background: color-mix(in oklab, var(--warn) 14%, transparent);
+  background: var(--warn-soft);
   color: var(--warn-text);
 }
 .cp-chip--err {
-  background: color-mix(in oklab, var(--err) 15%, transparent);
+  background: var(--err-soft);
   color: var(--err-text);
 }
 .cp-kbd {
@@ -392,14 +346,11 @@
   box-sizing: border-box;
   min-width: 18px;
   height: 18px;
-  padding: 0 5px;
-  border-radius: 5.6px;
+  padding: 0 var(--s1);
+  border-radius: var(--rad-chip);
   box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--text-mute) 55%, transparent);
   color: var(--text-dim);
-  font-family: inherit;
-  font-size: var(--type-small);
-  font-weight: 600;
-  line-height: 1;
+  font: var(--type-label);
 }
 .cp-kbd svg {
   width: 11px;
@@ -408,23 +359,22 @@
 .cp-keys {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
 }
 .cp-legend {
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: var(--s4);
   color: var(--text-mute);
-  font-size: var(--type-small);
-  font-weight: 500;
+  font: var(--type-small);
 }
 .cp-legend > span {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: var(--s2);
 }
 .cp-legend .cp-keys {
-  gap: 4px;
+  gap: var(--s1);
 }
 
 /* ── The face, the ring, and a status: one of them beside a word ── */
@@ -455,11 +405,10 @@
 .cp-status {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--s2);
   height: 20px;
   color: var(--text-dim);
-  font-size: var(--type-body);
-  font-weight: 600;
+  font: var(--type-action);
   white-space: nowrap;
 }
 .cp-status[data-tone='accent'] {
@@ -513,7 +462,7 @@
   left: 4px;
   width: 12px;
   height: 12px;
-  border-radius: 3.75px;
+  border-radius: var(--rad-mark);
   background: var(--text-mute);
   transition:
     translate var(--t-pop) var(--ease-spring),
@@ -530,7 +479,7 @@
   scale: 0.94;
 }
 .cp-toggle:disabled {
-  opacity: 0.38;
+  opacity: var(--off);
   cursor: default;
 }
 
@@ -543,7 +492,7 @@
   height: 16px;
   padding: 0;
   border: 0;
-  border-radius: var(--rad-xs);
+  border-radius: var(--rad-mark);
   background: var(--fill-3);
   color: transparent;
   cursor: pointer;
@@ -565,7 +514,7 @@
   color: var(--accent-on);
 }
 .cp-check:disabled {
-  opacity: 0.38;
+  opacity: var(--off);
 }
 /* A mark laid over art waits out of sight until what it stands on is pointed at or focused, or it is chosen. */
 .cp-check--over {
@@ -596,7 +545,7 @@
   content: '';
   width: 6px;
   height: 6px;
-  border-radius: 1.9px;
+  border-radius: var(--rad-mark);
   background: var(--accent);
 }
 /* ── Count ── */
@@ -607,18 +556,16 @@
   box-sizing: border-box;
   min-width: 16px;
   height: 16px;
-  padding: 0 4px;
-  border-radius: var(--rad-xs);
+  padding: 0 var(--s1);
+  border-radius: var(--rad-chip);
   background: color-mix(in oklab, currentColor 14%, transparent);
-  font-size: var(--type-small);
-  font-weight: 600;
+  font: var(--type-label);
   font-variant-numeric: tabular-nums;
-  line-height: 1;
 }
 /* ── Progress bar ── */
 .cp-meter {
   height: 4px;
-  border-radius: 2px;
+  border-radius: var(--rad-ctl);
   background: var(--fill-2);
   overflow: hidden;
 }
@@ -667,16 +614,14 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
+  gap: var(--s2);
   height: var(--h);
-  padding: 0 14px 0 11px;
+  padding: 0 var(--s4) 0 var(--s3);
   border: 0;
   border-radius: var(--rad-ctl);
   background: none;
   color: var(--text-dim);
-  font-family: inherit;
-  font-size: var(--type-body);
-  font-weight: 600;
+  font: var(--type-action);
   white-space: nowrap;
   cursor: pointer;
   transition:
@@ -685,7 +630,7 @@
     scale var(--t-press) var(--ease-spring);
 }
 .cp-tabs button:has(.cp-count) {
-  padding-right: 8px;
+  padding-right: var(--s2);
 }
 .cp-tab-icon {
   display: grid;
@@ -711,7 +656,7 @@
   scale: 0.97;
 }
 .cp-tabs button:disabled {
-  opacity: 0.38;
+  opacity: var(--off);
   cursor: not-allowed;
 }
 /* Standing where a page title would: one step larger. */
@@ -720,10 +665,9 @@
 }
 .cp-tabs--lead button {
   height: var(--h-lg);
-  gap: 8px;
-  padding: 0 16px 0 12px;
-  font-size: var(--type-strong);
-  font-weight: 650;
+  gap: var(--s2);
+  padding: 0 var(--s4) 0 var(--s3);
+  font: var(--type-strong);
 }
 .cp-tabs--lead .cp-tab-icon svg {
   width: 16px;
@@ -743,7 +687,7 @@
 }
 @media (max-width: 640px) {
   .cp-tabs button {
-    padding: 0 10px;
+    padding: 0 var(--s3);
   }
   .cp-tabs .cp-tab-label {
     display: none;
@@ -755,7 +699,7 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  column-gap: 10px;
+  column-gap: var(--s3);
   container-type: inline-size;
   animation: cp-enter var(--t-pop) var(--ease-out) backwards;
 }
@@ -764,14 +708,14 @@
 }
 /* Nothing else on the page is this loud, so it is found at once. */
 .cp-notice[data-alarm] {
-  padding: 14px 14px 14px 16px;
+  padding: var(--s4) var(--s4) var(--s4) var(--s4);
   border-radius: var(--rad-row);
-  background: color-mix(in oklab, var(--err) 11%, transparent);
+  background: var(--err-soft);
 }
 .cp-notice-main {
   display: flex;
   align-items: center;
-  gap: 12px 24px;
+  gap: var(--s3) var(--s6);
 }
 .cp-notice-words {
   flex: 1 1 auto;
@@ -779,33 +723,30 @@
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   align-items: start;
-  column-gap: 10px;
+  column-gap: var(--s3);
 }
 .cp-notice-words > .cp-face {
   margin-top: 1px;
 }
 .cp-notice-words > strong {
   color: var(--text);
-  font-size: var(--type-strong);
-  font-weight: 650;
-  line-height: 22px;
+  font: var(--type-strong);
   overflow-wrap: anywhere;
 }
 .cp-notice[data-alarm] .cp-notice-words > strong {
-  font-size: var(--type-title);
-  line-height: 26px;
+  font: var(--type-title);
 }
 .cp-notice-acts {
   flex: none;
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: var(--s2);
 }
 .cp-notice-acts:empty {
   display: none;
 }
 .cp-notice-acts .cp-count {
-  margin-right: -3px;
+  margin-right: -2px;
 }
 .cp-notice-name {
   display: block;
@@ -828,16 +769,16 @@
   box-sizing: border-box;
   width: 0;
   min-width: 100%;
-  margin-top: 14px;
-  padding: 12px 14px;
-  border-radius: var(--hold-sm);
+  margin-top: var(--s4);
+  padding: var(--s3) var(--s4);
+  border-radius: var(--rad-row);
   background: var(--fill-2);
   color: var(--text-dim);
-  font: var(--type-small)/1.6 var(--font-mono);
+  font: var(--type-code);
   overflow-wrap: anywhere;
 }
 .cp-notice-log p + p {
-  margin-top: 6px;
+  margin-top: var(--s2);
 }
 .cp-notice-copy {
   min-width: 0;
@@ -847,34 +788,29 @@
   grid-column: 1 / -1;
 }
 .cp-notice-words > strong ~ .cp-notice-copy > p:first-child {
-  margin-top: 5px;
+  margin-top: var(--s1);
 }
 .cp-notice-copy strong {
   display: block;
   color: var(--text);
-  font-size: var(--type-body);
-  font-weight: 650;
-  line-height: 1.35;
+  font: var(--type-action);
   overflow-wrap: anywhere;
 }
 .cp-notice-copy p {
   margin: 1px 0 0;
   color: var(--text-dim);
-  font-size: var(--type-body);
-  line-height: 1.45;
+  font: var(--type-body);
   overflow-wrap: anywhere;
 }
 .cp-notice-details {
-  margin-top: 8px;
+  margin-top: var(--s2);
   max-width: 100%;
 }
 .cp-notice-details summary {
   width: max-content;
   max-width: 100%;
   color: var(--text-dim);
-  font-size: var(--type-small);
-  font-weight: 600;
-  line-height: 1.3;
+  font: var(--type-label);
   list-style: none;
   cursor: pointer;
   user-select: none;
@@ -888,51 +824,48 @@
 .cp-notice-details ul {
   max-height: 118px;
   overflow: auto;
-  margin: 7px 0 0;
-  padding: 8px 10px 8px 24px;
-  border-radius: var(--hold-sm);
+  margin: var(--s2) 0 0;
+  padding: var(--s2) var(--s3) var(--s2) var(--s6);
+  border-radius: var(--rad-row);
   background: var(--fill);
   color: var(--text-dim);
-  font-size: var(--type-small);
-  line-height: 1.45;
+  font: var(--type-small);
 }
 .cp-notice-details li {
-  padding-right: 6px;
+  padding-right: var(--s2);
   overflow-wrap: anywhere;
 }
 .cp-notice-details li + li {
-  margin-top: 5px;
+  margin-top: var(--s1);
 }
 .cp-empty {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  padding: 32px 24px;
+  gap: var(--s1);
+  padding: var(--s8) var(--s6);
   color: var(--text-dim);
   text-align: center;
 }
 .cp-empty > .cp-face {
-  margin-bottom: 8px;
+  margin-bottom: var(--s2);
 }
 .cp-empty h2 {
   margin: 0;
   color: var(--text);
-  font-size: var(--type-strong);
-  font-weight: 650;
+  font: var(--type-strong);
 }
 .cp-empty p {
   margin: 0;
   max-width: 44ch;
-  font-size: var(--type-body);
-  line-height: 1.45;
+  font: var(--type-body);
 }
 .cp-empty-actions {
   display: flex;
   justify-content: center;
-  gap: 8px;
-  margin-top: 10px;
+  gap: var(--s2);
+  margin-top: var(--s3);
 }
 .cp-crash {
   display: grid;
@@ -945,21 +878,18 @@
 .cp-h1 {
   margin: 0;
   color: var(--text);
-  font-size: var(--type-head);
-  font-weight: 700;
-  letter-spacing: -0.015em;
+  font: var(--type-head);
 }
 .cp-head {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--s2);
   min-height: 28px;
 }
 .cp-head h2 {
   margin: 0;
   color: var(--text);
-  font-size: var(--type-strong);
-  font-weight: 650;
+  font: var(--type-strong);
 }
 .cp-head-fill {
   flex: 1;
@@ -990,15 +920,15 @@
 .cp-row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--s3);
   min-height: 40px;
-  margin: 0 -8px;
-  padding: 4px 8px;
+  margin: 0 calc(-1 * var(--s2));
+  padding: var(--s1) var(--s2);
 }
 /* A table: one grid sets the columns, rows are subgrids. */
 .cp-table {
   display: grid;
-  column-gap: 16px;
+  column-gap: var(--s4);
   row-gap: 2px;
 }
 .cp-tr {
@@ -1007,9 +937,9 @@
   grid-template-columns: subgrid;
   align-items: center;
   min-height: 40px;
-  margin: 0 -10px;
-  padding: 0 10px;
-  font-size: var(--type-body);
+  margin: 0 calc(-1 * var(--s3));
+  padding: 0 var(--s3);
+  font: var(--type-body);
 }
 /* A row's first cell: the item's art, which stays put, with its selection mark on the corner. */
 .cp-lead {
@@ -1025,12 +955,12 @@
 .cp-lead > .cp-tile {
   width: 32px;
   height: 32px;
-  border-radius: var(--hold-sm);
+  border-radius: var(--rad-tile);
 }
 .cp-lead > .cp-check {
   position: relative;
   place-self: start;
-  margin: -3px 0 0 -3px;
+  margin: -2px 0 0 -2px;
 }
 /* The mark is small, so a little of the art around it answers too. */
 .cp-lead > .cp-check::after {
@@ -1048,15 +978,13 @@
 .cp-row-title {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--s2);
   min-width: 0;
 }
 .cp-row-title > strong {
   min-width: 0;
   overflow: hidden;
-  font-size: var(--type-strong);
-  font-weight: 600;
-  line-height: 18px;
+  font: var(--type-strong);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1066,14 +994,13 @@
 .cp-row-by {
   overflow: hidden;
   color: var(--text-dim);
-  font-size: var(--type-body);
-  line-height: 17px;
+  font: var(--type-body);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 /* A row's menu stays quiet until the row is in hand. */
 .cp-row-more {
-  opacity: 0.45;
+  opacity: var(--rest);
   transition:
     opacity var(--t-quick) var(--ease-out),
     background var(--t-quick) var(--ease-out),
@@ -1086,26 +1013,24 @@
 .cp-th {
   min-height: 28px;
   color: var(--text-mute);
-  font-size: var(--type-small);
-  font-weight: 600;
+  font: var(--type-label);
 }
 .cp-tip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--s2);
   height: 26px;
-  padding: 0 10px;
+  padding: 0 var(--s3);
   border-radius: var(--rad-ctl);
   background: var(--fill-3);
   box-shadow: var(--shadow-pop);
   color: var(--text);
-  font-size: var(--type-small);
-  font-weight: 600;
+  font: var(--type-label);
   white-space: nowrap;
 }
 /* Hung from its target by the tip host. */
 .cp-tip--float {
-  z-index: 1400;
+  z-index: var(--z-tip);
   max-width: min(260px, calc(100vw - 20px));
   overflow: hidden;
   pointer-events: none;
@@ -1115,12 +1040,12 @@
   animation-duration: var(--t-quick);
 }
 .cp-tip .cp-kbd {
-  margin-right: -4px;
+  margin-right: calc(-1 * var(--s1));
   box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--text) 30%, transparent);
   color: var(--text);
 }
 .cp-tip .cp-chip {
-  margin-right: -4px;
+  margin-right: calc(-1 * var(--s1));
   background: color-mix(in oklab, var(--text) 10%, transparent);
   color: var(--text);
 }

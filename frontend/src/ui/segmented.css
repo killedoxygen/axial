@@ -18,15 +18,14 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: var(--s2);
   height: 26px;
-  padding: 0 12px;
+  padding: 0 var(--s3);
   border: 0;
   border-radius: var(--rad-ctl);
   background: transparent;
   color: var(--text-dim);
-  font-size: var(--type-body);
-  font-weight: 600;
+  font: var(--type-action);
   cursor: pointer;
   transition:
     color var(--t-quick) var(--ease-out),
@@ -53,13 +52,13 @@
   scale: 0.96;
 }
 .cp-seg > button:disabled {
-  opacity: 0.38;
+  opacity: var(--off);
   cursor: not-allowed;
 }
 .cp-seg--sm > button {
   height: 22px;
-  padding: 0 10px;
-  font-size: var(--type-small);
+  padding: 0 var(--s3);
+  font: var(--type-label);
 }
 .cp-seg--lg > button {
   height: 30px;

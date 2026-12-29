@@ -1,26 +1,26 @@
 /* The library: the page title with search, view and New instance on its line, then the instances as a shelf of
    covers or as one table. */
 .cp-library {
-  gap: 16px;
+  gap: var(--s4);
 }
 .cp-library-head {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--s2);
   min-height: var(--h-lg);
 }
 .cp-library-head .cp-field {
   width: 220px;
 }
 .cp-library-head .cp-btn--primary {
-  margin-left: 4px;
+  margin-left: var(--s1);
 }
 
 /* Covers: the tile fills a square, the name and facts sit under it. */
 .cp-covers {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));
-  gap: 18px 14px;
+  gap: var(--s4) var(--s3);
 }
 .cp-cover {
   display: flex;
@@ -29,10 +29,9 @@
   min-width: 0;
   padding: 0;
   border: 0;
-  border-radius: var(--hold-xl);
+  border-radius: var(--rad-card);
   background: none;
   color: var(--text);
-  font: inherit;
   text-align: left;
   cursor: pointer;
 }
@@ -43,8 +42,8 @@
   position: relative;
   align-self: stretch;
   aspect-ratio: 1;
-  margin-bottom: 10px;
-  border-radius: var(--hold-xl);
+  margin-bottom: var(--s3);
+  border-radius: var(--rad-card);
   overflow: hidden;
   transition: scale var(--t-pop) var(--ease-out);
 }
@@ -53,7 +52,7 @@
   inset: 0;
 }
 .cp-cover[data-installing='true'] .cp-tile {
-  opacity: 0.52;
+  opacity: var(--rest);
 }
 /* The cover's marks are drawn in its tile's ink. An unchosen one is an empty, quieter box, so it never reads
    as chosen. */
@@ -63,7 +62,7 @@
   left: 10px;
   width: 20px;
   height: 20px;
-  border-radius: var(--rad-chip);
+  border-radius: var(--rad-mark);
   background: color-mix(in oklab, var(--cp-tile-ink) 50%, transparent);
   color: transparent;
 }
@@ -113,16 +112,14 @@
 .cp-cover-name {
   max-width: 100%;
   overflow: hidden;
-  font-size: var(--type-strong);
-  font-weight: 600;
-  line-height: 20px;
+  font: var(--type-strong);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .cp-cover > .cp-chips {
   flex-wrap: nowrap;
   max-width: 100%;
-  margin-top: 5px;
+  margin-top: var(--s1);
   overflow: hidden;
 }
 /* A tight cover shortens the loader's name; the version always shows whole. */
@@ -166,14 +163,13 @@
 .cp-library-name {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--s2);
   min-width: 0;
 }
 .cp-library-name strong {
   min-width: 0;
   overflow: hidden;
-  font-size: var(--type-strong);
-  font-weight: 600;
+  font: var(--type-strong);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -184,13 +180,13 @@
   min-width: 0;
   overflow: hidden;
   color: var(--text-dim);
-  font-size: var(--type-body);
+  font: var(--type-body);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .cp-library-num {
   color: var(--text-dim);
-  font-size: var(--type-small);
+  font: var(--type-body);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -198,10 +194,10 @@
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 4px;
+  gap: var(--s1);
 }
 .cp-library-acts .cp-btn--sm {
-  padding: 0 10px 0 9px;
+  padding: 0 var(--s3) 0 var(--s2);
 }
 .cp-library-acts .cp-btn--sm svg {
   width: 12px;

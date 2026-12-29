@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { Chip } from '../ui/Atoms';
 import { Art } from '../ui/Art';
 import { hashStr } from '../app/tokens';
-import { useTheme } from '../app/use-theme';
+import { accentHue } from '../app/theme';
 import { resolveTileHue } from '../ui/look-guardian';
 import type { ContentKind } from '../generated/ContentKind';
 import type { SearchItem } from '../generated/SearchItem';
@@ -22,14 +22,13 @@ const PREFETCH_FOCUS_MS = 250;
  */
 function Cover({ item }: { item?: SearchItem }): JSX.Element {
   const [failed, setFailed] = useState<string | null>(null);
-  const theme = useTheme();
   const url = item?.cover_url;
   const shown = url !== undefined && failed !== url;
   return (
     <span
       class={item && !shown ? 'cp-discover-cover cp-tile-ground' : 'cp-discover-cover'}
       data-shown={shown}
-      style={item && !shown ? { '--cp-tile-h': resolveTileHue(hashStr(item.title) % 360, theme) } : undefined}
+      style={item && !shown ? { '--cp-tile-h': resolveTileHue(hashStr(item.title) % 360, accentHue.value) } : undefined}
       aria-hidden="true"
     >
       {shown && (

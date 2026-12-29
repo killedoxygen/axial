@@ -11,7 +11,7 @@ use crate::lifecycle::DesktopLifecycle;
 use serde::Serialize;
 use std::path::PathBuf;
 use std::time::Duration;
-use tauri::webview::{Color, NewWindowResponse, PageLoadEvent};
+use tauri::webview::{NewWindowResponse, PageLoadEvent};
 use tauri::{AppHandle, Manager, State, Webview, WebviewWindow, WebviewWindowBuilder};
 
 pub const MAIN_WINDOW: &str = "main";
@@ -181,21 +181,4 @@ pub fn window_start_dragging(
     window
         .start_dragging()
         .map_err(|_| "Could not drag the window.".into())
-}
-
-#[tauri::command]
-pub fn window_set_resize_background(
-    window: WebviewWindow,
-    bootstrap: State<'_, DesktopBootstrap>,
-    dark: bool,
-) -> Result<(), String> {
-    require_main_window(&window, &bootstrap)?;
-    let color = if dark {
-        Color(16, 13, 10, 255)
-    } else {
-        Color(244, 241, 237, 255)
-    };
-    window
-        .set_background_color(Some(color))
-        .map_err(|_| "Could not update the window background.".into())
 }

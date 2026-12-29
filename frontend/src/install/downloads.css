@@ -7,36 +7,36 @@
 /* The one running install: what, into where, how far and which step; its bar runs across the page. */
 .cp-dl-now {
   display: grid;
-  gap: 14px;
+  gap: var(--s3);
 }
 .cp-dl-now-row {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: var(--s3);
 }
 .cp-dl-now .cp-dl-lead {
   width: 44px;
   height: 44px;
-  border-radius: var(--hold);
+  border-radius: var(--rad-tile);
 }
 .cp-dl-now .cp-dl-id {
   flex: 1;
 }
 .cp-dl-now .cp-dl-top strong {
-  font-size: var(--type-title);
+  font: var(--type-title);
 }
 .cp-dl-step {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--s2);
   min-width: 0;
   color: var(--text-dim);
-  font-size: var(--type-body);
+  font: var(--type-body);
 }
 .cp-dl-step > strong {
   flex: none;
   color: var(--text);
-  font-weight: 650;
+  font: var(--type-action);
   font-variant-numeric: tabular-nums;
 }
 .cp-dl-step > span {
@@ -50,7 +50,7 @@
   font-variant-numeric: tabular-nums;
 }
 .cp-dl-now .cp-meter {
-  border-radius: 3px;
+  border-radius: var(--rad-ctl);
 }
 
 .cp-dl-group {
@@ -58,16 +58,15 @@
   gap: 2px;
 }
 .cp-dl-group h2 {
-  margin: 0 0 6px;
+  margin: 0 0 var(--s2);
   color: var(--text);
-  font-size: var(--type-strong);
-  font-weight: 650;
+  font: var(--type-strong);
 }
 .cp-dl-row {
-  gap: 12px;
+  gap: var(--s3);
   min-height: 52px;
-  margin: 0 -10px;
-  padding: 6px 10px;
+  margin: 0 calc(-1 * var(--s3));
+  padding: var(--s2) var(--s3);
 }
 
 .cp-dl-lead {
@@ -76,7 +75,7 @@
   flex: none;
   width: 36px;
   height: 36px;
-  border-radius: var(--hold-sm);
+  border-radius: var(--rad-tile);
   background: var(--tile);
   color: var(--text-dim);
 }
@@ -89,34 +88,33 @@
 }
 .cp-dl-id {
   display: grid;
-  gap: 3px;
+  gap: 2px;
   flex: 1;
   min-width: 0;
 }
 .cp-dl-top {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--s3);
   min-width: 0;
 }
 .cp-dl-top strong {
   overflow: hidden;
   color: var(--text);
-  font-size: var(--type-strong);
-  font-weight: 600;
+  font: var(--type-strong);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 /* The instance an install goes into: its tile at chip scale. */
 .cp-dl-into {
   flex: none;
-  gap: 6px;
-  padding-left: 3px;
+  gap: var(--s2);
+  padding-left: 2px;
 }
 .cp-dl-into .cp-tile {
   width: 14px;
   height: 14px;
-  border-radius: 4px;
+  border-radius: var(--rad-tile);
 }
 .cp-dl-into .cp-tile-glyph {
   width: 8px;
@@ -125,19 +123,18 @@
 .cp-dl-why {
   margin: 0;
   color: var(--text-dim);
-  font-size: var(--type-body);
-  line-height: 1.4;
+  font: var(--type-body);
   text-wrap: pretty;
 }
 .cp-dl-end {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--s2);
   flex: none;
 }
 .cp-dl-time {
-  margin-right: 8px;
+  margin-right: var(--s2);
   color: var(--text-mute);
-  font-size: var(--type-body);
+  font: var(--type-body);
   font-variant-numeric: tabular-nums;
 }

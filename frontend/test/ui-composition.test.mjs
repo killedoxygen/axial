@@ -258,7 +258,7 @@ test('the launcher opens with its state, says when it cannot and opens on anothe
       'app/local-state': { local: { route: { name: 'home' } }, loadLocalState: async () => {} },
       'app/store': store,
       'settings/state': loadSource('src/settings/state.ts'),
-      'app/theme': { applyTheme() {} },
+      'app/theme': { restoreTheme() {} },
       'app/toast': { errMessage: (/** @type {Error} */ error) => error.message },
       'app/route': { route: signal({ name: 'home' }), showOnboardingOverlay: signal(false) },
       'update/updater': { scheduleAutoUpdateCheck() {} },
