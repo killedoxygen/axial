@@ -21,8 +21,9 @@ def emit(kind,**details):
 
 emit('begin',case=case,unicode=unicode_path,host=sys.platform,freeMB=shutil.disk_usage(root).free>>20)
 
-PLAIN=('off','alt'); loader,version=case.split('-'); heavy=os.environ.get('WITHOUT','').startswith('pack=')
+PLAIN=('off','alt'); loader,version=case.split('-'); chosen=os.environ.get('WITHOUT',''); heavy=chosen.startswith(('pack=','whole=','set=')); whole=chosen[6:] if chosen.startswith('whole=') else None; heap=int(os.environ.get('GAME_MB') or (6144 if heavy else 0))
 source=dict(vanilla='vanilla',forge='net.minecraftforge',neoforge='net.neoforged',fabric='net.fabricmc.fabric-loader',quilt='org.quiltmc.quilt-loader')[loader]
+if whole and not (root.parent/'whole').exists():pack=fixtures.whole(whole,root.parent/'whole',emit)
 if not (root.parent/'verified').exists():fixtures.mods(case,root.parent/'verified',emit)
 def javas():return app.javas()
 def files():return sorted(p.relative_to(root/'compiled').as_posix() for p in (root/'compiled').rglob('*') if p.is_file() and 'workspace' not in p.parts)
@@ -33,13 +34,17 @@ def patch(**settings):app.patch(iid,**settings)
 
 def create():
     global iid, game
-    iid=app.create(loader,version,auto_optimize=kind not in PLAIN,**({'max_memory_mb':6144} if heavy else {}))
+    iid=app.create(loader,version,pack['build'] if whole else '',auto_optimize=kind not in PLAIN,**({'max_memory_mb':heap} if heap else {}))
     game=root/'instances'/iid
     game.mkdir(exist_ok=True,parents=True)
     mods=root.parent/'verified'
     if mods.exists():shutil.copytree(mods,game/'mods',dirs_exist_ok=True)
     if os.environ.get('MODE')=='scene':fixtures.extras(game,version,emit)
-    if version in ('1.20.1','1.21.1','26.4.1'):
+    elif os.environ.get('BUSY')=='1':
+        import scene
+        (game/'resourcepacks').mkdir(exist_ok=True); (game/'resourcepacks/look.zip').write_bytes(scene.pack(version))
+    if whole:shutil.copytree(root.parent/'whole',game,dirs_exist_ok=True)
+    elif version in ('1.20.1','1.21.1','26.4.1'):
         data={'1.20.1':3465,'1.21.1':3955,'26.4.1':3955}[version]
         (game/'options.txt').write_text(f'version:{data}\nonboardAccessibility:false\nrenderDistance:5\nsimulationDistance:5\npauseOnLostFocus:false\ntutorialStep:none\n')
     app.install(iid,240)
@@ -152,7 +157,7 @@ def play(label,world=False,change=False):
             if version=='1.6.4':ready=seen['boot']+5000
             elif 'sound' in seen:ready=seen['sound']+6500
             else:ready=seen['boot']+45000
-        if not stopped and s['stop_allowed'] and ((ready and elapsed()>=ready+(4000 if world else 6800)) or elapsed()>(400000 if heavy else 150000 if world else 120000)):
+        if not stopped and s['stop_allowed'] and ((ready and elapsed()>=ready+(4000 if world else 6800)) or elapsed()>(700000 if whole else 400000 if heavy else 150000 if world else 120000)):
             if pid and not ready:emit('hang',label=label,after=elapsed(),seen=seen,threads=host.stacks(pid,out/(label+'.stacks.txt')))
             if pid:
                 observe(pid,label)
@@ -173,7 +178,7 @@ def play(label,world=False,change=False):
             try:call(session+'/kill','POST')
             except (ConnectionError,urllib.error.URLError) as e:
                 emit('stop_response_lost',error=str(e))
-        if elapsed()>(500000 if heavy else 230000):raise TimeoutError('session did not settle')
+        if elapsed()>(800000 if whole else 500000 if heavy else 230000):raise TimeoutError('session did not settle')
         sleep(.05 if not stopped else .2)
         s=app.session(sid)
     for _ in range(40):

@@ -18,14 +18,42 @@ class World {
         return done.get(600, TimeUnit.SECONDS);
     }
 
-    Object screen() throws Exception { return G.get(game, "Minecraft.screen"); }
+    // Newer games keep both in another place.
+    private Object place(String name) throws Exception { return G.has("Minecraft." + name) ? G.get(game, "Minecraft." + name) : G.get(G.get(game, "Minecraft.gui"), "Gui." + name); }
+    Object screen() throws Exception { return place("screen"); }
+    Object overlay() throws Exception { return place("overlay"); }
+    void show(Object screen) throws Exception {
+        if (G.has("Minecraft.setScreen")) G.call(game, "Minecraft.setScreen", screen);
+        else G.call(G.get(game, "Minecraft.gui"), "Gui.setScreen", screen);
+    }
     Object server() throws Exception { return G.get(game, "Minecraft.singleplayerServer"); }
 
     void title() throws Exception {
         while ((game = G.get(null, "Minecraft.instance")) == null) Thread.sleep(20);
         // A mod may put another screen before the title.
-        for (long since = System.nanoTime(); G.get(game, "Minecraft.overlay") != null || !(System.nanoTime() - since > 60000000000L ? screen() != null : G.is(screen(), "TitleScreen"));) Thread.sleep(20);
+        for (long since = System.nanoTime(); overlay() != null || !(System.nanoTime() - since > 60000000000L ? screen() != null : G.is(screen(), "TitleScreen"));) Thread.sleep(20);
         Look.say("title " + screen().getClass().getName());
+    }
+
+    void reload() throws Exception {
+        Look.say("reload");
+        ((Future<?>) on(game, () -> G.call(game, "Minecraft.reloadResourcePacks"))).get(600, TimeUnit.SECONDS);
+        while (overlay() != null) Thread.sleep(50);
+        Look.say("reloaded");
+        Thread.sleep(2000);
+    }
+
+    @SuppressWarnings("unchecked") void pack(String part, boolean use) throws Exception {
+        Object packs = G.call(game, "Minecraft.getResourcePackRepository");
+        on(game, () -> {
+            G.call(packs, "PackRepository.reload");
+            List<String> chosen = new ArrayList<>((Collection<String>) G.call(packs, "PackRepository.getSelectedIds"));
+            for (String id : (Collection<String>) G.call(packs, "PackRepository.getAvailableIds")) if (id.contains(part)) { chosen.remove(id); if (use) chosen.add(id); }
+            G.call(packs, "PackRepository.setSelected", chosen);
+            Look.say("packs " + G.call(packs, "PackRepository.getSelectedIds"));
+            return null;
+        });
+        reload();
     }
 
     void open(String name) throws Exception {
@@ -97,7 +125,7 @@ class World {
         G.call(player, "Entity.setDeltaMovement", 0d, 0d, 0d);
     }
 
-    static double number(String key) { return Double.parseDouble(Look.plan.getProperty(key)); }
+    static double number(String key) { return Double.parseDouble(Look.plan.getProperty(key, "0")); }
 }
 
 /** Gives a world its start: the player in the air above its middle, and rules. */

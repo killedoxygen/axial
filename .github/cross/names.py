@@ -2,7 +2,7 @@
 from pathlib import Path
 import io, json, re, sys, urllib.request, zipfile
 
-GAMES={'fabric-1.21.1':'intermediary','fabric-1.18.2':'intermediary','neoforge-1.21.1':None,'forge-1.20.1':'srg','forge-1.18.2':'srg','forge-1.16.5':'srg','fabric-1.16.5':'intermediary','fabric-1.19.2':'intermediary','forge-1.19.2':'srg','fabric-1.20.1':'intermediary'}
+GAMES={'fabric-1.21.1':'intermediary','fabric-1.18.2':'intermediary','neoforge-1.21.1':None,'forge-1.20.1':'srg','forge-1.18.2':'srg','forge-1.16.5':'srg','fabric-1.16.5':'intermediary','fabric-1.19.2':'intermediary','forge-1.19.2':'srg','fabric-1.20.1':'intermediary','vanilla-1.21.1':'short','vanilla-1.20.1':'short','vanilla-26.4.1':'open','fabric-26.4.1':'open','neoforge-26.4.1':'open'}
 PRIMITIVE=dict(void='V',boolean='Z',byte='B',char='C',short='S',int='I',long='J',float='F',double='D')
 
 def get(url):return urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'compatibility-check/1.0'}),timeout=60).read()
@@ -56,6 +56,7 @@ class Names:
             self.names,self.fields,self.methods=tsrg(load(version+'.tsrg',lambda:zipfile.ZipFile(io.BytesIO(get(f'https://maven.minecraftforge.net/de/oceanlabs/mcp/mcp_config/{version}/mcp_config-{version}.zip'))).read('config/joined.tsrg').decode()))
             # Forge took over the class names of Mojang with 1.17.
             if version!='1.16.5':self.names={}
+        elif kind=='short':self.names={own[0].replace('.','/'):own[0].replace('.','/') for own in self.classes.values()}
         elif kind:
             self.names,self.fields,self.methods=tiny(load('mappings/mappings.tiny',lambda:zipfile.ZipFile(io.BytesIO(get(f'https://maven.fabricmc.net/net/fabricmc/intermediary/{version}/intermediary-{version}-v2.jar'))).read('mappings/mappings.tiny').decode()))
     def type(self,name):
@@ -88,7 +89,44 @@ class Names:
         found=self.known.get((method,own,desc),())
         return next(iter(found)) if len(found)==1 else own
 
+def members(b):
+    """Fields and methods of one class file."""
+    import struct
+    n=struct.unpack_from('>H',b,8)[0]; at=10; pool=[None]*n; i=1
+    while i<n:
+        t=b[at]
+        if t==1:l=struct.unpack_from('>H',b,at+1)[0]; pool[i]=b[at+3:at+3+l].decode('utf8','replace'); at+=3+l
+        else:at+={5:9,6:9,7:3,8:3,16:3,19:3,20:3,15:4}.get(t,5); i+=t in(5,6)
+        i+=1
+    def u2():
+        nonlocal at
+        v=struct.unpack_from('>H',b,at)[0]; at+=2; return v
+    at+=6; k=u2(); at+=2*k
+    for what in'FM':
+        for _ in range(u2()):
+            u2(); name,desc=pool[u2()],pool[u2()]
+            for _ in range(u2()):u2(); l=struct.unpack_from('>I',b,at)[0]; at+=4+l
+            yield what,name,desc
+def spelled(desc):
+    """The types of a descriptor as Java names them, and [] behind a row of them."""
+    short={v:k for k,v in PRIMITIVE.items()}; found=[]
+    for dims,one,name in re.findall(r'(\[*)(?:L([^;]+);|([A-Z]))',desc.replace('(','').replace(')','')):found.append((one.replace('/','.') or short[name])+'[]'*len(dims))
+    return found
+def unhidden(version,wanted,path):
+    """A game that keeps its names tells them itself."""
+    row=next(v for v in json.loads(get('https://piston-meta.mojang.com/mc/game/version_manifest_v2.json'))['versions'] if v['id']==version); z=zipfile.ZipFile(io.BytesIO(get(json.loads(get(row['url']))['downloads']['client']['url']))); rows=[]; there=set(z.namelist())
+    for name in wanted:
+        file=name.replace('.','/')+'.class'
+        if file not in there:continue
+        rows.append(('C',name,name))
+        for what,own,desc in members(z.read(file)):
+            if own.startswith(('<','lambda$')):continue
+            if what=='F':rows.append(('F',own,own))
+            else:types=spelled(desc); rows.append(('M',own,','.join(types[:-1]),types[-1],own))
+    path.write_text('\n'.join('\t'.join(r) for r in rows)+'\n',encoding='utf8')
+
 def write(game,wanted,path,cache=None):
+    if GAMES[game]=='open':return unhidden(game.split('-')[1],wanted,path)
     names=Names(game,cache); short={}
     for full in names.classes:short.setdefault(full.rsplit('.',1)[1],[]).append(full)
     rows=[]

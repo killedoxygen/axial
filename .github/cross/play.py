@@ -33,12 +33,14 @@ def at(a):return next(n for n,v in enumerate(a) if v in('-cp','-classpath'))
 def main(a):return next(n for n in range(at(a)+2,len(a)) if a[n] in MAINS)
 def own(a):return a[main(a)]=='axial.start.Main'
 
-DATA={'1.7.10':0,'1.12.2':1343,'1.16.5':2586,'1.18.2':2975,'1.19.2':3120,'1.20.1':3465,'1.21.1':3955}
+DATA={'1.7.10':0,'1.12.2':1343,'1.16.5':2586,'1.18.2':2975,'1.19.2':3120,'1.20.1':3465,'1.21.1':3955,'26.4.1':5141}
 def options(folder,distance,**more):
     rows=dict(version=DATA[version],onboardAccessibility='false',renderDistance=distance,simulationDistance=8,pauseOnLostFocus='false',tutorialStep='none',enableVsync='false',maxFps=260,
         fullscreen='false',skipMultiplayerWarning='true',joinedFirstServer='true',autosaveIndicator='false'); rows.update(more)
     if DATA[version]<2000:rows=dict(renderDistance=8,maxFps=30,clouds='false',particles=2,entityShadows='false',bobView='false',pauseOnLostFocus='false',enableVsync='false',fancyGraphics='true',lang='en_US' if version=='1.7.10' else 'en_us',**({} if version=='1.7.10' else dict(version=1343,tutorialStep='none')))
-    (folder/'options.txt').write_text(''.join(f'{k}:{v}\n' for k,v in rows.items()))
+    # The resource packs that a pack chose belong to its start.
+    chosen=folder/'options.txt'; rows.update(re.findall('(?m)^(resourcePacks|incompatibleResourcePacks):(.*)$',chosen.read_text(encoding='utf8',errors='replace')) if chosen.exists() else [])
+    chosen.write_text(''.join(f'{k}:{v}\n' for k,v in rows.items()),encoding='utf8')
 
 def crashes(d,tag,args):
     """What Java writes when it breaks itself: its report without the command line and the environment, and the data to compile the same method again."""
@@ -151,6 +153,10 @@ def bare(kind):
     with gzip.open(out/f'bare-{kind}.classes.gz','wt',encoding='utf8') as f:f.write('\n'.join(f'{n}\t{"image" if "shared objects" in v else "made" if v.startswith(("__","jrt")) is False and "/" not in v else "file"}' for n,v in found.items()))
     emit('bare',kind=kind,atlases=atlases,classes=len(found),image=sum('shared objects' in v for v in found.values()),runtime=[l[l.index('Axial'):][:200] for l in lines if 'Axial' in l][:40])
 
+def ruled(commands):
+    """Newer games call their rules otherwise."""
+    if not version.startswith('26'):return commands
+    return [c.replace('doWeatherCycle','advance_weather').replace('doDaylightCycle','advance_time') for c in commands]
 def world(folder,properties,commands,java):
     """The server of the same version makes the world."""
     row=next(v for v in json.loads(names.get('https://piston-meta.mojang.com/mc/game/version_manifest_v2.json'))['versions'] if v['id']==version)
@@ -159,7 +165,7 @@ def world(folder,properties,commands,java):
     p=sp.Popen([java,'-Xmx3G','-jar','server.jar','nogui'],cwd=folder,stdin=sp.PIPE,stdout=sp.PIPE,stderr=sp.STDOUT); log=[]
     for l in p.stdout:
         log.append(l.decode('utf8','replace').rstrip())
-        if b'Done (' in l:p.stdin.write(('\n'.join(commands)+'\nstop\n').encode()); p.stdin.flush()
+        if b'Done (' in l:p.stdin.write(('\n'.join(ruled(commands))+'\nstop\n').encode()); p.stdin.flush()
     emit('world',exit=p.wait(),files=sum(1 for _ in (folder/'world').rglob('*')),log=[l[:160] for l in log[-6:]])
     return folder/'world'
 
@@ -203,10 +209,16 @@ def compiled(tag,n):
     file.unlink()
 
 HEIGHT={'1.16.5':'120'}.get(version,'150')
+HEAVY=os.environ.get('WITHOUT','').startswith(('pack=','whole=','set='))
+def small(MB):
+    """From here on the games have the memory of a smaller computer."""
+    if host.win:
+        holder=sp.Popen([sys.executable,'-B',str(here/'hold.py'),MB],stdin=sp.PIPE,stdout=sp.PIPE); said=holder.stdout.readline().decode().strip(); emit('small',said=said); assert said.startswith('held'); time.sleep(60); return holder
+    group='/sys/fs/cgroup/little'; sp.run(f'sudo mkdir -p {group}; echo {int(MB)<<20} | sudo tee {group}/memory.max; sync; echo 3 | sudo tee /proc/sys/vm/drop_caches; echo {os.getpid()} | sudo tee {group}/cgroup.procs',shell=True,check=True); emit('small',said=Path(group+'/memory.max').read_text())
 AREA=['forceload add -256 -256 -1 -1','forceload add 0 -256 255 -1','forceload add -256 0 -1 255','forceload add 0 0 255 255','forceload remove all']
 def primed(source,commands,java):
     """The game with its mods opens the world once, so no measured start has to convert anything."""
-    ok,d,_=play('off','prime-'+source.parent.name,'prime',dict(source=source),dict(commands=';'.join(commands),y=HEIGHT),900 if os.environ['MODE']=='scene' else 240)
+    ok,d,_=play('off','prime-'+source.parent.name,'prime',dict(source=source),dict(commands=';'.join(ruled(commands)),y=HEIGHT),900 if os.environ['MODE']=='scene' or HEAVY else 240)
     if not ok:raise SystemExit('The world has no start')
     to=work/('studied-'+source.parent.name); shutil.copytree(d/'saves/source',to); shutil.rmtree(d/'saves/source'); return to
 
@@ -220,7 +232,8 @@ def speed(order,rounds,java,plan,old=False):
         plan=dict(plan,first=60,travel=0,rest=0,stand=0,capped=0); rounds*=2
     else:save=primed(world(work/'plain',f'level-seed={plan["seed"]}\n',['gamerule doWeatherCycle false','weather clear 1000000',*AREA,'save-all flush'],java),
         ['gamerule doWeatherCycle false','weather clear 1000000','gamemode creative @a','time set 1000','gamerule doDaylightCycle true'],java)
-    times=dict(y=HEIGHT,speed=10.9,stacks=plan.get('stacks',0),**{k:plan[k] for k in('wait','first','travel','rest','stand','capped')}); limit=sum(plan[k] for k in('wait','first','travel','rest','stand','capped'))+240
+    times=dict(y=HEIGHT,speed=10.9,stacks=plan.get('stacks',0),busy=plan.get('busy',0),reload=plan.get('reload',0),parks=plan.get('parks',0),**{k:plan[k] for k in('wait','first','travel','rest','stand','capped')}); limit=sum(plan[k] for k in('wait','first','travel','rest','stand','capped'))+(900 if HEAVY or os.environ.get('MEMORY_MB') else 240)+(1200 if plan.get('busy') else 0)
+    holder=small(os.environ['MEMORY_MB']) if os.environ.get('MEMORY_MB') else None
     for n in range(rounds):
         # Each kind comes first, second and so on equally often.
         turn=order[n%len(order):]+order[:n%len(order)]
@@ -279,6 +292,6 @@ if __name__=='__main__':
     else:cpu=sp.run('lscpu | grep -E "Model name|Core|Thread|MHz"',shell=True,capture_output=True).stdout.decode()
     emit('machine',cpu=cpu,mode=os.environ['MODE']); prepare(); java=kinds['off']['args'][0]
     if os.environ['MODE']=='start':starts(os.environ['ORDER'].split(),plan['rounds'])
-    elif os.environ['MODE'] in('speed','old'):speed(os.environ['ORDER'].split(),plan['rounds'],java,plan,os.environ['MODE']=='old')
+    elif os.environ['MODE'] in('speed','old'):speed(os.environ['ORDER'].split(),int(os.environ.get('ROUNDS') or plan['rounds']),java,plan,os.environ['MODE']=='old')
     else:
         import looks; looks.main(sys.modules['__main__'],java,plan)

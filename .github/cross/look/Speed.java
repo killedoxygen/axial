@@ -114,9 +114,17 @@ final class Speed extends World {
             double angle = t * 5.6 / 32;
             place(32 * Math.cos(angle), y, 32 * Math.sin(angle), (float) (t * 30 % 360 - 180), 25);
         } else {
-            double angle = first * 5.6 / 32, along = Math.min(t - first, travel) * speed;
+            double angle = first * 5.6 / 32, along = (Math.min(t - first, travel) + flown + (from == 0 ? 0 : (System.nanoTime() - from) / 1e9)) * speed;
             place(x = 32 * Math.cos(angle) + along, y, z = 32 * Math.sin(angle), -90, 25);
         }
+    }
+
+    private volatile double flown;
+    private volatile long from;
+    /** Goes on from where the long flight ended, or stops there. */
+    void fly(boolean on) {
+        if (!on) flown += (System.nanoTime() - from) / 1e9;
+        from = on ? System.nanoTime() : 0;
     }
 
     private void until(double seconds) throws Exception {
@@ -132,8 +140,11 @@ final class Speed extends World {
         Thread.sleep((long) (1000 * number("wait")));
         // A start that was quicker can wait at the title until another one would have been there.
         while (Look.ms() < Integer.parseInt(Look.plan.getProperty("notbefore", "0"))) Thread.sleep(5);
+        Baking lock = Baking.begin();
+        Object waits = number("parks") > 0 ? Baking.record() : null;
         account("open");
         join("studied");
+        Look.say("clock " + System.currentTimeMillis());
         start = System.nanoTime();
         account("first");
         ScheduledExecutorService clock = Executors.newSingleThreadScheduledExecutor(r -> { Thread t = new Thread(r, "Look steps"); t.setDaemon(true); return t; });
@@ -154,25 +165,37 @@ final class Speed extends World {
         account("rest");
         Look.say("rest");
         until(first + travel + rest);
+        write();
+        if (number("busy") > 0) new Busy(this).run();
         account("stand");
         Look.say("stand");
         until(first + travel + rest + stand);
         account("capped");
         Look.say("capped");
-        on(game, () -> { G.call(G.get(game, "Minecraft.window"), "Window.setFramerateLimit", 60); return null; });
+        if (capped > 0) on(game, () -> { G.call(G.get(game, "Minecraft.window"), "Window.setFramerateLimit", 60); return null; });
         until(first + travel + rest + stand + capped);
         account("end");
         Look.say("end");
         over = true;
         recorder.join();
         clock.shutdownNow();
+        if (waits != null) Baking.write(waits, Look.out + ".jfr");
         write();
+        collected("collected");
+        if (number("reload") > 0) {
+            reload();
+            collected("collected after a reload");
+        }
+        if (lock != null) lock.end();
+    }
+
+    private void collected(String when) throws Exception {
         System.gc();
         Thread.sleep(1000);
         System.gc();
         Thread.sleep(500);
         notes.clear();
-        account("collected");
+        account(when);
         for (String line : notes) Look.say("memory " + line);
     }
 
@@ -222,9 +245,9 @@ final class Speed extends World {
         } catch (Throwable t) { Look.say("at unknown " + t); }
     }
 
-    private void write() throws Exception {
+    void write() throws Exception {
         try (PrintWriter to = new PrintWriter(new OutputStreamWriter(new GZIPOutputStream(new FileOutputStream(Look.out + ".rows.gz")), "UTF-8"))) {
-            for (String note : notes) to.println(note);
+            synchronized (notes) { for (String note : notes) to.println(note); }
             String[] names = {"frames", "ticks", "collections", "chunks", "drawn"};
             Rows[] all = {frames, ticks, collections, chunks, queue};
             for (int k = 0; k < all.length; k++) {

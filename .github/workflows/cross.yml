@@ -16,10 +16,8 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       from: ${{ steps.read.outputs.from }}
-      main: ${{ steps.read.outputs.main }}
-      new: ${{ steps.read.outputs.new }}
+      busy: ${{ steps.read.outputs.busy }}
       jobs: ${{ steps.read.outputs.jobs }}
-      systems: ${{ steps.read.outputs.systems }}
       parallel: ${{ steps.read.outputs.parallel }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -33,84 +31,13 @@ jobs:
           python3 - >> "$GITHUB_OUTPUT" <<'END'
           import json
           plan=json.load(open('.github/cross/plan.json'))
-          for name in('from','main','new','parallel'):print(f'{name}={plan[name]}')
+          for name in('from','busy','parallel'):print(f'{name}={plan[name]}')
           print('jobs='+json.dumps(plan['jobs']))
-          print('systems='+json.dumps(sorted({j['os'] for j in plan['jobs']}) or ['ubuntu-24.04','windows-2025']))
           END
 
-  compiler:
-    needs: plan
-    if: needs.plan.outputs.from == ''
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    strategy:
-      matrix:
-        kind: [new]
-    steps:
-      - &checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-          ref: ${{ needs.plan.outputs.new }}
-      - run: |
-          export JAVA_HOME=$JAVA_HOME_21_X64
-          python3 -B runtime/build.py test
-          cp .run-logs/m2-compiler/compiler.jar .
-      - uses: &upload actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: compiler-${{ matrix.kind }}
-          path: compiler.jar
-          retention-days: 5
-
-  build:
-    needs: [plan, compiler]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      max-parallel: 2
-      matrix:
-        kind: [new]
-        os: ${{ fromJSON(needs.plan.outputs.systems) }}
-    env:
-      AXIAL_RUNTIME_COMPILER: ${{ github.workspace }}/compiler.jar
-      CARGO_PROFILE_RELEASE_LTO: 'off'
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
-    steps:
-      - *checkout
-      - uses: &download actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: compiler-${{ matrix.kind }}
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        with:
-          node-version: 26.13.0
-          package-manager-cache: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
-        with:
-          version: 11.28.10
-          run_install: false
-      - if: runner.os == 'Linux'
-        run: |
-          sudo apt-get -o Acquire::Retries=3 update -qq
-          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends libdbus-1-dev pkg-config
-      - run: |
-          python -c "import hashlib;assert hashlib.sha256(open('compiler.jar','rb').read()).hexdigest()==open('runtime/compiler.sha256').read().strip()"
-          pnpm --dir frontend install --frozen-lockfile --ignore-scripts
-          pnpm --dir frontend run build
-          rustup toolchain install --no-self-update
-          mkdir -p bin
-          node scripts/cargo-target.mjs run -- cargo build --locked --release -p axial-api
-          cp target/release/axial-api${{ runner.os == 'Windows' && '.exe' || '' }} bin/
-      - uses: *upload
-        with:
-          name: launcher-${{ matrix.kind }}-${{ matrix.os }}
-          path: bin/
-          retention-days: 5
-
   play:
-    needs: [plan, build]
-    if: ${{ !cancelled() && needs.plan.outputs.jobs != '[]' && needs.plan.result == 'success' && (needs.build.result == 'success' || needs.plan.outputs.from != '') }}
+    needs: plan
+    if: needs.plan.outputs.jobs != '[]'
     timeout-minutes: 355
     strategy:
       fail-fast: false
@@ -129,24 +56,24 @@ jobs:
       KINDS: ${{ matrix.job.kinds }}
       ORDER: ${{ matrix.job.order }}
       WITHOUT: ${{ matrix.job.without }}
+      ROUNDS: ${{ matrix.job.rounds }}
+      MEMORY_MB: ${{ matrix.job.memory }}
+      GAME_MB: ${{ matrix.job.heap }}
+      BUSY: ${{ needs.plan.outputs.busy }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          sparse-checkout: .github/cross
-      - uses: *download
+          sparse-checkout: .github
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: launcher-new-${{ matrix.job.os }}
-          path: bin-main
-          run-id: ${{ needs.plan.outputs.main }}
+          pattern: launcher-*-${{ matrix.job.os }}
+          path: launchers
+          run-id: ${{ needs.plan.outputs.from }}
           github-token: ${{ github.token }}
-      - uses: *download
-        with:
-          name: launcher-new-${{ matrix.job.os }}
-          path: bin-new
-          run-id: ${{ needs.plan.outputs.from || github.run_id }}
-          github-token: ${{ github.token }}
-      - run: cp -r bin-new bin-off; cp -r bin-new bin-alt
+      - run: |
+          for kind in $KINDS; do [ $kind = off ] || mv "launchers/launcher-$kind-${{ matrix.job.os }}" "bin-$kind"; done
+          cp -r bin-main bin-off
       - if: runner.os == 'Linux'
         run: |
           sudo mkdir -p /etc/systemd/resolved.conf.d
@@ -161,7 +88,7 @@ jobs:
           python -B .github/cross/mesa.py
           bash .github/cross/kinds.sh
       - if: always()
-        uses: *upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: play-${{ matrix.job.mode }}-${{ matrix.job.os }}-${{ matrix.job.game }}-${{ matrix.job.tag }}
           path: results/

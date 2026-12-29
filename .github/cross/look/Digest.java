@@ -83,27 +83,6 @@ final class Digest extends World {
 
     private void attempt_(Part work) { try { work.write(); } catch (Throwable t) { Look.say("step broke " + t); } }
 
-    private void reload() throws Exception {
-        Look.say("reload");
-        ((Future<?>) on(game, () -> G.call(game, "Minecraft.reloadResourcePacks"))).get(600, TimeUnit.SECONDS);
-        while (G.get(game, "Minecraft.overlay") != null) Thread.sleep(50);
-        Look.say("reloaded");
-        Thread.sleep(2000);
-    }
-
-    @SuppressWarnings("unchecked") private void pack(String part, boolean use) throws Exception {
-        Object packs = G.call(game, "Minecraft.getResourcePackRepository");
-        on(game, () -> {
-            G.call(packs, "PackRepository.reload");
-            List<String> chosen = new ArrayList<>((Collection<String>) G.call(packs, "PackRepository.getSelectedIds"));
-            for (String id : (Collection<String>) G.call(packs, "PackRepository.getAvailableIds")) if (id.contains(part)) { chosen.remove(id); if (use) chosen.add(id); }
-            G.call(packs, "PackRepository.setSelected", chosen);
-            Look.say("packs " + G.call(packs, "PackRepository.getSelectedIds"));
-            return null;
-        });
-        reload();
-    }
-
     private void language(String code) throws Exception {
         on(game, () -> {
             Object manager = G.call(game, "Minecraft.getLanguageManager"), chosen = code;

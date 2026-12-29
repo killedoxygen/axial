@@ -9,14 +9,14 @@ def png(w,h,at):
 def tile(r,g,b,edge):
     """A filled square whose lines say which sides are open."""
     return png(16,16,lambda x,y:(255,255,255,255) if 'l' in edge and x<2 or 'r' in edge and x>13 or 't' in edge and y<2 or 'b' in edge and y>13 else (r,g,b,255))
-FORMAT={'1.16.5':6,'1.18.2':8,'1.20.1':15,'1.21.1':34}
+FORMAT={'1.16.5':6,'1.18.2':8,'1.20.1':15,'1.21.1':34,'26.4.1':104}
 
 def pack(version):
     """In the layout of OptiFine, which Continuity, Entity Texture and Model Features and CIT Resewn read, and with changed files of the game itself."""
     z=io.BytesIO(); o='assets/minecraft/optifine/'
     with zipfile.ZipFile(z,'w') as f:
         def put(name,data):f.writestr(name,data if isinstance(data,bytes) else data if isinstance(data,str) else json.dumps(data))
-        put('pack.mcmeta',dict(pack=dict(pack_format=FORMAT[version],description='look')))
+        put('pack.mcmeta',dict(pack=dict(pack_format=FORMAT[version],description='look',**(dict(supported_formats=[1,999],min_format=1,max_format=999) if version not in('1.16.5','1.18.2') else {}))))
         put('assets/minecraft/textures/block/cobblestone.png',png(32,32,lambda x,y:((x*8)&255,(y*8)&255,(x^y)*8&255,255)))
         put('assets/minecraft/models/block/oak_planks.json',dict(parent='block/block',textures=dict(all='block/oak_planks',particle='block/oak_planks'),elements=[dict({'from':[0,0,0],'to':[16,8,16]},faces={s:dict(texture='#all') for s in('north','south','east','west','up','down')}),dict({'from':[4,8,4],'to':[12,16,12]},faces={s:dict(texture='#all') for s in('north','south','east','west','up')})]))
         put('assets/minecraft/lang/en_us.json',{'block.minecraft.stone':'Look Stone'})
