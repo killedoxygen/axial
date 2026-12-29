@@ -78,20 +78,21 @@
   white-space: nowrap;
 }
 .cp-fact > :is(svg, .cp-art) {
-  display: inline-block;
   margin-right: var(--s1);
-  vertical-align: -1.5px;
 }
 .cp-fact > svg {
+  display: inline-block;
   width: 12px;
   height: 12px;
   color: var(--text-mute);
+  vertical-align: -1.5px;
 }
-/* An instance's tile, at the size of a word. */
-.cp-fact > .cp-tile {
-  --pic: 14px;
+/* A picture at the size of a word: a pick's, an instance's tile. By its middle, as its baseline is its content's. */
+.cp-fact > .cp-art {
+  --pic: 16px;
+  top: -1px;
   display: inline-grid;
-  vertical-align: -3px;
+  vertical-align: middle;
 }
 :is(a, button).cp-fact {
   padding: 0;

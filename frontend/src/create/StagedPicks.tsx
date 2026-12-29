@@ -26,7 +26,7 @@ export function StagedPicks({
     <span class="cp-facts">
       {draft.filter(fits).map((item) => (
         <Fact key={item.canonical_id} title={item.version_label && `${item.title} ${item.version_label}`}>
-          <Art url={item.icon_url} icon={KIND_ICON[item.kind]} size={16} />
+          <Art url={item.icon_url} icon={KIND_ICON[item.kind]} />
           {item.title}
         </Fact>
       ))}
