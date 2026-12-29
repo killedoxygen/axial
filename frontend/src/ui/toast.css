@@ -25,8 +25,8 @@
   }
 }
 /* A dialog can't be scrolled, so those that would stay on its buttons wait until it is closed. */
-#app:has(~ .cp-modal-panel) .cp-toast[data-stays='true'],
-.cp-dialog-overlay ~ .cp-toasts .cp-toast[data-stays='true'] {
+#app:has(~ .cp-modal) .cp-toast[data-stays='true'],
+.cp-ask ~ .cp-toasts .cp-toast[data-stays='true'] {
   display: none;
 }
 .cp-toast {

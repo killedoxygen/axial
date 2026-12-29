@@ -1,21 +1,12 @@
 import type { ComponentChildren, JSX } from 'preact';
 import { Button } from '../ui/Atoms';
-import { Modal, ModalContent, ModalTitle } from '../ui/Modal';
+import { Field } from '../ui/Field';
+import { Dialog } from '../ui/Modal';
 import { CapePicker } from './CapePicker';
 import { LazySkinThreePreview } from './LazySkinThreePreview';
 import { wardrobeContext } from './wardrobe-state';
 import type { MinecraftCape } from '../generated/MinecraftCape';
 import type { SkinVariant } from '../generated/SkinVariant';
-
-/** A labelled control in a skin dialog. */
-export function SkinField({ label, children }: { label: string; children: ComponentChildren }): JSX.Element {
-  return (
-    <div class="cp-skin-field" role="group" aria-label={label}>
-      <span>{label}</span>
-      {children}
-    </div>
-  );
-}
 
 /**
  * Adding or editing a skin: the figure in a holder at the left, its fields beside it, and the same ways out: cancel,
@@ -23,7 +14,6 @@ export function SkinField({ label, children }: { label: string; children: Compon
  */
 export function SkinDialog({
   title,
-  open,
   busy,
   preview,
   capes,
@@ -38,9 +28,8 @@ export function SkinDialog({
   ...surface
 }: {
   title: string;
-  open: boolean;
   busy: boolean;
-  preview: { src: string; name: string; variant: SkinVariant; capeSrc?: string } | null;
+  preview: { src: string; name: string; variant: SkinVariant; capeSrc?: string };
   capes: MinecraftCape[];
   capeId: string;
   onCapeChange: (value: string) => void;
@@ -56,36 +45,18 @@ export function SkinDialog({
   }): JSX.Element {
   const { skinActionsEnabled: canWear, account } = wardrobeContext.value;
   return (
-    <Modal open={open} onOpenChange={(next) => !next && !busy && onClose()}>
-      <ModalContent
-        className="cp-dialog cp-pop cp-skin-dialog"
-        aria-label={title}
-        data-saved-skin-edit-drop-surface={dropKey}
-        {...surface}
-      >
-        <ModalTitle>{title}</ModalTitle>
-        {preview && (
-          <div class="cp-skin-dialog-body">
-            <LazySkinThreePreview {...preview} />
-            <div class="cp-skin-dialog-form">
-              {children}
-              {capes.length > 0 && (
-                <SkinField label="Cape">
-                  <CapePicker capes={capes} value={capeId} onChange={onCapeChange} />
-                </SkinField>
-              )}
-            </div>
-          </div>
-        )}
-        <div class="cp-dialog-actions">
-          {extraAction}
-          <span class="cp-head-fill" />
-          <Button variant="ghost" disabled={busy} onClick={onClose}>
-            Cancel
-          </Button>
+    <Dialog
+      wide
+      title={title}
+      data-saved-skin-edit-drop-surface={dropKey}
+      {...surface}
+      busy={busy}
+      onClose={onClose}
+      quiet={extraAction}
+      actions={
+        <>
           <Button
-            variant={account ? 'ghost' : 'primary'}
-            icon="download"
+            variant={account ? 'secondary' : 'primary'}
             busy={!account && busy}
             disabled={!canSave}
             onClick={() => onSave(false)}
@@ -104,8 +75,20 @@ export function SkinDialog({
               Save and wear
             </Button>
           )}
+        </>
+      }
+    >
+      <div class="cp-skin-dialog">
+        <LazySkinThreePreview {...preview} />
+        <div class="cp-settings">
+          {children}
+          {capes.length > 0 && (
+            <Field name="Cape">
+              <CapePicker capes={capes} value={capeId} onChange={onCapeChange} />
+            </Field>
+          )}
         </div>
-      </ModalContent>
-    </Modal>
+      </div>
+    </Dialog>
   );
 }

@@ -1,35 +1,4 @@
 /* New instance: who it is, the loader, the version, what it starts with, then the one way to make it. */
-.cp-cr-card {
-  width: min(500px, calc(100vw - 48px));
-  border-radius: var(--rad-card);
-  background: var(--bg);
-  box-shadow: var(--shadow-pop);
-}
-.cp-cr {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: var(--s6);
-  max-height: calc(100vh - 48px);
-  padding: var(--s6);
-  overflow-y: auto;
-  border-radius: inherit;
-  box-sizing: border-box;
-}
-.cp-cr-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  height: var(--h-sm);
-}
-.cp-cr-head h1 {
-  margin: 0;
-  font: var(--type-strong);
-}
-.cp-cr-head .cp-ibtn {
-  margin-right: calc(-1 * var(--s2));
-}
-
 /* The version of Minecraft, and beside it the loader's: the place is kept, so choosing a loader moves nothing. */
 .cp-cr-pair {
   display: grid;
@@ -213,39 +182,4 @@
 }
 .cp-cr-options[aria-expanded='true'] > svg {
   rotate: 90deg;
-}
-
-.cp-cr-notices {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s3);
-}
-
-/* Other ways in at the left, and the one main action. */
-.cp-cr-foot {
-  display: flex;
-  align-items: center;
-  gap: var(--s2);
-}
-.cp-cr-foot > .cp-btn--ghost:first-child {
-  margin-left: calc(-1 * var(--s3));
-}
-
-/* A modpack file dragged over the dialog: everything under the title becomes the drop target. */
-.cp-cr[data-drop] > :not(.cp-cr-head, .cp-cr-drop) {
-  visibility: hidden;
-}
-.cp-cr-drop {
-  position: absolute;
-  inset: 62px 20px 20px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: var(--s3);
-  border-radius: var(--rad-card);
-  background: var(--accent-soft);
-  color: var(--text);
-  font: var(--type-strong);
-  pointer-events: none;
 }

@@ -120,7 +120,7 @@ function harness() {
       Status: 'Status',
     },
     'ui/Item': { Item: 'Item' },
-    'ui/Modal': { Modal: 'Modal', ModalContent: 'ModalContent', ModalHeader: 'ModalHeader', ModalTitle: 'ModalTitle' },
+    'ui/Modal': { Dialog: 'Dialog' },
     'ui/SelectionActionTray': { SelectionCheckbox: 'SelectionCheckbox' },
     'discover/shared': { KIND_ICON: {} },
   };
@@ -222,7 +222,7 @@ function nodes(value: unknown): ViewNode[] {
   if (Array.isArray(value)) return value.flatMap(nodes);
   if (!value || typeof value !== 'object') return [];
   const node = value as ViewNode;
-  return [node, ...nodes(node.props.children)];
+  return [node, ...nodes(node.props.actions), ...nodes(node.props.children)];
 }
 
 function text(value: unknown): string {

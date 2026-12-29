@@ -133,14 +133,14 @@
   cursor: not-allowed;
 }
 /* The switcher hangs beside the rail's account button, never as a centred dialog. */
-.cp-modal-panel.cp-account-switcher {
+.cp-modal.cp-account-switcher {
   inset: auto auto 12px 82px;
   gap: var(--s2);
   width: 310px;
   margin: 0;
   transform-origin: bottom left;
 }
-.cp-modal-overlay:has(+ .cp-account-switcher) {
+.cp-veil:has(+ .cp-account-switcher) {
   background: none;
 }
 .cp-account-switcher .cp-notice {
@@ -495,12 +495,6 @@
   height: 200%;
   image-rendering: pixelated;
 }
-.cp-capes-note {
-  flex-basis: 100%;
-  margin: 0;
-  color: var(--text-mute);
-  font: var(--type-small);
-}
 .cp-capes-pop {
   padding: var(--s4);
 }
@@ -541,42 +535,13 @@
 
 /* ── Adding or editing a skin ── */
 .cp-skin-dialog {
-  width: min(460px, 100%);
-}
-.cp-skin-dialog[data-drop='true'] {
-  outline: 1.5px solid var(--accent);
-}
-.cp-skin-dialog-body {
   display: grid;
-  grid-template-columns: 120px minmax(0, 1fr);
-  gap: var(--s4);
+  grid-template-columns: 150px minmax(0, 1fr);
+  gap: var(--s6);
 }
-.cp-skin-dialog-body > .cp-skin-three {
+.cp-skin-dialog > .cp-skin-three {
   overflow: hidden;
-  height: 180px;
+  min-height: 200px;
   border-radius: var(--rad-card);
   background: var(--fill);
-}
-.cp-skin-dialog-form {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s3);
-  min-width: 0;
-}
-.cp-skin-field {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--s2);
-}
-.cp-skin-field > span:first-child {
-  flex-basis: 100%;
-  color: var(--text-dim);
-  font: var(--type-control);
-}
-.cp-skin-field > .cp-field {
-  flex: 1;
-}
-.cp-skin-dialog .cp-dialog-actions {
-  align-items: center;
 }

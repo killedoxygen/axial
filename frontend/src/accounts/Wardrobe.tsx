@@ -192,11 +192,11 @@ export function Wardrobe({
   if (canWear && profileSkin && op === null) {
     profileMenu.push(
       { icon: 'download', label: 'Save locally', onSelect: () => void saveProfileSkinLocally() },
-      { icon: 'x', label: 'Reset profile skin', onSelect: () => void resetProfileSkin() },
+      { icon: 'x', label: 'Reset skin', onSelect: () => void resetProfileSkin() },
     );
   }
   if (canWear && profileCape && op === null) {
-    profileMenu.push({ icon: 'x', label: 'Reset profile cape', onSelect: () => void resetProfileCape() });
+    profileMenu.push({ icon: 'x', label: 'Remove cape', onSelect: () => void resetProfileCape() });
   }
 
   const problems = [

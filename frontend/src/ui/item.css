@@ -156,12 +156,12 @@ button.cp-row {
   cursor: pointer;
 }
 :is(.cp-row, .cp-tr:not(.cp-th)):is(:hover, [data-active='true'], [data-selected='true']) {
-  --chip-bg: var(--lit-2);
+  --chip-bg: var(--fill-2);
   --chip-bg-hover: var(--fill-3);
-  background: var(--lit);
+  background: var(--fill);
 }
 :is(.cp-row, .cp-tr:not(.cp-th))[data-selected='true'] {
-  background: color-mix(in oklab, var(--accent) 9%, var(--lit));
+  background: color-mix(in oklab, var(--accent) 9%, var(--fill));
 }
 /* Switched off, or not to be had: what it is steps back, why and what can be done about it do not. */
 :is(.cp-row, .cp-tr)[data-off='true'] :is(.cp-item-art, .cp-item-name > strong, .cp-fact) {

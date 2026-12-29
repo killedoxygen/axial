@@ -191,9 +191,9 @@ export function SkinRoom({
         );
       case 'profile': {
         const menu: ContextMenuItem[] = [];
-        if (canWear) menu.push({ icon: 'x', label: 'Reset profile skin', onSelect: () => void resetProfileSkin() });
+        if (canWear) menu.push({ icon: 'x', label: 'Reset skin', onSelect: () => void resetProfileSkin() });
         if (canWear && profileCape(account)) {
-          menu.push({ icon: 'x', label: 'Reset profile cape', onSelect: () => void resetProfileCape() });
+          menu.push({ icon: 'x', label: 'Remove cape', onSelect: () => void resetProfileCape() });
         }
         return (
           <>

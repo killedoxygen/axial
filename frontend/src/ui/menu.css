@@ -4,10 +4,6 @@
   background: var(--pop);
   box-shadow: var(--shadow-pop);
   color: var(--text);
-  --lit: var(--fill-2);
-  --lit-2: var(--fill-3);
-  --chip-bg: var(--fill-3);
-  --chip-bg-hover: oklch(from var(--fill-3) calc(l + 0.04) c h);
   --bleed: 0px;
 }
 /* Every popover arrives the same way: out of the edge it hangs from. */

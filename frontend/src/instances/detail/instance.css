@@ -112,54 +112,6 @@
   padding-top: var(--s2);
 }
 
-/* The lightbox: the shot on the deep frame, its name, facts and actions above it. */
-.cp-shot-lightbox {
-  display: flex;
-  flex-direction: column;
-  width: min(1180px, calc(100vw - 96px));
-  border-radius: var(--rad-card);
-  background: var(--pop);
-  box-shadow: var(--shadow-pop);
-  overflow: hidden;
-}
-.cp-shot-lightbox-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--s3);
-  padding: var(--s3) var(--s3) var(--s3) var(--s4);
-}
-.cp-shot-lightbox-actions {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 2px;
-}
-.cp-shot-lightbox > .cp-notice {
-  margin: 0 var(--s4) var(--s3);
-}
-.cp-shot-lightbox-stage {
-  position: relative;
-  background: var(--bg-deep);
-}
-.cp-shot-lightbox-stage > img {
-  display: block;
-  width: 100%;
-  max-height: calc(100vh - 180px);
-  object-fit: contain;
-}
-.cp-shot-lightbox-nav {
-  position: absolute;
-  top: 50%;
-  translate: 0 -50%;
-}
-.cp-shot-lightbox-nav--prev {
-  left: 12px;
-}
-.cp-shot-lightbox-nav--next {
-  right: 12px;
-}
-
 /* Logs: the file's own lines, set tight; the level is the line's colour. */
 .cp-log {
   display: grid;

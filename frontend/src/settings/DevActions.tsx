@@ -17,7 +17,7 @@ export function DevActions(): JSX.Element {
       const { showConfirm } = await import('../ui/Dialog');
       const confirmed = await showConfirm(
         'Delete this isolated development profile and its managed library, then restart? Other profiles, external libraries and saved Microsoft credentials are kept.',
-        { destructive: true, confirmText: 'Reset' },
+        { title: 'Reset development profile', destructive: true, confirmText: 'Reset' },
       );
       if (!confirmed) {
         resetInFlight.current = false;

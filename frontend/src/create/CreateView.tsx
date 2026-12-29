@@ -1,11 +1,11 @@
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { Button, Fact, IconButton, Input, Notice } from '../ui/Atoms';
-import { Face } from '../ui/Face';
+import { Button, Fact, Input, Notice } from '../ui/Atoms';
+import { DialogCard } from '../ui/DialogCard';
 import { Field } from '../ui/Field';
 import { InstanceTile } from '../ui/InstanceVisual';
 import { Icon } from '../ui/Icons';
-import { Modal, ModalContent } from '../ui/Modal';
+import { Modal } from '../ui/Modal';
 import { SelectField } from '../ui/Select';
 import { closeCreate, createModpack, createOpen, createQuick, navigate } from '../app/route';
 import { LoaderTiles } from './LoaderTiles';
@@ -15,29 +15,18 @@ import { VersionPicker } from './VersionPicker';
 import { useModpackFileImport } from './modpack-file';
 import { useCreateForm, type CreateForm } from './use-create-form';
 
-export function CreateView(): JSX.Element {
+export function CreateView(): JSX.Element | null {
+  if (!createOpen.value) return null;
   return (
-    <Modal
-      open={createOpen.value}
-      onOpenChange={(next: boolean) => {
-        if (!next) closeCreate();
-      }}
-    >
-      <ModalContent
-        className="cp-cr-card"
-        aria-label="Create instance"
-        aria-describedby={undefined}
-        showCloseButton={false}
-      >
-        {/* An identified modpack file reopens the card in its setup mode. */}
-        <CreateCard
-          key={
-            createModpack.value
-              ? `${createModpack.value.canonical_id}:${createModpack.value.version_id}`
-              : (createQuick.value?.selectionId ?? 'new')
-          }
-        />
-      </ModalContent>
+    <Modal label="Create instance" onClose={closeCreate}>
+      {/* An identified modpack file reopens the card in its setup mode. */}
+      <CreateCard
+        key={
+          createModpack.value
+            ? `${createModpack.value.canonical_id}:${createModpack.value.version_id}`
+            : (createQuick.value?.selectionId ?? 'new')
+        }
+      />
     </Modal>
   );
 }
@@ -143,7 +132,7 @@ function Notices({ form, packError }: { form: CreateForm; packError: string | nu
       );
     }),
   ].filter(Boolean);
-  return shown.length > 0 ? <div class="cp-cr-notices">{shown}</div> : null;
+  return shown.length > 0 ? <div class="cp-notices">{shown}</div> : null;
 }
 
 function CreateCard(): JSX.Element {
@@ -177,71 +166,16 @@ function CreateCard(): JSX.Element {
   }, [form.canCreate, form.submitting, form.submit, pack]);
 
   return (
-    <div class="cp-cr" ref={rootRef} data-drop={packFile.dropActive || undefined} {...packFile.dropHandlers}>
-      {packFile.input}
-      <header class="cp-cr-head">
-        <h1>{pack ? 'Set up modpack' : 'New instance'}</h1>
-        <IconButton icon="x" tooltip="Close (Esc)" onClick={closeCreate} />
-      </header>
-
-      <div class="cp-cr-who">
-        <div class="cp-cr-art">
-          <InstanceTile inst={identity.preview} />
-          <button
-            type="button"
-            class="cp-cr-reroll"
-            title="Shuffle colors"
-            aria-label="Shuffle colors"
-            onClick={identity.shuffleColor}
-          >
-            <Icon name="refresh" size={11} stroke={2.4} />
-          </button>
-        </div>
-        <Input value={identity.name} onChange={identity.rename} placeholder={identity.placeholder} ariaLabel="Name" />
-      </div>
-
-      {pack ? (
-        <Field name="Runs on">
-          <Fact>
-            {form.source.label} {pack.minecraft}
-          </Fact>
-        </Field>
-      ) : (
-        <>
-          <Field name="Loader">
-            <LoaderTiles source={form.source} />
-          </Field>
-          <div class="cp-cr-pair">
-            <Field name="Minecraft">
-              <VersionPicker
-                versions={versions}
-                open={versionsOpen}
-                onOpenChange={setVersionsOpen}
-                inputRef={versionRef}
-                onCreate={() => void form.submit()}
-              />
-            </Field>
-            {form.loaderBuild.shown && (
-              <Field name={form.source.label}>
-                <LoaderBuild build={form.loaderBuild} />
-              </Field>
-            )}
-          </div>
-        </>
-      )}
-
-      {draft && (
-        <Field name="Your picks">
-          <StagedPicks draft={draft} dropped={form.staged.dropped} />
-        </Field>
-      )}
-
-      <Options options={form.options} />
-
-      <Notices form={form} packError={packFile.error} />
-
-      <footer class="cp-cr-foot">
-        {!pack && !draft && (
+    <DialogCard
+      wide
+      title={packFile.dropActive ? 'Drop to set up this modpack' : pack ? 'Set up modpack' : 'New instance'}
+      cardRef={rootRef}
+      data-drop={packFile.dropActive || undefined}
+      {...packFile.dropHandlers}
+      onClose={closeCreate}
+      quiet={
+        !pack &&
+        !draft && (
           <>
             <Button
               variant="ghost"
@@ -263,20 +197,73 @@ function CreateCard(): JSX.Element {
             >
               From another launcher
             </Button>
+            {packFile.input}
           </>
-        )}
-        <span class="cp-head-fill" />
+        )
+      }
+      actions={
         <Button busy={form.submitting} disabled={!form.canCreate} sound="affirm" onClick={() => void form.submit()}>
           {pack ? 'Create and install' : 'Create'}
         </Button>
-      </footer>
-
-      {packFile.dropActive && (
-        <div class="cp-cr-drop" aria-hidden="true">
-          <Face size={48} />
-          Drop to import this modpack
+      }
+    >
+      <div class="cp-settings">
+        <div class="cp-cr-who">
+          <div class="cp-cr-art">
+            <InstanceTile inst={identity.preview} />
+            <button
+              type="button"
+              class="cp-cr-reroll"
+              title="Shuffle colors"
+              aria-label="Shuffle colors"
+              onClick={identity.shuffleColor}
+            >
+              <Icon name="refresh" size={11} stroke={2.4} />
+            </button>
+          </div>
+          <Input value={identity.name} onChange={identity.rename} placeholder={identity.placeholder} ariaLabel="Name" />
         </div>
-      )}
-    </div>
+
+        {pack ? (
+          <Field name="Runs on">
+            <Fact>
+              {form.source.label} {pack.minecraft}
+            </Fact>
+          </Field>
+        ) : (
+          <>
+            <Field name="Loader">
+              <LoaderTiles source={form.source} />
+            </Field>
+            <div class="cp-cr-pair">
+              <Field name="Minecraft">
+                <VersionPicker
+                  versions={versions}
+                  open={versionsOpen}
+                  onOpenChange={setVersionsOpen}
+                  inputRef={versionRef}
+                  onCreate={() => void form.submit()}
+                />
+              </Field>
+              {form.loaderBuild.shown && (
+                <Field name={form.source.label}>
+                  <LoaderBuild build={form.loaderBuild} />
+                </Field>
+              )}
+            </div>
+          </>
+        )}
+
+        {draft && (
+          <Field name="Your picks">
+            <StagedPicks draft={draft} dropped={form.staged.dropped} />
+          </Field>
+        )}
+
+        <Options options={form.options} />
+
+        <Notices form={form} packError={packFile.error} />
+      </div>
+    </DialogCard>
   );
 }

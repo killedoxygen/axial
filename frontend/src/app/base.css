@@ -115,18 +115,26 @@ input::placeholder {
   color: var(--text-mute);
 }
 
+/* The three control fills, each as far above what it stands on: the panel, or an overlay. */
+:root,
+.cp-pop {
+  --fill: oklch(calc(0.232 + var(--lift)) 0.013 var(--hue));
+  --fill-2: oklch(calc(0.272 + var(--lift)) 0.014 var(--hue));
+  --fill-3: oklch(calc(0.33 + var(--lift)) 0.015 var(--hue));
+}
+.cp-pop {
+  --lift: 0.055;
+}
 :root {
   color-scheme: dark;
+  --lift: 0;
 
   /* Colour. The hue is the only input: Settings changes it and every tone here follows. */
   --hue: 140;
-  /* The ground, darkest first: the frame, the panel, a quiet holder, the three control fills, an overlay. */
+  /* The ground, darkest first: the frame, the panel, a quiet holder, an overlay. */
   --bg-deep: oklch(0.155 0.012 var(--hue));
   --bg: oklch(0.185 0.012 var(--hue));
   --tile: oklch(0.218 0.013 var(--hue));
-  --fill: oklch(0.232 0.013 var(--hue));
-  --fill-2: oklch(0.272 0.014 var(--hue));
-  --fill-3: oklch(0.33 0.015 var(--hue));
   --pop: oklch(0.248 0.014 var(--hue));
   /* Text: what is read first, what goes with it, what is only looked up. All three are readable on every fill. */
   --text: oklch(0.96 0.005 var(--hue));
@@ -194,10 +202,7 @@ input::placeholder {
 
   --cp-rail-w: 72px;
 
-  /* A row in hand, and what rests on it. The row sticks out of its page by the bleed, so its content does not.
-     On an overlay all of it is one fill higher, and there is no room to stick out. */
-  --lit: var(--fill);
-  --lit-2: var(--fill-2);
+  /* A row in hand sticks out of its page by the bleed, so its content does not. */
   --bleed: var(--s3);
 
   /* The one shadow, for overlays only. */

@@ -462,7 +462,7 @@ test('removing a mod others need names them and removes them together only when 
   await actions.removeManagedMod(instance, sodium);
   assert.deepEqual(removals, [[instance.id, ['modrinth:sodium', 'modrinth:extra']]]);
   assert.match(String(choices[0]?.[0]), /extra depends on it/);
-  assert.deepEqual(choices[0]?.[2], { title: 'Other mods need sodium', cancelText: 'Keep sodium' });
+  assert.deepEqual(choices[0]?.[2], { title: 'Other mods need sodium' });
   await actions.removeManagedMod(instance, sodium);
   assert.equal(removals.length, 1);
 });

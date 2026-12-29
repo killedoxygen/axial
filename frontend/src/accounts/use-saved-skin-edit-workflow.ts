@@ -80,8 +80,8 @@ export function useSavedSkinEditWorkflow() {
   const closeSkinEditBeforeChanging = async (): Promise<boolean> => {
     if (!editKey) return true;
     if (hasUnsavedSkinEdit()) {
-      const ok = await showConfirm('Discard unsaved skin edits? Your local skin record will stay unchanged.', {
-        title: 'Discard skin edits',
+      const ok = await showConfirm('The skin stays as you last saved it.', {
+        title: 'Discard changes',
         destructive: true,
         confirmText: 'Discard',
       });

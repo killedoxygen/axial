@@ -1,55 +1,111 @@
-.cp-dialog-overlay {
+/* ── What stands in front of the page: the veil, a dialog or a picture on it, and a question, which can stand in front
+   of a dialog too. ── */
+.cp-veil {
   position: fixed;
   inset: 0;
-  z-index: var(--z-dialog);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: var(--s6);
+  z-index: calc(var(--z-dialog) - 1);
   background: color-mix(in oklab, var(--bg-deep) 62%, transparent);
-  animation: cp-fade-in var(--t-pop) var(--ease-out);
+  animation: cp-fade-in var(--t-pop) var(--ease-out) both;
   --enter-y: 0;
 }
-[data-leaving] > .cp-dialog {
-  animation: cp-leave var(--t-quick) var(--ease-in) both !important;
+.cp-ask {
+  z-index: var(--z-dialog);
+  display: grid;
+  place-items: center;
 }
-.cp-dialog {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s3);
-  width: min(420px, 100%);
-  padding: var(--s6);
-  border-radius: var(--rad-card);
-  --enter-y: 10px;
+.cp-modal {
+  position: fixed;
+  inset: 0;
+  z-index: calc(var(--z-dialog) - 1);
+  width: fit-content;
+  height: fit-content;
+  margin: auto;
+  outline: none;
+}
+.cp-modal,
+.cp-ask > .cp-dialog {
+  --enter-y: 12px;
   --enter-scale: 0.96;
   animation: cp-enter var(--t-pop) var(--ease-spring) backwards;
 }
-.cp-dialog--choice {
-  width: min(520px, 100%);
+.cp-ask[data-leaving] > .cp-dialog {
+  animation: cp-leave var(--t-quick) var(--ease-in) both !important;
 }
-.cp-dialog-title {
+
+.cp-dialog {
+  --in: var(--s6);
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s6);
+  width: min(420px, calc(100vw - 48px));
+  max-height: calc(100vh - 48px);
+  padding: var(--in);
+  border-radius: var(--rad-card);
+}
+.cp-dialog[data-wide] {
+  width: min(520px, calc(100vw - 48px));
+}
+/* A file held over it can be let go anywhere on it. */
+.cp-dialog[data-drop='true'] {
+  outline: 1.5px solid var(--accent);
+}
+.cp-dialog-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+}
+.cp-dialog-head h2 {
   display: flex;
   align-items: center;
   gap: var(--s3);
   margin: 0;
   font: var(--type-title);
 }
-.cp-dialog-body {
+.cp-dialog-head p {
   margin: 0;
   color: var(--text-dim);
   font: var(--type-body);
   white-space: pre-wrap;
 }
-.cp-dialog-actions {
+.cp-dialog-x {
+  position: absolute;
+  top: calc(var(--in) - var(--s1));
+  right: calc(var(--in) - var(--s2));
+}
+.cp-dialog-head:has(~ .cp-dialog-x) h2 {
+  padding-right: var(--h);
+}
+/* It scrolls between the head and the foot, which stay. Rows light up to its edges. */
+.cp-dialog-body {
+  --bleed: var(--s2);
   display: flex;
+  flex-direction: column;
+  min-height: 0;
+  margin: calc(-1 * var(--s1)) calc(-1 * var(--in));
+  padding: var(--s1) var(--in);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.cp-dialog-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: flex-end;
   gap: var(--s2);
 }
-.cp-dialog-actions--choice {
+.cp-dialog-quiet {
+  display: flex;
   flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+  margin-right: auto;
 }
-.cp-dialog-error {
-  margin-top: calc(-1 * var(--s2));
-  color: var(--err-text);
-  font: var(--type-small);
+/* Its words start where everything above it does. */
+.cp-dialog-quiet > .cp-btn--ghost:first-child {
+  margin-left: calc(-1 * var(--pad));
+}
+.cp-dialog-quiet > .cp-btn--ghost:first-child:has(> svg:first-child) {
+  margin-left: calc(-1 * var(--start));
 }

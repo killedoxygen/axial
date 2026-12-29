@@ -238,7 +238,7 @@ export function JvmArgsInput({ value, onChange }: { value: string; onChange: (va
             type="text"
             class="cp-argbox-input"
             value={draft}
-            placeholder={tokens.length ? '' : '-Xmx4G -XX:+UseG1GC ...'}
+            placeholder={tokens.length ? '' : '-Xmx4G -XX:+UseG1GC'}
             autocomplete="off"
             spellcheck={false}
             aria-label="Add JVM argument"

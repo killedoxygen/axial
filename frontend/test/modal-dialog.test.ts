@@ -201,14 +201,20 @@ function harness(
       },
     },
   };
+  const card = source<typeof import('../src/ui/DialogCard')>(
+    'ui/DialogCard.tsx',
+    { 'ui/Atoms': { Button: 'Button', IconButton: 'IconButton' }, 'ui/Face': { Face: 'Face' } },
+    globals,
+  );
   const dialogHooks = hooks();
   const dialogs = source<typeof import('../src/ui/Dialog')>(
     'ui/Dialog.tsx',
     {
       'preact/hooks': { ...dialogHooks, useLayoutEffect: dialogHooks.useEffect },
       'ui/use-leave': { useLeave: () => () => {} },
-      'ui/Atoms': { Button: 'Button', Input: 'Input' },
-      'ui/Face': { Face: 'Face' },
+      'ui/Atoms': { Button: 'Button', Input: 'Input', Status: 'Status' },
+      'ui/DialogCard': card,
+      'ui/Field': { Field: 'Field' },
     },
     globals,
   );
@@ -217,20 +223,12 @@ function harness(
   const modal = source<typeof import('../src/ui/Modal')>(
     'ui/Modal.tsx',
     {
-      preact: { createContext: () => ({}) },
       'preact/compat': { createPortal: (children: unknown) => children },
-      'preact/hooks': {
-        ...modalHooks,
-        useContext: () => ({
-          close: () => {
-            closed++;
-          },
-        }),
-      },
-      'ui/Icons': { Icon: 'Icon' },
+      'preact/hooks': modalHooks,
       'ui/motion': { leaveBehind() {} },
       'ui/cn': { cn: (...names: string[]) => names.filter(Boolean).join(' ') },
       'ui/Dialog': dialogs,
+      'ui/DialogCard': card,
     },
     globals,
   );
@@ -277,15 +275,18 @@ function harness(
     globals,
   );
   const lightboxHooks = hooks();
+  const viewer = source<typeof import('../src/ui/Viewer')>(
+    'ui/Viewer.tsx',
+    { 'preact/hooks': lightboxHooks, 'ui/Atoms': atoms, 'ui/Item': { Item: 'Item' }, 'ui/Modal': modal },
+    globals,
+  );
   let mutation: Promise<void> | undefined;
   let shot = { name: 'before.png', size: 512, modified_at: '2026-10-04T12:00:00Z' };
   const renamed: string[] = [];
   const lightbox = source<typeof import('../src/instances/detail/components/screenshot-lightbox')>(
     'instances/detail/components/screenshot-lightbox.tsx',
     {
-      'preact/hooks': lightboxHooks,
-      'ui/Item': { Item: 'Item' },
-      'ui/Modal': modal,
+      'ui/Viewer': viewer,
       'ui/Atoms': atoms,
       'ui/format': source('ui/format.ts', {}, globals),
       'instances/detail/instance-actions': {},
@@ -353,7 +354,7 @@ function harness(
     }
     const selectedLightbox = paneTree.find((node) => node.type === lightbox.ScreenshotLightbox);
     lightboxHooks.begin();
-    const tree = nodes(
+    const shown = nodes(
       withPane
         ? selectedLightbox
           ? lightbox.ScreenshotLightbox(selectedLightbox.props as Parameters<typeof lightbox.ScreenshotLightbox>[0])
@@ -372,7 +373,8 @@ function harness(
             },
             onRefresh: () => undefined,
           }),
-    );
+    ).find((node) => node.type === viewer.Viewer);
+    const tree = shown ? nodes(viewer.Viewer(shown.props as unknown as Parameters<typeof viewer.Viewer>[0])) : [];
     lightboxTree = tree;
     lightboxHooks.flush();
     if (withPane && tree.length === 0) {
@@ -391,9 +393,9 @@ function harness(
         target.disabled = button.props.disabled === true;
         if (target === opener) renameClick = button.props.onClick as (() => void) | undefined;
       }
-      const modalContent = tree.find((node) => node.type === modal.ModalContent)!;
+      const modalContent = tree.find((node) => node.type === modal.Modal)!;
       modalHooks.begin();
-      modalTree = nodes(modal.ModalContent(modalContent.props));
+      modalTree = nodes(modal.Modal(modalContent.props as Parameters<typeof modal.Modal>[0]));
       const content = modalTree.find((node) => node.props['data-slot'] === 'modal-content')!;
       panel.slot = content.props['data-slot'] as string;
       panel.tabIndex = content.props.tabIndex as number;
@@ -406,7 +408,11 @@ function harness(
     // Dialog initializes its input draft in an effect; commit its ensuing render too.
     for (let pass = 0; pass < 2; pass++) {
       dialogHooks.begin();
-      dialogTree = nodes(dialogs.DialogHost());
+      dialogTree = nodes(dialogs.DialogHost()).flatMap((node) =>
+        node.type === card.DialogCard
+          ? nodes(card.DialogCard(node.props as unknown as Parameters<typeof card.DialogCard>[0]))
+          : [node],
+      );
       const root = dialogTree.find((node) => node.props.role === 'dialog');
       dialog.isConnected = Boolean(root);
       for (const child of [input, cancel, confirm]) child.isConnected = Boolean(root);
@@ -489,7 +495,7 @@ function harness(
       (button.props.onClick as () => void)();
       render();
     },
-    viewer: () => lightboxTree.find((node) => node.type === modal.ModalContent)?.props['aria-label'],
+    viewer: () => lightboxTree.find((node) => node.type === modal.Modal)?.props.label,
     refreshes: () => refreshes,
     completeRefresh() {
       resourceState = {
@@ -626,7 +632,7 @@ test('a dialog opened by the prior result inherits its opener before the return 
   const h = harness();
   const first = h.prompt();
   h.frames();
-  const chained = first.then(() => h.dialogs.showConfirm('Continue?'));
+  const chained = first.then(() => h.dialogs.showConfirm('Nothing is lost.', { title: 'Continue?' }));
   h.sendKey('Escape');
   await Promise.resolve();
   h.render();

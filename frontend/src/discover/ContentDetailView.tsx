@@ -156,7 +156,7 @@ export function ContentDetailView(): JSX.Element {
       </PageTop>
 
       <div class="cp-content-parts" data-part={part}>
-        {gallery.length > 0 && <Gallery images={gallery} />}
+        {gallery.length > 0 && <Gallery project={detail.title} images={gallery} />}
         {body && versions.length > 0 && (
           <Segmented<Part>
             role="tablist"

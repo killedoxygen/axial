@@ -344,9 +344,9 @@ export async function deleteSavedSkin(skin: SavedSkinRecord): Promise<void> {
   const name = skin.name.trim();
   const ok = await showConfirm(
     name
-      ? `Delete saved skin "${name}"? This removes it from local saved skins only.`
-      : 'Delete this saved skin? This removes it from local saved skins only.',
-    { title: 'Delete saved skin', destructive: true, confirmText: 'Delete' },
+      ? `"${name}" is removed from Axial. Your Minecraft profile keeps its skin.`
+      : 'It is removed from Axial. Your Minecraft profile keeps its skin.',
+    { title: 'Delete skin', destructive: true, confirmText: 'Delete' },
   );
   if (!ok) return;
   await wardrobeAction({ kind: 'delete', key: skin.texture_key }, 'Could not delete skin.', async () => {
@@ -422,8 +422,8 @@ export async function resetProfileSkin(): Promise<void> {
   const { skinActionsEnabled, account } = wardrobeContext.value;
   if (!skinActionsEnabled || !account?.profile_skin) return;
   const ok = await showConfirm(
-    'Reset the active Minecraft profile skin to the default skin? Axial will save the current profile skin locally first.',
-    { title: 'Reset profile skin', destructive: true, confirmText: 'Reset' },
+    'Your Minecraft profile goes back to its default skin. Axial keeps the current one in your library.',
+    { title: 'Reset skin', destructive: true, confirmText: 'Reset' },
   );
   if (!ok) return;
   await wardrobeAction({ kind: 'reset-profile-skin' }, 'Could not reset Minecraft profile skin.', async () => {
@@ -437,8 +437,8 @@ export async function resetProfileCape(): Promise<void> {
   const capture = captureWardrobeContext();
   if (!wardrobeContext.value.skinActionsEnabled) return;
   const ok = await showConfirm(
-    'Remove the active Minecraft profile cape? Axial will save the current skin and cape pairing locally first.',
-    { title: 'Reset profile cape', destructive: true, confirmText: 'Reset cape' },
+    'Your Minecraft profile shows no cape. Axial keeps the current skin and cape in your library.',
+    { title: 'Remove cape', destructive: true, confirmText: 'Remove' },
   );
   if (!ok) return;
   await wardrobeAction({ kind: 'reset-profile-cape' }, 'Could not reset Minecraft profile cape.', async () => {

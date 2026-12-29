@@ -1,5 +1,6 @@
 import type { ComponentChildren, JSX } from 'preact';
 import { useRef, useState } from 'preact/hooks';
+import { Fact } from '../ui/Atoms';
 import { Icon } from '../ui/Icons';
 import { Popover } from '../ui/Popover';
 import { capeFileUrl } from './api';
@@ -76,7 +77,7 @@ export function CapePicker({
         </div>
       )}
       {cloth(NO_CAPE_VALUE, 'No cape', <Icon name="x" size={14} />)}
-      {value !== NO_CAPE_VALUE && !chosen && <p class="cp-capes-note">The saved cape is not on this profile.</p>}
+      {value !== NO_CAPE_VALUE && !chosen && <Fact>The saved cape is not on this profile</Fact>}
     </div>
   );
 }

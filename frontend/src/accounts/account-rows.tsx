@@ -124,7 +124,7 @@ export function AccountAdders({ onDone }: { onDone?: () => void }): JSX.Element 
         <span class="cp-account-glyph">
           <Icon name="plus" size={14} />
         </span>
-        New offline identity
+        Add offline account
       </button>
     </div>
   );

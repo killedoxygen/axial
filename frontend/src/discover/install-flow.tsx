@@ -1,7 +1,7 @@
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { Button, Notice } from '../ui/Atoms';
-import { Modal, ModalContent, ModalTitle } from '../ui/Modal';
+import { Dialog } from '../ui/Modal';
 import { formatBytes, plural } from '../ui/format';
 import type { ResolutionSelection } from '../generated/ResolutionSelection';
 import type { ResolutionPlan } from '../generated/ResolutionPlan';
@@ -94,39 +94,31 @@ function ConflictSheet({
     plan.total_download_bytes > 0 ? ` (${formatBytes(plan.total_download_bytes)})` : ''
   }.`;
   return (
-    <Modal open onOpenChange={(next) => !next && onCancel()}>
-      <ModalContent
-        className="cp-dialog cp-dialog--choice cp-pop"
-        aria-label="Resolve conflicts"
-        showCloseButton={false}
-      >
-        <ModalTitle>
-          {overridable
-            ? 'This needs a decision'
-            : partial
-              ? 'Some of this cannot be added here'
-              : 'This cannot be added here'}
-        </ModalTitle>
-        {plan.conflicts.map((conflict, index) => (
-          <Notice key={index} tone="warn" title={conflict.title}>
-            <p>{conflict.detail}</p>
-          </Notice>
-        ))}
-        <p class="cp-dialog-body">
-          {overridable
-            ? onlyReplacing
-              ? `Replacing overwrites ${plural(replacing, 'file', 'files')} in this instance.`
-              : `Installing anyway may crash the game${
-                  replacing > 0 ? ` and replaces ${plural(replacing, 'existing file', 'existing files')}` : ''
-                }. ${files}`
-            : partial
-              ? `${skipped} of ${staged} will be skipped. The rest can still be installed.`
-              : 'Nothing can be installed until this is resolved.'}
-        </p>
-        <div class="cp-dialog-actions">
-          <Button variant={overridable || partial ? 'ghost' : 'primary'} onClick={onCancel} disabled={busy}>
-            {overridable || partial ? 'Cancel' : 'Close'}
-          </Button>
+    <Dialog
+      wide
+      title={
+        overridable
+          ? 'This needs a decision'
+          : partial
+            ? 'Some of this cannot be added here'
+            : 'This cannot be added here'
+      }
+      lead={
+        overridable
+          ? onlyReplacing
+            ? `Replacing overwrites ${plural(replacing, 'file', 'files')} in this instance.`
+            : `Installing anyway may crash the game${
+                replacing > 0 ? ` and replaces ${plural(replacing, 'existing file', 'existing files')}` : ''
+              }. ${files}`
+          : partial
+            ? `${skipped} of ${staged} will be skipped. The rest can still be installed.`
+            : 'Nothing can be installed until this is resolved.'
+      }
+      cancel={overridable || partial ? 'Cancel' : 'Close'}
+      busy={busy}
+      onClose={onCancel}
+      actions={
+        <>
           {partial && (
             <Button onClick={onInstallRest} disabled={busy}>
               Install the rest
@@ -137,8 +129,16 @@ function ConflictSheet({
               {onlyReplacing ? (replacing === 1 ? 'Replace file' : 'Replace files') : 'Install anyway'}
             </Button>
           )}
-        </div>
-      </ModalContent>
-    </Modal>
+        </>
+      }
+    >
+      <div class="cp-notices">
+        {plan.conflicts.map((conflict, index) => (
+          <Notice key={index} tone="warn" title={conflict.title}>
+            <p>{conflict.detail}</p>
+          </Notice>
+        ))}
+      </div>
+    </Dialog>
   );
 }

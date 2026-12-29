@@ -108,14 +108,14 @@
    leading icon sits in its eye. */
 .cp-btn--primary:not(:is(.cp-row, .cp-tr, .cp-notice, .cp-toolbar) *),
 .cp-btn--primary:has(> .cp-kbd),
-:is(.cp-dialog, .cp-modal-panel) > * > .cp-btn--danger {
+.cp-dialog-foot > .cp-btn--danger {
   --face: var(--accent-fill);
   --face-hover: var(--accent-fill-hover);
   --face-down: var(--accent-fill);
   --in-eye: oklch(from var(--face) calc(l - 0.18) calc(c - 0.05) h);
   color: var(--accent-on);
 }
-:is(.cp-dialog, .cp-modal-panel) > * > .cp-btn--danger {
+.cp-dialog-foot > .cp-btn--danger {
   --face: var(--err-fill);
   --face-hover: var(--err-fill-hover);
   --face-down: var(--err-fill);
@@ -124,7 +124,7 @@
 /* The eye stands as far from the end as from the top. */
 .cp-btn--primary:not(:is(.cp-row, .cp-tr, .cp-notice, .cp-toolbar) *) > svg:first-child,
 .cp-btn--primary:has(> .cp-kbd) > svg:first-child,
-:is(.cp-dialog, .cp-modal-panel) > * > .cp-btn--danger > svg:first-child {
+.cp-dialog-foot > .cp-btn--danger > svg:first-child {
   box-sizing: border-box;
   width: var(--eye);
   height: var(--eye);
@@ -657,6 +657,11 @@
 }
 
 /* ── Notice and empty state: the face speaks, on the open panel ── */
+.cp-notices {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+}
 .cp-notice {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -804,9 +809,6 @@
   background: var(--bg);
 }
 
-.cp-head-fill {
-  flex: 1;
-}
 .cp-tip {
   display: inline-flex;
   align-items: center;

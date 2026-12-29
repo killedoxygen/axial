@@ -30,6 +30,13 @@
   font: var(--type-label);
   white-space: nowrap;
 }
+/* Several controls for one setting. */
+.cp-setting-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+}
 .cp-setting > .cp-select-trigger {
   width: 220px;
 }

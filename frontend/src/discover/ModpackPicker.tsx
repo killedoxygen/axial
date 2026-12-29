@@ -7,7 +7,7 @@ import { showInstallNotice } from '../install/queue';
 import { Button, Chip, Empty, Fact, Notice, Status } from '../ui/Atoms';
 import { Art } from '../ui/Art';
 import { Item } from '../ui/Item';
-import { Modal, ModalContent, ModalHeader, ModalTitle } from '../ui/Modal';
+import { Dialog } from '../ui/Modal';
 import { SelectionCheckbox } from '../ui/SelectionActionTray';
 import { errMessage } from '../app/toast';
 import type { ModpackFilesPlan } from '../generated/ModpackFilesPlan';
@@ -163,65 +163,59 @@ export function ModpackPicker({
   };
 
   return (
-    <Modal open onOpenChange={(next) => !next && onClose()}>
-      <ModalContent className="cp-dialog cp-pop cp-pack-picker" aria-label="Choose modpack files">
-        <ModalHeader>
-          <ModalTitle>{plan?.name ?? 'Choose pack files'}</ModalTitle>
-          <p class="cp-dialog-body">
-            Only files for this instance are shown. Files that a chosen one needs are added with it. The settings of the
-            pack are not copied.
-          </p>
-        </ModalHeader>
-
-        <div class="cp-pack-files">
-          {!plan && !error && <Status busy>Reading pack contents</Status>}
-          {plan && files.length === 0 && (
-            <Empty title="Nothing to add">This pack has no compatible files that are not already installed.</Empty>
-          )}
-          {files.map((file) => (
-            <div class="cp-row" data-press="true" key={file.selection_id} onClick={() => toggle(file.selection_id)}>
-              <SelectionCheckbox
-                selected={selected.has(file.selection_id)}
-                label={`Include ${file.title}`}
-                onToggle={(event) => {
-                  event.stopPropagation();
-                  toggle(file.selection_id);
-                }}
-              />
-              <Item art={<Art icon={KIND_ICON[file.kind]} />} title={file.title} line={file.filename} />
-              {file.installed_version_id && <Chip>Other version installed</Chip>}
-              {file.size != null && <Fact>{formatBytes(file.size)}</Fact>}
-            </div>
-          ))}
-        </div>
-
-        {error && (
-          <Notice tone="err" role="alert">
-            <p>{error}</p>
-          </Notice>
-        )}
-        <div class="cp-dialog-actions">
-          {files.length > 0 && (
+    <Dialog
+      wide
+      title={plan?.name ?? 'Choose pack files'}
+      lead="Only files for this instance are shown. Files that a chosen one needs are added with it. The settings of the pack are not copied."
+      busy={busy}
+      onClose={onClose}
+      quiet={
+        files.length > 0 && (
+          <>
             <Button
               variant="ghost"
               onClick={() => setSelected(allSelected ? new Set() : new Set(files.map((file) => file.selection_id)))}
             >
               {allSelected ? 'Clear' : 'Select all'}
             </Button>
-          )}
-          <span class="cp-facts cp-head-fill">
-            <Fact>{plural(selected.size, 'file', 'files')}</Fact>
-            {selectedUpdates > 0 && <Fact>{plural(selectedUpdates, 'update', 'updates')}</Fact>}
-            {selectedBytes > 0 && <Fact>{formatBytes(selectedBytes)}</Fact>}
-          </span>
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            Cancel
-          </Button>
-          <Button busy={busy} onClick={() => void submit()} disabled={!plan || selected.size === 0 || busy}>
-            Add selected
-          </Button>
+            <span class="cp-facts">
+              <Fact>{plural(selected.size, 'file', 'files')}</Fact>
+              {selectedUpdates > 0 && <Fact>{plural(selectedUpdates, 'update', 'updates')}</Fact>}
+              {selectedBytes > 0 && <Fact>{formatBytes(selectedBytes)}</Fact>}
+            </span>
+          </>
+        )
+      }
+      actions={
+        <Button busy={busy} onClick={() => void submit()} disabled={!plan || selected.size === 0 || busy}>
+          Add selected
+        </Button>
+      }
+    >
+      {!plan && !error && <Status busy>Reading pack contents</Status>}
+      {plan && files.length === 0 && (
+        <Empty title="Nothing to add">This pack has no compatible files that are not already installed.</Empty>
+      )}
+      {files.map((file) => (
+        <div class="cp-row" data-press="true" key={file.selection_id} onClick={() => toggle(file.selection_id)}>
+          <SelectionCheckbox
+            selected={selected.has(file.selection_id)}
+            label={`Include ${file.title}`}
+            onToggle={(event) => {
+              event.stopPropagation();
+              toggle(file.selection_id);
+            }}
+          />
+          <Item art={<Art icon={KIND_ICON[file.kind]} />} title={file.title} line={file.filename} />
+          {file.installed_version_id && <Chip>Other version installed</Chip>}
+          {file.size != null && <Fact>{formatBytes(file.size)}</Fact>}
         </div>
-      </ModalContent>
-    </Modal>
+      ))}
+      {error && (
+        <Notice tone="err" role="alert">
+          <p>{error}</p>
+        </Notice>
+      )}
+    </Dialog>
   );
 }

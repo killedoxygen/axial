@@ -175,10 +175,7 @@ async function confirmDependentRemoval(
   const choice = await showChoice<'all'>(
     `${names(dependents.map(contentName))} ${dependents.length === 1 ? 'depends' : 'depend'} on it and will stop working.`,
     [{ value: 'all', label: total === 2 ? 'Remove both' : `Remove all ${total}`, variant: 'danger' }],
-    {
-      title: `Other mods need ${target}`,
-      cancelText: removing.length === 1 ? `Keep ${contentName(removing[0]!)}` : 'Keep them',
-    },
+    { title: `Other mods need ${target}` },
   );
   return choice === 'all' ? dependents : null;
 }

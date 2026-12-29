@@ -1,23 +1,15 @@
 import type { JSX } from 'preact';
 import { useState } from 'preact/hooks';
 import { Picture } from '../ui/Art';
-import { IconButton } from '../ui/Atoms';
-import { Modal, ModalContent } from '../ui/Modal';
+import { Viewer } from '../ui/Viewer';
 import type { GalleryImage } from '../generated/GalleryImage';
 
 const SHOWN = 4;
 
-const nameOf = (images: GalleryImage[], index: number): string =>
-  images[index]?.title ?? `Picture ${index + 1} of ${images.length}`;
-
 /** The project's first pictures. One opens at full size, and from there all of them can be gone through. */
-export function Gallery({ images }: { images: GalleryImage[] }): JSX.Element {
+export function Gallery({ project, images }: { project: string; images: GalleryImage[] }): JSX.Element {
   const [open, setOpen] = useState<number | null>(null);
   const shown = images.slice(0, SHOWN);
-  const image = open === null ? undefined : images[open];
-  const step = (by: number): void => {
-    if (open !== null && images[open + by]) setOpen(open + by);
-  };
   return (
     <div class="cp-content-gallery" style={{ '--n': shown.length }}>
       {shown.map((one, index) => (
@@ -25,7 +17,7 @@ export function Gallery({ images }: { images: GalleryImage[] }): JSX.Element {
           key={one.url}
           type="button"
           class="cp-wide"
-          aria-label={nameOf(images, index)}
+          aria-label={one.title ?? `Picture ${index + 1} of ${images.length}`}
           title={one.title}
           onClick={() => setOpen(index)}
         >
@@ -33,38 +25,14 @@ export function Gallery({ images }: { images: GalleryImage[] }): JSX.Element {
           {index === SHOWN - 1 && images.length > SHOWN && <span>+{images.length - SHOWN}</span>}
         </button>
       ))}
-      {open !== null && image && (
-        <Modal open onOpenChange={(next) => !next && setOpen(null)}>
-          <ModalContent
-            className="cp-content-lightbox"
-            aria-label={nameOf(images, open)}
-            onKeyDown={(event: KeyboardEvent) => {
-              if (event.key === 'ArrowLeft') step(-1);
-              if (event.key === 'ArrowRight') step(1);
-            }}
-          >
-            <img key={image.url} src={image.url} alt={image.title ?? ''} />
-            {open > 0 && (
-              <IconButton
-                class="cp-content-lightbox-prev"
-                icon="chevron-left"
-                variant="overlay"
-                tooltip="Previous"
-                onClick={() => step(-1)}
-              />
-            )}
-            {open < images.length - 1 && (
-              <IconButton
-                class="cp-content-lightbox-next"
-                icon="chevron-right"
-                variant="overlay"
-                tooltip="Next"
-                onClick={() => step(1)}
-              />
-            )}
-            {image.title && <p>{image.title}</p>}
-          </ModalContent>
-        </Modal>
+      {open !== null && images[open] && (
+        <Viewer
+          title={images[open].title || project}
+          pictures={images.map((image) => image.url)}
+          at={open}
+          onStep={setOpen}
+          onClose={() => setOpen(null)}
+        />
       )}
     </div>
   );
