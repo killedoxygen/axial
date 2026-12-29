@@ -14,54 +14,18 @@
  "stacks": 0,
  "jit": 0,
  "why": 0,
- "parallel": 4,
+ "parallel": 1,
  "budget": 19000,
  "jobs": [
   {
    "game": "vanilla-1.21.1",
-   "tag": "trial-a",
+   "tag": "trial-c",
    "without": "",
    "rounds": "4",
-   "order": "main:half fewer:half rest:half",
-   "kinds": "main fewer rest off",
+   "order": "rest:half main:half fewer:half",
+   "kinds": "rest main fewer off",
    "memory": "",
    "heap": "",
-   "os": "windows-2025",
-   "mode": "speed"
-  },
-  {
-   "game": "forge-1.20.1",
-   "tag": "trial-a",
-   "without": "pack=core-forge",
-   "rounds": "4",
-   "order": "main:half fewer:half rest:half",
-   "kinds": "main fewer rest off",
-   "memory": "",
-   "heap": "4096",
-   "os": "windows-2025",
-   "mode": "speed"
-  },
-  {
-   "game": "vanilla-1.21.1",
-   "tag": "trial-b",
-   "without": "",
-   "rounds": "4",
-   "order": "fewer:half rest:half main:half",
-   "kinds": "fewer rest main off",
-   "memory": "",
-   "heap": "",
-   "os": "windows-2025",
-   "mode": "speed"
-  },
-  {
-   "game": "forge-1.20.1",
-   "tag": "trial-b",
-   "without": "pack=core-forge",
-   "rounds": "4",
-   "order": "fewer:half rest:half main:half",
-   "kinds": "fewer rest main off",
-   "memory": "",
-   "heap": "4096",
    "os": "windows-2025",
    "mode": "speed"
   }
