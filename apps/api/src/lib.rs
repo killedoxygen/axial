@@ -8,6 +8,7 @@ mod frontend;
 mod library_tests;
 #[cfg(all(test, unix))]
 mod offline_journey_tests;
+pub mod picked;
 mod player_programs;
 pub mod routes;
 pub mod second_start;
@@ -42,7 +43,8 @@ use axial_app::{
     telemetry::{CollectorConfig, Telemetry, TelemetryEnvironment, TelemetryEvent},
     update::UpdateService,
 };
-use axum::Router;
+use axum::{Extension, Router};
+use picked::PickedFiles;
 use std::{
     io,
     path::PathBuf,
@@ -98,6 +100,7 @@ pub struct DesktopServices {
     pub reports: LaunchReportStore,
     pub content_mutations: Arc<ContentMutations>,
     pub import: ImportService,
+    pub picked: PickedFiles,
 }
 
 /// Serves the interface, and ends all work when Axial closes.
@@ -584,6 +587,7 @@ async fn start_profile_inner(
         import: import.clone(),
         accounts: accounts.clone(),
     };
+    let picked = PickedFiles::default();
     let router = Router::new()
         .merge(routes::status_router(ApplicationStatus {
             version: env!("CARGO_PKG_VERSION"),
@@ -616,7 +620,8 @@ async fn start_profile_inner(
         .merge(routes::resources::router(resources.clone()))
         .merge(routes::resources::folders_router(instances.clone()))
         .merge(routes::system::router())
-        .merge(routes::music::router(music.clone()));
+        .merge(routes::music::router(music.clone()))
+        .layer(Extension(picked.clone()));
     let router = transport::protected_router(router, authority.clone());
     #[cfg(feature = "embedded-frontend")]
     let router = if native_login {
@@ -670,6 +675,7 @@ async fn start_profile_inner(
         reports,
         content_mutations,
         import,
+        picked,
     })
 }
 

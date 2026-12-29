@@ -527,7 +527,9 @@ impl SessionEntry {
             .iter_mut()
             .find(|stage| stage.stage == "runtime_selection")
         {
-            if runtime.as_deref() != Some("original") {
+            // With little memory a prepared game goes without what its loader would have saved.
+            let is_kept = stage.fallback_reason.as_deref() == Some("little_memory");
+            if runtime.as_deref() != Some("original") && !is_kept {
                 stage.fallback_reason = None;
             }
             stage.result = runtime;

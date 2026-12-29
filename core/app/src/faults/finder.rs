@@ -335,7 +335,12 @@ impl Finder {
         if has_failed {
             self.put(id, Some(Record::new(id, FaultState::Reading)));
         }
-        let (log, report) = bench::left_in(scoped, since).ok()?;
+        let (log, mut report) = bench::left_in(scoped, since).ok()?;
+        if report.is_empty() {
+            let printed = self.sessions.logs_by_session_id(&session.session_id);
+            let printed = printed.iter().flatten().map(|entry| entry.text.as_str());
+            report = bench::aborted(printed);
+        }
         let stage = Stage::of(&log);
         if !has_failed && !bench::is_fatal(&log) && report.is_empty() {
             if stage == Stage::Loaded {

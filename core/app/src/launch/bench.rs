@@ -165,7 +165,9 @@ const SETTLES: Duration = Duration::from_millis(2500);
 const DRAWS: (u32, Duration) = (8, Duration::from_secs(1));
 /// The report follows the message that announces it.
 const REPORTS: Duration = Duration::from_millis(1500);
-const SILENCE: Duration = Duration::from_secs(60);
+/// The companion tells about a game that only waits. One that works can say nothing for up to
+/// 30 s, and a start from a hard disk takes several times as long as others.
+const SILENCE: Duration = Duration::from_secs(180);
 const LIMIT: Duration = Duration::from_secs(600);
 const MAX_FILE: u64 = 64 << 20;
 const MAX_FOLDER: u64 = 256 << 20;
@@ -346,6 +348,19 @@ fn report(game: &Path, since: Option<SystemTime>) -> String {
     newest(game, since, |name| {
         name.starts_with(NATIVE_REPORT) && name.ends_with(".log")
     })
+}
+
+/// What Java printed when a thread that must not draw did it all the same. The game ends at once
+/// and leaves no report. The calls that began it come first, because whose thread it is says
+/// more than whom the game asked on the way.
+pub(crate) fn aborted<'a>(printed: impl Iterator<Item = &'a str>) -> String {
+    const ABORT: &str = "FATAL ERROR in native method: [LWJGL] Thread[";
+    let mut printed = printed.skip_while(|line| !line.starts_with(ABORT));
+    let head = printed.next();
+    let calls = printed.filter(|line| line.trim_start().starts_with("at "));
+    let calls: Vec<_> = calls.collect();
+    let lines = head.into_iter().chain(calls.into_iter().rev());
+    lines.collect::<Vec<_>>().join("\n")
 }
 
 fn has_report(game: &Path) -> bool {
@@ -655,6 +670,10 @@ impl Bench<'_> {
             reached(self.stays.map_or(Stage::Title, |_| Stage::World));
             return Ok(None);
         }
+        let report = match report.is_empty() {
+            true => aborted(printed.lines()),
+            false => report,
+        };
         Ok(Some(Failed {
             log: if log.is_empty() { printed } else { log },
             report,

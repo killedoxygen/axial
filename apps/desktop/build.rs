@@ -15,7 +15,6 @@ fn main() {
         "pick_skin_file",
         "save_skin_png",
         "pick_content_files",
-        "take_content_file",
         "choose_import_folder",
         #[cfg(debug_assertions)]
         "app_reset",

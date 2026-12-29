@@ -118,7 +118,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     let skin_files = native_skin::NativeSkinFiles::default();
-    let content_files = native_content::NativeContentFiles::default();
+    let content_files = native_content::NativeContentFiles::new(services.picked.clone());
     let lifecycle = DesktopLifecycle::new(&services);
     let transport = services.server.bootstrap();
     if let Err(error) = bootstrap::confine_content_policy(context.config_mut(), &transport.base_url)
@@ -164,7 +164,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             native_skin::pick_skin_file,
             native_skin::save_skin_png,
             native_content::pick_content_files,
-            native_content::take_content_file,
             native_import::choose_import_folder,
             bootstrap::api_transport_bootstrap,
             window::desktop_chrome,

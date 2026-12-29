@@ -122,6 +122,21 @@ export async function send<T>(method: Method, path: string, body: Blob, contentT
   return decode<T>(await apiFetch(apiUrl(path), { method, headers: { 'Content-Type': contentType }, body }));
 }
 
+/** A file that the desktop app picked. The local API reads it, so a large one never comes here. */
+export interface PickedFile {
+  name: string;
+  picked: string;
+}
+
+export type ContentFile = File | PickedFile;
+
+export function sendContentFile<T>(path: string, file: ContentFile): Promise<T> {
+  const query = new URLSearchParams({ name: file.name });
+  if (file instanceof File) return send('POST', `${path}?${query}`, file, 'application/octet-stream');
+  query.set('picked', file.picked);
+  return request('POST', `${path}?${query}`);
+}
+
 /** The one decode step: a success body is the route's wire type, anything else is an `ApiError`. */
 async function decode<T>(response: Response): Promise<T> {
   const payload = await readJsonPayload(response);

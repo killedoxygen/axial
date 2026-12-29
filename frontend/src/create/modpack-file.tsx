@@ -3,6 +3,7 @@ import { useRef, useState } from 'preact/hooks';
 import { identifyModpackFile } from './api';
 import { contentFilesOfKind, useContentFileDrop } from '../content/use-file-drop';
 import { pickNativeContentFiles } from '../content/native-files';
+import type { ContentFile } from '../platform/transport';
 import { beginCreateIntent, openCreateModpack } from '../app/route';
 import { errMessage } from '../app/toast';
 
@@ -23,7 +24,7 @@ export function useModpackFileImport(
   const busyRef = useRef(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
-  const open = (files: File[]): void => {
+  const open = (files: ContentFile[]): void => {
     const [file] = files;
     if (!file || busyRef.current) return;
     busyRef.current = true;
