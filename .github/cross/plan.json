@@ -1,6 +1,6 @@
 {
  "from": "52504963960",
- "busy": 0,
+ "busy": 2,
  "rounds": 3,
  "seed": 22,
  "wait": 20,
@@ -18,11 +18,11 @@
  "budget": 19000,
  "jobs": [
   {
-   "game": "neoforge-1.21.1",
-   "tag": "right-e",
-   "without": "pack=core-neo",
+   "game": "forge-1.20.1",
+   "tag": "four39-a",
+   "without": "pack=core-forge",
    "rounds": "2",
-   "order": "main:half main:half:open off:half main:half:late",
+   "order": "off:half main:half:late main:half main:half:open",
    "kinds": "main off",
    "memory": "",
    "heap": "4096",
