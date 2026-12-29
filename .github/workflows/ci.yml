@@ -25,8 +25,8 @@ jobs:
         with:
           persist-credentials: false
       - &node
-        uses: &setup-node actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with: &node-version
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
           node-version: 26.13.0
           package-manager-cache: false
       - run: sudo apt-get -o Acquire::Retries=3 install -y minisign
@@ -52,11 +52,8 @@ jobs:
           cache_dependency_path: frontend/pnpm-lock.yaml
       - &install
         run: pnpm --dir frontend install --frozen-lockfile --ignore-scripts
-      - name: Check semantic and asset policies
-        if: matrix.shard == 1
-        run: |
-          pnpm --dir frontend run lint:semantic
-          node scripts/verify-assets.mjs
+      - if: matrix.shard == 1
+        run: pnpm --dir frontend run lint:semantic
       - name: Typecheck and test retained interface
         env:
           NODE_OPTIONS: --test-shard=${{ matrix.shard }}/${{ strategy.job-total }}
@@ -68,24 +65,20 @@ jobs:
       - *checkout
       - *node
       - *pnpm
-      - *install
       - run: rustup toolchain install --no-self-update
-      - name: Install the pinned dependency auditor
+      - name: Install cargo-deny
+        env:
+          VERSION: 0.20.2
+          SHA256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
         run: |
-          read -r version target digest < <(node --input-type=module -e '
-            import { readToolchainIdentity } from "./scripts/toolchain.mjs";
-            const { release, linux_archive } = readToolchainIdentity().cargo_deny;
-            console.log(release, linux_archive.target, linux_archive.sha256);
-          ')
-          package="cargo-deny-$version-$target"
+          package="cargo-deny-$VERSION-x86_64-unknown-linux-musl"
           archive="$RUNNER_TEMP/$package.tar.gz"
           curl -fsSL --retry 3 --max-time 60 -o "$archive" \
-            "https://github.com/EmbarkStudios/cargo-deny/releases/download/$version/$package.tar.gz"
-          echo "$digest  $archive" | sha256sum -c -
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/$VERSION/$package.tar.gz"
+          echo "$SHA256  $archive" | sha256sum -c -
           tar -xzf "$archive" -C "${CARGO_HOME:-$HOME/.cargo}/bin" --strip-components=1 "$package/cargo-deny"
-          test "$(cargo deny --version)" = "cargo-deny $version"
-      - name: Check dependency policy
-        run: node scripts/dependency-policy.mjs check
+      - run: cargo deny check advisories licenses sources
+      - run: pnpm --dir frontend audit
 
   wire-contracts:
     runs-on: ubuntu-24.04
@@ -116,10 +109,6 @@ jobs:
               apt-get -o Acquire::Retries=3 update -qq
               apt-get -o Acquire::Retries=3 install -y --no-install-recommends "$@"
             ' -- "${packages[@]}"
-      - &build-node
-        if: *build
-        uses: *setup-node
-        with: *node-version
       - &build-rust
         if: *build
         run: rustup toolchain install --no-self-update
@@ -148,7 +137,7 @@ jobs:
           if [[ $CACHE_HIT == true ]]; then
             python3 .github/rust-ci.py execute
           else
-            node scripts/cargo-target.mjs run -- cargo run --locked -p axial-app --example export_contracts -- --check
+            cargo run --locked -p axial-app --example export_contracts -- --check
           fi
       - &stage
         name: Collect compiled programs after successful verification
@@ -181,10 +170,8 @@ jobs:
         run: |
           JAVA_HOME="$JAVA_HOME_21_X64" python3 -B runtime/build.py bundle
           echo "AXIAL_RUNTIME_COMPILER=$PWD/.run-logs/m2-compiler/compiler.jar" >> "$GITHUB_ENV"
-      - name: Build and verify the interface embedded by the API
-        run: |
-          pnpm --dir frontend run build
-          node frontend/verify-generation.mjs
+      - name: Build the interface embedded by the API
+        run: pnpm --dir frontend run build
       - *program-key
       - *restore-programs
       - *native-tools
@@ -203,7 +190,7 @@ jobs:
           if [[ $CACHE_HIT == true ]]; then
             command=(python3 .github/rust-ci.py execute)
           else
-            command=(node scripts/cargo-target.mjs run -- cargo test --locked --message-format=json-render-diagnostics "${packages[@]}")
+            command=(cargo test --locked --message-format=json-render-diagnostics "${packages[@]}")
           fi
           if "${command[@]}" > "$log" 2>&1; then
             awk '/Finished .* profile|^ *Running |Doc-tests|^Partition |^test result:/' "$log"
@@ -276,7 +263,6 @@ jobs:
       - *program-key
       - *restore-programs
       - *native-tools
-      - *build-node
       - *build-rust
       - *rust-cache
       - *require-native-tools
@@ -300,7 +286,6 @@ jobs:
       - *checkout
       - *program-key
       - *restore-programs
-      - *build-node
       - *build-rust
       - *rust-cache
       - *test

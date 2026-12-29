@@ -29,12 +29,6 @@ mime_guess = { workspace = true, optional = true }
 open.workspace = true
 hyper-util = { version = "0.1", features = ["server-auto", "service", "tokio"] }
 
-[build-dependencies]
-hex.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-sha2.workspace = true
-
 [dev-dependencies]
 async-stream.workspace = true
 axial-app = { workspace = true, features = ["test-support"] }

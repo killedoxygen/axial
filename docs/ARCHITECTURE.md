@@ -13,7 +13,7 @@ Axial is one desktop process: a Tauri shell hosts the Preact interface, which ta
 | `core/resource` | Process-wide physical work admission (worker and I/O budgets). |
 | `frontend` | Preact interface. `frontend/src/generated` holds wire types generated from `core/app` (`task contracts:generate`). |
 | `acceptance` | Integration fixtures, fake providers, and [launcher and game benchmarks](../acceptance/bench/README.md). |
-| `scripts` | Build, release, dependency-policy and asset-provenance tooling. |
+| `scripts` | Release packaging and the app icons. |
 
 ## Key rules
 
