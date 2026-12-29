@@ -1,11 +1,11 @@
 {
  "from": "52486989743",
- "busy": 1,
+ "busy": 0,
  "rounds": 3,
  "seed": 22,
  "wait": 20,
- "first": 10,
- "travel": 60,
+ "first": 40,
+ "travel": 240,
  "rest": 3,
  "stand": 0,
  "capped": 0,
@@ -14,32 +14,20 @@
  "stacks": 0,
  "jit": 0,
  "why": 0,
- "parallel": 2,
+ "parallel": 1,
  "budget": 19000,
  "jobs": [
   {
-   "game": "vanilla-1.21.1",
-   "tag": "again-a",
-   "without": "",
-   "rounds": "6",
-   "order": "main:half rest:half",
+   "game": "neoforge-1.21.1",
+   "tag": "see-core",
+   "without": "pack=core-neo",
+   "rounds": "",
+   "order": "off main rest off:b",
    "kinds": "main rest off",
    "memory": "",
-   "heap": "",
+   "heap": "6144",
    "os": "windows-2025",
-   "mode": "speed"
-  },
-  {
-   "game": "vanilla-1.21.1",
-   "tag": "again-b",
-   "without": "",
-   "rounds": "6",
-   "order": "rest:half main:half",
-   "kinds": "rest main off",
-   "memory": "",
-   "heap": "",
-   "os": "windows-2025",
-   "mode": "speed"
+   "mode": "scene"
   }
  ]
 }
