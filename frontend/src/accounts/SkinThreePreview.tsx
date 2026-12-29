@@ -12,6 +12,8 @@ const LOOK_S = 0.6;
 const REST_S = 0.3;
 /** It loses interest in a pointer that has rested this long. */
 const BORED_MS = 5000;
+/** How often a figure is drawn that only breathes. */
+const BREATH_MS = 30;
 const FIT_FOV_DEGREES = 34;
 const FIT_ZOOM = 0.96;
 const FIT_PADDING = { top: 0.12, bottom: 0.18, side: 0.12 };
@@ -73,6 +75,7 @@ function follower(value: number) {
   return {
     value: () => value,
     speed: () => speed,
+    calm: () => Math.abs(speed) < 0.01,
     follow: (goal: number, seconds: number, passed: number) => {
       const pull = 4.7 / seconds;
       const left = Math.exp(-pull * passed);
@@ -180,7 +183,9 @@ async function setupScene(
   }
 
   function render(time: number): void {
-    draw(time);
+    // Breathing moves nothing by even half a pixel in this time, on any screen.
+    const breathes = !props().resting && [yaw, headYaw, headPitch, capeSwing].every((part) => part.calm());
+    if (!breathes || time - drawnAt > BREATH_MS) draw(time);
     frame = window.requestAnimationFrame(render);
   }
 
