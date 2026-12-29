@@ -5,7 +5,7 @@ use super::LoaderError;
 use super::forge_installer::{ForgeInstaller, Tool, Value, between, invalid, library_path};
 use crate::download::{DownloadError, Progress, client_jar};
 use crate::fetch::{self, Hash, Want};
-use crate::files::{GameFile, GameFolder};
+use crate::files::{GameFile, GameFolder, require_space};
 use crate::launch::{VersionJson, java_path_argument};
 use crate::process::{OwnedProcess, SpawnError, java};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -158,6 +158,8 @@ impl<'a> Workshop<'a> {
         let ended = tokio::time::timeout(TIMEOUT, process.wait()).await;
         let status = ended.map_err(|_| failed(format!("{name} did not end")))??;
         if !status.is_some_and(|status| status.success()) {
+            // A tool only says that it could not write.
+            require_space(self.place.path(), 0)?;
             return Err(failed(format!("{name} stopped with an error")));
         }
         Ok(())
