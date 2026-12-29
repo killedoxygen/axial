@@ -16,11 +16,13 @@ const AUTOMATIC_HEADROOM_MB: u64 = 1536;
 const HEAP_GRANULE_MB: u64 = 256;
 /// What has to be left beside the heaps and the files of a prepared start on a disk with moving
 /// parts. The game itself needs nearly as much there: 39 mods about 1,750 MB a minute after they
-/// entered a world, and 2,200 after ten. With less, the system throws out files and parts of the
-/// game, and the disk brings them back while somebody plays. This only shows in long flights
-/// over new land. With 4 GB, 12 and 39 mods stood still for longer than after an ordinary start,
-/// and with 2,201 MB left, 39 mods never did for more than 4 seconds. Windows was not measured.
-/// That it leaves a game 2,400 MB of 4 GB is an estimate.
+/// entered a world, and 2,200 after ten. With less, the system moves parts of the game to the
+/// disk, which brings them back while somebody plays. The cause is the fast start itself: 39 mods
+/// stood still as long with our files already in memory and not counted. Only 12 mods with
+/// 2,400 MB did better without them. This only shows in long flights over new land. With 4 GB,
+/// 12 and 39 mods stood still for longer than after an ordinary start, and with 2,201 MB left,
+/// 39 mods never did for more than 4 seconds. Windows was not measured. That it leaves a game
+/// 2,400 MB of 4 GB is an estimate.
 const PREPARED_ROOM_MB: u64 = 2_000;
 
 /// A computer with 4 GB reports less than this, one with 6 GB about 5,900.

@@ -4,6 +4,7 @@
 //! rename and its provenance update share one settlement obligation.
 
 use super::ResourceError;
+use crate::content::install::MAX_CONTENT_FILE_BYTES;
 use axial_fs::{EntryKind, FileTrouble};
 use axial_minecraft::portable_path::{
     PortableFileName, managed_content_name_is_reserved, managed_content_name_key,
@@ -12,8 +13,6 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, io, path::Path};
 use ts_rs::TS;
 
-/// Per-file bound for imported jars; the request body is held in memory.
-pub const MOD_IMPORT_MAX_BYTES: usize = 64 * 1024 * 1024;
 pub const MOD_IMPORT_MAX_FILES: usize = 64;
 
 /// The retained resource-list wire shape.
@@ -55,8 +54,10 @@ pub enum ModImportError {
     NotJar,
     #[error("{0} is not a readable mod archive.")]
     InvalidArchive(String),
-    #[error("{0} is larger than the 64 MB import limit.")]
+    #[error("{0} is larger than the 512 MB import limit.")]
     TooLarge(String),
+    #[error("{0} couldn't be read. Choose it again.")]
+    Unreadable(String),
     #[error("{0} was chosen more than once.")]
     Repeated(String),
     #[error("{0} is already in this instance.")]
@@ -81,7 +82,7 @@ pub(crate) fn validate_import(
         .filter(|name| !managed_content_name_is_reserved(name))
         .ok_or(ModImportError::NotJar)?;
     let shown = || portable.as_str().to_string();
-    if bytes.len() > MOD_IMPORT_MAX_BYTES {
+    if bytes.len() as u64 > MAX_CONTENT_FILE_BYTES {
         return Err(ModImportError::TooLarge(shown()));
     }
     let readable =

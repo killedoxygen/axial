@@ -4,13 +4,15 @@ use super::{
     error::{ApiError, ApiResult, Extracted},
     media,
 };
+use crate::picked::PickedFiles;
 use axial_app::public::StatusResponse;
 use axial_app::{
+    content::install::MAX_CONTENT_FILE_BYTES,
     instances::{create::InstanceService, model::InstanceId},
     resources::{
         ResourceCommand, ResourceError, ResourceService,
         folders::{self, FolderError},
-        mods::{MOD_IMPORT_MAX_BYTES, ModImportError, ModImportResponse, UpdateModRequest},
+        mods::{ModImportError, ModImportResponse, UpdateModRequest},
         packs::PackFolder,
         screenshots::RenameScreenshotRequest,
         worlds::RenameWorldRequest,
@@ -19,7 +21,7 @@ use axial_app::{
 };
 use axial_fs::FileTrouble;
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{
         DefaultBodyLimit, Path, Query, State,
         rejection::{JsonRejection, QueryRejection},
@@ -28,7 +30,7 @@ use axum::{
     routing::{MethodFilter, MethodRouter, get, on, post, put},
 };
 use serde::{Deserialize, Serialize};
-use std::{path::PathBuf, sync::Arc};
+use std::{io, path::PathBuf, sync::Arc};
 
 type Resources = Arc<ResourceService>;
 type Command = Result<TaskHandle<Result<ResourceCommand, ResourceError>>, ResourceError>;
@@ -129,7 +131,7 @@ pub fn router(state: Resources) -> Router {
             }),
         )
         .layer(DefaultBodyLimit::max(4096))
-        // The jar body is bounded by the handler's own read limit.
+        // The handler bounds the jar.
         .route("/api/v1/instances/{id}/mods/import", post(import_mod))
         .with_state(state)
 }
@@ -227,21 +229,28 @@ async fn rename_world(
 #[serde(deny_unknown_fields)]
 struct ImportQuery {
     name: String,
+    picked: Option<String>,
 }
 
-/// One jar per request: the body is the file and `name` its filename.
+/// One jar per request: `name` is its filename.
 async fn import_mod(
     State(state): State<Resources>,
+    Extension(files): Extension<PickedFiles>,
     Path(raw): Path<String>,
     query: Result<Query<ImportQuery>, QueryRejection>,
     body: axum::body::Body,
 ) -> ApiResult<ModImportResponse> {
     let id = id(&raw)?;
     let query = query.or_refuse(|| ModImportError::NotJar)?;
-    let bytes = axum::body::to_bytes(body, MOD_IMPORT_MAX_BYTES)
-        .await
-        .map_err(|_| ModImportError::TooLarge(query.name.chars().take(255).collect()))?;
-    let work = state.import_mods(&id, vec![(query.name, bytes.to_vec())])?;
+    let read = files.read(query.picked.as_deref(), body, MAX_CONTENT_FILE_BYTES);
+    let bytes = read.await.map_err(|error| {
+        let name = query.name.chars().take(255).collect();
+        match error.kind() {
+            io::ErrorKind::FileTooLarge => ModImportError::TooLarge(name),
+            _ => ModImportError::Unreadable(name),
+        }
+    })?;
+    let work = state.import_mods(&id, vec![(query.name, bytes)])?;
     Ok(Json(
         work.join().await.map_err(|_| ModImportError::Pending)??,
     ))

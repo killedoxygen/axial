@@ -1,4 +1,4 @@
-import { isApiError, request, send } from '../platform/transport';
+import { isApiError, request, sendContentFile, type ContentFile } from '../platform/transport';
 import type { CreateInstanceRequest } from '../generated/CreateInstanceRequest';
 import type { CreateInstanceResponse } from '../generated/CreateInstanceResponse';
 import type { CreateLoaderBuildsView } from '../generated/CreateLoaderBuildsView';
@@ -42,6 +42,6 @@ export function createFromModpack(
 }
 
 /** Identifies a local `.mrpack` so it can be set up through the ordinary modpack flow. */
-export function identifyModpackFile(file: Blob): Promise<ModpackTarget> {
-  return send('POST', '/content/modpack/file', file, 'application/octet-stream');
+export function identifyModpackFile(file: ContentFile): Promise<ModpackTarget> {
+  return sendContentFile('/content/modpack/file', file);
 }

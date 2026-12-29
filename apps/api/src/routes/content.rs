@@ -1,13 +1,14 @@
 //! Authenticated HTTP adaptation of retained content operations.
 
 use super::error::{ApiError, ApiResult, Extracted};
+use crate::picked::PickedFiles;
 use axial_app::{
     content::{
         catalog::{ContentError, ContentService},
         compatibility,
         install::{ContentMutations, MutationError},
         model::*,
-        packs::{ModpackFilesPlan, PackError, PackVersion},
+        packs::{MAX_PACK_ARCHIVE_BYTES, ModpackFilesPlan, PackError, PackVersion},
         resolve::{self, ResolutionSelection},
         view::{
             self, ArtResponse, CompatibilityResponse, InstalledContent, ResolutionPlan, SearchItem,
@@ -18,7 +19,7 @@ use axial_app::{
     instances::{from_pack::ModpackTarget, model::InstanceId},
 };
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{
         DefaultBodyLimit, Path, Query, State,
         rejection::{JsonRejection, QueryRejection},
@@ -27,7 +28,7 @@ use axum::{
     routing::{get, post},
 };
 use serde::Deserialize;
-use std::sync::Arc;
+use std::{io, sync::Arc};
 
 pub struct ContentRoutes {
     pub service: ContentService,
@@ -52,12 +53,10 @@ pub fn router(state: Arc<ContentRoutes>) -> Router {
         .route("/api/v1/instances/{id}/content/updates", get(updates))
         .route("/api/v1/instances/{id}/content/uninstall", post(uninstall))
         .layer(DefaultBodyLimit::max(256 * 1024))
-        // The archive body is bounded by the handler's own read limit.
+        // The handler bounds the archive.
         .route("/api/v1/content/modpack/file", post(modpack_file))
         .with_state(state)
 }
-
-const MAX_MODPACK_FILE_BYTES: usize = 128 * 1024 * 1024;
 
 fn invalid(message: &'static str) -> ApiError {
     ApiError::new(StatusCode::BAD_REQUEST, message)
@@ -89,21 +88,32 @@ fn id(value: &str) -> Result<InstanceId, ApiError> {
 const INVALID_QUERY: &str = "Invalid content query.";
 const INVALID_REQUEST: &str = "Invalid content request.";
 
+#[derive(Deserialize)]
+struct PackFile {
+    picked: Option<String>,
+}
+
 /// Read a local `.mrpack` as its published Modrinth version or as a local
 /// pack; creation then uses the ordinary modpack route.
-async fn modpack_file(State(state): Content, body: axum::body::Body) -> ApiResult<ModpackTarget> {
-    let bytes = axum::body::to_bytes(body, MAX_MODPACK_FILE_BYTES)
-        .await
-        .map_err(|_| {
-            ApiError::new(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "This modpack is larger than the 128 MB import limit.",
-            )
-        })?;
+async fn modpack_file(
+    State(state): Content,
+    Extension(files): Extension<PickedFiles>,
+    request: Result<Query<PackFile>, QueryRejection>,
+    body: axum::body::Body,
+) -> ApiResult<ModpackTarget> {
+    let file = request.or_refuse(|| invalid(INVALID_REQUEST))?;
+    let read = files.read(file.picked.as_deref(), body, MAX_PACK_ARCHIVE_BYTES);
+    let bytes = read.await.map_err(|error| match error.kind() {
+        io::ErrorKind::FileTooLarge => ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "This modpack is larger than the 512 MB import limit.",
+        ),
+        _ => invalid("The modpack couldn't be read. Choose it again."),
+    })?;
     axial_app::instances::from_pack::modpack_file_target(
         &state.service,
         &state.mutations,
-        bytes.to_vec(),
+        bytes,
     )
     .await
     .map(Json)
