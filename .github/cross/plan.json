@@ -14,18 +14,30 @@
  "stacks": 0,
  "jit": 0,
  "why": 0,
- "parallel": 1,
+ "parallel": 2,
  "budget": 19000,
  "jobs": [
   {
-   "game": "forge-1.20.1",
-   "tag": "trial-g",
-   "without": "pack=core-forge",
-   "rounds": "3",
-   "order": "fewer:half main:half",
-   "kinds": "fewer main off",
+   "game": "vanilla-1.21.1",
+   "tag": "trial-plain-a",
+   "without": "",
+   "rounds": "6",
+   "order": "off:half main:half",
+   "kinds": "main off",
    "memory": "",
-   "heap": "4096",
+   "heap": "",
+   "os": "windows-2025",
+   "mode": "speed"
+  },
+  {
+   "game": "vanilla-1.21.1",
+   "tag": "trial-plain-b",
+   "without": "",
+   "rounds": "6",
+   "order": "main:half off:half",
+   "kinds": "main off",
+   "memory": "",
+   "heap": "",
    "os": "windows-2025",
    "mode": "speed"
   }
