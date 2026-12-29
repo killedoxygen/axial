@@ -18,14 +18,14 @@
  "budget": 19000,
  "jobs": [
   {
-   "game": "vanilla-1.21.1",
-   "tag": "trial-plain-b",
-   "without": "",
-   "rounds": "6",
-   "order": "main:half off:half",
+   "game": "forge-1.20.1",
+   "tag": "trial-plain-a",
+   "without": "pack=core-forge",
+   "rounds": "3",
+   "order": "off:half main:half",
    "kinds": "main off",
    "memory": "",
-   "heap": "",
+   "heap": "4096",
    "os": "windows-2025",
    "mode": "speed"
   }
