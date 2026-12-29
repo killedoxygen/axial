@@ -303,15 +303,24 @@ pub(super) fn read(left: &Left, pack: &Pack) -> Reading {
             }
         }
     }
-    if !reader.needs(&log, report, &both) && !reader.native(&both, report) {
+    let is_told = reader.needs(&log, report, &both) || reader.native(&both, report);
+    if !is_told {
         reader.error(&log, report);
     }
-    if reader.out.points.is_empty() && reader.out.outside.is_none() {
-        reader.last(&left.last);
-        // Where a stuck game waits also changes with mods that have nothing to do with it.
-        if let Some(stage) = left.stuck {
+    let is_firm = is_told || reader.out.points.iter().any(|point| point.how.is_firm());
+    match left.stuck.filter(|_| !is_firm) {
+        // A stuck game survived the errors in its log. Where it waits says more, but that also
+        // changes with mods that have nothing to do with it.
+        Some(stage) => {
+            let survived = std::mem::take(&mut reader.out.points);
+            reader.last(&left.last);
+            reader.out.points.extend(survived);
             reader.out.signature = format!("stuck at {stage:?}");
         }
+        None if reader.out.points.is_empty() && reader.out.outside.is_none() => {
+            reader.last(&left.last);
+        }
+        None => (),
     }
     reader.out
 }
@@ -917,13 +926,17 @@ mod tests {
             (reading.signature, named)
         };
         let waits = "main\n\tat net.a.Queue.poll(Queue.java:22)\n";
-        let survived = "[main/ERROR]: java.lang.Error: no\n\tat net.minecraft.Some.b(B.java:1)\n";
+        let survived =
+            "[10:19:09] [main/ERROR]: java.lang.Error: no\n\tat net.minecraft.Some.b(B.java:1)\n";
+        let of_b = "[10:19:09] [main/ERROR]: java.lang.Error: no\n\tat net.b.Main.b(B.java:1)\n";
         let (with, named) = of("", waits, Stage::Created);
         assert_eq!(named, [0]);
         assert_eq!(of(survived, "", Stage::Created), (with.clone(), vec![]));
+        assert_eq!(of(of_b, "", Stage::Created), (with.clone(), vec![1]));
+        assert_eq!(of(of_b, waits, Stage::Created), (with.clone(), vec![0, 1]));
         assert_ne!(of("", waits, Stage::Loading).0, with);
         // The log says who it was.
-        let refused = "[main/ERROR]: Failed to create mod instance. ModID: b, class net.b.Main\n\
+        let refused = "[10:19:09] [main/ERROR]: Failed to create mod instance. ModID: b, class b\n\
             java.lang.Error: no\n\tat net.b.Main.b(B.java:1)\n";
         let (told, named) = of(refused, waits, Stage::Created);
         assert_eq!(named, [1]);
