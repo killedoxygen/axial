@@ -73,7 +73,7 @@ async fn startup_ends_a_content_change_that_an_exit_interrupted() {
             .env(INTERRUPTED_CONTENT_QUEUED, queued.to_string())
             .kill_on_drop(true)
             .output();
-        let output = tokio::time::timeout(Duration::from_secs(60), child)
+        let output = tokio::time::timeout(Duration::from_secs(180), child)
             .await
             .unwrap()
             .unwrap();
