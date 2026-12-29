@@ -18,9 +18,9 @@
  "budget": 19000,
  "jobs": [
   {
-   "game": "neoforge-1.21.1",
-   "tag": "see-core",
-   "without": "pack=core-neo",
+   "game": "fabric-1.21.1",
+   "tag": "see",
+   "without": "pack=look-fabric",
    "rounds": "",
    "order": "off main rest off:b",
    "kinds": "main rest off",
