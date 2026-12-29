@@ -350,6 +350,19 @@ fn report(game: &Path, since: Option<SystemTime>) -> String {
     })
 }
 
+/// What Java printed when a thread that must not draw did it all the same. The game ends at once
+/// and leaves no report. The calls that began it come first, because whose thread it is says
+/// more than whom the game asked on the way.
+pub(crate) fn aborted<'a>(printed: impl Iterator<Item = &'a str>) -> String {
+    const ABORT: &str = "FATAL ERROR in native method: [LWJGL] Thread[";
+    let mut printed = printed.skip_while(|line| !line.starts_with(ABORT));
+    let head = printed.next();
+    let calls = printed.filter(|line| line.trim_start().starts_with("at "));
+    let calls: Vec<_> = calls.collect();
+    let lines = head.into_iter().chain(calls.into_iter().rev());
+    lines.collect::<Vec<_>>().join("\n")
+}
+
 fn has_report(game: &Path) -> bool {
     let has = |folder: &Path, start: &str| {
         let files = fs::read_dir(folder).into_iter().flatten().flatten();
@@ -657,6 +670,10 @@ impl Bench<'_> {
             reached(self.stays.map_or(Stage::Title, |_| Stage::World));
             return Ok(None);
         }
+        let report = match report.is_empty() {
+            true => aborted(printed.lines()),
+            false => report,
+        };
         Ok(Some(Failed {
             log: if log.is_empty() { printed } else { log },
             report,
