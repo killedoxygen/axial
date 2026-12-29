@@ -19,10 +19,10 @@
  "jobs": [
   {
    "game": "forge-1.20.1",
-   "tag": "four39-c",
+   "tag": "four39-d",
    "without": "pack=core-forge",
    "rounds": "2",
-   "order": "off:half main:half:late main:half:open main:half",
+   "order": "main:half:open main:half off:half main:half:late",
    "kinds": "main off",
    "memory": "",
    "heap": "4096",
