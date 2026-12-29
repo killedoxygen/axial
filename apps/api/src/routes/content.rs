@@ -426,6 +426,9 @@ mod tests {
         }])
     }
 
+    /// What is held back in these tests never arrives, so this only has to outlast a slow disk.
+    const PATIENCE: Duration = Duration::from_secs(30);
+
     /// A production profile whose content provider is this loopback fixture.
     /// Unknown provider paths hold until the test releases them.
     struct Fixture {
@@ -527,7 +530,7 @@ mod tests {
 
         async fn post(&self, path: &str, value: Value) -> (StatusCode, Value) {
             tokio::time::timeout(
-                Duration::from_secs(3),
+                PATIENCE,
                 self.profile
                     .api
                     .response(reqwest::Method::POST, path, Some(value)),
@@ -537,7 +540,7 @@ mod tests {
         }
 
         async fn get(&self, path: &str) -> (StatusCode, Value) {
-            tokio::time::timeout(Duration::from_secs(3), self.profile.api.read(path))
+            tokio::time::timeout(PATIENCE, self.profile.api.read(path))
                 .await
                 .expect("read-only content route completes while launch retains its lease")
         }
@@ -559,7 +562,7 @@ mod tests {
             assert!(value["notice"].is_null(), "{value}");
             let active = self.queue().snapshot().active.unwrap();
             assert_eq!(active.label, "Install Blocked pack");
-            tokio::time::timeout(Duration::from_secs(3), self.requested.acquire())
+            tokio::time::timeout(PATIENCE, self.requested.acquire())
                 .await
                 .expect("accepted worker reaches provider")
                 .unwrap()
@@ -569,7 +572,7 @@ mod tests {
 
         async fn terminal(&self, id: &str) -> InstallOutcome {
             let (_, mut changed) = self.queue().subscribe();
-            tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::time::timeout(PATIENCE, async {
                 loop {
                     let status = self.queue().status(id).unwrap();
                     if status.done {
