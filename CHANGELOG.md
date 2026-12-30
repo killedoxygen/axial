@@ -13,12 +13,12 @@ bullets. `## [Unreleased]` collects work that has not shipped yet.
 This candidate covers everything since rc.6. The rc.7 build was never published. Profiles of earlier candidates don't open in this one: Axial leaves the files as they are and names the folder to move away for a fresh start
 
 ### Launch speed
-- Minecraft shows its title up to four times as fast, with and without mods, from the first Play on and also on slow computers. After an install or a change of mods, Axial does the loader's work once in the background, and Play reads the finished result. Computers with 4 GB of memory and a hard disk start games as usual, because playing stays smoother that way
-- Measured on rented Windows computers with two processor cores and no graphics card, always on the same computer for both numbers, first from Play to the title and then from Play until you stand in a world: 1.21.1 without mods 4.6 s instead of 15.3 s and 16.0 s instead of 27.8 s, NeoForge 1.21.1 with 12 mods 5.5 s instead of 21.9 s and 17.0 s instead of 34.1 s, Forge 1.20.1 with 12 mods 5.6 s instead of 22.4 s and 22.1 s instead of 42.5 s, and Forge 1.20.1 with 39 mods 22.2 s instead of 48.5 s and 34.7 s instead of 64.0 s. Better MC with 268 mods, on a computer with another processor, took 49.7 s instead of 85.0 s and 68.5 s instead of 110.2 s
-- Worlds opened faster too, by 1 to 6 s in five sets on rented Windows computers
+- From 1.20.5 on, Minecraft shows its title up to four times as fast, with and without mods, from the first Play on and also on slow computers. After an install or a change of mods, Axial does the loader's work once in the background, and Play reads the finished result. Computers with 4 GB of memory and a hard disk start games as usual, because playing stays smoother that way
+- Measured on rented Windows computers with two processor cores and no graphics card, always on the same computer for both numbers, first from Play to the title and then from Play until you stand in a world: 1.21.1 without mods 4.6 s instead of 15.3 s and 16.0 s instead of 27.8 s, and NeoForge 1.21.1 with 12 mods 5.5 s instead of 21.9 s and 17.0 s instead of 34.1 s. Better MC with 268 mods, on a computer with another processor, took 49.7 s instead of 85.0 s and 68.5 s instead of 110.2 s
+- Worlds opened faster too, by 1 to 6 s in these three
 - From a slow disk, Axial reads a game's files ahead
 - On Linux with 4 GB of memory and a slow disk, games with many mods stand still far less often. In our tests with 39 mods, a world opened after about 80 s instead of 4 minutes. A pack with 143 mods stays too much for 4 GB
-- With mods, versions up to 1.16.5 start as before for now, and so do packs with a few mods whose code Axial can't prepare safely
+- Versions before 1.20.5 start as before for now, and so do packs with a few mods whose code Axial can't prepare safely
 - Changing mods, settings or files that matter prepares the game again. Many packs write settings in their first game, so Axial prepares them once more after it. Until that is done, and after a prepared start that hung, Play starts the game the ordinary way
 - If a prepared start crashes before the title, or Forge or NeoForge shows its error page, Axial starts the game once more the ordinary way by itself. It never does that after Stop or when you end the game
 - Game files that were checked once are read again only when they have changed, also after you restart Axial. The first Play of versions up to 1.7.2 no longer spends seconds on copying and checking sounds
@@ -44,7 +44,7 @@ This candidate covers everything since rc.6. The rc.7 build was never published.
 
 ### Java and versions
 - Every version runs on Java made for your processor. Apple silicon no longer needs Rosetta or an Intel Java, and Axial no longer asks for either
-- Java 8 comes from Azul Zulu on every system. Vanilla 1.13 to 1.16.5 uses Java 17. So do 1.17 and 1.17.1, also with Fabric, Quilt and late Forge builds where all mods allow it
+- Java 8 comes from Azul Zulu on every system
 - 86 of 87 checked Forge and NeoForge installers now work, up from 36, including early Forge without an installer
 - The list of Java versions says "Java 21" instead of a name such as "java-runtime-delta"
 - A Java that you picked for another processor is refused, and mods that bring an Intel library of their own can't load it on Apple silicon

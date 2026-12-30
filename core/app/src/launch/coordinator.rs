@@ -437,8 +437,10 @@ impl LaunchCoordinator {
         options.defer_metadata_gc = instance.loader_key == "vanilla"
             && super::resources::has_startup_headroom(&host, work.activity().reserved_mib);
         let began = std::time::Instant::now();
-        let linkable =
-            optimizes(&effective, &options) && runtime.managed.is_some() && !offer.refused;
+        let linkable = optimizes(&effective, &options)
+            && has_prepared_start(&installed.version().java_for(&instance.minecraft_version))
+            && runtime.managed.is_some()
+            && !offer.refused;
         let mut fallback = if is_second {
             "crashed"
         } else if !effective.auto_optimize {
@@ -579,6 +581,12 @@ impl LaunchCoordinator {
 /// Optional products cover the settings that Axial chooses itself.
 pub(super) fn optimizes(effective: &EffectiveLaunchSettings, options: &LaunchOptions) -> bool {
     effective.auto_optimize && effective.java_path.is_empty() && options.extra_jvm_args.is_empty()
+}
+
+/// Whether a release gets a prepared start. The ones for an older Java wait until each has shown that
+/// it costs nothing in a world: on Windows, 1.12.2, 1.16.5 and 1.20.1 drew fewer or longer pictures.
+pub(super) fn has_prepared_start(java: &axial_minecraft::JavaVersion) -> bool {
+    java.major_version >= 21
 }
 
 pub(super) fn launch_options(
