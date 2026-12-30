@@ -47,7 +47,6 @@ import {
   SkipForward,
   SlidersHorizontal,
   Square,
-  SquareStop,
   Tag,
   Terminal,
   Trash2,
@@ -66,6 +65,11 @@ const MusicOff = createLucideIcon('music-off', [
   ['path', { d: 'M12 18v-6', key: 'stem' }],
   ['path', { d: 'M12 6.5V2l7 4', key: 'flag' }],
   ['path', { d: 'm2 2 20 20', key: 'slash' }],
+]);
+
+/** One solid square: Lucide's stands inside a second one. */
+const Stop = createLucideIcon('stop', [
+  ['rect', { x: '5', y: '5', width: '14', height: '14', rx: '3', fill: 'currentColor', stroke: 'none', key: 'stop' }],
 ]);
 
 const REGISTRY = {
@@ -117,7 +121,7 @@ const REGISTRY = {
   'shield-person': ShieldUser,
   shirt: Shirt,
   stack: Layers,
-  stop: SquareStop,
+  stop: Stop,
   tag: Tag,
   terminal: Terminal,
   trash: Trash2,
