@@ -5,7 +5,15 @@ import type { InstanceLaunchAction } from "./InstanceLaunchAction";
 import type { InstanceVersionDisplay } from "./InstanceVersionDisplay";
 import type { JavaSelection } from "./JavaSelection";
 
-export type EnrichedInstance = { version_display: InstanceVersionDisplay, launch_action: InstanceLaunchAction, install_target: InstallItem | null, id: InstanceId, name: string, version_id: string, created_at: string, last_played_at: string, art_seed: number, 
+export type EnrichedInstance = { version_display: InstanceVersionDisplay, launch_action: InstanceLaunchAction, install_target: InstallItem | null, id: InstanceId, name: string, version_id: string, created_at: string, last_played_at: string, 
+/**
+ * Chooses the land of its page.
+ */
+art_seed: number, 
+/**
+ * The colour of its tile. The registry gives one to an instance that comes without.
+ */
+tone: number | null, 
 /**
  * Derived presentation only. The registry encoder excludes this field.
  */

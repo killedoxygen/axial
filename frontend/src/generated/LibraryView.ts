@@ -3,6 +3,10 @@ import type { EnrichedInstance } from "./EnrichedInstance";
 
 export type LibraryView = { instances: Array<EnrichedInstance>, 
 /**
+ * The colours of the next instances, the best one first.
+ */
+tones: Array<number>, 
+/**
  * What the install queue had completed before the instances were checked.
  */
 registry_revision: number, };

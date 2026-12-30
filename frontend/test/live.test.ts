@@ -77,7 +77,7 @@ test('the launcher opens once installs, instances and games are known', async ()
 
 test('an edit that was just saved is not replaced by an older library', () => {
   const state = source<typeof import('../src/instances/state')>('instances/state.ts');
-  const read = { deletions: [], registry_revision: 1 };
+  const read = { deletions: [], tones: [], registry_revision: 1 };
   state.receiveLibrary({ ...read, instances: [enrichedInstance({ revision: 1 }), enrichedInstance({ id: 'gone' })] });
   state.updateInstanceInList(enrichedInstance({ revision: 2, name: 'Renamed' }));
   state.receiveLibrary({ ...read, instances: [enrichedInstance({ revision: 1 })] });

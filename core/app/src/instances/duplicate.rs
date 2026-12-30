@@ -40,6 +40,7 @@ impl InstanceService {
             .collect::<Vec<_>>();
         let mut instance = source.record().instance.clone();
         instance.id = InstanceId::new();
+        instance.tone = None;
         instance.name = choose_duplicate_name(&instance.name, &names, request.name.as_deref())
             .map_err(|_| InstanceError::NameConflict)?;
         let (_, lease) = self.reserve(&instance.id)?;

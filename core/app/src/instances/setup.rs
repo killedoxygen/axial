@@ -74,6 +74,8 @@ pub struct SetupService {
 #[derive(Clone, Debug, PartialEq, Serialize, TS)]
 pub struct LibraryView {
     pub instances: Vec<EnrichedInstance>,
+    /// The colours of the next instances, the best one first.
+    pub tones: Vec<u8>,
     /// What the install queue had completed before the instances were checked.
     pub registry_revision: u64,
 }
@@ -933,6 +935,7 @@ impl SetupService {
                 .into_iter()
                 .map(|record| self.view_with(record.instance, &ready))
                 .collect::<InstanceResult<_>>()?,
+            tones: self.instances.registry().tones()?,
             registry_revision,
         })
     }
@@ -1813,6 +1816,7 @@ pub(crate) mod tests {
             created_at: "2026-09-27T09:00:00Z".into(),
             last_played_at: String::new(),
             art_seed: 42,
+            tone: None,
             settings: crate::settings::InstanceSettings::default(),
             java_selection: None,
             icon: String::new(),

@@ -458,7 +458,7 @@ mod tests {
             r##"{
             "canonical_id":"modrinth:fixture","version_id":"provider-v1",
             "name":"Weekend pack","selection_id":"vanilla|1.21.4","icon":"box",
-            "max_memory_mb":6144,"art_seed":42,
+            "max_memory_mb":6144,"tone":4,
             "window_width":1280,"window_height":720,"jvm_preset_id":"balanced",
             "auto_optimize":false
         }"##,
@@ -468,7 +468,7 @@ mod tests {
         assert_eq!(request.version_id, "provider-v1");
         assert_eq!(request.create.name, "Weekend pack");
         assert_eq!(request.create.max_memory_mb, Some(6144));
-        assert_eq!(request.create.art_seed, Some(42));
+        assert_eq!(request.create.tone, Some(4));
         assert_eq!(request.create.auto_optimize, Some(false));
         assert!(
             serde_json::from_str::<CreateFromModpackRequest>(

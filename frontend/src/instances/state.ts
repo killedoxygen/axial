@@ -5,6 +5,8 @@ import type { LibraryView } from '../generated/LibraryView';
 export const instances = signal<EnrichedInstance[]>([]);
 /** What the install queue had completed when the instances were last checked. */
 export const checkedInstalls = signal<number | null>(null);
+/** The colours of the next instances, the best one first. */
+export const tones = signal<number[]>([]);
 export const selectedInstanceId = signal<string | null>(null);
 
 export const selectedInstance = computed<EnrichedInstance | null>(() => {
@@ -26,6 +28,7 @@ export function receiveLibrary(library: LibraryView): void {
       return known && known.revision > instance.revision ? known : instance;
     });
     checkedInstalls.value = library.registry_revision;
+    tones.value = library.tones;
   });
 }
 

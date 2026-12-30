@@ -3,7 +3,15 @@ import type { CreateResultView } from "./CreateResultView";
 import type { InstanceId } from "./InstanceId";
 import type { JavaSelection } from "./JavaSelection";
 
-export type CreateInstanceResponse = { view_model: CreateResultView, id: InstanceId, name: string, version_id: string, created_at: string, last_played_at: string, art_seed: number, 
+export type CreateInstanceResponse = { view_model: CreateResultView, id: InstanceId, name: string, version_id: string, created_at: string, last_played_at: string, 
+/**
+ * Chooses the land of its page.
+ */
+art_seed: number, 
+/**
+ * The colour of its tile. The registry gives one to an instance that comes without.
+ */
+tone: number | null, 
 /**
  * Derived presentation only. The registry encoder excludes this field.
  */

@@ -12,6 +12,7 @@ export function enrichedInstance(overrides: Partial<EnrichedInstance> = {}): Enr
     created_at: '2026-09-27T00:00:00Z',
     last_played_at: '',
     art_seed: 1,
+    tone: 0,
     java_selection: { kind: 'inherited' },
     icon: '',
     loader_key: 'vanilla',

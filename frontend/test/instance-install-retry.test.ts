@@ -242,7 +242,6 @@ function detailHarness(inst: EnrichedInstance) {
         Tabs: 'Tabs',
       },
       'ui/Page': pageParts,
-      'ui/InstanceVisual': { artSeedFor: () => 0 },
       'ui/InstanceState': { InstanceFacts: 'InstanceFacts' },
       'vista/Vista': { Vista: () => null },
       'ui/ContextMenu': {},

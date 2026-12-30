@@ -49,7 +49,8 @@ pub struct CreateInstanceRequest {
     pub selection_id: String,
     #[serde(default)]
     pub icon: String,
-    pub art_seed: Option<u32>,
+    /// One of the library's `tones`, if the player chose it.
+    pub tone: Option<u8>,
     pub max_memory_mb: Option<i32>,
     pub min_memory_mb: Option<i32>,
     pub window_width: Option<i32>,
@@ -478,9 +479,8 @@ fn build_instance(
         .validate()
         .map_err(|_| InstanceError::InvalidSettings)?;
     Ok(Instance {
-        art_seed: request
-            .art_seed
-            .unwrap_or_else(|| super::directory::new_art_seed(&id)),
+        art_seed: super::directory::new_art_seed(&id),
+        tone: request.tone,
         id,
         name,
         version_id: target.version_id.clone(),

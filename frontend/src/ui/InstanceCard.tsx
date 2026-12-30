@@ -2,7 +2,7 @@ import type { ComponentChildren, JSX } from 'preact';
 import { Button, Empty } from './Atoms';
 import { Item } from './Item';
 import { InstanceFacts, instanceState } from './InstanceState';
-import { InstanceTile, tileHue } from './InstanceVisual';
+import { InstanceTile, toneOf } from './InstanceVisual';
 import { Icon } from './Icons';
 import { SelectionCheckbox } from './SelectionActionTray';
 import { selectionToggleLabel } from './selection';
@@ -35,7 +35,6 @@ export function InstanceCard({
   const pending = pendingInstall(inst);
   const action = launchActionOf(inst).primary_action;
   const open = (): void => navigate({ name: 'instance', id: inst.id });
-  const hue = tileHue(inst);
   return (
     <div
       class="cp-cover"
@@ -49,7 +48,7 @@ export function InstanceCard({
       onKeyDown={(e) => openOnKey(e, open)}
       onContextMenu={onContextMenu}
     >
-      <div class="cp-cover-art cp-tile-ground" style={{ '--cp-tile-h': hue }}>
+      <div class="cp-cover-art cp-tone" {...toneOf(inst)}>
         <InstanceTile inst={inst} />
         {onToggleSelect && (
           <SelectionCheckbox

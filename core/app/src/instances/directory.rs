@@ -415,6 +415,11 @@ impl Registry {
         })
     }
 
+    /// The tones that the next instances get, as they would come one after the other.
+    pub(crate) fn tones(&self) -> InstanceResult<Vec<u8>> {
+        self.storage.read(tones)
+    }
+
     /// Removes the records that can't be read. Their folders are still there.
     pub(crate) fn keep_readable(&self, tx: &Transaction<'_>) -> InstanceResult<()> {
         let mut statement = tx.prepare("SELECT id, record_json FROM instances")?;
@@ -504,6 +509,9 @@ impl Registry {
             .map_err(|_| InstanceError::InvalidSettings)?;
         if name_taken(tx, &instance.name, None)? {
             return Err(InstanceError::NameConflict);
+        }
+        if instance.tone.is_none() {
+            instance.tone = tones(tx)?.first().copied();
         }
         instance.revision = CREATED_REVISION;
         let record = InstanceRecord { instance };
@@ -609,6 +617,14 @@ fn advance(record: &mut InstanceRecord) -> InstanceResult<()> {
     Ok(())
 }
 
+fn tones(connection: &rusqlite::Connection) -> InstanceResult<Vec<u8>> {
+    let mut used = connection.prepare("SELECT record_json ->> 'tone' FROM instances")?;
+    let used = used
+        .query_map([], |row| row.get(0))?
+        .collect::<Result<Vec<Option<u8>>, _>>()?;
+    Ok(super::tone::upcoming(used.into_iter().flatten()))
+}
+
 pub(crate) fn new_art_seed(id: &InstanceId) -> u32 {
     let uuid = uuid::Uuid::parse_str(id.as_str()).expect("validated instance identity");
     u32::from_le_bytes(uuid.as_bytes()[..4].try_into().expect("four bytes"))
@@ -627,6 +643,7 @@ mod tests {
             created_at: "2026-09-08T09:00:00Z".to_owned(),
             last_played_at: String::new(),
             art_seed: 42,
+            tone: None,
             settings: InstanceSettings::default(),
             java_selection: None,
             icon: String::new(),

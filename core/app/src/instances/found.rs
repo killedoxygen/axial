@@ -106,6 +106,7 @@ fn describe(id: &InstanceId, folder: &Path, root: &GenerationPin) -> Option<Inst
         created_at: crate::timestamp::now(),
         last_played_at: game.last_played.unwrap_or_default(),
         art_seed: new_art_seed(id),
+        tone: None,
         settings: InstanceSettings {
             auto_optimize: true,
             ..Default::default()

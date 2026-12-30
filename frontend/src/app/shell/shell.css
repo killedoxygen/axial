@@ -159,16 +159,12 @@
 }
 .cp-rail-tile-art {
   --pic: 38px;
-  opacity: var(--rest);
-  filter: saturate(0.85);
-  transition:
-    opacity var(--t-pop) var(--ease-out),
-    filter var(--t-pop) var(--ease-out);
+  opacity: 0.85;
+  transition: opacity var(--t-pop) var(--ease-out);
 }
 .cp-rail-tile:hover .cp-rail-tile-art,
 .cp-rail-tile[data-active='true'] .cp-rail-tile-art {
   opacity: 1;
-  filter: none;
 }
 .cp-rail-tile[data-active='true'] {
   background: var(--fill-3);
@@ -177,7 +173,6 @@
 /* Installing: the cover dims and the ring runs along the tile's own edge, where the current one has its fill. */
 .cp-rail-tile[data-installing='true'] .cp-rail-tile-art {
   opacity: var(--rest);
-  filter: saturate(0.55);
 }
 .cp-rail-tile > .cp-ring {
   position: absolute;
@@ -185,9 +180,8 @@
 }
 /* A game that starts or runs lights up its loader's mark. The mark breathes, slower once the game is there. */
 .cp-rail-tile[data-session-active='true'] .cp-rail-tile-art {
-  --cp-tile-ink: oklch(0.9 0.12 var(--cp-tile-h));
+  --cp-tone-ink: oklch(0.9 0.12 var(--cp-tone-h));
   opacity: 1;
-  filter: none;
 }
 .cp-rail-tile[data-session-active='true'] .cp-loader {
   animation: cp-rail-tile-breathe 1400ms ease-in-out infinite alternate;

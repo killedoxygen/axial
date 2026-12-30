@@ -1225,6 +1225,7 @@ const handlers: Record<string, Handler> = {
       created_at: new Date().toISOString(),
       last_played_at: last_played ?? '',
       art_seed: nextArtSeed(name),
+      tone: freeTones()[0] ?? 0,
       version_display: versionDisplay(loader_key, label, minecraft ?? '', loader_version ?? '', label, mods > 0),
     });
     instanceFixtures.push(created);
@@ -1421,6 +1422,7 @@ const instanceFixtures: InstanceFixture[] = [
     created_at: '2026-07-01T10:00:00.000Z',
     last_played_at: '2026-07-06T20:15:00.000Z',
     art_seed: 12814,
+    tone: 0,
   }),
   instanceFixture({
     id: 'mock-fabric-lab',
@@ -1429,6 +1431,7 @@ const instanceFixtures: InstanceFixture[] = [
     created_at: '2026-06-20T14:30:00.000Z',
     last_played_at: '2026-07-05T18:05:00.000Z',
     art_seed: 84291,
+    tone: 2,
     version_display: {
       loader_key: 'fabric',
       loader_label: 'Fabric',
@@ -1445,6 +1448,7 @@ const instanceFixtures: InstanceFixture[] = [
     version_id: '1.20.1',
     created_at: '2026-05-11T09:00:00.000Z',
     art_seed: 3975,
+    tone: 13,
   }),
 ];
 
@@ -1456,7 +1460,11 @@ function changes(): Change[] {
     { part: 'installs', value: mockInstallQueue() },
     {
       part: 'library',
-      value: { instances: instanceFixtures.map(publicInstance), registry_revision: mockRegistryRevision },
+      value: {
+        instances: instanceFixtures.map(publicInstance),
+        tones: freeTones(),
+        registry_revision: mockRegistryRevision,
+      },
     },
     { part: 'sessions', value: [] },
     { part: 'activity', value: { preparing: null, faults: [] } },
@@ -1572,7 +1580,7 @@ function updateInstance(id: string, body: unknown): EnrichedInstance {
   const instance = findInstance(id);
   if (isRecord(body)) {
     if (typeof body.name === 'string' && body.name.trim()) instance.name = body.name.trim();
-    for (const key of ['max_memory_mb', 'min_memory_mb', 'window_width', 'window_height', 'art_seed'] as const) {
+    for (const key of ['max_memory_mb', 'min_memory_mb', 'window_width', 'window_height'] as const) {
       const value = finiteNumber(body[key]);
       if (value !== undefined) instance[key] = Math.max(0, Math.round(value));
     }
@@ -1671,7 +1679,8 @@ function createInstance(body: unknown): CreateInstanceResponse {
     name,
     version_id: selection.versionId,
     created_at: now,
-    art_seed: finiteNumber(body.art_seed) ?? nextArtSeed(name),
+    art_seed: nextArtSeed(name),
+    tone: finiteNumber(body.tone) ?? freeTones()[0] ?? 0,
     max_memory_mb: finiteNumber(body.max_memory_mb),
     min_memory_mb: finiteNumber(body.min_memory_mb),
     window_width: finiteNumber(body.window_width),
@@ -1907,6 +1916,7 @@ function instanceFixture(
     created_at: input.created_at,
     last_played_at: input.last_played_at ?? '',
     art_seed: input.art_seed ?? 1,
+    tone: input.tone ?? 0,
     max_memory_mb: input.max_memory_mb ?? 0,
     min_memory_mb: input.min_memory_mb ?? 0,
     java_path: input.java_path ?? '',
@@ -1954,6 +1964,10 @@ function slugify(value: string): string {
 
 function finiteNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+function freeTones(): number[] {
+  return [...Array(21).keys()].filter((tone) => !instanceFixtures.some((one) => one.tone === tone));
 }
 
 function nextArtSeed(name: string): number {

@@ -261,12 +261,12 @@ function Door({
   return (
     <div
       ref={leaving}
-      class="cp-door cp-tile-ground"
+      class="cp-door"
       data-open={open || undefined}
       data-live={live || undefined}
       data-plain={hue === null || undefined}
       data-came={came || undefined}
-      style={{ ...style, '--cp-tile-h': (hue ?? 0).toFixed(1) } as JSX.CSSProperties}
+      style={{ ...style, '--door-h': (hue ?? 0).toFixed(1) } as JSX.CSSProperties}
       onContextMenu={menuOf(door)}
     >
       <button

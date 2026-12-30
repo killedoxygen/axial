@@ -69,7 +69,10 @@ pub struct Instance {
     pub version_id: String,
     pub created_at: String,
     pub last_played_at: String,
+    /// Chooses the land of its page.
     pub art_seed: u32,
+    /// The colour of its tile. The registry gives one to an instance that comes without.
+    pub tone: Option<u8>,
     #[serde(flatten)]
     pub settings: InstanceSettings,
     /// Derived presentation only. The registry encoder excludes this field.
@@ -138,7 +141,6 @@ pub struct InstanceRecord {
 #[ts(optional_fields)]
 pub struct InstancePatch {
     pub name: Option<String>,
-    pub art_seed: Option<u32>,
     pub max_memory_mb: Option<i32>,
     pub min_memory_mb: Option<i32>,
     pub java_path: Option<String>,
@@ -155,9 +157,6 @@ impl InstancePatch {
     pub(crate) fn apply(self, instance: &mut Instance) -> InstanceResult<()> {
         if let Some(name) = self.name {
             instance.name = validate_name(&name)?;
-        }
-        if let Some(value) = self.art_seed {
-            instance.art_seed = value;
         }
         if let Some(value) = self.icon {
             validate_label(&value, 1024)?;

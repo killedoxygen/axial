@@ -3,7 +3,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { navigate } from '../app/route';
 import { LOADER_LABELS, loaderKeyFromWire } from '../create/defaults';
 import { InstanceAction } from '../instances/InstanceAction';
-import { instances } from '../instances/state';
+import { instances, tones } from '../instances/state';
 import { hasNativeDesktopRuntime } from '../platform/native';
 import { Art } from '../ui/Art';
 import { Button, Chip, Empty, Fact, IconButton, Meter, Notice, Ring, Status, Tabs } from '../ui/Atoms';
@@ -67,10 +67,7 @@ function Look({ one, instance }: { one: ImportInstance; instance?: VisualInstanc
       <InstanceTile
         inst={
           instance ?? {
-            id: '',
-            name: one.name,
-            version_id: '',
-            art_seed: 0,
+            tone: tones.value[one.id % tones.value.length] ?? null,
             version_display: { loader_key: one.loader_key },
           }
         }

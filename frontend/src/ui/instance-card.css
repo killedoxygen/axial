@@ -41,23 +41,23 @@
   width: 20px;
   height: 20px;
   border-radius: var(--rad-mark);
-  background: color-mix(in oklab, var(--cp-tile-ink) 50%, transparent);
+  background: color-mix(in oklab, var(--cp-tone-ink) 50%, transparent);
   color: transparent;
 }
 .cp-cover-art > .cp-check:hover {
-  background: color-mix(in oklab, var(--cp-tile-ink) 78%, transparent);
+  background: color-mix(in oklab, var(--cp-tone-ink) 78%, transparent);
   color: transparent;
 }
 .cp-cover-art > .cp-check[data-selected='true'] {
-  background: var(--cp-tile-ink);
-  color: var(--bg);
+  background: var(--cp-tone-ink);
+  color: var(--cp-tone-ground);
 }
 .cp-cover-art > .cp-check svg {
   width: 13px;
   height: 13px;
 }
 .cp-cover[data-selected='true'] .cp-cover-art {
-  outline: 2px solid var(--cp-tile-ink);
+  outline: 2px solid oklch(0.78 0.07 var(--cp-tone-h));
   outline-offset: 2px;
 }
 :where(.cp-cover):hover .cp-cover-art {
@@ -73,8 +73,8 @@
   width: var(--h-sm);
   height: var(--h-sm);
   border-radius: var(--rad-ctl);
-  background: var(--cp-tile-ink);
-  color: var(--bg);
+  background: var(--cp-tone-ink);
+  color: var(--cp-tone-ground);
   opacity: 0;
   transition: opacity var(--t-quick) var(--ease-out);
 }

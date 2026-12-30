@@ -227,7 +227,7 @@ function libraryHarness(initialInstances = [], recent = []) {
       },
     },
     'ui/Icons': parts,
-    'ui/InstanceVisual': { ...parts, tileHue: () => 40, artSeedFor: () => 0 },
+    'ui/InstanceVisual': { ...parts, toneOf: () => ({}) },
     'ui/Item': items,
     'ui/Page': pageParts,
     'ui/Segmented': parts,

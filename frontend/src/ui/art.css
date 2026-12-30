@@ -76,23 +76,61 @@ button.cp-wide {
   mask: var(--cp-loader-src) center / contain no-repeat;
 }
 
-/* An instance's tile: its loader's mark on a wash of its own hue. Whatever stands on the wash uses its ink. */
-.cp-tile,
-.cp-tile-ground {
-  --cp-tile-wash: linear-gradient(
-    170deg,
-    color-mix(in oklab, var(--fill-3) 74%, oklch(0.58 0.16 var(--cp-tile-h))),
-    color-mix(in oklab, var(--fill) 84%, oklch(0.45 0.14 var(--cp-tile-h)))
-  );
-  --cp-tile-ink: color-mix(in oklab, var(--text) 36%, oklch(0.62 0.13 var(--cp-tile-h)));
+/* The colours of an instance: one of 21 tones, which `tone.rs` hands out by the same numbers. Each is the theme's hue
+   turned a little, on a ground of one of three depths; the lightest carries a dark mark. */
+.cp-tone {
+  --cp-tone-h: calc(var(--hue) + var(--turn));
+  --cp-tone-ground: oklch(var(--light) var(--chroma) var(--cp-tone-h));
+  --cp-tone-ink: oklch(var(--ink) var(--cp-tone-h));
 }
+.cp-tone[data-depth='0'] {
+  --light: 0.29;
+  --chroma: 0.032;
+  --ink: 0.7 0.065;
+}
+.cp-tone[data-depth='1'] {
+  --light: 0.4;
+  --chroma: 0.045;
+  --ink: 0.84 0.06;
+}
+.cp-tone[data-depth='2'] {
+  --light: 0.55;
+  --chroma: 0.052;
+  --ink: 0.24 0.035;
+}
+.cp-tone[data-turn='0'] {
+  --turn: 0;
+}
+.cp-tone[data-turn='1'] {
+  --turn: 45;
+}
+.cp-tone[data-turn='2'] {
+  --turn: -45;
+}
+.cp-tone[data-turn='3'] {
+  --turn: 22;
+}
+.cp-tone[data-turn='4'] {
+  --turn: -65;
+}
+.cp-tone[data-turn='5'] {
+  --turn: 65;
+}
+.cp-tone[data-turn='6'] {
+  --turn: -22;
+}
+/* An instance's tile: its loader's mark on its own ground. */
 .cp-tile {
   container-type: size;
-  background: var(--cp-tile-wash);
+  background: linear-gradient(
+    170deg,
+    oklch(calc(var(--light) + 0.02) var(--chroma) var(--cp-tone-h)),
+    oklch(calc(var(--light) - 0.04) var(--chroma) var(--cp-tone-h))
+  );
 }
 .cp-tile > .cp-loader {
   width: clamp(min(20px, 56cqmin), 46cqmin, 80px);
   height: auto;
   aspect-ratio: 1;
-  color: var(--cp-tile-ink);
+  color: var(--cp-tone-ink);
 }

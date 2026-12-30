@@ -1,8 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { nextArtSeed } from '../ui/InstanceVisual';
-import { harmoniousTilePalette, seedForTileHue } from '../ui/look-guardian';
-import { accentHue } from '../app/theme';
-import { instances } from '../instances/state';
+import { instances, tones } from '../instances/state';
 import {
   beginCreateIntent,
   closeCreate,
@@ -20,7 +17,6 @@ import { recheck, staging } from '../discover/fit';
 import { addPicksTo } from '../discover/make';
 import { selectionOf, unstageAll } from '../discover/state';
 import { errMessage, toast } from '../app/toast';
-import { hashStr } from '../app/tokens';
 import { Sound } from '../app/sound';
 import { createInstance } from './create-instance';
 import { dismissCreateOffer } from './confirmation';
@@ -70,7 +66,6 @@ export function useCreateForm() {
   const draft = createDraft.value;
   // Picks alone choose their loader and version; with a pack they follow the pack's.
   const openDraft = pack ? null : draft;
-  const accent = accentHue.value;
   // Opened on a version found elsewhere: the form starts on it and creates it once its defaults are in.
   const [quick] = useState(() => (pack || draft ? null : createQuick.value));
   const [sourceId, setSourceId] = useState<CreateSourceId>(quick?.sourceId ?? 'vanilla');
@@ -92,7 +87,7 @@ export function useCreateForm() {
   const loadRequestRef = useRef(0);
   const sourceKey = loaderKeyFromSourceId(sourceId);
 
-  const [paletteSeedOverride, setPaletteSeedOverride] = useState<number | null>(null);
+  const [shuffles, setShuffles] = useState(0);
   // 0 and '' mean: as in Settings.
   const [game, setGame] = useState<Game>(AS_IN_SETTINGS);
   const [fastStart, setFastStart] = useState(true);
@@ -278,25 +273,12 @@ export function useCreateForm() {
   }, [pack, sourceKey, mcVersionId]);
 
   const name = nameOverride ?? suggestedName;
-  const displayName = name.trim() || suggestedName || 'New instance';
 
-  const baseSeed = useMemo(() => {
-    const previewId = `preview:${sourceId}:${mcVersionId ?? 'none'}`;
-    return hashStr(`${previewId}:${displayName}:${mcVersionId ?? 'preview'}`) || 1;
-  }, [sourceId, mcVersionId, displayName]);
-  const paletteSeed = paletteSeedOverride ?? baseSeed;
-  const tileHues = useMemo(() => harmoniousTilePalette(accent, paletteSeed), [accent, paletteSeed]);
-  const previewSeed = seedForTileHue(tileHues[paletteSeed % tileHues.length] ?? accent + 180);
-  const previewInstance = {
-    id: `preview:${sourceId}:${mcVersionId ?? 'none'}`,
-    name: displayName,
-    version_id: mcVersionId ?? '',
-    art_seed: previewSeed,
-    version_display: { loader_key: identityKey },
-  };
+  const tone = tones.value[shuffles % tones.value.length];
+  const previewInstance = { tone: tone ?? null, version_display: { loader_key: identityKey } };
   const shuffleColor = (): void => {
     Sound.ui('click');
-    setPaletteSeedOverride(nextArtSeed(paletteSeed));
+    setShuffles(shuffles + 1);
   };
 
   const draftReady = picked ? Boolean(packDrops) : !openDraft || draftCandidates !== null;
@@ -416,7 +398,7 @@ export function useCreateForm() {
         setupPlanId,
         ...(pack ? { modpack: { canonicalId: pack.canonical_id, versionId: pack.version_id } } : {}),
         initialSettings: {
-          art_seed: previewSeed,
+          ...(shuffles > 0 && { tone }),
           max_memory_mb: game.max_memory_mb,
           window_width: game.window_width,
           window_height: game.window_height,
