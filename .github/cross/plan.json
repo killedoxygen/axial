@@ -19,10 +19,10 @@
  "jobs": [
   {
    "game": "forge-1.16.5",
-   "tag": "low8-b",
+   "tag": "low8-c",
    "without": "",
    "rounds": "5",
-   "order": "next:half:xms1178 off:half",
+   "order": "off:half next:half:xms1178",
    "kinds": "main next off",
    "memory": "",
    "heap": "1792",
