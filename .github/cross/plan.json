@@ -19,10 +19,10 @@
  "jobs": [
   {
    "game": "vanilla-1.16.5",
-   "tag": "testgc",
+   "tag": "testauto",
    "without": "",
    "rounds": "2",
-   "order": "main:half off:half",
+   "order": "off:half:auto main:half:auto",
    "kinds": "main off",
    "memory": "",
    "heap": "",

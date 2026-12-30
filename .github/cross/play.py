@@ -126,6 +126,9 @@ def play(kind,tag,mode,saves,plan,limit=900,distance=8,extra=(),env=None,setting
         assert len(mine)==9 and mine[0].startswith('-Xbootclasspath/a:') and not any('axial.table' in x or 'Archive' in x for x in mine),mine
         a.insert(main(a),'axial.start.Main'); a[1:1]=mine
     if 'room' in variant:a[1:1]=['-XX:+UnlockExperimentalVMOptions','-XX:SpecTrapLimitExtraEntries=0']
+    if 'auto' in variant:
+        # A preset keeps a prepared start on Java 8. These are the options that such a game gets without one, as every older game does.
+        a=[x for x in a if not x.startswith(('-XX:MaxGCPauseMillis=','-XX:G1NewSizePercent=','-XX:G1ReservePercent=','-XX:G1HeapRegionSize=','-XX:+DisableExplicitGC'))]
     if 'newer' in variant:
         # The original start on the Java that Axial would choose.
         other=kinds['new']['args']; a[0]=other[0]; value['java']=kinds['new']['java']; a[1:1]=[x for x in other if x.startswith('--add-opens')]
