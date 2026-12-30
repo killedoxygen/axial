@@ -141,7 +141,7 @@ def play(kind,tag,mode,saves,plan,limit=900,distance=8,extra=(),env=None,setting
     file.write_text(''.join(f'{k}={v}\n' for k,v in rows.items()),encoding='utf8')
     m=main(a)+own(a); entry=a[m].rsplit('.',1)[0]; a[m:m]=['look.Look',str(file)]; a[at(a)+1]+=os.pathsep+str(work/'look.jar')
     drive=lambda p:re.sub('^[A-Za-z]:','',Path(p).as_posix())
-    if value['java']>8:a[1:1]=['-Xlog:gc,safepoint:file='+drive(out/f'{tag}.gc')+':uptime:filecount=0']
+    a[1:1]=['-Xlog:gc,safepoint:file='+drive(out/f'{tag}.gc')+':uptime:filecount=0'] if value['java']>8 else ['-Xloggc:'+str(out/f'{tag}.gc'),'-XX:+PrintGCDetails','-XX:+PrintGCTimeStamps','-XX:+PrintGCApplicationStoppedTime']
     # Forge for 1.17 and 1.18 starts in a module that only Java itself may enter.
     if not own(a) and '-p' in a and value['java']>8:a[1:1]=[f'--add-exports={entry}/{entry}=ALL-UNNAMED']
     a[1:1]=['-Daxial.diagnostics=true',*[x.replace('OUT',drive(out/tag)) for x in extra]]
