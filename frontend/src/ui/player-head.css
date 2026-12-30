@@ -34,8 +34,8 @@
   overflow: hidden;
 }
 
+/* Not positioned: WebKit can hand a positioned picture to the graphics card as a layer, which smooths its pixels. */
 .cp-player-head-texture-layer img {
-  position: absolute;
   display: block;
   width: 800%;
   height: 800%;
@@ -44,11 +44,9 @@
 }
 
 .cp-player-head-texture-face img {
-  left: -100%;
-  top: -100%;
+  margin: -100% 0 0 -100%;
 }
 
 .cp-player-head-texture-hat img {
-  left: -500%;
-  top: -100%;
+  margin: -100% 0 0 -500%;
 }
