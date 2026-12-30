@@ -6,7 +6,6 @@ import { ItemGhost } from '../ui/Item';
 import { OwnName } from '../ui/OwnName';
 import { Page, PageTop } from '../ui/Page';
 import { Icon } from '../ui/Icons';
-import { Segmented } from '../ui/Segmented';
 import { formatAge, formatDate } from '../ui/format';
 import type { ContentDetail } from '../generated/ContentDetail';
 import type { EnrichedInstance } from '../generated/EnrichedInstance';
@@ -18,14 +17,12 @@ import { Gallery } from './Gallery';
 import { fits, installCandidate, standing } from './in-instance';
 import { InstallConflictSheet, useInstallFlow } from './install-flow';
 import { InstallTarget } from './InstallTarget';
-import { ExternalLink, ProjectBody } from './markdown';
+import { ExternalLink } from './markdown';
+import { Reading } from './Reading';
 import { ContentStats, InstanceTargetPicker, KIND_ICON, KIND_NOUN, tagLabel } from './shared';
 import { contentTargets, targetInstance, tray } from './state';
 import { Picks } from './Picks';
 import { VersionsTable } from './VersionsTable';
-
-/** What a narrow page shows one of; a wide one shows both side by side. */
-type Part = 'about' | 'versions';
 
 interface Loaded {
   canonicalId: string;
@@ -33,7 +30,7 @@ interface Loaded {
   error: string | null;
 }
 
-/** One project: what it is with its action, how it looks, then what its author says next to its versions. */
+/** One project, from top to bottom: what it is with its action, how it looks, what its author says, its versions. */
 export function ContentDetailView(): JSX.Element {
   const current = route.value;
   const canonicalId = current.name === 'content' ? current.id : '';
@@ -44,8 +41,6 @@ export function ContentDetailView(): JSX.Element {
     detail: cachedDetail(canonicalId) ?? null,
     error: null,
   }));
-
-  const [part, setPart] = useState<Part>('about');
 
   useEffect(() => {
     const cached = cachedDetail(canonicalId) ?? null;
@@ -145,25 +140,11 @@ export function ContentDetailView(): JSX.Element {
         </div>
       </PageTop>
 
-      <div class="cp-content-parts" data-part={part}>
-        {gallery.length > 0 && <Gallery project={detail.title} images={gallery} />}
-        {body && versions.length > 0 && (
-          <Segmented<Part>
-            role="tablist"
-            ariaLabel="About this project"
-            value={part}
-            onChange={setPart}
-            options={[
-              { value: 'about', label: 'About' },
-              { value: 'versions', label: 'Versions' },
-            ]}
-          />
-        )}
-        {body && <ProjectBody body={body} title={detail.title} />}
-        {versions.length > 0 && (
-          <VersionsTable key={instance?.id ?? ''} detail={detail} instance={instance} flow={flow} />
-        )}
-      </div>
+      {gallery.length > 0 && <Gallery project={detail.title} images={gallery} />}
+      {body && <Reading key={canonicalId} body={body} title={detail.title} />}
+      {versions.length > 0 && (
+        <VersionsTable key={instance?.id ?? ''} detail={detail} instance={instance} flow={flow} />
+      )}
 
       <InstallConflictSheet flow={flow} />
       <Picks />

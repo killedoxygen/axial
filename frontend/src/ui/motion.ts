@@ -254,6 +254,49 @@ export function holdPlaces(parts: HTMLElement[]): () => void {
   };
 }
 
+const edges = new WeakMap<HTMLElement, () => void>();
+
+/**
+ * One movement for a box that opens or closes: its lower edge glides, and `below`, which stands under it, goes with it.
+ * Called right before the change, it gives back what is called right after it. The box slides up behind its own top
+ * while what it holds stays in place, so nothing is laid out on the way. It goes no further than the window shows, so
+ * a long text opens as calmly as a short one. It starts from what is on screen, so a change mid-way turns it around.
+ * The start of a box that closes comes back into view.
+ */
+export function holdEdge(box: HTMLElement, below: HTMLElement[]): (closes: boolean) => void {
+  const inside = box.firstElementChild as HTMLElement;
+  const edge = Math.min(box.getBoundingClientRect().bottom, innerHeight);
+  const stood = inside.getBoundingClientRect().top;
+  return (closes) => {
+    edges.get(box)?.();
+    if (closes) box.scrollIntoView({ block: 'nearest' });
+    if (reduced()) return;
+    const { top, height } = box.getBoundingClientRect();
+    const from = edge - top;
+    const to = Math.min(height, innerHeight - top);
+    const tall = Math.max(from, to);
+    // As tall as it is seen on the way, without moving what comes after it.
+    Object.assign(box.style, { height: `${tall}px`, maxHeight: 'none', marginBottom: `${height - tall}px` });
+    const timing: KeyframeAnimationOptions = { ...glideTiming('--t-size'), fill: 'both' };
+    const move = (part: HTMLElement, start: number, end: number): Animation =>
+      part.animate([{ translate: `0 ${start}px` }, { translate: `0 ${end}px` }], timing);
+    const motions = [
+      move(box, from - tall, to - tall),
+      move(inside, tall - from, tall - to),
+      ...below.map((part) => move(part, from - height, to - height)),
+    ];
+    // The page went back to the start of the box: what was seen inside is another part now.
+    if (Math.abs(top - stood) > 1) motions.push(inside.animate({ opacity: [0, 1] }, timing));
+    const settle = (): void => {
+      edges.delete(box);
+      Object.assign(box.style, { height: '', maxHeight: '', marginBottom: '' });
+      for (const motion of motions) motion.cancel();
+    };
+    edges.set(box, settle);
+    motions[0]!.onfinish = settle;
+  };
+}
+
 const widths = new WeakMap<HTMLElement, { width: number; label: string; running?: Animation }>();
 
 /**

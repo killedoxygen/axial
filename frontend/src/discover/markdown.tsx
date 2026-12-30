@@ -9,6 +9,7 @@ interface TextNode {
   type: string;
   tagName?: string;
   value?: string;
+  properties?: object;
   children?: TextNode[];
 }
 

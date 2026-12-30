@@ -171,10 +171,14 @@
   overflow-y: auto;
 }
 
-/* ── One project: what it is with its action, its pictures, then what its author says next to its versions ── */
+/* ── One project, from top to bottom: what it is with its action, how it looks, what its author says, its versions ── */
+/* Where the name would be squeezed, what is done with it goes on a line of its own. */
+.cp-top:has(> .cp-content-copy) {
+  flex-wrap: wrap;
+}
 .cp-content-copy {
   display: flex;
-  flex: 1;
+  flex: 1 1 420px;
   flex-direction: column;
   gap: var(--s2);
   min-width: 0;
@@ -197,55 +201,104 @@
   font: var(--type-read);
   text-wrap: pretty;
 }
-/* The text on its measure, and beside it all the rest. Small: the pictures, then the text or the versions. */
-.cp-content-parts {
-  display: grid;
-  gap: var(--s6);
+
+/* One row of pictures, as many as the page has room for. Fewer share its width at the same height. The last one says
+   how many more there are. */
+.cp-content-gallery {
+  --row: 4;
+  display: flex;
+  gap: var(--s2);
+  height: calc((100cqw - 2 * var(--s6) - (var(--row) - 1) * var(--s2)) / var(--row) * 9 / 16);
+  margin-top: var(--s2);
 }
-.cp-content-parts > .cp-seg {
-  display: none;
-  justify-self: start;
+.cp-content-gallery > .cp-wide {
+  flex: 1 1 0;
+  min-width: 0;
+  aspect-ratio: auto;
 }
-@container page (min-width: 1040.02px) {
-  .cp-content-parts:has(> .cp-content-body) {
-    grid-template: auto 1fr / minmax(0, 68ch) minmax(0, 1fr);
-    column-gap: 48px;
-  }
-  .cp-content-parts > .cp-content-body {
-    grid-area: 1 / 1 / span 2;
-  }
-  .cp-content-parts:has(> .cp-content-body) > :is(.cp-content-gallery, .cp-content-section) {
-    grid-column: 2;
-  }
+.cp-content-gallery .cp-chip {
+  position: absolute;
+  right: var(--s3);
+  bottom: var(--s3);
 }
 @container page (max-width: 1040px) {
-  .cp-content-parts > .cp-seg {
-    display: inline-flex;
+  .cp-content-gallery {
+    --row: 3;
   }
-  .cp-content-parts[data-part='about'] > .cp-seg ~ .cp-content-section,
-  .cp-content-parts[data-part='versions'] > .cp-seg ~ .cp-content-body,
-  /* The tab says it already. */
-  .cp-content-parts > .cp-seg ~ .cp-content-section :is(h2, h2 + .cp-count) {
+  .cp-content-gallery > :nth-child(n + 4) {
+    display: none;
+  }
+}
+@container page (min-width: 1040.02px) and (max-width: 1699.98px) {
+  .cp-content-gallery > :nth-child(5),
+  .cp-content-gallery > :nth-child(3) .cp-chip {
+    display: none;
+  }
+}
+@container page (min-width: 1700px) {
+  .cp-content-gallery {
+    --row: 5;
+  }
+  .cp-content-gallery > :not(:nth-child(5)) .cp-chip {
     display: none;
   }
 }
 
-/* Author-written Markdown, on a reading measure. */
+/* What the author says, across the page. A long text shows its start, which fades out into the page, until it is opened:
+   `Reading.tsx` moves its edge, and the fade goes at the same time. */
+.cp-reading {
+  --start: 112px;
+  display: grid;
+  justify-items: start;
+  gap: var(--s3);
+  margin: var(--s2) 0 var(--s4);
+}
+.cp-reading-text {
+  position: relative;
+  width: 100%;
+  overflow: clip;
+  scroll-margin-top: var(--s6);
+}
+.cp-reading[data-long='true'][data-open='false'] > .cp-reading-text {
+  max-height: var(--start);
+}
+.cp-reading-text::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 0;
+  height: 72px;
+  background: linear-gradient(transparent, var(--bg));
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--t-size) var(--ease-glide);
+}
+.cp-reading[data-long='true'][data-open='false'] > .cp-reading-text::after {
+  opacity: 1;
+}
+
+/* Author-written Markdown. */
 .cp-content-body {
-  max-width: 68ch;
-  margin: 0;
   color: var(--text-dim);
-  font: var(--type-read);
+  font: 400 16px/28px var(--font-sans);
   overflow-wrap: anywhere;
+}
+@container page (min-width: 1700px) {
+  .cp-reading {
+    --start: 128px;
+  }
+  .cp-content-body {
+    font-size: 18px;
+    line-height: 32px;
+  }
 }
 .cp-content-body :is(h3, h4) {
   margin: var(--s6) 0 var(--s2);
   color: var(--text);
-  font: var(--type-strong);
+  font-weight: 600;
 }
 .cp-content-body h3 {
   margin: var(--s8) 0 var(--s2);
-  font: var(--type-title);
+  font: var(--type-head);
 }
 .cp-content-body h3 + h4 {
   margin-top: 0;
@@ -259,7 +312,7 @@
 .cp-content-body p,
 .cp-content-body ul,
 .cp-content-body ol {
-  margin: 0 0 var(--s3);
+  margin: 0 0 var(--s4);
 }
 .cp-content-body ul {
   padding: 0;
@@ -275,7 +328,7 @@
 .cp-content-body ul > li::before {
   content: '';
   position: absolute;
-  top: 10.5px;
+  top: calc(0.5lh - 0.5px);
   left: 2px;
   width: 5px;
   height: 5px;
@@ -290,16 +343,17 @@
   padding: 1px var(--s1);
   border-radius: var(--rad-chip);
   background: var(--fill);
-  font: var(--type-code);
+  font-family: var(--font-mono);
+  font-size: 0.86em;
 }
 .cp-content-body pre {
-  overflow-x: auto;
   padding: var(--s3) var(--s3);
   border-radius: var(--rad-row);
   background: var(--fill);
 }
 .cp-content-body pre code {
   padding: 0;
+  white-space: pre-wrap;
   background: none;
 }
 .cp-content-body blockquote {
@@ -325,20 +379,16 @@
   overflow-x: auto;
   margin: 0 0 var(--s4);
   border-collapse: collapse;
-  font: var(--type-body);
 }
 .cp-content-body th {
   color: var(--text);
-  font: var(--type-action);
+  font-weight: 600;
 }
 .cp-content-body :is(th, td) {
   padding: var(--s1) var(--s4) var(--s1) 0;
   text-align: left;
 }
 
-.cp-content-section {
-  container-type: inline-size;
-}
 .cp-content-versions {
   grid-template-columns:
     minmax(150px, 1.2fr) minmax(190px, 2fr) minmax(96px, 1fr) minmax(80px, 0.8fr) minmax(64px, 0.7fr)
@@ -350,30 +400,4 @@
 }
 .cp-content-versions .cp-fact {
   display: block;
-}
-@container (max-width: 760px) {
-  .cp-content-versions {
-    grid-template-columns: minmax(110px, 1fr) minmax(0, 1.8fr) minmax(72px, max-content);
-  }
-  .cp-content-versions .cp-tr > [data-extra] {
-    display: none;
-  }
-}
-
-.cp-content-gallery {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-  gap: var(--s2);
-  max-width: calc(var(--n) * 480px);
-}
-/* How many more there are, over the last one shown. */
-.cp-content-gallery span {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  background: rgb(0 0 0 / 0.55);
-  color: #fff;
-  font: var(--type-title);
-  font-variant-numeric: tabular-nums;
 }
