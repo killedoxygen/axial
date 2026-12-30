@@ -4,8 +4,8 @@
  "rounds": 3,
  "seed": 22,
  "wait": 20,
- "first": 30,
- "travel": 60,
+ "first": 40,
+ "travel": 240,
  "rest": 3,
  "stand": 0,
  "capped": 0,
@@ -14,15 +14,27 @@
  "stacks": 0,
  "jit": 0,
  "why": 0,
- "parallel": 1,
+ "parallel": 2,
  "budget": 19000,
  "jobs": [
   {
-   "game": "vanilla-26.4.1",
-   "tag": "try25-a",
-   "without": "",
-   "rounds": "1",
+   "game": "fabric-1.21.1",
+   "tag": "fab21-a",
+   "without": "set=fabric-1.21.1-1",
+   "rounds": "6",
    "order": "off:half next:half",
+   "kinds": "main next off",
+   "memory": "",
+   "heap": "4096",
+   "os": "windows-2025",
+   "mode": "speed"
+  },
+  {
+   "game": "fabric-1.21.1",
+   "tag": "fab21-b",
+   "without": "set=fabric-1.21.1-1",
+   "rounds": "6",
+   "order": "next:half off:half",
    "kinds": "main next off",
    "memory": "",
    "heap": "4096",
@@ -38,5 +50,5 @@
  "preset": "",
  "slow": 0,
  "opens": 0,
- "try": 1798632770
+ "try": 1798632789
 }
