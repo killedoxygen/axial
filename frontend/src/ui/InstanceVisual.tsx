@@ -14,19 +14,20 @@ export function toneOf({ tone }: VisualInstance): { 'data-depth': number; 'data-
   return { 'data-depth': index % 3, 'data-turn': (index * 2) % 7 };
 }
 
-function isLoaderKey(value: string | undefined): value is LoaderKey {
-  return value === 'vanilla' || value === 'fabric' || value === 'quilt' || value === 'forge' || value === 'neoforge';
+/** The loader whose mark stands for an instance. */
+export function loaderOf(inst: VisualInstance): LoaderKey {
+  const key = inst.version_display?.loader_key;
+  return key === 'fabric' || key === 'quilt' || key === 'forge' || key === 'neoforge' ? key : 'vanilla';
 }
 
 export function InstanceTile({ inst, className }: { inst: VisualInstance; className?: string }): JSX.Element {
-  const loader = inst.version_display?.loader_key;
   return (
     <span
       class={className ? `cp-art cp-tile cp-tone ${className}` : 'cp-art cp-tile cp-tone'}
       {...toneOf(inst)}
       aria-hidden="true"
     >
-      <LoaderLogo loader={isLoaderKey(loader) ? loader : 'vanilla'} />
+      <LoaderLogo loader={loaderOf(inst)} />
     </span>
   );
 }

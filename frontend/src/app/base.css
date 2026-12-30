@@ -343,6 +343,14 @@ textarea:focus-visible {
 }
 
 [data-game-idle]
-  :is(.cp-music-eq > span, .cp-ring-run, [data-ghost], .cp-mark-left, .cp-mark-right, .cp-rail-tile .cp-loader) {
+  :is(
+    .cp-music-eq > span,
+    .cp-ring-run,
+    [data-ghost],
+    .cp-mark-left,
+    .cp-mark-right,
+    .cp-rail-tile .cp-loader,
+    .cp-status-island *
+  ) {
   animation-play-state: paused !important;
 }

@@ -50,8 +50,8 @@ export function Face({
         </g>
       </mask>
       <g fill="currentColor" mask={`url(#${mask})`}>
-        <path class="cp-face-gill" d={leftGills} />
-        <path class="cp-face-gill" d={rightGills} />
+        <path d={leftGills} />
+        <path d={rightGills} />
         <path d={head} transform={small ? 'translate(-25 -42) scale(1.1 1.14)' : undefined} />
       </g>
     </svg>

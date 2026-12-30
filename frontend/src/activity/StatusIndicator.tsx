@@ -1,50 +1,66 @@
 import type { JSX } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { navigate, route } from '../app/route';
+import { LoaderLogo } from '../create/loader-logos';
 import { PlayClock } from '../launch/PlayClock';
 import { Button, Chip } from '../ui/Atoms';
 import { Face } from '../ui/Face';
 import { InstanceTile } from '../ui/InstanceVisual';
 import { Popover } from '../ui/Popover';
 import { Item } from '../ui/Item';
-import { ongoing, type Ongoing } from './ongoing';
+import { LOOKS, ongoing, type Ongoing } from './ongoing';
 
-/** Preparations that end at once never show, and those that take longer say what they are and then step back. */
+/** What is mostly over in no time, and then never shows. */
+const isBrief = ({ state }: Ongoing): boolean => state === 'ahead' || state === 'stopping';
 const SHOWS_AFTER_MS = 700;
 const TELLS_FOR_MS = 4000;
-const LABEL_HOLD_MS = 600;
+/** The pill with the face alone, as `status-indicator.css` has it. */
+const FACE_WIDTH = 34;
 /** The front of the water, one wave longer than it can be seen at both ends. */
 const WAVE = `M0 0H4.5${'c3 5 3 9 0 14s-3 9 0 14'.repeat(3)}H0Z`;
 
-/** The same words for a moment at least, so steps that pass quickly can be read. */
-function useSettledLabel(label: string): string {
-  const [shown, setShown] = useState(label);
-  const shownAt = useRef(performance.now());
-  useEffect(() => {
-    if (label === shown) return undefined;
-    const wait = Math.max(0, LABEL_HOLD_MS - (performance.now() - shownAt.current));
-    const timer = window.setTimeout(() => {
-      shownAt.current = performance.now();
-      setShown(label);
-    }, wait);
-    return () => window.clearTimeout(timer);
-  }, [label, shown]);
-  return shown;
-}
-
-/** How long something quiet has been going on: too short to show, worth a word, or known. */
-function useQuietStage(key: string | undefined): 'new' | 'told' | 'known' {
-  const [stage, setStage] = useState<{ key?: string; at: 'told' | 'known' }>({ at: 'known' });
+/** Whether something has been going on for long enough to be worth a word. */
+function useLasting(key: string | undefined): boolean {
+  const [lasting, setLasting] = useState<string>();
   useEffect(() => {
     if (!key) return undefined;
-    const tell = window.setTimeout(() => setStage({ key, at: 'told' }), SHOWS_AFTER_MS);
-    const rest = window.setTimeout(() => setStage({ key, at: 'known' }), SHOWS_AFTER_MS + TELLS_FOR_MS);
-    return () => {
-      window.clearTimeout(tell);
-      window.clearTimeout(rest);
-    };
+    const timer = window.setTimeout(() => setLasting(key), SHOWS_AFTER_MS);
+    return () => window.clearTimeout(timer);
   }, [key]);
-  return stage.key === key ? stage.at : 'new';
+  return key !== undefined && lasting === key;
+}
+
+const beatOf = (item: Ongoing): string => `${item.key} ${item.state}`;
+
+/** What has just begun, changed its state or got through, for as long as it is told. How far it is, is no news. */
+function useNews(items: Ongoing[]): Ongoing | undefined {
+  const [news, setNews] = useState<{ beat: string; through?: Ongoing }>();
+  const before = useRef<Ongoing[]>([]);
+  useEffect(() => {
+    const had = before.current;
+    before.current = items;
+    const fresh = items.find((item) => !had.some((one) => beatOf(one) === beatOf(item)));
+    if (fresh) return setNews({ beat: beatOf(fresh) });
+    const through = had.find((one) => one.outcome && !items.some((item) => item.key === one.key));
+    if (through?.outcome)
+      setNews({
+        beat: beatOf(through),
+        through: {
+          ...through,
+          state: 'done',
+          tone: 'ok',
+          label: through.outcome,
+          line: through.outcome,
+          progress: undefined,
+        },
+      });
+  });
+  useEffect(() => {
+    if (!news) return undefined;
+    const timer = window.setTimeout(() => setNews(undefined), TELLS_FOR_MS);
+    return () => window.clearTimeout(timer);
+  }, [news]);
+  return news && (news.through ?? items.find((item) => beatOf(item) === news.beat));
 }
 
 function Row({ item, onOpen }: { item: Ongoing; onOpen: () => void }): JSX.Element {
@@ -58,7 +74,7 @@ function Row({ item, onOpen }: { item: Ongoing; onOpen: () => void }): JSX.Eleme
       }}
     >
       <Item
-        art={item.inst ? <InstanceTile inst={item.inst} /> : <Face tone={item.tone} look={item.look} />}
+        art={item.inst ? <InstanceTile inst={item.inst} /> : <Face tone={item.tone} look={LOOKS[item.state]} />}
         title={item.title}
         wrap={item.tone === 'err' || item.tone === 'warn'}
         line={
@@ -76,22 +92,24 @@ function Row({ item, onOpen }: { item: Ongoing; onOpen: () => void }): JSX.Eleme
 }
 
 /**
- * The axolotl that lives in the top bar. It sleeps while Axial does nothing, and wakes, looks around or panics with
- * what goes on. Water rises through it as something gets done. Pressing it lists everything at once.
+ * The axolotl that lives in the top bar. It sleeps while Axial does nothing. When something begins, or changes its
+ * state, the pill grows to say so, draws back to the face, and the face goes on with it until it ends. Water rises
+ * through it as something gets done. Pressing it lists everything at once.
  */
 export function StatusIndicator(): JSX.Element {
-  const all = ongoing(route.value);
-  const quiet = all.find((item) => item.isQuiet);
-  const stage = useQuietStage(quiet?.key);
-  const items = stage === 'new' ? all.filter((item) => item !== quiet) : all;
-  const elsewhere = items.filter((one) => !one.isHere);
-  // What the open page tells is not told again: the axolotl is only awake.
-  const item = elsewhere[0];
-  const tells = item !== undefined && !(item.isQuiet && stage === 'known');
-  const label = useSettledLabel(item?.label ?? '');
-  const others = elsewhere.length - 1;
-
+  const all = ongoing();
+  const brief = all.find(isBrief);
+  const items = useLasting(brief && beatOf(brief)) ? all : all.filter((item) => !isBrief(item));
+  const news = useNews(items);
+  const item = news ?? items[0];
+  const [isNear, setNear] = useState(false);
   const [isOpen, setOpen] = useState(false);
+  const tells = item !== undefined && (news !== undefined || isNear);
+  // What it said last goes back into the face with it.
+  const said = useRef<Ongoing>();
+  if (tells) said.current = item;
+  const others = items.length - 1;
+
   const button = useRef<HTMLButtonElement>(null);
   const words = useRef<HTMLSpanElement>(null);
   const [width, setWidth] = useState(0);
@@ -103,9 +121,8 @@ export function StatusIndicator(): JSX.Element {
     return () => observer.disconnect();
   }, []);
 
-  const tone = item?.tone ?? (items.length > 0 ? 'accent' : 'mute');
-  const told = item ?? items[0];
-  const said = told ? `${told.title}: ${told.line}` : 'Nothing is going on';
+  const tone = item?.tone ?? 'mute';
+  const about = item ? `${item.title}: ${item.line}` : 'Nothing is going on';
   return (
     <>
       <button
@@ -113,32 +130,41 @@ export function StatusIndicator(): JSX.Element {
         type="button"
         class="cp-status-pill cp-nodrag"
         data-tone={tone}
-        data-mood={item?.mood}
+        data-state={item?.state}
         data-tells={tells}
         data-open={isOpen}
+        style={{
+          '--seen': `${FACE_WIDTH + (tells ? width : 0)}px`,
+          '--level': Math.max(0.08, Math.min(1, item?.progress ?? 0)),
+        }}
         aria-haspopup="dialog"
         aria-expanded={isOpen}
-        aria-label={said}
-        title={isOpen ? undefined : said}
+        aria-label={about}
+        title={isOpen ? undefined : about}
+        onPointerEnter={() => setNear(true)}
+        onPointerLeave={() => setNear(false)}
+        onFocus={() => setNear(button.current?.matches(':focus-visible') === true)}
+        onBlur={() => setNear(false)}
         onClick={() => setOpen(!isOpen)}
       >
-        <span
-          class="cp-status-water"
-          data-on={item?.progress !== undefined}
-          style={{ '--level': item?.progress === undefined ? 0 : Math.max(0.08, Math.min(1, item.progress)) }}
-        >
-          <svg class="cp-status-wave" viewBox="0 0 8 84" aria-hidden="true">
-            <path d={WAVE} />
-          </svg>
-        </span>
-        {/* A new expression is a new face, so it pops up instead of switching. */}
-        <span class="cp-status-face" key={`${tone} ${item?.look} ${item?.mood}`}>
-          <Face tone={tone} look={item?.look} size={26} />
-        </span>
-        <span class="cp-status-body" style={{ width: tells ? width : 0 }}>
-          <span class="cp-status-words" ref={words}>
-            <span class="cp-status-label">{label || item?.label}</span>
-            {others > 0 && <Chip>+{others}</Chip>}
+        <span class="cp-status-clip">
+          <span class="cp-status-island">
+            <span class="cp-status-water" data-on={item?.progress !== undefined}>
+              <svg class="cp-status-wave" viewBox="0 0 8 84" aria-hidden="true">
+                <path d={WAVE} />
+              </svg>
+            </span>
+            {/* A new expression is a new face, so it springs up instead of switching. */}
+            <span class="cp-status-face" key={`${tone} ${item?.state}`}>
+              <Face tone={tone} look={item && LOOKS[item.state]} size={26} />
+            </span>
+            <span class="cp-status-body" ref={words}>
+              <span class="cp-status-words" key={said.current && beatOf(said.current)}>
+                <span class="cp-status-label">{said.current?.label}</span>
+                {said.current?.loader && <LoaderLogo loader={said.current.loader} size={14} />}
+                {others > 0 && <Chip>+{others}</Chip>}
+              </span>
+            </span>
           </span>
         </span>
       </button>

@@ -1,73 +1,87 @@
 import { navigate } from '../app/route';
+import type { LoaderKey } from '../create/defaults';
 import type { EnrichedInstance } from '../generated/EnrichedInstance';
 import type { Fault } from '../generated/Fault';
-import type { InterfaceRoute } from '../app/local-state';
+import type { SessionSnapshot } from '../generated/SessionSnapshot';
 import { brought, current, importing } from '../import/state';
 import { activeDownload, downloadFailures, downloadQueue } from '../install/queue';
-import { instanceInstallStatus } from '../install/status';
 import { instances } from '../instances/state';
 import { launchSessionActivityLabel, launchSessionIsPlaying } from '../launch/presenters';
 import { launchSessions, launchState } from '../launch/state';
 import type { FaceTone } from '../ui/Face';
+import { loaderOf } from '../ui/InstanceVisual';
 import { activity, isCrash } from './state';
 
-/** How the face carries itself: `work` breathes, `start` hurries, `look` searches, `rest` holds still. */
-type Mood = 'work' | 'start' | 'look' | 'rest';
+/** What a thing is doing: each has a face and a movement of its own. */
+export type OngoingState =
+  'starting' | 'playing' | 'stopping' | 'working' | 'waiting' | 'looking' | 'ahead' | 'done' | 'crashed' | 'alarming';
+
+/** The expression of each, where it says something else than the colour. */
+export const LOOKS: Partial<Record<OngoingState, FaceTone>> = {
+  starting: 'info',
+  playing: 'ok',
+  stopping: 'mute',
+  waiting: 'accent',
+  done: 'ok',
+  alarming: 'warn',
+};
 
 /** One thing that goes on, or that waits for the player. */
 export interface Ongoing {
   key: string;
-  /** In the top bar. */
+  state: OngoingState;
+  /** In the top bar, before the mark of the game's loader. */
   label: string;
+  loader?: LoaderKey;
   /** In the list: what it is about, and one line about how it stands. */
   title: string;
   line: string;
   since?: string;
   inst?: EnrichedInstance;
   tone: FaceTone;
-  look?: FaceTone;
-  mood: Mood;
   /** From 0 to 1, where that can be told. */
   progress?: number;
-  /** The open page tells it already. */
-  isHere: boolean;
-  /** Nobody asked for it, so it does not stay in the way. */
-  isQuiet?: boolean;
+  /** What there is to say when it is through, if nothing else says so. */
+  outcome?: string;
   open: () => void;
 }
 
-function ofFault(fault: Fault, inst: EnrichedInstance): Pick<Ongoing, 'label' | 'line' | 'tone' | 'mood' | 'progress'> {
+function ofFault(fault: Fault, version: string): Pick<Ongoing, 'state' | 'label' | 'line' | 'tone' | 'progress'> {
   const { state, mods } = fault;
   if (state.kind === 'searching') {
     const left = state.left.length;
     return {
+      state: state.is_paused ? 'waiting' : 'looking',
       label: 'Looking for the mod',
       line: state.is_paused ? 'Looking for the mod, waiting' : `Looking for the mod, ${left} of ${mods} left`,
       tone: 'accent',
-      mood: state.is_paused ? 'rest' : 'look',
       // Every start halves what is left, so the water rises by the same step each time.
       progress: state.step === 'mods' ? 1 - Math.log(Math.max(left, 1)) / Math.log(Math.max(mods, 2)) : 0.95,
     };
   }
   if (state.kind === 'dangerous')
-    return { label: 'Dangerous mod', line: 'A mod looks dangerous', tone: 'err', mood: 'rest' };
-  if (isCrash(fault)) return { label: `${inst.name} crashed`, line: 'Crashed', tone: 'err', mood: 'rest' };
+    return { state: 'alarming', label: 'Dangerous mod', line: 'A mod looks dangerous', tone: 'err' };
+  if (isCrash(fault)) return { state: 'crashed', label: `${version} crashed`, line: 'Crashed', tone: 'err' };
   const found = state.kind === 'found' || state.kind === 'settings';
   return {
+    state: 'done',
     label: found ? 'Found the mod' : 'Search finished',
     line: found ? 'Found the mod that breaks it' : 'The search is finished',
     tone: found ? 'ok' : 'info',
-    mood: 'rest',
   };
 }
 
+function ofSession({ phase, view_model: view }: SessionSnapshot, version: string): Pick<Ongoing, 'state' | 'label'> {
+  if (view.playing) return { state: 'playing', label: `Playing ${version}` };
+  if (phase === 'starting') return { state: 'starting', label: `Starting ${version}` };
+  return { state: 'stopping', label: phase === 'unresolved' ? view.label : `Stopping ${version}` };
+}
+
 /** Everything Axial does right now, first what waits for the player, then what gets done. */
-export function ongoing(page: InterfaceRoute): Ongoing[] {
+export function ongoing(): Ongoing[] {
   const all = instances.value;
   const named = (id: string | null | undefined): EnrichedInstance | undefined => all.find((inst) => inst.id === id);
-  const here = page.name === 'instance' ? named(page.id) : undefined;
-  const local = here?.launch_action.primary_action === 'install' ? instanceInstallStatus(here) : null;
-  const inDownloads = page.name === 'downloads';
+  const versionOf = (inst: EnrichedInstance): string => inst.version_display.minecraft_label;
   const openInstance = (id: string) => (): void => navigate({ name: 'instance', id });
   const openDownloads = (): void => navigate({ name: 'downloads' });
   const starting: Ongoing[] = [];
@@ -79,18 +93,18 @@ export function ongoing(page: InterfaceRoute): Ongoing[] {
   const quiet: Ongoing[] = [];
 
   const launch = launchState.value;
-  if (launch.status === 'preparing') {
+  if (launch.status === 'preparing' && !launchSessions.value[launch.instanceId]) {
     const inst = named(launch.instanceId);
     starting.push({
-      key: 'launch',
-      label: launch.label,
+      // The game that comes of it goes on under the same key.
+      key: `play ${launch.instanceId}`,
+      state: 'starting',
+      label: `Starting ${inst ? versionOf(inst) : 'Minecraft'}`,
+      loader: inst && loaderOf(inst),
       title: inst?.name ?? 'Minecraft',
       line: launch.label,
       inst,
       tone: 'accent',
-      look: 'info',
-      mood: 'start',
-      isHere: inst !== undefined && inst === here,
       open: openInstance(launch.instanceId),
     });
   }
@@ -98,32 +112,29 @@ export function ongoing(page: InterfaceRoute): Ongoing[] {
     const inst = named(id);
     if (!inst) continue;
     const isPlaying = launchSessionIsPlaying(session);
-    const label = launchSessionActivityLabel(session);
     (isPlaying ? playing : starting).push({
       key: `play ${id}`,
-      label,
+      ...ofSession(session, versionOf(inst)),
+      loader: loaderOf(inst),
       title: inst.name,
-      line: label,
+      line: isPlaying ? 'Playing' : launchSessionActivityLabel(session),
       since: isPlaying ? session.launched_at : undefined,
       inst,
       tone: 'accent',
-      look: isPlaying ? 'ok' : 'info',
-      // A game that runs gets the whole machine.
-      mood: isPlaying ? 'rest' : 'start',
-      isHere: inst === here,
       open: openInstance(id),
     });
   }
   for (const fault of activity.value.faults) {
     const inst = named(fault.instance_id);
     if (!inst) continue;
-    (fault.state.kind === 'searching' ? busy : isCrash(fault) ? crashed : finished).push({
+    const told = ofFault(fault, versionOf(inst));
+    (told.state === 'done' ? finished : told.tone === 'err' ? crashed : busy).push({
       key: `fault ${inst.id}`,
+      loader: told.state === 'crashed' ? loaderOf(inst) : undefined,
       title: inst.name,
       inst,
-      isHere: inst === here,
       open: openInstance(inst.id),
-      ...ofFault(fault, inst),
+      ...told,
     });
   }
   const moving = importing.value;
@@ -132,28 +143,28 @@ export function ongoing(page: InterfaceRoute): Ongoing[] {
     const at = current(all);
     busy.push({
       key: 'import',
+      state: 'working',
       label: 'Bringing over',
       title: 'Bringing instances over',
       line: `${at} of ${all.length}`,
       tone: 'accent',
-      mood: 'work',
       progress: (at - 1) / all.length,
-      isHere: page.name === 'import',
       open: () => navigate({ name: 'import' }),
     });
   }
   const install = activeDownload.value;
   if (install) {
-    const doing = install.item.content?.action.kind === 'uninstall' ? 'Removing' : 'Downloading';
+    const isRemoval = install.item.content?.action.kind === 'uninstall';
+    const doing = isRemoval ? 'Removing' : 'Downloading';
     busy.push({
       key: 'install',
+      state: 'working',
       label: install.pct > 0 ? `${doing} ${install.pct}%` : doing,
       title: install.displayName || install.item.version_id,
       line: install.pct > 0 ? `${install.label}, ${install.pct}%` : install.label,
       tone: 'accent',
-      mood: 'work',
       progress: install.pct / 100,
-      isHere: inDownloads || local?.state === 'active',
+      outcome: isRemoval ? 'Removed' : 'Installed',
       open: openDownloads,
     });
   }
@@ -161,12 +172,11 @@ export function ongoing(page: InterfaceRoute): Ongoing[] {
   if (queue.items.length > 0) {
     busy.push({
       key: 'queue',
-      label: queue.view_model.status_label,
+      state: 'waiting',
+      label: queue.view_model.queued_count_label,
       title: queue.view_model.queued_count_label,
       line: queue.view_model.next_label ? `Next: ${queue.view_model.next_label}` : queue.view_model.summary,
       tone: 'mute',
-      mood: 'rest',
-      isHere: inDownloads || (local?.state === 'queued' && queue.items.length === 1),
       open: openDownloads,
     });
   }
@@ -174,12 +184,11 @@ export function ongoing(page: InterfaceRoute): Ongoing[] {
     const { title, summary, detail, tone } = failure.viewModel;
     failed.push({
       key: `failed ${failure.operationId}`,
+      state: 'alarming',
       label: tone === 'err' ? 'Install failed' : title,
       title: failure.displayName,
       line: detail || summary,
       tone,
-      mood: 'rest',
-      isHere: inDownloads || local?.failure?.operationId === failure.operationId,
       open: openDownloads,
     });
   }
@@ -187,14 +196,13 @@ export function ongoing(page: InterfaceRoute): Ongoing[] {
   if (prepared) {
     quiet.push({
       key: `ahead ${prepared.id}`,
-      label: 'Speeding up the next start',
+      state: 'ahead',
+      label: `Speeding up ${versionOf(prepared)}`,
+      loader: loaderOf(prepared),
       title: prepared.name,
       line: 'Making its next start faster',
       inst: prepared,
       tone: 'accent',
-      mood: 'work',
-      isHere: false,
-      isQuiet: true,
       open: openInstance(prepared.id),
     });
   }
