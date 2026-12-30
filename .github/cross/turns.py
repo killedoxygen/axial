@@ -13,6 +13,19 @@ def rows(buffer,size,pid,mine=0):
         at+=ahead
     return found,others
 
+def dump(pid,file,turn):
+    """The native stacks, start addresses and processor times of all threads and the loaded and unloaded libraries, without the rest of the memory. Half a second between two of them."""
+    if turn:time.sleep(.5)
+    k=c.WinDLL('kernel32',use_last_error=True); d=c.WinDLL('dbghelp',use_last_error=True)
+    k.OpenProcess.restype=c.c_void_p; k.CreateFileW.restype=c.c_void_p; k.CreateFileW.argtypes=[c.c_wchar_p,c.c_ulong,c.c_ulong,c.c_void_p,c.c_ulong,c.c_ulong,c.c_void_p]; k.CloseHandle.argtypes=[c.c_void_p]
+    d.MiniDumpWriteDump.argtypes=[c.c_void_p,c.c_ulong,c.c_void_p,c.c_ulong,c.c_void_p,c.c_void_p,c.c_void_p]
+    began=time.perf_counter(); process=k.OpenProcess(0x1FFFFF,False,pid); to=k.CreateFileW(str(file),0x40000000,0,None,2,0x80,None)
+    try:
+        # Thread information and unloaded libraries.
+        done=d.MiniDumpWriteDump(process,pid,to,0x1000|0x20,None,None,None); error=c.get_last_error()
+    finally:k.CloseHandle(to); k.CloseHandle(process)
+    return [bool(done),error,file.stat().st_size,round(1000*(time.perf_counter()-began))]
+
 class Turns(threading.Thread):
     """Looks about 200 times a second from the click on, seldom before it, and ends with the flight."""
     def __init__(self,process,marks,file):
@@ -49,7 +62,7 @@ class Turns(threading.Thread):
                 t['state'].append(48+state); t['reason'].append(48+reason); t['priority'].append(48+priority)
                 if not t['base'] or t['base'][-1][1]!=base:t['base'].append([n,base])
             # Names change after a start, and so can the processor.
-            if n%(200 if fast else 20)==0:
+            if n%(60 if fast else 20)==0:
                 used.append([n,{r[6]:[(r[0]+r[1])//10000,r[9]] for r in found}])
                 for r in found:
                     a=self.about(r[6])

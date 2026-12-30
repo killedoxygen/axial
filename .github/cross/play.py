@@ -156,7 +156,7 @@ def play(kind,tag,mode,saves,plan,limit=900,distance=8,extra=(),env=None,setting
     host_env=dict(os.environ,**(env or {})); lines=[]; marks=[]; samples=[]; started=time.monotonic(); now=lambda:int(1000*(time.monotonic()-started))
     cores('half' in variant); emit('told',tag=tag,entry='axial.start.Main' in a,options=[x for x in a if re.match('-XX:.*(SpecTrap|WhiteBox|DisplayVMOutput|ActiveProcessor|Unlock)',x)]+[x.split('=')[0] for x in a if 'Archive' in x],command=command(a))
     p=sp.Popen(a,cwd=d,stdin=sp.DEVNULL,stdout=sp.PIPE,stderr=sp.STDOUT,env={k:v for k,v in host_env.items() if v is not None}); cores(False); use=study.Usage(p)
-    ahead=covered=turning=None
+    ahead=covered=turning=stuck=None
     if host.win:
         import front; ahead=front.Front(p,now); ahead.start()
     if host.win and plan.get('turns'):
@@ -183,6 +183,10 @@ def play(kind,tag,mode,saves,plan,limit=900,distance=8,extra=(),env=None,setting
             text=l[l.index('WATCH ')+6:].replace(']]></log4j:Message>',''); marks.append([now(),text])
             if text.startswith('done'):break
             if text.startswith('stopping'):seen['stopping']=now()
+            # The step of 1.21.1 in which the client waits for the thread of its server to begin. It takes a tenth of a second.
+            if plan.get('opens') and text.startswith('screen foa'):
+                stuck=threading.Timer(0 if tag.endswith('.0') else 2,lambda:emit('stuck',tag=tag,dumps=[turns.dump(p.pid,out/f'{tag}.{i}.dmp',i) for i in range(3)],threads=host.stacks(p.pid,out/f'{tag}.stacks.txt'))); stuck.start()
+            elif stuck and text.startswith('screen'):stuck.cancel()
             if text.startswith('title') and 'behind' in variant and covered is None:covered=front.cover()
             if text.startswith('rest') and mode=='speed' and host.win:
                 try:emit('regions',tag=tag,**regions(p))
@@ -338,10 +342,14 @@ def speed(order,rounds,java,plan,old=False):
             extra=(['-XX:+UnlockExperimentalVMOptions','-XX:+TrustFinalNonStaticFields'] if ':trust' in kind else [])+(['-XX:MetaspaceSize=256M'] if ':meta' in kind else [])+(['-XX:+UnlockDiagnosticVMOptions','-XX:+LogCompilation','-XX:LogFile=OUT.vm'] if plan.get('why') else [])+(['-Xlog:jit+compilation=debug:file=OUT.jit:uptime:filecount=0'] if plan.get('jit') and (kinds[base]['java']>8 or 'newer' in kind) else []); tag=f'{kind.replace(":","-")}.{n}'
             play(base,tag,'speed',dict(studied=save),dict(times,notbefore=moment()) if ':late' in kind else dict(times,wait=50) if ':stay' in kind else dict(times,speed=5.6) if ':slow' in kind else times,limit,env=env,variant=kind.split(':')[1:],extra=extra,settings=dict(maxFps=60) if ':sixty' in kind else dict(maxFps=int(m[1])) if (m:=re.search(r':fps(\d+)',kind)) else {})
             if (out/f'{tag}.jit').exists():compiled(tag,n)
+            if plan.get('opens') and not (out/f'{tag}.stacks.txt').exists():
+                # Only a play that stood still keeps its files.
+                for f in out.glob(f'{tag}.*'):
+                    if n>1 and f.is_file():f.unlink()
             if plan.get('why'):reasons(tag,n)
             shutil.rmtree(Path(kinds[base]['args'][kinds[base]['args'].index('--gameDir')+1])/'saves/studied',ignore_errors=True)
             if time.monotonic()-began>plan.get('budget',18000):emit('budget'); return
-        spoilt=[k for k in order if ':behind' not in k and (disturbed(f'{k.replace(":","-")}.{n}') or covered(f'{k.replace(":","-")}.{n}'))]
+        spoilt=[] if plan.get('opens') else [k for k in order if ':behind' not in k and (disturbed(f'{k.replace(":","-")}.{n}') or covered(f'{k.replace(":","-")}.{n}'))]
         # The recorder of the turns works beside the game itself and says whether others did.
         if spoilt and again<3 and not plan.get('turns'):again+=1; rounds+=1; emit('disturbed',round=n,plays=spoilt)
 

@@ -1,12 +1,12 @@
 {
  "from": "52663003472",
- "busy": 3,
+ "busy": 0,
  "rounds": 3,
  "seed": 22,
  "wait": 20,
- "first": 40,
- "travel": 240,
- "rest": 3,
+ "first": 1,
+ "travel": 1,
+ "rest": 0,
  "stand": 0,
  "capped": 0,
  "reload": 0,
@@ -15,14 +15,14 @@
  "jit": 0,
  "why": 0,
  "parallel": 1,
- "budget": 19000,
+ "budget": 9000,
  "jobs": [
   {
    "game": "vanilla-1.21.1",
-   "tag": "candvan-e",
+   "tag": "stall-a",
    "without": "",
-   "rounds": "3",
-   "order": "main:half next:half off:half",
+   "rounds": "400",
+   "order": "next:half off:half",
    "kinds": "main next off",
    "memory": "",
    "heap": "",
@@ -32,9 +32,10 @@
  ],
  "notbefore": 0,
  "states": 0,
- "turns": 0,
+ "turns": 1,
  "launchers": "main=main next=final",
  "samples": 0,
  "preset": "",
- "slow": 1
+ "slow": 0,
+ "opens": 1
 }
