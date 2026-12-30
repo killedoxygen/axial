@@ -1300,9 +1300,10 @@ pub(super) mod tests {
         output: Output,
         entry: &Arc<SessionEntry>,
         natives: Option<Arc<crate::install::vanilla::PreparedNatives>>,
+        is_prepared: bool,
     ) -> Blame {
         let token = CancellationToken::new();
-        let end = supervise(process, output, entry, natives, &token, false).await;
+        let end = supervise(process, output, entry, natives, &token, is_prepared).await;
         let end = end.expect("nobody closes Axial");
         entry.finish(end.process).await;
         end.blame
@@ -1315,6 +1316,16 @@ pub(super) mod tests {
         argument: Option<&std::path::Path>,
         natives: Option<Arc<crate::install::vanilla::PreparedNatives>>,
     ) -> tokio::task::JoinHandle<Blame> {
+        play_as(entry, script, argument, natives, false).await
+    }
+
+    async fn play_as(
+        entry: &Arc<SessionEntry>,
+        script: &str,
+        argument: Option<&std::path::Path>,
+        natives: Option<Arc<crate::install::vanilla::PreparedNatives>>,
+        is_prepared: bool,
+    ) -> tokio::task::JoinHandle<Blame> {
         let library = tempfile::tempdir().unwrap();
         let mut command = Command::new("/bin/sh");
         command.args(["-c", script, "game-fixture"]).args(argument);
@@ -1326,7 +1337,7 @@ pub(super) mod tests {
         entry.process_started(&process, "original").await;
         let entry = entry.clone();
         let worker = tokio::spawn(async move {
-            let blame = follow(process, output, &entry, natives).await;
+            let blame = follow(process, output, &entry, natives, is_prepared).await;
             let left = std::fs::read_dir(library.path().join("output")).unwrap();
             assert_eq!(left.count(), 0, "the printed files go with the session");
             blame
@@ -1369,35 +1380,31 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn ending_a_start_that_hangs_puts_the_blame_on_its_preparation() {
+    async fn ending_a_stuck_start_puts_the_blame_on_its_preparation() {
         use super::super::outcome::SessionExitReason::*;
+        use Blame::{Everything, Nothing, Preparation};
         let created = "Setting user: Player";
-        for (printed, silent, is_forced, reason, blame) in [
-            (created, 50, false, StartupStalled, Blame::Preparation),
-            (created, 400, true, StartupStalled, Blame::Preparation),
-            (created, 40, false, LauncherStopped, Blame::Nothing),
-            (created, 40, true, CrashedAfterBoot, Blame::Everything),
-            (
-                "Sound engine started",
-                50,
-                false,
-                LauncherStopped,
-                Blame::Nothing,
-            ),
-            (
-                "Incompatible mods found!",
-                50,
-                false,
-                LauncherStopped,
-                Blame::Nothing,
-            ),
+        let gave_up = "Exception in thread \"main\" java.lang.SecurityException";
+        let loaded = &format!("Sound engine started\n{gave_up}");
+        let lacks_window = "Failed to initialize graphics window with current settings.";
+        for (is_prepared, printed, silent, is_forced, reason, blame) in [
+            (true, created, 50, false, StartupStalled, Preparation),
+            (true, created, 400, true, StartupStalled, Preparation),
+            (true, created, 40, false, LauncherStopped, Nothing),
+            (true, created, 40, true, CrashedAfterBoot, Everything),
+            (true, gave_up, 1, false, LauncherStopped, Preparation),
+            (true, gave_up, 40, true, CrashedBeforeBoot, Preparation),
+            (false, gave_up, 50, false, LauncherStopped, Nothing),
+            (true, loaded, 50, false, LauncherStopped, Nothing),
+            (true, lacks_window, 50, false, LauncherStopped, Nothing),
         ] {
             let entry = entry(None);
             let script = format!("echo '{printed}'; exec sleep 120");
-            let worker = play(&entry, &script, None, None).await;
+            let worker = play_as(&entry, &script, None, None, is_prepared).await;
             has_printed(&entry).await;
             tokio::time::pause();
             tokio::time::advance(Duration::from_secs(silent)).await;
+            come_round().await;
             if is_forced {
                 let pid = i32::try_from(entry.current().pid.unwrap()).unwrap();
                 // SAFETY: this PID is the fixture's own child, which is not reaped yet.
@@ -1520,7 +1527,7 @@ pub(super) mod tests {
         entry.process_started(&process, "original").await;
         let worker = tokio::spawn({
             let entry = entry.clone();
-            async move { follow(process, output, &entry, None).await }
+            async move { follow(process, output, &entry, None, false).await }
         });
         come_round().await;
         tokio::time::pause();
