@@ -20,6 +20,7 @@ jobs:
       launchers: ${{ steps.read.outputs.launchers }}
       jobs: ${{ steps.read.outputs.jobs }}
       parallel: ${{ steps.read.outputs.parallel }}
+      slow: ${{ steps.read.outputs.slow }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -33,6 +34,7 @@ jobs:
           import json
           plan=json.load(open('.github/cross/plan.json'))
           for name in('from','busy','parallel','launchers'):print(f'{name}={plan[name]}')
+          print('slow='+str(plan.get('slow',0)))
           print('jobs='+json.dumps(plan['jobs']))
           END
 
@@ -63,17 +65,26 @@ jobs:
       BUSY: ${{ needs.plan.outputs.busy }}
       LAUNCHERS: ${{ needs.plan.outputs.launchers }}
     steps:
+      # A set that still needs rounds on slow processors ends here on a fast one. The model alone decides, before anything has run.
+      - if: needs.plan.outputs.slow == '1'
+        id: fit
+        run: |
+          name=$(powershell -NoProfile -Command '(Get-CimInstance Win32_Processor).Name'); echo "$name"
+          [[ $name == *7763* || $name == *PLATINUM* ]] || echo skip=1 >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: steps.fit.outputs.skip != '1'
         with:
           persist-credentials: false
           sparse-checkout: .github
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: steps.fit.outputs.skip != '1'
         with:
           pattern: launcher-*-${{ matrix.job.os }}
           path: launchers
           run-id: ${{ needs.plan.outputs.from }}
           github-token: ${{ github.token }}
-      - run: |
+      - if: steps.fit.outputs.skip != '1'
+        run: |
           # The run that built them can have other names for them: "main=old next=main".
           for kind in $KINDS; do
             [ $kind = off ] && continue; name=$kind
@@ -90,11 +101,11 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends xvfb xauth x11-xserver-utils libgl1-mesa-dri libvulkan1 mesa-vulkan-drivers mesa-utils libegl1 libegl-mesa0 libopenal1 libxtst6 libxxf86vm1 openbox xdotool imagemagick dbus-x11
           chmod +x bin-*/*
           xvfb-run -a -s '-screen 0 1440x900x24 +extension GLX' dbus-run-session -- bash .github/cross/linux.sh "$GAME"
-      - if: runner.os == 'Windows'
+      - if: runner.os == 'Windows' && steps.fit.outputs.skip != '1'
         run: |
           python -B .github/cross/mesa.py
           bash .github/cross/kinds.sh
-      - if: always()
+      - if: always() && steps.fit.outputs.skip != '1'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: play-${{ matrix.job.mode }}-${{ matrix.job.os }}-${{ matrix.job.game }}-${{ matrix.job.tag }}
