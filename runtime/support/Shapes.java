@@ -15,15 +15,5 @@ public final class Shapes {
         return WAITS.computeIfAbsent(block.getClass(), type -> names.contains(" " + type.getName() + " "));
     }
 
-    public static boolean enter(Object state) {
-        ArrayList<Object> building = BUILDING.get();
-        for (Object other : building) if (other == state) return false;
-        building.add(state);
-        return true;
-    }
-
-    public static void leave() {
-        ArrayList<Object> building = BUILDING.get();
-        building.remove(building.size() - 1);
-    }
+    public static ArrayList<Object> building() { return BUILDING.get(); }
 }
