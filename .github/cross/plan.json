@@ -14,12 +14,24 @@
  "stacks": 0,
  "jit": 0,
  "why": 0,
- "parallel": 1,
+ "parallel": 2,
  "budget": 19000,
  "jobs": [
   {
    "game": "fabric-1.20.1",
-   "tag": "fab17-a",
+   "tag": "fab17-b",
+   "without": "set=fabric-1.20.1-1",
+   "rounds": "6",
+   "order": "next:half off:half",
+   "kinds": "main next off",
+   "memory": "",
+   "heap": "4096",
+   "os": "windows-2025",
+   "mode": "speed"
+  },
+  {
+   "game": "fabric-1.20.1",
+   "tag": "fab17-c",
    "without": "set=fabric-1.20.1-1",
    "rounds": "6",
    "order": "off:half next:half",
@@ -36,7 +48,7 @@
  "launchers": "main=main next=final",
  "samples": 0,
  "preset": "",
- "slow": 1,
+ "slow": 0,
  "opens": 0,
- "try": 1798633242
+ "try": 1798633307
 }
