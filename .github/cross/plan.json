@@ -19,10 +19,10 @@
  "jobs": [
   {
    "game": "fabric-1.20.1",
-   "tag": "zfab17-a",
+   "tag": "zfab17-b",
    "without": "set=fabric-1.20.1-1",
    "rounds": "4",
-   "order": "off:half next:half",
+   "order": "next:half off:half",
    "kinds": "main next off",
    "memory": "",
    "heap": "4096",
@@ -38,5 +38,5 @@
  "preset": "",
  "slow": 1,
  "opens": 0,
- "try": 1798643543
+ "try": 1798643590
 }
