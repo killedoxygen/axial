@@ -22,7 +22,7 @@ fn managed_vanilla_uses_the_same_metadata_threshold_with_either_optimization_set
         let mut options = launch_options(&settings, 4096).unwrap();
         options.defer_metadata_gc = resources::has_startup_headroom(&host, 4096);
         for (major, size) in [(21, 64), (25, 128)] {
-            options.launcher_args = jvm::automatic_args(major, false);
+            options.launcher_args = jvm::automatic_args(major, resources::Room::Enough);
             let mut args = Vec::new();
             jvm::append_launcher_args(&mut args, &options);
             assert_eq!(args[0], format!("-XX:MetaspaceSize={size}M"));
