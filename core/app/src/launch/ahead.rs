@@ -352,6 +352,12 @@ impl LaunchCoordinator {
         let own = Box::pin(own.prepare_for_launch(&required, path, cancel));
         let own = own.await.ok()?;
         let mods = self.admitted_mods(instance, game).await.ok()?;
+        // With mods, a release that was made for Java 8 keeps its original start. In a prepared Forge
+        // 1.16.5 on Windows, one picture in twenty took 4 to 7 % longer on either Java, and up to
+        // 1.12.2 nobody could show that it needs no more work in a world.
+        if matches!(help, Help::Make(_)) && mods.is_some() && required.major_version == 8 {
+            return None;
+        }
         let mut newer = None;
         let mut host = None;
         if is_helped {
