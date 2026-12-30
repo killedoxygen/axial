@@ -14,8 +14,8 @@ This candidate covers everything since rc.6. The rc.7 build was never published.
 
 ### Launch speed
 - From 1.20.5 on, Minecraft shows its title up to four times as fast, with and without mods, from the first Play on and also on slow computers. After an install or a change of mods, Axial does the loader's work once in the background, and Play reads the finished result. Computers with 4 GB of memory and a hard disk start games as usual, because playing stays smoother that way
-- Measured on rented Windows computers with two processor cores and no graphics card, always on the same computer for both numbers, first from Play to the title and then from Play until you stand in a world: 1.21.1 without mods 4.6 s instead of 15.3 s and 16.0 s instead of 27.8 s, and NeoForge 1.21.1 with 12 mods 5.5 s instead of 21.9 s and 17.0 s instead of 34.1 s. Better MC with 268 mods, on a computer with another processor, took 49.7 s instead of 85.0 s and 68.5 s instead of 110.2 s
-- Worlds opened faster too, by 1 to 6 s in these three
+- Measured on rented Windows computers with two processor cores and no graphics card, always on the same computer for both numbers, first from Play to the title and then from Play until you stand in a world: 1.21.1 without mods 4.6 s instead of 15.3 s and 16.0 s instead of 27.8 s, and NeoForge 1.21.1 with 12 mods 5.5 s instead of 21.9 s and 17.0 s instead of 34.1 s
+- Worlds opened faster too, by about 1 s in both
 - From a slow disk, Axial reads a game's files ahead
 - On Linux with 4 GB of memory and a slow disk, games with many mods stand still far less often. In our tests with 39 mods, a world opened after about 80 s instead of 4 minutes. A pack with 143 mods stays too much for 4 GB
 - Versions before 1.20.5 start as before for now, and so do packs with a few mods whose code Axial can't prepare safely
