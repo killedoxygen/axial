@@ -19,10 +19,10 @@
  "jobs": [
   {
    "game": "vanilla-1.16.5",
-   "tag": "cand8-d",
+   "tag": "cand8-e",
    "without": "",
    "rounds": "5",
-   "order": "off:half:auto next:half:auto next:half:xms1639:auto",
+   "order": "next:half:xms1639:auto next:half:auto off:half:auto",
    "kinds": "main next off",
    "memory": "",
    "heap": "",
