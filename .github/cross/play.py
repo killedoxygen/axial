@@ -331,7 +331,7 @@ def speed(order,rounds,java,plan,old=False):
         plan=dict(plan,first=60,travel=0,rest=0,stand=0,capped=0); rounds*=2
     else:save=primed(world(work/'plain',f'level-seed={plan["seed"]}\n',['gamerule doWeatherCycle false','weather clear 1000000',*AREA,'save-all flush'],java),
         ['gamerule doWeatherCycle false','weather clear 1000000','gamemode creative @a','time set 1000','gamerule doDaylightCycle true'],java)
-    times=dict(y=HEIGHT,speed=10.9,stacks=plan.get('stacks',0),states=plan.get('states',0),samples=plan.get('samples',0),turns=plan.get('turns',0),busy=plan.get('busy',0),notbefore=int(1000*plan.get('notbefore',0)),reload=plan.get('reload',0),parks=plan.get('parks',0),**{k:plan[k] for k in('wait','first','travel','rest','stand','capped')}); limit=sum(plan[k] for k in('wait','first','travel','rest','stand','capped'))+(900 if HEAVY or os.environ.get('MEMORY_MB') else 240)+(1200 if plan.get('busy') else 0)
+    times=dict(y=HEIGHT,speed=10.9,stacks=plan.get('stacks',0),states=plan.get('states',0),samples=plan.get('samples',0),turns=plan.get('turns',0),opens=plan.get('opens',0),busy=plan.get('busy',0),notbefore=int(1000*plan.get('notbefore',0)),reload=plan.get('reload',0),parks=plan.get('parks',0),**{k:plan[k] for k in('wait','first','travel','rest','stand','capped')}); limit=sum(plan[k] for k in('wait','first','travel','rest','stand','capped'))+(900 if HEAVY or os.environ.get('MEMORY_MB') else 240)+(1200 if plan.get('busy') else 0)
     holder=small(os.environ['MEMORY_MB']) if os.environ.get('MEMORY_MB') else None
     n=-1; again=0
     while (n:=n+1)<rounds:
@@ -342,7 +342,9 @@ def speed(order,rounds,java,plan,old=False):
             extra=(['-XX:+UnlockExperimentalVMOptions','-XX:+TrustFinalNonStaticFields'] if ':trust' in kind else [])+(['-XX:MetaspaceSize=256M'] if ':meta' in kind else [])+(['-XX:+UnlockDiagnosticVMOptions','-XX:+LogCompilation','-XX:LogFile=OUT.vm'] if plan.get('why') else [])+(['-Xlog:jit+compilation=debug:file=OUT.jit:uptime:filecount=0'] if plan.get('jit') and (kinds[base]['java']>8 or 'newer' in kind) else []); tag=f'{kind.replace(":","-")}.{n}'
             play(base,tag,'speed',dict(studied=save),dict(times,notbefore=moment()) if ':late' in kind else dict(times,wait=50) if ':stay' in kind else dict(times,speed=5.6) if ':slow' in kind else times,limit,env=env,variant=kind.split(':')[1:],extra=extra,settings=dict(maxFps=60) if ':sixty' in kind else dict(maxFps=int(m[1])) if (m:=re.search(r':fps(\d+)',kind)) else {})
             if (out/f'{tag}.jit').exists():compiled(tag,n)
-            if plan.get('opens') and not (out/f'{tag}.stacks.txt').exists():
+            # Read from the play itself, so that it holds without the recording too.
+            told=[json.loads(l) for l in (out/'play.jsonl').read_text(encoding='utf8').splitlines()] if plan.get('opens') else []; seen=next((r['marks'] for r in reversed(told) if r['event']=='play'),[]); step=[m[0] for m in seen if m[1].startswith(('screen foa','screen fnr'))]
+            if plan.get('opens') and len(step)>1 and step[1]-step[0]<1500:
                 # Only a play that stood still keeps its files.
                 for f in out.glob(f'{tag}.*'):
                     if n>1 and f.is_file():f.unlink()
