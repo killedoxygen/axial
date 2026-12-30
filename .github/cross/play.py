@@ -59,11 +59,12 @@ def at(a):return next(n for n,v in enumerate(a) if v in('-cp','-classpath'))
 def main(a):return next(n for n in range(at(a)+2,len(a)) if a[n] in MAINS)
 def own(a):return a[main(a)]=='axial.start.Main'
 
-DATA={'1.7.10':0,'1.12.2':1343,'1.16.5':2586,'1.18.2':2975,'1.19.2':3120,'1.20.1':3465,'1.21.1':3955,'26.4.1':5141}
+DATA={'1.7.10':0,'1.8.9':0,'1.12.2':1343,'1.16.5':2586,'1.18.2':2975,'1.19.2':3120,'1.20.1':3465,'1.21.1':3955,'26.4.1':5141}
 def options(folder,distance,**more):
     rows=dict(version=DATA[version],onboardAccessibility='false',renderDistance=distance,simulationDistance=8,pauseOnLostFocus='false',tutorialStep='none',enableVsync='false',maxFps=260,
         fullscreen='false',skipMultiplayerWarning='true',joinedFirstServer='true',autosaveIndicator='false'); rows.update(more)
-    if DATA[version]<2000:rows=dict(renderDistance=8,maxFps=30,clouds='false',particles=2,entityShadows='false',bobView='false',pauseOnLostFocus='false',enableVsync='false',fancyGraphics='true',lang='en_US' if version=='1.7.10' else 'en_us',**({} if version=='1.7.10' else dict(version=1343,tutorialStep='none')))
+    if DATA[version]<2000 and os.environ['MODE']=='speed':rows=dict(renderDistance=distance,maxFps=260,enableVsync='false',pauseOnLostFocus='false',fullscreen='false',**(dict(lang='en_us',version=1343,tutorialStep='none') if DATA[version] else dict(lang='en_US'))); rows.update(more)
+    elif DATA[version]<2000:rows=dict(renderDistance=8,maxFps=30,clouds='false',particles=2,entityShadows='false',bobView='false',pauseOnLostFocus='false',enableVsync='false',fancyGraphics='true',lang='en_US' if version=='1.7.10' else 'en_us',**({} if version=='1.7.10' else dict(version=1343,tutorialStep='none')))
     # A preset would choose another distance at the first start.
     if DATA[version]>5000:rows['graphicsPreset']='"custom"'
     # The resource packs that a pack chose belong to its start.
@@ -234,16 +235,17 @@ def ruled(commands):
     """Newer games call their rules otherwise."""
     if not version.startswith('26'):return commands
     return [c.replace('doWeatherCycle','advance_weather').replace('doDaylightCycle','advance_time') for c in commands]
-def world(folder,properties,commands,java):
-    """The server of the same version makes the world."""
+def world(folder,properties,commands,java,again=()):
+    """The server of the same version makes the world. It can start once more with other commands."""
     row=next(v for v in json.loads(names.get('https://piston-meta.mojang.com/mc/game/version_manifest_v2.json'))['versions'] if v['id']==version)
     folder.mkdir(parents=True); (folder/'server.jar').write_bytes(names.get(json.loads(names.get(row['url']))['downloads']['server']['url'])); (folder/'eula.txt').write_text('eula=true\n')
     (folder/'server.properties').write_text('online-mode=false\nserver-ip=127.0.0.1\nmax-tick-time=-1\nview-distance=8\ngamemode=creative\nspawn-protection=0\n'+properties)
-    p=sp.Popen([java,'-Xmx3G','-jar','server.jar','nogui'],cwd=folder,stdin=sp.PIPE,stdout=sp.PIPE,stderr=sp.STDOUT); log=[]
-    for l in p.stdout:
-        log.append(l.decode('utf8','replace').rstrip())
-        if b'Done (' in l:p.stdin.write(('\n'.join(ruled(commands))+'\nstop\n').encode()); p.stdin.flush()
-    emit('world',exit=p.wait(),files=sum(1 for _ in (folder/'world').rglob('*')),log=[l[:160] for l in log[-6:]])
+    for now in(commands,again) if again else (commands,):
+        p=sp.Popen([java,'-Xmx3G','-jar','server.jar','nogui'],cwd=folder,stdin=sp.PIPE,stdout=sp.PIPE,stderr=sp.STDOUT); log=[]
+        for l in p.stdout:
+            log.append(l.decode('utf8','replace').rstrip())
+            if b'Done (' in l:p.stdin.write(('\n'.join(ruled(now))+'\nstop\n').encode()); p.stdin.flush()
+        emit('world',exit=p.wait(),files=sum(1 for _ in (folder/'world').rglob('*')),log=[l[:160] for l in log[-12:]])
     return folder/'world'
 
 def reasons(tag,n):
@@ -285,7 +287,7 @@ def compiled(tag,n):
         with file.open('rb') as a,gzip.open(f'{file}.gz','wb') as b:shutil.copyfileobj(a,b)
     file.unlink()
 
-HEIGHT={'1.16.5':'120'}.get(version,'150')
+HEIGHT={'1.8.9':'120','1.12.2':'120','1.16.5':'120'}.get(version,'150')
 HEAVY=os.environ.get('WITHOUT','').startswith(('pack=','whole=','set='))
 def small(MB):
     """From here on the games have the memory of a smaller computer."""
@@ -329,6 +331,9 @@ def speed(order,rounds,java,plan,old=False):
         try:save=world(work/'old','level-seed=7\n',['gamerule doWeatherCycle false','weather clear 1000000',*AREA,'save-all flush'],java)
         finally:version=now
         plan=dict(plan,first=60,travel=0,rest=0,stand=0,capped=0); rounds*=2
+    elif DATA[version]<2000:
+        # These servers cannot be told which land to make. They make it 192 blocks around the start of the world, when they start again. The rules hold from the beginning, so the game need not open the world before.
+        save=world(work/'plain',f'level-seed={plan["seed"]}\ngamemode=1\n',['setworldspawn 0 100 0','gamerule doWeatherCycle false'],java,['gamerule spawnRadius 0','weather clear 1000000','time set 1000','save-all'])
     else:save=primed(world(work/'plain',f'level-seed={plan["seed"]}\n',['gamerule doWeatherCycle false','weather clear 1000000',*AREA,'save-all flush'],java),
         ['gamerule doWeatherCycle false','weather clear 1000000','gamemode creative @a','time set 1000','gamerule doDaylightCycle true'],java)
     times=dict(y=HEIGHT,speed=10.9,stacks=plan.get('stacks',0),states=plan.get('states',0),samples=plan.get('samples',0),turns=plan.get('turns',0),opens=plan.get('opens',0),busy=plan.get('busy',0),notbefore=int(1000*plan.get('notbefore',0)),reload=plan.get('reload',0),parks=plan.get('parks',0),**{k:plan[k] for k in('wait','first','travel','rest','stand','capped')}); limit=sum(plan[k] for k in('wait','first','travel','rest','stand','capped'))+(900 if HEAVY or os.environ.get('MEMORY_MB') else 240)+(1200 if plan.get('busy') else 0)
@@ -396,7 +401,7 @@ def starts(order,rounds):
 if __name__=='__main__':
     out.mkdir(exist_ok=True); plan=json.loads((here/'plan.json').read_text())
     # These worlds have land all along the path.
-    plan['seed']=7 if version=='1.16.5' else 22
+    plan['seed']={'1.16.5':7,'1.8.9':1222,'1.12.2':1222}.get(version,22)
     if host.win:cpu=sp.run(['powershell','-NoProfile','-Command','(Get-CimInstance Win32_Processor|Select-Object Name,NumberOfCores,NumberOfLogicalProcessors,MaxClockSpeed|ConvertTo-Json -Compress)'],capture_output=True).stdout.decode().strip()
     else:cpu=sp.run('lscpu | grep -E "Model name|Core|Thread|MHz"',shell=True,capture_output=True).stdout.decode()
     emit('machine',cpu=cpu,mode=os.environ['MODE']); prepare(); java=kinds['off']['args'][0]

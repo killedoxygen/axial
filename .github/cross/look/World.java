@@ -10,10 +10,16 @@ class World {
 
     interface Work<T> { T run() throws Exception; }
 
+    /** Hands work to the thread of the game or of its server. The oldest ones have their own way for it. */
+    static void hand(Object where, Runnable work) throws Exception {
+        if (where instanceof Executor) ((Executor) where).execute(work);
+        else G.call(where, G.is(where, "Minecraft") ? "Minecraft.execute" : "MinecraftServer.execute", work);
+    }
+
     /** Runs in the thread of the game or of its server. */
     static <T> T on(Object where, Work<T> work) throws Exception {
         CompletableFuture<T> done = new CompletableFuture<>();
-        ((Executor) where).execute(() -> {
+        hand(where, () -> {
             try { done.complete(work.run()); }
             catch (Throwable t) { done.completeExceptionally(t); }
         });
@@ -23,7 +29,7 @@ class World {
     // Newer games keep both in another place.
     private Object place(String name) throws Exception { return G.has("Minecraft." + name) ? G.get(game, "Minecraft." + name) : G.get(G.get(game, "Minecraft.gui"), "Gui." + name); }
     Object screen() throws Exception { return place("screen"); }
-    Object overlay() throws Exception { return place("overlay"); }
+    Object overlay() throws Exception { return G.has("Minecraft.launchIntegratedServer") ? null : place("overlay"); }
     void show(Object screen) throws Exception {
         if (G.has("Minecraft.setScreen")) G.call(game, "Minecraft.setScreen", screen);
         else G.call(G.get(game, "Minecraft.gui"), "Gui.setScreen", screen);
@@ -85,6 +91,7 @@ class World {
     void open(String name) throws Exception {
         on(game, () -> {
             if (G.has("Minecraft.loadLevel")) G.call(game, "Minecraft.loadLevel", name);
+            else if (G.has("Minecraft.launchIntegratedServer")) G.call(game, "Minecraft.launchIntegratedServer", name, name, null);
             else {
                 Object flows = G.call(game, "Minecraft.createWorldOpenFlows");
                 if (G.has("WorldOpenFlows.openWorld")) G.call(flows, "WorldOpenFlows.openWorld", name, (Runnable) () -> Look.say("refused " + name));

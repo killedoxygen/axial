@@ -24,10 +24,10 @@ final class G {
         }
     }
 
-    /** The game runs in the thread that its entry point renamed. */
+    /** The game runs in the thread that its entry point renamed. Before 1.13 it had another name. */
     static boolean find() throws Exception {
         for (Thread t : Thread.getAllStackTraces().keySet()) {
-            if (!t.getName().equals("Render thread")) continue;
+            if (!t.getName().equals("Render thread") && !t.getName().equals("Client thread")) continue;
             loader = t.getContextClassLoader();
             return loader != null;
         }

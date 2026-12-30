@@ -68,7 +68,9 @@ final class Speed extends World {
             int length = old ? logged.length : samples.length, last = -1, tick = -1;
             Field count = G.f("MinecraftServer.tickCount"), times = G.f(G.has("MinecraftServer.tickTimes") ? "MinecraftServer.tickTimes" : "MinecraftServer.tickTimesNanos");
             Field levels = G.f("Minecraft.level"), servers = G.f("Minecraft.singleplayerServer");
-            Method loaded = G.m("ClientChunkCache.getLoadedChunksCount"), source = G.m("ClientLevel.getChunkSource");
+            // The oldest versions only have the list itself.
+            Field listed = G.has("ClientChunkCache.loaded") ? G.f("ClientChunkCache.loaded") : null, holds = listed == null ? null : G.f("ClientLevel.chunks");
+            Method loaded = listed != null ? null : G.m("ClientChunkCache.getLoadedChunksCount"), source = listed != null ? null : G.m("ClientLevel.getChunkSource");
             Object server = null;
             long[] work = null, done = new long[collectors.size()];
             for (int i = 0; i < done.length; i++) done[i] = collectors.get(i).getCollectionCount();
@@ -95,7 +97,7 @@ final class Speed extends World {
                 }
                 if (round % 16 == 0) {
                     Object level = levels.get(game);
-                    if (level != null) chunks.add(now, ((Number) loaded.invoke(source.invoke(level))).intValue());
+                    if (level != null) chunks.add(now, listed == null ? ((Number) loaded.invoke(source.invoke(level))).intValue() : size(listed.get(holds.get(level))));
                 }
             }
         } catch (Throwable t) {
@@ -103,6 +105,7 @@ final class Speed extends World {
         }
     }
 
+    private static int size(Object all) { return all instanceof Map ? ((Map<?, ?>) all).size() : ((Collection<?>) all).size(); }
     private static boolean heap(String pool) { return pool.contains("Eden") || pool.contains("Survivor") || pool.contains("Old") || pool.contains("Tenured") || pool.contains("ZHeap"); }
 
     private volatile long start;
@@ -119,6 +122,10 @@ final class Speed extends World {
             double angle = first * 5.6 / 32, along = (Math.min(t - first, travel) + flown + (from == 0 ? 0 : (System.nanoTime() - from) / 1e9)) * speed;
             place(x = 32 * Math.cos(angle) + along, y, z = 32 * Math.sin(angle), -90, 25);
         }
+    }
+
+    private void soon(Runnable work) {
+        try { hand(game, work); } catch (Exception e) { Look.say("step failed " + e); }
     }
 
     private volatile double flown;
@@ -150,11 +157,12 @@ final class Speed extends World {
         start = System.nanoTime();
         account("first");
         ScheduledExecutorService clock = Executors.newSingleThreadScheduledExecutor(r -> { Thread t = new Thread(r, "Look steps"); t.setDaemon(true); return t; });
-        clock.scheduleAtFixedRate(() -> ((Executor) game).execute(() -> { try { step(); } catch (Exception e) { Look.say("step failed " + e); } }), 0, 50, TimeUnit.MILLISECONDS);
+        clock.scheduleAtFixedRate(() -> soon(() -> { try { step(); } catch (Exception e) { Look.say("step failed " + e); } }), 0, 50, TimeUnit.MILLISECONDS);
         // The world counts as drawn once nothing waits to be drawn for a second.
-        Method drawn = G.m(G.has("LevelRenderer.hasRenderedAllSections") ? "LevelRenderer.hasRenderedAllSections" : "LevelRenderer.hasRenderedAllChunks");
         Object renderer = G.get(game, "Minecraft.levelRenderer");
-        clock.scheduleAtFixedRate(() -> ((Executor) game).execute(() -> { try { queue.add(Look.ms(), (boolean) drawn.invoke(renderer) ? 1 : 0); } catch (Exception e) { Look.say("drawn failed " + e); } }), 0, 100, TimeUnit.MILLISECONDS);
+        Field left = G.has("LevelRenderer.chunksToUpdate") ? G.f("LevelRenderer.chunksToUpdate") : null;
+        Method drawn = left != null ? null : G.m(G.has("LevelRenderer.hasRenderedAllSections") ? "LevelRenderer.hasRenderedAllSections" : "LevelRenderer.hasRenderedAllChunks");
+        clock.scheduleAtFixedRate(() -> soon(() -> { try { queue.add(Look.ms(), (left != null ? size(left.get(renderer)) == 0 : (boolean) drawn.invoke(renderer)) ? 1 : 0); } catch (Exception e) { Look.say("drawn failed " + e); } }), 0, 100, TimeUnit.MILLISECONDS);
         double first = number("first"), travel = number("travel"), rest = number("rest"), stand = number("stand"), capped = number("capped");
         // Without a flight the first seconds in the world count.
         if (number("states") > 0 && travel == 0) states(first);
@@ -254,6 +262,7 @@ final class Speed extends World {
         try {
             Look.say("at " + on(game, () -> {
                 Object player = G.get(game, "Minecraft.player"), level = G.get(game, "Minecraft.level"), at = G.call(player, "Entity.blockPosition");
+                if (G.has("Biome.name")) return at + " " + G.get(G.call(level, "Level.getBiome", at), "Biome.name");
                 Object biome = G.call(level, "LevelReader.getBiome", at);
                 return at + " " + (G.has("Holder") ? G.call(biome, "Holder.unwrapKey") : G.call(G.call(G.call(server(), "MinecraftServer.registryAccess"), "RegistryAccess.registryOrThrow", G.get(null, "Registry.BIOME_REGISTRY")), "Registry.getKey", biome));
             }));
