@@ -19,10 +19,10 @@
  "jobs": [
   {
    "game": "fabric-1.21.1",
-   "tag": "sfab21-a",
+   "tag": "sfab21-b",
    "without": "set=fabric-1.21.1-1",
    "rounds": "4",
-   "order": "off:half next:half",
+   "order": "next:half off:half",
    "kinds": "main next off",
    "memory": "",
    "heap": "4096",
@@ -38,5 +38,5 @@
  "preset": "",
  "slow": 1,
  "opens": 0,
- "try": 1798645079
+ "try": 1798645122
 }
