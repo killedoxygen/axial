@@ -4,7 +4,10 @@ import { toast, errMessage } from '../../app/toast';
 import { signal } from '@preact/signals';
 
 export type ResourceMutationState =
-  { status: 'idle' } | { status: 'pending'; label: string } | { status: 'error'; error: string };
+  { status: 'idle' } | { status: 'asking' } | { status: 'pending'; label: string } | { status: 'error'; error: string };
+
+/** Puts a question before the work, or into it. Nothing runs until it is answered. */
+export type Ask = <T>(question: () => Promise<T>) => Promise<T>;
 
 const mutations = signal<ReadonlyMap<string, ResourceMutationState>>(new Map());
 const idleMutation: ResourceMutationState = { status: 'idle' };
@@ -17,21 +20,30 @@ export function resourceMutationState(instanceId: string): ResourceMutationState
 export async function runResourceMutation(
   instanceId: string,
   label: string,
-  action: () => Promise<void>,
+  action: (ask: Ask) => Promise<void>,
 ): Promise<void> {
-  if (resourceMutationState(instanceId).status === 'pending') {
+  const { status } = resourceMutationState(instanceId);
+  if (status === 'pending' || status === 'asking') {
     toast('Wait for the current file action to finish.', 'info');
     return;
   }
-  mutations.value = new Map(mutations.value).set(instanceId, { status: 'pending', label });
+  const set = (state: ResourceMutationState): void => {
+    mutations.value = new Map(mutations.value).set(instanceId, state);
+  };
+  set({ status: 'pending', label });
   try {
-    await action();
+    await action(async (question) => {
+      set({ status: 'asking' });
+      const answer = await question();
+      if (answer) set({ status: 'pending', label });
+      return answer;
+    });
     const next = new Map(mutations.value);
     next.delete(instanceId);
     mutations.value = next;
   } catch (err) {
     const error = `${label}: ${errMessage(err)}`;
-    mutations.value = new Map(mutations.value).set(instanceId, { status: 'error', error });
+    set({ status: 'error', error });
     const page = route.value;
     if (page.name !== 'instance' || page.id !== instanceId) toast(error, 'err');
   }

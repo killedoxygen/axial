@@ -17,12 +17,14 @@ function worldNameError(value: string): string | null {
 }
 
 export async function renameWorld(inst: EnrichedInstance, worldName: string, onDone: () => void): Promise<void> {
-  await runResourceMutation(inst.id, 'Rename world', async () => {
-    const next = await prompt('New name for this world', worldName, {
-      title: 'Rename world',
-      confirmText: 'Rename',
-      validate: worldNameError,
-    });
+  await runResourceMutation(inst.id, 'Rename world', async (ask) => {
+    const next = await ask(() =>
+      prompt('New name for this world', worldName, {
+        title: 'Rename world',
+        confirmText: 'Rename',
+        validate: worldNameError,
+      }),
+    );
     const nextName = next ?? '';
     if (!nextName || nextName === worldName) return;
     await renameWorldCommand(inst.id, worldName, nextName);
@@ -32,11 +34,13 @@ export async function renameWorld(inst: EnrichedInstance, worldName: string, onD
 }
 
 export async function deleteWorld(inst: EnrichedInstance, worldName: string, onDone: () => void): Promise<void> {
-  await runResourceMutation(inst.id, 'Delete world', async () => {
-    const choice = await showChoice<'delete'>(
-      `Delete "${worldName}" from this instance. This removes the save folder from disk.`,
-      [{ value: 'delete', label: 'Delete world', variant: 'danger' }],
-      { title: 'Delete world' },
+  await runResourceMutation(inst.id, 'Delete world', async (ask) => {
+    const choice = await ask(() =>
+      showChoice<'delete'>(
+        `Delete "${worldName}" from this instance. This removes the save folder from disk.`,
+        [{ value: 'delete', label: 'Delete world', variant: 'danger' }],
+        { title: 'Delete world' },
+      ),
     );
     if (choice !== 'delete') return;
     await deleteWorldCommand(inst.id, worldName);
@@ -52,15 +56,17 @@ export async function deleteWorlds(
   onFailure?: () => void,
 ): Promise<void> {
   if (worldNames.length === 0) return;
-  await runResourceMutation(inst.id, 'Delete worlds', async () => {
-    const confirmed = await confirmDeleteItems({
-      count: worldNames.length,
-      itemLabel: 'world',
-      message:
-        worldNames.length === 1
-          ? `Delete "${worldNames[0]!}" from this instance. This removes the save folder from disk.`
-          : `Delete ${worldNames.length} worlds from this instance. This removes the selected save folders from disk.`,
-    });
+  await runResourceMutation(inst.id, 'Delete worlds', async (ask) => {
+    const confirmed = await ask(() =>
+      confirmDeleteItems({
+        count: worldNames.length,
+        itemLabel: 'world',
+        message:
+          worldNames.length === 1
+            ? `Delete "${worldNames[0]!}" from this instance. This removes the save folder from disk.`
+            : `Delete ${worldNames.length} worlds from this instance. This removes the selected save folders from disk.`,
+      }),
+    );
     if (!confirmed) return;
     await runBulkMutation({
       items: worldNames,

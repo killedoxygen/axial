@@ -33,12 +33,14 @@ export async function renameScreenshot(
   screenshotName: string,
   onDone: (newName: string) => void,
 ): Promise<void> {
-  await runResourceMutation(inst.id, 'Rename screenshot', async () => {
-    const next = await prompt('New name for this screenshot', screenshotName, {
-      title: 'Rename screenshot',
-      confirmText: 'Rename',
-      validate: (value) => screenshotNameError(value, screenshotName),
-    });
+  await runResourceMutation(inst.id, 'Rename screenshot', async (ask) => {
+    const next = await ask(() =>
+      prompt('New name for this screenshot', screenshotName, {
+        title: 'Rename screenshot',
+        confirmText: 'Rename',
+        validate: (value) => screenshotNameError(value, screenshotName),
+      }),
+    );
     if (!next) return;
     const nextName = screenshotKind(next) ? next : next + screenshotName.slice(screenshotName.lastIndexOf('.'));
     if (nextName === screenshotName) return;
@@ -55,15 +57,17 @@ export async function deleteScreenshots(
   onFailure?: () => void,
 ): Promise<void> {
   if (shots.length === 0) return;
-  await runResourceMutation(inst.id, 'Delete screenshots', async () => {
-    const confirmed = await confirmDeleteItems({
-      count: shots.length,
-      itemLabel: 'screenshot',
-      message:
-        shots.length === 1
-          ? `Delete "${shots[0]!.name}" from this instance. This removes the screenshot file from disk.`
-          : `Delete ${shots.length} screenshots from this instance. This removes the selected screenshot files from disk.`,
-    });
+  await runResourceMutation(inst.id, 'Delete screenshots', async (ask) => {
+    const confirmed = await ask(() =>
+      confirmDeleteItems({
+        count: shots.length,
+        itemLabel: 'screenshot',
+        message:
+          shots.length === 1
+            ? `Delete "${shots[0]!.name}" from this instance. This removes the screenshot file from disk.`
+            : `Delete ${shots.length} screenshots from this instance. This removes the selected screenshot files from disk.`,
+      }),
+    );
     if (!confirmed) return;
     await runBulkMutation({
       items: shots,

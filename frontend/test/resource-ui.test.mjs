@@ -191,7 +191,7 @@ test('pending confirmation refuses duplicate actions on the same instance only',
   const confirm = deferred();
   const { actions, io } = setup({ choice: () => confirm.promise });
   const first = actions.deleteScreenshots(instance, [shot], () => undefined);
-  assert.equal(actions.resourceMutationState(instance.id).status, 'pending');
+  assert.equal(actions.resourceMutationState(instance.id).status, 'asking');
   await actions.setModEnabled(instance, mod('a.jar'), () => undefined);
   await actions.setModEnabled({ ...instance, id: 'other' }, mod('b.jar'), () => undefined);
   assert.deepEqual(

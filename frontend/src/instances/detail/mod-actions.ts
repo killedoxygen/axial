@@ -17,7 +17,13 @@ import type { InstalledEntry } from '../../generated/InstalledEntry';
 import type { EnrichedInstance } from '../../generated/EnrichedInstance';
 import type { InstanceModInfo } from '../../generated/InstanceModInfo';
 import type { ResolutionSelection } from '../../generated/ResolutionSelection';
-import { confirmDeleteItems, partialFailureMessage, runBulkMutation, runResourceMutation } from './bulk-actions';
+import {
+  type Ask,
+  confirmDeleteItems,
+  partialFailureMessage,
+  runBulkMutation,
+  runResourceMutation,
+} from './bulk-actions';
 import {
   beginModProvenanceRefresh,
   cacheModProvenance,
@@ -164,12 +170,17 @@ async function dependentsOf(inst: EnrichedInstance, removing: InstalledEntry[]):
   return listed.filter((entry) => needed.has(entry.canonical_id) && !ids.has(entry.canonical_id));
 }
 
-/** Ask to remove the content that needs `removing` along with it. Resolves to
- * the extra entries to remove, or null when the person keeps everything. */
-async function confirmDependentRemoval(
+/** Asks whether these go, and with them the content that needs them. Resolves to all managed entries to remove, or
+ * null when the person keeps everything. */
+async function confirmRemoval(
+  inst: EnrichedInstance,
   removing: InstalledEntry[],
-  dependents: InstalledEntry[],
+  count: number,
+  message: string,
 ): Promise<InstalledEntry[] | null> {
+  const dependents = removing.length > 0 ? await dependentsOf(inst, removing) : [];
+  if (dependents.length === 0)
+    return (await confirmDeleteItems({ count, itemLabel: 'mod', message })) ? removing : null;
   const target = removing.length === 1 ? contentName(removing[0]!) : `these ${removing.length} mods`;
   const total = removing.length + dependents.length;
   const choice = await showChoice<'all'>(
@@ -177,25 +188,14 @@ async function confirmDependentRemoval(
     [{ value: 'all', label: total === 2 ? 'Remove both' : `Remove all ${total}`, variant: 'danger' }],
     { title: `Other mods need ${target}` },
   );
-  return choice === 'all' ? dependents : null;
+  return choice === 'all' ? [...removing, ...dependents] : null;
 }
 
 export async function removeManagedMod(inst: EnrichedInstance, entry: InstalledEntry): Promise<void> {
-  await runResourceMutation(inst.id, 'Remove mod', async () => {
-    const dependents = await dependentsOf(inst, [entry]);
-    let removing = [entry];
-    if (dependents.length > 0) {
-      const extra = await confirmDependentRemoval(removing, dependents);
-      if (!extra) return;
-      removing = [...removing, ...extra];
-    } else {
-      const confirmed = await confirmDeleteItems({
-        count: 1,
-        itemLabel: 'mod',
-        message: `Remove "${entry.title ?? entry.filename}" from this instance. This deletes the file.`,
-      });
-      if (!confirmed) return;
-    }
+  await runResourceMutation(inst.id, 'Remove mod', async (ask) => {
+    const message = `Remove "${entry.title ?? entry.filename}" from this instance. This deletes the file.`;
+    const removing = await ask(() => confirmRemoval(inst, [entry], 1, message));
+    if (!removing) return;
     await queueManagedModRemovals(inst, removing, true);
     toast(removing.length === 1 ? 'Removing mod' : `Removing ${removing.length} mods`, 'info');
   });
@@ -224,7 +224,7 @@ async function updateModEnabled(
 
 /** Disable a mod; when others need it, offer to disable them too. Resolves
  * false when the person keeps it enabled. */
-async function disableMod(inst: EnrichedInstance, mod: ModFile, title: string): Promise<boolean> {
+async function disableMod(inst: EnrichedInstance, mod: ModFile, title: string, ask: Ask): Promise<boolean> {
   try {
     await updateModEnabled(inst, mod.name, false);
     return true;
@@ -233,12 +233,14 @@ async function disableMod(inst: EnrichedInstance, mod: ModFile, title: string): 
     if (!refusal) throw err;
     const dependents = refusal.required_by.map(contentName);
     const total = dependents.length + 1;
-    const choice = await showChoice<'all'>(
-      `Disabling ${title} will break ${dependents.length === 1 ? dependents[0] : `${dependents.length} other mods`}. ${
-        total === 2 ? 'Disable both?' : `Disable all ${total}?`
-      }`,
-      [{ value: 'all', label: total === 2 ? 'Disable both' : `Disable all ${total}`, variant: 'primary' }],
-      { title: refusal.error.replace(/\.$/, '') },
+    const choice = await ask(() =>
+      showChoice<'all'>(
+        `Disabling ${title} will break ${dependents.length === 1 ? dependents[0] : `${dependents.length} other mods`}. ${
+          total === 2 ? 'Disable both?' : `Disable all ${total}?`
+        }`,
+        [{ value: 'all', label: total === 2 ? 'Disable both' : `Disable all ${total}`, variant: 'primary' }],
+        { title: refusal.error.replace(/\.$/, '') },
+      ),
     );
     if (choice !== 'all') return false;
     await updateModEnabled(inst, mod.name, false, true);
@@ -256,9 +258,9 @@ export async function setModEnabled(
   onDone: () => void,
   title = mod.name,
 ): Promise<void> {
-  await runResourceMutation(inst.id, mod.enabled ? 'Disable mod' : 'Enable mod', async () => {
+  await runResourceMutation(inst.id, mod.enabled ? 'Disable mod' : 'Enable mod', async (ask) => {
     if (mod.enabled) {
-      if (!(await disableMod(inst, mod, title))) return;
+      if (!(await disableMod(inst, mod, title, ask))) return;
     } else {
       await updateModEnabled(inst, mod.name, true);
     }
@@ -311,28 +313,18 @@ export async function deleteMods(
   onFailure?: () => void,
 ): Promise<void> {
   if (mods.length === 0) return;
-  await runResourceMutation(inst.id, 'Delete mods', async () => {
+  await runResourceMutation(inst.id, 'Delete mods', async (ask) => {
     const removals = mods.map((mod) => ({
       mod,
       entry: managedEntries.get(modBaseName(mod.name)),
     }));
-    let managed = removals.flatMap(({ entry }) => (entry ? [entry] : []));
-    const dependents = managed.length > 0 ? await dependentsOf(inst, managed) : [];
-    if (dependents.length > 0) {
-      const extra = await confirmDependentRemoval(managed, dependents);
-      if (!extra) return;
-      managed = [...managed, ...extra];
-    } else {
-      const confirmed = await confirmDeleteItems({
-        count: mods.length,
-        itemLabel: 'mod',
-        message:
-          mods.length === 1
-            ? `Remove "${mods[0]!.name}" from this instance. This deletes the file.`
-            : `Remove ${mods.length} mods from this instance. This deletes the files.`,
-      });
-      if (!confirmed) return;
-    }
+    const message =
+      mods.length === 1
+        ? `Remove "${mods[0]!.name}" from this instance. This deletes the file.`
+        : `Remove ${mods.length} mods from this instance. This deletes the files.`;
+    const chosen = removals.flatMap(({ entry }) => (entry ? [entry] : []));
+    const managed = await ask(() => confirmRemoval(inst, chosen, mods.length, message));
+    if (!managed) return;
     const unmanaged = removals.flatMap(({ mod, entry }) => (entry ? [] : [mod]));
     let started = 0;
     try {
