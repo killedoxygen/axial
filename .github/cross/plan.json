@@ -1,6 +1,6 @@
 {
  "from": "52663003472",
- "busy": 0,
+ "busy": 3,
  "rounds": 3,
  "seed": 22,
  "wait": 20,
@@ -18,14 +18,14 @@
  "budget": 19000,
  "jobs": [
   {
-   "game": "vanilla-1.16.5",
-   "tag": "cand8-b",
-   "without": "",
+   "game": "forge-1.20.1",
+   "tag": "cand39-c",
+   "without": "pack=core-forge",
    "rounds": "3",
-   "order": "next:half:auto main:half:auto off:half:auto",
-   "kinds": "next main off",
+   "order": "main:half off:half next:half",
+   "kinds": "main next off",
    "memory": "",
-   "heap": "",
+   "heap": "4096",
    "os": "windows-2025",
    "mode": "speed"
   }
@@ -35,5 +35,5 @@
  "turns": 0,
  "launchers": "main=main next=final",
  "samples": 0,
- "preset": "legacy"
+ "preset": ""
 }
