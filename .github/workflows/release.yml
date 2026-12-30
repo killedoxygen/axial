@@ -136,6 +136,7 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then tar="$SYSTEMROOT/System32/tar.exe"; fi
           "$tar" -xf "$BUNDLER"
           rm "$BUNDLER"
+          mkdir -p "$HOME/.cargo/bin"
           mv cargo-tauri* "$HOME/.cargo/bin/"
           cargo tauri --version
       - name: Build native candidate packages
