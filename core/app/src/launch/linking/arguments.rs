@@ -6,11 +6,12 @@ use sha2::{Digest, Sha256};
 use std::{ffi::OsStr, io, path::Path};
 
 /// The libraries that load the classes of a game with mods, by their folder. A
-/// launch uses the first one that it has.
-pub(super) const LOADERS: [&str; 8] = [
+/// launch uses the first one that it has. LaunchWrapper is not among them: with
+/// mods up to 1.12.2, nobody could show yet that a linked game needs no more
+/// work in a world than the original one.
+pub(super) const LOADERS: [&str; 7] = [
     "net/fabricmc/fabric-loader",
     "org/quiltmc/quilt-loader",
-    "net/minecraft/launchwrapper",
     "net/minecraftforge/securemodules",
     "cpw/mods/securejarhandler",
     "net/neoforged/fancymodloader/securejarhandler",
@@ -292,6 +293,11 @@ mod tests {
         assert_eq!(of(&[old, old]).unwrap().unwrap().0, SHARED_LIBRARIES);
         assert!(of(&[old, "cpw/mods/modlauncher/9.1.3/modlauncher-9.1.3.jar"]).is_err());
         assert!(of(&["org/ow2/asm/asm/9/asm-9.jar"]).unwrap().is_none());
+        assert!(
+            of(&["net/minecraft/launchwrapper/1.12/launchwrapper-1.12.jar"])
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
