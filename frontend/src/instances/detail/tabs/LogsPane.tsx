@@ -163,7 +163,7 @@ function InstanceLogsPane({ inst, resources, processLive, onRefresh }: LogsPaneP
             </Button>
           }
         >
-          Launch this instance and Minecraft log files will appear here.
+          Play this instance and Minecraft log files will appear here.
         </Empty>
       ) : selectedIsCompressedArchive ? (
         <Empty

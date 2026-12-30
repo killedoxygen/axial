@@ -33,6 +33,8 @@ enum ArtifactAccess {
 
 enum Held {
     Exclusive,
+    /// A game has it until it ends. Everybody else is done after a moment.
+    Playing,
     Readers(usize),
     Observing(Weak<TargetObservation>),
 }
@@ -67,6 +69,11 @@ impl Exclusions {
     /// Names each target whose exclusive holder has finished with it.
     pub(crate) fn released(&self) -> broadcast::Receiver<String> {
         self.released.subscribe()
+    }
+
+    pub(crate) fn is_playing(&self, id: &str) -> bool {
+        let held = self.held.lock().expect("exclusion lock poisoned");
+        matches!(held.get(&Key::Target(id.into())), Some(Held::Playing))
     }
 
     /// Readiness checks share a marker. An admitted writer replaces it, so
@@ -150,7 +157,11 @@ impl Exclusions {
                     _ => unreachable!("artifact conflicts were checked"),
                 }
             } else {
-                held.insert(key.clone(), Held::Exclusive);
+                let holder = match access {
+                    ArtifactAccess::Read => Held::Playing,
+                    ArtifactAccess::Write => Held::Exclusive,
+                };
+                held.insert(key.clone(), holder);
             }
         }
         Ok(ExclusionLease {
@@ -223,6 +234,10 @@ pub struct ExclusionLease {
 impl ExclusionLease {
     pub fn belongs_to(&self, exclusions: &Exclusions) -> bool {
         Arc::ptr_eq(&self.reservation.held, &exclusions.held)
+    }
+
+    pub(crate) fn has_target(&self, id: &str) -> bool {
+        self.reservation.keys.contains(&Key::Target(id.into()))
     }
 }
 

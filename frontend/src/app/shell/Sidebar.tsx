@@ -253,13 +253,13 @@ function UserMenu({ onClose }: { onClose: () => void }): JSX.Element {
         }}
       />
       <div class="cp-menu-gap" />
-      <MenuRow icon={soundsOn ? 'volume' : 'volume-off'} label="UI sounds" onSelect={toggleSounds} checked={soundsOn} />
       <MenuRow
-        icon={musicOn ? 'music' : 'music-off'}
-        label="Background music"
-        onSelect={toggleMusic}
-        checked={musicOn}
+        icon={soundsOn ? 'volume' : 'volume-off'}
+        label="Button sounds"
+        onSelect={toggleSounds}
+        checked={soundsOn}
       />
+      <MenuRow icon={musicOn ? 'music' : 'music-off'} label="Music" onSelect={toggleMusic} checked={musicOn} />
       <div class="cp-menu-gap" />
       <MenuRow
         icon="settings"

@@ -4,6 +4,7 @@ import type { IconName } from '../ui/Icons';
 import { InstanceFacts } from '../ui/InstanceState';
 import { SelectField } from '../ui/Select';
 import { formatCount } from '../ui/format';
+import { LOADER_LABELS, type LoaderKey } from '../create/defaults';
 import type { ContentKind } from '../generated/ContentKind';
 import type { ContentVersion } from '../generated/ContentVersion';
 import type { EnrichedInstance } from '../generated/EnrichedInstance';
@@ -75,8 +76,9 @@ export function compareMcDesc(a: string, b: string): number {
   return 0;
 }
 
-/** A provider slug as words: `game-mechanics` reads "Game mechanics". */
+/** A provider slug as words: `game-mechanics` reads "Game mechanics", `neoforge` "NeoForge". */
 export function tagLabel(value: string): string {
+  if (value in LOADER_LABELS) return LOADER_LABELS[value as LoaderKey];
   const words = value.replace(/[-_]/g, ' ');
   return words.charAt(0).toUpperCase() + words.slice(1);
 }

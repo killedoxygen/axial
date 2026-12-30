@@ -52,6 +52,19 @@ impl InstanceDirectories {
         self.admit_checked(id, true, true)
     }
 
+    /// The same for the queue, which took the instance when its turn came.
+    pub(crate) fn admit_taken(
+        &self,
+        id: &InstanceId,
+        pin: GenerationPin,
+        exclusion: ExclusionLease,
+    ) -> InstanceResult<RegisteredInstance> {
+        if !exclusion.has_target(id.as_str()) {
+            return Err(InstanceError::Busy);
+        }
+        self.admit_settled(id, pin, exclusion, true, true)
+    }
+
     /// Where the folders of all instances lie, also those that a removal kept.
     pub(crate) fn parent(&self) -> InstanceResult<PathBuf> {
         let pin = self
@@ -62,6 +75,15 @@ impl InstanceDirectories {
     }
 
     pub(crate) fn admit_read(&self, id: &InstanceId) -> InstanceResult<ReadInstance> {
+        self.open_read(id, false)
+    }
+
+    /// What a page shows. A change of the content or the setup can be running meanwhile.
+    pub(crate) fn admit_view(&self, id: &InstanceId) -> InstanceResult<ReadInstance> {
+        self.open_read(id, true)
+    }
+
+    fn open_read(&self, id: &InstanceId, beside_changes: bool) -> InstanceResult<ReadInstance> {
         let pin = self
             .library
             .admit()
@@ -72,6 +94,7 @@ impl InstanceDirectories {
             directory: open_registered_directory(&record, &pin)?,
             folder: instances_folder(&pin)?.join(record.instance.id.as_str()),
             record,
+            beside_changes,
         };
         admitted.validate_current()?;
         Ok(admitted)
@@ -136,6 +159,17 @@ impl InstanceDirectories {
             .exclusions
             .try_acquire([id.as_str()], [])
             .map_err(|_| InstanceError::Busy)?;
+        self.admit_settled(id, pin, exclusion, check_content, check_setup)
+    }
+
+    fn admit_settled(
+        &self,
+        id: &InstanceId,
+        pin: GenerationPin,
+        exclusion: ExclusionLease,
+        check_content: bool,
+        check_setup: bool,
+    ) -> InstanceResult<RegisteredInstance> {
         if check_content && crate::content::install::has_pending(self.registry.storage(), id)? {
             return Err(InstanceError::Busy);
         }
@@ -185,6 +219,7 @@ pub(crate) struct ReadInstance {
     record: InstanceRecord,
     directory: ScopedDirectory,
     folder: PathBuf,
+    beside_changes: bool,
 }
 
 impl ReadInstance {
@@ -201,11 +236,29 @@ impl ReadInstance {
     }
 
     pub(crate) fn validate_current(&self) -> InstanceResult<InstanceRecord> {
+        if self.beside_changes {
+            return validate_binding(&self.registry, &self.record, &self.directory);
+        }
         validate_live_binding(&self.registry, &self.record, &self.directory)
     }
 }
 
 fn validate_live_binding(
+    registry: &Registry,
+    captured: &InstanceRecord,
+    directory: &ScopedDirectory,
+) -> InstanceResult<InstanceRecord> {
+    let current = validate_binding(registry, captured, directory)?;
+    let id = &captured.instance.id;
+    if crate::content::install::has_pending(registry.storage(), id)?
+        || super::setup::has_pending(registry.storage(), id)?
+    {
+        return Err(InstanceError::Busy);
+    }
+    Ok(current)
+}
+
+fn validate_binding(
     registry: &Registry,
     captured: &InstanceRecord,
     directory: &ScopedDirectory,
@@ -222,11 +275,6 @@ fn validate_live_binding(
         || current.instance.minecraft_version != captured.instance.minecraft_version
     {
         return Err(InstanceError::Conflict);
-    }
-    if crate::content::install::has_pending(registry.storage(), id)?
-        || super::setup::has_pending(registry.storage(), id)?
-    {
-        return Err(InstanceError::Busy);
     }
     Ok(current)
 }

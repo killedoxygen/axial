@@ -13,13 +13,16 @@ use super::{
         ManagedContentFileName, ManifestEntry, PackInstallation, PackInstalledFile,
     },
     recognise::{LocalFile, identities, recognise},
-    resolve::{ContentPlanState, ExistingFile, Refused, ResolutionSelection, TargetedPlan},
+    resolve::{
+        ContentPlanState, ExistingFile, Refused, ResolutionError, ResolutionSelection,
+        ResolutionTarget, TargetedPlan, validated_target,
+    },
 };
 use crate::{
     files::{PortableName, ScopedPath},
     instances::{
-        directory::{InstanceDirectories, RegisteredInstance, instances_folder},
-        model::InstanceId,
+        directory::{InstanceDirectories, ReadInstance, RegisteredInstance, instances_folder},
+        model::{InstanceId, InstanceRecord},
     },
     resources::ResourceError,
     storage::{
@@ -275,6 +278,13 @@ impl Proof {
     }
 }
 
+/// What a page or a plan sees of an instance.
+struct View {
+    instance: ReadInstance,
+    manifest: ContentManifest,
+    live: LiveManagedContent,
+}
+
 /// Screens downloaded mod jars against the instance's loader and the mods that
 /// stay installed, before any file moves.
 pub(super) struct JarScreen {
@@ -478,14 +488,10 @@ impl ContentMutations {
     pub fn install_pack(
         &self,
         service: &ContentService,
-        id: &InstanceId,
+        instance: RegisteredInstance,
         pack: ResolvedPack,
         include_overrides: bool,
     ) -> Result<TaskHandle<Result<MutationReceipt, MutationError>>, MutationError> {
-        let instance = self
-            .directories
-            .admit(id)
-            .map_err(|_| MutationError::Unavailable)?;
         let plan = pack.archive.plan_all(include_overrides)?;
         let service = service.clone();
         let owner = self.clone();
@@ -689,12 +695,9 @@ impl ContentMutations {
         canonical_id: &CanonicalId,
         version_id: Option<&str>,
     ) -> Result<super::packs::ModpackFilesPlan, MutationError> {
-        let instance = self
-            .directories
-            .admit(id)
-            .map_err(|_| MutationError::Unavailable)?;
+        self.refuse_while_playing(id)?;
         Ok(self
-            .pack_preview(service, &instance, canonical_id, version_id)
+            .pack_preview(service, id, canonical_id, version_id)
             .await?
             .snapshot())
     }
@@ -702,21 +705,23 @@ impl ContentMutations {
     async fn pack_preview(
         &self,
         service: &ContentService,
-        instance: &RegisteredInstance,
+        id: &InstanceId,
         canonical_id: &CanonicalId,
         version_id: Option<&str>,
     ) -> Result<super::packs::PackFilePreview, MutationError> {
-        let target = super::resolve::validated_target(
-            &instance.record().instance.loader_key,
-            &instance.record().instance.minecraft_version,
-        )
-        .map_err(|_| MutationError::Changed)?;
+        let record = self.directories.registry().get_live(id);
+        let target = target_of(&record.map_err(|_| MutationError::Unavailable)?)?;
         let filter = target.filter_for(ContentKind::Modpack);
         let version = version_id.map_or(super::packs::PackVersion::Newest(&filter), |id| {
             super::packs::PackVersion::Exact(id)
         });
         let pack = self.resolve_pack(service, canonical_id, version).await?;
         let mut occupied = Vec::new();
+        let View {
+            instance,
+            manifest,
+            live,
+        } = self.view(id)?;
         for name in ["mods", "resourcepacks", "shaderpacks"] {
             let entries = match axial_fs::list(&instance.folder().join(name)) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
@@ -725,7 +730,6 @@ impl ContentMutations {
             let names = entries.iter().filter_map(|(file, _)| file.to_str());
             occupied.extend(names.map(|file| format!("{name}/{file}")));
         }
-        let (manifest, live, _) = observe(instance.folder())?;
         let installed = manifest
             .entries()
             .iter()
@@ -739,17 +743,14 @@ impl ContentMutations {
     pub async fn install_selected_pack(
         &self,
         service: &ContentService,
-        id: &InstanceId,
+        instance: RegisteredInstance,
         canonical_id: &CanonicalId,
         version_id: &str,
         selection_ids: &[String],
     ) -> Result<TaskHandle<Result<MutationReceipt, MutationError>>, MutationError> {
-        let instance = self
-            .directories
-            .admit(id)
-            .map_err(|_| MutationError::Unavailable)?;
+        let id = &instance.record().instance.id;
         let files = self
-            .pack_preview(service, &instance, canonical_id, Some(version_id))
+            .pack_preview(service, id, canonical_id, Some(version_id))
             .await?
             .select(selection_ids)?;
         let owner = self.clone();
@@ -798,40 +799,70 @@ impl ContentMutations {
     pub fn instance_context(
         &self,
         id: &InstanceId,
-    ) -> Result<
-        (
-            super::resolve::ResolutionTarget,
-            ContentManifest,
-            LiveManagedContent,
-        ),
-        MutationError,
-    > {
-        let instance = self
-            .directories
-            .admit_read(id)
-            .map_err(|_| MutationError::Unavailable)?;
-        let (manifest, live, _) = observe(instance.folder())?;
-        let target = super::resolve::validated_target(
-            &instance.record().instance.loader_key,
-            &instance.record().instance.minecraft_version,
-        )
-        .map_err(|_| MutationError::Changed)?;
-        instance
-            .validate_current()
-            .map_err(|_| MutationError::Changed)?;
-        Ok((target, manifest, live))
+    ) -> Result<(ResolutionTarget, ContentManifest, LiveManagedContent), MutationError> {
+        let view = self.view(id)?;
+        let target = target_of(view.instance.record())?;
+        Ok((target, view.manifest, view.live))
     }
 
     pub fn installed(&self, id: &InstanceId) -> Result<ContentManifest, MutationError> {
-        let instance = self
-            .directories
-            .admit_read(id)
-            .map_err(|_| MutationError::Unavailable)?;
-        let (manifest, _, _) = observe(instance.folder())?;
-        instance
-            .validate_current()
-            .map_err(|_| MutationError::Changed)?;
-        Ok(manifest)
+        Ok(self.view(id)?.manifest)
+    }
+
+    /// What is installed. While a change runs, that is what was there before it: the files it has
+    /// moved already still count, because its list of the content moves last.
+    fn view(&self, id: &InstanceId) -> Result<View, MutationError> {
+        let mut running = self.running(id)?;
+        loop {
+            let instance = self
+                .directories
+                .admit_view(id)
+                .map_err(|_| MutationError::Unavailable)?;
+            let moving = running.as_ref().map_or(&[][..], |change| &change.changes);
+            let seen = observe_beside(instance.folder(), moving);
+            instance
+                .validate_current()
+                .map_err(|_| MutationError::Changed)?;
+            let now = self.running(id)?;
+            let operation = |change: &Option<Receipt>| change.as_ref().map(|it| it.operation_id);
+            if operation(&now) == operation(&running) {
+                let (manifest, live, _) = seen?;
+                return Ok(View {
+                    instance,
+                    manifest,
+                    live,
+                });
+            }
+            // One began or ended meanwhile, so the files can be from both sides of it.
+            running = now;
+        }
+    }
+
+    /// The change that runs in an instance, or that the next start has to settle.
+    fn running(&self, id: &InstanceId) -> Result<Option<Receipt>, MutationError> {
+        // Another version of Axial can have written it.
+        Ok(self
+            .receipt_json(id)?
+            .and_then(|receipt| serde_json::from_str(&receipt).ok()))
+    }
+
+    fn receipt_json(&self, id: &InstanceId) -> Result<Option<String>, MutationError> {
+        self.directories.registry().storage().read(|connection| {
+            Ok(connection
+                .query_row(
+                    "SELECT receipt_json FROM content_batches WHERE instance_id = ?1",
+                    [id.as_str()],
+                    |row| row.get(0),
+                )
+                .optional()?)
+        })
+    }
+
+    fn refuse_while_playing(&self, id: &InstanceId) -> Result<(), MutationError> {
+        if self.directories.exclusions().is_playing(id.as_str()) {
+            return Err(MutationError::Unavailable);
+        }
+        Ok(())
     }
 
     /// An accepted setup may verify its frozen artifacts offline. Metadata
@@ -882,11 +913,9 @@ impl ContentMutations {
         id: &InstanceId,
         selections: &[ResolutionSelection],
     ) -> Result<TargetedPlan, MutationError> {
-        let instance = self
-            .directories
-            .admit(id)
-            .map_err(|_| MutationError::Unavailable)?;
-        self.plan_admitted(service, &instance, selections).await
+        self.refuse_while_playing(id)?;
+        self.plan_beside(service, id, selections, &HashSet::new())
+            .await
     }
 
     pub async fn plan_admitted(
@@ -895,28 +924,50 @@ impl ContentMutations {
         instance: &RegisteredInstance,
         selections: &[ResolutionSelection],
     ) -> Result<TargetedPlan, MutationError> {
-        self.plan_beside(service, instance, selections, &HashSet::new())
+        instance
+            .validate_current()
+            .map_err(|_| MutationError::Changed)?;
+        let id = &instance.record().instance.id;
+        self.plan_beside(service, id, selections, &HashSet::new())
             .await
     }
 
+    /// What fits with what is installed. Asking takes a while, and nobody has to wait for that:
+    /// an earlier change goes on beside it, and the plan of a queued one is made at its turn.
     /// `staying` is installed and keeps its version.
     async fn plan_beside(
         &self,
         service: &ContentService,
-        instance: &RegisteredInstance,
+        id: &InstanceId,
         selections: &[ResolutionSelection],
         staying: &HashSet<CanonicalId>,
     ) -> Result<TargetedPlan, MutationError> {
-        instance
-            .validate_current()
-            .map_err(|_| MutationError::Changed)?;
-        let (manifest, live, _) = observe(instance.folder())?;
+        let View {
+            instance,
+            manifest,
+            live,
+        } = self.view(id)?;
         let state = ContentPlanState::from_instance(instance.record(), &manifest, &live)
             .map_err(|_| MutationError::Changed)?;
         let mut plan = TargetedPlan::resolve(service, state, selections, staying, &manifest, &live)
             .await
-            .map_err(|_| MutationError::Unavailable)?;
-        plan.set_existing_files(existing_files(instance.folder(), &manifest, &plan)?);
+            .map_err(|error| match error {
+                ResolutionError::Provider(error) => error.into(),
+                _ => MutationError::Changed,
+            })?;
+        // Files that a change has brought meanwhile are not the player's, whether it still runs
+        // or has ended.
+        let game = instance.folder();
+        let running = self.running(id)?;
+        let mut owned: HashSet<_> = manifest_paths(&manifest)?.into_keys().collect();
+        owned.extend(
+            running
+                .into_iter()
+                .flat_map(|it| it.changes)
+                .map(|it| it.path),
+        );
+        owned.extend(manifest_paths(&recorded(game)?)?.into_keys());
+        plan.set_existing_files(existing_files(game, &owned, &plan)?);
         Ok(plan)
     }
 
@@ -937,7 +988,12 @@ impl ContentMutations {
         let mut refused = Vec::new();
         loop {
             let plan = self
-                .plan_beside(service, instance, &selections, &staying)
+                .plan_beside(
+                    service,
+                    &instance.record().instance.id,
+                    &selections,
+                    &staying,
+                )
                 .await?;
             let checks_mods = plan.state().target().checks_mods();
             let resolution = plan.resolution().clone();
@@ -1087,24 +1143,12 @@ impl ContentMutations {
 
     pub fn remove(
         &self,
-        id: &InstanceId,
-        content: &CanonicalId,
-    ) -> Result<TaskHandle<Result<MutationReceipt, MutationError>>, MutationError> {
-        self.remove_many(id, std::slice::from_ref(content))
-    }
-
-    pub fn remove_many(
-        &self,
-        id: &InstanceId,
+        instance: RegisteredInstance,
         ids: &[CanonicalId],
     ) -> Result<TaskHandle<Result<MutationReceipt, MutationError>>, MutationError> {
         if ids.is_empty() || ids.iter().collect::<HashSet<_>>().len() != ids.len() {
             return Err(MutationError::Changed);
         }
-        let instance = self
-            .directories
-            .admit(id)
-            .map_err(|_| MutationError::Unavailable)?;
         let ids = ids.to_vec();
         let owner = self.clone();
         self.tasks
@@ -1544,18 +1588,8 @@ impl ContentMutations {
         self.tasks
             .try_spawn(instance.clone(), move |_cancel| async move {
                 let id = instance.record().instance.id.clone();
-                let raw: Option<String> = owner.directories.registry().storage().read(
-                    |connection| -> Result<_, MutationError> {
-                        Ok(connection
-                            .query_row(
-                                "SELECT receipt_json FROM content_batches WHERE instance_id = ?1",
-                                [id.as_str()],
-                                |row| row.get(0),
-                            )
-                            .optional()?)
-                    },
-                )?;
-                let receipt = serde_json::from_str::<Receipt>(&raw.ok_or(MutationError::NotFound)?);
+                let raw = owner.receipt_json(&id)?.ok_or(MutationError::NotFound)?;
+                let receipt = serde_json::from_str::<Receipt>(&raw);
                 let known = receipt.ok();
                 let (settling, record) = (instance.clone(), known.clone());
                 let settled = tokio::task::spawn_blocking(move || match &record {
@@ -1700,6 +1734,14 @@ async fn identify_pack_members(
 pub(crate) fn observe(
     game: &Path,
 ) -> Result<(ContentManifest, LiveManagedContent, Option<Vec<u8>>), MutationError> {
+    observe_beside(game, &[])
+}
+
+/// `moving` are the files of a change that runs. They are on their way, not missing.
+fn observe_beside(
+    game: &Path,
+    moving: &[Change],
+) -> Result<(ContentManifest, LiveManagedContent, Option<Vec<u8>>), MutationError> {
     let raw = read_path(game, MANIFEST_FILE)?;
     let mut manifest = ContentManifest::decode_managed(raw.as_deref())?;
     let mut verified = HashSet::new();
@@ -1712,9 +1754,16 @@ pub(crate) fn observe(
             .strip_suffix(".disabled")
             .map(str::to_owned)
             .unwrap_or_else(|| format!("{path}.disabled"));
+        let proof = Proof::entry(&entry)?;
+        let is_moving = |change: &Change| {
+            change.path == path && [&change.before, &change.after].contains(&&Some(proof.clone()))
+        };
+        if moving.iter().any(is_moving) {
+            verified.insert(entry.canonical_id().clone());
+            continue;
+        }
         let current = observe_path(game, &path)?;
         let other = observe_path(game, &alternate)?;
-        let proof = Proof::entry(&entry)?;
         if current.as_ref() == Some(&proof) && other.is_none() {
             verified.insert(entry.canonical_id().clone());
         } else if current.is_none() && other.as_ref() == Some(&proof) {
@@ -1735,6 +1784,14 @@ pub(crate) fn observe(
 pub(crate) fn recorded(game: &Path) -> Result<ContentManifest, MutationError> {
     let raw = read_path(game, MANIFEST_FILE)?;
     Ok(ContentManifest::decode_managed(raw.as_deref())?)
+}
+
+fn target_of(record: &InstanceRecord) -> Result<ResolutionTarget, MutationError> {
+    validated_target(
+        &record.instance.loader_key,
+        &record.instance.minecraft_version,
+    )
+    .map_err(|_| MutationError::Changed)
 }
 
 fn manifest_paths(manifest: &ContentManifest) -> Result<HashMap<String, Proof>, MutationError> {
@@ -1772,10 +1829,9 @@ pub(super) fn alternate_path(path: &str) -> String {
 /// manifest already owns stay with the ordinary managed-file preconditions.
 fn existing_files(
     game: &Path,
-    manifest: &ContentManifest,
+    owned: &HashSet<String>,
     plan: &TargetedPlan,
 ) -> Result<Vec<ExistingFile>, MutationError> {
-    let owned = manifest_paths(manifest)?;
     let mut existing = Vec::new();
     for item in &plan.resolution().items {
         if item.already_installed && !item.update {
@@ -1790,7 +1846,7 @@ fn existing_files(
         };
         let path = format!("{directory}/{}", item.file.filename);
         for path in [alternate_path(&path), path] {
-            if owned.contains_key(&path) {
+            if owned.contains(&path) {
                 continue;
             }
             if let Some(proof) = observe_path(game, &path)? {
@@ -2137,7 +2193,7 @@ pub(crate) mod tests {
         let raw = manifest.encode_managed().unwrap();
         std::fs::write(game.join(MANIFEST_FILE), &raw).unwrap();
         std::fs::write(game.join("resourcepacks/pack.zip"), b"owned").unwrap();
-        let launch = owner.directories.admit(&id).unwrap();
+        let launch = owner.directories.admit_to_play(&id).unwrap();
         let read = owner.directories.admit_read(&id).unwrap();
         launch
             .record_successful_launch("2026-09-27T10:00:00Z")
@@ -2147,10 +2203,7 @@ pub(crate) mod tests {
         let (_, observed, live) = owner.instance_context(&id).unwrap();
         assert_eq!(observed, manifest);
         assert!(live.contains(&manifest.entries()[0]));
-        assert!(matches!(
-            owner.remove(&id, manifest.entries()[0].canonical_id()),
-            Err(MutationError::Unavailable)
-        ));
+        assert!(owner.directories.admit(&id).is_err());
         assert!(matches!(
             owner.plan(&catalog(&owner), &id, &[]).await,
             Err(MutationError::Unavailable)
@@ -2317,19 +2370,35 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn content_reads_reject_pending_effects_and_a_replaced_directory() {
+    async fn a_page_shows_the_content_from_before_a_running_change() {
         let (root, owner, id) = fixture().await;
+        let game = root.path().join("instances").join(id.as_str());
+        let mut before = ContentManifest::default();
+        before.try_upsert(entry(b"owned")).unwrap();
+        let raw = before.encode_managed().unwrap();
+        std::fs::write(game.join(MANIFEST_FILE), &raw).unwrap();
         let instance = owner.directories.admit(&id).unwrap();
         let read = owner.directories.admit_read(&id).unwrap();
-        owner
-            .persist_receipt(&receipt(&instance, b"owned"))
-            .unwrap();
+        // Its old file has moved away, its new one is not there yet.
+        let change = Change {
+            path: "resourcepacks/pack.zip".into(),
+            before: Some(Proof::bytes(b"owned")),
+            after: Some(Proof::bytes(b"newer")),
+            source: None,
+        };
+        let mut after = ContentManifest::default();
+        after.try_upsert(entry(b"newer")).unwrap();
+        let after = after.encode_managed().unwrap();
+        let running = Receipt::new(&instance, Some(raw), after, vec![change], Vec::new());
+        owner.persist_receipt(&running).unwrap();
         assert!(read.validate_current().is_err());
-        assert!(owner.installed(&id).is_err());
-        assert!(owner.instance_context(&id).is_err());
+        let (_, seen, live) = owner.instance_context(&id).unwrap();
+        assert_eq!(seen, before);
+        assert!(live.contains(&before.entries()[0]));
         owner.clear_receipt(&id, false).unwrap();
         read.validate_current().unwrap();
-        let game = root.path().join("instances").join(id.as_str());
+        let (_, _, live) = owner.instance_context(&id).unwrap();
+        assert!(!live.contains(&before.entries()[0]));
         let preserved = root.path().join("preserved-instance");
         std::fs::rename(&game, &preserved).unwrap();
         std::fs::create_dir(&game).unwrap();
@@ -2473,7 +2542,10 @@ pub(crate) mod tests {
             .await
             .unwrap();
         owner
-            .remove(&id, &CanonicalId("modrinth:pack".into()))
+            .remove(
+                owner.directories.admit(&id).unwrap(),
+                &[CanonicalId("modrinth:pack".into())],
+            )
             .unwrap()
             .join()
             .await
@@ -2579,7 +2651,10 @@ pub(crate) mod tests {
         ));
         assert!(matches!(
             owner
-                .remove(&id, needed.canonical_id())
+                .remove(
+                    owner.directories.admit(&id).unwrap(),
+                    std::slice::from_ref(needed.canonical_id())
+                )
                 .unwrap()
                 .join()
                 .await
@@ -2861,7 +2936,10 @@ pub(crate) mod tests {
         assert!(live.contains(owned));
         std::fs::remove_file(directory.join("resourcepacks/pack.zip.disabled")).unwrap();
         owner
-            .remove(&id, &CanonicalId("modrinth:pack".into()))
+            .remove(
+                owner.directories.admit(&id).unwrap(),
+                &[CanonicalId("modrinth:pack".into())],
+            )
             .unwrap()
             .join()
             .await
@@ -2886,7 +2964,10 @@ pub(crate) mod tests {
         .unwrap();
         assert!(matches!(
             owner
-                .remove(&id, &CanonicalId("modrinth:pack".into()))
+                .remove(
+                    owner.directories.admit(&id).unwrap(),
+                    &[CanonicalId("modrinth:pack".into())]
+                )
                 .unwrap()
                 .join()
                 .await
@@ -2933,7 +3014,10 @@ pub(crate) mod tests {
         )
         .unwrap();
         let result = owner
-            .remove(&id, &canonical_id)
+            .remove(
+                owner.directories.admit(&id).unwrap(),
+                std::slice::from_ref(&canonical_id),
+            )
             .unwrap()
             .join()
             .await
@@ -3534,7 +3618,12 @@ pub(crate) mod tests {
             ],
         );
         let result = owner
-            .install_pack(&catalog(&owner), &id, pack.clone(), true)
+            .install_pack(
+                &catalog(&owner),
+                owner.directories.admit(&id).unwrap(),
+                pack.clone(),
+                true,
+            )
             .unwrap()
             .join()
             .await
@@ -3560,7 +3649,12 @@ pub(crate) mod tests {
         assert!(!owner.has_unsettled_effects());
         assert_eq!(
             owner
-                .install_pack(&catalog(&owner), &id, pack.clone(), true)
+                .install_pack(
+                    &catalog(&owner),
+                    owner.directories.admit(&id).unwrap(),
+                    pack.clone(),
+                    true
+                )
                 .unwrap()
                 .join()
                 .await
@@ -3572,7 +3666,12 @@ pub(crate) mod tests {
         std::fs::write(directory.join("config/nested/settings.txt"), b"user edit").unwrap();
         assert!(matches!(
             owner
-                .install_pack(&catalog(&owner), &id, pack.clone(), true)
+                .install_pack(
+                    &catalog(&owner),
+                    owner.directories.admit(&id).unwrap(),
+                    pack.clone(),
+                    true
+                )
                 .unwrap()
                 .join()
                 .await
@@ -3580,7 +3679,10 @@ pub(crate) mod tests {
             Err(MutationError::Changed)
         ));
         owner
-            .remove(&id, &pack.canonical_id)
+            .remove(
+                owner.directories.admit(&id).unwrap(),
+                std::slice::from_ref(&pack.canonical_id),
+            )
             .unwrap()
             .join()
             .await
@@ -3608,7 +3710,12 @@ pub(crate) mod tests {
         let owner = owner.with_transfer_fixture(CDN, cdn.url("/known.zip"));
         let (service, provider) = identity_provider(&hash).await;
         owner
-            .install_pack(&service, &id, pack_with_index(index, &[]), true)
+            .install_pack(
+                &service,
+                owner.directories.admit(&id).unwrap(),
+                pack_with_index(index, &[]),
+                true,
+            )
             .unwrap()
             .join()
             .await
@@ -3629,7 +3736,12 @@ pub(crate) mod tests {
         let (root, owner, id) = fixture().await;
         let pack = pack(&[], &[("overrides/config/settings.txt", b"client")]);
         let result = owner
-            .install_pack(&catalog(&owner), &id, pack, false)
+            .install_pack(
+                &catalog(&owner),
+                owner.directories.admit(&id).unwrap(),
+                pack,
+                false,
+            )
             .unwrap()
             .join()
             .await
@@ -3662,7 +3774,12 @@ pub(crate) mod tests {
             let pack = pack(&[], &[(archive_path.as_str(), b"pack bytes")]);
             assert!(
                 owner
-                    .install_pack(&catalog(&owner), &id, pack, true)
+                    .install_pack(
+                        &catalog(&owner),
+                        owner.directories.admit(&id).unwrap(),
+                        pack,
+                        true
+                    )
                     .unwrap()
                     .join()
                     .await
@@ -3740,7 +3857,12 @@ pub(crate) mod tests {
             ],
         );
         reporting
-            .install_pack(&catalog(&owner), &id, pack.clone(), true)
+            .install_pack(
+                &catalog(&owner),
+                owner.directories.admit(&id).unwrap(),
+                pack.clone(),
+                true,
+            )
             .unwrap()
             .join()
             .await
@@ -3775,7 +3897,10 @@ pub(crate) mod tests {
         assert!(!owner.has_unsettled_effects());
 
         owner
-            .remove(&id, &pack.canonical_id)
+            .remove(
+                owner.directories.admit(&id).unwrap(),
+                std::slice::from_ref(&pack.canonical_id),
+            )
             .unwrap()
             .join()
             .await
@@ -4109,7 +4234,10 @@ pub(crate) mod tests {
             // Play, delete and further changes are open again.
             let gone = if stop >= 5 { "added" } else { "removed" };
             owner
-                .remove(&id, &CanonicalId(format!("modrinth:{gone}")))
+                .remove(
+                    owner.directories.admit(&id).unwrap(),
+                    &[CanonicalId(format!("modrinth:{gone}"))],
+                )
                 .unwrap()
                 .join()
                 .await
@@ -4162,7 +4290,10 @@ pub(crate) mod tests {
             .unwrap();
         assert!(owner.installed(&id).unwrap().find(&member).is_some());
         owner
-            .remove(&id, &member)
+            .remove(
+                owner.directories.admit(&id).unwrap(),
+                std::slice::from_ref(&member),
+            )
             .unwrap()
             .join()
             .await
@@ -4303,7 +4434,7 @@ pub(crate) mod tests {
             let (service, provider) = identity_provider(&Proof::bytes(b"known").sha512).await;
             assert!(matches!(
                 owner
-                    .install_pack(&service, &id, pack, true)
+                    .install_pack(&service, owner.directories.admit(&id).unwrap(), pack, true)
                     .unwrap()
                     .join()
                     .await

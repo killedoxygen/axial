@@ -175,7 +175,7 @@ impl ResourceService {
         self.read(id, list_logs)
     }
 
-    /// Reads from the game folder, also while the game runs.
+    /// Reads from the game folder, also while the game or a change of the content runs.
     fn read<T>(
         &self,
         id: &InstanceId,
@@ -183,7 +183,7 @@ impl ResourceService {
     ) -> Result<T, ResourceError> {
         let instance = self
             .directories
-            .admit_read(id)
+            .admit_view(id)
             .map_err(|_| ResourceError::Busy)?;
         let result = read(instance.folder())?;
         instance
@@ -1081,7 +1081,10 @@ pub(super) mod tests {
         assert!(matches!(
             service
                 .content
-                .remove(&id, &recorded)
+                .remove(
+                    service.directories.admit(&id).unwrap(),
+                    std::slice::from_ref(&recorded)
+                )
                 .unwrap()
                 .join()
                 .await
@@ -1281,7 +1284,7 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn pending_effects_fence_reads_before_and_after_observation() {
+    async fn a_page_reads_beside_a_change_but_other_work_does_not() {
         let (_root, service, id) = fixture().await;
         for (insert, remove) in [
             (
@@ -1304,7 +1307,7 @@ pub(super) mod tests {
                 })
                 .unwrap();
             assert!(read.validate_current().is_err());
-            assert!(matches!(service.resources(&id), Err(ResourceError::Busy)));
+            assert!(service.resources(&id).is_ok());
             service
                 .directories
                 .registry()
