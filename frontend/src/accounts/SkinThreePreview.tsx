@@ -100,7 +100,8 @@ async function setupScene(
   const first = props();
   const THREE = await loadThree();
   const firstLook = await loadLook(first);
-  const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
+  // The copy of a page that fades out takes the figure from the canvas after it was shown.
+  const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, preserveDrawingBuffer: true });
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   // Asking each new material's shader for errors makes the page wait for it.
