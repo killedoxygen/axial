@@ -18,9 +18,9 @@
  "budget": 19000,
  "jobs": [
   {
-   "game": "fabric-1.21.1",
-   "tag": "sfab21-c",
-   "without": "set=fabric-1.21.1-1",
+   "game": "neoforge-1.21.1",
+   "tag": "zneo-a",
+   "without": "pack=core-neo",
    "rounds": "4",
    "order": "off:half next:half",
    "kinds": "main next off",
@@ -38,5 +38,5 @@
  "preset": "",
  "slow": 1,
  "opens": 0,
- "try": 1798645764
+ "try": 1798650450
 }
