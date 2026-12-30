@@ -92,6 +92,7 @@ function RailButton({
   return (
     <button
       class="cp-rail-btn"
+      data-sound="tile"
       data-active={active}
       data-accent={accent}
       data-icon={icon}
@@ -140,6 +141,7 @@ function RailTray(): JSX.Element {
               <button
                 key={inst.id}
                 class="cp-rail-tile"
+                data-sound="tile"
                 data-active={active}
                 data-running={playing}
                 data-session-active={Boolean(session)}
@@ -191,7 +193,6 @@ function UserMenu({ onClose }: { onClose: () => void }): JSX.Element {
     local.sounds = next;
     Sound.enabled = next;
     saveLocalState();
-    if (next) Sound.ui('affirm');
   };
 
   const toggleMusic = (): void => {
@@ -214,6 +215,7 @@ function UserMenu({ onClose }: { onClose: () => void }): JSX.Element {
   }): JSX.Element => (
     <button
       class="cp-menu-item"
+      data-sound={checked === undefined ? 'choose' : checked ? 'off' : 'on'}
       role={checked === undefined ? 'menuitem' : 'menuitemcheckbox'}
       aria-checked={checked}
       onClick={onSelect}

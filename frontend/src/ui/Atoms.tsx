@@ -1,7 +1,7 @@
 import type { Tone } from '../generated/Tone';
 import type { JSX, ComponentChildren } from 'preact';
-import { useState } from 'preact/hooks';
-import type { SoundKind } from '../app/sound';
+import { useEffect, useState } from 'preact/hooks';
+import { Sound, type SoundKind } from '../app/sound';
 import { Face, type FaceTone } from './Face';
 import { glideThumb } from './motion';
 import { Icon, isKeyMark, KeyMark, type IconName } from './Icons';
@@ -9,6 +9,12 @@ import { Icon, isKeyMark, KeyMark, type IconName } from './Icons';
 type ChipTone = Tone | 'neutral' | 'accent';
 /** The main thing to do, a normal one, a quiet one, a dangerous one. */
 export type BtnVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
+const BTN_SOUND: Record<BtnVariant, SoundKind> = {
+  primary: 'main',
+  secondary: 'press',
+  ghost: 'quiet',
+  danger: 'danger',
+};
 
 export function Button({
   children,
@@ -55,8 +61,7 @@ export function Button({
       title={title}
       aria-label={label}
       aria-pressed={pressed}
-      data-sound={sound || undefined}
-      data-sound-silent={sound === false ? 'true' : undefined}
+      data-sound={sound === false ? 'none' : (sound ?? BTN_SOUND[variant])}
     >
       {busy ? <Ring /> : typeof icon === 'string' ? <Icon name={icon} size={16} stroke={1.8} /> : icon}
       {children != null && <span>{children}</span>}
@@ -88,6 +93,7 @@ export function IconButton({
   return (
     <button
       class={cls}
+      data-sound={danger ? 'danger' : 'quiet'}
       onClick={disabled ? undefined : onClick}
       title={tooltip}
       aria-label={tooltip}
@@ -332,6 +338,7 @@ export function Toggle({
     <button
       type="button"
       class="cp-toggle"
+      data-sound={on ? 'off' : 'on'}
       data-on={on}
       role="switch"
       aria-checked={on}
@@ -414,6 +421,7 @@ export function Tabs<T extends string>({
         <button
           key={tab.id}
           type="button"
+          data-sound="tab"
           role="tab"
           aria-selected={active === tab.id}
           data-active={active === tab.id}
@@ -497,6 +505,9 @@ export function Input({
   /** The page's main field: one step taller. */
   lead?: boolean;
 }): JSX.Element {
+  useEffect(() => {
+    if (invalid) Sound.ui('wrong');
+  }, [invalid]);
   return (
     <div class={lead ? 'cp-field cp-field--lead' : 'cp-field'} style={style} aria-invalid={invalid || undefined}>
       {invalid ? <Face tone="err" /> : icon && <Icon name={icon} size={15} />}

@@ -1,4 +1,5 @@
 import { batch, computed, signal } from '@preact/signals';
+import { Sound } from '../app/sound';
 import { errMessage, showError, toast } from '../app/toast';
 import { dismissFailure, enqueueInstall, removeQueued } from './api';
 import { checkedInstalls } from '../instances/state';
@@ -70,6 +71,10 @@ export function receiveInstalls(next: InstallQueueStateResponse): void {
     // Finished work may have changed the files of any instance.
     if (previous && previous.registry_revision !== next.registry_revision) markContentChanged();
   });
+  const ran = previous?.active?.operation_id;
+  if (!ran || next.active?.operation_id === ran) return;
+  if (next.failures?.some((failure) => failure.operation_id === ran)) Sound.ui('wrong');
+  else if (!next.active && next.items.length === 0) Sound.ui('done');
 }
 
 export const activeDownload = computed<ActiveDownload | null>(() => {

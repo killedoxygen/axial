@@ -129,7 +129,4 @@ Usage Guidelines.
 | `fonts/Manrope-*` | [google/fonts](https://github.com/google/fonts/tree/8f9a401dbb3793e0d1264b15d96aa253f05280f5/ofl/manrope) | SIL OFL 1.1, notice beside the font |
 | `licenses/Lucide-ISC.txt` | [lucide-icons/lucide](https://github.com/lucide-icons/lucide/tree/5136572c10214634858fcf5f726b2a9d26683918) | ISC and MIT |
 | `launcher_modrinth.svg`, `launcher_curseforge.svg` | [simple-icons/simple-icons](https://github.com/simple-icons/simple-icons/tree/8bfa5320cbdd23ae5160ec5bb74e8464d1f48480) | CC0 1.0 |
-| `sounds/snd01/*` | [snd-lib/snd-lib](https://github.com/snd-lib/snd-lib/tree/ecd8ada30acf846b3dcd4f3bfd77b756addd84d9) | [SND terms](https://snd.dev/), notice beside the sounds |
 | `microsoft-auth-symbol.svg` | [Microsoft identity platform docs](https://github.com/MicrosoftDocs/entra-docs/tree/a10b4ac591ce9ac1c31f21a444fcad1da7f5a888/docs/identity-platform) | [Branding rules](https://learn.microsoft.com/en-us/entra/identity-platform/howto-add-branding-in-apps): only inside Microsoft sign-in controls |
-
-Read the SND terms again whenever the kit is updated.

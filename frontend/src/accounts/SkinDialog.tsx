@@ -69,7 +69,6 @@ export function SkinDialog({
               busy={busy}
               disabled={!canSave || !canWear}
               title={canWear ? 'Save, then wear on the active Minecraft account' : account.skin_action.disabled_reason}
-              sound="affirm"
               onClick={() => onSave(true)}
             >
               Save and wear

@@ -233,7 +233,9 @@ test('native picker validation failures reach the upload hook and wardrobe notic
         'accounts/api': h.api,
         'accounts/types': { NO_CAPE_VALUE: '__none' },
         'accounts/use-png-drop': { usePngDrop: () => ({}) },
+        'ui/use-lift': { useLift() {} },
         'accounts/use-staged-skin-png': loadSource('accounts/use-staged-skin-png.ts', {
+          'app/sound': { Sound: { ui() {} } },
           'platform/native': native,
           'accounts/wardrobe-state': h.machine,
           'accounts/api': h.api,
@@ -326,6 +328,7 @@ function stagedSkinPngFixture(h: ReturnType<typeof harness>) {
   const staged = loadSource<typeof import('../src/accounts/use-staged-skin-png')>(
     'accounts/use-staged-skin-png.ts',
     {
+      'app/sound': { Sound: { ui() {} } },
       'platform/native': { pickNativeSkinFile: async () => null },
       'accounts/wardrobe-state': h.machine,
       'accounts/api': h.api,
@@ -343,6 +346,7 @@ function stagedSkinPngFixture(h: ReturnType<typeof harness>) {
     'accounts/api': h.api,
     'accounts/types': { NO_CAPE_VALUE: '__none' },
     'accounts/use-png-drop': { usePngDrop: () => ({}) },
+    'ui/use-lift': { useLift() {} },
     'accounts/use-staged-skin-png': staged,
     'preact/hooks': runtime.hooks,
   };

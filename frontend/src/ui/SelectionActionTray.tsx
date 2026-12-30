@@ -78,6 +78,7 @@ export function SelectionCheckbox({
     <button
       type="button"
       class={over ? 'cp-check cp-check--over' : 'cp-check'}
+      data-sound={selected ? 'uncheck' : 'check'}
       data-selected={selected || mixed}
       aria-pressed={mixed ? 'mixed' : selected}
       aria-label={label}

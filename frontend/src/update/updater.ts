@@ -140,7 +140,7 @@ export function receiveUpdate({ info, flow }: UpdateSnapshot): void {
     }
   }
   if (flow.phase === 'ready') {
-    Sound.ui('affirm');
+    Sound.ui('done');
     if (!installWhenReady.value) {
       toast(`Update ${displayVersion(flow.version)} downloaded. Restart to install.`);
     } else if (isBusy()) {

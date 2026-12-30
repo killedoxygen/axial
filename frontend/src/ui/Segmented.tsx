@@ -38,6 +38,7 @@ export function Segmented<T extends string>({
           <button
             key={opt.value}
             type="button"
+            data-sound="tab"
             role={ITEM_ROLE[role]}
             aria-checked={role === 'radiogroup' ? active : undefined}
             aria-selected={role === 'tablist' ? active : undefined}

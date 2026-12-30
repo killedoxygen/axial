@@ -1,5 +1,6 @@
 import type { ComponentChildren, JSX } from 'preact';
 import { useEffect } from 'preact/hooks';
+import { Sound } from '../app/sound';
 import { Fact, IconButton } from './Atoms';
 import { Item } from './Item';
 import { Modal } from './Modal';
@@ -33,7 +34,9 @@ export function Viewer({
     for (const neighbor of [previous, next]) if (neighbor) new Image().src = neighbor;
   }, [previous, next]);
   const step = (by: 1 | -1): void => {
-    if (pictures[at + by]) onStep(at + by);
+    if (!pictures[at + by]) return;
+    Sound.ui('flip');
+    onStep(at + by);
   };
   return (
     <Modal

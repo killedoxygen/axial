@@ -9,7 +9,7 @@ import {
   featureFlags,
   featureFlagsLoadState,
 } from '../app/flags';
-import { Sound } from '../app/sound';
+import { Sound, soundKinds } from '../app/sound';
 import { PRESET_HUES } from '../app/tokens';
 import { bootstrapState, devMode } from '../app/store';
 import { config, systemInfo } from '../settings/state';
@@ -28,24 +28,12 @@ import { Reset } from '../ui/Field';
 import { route } from '../app/route';
 
 type LabTab = 'flags' | 'inspector' | 'playground' | 'primitives';
-type SoundKind = Parameters<typeof Sound.ui>[0];
 
 const TOASTS: Array<[Tone, string, string]> = [
   ['ok', 'Success', 'Screenshot saved'],
   ['info', 'Info', 'Skin queued for the next launch'],
   ['warn', 'Warning', 'Some files were skipped'],
   ['err', 'Error', 'Could not save your changes'],
-];
-
-const SOUND_KINDS: Array<{ kind: SoundKind; label: string; value?: number }> = [
-  { kind: 'soft', label: 'Soft' },
-  { kind: 'click', label: 'Click' },
-  { kind: 'bright', label: 'Bright' },
-  { kind: 'affirm', label: 'Affirm' },
-  { kind: 'theme', label: 'Theme' },
-  { kind: 'slider', label: 'Slider', value: 0.7 },
-  { kind: 'launchPress', label: 'Launch press' },
-  { kind: 'launchSuccess', label: 'Launch success' },
 ];
 
 function formatJson(value: unknown): string {
@@ -171,9 +159,9 @@ function SoundPlayground(): JSX.Element {
         <div class="cp-dev-play-hint">Audition the interface sound cues.</div>
       </div>
       <div class="cp-dev-play-actions">
-        {SOUND_KINDS.map(({ kind, label, value }) => (
-          <Button key={kind} variant="secondary" sound={false} onClick={() => Sound.ui(kind, value)}>
-            {label}
+        {soundKinds.map((kind) => (
+          <Button key={kind} variant="secondary" sound={false} onClick={() => Sound.ui(kind)}>
+            {kind}
           </Button>
         ))}
       </div>

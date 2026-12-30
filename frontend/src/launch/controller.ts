@@ -22,6 +22,7 @@ export function receiveSessions(sessions: SessionSnapshot[]): void {
   latest = sessions;
   const before = launchSessions.value;
   const now: Record<string, SessionSnapshot> = {};
+  let crashed = false;
   for (const session of sessions) {
     const { instance_id: id, session_id: sessionId, view_model: view, notice } = session;
     const known = before[id]?.session_id === sessionId ? before[id] : undefined;
@@ -32,7 +33,8 @@ export function receiveSessions(sessions: SessionSnapshot[]): void {
       else clearLaunchNotice(id);
     }
     if (view.playing) markPlayed(session);
-    if (view.playing && asked.has(sessionId)) Sound.ui('launchSuccess');
+    if (view.playing && asked.has(sessionId)) Sound.ui('ready');
+    if (view.terminal && notice?.tone === 'err') crashed = true;
     if (view.playing || view.terminal) asked.delete(sessionId);
     if (!view.terminal) now[id] = session;
     if (isPreparing(id)) launchState.value = { status: 'idle' };
@@ -40,6 +42,7 @@ export function receiveSessions(sessions: SessionSnapshot[]): void {
   const had = Object.keys(before).length > 0;
   const has = Object.keys(now).length > 0;
   launchSessions.value = now;
+  if (crashed) Sound.ui('crash');
   if (has && !had) Music.suppress();
   if (had && !has) Music.unsuppress();
 }

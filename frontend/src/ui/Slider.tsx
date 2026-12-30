@@ -1,6 +1,6 @@
 import type { ComponentChildren, JSX } from 'preact';
 import { useRef, useState } from 'preact/hooks';
-import { playSliderSound } from '../app/sound';
+import { Sound } from '../app/sound';
 
 export function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
@@ -12,6 +12,9 @@ export function snapToStep(value: number, min: number, max: number, step: number
   const decimals = Math.max(0, `${safeStep}`.split('.')[1]?.length ?? 0);
   return Number(clamp(snapped, min, max).toFixed(decimals));
 }
+
+/** A slider has at most this many notches that are heard. */
+const NOTCHES = 16;
 
 type ZoneTone = 'low' | 'sweet' | 'high' | 'extreme';
 
@@ -45,7 +48,6 @@ export function Slider({
   onChange,
   onCommit,
   recommended,
-  sound = false,
   ariaLabel,
   class: className,
   track,
@@ -58,7 +60,6 @@ export function Slider({
   onCommit?: (value: number) => void;
   /** Tints the track around this span. */
   recommended?: [number, number];
-  sound?: string | false;
   ariaLabel?: string;
   class?: string;
   /** Drawn in place of the filled line. */
@@ -72,7 +73,9 @@ export function Slider({
   const move = (raw: number, commit: boolean): void => {
     const next = snapToStep(raw, min, max, step);
     if (next !== value) {
-      if (sound) playSliderSound(ratio(next), sound);
+      const notches = Math.min(NOTCHES, range / step);
+      if (next === min || next === max) Sound.ui('stop');
+      else if (Math.floor(ratio(next) * notches) !== Math.floor(ratio(value) * notches)) Sound.ui('notch');
       onChange(next);
     }
     if (commit) onCommit?.(next);

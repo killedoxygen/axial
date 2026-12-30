@@ -5,6 +5,7 @@ import { loadSource } from './source';
 
 const stubs = {
   'ui/use-choice-navigation': loadSource('ui/use-choice-navigation.ts', {
+    'app/sound': { Sound: { ui() {} } },
     'preact/hooks': { useRef: (current: unknown) => ({ current }) },
   }),
 };

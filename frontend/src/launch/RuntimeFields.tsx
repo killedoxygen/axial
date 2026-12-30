@@ -301,6 +301,7 @@ export function JvmArgsInput({ value, onChange }: { value: string; onChange: (va
                 key={suggestion.insert}
                 type="button"
                 class="cp-menu-item cp-argbox-suggest-row"
+                data-sound="choose"
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => applySuggestion(suggestion)}
               >

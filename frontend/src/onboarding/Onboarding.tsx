@@ -144,10 +144,10 @@ export function Onboarding(): JSX.Element {
         ref={form}
         onSubmit={submit}
         inert={saving}
-        data-sound-silent="true"
+        data-sound="none"
         onClickCapture={(event) => {
           const button = event.target instanceof Element && event.target.closest('button');
-          if (button && button.type === 'button' && !button.disabled && !button.dataset.soundSilent) playCue('tap');
+          if (button && button.type === 'button' && !button.disabled && button.dataset.sound !== 'none') playCue('tap');
         }}
       >
         <div class="cp-ob-layout">

@@ -253,7 +253,7 @@ test('the launcher opens with its state, says when it cannot and opens on anothe
       'settings/api': apiModule('settings/api.ts', call),
       'music/api': apiModule('music/api.ts', call),
       'music/music': { Music: { setFileCount() {}, applyConfig() {}, enabled: false } },
-      'app/sound': { Sound: { warmup: async () => {} }, bindButtonSounds() {} },
+      'app/sound': { Sound: {}, bindSounds() {} },
       'accounts/state': { refreshAccountsData: async () => {} },
       'app/local-state': { local: { route: { name: 'home' } }, loadLocalState: async () => {} },
       'app/store': store,

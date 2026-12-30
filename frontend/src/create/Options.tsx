@@ -13,7 +13,13 @@ export function Options({ options }: { options: CreateForm['options'] }): JSX.El
   const summary = useGameSummary(game, version);
   return (
     <>
-      <button type="button" class="cp-setting-name cp-cr-options" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <button
+        type="button"
+        class="cp-setting-name cp-cr-options"
+        data-sound={open ? 'close' : 'open'}
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
         Options
         <Icon name="chevron-right" size={13} stroke={2} />
       </button>

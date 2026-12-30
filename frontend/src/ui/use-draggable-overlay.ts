@@ -1,6 +1,7 @@
 import type { JSX, RefObject } from 'preact';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { local, saveLocalState } from '../app/local-state';
+import { Sound } from '../app/sound';
 import type { OverlayPosition } from '../app/local-state';
 
 const DRAG_IGNORE_SELECTOR = 'input, textarea, select, button, a, [data-drag-ignore="true"]';
@@ -303,8 +304,10 @@ export function useDraggableOverlay<T extends HTMLElement>({
         cleanupDragRef.current = null;
       };
 
+      let moved = false;
       const finish = (): void => {
         cleanup();
+        if (moved) Sound.ui('drop');
         dragRef.current = null;
         setIsDragging(false);
         const current = positionRef.current;
@@ -318,6 +321,8 @@ export function useDraggableOverlay<T extends HTMLElement>({
       const onPointerMove = (moveEvent: PointerEvent): void => {
         const drag = dragRef.current;
         if (!drag) return;
+        if (!moved) Sound.ui('lift');
+        moved = true;
         const next = withScales(
           {
             x: drag.origin.x + moveEvent.clientX - drag.startClientX,

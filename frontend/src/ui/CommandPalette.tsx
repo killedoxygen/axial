@@ -64,6 +64,11 @@ function close(): void {
   commandPaletteOpen.value = false;
 }
 
+function take(command: Command): void {
+  Sound.ui('choose');
+  void command.perform();
+}
+
 function buildCommands(): Command[] {
   const go = (route: InterfaceRoute) => (): void => {
     navigate(route);
@@ -157,7 +162,6 @@ function buildCommands(): Command[] {
         local.sounds = !local.sounds;
         Sound.enabled = local.sounds;
         saveLocalState();
-        if (local.sounds) Sound.ui('affirm');
         close();
       },
     },
@@ -250,9 +254,8 @@ function CommandRow({
       tabIndex={-1}
       aria-selected={active}
       data-active={active}
-      data-sound-silent="true"
       onMouseMove={onHold}
-      onClick={() => void command.perform()}
+      onClick={() => take(command)}
     >
       <Item
         art={
@@ -275,7 +278,7 @@ function CommandRow({
           <Button
             variant="secondary"
             icon="play"
-            sound="launchPress"
+            sound="play"
             onClick={(event) => {
               event.stopPropagation();
               command.play!();
@@ -317,6 +320,12 @@ export function CommandPalette(): JSX.Element | null {
   const flat = sections.flatMap((section) => section.items);
   const active = flat.find((command) => command.id === activeId) ?? flat[0] ?? null;
 
+  useLayoutEffect(() => {
+    if (!open) return undefined;
+    Sound.ui('rise');
+    return () => Sound.ui('fall');
+  }, [open]);
+
   // Opening starts clean and hands focus back to where it was on close.
   useEffect(() => {
     if (!open) return undefined;
@@ -339,10 +348,12 @@ export function CommandPalette(): JSX.Element | null {
         const at = active ? flat.indexOf(active) : -1;
         const next = flat[Math.max(0, Math.min(flat.length - 1, at + step))];
         if (next) setActiveId(next.id);
+        Sound.ui('step');
       } else if (active?.play && shortcutMatches(shortcutById('launch-selected'), event)) {
+        Sound.ui('play');
         active.play();
       } else if (event.key === 'Enter') {
-        if (active) void active.perform();
+        if (active) take(active);
       } else if (event.key === 'Escape') {
         close();
       } else if (event.key === 'Tab') {

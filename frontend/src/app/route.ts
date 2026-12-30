@@ -2,6 +2,7 @@ import { signal } from '@preact/signals';
 import type { VersionRowModel } from '../create/versions';
 import type { ContentKind } from '../generated/ContentKind';
 import type { ResolutionSelection } from '../generated/ResolutionSelection';
+import { Sound } from './sound';
 import { local, saveLocalState, type InterfaceRoute } from './local-state';
 
 export const route = signal<InterfaceRoute>({ name: 'home' });
@@ -204,6 +205,7 @@ export function navigate(r: InterfaceRoute): void {
   routeBackStack.push(route.value);
   routeForwardStack.length = 0;
   setRoute(r);
+  Sound.ui('go');
 }
 
 export function goBack(): void {
@@ -212,6 +214,7 @@ export function goBack(): void {
   rememberViewScroll();
   routeForwardStack.push(route.value);
   setRoute(previous);
+  Sound.ui('back');
 }
 
 export function goForward(): void {
@@ -220,6 +223,7 @@ export function goForward(): void {
   rememberViewScroll();
   routeBackStack.push(route.value);
   setRoute(next);
+  Sound.ui('go');
 }
 
 export const commandPaletteOpen = signal(false);

@@ -2,6 +2,7 @@ import type { ComponentChildren, JSX, RefObject } from 'preact';
 import { createContext } from 'preact';
 import { createPortal } from 'preact/compat';
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef } from 'preact/hooks';
+import { Sound } from '../app/sound';
 import { leaveBehind } from './motion';
 
 const MARGIN = 10;
@@ -109,7 +110,14 @@ export function Popover({
   }, []);
 
   // It leaves the way it came, after it is gone.
-  useLayoutEffect(() => () => leaveBehind(ref.current), []);
+  useLayoutEffect(() => {
+    if (!passive) Sound.ui('open');
+    return () => {
+      if (!passive) Sound.ui('close');
+      leaveBehind(ref.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     const onDismiss = (): void => dismiss.current();

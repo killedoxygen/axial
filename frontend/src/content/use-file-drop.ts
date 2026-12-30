@@ -1,6 +1,8 @@
 import type { RefObject } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
+import { Sound } from '../app/sound';
 import { nativeDragPositionHitsElement, onNativeContentDragDrop, type NativeContentKind } from './native-files';
+import { useLift } from '../ui/use-lift';
 import type { ContentFile } from '../platform/transport';
 
 const EXTENSION: Record<NativeContentKind, string> = { mod: '.jar', modpack: '.mrpack' };
@@ -40,9 +42,14 @@ export function useContentFileDrop({
   };
 } {
   const [active, setActive] = useState(false);
+  useLift(active);
   const depth = useRef(0);
   const latest = useRef({ enabled, onFiles, onError });
   latest.current = { enabled, onFiles, onError };
+  const take = (files: ContentFile[]): void => {
+    Sound.ui('drop');
+    latest.current.onFiles(files);
+  };
 
   useEffect(() => {
     let alive = true;
@@ -63,7 +70,7 @@ export function useContentFileDrop({
         latest.current.onError(payload.error);
         return;
       }
-      if (payload.selection) latest.current.onFiles(payload.selection.files);
+      if (payload.selection) take(payload.selection.files);
     }).then((next) => {
       if (alive) subscription = next;
       else next?.close();
@@ -101,7 +108,7 @@ export function useContentFileDrop({
         setActive(false);
         const files = contentFilesOfKind(Array.from(event.dataTransfer?.files ?? []), kind);
         if (typeof files === 'string') latest.current.onError(files);
-        else latest.current.onFiles(files);
+        else take(files);
       },
     },
   };

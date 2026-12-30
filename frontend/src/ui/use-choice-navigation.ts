@@ -1,5 +1,6 @@
 import type { JSX } from 'preact';
 import { useRef } from 'preact/hooks';
+import { Sound } from '../app/sound';
 
 export function useChoiceNavigation<T extends string>(
   options: Array<{ value: T; disabled?: boolean }>,
@@ -36,6 +37,7 @@ export function useChoiceNavigation<T extends string>(
     event.preventDefault();
     if (target < 0) return;
     buttons.current[target]?.focus();
+    Sound.ui('step');
     select(target);
   };
 

@@ -67,8 +67,6 @@ mod tests {
             ("/app.js", "text/javascript"),
             ("/app.css", "text/css"),
             ("/fonts/GeistMono-Variable.woff2", "font/woff2"),
-            ("/sounds/snd01/audioSprite.mp3", "audio/mpeg"),
-            ("/sounds/snd01/audioSprite.json", "application/json"),
         ] {
             let response = app
                 .clone()

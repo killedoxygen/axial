@@ -206,11 +206,13 @@ function harness(
     { 'ui/Atoms': { Button: 'Button', IconButton: 'IconButton' }, 'ui/Face': { Face: 'Face' } },
     globals,
   );
+  const sound = { Sound: { ui() {} } };
   const dialogHooks = hooks();
   const dialogs = source<typeof import('../src/ui/Dialog')>(
     'ui/Dialog.tsx',
     {
       'preact/hooks': { ...dialogHooks, useLayoutEffect: dialogHooks.useEffect },
+      'app/sound': sound,
       'ui/use-leave': { useLeave: () => () => {} },
       'ui/Atoms': { Button: 'Button', Input: 'Input', Status: 'Status' },
       'ui/DialogCard': card,
@@ -224,7 +226,8 @@ function harness(
     'ui/Modal.tsx',
     {
       'preact/compat': { createPortal: (children: unknown) => children },
-      'preact/hooks': modalHooks,
+      'preact/hooks': { ...modalHooks, useLayoutEffect: modalHooks.useEffect },
+      'app/sound': sound,
       'ui/motion': { leaveBehind() {} },
       'ui/cn': { cn: (...names: string[]) => names.filter(Boolean).join(' ') },
       'ui/Dialog': dialogs,
@@ -271,13 +274,24 @@ function harness(
   );
   const atoms = source<typeof import('../src/ui/Atoms')>(
     'ui/Atoms.tsx',
-    { 'ui/Icons': { Icon: 'Icon' }, 'ui/Face': { Face: 'Face' }, 'ui/motion': { glideThumb() {}, settleWidth() {} } },
+    {
+      'app/sound': sound,
+      'ui/Icons': { Icon: 'Icon' },
+      'ui/Face': { Face: 'Face' },
+      'ui/motion': { glideThumb() {}, settleWidth() {} },
+    },
     globals,
   );
   const lightboxHooks = hooks();
   const viewer = source<typeof import('../src/ui/Viewer')>(
     'ui/Viewer.tsx',
-    { 'preact/hooks': lightboxHooks, 'ui/Atoms': atoms, 'ui/Item': { Item: 'Item' }, 'ui/Modal': modal },
+    {
+      'app/sound': sound,
+      'preact/hooks': lightboxHooks,
+      'ui/Atoms': atoms,
+      'ui/Item': { Item: 'Item' },
+      'ui/Modal': modal,
+    },
     globals,
   );
   let mutation: Promise<void> | undefined;

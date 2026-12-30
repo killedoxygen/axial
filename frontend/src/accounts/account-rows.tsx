@@ -69,6 +69,7 @@ export function AccountList({
             <button
               type="button"
               class="cp-menu-item"
+              data-sound="choose"
               role="option"
               aria-selected={account.active}
               disabled={busy}
@@ -100,6 +101,7 @@ export function AccountAdders({ onDone }: { onDone?: () => void }): JSX.Element 
       <button
         type="button"
         class="cp-menu-item"
+        data-sound="choose"
         disabled={busy || !signInAvailable}
         title={signInAvailable ? undefined : SIGN_IN_UNAVAILABLE}
         onClick={() => {
@@ -115,6 +117,7 @@ export function AccountAdders({ onDone }: { onDone?: () => void }): JSX.Element 
       <button
         type="button"
         class="cp-menu-item"
+        data-sound="choose"
         disabled={busy}
         onClick={() => {
           onDone?.();

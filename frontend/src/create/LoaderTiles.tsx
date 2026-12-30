@@ -27,6 +27,7 @@ export function LoaderTiles({
             key={option.id}
             type="button"
             class="cp-cr-loader"
+            data-sound="choose"
             role="radio"
             aria-checked={source.id === option.id}
             aria-label={option.label || LOADER_LABELS[key]}

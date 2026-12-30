@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
+import { Sound } from '../app/sound';
 import { setWardrobeNotice } from './wardrobe-state';
 import { pickNativeSkinFile } from '../platform/native';
 import { boundedMessage, normalizeSkinUpload } from './api';
@@ -39,6 +40,7 @@ export function useStagedSkinPng({ onDetected }: { onDetected?: (variant: SkinVa
   };
 
   const stage = (file: File): void => {
+    Sound.ui('drop');
     const objectUrl = URL.createObjectURL(file);
     release();
     const token = tokenRef.current;

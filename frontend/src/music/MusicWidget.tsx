@@ -12,6 +12,7 @@ export function MusicWidget(): JSX.Element | null {
     <div class={`cp-music-widget cp-nodrag${on ? ' cp-music-widget--on' : ''}`}>
       <button
         class="cp-music-btn"
+        data-sound={on ? 'off' : 'on'}
         data-active={on}
         aria-label={on ? 'Pause music' : 'Play music'}
         title={on ? (playing ? 'Playing ambient music' : 'Music on') : 'Music off'}
@@ -31,6 +32,7 @@ export function MusicWidget(): JSX.Element | null {
       {on && (
         <button
           class="cp-music-btn cp-music-btn--skip"
+          data-sound="flip"
           aria-label="Next track"
           title="Next track"
           onClick={() => Music.nextTrack()}

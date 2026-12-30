@@ -52,7 +52,6 @@ export function MemoryField({
           value={value}
           max={ceiling}
           step={0.5}
-          sound="memory"
           onChange={(gb) => onChange(Math.max(FLOOR_GB, gb))}
           onCommit={(gb) => onCommit(Math.max(FLOOR_GB, gb))}
           ariaLabel="Memory in gigabytes"

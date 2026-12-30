@@ -4,7 +4,7 @@ import { Toggle } from './Atoms';
 /** Back to what it was before it was changed. */
 export function Reset({ what, onReset }: { what: string; onReset: () => void }): JSX.Element {
   return (
-    <button type="button" class="cp-reset" aria-label={`Reset ${what}`} onClick={onReset}>
+    <button type="button" class="cp-reset" data-sound="quiet" aria-label={`Reset ${what}`} onClick={onReset}>
       Reset
     </button>
   );

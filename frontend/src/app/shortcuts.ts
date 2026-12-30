@@ -30,7 +30,6 @@ export const SHORTCUTS: ShortcutDef[] = [
     defaultCombos: [{ key: ',', ctrl: true }],
     run: () => {
       navigate({ name: 'settings' });
-      Sound.ui('theme');
     },
   },
   {
@@ -39,7 +38,6 @@ export const SHORTCUTS: ShortcutDef[] = [
     defaultCombos: [{ key: 'n', ctrl: true }],
     run: () => {
       openCreate();
-      Sound.ui('soft');
     },
   },
   {
@@ -51,7 +49,6 @@ export const SHORTCUTS: ShortcutDef[] = [
     ],
     run: () => {
       commandPaletteOpen.value = true;
-      Sound.ui('soft');
     },
   },
   {
@@ -65,7 +62,7 @@ export const SHORTCUTS: ShortcutDef[] = [
       if (!inst || launchActionOf(inst).primary_action !== 'launch') return;
       if (launchSessions.value[inst.id]) return;
       if (launchState.value.status === 'preparing') return;
-      Sound.ui('launchPress');
+      Sound.ui('play');
       void launchGame();
     },
   },

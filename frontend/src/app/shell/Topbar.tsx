@@ -123,7 +123,6 @@ export function Topbar(): JSX.Element {
       <button
         type="button"
         class="cp-topbar-search cp-nodrag"
-        data-sound-silent="true"
         aria-label="Search and jump to"
         onClick={() => {
           commandPaletteOpen.value = true;

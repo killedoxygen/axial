@@ -25,6 +25,7 @@ export function Pill({
     <button
       type="button"
       class="cp-pill"
+      data-sound="tab"
       aria-pressed={opens ? undefined : on}
       aria-expanded={opens ? on : undefined}
       data-rest={rest || undefined}

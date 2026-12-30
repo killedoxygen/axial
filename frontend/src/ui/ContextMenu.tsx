@@ -50,6 +50,7 @@ export function ContextMenuHost(): JSX.Element | null {
             key={i}
             class={`cp-menu-item${it.danger ? ' cp-menu-item--danger' : ''}`}
             role="menuitem"
+            data-sound={it.danger ? 'danger' : 'choose'}
             disabled={it.disabled}
             onClick={() => {
               closeContextMenu();

@@ -53,7 +53,7 @@ export function LaunchButton({
       icon={icon}
       busy={Boolean(preparing)}
       disabled={disabled}
-      sound={usesInstallAction ? 'bright' : 'launchPress'}
+      sound={usesInstallAction ? undefined : 'play'}
       buttonRef={(button) => settleWidth(button)}
       onClick={usesInstallAction ? onInstall : onLaunch}
     >

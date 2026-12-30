@@ -1,6 +1,7 @@
 import type { ComponentChildren, JSX } from 'preact';
 import { createPortal } from 'preact/compat';
-import { useEffect, useRef } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
+import { Sound } from '../app/sound';
 import { leaveBehind } from './motion';
 import { cn } from './cn';
 import { dialogOpen } from './Dialog';
@@ -25,6 +26,11 @@ export function Modal({
   const panelRef = useRef<HTMLDivElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
   const suspended = dialogOpen.value;
+
+  useLayoutEffect(() => {
+    Sound.ui('rise');
+    return () => Sound.ui('fall');
+  }, []);
 
   useEffect(() => {
     const previouslyFocused = document.activeElement as HTMLElement | null;

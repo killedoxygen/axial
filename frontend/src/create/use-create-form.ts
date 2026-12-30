@@ -17,7 +17,6 @@ import { recheck, staging } from '../discover/fit';
 import { addPicksTo } from '../discover/make';
 import { selectionOf, unstageAll } from '../discover/state';
 import { errMessage, toast } from '../app/toast';
-import { Sound } from '../app/sound';
 import { createInstance } from './create-instance';
 import { dismissCreateOffer } from './confirmation';
 import type { CreateNotice } from '../generated/CreateNotice';
@@ -277,7 +276,6 @@ export function useCreateForm() {
   const tone = tones.value[shuffles % tones.value.length];
   const previewInstance = { tone: tone ?? null, version_display: { loader_key: identityKey } };
   const shuffleColor = (): void => {
-    Sound.ui('click');
     setShuffles(shuffles + 1);
   };
 

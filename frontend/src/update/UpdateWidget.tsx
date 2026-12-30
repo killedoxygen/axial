@@ -210,6 +210,7 @@ export function UpdateWidget(): JSX.Element | null {
     <div class="cp-update-dock-wrap cp-nodrag" ref={rootRef}>
       <button
         class="cp-update-dock"
+        data-sound={open ? 'close' : 'open'}
         data-open={open}
         data-tone={failed ? 'err' : undefined}
         aria-haspopup="dialog"

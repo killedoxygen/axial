@@ -6,7 +6,7 @@ import { refreshAccountsData } from '../accounts/state';
 import { Music } from '../music/music';
 import { followChanges } from './live';
 import { loadLocalState, local } from './local-state';
-import { Sound, bindButtonSounds } from './sound';
+import { Sound, bindSounds } from './sound';
 import { appVersion, bootstrapError, bootstrapState, devMode, offers } from './store';
 import { config, systemInfo } from '../settings/state';
 import { restoreTheme } from './theme';
@@ -70,8 +70,9 @@ async function runApplicationBootstrap(): Promise<void> {
     route.value = local.route;
     restoreTheme();
     Sound.enabled = local.sounds;
-    void Sound.warmup();
-    bindButtonSounds();
+    // Opening the audio takes a moment that the first click should not wait for.
+    if (Sound.enabled) Sound.activate();
+    bindSounds();
     interfaceReady = true;
   }
   systemInfo.value = systemRes;

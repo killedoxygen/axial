@@ -44,7 +44,8 @@ export function AccentField({
     if (id !== 'custom') setCustomOpen(false);
     latest.current = value;
     setHue(value);
-    applyTheme(id, value, feedback && (() => feedback(value)));
+    applyTheme(id, value);
+    feedback?.(value);
   };
 
   const onDrag = (h: number): void => {
@@ -62,7 +63,7 @@ export function AccentField({
             class="cp-swatch"
             data-active={local.theme === id}
             aria-pressed={local.theme === id}
-            data-sound-silent={feedback ? true : undefined}
+            data-sound={feedback ? 'none' : 'choose'}
             aria-label={id}
             title={id}
             style={{ ['--hue' as string]: h }}
@@ -92,7 +93,6 @@ export function AccentField({
           value={hue}
           min={0}
           max={360}
-          sound="hue"
           ariaLabel="Accent hue"
           onChange={onDrag}
           onCommit={(value) => commit('custom', value)}

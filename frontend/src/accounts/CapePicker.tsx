@@ -42,6 +42,7 @@ export function CapePicker({
       key={id}
       type="button"
       class="cp-cape"
+      data-sound="choose"
       role="radio"
       aria-checked={value === id}
       aria-label={name}

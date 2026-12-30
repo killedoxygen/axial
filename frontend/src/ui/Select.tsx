@@ -1,5 +1,6 @@
 import type { JSX } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { Sound } from '../app/sound';
 import { Icon } from './Icons';
 import { Popover } from './Popover';
 
@@ -56,6 +57,7 @@ export function SelectField<T extends string>({
   const commit = (index: number): void => {
     const option = options[index];
     if (!option || option.disabled) return;
+    Sound.ui('choose');
     onChange(option.value);
     closeList();
   };
@@ -70,6 +72,7 @@ export function SelectField<T extends string>({
           : enabledIndexes.length - 1
         : Math.max(0, Math.min(enabledIndexes.length - 1, position + delta));
     setHighlighted(enabledIndexes[next]!);
+    Sound.ui('step');
   };
 
   const handleTypeahead = (key: string): void => {

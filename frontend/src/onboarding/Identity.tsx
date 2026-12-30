@@ -50,7 +50,7 @@ export function Identity({
                 class="cp-ibtn cp-ob-flip"
                 data-to={to}
                 aria-label={`${to} skin`}
-                data-sound-silent="true"
+                data-sound="none"
                 onClick={() => flip(to === 'Next' ? 1 : -1)}
               >
                 <Icon name={to === 'Next' ? 'chevron-right' : 'chevron-left'} size={20} />

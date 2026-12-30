@@ -1,6 +1,5 @@
 import { signal } from '@preact/signals';
 import { defaults, local, saveLocalState } from './local-state';
-import { Sound } from './sound';
 import { PRESET_HUES } from './tokens';
 
 /** The accent's hue. Every colour in `base.css` follows from it. */
@@ -21,12 +20,11 @@ export function restoreTheme(): void {
   paint(accentHue.value);
 }
 
-export function applyTheme(theme: string, hue: number, feedback: () => void = () => Sound.ui('theme')): void {
+export function applyTheme(theme: string, hue: number): void {
   local.theme = theme;
   if (theme === 'custom') local.customHue = hue;
   restoreTheme();
   saveLocalState();
-  feedback();
 }
 
 export function resetThemeToDefault(): void {

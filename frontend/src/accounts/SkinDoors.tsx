@@ -272,6 +272,7 @@ function Door({
       <button
         type="button"
         class="cp-door-face"
+        data-sound="flip"
         aria-expanded={open}
         aria-label={door.name}
         title={open || named ? undefined : door.name}

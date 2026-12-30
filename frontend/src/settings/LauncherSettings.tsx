@@ -36,19 +36,13 @@ function Sounds(): JSX.Element {
           local.sounds = Sound.enabled = !on;
           setOn(!on);
           saveLocalState();
-          if (!on) Sound.ui('affirm');
         }}
       />
       <div class="cp-music">
         <Switch name="Music" note="Stops while you play" on={Music.enabled} onChange={() => Music.toggle()} />
         {Music.enabled && (
           <>
-            <Slider
-              value={Music.volume}
-              sound="volume"
-              ariaLabel="Music volume"
-              onChange={(value) => Music.setVolume(value)}
-            />
+            <Slider value={Music.volume} ariaLabel="Music volume" onChange={(value) => Music.setVolume(value)} />
             <output>{Music.volume}%</output>
           </>
         )}

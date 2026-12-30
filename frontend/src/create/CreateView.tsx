@@ -187,7 +187,7 @@ function CreateCard(): JSX.Element {
         )
       }
       actions={
-        <Button busy={form.submitting} disabled={!form.canCreate} sound="affirm" onClick={() => void form.submit()}>
+        <Button busy={form.submitting} disabled={!form.canCreate} onClick={() => void form.submit()}>
           {pack ? 'Create and install' : 'Create'}
         </Button>
       }
@@ -198,6 +198,7 @@ function CreateCard(): JSX.Element {
           <button
             type="button"
             class="cp-cr-reroll"
+            data-sound="flip"
             title="Shuffle colors"
             aria-label="Shuffle colors"
             onClick={identity.shuffleColor}

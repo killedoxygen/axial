@@ -5,6 +5,7 @@ import { Icon } from '../ui/Icons';
 import { Popover } from '../ui/Popover';
 import { Segmented } from '../ui/Segmented';
 import { quickCreate } from '../app/route';
+import { Sound } from '../app/sound';
 import { LoaderLogo } from './loader-logos';
 import { LeftOut } from './StagedPicks';
 import type { CreateForm } from './use-create-form';
@@ -67,6 +68,7 @@ export function VersionPicker({
   };
   const accept = (row: VersionRowModel | null, create: boolean): void => {
     if (!row?.createEnabled) return;
+    Sound.ui('choose');
     if (create) versions.create(row);
     else versions.choose(row);
     onOpenChange(false);
@@ -108,6 +110,7 @@ export function VersionPicker({
     const from = hand ? rows.indexOf(hand) : by === 1 ? -1 : rows.length;
     const next = rows[Math.max(0, Math.min(rows.length - 1, from + by))];
     if (next) setReached({ listing, id: next.selectionId });
+    Sound.ui('step');
   };
 
   const onKeyDown = (event: KeyboardEvent): void => {
@@ -244,7 +247,6 @@ export function VersionPicker({
                     {/* Every row keeps the action's place, so nothing moves as the hand does. */}
                     {searching && row.createEnabled && (
                       <Button
-                        sound="affirm"
                         onClick={(event) => {
                           event.stopPropagation();
                           accept(row, true);

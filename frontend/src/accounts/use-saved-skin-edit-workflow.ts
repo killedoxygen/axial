@@ -21,6 +21,7 @@ import {
   skinActionErrorMessage,
   updateSavedSkin,
 } from './api';
+import { useLift } from '../ui/use-lift';
 import { usePngDrop } from './use-png-drop';
 import { useStagedSkinPng } from './use-staged-skin-png';
 import { NO_CAPE_VALUE } from './types';
@@ -30,6 +31,7 @@ import { type SkinVariant } from '../generated/SkinVariant';
 export function useSavedSkinEditWorkflow() {
   const editDetectTokenRef = useRef(0);
   const [editReplacementDragActive, setEditReplacementDragActive] = useState(false);
+  useLift(editReplacementDragActive);
   const [editKey, setEditKey] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
   const [editVariant, setEditVariant] = useState<SkinVariant>('classic');

@@ -1,5 +1,6 @@
 import type { RefObject } from 'preact';
 import { useLayoutEffect } from 'preact/hooks';
+import { Sound } from '../app/sound';
 import { standing } from './in-instance';
 import { listed, loadedSearchKey, resultInHand, targetInstance } from './state';
 
@@ -62,6 +63,7 @@ export function useResultKeys({
         const at = ids.indexOf(held) + (event.key === 'ArrowDown' ? 1 : -1);
         const next = ids[Math.max(0, Math.min(ids.length - 1, at))]!;
         resultInHand.value = next;
+        Sound.ui('step');
         row(next)?.scrollIntoView({ block: 'nearest' });
       } else if (event.key === 'Enter') {
         // A focused button answers Enter itself.

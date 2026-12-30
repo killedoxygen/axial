@@ -45,42 +45,6 @@ test('concurrent skin renderer loads share one promise and a failed load permits
   assert.equal(attempts, 2);
 });
 
-test('launch success prefers the retained celebration sprite and falls back to its oscillator sequence', () => {
-  const originalEnabled = Sound.enabled;
-  const originalActivate = Sound.activate;
-  const originalPlaySprite = Sound.playSprite;
-  const originalSequence = Sound.sequence;
-  const spriteCalls: string[] = [];
-  const sequences: unknown[][] = [];
-  try {
-    Sound.enabled = true;
-    Sound.activate = () => {};
-    Sound.playSprite = (name) => {
-      spriteCalls.push(name);
-      return true;
-    };
-    Sound.sequence = (notes) => sequences.push(notes);
-    Sound.ui('launchSuccess');
-    assert.deepEqual(spriteCalls, ['celebration']);
-    assert.deepEqual([...sequences], []);
-
-    Sound.playSprite = (name) => {
-      spriteCalls.push(name);
-      return false;
-    };
-    Sound.ui('launchSuccess');
-    assert.deepEqual(spriteCalls, ['celebration', 'celebration']);
-    const fallbackNotes = sequences[0] as unknown[] | undefined;
-    assert.ok(fallbackNotes);
-    assert.ok(fallbackNotes.length >= 4);
-  } finally {
-    Sound.enabled = originalEnabled;
-    Sound.activate = originalActivate;
-    Sound.playSprite = originalPlaySprite;
-    Sound.sequence = originalSequence;
-  }
-});
-
 test('onboarding combines the front and hat pixels, keeps a readable neutral range and releases the skin', async () => {
   const rgba = new Uint8ClampedArray(8 * 8 * 4);
   const layers: number[][] = [];
@@ -118,22 +82,35 @@ test('onboarding combines the front and hat pixels, keeps a readable neutral ran
 });
 
 test('onboarding respects mute, varies keystrokes and releases the last cue gradually', () => {
-  const { enabled, activate, ctx, playBuffer } = Sound;
+  const { enabled, ctx } = Sound;
   const clips: { samples: Float32Array; rate: number }[] = [];
   try {
-    Sound.activate = () => {};
     Sound.ctx = {
+      state: 'running',
       createBuffer: (channels: number, length: number, sampleRate: number) => {
         assert.equal(channels, 1);
         const samples = new Float32Array(length);
         return { sampleRate, getChannelData: () => samples };
       },
+      createGain: () => ({ gain: { value: 1 }, connect() {} }),
+      createBufferSource: () => {
+        let volume = { value: 1 };
+        const source = {
+          buffer: null as AudioBuffer | null,
+          playbackRate: { value: 1 },
+          connect(gain: GainNode) {
+            volume = gain.gain;
+            return gain;
+          },
+          start() {
+            const { sampleRate } = source.buffer!;
+            const samples = source.buffer!.getChannelData(0).map((v) => v * volume.value);
+            clips.push({ samples, rate: sampleRate * source.playbackRate.value });
+          },
+        };
+        return source;
+      },
     } as unknown as AudioContext;
-    Sound.playBuffer = (buffer, { playbackRate = 1, volume = 1 } = {}) => {
-      assert.ok(buffer);
-      clips.push({ samples: buffer.getChannelData(0).map((v) => v * volume), rate: buffer.sampleRate * playbackRate });
-      return true;
-    };
     Sound.enabled = false;
     playAccent(140);
     playKey(false);
@@ -160,7 +137,7 @@ test('onboarding respects mute, varies keystrokes and releases the last cue grad
     assert.ok(samples.subarray(0, rate * 0.01).every((v) => Math.abs(v) < 0.001));
     assert.ok(samples.subarray(rate).some((v) => Math.abs(v) > 0.001));
   } finally {
-    Object.assign(Sound, { enabled, activate, ctx, playBuffer });
+    Object.assign(Sound, { enabled, ctx });
   }
 });
 

@@ -45,7 +45,7 @@ function PlayButton({ instanceId }: { instanceId: string }): JSX.Element {
   return (
     <Button
       icon="play"
-      sound="launchPress"
+      sound="play"
       busy={launchState.value.status === 'preparing'}
       onClick={() => void launchGame(instanceId)}
     >
@@ -74,7 +74,7 @@ function Destinations({ inst }: { inst: EnrichedInstance }): JSX.Element {
           key={target.kind}
           variant="secondary"
           title={target.kind === 'world' ? target.name : target.address}
-          sound="launchPress"
+          sound="play"
           disabled={launchState.value.status === 'preparing'}
           onClick={() => void quickPlay(inst, target)}
         >

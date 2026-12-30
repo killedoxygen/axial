@@ -50,6 +50,7 @@ export function WindowControls(): JSX.Element | null {
       <button
         type="button"
         class="cp-winctrl"
+        data-sound="quiet"
         aria-label="Minimize"
         onClick={() => void minimizeWindow().catch(report)}
       >
@@ -58,6 +59,7 @@ export function WindowControls(): JSX.Element | null {
       <button
         type="button"
         class="cp-winctrl"
+        data-sound="quiet"
         aria-label={maximized ? 'Restore' : 'Maximize'}
         onClick={() => void toggleWindowMaximized().then(setMaximized).catch(report)}
       >
@@ -66,6 +68,7 @@ export function WindowControls(): JSX.Element | null {
       <button
         type="button"
         class="cp-winctrl"
+        data-sound="quiet"
         data-close="true"
         aria-label="Close"
         onClick={() => void closeWindow().catch((error: unknown) => void toast(errMessage(error), 'warn'))}

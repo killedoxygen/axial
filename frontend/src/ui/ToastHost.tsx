@@ -3,6 +3,7 @@ import { memo } from 'preact/compat';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { Button, IconButton } from './Atoms';
 import { Face } from './Face';
+import { Sound } from '../app/sound';
 import { toasts, dismissToast, type ToastItem } from '../app/toast';
 import { showOnboardingOverlay } from '../app/route';
 import { useLeave } from './use-leave';
@@ -87,6 +88,7 @@ function Toast({ item, edge }: { item: ToastItem; edge: (typeof edges)[number] }
     leaveBehind(card);
   });
   const cameFrom = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => Sound.ui(tone === 'err' ? 'wrong' : 'message'), []);
   const [hover, setHover] = useState(false);
   const [focus, setFocus] = useState(false);
   const held = hover || focus;

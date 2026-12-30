@@ -9,6 +9,7 @@ import {
   wardrobeOp,
 } from './wardrobe-state';
 import { isPngFile, skinActionErrorMessage, stagedSkinVariant, uploadSkinName } from './api';
+import { useLift } from '../ui/use-lift';
 import { usePngDrop } from './use-png-drop';
 import { useStagedSkinPng } from './use-staged-skin-png';
 import { NO_CAPE_VALUE, type UploadSkinVariant } from './types';
@@ -21,6 +22,7 @@ export function useSavedSkinUploadWorkflow() {
   const [uploadVariant, setUploadVariant] = useState<UploadSkinVariant>('auto');
   const [stagedCapeId, setStagedCapeId] = useState<string>(NO_CAPE_VALUE);
   const [uploadDragActive, setUploadDragActive] = useState(false);
+  useLift(uploadDragActive);
 
   const busy = wardrobeOp.value?.kind === 'upload';
   const trimmedName = skinName.trim();

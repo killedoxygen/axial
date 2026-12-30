@@ -121,7 +121,7 @@ test('a game is announced once and has a row from its start until it has ended',
   assert.equal(h.launchSessions.value['instance-1']?.phase, 'starting');
   h.launch.receiveSessions([session('running')]);
   h.launch.receiveSessions([session('running', { revision: 2 })]);
-  assert.deepEqual(h.sounds, ['launchSuccess']);
+  assert.deepEqual(h.sounds, ['ready']);
   assert.equal(h.instances.value[0].last_played_at, session('running').launched_at);
   const notice = { message: 'The game crashed.', detail: null, details: [], tone: 'err' as const };
   h.launch.receiveSessions([session('exited', { notice })]);
@@ -193,7 +193,7 @@ test('a lost answer is asked for instead of launching again', async () => {
   h.launch.receiveSessions([session('running')]);
   assert.deepEqual(h.calls, ['/launch', `/launch/intents/${KEY}`, `/launch/intents/${KEY}`]);
   assert.equal(h.launchSessions.value['instance-1']?.phase, 'running');
-  assert.deepEqual(h.sounds, ['launchSuccess']);
+  assert.deepEqual(h.sounds, ['ready']);
 });
 
 test('a launch request that never arrived gives Play back', async () => {

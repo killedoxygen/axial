@@ -69,6 +69,7 @@ This candidate covers everything since rc.6. The rc.7 build was never published.
 - Each instance has its own landscape, one of 50, lit by your theme, on Home and on its page, and its icon has its own shade of your theme
 - Up to three notifications show at once, wait while you point at them, and join when they repeat
 - The player has an ambient piece that Axial makes itself
+- Everything you press, open, switch, drag or type has its own soft sound again. On the Mac, many of the old ones were silent
 
 ### Pages and search
 - The search box also starts an instance, and so does the menu of a right click

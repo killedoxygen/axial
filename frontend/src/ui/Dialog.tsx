@@ -1,6 +1,7 @@
 import type { JSX } from 'preact';
 import { computed, signal } from '@preact/signals';
-import { useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { Sound } from '../app/sound';
 import { useLeave } from './use-leave';
 import { Button, Input, Status, type BtnVariant } from './Atoms';
 import { DialogCard } from './DialogCard';
@@ -186,8 +187,13 @@ export function DialogHost(): JSX.Element | null {
     finishDialog(spec, value);
   };
 
+  useEffect(() => {
+    if (showPromptError) Sound.ui('wrong');
+  }, [showPromptError]);
+
   useLayoutEffect(() => {
     if (!spec) return;
+    Sound.ui('rise');
     if (spec.kind === 'prompt') {
       setDraft(spec.initialValue || '');
       setTouched(false);
@@ -229,6 +235,7 @@ export function DialogHost(): JSX.Element | null {
     };
     dialog?.addEventListener('keydown', onKey);
     return () => {
+      Sound.ui('fall');
       dialog?.removeEventListener('keydown', onKey);
       window.cancelAnimationFrame(focusFrame);
     };

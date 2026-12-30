@@ -83,6 +83,7 @@ export function AccountPicker(): JSX.Element {
             key={account.account_id}
             type="button"
             role="tab"
+            data-sound="tab"
             aria-selected={active}
             aria-haspopup={active ? 'menu' : undefined}
             aria-label={`${name}, ${account.kind === 'microsoft' ? 'Microsoft' : 'Offline'}`}
