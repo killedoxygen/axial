@@ -520,26 +520,6 @@
 .cp-check--over[data-selected='true'] {
   opacity: 1;
 }
-/* Radio: a round head whose eye opens when chosen. */
-.cp-radio {
-  display: inline-grid;
-  place-items: center;
-  flex: none;
-  width: 16px;
-  height: 16px;
-  border-radius: var(--rad-ctl);
-  background: var(--fill-3);
-}
-.cp-radio[data-on='true'] {
-  background: color-mix(in oklab, var(--accent) 32%, var(--fill));
-}
-.cp-radio[data-on='true']::after {
-  content: '';
-  width: 6px;
-  height: 6px;
-  border-radius: var(--rad-mark);
-  background: var(--accent);
-}
 /* ── Count ── */
 .cp-count {
   flex: none;

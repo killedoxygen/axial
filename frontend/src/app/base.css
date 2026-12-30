@@ -342,6 +342,7 @@ textarea:focus-visible {
   }
 }
 
-[data-game-idle] :is(.cp-music-eq > span, .cp-ring-run, [data-ghost], .cp-mark-left, .cp-mark-right) {
+[data-game-idle]
+  :is(.cp-music-eq > span, .cp-ring-run, [data-ghost], .cp-mark-left, .cp-mark-right, .cp-rail-tile .cp-loader) {
   animation-play-state: paused !important;
 }

@@ -183,19 +183,23 @@
   position: absolute;
   inset: 0;
 }
-/* Running: an accent eye on the corner. */
-.cp-rail-tile-dot {
-  position: absolute;
-  right: 1px;
-  bottom: 1px;
-  width: 10px;
-  height: 10px;
-  border: 2px solid var(--tile);
-  border-radius: var(--rad-mark);
-  background: var(--accent);
+/* A game that starts or runs lights up its loader's mark. The mark breathes, slower once the game is there. */
+.cp-rail-tile[data-session-active='true'] .cp-rail-tile-art {
+  --cp-tile-ink: oklch(0.9 0.12 var(--cp-tile-h));
+  opacity: 1;
+  filter: none;
 }
-.cp-rail-tile[data-session-active='true']:not([data-running='true']) .cp-rail-tile-dot {
-  background: var(--text-mute);
+.cp-rail-tile[data-session-active='true'] .cp-loader {
+  animation: cp-rail-tile-breathe 1400ms ease-in-out infinite alternate;
+}
+.cp-rail-tile[data-running='true'] .cp-loader {
+  --breath: 0.74;
+  animation-duration: 3200ms;
+}
+@keyframes cp-rail-tile-breathe {
+  to {
+    opacity: var(--breath, 0.45);
+  }
 }
 
 .cp-userm {

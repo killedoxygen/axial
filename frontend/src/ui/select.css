@@ -93,13 +93,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* Chosen is neutral with an accent eye, never a solid row. */
-.cp-select-item[data-state='checked']::after {
-  content: '';
-  flex: none;
-  margin-left: auto;
-  width: 6px;
-  height: 6px;
-  border-radius: var(--rad-mark);
-  background: var(--accent);
+/* Chosen is told by its words alone, never by a solid row or a mark. */
+.cp-select-item[data-state='checked'] {
+  color: var(--accent);
 }

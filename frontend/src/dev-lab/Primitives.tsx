@@ -117,8 +117,6 @@ export function Primitives(): JSX.Element {
           <SelectionCheckbox selected={checked} label="Checkbox" onToggle={() => setChecked(!checked)} />
           <SelectionCheckbox selected={false} label="Checkbox off" onToggle={() => {}} />
           <SelectionCheckbox selected mixed label="Checkbox mixed" onToggle={() => {}} />
-          <span class="cp-radio" data-on="false" />
-          <span class="cp-radio" data-on="true" />
           <Segmented
             options={[
               { value: 'grid', label: 'Grid' },
