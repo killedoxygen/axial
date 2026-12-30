@@ -24,8 +24,9 @@ public class Seeds {
             for (int x = -40; x < 725; x += 45) {
                 reset.invoke(null);
                 int[] ids = (int[]) ints.invoke(land, x, -35, 45, 80);
-                for (int id : ids) {
-                    int kind = id & 127;
+                // The row is longer than what was asked for.
+                for (int i = 0; i < 45 * 80; i++) {
+                    int kind = ids[i] & 127;
                     all++;
                     if (kind == 0 || kind == 10 || kind == 24) sea++;
                     if (kind == 3 || kind == 20 || kind == 34) high++;
