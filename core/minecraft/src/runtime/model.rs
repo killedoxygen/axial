@@ -18,6 +18,7 @@ pub struct JavaRuntimeInfo {
 pub struct JavaRuntimeResult {
     pub path: String,
     pub component: String,
+    pub major: i32,
     pub source: String,
 }
 

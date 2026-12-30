@@ -6,10 +6,6 @@
 .cp-instance > :not(.cp-vista) {
   position: relative;
 }
-/* The view keeps its scrollbar's place whether a tab is long or short, so the page is one width on every tab. */
-.cp-view:has(> .cp-route > .cp-instance) {
-  overflow-y: scroll;
-}
 .cp-instance > .cp-vista {
   width: min(92%, 1550px);
   height: 288px;

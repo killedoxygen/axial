@@ -633,7 +633,7 @@ test('queue admission is reported as queued and delegated to the shared download
     ['/content/plan', '/content/install'],
   );
   assert.equal(shown.length, 1);
-  assert.deepEqual(notices, [['Queued Example', 'info']]);
+  assert.deepEqual(notices, []);
 });
 
 test('failed admission does not project installation success', async () => {

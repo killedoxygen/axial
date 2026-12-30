@@ -16,7 +16,8 @@ pub async fn choose_import_folder(
 ) -> Result<bool, String> {
     crate::window::require_main_window(&window, &bootstrap)?;
     let (sender, receiver) = oneshot::channel();
-    app.dialog().file().pick_folder(move |folder| {
+    let dialog = app.dialog().file().set_parent(&window);
+    dialog.pick_folder(move |folder| {
         let _ = sender.send(folder);
     });
     let stopped = |_| "The folder picker stopped before returning a folder.".to_string();

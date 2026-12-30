@@ -34,6 +34,7 @@ pub async fn pick_skin_file(
     native_files::pick(skin.inner(), (), |answer| {
         app.dialog()
             .file()
+            .set_parent(&window)
             .add_filter("PNG skin", &["png"])
             .pick_file(|file| answer(file.map(|file| vec![file])));
     })
@@ -60,6 +61,7 @@ pub async fn save_skin_png(
     let mut dialog = app
         .dialog()
         .file()
+        .set_parent(&window)
         .add_filter("PNG skin", &["png"])
         .set_file_name(name);
     // An AppImage works inside its own read-only folder, and the dialog would start there.

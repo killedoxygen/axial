@@ -1240,8 +1240,8 @@ const handlers: Record<string, Handler> = {
   'PUT /instances/{id}': (body, path) => updateInstance(instanceIdFromPath(path), body),
   'GET /java': () => ({
     runtimes: [
-      { path: '/mock/java/21/bin/java', component: 'java-runtime-delta', source: 'managed' },
-      { path: '/mock/java/17/bin/java', component: 'java-runtime-gamma', source: 'managed' },
+      { path: '/mock/java/21/bin/java', component: 'java-runtime-delta', major: 21, source: 'managed' },
+      { path: '/mock/java/17/bin/java', component: 'java-runtime-gamma', major: 17, source: 'managed' },
     ],
   }),
   'GET /update': () => mockUpdateInfo(),

@@ -331,6 +331,9 @@ textarea:focus-visible {
     transition-duration: 1ms !important;
     transition-delay: 0ms !important;
     animation-iteration-count: 1 !important;
+  }
+  /* These two are drawn at another size, not growing: the name on a closed skin and the chosen version. */
+  :not(.cp-door-title, .cp-ob-dial li) {
     scale: none !important;
   }
   .cp-ring[data-busy='true'] .cp-ring-run {

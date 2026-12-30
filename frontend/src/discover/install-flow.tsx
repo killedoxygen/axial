@@ -46,12 +46,12 @@ export function InstallConflictSheet({
 }: {
   flow: InstallFlow;
   /** Called with the selections the decision settled, once the queue has taken them. */
-  onQueued?: (settled: ResolutionSelection[]) => void;
+  onQueued?: (settled: ResolutionSelection[], plan?: ResolutionPlan) => void;
 }): JSX.Element | null {
   if (!flow.plan) return null;
   const settled = flow.staged;
   const queued = (outcome: AddOutcome): void => {
-    if (outcome.status === 'queued') onQueued?.(settled);
+    if (outcome.status === 'queued') onQueued?.(settled, outcome.plan);
   };
   return (
     <ConflictSheet
