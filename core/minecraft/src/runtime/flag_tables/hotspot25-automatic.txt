@@ -1,1 +1,2 @@
    size_t MetaspaceSize                            = 134217728                                 {product} {command line}
+   double SweeperThreshold                         = 70.000000                                 {product} {command line}

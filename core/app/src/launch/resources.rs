@@ -28,14 +28,28 @@ const PREPARED_ROOM_MB: u64 = 2_000;
 /// A computer with 4 GB reports less than this, one with 6 GB about 5,900.
 const SMALL_HOST_MB: u64 = 5_000;
 
-/// Whether a game has to be careful with memory. Who sets the memory or options of Java
-/// decides alone. On Windows a fast start did not make a game stand still for longer, and with
-/// 12 mods being careful only made its pictures slower. A Mac was not measured.
-pub(super) fn is_small(settings: &crate::settings::EffectiveLaunchSettings) -> bool {
-    cfg!(target_os = "linux")
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Room {
+    Enough,
+    /// The computer has 4 GB.
+    Little,
+    /// It has 4 GB, and the game has to give back what it does not need.
+    Careful,
+}
+
+/// How a game has to treat the memory of this computer. Who sets the memory or options of Java
+/// decides alone whether it is careful. On Windows a fast start did not make a game stand still
+/// for longer, and with 12 mods being careful only made its pictures slower. A Mac was not
+/// measured.
+pub(super) fn room(settings: &crate::settings::EffectiveLaunchSettings) -> Room {
+    let careful = cfg!(target_os = "linux")
         && settings.heap == crate::settings::HeapChoice::Automatic
-        && settings.extra_jvm_args.trim().is_empty()
-        && is_small_host(capture_host().capacity_mb)
+        && settings.extra_jvm_args.trim().is_empty();
+    match is_small_host(capture_host().capacity_mb) {
+        false => Room::Enough,
+        true if careful => Room::Careful,
+        true => Room::Little,
+    }
 }
 
 fn is_small_host(capacity_mb: Option<u64>) -> bool {

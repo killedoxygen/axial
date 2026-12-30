@@ -67,7 +67,12 @@ final class Learned {
     static void mods(ClassLoader game) throws ReflectiveOperationException, IOException {
         for (String list : new String[]{"net.neoforged.fml.loading.LoadingModList", "net.minecraftforge.fml.loading.LoadingModList"}) try {
             Object mods = Class.forName(list, true, game).getMethod("get").invoke(null);
-            for (Object info : (Collection<?>) mods.getClass().getMethod("getModFiles").invoke(mods)) scan(info.getClass().getMethod("getFile").invoke(info));
+            Collection<?> all = (Collection<?>) mods.getClass().getMethod("getModFiles").invoke(mods);
+            for (Object info : all) scan(info.getClass().getMethod("getFile").invoke(info));
+            for (Object info : all) {
+                Object mod = info.getClass().getMethod("getFile").invoke(info);
+                pack((Path) mod.getClass().getMethod("findResource", String[].class).invoke(mod, (Object) new String[]{"assets"}));
+            }
         } catch (ClassNotFoundException | NoSuchMethodException other) { /* Another loader, or one that scans in another way. */ }
         fact(Found.SAME, new byte[]{1});
         ByteArrayOutputStream answer = new ByteArrayOutputStream();
@@ -97,6 +102,36 @@ final class Learned {
         Found.text(new DataOutputStream(answer), status == null ? "" : status.toString());
         bytes.writeTo(answer);
         fact(Scans.QUESTION + ((Path) mod.getClass().getMethod("getFilePath").invoke(mod)).getFileName(), answer.toByteArray());
+    }
+
+    /** The names of all files that a pack has for the game, in the order of its file system, and the archive with them. */
+    @SuppressWarnings("unchecked")
+    private static List<String> pack(Path root) throws ReflectiveOperationException, IOException {
+        if (root == null || !Files.isDirectory(root)) return Collections.emptyList();
+        List<String> names;
+        try (Stream<Path> all = Files.walk(root)) {
+            // A loader's own file system can name them without the first slash.
+            names = all.filter(Files::isRegularFile).map(file -> file.toString().replaceFirst("^/", "")).collect(Collectors.toList());
+        }
+        FileSystem files = root.getFileSystem();
+        Path first = Contents.first(files);
+        if (first == null) return names;
+        List<Path> holding = new ArrayList<>();
+        for (Path base : Contents.archived(files) ? Collections.singletonList(first) : (List<Path>) own(files, "basepaths")) if (holds(base)) holding.add(base);
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        DataOutputStream answer = new DataOutputStream(bytes);
+        answer.writeLong(Files.size(first));
+        Path archive = holding.size() == 1 && holding.get(0).getFileSystem() == FileSystems.getDefault() ? holding.get(0) : null;
+        Found.text(answer, archive == null ? "" : archive.equals(first) ? Contents.ITSELF : Contents.near(archive));
+        Found.text(answer, String.join("\n", names));
+        fact(Found.PACK + first.getFileName(), bytes.toByteArray());
+        return names;
+    }
+
+    /** Whether an archive or folder can have files for the game. */
+    private static boolean holds(Path base) throws IOException {
+        if (base.getFileSystem() != FileSystems.getDefault() || !Files.isRegularFile(base)) return true;
+        try (ZipFile zip = new ZipFile(base.toFile())) { return zip.stream().anyMatch(entry -> entry.getName().startsWith(Contents.ROOT)); }
     }
 
     /** What each script changes. One that failed has to report it at each start, so nobody keeps an answer then. */
@@ -158,10 +193,7 @@ final class Learned {
                     Path place;
                     try { place = Paths.get(first.toURI()); }
                     catch (FileSystemNotFoundException closed) { place = (opened = FileSystems.newFileSystem(first.toURI(), Collections.emptyMap())).getPath("/" + mark); }
-                    // A loader's own file system can name them without the first slash.
-                    try (Stream<Path> all = Files.walk(place.getFileSystem().getPath("/" + Contents.ROOT))) {
-                        files = all.filter(Files::isRegularFile).map(file -> file.toString().replaceFirst("^/", "")).collect(Collectors.toList());
-                    }
+                    files = pack(place.getFileSystem().getPath("/assets"));
                 } finally {
                     if (opened != null) opened.close();
                 }

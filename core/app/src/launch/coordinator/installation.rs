@@ -164,7 +164,7 @@ impl LaunchCoordinator {
             let launcher_args = crate::launch::jvm::proven_launcher_args(
                 options.performance_mode,
                 &options.jvm_preset,
-                crate::launch::resources::is_small(settings),
+                crate::launch::resources::room(settings),
                 &runtime.probe,
                 cancellation.cancelled(),
             )

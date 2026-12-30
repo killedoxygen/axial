@@ -26,9 +26,14 @@ final class Library {
         new Part("net/minecraftforge/fml/loading/moddiscovery/Scanner", "Scans", Library::scanner),
         new Part("net/neoforged/fml/loading/BackgroundWaiter", "Waits", Library::waits),
         new Part("net/minecraftforge/fml/loading/BackgroundWaiter", "Waits", Library::waits),
+        new Part("cpw/mods/modlauncher/ModuleLayerHandler", "Modules", Library::modules),
         new Part("net/minecraftforge/coremod/CoreModEngine", "Scripts", Library::scripts),
         new Part("net/minecraftforge/accesstransformer/parser/AccessTransformerList", "Accesses", Library::accesses),
         new Part("net/neoforged/accesstransformer/parser/AccessTransformerList", "Accesses", Library::accesses),
+        new Part("net/neoforged/fml/earlydisplay/PerformanceInfo", "Usage", Library::usage),
+        new Part("net/neoforged/fml/earlydisplay/render/elements/PerformanceElement", "Usage", Library::usage),
+        new Part("net/neoforged/fml/loading/targets/CommonLaunchHandler", "Logs", Library::logs),
+        new Part("net/minecraftforge/fml/loading/targets/CommonLaunchHandler", "Logs", Library::logs),
         new Part("net/minecraftforge/fml/loading/FMLConfig", null, Library::settings),
         new Part("net/neoforged/fml/loading/FMLConfig", null, Library::settings),
         new Part("net/minecraftforge/fml/ModWorkManager", null, Library::turns),
@@ -114,6 +119,62 @@ final class Library {
             }
         }
         return false;
+    }
+
+    /** Its window shows how busy the processor is. */
+    private static boolean usage(ClassNode type, String helper) {
+        String system = "com/sun/management/OperatingSystemMXBean";
+        for (var method : type.methods) for (var node : method.instructions)
+            if (node instanceof MethodInsnNode call && call.owner.equals(system) && call.name.equals("getProcessCpuLoad")) {
+                method.instructions.set(call, new MethodInsnNode(INVOKESTATIC, helper, "of", "(L" + system + ";)D", false));
+                return true;
+            }
+        return false;
+    }
+
+    /** It sets the log up again with a file of its own. The class that does so loads long before. */
+    private static boolean logs(ClassNode type, String helper) {
+        String core = "org/apache/logging/log4j/core/", source = "L" + core + "config/ConfigurationSource;";
+        var steps = new HashMap<String, MethodInsnNode>();
+        String file = null;
+        MethodNode made = null;
+        for (var method : type.methods) {
+            if (method.name.equals("<clinit>")) made = method;
+            for (var node : method.instructions) {
+                if (node instanceof LdcInsnNode text && text.cst instanceof String name && name.endsWith(".xml")) file = name;
+                if (node instanceof MethodInsnNode call && call.owner.startsWith(core) && steps.put(call.name, call) != null) return false;
+            }
+        }
+        var read = steps.get("getConfiguration");
+        if (made == null || file == null || !steps.keySet().equals(Set.of("getInstance", "getContext", "fromUri", "getConfiguration", "reconfigure"))
+            || !read.desc.equals("(L" + core + "LoggerContext;" + source + ")L" + core + "config/Configuration;")) return false;
+        var start = new InsnList();
+        start.add(new LdcInsnNode(Type.getObjectType(type.name)));
+        start.add(new LdcInsnNode(file));
+        for (String step : List.of("getInstance", "getContext", "fromUri", "getConfiguration")) start.add(new LdcInsnNode(axial.Edit.handle(steps.get(step))));
+        start.add(new MethodInsnNode(INVOKESTATIC, helper, "ahead", "(Ljava/lang/Class;Ljava/lang/String;" + axial.Edit.HANDLE.repeat(4) + ")V", false));
+        made.instructions.insert(start);
+        var asks = new InsnList();
+        asks.add(new LdcInsnNode(new Handle(H_INVOKEVIRTUAL, core + "config/ConfigurationSource", "getInputStream", "()Ljava/io/InputStream;", false)));
+        asks.add(new LdcInsnNode(axial.Edit.handle(read)));
+        asks.add(new MethodInsnNode(INVOKESTATIC, helper, "read", "(" + OBJECT.repeat(3) + axial.Edit.HANDLE.repeat(2) + ")" + OBJECT, false));
+        asks.add(new TypeInsnNode(CHECKCAST, core + "config/Configuration"));
+        for (var method : type.methods) if (method.instructions.contains(read)) {
+            method.instructions.insert(read, asks);
+            method.instructions.remove(read);
+        }
+        return true;
+    }
+
+    /** It asks Java once which module reads which. */
+    static boolean modules(ClassNode type, String helper) {
+        int asks = 0;
+        for (var method : type.methods) for (var node : method.instructions)
+            if (node instanceof MethodInsnNode call && call.owner.equals("java/lang/module/Configuration") && call.name.equals("resolveAndBind") && call.getOpcode() == INVOKESTATIC) {
+                call.owner = helper;
+                asks++;
+            }
+        return asks == 1;
     }
 
     private static boolean scripts(ClassNode type, String helper) {

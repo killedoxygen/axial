@@ -251,6 +251,7 @@ fn flag_applied(table: &str, option: &str) -> bool {
                 FlagValue::Exact(expected) => {
                     value == expected
                         || flag_size(expected).is_some_and(|size| value == size.to_string())
+                        || is_same_number(value, expected)
                 }
             }
     })
@@ -259,6 +260,14 @@ fn flag_applied(table: &str, option: &str) -> bool {
 enum FlagValue<'a> {
     Bool(&'static str),
     Exact(&'a str),
+}
+
+/// HotSpot prints a fraction with six places: `70` as `70.000000`.
+fn is_same_number(printed: &str, given: &str) -> bool {
+    match (printed.parse::<f64>(), given.parse::<f64>()) {
+        (Ok(printed), Ok(given)) => printed == given,
+        _ => false,
+    }
 }
 
 /// A HotSpot size option's byte count, such as `16M`.
