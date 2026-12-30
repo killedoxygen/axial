@@ -151,7 +151,7 @@ export function SkinRoom({
         Wear this skin
       </Button>
     );
-  const inAxial = <p>Only Axial shows it. Minecraft picks its own skin for offline players.</p>;
+  const inAxial = <p>Only Axial shows it. Minecraft picks its own.</p>;
   const more = (items: ContextMenuItem[]): JSX.Element | false =>
     items.length > 0 && (
       <IconButton icon="dots" tooltip="More actions" onClick={(event) => openContextMenu(event, items)} />

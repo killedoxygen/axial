@@ -39,6 +39,10 @@ interface Place {
   width: number;
 }
 
+/** A right click on a skin opens its menu. */
+const menuOf = (door?: SkinDoor): ((event: MouseEvent) => void) | undefined =>
+  door?.menuItems?.length ? (event) => openContextMenu(event, door.menuItems!) : undefined;
+
 /** Where the doors stand, the one at `open` wide: always one row, which fills the page or runs on past its edge. */
 function placeDoors(width: number, height: number, count: number, open: number): Place[] {
   const gap = width > 1800 ? 12 : 8;
@@ -185,6 +189,7 @@ export function SkinDoors({
             class="cp-door-live"
             data-gone={liveAt < 0 || undefined}
             data-closing={closing || undefined}
+            onContextMenu={menuOf(doors[liveAt])}
             style={
               {
                 ...px(places[liveAt < 0 ? openAt : liveAt + 1]!),
@@ -253,7 +258,6 @@ function Door({
   const [came] = useState(late);
   const leaving = useLeave<HTMLDivElement>();
   const open = Boolean(room);
-  const menu = door.menuItems?.length ? door.menuItems : null;
   return (
     <div
       ref={leaving}
@@ -263,7 +267,7 @@ function Door({
       data-plain={hue === null || undefined}
       data-came={came || undefined}
       style={{ ...style, '--cp-tile-h': (hue ?? 0).toFixed(1) } as JSX.CSSProperties}
-      onContextMenu={menu ? (event) => openContextMenu(event, menu) : undefined}
+      onContextMenu={menuOf(door)}
     >
       <button
         type="button"
