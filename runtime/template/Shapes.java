@@ -1,6 +1,7 @@
 package schema;
 
 import axial.runtime.Shapes;
+import java.util.ArrayList;
 
 class Shape {}
 
@@ -20,13 +21,19 @@ class Shaped {
         return known != null || !state.axial$open ? known : axial$build(state);
     }
 
-    // The record asks the state itself. During that, the state answers without one, as it does in the game.
+    /**
+     * The record asks the state itself. During that, the state answers without one, as it does in the game. Java copies
+     * a method of up to 35 bytes into each caller, however rarely it runs. This one is longer, because nearly every
+     * caller finds a known shape.
+     */
     static Shape axial$build(Shaped state) {
-        if (!Shapes.enter(state)) return null;
+        ArrayList<Object> building = Shapes.building();
+        for (int i = building.size(); --i >= 0;) if (building.get(i) == state) return null;
+        building.add(state);
         try {
             return state.shape = axial$create(state);
         } finally {
-            Shapes.leave();
+            building.remove(building.size() - 1);
         }
     }
 }
