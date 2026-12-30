@@ -37,6 +37,7 @@ This candidate covers everything since rc.6. The rc.7 build was never published.
 - Axial looks at every mod file before its code can run. A file that shows signs of stealing logins or loading foreign code, and that doesn't come from Modrinth or CurseForge, waits until you allow or disable it. The check can't recognize everything
 - All of the 100 most downloaded modpacks open, where 18 were refused before. Packs that bring switched-off files, two files of one mod or a wrong file size install too, and choosing single files takes the pack's version for your instance
 - "Update all" updates everything that fits together. What doesn't fit stays as it is, and Axial says why. Mods that work are no longer refused, such as Iris on NeoForge 1.21.1
+- Click Install on several mods one after the other, and each waits its turn. Before, the next one could be refused or fail while another was still installing, and the page of installed mods didn't open meanwhile
 - Mods and modpacks also download behind a proxy or a VPN, and from GitHub
 - Mods and modpacks from your own disk can have up to 512 MB, where 32 MB was the limit before
 - A duplicate of an instance holds the whole game folder, also maps, screenshots, scripts and backups
