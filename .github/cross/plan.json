@@ -18,14 +18,14 @@
  "budget": 19000,
  "jobs": [
   {
-   "game": "forge-1.20.1",
-   "tag": "cand39-f",
-   "without": "pack=core-forge",
-   "rounds": "5",
-   "order": "next:half main:half off:half",
+   "game": "vanilla-1.21.1",
+   "tag": "candvan-f",
+   "without": "",
+   "rounds": "4",
+   "order": "next:half off:half main:half",
    "kinds": "next main off",
    "memory": "",
-   "heap": "4096",
+   "heap": "",
    "os": "windows-2025",
    "mode": "speed"
   }
