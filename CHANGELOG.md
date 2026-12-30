@@ -37,6 +37,7 @@ This candidate covers everything since rc.6. The rc.7 build was never published.
 - Axial looks at every mod file before its code can run. A file that shows signs of stealing logins or loading foreign code, and that doesn't come from Modrinth or CurseForge, waits until you allow or disable it. The check can't recognize everything
 - All of the 100 most downloaded modpacks open, where 18 were refused before. Packs that bring switched-off files, two files of one mod or a wrong file size install too, and choosing single files takes the pack's version for your instance
 - "Update all" updates everything that fits together. What doesn't fit stays as it is, and Axial says why. Mods that work are no longer refused, such as Iris on NeoForge 1.21.1
+- Mods and modpacks go into an instance without a mod loader too. Axial adds the right loader with them, and worlds and settings stay
 - Click Install on several mods one after the other, and each waits its turn. Before, the next one could be refused or fail while another was still installing, and the page of installed mods didn't open meanwhile
 - Mods and modpacks also download behind a proxy or a VPN, and from GitHub
 - Mods and modpacks from your own disk can have up to 512 MB, where 32 MB was the limit before
@@ -65,14 +66,14 @@ This candidate covers everything since rc.6. The rc.7 build was never published.
 - The whole interface is drawn anew from one set of parts. Buttons, menus, lists and dialogs look and work the same on every page, and more fits on each
 - Settings has three tabs instead of seven, and an instance shows the same game settings with the value it starts with. Reset takes a value back to the one from Settings
 - The log filter and the window size are menus, "Retry" is now "Try again", and "Launch" is now "Play". The light theme that nobody could choose is gone
-- Each instance has its own landscape, one of 50, lit by your theme, on Home and on its page
+- Each instance has its own landscape, one of 50, lit by your theme, on Home and on its page, and its icon has its own shade of your theme
 - Up to three notifications show at once, wait while you point at them, and join when they repeat
 - The player has an ambient piece that Axial makes itself
 
 ### Pages and search
 - The search box also starts an instance, and so does the menu of a right click
-- The top bar shows how far a download is, and leads to the page Downloads
-- In Discover, the page of a mod or pack shows its text, pictures and versions side by side. The list says which instance a mod goes to and how far it is, and leaves out mods that are only libraries, because they come along with the mods that need them. Every search starts with what fits it best
+- The axolotl in the top bar plays what goes on, such as a running game or a download. It opens to tell you when something begins and when you point at it, and a click lists everything
+- In Discover, the page of a mod or pack shows its pictures, its text and all versions, one below the other. The list says which instance a mod goes to and how far it is, and leaves out mods that are only libraries, because they come along with the mods that need them. Every search starts with what fits it best
 - A new instance starts on the latest release and keeps the Minecraft version when you change the loader
 - Screenshots stand in one grid, newest first, each with its day and time, and the tabs of an instance count its resource packs and shaders
 
