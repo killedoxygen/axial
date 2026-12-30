@@ -1,5 +1,5 @@
 {
- "from": "52663003472",
+ "from": "52741031115",
  "busy": 0,
  "rounds": 3,
  "seed": 22,
@@ -18,14 +18,14 @@
  "budget": 19000,
  "jobs": [
   {
-   "game": "forge-1.16.5",
-   "tag": "oldlow-a",
-   "without": "",
-   "rounds": "5",
-   "order": "off:half:auto next:half:xms1178:auto",
+   "game": "forge-1.20.1",
+   "tag": "mark39-a",
+   "without": "pack=core-forge",
+   "rounds": "7",
+   "order": "off:half next:half",
    "kinds": "main next off",
    "memory": "",
-   "heap": "1792",
+   "heap": "4096",
    "os": "windows-2025",
    "mode": "speed"
   }
@@ -35,8 +35,8 @@
  "turns": 0,
  "launchers": "main=main next=final",
  "samples": 0,
- "preset": "legacy",
+ "preset": "",
  "slow": 1,
  "opens": 0,
- "try": 1798628548
+ "try": 1798631172
 }
