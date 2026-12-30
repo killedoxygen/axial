@@ -14,27 +14,15 @@
  "stacks": 0,
  "jit": 0,
  "why": 0,
- "parallel": 2,
+ "parallel": 1,
  "budget": 19000,
  "jobs": [
   {
-   "game": "fabric-1.20.1",
-   "tag": "fab17-b",
-   "without": "set=fabric-1.20.1-1",
-   "rounds": "6",
+   "game": "forge-1.20.1",
+   "tag": "mark39-e",
+   "without": "pack=core-forge",
+   "rounds": "7",
    "order": "next:half off:half",
-   "kinds": "main next off",
-   "memory": "",
-   "heap": "4096",
-   "os": "windows-2025",
-   "mode": "speed"
-  },
-  {
-   "game": "fabric-1.20.1",
-   "tag": "fab17-c",
-   "without": "set=fabric-1.20.1-1",
-   "rounds": "6",
-   "order": "off:half next:half",
    "kinds": "main next off",
    "memory": "",
    "heap": "4096",
@@ -50,5 +38,5 @@
  "preset": "",
  "slow": 0,
  "opens": 0,
- "try": 1798633307
+ "try": 1798633677
 }
