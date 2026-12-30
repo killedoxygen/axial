@@ -1,0 +1,95 @@
+name: Gameplay launchers
+on:
+  push:
+    branches: [check/gameplay]
+    paths: ['.github/cross/build.json']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: launchers-${{ github.sha }}
+defaults:
+  run:
+    shell: bash
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      kinds: ${{ steps.read.outputs.kinds }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/cross
+      - id: read
+        run: |
+          python3 -c "import json;print('kinds='+json.dumps([dict(kind=k,ref=v) for k,v in json.load(open('.github/cross/build.json')).items()]))" >> "$GITHUB_OUTPUT"
+
+  compiler:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        launcher: ${{ fromJSON(needs.plan.outputs.kinds) }}
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ matrix.launcher.ref }}
+      - run: |
+          export JAVA_HOME=$JAVA_HOME_21_X64
+          python3 -B runtime/build.py build
+          cp .run-logs/m2-compiler/compiler.jar .
+      - uses: &upload actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: compiler-${{ matrix.launcher.kind }}
+          path: compiler.jar
+          retention-days: 5
+
+  build:
+    needs: [plan, compiler]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        launcher: ${{ fromJSON(needs.plan.outputs.kinds) }}
+        os: [windows-2025]
+    env:
+      AXIAL_RUNTIME_COMPILER: ${{ github.workspace }}/compiler.jar
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+    steps:
+      - *checkout
+      - uses: &download actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: compiler-${{ matrix.launcher.kind }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 26.13.0
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with:
+          version: 11.28.10
+          run_install: false
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends libdbus-1-dev pkg-config
+      - run: |
+          python -c "import hashlib;assert hashlib.sha256(open('compiler.jar','rb').read()).hexdigest()==open('runtime/compiler.sha256').read().strip()"
+          pnpm --dir frontend install --frozen-lockfile --ignore-scripts
+          pnpm --dir frontend run build
+          rustup toolchain install --no-self-update
+          mkdir -p bin
+          cargo build --locked --release -p axial-api
+          cp target/release/axial-api${{ runner.os == 'Windows' && '.exe' || '' }} bin/
+      - uses: *upload
+        with:
+          name: launcher-${{ matrix.launcher.kind }}-${{ matrix.os }}
+          path: bin/
+          retention-days: 5
