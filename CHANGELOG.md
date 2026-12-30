@@ -89,6 +89,7 @@ This candidate covers everything since rc.6. The rc.7 build was never published.
 - Axial no longer ends a game because it is slow to start
 - Enter in the search of Discover acts only on the results of what you typed. Pressed before the search had answered, it could install another mod
 - The game log hides only the private part of a line. Before, it left out the whole line, about half of a log with mods. Newer games show readable lines instead of XML
+- After you quit a game, Axial no longer says that it was closed outside the launcher
 - Opening Axial a second time shows the open window instead of an error
 - On Windows, the window for choosing or saving a file no longer opens behind Axial
 - The page of an instance shows at once, also with very large worlds. One odd file no longer hides all worlds and screenshots, and one damaged version no longer stops new instances of the others

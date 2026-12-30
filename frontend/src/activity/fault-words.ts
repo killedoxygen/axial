@@ -6,6 +6,7 @@ import type { FixStep } from '../generated/FixStep';
 import type { MissingNeed } from '../generated/MissingNeed';
 import type { ModChange } from '../generated/ModChange';
 import type { Sign } from '../generated/Sign';
+import { isMacPlatform } from '../platform/native';
 import type { FaceTone } from '../ui/Face';
 
 export interface FaultWords {
@@ -318,7 +319,7 @@ export function faultWords(fault: Fault, versionOf: (raw: string) => string): Fa
       const { file, is_graphics } = state;
       return broken(is_graphics ? 'The graphics driver crashed' : 'Something outside the game crashed', [
         is_graphics
-          ? `The crash is in ${file}, not in a mod. The newest driver for your graphics card can help.`
+          ? `The crash is in ${file}, not in a mod. ${isMacPlatform() ? 'It is part of macOS, so a macOS update' : 'The newest driver for your graphics card'} can help.`
           : `The crash is in ${file}, not in a mod. That file belongs to your system or to another program.`,
         ...(fault.search ? ['If it goes on, Axial can check whether a mod sets it off.'] : []),
       ]);

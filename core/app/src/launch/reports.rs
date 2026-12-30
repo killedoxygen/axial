@@ -469,7 +469,6 @@ fn sanitize_report(report: &mut LaunchProofRecord, redactor: &Redactor) -> Resul
     report.version_id =
         safe_version_id(&report.version_id, redactor).unwrap_or_else(|| "unknown".into());
     report.outcome = outcome_name(&report.session_outcome).to_owned();
-    report.session_outcome.summary = report.session_outcome.summary().to_owned();
     report.scenario.performance_mode =
         safe_token(&report.scenario.performance_mode, redactor).unwrap_or_else(|| "unknown".into());
     report.scenario.version_id = report
