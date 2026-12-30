@@ -459,10 +459,11 @@
   height: 100%;
   background: transparent;
 }
+/* The scrollbar keeps its place whether a page is long or short, so nothing moves sideways when it is needed. */
 .cp-view {
   flex: 1;
   min-height: 0;
-  overflow: auto;
+  overflow: auto scroll;
   width: 100%;
   background-color: var(--bg);
   border-top-left-radius: var(--rad-card);

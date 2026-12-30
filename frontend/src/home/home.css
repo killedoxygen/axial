@@ -9,6 +9,10 @@
   gap: 0;
   overflow: hidden;
 }
+/* Its picture reaches the edge, so here the scrollbar only comes when it is needed. */
+.cp-view:has(> .cp-route > .cp-home) {
+  overflow-y: auto;
+}
 .cp-home > :not(.cp-vista) {
   position: relative;
 }
