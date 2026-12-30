@@ -447,6 +447,12 @@ pattern!(
     r"(?i)\s(?:[a-z]:\\(?:windows|program files[^\\]*)\\|/(?:usr|lib\w*|opt|nix|System|Library)/)"
 );
 pattern!(DRAWS, r"^org\.lwjgl\.(?:opengl|opengles|egl|vulkan|glfw)\.");
+// On macOS a game also waits for keys with GLFW, so there the place of the file decides.
+pattern!(OF_MACOS, r"/System/Library/|\.dylib$");
+pattern!(
+    MACOS_DRAWS,
+    r"/System/Library/(?:Extensions|(?:Private)?Frameworks/(?:OpenGL|Metal|GPU|IOAccel))"
+);
 
 /// The file that crashed, if it belongs to the system or another program.
 fn outside(place: &str, text: &str) -> Option<Outside> {
@@ -468,14 +474,18 @@ fn outside(place: &str, text: &str) -> Option<Outside> {
         let file = line.rsplit(['/', '\\']).next();
         file.is_some_and(|file| file.starts_with(name))
     });
-    OF_SYSTEM.is_match(places.next()?).then(|| Outside {
-        file: file.to_owned(),
-        is_graphics: text
+    let listed = places.next().filter(|line| OF_SYSTEM.is_match(line))?;
+    let can_draw = !OF_MACOS.is_match(listed) || MACOS_DRAWS.is_match(listed);
+    let is_graphics = can_draw
+        && text
             .lines()
             .filter_map(|line| JAVA_FRAME.captures(line))
             .map(|frame| frame.extract::<2>().1[0])
             .take_while(|class| class.starts_with("org.lwjgl."))
-            .any(|class| DRAWS.is_match(class)),
+            .any(|class| DRAWS.is_match(class));
+    Some(Outside {
+        file: file.to_owned(),
+        is_graphics,
     })
 }
 
@@ -829,6 +839,10 @@ mod tests {
         // One that a mod brought along says nothing against the driver.
         let own = crash("hud.dll", "C:\\Users\\Alex\\AppData\\Local\\Temp\\hud");
         assert_eq!((own.outside.clone(), own.named().len()), (None, 1));
+        // Most of macOS doesn't draw.
+        let system = "/System/Library/Frameworks/CoreFoundation.framework";
+        let system = crash("CoreFoundation", system).outside.unwrap();
+        assert!(!system.is_graphics);
     }
 
     #[test]

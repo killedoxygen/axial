@@ -183,13 +183,14 @@ impl SessionOutcome {
         }
     }
 
-    /// What the player should know. A game that ended well or was stopped needs no word.
+    /// What the player should know, which is only why a game failed.
     pub fn message(&self) -> Option<&'static str> {
         Some(match self.reason {
             SessionExitReason::SpawnFailed => "The game process could not be started.",
             SessionExitReason::CleanExit
             | SessionExitReason::ExternalUserClosed
-            | SessionExitReason::LauncherStopped => return None,
+            | SessionExitReason::LauncherStopped
+            | SessionExitReason::UnknownExit => return None,
             SessionExitReason::StartupStalled => "Game startup did not complete.",
             SessionExitReason::StartupFailed => match self.failure_class {
                 Some(FailureClass::GraphicsUnavailable) => {
@@ -202,7 +203,6 @@ impl SessionOutcome {
             },
             SessionExitReason::CrashedBeforeBoot => "The game exited unexpectedly during startup.",
             SessionExitReason::CrashedAfterBoot => "The game exited unexpectedly after startup.",
-            SessionExitReason::UnknownExit => "The game ended.",
         })
     }
 }

@@ -229,15 +229,10 @@ impl SessionSnapshot {
                 tone: Tone::Warn,
             })
         } else if self.phase == SessionPhase::Exited {
-            self.outcome.as_ref().and_then(|outcome| {
-                Some(SessionNotice {
-                    message: outcome.message()?.to_owned(),
-                    tone: if outcome.kind == SessionOutcomeKind::Failed {
-                        Tone::Err
-                    } else {
-                        Tone::Info
-                    },
-                })
+            let message = self.outcome.as_ref().and_then(SessionOutcome::message);
+            message.map(|message| SessionNotice {
+                message: message.to_owned(),
+                tone: Tone::Err,
             })
         } else {
             self.is_signed_out.then(|| SessionNotice {
