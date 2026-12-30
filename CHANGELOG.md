@@ -46,6 +46,7 @@ This candidate covers everything since rc.6. The rc.7 build was never published.
 - Every version runs on Java made for your processor. Apple silicon no longer needs Rosetta or an Intel Java, and Axial no longer asks for either
 - Java 8 comes from Azul Zulu on every system. Vanilla, Fabric, Quilt and late Forge builds for 1.13 to 1.17.1 use Java 17 where all mods allow it
 - 86 of 87 checked Forge and NeoForge installers now work, up from 36, including early Forge without an installer
+- The list of Java versions says "Java 21" instead of a name such as "java-runtime-delta"
 - A Java that you picked for another processor is refused, and mods that bring an Intel library of their own can't load it on Apple silicon
 - The performance mode and the JVM preset are one choice now, called "Java arguments". A minimum for the memory is no longer offered, only how much a game may use
 - Axial offers only the JVM presets that a version can use. Others kept the game from starting, such as Smooth with 1.16.5. A saved one that doesn't fit says so, and the GraalVM preset is gone
@@ -89,6 +90,7 @@ This candidate covers everything since rc.6. The rc.7 build was never published.
 - Enter in the search of Discover acts only on the results of what you typed. Pressed before the search had answered, it could install another mod
 - The game log hides only the private part of a line. Before, it left out the whole line, about half of a log with mods. Newer games show readable lines instead of XML
 - Opening Axial a second time shows the open window instead of an error
+- On Windows, the window for choosing or saving a file no longer opens behind Axial
 - The page of an instance shows at once, also with very large worlds. One odd file no longer hides all worlds and screenshots, and one damaged version no longer stops new instances of the others
 - Installations on Linux no longer stop by chance, and a failed one no longer makes all others wait until you restart Axial
 - A full disk no longer keeps Axial from saving until you restart it
