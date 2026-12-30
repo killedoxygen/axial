@@ -19,10 +19,10 @@
  "jobs": [
   {
    "game": "forge-1.16.5",
-   "tag": "new17-a",
+   "tag": "new17-b",
    "without": "",
    "rounds": "6",
-   "order": "off:half next:half",
+   "order": "next:half off:half",
    "kinds": "main next off",
    "memory": "",
    "heap": "4096",
@@ -36,7 +36,7 @@
  "launchers": "main=main next=final",
  "samples": 0,
  "preset": "",
- "slow": 0,
+ "slow": 1,
  "opens": 0,
- "try": 1798626694
+ "try": 1798626711
 }
