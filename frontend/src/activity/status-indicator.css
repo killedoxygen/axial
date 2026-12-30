@@ -51,8 +51,12 @@
 
 /* The words slide out of the face and back into it. */
 .cp-status-body {
+  /* What the search in the middle of the window leaves beside the face, the music and what stands at the end. Where
+     that is too little for a word, the face stands alone. */
+  --room: calc(50vw - 246px - var(--cp-winctrls-w, 0px) - var(--cp-update-w, 0px));
   flex: 0 1 auto;
   min-width: 0;
+  max-width: max(0px, (var(--room) - 88px) * 999);
   overflow: hidden;
   opacity: 0;
   transition:
@@ -67,8 +71,7 @@
   align-items: center;
   gap: var(--s2);
   width: max-content;
-  /* What the search in the middle of the window leaves beside the face, the music and what stands at the end. */
-  max-width: min(242px, calc(50vw - 246px - var(--cp-winctrls-w, 0px) - var(--cp-update-w, 0px)));
+  max-width: min(242px, var(--room));
   padding: 0 var(--s2) 0 var(--s2);
   box-sizing: border-box;
   vertical-align: top;
