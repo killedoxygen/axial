@@ -599,7 +599,8 @@
   --middle: calc((100cqh - var(--foot)) / 2);
   height: 100%;
   margin: 0;
-  padding: calc(var(--middle) - var(--s6)) 0 calc(var(--middle) + var(--foot) - var(--s6));
+  /* Half a row less, so the first and the last stand in the middle too. */
+  padding: calc(var(--middle) - 21px) 0 calc(var(--middle) + var(--foot) - 21px);
   scroll-padding-bottom: var(--foot);
   overflow-y: auto;
   outline: 0;

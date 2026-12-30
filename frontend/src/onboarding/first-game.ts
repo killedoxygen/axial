@@ -1,4 +1,4 @@
-import { signal } from '@preact/signals';
+import { effect, signal } from '@preact/signals';
 import { navigate } from '../app/route';
 import { contentCompatibility, planInstanceSetup } from '../content/api';
 import { cachedView, fetchView, listViews } from '../create/catalog';
@@ -6,8 +6,9 @@ import { loaderBuilds } from '../create/api';
 import { createInstance, type CreateInstanceArgs } from '../create/create-instance';
 import { defaultIconFor, defaultNameFor, loaderKeyFromWire, type LoaderKey } from '../create/defaults';
 import { sourceIdFromLoaderKey, versionRow, type VersionRowModel } from '../create/versions';
-import { kind } from '../discover/state';
+import { kind, loading } from '../discover/state';
 import { importLaunchers } from '../import/api';
+import type { ContentKind } from '../generated/ContentKind';
 import type { ImportLauncher } from '../generated/ImportLauncher';
 import type { ModpackTarget } from '../generated/ModpackTarget';
 import type { ResolutionSelection } from '../generated/ResolutionSelection';
@@ -117,14 +118,27 @@ export async function installPack(pack: ModpackTarget): Promise<void> {
   });
 }
 
+/** Results that take longer than this aren't waited for. They come into the open window. */
+const PATIENCE = 1200;
+
+/** Discover, with its first results drawn: the window opens on a page that is already still. */
+async function browse(what: ContentKind, target?: string): Promise<void> {
+  kind.value = what;
+  navigate({ name: 'discover', target });
+  await new Promise<void>((resolve) => {
+    window.setTimeout(resolve, PATIENCE);
+    let asked = false;
+    const stop = effect(() => {
+      if (loading.value) asked = true;
+      else if (asked) requestAnimationFrame(() => window.setTimeout(() => (stop(), resolve())));
+    });
+  });
+}
+
 /** Does what the open picture said, and leaves the window where that choice continues. */
 export async function startFirstGame(game: FirstGame): Promise<void> {
   if (game.pick === 'before') return navigate({ name: 'import' });
-  if (game.pick === 'pack') {
-    kind.value = 'modpack';
-    navigate({ name: 'discover' });
-    return;
-  }
+  if (game.pick === 'pack') return browse('modpack');
   const loader = loaderFor(game);
   if (!versionsFor(game).length) {
     await fetchView(sourceIdFromLoaderKey(loader));
@@ -138,7 +152,5 @@ export async function startFirstGame(game: FirstGame): Promise<void> {
     await create(loader, { name: `Minecraft ${name}`, selectionId: version.selectionId });
     return;
   }
-  const target = await create(loader, { name, selectionId: await withLoader(loader, version.id) });
-  kind.value = 'mod';
-  navigate({ name: 'discover', target });
+  await browse('mod', await create(loader, { name, selectionId: await withLoader(loader, version.id) }));
 }
