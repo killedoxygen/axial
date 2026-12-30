@@ -18,14 +18,14 @@
  "budget": 19000,
  "jobs": [
   {
-   "game": "forge-1.20.1",
-   "tag": "capf-b",
-   "without": "pack=core-forge",
+   "game": "vanilla-1.21.1",
+   "tag": "capv-c",
+   "without": "",
    "rounds": "3",
-   "order": "next:half:fps10 main:half:fps10 off:half:fps10",
-   "kinds": "next main off",
+   "order": "main:half:fps20 off:half:fps20 next:half:fps20",
+   "kinds": "main next off",
    "memory": "",
-   "heap": "4096",
+   "heap": "",
    "os": "windows-2025",
    "mode": "speed"
   }
