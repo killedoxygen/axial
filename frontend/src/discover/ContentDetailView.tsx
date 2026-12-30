@@ -145,6 +145,7 @@ export function ContentDetailView(): JSX.Element {
             )}
             {candidate && (
               <Fact icon="check" title={`What goes into ${instance.name}`}>
+                {/\d/.test(candidate.version_number) ? '' : 'Version '}
                 {candidate.version_number} fits
               </Fact>
             )}

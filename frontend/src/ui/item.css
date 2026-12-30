@@ -102,7 +102,8 @@
 :is(a, button).cp-fact:hover {
   color: var(--accent);
 }
-/* Several facts on one line. Chips stand close, words further apart. */
+/* Several facts on one line. Chips stand close, words further apart. The room is after each one, so a second line
+   starts on the edge. */
 .cp-facts {
   display: flex;
   flex-wrap: wrap;
@@ -110,14 +111,9 @@
   gap: var(--s1);
   min-width: 0;
 }
-.cp-facts > .cp-fact {
-  margin: 0 var(--s1);
-}
-.cp-facts > .cp-fact:first-child {
-  margin-left: 0;
-}
-.cp-facts > .cp-chip + .cp-fact {
-  margin-left: var(--s2);
+.cp-facts > :is(.cp-fact, .cp-status):not(:last-child),
+.cp-facts > .cp-chip:has(+ .cp-fact) {
+  margin-right: var(--s2);
 }
 /* What can be done with a row, at its end. */
 .cp-acts {
