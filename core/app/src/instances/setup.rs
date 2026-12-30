@@ -1553,6 +1553,18 @@ pub fn has_pending(storage: &MetadataStore, id: &InstanceId) -> Result<bool, Sto
     })
 }
 
+/// Whether the content of a new instance is still on its way. Without that nothing goes on by
+/// itself: the player tries the setup again or removes the instance.
+pub(crate) fn is_going_on(storage: &MetadataStore, id: &InstanceId) -> Result<bool, StorageError> {
+    storage.read(|db| {
+        Ok(db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM instance_setups WHERE instance_id=?1 AND NOT is_stopped)",
+            [id.as_str()],
+            |row| row.get(0),
+        )?)
+    })
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(super) enum StoredSetupIntent {

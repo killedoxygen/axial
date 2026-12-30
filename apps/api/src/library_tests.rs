@@ -148,9 +148,14 @@ async fn interrupted_content_exit_helper() {
         axial_app::content::install::exit_after_moves_for_test(1);
     }
     let service = ContentService::default();
+    let admitted = services
+        .instances
+        .directories()
+        .admit(&instance.id)
+        .unwrap();
     services
         .content_mutations
-        .install_pack(&service, &instance.id, override_pack(), true)
+        .install_pack(&service, admitted, override_pack(), true)
         .unwrap()
         .join()
         .await

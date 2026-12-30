@@ -5,6 +5,7 @@ import type { AddOutcome } from './actions';
 type InstallActions = Pick<typeof import('./actions'), 'addToInstance' | 'commitInstall'>;
 
 export interface InstallWorkflowSnapshot {
+  /** A decision is on its way. */
   busy: boolean;
   plan: ResolutionPlan | null;
   /** Staged selections a plan without the unavailable ones would keep. */
@@ -36,17 +37,21 @@ export function installableSelections(selections: ResolutionSelection[], plan: R
   return kept.length === selections.length ? [] : kept;
 }
 
-/** Owns the pending confirmation, never the accepted backend operation. */
+/** Owns the decisions that wait for the person, never the accepted backend operation. */
 export function createInstallWorkflow(actions: InstallActions, onChange: () => void) {
   let instanceId: string | undefined;
   let generation = 0;
   let busy = false;
-  let pending: { selections: ResolutionSelection[]; label: string; plan: ResolutionPlan } | null = null;
+  /** What is being planned, so that a double click counts once. */
+  const planning = new Set<string>();
+  /** The oldest first. The next one can be asked for before this one is decided. */
+  let pending: { selections: ResolutionSelection[]; label: string; plan: ResolutionPlan }[] = [];
 
   const reset = (): void => {
     generation += 1;
     busy = false;
-    pending = null;
+    planning.clear();
+    pending = [];
   };
 
   const setTarget = (next: string | undefined): void => {
@@ -56,38 +61,32 @@ export function createInstallWorkflow(actions: InstallActions, onChange: () => v
   };
 
   const add = async (selections: ResolutionSelection[], label: string): Promise<AddOutcome> => {
-    if (!instanceId || busy || pending) return { status: 'failed' };
-    const target = instanceId;
+    const content = selections.map((selection) => selection.canonical_id).join();
+    if (!instanceId || planning.has(content)) return { status: 'failed' };
     const requestGeneration = generation;
     const captured = selections.map((selection) => ({ ...selection }));
-    busy = true;
-    onChange();
-    try {
-      const outcome = await actions.addToInstance(target, captured, label);
-      if (requestGeneration !== generation) return { status: 'superseded' };
-      if (outcome.status === 'needs-confirmation' && outcome.plan) {
-        pending = { selections: captured, label, plan: outcome.plan };
-      }
-      return outcome;
-    } finally {
-      if (requestGeneration === generation) {
-        busy = false;
-        onChange();
-      }
+    planning.add(content);
+    const outcome = await actions.addToInstance(instanceId, captured, label);
+    if (requestGeneration !== generation) return { status: 'superseded' };
+    planning.delete(content);
+    if (outcome.status === 'needs-confirmation' && outcome.plan) {
+      pending.push({ selections: captured, label, plan: outcome.plan });
+      onChange();
     }
+    return outcome;
   };
 
   const confirm = async (): Promise<AddOutcome> => {
-    if (!instanceId || !pending || busy) return { status: 'failed' };
+    const staged = pending[0];
+    if (!instanceId || !staged || busy) return { status: 'failed' };
     const target = instanceId;
-    const staged = pending;
     const requestGeneration = generation;
     busy = true;
     onChange();
     try {
       const outcome = await actions.commitInstall(target, staged.selections, staged.label, staged.plan, true);
       if (requestGeneration !== generation) return { status: 'superseded' };
-      pending = null;
+      pending.shift();
       return outcome;
     } finally {
       if (requestGeneration === generation) {
@@ -99,27 +98,31 @@ export function createInstallWorkflow(actions: InstallActions, onChange: () => v
 
   const cancel = (): void => {
     if (busy) return;
-    reset();
+    pending.shift();
     onChange();
   };
 
   /** Plan again without the unavailable selections; the new plan decides. */
   const installRest = async (): Promise<AddOutcome> => {
-    if (!pending || busy) return { status: 'failed' };
-    const staged = pending;
+    const staged = pending[0];
+    if (!staged || busy) return { status: 'failed' };
     const rest = installableSelections(staged.selections, staged.plan);
     if (rest.length === 0) return { status: 'failed' };
-    pending = null;
+    pending.shift();
+    onChange();
     return add(rest, staged.label);
   };
 
   return {
-    snapshot: (): InstallWorkflowSnapshot => ({
-      busy,
-      plan: pending?.plan ?? null,
-      installable: pending ? installableSelections(pending.selections, pending.plan) : [],
-      staged: pending?.selections ?? [],
-    }),
+    snapshot: (): InstallWorkflowSnapshot => {
+      const staged = pending[0];
+      return {
+        busy,
+        plan: staged?.plan ?? null,
+        installable: staged ? installableSelections(staged.selections, staged.plan) : [],
+        staged: staged?.selections ?? [],
+      };
+    },
     setTarget,
     add,
     confirm,

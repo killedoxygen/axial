@@ -151,7 +151,7 @@ export function ContentAction({
       {...look}
       icon="plus"
       busy={busy}
-      disabled={busy || flow.busy}
+      disabled={busy}
       title={`Install ${label} into ${instance.name}`}
       onClick={() => {
         setBusy(true);
