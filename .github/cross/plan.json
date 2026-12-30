@@ -14,30 +14,18 @@
  "stacks": 0,
  "jit": 0,
  "why": 0,
- "parallel": 2,
+ "parallel": 1,
  "budget": 19000,
  "jobs": [
   {
-   "game": "vanilla-1.21.1",
-   "tag": "candvan-a",
-   "without": "",
+   "game": "forge-1.20.1",
+   "tag": "cand39-a",
+   "without": "pack=core-forge",
    "rounds": "3",
    "order": "off:half main:half next:half",
    "kinds": "main next off",
    "memory": "",
-   "heap": "",
-   "os": "windows-2025",
-   "mode": "speed"
-  },
-  {
-   "game": "vanilla-1.21.1",
-   "tag": "candvan-b",
-   "without": "",
-   "rounds": "3",
-   "order": "next:half main:half off:half",
-   "kinds": "next main off",
-   "memory": "",
-   "heap": "",
+   "heap": "4096",
    "os": "windows-2025",
    "mode": "speed"
   }
