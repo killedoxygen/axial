@@ -129,6 +129,11 @@ def play(kind,tag,mode,saves,plan,limit=900,distance=8,extra=(),env=None,setting
     if 'auto' in variant:
         # A preset keeps a prepared start on Java 8. These are the options that such a game gets without one, as every older game does.
         a=[x for x in a if not x.startswith(('-XX:MaxGCPauseMillis=','-XX:G1NewSizePercent=','-XX:G1ReservePercent=','-XX:G1HeapRegionSize=','-XX:+DisableExplicitGC'))]
+    if size:=next((x[3:] for x in variant if x.startswith('xms')),None):
+        # The same start with another size of the heap to begin with.
+        n=next(n for n,x in enumerate(a) if x.startswith('-Xms')); a[n]=f'-Xms{size}M'
+    # Java cleans up its compiled code as often as it does by itself.
+    if 'usual' in variant:a.remove('-XX:SweeperThreshold=70')
     if 'newer' in variant:
         # The original start on the Java that Axial would choose.
         other=kinds['new']['args']; a[0]=other[0]; value['java']=kinds['new']['java']; a[1:1]=[x for x in other if x.startswith('--add-opens')]

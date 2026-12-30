@@ -18,12 +18,12 @@
  "budget": 19000,
  "jobs": [
   {
-   "game": "vanilla-1.21.1",
-   "tag": "capv-b",
+   "game": "vanilla-1.16.5",
+   "tag": "cand8-d",
    "without": "",
-   "rounds": "3",
-   "order": "next:half:fps20 main:half:fps20 off:half:fps20",
-   "kinds": "next main off",
+   "rounds": "5",
+   "order": "off:half:auto next:half:auto next:half:xms1639:auto",
+   "kinds": "main next off",
    "memory": "",
    "heap": "",
    "os": "windows-2025",
@@ -35,5 +35,5 @@
  "turns": 0,
  "launchers": "main=main next=final",
  "samples": 0,
- "preset": ""
+ "preset": "legacy"
 }
