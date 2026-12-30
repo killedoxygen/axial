@@ -2,7 +2,7 @@
 from pathlib import Path
 import io, json, re, sys, urllib.request, zipfile
 
-GAMES={'fabric-1.21.1':'intermediary','fabric-1.18.2':'intermediary','neoforge-1.21.1':None,'forge-1.20.1':'srg','forge-1.18.2':'srg','forge-1.16.5':'srg','fabric-1.16.5':'intermediary','fabric-1.19.2':'intermediary','forge-1.19.2':'srg','fabric-1.20.1':'intermediary','vanilla-1.21.1':'short','vanilla-1.20.1':'short','vanilla-1.16.5':'short','vanilla-26.4.1':'open','fabric-26.4.1':'open','neoforge-26.4.1':'open'}
+GAMES={'fabric-1.21.1':'intermediary','fabric-1.18.2':'intermediary','neoforge-1.21.1':None,'forge-1.20.1':'srg','forge-1.18.2':'srg','forge-1.16.5':'srg','fabric-1.16.5':'intermediary','fabric-1.19.2':'intermediary','forge-1.19.2':'srg','fabric-1.20.1':'intermediary','vanilla-1.21.1':'short','vanilla-1.20.1':'short','vanilla-1.16.5':'short','vanilla-1.12.2':'old','vanilla-1.8.9':'old','vanilla-26.4.1':'open','fabric-26.4.1':'open','neoforge-26.4.1':'open'}
 PRIMITIVE=dict(void='V',boolean='Z',byte='B',char='C',short='S',int='I',long='J',float='F',double='D')
 
 def get(url):return urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'compatibility-check/1.0'}),timeout=60).read()
@@ -125,7 +125,37 @@ def unhidden(version,wanted,path):
             else:types=spelled(desc); rows.append(('M',own,','.join(types[:-1]),types[-1],own))
     path.write_text('\n'.join('\t'.join(r) for r in rows)+'\n',encoding='utf8')
 
+# Mojang gave out no names before 1.14. What the flight needs, under the names that it has later, by the numbers that Forge gave to it.
+OLD={'client/Minecraft':'Minecraft instance=field_71432_P screen=field_71462_r level=field_71441_e player=field_71439_g singleplayerServer=field_71437_Z frameTimer=field_181542_y levelRenderer=field_71438_f launchIntegratedServer=func_71371_a execute=func_152344_a',
+ 'server/MinecraftServer':'MinecraftServer tickCount=field_71315_w tickTimes=field_71311_j execute=func_152344_a','util/FrameTimer':'FrameTimer loggedTimes=field_181752_a logEnd=field_181755_d',
+ 'client/multiplayer/WorldClient':'ClientLevel chunks=field_73033_b','client/multiplayer/ChunkProviderClient':'ClientChunkCache loaded=field_73237_c,field_73236_b','client/renderer/RenderGlobal':'LevelRenderer chunksToUpdate=field_175009_l',
+ 'entity/Entity':'Entity yRot=field_70177_z xRot=field_70125_A setPos=func_70107_b setDeltaMovement=func_70016_h blockPosition=func_180425_c','entity/player/EntityPlayer':'Player abilities=field_71075_bZ','entity/player/PlayerCapabilities':'Abilities mayfly=field_75101_c flying=field_75100_b',
+ 'client/gui/GuiMainMenu':'TitleScreen','util/EnumFacing':'Direction','world/World':'Level getBiome=func_180494_b','world/biome/Biome':'Biome name=field_76791_y','world/biome/BiomeGenBase':'Biome name=field_76791_y'}
+def numbered(version):
+    """Class -> (short name, {number: (short name, descriptor or None)})"""
+    new=version=='1.12.2'; base='https://maven.minecraftforge.net/de/oceanlabs/mcp/'; z=zipfile.ZipFile(io.BytesIO(get(base+(f'mcp_config/{version}/mcp_config-{version}.zip' if new else f'mcp/{version}/mcp-{version}-srg.zip')))); found={}; own=None
+    for line in z.read('config/joined.tsrg' if new else 'joined.srg').decode().splitlines():
+        p=line.split()
+        if new and line[0]!='\t':own=found[p[1]]=(p[0],{})
+        elif new:own[1][p[-1]]=(p[0],p[1] if len(p)>2 else None)
+        elif p[0]=='CL:':found[p[2]]=(p[1],{})
+        elif p[0] in('FD:','MD:'):
+            own,name=p[-1 if p[0]=='FD:' else 3].rsplit('/',1)
+            if own in found:found[own][1][name]=(p[1].rsplit('/',1)[1],p[2] if p[0]=='MD:' else None)
+    return found
+def numbers(version,path):
+    found=numbered(version); rows=[]
+    for own,text in OLD.items():
+        if 'net/minecraft/'+own not in found:continue
+        short,members=found['net/minecraft/'+own]; own,*asked=text.split(); rows.append(('C',own,short.replace('/','.')))
+        for name,ids in(a.split('=') for a in asked):
+            now,desc=next(members[i] for i in ids.split(',') if i in members)
+            if desc:types=spelled(desc); rows.append(('M',name,','.join(types[:-1]),types[-1],now))
+            else:rows.append(('F',name,now))
+    path.write_text('\n'.join('\t'.join(r) for r in rows)+'\n',encoding='utf8')
+
 def write(game,wanted,path,cache=None):
+    if GAMES[game]=='old':return numbers(game.split('-')[1],path)
     if GAMES[game]=='open':return unhidden(game.split('-')[1],wanted,path)
     names=Names(game,cache); short={}
     for full in names.classes:short.setdefault(full.rsplit('.',1)[1],[]).append(full)
