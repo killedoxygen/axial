@@ -6,7 +6,8 @@ import java.lang.module.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
-import java.security.MessageDigest;
+import java.security.*;
+import java.security.cert.*;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -35,6 +36,7 @@ final class TestLoading {
         var test = new TestLoading(Files.createDirectory(parent.resolve("loading").toAbsolutePath()).toRealPath());
         test.archives();
         test.records();
+        test.signers();
         test.generated();
         test.accessors();
         test.sound();
@@ -312,6 +314,29 @@ final class TestLoading {
         signed.setAccessible(true);
         assert (boolean) signed.invoke(null, signatures, "axial.TestLoading", own);
         assert !(boolean) signed.invoke(null, signatures, "axial.TestLoading", new byte[1]) && !(boolean) signed.invoke(null, signatures, "axial.Other", own);
+    }
+
+    /** A helper asks first who signed a class and then cannot define it. Java does not tell the game again. */
+    private void signers() throws Exception {
+        var path = new CertPath("X.509") {
+            @Override public Iterator<String> getEncodings() { return Collections.emptyIterator(); }
+            @Override public byte[] getEncoded() { return new byte[0]; }
+            @Override public byte[] getEncoded(String encoding) { return getEncoded(); }
+            @Override public List<java.security.cert.Certificate> getCertificates() { return List.of(); }
+        };
+        var place = folder.toUri().toURL();
+        var first = Map.entry(new byte[0], new CodeSource(place, new CodeSigner[]{new CodeSigner(path, null)}));
+        var second = Map.entry(new byte[1], new CodeSource(place, (CodeSigner[]) null));
+        var here = Class.forName("axial.load.Ahead").getDeclaredField("here");
+        here.setAccessible(true);
+        @SuppressWarnings("unchecked") var helper = (ThreadLocal<Boolean>) here.get(null);
+        assert Jars.found(second, "game.Signed", "classloading") == second;
+        helper.set(true);
+        assert Jars.found(first, "game.Signed", "classloading") == first;
+        helper.remove();
+        var found = Jars.found(second, "game.Signed", "classloading");
+        assert found.getKey() == second.getKey() && found.getValue() == first.getValue();
+        assert Jars.found(second, "game.Other", "classloading") == second;
     }
 
     /** Mixin numbers its own classes anew in every launch, so a linked one must not take such a name. */
