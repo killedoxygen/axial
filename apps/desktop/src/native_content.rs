@@ -134,7 +134,8 @@ pub async fn pick_content_files(
             ContentFileKind::Mod => "Mod jar",
             ContentFileKind::Modpack => "Modrinth modpack",
         };
-        let dialog = app.dialog().file().add_filter(label, &[kind.extension()]);
+        let dialog = app.dialog().file().set_parent(&window);
+        let dialog = dialog.add_filter(label, &[kind.extension()]);
         match kind {
             ContentFileKind::Mod => dialog.pick_files(answer),
             ContentFileKind::Modpack => {
