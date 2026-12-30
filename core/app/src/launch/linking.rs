@@ -56,6 +56,11 @@ pub(super) const LAST_KNOWN_JAVA: u32 = 25;
 /// With an image that is so little that a game reaches the usual limit only in
 /// the world, where the collection shows as a stutter. The limit takes no memory.
 const METADATA_LIMIT: &str = "-XX:MetaspaceSize=";
+/// How full the heap gets before Java 17 looks for garbage beside the game. Usually it learns that
+/// while loading, from the rounds that class data causes, and then waits far longer than the 45 % it
+/// begins with. With an image there are no such rounds, and it would learn in the world instead.
+/// Later versions of Java learn a low value either way.
+const MARKING_START: &str = "-XX:InitiatingHeapOccupancyPercent=60";
 
 fn refused() -> io::Error {
     io::Error::other("the launch cannot be linked")
@@ -318,6 +323,9 @@ impl Linked {
                 properties.push("-XX:ArchiveRelocationMode=0".into());
             }
             properties.push(format!("{METADATA_LIMIT}256M"));
+            if launch.java == 17 {
+                properties.push(MARKING_START.into());
+            }
         }
         if properties.is_empty() {
             return None;
