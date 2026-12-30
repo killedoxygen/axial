@@ -5,7 +5,7 @@ import { createInstance } from '../create/create-instance';
 import type { ModpackTarget } from '../generated/ModpackTarget';
 import { navigate, openCreateDraft, openCreateModpack } from '../app/route';
 import { defaultIconFor, type LoaderKey } from '../create/defaults';
-import { commitInstall } from './actions';
+import { commitInstall, tellQueued } from './actions';
 import type { Fit } from './fit';
 import { selectionOf, unstageAll, type TrayItem } from './state';
 
@@ -26,8 +26,11 @@ export async function addPicksTo(
 ): Promise<TrayItem[]> {
   const kept = extras.filter((item) => !drops.has(item.canonical_id));
   if (kept.length === 0) return [];
-  const outcome = await commitInstall(instanceId, kept.map(selectionOf), plural(kept.length, 'pick', 'picks'));
-  return outcome.status === 'queued' ? [] : kept;
+  const label = plural(kept.length, 'pick', 'picks');
+  const outcome = await commitInstall(instanceId, kept.map(selectionOf), label);
+  if (outcome.status !== 'queued') return kept;
+  tellQueued(label);
+  return [];
 }
 
 /** The create form for one pack, whatever else is picked. */

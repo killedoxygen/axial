@@ -54,8 +54,12 @@ export async function commitInstall(
     return { status: 'failed', error: message };
   }
 
+  return { status: 'queued', plan };
+}
+
+/** For what is queued without a row that shows how far it is. */
+export function tellQueued(label: string, plan?: ResolutionPlan): void {
   const extra = plan ? plan.items.filter((item) => item.reason === 'dependency' && !item.already_installed).length : 0;
   const suffix = extra > 0 ? ` with ${plural(extra, 'dependency', 'dependencies')}` : '';
   toast(`Queued ${label}${suffix}`, 'info');
-  return { status: 'queued', plan };
 }
