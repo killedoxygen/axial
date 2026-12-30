@@ -111,7 +111,7 @@ impl LaunchCoordinator {
         } = *launch;
         let instance = &admitted.record().instance;
         let required = installed.version().java_for(&instance.minecraft_version);
-        let optimizes = optimizes(settings, options);
+        let optimizes = optimizes(settings, options) && has_prepared_start(&required);
         let mods = self
             .admitted_mods(instance, admitted.game_directory())
             .await?
