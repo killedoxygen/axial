@@ -66,3 +66,29 @@ test('onboarding propagates cancellation and only warns on insufficient storage'
   status = 503;
   assert.equal(await prepareDownloads('1.21.1', new AbortController().signal), false);
 });
+
+test('requests that wait for the internet leave room for local ones', async () => {
+  const asked: string[] = [];
+  const silent: (() => void)[] = [];
+  globalThis.fetch = async (input, init) => {
+    const path = new URL(requestFrom(input, init).url).pathname.replace('/api/v1', '');
+    asked.push(path);
+    if (path !== '/accounts') await new Promise<void>((resolve) => silent.push(resolve));
+    return Response.json({});
+  };
+  const online = [
+    '/content/search?query=a',
+    '/update',
+    '/skin/lookup?username=Alex',
+    '/instances/create-view?source=x',
+  ];
+  const answers = online.map((path) => request('GET', path));
+  await request('GET', '/accounts');
+  assert.deepEqual(asked, ['/content/search', '/update', '/skin/lookup', '/accounts']);
+  silent.shift()!();
+  await answers[0];
+  await new Promise((resolve) => setTimeout(resolve));
+  assert.equal(asked[asked.length - 1], '/instances/create-view');
+  while (silent.length) silent.shift()!();
+  await Promise.all(answers);
+});

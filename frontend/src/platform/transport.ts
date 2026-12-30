@@ -99,6 +99,30 @@ export function isApiError(error: unknown): error is ApiError {
 
 export type Method = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
+/** Reads that the local API can only answer once the internet has. */
+const ONLINE =
+  /^\/(?:update$|skin\/lookup|content\/(?:search|item|plan|compatibility|modpack\/(?:target|files))|instances\/(?:create-view|setup\/plan|[^/]+\/content\/(?:art|updates)))/;
+const ONLINE_AT_ONCE = 3;
+let onlineNow = 0;
+const onlineNext: (() => void)[] = [];
+
+/**
+ * A window opens at most six connections to the local API. When the internet stays silent, what waits for it would
+ * hold them all, and Play would wait too. So only a few of these run at once.
+ */
+async function online<T>(run: () => Promise<T>): Promise<T> {
+  if (onlineNow < ONLINE_AT_ONCE) onlineNow += 1;
+  else await new Promise<void>((resolve) => onlineNext.push(resolve));
+  try {
+    return await run();
+  } finally {
+    // The next one takes over this place.
+    const next = onlineNext.shift();
+    if (next) next();
+    else onlineNow -= 1;
+  }
+}
+
 /** A JSON command or read. The response is the generated wire type the route returns. */
 export async function request<T>(method: Method, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   if (__AXIAL_MOCK_API__) {
@@ -110,7 +134,8 @@ export async function request<T>(method: Method, path: string, body?: unknown, s
     init.headers = { 'Content-Type': 'application/json' };
     init.body = JSON.stringify(body);
   }
-  return decode<T>(await apiFetch(apiUrl(path), init));
+  const answer = async (): Promise<T> => decode<T>(await apiFetch(apiUrl(path), init));
+  return ONLINE.test(path) ? online(answer) : answer();
 }
 
 /** A command whose body is a file rather than JSON. */
