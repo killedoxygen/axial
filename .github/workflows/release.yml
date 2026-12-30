@@ -59,21 +59,29 @@ jobs:
           # The package starts on no system with an older glibc than this one's.
           - runner: ubuntu-22.04
             platform: linux-amd64
+            bundler: cargo-tauri-x86_64-unknown-linux-gnu.tgz
+            bundler_sha256: 8544e19c4312f653e80f92241ee4212b4d928ad33461bfb1d2997c52560c418f
             target: x86_64-unknown-linux-gnu
             overlay: linux
             binary: axial-desktop
           - runner: windows-2025
             platform: windows-amd64
+            bundler: cargo-tauri-x86_64-pc-windows-msvc.zip
+            bundler_sha256: 78785c9b574bbe4bbfe6cc3008422df068a0f661931a9fa9d13d08407604b6a9
             target: x86_64-pc-windows-msvc
             overlay: windows
             binary: axial-desktop.exe
           - runner: macos-15-intel
             platform: macos-amd64
+            bundler: cargo-tauri-x86_64-apple-darwin.zip
+            bundler_sha256: 157b919fa24c6c14ff34f5ae4046b8df59c894d1955b845f01a9a30d07abe8b9
             target: x86_64-apple-darwin
             overlay: macos
             binary: bundle/portable/axial
           - runner: macos-15
             platform: macos-arm64
+            bundler: cargo-tauri-aarch64-apple-darwin.zip
+            bundler_sha256: c0d45bb76b9501ee8871a1712bc8e45d0b6a97d0695e0de85b4477794f07682a
             target: aarch64-apple-darwin
             overlay: macos
             binary: bundle/portable/axial
@@ -115,11 +123,21 @@ jobs:
           exit "$status"
       - name: Install pinned bundler
         shell: bash
+        env:
+          BUNDLER: ${{ matrix.bundler }}
+          BUNDLER_SHA256: ${{ matrix.bundler_sha256 }}
         run: |
-          status=0
-          cargo install tauri-cli --version '=2.12.0' --locked > "$RUNNER_TEMP/bundler.log" 2>&1 || status=$?
-          tail -n 50 "$RUNNER_TEMP/bundler.log"
-          exit "$status"
+          mkdir "$RUNNER_TEMP/bundler"
+          cd "$RUNNER_TEMP/bundler"
+          curl -fsSL --retry 3 -O "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v2.12.0/$BUNDLER"
+          echo "$BUNDLER_SHA256 *$BUNDLER" | sha256sum -c -
+          # Windows brings a tar that opens zip files, but Git's own comes first there.
+          tar=tar
+          if [[ "$RUNNER_OS" == Windows ]]; then tar="$SYSTEMROOT/System32/tar.exe"; fi
+          "$tar" -xf "$BUNDLER"
+          rm "$BUNDLER"
+          mv cargo-tauri* "$HOME/.cargo/bin/"
+          cargo tauri --version
       - name: Build native candidate packages
         working-directory: apps/desktop
         shell: bash
