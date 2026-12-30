@@ -18,14 +18,14 @@
  "budget": 19000,
  "jobs": [
   {
-   "game": "vanilla-1.16.5",
-   "tag": "cand8-a",
-   "without": "",
-   "rounds": "3",
-   "order": "off:half:auto main:half:auto next:half:auto",
+   "game": "forge-1.20.1",
+   "tag": "candrec-c",
+   "without": "pack=core-forge",
+   "rounds": "1",
+   "order": "main:half off:half next:half",
    "kinds": "main next off",
    "memory": "",
-   "heap": "",
+   "heap": "4096",
    "os": "windows-2025",
    "mode": "speed"
   }
@@ -34,6 +34,6 @@
  "states": 0,
  "turns": 0,
  "launchers": "main=main next=final",
- "samples": 0,
- "preset": "legacy"
+ "samples": 20,
+ "preset": ""
 }
