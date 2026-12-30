@@ -2,22 +2,27 @@ import type { JSX } from 'preact';
 import { useState } from 'preact/hooks';
 import { Button, Chip, Kbd, Ring } from '../ui/Atoms';
 import { Icon } from '../ui/Icons';
-import type { ContentKind } from '../generated/ContentKind';
 import type { ContentVersion } from '../generated/ContentVersion';
 import type { InstallState } from '../generated/InstallState';
 import type { EnrichedInstance } from '../generated/EnrichedInstance';
-import { standing } from './in-instance';
+import { fits, loaderAlong, type Runnable, standing } from './in-instance';
 import type { InstallFlow } from './install-flow';
 import { createFromPack } from './make';
 import { ModpackPicker } from './ModpackPicker';
+import { gameLabel, tagLabel } from './shared';
 import { isStaged, stageContent, stagedItem, unstage } from './state';
 
-export interface Actionable {
+export interface Actionable extends Runnable {
   canonical_id: string;
-  kind: ContentKind;
   title: string;
   icon_url?: string;
   install_state?: InstallState;
+}
+
+/** Installing says which loader comes along, so nothing has to be asked afterwards. */
+function withLoader(instance: EnrichedInstance, item: Runnable): string {
+  const loader = loaderAlong(instance, item);
+  return loader ? ` with ${tagLabel(loader)}` : '';
 }
 
 /** What Enter does to this item, for the list's key legend. */
@@ -25,7 +30,7 @@ export function actionVerb(item: Actionable, instance: EnrichedInstance | null):
   if (standing(instance, item)) return null;
   if (!instance) return isStaged(item.canonical_id) ? 'remove pick' : 'pick';
   if (item.kind === 'modpack') return 'choose files';
-  return item.kind === 'mod' && !instance.version_display.supports_mods ? null : 'install';
+  return fits(instance, item) ? `install${withLoader(instance, item)}` : null;
 }
 
 /**
@@ -38,7 +43,6 @@ export function ContentAction({
   version,
   instance,
   flow,
-  unfit,
   lead = false,
   inHand = false,
   creates = false,
@@ -47,8 +51,6 @@ export function ContentAction({
   version?: ContentVersion;
   instance: EnrichedInstance | null;
   flow: InstallFlow;
-  /** Why nothing here can go into the target instance. */
-  unfit?: string;
   /** The page's main action rather than a row's. */
   lead?: boolean;
   /** Enter runs it: solid, with the key. */
@@ -137,11 +139,15 @@ export function ContentAction({
     );
   }
 
-  const modless = item.kind === 'mod' && !instance.version_display.supports_mods;
-  if (unfit || modless) {
+  const wanted: Runnable = version ? { kind: item.kind, loaders: item.loaders, versions: [version] } : item;
+  if (!fits(instance, wanted)) {
     return (
-      <Chip tone="warn" icon="alert" title={unfit ?? `${instance.name} has no mod loader`}>
-        {modless ? 'Needs a loader' : version ? 'Does not fit' : 'No version fits'}
+      <Chip
+        tone="warn"
+        icon="alert"
+        title={`${version ? 'This does not run' : 'No version runs'} on ${gameLabel(instance)}`}
+      >
+        {version ? 'Does not fit' : 'No version fits'}
       </Chip>
     );
   }
@@ -159,11 +165,12 @@ export function ContentAction({
           .add(
             [{ canonical_id: item.canonical_id, kind: item.kind, ...(version ? { version_id: version.id } : {}) }],
             label,
+            loaderAlong(instance, wanted),
           )
           .finally(() => setBusy(false));
       }}
     >
-      Install
+      Install{withLoader(instance, wanted)}
     </Button>
   );
 }

@@ -18,7 +18,7 @@ import { staging } from './fit';
 import { InstallConflictSheet, useInstallFlow } from './install-flow';
 import { InstallTarget } from './InstallTarget';
 import { ResultGhost, ResultRow } from './ResultRow';
-import { InstanceTargetPicker, KIND_NOUN, KIND_TABS, tagLabel, usesLoaderFilter } from './shared';
+import { gameLabel, InstanceTargetPicker, KIND_NOUN, KIND_TABS, tagLabel, usesLoaderFilter } from './shared';
 import {
   category,
   clearFilters,
@@ -72,38 +72,24 @@ export function DiscoverView(): JSX.Element {
   const currentKind = kind.value;
   const currentCategory = category.value;
   const trimmedQuery = query.value.trim();
-  const modless = instance !== null && !instance.version_display.supports_mods;
   // A pack brings its own loader and version, so the picks never narrow the packs themselves.
   const staged = staging.value;
   const fit = instance || currentKind === 'modpack' ? null : staged.fit;
   const fitting = fit !== null && (fitOnly.value ?? staged.packs.length > 0);
-  const activeLoader = !usesLoaderFilter(currentKind)
-    ? ''
-    : instance
-      ? modless
-        ? ''
-        : instance.version_display.loader_key
-      : fitting
-        ? fit.loader === 'vanilla'
-          ? ''
-          : fit.loader
-        : loader.value;
   const activeVersion = instance
     ? instance.version_display.minecraft_label
     : fitting
       ? fit.gameVersion
       : gameVersion.value;
-
-  const tabs = useMemo(
-    () =>
-      KIND_TABS.map((tab) =>
-        modless && tab.id === 'mod' ? { ...tab, disabled: true, title: `${instance.name} has no mod loader` } : tab,
-      ),
-    [instance, modless],
-  );
-  useEffect(() => {
-    if (modless && kind.value === 'mod') kind.value = 'resource_pack';
-  }, [modless]);
+  // Any loader can still come into an instance without one. When it does, the open list stays as it is, and the next
+  // search narrows to it.
+  const asked = JSON.stringify([instance?.id, currentKind, activeVersion, currentCategory, trimmedQuery, sort.value]);
+  const runsOn = instance ? instance.version_display.loader_key : fitting ? fit.loader : loader.value;
+  const narrowed = useRef({ asked: '', loader: '' });
+  if (!instance || narrowed.current.asked !== asked) {
+    narrowed.current = { asked, loader: usesLoaderFilter(currentKind) && runsOn !== 'vanilla' ? runsOn : '' };
+  }
+  const activeLoader = narrowed.current.loader;
 
   const browseVersions = !instance && !fitting;
   useEffect(() => {
@@ -163,7 +149,7 @@ export function DiscoverView(): JSX.Element {
   const inHand = inHandResult();
   const kindLabel = KIND_TABS.find((tab) => tab.id === currentKind)!.label.toLowerCase();
   const fitsLabel = instance
-    ? ` for ${instance.version_display.summary_label}`
+    ? ` for ${gameLabel(instance)}`
     : fitting
       ? ` for ${fit.loaderLabel} ${fit.gameVersion}`
       : '';
@@ -194,15 +180,12 @@ export function DiscoverView(): JSX.Element {
             // The picks ask the same in their own bar, and a modpack becomes an instance of its own.
             tray.value.length === 0 &&
             currentKind !== 'modpack' && (
-              <InstanceTargetPicker
-                fits={(target) => currentKind !== 'mod' || target.version_display.supports_mods}
-                onPick={(id) => navigate({ name: 'discover', target: id })}
-              />
+              <InstanceTargetPicker onPick={(id) => navigate({ name: 'discover', target: id })} />
             )
           )
         }
       >
-        <Tabs tabs={tabs} active={currentKind} onSelect={changeKind} label="Content type" lead />
+        <Tabs tabs={KIND_TABS} active={currentKind} onSelect={changeKind} label="Content type" lead />
       </PageTop>
 
       <Input

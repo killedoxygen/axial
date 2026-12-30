@@ -26,6 +26,31 @@ pub async fn compatibility(
     service: &ContentService,
     selections: &[ResolutionSelection],
 ) -> Result<Vec<CompatCandidate>, ResolutionError> {
+    let items = supported(service, selections).await?;
+    Ok(rank_candidates(&items))
+}
+
+/// The loaders with which any of these run in this version of Minecraft, the best first.
+pub async fn loaders_for(
+    service: &ContentService,
+    selections: &[ResolutionSelection],
+    game_version: &str,
+) -> Result<Vec<LoaderComponentId>, ResolutionError> {
+    let items = supported(service, selections).await?;
+    if items.iter().all(|item| !item.kind.filters_by_loader()) {
+        // Something that they need is a mod, and they don't say for which loader.
+        return Ok(LOADER_RANK.to_vec());
+    }
+    let candidates = rank_among(&items, vec![game_version.to_owned()]);
+    let loaders = candidates.iter().filter_map(CompatCandidate::component_id);
+    Ok(loaders.collect())
+}
+
+/// What the provider says about where these run.
+async fn supported(
+    service: &ContentService,
+    selections: &[ResolutionSelection],
+) -> Result<Vec<CompatItem>, ResolutionError> {
     if selections.is_empty() {
         return Ok(Vec::new());
     }
@@ -85,7 +110,7 @@ pub async fn compatibility(
                 .collect(),
         });
     }
-    Ok(rank_candidates(&items))
+    Ok(items)
 }
 
 pub struct CompatItem {
@@ -148,16 +173,16 @@ impl CompatCandidate {
 }
 
 pub fn rank_candidates(items: &[CompatItem]) -> Vec<CompatCandidate> {
-    if items.is_empty() {
-        return Vec::new();
-    }
+    rank_among(items, candidate_game_versions(items))
+}
 
+fn rank_among(items: &[CompatItem], game_versions: Vec<String>) -> Vec<CompatCandidate> {
     let mut candidates: Vec<CompatCandidate> = Vec::new();
     for loader in candidate_loaders(items) {
-        for game_version in candidate_game_versions(items) {
+        for game_version in &game_versions {
             let drops: Vec<CompatDrop> = items
                 .iter()
-                .filter(|item| !item_supports(item, loader, &game_version))
+                .filter(|item| !item_supports(item, loader, game_version))
                 .map(|item| CompatDrop {
                     canonical_id: item.canonical_id.clone(),
                     title: item.title.clone(),
@@ -169,7 +194,7 @@ pub fn rank_candidates(items: &[CompatItem]) -> Vec<CompatCandidate> {
             }
             candidates.push(build_candidate(
                 loader,
-                game_version,
+                game_version.clone(),
                 supported_count,
                 items.len(),
                 drops,
@@ -308,6 +333,12 @@ fn loader_rank(loader: &str) -> usize {
         .unwrap_or(LOADER_RANK.len())
 }
 
+/// Loaders in the order in which Axial chooses among them.
+pub(super) fn usual_first(mut loaders: Vec<String>) -> Vec<String> {
+    loaders.sort_by_key(|loader| loader_rank(loader));
+    loaders
+}
+
 fn loader_component_from_short_key(value: &str) -> Option<LoaderComponentId> {
     LOADER_RANK
         .iter()
@@ -385,6 +416,30 @@ mod tests {
         assert_eq!(newest.summary, "1 of 2 work here");
         assert_eq!(newest.drops.len(), 1);
         assert_eq!(newest.drops[0].title, "iris");
+    }
+
+    #[test]
+    fn a_plain_instance_gets_the_loader_that_runs_the_most_and_among_equals_the_usual_one() {
+        let both = item(
+            "both",
+            ContentKind::Mod,
+            &["neoforge", "fabric"],
+            &["1.21.1"],
+        );
+        let one = item("one", ContentKind::Mod, &["neoforge"], &["1.21.1"]);
+        let newer = item("newer", ContentKind::Mod, &["fabric"], &["1.21.6"]);
+        let loaders = |items: &[CompatItem]| -> Vec<_> {
+            let ranked = rank_among(items, vec!["1.21.1".into()]);
+            ranked
+                .into_iter()
+                .map(|candidate| candidate.loader)
+                .collect()
+        };
+        assert_eq!(loaders(&[newer]), [""; 0]);
+        let items = [both];
+        assert_eq!(loaders(&items), ["fabric", "neoforge"]);
+        let [both] = items;
+        assert_eq!(loaders(&[both, one]), ["neoforge", "fabric"]);
     }
 
     #[test]

@@ -19,6 +19,7 @@ impl ContentMutations {
         allow_incompatible: bool,
         replace_files: Vec<String>,
         label: Option<&str>,
+        new_game: Option<String>,
     ) -> InstallQueueRequest {
         let recorded = self.recorded_titles(
             instance,
@@ -40,6 +41,7 @@ impl ContentMutations {
                 allow_incompatible,
                 replace_files,
             },
+            new_game,
         }
     }
 
@@ -66,6 +68,7 @@ impl ContentMutations {
             action: InstallQueueContentActionRequest::Uninstall {
                 canonical_ids: canonical_ids.into_iter().map(|id| id.0).collect(),
             },
+            new_game: None,
         })
     }
 
@@ -76,6 +79,7 @@ impl ContentMutations {
         version_id: String,
         selected_file_ids: Vec<String>,
         include_overrides: bool,
+        new_game: Option<String>,
     ) -> InstallQueueRequest {
         InstallQueueRequest::Content {
             instance_id: instance.to_string(),
@@ -86,6 +90,7 @@ impl ContentMutations {
                 selected_file_ids,
                 include_overrides,
             },
+            new_game,
         }
     }
 

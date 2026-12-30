@@ -967,6 +967,7 @@ async fn detached_setup_ready_resume(refuse_acknowledgement: bool) {
             instance_id: content.instance_id.clone(),
             label: content.label.clone(),
             action: content.action.clone(),
+            new_game: None,
         },
         expected
     );

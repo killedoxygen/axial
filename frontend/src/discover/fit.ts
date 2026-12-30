@@ -94,6 +94,8 @@ export const staging = computed(() => {
     /** One loader and version for everything staged; none while unknown, or when several packs each bring theirs. */
     fit,
     pending: shared === undefined || packs.some((pack) => pack.pending),
+    /** Where picks with no pack could live, the best first. */
+    candidates: list ?? [],
     /** The picks share no loader and version at all. */
     apart: list?.length === 0,
     /** Why what fits is not known: a check failed, and `recheck` asks again. */

@@ -3,6 +3,10 @@ import type { ContentKind } from "./ContentKind";
 
 export type ModpackFileOption = { selection_id: string, filename: string, kind: ContentKind, size?: number, title: string, compatible: boolean, 
 /**
+ * This is a mod or needs one of the pack, so it comes with the new game.
+ */
+needs_loader: boolean, 
+/**
  * The destination is occupied, or this exact project version is managed.
  */
 installed: boolean, 

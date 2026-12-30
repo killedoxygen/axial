@@ -17,6 +17,7 @@ import type { InstallAccepted } from '../generated/InstallAccepted';
 import type { InstallQueueStateResponse } from '../generated/InstallQueueStateResponse';
 import type { FlagViewModel } from '../generated/FlagViewModel';
 import type { FlagsResponse } from '../generated/FlagsResponse';
+import type { Game } from '../generated/Game';
 import type { AccountListResponse } from '../generated/AccountListResponse';
 import type { AccountView } from '../generated/AccountView';
 import type { AccountActionState } from '../generated/AccountActionState';
@@ -726,6 +727,22 @@ function mockContentDetail(request: MockRequest | undefined): ContentDetail {
   };
 }
 
+/** The game that a plain instance gets with mods. */
+function mockNewGame(instanceId: string | undefined): Game | undefined {
+  const own = instanceId ? findInstance(instanceId).version_display : undefined;
+  if (!own || own.supports_mods) return undefined;
+  return { version_id: MOCK_FABRIC_VERSION_ID, loader_key: 'fabric', minecraft_version: own.minecraft_label };
+}
+
+function mockChangeGame(instanceId: string, versionId: unknown): void {
+  const game = mockNewGame(instanceId);
+  if (!game || versionId !== game.version_id) return;
+  const instance = findInstance(instanceId);
+  const build = MOCK_FABRIC_LOADER_VERSION;
+  instance.version_id = game.version_id;
+  instance.version_display = versionDisplay('fabric', 'Fabric', game.minecraft_version, build, `Fabric ${build}`, true);
+}
+
 function mockResolvePlan(instanceId: string | undefined, selections: ResolutionSelection[]): ResolutionPlan {
   const installed = instanceId ? (mockInstanceContent[instanceId] ?? []) : [];
   const seen = new Set<string>();
@@ -773,6 +790,7 @@ function mockResolvePlan(instanceId: string | undefined, selections: ResolutionS
     instance_id: instanceId,
     loader: 'fabric',
     game_version: '1.21.6',
+    new_game: items.some((item) => item.kind === 'mod') ? mockNewGame(instanceId) : undefined,
     items: items.map((item) => (existing.includes(item) ? { ...item, existing_file: 'different' as const } : item)),
     conflicts: [
       ...mockConflictsFor(
@@ -870,6 +888,7 @@ function mockModpackInstall(body: unknown): InstallAccepted {
   ) {
     throw apiError(400, 'Bad Request', { error: 'invalid modpack install request' });
   }
+  mockChangeGame(body.instance_id, body.new_game);
   return mockQueued('Modpack files');
 }
 
@@ -913,6 +932,7 @@ function mockContentInstall(body: unknown): InstallAccepted {
       enabled: true,
     });
   }
+  mockChangeGame(instanceId, body.new_game);
   mockRegistryRevision += 1;
   return mockQueued(`${plan.items.length} items`);
 }
@@ -955,7 +975,7 @@ function mockInstallQueue(): InstallQueueStateResponse {
   };
 }
 
-function mockModpackFiles(_instanceId: string, canonicalId: string): ModpackFilesPlan {
+function mockModpackFiles(instanceId: string, canonicalId: string): ModpackFilesPlan {
   const item = mockCatalogItem(canonicalId);
   if (!item) throw apiError(404, 'Not Found', { error: 'content not found' });
   return {
@@ -964,6 +984,7 @@ function mockModpackFiles(_instanceId: string, canonicalId: string): ModpackFile
     name: item.title,
     minecraft: MOCK_FABRIC_MC_VERSION,
     loader: 'fabric',
+    new_game: mockNewGame(instanceId),
     files: [
       {
         selection_id: `mpf1-${'1'.repeat(64)}`,
@@ -971,6 +992,7 @@ function mockModpackFiles(_instanceId: string, canonicalId: string): ModpackFile
         kind: 'mod',
         size: 1_250_000,
         title: 'Sodium',
+        needs_loader: true,
         compatible: true,
         installed: false,
       },
@@ -980,6 +1002,7 @@ function mockModpackFiles(_instanceId: string, canonicalId: string): ModpackFile
         kind: 'mod',
         size: 740_000,
         title: 'Lithium',
+        needs_loader: true,
         compatible: true,
         installed: false,
         installed_version_id: 'lithium-0.13.0',

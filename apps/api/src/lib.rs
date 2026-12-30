@@ -461,11 +461,6 @@ async fn start_profile_inner(
                 tasks.clone(),
             ));
             let music = Arc::new(MusicService::new(music_folder, tasks.clone()));
-            let content_routes = Arc::new(routes::content::ContentRoutes {
-                service: content.as_ref().clone(),
-                mutations: content_mutations.as_ref().clone(),
-                queue: installs.clone(),
-            });
             let root_pin = library.admit().map_err(|error| error.to_string())?;
             let skins = ProfileMedia::new(
                 metadata.clone(),
@@ -505,6 +500,12 @@ async fn start_profile_inner(
                 SetupService::new(instances.clone(), catalog, installs.clone())
                     .with_content(content.clone(), content_mutations.clone()),
             );
+            let content_routes = Arc::new(routes::content::ContentRoutes {
+                service: content.as_ref().clone(),
+                mutations: content_mutations.as_ref().clone(),
+                queue: installs.clone(),
+                setup: setup.clone(),
+            });
             let import = ImportService::new(instances.clone(), setup.clone(), content, guard);
             Ok::<_, String>((
                 instances,

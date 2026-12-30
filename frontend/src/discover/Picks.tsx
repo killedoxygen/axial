@@ -14,6 +14,7 @@ import type { ResolutionSelection } from '../generated/ResolutionSelection';
 import { navigate } from '../app/route';
 import { tellQueued } from './actions';
 import { type Fit, recheck, staging } from './fit';
+import { loaderAlong } from './in-instance';
 import { InstallConflictSheet, useInstallFlow } from './install-flow';
 import { createEach, openStaged, type StagedPack } from './make';
 import { InstanceTargetPicker, KIND_ICON, KIND_NOUN, tagLabel } from './shared';
@@ -56,7 +57,7 @@ export function Picks(): JSX.Element | null {
   const items = tray.value;
   const instance = targetInstance.value;
   const flow = useInstallFlow(instance?.id);
-  const { packs, extras, fit, pending, apart, error } = staging.value;
+  const { packs, extras, fit, candidates, pending, apart, error } = staging.value;
   const [reviewing, setReviewing] = useState(false);
   const [working, setWorking] = useState(false);
   const itemsRef = useRef<HTMLButtonElement>(null);
@@ -69,11 +70,15 @@ export function Picks(): JSX.Element | null {
   const ready = packs.every((pack) => pack.target) && (packs.length === 0 || !error);
   const busy = flow.busy || working;
   const count = plural(items.length, 'pick', 'picks');
+  const minecraft = instance?.version_display.minecraft_label;
+  const loaders = candidates.filter(({ game_version }) => game_version === minecraft).map(({ loader }) => loader);
+  const along =
+    instance && extras.some(({ kind }) => kind === 'mod') && loaderAlong(instance, { kind: 'mod', loaders });
 
   const addToInstance = async (): Promise<void> => {
     const taken = extras.map(selectionOf);
     setWorking(true);
-    const outcome = await flow.add(taken, plural(taken.length, 'pick', 'picks'));
+    const outcome = await flow.add(taken, plural(taken.length, 'pick', 'picks'), along || undefined);
     setWorking(false);
     if (outcome.status === 'queued') queued(taken, outcome.plan);
   };
@@ -105,7 +110,9 @@ export function Picks(): JSX.Element | null {
           </button>
         }
         facts={
-          !instance && (
+          instance ? (
+            along && <Chip icon="puzzle">Adds {tagLabel(along)}</Chip>
+          ) : (
             <span class="cp-facts" aria-live="polite">
               {pending ? (
                 <Ring size={14} />
@@ -158,12 +165,7 @@ export function Picks(): JSX.Element | null {
           </Button>
         ) : (
           <>
-            {packs.length === 0 && (
-              <InstanceTargetPicker
-                fits={(target) => target.version_display.supports_mods || items.every(({ kind }) => kind !== 'mod')}
-                onPick={(id) => navigate({ name: 'discover', target: id })}
-              />
-            )}
+            {packs.length === 0 && <InstanceTargetPicker onPick={(id) => navigate({ name: 'discover', target: id })} />}
             {packs.length > 1 ? (
               <Button icon="plus" busy={working} disabled={busy || pending || !ready} onClick={createAll}>
                 Create {packs.length} instances

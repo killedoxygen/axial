@@ -60,13 +60,13 @@ export function createInstallWorkflow(actions: InstallActions, onChange: () => v
     reset();
   };
 
-  const add = async (selections: ResolutionSelection[], label: string): Promise<AddOutcome> => {
+  const add = async (selections: ResolutionSelection[], label: string, loader?: string): Promise<AddOutcome> => {
     const content = selections.map((selection) => selection.canonical_id).join();
     if (!instanceId || planning.has(content)) return { status: 'failed' };
     const requestGeneration = generation;
     const captured = selections.map((selection) => ({ ...selection }));
     planning.add(content);
-    const outcome = await actions.addToInstance(instanceId, captured, label);
+    const outcome = await actions.addToInstance(instanceId, captured, label, loader);
     if (requestGeneration !== generation) return { status: 'superseded' };
     planning.delete(content);
     if (outcome.status === 'needs-confirmation' && outcome.plan) {
@@ -84,7 +84,8 @@ export function createInstallWorkflow(actions: InstallActions, onChange: () => v
     busy = true;
     onChange();
     try {
-      const outcome = await actions.commitInstall(target, staged.selections, staged.label, staged.plan, true);
+      const { selections, label, plan } = staged;
+      const outcome = await actions.commitInstall(target, selections, label, plan, plan.conflicts.length > 0);
       if (requestGeneration !== generation) return { status: 'superseded' };
       pending.shift();
       return outcome;
@@ -110,7 +111,7 @@ export function createInstallWorkflow(actions: InstallActions, onChange: () => v
     if (rest.length === 0) return { status: 'failed' };
     pending.shift();
     onChange();
-    return add(rest, staged.label);
+    return add(rest, staged.label, staged.plan.new_game?.loader_key);
   };
 
   return {

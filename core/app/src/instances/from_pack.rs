@@ -251,6 +251,7 @@ impl StoredPackSetup {
                 selected_file_ids: Vec::new(),
                 include_overrides: true,
             },
+            new_game: None,
         }
     }
 

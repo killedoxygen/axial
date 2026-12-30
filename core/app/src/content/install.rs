@@ -22,6 +22,7 @@ use crate::{
     files::{PortableName, ScopedPath},
     instances::{
         directory::{InstanceDirectories, ReadInstance, RegisteredInstance, instances_folder},
+        game::{Game, GameChange},
         model::{InstanceId, InstanceRecord},
     },
     resources::ResourceError,
@@ -188,6 +189,8 @@ pub enum MutationError {
     Duplicate(String),
     #[error("This would stop the game from loading. {}", reasons(.0))]
     Incompatible(Vec<Refused>),
+    #[error("This needs a mod loader, and none runs it on Minecraft {0}.")]
+    NeedsLoader(String),
     #[error("This isn't in the instance anymore.")]
     NotFound,
     #[error("Axial installed this. Remove it from the instance's content instead.")]
@@ -216,6 +219,15 @@ pub(crate) fn reasons(refused: &[Refused]) -> String {
         .map(|refused| refused.reason.as_str())
         .collect();
     reasons.join(" ")
+}
+
+impl From<ResolutionError> for MutationError {
+    fn from(error: ResolutionError) -> Self {
+        match error {
+            ResolutionError::Provider(error) => error.into(),
+            _ => Self::Changed,
+        }
+    }
 }
 
 impl From<rusqlite::Error> for MutationError {
@@ -301,11 +313,10 @@ struct Arriving {
 }
 
 impl JarScreen {
-    fn new(instance: &RegisteredInstance, receipt: &Receipt) -> Option<Self> {
+    fn new(instance: &RegisteredInstance, game: &Game, receipt: &Receipt) -> Option<Self> {
         use super::requirements::{Inventory, Jar, Target};
-        let target =
-            Target::of(&instance.record().instance.version_id).filter(Target::is_checked)?;
-        let game = instance.folder();
+        let target = Target::of(&game.version_id).filter(Target::is_checked)?;
+        let folder = instance.folder();
         let before = ContentManifest::decode_managed(receipt.before_manifest.as_deref()).ok()?;
         let after = ContentManifest::decode_managed(Some(receipt.after_manifest())).ok()?;
         let arriving: HashMap<String, Arriving> = receipt
@@ -330,7 +341,7 @@ impl JarScreen {
                         .into(),
                     replaces: old
                         .filter(|path| path.ends_with(".jar"))
-                        .and_then(|path| read_path(game, &path).ok()?),
+                        .and_then(|path| read_path(folder, &path).ok()?),
                 };
                 Some((change.path.clone(), arriving))
             })
@@ -339,7 +350,7 @@ impl JarScreen {
             return None;
         }
         let mut installed = Inventory::new();
-        match crate::resources::mods::list_mods(game) {
+        match crate::resources::mods::list_mods(folder) {
             Ok(mods) => {
                 for name in mods.iter().map(|info| format!("mods/{}", info.name)) {
                     if !name.ends_with(".jar")
@@ -347,7 +358,7 @@ impl JarScreen {
                     {
                         continue;
                     }
-                    match read_path(game, &name) {
+                    match read_path(folder, &name) {
                         Ok(Some(bytes)) => installed.add(Jar::read(&target, &bytes)),
                         _ => installed.mark_incomplete(),
                     }
@@ -426,6 +437,7 @@ pub struct ContentMutations {
     tasks: TaskOwner,
     progress: Progress,
     completion: Option<Completion>,
+    game: Option<Game>,
     local_packs: LocalPacks,
     /// Serves one recorded address from this machine.
     #[cfg(test)]
@@ -439,6 +451,7 @@ impl ContentMutations {
             tasks,
             progress: Progress::new(|_| ()),
             completion: None,
+            game: None,
             local_packs: LocalPacks::default(),
             #[cfg(test)]
             transfer_fixture: None,
@@ -455,6 +468,17 @@ impl ContentMutations {
     pub(crate) fn with_completion(mut self, completion: Completion) -> Self {
         self.completion = Some(completion);
         self
+    }
+
+    /// The game that the instance gets with this change. What it brings is chosen for that game.
+    pub(crate) fn with_game(mut self, game: Game) -> Self {
+        self.game = Some(game);
+        self
+    }
+
+    fn game_of(&self, record: &InstanceRecord) -> Game {
+        let own = || Game::of(&record.instance);
+        self.game.clone().unwrap_or_else(own)
     }
 
     pub fn directories(&self) -> &InstanceDirectories {
@@ -575,12 +599,15 @@ impl ContentMutations {
         if cancel.is_cancelled() {
             return Err(MutationError::Cancelled);
         }
-        if self.installed_pack_admitted(
-            &instance,
-            &canonical_id,
-            &version_id,
-            plan.fingerprint(),
-        )? {
+        let has_game = self.game_of(instance.record()) == Game::of(target);
+        if has_game
+            && self.installed_pack_admitted(
+                &instance,
+                &canonical_id,
+                &version_id,
+                plan.fingerprint(),
+            )?
+        {
             let (manifest, _, _) = observe(instance.folder())?;
             let installed = manifest
                 .find(&canonical_id)
@@ -710,12 +737,26 @@ impl ContentMutations {
         version_id: Option<&str>,
     ) -> Result<super::packs::PackFilePreview, MutationError> {
         let record = self.directories.registry().get_live(id);
-        let target = target_of(&record.map_err(|_| MutationError::Unavailable)?)?;
-        let filter = target.filter_for(ContentKind::Modpack);
+        let record = record.map_err(|_| MutationError::Unavailable)?;
+        let filter = target_of(&self.game_of(&record))?.filter_for(ContentKind::Modpack);
         let version = version_id.map_or(super::packs::PackVersion::Newest(&filter), |id| {
             super::packs::PackVersion::Exact(id)
         });
         let pack = self.resolve_pack(service, canonical_id, version).await?;
+        let own = Game::of(&record.instance);
+        let game = match (&self.game, &pack.archive.index().loader) {
+            (Some(game), _) => game.clone(),
+            // The pack brings its loader, in its own version.
+            (None, Some(loader)) => {
+                let index = pack.archive.index();
+                Game::with_loader(loader.component_id, &index.minecraft, &loader.version)
+                    .filter(|game| own.can_become(game))
+                    .unwrap_or_else(|| own.clone())
+            }
+            (None, None) => own.clone(),
+        };
+        let target = target_of(&game)?;
+        let new_game = (game != own).then_some(game);
         let mut occupied = Vec::new();
         let View {
             instance,
@@ -736,7 +777,10 @@ impl ContentMutations {
             .filter(|entry| entry.kind() != ContentKind::Modpack && live.contains(entry))
             .map(|entry| (entry.canonical_id().clone(), entry.version_id().to_owned()))
             .collect();
-        Ok(super::packs::preview_files(service, pack, &target, &occupied, &installed).await?)
+        let mut preview =
+            super::packs::preview_files(service, pack, &target, &occupied, &installed).await?;
+        preview.new_game = new_game;
+        Ok(preview)
     }
 
     /// Puts chosen files of a pack into the instance, exactly as the pack names them.
@@ -753,6 +797,10 @@ impl ContentMutations {
             .pack_preview(service, id, canonical_id, Some(version_id))
             .await?
             .select(selection_ids)?;
+        let game = self.game_of(instance.record());
+        if !game.has_loader() && files.iter().any(super::packs::PreviewFile::is_mod) {
+            return Err(MutationError::NeedsLoader(game.minecraft_version));
+        }
         let owner = self.clone();
         self.tasks
             .try_spawn(instance.clone(), move |cancel| async move {
@@ -801,7 +849,7 @@ impl ContentMutations {
         id: &InstanceId,
     ) -> Result<(ResolutionTarget, ContentManifest, LiveManagedContent), MutationError> {
         let view = self.view(id)?;
-        let target = target_of(view.instance.record())?;
+        let target = target_of(&self.game_of(view.instance.record()))?;
         Ok((target, view.manifest, view.live))
     }
 
@@ -820,12 +868,11 @@ impl ContentMutations {
                 .map_err(|_| MutationError::Unavailable)?;
             let moving = running.as_ref().map_or(&[][..], |change| &change.changes);
             let seen = observe_beside(instance.folder(), moving);
-            instance
-                .validate_current()
-                .map_err(|_| MutationError::Changed)?;
+            let current = instance.validate_current();
             let now = self.running(id)?;
             let operation = |change: &Option<Receipt>| change.as_ref().map(|it| it.operation_id);
             if operation(&now) == operation(&running) {
+                current.map_err(|_| MutationError::Changed)?;
                 let (manifest, live, _) = seen?;
                 return Ok(View {
                     instance,
@@ -947,17 +994,20 @@ impl ContentMutations {
             manifest,
             live,
         } = self.view(id)?;
-        let state = ContentPlanState::from_instance(instance.record(), &manifest, &live)
+        let game = self.game_of(instance.record());
+        let state = ContentPlanState::from_instance(instance.record(), &game, &manifest, &live)
             .map_err(|_| MutationError::Changed)?;
         let mut plan = TargetedPlan::resolve(service, state, selections, staying, &manifest, &live)
             .await
             .map_err(|error| match error {
-                ResolutionError::Provider(error) => error.into(),
-                _ => MutationError::Changed,
+                ResolutionError::ModLoaderRequired => {
+                    MutationError::NeedsLoader(game.minecraft_version.clone())
+                }
+                error => error.into(),
             })?;
         // Files that a change has brought meanwhile are not the player's, whether it still runs
         // or has ended.
-        let game = instance.folder();
+        let folder = instance.folder();
         let running = self.running(id)?;
         let mut owned: HashSet<_> = manifest_paths(&manifest)?.into_keys().collect();
         owned.extend(
@@ -966,8 +1016,8 @@ impl ContentMutations {
                 .flat_map(|it| it.changes)
                 .map(|it| it.path),
         );
-        owned.extend(manifest_paths(&recorded(game)?)?.into_keys());
-        plan.set_existing_files(existing_files(game, &owned, &plan)?);
+        owned.extend(manifest_paths(&recorded(folder)?)?.into_keys());
+        plan.set_existing_files(existing_files(folder, &owned, &plan)?);
         Ok(plan)
     }
 
@@ -1063,7 +1113,7 @@ impl ContentMutations {
         receipt: Receipt,
         cancel: &CancellationToken,
     ) -> Result<MutationReceipt, MutationError> {
-        let screen = JarScreen::new(&instance, &receipt);
+        let screen = JarScreen::new(&instance, &self.game_of(instance.record()), &receipt);
         self.accept(
             instance,
             receipt,
@@ -1083,7 +1133,8 @@ impl ContentMutations {
         replace: &[String],
     ) -> Result<Receipt, MutationError> {
         let (before, live, raw) = observe(instance.folder())?;
-        let current = ContentPlanState::from_instance(instance.record(), &before, &live)
+        let game = self.game_of(instance.record());
+        let current = ContentPlanState::from_instance(instance.record(), &game, &before, &live)
             .map_err(|_| MutationError::Changed)?;
         let files = plan
             .authorized_files(&current, allow_incompatible)
@@ -1479,7 +1530,7 @@ impl ContentMutations {
     async fn accept(
         &self,
         instance: RegisteredInstance,
-        receipt: Receipt,
+        mut receipt: Receipt,
         payloads: HashMap<String, Vec<u8>>,
         pack: Option<&PackPlan>,
         screen: Option<&JarScreen>,
@@ -1491,6 +1542,8 @@ impl ContentMutations {
         instance
             .validate_current()
             .map_err(|_| MutationError::Changed)?;
+        let game = self.game.as_ref();
+        receipt.game = game.and_then(|game| GameChange::of(&instance.record().instance, game));
         #[cfg(test)]
         let receipt = receipt.with_fixture(self.transfer_fixture.as_ref());
         self.persist_receipt(&receipt)?;
@@ -1505,7 +1558,8 @@ impl ContentMutations {
         })
         .await;
         if !matches!(result, Err(MutationError::Pending)) {
-            self.clear_receipt(&receipt.instance_id, result.is_ok())?;
+            let done = result.is_ok().then_some(&receipt);
+            self.clear_receipt(&receipt.instance_id, done)?;
             change::forget(&instance, &receipt).await;
         }
         result?;
@@ -1530,8 +1584,9 @@ impl ContentMutations {
             })
     }
 
-    /// A record that cannot be removed keeps the instance fenced until the next start.
-    fn clear_receipt(&self, id: &InstanceId, complete: bool) -> Result<(), MutationError> {
+    /// A record that cannot be removed keeps the instance fenced until the next start. With
+    /// `done`, everything that the change means besides its files becomes true.
+    fn clear_receipt(&self, id: &InstanceId, done: Option<&Receipt>) -> Result<(), MutationError> {
         self.directories
             .registry()
             .storage()
@@ -1540,7 +1595,11 @@ impl ContentMutations {
                     "DELETE FROM content_batches WHERE instance_id = ?1",
                     [id.as_str()],
                 )?;
-                if let Some(completion) = self.completion.as_ref().filter(|_| complete) {
+                let Some(receipt) = done else { return Ok(()) };
+                if let Some(game) = &receipt.game {
+                    game.carry_out(tx, id).map_err(|_| MutationError::Changed)?;
+                }
+                if let Some(completion) = &self.completion {
                     completion(tx)?;
                 }
                 Ok(())
@@ -1601,7 +1660,7 @@ impl ContentMutations {
                     }
                 });
                 let complete = settled.await.unwrap_or(Err(MutationError::Pending))?;
-                owner.clear_receipt(&id, complete)?;
+                owner.clear_receipt(&id, known.as_ref().filter(|_| complete))?;
                 let Some(receipt) = known else {
                     return Err(MutationError::Cancelled);
                 };
@@ -1786,12 +1845,8 @@ pub(crate) fn recorded(game: &Path) -> Result<ContentManifest, MutationError> {
     Ok(ContentManifest::decode_managed(raw.as_deref())?)
 }
 
-fn target_of(record: &InstanceRecord) -> Result<ResolutionTarget, MutationError> {
-    validated_target(
-        &record.instance.loader_key,
-        &record.instance.minecraft_version,
-    )
-    .map_err(|_| MutationError::Changed)
+fn target_of(game: &Game) -> Result<ResolutionTarget, MutationError> {
+    validated_target(&game.loader_key, &game.minecraft_version).map_err(|_| MutationError::Changed)
 }
 
 fn manifest_paths(manifest: &ContentManifest) -> Result<HashMap<String, Proof>, MutationError> {
@@ -2395,7 +2450,7 @@ pub(crate) mod tests {
         let (_, seen, live) = owner.instance_context(&id).unwrap();
         assert_eq!(seen, before);
         assert!(live.contains(&before.entries()[0]));
-        owner.clear_receipt(&id, false).unwrap();
+        owner.clear_receipt(&id, None).unwrap();
         read.validate_current().unwrap();
         let (_, _, live) = owner.instance_context(&id).unwrap();
         assert!(!live.contains(&before.entries()[0]));
@@ -3202,7 +3257,7 @@ pub(crate) mod tests {
         let directory = root.path().join("instances").join(id.as_str());
         std::fs::write(directory.join("resourcepacks/known.zip"), b"known").unwrap();
         let plan = known_pack_plan(&owner, &id).await;
-        let view = super::super::view::into_instance_plan(&plan, id.to_string());
+        let view = super::super::view::into_instance_plan(&plan, id.to_string(), None);
         assert!(view.conflicts.is_empty());
         assert_eq!(view.total_download_bytes, 0);
         assert_eq!(
@@ -3252,6 +3307,7 @@ pub(crate) mod tests {
         let view = serde_json::to_value(super::super::view::into_instance_plan(
             &plan,
             id.to_string(),
+            None,
         ))
         .unwrap();
         assert_eq!(view["items"][0]["existing_file"], "different");
@@ -4018,8 +4074,14 @@ pub(crate) mod tests {
         assert_eq!(files(&game), before);
     }
 
-    /// Replaces one file, removes one and adds one, and exits after `stop` of its
-    /// four file moves, or once the list is written. Step 0 exits before the first move,
+    fn with_fabric() -> Game {
+        let target = crate::instances::create::tests::target();
+        let fabric = axial_minecraft::LoaderComponentId::Fabric;
+        Game::with_loader(fabric, target.minecraft_version(), "0.16.14").unwrap()
+    }
+
+    /// Replaces one file, removes one and adds one, gives the instance a loader with them,
+    /// and exits after `stop` of its four file moves, or once the list is written. Step 0 exits before the first move,
     /// step 6 with everything done but the record.
     async fn die_during_a_change(
         root: &std::path::Path,
@@ -4101,6 +4163,7 @@ pub(crate) mod tests {
                 .map_err(StorageError::from)
             })
             .unwrap();
+        let owner = owner.with_game(with_fabric());
         let owner = owner.with_progress(Progress::new(move |event| {
             if event.phase != "content_commit" {
                 return;
@@ -4231,6 +4294,10 @@ pub(crate) mod tests {
             assert_eq!(found, expected, "step {stop} {how}");
             let completed = completed.load(std::sync::atomic::Ordering::Relaxed);
             assert_eq!(completed, stop >= 5 && how.is_empty(), "step {stop} {how}");
+            // The loader is there exactly when its content is.
+            let record = owner.directories.registry().get_live(&id).unwrap();
+            let is_new = Game::of(&record.instance) == with_fabric();
+            assert_eq!(is_new, completed, "step {stop} {how}");
             // Play, delete and further changes are open again.
             let gone = if stop >= 5 { "added" } else { "removed" };
             owner

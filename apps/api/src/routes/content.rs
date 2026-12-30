@@ -16,7 +16,7 @@ use axial_app::{
         },
     },
     install::{model::InstallAccepted, queue::InstallQueue},
-    instances::{from_pack::ModpackTarget, model::InstanceId},
+    instances::{from_pack::ModpackTarget, model::InstanceId, setup::SetupService},
 };
 use axum::{
     Extension, Json, Router,
@@ -34,6 +34,7 @@ pub struct ContentRoutes {
     pub service: ContentService,
     pub mutations: ContentMutations,
     pub queue: Arc<InstallQueue>,
+    pub setup: Arc<SetupService>,
 }
 
 type Content = State<Arc<ContentRoutes>>;
@@ -233,9 +234,8 @@ async fn modpack_files(
     let query = request.or_refuse(|| invalid(INVALID_QUERY))?;
     Ok(Json(
         state
-            .mutations
+            .setup
             .pack_files(
-                &state.service,
                 &id(&query.instance_id)?,
                 &CanonicalId(query.id),
                 query.version_id.as_deref(),
@@ -254,6 +254,8 @@ struct PackInstall {
     selected_file_ids: Vec<String>,
     #[serde(default = "default_true")]
     include_overrides: bool,
+    #[serde(default)]
+    new_game: Option<String>,
 }
 fn default_true() -> bool {
     true
@@ -283,6 +285,7 @@ async fn modpack_install(
         version.id,
         request.selected_file_ids,
         request.include_overrides,
+        request.new_game,
     );
     Ok(Json(state.queue.enqueue(queued).await?.into()))
 }
@@ -316,11 +319,11 @@ async fn plan(
     let request = request.or_refuse(|| invalid(INVALID_REQUEST))?;
     Ok(Json(match request.target {
         TargetRef::Instance { instance_id } => {
-            let plan = state
-                .mutations
-                .plan(&state.service, &id(&instance_id)?, &request.selections)
+            let (plan, new_game) = state
+                .setup
+                .plan_content(&id(&instance_id)?, &request.selections)
                 .await?;
-            view::into_instance_plan(&plan, instance_id)
+            view::into_instance_plan(&plan, instance_id, new_game)
         }
         TargetRef::Draft {
             loader,
@@ -348,6 +351,8 @@ struct InstallRequest {
     label: Option<String>,
     #[serde(default)]
     replace_files: Vec<String>,
+    #[serde(default)]
+    new_game: Option<String>,
 }
 async fn install(
     State(state): Content,
@@ -361,6 +366,7 @@ async fn install(
         request.allow_incompatible,
         request.replace_files,
         request.label.as_deref(),
+        request.new_game,
     );
     Ok(Json(state.queue.enqueue(queued).await?.into()))
 }

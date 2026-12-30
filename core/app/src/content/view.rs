@@ -13,7 +13,7 @@ use super::{
         ResolutionSelection, ResolutionTarget, TargetedPlan,
     },
 };
-use crate::instances::model::InstanceId;
+use crate::instances::{game::Game, model::InstanceId};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -94,6 +94,10 @@ pub struct ResolutionPlan {
     pub instance_id: Option<String>,
     pub loader: String,
     pub game_version: String,
+    /// The game that the instance gets with this, when its own can't run it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub new_game: Option<Game>,
     pub items: Vec<PlanItem>,
     pub conflicts: Vec<PlanConflict>,
     pub total_download_bytes: u64,
@@ -108,6 +112,7 @@ pub fn into_plan(
         instance_id,
         loader: target.loader.clone(),
         game_version: target.game_version.clone(),
+        new_game: None,
         total_download_bytes: resolution
             .items
             .iter()
@@ -158,8 +163,13 @@ pub fn into_plan(
 
 /// An instance plan also reports untracked files at its destinations: equal
 /// bytes are adopted, different bytes need an explicit replacement choice.
-pub fn into_instance_plan(plan: &TargetedPlan, instance_id: String) -> ResolutionPlan {
+pub fn into_instance_plan(
+    plan: &TargetedPlan,
+    instance_id: String,
+    new_game: Option<Game>,
+) -> ResolutionPlan {
     let mut view = into_plan(plan.resolution(), Some(instance_id), plan.state().target());
+    view.new_game = new_game;
     for existing in plan.existing_files() {
         let Some(item) = view
             .items

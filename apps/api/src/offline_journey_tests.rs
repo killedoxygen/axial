@@ -2,7 +2,7 @@
 //! Every install source comes over loopback HTTP and must pass the normal
 //! downloader, managed-runtime, publication, queue and launch owners.
 
-use super::{DesktopServices, fixture::Api, start_in_profile, start_profile_with_test_endpoints};
+use super::{DesktopServices, TestInputs, fixture::Api, start_in_profile, start_profile_for_test};
 use axial_minecraft::download::InstallTestEndpoints;
 use axum::{
     Router,
@@ -311,8 +311,33 @@ fn provider_routes(
             routes.insert(format!("{path}.sha1"), sha1(&bytes).into_bytes());
             routes.insert(path, bytes);
         }
+        let jar = fixture_mod();
+        let hash = hex::encode(sha2::Sha512::digest(&jar));
+        // The file of one of them cannot be loaded.
+        for (project, file) in [("works", "fixture-mod.jar"), ("missing", "missing.jar")] {
+            let version = json!([{
+                "project_id":project,"id":format!("{project}-1"),"name":"Release",
+                "version_number":"1","version_type":"release",
+                "game_versions":[VERSION],"loaders":["fabric"],"dependencies":[],
+                "files":[{"filename":file,"size":jar.len(),"primary":true,
+                    "url":format!("{base}/artifacts/{file}"),"hashes":{"sha512":hash}}]
+            }]);
+            let path = format!("GET /content/project/{project}/version");
+            routes.insert(path, serde_json::to_vec(&version).unwrap());
+            let known = json!([{"id":project,"title":project,"project_type":"mod","icon_url":""}]);
+            let path = format!("GET /content/projects?ids=%5B%22{project}%22%5D");
+            routes.insert(path, serde_json::to_vec(&known).unwrap());
+        }
+        routes.insert("GET /artifacts/fixture-mod.jar".into(), jar);
     }
     routes
+}
+
+fn fixture_mod() -> Vec<u8> {
+    archive(
+        "fabric.mod.json",
+        br#"{"schemaVersion":1,"id":"fixture-mod","version":"1.0.0"}"#,
+    )
 }
 
 #[derive(Clone)]
@@ -335,7 +360,13 @@ impl Provider {
     async fn open_profile(&self, profile: &Path) -> DesktopServices {
         // Early downloads and the download cache pause while the host is busy.
         axial_resource::process_physical_work().ignore_pressure_for_test();
-        open(profile, Some(self.endpoints())).await
+        let inputs = TestInputs {
+            endpoints: Some(self.endpoints()),
+            content: Some(format!("{}/content/", self.base)),
+        };
+        start_profile_for_test(profile.to_owned(), inputs)
+            .await
+            .unwrap()
     }
 
     fn seed_catalog(&self, library: &Path) -> Vec<u8> {
@@ -386,7 +417,13 @@ impl Provider {
                  OriginalUri(uri): OriginalUri| async move {
                     use axum::response::IntoResponse;
 
-                    let key = format!("{method} {uri}");
+                    let is_project = uri.path().starts_with("/content/project/");
+                    let asked = if is_project {
+                        uri.path().into()
+                    } else {
+                        uri.to_string()
+                    };
+                    let key = format!("{method} {asked}");
                     state.requests.lock().unwrap().push(key.clone());
                     if key == "GET /artifacts/intermediary.jar"
                         && state
@@ -577,13 +614,8 @@ impl Journey {
     }
 }
 
-async fn open(profile: &Path, sources: Option<InstallTestEndpoints>) -> DesktopServices {
-    let profile = profile.to_owned();
-    match sources {
-        Some(sources) => start_profile_with_test_endpoints(profile, sources).await,
-        None => start_in_profile(profile, None).await,
-    }
-    .unwrap()
+async fn open(profile: &Path) -> DesktopServices {
+    start_in_profile(profile.to_owned(), None).await.unwrap()
 }
 
 async fn close(services: DesktopServices) {
@@ -1042,6 +1074,93 @@ async fn a_failed_loader_is_installed_later_without_loading_the_game_again() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_plain_instance_gets_a_mod_with_its_loader_or_stays_as_it_is() {
+    use axial_minecraft::loaders::{LoaderComponentId, installed_version_id_for};
+
+    let loader = installed_version_id_for(LoaderComponentId::Fabric, VERSION, "0.16.14").unwrap();
+    let journey = Journey::start(Provider::start_with_broken_fabric().await).await;
+    journey.install().await;
+    let id = journey
+        .create(json!({"name":"Plain","max_memory_mb":3072}))
+        .await;
+    let game = journey.game_folder(&id);
+    std::fs::write(game.join("options.txt"), b"fov:0.5").unwrap();
+    std::fs::create_dir_all(game.join("saves/World")).unwrap();
+    std::fs::write(game.join("saves/World/level.dat"), CANARY).unwrap();
+    let registry = journey.services.instances.registry();
+    let before = registry.get_live(&id.parse().unwrap()).unwrap().instance;
+    let add = |project: &str| {
+        json!({
+            "instance_id":id,"label":"Fixture mod","new_game":loader,
+            "selections":[{"canonical_id":format!("modrinth:{project}"),"kind":"mod"}]
+        })
+    };
+    let settled = |journey: &Journey, accepted: Value| {
+        let (api, mut changes) = (
+            journey.services.installs.clone(),
+            journey.services.installs.subscribe().1,
+        );
+        async move {
+            let is_done = |queue: &axial_app::install::model::InstallQueueStateResponse| {
+                queue.active.is_none() && queue.items.is_empty()
+            };
+            let waited = tokio::time::timeout(Duration::from_secs(30), changes.wait_for(is_done));
+            waited.await.unwrap().unwrap();
+            let id = accepted["started_install"]["install_id"].as_str().unwrap();
+            serde_json::to_value(api.status(id).unwrap()).unwrap()
+        }
+    };
+
+    // The loader cannot be loaded, and then a file of the mod.
+    for project in ["works", "missing"] {
+        let accepted = journey
+            .api
+            .post("/api/v1/content/install", add(project))
+            .await;
+        let status = settled(&journey, accepted).await;
+        assert_eq!(status["outcome"], "failed", "{project}: {status}");
+        let is_installed = journey.is_installed(&loader).await;
+        assert_eq!(is_installed, project == "missing");
+        let now = registry.get_live(&id.parse().unwrap()).unwrap().instance;
+        assert_eq!(now, before);
+        assert!(!game.join("mods/fixture-mod.jar").exists());
+        let broken = &journey.provider.state.fabric_artifact_failure;
+        broken.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    let accepted = journey
+        .api
+        .post("/api/v1/content/install", add("works"))
+        .await;
+    let status = settled(&journey, accepted).await;
+    assert_eq!(status["outcome"], "succeeded", "{status}");
+    let now = registry.get_live(&id.parse().unwrap()).unwrap().instance;
+    assert_eq!(
+        (now.version_id.as_str(), now.loader_key.as_str()),
+        (&*loader, "fabric")
+    );
+    let same_game = axial_app::instances::model::Instance {
+        version_id: before.version_id.clone(),
+        loader_key: before.loader_key.clone(),
+        revision: before.revision,
+        ..now
+    };
+    assert_eq!(same_game, before);
+    assert_eq!(
+        std::fs::read(game.join("mods/fixture-mod.jar")).unwrap(),
+        fixture_mod()
+    );
+    assert_eq!(std::fs::read(game.join("options.txt")).unwrap(), b"fov:0.5");
+    assert_eq!(
+        std::fs::read(game.join("saves/World/level.dat")).unwrap(),
+        CANARY
+    );
+    let shown = row(&journey.api, &id, "launch").await;
+    assert_eq!(shown["version_display"]["supports_mods"], true);
+    journey.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_corrupted_client_is_never_installed() {
     let journey = Journey::start(Provider::start_with_corrupt_client().await).await;
     let accepted = journey
@@ -1142,7 +1261,7 @@ async fn a_running_game_is_taken_back_by_the_next_axial() {
     let left: Value =
         serde_json::from_slice(&std::fs::read(profile.with_extension("left")).unwrap()).unwrap();
 
-    let services = open(&profile, None).await;
+    let services = open(&profile).await;
     let api = Api::new(&services);
     let taken_back = &api.state("sessions").await[0];
     for field in [
@@ -1173,7 +1292,7 @@ async fn a_running_game_is_taken_back_by_the_next_axial() {
     row(&api, &instance, "launch").await;
     close(services).await;
 
-    let services = open(&profile, None).await;
+    let services = open(&profile).await;
     let api = Api::new(&services);
     assert_eq!(api.state("sessions").await, json!([]));
     for folder in ["cache/natives", "output"] {
@@ -1189,7 +1308,7 @@ async fn an_axial_that_leaves_its_game_running() {
     let profile = PathBuf::from(std::env::var_os(LEFT_GAME_PROFILE).unwrap());
     assert_eq!(std::fs::canonicalize(&profile).unwrap(), profile);
     let instance = std::env::var(LEFT_GAME_INSTANCE).unwrap();
-    let services = open(&profile, None).await;
+    let services = open(&profile).await;
     let api = Api::new(&services);
     let session = play(&api, &instance).await;
     running_game(&api, &session).await;

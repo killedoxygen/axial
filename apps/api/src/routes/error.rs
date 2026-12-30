@@ -198,6 +198,7 @@ impl PublicError for MutationError {
             | Self::Managed
             | Self::Duplicate(_)
             | Self::Incompatible(_)
+            | Self::NeedsLoader(_)
             | Self::Cancelled
             | Self::Pack(
                 PackError::Cancelled | PackError::SelectionChanged | PackError::Conflict(_),

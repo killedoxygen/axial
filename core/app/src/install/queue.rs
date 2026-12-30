@@ -13,6 +13,7 @@ use crate::{
         model::{CanonicalId, ContentKind},
     },
     instances::{
+        game::Game,
         model::{InstanceError, InstanceId},
         setup::{
             SetupWork, has_pending as has_pending_setup, is_going_on as is_being_set_up,
@@ -121,6 +122,10 @@ pub enum InstallError {
     ContentRequired,
     #[error("This would stop the game from loading, so nothing was changed.")]
     ContentIncompatible,
+    #[error("The mod loader for this isn't installed, so nothing was changed. Try again.")]
+    LoaderMissing,
+    #[error("No mod loader runs this on the Minecraft version of the instance.")]
+    NoLoaderFits,
     #[error("Some updates don't fit with your other mods yet. Everything else is updated.")]
     UpdatesWait,
     #[error("A downloaded file did not match its published checksum. Try again later.")]
@@ -693,6 +698,21 @@ impl InstallQueue {
         }
         project(&state)
     }
+    /// The game that something in the queue gives this instance.
+    pub(crate) fn coming_game(&self, id: &InstanceId) -> Option<Game> {
+        let state = self.inner.state.lock().expect("install queue lock");
+        let entries = (state.active.iter().chain(&state.queued))
+            .filter_map(|entry| state.entries.get(entry))
+            .filter(|entry| !entry.status.phase.is_finished());
+        entries.into_iter().find_map(|entry| match &entry.request {
+            InstallQueueRequest::Content {
+                instance_id,
+                new_game: Some(game),
+                ..
+            } if instance_id == id.as_str() => Some(Game::named(game)),
+            _ => None,
+        })
+    }
     pub(crate) fn active_count(&self) -> usize {
         let state = self.inner.state.lock().expect("install queue lock");
         state
@@ -786,6 +806,7 @@ impl InstallQueue {
                 instance_id,
                 label,
                 action,
+                new_game,
             } => {
                 validate_content_request(label, action)?;
                 let (_, mutations) = self
@@ -800,13 +821,19 @@ impl InstallQueue {
                     .registry()
                     .get_live(&id)
                     .map_err(|_| InstallError::NotFound)?;
+                let own = Game::of(&record.instance);
+                let game = new_game.as_deref().map_or_else(|| own.clone(), Game::named);
+                if !own.can_become(&game) {
+                    return Err(InstallError::ContentConflict);
+                }
                 Ok(InstallItem {
-                    version_id: record.instance.version_id,
+                    version_id: game.version_id,
                     loader: None,
                     content: Some(InstallContentItem {
                         instance_id: instance_id.clone(),
                         label: label.clone(),
                         action: action.clone(),
+                        new_game: new_game.as_deref().map(Game::named),
                     }),
                 })
             }
@@ -817,14 +844,14 @@ impl InstallQueue {
         &self,
         request: InstallQueueRequest,
     ) -> Result<InstallQueueStateResponse, InstallError> {
-        self.enqueue_with_placement(request, None, false).await
+        self.enqueue_with_placement(request, false).await
     }
 
     pub async fn retry(
         &self,
         request: InstallQueueRequest,
     ) -> Result<InstallQueueStateResponse, InstallError> {
-        let response = self.enqueue_with_placement(request, None, true).await?;
+        let response = self.enqueue_with_placement(request, true).await?;
         self.settle_started(response).await
     }
 
@@ -965,88 +992,56 @@ impl InstallQueue {
         if request != work.request() || prerequisite != work.prerequisite() {
             return Err(InstallError::InvalidRequest);
         }
-        let prerequisite_item = if !self
-            .has_ready_version(
-                work.instance().generation(),
-                &work.instance().record().instance.version_id,
-            )
-            .await?
-        {
-            Some(self.resolve_target(&prerequisite).await?)
-        } else {
-            None
-        };
-        let item = self.resolve_target(&request).await?;
         let pin = work.instance().generation().clone();
-        let response = {
-            let mut state = self.inner.state.lock().expect("install queue lock");
-            let existing_content = state
-                .entries
-                .values()
-                .any(|entry| !entry.status.phase.is_finished() && entry.request == request);
-            let result = if front {
-                self.admit_locked(&mut state, request, item, pin.clone(), Some(work), true)
-                    .and_then(|id| {
-                        if let Some(item) = prerequisite_item {
-                            self.admit_locked(&mut state, prerequisite, item, pin, None, true)?;
-                        }
-                        Ok(id)
-                    })
-            } else {
-                let prerequisite = match prerequisite_item {
-                    Some(item) => self
-                        .admit_locked(
-                            &mut state,
-                            prerequisite,
-                            item,
-                            pin.clone(),
-                            None,
-                            existing_content,
-                        )
-                        .map(|_| ()),
-                    None => Ok(()),
-                };
-                prerequisite.and_then(|()| {
-                    self.admit_locked(&mut state, request, item, pin, Some(work), false)
-                })
-            };
-            publish(&self.inner, &mut state);
-            result.map(|id| {
-                project_with_started(
-                    &state,
-                    state
-                        .entries
-                        .get(&id)
-                        .map(|entry| start_response(&entry.view(&id))),
-                )
-            })
-        };
+        let version_id = &work.instance().record().instance.version_id;
+        let first = self.missing_version(&pin, version_id, prerequisite).await?;
+        let item = self.resolve_target(&request).await?;
+        let response = self.enqueue_resolved(first, request, item, pin, Some(work), front);
         self.resume_queued();
         self.settle_started(response?).await
+    }
+
+    /// What installs this version first, if it isn't ready.
+    async fn missing_version(
+        &self,
+        pin: &GenerationPin,
+        version_id: &str,
+        request: InstallQueueRequest,
+    ) -> Result<Option<(InstallQueueRequest, InstallItem)>, InstallError> {
+        if self.has_ready_version(pin, version_id).await? {
+            return Ok(None);
+        }
+        let item = self.resolve_target(&request).await?;
+        Ok(Some((request, item)))
     }
 
     async fn enqueue_with_placement(
         &self,
         request: InstallQueueRequest,
-        setup: Option<SetupWork>,
         front: bool,
     ) -> Result<InstallQueueStateResponse, InstallError> {
         let item = self.resolve_target(&request).await?;
-        let pin = match setup.as_ref() {
-            Some(work) => work.instance().generation().clone(),
-            None => self
-                .inner
-                .library
-                .admit()
-                .map_err(|_| InstallError::LibraryUnavailable)?,
+        let pin = self.inner.library.admit();
+        let pin = pin.map_err(|_| InstallError::LibraryUnavailable)?;
+        let first = match &request {
+            InstallQueueRequest::Content {
+                new_game: Some(game),
+                ..
+            } => {
+                let install = Game::named(game).install_request();
+                self.missing_version(&pin, game, install).await?
+            }
+            _ => None,
         };
-        let result = self.enqueue_resolved(request, item, pin, setup, front);
+        let result = self.enqueue_resolved(first, request, item, pin, None, front);
         self.resume_queued();
         result
     }
 
+    /// `first` is the version that the content needs. It goes right before it.
     fn enqueue_resolved(
         &self,
+        first: Option<(InstallQueueRequest, InstallItem)>,
         request: InstallQueueRequest,
         item: InstallItem,
         pin: GenerationPin,
@@ -1054,7 +1049,23 @@ impl InstallQueue {
         front: bool,
     ) -> Result<InstallQueueStateResponse, InstallError> {
         let mut state = self.inner.state.lock().expect("install queue lock");
-        let result = self.admit_locked(&mut state, request, item, pin, setup, front);
+        let is_queued = (state.entries.values())
+            .any(|entry| !entry.status.phase.is_finished() && entry.request == request);
+        let result = if front {
+            self.admit_locked(&mut state, request, item, pin.clone(), setup, true)
+                .and_then(|id| {
+                    if let Some((first, item)) = first {
+                        self.admit_locked(&mut state, first, item, pin, None, true)?;
+                    }
+                    Ok(id)
+                })
+        } else {
+            let first = first.map_or(Ok(()), |(first, item)| {
+                self.admit_locked(&mut state, first, item, pin.clone(), None, is_queued)
+                    .map(drop)
+            });
+            first.and_then(|()| self.admit_locked(&mut state, request, item, pin, setup, false))
+        };
         publish(&self.inner, &mut state);
         result.map(|id| {
             project_with_started(
@@ -1102,7 +1113,8 @@ impl InstallQueue {
             .map(|(id, _)| id.clone())
         {
             let existing = state.entries.get(&existing_id).expect("existing install");
-            if existing.item != item || existing.pin.is_none() {
+            // The instance of a content change can have got another game since.
+            if (existing.item != item && item.content.is_none()) || existing.pin.is_none() {
                 return Err(InstallError::LibraryUnavailable);
             }
             if front && state.queued.iter().any(|id| id == &existing_id) {
@@ -1647,13 +1659,15 @@ impl InstallQueue {
         let instance_id: InstanceId = instance_id
             .parse()
             .map_err(|_| WorkFailure::Failed(InstallError::InvalidRequest))?;
-        let (setup, version_id) = {
+        let (setup, new_game) = {
             let state = self.inner.state.lock().expect("install queue lock");
             let entry = state
                 .entries
                 .get(id)
                 .ok_or(WorkFailure::Failed(InstallError::NotFound))?;
-            (entry.setup.clone(), entry.item.version_id.clone())
+            let content = entry.item.content.as_ref();
+            let new_game = content.and_then(|content| content.new_game.clone());
+            (entry.setup.clone(), new_game)
         };
         if let Some(work) = setup {
             return self.run_setup(id, &work, cancel).await;
@@ -1663,14 +1677,22 @@ impl InstallQueue {
             .registry()
             .get_live(&instance_id)
             .map_err(|_| WorkFailure::Failed(InstallError::NotFound))?;
-        if record.instance.version_id != version_id {
-            return Err(WorkFailure::Failed(InstallError::ContentConflict));
-        }
-        let mutations = mutations
+        let mut mutations = mutations
             .as_ref()
             .clone()
             .with_progress(self.progress_of(id))
             .with_completion(self.completion(id));
+        let own = Game::of(&record.instance);
+        if let Some(game) = new_game.filter(|game| *game != own) {
+            if !own.can_become(&game) {
+                return Err(WorkFailure::Failed(InstallError::ContentConflict));
+            }
+            // It came right before this. Without it the instance stays as it is.
+            if self.ready_version(pin, &game.version_id).await.is_err() {
+                return Err(WorkFailure::Failed(InstallError::LoaderMissing));
+            }
+            mutations = mutations.with_game(game);
+        }
         let service = service.with_cancellation(cancel.clone());
         let mut waiting = None;
         let result: Result<(), MutationError> = async {
@@ -1684,9 +1706,6 @@ impl InstallQueue {
                     allow_incompatible,
                     replace_files,
                 } => {
-                    if admitted.record().instance.version_id != version_id {
-                        return Err(MutationError::Changed);
-                    }
                     waiting = mutations
                         .install_chosen(
                             &service,
@@ -2338,6 +2357,7 @@ fn content_failure(error: &MutationError) -> InstallError {
         }
         MutationError::Required => InstallError::ContentRequired,
         MutationError::Incompatible(_) => InstallError::ContentIncompatible,
+        MutationError::NeedsLoader(_) => InstallError::NoLoaderFits,
         MutationError::Integrity | MutationError::Pack(PackError::Integrity) => {
             InstallError::ContentIntegrity
         }
@@ -2377,9 +2397,9 @@ fn failure_view(error: InstallError, detail: Option<String>) -> InstallFailureVi
         InstallError::UpdatesWait => {
             Some("They can come once their authors publish versions that fit.".into())
         }
-        InstallError::ContentRequired | InstallError::ContentIncompatible => {
-            Some("Change the instance's content first.".into())
-        }
+        InstallError::ContentRequired
+        | InstallError::ContentIncompatible
+        | InstallError::NoLoaderFits => Some("Change the instance's content first.".into()),
         InstallError::RuntimeUnavailable => {
             Some("Choose a version supported on this computer.".into())
         }
@@ -2730,6 +2750,7 @@ pub(crate) mod tests {
                 action: InstallQueueContentActionRequest::Uninstall {
                     canonical_ids: vec![format!("modrinth:fixture{index}")],
                 },
+                new_game: None,
             };
             let item = queue.resolve_target(&request).await.unwrap();
             ids.push(
@@ -2938,6 +2959,7 @@ pub(crate) mod tests {
             action: InstallQueueContentActionRequest::Uninstall {
                 canonical_ids: vec!["pack".into()],
             },
+            new_game: None,
         });
         assert_eq!(item_label(&item), "Install selected resource packs");
     }
@@ -3386,6 +3408,7 @@ pub(crate) mod tests {
             instance_id: instance_id.clone(),
             label: "Remove fixture".into(),
             action: action.clone(),
+            new_game: None,
         };
         let item = InstallItem {
             version_id: "content-target".into(),
@@ -3394,6 +3417,7 @@ pub(crate) mod tests {
                 instance_id,
                 label: "Remove fixture".into(),
                 action,
+                new_game: None,
             }),
         };
         storage.transaction(|db| {

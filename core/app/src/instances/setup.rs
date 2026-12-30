@@ -8,7 +8,7 @@ use super::{
         InstanceVersionDisplay, LaunchPrimaryAction,
     },
 };
-use super::{directory::RegisteredInstance, model::InstanceId};
+use super::{directory::RegisteredInstance, game::Game, model::InstanceId};
 use crate::content::{
     catalog::ContentService,
     install::{ContentMutations, MutationError, PlannedFile},
@@ -829,26 +829,54 @@ impl SetupService {
                 Err(InstanceError::VersionUnavailable)
             };
         };
-        let (builds, state) = self
-            .loader_build_catalog(&library, component, minecraft, cancel)
-            .await?;
         // Old Forge builds carry a branch that other launchers leave out.
         let branch = |build: &LoaderBuildRecord| {
             let rest = build.loader_version.strip_prefix(version);
             component == LoaderComponentId::Forge && rest.is_some_and(|rest| rest.starts_with('-'))
         };
-        let builds = builds
-            .into_iter()
-            .filter(|build| version.is_empty() || build.loader_version == version || branch(build));
-        match preferred_build(builds.collect()) {
-            Some(build) => Ok(Some(format!(
-                "loader_build|{}|{}",
-                component.as_str(),
-                build.build_id
-            ))),
-            None if state.availability.fresh && !state.availability.stale => Ok(None),
-            None => Err(InstanceError::VersionUnavailable),
+        let is_wanted = |build: &LoaderBuildRecord| {
+            version.is_empty() || build.loader_version == version || branch(build)
+        };
+        let build = self
+            .offered_build(&library, component, minecraft, is_wanted, cancel)
+            .await?;
+        Ok(build.map(|build| format!("loader_build|{}|{}", component.as_str(), build.build_id)))
+    }
+
+    /// The build that Axial takes among those that fit, or `None` when no provider offers one.
+    /// Without a current catalog this is an error, not an absence.
+    pub(super) async fn offered_build(
+        &self,
+        library: &Path,
+        component: LoaderComponentId,
+        minecraft: &str,
+        is_wanted: impl Fn(&LoaderBuildRecord) -> bool,
+        cancel: &CancellationToken,
+    ) -> InstanceResult<Option<LoaderBuildRecord>> {
+        let listed = self
+            .loader_build_catalog(library, component, minecraft, cancel)
+            .await;
+        let (build, state) = match listed {
+            Ok((mut builds, state)) => {
+                builds.retain(is_wanted);
+                (preferred_build(builds), state)
+            }
+            // Fabric and Quilt answer with an error for a Minecraft version that they don't have.
+            Err(error) => {
+                let (versions, state) = self
+                    .loader_version_catalog(library, component, cancel)
+                    .await?;
+                if versions.iter().any(|version| version.id == minecraft) {
+                    return Err(error);
+                }
+                (None, state)
+            }
+        };
+        let is_current = state.availability.fresh && !state.availability.stale;
+        if build.is_none() && !is_current {
+            return Err(InstanceError::VersionUnavailable);
         }
+        Ok(build)
     }
 
     /// Fills a new instance from another launcher's folder, then queues its
@@ -957,7 +985,7 @@ impl SetupService {
     ) -> InstanceResult<EnrichedInstance> {
         use LaunchPrimaryAction::{Install, Launch};
         let quick_play = ready.get(&instance.version_id);
-        let item = install_item(&instance);
+        let item = Game::of(&instance).install_item();
         let loader_version_label = item
             .loader
             .as_ref()
@@ -1324,27 +1352,6 @@ fn loader_install_target(
     })
 }
 
-/// What installs the version of this instance again.
-fn install_item(instance: &Instance) -> InstallItem {
-    let loader = loaders::api::decode_installed_version_id(&instance.version_id)
-        .ok()
-        .map(|found| InstallLoaderItem {
-            component_id: found.component_id(),
-            build_id: loaders::build_id_for(
-                found.component_id(),
-                found.minecraft_version(),
-                found.loader_version(),
-            ),
-            minecraft_version: found.minecraft_version().to_owned(),
-            loader_version: found.loader_version().to_owned(),
-        });
-    InstallItem {
-        version_id: instance.version_id.clone(),
-        loader,
-        content: None,
-    }
-}
-
 fn stable_build(build: &LoaderBuildRecord) -> bool {
     matches!(
         build.build_meta.selection.reason,
@@ -1622,6 +1629,7 @@ impl StoredSetupIntent {
                     allow_incompatible: false,
                     replace_files: Vec::new(),
                 },
+                new_game: None,
             },
             Self::Modpack(stored) => stored.queue_request(instance),
         }
@@ -1859,7 +1867,7 @@ pub(crate) mod tests {
             // Ordinary creation has no durable content-setup intent. A retry
             // must work from the registry after the old queue/profile is gone.
             assert!(!has_pending(registry.storage(), &record.instance.id).unwrap());
-            let target = install_item(&record.instance);
+            let target = Game::of(&record.instance).install_item();
             assert_eq!(target.version_id, record.instance.version_id);
             assert!(target.content.is_none());
             let loader = target.loader.unwrap();
@@ -2033,7 +2041,7 @@ pub(crate) mod tests {
     #[test]
     fn setup_projection_tracks_prerequisite_content_and_actionable_settlement() {
         let instance = loader_instance(LoaderComponentId::Fabric);
-        let runtime = install_item(&instance);
+        let runtime = Game::of(&instance).install_item();
         let content = serde_json::json!({
             "version_id": instance.version_id,
             "content": {"instance_id": instance.id, "label": "Setting up Fixture", "action": {

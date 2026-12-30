@@ -624,6 +624,21 @@ test('an incompatible plan requests confirmation without submitting an installat
   assert.equal(shown.length, 0);
 });
 
+test('a loader that the player was not told about asks first, and the install then brings it', async () => {
+  const new_game = { version_id: 'loader-version', loader_key: 'fabric', minecraft_version: '1.21.1' };
+  const plan = { ...conflictPlan, conflicts: [], new_game };
+  const { actions, requests } = await actionHarness(plan);
+  const add = actions.addToInstance;
+  assert.equal((await add('instance-a', [selection], 'Example')).status, 'needs-confirmation');
+  assert.equal((await add('instance-a', [selection], 'Example', 'forge')).status, 'needs-confirmation');
+  assert.equal((await add('instance-a', [selection], 'Example', 'fabric')).status, 'queued');
+  const sent = requests.filter((request) => request.path === '/content/install').map((request) => request.body);
+  assert.deepEqual(
+    sent.map((body) => /** @type {{ new_game?: string }} */ (body).new_game),
+    ['loader-version'],
+  );
+});
+
 test('queue admission is reported as queued and delegated to the shared downloads owner', async () => {
   const { actions, requests, shown, notices } = await actionHarness();
   const outcome = await actions.addToInstance('instance-a', [selection], 'Example');

@@ -16,7 +16,7 @@ use super::{
     provenance::MANIFEST_FILE,
 };
 use crate::{
-    instances::{directory::RegisteredInstance, model::InstanceId},
+    instances::{directory::RegisteredInstance, game::GameChange, model::InstanceId},
     tasks::CancellationToken,
 };
 use axial_fs::{EntryKind, FileTrouble, inside, move_new, remove_tree};
@@ -53,6 +53,8 @@ pub(super) struct Receipt {
     pub(super) operation_id: uuid::Uuid,
     pub(super) instance_id: InstanceId,
     pub(super) changes: Vec<Change>,
+    /// The game that the instance gets with the last of these files.
+    pub(super) game: Option<GameChange>,
     #[serde(skip)]
     pub(super) before_manifest: Option<Vec<u8>>,
     #[serde(skip)]
@@ -74,6 +76,7 @@ impl Receipt {
             operation_id: uuid::Uuid::new_v4(),
             instance_id: instance.record().instance.id.clone(),
             changes,
+            game: None,
             before_manifest,
             after_manifest,
             relies_on,

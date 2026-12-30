@@ -5,6 +5,7 @@ pub mod directory;
 pub mod duplicate;
 pub(crate) mod found;
 pub mod from_pack;
+pub mod game;
 pub mod model;
 pub mod setup;
 mod shaders;

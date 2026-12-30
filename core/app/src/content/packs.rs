@@ -11,7 +11,7 @@ use super::model::{
 };
 use super::provenance::ManagedContentFileName;
 use super::resolve::{ResolutionTarget, pick_filtered_version, pick_version};
-use crate::tasks::CancellationToken;
+use crate::{instances::game::Game, tasks::CancellationToken};
 use axial_minecraft::fetch::{self, FetchError, Hash, Want};
 use axial_minecraft::loaders::LoaderComponentId;
 use axial_minecraft::portable_path::{
@@ -433,6 +433,8 @@ pub struct ModpackFileOption {
     pub size: Option<u64>,
     pub title: String,
     pub compatible: bool,
+    /// This is a mod or needs one of the pack, so it comes with the new game.
+    pub needs_loader: bool,
     /// The destination is occupied, or this exact project version is managed.
     pub installed: bool,
     /// The managed version of the same project when it differs from the pack's.
@@ -451,6 +453,10 @@ pub struct ModpackFilesPlan {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub loader: Option<String>,
+    /// The game that a plain instance gets with the mods of this pack.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub new_game: Option<Game>,
     pub files: Vec<ModpackFileOption>,
 }
 
@@ -463,6 +469,10 @@ pub(crate) struct PreviewFile {
 }
 
 impl PreviewFile {
+    pub(super) fn is_mod(&self) -> bool {
+        self.option.kind == ContentKind::Mod
+    }
+
     fn can_be_added(&self) -> bool {
         self.option.compatible && !self.option.installed
     }
@@ -506,6 +516,7 @@ impl PreviewFile {
 #[derive(Clone, Debug)]
 pub struct PackFilePreview {
     pack: ResolvedPack,
+    pub(super) new_game: Option<Game>,
     files: Vec<PreviewFile>,
 }
 
@@ -521,7 +532,14 @@ impl PackFilePreview {
                 .loader
                 .as_ref()
                 .map(|l| l.component_id.short_key().to_string()),
-            files: self.files.iter().map(|file| file.option.clone()).collect(),
+            new_game: self.new_game.clone(),
+            files: (0..self.files.len())
+                .map(|index| ModpackFileOption {
+                    needs_loader: (self.with_needs(vec![index]).iter())
+                        .any(|index| self.files[*index].is_mod()),
+                    ..self.files[index].option.clone()
+                })
+                .collect(),
         }
     }
 
@@ -533,7 +551,7 @@ impl PackFilePreview {
         if selection_ids.is_empty() {
             return Err(PackError::SelectionChanged);
         }
-        let mut chosen = selection_ids
+        let chosen = selection_ids
             .iter()
             .map(|id| {
                 self.files
@@ -542,6 +560,11 @@ impl PackFilePreview {
                     .ok_or(PackError::SelectionChanged)
             })
             .collect::<PackResult<Vec<_>>>()?;
+        let files = self.with_needs(chosen).into_iter();
+        Ok(files.map(|index| self.files[index].clone()).collect())
+    }
+
+    fn with_needs(&self, mut chosen: Vec<usize>) -> Vec<usize> {
         let mut next = 0;
         while let Some(&index) = chosen.get(next) {
             next += 1;
@@ -555,10 +578,7 @@ impl PackFilePreview {
                 }
             }
         }
-        Ok(chosen
-            .into_iter()
-            .map(|index| self.files[index].clone())
-            .collect())
+        chosen
     }
 }
 
@@ -648,6 +668,7 @@ pub async fn preview_files(
                 size: file.size,
                 title: bounded_text(title, "Pack file"),
                 compatible,
+                needs_loader: false,
                 installed: same_version || occupied.contains(&destination_key(&file.path)),
                 installed_version_id: managed_version.filter(|_| !same_version).cloned(),
             },
@@ -656,7 +677,11 @@ pub async fn preview_files(
         });
     }
     files.sort_by_key(|file| file.option.title.to_lowercase());
-    Ok(PackFilePreview { pack, files })
+    Ok(PackFilePreview {
+        pack,
+        new_game: None,
+        files,
+    })
 }
 
 pub fn file_selection_id(
@@ -1261,6 +1286,7 @@ mod tests {
                 size: Some(1),
                 title: name.into(),
                 compatible: true,
+                needs_loader: false,
                 installed: false,
                 installed_version_id: None,
             },
@@ -1292,6 +1318,7 @@ mod tests {
                 )
                 .unwrap(),
             },
+            new_game: None,
             files: vec![
                 file("library", &["core"]),
                 file("core", &["library", "not-in-the-pack"]),

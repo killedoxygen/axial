@@ -1,5 +1,8 @@
 pub use crate::content::resolve::ResolutionSelection as InstallQueueContentSelection;
-use crate::public::{OperationId, Tone};
+use crate::{
+    instances::game::Game,
+    public::{OperationId, Tone},
+};
 use axial_minecraft::{DownloadProgress, LoaderComponentId};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -89,6 +92,10 @@ pub enum InstallQueueRequest {
         instance_id: String,
         label: String,
         action: InstallQueueContentActionRequest,
+        /// The version that the instance gets with this content, when its own can't run it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        new_game: Option<String>,
     },
 }
 
@@ -134,6 +141,9 @@ pub struct InstallContentItem {
     pub instance_id: String,
     pub label: String,
     pub action: InstallQueueContentActionRequest,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub new_game: Option<Game>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, TS)]

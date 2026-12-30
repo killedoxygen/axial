@@ -66,13 +66,15 @@ export function planInstanceSetup(
   });
 }
 
-/** `label` names the queue entry for display; recorded content is labelled by the backend. */
+/** `label` names the queue entry for display; recorded content is labelled by the backend. `newGame` is the version of
+ * the game that a plan gives the instance along with them. */
 export function installContent(
   instanceId: string,
   selections: ResolutionSelection[],
   allowIncompatible = false,
   replaceFiles: string[] = [],
   label?: string,
+  newGame?: string,
 ): Promise<InstallAccepted> {
   return request('POST', '/content/install', {
     instance_id: instanceId,
@@ -80,6 +82,7 @@ export function installContent(
     allow_incompatible: allowIncompatible,
     ...(replaceFiles.length > 0 ? { replace_files: replaceFiles } : {}),
     ...(label ? { label } : {}),
+    ...(newGame ? { new_game: newGame } : {}),
   });
 }
 
@@ -126,6 +129,7 @@ export function installModpack(
   options: {
     selectedFileIds?: string[];
     includeOverrides?: boolean;
+    newGame?: string;
   } = {},
 ): Promise<InstallAccepted> {
   return request('POST', '/content/modpack/install', {
@@ -134,6 +138,7 @@ export function installModpack(
     version_id: versionId,
     selected_file_ids: options.selectedFileIds ?? [],
     include_overrides: options.includeOverrides ?? true,
+    ...(options.newGame ? { new_game: options.newGame } : {}),
   });
 }
 

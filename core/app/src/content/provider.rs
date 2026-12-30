@@ -1,6 +1,7 @@
 //! Modrinth response decoding and validation, independent of transport.
 
 use super::catalog::{ContentError, ContentResult};
+use super::compatibility::usual_first;
 use super::model::*;
 use serde_json::value::RawValue;
 use std::collections::HashSet;
@@ -457,6 +458,7 @@ pub(super) fn map_search_hit(hit: dto::SearchHit) -> ContentResult<CanonicalCont
             }
             loaders
         });
+    let loaders = usual_first(loaders);
     let categories = if hit.display_categories.is_empty() {
         hit.categories
     } else {
@@ -521,7 +523,7 @@ pub(super) fn map_project_detail(
         follows: project.followers,
         categories,
         game_versions: project.game_versions,
-        loaders: project.loaders,
+        loaders: usual_first(project.loaders),
         updated: project.updated,
     };
     Ok(ContentDetail {

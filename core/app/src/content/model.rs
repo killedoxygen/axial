@@ -294,6 +294,7 @@ pub struct CanonicalContent {
     pub categories: Vec<String>,
     #[serde(default)]
     pub game_versions: Vec<String>,
+    /// The one that Axial chooses first leads.
     #[serde(default)]
     pub loaders: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

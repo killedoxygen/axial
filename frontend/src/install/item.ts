@@ -15,11 +15,13 @@ export function isSameInstallItem(left: InstallItem, right: InstallItem): boolea
 /** The queue request that installs this item again. */
 export function installQueueRequest(item: InstallItem): InstallQueueRequest {
   if (item.content) {
+    const { new_game } = item.content;
     return {
       kind: 'content',
       instance_id: item.content.instance_id,
       label: item.content.label,
       action: item.content.action,
+      ...(new_game ? { new_game: new_game.version_id } : {}),
     };
   }
   if (!item.loader) return { kind: 'vanilla', version_id: item.version_id };

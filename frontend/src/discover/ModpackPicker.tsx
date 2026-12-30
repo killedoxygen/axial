@@ -11,7 +11,7 @@ import { Dialog } from '../ui/Modal';
 import { SelectionCheckbox } from '../ui/SelectionActionTray';
 import { errMessage } from '../app/toast';
 import type { ModpackFilesPlan } from '../generated/ModpackFilesPlan';
-import { KIND_ICON } from './shared';
+import { KIND_ICON, tagLabel } from './shared';
 
 type PickerContext = { open: boolean; instanceId: string; canonicalId: string; versionId?: string };
 
@@ -115,6 +115,10 @@ export function ModpackPicker({
     (total, file) => total + (selected.has(file.selection_id) ? (file.size ?? 0) : 0),
     0,
   );
+  // The mods of the pack bring its loader into an instance that has none.
+  const newGame = files.some((file) => file.needs_loader && selected.has(file.selection_id))
+    ? plan?.new_game
+    : undefined;
   const selectedUpdates = files.filter((file) => file.installed_version_id && selected.has(file.selection_id)).length;
 
   if (!open) return null;
@@ -138,6 +142,7 @@ export function ModpackPicker({
       const accepted = await installModpack(instanceId, canonicalId, plan.version_id, {
         selectedFileIds: [...selected],
         includeOverrides: false,
+        newGame: newGame?.version_id,
       });
       showInstallNotice(accepted);
       if (current()) onClose();
@@ -188,7 +193,7 @@ export function ModpackPicker({
       }
       actions={
         <Button busy={busy} onClick={() => void submit()} disabled={!plan || selected.size === 0 || busy}>
-          Add selected
+          {newGame ? `Add with ${tagLabel(newGame.loader_key)}` : 'Add selected'}
         </Button>
       }
     >

@@ -15,19 +15,11 @@ import { errMessage } from '../app/toast';
 import { ContentAction } from './ContentAction';
 import { cachedDetail, loadDetail } from './detail-cache';
 import { Gallery } from './Gallery';
-import { standing } from './in-instance';
+import { fits, installCandidate, standing } from './in-instance';
 import { InstallConflictSheet, useInstallFlow } from './install-flow';
 import { InstallTarget } from './InstallTarget';
 import { ExternalLink, ProjectBody } from './markdown';
-import {
-  ContentStats,
-  installCandidate,
-  InstanceTargetPicker,
-  KIND_ICON,
-  KIND_NOUN,
-  tagLabel,
-  versionFits,
-} from './shared';
+import { ContentStats, InstanceTargetPicker, KIND_ICON, KIND_NOUN, tagLabel } from './shared';
 import { contentTargets, targetInstance, tray } from './state';
 import { Picks } from './Picks';
 import { VersionsTable } from './VersionsTable';
@@ -93,15 +85,9 @@ export function ContentDetailView(): JSX.Element {
   const versions = detail.versions ?? [];
   const gallery = detail.gallery ?? [];
   const body = detail.body?.trim();
-  const unfit =
-    instance && versions.length > 0 && !versions.some((version) => versionFits(version, detail.kind, instance))
-      ? `No version supports ${instance.version_display.summary_label}`
-      : undefined;
-
-  const candidate = instance && !standing(instance, detail) && installCandidate(versions, detail.kind, instance);
+  const candidate = instance && !standing(instance, detail) && installCandidate(detail, instance);
   const isPack = detail.kind === 'modpack';
-  const fits = (target: EnrichedInstance): boolean =>
-    versions.some((version) => versionFits(version, detail.kind, target));
+  const takes = (target: EnrichedInstance): boolean => versions.length > 0 && fits(target, detail);
 
   return (
     <Page>
@@ -113,16 +99,16 @@ export function ContentDetailView(): JSX.Element {
             ) : (
               !isPack &&
               tray.value.length === 0 &&
-              (contentTargets.value.some(fits) ? (
+              (contentTargets.value.some(takes) ? (
                 <InstanceTargetPicker
-                  fits={fits}
+                  fits={takes}
                   onPick={(id) => navigate({ name: 'content', id: detail.canonical_id, target: id })}
                 />
               ) : (
                 contentTargets.value.length > 0 && <Fact>Fits none of your instances</Fact>
               ))
             )}
-            <ContentAction item={detail} instance={instance} flow={flow} unfit={unfit} creates={isPack} lead />
+            <ContentAction item={detail} instance={instance} flow={flow} creates={isPack} lead />
           </>
         }
       >

@@ -6,7 +6,6 @@ import { SelectField } from '../ui/Select';
 import { formatCount } from '../ui/format';
 import { LOADER_LABELS, type LoaderKey } from '../create/defaults';
 import type { ContentKind } from '../generated/ContentKind';
-import type { ContentVersion } from '../generated/ContentVersion';
 import type { EnrichedInstance } from '../generated/EnrichedInstance';
 import { contentTargets } from './state';
 
@@ -31,39 +30,13 @@ export const KIND_NOUN: Record<ContentKind, string> = {
   shader_pack: 'shader pack',
 };
 
+/** What has to run on an instance's game. */
+export function gameLabel({ version_display }: EnrichedInstance): string {
+  return version_display.supports_mods ? version_display.summary_label : `Minecraft ${version_display.minecraft_label}`;
+}
+
 export function usesLoaderFilter(kind: ContentKind): boolean {
   return kind === 'mod' || kind === 'modpack';
-}
-
-export function versionFits(version: ContentVersion, kind: ContentKind, instance: EnrichedInstance | null): boolean {
-  if (!instance) return true;
-  const display = instance.version_display;
-  if (display.minecraft_label !== 'Unknown' && !version.game_versions.includes(display.minecraft_label)) return false;
-  if (!usesLoaderFilter(kind) || version.loaders.length === 0) return true;
-  return version.loaders.includes(display.loader_key);
-}
-
-const CHANNEL_RANK: Record<ContentVersion['channel'], number> = { release: 2, beta: 1, alpha: 0 };
-
-/** The version an add would choose for this instance: the backend prefers releases, then the newest
- * fitting version with one unambiguous file. Display only; the install plan remains authoritative. */
-export function installCandidate(
-  versions: ContentVersion[],
-  kind: ContentKind,
-  instance: EnrichedInstance | null,
-): ContentVersion | undefined {
-  const installable = (version: ContentVersion): boolean => {
-    const primaries = version.files.filter((file) => file.primary).length;
-    return primaries === 1 || (primaries === 0 && version.files.length === 1);
-  };
-  return versions
-    .filter((version) => installable(version) && versionFits(version, kind, instance))
-    .reduce<ContentVersion | undefined>((best, version) => {
-      if (!best) return version;
-      const rank = CHANNEL_RANK[version.channel] - CHANNEL_RANK[best.channel];
-      if (rank !== 0) return rank > 0 ? version : best;
-      return (version.published ?? '') > (best.published ?? '') ? version : best;
-    }, undefined);
 }
 
 export function compareMcDesc(a: string, b: string): number {
@@ -99,10 +72,10 @@ export function ContentStats({ downloads, follows }: { downloads: number; follow
 
 /** The instances content can be installed into, as a select; nothing when none fit. */
 export function InstanceTargetPicker({
-  fits,
+  fits = () => true,
   onPick,
 }: {
-  fits: (instance: EnrichedInstance) => boolean;
+  fits?: (instance: EnrichedInstance) => boolean;
   onPick: (instanceId: string) => void;
 }): JSX.Element | null {
   const options = contentTargets.value.filter(fits).map((instance) => ({

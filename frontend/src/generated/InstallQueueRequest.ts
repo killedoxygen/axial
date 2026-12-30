@@ -2,4 +2,8 @@
 import type { InstallQueueContentActionRequest } from "./InstallQueueContentActionRequest";
 import type { LoaderComponentId } from "./LoaderComponentId";
 
-export type InstallQueueRequest = { "kind": "vanilla", version_id: string, } | { "kind": "loader", component_id: LoaderComponentId, build_id: string, } | { "kind": "content", instance_id: string, label: string, action: InstallQueueContentActionRequest, };
+export type InstallQueueRequest = { "kind": "vanilla", version_id: string, } | { "kind": "loader", component_id: LoaderComponentId, build_id: string, } | { "kind": "content", instance_id: string, label: string, action: InstallQueueContentActionRequest, 
+/**
+ * The version that the instance gets with this content, when its own can't run it.
+ */
+new_game?: string, };

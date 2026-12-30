@@ -11,10 +11,12 @@ export interface AddOutcome {
   error?: string;
 }
 
+/** `loader` is the one that the player was told comes along. */
 export async function addToInstance(
   instanceId: string,
   selections: ResolutionSelection[],
   label: string,
+  loader?: string,
 ): Promise<AddOutcome> {
   let plan: ResolutionPlan;
   try {
@@ -25,7 +27,7 @@ export async function addToInstance(
     return { status: 'failed', error: message };
   }
 
-  if (plan.conflicts.length > 0) {
+  if (plan.conflicts.length > 0 || (plan.new_game && plan.new_game.loader_key !== loader)) {
     return { status: 'needs-confirmation', plan };
   }
 
@@ -47,7 +49,8 @@ export async function commitInstall(
         )
       : [];
   try {
-    showInstallNotice(await installContent(instanceId, selections, allowIncompatible, replaceFiles, label));
+    const newGame = plan?.new_game?.version_id;
+    showInstallNotice(await installContent(instanceId, selections, allowIncompatible, replaceFiles, label, newGame));
   } catch (error) {
     const message = errMessage(error);
     toast(message, 'err');

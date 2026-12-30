@@ -7,21 +7,23 @@ import type { ResolutionSelection } from '../generated/ResolutionSelection';
 import type { ResolutionPlan } from '../generated/ResolutionPlan';
 import { addToInstance, commitInstall, type AddOutcome } from './actions';
 import { createInstallWorkflow } from './install-workflow';
+import { tagLabel } from './shared';
 
 export interface InstallFlow {
   busy: boolean;
   plan: ResolutionPlan | null;
   installable: ResolutionSelection[];
   staged: ResolutionSelection[];
-  add: (selections: ResolutionSelection[], label: string) => Promise<AddOutcome>;
+  /** `loader` is the one that the player was told comes along. */
+  add: (selections: ResolutionSelection[], label: string, loader?: string) => Promise<AddOutcome>;
   confirm: () => Promise<AddOutcome>;
   installRest: () => Promise<AddOutcome>;
   cancel: () => void;
 }
 
 /** The one way content gets added to an instance from the UI: plan first, and
- * when the plan has conflicts hold them (render them with InstallConflictSheet)
- * until the person decides. Every add button shares this so none of them can
+ * when the plan has conflicts, or a loader that nobody was told about, hold it
+ * (render it with InstallConflictSheet) until the person decides. Every add button shares this so none of them can
  * silently drop a conflict outcome. */
 export function useInstallFlow(instanceId: string | undefined): InstallFlow {
   const [, redraw] = useState(0);
@@ -83,6 +85,23 @@ function ConflictSheet({
   onConfirm: () => void;
   onInstallRest: () => void;
 }): JSX.Element {
+  const loader = plan.new_game && tagLabel(plan.new_game.loader_key);
+  if (loader && plan.conflicts.length === 0) {
+    return (
+      <Dialog
+        title={`This needs ${loader}`}
+        lead="The instance has no mod loader yet. Its worlds and settings stay as they are."
+        cancel="Cancel"
+        busy={busy}
+        onClose={onCancel}
+        actions={
+          <Button busy={busy} onClick={onConfirm} disabled={busy}>
+            Install with {loader}
+          </Button>
+        }
+      />
+    );
+  }
   const toInstall = plan.items.filter((item) => !item.already_installed || item.update);
   const overridable =
     toInstall.length > 0 &&
@@ -90,7 +109,7 @@ function ConflictSheet({
   const replacing = plan.conflicts.filter((conflict) => conflict.kind === 'existing_file').length;
   const onlyReplacing = replacing > 0 && replacing === plan.conflicts.length;
   const partial = skipped > 0;
-  const files = `${plural(toInstall.length, 'file', 'files')} would be installed${
+  const files = `${plural(toInstall.length, 'file', 'files')} would be installed${loader ? ` with ${loader}` : ''}${
     plan.total_download_bytes > 0 ? ` (${formatBytes(plan.total_download_bytes)})` : ''
   }.`;
   return (

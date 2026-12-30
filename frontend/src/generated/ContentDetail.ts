@@ -9,4 +9,8 @@ export type ContentDetail = { body: string, gallery: Array<GalleryImage>, versio
 /**
  * The screenshot its author chose to represent it.
  */
-cover_url?: string, downloads: number, follows: number, categories: Array<string>, game_versions: Array<string>, loaders: Array<string>, updated?: string, };
+cover_url?: string, downloads: number, follows: number, categories: Array<string>, game_versions: Array<string>, 
+/**
+ * The one that Axial chooses first leads.
+ */
+loaders: Array<string>, updated?: string, };

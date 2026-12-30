@@ -10,8 +10,9 @@ import type { ContentVersion } from '../generated/ContentVersion';
 import type { ReleaseChannel } from '../generated/ReleaseChannel';
 import type { EnrichedInstance } from '../generated/EnrichedInstance';
 import { ContentAction } from './ContentAction';
+import { loaderAlong, versionFits } from './in-instance';
 import type { InstallFlow } from './install-flow';
-import { compareMcDesc, tagLabel, usesLoaderFilter, versionFits } from './shared';
+import { compareMcDesc, tagLabel, usesLoaderFilter } from './shared';
 
 const CHANNELS: SelectFieldOption<'' | ReleaseChannel>[] = [
   { value: '', label: 'All channels' },
@@ -52,7 +53,8 @@ export function VersionsTable({
     return versions.some((version) => version.game_versions.includes(wanted)) ? wanted : '';
   });
   const [loader, setLoader] = useState(() => {
-    const wanted = instance && usesLoaderFilter(detail.kind) ? instance.version_display.loader_key : '';
+    const own = instance && usesLoaderFilter(detail.kind) ? instance.version_display.loader_key : '';
+    const wanted = (instance && loaderAlong(instance, detail)) ?? own;
     return versions.some((version) => version.loaders.includes(wanted)) ? wanted : '';
   });
 
@@ -158,7 +160,6 @@ export function VersionsTable({
                   instance={instance}
                   flow={flow}
                   creates={detail.kind === 'modpack'}
-                  unfit={instance && !fits ? `Does not fit ${instance.version_display.summary_label}` : undefined}
                 />
               </span>
             </div>

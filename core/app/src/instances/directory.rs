@@ -593,7 +593,7 @@ fn record_params(record: &InstanceRecord) -> InstanceResult<[String; 3]> {
     Ok([stored.id.as_str().to_owned(), stored.name, json])
 }
 
-fn write(tx: &Transaction<'_>, record: &InstanceRecord) -> InstanceResult<()> {
+pub(super) fn write(tx: &Transaction<'_>, record: &InstanceRecord) -> InstanceResult<()> {
     let affected = tx.execute(
         "UPDATE instances SET name=?2,record_json=?3 WHERE id=?1",
         record_params(record)?,
@@ -611,7 +611,7 @@ fn require_exact(record: &InstanceRecord, expected: &InstanceRecord) -> Instance
     Ok(())
 }
 
-fn advance(record: &mut InstanceRecord) -> InstanceResult<()> {
+pub(super) fn advance(record: &mut InstanceRecord) -> InstanceResult<()> {
     let revision = record.instance.revision.checked_add(1);
     record.instance.revision = revision.ok_or(InstanceError::Conflict)?;
     Ok(())
