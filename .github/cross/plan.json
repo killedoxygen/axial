@@ -19,7 +19,7 @@
  "jobs": [
   {
    "game": "fabric-1.21.1",
-   "tag": "sfab21-c",
+   "tag": "sfab21-a",
    "without": "set=fabric-1.21.1-1",
    "rounds": "4",
    "order": "off:half next:half",
@@ -38,5 +38,5 @@
  "preset": "",
  "slow": 1,
  "opens": 0,
- "try": 1798645378
+ "try": 1798645473
 }

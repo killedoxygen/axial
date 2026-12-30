@@ -89,7 +89,9 @@ jobs:
           for kind in $KINDS; do
             [ $kind = off ] && continue; name=$kind
             for pair in $LAUNCHERS; do [ "${pair%%=*}" = $kind ] && name=${pair#*=}; done
-            cp -r "launchers/launcher-$name-${{ matrix.job.os }}" "bin-$kind"
+            # A single launcher is unpacked without a folder of its own.
+            from="launchers/launcher-$name-${{ matrix.job.os }}"; [ -d "$from" ] || from=launchers
+            cp -r "$from" "bin-$kind"
           done
           cp -r bin-main bin-off
       - if: runner.os == 'Linux'
