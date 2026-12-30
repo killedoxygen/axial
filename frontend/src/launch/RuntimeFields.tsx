@@ -5,21 +5,32 @@ import { Icon } from '../ui/Icons';
 import { Popover } from '../ui/Popover';
 import { Field } from '../ui/Field';
 import { listJavaRuntimes } from '../instances/api';
+import { desktopPlatform } from '../platform/native';
+import type { JavaRuntimeResult } from '../generated/JavaRuntimeResult';
 import type { JavaSelection } from '../generated/JavaSelection';
 
 const MANAGED_VALUE = '';
 const CUSTOM_VALUE = '__custom__';
 
-let runtimeRequest: Promise<string[]> | null = null;
+let runtimeRequest: Promise<JavaRuntimeResult[]> | null = null;
 
-function loadRuntimes(): Promise<string[]> {
+function loadRuntimes(): Promise<JavaRuntimeResult[]> {
   runtimeRequest ??= listJavaRuntimes()
-    .then(({ runtimes }) => runtimes.map((runtime) => runtime.component))
+    .then(({ runtimes }) => runtimes)
     .catch(() => [])
     .finally(() => {
       runtimeRequest = null;
     });
   return runtimeRequest;
+}
+
+/** "Java 21". Its own name only where nothing else tells it from another one. */
+function javaName(component: string, runtimes: JavaRuntimeResult[] | null): string {
+  if (!runtimes) return 'Java';
+  const major = runtimes.find((runtime) => runtime.component === component)?.major;
+  if (!major) return component;
+  const isAlone = runtimes.filter((runtime) => runtime.major === major).length === 1;
+  return isAlone ? `Java ${major}` : `Java ${major} (${component})`;
 }
 
 export function JavaPathField({
@@ -37,10 +48,10 @@ export function JavaPathField({
   /** The Java that Settings gives to every instance. */
   inherited?: string;
 }): JSX.Element {
-  const [runtimes, setRuntimes] = useState<string[] | null>(null);
+  const [runtimes, setRuntimes] = useState<JavaRuntimeResult[] | null>(null);
   const component = selection?.kind === 'component' ? selection.component : undefined;
   const trimmed = value.trim();
-  const matchesDetected = runtimes?.includes(trimmed);
+  const matchesDetected = runtimes?.some((runtime) => runtime.component === trimmed);
   const matchesComponent = component !== undefined && (trimmed === '' || trimmed === component);
   const isCustom = runtimes !== null && trimmed.length > 0 && !matchesDetected && !matchesComponent;
   const savedCustom = selection?.kind === 'custom' && trimmed === '';
@@ -68,12 +79,13 @@ export function JavaPathField({
     customOpen || isCustom || savedCustom ? CUSTOM_VALUE : matchesDetected ? trimmed : (component ?? MANAGED_VALUE);
 
   const options = useMemo(() => {
-    const isPath = inherited !== '' && runtimes !== null && !runtimes.includes(inherited);
-    const base = [{ value: MANAGED_VALUE, label: isPath ? 'Path from Settings' : inherited || 'Automatic' }];
-    const components = new Set(runtimes);
+    const components = new Set(runtimes?.map((runtime) => runtime.component));
+    const isPath = inherited !== '' && runtimes !== null && !components.has(inherited);
+    const own = inherited ? javaName(inherited, runtimes) : 'Automatic';
+    const base = [{ value: MANAGED_VALUE, label: isPath ? 'Path from Settings' : own }];
     if (component) components.add(component);
     components.delete(inherited);
-    const detected = [...components].map((value) => ({ value, label: value }));
+    const detected = [...components].map((value) => ({ value, label: javaName(value, runtimes) }));
     return [...base, ...detected, { value: CUSTOM_VALUE, label: 'Custom path…' }];
   }, [runtimes, inherited, component]);
 
@@ -101,7 +113,13 @@ export function JavaPathField({
           <input
             type="text"
             value={matchesDetected ? '' : value}
-            placeholder={savedCustom ? 'Saved custom path (hidden). Type to replace.' : '/path/to/java'}
+            placeholder={
+              savedCustom
+                ? 'Saved custom path (hidden). Type to replace.'
+                : desktopPlatform() === 'windows'
+                  ? 'C:\\path\\to\\java.exe'
+                  : '/path/to/java'
+            }
             autocomplete="off"
             spellcheck={false}
             aria-label="Custom Java path"
