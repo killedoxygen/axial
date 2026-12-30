@@ -14,7 +14,10 @@ use crate::{
     },
     instances::{
         model::{InstanceError, InstanceId},
-        setup::{SetupWork, has_pending as has_pending_setup, mark as mark_setup},
+        setup::{
+            SetupWork, has_pending as has_pending_setup, is_going_on as is_being_set_up,
+            mark as mark_setup,
+        },
     },
     library::{GenerationPin, LibraryLifecycle},
     public::{OperationId, Tone},
@@ -22,7 +25,7 @@ use crate::{
         MetadataStore, Migration, StorageError,
         rusqlite::{self, OptionalExtension, params},
     },
-    tasks::{ArtifactKey, CancellationToken, Exclusions, TaskHandle, TaskOwner},
+    tasks::{ArtifactKey, CancellationToken, ExclusionLease, Exclusions, TaskHandle, TaskOwner},
     telemetry::{Telemetry, TelemetryErrorKind, TelemetryEvent},
 };
 use axial_fs::FileTrouble;
@@ -106,6 +109,10 @@ pub enum InstallError {
     LoaderUnavailable,
     #[error("Content installation is unavailable.")]
     ContentUnavailable,
+    #[error(
+        "The instance can't be changed right now. Wait for the game or the current change to finish."
+    )]
+    InstanceInUse,
     #[error(
         "Content changed or conflicts with existing files. Review the selection and try again."
     )]
@@ -864,17 +871,15 @@ impl InstallQueue {
             if self.inner.owner.is_closing() {
                 return;
             }
-            state
-                .entries
-                .iter()
+            // Its setup comes first. What the player added since waits behind it.
+            let mut entries = (state.active.iter().chain(&state.queued))
+                .filter_map(|entry| Some((entry, state.entries.get(entry)?)));
+            entries
                 .find(|(_, entry)| {
-                    let InstallQueueRequest::Content { instance_id, .. } = &entry.request else {
-                        return false;
-                    };
-                    instance_id == id.as_str()
-                        && entry.setup.is_none()
-                        && !entry.status.phase.is_finished()
+                    matches!(&entry.request, InstallQueueRequest::Content { instance_id, .. }
+                        if instance_id == id.as_str())
                 })
+                .filter(|(_, entry)| entry.setup.is_none())
                 .map(|(entry, _)| entry.clone())
         };
         if let Some(entry) = waiting {
@@ -1239,6 +1244,7 @@ impl InstallQueue {
     /// May be called after startup to resume only entries that never began effects.
     pub fn resume_queued(&self) {
         let mut changes = self.inner.owner.subscribe();
+        let mut released = self.inner.exclusions.released();
         self.start_next();
         let needs_scheduler = {
             let state = self.inner.state.lock().expect("install queue lock");
@@ -1263,6 +1269,7 @@ impl InstallQueue {
                 tokio::select! {
                     change = changes.changed() => if change.is_err() { break; },
                     change = queue_changes.changed() => if change.is_err() { break; },
+                    _ = released.recv() => {}
                 }
                 queue.start_next();
             }
@@ -1457,24 +1464,30 @@ impl InstallQueue {
             return;
         };
         let entry = state.entries.get_mut(&id).expect("queued install exists");
+        // A change of the content has its instance to itself, from the start to the end.
+        let mut target = None;
         if let InstallQueueRequest::Content { instance_id, .. } = &entry.request {
             if self.content.is_none() {
                 return;
             }
-            let Ok(instance_id) = instance_id.parse::<InstanceId>() else {
+            let Ok(instance) = instance_id.parse::<InstanceId>() else {
                 return;
             };
-            if entry.setup.is_none()
-                && has_pending_setup(&self.inner.storage, &instance_id).unwrap_or(true)
-            {
-                return;
+            if entry.setup.is_none() {
+                if is_being_set_up(&self.inner.storage, &instance).unwrap_or(true) {
+                    return;
+                }
+                // Others are done after a moment, but a game can go on for hours. So the
+                // change starts beside it and tells the player to wait for the game.
+                let is_playing = self.inner.exclusions.is_playing(instance_id);
+                target = (!is_playing).then(|| instance_id.clone());
             }
         }
         let Some(pin) = entry.pin.clone() else {
             return;
         };
         let Ok(lease) = self.inner.exclusions.try_acquire(
-            std::iter::empty::<String>(),
+            target,
             install_artifacts(&entry.request, &pin.library_id().to_string()),
         ) else {
             return;
@@ -1496,13 +1509,17 @@ impl InstallQueue {
         state.queued.pop_front();
         let queue = self.clone();
         let worker_id = id.clone();
-        let retained = (pin.clone(), lease, setup);
+        // A change of the content guards the instance itself, and has released it by the time
+        // that it counts as done.
+        let shared =
+            (!matches!(request, InstallQueueRequest::Content { .. })).then(|| lease.clone());
+        let retained = (pin.clone(), shared, setup);
         let result = self
             .inner
             .owner
             .try_spawn(retained, move |owner_cancel| async move {
                 let result = queue
-                    .run(&worker_id, &pin, request, cancel, owner_cancel)
+                    .run(&worker_id, &pin, lease, request, cancel, owner_cancel)
                     .await;
                 queue.finish(&worker_id, result);
             });
@@ -1544,6 +1561,7 @@ impl InstallQueue {
         &self,
         id: &str,
         pin: &GenerationPin,
+        lease: ExclusionLease,
         request: InstallQueueRequest,
         cancel: CancellationToken,
         owner_cancel: CancellationToken,
@@ -1576,7 +1594,7 @@ impl InstallQueue {
         } = request
         {
             return self
-                .run_content(id, &instance_id, action, &owner_cancel)
+                .run_content(id, pin, lease, &instance_id, action, &owner_cancel)
                 .await;
         }
         let install = async {
@@ -1616,6 +1634,8 @@ impl InstallQueue {
     async fn run_content(
         &self,
         id: &str,
+        pin: &GenerationPin,
+        lease: ExclusionLease,
         instance_id: &str,
         action: InstallQueueContentActionRequest,
         cancel: &CancellationToken,
@@ -1635,6 +1655,9 @@ impl InstallQueue {
                 .ok_or(WorkFailure::Failed(InstallError::NotFound))?;
             (entry.setup.clone(), entry.item.version_id.clone())
         };
+        if let Some(work) = setup {
+            return self.run_setup(id, &work, cancel).await;
+        }
         let record = mutations
             .directories()
             .registry()
@@ -1643,36 +1666,24 @@ impl InstallQueue {
         if record.instance.version_id != version_id {
             return Err(WorkFailure::Failed(InstallError::ContentConflict));
         }
-        let progress = self.progress_of(id);
-        let completion = self.completion(id);
-        if let Some(work) = setup {
-            self.ready_version(
-                work.instance().generation(),
-                &work.instance().record().instance.version_id,
-            )
-            .await
-            .map_err(WorkFailure::Failed)?;
-            let result = work.execute(cancel, progress, completion).await;
-            return self.content_outcome(&instance_id, result.map_err(setup_failure), cancel);
-        }
         let mutations = mutations
             .as_ref()
             .clone()
-            .with_progress(progress)
-            .with_completion(completion);
+            .with_progress(self.progress_of(id))
+            .with_completion(self.completion(id));
         let service = service.with_cancellation(cancel.clone());
         let mut waiting = None;
         let result: Result<(), MutationError> = async {
+            let admitted = mutations
+                .directories()
+                .admit_taken(&instance_id, pin.clone(), lease)
+                .map_err(|_| MutationError::Unavailable)?;
             let task = match action {
                 InstallQueueContentActionRequest::Install {
                     selections,
                     allow_incompatible,
                     replace_files,
                 } => {
-                    let admitted = mutations
-                        .directories()
-                        .admit(&instance_id)
-                        .map_err(|_| MutationError::Unavailable)?;
                     if admitted.record().instance.version_id != version_id {
                         return Err(MutationError::Changed);
                     }
@@ -1687,14 +1698,13 @@ impl InstallQueue {
                         .await?;
                     return Ok(());
                 }
-                InstallQueueContentActionRequest::Uninstall { canonical_ids } => mutations
-                    .remove_many(
-                        &instance_id,
-                        &canonical_ids
-                            .into_iter()
-                            .map(CanonicalId)
-                            .collect::<Vec<_>>(),
-                    )?,
+                InstallQueueContentActionRequest::Uninstall { canonical_ids } => mutations.remove(
+                    admitted,
+                    &canonical_ids
+                        .into_iter()
+                        .map(CanonicalId)
+                        .collect::<Vec<_>>(),
+                )?,
                 InstallQueueContentActionRequest::Modpack {
                     canonical_id,
                     version_id,
@@ -1710,12 +1720,12 @@ impl InstallQueue {
                                 crate::content::packs::PackVersion::Exact(&version_id),
                             )
                             .await?;
-                        mutations.install_pack(&service, &instance_id, pack, include_overrides)?
+                        mutations.install_pack(&service, admitted, pack, include_overrides)?
                     } else {
                         mutations
                             .install_selected_pack(
                                 &service,
-                                &instance_id,
+                                admitted,
                                 &canonical_id,
                                 &version_id,
                                 &selected_file_ids,
@@ -1734,6 +1744,23 @@ impl InstallQueue {
             }
             outcome => outcome,
         }
+    }
+
+    /// A new instance belongs to its setup until its content is there.
+    async fn run_setup(
+        &self,
+        id: &str,
+        work: &SetupWork,
+        cancel: &CancellationToken,
+    ) -> Result<InstallOutcome, WorkFailure> {
+        let instance = &work.instance().record().instance;
+        self.ready_version(work.instance().generation(), &instance.version_id)
+            .await
+            .map_err(WorkFailure::Failed)?;
+        let result = work
+            .execute(cancel, self.progress_of(id), self.completion(id))
+            .await;
+        self.content_outcome(&instance.id, result.map_err(setup_failure), cancel)
     }
 
     fn progress_of(&self, id: &str) -> Progress {
@@ -1813,19 +1840,14 @@ impl InstallQueue {
             .content
             .as_ref()
             .ok_or(InstallError::ContentUnavailable)?;
-        let (pin, setup, instance_id, action) = {
+        let (pin, setup, instance_id) = {
             let state = self.inner.state.lock().expect("install queue lock");
             let entry = state.entries.get(id).ok_or(InstallError::NotFound)?;
-            let InstallQueueRequest::Content {
-                instance_id,
-                action,
-                ..
-            } = entry.request.clone()
-            else {
+            let InstallQueueRequest::Content { instance_id, .. } = entry.request.clone() else {
                 return Err(InstallError::InvalidRequest);
             };
             let pin = entry.pin.clone().ok_or(InstallError::LibraryUnavailable)?;
-            (pin, entry.setup.clone(), instance_id, action)
+            (pin, entry.setup.clone(), instance_id)
         };
         let instance: InstanceId = instance_id
             .parse()
@@ -1872,17 +1894,15 @@ impl InstallQueue {
                     } else {
                         Err(MutationError::Cancelled)
                     };
-                    let result = match ended {
-                        Ok(()) | Err(MutationError::Cancelled) if setup.is_some() => {
-                            queue
-                                .run_content(&worker_id, &instance_id, action, &cancel)
-                                .await
+                    let result = match (ended, setup) {
+                        (Ok(()) | Err(MutationError::Cancelled), Some(work)) => {
+                            queue.run_setup(&worker_id, &work, &cancel).await
                         }
                         // A complete change has saved its success, so nothing is left of this one.
-                        Err(MutationError::Cancelled) => {
+                        (Err(MutationError::Cancelled), None) => {
                             Err(WorkFailure::Failed(InstallError::ContentInterrupted))
                         }
-                        ended => queue.content_outcome(&instance, ended, &cancel),
+                        (ended, _) => queue.content_outcome(&instance, ended, &cancel),
                     };
                     queue.finish(&worker_id, result);
                 })
@@ -2340,8 +2360,8 @@ fn content_failure(error: &MutationError) -> InstallError {
         MutationError::Cancelled
         | MutationError::Content(ContentError::Cancelled)
         | MutationError::Pack(PackError::Cancelled) => InstallError::Cancelled,
-        MutationError::Unavailable
-        | MutationError::Download
+        MutationError::Unavailable => InstallError::InstanceInUse,
+        MutationError::Download
         | MutationError::Content(ContentError::Provider(_))
         | MutationError::Pack(PackError::Download | PackError::Provider) => InstallError::Failed,
     }
@@ -2625,7 +2645,7 @@ pub(crate) mod tests {
                 )),
                 InstallError::Failed,
             ),
-            (MutationError::Unavailable, InstallError::Failed),
+            (MutationError::Unavailable, InstallError::InstanceInUse),
         ] {
             assert_eq!(content_failure(&error), expected, "{error:?}");
         }

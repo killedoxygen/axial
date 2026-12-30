@@ -142,7 +142,7 @@ function buildCommands(): Command[] {
       id: 'action:music',
       group: 'action',
       icon: Music.enabled ? 'music-off' : 'music',
-      label: Music.enabled ? 'Mute background music' : 'Play background music',
+      label: Music.enabled ? 'Turn music off' : 'Turn music on',
       perform: () => {
         Music.toggle();
         close();
@@ -152,7 +152,7 @@ function buildCommands(): Command[] {
       id: 'action:sounds',
       group: 'action',
       icon: 'headphones',
-      label: local.sounds ? 'Turn UI sounds off' : 'Turn UI sounds on',
+      label: local.sounds ? 'Turn button sounds off' : 'Turn button sounds on',
       perform: () => {
         local.sounds = !local.sounds;
         Sound.enabled = local.sounds;

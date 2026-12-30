@@ -463,6 +463,14 @@ mod tests {
                 move |uri: axum::http::Uri| {
                     let (requested, gate, paths) = (requested.clone(), gate.clone(), paths.clone());
                     async move {
+                        // Their files lie in the game folder already, so nothing is downloaded.
+                        let present = |project: &str, dependencies| {
+                            let mut release =
+                                release(project, &format!("{project}.zip"), dependencies);
+                            release[0]["files"][0]["hashes"]["sha512"] = json!(SHA512_ABC);
+                            Json(release).into_response()
+                        };
+                        let is_new = !paths.lock().unwrap().iter().any(|path| path == uri.path());
                         paths.lock().unwrap().push(uri.path().to_owned());
                         match uri.path() {
                             "/v2/search" => Json(json!({
@@ -507,6 +515,30 @@ mod tests {
                             "/v2/project/pack/version" => {
                                 Json(release("pack", "fixture.mrpack", json!([]))).into_response()
                             }
+                            "/v2/projects"
+                                if uri.query().is_some_and(|query| {
+                                    query.contains("first") || query.contains("second")
+                                }) =>
+                            {
+                                let query = uri.query().unwrap();
+                                let asked = ["first", "second"].into_iter();
+                                let projects = asked.filter(|id| query.contains(id)).map(|id| {
+                                    json!({"id":id, "title":id, "project_type":"resourcepack"})
+                                });
+                                Json(projects.collect::<Vec<_>>()).into_response()
+                            }
+                            "/v2/project/first/version" => {
+                                if is_new {
+                                    requested.add_permits(1);
+                                    gate.acquire().await.unwrap().forget();
+                                }
+                                present("first", json!([]))
+                            }
+                            "/v2/project/second/version" => present(
+                                "second",
+                                json!([{"project_id":"first", "version_id":null,
+                                    "dependency_type":"required"}]),
+                            ),
                             _ => {
                                 requested.add_permits(1);
                                 gate.acquire().await.unwrap().forget();
@@ -890,6 +922,47 @@ mod tests {
         fixture.gate.add_permits(1);
         assert_eq!(fixture.terminal(&id).await, InstallOutcome::Failed);
         assert!(!fixture.game.join("resourcepacks/blocked.zip").exists());
+        fixture.close().await;
+    }
+
+    #[tokio::test]
+    async fn an_install_waits_for_the_one_before_it_and_builds_on_what_that_brought() {
+        let fixture = Fixture::new().await;
+        for file in ["first.zip", "second.zip"] {
+            std::fs::write(fixture.game.join("resourcepacks").join(file), b"abc").unwrap();
+        }
+        let selected = |project: &str| json!([{"canonical_id":format!("modrinth:{project}"), "kind":"resource_pack"}]);
+        let install = |project: &str| {
+            let request = json!({"instance_id":fixture.id, "selections":selected(project)});
+            fixture.post("/api/v1/content/install", request)
+        };
+        let (status, first) = install("first").await;
+        assert_eq!(status, StatusCode::OK, "{first}");
+        tokio::time::timeout(PATIENCE, fixture.requested.acquire())
+            .await
+            .expect("the first one runs")
+            .unwrap()
+            .forget();
+
+        let target = json!({"kind":"instance", "instance_id":fixture.id});
+        let request = json!({"target":target, "selections":selected("second")});
+        let (status, plan) = fixture.post("/api/v1/content/plan", request).await;
+        assert_eq!(status, StatusCode::OK, "{plan}");
+        let (status, second) = install("second").await;
+        assert_eq!(status, StatusCode::OK, "{second}");
+        let queue = fixture.queue().snapshot();
+        assert_eq!(queue.active.unwrap().install_id, Some(started(&first)));
+        assert_eq!(queue.items.len(), 1);
+
+        fixture.gate.add_permits(1);
+        for accepted in [&first, &second] {
+            let ended = fixture.terminal(&started(accepted)).await;
+            assert_eq!(ended, InstallOutcome::Succeeded);
+        }
+        let manifest = std::fs::read(fixture.game.join(MANIFEST_FILE)).unwrap();
+        let manifest = ContentManifest::decode_managed(Some(&manifest)).unwrap();
+        let installed = manifest.entries().iter().map(ManifestEntry::project_id);
+        assert_eq!(installed.collect::<Vec<_>>(), ["first", "second"]);
         fixture.close().await;
     }
 

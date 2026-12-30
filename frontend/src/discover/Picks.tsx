@@ -49,7 +49,7 @@ export function Picks(): JSX.Element | null {
   const flow = useInstallFlow(instance?.id);
   const { packs, extras, fit, pending, apart, error } = staging.value;
   const [reviewing, setReviewing] = useState(false);
-  const [creating, setCreating] = useState(false);
+  const [working, setWorking] = useState(false);
   const itemsRef = useRef<HTMLButtonElement>(null);
   if (items.length === 0) return null;
 
@@ -58,17 +58,19 @@ export function Picks(): JSX.Element | null {
   // A pack's instance takes the picks that fit it, so it waits for that to be known. Picks alone go to a form
   // that checks them itself.
   const ready = packs.every((pack) => pack.target) && (packs.length === 0 || !error);
-  const busy = flow.busy || creating;
+  const busy = flow.busy || working;
   const count = plural(items.length, 'pick', 'picks');
 
   const addToInstance = async (): Promise<void> => {
     const taken = extras.map(selectionOf);
+    setWorking(true);
     const outcome = await flow.add(taken, plural(taken.length, 'pick', 'picks'));
+    setWorking(false);
     if (outcome.status === 'queued') unstageAll(taken);
   };
   const createAll = (): void => {
-    setCreating(true);
-    void createEach(packs, extras).finally(() => setCreating(false));
+    setWorking(true);
+    void createEach(packs, extras).finally(() => setWorking(false));
   };
 
   return (
@@ -138,7 +140,7 @@ export function Picks(): JSX.Element | null {
         {instance ? (
           <Button
             icon="plus"
-            busy={flow.busy}
+            busy={working}
             disabled={busy || extras.length === 0}
             title={extras.length === 0 ? 'A modpack becomes an instance of its own' : undefined}
             onClick={() => void addToInstance()}
@@ -154,7 +156,7 @@ export function Picks(): JSX.Element | null {
               />
             )}
             {packs.length > 1 ? (
-              <Button icon="plus" busy={creating} disabled={busy || pending || !ready} onClick={createAll}>
+              <Button icon="plus" busy={working} disabled={busy || pending || !ready} onClick={createAll}>
                 Create {packs.length} instances
               </Button>
             ) : (
