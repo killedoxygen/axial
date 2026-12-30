@@ -1,7 +1,7 @@
 //! What the archives in a mods folder say about themselves: names, needs, Mixin
 //! configs and packages. They are read, never run.
 
-use crate::resources::metadata::lenient_json;
+use crate::resources::metadata::{lenient_json, mod_title};
 use regex::{Regex, bytes::Regex as ByteRegex};
 use serde_json::Value;
 use std::{
@@ -23,7 +23,8 @@ pub(super) struct Mod {
     pub(super) file: String,
     /// The first id is its own. The others belong to archives inside it.
     pub(super) ids: Vec<String>,
-    name: Option<String>,
+    /// As the list of mods shows it.
+    pub(super) name: String,
     needs: BTreeSet<String>,
     /// What the archives inside it need.
     inner: BTreeSet<String>,
@@ -41,8 +42,13 @@ impl Mod {
             file,
             ..Self::default()
         };
-        let mut classes = BTreeSet::from([own_name(&found.file)]);
+        let own = own_name(&found.file);
+        found.name = own.strip_suffix(".jar").unwrap_or(&own).to_owned();
+        let mut classes = BTreeSet::from([own]);
         if let Ok(mut archive) = zip::ZipArchive::new(Cursor::new(bytes)) {
+            if let Some(title) = mod_title(&mut archive) {
+                found.name = title;
+            }
             describe(&mut found, &mut classes, &mut archive, loader, 0);
         }
         found.classes = classes.into_iter().collect::<Vec<_>>().join("\n").into();
@@ -51,10 +57,6 @@ impl Mod {
 
     pub(super) fn id(&self) -> &str {
         self.ids.first().unwrap_or(&self.file)
-    }
-
-    pub(super) fn name(&self) -> &str {
-        self.name.as_deref().unwrap_or_else(|| self.id())
     }
 }
 
@@ -319,13 +321,6 @@ fn texts(list: &Value, key: &str) -> Vec<String> {
 }
 
 impl Mod {
-    fn is(&mut self, id: &str, name: Option<&str>) {
-        if self.ids.is_empty() {
-            self.name = name.filter(|name| !name.is_empty()).map(str::to_owned);
-        }
-        self.ids.push(id.to_owned());
-    }
-
     fn needs(&mut self, depth: u8) -> &mut BTreeSet<String> {
         if depth == 0 {
             &mut self.needs
@@ -340,7 +335,7 @@ fn fabric(found: &mut Mod, nested: &mut Vec<String>, tree: &Value, depth: u8) {
     let Some(id) = tree["id"].as_str() else {
         return;
     };
-    found.is(id, tree["name"].as_str());
+    found.ids.push(id.to_owned());
     found.is_deep |= tree["entrypoints"]["mm:early_risers"].is_array();
     found.ids.extend(texts(&tree["provides"], "id"));
     if let Some(needs) = tree["depends"].as_object() {
@@ -355,7 +350,7 @@ fn quilt(found: &mut Mod, nested: &mut Vec<String>, tree: &Value, depth: u8) {
     let Some(id) = loader["id"].as_str() else {
         return;
     };
-    found.is(id, loader["metadata"]["name"].as_str());
+    found.ids.push(id.to_owned());
     found.ids.extend(texts(&loader["provides"], "id"));
     let needs = texts(&loader["depends"], "id");
     found.needs(depth).extend(needs);
@@ -369,9 +364,7 @@ fn forge(found: &mut Mod, tree: &toml::Value, depth: u8) {
     let list = |value: Option<&toml::Value>| value.and_then(|v| v.as_array().cloned());
     let text = |value: &toml::Value, key: &str| value.get(key)?.as_str().map(str::to_owned);
     for part in list(tree.get("mods")).into_iter().flatten() {
-        if let Some(id) = text(&part, "modId") {
-            found.is(&id, text(&part, "displayName").as_deref());
-        }
+        found.ids.extend(text(&part, "modId"));
     }
     let needs = tree.get("dependencies").and_then(|v| v.as_table());
     for need in needs
@@ -396,9 +389,7 @@ fn forge(found: &mut Mod, tree: &toml::Value, depth: u8) {
 fn legacy(found: &mut Mod, tree: &Value) {
     let list = tree.get("modList").unwrap_or(tree).as_array();
     for part in list.into_iter().flatten() {
-        if let Some(id) = part["modid"].as_str() {
-            found.is(id, part["name"].as_str());
-        }
+        found.ids.extend(part["modid"].as_str().map(str::to_owned));
     }
 }
 
@@ -510,7 +501,9 @@ pub(crate) mod tests {
         assert_eq!(named(pack.dependents(&Set::from([1]))), ["outer", "alone"]);
         assert_eq!(pack.needed_by(0), 2);
         assert_eq!(pack.owner("net.outer.Main"), Some(1));
-        assert_eq!(pack.mods[0].name(), "Base");
+        assert_eq!(pack.mods[0].name, "Base");
+        // The list knows it by its file, and not by the name of what is inside.
+        assert_eq!(pack.mods[1].name, "outer");
     }
 
     #[test]

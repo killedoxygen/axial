@@ -439,7 +439,7 @@ impl Finder {
             file: file.clone(),
             name: pack
                 .by_file(file)
-                .map_or(file.as_str(), |i| pack.mods[i].name())
+                .map_or(file.as_str(), |i| &pack.mods[i].name)
                 .to_owned(),
             needed_by: pack.by_file(file).map_or(0, |i| pack.needed_by(i)),
         });
@@ -527,7 +527,7 @@ impl Finder {
             let same = |version: &&ModVersion| Some(&version.canonical_id) == id;
             ModChange {
                 file: found.file.clone(),
-                name: found.name().to_owned(),
+                name: found.name.clone(),
                 before: good.values().flatten().find(same).cloned(),
             }
         })
@@ -632,7 +632,7 @@ impl Finder {
 pub(super) fn mods_of(pack: &Pack, some: impl IntoIterator<Item = usize>) -> Vec<FaultMod> {
     let mods = some.into_iter().map(|i| FaultMod {
         file: pack.mods[i].file.clone(),
-        name: pack.mods[i].name().to_owned(),
+        name: pack.mods[i].name.clone(),
         needed_by: pack.needed_by(i),
     });
     mods.collect()

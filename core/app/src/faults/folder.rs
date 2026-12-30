@@ -44,9 +44,19 @@ pub(super) fn jars(game: &Path) -> io::Result<Vec<String>> {
 }
 
 pub(super) fn read_pack(game: &Path, loader: &str) -> io::Result<Pack> {
+    let manifest = recorded(game).unwrap_or_default();
+    let titled = manifest.entries().iter().filter_map(|entry| {
+        let file = entry.managed_filename()?.as_str();
+        Some((file, entry.title()?))
+    });
+    let titles: HashMap<_, _> = titled.collect();
     let mods = several(jars(game)?, |file| {
         let bytes = axial_fs::read(&game.join("mods").join(&file), MAX_MOD).ok()?;
-        Some(Mod::read(loader, file, &bytes))
+        let mut found = Mod::read(loader, file, &bytes);
+        if let Some(title) = titles.get(found.file.as_str()) {
+            found.name = (*title).to_owned();
+        }
+        Some(found)
     });
     Ok(Pack::of(loader, mods.into_iter().flatten().collect()))
 }
