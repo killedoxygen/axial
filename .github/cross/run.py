@@ -32,9 +32,11 @@ replay={}
 def current():return app.instance(iid)
 def patch(**settings):app.patch(iid,**settings)
 
+# With a preset of the player a prepared start keeps the Java of its release. Every kind gets the same one.
+preset=json.loads((Path(__file__).parent/'plan.json').read_text()).get('preset'); PRESET={'jvm_preset_id':preset} if preset else {}
 def create():
     global iid, game
-    iid=app.create(loader,version,pack['build'] if whole else '',auto_optimize=kind not in PLAIN,**({'max_memory_mb':heap} if heap else {}))
+    iid=app.create(loader,version,pack['build'] if whole else '',auto_optimize=kind not in PLAIN,**({'max_memory_mb':heap} if heap else {}),**PRESET)
     game=root/'instances'/iid
     game.mkdir(exist_ok=True,parents=True)
     mods=root.parent/'verified'
