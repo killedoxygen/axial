@@ -18,11 +18,11 @@
  "budget": 19000,
  "jobs": [
   {
-   "game": "forge-1.20.1",
-   "tag": "mark39-e",
-   "without": "pack=core-forge",
-   "rounds": "7",
-   "order": "next:half off:half",
+   "game": "vanilla-26.4.1",
+   "tag": "van25-a",
+   "without": "",
+   "rounds": "6",
+   "order": "off:half next:half",
    "kinds": "main next off",
    "memory": "",
    "heap": "4096",
@@ -36,7 +36,7 @@
  "launchers": "main=main next=final",
  "samples": 0,
  "preset": "",
- "slow": 0,
+ "slow": 1,
  "opens": 0,
- "try": 1798633677
+ "try": 1798633973
 }
