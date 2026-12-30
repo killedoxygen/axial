@@ -9,7 +9,10 @@ use axial_app::{
     tasks::CancellationToken,
 };
 use std::{path::PathBuf, sync::Arc, time::Duration};
-use tauri::{AppHandle, State, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri::{
+    AppHandle, State, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
+    webview::PageLoadEvent,
+};
 use tokio::sync::{Mutex, mpsc};
 
 const LOGIN_WINDOW: &str = "microsoft-sign-in";
@@ -90,6 +93,7 @@ impl NativeSignIn {
             .map_err(|_| "Could not prepare the Microsoft sign-in window.")?;
         let (events, mut receiver) = mpsc::channel(1);
         let navigation_events = events.clone();
+        let sign_in = url.clone();
         let window = WebviewWindowBuilder::new(&app, LOGIN_WINDOW, WebviewUrl::External(url))
             .title("Sign in with Microsoft")
             .inner_size(520.0, 720.0)
@@ -104,6 +108,12 @@ impl NativeSignIn {
                     return false;
                 }
                 oauth_navigation_allowed(url)
+            })
+            // Only the window's own page counts here. `on_navigation` also sees frames on macOS.
+            .on_page_load(move |window, page| {
+                if page.event() == PageLoadEvent::Started && is_account_home(page.url()) {
+                    let _ = window.navigate(sign_in.clone());
+                }
             })
             .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
             .build()
@@ -144,10 +154,19 @@ fn auth_error(error: AuthError) -> String {
 }
 
 fn oauth_navigation_allowed(url: &Url) -> bool {
-    url.scheme() == "https"
-        && url.host_str().is_some()
-        && url.username().is_empty()
-        && url.password().is_none()
+    // Microsoft's check against bots starts with an empty frame, and macOS asks about frames too.
+    url.as_str() == "about:blank"
+        || url.scheme() == "https"
+            && url.host_str().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+}
+
+/// After some of its own questions, such as the one about two-step verification, Microsoft forgets
+/// the way back and stops at the account's home. The player is signed in there, so asking once more
+/// is enough. The consent for a child's account belongs to the sign-in.
+fn is_account_home(url: &Url) -> bool {
+    url.host_str() == Some("account.microsoft.com") && !url.path().starts_with("/family")
 }
 
 #[cfg(test)]
@@ -156,9 +175,9 @@ mod tests {
 
     #[test]
     fn oauth_window_navigation_cannot_enter_local_app_or_script_origins() {
-        assert!(oauth_navigation_allowed(
-            &Url::parse("https://login.live.com/authorize").unwrap()
-        ));
+        for raw in ["https://login.live.com/authorize", "about:blank"] {
+            assert!(oauth_navigation_allowed(&Url::parse(raw).unwrap()), "{raw}");
+        }
         for raw in [
             "tauri://localhost/",
             "http://127.0.0.1:34123/",

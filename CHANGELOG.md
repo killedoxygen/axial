@@ -78,6 +78,7 @@ This candidate covers everything since rc.6. The rc.7 build was never published.
 
 ### Accounts and updates
 - From this version on, Microsoft sign-in survives launcher updates on the Mac. A failed renewal no longer signs you out
+- Signing in no longer ends on Microsoft's account page when Microsoft asks about two-step verification on the way. Axial brings you back to choose your account
 - When Microsoft can't sign you in, for example without internet, you still play your own worlds with your account. Online servers need the sign-in
 - Offline, Minecraft picks a skin by itself. Axial now says that yours shows in Axial only
 - A saved skin keeps its name and its cape when you wear or save it again, and deleting one no longer gives your other accounts a different one
