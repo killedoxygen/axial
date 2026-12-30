@@ -1,6 +1,6 @@
 {
- "from": "52504963960",
- "busy": 0,
+ "from": "52663003472",
+ "busy": 3,
  "rounds": 3,
  "seed": 22,
  "wait": 20,
@@ -14,16 +14,28 @@
  "stacks": 0,
  "jit": 0,
  "why": 0,
- "parallel": 1,
+ "parallel": 2,
  "budget": 19000,
  "jobs": [
   {
-   "game": "vanilla-1.16.5",
-   "tag": "testauto",
+   "game": "vanilla-1.21.1",
+   "tag": "candvan-a",
    "without": "",
-   "rounds": "2",
-   "order": "off:half:auto main:half:auto",
-   "kinds": "main off",
+   "rounds": "3",
+   "order": "off:half main:half next:half",
+   "kinds": "main next off",
+   "memory": "",
+   "heap": "",
+   "os": "windows-2025",
+   "mode": "speed"
+  },
+  {
+   "game": "vanilla-1.21.1",
+   "tag": "candvan-b",
+   "without": "",
+   "rounds": "3",
+   "order": "next:half main:half off:half",
+   "kinds": "next main off",
    "memory": "",
    "heap": "",
    "os": "windows-2025",
@@ -33,7 +45,7 @@
  "notbefore": 0,
  "states": 0,
  "turns": 0,
- "launchers": "",
+ "launchers": "main=main next=final",
  "samples": 0,
- "preset": "legacy"
+ "preset": ""
 }

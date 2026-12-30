@@ -42,7 +42,7 @@ def create():
     mods=root.parent/'verified'
     if mods.exists():shutil.copytree(mods,game/'mods',dirs_exist_ok=True)
     if os.environ.get('MODE')=='scene':fixtures.extras(game,version,emit)
-    elif os.environ.get('BUSY')=='1':
+    elif os.environ.get('BUSY') in('1','3'):
         import scene
         (game/'resourcepacks').mkdir(exist_ok=True); (game/'resourcepacks/look.zip').write_bytes(scene.pack(version))
     if whole:shutil.copytree(root.parent/'whole',game,dirs_exist_ok=True)
