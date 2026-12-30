@@ -1,6 +1,6 @@
 {
  "from": "52663003472",
- "busy": 3,
+ "busy": 0,
  "rounds": 3,
  "seed": 22,
  "wait": 20,
@@ -14,16 +14,28 @@
  "stacks": 0,
  "jit": 0,
  "why": 0,
- "parallel": 1,
+ "parallel": 2,
  "budget": 19000,
  "jobs": [
   {
    "game": "forge-1.20.1",
-   "tag": "cand39-a",
+   "tag": "candrec-a",
    "without": "pack=core-forge",
-   "rounds": "3",
+   "rounds": "1",
    "order": "off:half main:half next:half",
    "kinds": "main next off",
+   "memory": "",
+   "heap": "4096",
+   "os": "windows-2025",
+   "mode": "speed"
+  },
+  {
+   "game": "forge-1.20.1",
+   "tag": "candrec-b",
+   "without": "pack=core-forge",
+   "rounds": "1",
+   "order": "next:half main:half off:half",
+   "kinds": "next main off",
    "memory": "",
    "heap": "4096",
    "os": "windows-2025",
@@ -34,6 +46,6 @@
  "states": 0,
  "turns": 0,
  "launchers": "main=main next=final",
- "samples": 0,
+ "samples": 20,
  "preset": ""
 }
