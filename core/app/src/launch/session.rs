@@ -229,13 +229,15 @@ impl SessionSnapshot {
                 tone: Tone::Warn,
             })
         } else if self.phase == SessionPhase::Exited {
-            self.outcome.as_ref().map(|outcome| SessionNotice {
-                message: outcome.summary().to_owned(),
-                tone: if outcome.kind == SessionOutcomeKind::Failed {
-                    Tone::Err
-                } else {
-                    Tone::Info
-                },
+            self.outcome.as_ref().and_then(|outcome| {
+                Some(SessionNotice {
+                    message: outcome.message()?.to_owned(),
+                    tone: if outcome.kind == SessionOutcomeKind::Failed {
+                        Tone::Err
+                    } else {
+                        Tone::Info
+                    },
+                })
             })
         } else {
             self.is_signed_out.then(|| SessionNotice {
@@ -1194,8 +1196,7 @@ mod settlement_tests {
                 serde_json::json!({
                     "kind": "failed",
                     "reason": "startup_failed",
-                    "failure_class": "graphics_unavailable",
-                    "summary": "The game could not start because OpenGL is unavailable or incompatible."
+                    "failure_class": "graphics_unavailable"
                 })
             );
             let saved = read_back(&outcome, version, exit_code, &logs);

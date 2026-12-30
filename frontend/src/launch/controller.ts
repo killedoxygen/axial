@@ -27,7 +27,10 @@ export function receiveSessions(sessions: SessionSnapshot[]): void {
     const known = before[id]?.session_id === sessionId ? before[id] : undefined;
     // One that had ended before anyone here knew it has nothing left to say.
     if (view.terminal && !known && !asked.has(sessionId)) continue;
-    if (notice && notice.message !== known?.notice?.message) setLaunchNotice(id, notice);
+    if (notice?.message !== known?.notice?.message) {
+      if (notice) setLaunchNotice(id, notice);
+      else clearLaunchNotice(id);
+    }
     if (view.playing) markPlayed(session);
     if (view.playing && asked.has(sessionId)) Sound.ui('launchSuccess');
     if (view.playing || view.terminal) asked.delete(sessionId);

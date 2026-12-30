@@ -1,13 +1,11 @@
 use super::*;
 
 fn session_report() -> LaunchProofRecord {
-    let mut outcome = SessionOutcome {
+    let outcome = SessionOutcome {
         kind: SessionOutcomeKind::Clean,
         reason: super::super::outcome::SessionExitReason::CleanExit,
         failure_class: None,
-        summary: String::new(),
     };
-    outcome.summary = outcome.summary().to_owned();
     let mut report = LaunchProofRecord::from_session(SessionReportInput {
         session_id: uuid::Uuid::new_v4().to_string(),
         instance_id: crate::instances::model::InstanceId::new().to_string(),

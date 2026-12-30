@@ -171,7 +171,6 @@ pub struct SessionOutcome {
     pub kind: SessionOutcomeKind,
     pub reason: SessionExitReason,
     pub failure_class: Option<FailureClass>,
-    pub summary: String,
 }
 
 impl SessionOutcome {
@@ -181,18 +180,16 @@ impl SessionOutcome {
             kind: SessionOutcomeKind::Failed,
             reason: SessionExitReason::SpawnFailed,
             failure_class: None,
-            summary: "The game process could not be started.".to_owned(),
         }
     }
 
-    pub fn summary(&self) -> &'static str {
-        match self.reason {
+    /// What the player should know. A game that ended well or was stopped needs no word.
+    pub fn message(&self) -> Option<&'static str> {
+        Some(match self.reason {
             SessionExitReason::SpawnFailed => "The game process could not be started.",
-            SessionExitReason::CleanExit => "The game closed normally.",
-            SessionExitReason::ExternalUserClosed => {
-                "The game was closed outside the launcher after startup."
-            }
-            SessionExitReason::LauncherStopped => "The game was stopped from the launcher.",
+            SessionExitReason::CleanExit
+            | SessionExitReason::ExternalUserClosed
+            | SessionExitReason::LauncherStopped => return None,
             SessionExitReason::StartupStalled => "Game startup did not complete.",
             SessionExitReason::StartupFailed => match self.failure_class {
                 Some(FailureClass::GraphicsUnavailable) => {
@@ -206,7 +203,7 @@ impl SessionOutcome {
             SessionExitReason::CrashedBeforeBoot => "The game exited unexpectedly during startup.",
             SessionExitReason::CrashedAfterBoot => "The game exited unexpectedly after startup.",
             SessionExitReason::UnknownExit => "The game ended.",
-        }
+        })
     }
 }
 
@@ -256,14 +253,11 @@ pub fn classify_session_outcome(
     } else {
         (Unknown, UnknownExit)
     };
-    let mut outcome = SessionOutcome {
+    SessionOutcome {
         kind,
         reason,
         failure_class: failure_class.filter(|_| kind == SessionOutcomeKind::Failed),
-        summary: String::new(),
-    };
-    outcome.summary = outcome.summary().to_owned();
-    outcome
+    }
 }
 
 pub fn boot_marker_detected(text: &str) -> bool {
@@ -457,7 +451,8 @@ mod tests {
         );
         assert!(
             outcome
-                .summary
+                .message()
+                .unwrap()
                 .starts_with("A mod needs another mod or loader version")
         );
         evidence.boot_observed = true;
@@ -547,8 +542,8 @@ mod tests {
             assert_eq!(outcome.reason, SessionExitReason::StartupFailed);
             assert_eq!(outcome.failure_class, Some(graphics));
             assert_eq!(
-                outcome.summary,
-                "The game could not start because OpenGL is unavailable or incompatible."
+                outcome.message(),
+                Some("The game could not start because OpenGL is unavailable or incompatible.")
             );
         }
         for lines in [

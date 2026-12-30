@@ -3,4 +3,4 @@ import type { FailureClass } from "./FailureClass";
 import type { SessionExitReason } from "./SessionExitReason";
 import type { SessionOutcomeKind } from "./SessionOutcomeKind";
 
-export type SessionOutcome = { kind: SessionOutcomeKind, reason: SessionExitReason, failure_class: FailureClass | null, summary: string, };
+export type SessionOutcome = { kind: SessionOutcomeKind, reason: SessionExitReason, failure_class: FailureClass | null, };
