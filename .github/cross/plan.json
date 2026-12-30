@@ -14,30 +14,18 @@
  "stacks": 0,
  "jit": 0,
  "why": 0,
- "parallel": 2,
+ "parallel": 1,
  "budget": 19000,
  "jobs": [
   {
-   "game": "forge-1.20.1",
-   "tag": "testslow-a",
-   "without": "pack=core-forge",
-   "rounds": "1",
-   "order": "off:half:fps20:slow main:half:fps20:slow off:half:fps10 main:half:fps10",
+   "game": "vanilla-1.16.5",
+   "tag": "testold",
+   "without": "",
+   "rounds": "2",
+   "order": "off:half main:half",
    "kinds": "main off",
    "memory": "",
-   "heap": "4096",
-   "os": "windows-2025",
-   "mode": "speed"
-  },
-  {
-   "game": "forge-1.20.1",
-   "tag": "testslow-b",
-   "without": "pack=core-forge",
-   "rounds": "1",
-   "order": "main:half:fps10 off:half:fps10 main:half:fps20:slow off:half:fps20:slow",
-   "kinds": "main off",
-   "memory": "",
-   "heap": "4096",
+   "heap": "",
    "os": "windows-2025",
    "mode": "speed"
   }
@@ -46,5 +34,6 @@
  "states": 0,
  "turns": 0,
  "launchers": "",
- "samples": 0
+ "samples": 0,
+ "preset": "legacy"
 }
