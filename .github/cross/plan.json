@@ -14,22 +14,9 @@
  "stacks": 0,
  "jit": 0,
  "why": 0,
- "parallel": 1,
+ "parallel": 0,
  "budget": 19000,
- "jobs": [
-  {
-   "game": "vanilla-1.16.5",
-   "tag": "cand8-f",
-   "without": "",
-   "rounds": "5",
-   "order": "next:half:auto off:half:auto next:half:xms1639:auto",
-   "kinds": "main next off",
-   "memory": "",
-   "heap": "",
-   "os": "windows-2025",
-   "mode": "speed"
-  }
- ],
+ "jobs": [],
  "notbefore": 0,
  "states": 0,
  "turns": 0,
