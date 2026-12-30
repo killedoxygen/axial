@@ -2,6 +2,7 @@
 .cp-cover {
   display: flex;
   flex-direction: column;
+  align-items: stretch;
   min-width: 0;
   padding: 0;
   border: 0;
