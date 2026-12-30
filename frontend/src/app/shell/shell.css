@@ -239,7 +239,8 @@
   gap: var(--s2);
   flex-shrink: 0;
   height: var(--chrome-h);
-  padding: 0 var(--s3) 0 var(--s2);
+  /* The arrows start on the page's left edge, clear of the traffic lights on macOS. */
+  padding: 0 var(--s3) 0 var(--s4);
 }
 .cp-topbar-nav {
   display: flex;
@@ -252,7 +253,7 @@
   align-items: center;
   gap: var(--s2);
   min-width: 0;
-  max-width: calc(50% - var(--cp-rail-w) / 2 - 120px - 16px - 68px);
+  max-width: calc(50% - var(--cp-rail-w) / 2 - 120px - 16px - 76px);
   overflow: hidden;
   color: var(--text-dim);
   font: var(--type-body);

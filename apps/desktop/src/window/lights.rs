@@ -8,11 +8,11 @@ use objc2_foundation::{NSNotification, NSNotificationCenter, NSPoint, NSRect, NS
 use std::ptr::NonNull;
 use tauri::WebviewWindow;
 
-/// How wide the rail and how high the top bar is, see `frontend/src/app/shell/chrome.css`.
-const RAIL: f64 = 72.0;
+/// How high the top bar is, see `frontend/src/app/shell/chrome.css`.
 const BAR: f64 = 46.0;
 
-/// Centres the traffic lights on the rail and on the top bar, by the size they have in this macOS.
+/// Centres the traffic lights on the top bar, by the size they have in this macOS, and as far from the window's
+/// left edge as from its top.
 /// It puts them back whenever it lays the window out, so they are moved again in the same moment.
 pub fn centre_lights(window: &WebviewWindow) -> tauri::Result<()> {
     // SAFETY: Tauri hands out its own live window, and windows are built on the main thread.
@@ -27,7 +27,7 @@ pub fn centre_lights(window: &WebviewWindow) -> tauri::Result<()> {
     .into_iter()
     .filter_map(|light| window.standardWindowButton(light))
     .collect();
-    let [close, miniaturize, zoom] = &lights[..] else {
+    let [close, miniaturize, _] = &lights[..] else {
         return Ok(());
     };
     // SAFETY: the views are alive, and this is the main thread.
@@ -36,7 +36,7 @@ pub fn centre_lights(window: &WebviewWindow) -> tauri::Result<()> {
     };
     let size = close.frame().size;
     let step = miniaturize.frame().origin.x - close.frame().origin.x;
-    let left = (RAIL - (zoom.frame().origin.x - close.frame().origin.x) - size.width) / 2.0;
+    let inset = (BAR - size.height) / 2.0;
 
     bar.setPostsFrameChangedNotifications(true);
     let moves: [(_, Retained<AnyObject>); 3] = unsafe {
@@ -57,7 +57,7 @@ pub fn centre_lights(window: &WebviewWindow) -> tauri::Result<()> {
             bar.setFrame(frame);
         }
         for (light, x) in lights.iter().zip([0.0, 1.0, 2.0]) {
-            let origin = NSPoint::new(left + x * step, (BAR - size.height) / 2.0);
+            let origin = NSPoint::new(inset + x * step, inset);
             if light.frame().origin != origin {
                 light.setFrameOrigin(origin);
             }

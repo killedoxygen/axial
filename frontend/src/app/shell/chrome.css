@@ -5,7 +5,7 @@
   --chrome-h: 46px;
 }
 
-/* macOS: the traffic lights float over the head of the rail, centred on its axis and on the top bar's line
+/* macOS: the traffic lights float over the head of the rail, on the top bar's line
    (`apps/desktop/src/window/lights.rs` puts them there), so the rail starts under them. */
 html[data-desktop-chrome='mac-overlay'] .cp-rail {
   padding-top: var(--chrome-h);
