@@ -15,7 +15,7 @@ export const LogLine = memo(
     return (
       <div class="cp-log-line" data-kind={line.kind}>
         <span class="cp-log-time">{time}</span>
-        <span class="cp-log-source" aria-label={`${line.kind} log line`}>
+        <span class="cp-log-source" title={source} aria-label={`${line.kind} log line`}>
           {source}
         </span>
         <span class="cp-log-text">{message || ' '}</span>
