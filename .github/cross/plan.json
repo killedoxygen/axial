@@ -19,11 +19,11 @@
  "jobs": [
   {
    "game": "forge-1.20.1",
-   "tag": "candrec-c",
+   "tag": "candrec-d",
    "without": "pack=core-forge",
    "rounds": "1",
-   "order": "main:half off:half next:half",
-   "kinds": "main next off",
+   "order": "off:half next:half main:half",
+   "kinds": "next main off",
    "memory": "",
    "heap": "4096",
    "os": "windows-2025",
