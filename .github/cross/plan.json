@@ -1,6 +1,6 @@
 {
  "from": "52663003472",
- "busy": 3,
+ "busy": 0,
  "rounds": 3,
  "seed": 22,
  "wait": 20,
@@ -18,11 +18,11 @@
  "budget": 19000,
  "jobs": [
   {
-   "game": "vanilla-1.21.1",
-   "tag": "candvan-d",
+   "game": "vanilla-1.16.5",
+   "tag": "cand8-b",
    "without": "",
    "rounds": "3",
-   "order": "off:half next:half main:half",
+   "order": "next:half:auto main:half:auto off:half:auto",
    "kinds": "next main off",
    "memory": "",
    "heap": "",
@@ -35,5 +35,5 @@
  "turns": 0,
  "launchers": "main=main next=final",
  "samples": 0,
- "preset": ""
+ "preset": "legacy"
 }
