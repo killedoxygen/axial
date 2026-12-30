@@ -35,15 +35,17 @@ export async function removePacks(
     toast('Unpacked folders are kept. Remove them from the folder itself.', 'info');
   }
   if (removable.length === 0) return;
-  await runResourceMutation(inst.id, `Remove ${noun}s`, async () => {
-    const confirmed = await confirmDeleteItems({
-      count: removable.length,
-      itemLabel: noun,
-      message:
-        removable.length === 1
-          ? `Remove "${removable[0]!.entry?.title ?? removable[0]!.pack.name}" from this instance.`
-          : `Remove ${removable.length} ${noun}s from this instance.`,
-    });
+  await runResourceMutation(inst.id, `Remove ${noun}s`, async (ask) => {
+    const confirmed = await ask(() =>
+      confirmDeleteItems({
+        count: removable.length,
+        itemLabel: noun,
+        message:
+          removable.length === 1
+            ? `Remove "${removable[0]!.entry?.title ?? removable[0]!.pack.name}" from this instance.`
+            : `Remove ${removable.length} ${noun}s from this instance.`,
+      }),
+    );
     if (!confirmed) return;
     const managed = removable.flatMap((row) => (row.entry ? [row.entry] : []));
     const local = removable.filter((row) => !row.entry);

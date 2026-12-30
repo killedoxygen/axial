@@ -682,7 +682,7 @@ function submitScreenshotRename(h: ReturnType<typeof harness>) {
   h.render();
   h.frames();
   assert.equal(h.active(), h.input);
-  assert.equal(h.mutationState().status, 'pending');
+  assert.equal(h.mutationState().status, 'asking');
   h.draft('after.png');
   h.sendKey('Enter');
 }

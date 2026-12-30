@@ -4,6 +4,13 @@
   height: 100%;
   overflow: clip;
 }
+/* The row of skins reaches the edge, and the page always fits: a scrollbar would only take room from it. */
+.cp-view:has(> .cp-route > .cp-accounts-page) {
+  scrollbar-width: none;
+}
+.cp-view:has(> .cp-route > .cp-accounts-page)::-webkit-scrollbar {
+  display: none;
+}
 
 /* ── The accounts: the page's tabs, with a head where others have an icon. ── */
 .cp-accounts {
@@ -382,6 +389,8 @@
   min-height: var(--h-lg);
 }
 .cp-stage-state p {
+  flex: 1;
+  min-width: 0;
   margin: 0;
   color: var(--text-dim);
   font: var(--type-body);

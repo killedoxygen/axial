@@ -9,7 +9,10 @@ import { Popover } from '../ui/Popover';
 import { Tray } from '../ui/Tray';
 import { plural } from '../ui/format';
 import type { ContentKind } from '../generated/ContentKind';
+import type { ResolutionPlan } from '../generated/ResolutionPlan';
+import type { ResolutionSelection } from '../generated/ResolutionSelection';
 import { navigate } from '../app/route';
+import { tellQueued } from './actions';
 import { type Fit, recheck, staging } from './fit';
 import { InstallConflictSheet, useInstallFlow } from './install-flow';
 import { createEach, openStaged, type StagedPack } from './make';
@@ -36,6 +39,12 @@ function leftOut(item: TrayItem, packs: StagedPack[], fit: Fit | null): { label:
         ? 'None of your modpacks has a version of this'
         : `Goes into ${taking.map((pack) => pack.item.title).join(', ')}`,
   };
+}
+
+/** Queued picks are no longer picked. */
+function queued(taken: ResolutionSelection[], plan?: ResolutionPlan): void {
+  tellQueued(plural(taken.length, 'pick', 'picks'), plan);
+  unstageAll(taken);
 }
 
 /**
@@ -66,7 +75,7 @@ export function Picks(): JSX.Element | null {
     setWorking(true);
     const outcome = await flow.add(taken, plural(taken.length, 'pick', 'picks'));
     setWorking(false);
-    if (outcome.status === 'queued') unstageAll(taken);
+    if (outcome.status === 'queued') queued(taken, outcome.plan);
   };
   const createAll = (): void => {
     setWorking(true);
@@ -207,7 +216,7 @@ export function Picks(): JSX.Element | null {
           })}
         </Popover>
       )}
-      <InstallConflictSheet flow={flow} onQueued={unstageAll} />
+      <InstallConflictSheet flow={flow} onQueued={queued} />
     </>
   );
 }
