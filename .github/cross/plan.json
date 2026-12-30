@@ -19,10 +19,10 @@
  "jobs": [
   {
    "game": "forge-1.20.1",
-   "tag": "mark39-b",
+   "tag": "mark39-c",
    "without": "pack=core-forge",
    "rounds": "7",
-   "order": "next:half off:half",
+   "order": "off:half next:half",
    "kinds": "main next off",
    "memory": "",
    "heap": "4096",
@@ -38,5 +38,5 @@
  "preset": "",
  "slow": 0,
  "opens": 0,
- "try": 1798631918
+ "try": 1798631936
 }
