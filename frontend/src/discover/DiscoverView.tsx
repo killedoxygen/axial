@@ -1,8 +1,9 @@
 import type { JSX } from 'preact';
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { Button, Empty, IconButton, Input, Kbd, KeyLegend, Ring, Tabs } from '../ui/Atoms';
 import { InstanceFacts } from '../ui/InstanceState';
 import { Page, PageTop, Toolbar } from '../ui/Page';
+import { holdPlaces } from '../ui/motion';
 import { Pill, Pills } from '../ui/Pills';
 import { SelectField } from '../ui/Select';
 import { searchContent, type ContentSearchInput } from '../content/api';
@@ -50,14 +51,13 @@ const COVER_KINDS: ReadonlySet<ContentKind> = new Set(['resource_pack', 'shader_
 
 /** The categories the results carry most, as one-click refinements. */
 function commonCategories(): string[] {
-  const counts = new Map<string, number>();
-  for (const item of listed.value) {
-    for (const slug of item.categories) counts.set(slug, (counts.get(slug) ?? 0) + 1);
-  }
-  return [...counts]
-    .sort((a, b) => b[1] - a[1])
+  const count = (slug: string): number => listed.value.filter((item) => item.categories.includes(slug)).length;
+  return KIND_CATEGORIES[kind.value]
+    .map((slug) => ({ slug, count: count(slug) }))
+    .filter((one) => one.count > 0)
+    .sort((a, b) => b.count - a.count)
     .slice(0, QUICK_CATEGORIES)
-    .map(([slug]) => slug);
+    .map((one) => one.slug);
 }
 
 /** Three levels, each quieter than the last (what you browse, the search, its refinements), then one list. */
@@ -174,22 +174,12 @@ export function DiscoverView(): JSX.Element {
   if (!currentCategory || quick.current.kind !== currentKind) {
     quick.current = { kind: currentKind, slugs: commonCategories() };
   }
-  const quickSlugs =
-    currentCategory && !quick.current.slugs.includes(currentCategory)
-      ? [currentCategory, ...quick.current.slugs]
-      : quick.current.slugs;
 
-  const categories = (slugs: readonly string[], line: boolean): JSX.Element => (
-    <Pills
-      line={line}
-      label="Categories"
-      value={currentCategory}
-      options={slugs.map((slug) => ({ value: slug, label: tagLabel(slug) }))}
-      onChange={(value) => {
-        category.value = value;
-      }}
-    />
-  );
+  const settle = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => {
+    settle.current?.();
+    settle.current = null;
+  }, [filtersOpen]);
 
   const held = items.find((item) => item.canonical_id === inHand);
   const verb = held ? actionVerb(held, instance) : null;
@@ -310,13 +300,30 @@ export function DiscoverView(): JSX.Element {
             )}
           </>
         )}
-        {!filtersOpen && quickSlugs.length > 0 && categories(quickSlugs, true)}
-        <Pill on={filtersOpen} icon="sliders" opens onClick={() => setFiltersOpen((value) => !value)}>
+        <Pill
+          on={filtersOpen}
+          icon="sliders"
+          opens
+          onClick={() => {
+            const page = searchRef.current!.closest('.cp-page')!;
+            settle.current = holdPlaces([
+              ...page.querySelectorAll<HTMLElement>('.cp-toolbar .cp-pill, .cp-toolbar ~ *'),
+            ]);
+            setFiltersOpen(!filtersOpen);
+          }}
+        >
           Categories
         </Pill>
+        <Pills
+          label="Categories"
+          value={currentCategory}
+          options={KIND_CATEGORIES[currentKind].map((slug) => ({ value: slug, label: tagLabel(slug) }))}
+          few={filtersOpen ? undefined : [currentCategory, ...quick.current.slugs]}
+          onChange={(value) => {
+            category.value = value;
+          }}
+        />
       </Toolbar>
-
-      {filtersOpen && categories(KIND_CATEGORIES[currentKind], false)}
 
       {error ? (
         <Empty

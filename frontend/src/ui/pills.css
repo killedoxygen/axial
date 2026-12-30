@@ -55,6 +55,26 @@
   padding: 2px;
   overflow: hidden;
 }
+.cp-pills[data-line] > [data-rest] {
+  position: absolute;
+  visibility: hidden;
+}
+/* On the way to or from the line nothing is cut off, and the filters beside it are passed underneath. */
+.cp-pills[data-gliding] {
+  z-index: -1;
+  overflow: visible;
+}
+.cp-toolbar:has(> .cp-pills) {
+  isolation: isolate;
+}
+/* All of them take a line of their own under the other filters. */
+.cp-toolbar:has(> .cp-pills:not([data-line])) {
+  flex-wrap: wrap;
+}
+.cp-toolbar > .cp-pills:not([data-line]) {
+  flex: 1 0 100%;
+  order: 1;
+}
 @container page (max-width: 1040px) {
   .cp-pills[data-line] > .cp-pill[aria-pressed='true'] {
     order: -1;

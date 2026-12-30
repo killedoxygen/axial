@@ -7,6 +7,7 @@ export function Pill({
   icon,
   title,
   opens,
+  rest,
   onClick,
   children,
 }: {
@@ -15,6 +16,8 @@ export function Pill({
   title?: string;
   /** It shows more filters instead of being one. */
   opens?: boolean;
+  /** One of many that waits out of sight. */
+  rest?: boolean;
   onClick: () => void;
   children: ComponentChildren;
 }): JSX.Element {
@@ -24,6 +27,7 @@ export function Pill({
       class="cp-pill"
       aria-pressed={opens ? undefined : on}
       aria-expanded={opens ? on : undefined}
+      data-rest={rest || undefined}
       title={title}
       onClick={onClick}
     >
@@ -37,23 +41,24 @@ export function Pill({
 export function Pills<T extends string>({
   value,
   options,
-  line,
+  few,
   label,
   onChange,
 }: {
   value: T | '';
   options: ReadonlyArray<{ value: T; label: string }>;
-  /** As many as fit on the line they stand in, the one that is on always among them. */
-  line?: boolean;
+  /** Only these, as many as fit on the line they stand in, the one that is on always among them. */
+  few?: readonly T[];
   label: string;
   onChange: (value: T | '') => void;
 }): JSX.Element {
   return (
-    <div class="cp-pills" data-line={line || undefined} role="group" aria-label={label}>
+    <div class="cp-pills" data-line={few ? true : undefined} role="group" aria-label={label}>
       {options.map((option) => (
         <Pill
           key={option.value}
           on={option.value === value}
+          rest={few && !few.includes(option.value)}
           onClick={() => onChange(option.value === value ? '' : option.value)}
         >
           {option.label}

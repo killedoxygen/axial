@@ -187,6 +187,73 @@ export function settleChildren(list: HTMLElement | null): void {
   for (const [child, x, y] of moved) child.animate([{ translate: `${x}px ${y}px` }, { translate: '0 0' }], timing);
 }
 
+/** Where a part is seen in this frame, even mid-way, and how clearly. What its line cuts off is not seen. */
+function seenAt(part: HTMLElement): { x: number; y: number; opacity: number } {
+  const box = part.getBoundingClientRect();
+  const line = part.parentElement!;
+  const style = getComputedStyle(part);
+  const cut = getComputedStyle(line).overflowY === 'hidden' && box.top >= line.getBoundingClientRect().bottom;
+  // The middle stays where it is while a pressed control springs back.
+  const place = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  return { ...place, opacity: cut || style.visibility === 'hidden' ? 0 : Number(style.opacity) };
+}
+
+const held = new WeakMap<HTMLElement, Animation>();
+
+/**
+ * One movement for parts that change their places all over a page. Called right before the change, it gives back what
+ * is called right after it: every part glides from where it was seen to its new place. What goes fades out where it
+ * stands and the others wait for that, what is new fades in once they have nearly arrived, so no two lie on each
+ * other. It starts from what is on screen, so a change mid-way turns it around.
+ */
+export function holdPlaces(parts: HTMLElement[]): () => void {
+  const before = parts.map(seenAt);
+  return () => {
+    for (const part of parts) {
+      held.get(part)?.cancel();
+      delete part.parentElement!.dataset.gliding;
+    }
+    if (reduced()) return;
+    const after = parts.map(seenAt);
+    const goes = before.some((from, index) => from.opacity && !after[index]!.opacity);
+    const { duration, easing } = glideTiming('--t-move');
+    const delay = goes ? 50 : 0;
+    parts.forEach((part, index) => {
+      const from = before[index]!;
+      const to = after[index]!;
+      const away = `${from.x - to.x}px ${from.y - to.y}px`;
+      let motion: Animation;
+      if (from.opacity && to.opacity) {
+        if (away === '0px 0px' && from.opacity === to.opacity) return;
+        motion = part.animate(
+          [
+            { translate: away, opacity: from.opacity },
+            { translate: '0 0', opacity: to.opacity },
+          ],
+          { duration, easing, delay, fill: 'backwards' },
+        );
+      } else {
+        if (from.opacity === to.opacity) return;
+        const translate = to.opacity ? '0 0' : away;
+        const [starts, ends] = to.opacity ? [0.3, 0.7] : [0, 0.18];
+        motion = part.animate(
+          [
+            { translate, visibility: 'visible', opacity: from.opacity },
+            { opacity: from.opacity, offset: starts },
+            { opacity: to.opacity, offset: ends },
+            { translate, visibility: 'visible', opacity: to.opacity },
+          ],
+          { duration: duration + delay },
+        );
+      }
+      held.set(part, motion);
+      const line = part.parentElement!;
+      line.dataset.gliding = 'true';
+      motion.onfinish = () => delete line.dataset.gliding;
+    });
+  };
+}
+
 const widths = new WeakMap<HTMLElement, { width: number; label: string; running?: Animation }>();
 
 /**
