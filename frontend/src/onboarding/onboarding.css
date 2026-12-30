@@ -8,6 +8,7 @@
 }
 
 .cp-ob-back,
+.cp-ob-note,
 .cp-ob-music {
   position: absolute;
   bottom: clamp(16px, 3.5vh, 36px);
@@ -20,6 +21,21 @@
 
 .cp-ob-back {
   left: clamp(16px, 2.5vw, 36px);
+}
+
+/* One line between the two buttons, also in the smallest window. */
+.cp-ob-note {
+  inset-inline: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  width: fit-content;
+  height: var(--h-lg);
+  margin: 0 auto;
+  color: var(--text-dim);
+  font: var(--type-body);
+  white-space: nowrap;
+  animation: cp-enter var(--t-pop) var(--ease-out) backwards;
 }
 
 .cp-ob-main {
@@ -367,8 +383,6 @@
   display: none;
 }
 .cp-ob-help {
-  position: relative;
-  gap: var(--s2);
   height: 32px;
   display: flex;
   align-items: center;
@@ -396,19 +410,8 @@
 .cp-ob-flip[data-to='Next'] {
   left: calc(100% + 14px);
 }
-.cp-ob-look-name,
-.cp-ob-look-note {
+.cp-ob-look-name {
   animation: cp-enter var(--t-pop) var(--ease-out) backwards;
-}
-/* It hangs under the name, so nothing makes room for it. */
-.cp-ob-look-note {
-  position: absolute;
-  top: 100%;
-  left: 50%;
-  translate: -50% 0;
-  width: max-content;
-  max-width: calc(100vw - 48px);
-  font: var(--type-body);
 }
 /* The last step: the face moves up to make room, and the choices take the window. */
 .cp-ob[data-step='game'] .cp-ob-layout {

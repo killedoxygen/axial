@@ -86,7 +86,7 @@ export function Identity({
                 id="cp-player-name"
                 aria-label="Player name"
                 placeholder="Enter your player name"
-                aria-describedby="cp-name-help"
+                aria-describedby="cp-name-help cp-look-note"
                 autoComplete="off"
                 spellcheck={false}
                 maxLength={USERNAME_MAX_LEN}
@@ -116,15 +116,11 @@ export function Identity({
                 </span>
               ) : showHint && name && name.length < USERNAME_MIN_LEN ? (
                 `At least ${USERNAME_MIN_LEN} characters`
+              ) : ready ? (
+                <span key={look.id} class="cp-ob-look-name">
+                  {look === match ? `Found ${look.name}` : look.name}
+                </span>
               ) : null}
-              {ready && (
-                <>
-                  <span key={look.id} class="cp-ob-look-name">
-                    {look === match ? `Found ${look.name}` : look.name}
-                  </span>
-                  <span class="cp-ob-look-note">Shown in Axial only. Offline, Minecraft picks its own skin.</span>
-                </>
-              )}
             </div>
           </div>
         ) : (
@@ -149,6 +145,14 @@ export function Identity({
       </div>
       {children}
       {!waiting && <Back onClick={onBack} />}
+      {ready && offline && (
+        <p class="cp-ob-note" id="cp-look-note">
+          <Icon name="alert" size={20} />
+          <span>
+            Axial will do its best to set this skin, but since you’re offline it can’t guarantee you’ll see it in game.
+          </span>
+        </p>
+      )}
     </>
   );
 }
