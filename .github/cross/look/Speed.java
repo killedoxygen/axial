@@ -79,10 +79,13 @@ final class Speed extends World {
                 int now = Look.ms(), next = old ? end.getInt(timer) : (end.getInt(timer) + size.getInt(timer)) % length;
                 if (last < 0) last = next;
                 for (; last != next; last = (last + 1) % length) frames.add(now, (old ? logged[last] : samples[last][0]) / 1000);
-                if (server == null) {
-                    server = servers.get(game);
-                    if (server != null) { work = (long[]) times.get(server); tick = Math.max(1, count.getInt(server)); }
-                } else for (int c = count.getInt(server); tick < c; tick++) ticks.add(now, work[tick % 100] / 1000);
+                // The oldest versions hold one for the title that never runs.
+                Object running = servers.get(game);
+                if (running != null && running != server) {
+                    server = running;
+                    work = (long[]) times.get(server);
+                    tick = Math.max(1, count.getInt(server));
+                } else if (server != null) for (int c = count.getInt(server); tick < c; tick++) ticks.add(now, work[tick % 100] / 1000);
                 for (int i = 0; i < done.length; i++) {
                     long c = collectors.get(i).getCollectionCount();
                     if (c == done[i]) continue;
