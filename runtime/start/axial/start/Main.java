@@ -46,7 +46,7 @@ public final class Main extends Thread {
     private Main() throws Exception {
         super("Hold back compiler");
         setDaemon(true);
-        int java = Integer.parseInt(System.getProperty("java.specification.version").replace("1.8", "8"));
+        int java = Integer.parseInt(System.getProperty("java.specification.version"));
         Class<?> box = Class.forName(java < 17 ? "sun.hotspot.WhiteBox" : "jdk.test.whitebox.WhiteBox");
         vm = box.getConstructor().newInstance();
         // Registering the class reports every other thing that it could do and this copy lacks.

@@ -66,7 +66,8 @@ impl Start {
         java: u32,
         main: &str,
     ) -> Option<Self> {
-        if !(8..=LAST_KNOWN_JAVA).contains(&java) {
+        // On Java 8, the only older one, holding back made no start faster.
+        if !(16..=LAST_KNOWN_JAVA).contains(&java) {
             return None;
         }
         publish(op).ok()?;
@@ -113,10 +114,7 @@ fn enter(args: &mut Vec<String>, main: &str, own: &str, java: u32) {
         );
     }
     // Forge for 1.17 and 1.18 starts in a module that only Java itself may enter.
-    if let (true, Some((module, _))) = (
-        java > 8 && args.iter().any(|arg| arg == "-p"),
-        main.rsplit_once('.'),
-    ) {
+    if let (true, Some((module, _))) = (args.iter().any(|arg| arg == "-p"), main.rsplit_once('.')) {
         options.push(format!("--add-exports={module}/{module}=ALL-UNNAMED"));
     }
     args.splice(0..0, options);
@@ -147,7 +145,7 @@ mod tests {
                 "cpw.Launcher"
             ]
         );
-        assert_eq!(start(8, &plain), [&args[..6], &args[8..]].concat());
+        assert_eq!(start(16, &plain), [&args[..6], &args[8..]].concat());
         let forge = start(17, &["-cp", "a.jar", "-p", "b.jar", "cpw.Launcher"]);
         assert_eq!(forge[8], "--add-exports=cpw/cpw=ALL-UNNAMED");
     }
