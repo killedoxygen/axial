@@ -1,5 +1,7 @@
 #[cfg(target_os = "macos")]
 mod front;
+#[cfg(target_os = "macos")]
+mod lights;
 #[cfg(any(target_os = "linux", windows))]
 mod page;
 
@@ -67,11 +69,10 @@ pub fn build_main_window(
     #[cfg(target_os = "macos")]
     let builder = builder
         .title_bar_style(tauri::TitleBarStyle::Overlay)
-        .hidden_title(true)
-        // Centred on the rail (72 wide) and on the top bar (46 tall), as `frontend/src/shell/chrome.css` lays out.
-        // `y` moves the lights point for point; measured in the running app, 24.5 puts their centre on the bar's.
-        .traffic_light_position(tauri::LogicalPosition::new(7.0, 24.5));
+        .hidden_title(true);
     let window = builder.build()?;
+    #[cfg(target_os = "macos")]
+    lights::centre_lights(&window)?;
     #[cfg(any(target_os = "linux", windows))]
     page::watch(&window)?;
     Ok(window)
