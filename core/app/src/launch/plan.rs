@@ -14,7 +14,7 @@ use crate::{
     tasks::CancellationToken,
 };
 use axial_minecraft::{
-    LaunchVars, build_classpath, default_environment,
+    LaunchVars, build_classpath, compare_version_like, default_environment,
     launch::{PATH_SEPARATOR, java_path_argument},
     resolve_arguments, resolve_libraries,
 };
@@ -81,7 +81,15 @@ pub(crate) fn build(request: LaunchPlanRequest) -> Result<ValidatedLaunchCommand
     }
     let settings = &request.settings;
     validate_settings(settings)?;
-    let (maximum, minimum) = heap(settings);
+    let (maximum, mut minimum) = heap(settings);
+    // Java 8 only takes more memory while a tenth of the time goes into cleaning it. A game that
+    // loads fast leaves little to clean, so it would keep what it started with. Since 1.13 a
+    // world needs more than that, and Java would clean without end while somebody plays.
+    if request.runtime.info().major == 8
+        && compare_version_like(&request.target_version_id, "1.13").is_ge()
+    {
+        minimum = minimum.max(maximum.min(1024));
+    }
     let environment = environment(settings.resolution.is_some());
     let prepared = request
         .installed
