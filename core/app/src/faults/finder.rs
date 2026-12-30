@@ -331,7 +331,9 @@ impl Finder {
         }
         let (game, scoped) = (admitted.folder(), admitted.game_directory());
         let outcome = session.outcome.as_ref()?;
-        let has_failed = outcome.kind == SessionOutcomeKind::Failed;
+        // Whoever ended the game knows why. Only what it had said itself before still counts.
+        let has_failed = outcome.kind == SessionOutcomeKind::Failed
+            && !self.sessions.was_ended_from_outside(&session.session_id);
         if has_failed {
             self.put(id, Some(Record::new(id, FaultState::Reading)));
         }

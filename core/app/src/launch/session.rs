@@ -293,6 +293,7 @@ pub(super) struct EntryState {
     process_started: Option<tokio::time::Instant>,
     boot_duration_ms: Option<u64>,
     report_unavailable: bool,
+    is_ended_from_outside: bool,
     /// The admission of the instance for as long as the session lives.
     instance: Option<RegisteredInstance>,
     game: Game,
@@ -390,6 +391,7 @@ impl SessionEntry {
                 process_started: None,
                 boot_duration_ms: None,
                 report_unavailable: false,
+                is_ended_from_outside: false,
                 instance,
                 game,
             }),
@@ -447,6 +449,11 @@ impl SessionEntry {
         {
             let mut state = self.lock();
             state.report_unavailable = !is_kept.unwrap_or(false);
+            state.is_ended_from_outside = matches!(
+                process,
+                SettledProcess::ChildExited { facts, startup_stalled: false }
+                    if !facts.stop_requested && facts.is_ended_from_outside()
+            );
             state.logs.clear_secrets();
             state.instance = None;
         }
@@ -909,6 +916,12 @@ impl SessionManager {
             .filter_map(|id| registry.sessions.get(id))
             .map(|entry| entry.current())
             .collect()
+    }
+
+    /// Whether somebody ended this game from outside, and not because its start hung.
+    pub(crate) fn was_ended_from_outside(&self, session_id: &str) -> bool {
+        let entry = self.entry_by_session_id(session_id);
+        entry.is_some_and(|entry| entry.lock().is_ended_from_outside)
     }
 
     /// Whether this session ran with anything that Axial had prepared for it.
@@ -1415,6 +1428,8 @@ pub(super) mod tests {
             tokio::time::resume();
             assert_eq!(worker.await.unwrap(), blame, "{printed}, {silent}");
             assert_eq!(entry.current().outcome.unwrap().reason, reason);
+            let is_from_outside = is_forced && reason != StartupStalled;
+            assert_eq!(entry.lock().is_ended_from_outside, is_from_outside);
         }
     }
 

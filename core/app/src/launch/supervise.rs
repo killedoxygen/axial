@@ -345,12 +345,9 @@ fn is_early_crash(
     report: &str,
     at_loader_page: bool,
 ) -> bool {
-    /// How Windows ends a program after Ctrl+C.
-    const CONTROL_C: i32 = 0xC000_013A_u32 as i32;
     let is_meant = facts.stop_requested
         || facts.exit_code == Some(0) && !at_loader_page
-        || matches!(facts.exit_code, Some(130 | 137 | 143 | CONTROL_C))
-        || matches!(facts.signal, Some(2 | 9 | 15));
+        || facts.is_ended_from_outside();
     !is_meant
         && (evidence.gave_up || !report.is_empty() || is_native_crash(facts))
         && (!evidence.has_loaded || at_loader_page || is_from_loading(report))
