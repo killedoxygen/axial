@@ -1,4 +1,5 @@
 import type { ComponentChildren, JSX } from 'preact';
+import { Field } from './Field';
 import { Slider } from './Slider';
 import { fmtMem } from './format';
 
@@ -6,13 +7,14 @@ import { fmtMem } from './format';
 const FLOOR_GB = 1;
 
 /**
- * How much memory, then one block per GB up to the ceiling as the slider's own track: what is lit follows the
- * handle exactly, so it never lags while it is dragged.
+ * One block per GB up to the ceiling as the slider's own track, then how much it is: what is lit follows the handle
+ * exactly, so it never lags while it is dragged.
  */
 export function MemoryField({
   value,
   ceiling: limit,
   recommended,
+  onReset,
   children,
   onChange,
   onCommit,
@@ -20,6 +22,7 @@ export function MemoryField({
   value: number;
   ceiling: number;
   recommended?: [number, number];
+  onReset?: () => void;
   /** What stands beside the amount. */
   children?: ComponentChildren;
   onChange: (gb: number) => void;
@@ -43,14 +46,8 @@ export function MemoryField({
   );
 
   return (
-    <div class="cp-memfield" role="group" aria-label="Memory">
-      <div class="cp-memfield-readout">
-        <strong>{fmtMem(value)}</strong>
-        <span>memory</span>
-        {children}
-        {value > recMax && <em data-zone={zone(value)}>Up to {fmtMem(recMax)} is recommended on this computer</em>}
-      </div>
-      <div class="cp-memfield-gauge" style={{ '--blocks': blocks }}>
+    <Field name="Memory" onReset={onReset}>
+      <div class="cp-memfield" style={{ '--blocks': blocks }}>
         <Slider
           value={value}
           max={ceiling}
@@ -66,7 +63,10 @@ export function MemoryField({
             </>
           }
         />
+        <strong>{fmtMem(value)}</strong>
+        {children}
+        {value > recMax && <em data-zone={zone(value)}>Up to {fmtMem(recMax)} is recommended on this computer</em>}
       </div>
-    </div>
+    </Field>
   );
 }

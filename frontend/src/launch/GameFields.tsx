@@ -5,7 +5,7 @@ import type { InstancePatch } from '../generated/InstancePatch';
 import { heapGuidance, isAutomaticMemory } from '../settings/memory';
 import { config, systemInfo } from '../settings/state';
 import { Toggle } from '../ui/Atoms';
-import { Field, Reset, Switch } from '../ui/Field';
+import { Field, Switch } from '../ui/Field';
 import { MemoryField } from '../ui/MemoryField';
 import { SelectField } from '../ui/Select';
 import { WindowField } from '../ui/WindowField';
@@ -67,21 +67,18 @@ function Memory({
       recommended={guidance.recommended}
       onChange={setGb}
       onCommit={save}
+      onReset={
+        resets && game.max_memory_mb > 0
+          ? () => commit({ max_memory_mb: 0, min_memory_mb: 0 }, { label: 'memory', revert })
+          : undefined
+      }
     >
-      {!own ? (
+      {!own && (
         <Switch
           name="Automatic"
           on={automatic}
           onChange={() => (automatic ? save(saved) : commit({ max_memory_mb: 0 }, { label: 'memory' }))}
         />
-      ) : (
-        resets &&
-        game.max_memory_mb > 0 && (
-          <Reset
-            what="Memory"
-            onReset={() => commit({ max_memory_mb: 0, min_memory_mb: 0 }, { label: 'memory', revert })}
-          />
-        )
       )}
     </MemoryField>
   );
