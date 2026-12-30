@@ -19,10 +19,10 @@
  "jobs": [
   {
    "game": "vanilla-26.4.1",
-   "tag": "van25-b",
+   "tag": "van25-c",
    "without": "",
    "rounds": "6",
-   "order": "next:half off:half",
+   "order": "off:half next:half",
    "kinds": "main next off",
    "memory": "",
    "heap": "4096",
@@ -38,5 +38,5 @@
  "preset": "",
  "slow": 0,
  "opens": 0,
- "try": 1798634105
+ "try": 1798634167
 }
