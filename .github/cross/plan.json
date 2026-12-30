@@ -4,8 +4,8 @@
  "rounds": 3,
  "seed": 22,
  "wait": 20,
- "first": 40,
- "travel": 240,
+ "first": 30,
+ "travel": 60,
  "rest": 3,
  "stand": 0,
  "capped": 0,
@@ -14,30 +14,18 @@
  "stacks": 0,
  "jit": 0,
  "why": 0,
- "parallel": 2,
+ "parallel": 1,
  "budget": 19000,
  "jobs": [
   {
-   "game": "forge-1.20.1",
-   "tag": "tight39-b",
-   "without": "pack=core-forge",
-   "rounds": "6",
-   "order": "next:half off:half",
-   "kinds": "main next off",
-   "memory": "",
-   "heap": "1792",
-   "os": "windows-2025",
-   "mode": "speed"
-  },
-  {
-   "game": "forge-1.20.1",
-   "tag": "tight39-c",
-   "without": "pack=core-forge",
-   "rounds": "6",
+   "game": "vanilla-26.4.1",
+   "tag": "try25-a",
+   "without": "",
+   "rounds": "1",
    "order": "off:half next:half",
    "kinds": "main next off",
    "memory": "",
-   "heap": "1792",
+   "heap": "4096",
    "os": "windows-2025",
    "mode": "speed"
   }
@@ -50,5 +38,5 @@
  "preset": "",
  "slow": 0,
  "opens": 0,
- "try": 1798632278
+ "try": 1798632770
 }
