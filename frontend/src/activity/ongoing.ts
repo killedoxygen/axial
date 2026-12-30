@@ -8,19 +8,33 @@ import { activeDownload, downloadFailures, downloadQueue } from '../install/queu
 import { instances } from '../instances/state';
 import { launchSessionActivityLabel, launchSessionIsPlaying } from '../launch/presenters';
 import { launchSessions, launchState } from '../launch/state';
-import type { FaceTone } from '../ui/Face';
+import type { FaceTone, Look } from '../ui/Face';
 import { loaderOf } from '../ui/InstanceVisual';
 import { activity, isCrash } from './state';
 
-/** What a thing is doing: each has a face and a movement of its own. */
+/** What the axolotl does: each has a face and an act of its own. */
 export type OngoingState =
-  'starting' | 'playing' | 'stopping' | 'working' | 'waiting' | 'looking' | 'ahead' | 'done' | 'crashed' | 'alarming';
+  | 'asleep'
+  | 'starting'
+  | 'playing'
+  | 'stopping'
+  | 'fetching'
+  | 'removing'
+  | 'carrying'
+  | 'waiting'
+  | 'looking'
+  | 'ahead'
+  | 'done'
+  | 'crashed'
+  | 'failed'
+  | 'alarming';
 
 /** The expression of each, where it says something else than the colour. */
-export const LOOKS: Partial<Record<OngoingState, FaceTone>> = {
+export const LOOKS: Partial<Record<OngoingState, Look>> = {
   starting: 'info',
   playing: 'ok',
   stopping: 'mute',
+  fetching: 'hungry',
   waiting: 'accent',
   done: 'ok',
   alarming: 'warn',
@@ -77,6 +91,17 @@ function ofSession({ phase, view_model: view }: SessionSnapshot, version: string
   return { state: 'stopping', label: phase === 'unresolved' ? view.label : `Stopping ${version}` };
 }
 
+/** What there is to say while Axial does nothing. */
+export const quiet: Ongoing = {
+  key: 'quiet',
+  state: 'asleep',
+  label: 'Nothing going on',
+  title: 'Axial',
+  line: 'Nothing going on',
+  tone: 'mute',
+  open: () => {},
+};
+
 /** Everything Axial does right now, first what waits for the player, then what gets done. */
 export function ongoing(): Ongoing[] {
   const all = instances.value;
@@ -90,7 +115,7 @@ export function ongoing(): Ongoing[] {
   const playing: Ongoing[] = [];
   const finished: Ongoing[] = [];
   const failed: Ongoing[] = [];
-  const quiet: Ongoing[] = [];
+  const ahead: Ongoing[] = [];
 
   const launch = launchState.value;
   if (launch.status === 'preparing' && !launchSessions.value[launch.instanceId]) {
@@ -143,7 +168,7 @@ export function ongoing(): Ongoing[] {
     const at = current(all);
     busy.push({
       key: 'import',
-      state: 'working',
+      state: 'carrying',
       label: 'Bringing over',
       title: 'Bringing instances over',
       line: `${at} of ${all.length}`,
@@ -158,7 +183,7 @@ export function ongoing(): Ongoing[] {
     const doing = isRemoval ? 'Removing' : 'Downloading';
     busy.push({
       key: 'install',
-      state: 'working',
+      state: isRemoval ? 'removing' : 'fetching',
       label: install.pct > 0 ? `${doing} ${install.pct}%` : doing,
       title: install.displayName || install.item.version_id,
       line: install.pct > 0 ? `${install.label}, ${install.pct}%` : install.label,
@@ -184,7 +209,7 @@ export function ongoing(): Ongoing[] {
     const { title, summary, detail, tone } = failure.viewModel;
     failed.push({
       key: `failed ${failure.operationId}`,
-      state: 'alarming',
+      state: 'failed',
       label: tone === 'err' ? 'Install failed' : title,
       title: failure.displayName,
       line: detail || summary,
@@ -194,7 +219,7 @@ export function ongoing(): Ongoing[] {
   }
   const prepared = named(activity.value.preparing);
   if (prepared) {
-    quiet.push({
+    ahead.push({
       key: `ahead ${prepared.id}`,
       state: 'ahead',
       label: `Speeding up ${versionOf(prepared)}`,
@@ -206,5 +231,5 @@ export function ongoing(): Ongoing[] {
       open: openInstance(prepared.id),
     });
   }
-  return [...starting, ...crashed, ...failed, ...busy, ...playing, ...finished, ...quiet];
+  return [...starting, ...crashed, ...failed, ...busy, ...playing, ...finished, ...ahead];
 }

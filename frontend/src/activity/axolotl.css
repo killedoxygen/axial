@@ -1,0 +1,829 @@
+/* The axolotl in the top bar and its acts. How it comes into a state is played once on the body, a round of what it
+   does then on the face; `Axolotl.tsx` starts the rounds. Whole pieces glide. What is inside the drawing (eyes, mouth)
+   is drawn again for every frame, so it only goes in single steps. */
+.cp-axo {
+  position: absolute;
+  left: calc(var(--faces) - 30px);
+  top: 5px;
+  width: 26px;
+  height: 18px;
+  --rise: cubic-bezier(0.2, 0.7, 0.4, 1);
+  --fall: cubic-bezier(0.6, 0, 0.85, 0.45);
+}
+.cp-axo-body {
+  position: absolute;
+  inset: 0;
+  animation: cp-axo-turn var(--t-move) var(--ease-spring) backwards;
+}
+@keyframes cp-axo-turn {
+  from {
+    scale: 0.82;
+  }
+}
+.cp-axo .cp-face {
+  overflow: visible;
+  will-change: transform;
+  animation: 4800ms ease-in-out;
+}
+.cp-axo :is(.cp-face-eyes, .cp-face-mouth) {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: 4800ms step-end infinite;
+}
+.cp-axo-prop {
+  position: absolute;
+  overflow: visible;
+  fill: currentColor;
+  /* The gap that sets it off where it comes before the axolotl. */
+  stroke: color-mix(in oklab, currentColor 16%, var(--bg));
+  stroke-width: 2.6px;
+  stroke-linejoin: round;
+  paint-order: stroke;
+  will-change: transform;
+}
+
+.cp-axo[data-rests='true']
+  :is(.cp-face, .cp-face-eyes, .cp-face-mouth, .cp-axo-prop, .cp-axo-wind, .cp-axo-wind > span) {
+  animation: none !important;
+}
+
+/* Asleep it lies still. It has just sunk back, or looks up because the pointer woke it. */
+.cp-axo[data-act='asleep'] .cp-axo-body {
+  animation: cp-axo-settle 900ms ease-in-out;
+}
+@keyframes cp-axo-settle {
+  35% {
+    translate: 0 2px;
+    scale: 1.08 0.86;
+  }
+  70% {
+    translate: 0 -0.5px;
+    scale: 0.98 1.03;
+  }
+}
+
+/* Starting: down like a cat before the leap, and it can hardly wait. */
+.cp-axo[data-act='starting'] {
+  .cp-axo-body {
+    animation: cp-axo-wake 520ms ease-out;
+  }
+  .cp-face {
+    animation: cp-axo-crouch 2600ms ease-in-out;
+  }
+}
+@keyframes cp-axo-wake {
+  0% {
+    translate: 0 3px;
+    scale: 1.12 0.7;
+  }
+  45% {
+    translate: 0 -4px;
+    scale: 0.92 1.14;
+  }
+  75% {
+    translate: 0 1px;
+    scale: 1.06 0.92;
+  }
+}
+@keyframes cp-axo-crouch {
+  14% {
+    translate: 0 2.5px;
+    scale: 1.14 0.78;
+  }
+  21%,
+  35%,
+  49% {
+    translate: -1.6px 2.5px;
+    scale: 1.14 0.78;
+  }
+  28%,
+  42% {
+    translate: 1.6px 2.5px;
+    scale: 1.14 0.78;
+  }
+  58% {
+    translate: 0 3.5px;
+    scale: 1.2 0.68;
+  }
+  68% {
+    translate: 0 -4px;
+    scale: 0.92 1.14;
+  }
+  78% {
+    translate: 0 1px;
+    scale: 1.07 0.92;
+  }
+  88%,
+  100% {
+    translate: none;
+    scale: none;
+  }
+}
+
+/* Playing: the leap out of the water it was crouching for, then hops, a flip and a little dance. */
+.cp-axo[data-act='playing'] {
+  .cp-axo-body {
+    animation:
+      cp-axo-leap 1150ms,
+      cp-axo-somersault 1150ms linear;
+  }
+  &[data-round='1'] .cp-face {
+    animation: cp-axo-hops 1700ms;
+  }
+  &[data-round='2'] .cp-face {
+    animation:
+      cp-axo-leap 1300ms,
+      cp-axo-somersault 1300ms linear reverse;
+  }
+  &[data-round='0'] .cp-face {
+    animation: cp-axo-dance 2800ms ease-in-out;
+  }
+  /* A second game brings a friend, who does it all a beat later. */
+  .cp-axo-friend .cp-face {
+    animation-delay: 140ms;
+  }
+}
+.cp-axo-friend {
+  translate: -27px 0;
+}
+@keyframes cp-axo-leap {
+  0% {
+    animation-timing-function: ease-in-out;
+  }
+  20% {
+    translate: 0 3px;
+    scale: 1.18 0.7;
+    animation-timing-function: var(--rise);
+  }
+  48% {
+    translate: 0 -15px;
+    scale: 0.96 1.06;
+    animation-timing-function: var(--fall);
+  }
+  74% {
+    translate: 0 0;
+    scale: 1 1;
+    animation-timing-function: ease-out;
+  }
+  81% {
+    translate: 0 3px;
+    scale: 1.2 0.7;
+    animation-timing-function: ease-in-out;
+  }
+  91% {
+    translate: 0 -1.5px;
+    scale: 0.96 1.06;
+    animation-timing-function: ease-in-out;
+  }
+}
+@keyframes cp-axo-somersault {
+  0%,
+  24% {
+    rotate: 0deg;
+  }
+  72%,
+  100% {
+    rotate: 360deg;
+  }
+}
+@keyframes cp-axo-hops {
+  0%,
+  41%,
+  79% {
+    translate: 0 0;
+    scale: 1 1;
+    animation-timing-function: ease-out;
+  }
+  12%,
+  50%,
+  86% {
+    translate: 0 2px;
+    scale: 1.12 0.82;
+    animation-timing-function: var(--rise);
+  }
+  26% {
+    translate: 0 -5px;
+    scale: 0.96 1.06;
+    animation-timing-function: var(--fall);
+  }
+  65% {
+    translate: 0 -8px;
+    scale: 0.96 1.06;
+    animation-timing-function: var(--fall);
+  }
+}
+@keyframes cp-axo-dance {
+  12%,
+  56% {
+    translate: -1.5px 0;
+    rotate: -10deg;
+  }
+  23%,
+  45%,
+  67% {
+    translate: 0 1px;
+    rotate: 0deg;
+  }
+  34%,
+  78% {
+    translate: 1.5px 0;
+    rotate: 10deg;
+  }
+  90% {
+    translate: 0 1px;
+    rotate: 0deg;
+  }
+}
+
+/* Stopping: it gets heavy. */
+.cp-axo[data-act='stopping'] .cp-face {
+  animation-name: cp-axo-sink;
+}
+@keyframes cp-axo-sink {
+  0%,
+  100% {
+    transform: none;
+  }
+  40%,
+  70% {
+    transform: translateY(1.5px);
+  }
+}
+
+/* Downloading: axolotls eat fish. One falls in from the left, the next from the right, and each gets snapped up. */
+.cp-axo[data-act='fetching'] {
+  .cp-face {
+    animation: cp-axo-eat 3600ms ease-in-out;
+  }
+  .cp-face-mouth {
+    animation: cp-axo-bite 1800ms step-end infinite;
+  }
+  .cp-axo-prop {
+    --side: 1;
+    left: 7px;
+    top: 7px;
+    scale: 0;
+    animation: cp-axo-fish 3600ms linear;
+  }
+  .cp-axo-prop + .cp-axo-prop {
+    --side: -1;
+    animation-delay: 1800ms;
+  }
+}
+@keyframes cp-axo-fish {
+  0% {
+    translate: calc(var(--side) * -10px) -26px;
+    rotate: calc(var(--side) * 75deg);
+    scale: var(--side) 1;
+    opacity: 1;
+    animation-timing-function: cubic-bezier(0.5, 0.2, 0.9, 0.7);
+  }
+  17% {
+    translate: 0 0;
+    rotate: calc(var(--side) * 40deg);
+    scale: calc(var(--side) * 0.8) 0.8;
+    opacity: 1;
+    animation-timing-function: step-end;
+  }
+  18%,
+  100% {
+    translate: 0 0;
+    rotate: 0deg;
+    scale: 0;
+    opacity: 0;
+  }
+}
+@keyframes cp-axo-eat {
+  0%,
+  46%,
+  50%,
+  96%,
+  100% {
+    translate: none;
+    rotate: none;
+    scale: none;
+  }
+  9%,
+  16% {
+    translate: -1.5px -1px;
+    rotate: 8deg;
+    scale: 0.97 1.05;
+  }
+  59%,
+  66% {
+    translate: 1.5px -1px;
+    rotate: -8deg;
+    scale: 0.97 1.05;
+  }
+  19%,
+  69% {
+    translate: 0 2px;
+    rotate: 0deg;
+    scale: 1.16 0.82;
+  }
+  25%,
+  75% {
+    translate: 0 0;
+    scale: 0.97 1.05;
+  }
+  30%,
+  37%,
+  80%,
+  87% {
+    translate: 0 0.6px;
+    scale: 1.06 0.94;
+  }
+  33.5%,
+  41%,
+  83.5%,
+  91% {
+    translate: 0 0;
+    scale: 0.99 1.02;
+  }
+}
+@keyframes cp-axo-bite {
+  0%,
+  35%,
+  56%,
+  70%,
+  84% {
+    transform: scale(0.9, 0.35);
+  }
+  12% {
+    transform: scale(1.7, 1.9);
+  }
+  49%,
+  63%,
+  77% {
+    transform: scale(1, 0.8);
+  }
+}
+
+/* Removing: it swims along. */
+.cp-axo[data-act='removing'] {
+  .cp-face {
+    animation: cp-axo-swim 3600ms ease-in-out;
+  }
+  .cp-face-eyes {
+    animation-name: cp-axo-blink;
+  }
+}
+@keyframes cp-axo-swim {
+  0%,
+  28%,
+  60%,
+  100% {
+    transform: none;
+  }
+  12% {
+    transform: translate(1px, -1px);
+  }
+  42% {
+    transform: translate(1px, 1px);
+  }
+}
+@keyframes cp-axo-blink {
+  0%,
+  96% {
+    transform: none;
+  }
+  93% {
+    transform: scaleY(0.1);
+  }
+}
+
+/* Bringing over: it waddles along with a chest on its head, throws it up for fun and catches it. */
+.cp-axo[data-act='carrying'] {
+  :is(.cp-face, .cp-axo-prop) {
+    translate: 0 3px;
+  }
+  .cp-face {
+    animation: cp-axo-waddle 3400ms ease-in-out;
+  }
+  .cp-axo-prop {
+    left: 7px;
+    top: -5.5px;
+    animation: cp-axo-chest 3400ms ease-in-out;
+  }
+}
+@keyframes cp-axo-waddle {
+  0%,
+  16%,
+  32%,
+  48%,
+  62%,
+  100% {
+    translate: 0 3px;
+    rotate: 0deg;
+    scale: 1 1;
+  }
+  8%,
+  40% {
+    translate: -1.6px 2px;
+    rotate: -8deg;
+    scale: 1 1;
+  }
+  24%,
+  54% {
+    translate: 1.6px 2px;
+    rotate: 8deg;
+    scale: 1 1;
+  }
+  68% {
+    translate: 0 4.5px;
+    rotate: 0deg;
+    scale: 1.12 0.8;
+  }
+  74%,
+  84% {
+    translate: 0 1.5px;
+    rotate: 0deg;
+    scale: 0.95 1.08;
+  }
+  90% {
+    translate: 0 4.5px;
+    rotate: 0deg;
+    scale: 1.14 0.78;
+  }
+}
+@keyframes cp-axo-chest {
+  0%,
+  18%,
+  34%,
+  50%,
+  62% {
+    translate: 0 3px;
+    rotate: 0deg;
+  }
+  10%,
+  42% {
+    translate: -3px 2.5px;
+    rotate: -14deg;
+  }
+  26%,
+  56% {
+    translate: 3px 2.5px;
+    rotate: 14deg;
+  }
+  68% {
+    translate: 0 6px;
+    rotate: 0deg;
+    animation-timing-function: var(--rise);
+  }
+  79% {
+    translate: 0 -8px;
+    rotate: 180deg;
+    animation-timing-function: var(--fall);
+  }
+  89% {
+    translate: 0 4px;
+    rotate: 360deg;
+    animation-timing-function: ease-out;
+  }
+  92% {
+    translate: 0 6px;
+    rotate: 360deg;
+  }
+  100% {
+    translate: 0 3px;
+    rotate: 360deg;
+  }
+}
+
+/* Waiting: it blinks twice, and waits. */
+.cp-axo[data-act='waiting'] .cp-face-eyes {
+  animation-name: cp-axo-wait;
+}
+@keyframes cp-axo-wait {
+  0%,
+  83%,
+  93% {
+    transform: none;
+  }
+  80%,
+  90% {
+    transform: scaleY(0.1);
+  }
+}
+
+/* Looking for a mod: left, right, and again. */
+.cp-axo[data-act='looking'] {
+  .cp-face {
+    animation-name: cp-axo-look;
+  }
+  .cp-face-eyes {
+    animation-name: cp-axo-glance;
+  }
+}
+@keyframes cp-axo-look {
+  0%,
+  8%,
+  72%,
+  100% {
+    transform: none;
+  }
+  18%,
+  34% {
+    transform: translateX(-1.5px);
+  }
+  46%,
+  62% {
+    transform: translateX(1.5px);
+  }
+}
+@keyframes cp-axo-glance {
+  0%,
+  68% {
+    transform: none;
+  }
+  10% {
+    transform: translateX(-9%);
+  }
+  38% {
+    transform: translateX(9%);
+  }
+}
+
+/* Speeding up: it trains. A sprint into the wind, then it gets its breath back. */
+.cp-axo[data-act='ahead'] .cp-face {
+  animation:
+    cp-axo-sprint 3600ms,
+    cp-axo-lean 3600ms ease-in-out;
+}
+@keyframes cp-axo-sprint {
+  8%,
+  16%,
+  24%,
+  32%,
+  40%,
+  48%,
+  56%,
+  64% {
+    translate: 0 1px;
+    scale: 1.05 0.95;
+    animation-timing-function: var(--rise);
+  }
+  4%,
+  12%,
+  20%,
+  28%,
+  36%,
+  44%,
+  52%,
+  60% {
+    translate: 0 -2px;
+    scale: 0.97 1.04;
+    animation-timing-function: var(--fall);
+  }
+  73%,
+  87% {
+    translate: 0 1.5px;
+    scale: 1.08 0.9;
+    animation-timing-function: ease-in-out;
+  }
+  80%,
+  94% {
+    translate: 0 0;
+    scale: 0.96 1.05;
+    animation-timing-function: ease-in-out;
+  }
+}
+@keyframes cp-axo-lean {
+  6%,
+  58% {
+    rotate: 11deg;
+  }
+  68% {
+    rotate: 0deg;
+  }
+}
+.cp-axo-wind {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  opacity: 0;
+  animation: cp-axo-gust 3600ms ease-in-out;
+}
+.cp-axo-wind > span {
+  position: absolute;
+  left: 8px;
+  top: 0;
+  width: 10px;
+  height: 2px;
+  border-radius: 1px;
+  background: currentColor;
+  animation: cp-axo-wind 420ms linear infinite;
+}
+.cp-axo-wind > :nth-child(2) {
+  top: 9px;
+  animation-delay: -160ms;
+}
+.cp-axo-wind > :nth-child(3) {
+  top: 17px;
+  animation-delay: -290ms;
+}
+@keyframes cp-axo-gust {
+  6%,
+  58% {
+    opacity: 0.8;
+  }
+  68% {
+    opacity: 0;
+  }
+}
+@keyframes cp-axo-wind {
+  from {
+    translate: 11px 0;
+  }
+  to {
+    translate: -17px 0;
+  }
+}
+
+/* Done: a leap for joy, then content. */
+.cp-axo[data-act='done'] {
+  .cp-axo-body {
+    animation: cp-axo-joy 900ms ease-in-out;
+  }
+  .cp-face {
+    animation: cp-axo-content 5600ms ease-in-out;
+  }
+}
+@keyframes cp-axo-joy {
+  20% {
+    translate: 0 2.5px;
+    scale: 1.16 0.74;
+    animation-timing-function: var(--rise);
+  }
+  50% {
+    translate: 0 -9px;
+    scale: 0.94 1.1;
+    animation-timing-function: var(--fall);
+  }
+  72% {
+    translate: 0 2px;
+    scale: 1.14 0.8;
+  }
+  86% {
+    translate: 0 -1px;
+    scale: 0.97 1.04;
+  }
+}
+@keyframes cp-axo-content {
+  0%,
+  68%,
+  100% {
+    transform: none;
+  }
+  84% {
+    transform: translateY(-1px);
+  }
+}
+
+/* Crashed: the leap that went wrong. It hits its head, lands on its back, struggles up, and is still too dizzy. */
+.cp-axo[data-act='crashed'] {
+  .cp-axo-body {
+    animation: cp-axo-bonk 1000ms;
+  }
+  .cp-face {
+    rotate: 180deg;
+    animation: cp-axo-dizzy 8s ease-in-out;
+  }
+}
+@keyframes cp-axo-bonk {
+  0% {
+    rotate: -180deg;
+    animation-timing-function: ease-in-out;
+  }
+  18% {
+    translate: 0 3px;
+    rotate: -180deg;
+    scale: 1.18 0.7;
+    animation-timing-function: var(--rise);
+  }
+  40% {
+    translate: 0 -12px;
+    rotate: -180deg;
+    scale: 1.2 0.72;
+    animation-timing-function: var(--fall);
+  }
+  74% {
+    translate: 0 1px;
+    rotate: 0deg;
+    scale: 1 1;
+    animation-timing-function: ease-out;
+  }
+  82% {
+    translate: 0 2px;
+    scale: 1.14 0.8;
+    animation-timing-function: ease-in-out;
+  }
+  91% {
+    translate: 0 -1.5px;
+  }
+}
+@keyframes cp-axo-dizzy {
+  0%,
+  22% {
+    translate: 0 0;
+    rotate: 180deg;
+  }
+  5%,
+  15% {
+    rotate: 188deg;
+  }
+  10%,
+  34% {
+    rotate: 172deg;
+  }
+  28% {
+    translate: 0 -1px;
+    rotate: 225deg;
+    animation-timing-function: var(--fall);
+  }
+  39% {
+    translate: 0 1.5px;
+    rotate: 172deg;
+  }
+  44% {
+    translate: 0 -4px;
+    rotate: 290deg;
+  }
+  50% {
+    translate: 0 0;
+    rotate: 368deg;
+  }
+  57% {
+    translate: -1px 0;
+    rotate: 350deg;
+  }
+  64% {
+    translate: 1px 0;
+    rotate: 370deg;
+  }
+  71% {
+    translate: -1px 0;
+    rotate: 350deg;
+  }
+  79% {
+    translate: 1px 0;
+    rotate: 376deg;
+    animation-timing-function: var(--fall);
+  }
+  87% {
+    translate: 0 1.5px;
+    rotate: 540deg;
+  }
+  91% {
+    translate: 0 -1px;
+    rotate: 540deg;
+  }
+  95%,
+  100% {
+    translate: 0 0;
+    rotate: 540deg;
+  }
+}
+
+/* An install that failed: it lets its head hang and shakes it. */
+.cp-axo[data-act='failed'] .cp-face {
+  animation: cp-axo-regret 2600ms ease-in-out;
+}
+@keyframes cp-axo-regret {
+  14%,
+  72% {
+    translate: 0 2px;
+    rotate: 0deg;
+    scale: 1.06 0.92;
+  }
+  24%,
+  42%,
+  60% {
+    translate: -1.5px 2px;
+    rotate: -8deg;
+    scale: 1.06 0.92;
+  }
+  33%,
+  51% {
+    translate: 1.5px 2px;
+    rotate: 8deg;
+    scale: 1.06 0.92;
+  }
+}
+
+/* A dangerous mod: it starts, twice. */
+.cp-axo[data-act='alarming'] .cp-face {
+  animation-name: cp-axo-alert;
+}
+@keyframes cp-axo-alert {
+  0%,
+  60%,
+  92%,
+  100% {
+    transform: none;
+  }
+  67%,
+  84% {
+    transform: translateY(-1.5px);
+  }
+}

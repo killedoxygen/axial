@@ -250,7 +250,7 @@ impl SessionSnapshot {
         let (state, label, progress) = match self.phase {
             SessionPhase::Starting if self.process_alive => ("starting", starting, 65),
             SessionPhase::Starting => ("starting", starting, 25),
-            SessionPhase::Running => ("running", "Running", 100),
+            SessionPhase::Running => ("running", "Playing", 100),
             SessionPhase::Stopping => ("stopping", "Stopping Minecraft", 100),
             SessionPhase::Settling => ("stopping", "Finishing session", 100),
             SessionPhase::Unresolved => ("unresolved", "Session cleanup needs attention", 100),
@@ -1494,7 +1494,7 @@ pub(super) mod tests {
         let snapshot = entry.current();
         assert_eq!(snapshot.phase, SessionPhase::Running);
         assert_eq!(snapshot.view_model.state_id, "running");
-        assert_eq!(snapshot.view_model.label, "Running");
+        assert_eq!(snapshot.view_model.label, "Playing");
         assert!(snapshot.view_model.playing);
         assert!(!snapshot.boot_observed);
         tokio::time::advance(Duration::from_secs(30)).await;

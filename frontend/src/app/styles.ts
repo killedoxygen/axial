@@ -10,6 +10,7 @@ import './shell/chrome.css';
 import './shell/shell.css';
 import './shell/rail-icons.css';
 import '../activity/status-indicator.css';
+import '../activity/axolotl.css';
 import '../update/update-card.css';
 import '../ui/slider.css';
 import '../ui/select.css';
