@@ -21,7 +21,7 @@ This candidate covers everything since rc.6. The rc.7 build was never published.
 - With mods, versions up to 1.16.5 start as before for now, and so do packs with a few mods whose code Axial can't prepare safely
 - Changing mods, settings or files that matter prepares the game again. Many packs write settings in their first game, so Axial prepares them once more after it. Until that is done, and after a prepared start that hung, Play starts the game the ordinary way
 - If a prepared start crashes before the title, or Forge or NeoForge shows its error page, Axial starts the game once more the ordinary way by itself. It never does that after Stop or when you end the game
-- Axial itself needs less time before the game opens. Game files that were checked once are read again only when they have changed, and the first Play of versions up to 1.7.2 no longer spends seconds on copying and checking sounds
+- Game files that were checked once are read again only when they have changed, also after you restart Axial. The first Play of versions up to 1.7.2 no longer spends seconds on copying and checking sounds
 
 ### Closing, crashes and power cuts
 - Axial closes at once and doesn't ask, also while a game or an installation runs. The installation continues when you open Axial again
