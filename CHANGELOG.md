@@ -8,7 +8,7 @@ bullets. `## [Unreleased]` collects work that has not shipped yet.
 
 ## [Unreleased]
 
-## [0.4.0-rc.8] - 2026-12-30
+## [0.4.0-rc.8] - 2026-12-31
 
 This candidate covers everything since rc.6. The rc.7 build was never published. Profiles of earlier candidates don't open in this one: Axial leaves the files as they are and names the folder to move away for a fresh start
 
