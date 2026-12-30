@@ -32,16 +32,17 @@ public class Seeds {
                     kinds.merge(kind, 1, Integer::sum);
                 }
             }
-            if (sea == 0 && high < all / 50) {
+            if (sea < all / 8 && high < all / 8) {
                 List<Map.Entry<Integer, Integer>> most = new ArrayList<>(kinds.entrySet());
                 most.sort((p, q) -> q.getValue() - p.getValue());
                 int total = all;
                 StringBuilder text = new StringBuilder();
                 for (Map.Entry<Integer, Integer> e : most.subList(0, Math.min(9, most.size()))) text.append(' ').append(e.getKey()).append(':').append(100 * e.getValue() / total).append('%');
-                found.add("seed " + seed + " biomes " + kinds.size() + text);
+                found.add(String.format("sea %5.2f high %5.2f ", 100. * sea / all, 100. * high / all) + "seed " + seed + " biomes " + kinds.size() + text);
             }
         }
-        System.out.println(found.size() + " seeds without sea");
-        for (String line : found.subList(0, Math.min(60, found.size()))) System.out.println(line);
+        Collections.sort(found);
+        System.out.println(found.size() + " seeds with little sea");
+        for (String line : found.subList(0, Math.min(25, found.size()))) System.out.println(line);
     }
 }
