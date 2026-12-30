@@ -1,6 +1,6 @@
 {
  "from": "52663003472",
- "busy": 0,
+ "busy": 3,
  "rounds": 3,
  "seed": 22,
  "wait": 20,
@@ -14,13 +14,26 @@
  "stacks": 0,
  "jit": 0,
  "why": 0,
- "parallel": 0,
+ "parallel": 1,
  "budget": 19000,
- "jobs": [],
+ "jobs": [
+  {
+   "game": "forge-1.20.1",
+   "tag": "cand39-e",
+   "without": "pack=core-forge",
+   "rounds": "3",
+   "order": "main:half next:half off:half",
+   "kinds": "main next off",
+   "memory": "",
+   "heap": "4096",
+   "os": "windows-2025",
+   "mode": "speed"
+  }
+ ],
  "notbefore": 0,
  "states": 0,
  "turns": 0,
  "launchers": "main=main next=final",
  "samples": 0,
- "preset": "legacy"
+ "preset": ""
 }
