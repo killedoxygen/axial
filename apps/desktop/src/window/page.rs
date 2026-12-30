@@ -3,8 +3,35 @@
 
 use crate::lifecycle::{DesktopLifecycle, report_window_startup_failure};
 use std::cell::Cell;
+#[cfg(windows)]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+#[cfg(windows)]
+use tauri::WindowEvent;
 use tauri::{Manager, Webview, WebviewWindow};
+
+/// WebView2 draws on in a minimised window and tells the page nothing of it. Hidden with it, the
+/// page rests as it does on the other systems.
+#[cfg(windows)]
+pub fn rest_while_minimised(window: &WebviewWindow) {
+    let hidden = AtomicBool::new(false);
+    let own = window.clone();
+    window.on_window_event(move |event| {
+        if !matches!(event, WindowEvent::Resized(_)) {
+            return;
+        }
+        let page: &Webview = own.as_ref();
+        let is_minimised = own.is_minimized().unwrap_or(false);
+        if hidden.swap(is_minimised, Ordering::Relaxed) == is_minimised {
+            return;
+        }
+        let _ = if is_minimised {
+            page.hide()
+        } else {
+            page.show()
+        };
+    });
+}
 
 /// Loads the page again after its process has ended. If the new one ends right away as well,
 /// or cannot be loaded, the player is told instead.

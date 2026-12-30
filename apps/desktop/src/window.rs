@@ -75,6 +75,8 @@ pub fn build_main_window(
     lights::centre_lights(&window)?;
     #[cfg(any(target_os = "linux", windows))]
     page::watch(&window)?;
+    #[cfg(windows)]
+    page::rest_while_minimised(&window);
     Ok(window)
 }
 
