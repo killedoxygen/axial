@@ -19,10 +19,10 @@
  "jobs": [
   {
    "game": "forge-1.16.5",
-   "tag": "old8-b",
+   "tag": "old8-c",
    "without": "",
    "rounds": "5",
-   "order": "next:half:xms1639:auto off:half:auto",
+   "order": "off:half:auto next:half:xms1639:auto",
    "kinds": "main next off",
    "memory": "",
    "heap": "4096",
@@ -38,5 +38,5 @@
  "preset": "legacy",
  "slow": 0,
  "opens": 0,
- "try": 1798626503
+ "try": 1798626523
 }
