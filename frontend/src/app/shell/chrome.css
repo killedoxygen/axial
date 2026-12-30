@@ -44,6 +44,9 @@ html[data-desktop-chrome='mac-overlay'] .cp-rail {
 }
 
 /* Windows: caption buttons, square and flush with the window's top right corner. */
+html[data-desktop-platform='windows'] {
+  --cp-winctrls-w: 136px;
+}
 html[data-desktop-platform='windows'] .cp-winctrls {
   align-self: stretch;
   align-items: stretch;
@@ -63,6 +66,9 @@ html[data-desktop-platform='windows'] .cp-winctrl[data-close]:hover {
 }
 
 /* Linux: round buttons with room between them. */
+html[data-desktop-platform='linux'] {
+  --cp-winctrls-w: 105px;
+}
 html[data-desktop-platform='linux'] .cp-winctrls {
   gap: var(--s2);
   padding: 0 var(--s3) 0 var(--s2);
