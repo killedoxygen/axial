@@ -1,5 +1,5 @@
 {
- "from": "52772696136",
+ "from": "52781348101",
  "busy": 0,
  "rounds": 3,
  "seed": 22,
@@ -18,9 +18,9 @@
  "budget": 19000,
  "jobs": [
   {
-   "game": "fabric-1.20.1",
-   "tag": "zfab17-c",
-   "without": "set=fabric-1.20.1-1",
+   "game": "fabric-1.21.1",
+   "tag": "sfab21-a",
+   "without": "set=fabric-1.21.1-1",
    "rounds": "4",
    "order": "off:half next:half",
    "kinds": "main next off",
@@ -33,10 +33,10 @@
  "notbefore": 0,
  "states": 0,
  "turns": 0,
- "launchers": "main=main next=final",
+ "launchers": "main=final next=final",
  "samples": 0,
  "preset": "",
  "slow": 1,
  "opens": 0,
- "try": 1798643679
+ "try": 1798645079
 }
