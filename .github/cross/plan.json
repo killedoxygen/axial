@@ -1,5 +1,5 @@
 {
- "from": "52741031115",
+ "from": "52772696136",
  "busy": 0,
  "rounds": 3,
  "seed": 22,
@@ -18,10 +18,10 @@
  "budget": 19000,
  "jobs": [
   {
-   "game": "forge-1.20.1",
-   "tag": "mark39-f",
-   "without": "pack=core-forge",
-   "rounds": "7",
+   "game": "forge-1.16.5",
+   "tag": "zsix17-a",
+   "without": "",
+   "rounds": "5",
    "order": "off:half next:half",
    "kinds": "main next off",
    "memory": "",
@@ -36,7 +36,7 @@
  "launchers": "main=main next=final",
  "samples": 0,
  "preset": "",
- "slow": 0,
+ "slow": 1,
  "opens": 0,
- "try": 1798640632
+ "try": 1798642307
 }
