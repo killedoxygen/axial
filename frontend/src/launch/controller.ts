@@ -1,7 +1,7 @@
 import { isApiError } from '../platform/transport';
 import { Sound } from '../app/sound';
 import { Music } from '../music/music';
-import { openAccountSwitcher } from '../app/route';
+import { openAccountSwitcher, route } from '../app/route';
 import { errMessage, showError } from '../app/toast';
 import { instances, selectedInstance, selectInstance, updateInstanceInList } from '../instances/state';
 import { flushEdits } from '../settings/autosave';
@@ -142,9 +142,16 @@ async function startGame(instanceId?: string, target?: QuickPlay): Promise<void>
     receiveSessions(latest);
   } catch (error) {
     if (isPreparing(inst.id)) launchState.value = { status: 'idle' };
-    if (refusalOf(error) === 'no_account') openAccountSwitcher(errMessage(error));
-    else showError(errMessage(error));
+    const refusal = refusalOf(error);
+    if (refusal === 'no_account') openAccountSwitcher(errMessage(error));
+    // The page of the instance says it itself, with what can be done about it.
+    else if (refusal !== 'dangerous_mods' || !isOpen(inst.id)) showError(errMessage(error));
   }
+}
+
+function isOpen(instanceId: string): boolean {
+  const page = route.value;
+  return page.name === 'instance' && page.id === instanceId;
 }
 
 /** Why the backend refused a launch. */

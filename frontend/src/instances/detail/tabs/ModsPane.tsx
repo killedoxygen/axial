@@ -113,6 +113,7 @@ export function ModsPane({
   const packKept = pending.length - bulkUpdates.length;
   const packTitle = pending.find((update) => update.pack)?.pack?.title ?? 'the modpack';
   const browse = (): void => navigate({ name: 'discover', target: inst.id });
+  const openFolder = (): void => void openInstanceFolder(inst.id, 'mods');
 
   const search = faultOf(inst.id)?.state;
   if (search?.kind === 'searching') {
@@ -131,7 +132,7 @@ export function ModsPane({
       state={listing.status === 'ready' && !named ? WAITING : listing}
       expected={resources.data?.mods_count}
       onRefresh={refreshAll}
-      onOpenFolder={() => void openInstanceFolder(inst.id, 'mods')}
+      onOpenFolder={openFolder}
       filter={
         <SelectField
           value={filter}
@@ -179,6 +180,9 @@ export function ModsPane({
             </Button>
             <Button variant="secondary" icon="archive" disabled={modImport.busy} onClick={modImport.pick}>
               Add jar files
+            </Button>
+            <Button variant="secondary" icon="folder" onClick={openFolder}>
+              Open folder
             </Button>
           </>
         ),

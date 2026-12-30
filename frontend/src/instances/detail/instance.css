@@ -111,7 +111,8 @@
 /* Logs: the file's own lines, set tight; the level is the line's colour. */
 .cp-log {
   display: grid;
-  grid-template-columns: max-content max-content minmax(0, 1fr);
+  /* One thread with a long name must not take the room from every line. */
+  grid-template-columns: max-content fit-content(20%) minmax(0, 1fr);
   column-gap: var(--s4);
 }
 .cp-log-line {
@@ -132,6 +133,10 @@
 .cp-log-source {
   color: var(--text-mute);
   white-space: nowrap;
+}
+.cp-log-source {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .cp-log-text {
   min-width: 0;

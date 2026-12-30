@@ -5,7 +5,6 @@
   display: inline-flex;
   align-items: center;
   flex: 0 0 auto;
-  max-width: min(280px, 32vw);
   height: var(--h-sm);
   padding: 0 var(--s1);
   border: 0;
@@ -52,8 +51,12 @@
 
 /* The words slide out of the face and back into it. */
 .cp-status-body {
+  /* What the search in the middle of the window leaves beside the face, the music and what stands at the end. Where
+     that is too little for a word, the face stands alone. */
+  --room: calc(50vw - 246px - var(--cp-winctrls-w, 0px) - var(--cp-update-w, 0px));
   flex: 0 1 auto;
   min-width: 0;
+  max-width: max(0px, (var(--room) - 88px) * 999);
   overflow: hidden;
   opacity: 0;
   transition:
@@ -68,10 +71,13 @@
   align-items: center;
   gap: var(--s2);
   width: max-content;
-  max-width: min(242px, calc(32vw - 38px));
+  max-width: min(242px, var(--room));
   padding: 0 var(--s2) 0 var(--s2);
   box-sizing: border-box;
   vertical-align: top;
+}
+.cp-topbar:has(.cp-update-collapse[data-collapsed='false']) {
+  --cp-update-w: 104px;
 }
 .cp-status-label {
   min-width: 0;

@@ -173,6 +173,11 @@ struct Facts<'a> {
     icons: Vec<&'a str>,
 }
 
+/// What the list of mods calls a mod that nothing else names.
+pub(crate) fn mod_title<R: Read + Seek>(archive: &mut zip::ZipArchive<R>) -> Option<String> {
+    mod_metadata(archive).0.title
+}
+
 /// Describe a mod from its manifests and name its icon. Each fact is the first manifest's that
 /// states it, and the icon is the first named place that holds a file, so a manifest that is
 /// unreadable, incomplete or wrong about its art costs only what it alone knew.

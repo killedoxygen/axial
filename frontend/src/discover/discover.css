@@ -66,7 +66,7 @@
 }
 /* One list down the page, so the eye runs down a single edge and the keys can walk it. */
 .cp-discover-list {
-  grid-template-columns: minmax(540px, 3fr) minmax(56px, 0.4fr) minmax(56px, 0.4fr) 112px;
+  grid-template-columns: minmax(540px, 3fr) minmax(56px, 0.4fr) minmax(56px, 0.4fr) minmax(112px, max-content);
   transition: opacity var(--t-pop) var(--ease-out);
 }
 .cp-discover-list[data-loading='true'] {
@@ -74,7 +74,7 @@
 }
 @container page (max-width: 1040px) {
   .cp-discover-list {
-    grid-template-columns: minmax(0, 1fr) 56px 56px 104px;
+    grid-template-columns: minmax(0, 1fr) 56px 56px minmax(104px, max-content);
   }
 }
 /* What does not fit beside the name falls under the edge as a whole. */

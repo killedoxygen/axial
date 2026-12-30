@@ -278,10 +278,19 @@
   font: var(--type-action);
 }
 .cp-topbar-crumb:enabled {
+  /* A long path gives up the way before the name of the page. */
+  flex-shrink: 99999;
+  min-width: 20px;
   cursor: pointer;
 }
 .cp-topbar-crumb:enabled:hover {
   color: var(--text);
+}
+/* In a small window the longest path keeps its last two parts. */
+@media (max-width: 1100px) {
+  .cp-topbar-crumbs:has(> :nth-child(7)) > :nth-child(-n + 4) {
+    display: none;
+  }
 }
 .cp-topbar-spacer {
   flex: 1;

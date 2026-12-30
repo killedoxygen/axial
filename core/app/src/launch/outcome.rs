@@ -132,6 +132,17 @@ pub struct SessionExitFacts {
     pub left_crash_report: bool,
 }
 
+impl SessionExitFacts {
+    /// Whether the system tells that somebody ended the game. The Task Manager of Windows leaves
+    /// the same exit code as a crash.
+    pub(super) fn is_ended_from_outside(&self) -> bool {
+        /// How Windows ends a program after Ctrl+C.
+        const CONTROL_C: i32 = 0xC000_013A_u32 as i32;
+        matches!(self.exit_code, Some(130 | 137 | 143 | CONTROL_C))
+            || matches!(self.signal, Some(2 | 9 | 15))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionOutcomeKind {
