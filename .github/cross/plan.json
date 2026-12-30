@@ -18,10 +18,10 @@
  "budget": 19000,
  "jobs": [
   {
-   "game": "fabric-1.20.1",
-   "tag": "refab-c",
-   "without": "set=fabric-1.20.1-1",
-   "rounds": "6",
+   "game": "forge-1.20.1",
+   "tag": "mark39-f",
+   "without": "pack=core-forge",
+   "rounds": "7",
    "order": "off:half next:half",
    "kinds": "main next off",
    "memory": "",
@@ -38,5 +38,5 @@
  "preset": "",
  "slow": 0,
  "opens": 0,
- "try": 1798640387
+ "try": 1798640632
 }
