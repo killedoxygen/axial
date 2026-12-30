@@ -6,8 +6,8 @@
  "wait": 20,
  "first": 40,
  "travel": 240,
- "rest": 3,
- "stand": 0,
+ "rest": 15,
+ "stand": 30,
  "capped": 0,
  "reload": 0,
  "parks": 0,
@@ -18,10 +18,10 @@
  "budget": 19000,
  "jobs": [
   {
-   "game": "forge-1.16.5",
-   "tag": "zsix17-a",
+   "game": "vanilla-1.20.1",
+   "tag": "zvan17-a",
    "without": "",
-   "rounds": "5",
+   "rounds": "4",
    "order": "off:half next:half",
    "kinds": "main next off",
    "memory": "",
@@ -38,5 +38,5 @@
  "preset": "",
  "slow": 1,
  "opens": 0,
- "try": 1798642307
+ "try": 1798642810
 }
