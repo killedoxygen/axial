@@ -18,6 +18,8 @@ public final class Jars {
     /** Packages that the loader described to Java with the first class of each. */
     private static final Set<String> packages = Collections.newSetFromMap(new ConcurrentHashMap<>());
     private static final Object NOWHERE = new Object();
+    /** Java tells who signed a class only once. One that a helper could not finish keeps the answer here for the game. */
+    private static final Map<String, CodeSource> signed = new ConcurrentHashMap<>();
     private static boolean started;
 
     private Jars() {}
@@ -69,9 +71,14 @@ public final class Jars {
     public static Map.Entry<byte[], CodeSource> found(Map.Entry<byte[], CodeSource> found, String name, String reason) {
         found(found.getKey(), name, reason);
         CodeSource source = found.getValue();
+        if (source != null && source.getCodeSigners() != null) {
+            if (Ahead.here()) signed.put(name, source);
+            return found;
+        }
+        if (source != null && signed.containsKey(name)) return new AbstractMap.SimpleImmutableEntry<>(found.getKey(), signed.get(name));
         String file = source == null ? "" : source.getLocation().toString(), path = path(name);
         if (source == null) Table.origin(NOWHERE, name);
-        else if (source.getCodeSigners() == null && file.endsWith("/" + path)) try {
+        else if (file.endsWith("/" + path)) try {
             Table.origin(new URL(source.getLocation(), file.substring(0, file.length() - path.length())), name);
         } catch (MalformedURLException unknown) { /* The loader describes each class. */ }
         return found;

@@ -275,9 +275,9 @@ impl LaunchCoordinator {
             && settings.jvm_preset == ConfigJvmPreset::Automatic
         {
             let major = u32::try_from(required.major_version).unwrap_or_default();
-            let is_small = super::resources::is_small(settings);
+            let room = super::resources::room(settings);
             self.runtimes
-                .with_probe_options(super::jvm::automatic_args(major, is_small))
+                .with_probe_options(super::jvm::automatic_args(major, room))
         } else {
             self.runtimes.clone()
         }

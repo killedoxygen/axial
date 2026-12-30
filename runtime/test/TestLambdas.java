@@ -14,11 +14,15 @@ import static org.objectweb.asm.Opcodes.*;
 
 /** The written classes must do what the platform's own do. */
 final class TestLambdas {
+    /** An interface of the game, which nothing may load before a site needs it. */
+    public interface Own { int value(int number); }
+
     public static class Main {
         public static final List<Object> seen = new ArrayList<>();
         private static final IntSupplier[] numbers = {() -> 1, () -> 2, () -> 3};
         private final String name = "own";
 
+        private static int ask(Own own) { return own.value(7); }
         private static int twice(int value) { return value * 2; }
         private static Supplier<Object> same() { return () -> "same"; }
         private static Supplier<Object> fresh(Object value) { return () -> value; }
@@ -58,10 +62,16 @@ final class TestLambdas {
             Runnable kept = (Runnable & Serializable) () -> seen.add("serializable");
             kept.run();
             seen.add(kept instanceof Serializable);
+            Own own = value -> value + small;
+            seen.add(ask(own));
         }
 
         @SuppressWarnings("unchecked")
         private static Function<Object, Object> cast(Function<String, Integer> length) { return (Function<Object, Object>) (Object) length; }
+    }
+
+    private static byte[] bytes(Class<?> type) throws IOException {
+        try (var in = type.getResourceAsStream("/" + Type.getInternalName(type) + ".class")) { return in.readAllBytes(); }
     }
 
     private static byte[] main(int version) throws IOException {
@@ -82,15 +92,25 @@ final class TestLambdas {
     }
 
     private static Object run(Map<String, byte[]> classes) throws Exception {
-        var main = new ClassLoader(ClassLoader.getPlatformClassLoader()) {
+        var found = new HashSet<String>();
+        // Java checks the whole class here and runs none of its methods yet.
+        var main = Class.forName(Startup.MAIN.replace('/', '.'), true, new ClassLoader(ClassLoader.getPlatformClassLoader()) {
             @Override protected Class<?> findClass(String name) throws ClassNotFoundException {
                 byte[] bytes = classes.get(name.replace('.', '/'));
                 if (bytes == null) throw new ClassNotFoundException(name);
+                found.add(name);
                 return defineClass(name, bytes, 0, bytes.length);
             }
-        }.loadClass(Startup.MAIN.replace('/', '.'));
+        });
+        assert !found.contains(Own.class.getName()) : "loaded before its site runs";
         main.getMethod("main", String[].class).invoke(null, (Object) null);
         return main.getField("seen").get(null);
+    }
+
+    private static Map<String, byte[]> with(Map<String, byte[]> classes, String name, byte[] bytes) {
+        var all = new HashMap<>(classes);
+        all.put(name, bytes);
+        return all;
     }
 
     private static List<String> sites(byte[] bytes) {
@@ -141,26 +161,29 @@ final class TestLambdas {
 
     static void verify(Path root) throws Exception {
         for (int version : List.of(V1_8, V17)) {
-            byte[] main = main(version);
+            byte[] main = main(version), own = bytes(Own.class);
+            String api = Type.getInternalName(Own.class);
             var bytes = new ByteArrayOutputStream();
             try (var zip = new ZipOutputStream(bytes)) {
                 zip.putNextEntry(new ZipEntry(Startup.MAIN + ".class"));
                 zip.write(main);
+                zip.putNextEntry(new ZipEntry(api + ".class"));
+                zip.write(own);
             }
             String digest = Inputs.digest(bytes.toByteArray());
             Files.write(root.resolve(digest), bytes.toByteArray());
             var inputs = new Inputs(root, new Inputs.Request(17, new Inputs.FileSpec(digest, digest), List.of()));
             var lambdas = new Lambdas(inputs, Map.of(Startup.MAIN, main));
-            var expected = run(Map.of(Startup.MAIN, main));
-            assert run(lambdas.classes).equals(expected) : expected;
+            var expected = run(Map.of(Startup.MAIN, main, api, own));
+            assert run(with(lambdas.classes, api, own)).equals(expected) : expected;
             // Only the serializable ones stay.
             var left = sites(lambdas.classes.get(Startup.MAIN));
             assert left.stream().allMatch("altMetafactory"::equals) : left;
             int calls = sites(main).size() - left.size();
-            // The caller and one class less than its captured conversions need.
-            assert lambdas.classes.size() == calls - 1 && lambdas.order.size() == calls - 1;
+            // The caller and one class less than its captured conversions need. The order also has the interface.
+            assert lambdas.classes.size() == calls - 1 && lambdas.order.size() == calls;
             // With mods, two conversions share a class only if both have the same types. The host can come from elsewhere, so it stays as it is.
-            assert run(new Lambdas(inputs).classes).equals(expected);
+            assert run(with(new Lambdas(inputs).classes, api, own)).equals(expected);
             String events = events(root);
             var shared = new Lambdas(new Inputs(root, new Inputs.Request(17, new Inputs.FileSpec(events, events), List.of())));
             assert shared.classes.keySet().equals(Set.of("mod/Type", "mod/Type$axial$0", "mod/Type$axial$1", "net/minecraft/Type", "net/minecraft/Type$axial$0", "net/minecraft/Type$axial$1")) : shared.classes.keySet();

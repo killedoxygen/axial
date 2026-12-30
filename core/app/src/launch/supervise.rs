@@ -279,7 +279,8 @@ impl From<SpawnError> for NoSpawn {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Blame {
     Nothing,
-    /// The player gave up on a start that hung. That is no reason to doubt any file.
+    /// Somebody ended a start that hung, or one that had given up without ending. That is no
+    /// reason to doubt any file.
     Preparation,
     Everything,
 }
@@ -575,12 +576,13 @@ async fn settle(
         facts,
         startup_stalled: ending.hung,
     };
+    let evidence = entry.evidence();
     let at_loader_page = is_prepared && is_loader_page(&report);
     let is_early_crash = ending.gave_up
-        || !ending.hung && is_early_crash(&facts, &entry.evidence(), &report, at_loader_page);
+        || !ending.hung && is_early_crash(&facts, &evidence, &report, at_loader_page);
     let blame = if ending.hung {
         Blame::Preparation
-    } else if entry.evidence().lacks_window {
+    } else if evidence.lacks_window {
         // The graphics driver came too late or not at all, whatever the game was started with.
         Blame::Nothing
     } else if is_early_crash
@@ -589,6 +591,9 @@ async fn settle(
             && (!startup_observed || returns(&entry.outcome(&process), Duration::from_millis(ran)))
     {
         Blame::Everything
+    } else if is_prepared && evidence.gave_up && !evidence.has_loaded {
+        // Other threads kept its process until somebody ended it.
+        Blame::Preparation
     } else {
         Blame::Nothing
     };

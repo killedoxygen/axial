@@ -5,7 +5,7 @@
 //! Automatic follows the game's required Java generation. The exact VM
 //! must report each option applied. Vanilla adds only heap bounds.
 
-use super::model::LaunchPlanError;
+use super::{model::LaunchPlanError, resources::Room};
 use crate::settings::ConfigPerformanceMode;
 use axial_minecraft::{JavaProbeReceipt, JavaRuntimeInfo};
 
@@ -18,7 +18,7 @@ pub const PRESET_LEGACY_HEAVY: &str = "legacy_heavy";
 
 /// Probe one stable set per runtime. MetaspaceSize raises the initial GC
 /// threshold during class loading. It neither preallocates nor caps metadata.
-pub(crate) fn automatic_args(major: u32, is_small: bool) -> Vec<String> {
+pub(crate) fn automatic_args(major: u32, room: Room) -> Vec<String> {
     // Compilation thresholds stay at VM defaults throughout gameplay.
     let mut args = match major {
         8 => vec!["-XX:+UseG1GC".to_string()],
@@ -27,11 +27,20 @@ pub(crate) fn automatic_args(major: u32, is_small: bool) -> Vec<String> {
         _ => Vec::new(),
     };
     args.extend(patience(major));
-    if is_small && major >= 17 {
-        args.extend(THRIFT.map(String::from));
+    match room {
+        Room::Careful if major >= 17 => args.extend(THRIFT.map(String::from)),
+        Room::Enough if matches!(major, 21 | 25) => args.push(CODE_CLEANUP.to_string()),
+        _ => {}
     }
     args
 }
+
+/// Since 21, Java goes through the whole heap each time compiled code has taken another 15 % of
+/// its space, however much is still free (JDK-8340434). With many mods that happens several
+/// times during the start and on the way into the world, and occupies one of two processors for
+/// seconds. This waits until the space is needed. A computer with 4 GB keeps the usual rule,
+/// because its heap only shrinks at the end of such a pass.
+const CODE_CLEANUP: &str = "-XX:SweeperThreshold=70";
 
 /// For a computer with 4 GB. A game takes more memory than it uses there: its heap grows long
 /// before it is full, and the C library keeps what Java's own threads gave back. After a fast
@@ -60,7 +69,7 @@ fn patience(major: u32) -> Vec<String> {
 pub(crate) async fn proven_launcher_args(
     mode: ConfigPerformanceMode,
     preset: &str,
-    is_small: bool,
+    room: Room,
     probe: &JavaProbeReceipt,
     cancellation: impl std::future::Future<Output = ()>,
 ) -> Result<Vec<String>, LaunchPlanError> {
@@ -70,7 +79,7 @@ pub(crate) async fn proven_launcher_args(
         (ConfigPerformanceMode::Vanilla, _) | (ConfigPerformanceMode::Custom, false) => {
             return Ok(Vec::new());
         }
-        (ConfigPerformanceMode::Managed, false) => automatic_args(probe.info().major, is_small),
+        (ConfigPerformanceMode::Managed, false) => automatic_args(probe.info().major, room),
         _ if !preset_targets(preset, probe.info().major) => {
             return Err(LaunchPlanError::IncompatiblePreset);
         }
@@ -92,7 +101,8 @@ pub(crate) async fn proven_launcher_args(
         return Err(LaunchPlanError::IncompatiblePreset);
     }
     // The first builds of Java 17 and 21 do not start with an option for little memory.
-    let others = automatic_args(probe.info().major, false);
+    let mut others = args.clone();
+    others.retain(|arg| !THRIFT.contains(&arg.as_str()));
     if others != args && !others.is_empty() && applies(&others).await? {
         return Ok(others);
     }
@@ -244,20 +254,24 @@ mod tests {
             "-XX:+UnlockDiagnosticVMOptions",
             "-XX:GCLockerRetryAllocationCount=100",
         ];
-        assert_eq!(automatic_args(8, false)[0], "-XX:+UseG1GC");
-        assert_eq!(automatic_args(8, false)[1..], patient);
+        assert_eq!(automatic_args(8, Room::Enough)[0], "-XX:+UseG1GC");
+        assert_eq!(automatic_args(8, Room::Enough)[1..], patient);
         for major in [16, 17] {
-            assert_eq!(automatic_args(major, false), patient);
+            assert_eq!(automatic_args(major, Room::Enough), patient);
         }
         for major in [22, 26] {
-            assert!(automatic_args(major, false).is_empty());
+            assert!(automatic_args(major, Room::Enough).is_empty());
         }
         for (major, threshold, others) in [
-            (21, "-XX:MetaspaceSize=64M", &patient[..]),
-            (25, "-XX:MetaspaceSize=128M", &[]),
+            (
+                21,
+                "-XX:MetaspaceSize=64M",
+                &[patient[0], patient[1], CODE_CLEANUP][..],
+            ),
+            (25, "-XX:MetaspaceSize=128M", &[CODE_CLEANUP]),
         ] {
             let mut options = LaunchOptions {
-                launcher_args: automatic_args(major, false),
+                launcher_args: automatic_args(major, Room::Enough),
                 ..Default::default()
             };
             let mut args = vec!["-XstartOnFirstThread".into()];
@@ -284,29 +298,34 @@ mod tests {
     #[test]
     fn little_memory_only_changes_the_java_that_knows_how() {
         for major in [8, 16] {
-            assert_eq!(automatic_args(major, true), automatic_args(major, false));
+            assert_eq!(
+                automatic_args(major, Room::Careful),
+                automatic_args(major, Room::Enough)
+            );
         }
         for major in [17, 21, 25] {
-            let mut args = automatic_args(major, false);
+            let mut args = automatic_args(major, Room::Enough);
+            args.retain(|arg| arg != CODE_CLEANUP);
+            assert_eq!(automatic_args(major, Room::Little), args);
             args.extend(THRIFT.map(String::from));
-            assert_eq!(automatic_args(major, true), args);
+            assert_eq!(automatic_args(major, Room::Careful), args);
         }
     }
 
     #[test]
     fn existing_metaspace_policy_takes_precedence() {
         let mut options = super::super::model::LaunchOptions {
-            launcher_args: automatic_args(25, false),
+            launcher_args: automatic_args(25, Room::Enough),
             defer_metadata_gc: true,
             ..Default::default()
         };
         let mut args = vec!["-XX:MaxMetaspaceSize=64M".into()];
         append_launcher_args(&mut args, &options);
-        assert_eq!(args, ["-XX:MaxMetaspaceSize=64M"]);
+        assert_eq!(args, ["-XX:MaxMetaspaceSize=64M", CODE_CLEANUP]);
         options.extra_jvm_args.push("-XX:MetaspaceSize=32M".into());
         let mut args = Vec::new();
         append_launcher_args(&mut args, &options);
-        assert!(args.is_empty());
+        assert_eq!(args, [CODE_CLEANUP]);
     }
 
     fn info(major: u32) -> JavaRuntimeInfo {
@@ -368,22 +387,29 @@ mod tests {
         let openj9 = vm(roots[2].path(), "1.8.0_472", "openj9-no-table.txt").await;
         let automatic = vm(roots[3].path(), "25.0.1", "hotspot25-automatic.txt").await;
         let proven = |mode, preset, probe| {
-            proven_launcher_args(mode, preset, false, probe, std::future::pending())
+            proven_launcher_args(mode, preset, Room::Enough, probe, std::future::pending())
         };
 
         assert_eq!(
             proven(Managed, "", &automatic).await,
-            Ok(automatic_args(25, false))
+            Ok(automatic_args(25, Room::Enough))
         );
         // It does not know the ones for little memory and keeps the others.
         assert_eq!(
-            proven_launcher_args(Managed, "", true, &automatic, std::future::pending()).await,
-            Ok(automatic_args(25, false))
+            proven_launcher_args(
+                Managed,
+                "",
+                Room::Careful,
+                &automatic,
+                std::future::pending()
+            )
+            .await,
+            Ok(vec!["-XX:MetaspaceSize=128M".to_string()])
         );
         assert_eq!(proven(Managed, "", &modern).await, Ok(Vec::new()));
         assert_eq!(
             proven(Managed, "", &legacy).await,
-            Ok(automatic_args(8, false))
+            Ok(automatic_args(8, Room::Enough))
         );
         let legacy_args = proven(Managed, PRESET_LEGACY, &legacy).await.unwrap();
         assert!(patience(8).iter().all(|arg| legacy_args.contains(arg)));

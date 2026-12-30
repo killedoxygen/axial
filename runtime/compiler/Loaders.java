@@ -52,6 +52,7 @@ final class Loaders {
         "org/quiltmc/loader/impl/game/minecraft/MinecraftGameProvider.class", Loaders::log));
 
     static {
+        OPTIONAL.put("net/neoforged/fml/loading/FMLLoader.class", type -> Library.modules(type, LOAD + "Modules"));
         for (String root : List.of("net/fabricmc/loader/impl/", "net/fabricmc/loader/", "org/quiltmc/loader/impl/"))
             for (String type : List.of("KnotClassLoader", "KnotCompatibilityClassLoader")) OPTIONAL.put(root + "launch/knot/" + type + ".class", Loaders::unlocked);
     }
@@ -558,7 +559,33 @@ final class Loaders {
         return archives == 1 && opened == 1 && asked > 0 && first == 1;
     }
 
-    private static boolean contents(ClassNode type) { return packages(type) && manifest(type); }
+    private static boolean contents(ClassNode type) {
+        if (!packages(type) || !manifest(type)) return false;
+        services(type);
+        return true;
+    }
+
+    /** The table has the services of each archive. A loader that reads them in another way goes on reading them. */
+    private static void services(ClassNode type) {
+        String list = "Ljava/util/List;", helper = LOAD + "Layers";
+        for (var method : type.methods) {
+            if (!method.desc.equals("()" + list) || Arrays.stream(method.instructions.toArray()).noneMatch(node -> node instanceof LdcInsnNode text && "META-INF/services/".equals(text.cst))) continue;
+            FieldInsnNode kept = null;
+            var ends = new ArrayList<AbstractInsnNode>();
+            for (var node : method.instructions) {
+                if (kept == null && node instanceof FieldInsnNode read && read.getOpcode() == GETFIELD && read.desc.equals(list)) kept = read;
+                if (node.getOpcode() == ARETURN) ends.add(node);
+            }
+            if (kept == null || ends.size() != 1) return;
+            var known = new InsnList();
+            for (var node : List.of(new VarInsnNode(ALOAD, 0), new VarInsnNode(ALOAD, 0), new FieldInsnNode(GETFIELD, type.name, kept.name, list), new VarInsnNode(ALOAD, 0),
+                new MethodInsnNode(INVOKESTATIC, helper, "services", "(" + list + "Ljava/lang/Object;)" + list, false), new FieldInsnNode(PUTFIELD, type.name, kept.name, list))) known.add(node);
+            method.instructions.insert(known);
+            method.instructions.insertBefore(ends.get(0), new VarInsnNode(ALOAD, 0));
+            method.instructions.insertBefore(ends.get(0), new MethodInsnNode(INVOKESTATIC, helper, "found", "(" + list + "Ljava/lang/Object;)" + list, false));
+            return;
+        }
+    }
 
     /** This version keeps the signatures of an archive in the same class. */
     private static boolean archive(ClassNode type) { return contents(type) && signatures(type); }

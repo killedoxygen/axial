@@ -2,10 +2,12 @@ package axial;
 
 import axial.load.*;
 import java.io.*;
+import java.lang.module.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
-import java.security.MessageDigest;
+import java.security.*;
+import java.security.cert.*;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -34,10 +36,12 @@ final class TestLoading {
         var test = new TestLoading(Files.createDirectory(parent.resolve("loading").toAbsolutePath()).toRealPath());
         test.archives();
         test.records();
+        test.signers();
         test.generated();
         test.accessors();
         test.sound();
         test.library();
+        test.modules();
         test.image();
         test.origins();
         test.wrapper();
@@ -98,6 +102,48 @@ final class TestLoading {
             }
             System.out.println(UUID.randomUUID() + " " + UUID.randomUUID());
             System.out.flush();
+        }
+    }
+
+    /** Makes two layers of modules and prints what each module reads. */
+    public static final class Modular {
+        public static void main(String[] args) throws Exception {
+            var facts = new LinkedHashMap<String, byte[]>();
+            var layers = new ArrayList<>(List.of(ModuleLayer.boot().configuration()));
+            var text = new StringBuilder();
+            for (int at = 0; at < 2; at++) {
+                var passes = Set.of(ModuleDescriptor.Requires.Modifier.TRANSITIVE);
+                var found = new HashMap<String, ModuleReference>();
+                for (var module : List.of(ModuleDescriptor.newAutomaticModule("mod" + at), ModuleDescriptor.newAutomaticModule("other" + at),
+                    ModuleDescriptor.newModule("reads" + at).requires("mod" + at), ModuleDescriptor.newModule("alone" + at).requires("java.logging"),
+                    ModuleDescriptor.newModule("passes" + at).requires(passes, "java.sql").requires(passes, "alone" + Math.max(0, at - 1)), ModuleDescriptor.newModule("asks" + at).requires("passes" + at)))
+                    found.put(module.build().name(), new ModuleReference(module.build(), null) {
+                        @Override public ModuleReader open() { throw new UnsupportedOperationException(); }
+                    });
+                var finder = new ModuleFinder() {
+                    @Override public Optional<ModuleReference> find(String name) { return Optional.ofNullable(found.get(name)); }
+                    @Override public Set<ModuleReference> findAll() { return Set.copyOf(found.values()); }
+                };
+                var layer = Modules.resolveAndBind(finder, List.of(layers.get(at)), ModuleFinder.of(), found.keySet());
+                layers.add(layer);
+                for (var module : new TreeMap<>(layer.modules().stream().collect(java.util.stream.Collectors.toMap(ResolvedModule::name, module -> module))).values())
+                    text.append(module.name()).append(new TreeSet<>(module.reads().stream().map(read -> layers.indexOf(read.configuration()) + read.name()).toList())).append(layer.findModule(module.name()).get() == module).append(' ');
+                facts.put(Modules.question(layer), Modules.answer(layer));
+            }
+            var bytes = new ByteArrayOutputStream();
+            var out = new DataOutputStream(bytes);
+            for (var fact : facts.entrySet()) {
+                Found.text(out, fact.getKey());
+                out.writeInt(fact.getValue().length);
+                out.write(fact.getValue());
+            }
+            if (args.length > 0) try (var table = new DataOutputStream(Files.newOutputStream(Path.of(args[0])))) {
+                for (int value : new int[]{Table.MAGIC, 1, Table.HEADER, 0, 0, bytes.size(), 0}) table.writeInt(value);
+                bytes.writeTo(table);
+            }
+            // Java makes a set for each module. The answer has every set once.
+            var last = layers.get(2);
+            System.out.println(text + (last.findModule("mod1").get().reads() == last.findModule("other1").get().reads() ? "kept" : "java"));
         }
     }
 
@@ -205,7 +251,7 @@ final class TestLoading {
                     assert !method.name.equals("isClassLoaded") || Arrays.stream(method.instructions.toArray()).noneMatch(code -> code.getOpcode() == MONITORENTER) : node.name;
                 }
             }
-            assert edited == Map.of("LaunchClassLoader", 2, "ClassTransformer", 2, "Knot", 7).getOrDefault(loader.getSimpleName(), 1) : loader + " " + edited;
+            assert edited == Map.of("LaunchClassLoader", 2, "ClassTransformer", 2, "ModuleClassLoader", 2, "Knot", 7).get(loader.getSimpleName()) : loader + " " + edited;
             assert patched.containsKey("axial/load/Table.class") && patched.containsKey("axial/load/Decisions.class");
             // Forge reads every class next to LaunchWrapper with a library from the time of Java 7.
             if (loader == LaunchClassLoader.class) for (var entry : patched.entrySet())
@@ -268,6 +314,29 @@ final class TestLoading {
         signed.setAccessible(true);
         assert (boolean) signed.invoke(null, signatures, "axial.TestLoading", own);
         assert !(boolean) signed.invoke(null, signatures, "axial.TestLoading", new byte[1]) && !(boolean) signed.invoke(null, signatures, "axial.Other", own);
+    }
+
+    /** A helper asks first who signed a class and then cannot define it. Java does not tell the game again. */
+    private void signers() throws Exception {
+        var path = new CertPath("X.509") {
+            @Override public Iterator<String> getEncodings() { return Collections.emptyIterator(); }
+            @Override public byte[] getEncoded() { return new byte[0]; }
+            @Override public byte[] getEncoded(String encoding) { return getEncoded(); }
+            @Override public List<java.security.cert.Certificate> getCertificates() { return List.of(); }
+        };
+        var place = folder.toUri().toURL();
+        var first = Map.entry(new byte[0], new CodeSource(place, new CodeSigner[]{new CodeSigner(path, null)}));
+        var second = Map.entry(new byte[1], new CodeSource(place, (CodeSigner[]) null));
+        var here = Class.forName("axial.load.Ahead").getDeclaredField("here");
+        here.setAccessible(true);
+        @SuppressWarnings("unchecked") var helper = (ThreadLocal<Boolean>) here.get(null);
+        assert Jars.found(second, "game.Signed", "classloading") == second;
+        helper.set(true);
+        assert Jars.found(first, "game.Signed", "classloading") == first;
+        helper.remove();
+        var found = Jars.found(second, "game.Signed", "classloading");
+        assert found.getKey() == second.getKey() && found.getValue() == first.getValue();
+        assert Jars.found(second, "game.Other", "classloading") == second;
     }
 
     /** Mixin numbers its own classes anew in every launch, so a linked one must not take such a name. */
@@ -366,7 +435,7 @@ final class TestLoading {
         for (int i = 0; i < 3; i++) Files.write(folder.resolve(path[i]), zip(List.of(small, large, game).get(i)));
         var archives = Arrays.stream(path).map(name -> folder.resolve(name).toString()).toList();
         var used = Linked.used(archives, archives, Map.of());
-        assert used.equals(Set.of("net/minecraft/client/main/Main", "Uses", "large/Used", "large/Type7", "large/Type9", "small/Type")) : used;
+        assert used.keySet().equals(Set.of("net/minecraft/client/main/Main", "Uses", "large/Used", "large/Type7", "large/Type9", "small/Type")) : used;
         // A loader that serves the game leaves the original alone. Its copy of the library follows the same rule.
         var served = new HashMap<>(Map.of("net/minecraft/client/main/Main", game.get("net/minecraft/client/main/Main.class")));
         for (var link : List.of(List.of("mod/Type", "large/Type3"), List.of("large/Type3", "large/Type4$axial$1"),
@@ -374,14 +443,30 @@ final class TestLoading {
                 List.of("large/Type5", "java/lang/Object"), List.of("large/Type5$axial$1", "java/lang/Object")))
             served.put(link.get(0), type(V17, link.get(0), node -> node.superName = link.get(1)));
         used = Linked.used(archives.subList(0, 1), archives, served);
-        assert used.equals(Set.of("net/minecraft/client/main/Main", "mod/Type", "large/Type3", "large/Type4$axial$1", "small/Type")) : used;
+        assert used.keySet().equals(Set.of("net/minecraft/client/main/Main", "mod/Type", "large/Type3", "large/Type4$axial$1", "small/Type")) : used;
     }
 
-    /** The platform takes the classes of a table into its image, wherever the library is. */
+    /** A layer of modules starts with the answer that Java gave while it was linked. */
+    private void modules() throws Exception {
+        Path table = folder.resolve("modules");
+        String linked = java(List.of(), folder, "Modular", table.toString());
+        assert status == 0 && linked.endsWith(" java") : linked + log;
+        String play = java(List.of("-Daxial.table=" + table), folder, "Modular");
+        assert play.equals(linked.replace(" java", " kept")) : linked + "\n" + play + "\n" + log;
+    }
+
+    /** The platform takes the classes of a table into its image, wherever the library is, but none that build on what it can't load. */
     private void image() throws Exception {
         Path table = folder.resolve("image-table"), library = folder.resolve("library.jar"), image = Files.createDirectory(folder.resolve("image"));
-        table(record("image-record", List.of(0, 0), type(V17, "linked/Parent", node -> {}), type(V17, "linked/Child", node -> node.superName = "linked/Parent")), table);
-        Files.write(library, zip(Map.of("library/Type.class", type(V17, "library/Type", node -> {}))));
+        var types = new ArrayList<>(List.of(type(V17, "linked/Parent", node -> {}), type(V17, "linked/Child", node -> node.superName = "linked/Parent"),
+            type(V17 | V_PREVIEW, "linked/Preview", node -> {}), type(V17, "linked/Changed", node -> node.interfaces = List.of("library/Type"))));
+        for (String refused : List.of("linked/Preview", "linked/Changed", "library/Newer", "library/Orphan", "library/Served"))
+            types.add(type(V17, "child/" + refused, node -> node.superName = refused));
+        table(record("image-record", Collections.nCopies(types.size(), 0), types.toArray(byte[][]::new)), table);
+        Files.write(library, zip(Map.of("library/Type.class", type(V17, "library/Type", node -> {}),
+            "library/Newer.class", type(Runtime.version().feature() + 45, "library/Newer", node -> {}),
+            "library/Orphan.class", type(V17, "library/Orphan", node -> node.superName = "absent/Parent"),
+            "library/Served.class", type(V17, "library/Served", node -> node.superName = "linked/Parent"))));
         System.setProperty("axial.home", System.getProperty("java.home"));
         var path = List.of(library.toString());
         Linked.image(table, image, path, path, true);

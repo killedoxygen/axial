@@ -55,8 +55,8 @@ public final class Models {
         private final Map<Object, Test> tests = new IdentityHashMap<>();
         private final Map<Object, Part> parts = new IdentityHashMap<>();
         private final Set<Object> asked = Collections.newSetFromMap(new IdentityHashMap<>()), drawn = Collections.newSetFromMap(new IdentityHashMap<>());
-        private final Map<Object, Collection<Object>> textures = new IdentityHashMap<>();
-        /** Where the bakery collects what it cannot find. */
+        private Map<Object, Collection<Object>> textures = new IdentityHashMap<>();
+        /** Where the bakery collects what it cannot find. Some mods ask for each model with a set of its own. */
         private Object missing;
         private final Map<Object, Location> locations = new IdentityHashMap<>();
         private final Map<Object, Choices> choices = new IdentityHashMap<>();
@@ -86,7 +86,8 @@ public final class Models {
         private synchronized Collection<Object> textures(Object model, Object missing) { return this.missing == missing ? textures.get(model) : null; }
 
         private synchronized void keep(Object model, Object missing, Collection<Object> found) {
-            if (this.missing != missing) textures.clear();
+            // A map that was large once takes as long to clear each time.
+            if (this.missing != missing) textures = new IdentityHashMap<>();
             this.missing = missing;
             textures.put(model, found);
         }

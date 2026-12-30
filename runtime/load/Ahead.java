@@ -33,10 +33,12 @@ final class Ahead {
      * no such class, it could take the unchanged one from its parent.
      */
     static boolean leaves(boolean exists) {
-        if (here.get() == null) return false;
+        if (!here()) return false;
         if (exists) throw new NoClassDefFoundError();
         return true;
     }
+
+    static boolean here() { return here.get() != null; }
 
     private static Void load(ByteBuffer order, ClassLoader loader) {
         here.set(true);

@@ -14,7 +14,7 @@ import java.util.Arrays;
  * It belongs to the classes of Java itself. The class path stays the one of the game, and no archive there opens for this.
  */
 public final class Main extends Thread {
-    private static final int QUICK = 2, THOROUGH = 4;
+    private static final int QUICK = 2, RECORDS = 3, THOROUGH = 4;
     /** Milliseconds between two looks, and how many classes still make no news there. */
     private static final int LOOK = 100, FEW = 4;
     /** Milliseconds without news before the thorough compiler may work, and before the game counts as loaded. */
@@ -46,7 +46,7 @@ public final class Main extends Thread {
     private Main() throws Exception {
         super("Hold back compiler");
         setDaemon(true);
-        int java = Integer.parseInt(System.getProperty("java.specification.version").replace("1.8", "8"));
+        int java = Integer.parseInt(System.getProperty("java.specification.version"));
         Class<?> box = Class.forName(java < 17 ? "sun.hotspot.WhiteBox" : "jdk.test.whitebox.WhiteBox");
         vm = box.getConstructor().newInstance();
         // Registering the class reports every other thing that it could do and this copy lacks.
@@ -64,7 +64,7 @@ public final class Main extends Thread {
     @Override public void run() {
         try {
             try {
-                if (compile != null) signatures();
+                if (compile != null) first();
                 hold();
             } finally {
                 level(THOROUGH);
@@ -77,18 +77,23 @@ public final class Main extends Thread {
     /**
      * Loaders check signed archives of many megabytes, and the signatures themselves. Only the thorough compiler knows how
      * a processor does that quickly, about 30 times as fast. It drops code for a class that never ran.
+     *
+     * A list hands its entries to whoever asks. Java records who that is before it compiles this thoroughly. Held back, it
+     * would only begin while the models load, take those for the only callers and write all their code into the routine. That
+     * would then be too large to be built into any other caller, and the innermost loop of new land is one.
      */
-    private void signatures() throws Exception {
+    private void first() throws Exception {
         for (String name : new String[]{"SHA-1", "SHA-256", "SHA-384"}) MessageDigest.getInstance(name).digest(new byte[200]);
         level(THOROUGH);
-        for (String owner : new String[]{"SHA", "SHA2", "SHA5"}) compile("sun.security.provider." + owner, "implCompress");
-        compile("java.math.BigInteger", "montgomerySquare", "montgomeryMultiply", "squareToLen", "multiplyToLen", "mulAdd");
+        for (String owner : new String[]{"SHA", "SHA2", "SHA5"}) compile(THOROUGH, "sun.security.provider." + owner, "implCompress");
+        compile(THOROUGH, "java.math.BigInteger", "montgomerySquare", "montgomeryMultiply", "squareToLen", "multiplyToLen", "mulAdd");
+        compile(RECORDS, "java.util.ArrayList", "forEach");
         level(QUICK);
     }
 
-    private void compile(String owner, String... names) throws Exception {
+    private void compile(int level, String owner, String... names) throws Exception {
         for (Method method : Class.forName(owner).getDeclaredMethods())
-            if (Arrays.asList(names).contains(method.getName())) compile.invoke(vm, method, THOROUGH, -1);
+            if (Arrays.asList(names).contains(method.getName())) compile.invoke(vm, method, level, -1);
     }
 
     private void hold() throws Exception {
