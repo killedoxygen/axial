@@ -1,7 +1,7 @@
 //! Package effects are owned here; callers can request work but cannot provide
 //! a feed, signing key, package path, or installation bytes.
 
-use crate::lifecycle::DesktopLifecycle;
+use crate::{lifecycle::DesktopLifecycle, starts::Starts};
 use axial_app::{
     launch::session::SessionManager,
     tasks::TaskOwner,
@@ -15,12 +15,13 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-#[cfg(unix)]
-use tauri::Manager;
-use tauri::{AppHandle, Runtime};
+use tauri::{AppHandle, Manager, Runtime};
+use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_updater::{RemoteRelease, Update, Updater, UpdaterExt};
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a repair keeps Axial from being tried again.
+const REPAIR_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// A connection that says nothing for this long is gone.
 const SILENCE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -43,40 +44,12 @@ pub fn configure(
     tasks: TaskOwner,
     lifecycle: DesktopLifecycle,
     sessions: SessionManager,
+    starts: Starts,
 ) {
     let result = (|| {
-        if !supported_package() {
-            return Err(CONFIG_REQUIRED);
-        }
-        let value = app
-            .config()
-            .plugins
-            .0
-            .get("updater")
-            .ok_or(CONFIG_REQUIRED)?;
-        let config: tauri_plugin_updater::Config =
-            serde_json::from_value(value.clone()).map_err(|_| CONFIG_REQUIRED)?;
-        validate_config(&config)?;
-        app.plugin(tauri_plugin_updater::Builder::new().build())
-            .map_err(|_| CONFIG_REQUIRED)?;
-        let target = updater_target().ok_or(CONFIG_REQUIRED)?;
-        let updater = build_updater(app, &target).map_err(|_| CONFIG_REQUIRED)?;
-        #[cfg(target_os = "linux")]
-        let path = std::path::PathBuf::from(app.env().appimage.ok_or(CONFIG_REQUIRED)?);
-        #[cfg(target_os = "macos")]
-        let path = tauri::process::current_binary(&app.env()).map_err(|_| CONFIG_REQUIRED)?;
-        // Tauri reports App for standalone Mac executables as well.
-        #[cfg(target_os = "macos")]
-        if !path.ends_with("Contents/MacOS/axial-desktop") {
-            return Err(CONFIG_REQUIRED);
-        }
-        #[cfg(unix)]
-        let image = axial_fs::InstalledImage::capture(&path).map_err(|_| CONFIG_REQUIRED)?;
         let adapter = NativeUpdates {
-            #[cfg(unix)]
-            image: Arc::new(image),
-            updater: Arc::new(updater),
-            target,
+            program: Program::installed(app)?,
+            starts,
             tasks,
             lifecycle,
             sessions,
@@ -89,6 +62,46 @@ pub fn configure(
     if let Err(reason) = result {
         service.configure(Some(reason));
     }
+}
+
+/// Axial didn't open the last times, so its page can't bring the version that may cure
+/// it. Installs that one if it is out, and opens Axial again either way.
+pub fn repair(context: tauri::Context<tauri::Wry>) -> ! {
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let app = app.handle().clone();
+            tokio::spawn(async move {
+                if let Err(error) = install_newer(&app).await {
+                    tracing::warn!(%error, "Axial could not be repaired");
+                }
+                tauri::process::restart(&app.env());
+            });
+            Ok(())
+        })
+        .build(context);
+    if let Ok(app) = app {
+        std::process::exit(app.run_return(|_, _| {}));
+    }
+    tauri::process::restart(&tauri::Env::default())
+}
+
+async fn install_newer(app: &AppHandle) -> Result<(), UpdateError> {
+    let program = Program::installed(app).map_err(|error| UpdateError::Failed(error.into()))?;
+    let newer = tokio::time::timeout(REPAIR_CHECK_TIMEOUT, program.newer()).await;
+    let Some(update) = newer.map_err(|_| UpdateError::Failed(CHECK_FAILED.into()))?? else {
+        return Ok(());
+    };
+    app.dialog()
+        .message("Axial didn't open the last times. It's getting a newer version now and opens by itself when that's done.")
+        .title("Updating Axial")
+        .show(|_| {});
+    // Nobody watches the progress of this one.
+    let service = UpdateService::new("", "", "");
+    service.configure(None);
+    let attempt = service.begin_check()?;
+    let package = download_verified(update, &service, attempt).await?;
+    program.install(package).await
 }
 
 fn validate_config(config: &tauri_plugin_updater::Config) -> Result<(), &'static str> {
@@ -109,7 +122,7 @@ fn validate_config(config: &tauri_plugin_updater::Config) -> Result<(), &'static
     Ok(())
 }
 
-fn supported_package() -> bool {
+pub fn supported_package() -> bool {
     use tauri::utils::{config::BundleType, platform::bundle_type};
     matches!(
         bundle_type(),
@@ -160,12 +173,94 @@ struct VerifiedPackage {
     bytes: Vec<u8>,
 }
 
+/// The installed Axial, and what replaces it.
 #[derive(Clone)]
-struct NativeUpdates {
+struct Program {
     #[cfg(unix)]
     image: Arc<axial_fs::InstalledImage>,
     updater: Arc<Updater>,
     target: String,
+}
+
+impl Program {
+    fn installed(app: &AppHandle) -> Result<Self, &'static str> {
+        if !supported_package() {
+            return Err(CONFIG_REQUIRED);
+        }
+        let value = app
+            .config()
+            .plugins
+            .0
+            .get("updater")
+            .ok_or(CONFIG_REQUIRED)?;
+        let config: tauri_plugin_updater::Config =
+            serde_json::from_value(value.clone()).map_err(|_| CONFIG_REQUIRED)?;
+        validate_config(&config)?;
+        app.plugin(tauri_plugin_updater::Builder::new().build())
+            .map_err(|_| CONFIG_REQUIRED)?;
+        let target = updater_target().ok_or(CONFIG_REQUIRED)?;
+        let updater = build_updater(app, &target).map_err(|_| CONFIG_REQUIRED)?;
+        #[cfg(target_os = "linux")]
+        let path = std::path::PathBuf::from(app.env().appimage.ok_or(CONFIG_REQUIRED)?);
+        #[cfg(target_os = "macos")]
+        let path = tauri::process::current_binary(&app.env()).map_err(|_| CONFIG_REQUIRED)?;
+        // Tauri reports App for standalone Mac executables as well.
+        #[cfg(target_os = "macos")]
+        if !path.ends_with("Contents/MacOS/axial-desktop") {
+            return Err(CONFIG_REQUIRED);
+        }
+        #[cfg(unix)]
+        let image = axial_fs::InstalledImage::capture(&path).map_err(|_| CONFIG_REQUIRED)?;
+        Ok(Self {
+            #[cfg(unix)]
+            image: Arc::new(image),
+            updater: Arc::new(updater),
+            target,
+        })
+    }
+
+    async fn newer(&self) -> Result<Option<Update>, UpdateError> {
+        let release = self
+            .updater
+            .check()
+            .await
+            .map_err(|_| UpdateError::Failed(CHECK_FAILED.into()))?;
+        if let Some(update) = &release {
+            validate_release(update, &self.target)?;
+        }
+        Ok(release)
+    }
+
+    /// Puts the package in the place of the program, which goes on running.
+    async fn install(self, package: VerifiedPackage) -> Result<(), UpdateError> {
+        #[cfg(windows)]
+        let result = tokio::spawn(run_installer(package.bytes)).await;
+        #[cfg(unix)]
+        let result = tokio::task::spawn_blocking(move || {
+            #[cfg(target_os = "linux")]
+            {
+                if !package.bytes.starts_with(b"\x7fELF")
+                    || package.bytes.get(8..11) != Some(b"AI\x02")
+                {
+                    return Err(std::io::ErrorKind::InvalidData.into());
+                }
+                self.image.replace_executable(&package.bytes)
+            }
+            #[cfg(target_os = "macos")]
+            self.image.replace_bundle(&package.bytes, valid_bundle)
+        })
+        .await;
+        match result {
+            Ok(result) => result.map_err(|_| UpdateError::Failed(INSTALL_FAILED.into())),
+            Err(_) => Err(UpdateError::Failed(INTERRUPTED.into())),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct NativeUpdates {
+    program: Program,
+    starts: Starts,
     tasks: TaskOwner,
     lifecycle: DesktopLifecycle,
     sessions: SessionManager,
@@ -198,16 +293,16 @@ impl NativeUpdateAdapter for NativeUpdates {
             let tasks = native.tasks.clone();
             let work = tasks.try_spawn((), move |cancel| async move {
                 let guard = AttemptGuard::new(work_service.clone(), attempt);
-                #[cfg(windows)]
-                let _ = tokio::task::spawn_blocking(remove_replaced_program).await;
+                let _ = tokio::task::spawn_blocking(move || {
+                    native.starts.opened();
+                    #[cfg(windows)]
+                    remove_replaced_program();
+                }).await;
                 let result = tokio::select! {
-                    result = native.updater.check() => result.map_err(|_| UpdateError::Failed(CHECK_FAILED.into())),
+                    result = native.program.newer() => result,
                     _ = cancel.cancelled() => Err(UpdateError::Failed("Update check cancelled during shutdown.".into())),
                 };
                 let result = result.and_then(|release| {
-                    if let Some(update) = &release {
-                        validate_release(update, &native.target)?;
-                    }
                     let mut state = native.state.lock().expect("native update state poisoned");
                     let selected = release.as_ref().map(|update| (update.version.as_str(), notes_url(update)));
                     if !work_service.checked(attempt, selected) {
@@ -291,28 +386,8 @@ impl NativeUpdateAdapter for NativeUpdates {
                     .staged
                     .take()
                     .ok_or(UpdateError::NotReady)?;
-                #[cfg(windows)]
-                let result = tokio::spawn(run_installer(package.bytes)).await;
-                #[cfg(unix)]
-                let result = tokio::task::spawn_blocking(move || {
-                    #[cfg(target_os = "linux")]
-                    {
-                        if !package.bytes.starts_with(b"\x7fELF")
-                            || package.bytes.get(8..11) != Some(b"AI\x02")
-                        {
-                            return Err(std::io::ErrorKind::InvalidData.into());
-                        }
-                        native.image.replace_executable(&package.bytes)
-                    }
-                    #[cfg(target_os = "macos")]
-                    native.image.replace_bundle(&package.bytes, valid_bundle)
-                })
-                .await;
+                let result = native.program.install(package).await;
                 drop(installing);
-                let result = match result {
-                    Ok(result) => result.map_err(|_| UpdateError::Failed(INSTALL_FAILED.into())),
-                    Err(_) => Err(UpdateError::Failed(INTERRUPTED.into())),
-                };
                 if result.is_ok() {
                     service.installed(attempt);
                 }
@@ -768,14 +843,17 @@ mod tests {
         // A cancelled domain attempt cannot authorize installation even when
         // the native owner still has successfully verified, inert fixture bytes.
         service.failed(attempt, "The download attempt was cancelled.");
-        let (_directory, lifecycle, tasks, sessions) = lifecycle_fixture().await;
+        let (directory, lifecycle, tasks, sessions) = lifecycle_fixture().await;
         let native = NativeUpdates {
-            #[cfg(unix)]
-            image: Arc::new(
-                axial_fs::InstalledImage::capture(&std::env::current_exe().unwrap()).unwrap(),
-            ),
-            updater: fixture.updater.clone(),
-            target: TARGET.into(),
+            program: Program {
+                #[cfg(unix)]
+                image: Arc::new(
+                    axial_fs::InstalledImage::capture(&std::env::current_exe().unwrap()).unwrap(),
+                ),
+                updater: fixture.updater.clone(),
+                target: TARGET.into(),
+            },
+            starts: Starts::count(directory.path()),
             tasks,
             lifecycle: lifecycle.clone(),
             sessions,

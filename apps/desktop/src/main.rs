@@ -11,6 +11,7 @@ mod native_skin;
 mod presence;
 #[cfg(debug_assertions)]
 mod reset;
+mod starts;
 mod startup;
 #[cfg(target_os = "macos")]
 mod termination;
@@ -20,6 +21,7 @@ mod window;
 use axial_api::{DesktopServices, NotStarted};
 use bootstrap::DesktopBootstrap;
 use lifecycle::{DesktopLifecycle, Ending};
+use starts::Starts;
 use tauri::{Manager, RunEvent, WindowEvent};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -100,15 +102,30 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .into());
     }
 
-    let discord = presence::configured_client_id();
-    let services = match axial_api::start_desktop(dev_origin.as_deref(), discord.is_some()).await {
-        Ok(services) => services,
-        Err(NotStarted::Shown) => std::process::exit(0),
-        Err(NotStarted::Failed(error)) => {
+    let profile = match axial_api::desktop_profile() {
+        Ok(profile) => profile,
+        Err(error) => {
             startup::report(context, error);
             std::process::exit(1);
         }
     };
+    let starts = Starts::count(&profile);
+    if starts.need_repair() && update::supported_package() {
+        update::repair(context);
+    }
+    let discord = presence::configured_client_id();
+    let services =
+        match axial_api::start_desktop(profile, dev_origin.as_deref(), discord.is_some()).await {
+            Ok(services) => services,
+            Err(NotStarted::Shown) => {
+                starts.take_back();
+                std::process::exit(0)
+            }
+            Err(NotStarted::Failed(error)) => {
+                startup::report(context, error);
+                std::process::exit(1);
+            }
+        };
     if let Some(client_id) = discord {
         presence::start(
             client_id,
@@ -222,6 +239,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 setup_tasks,
                 setup_lifecycle.clone(),
                 setup_sessions.clone(),
+                starts,
             );
             if window::build_main_window(
                 app.handle(),

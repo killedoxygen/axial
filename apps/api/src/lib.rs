@@ -144,17 +144,11 @@ impl ServerHandle {
 
 /// `discord` says whether the shell can show Discord activity.
 pub async fn start_desktop(
+    profile: PathBuf,
     extra_origin: Option<&str>,
     discord: bool,
 ) -> Result<DesktopServices, NotStarted> {
-    start_profile(
-        configured_profile("desktop")?,
-        extra_origin,
-        true,
-        discord,
-        configured_telemetry(),
-    )
-    .await
+    start_profile(profile, extra_origin, true, discord, configured_telemetry()).await
 }
 
 pub async fn start_browser(extra_origin: Option<&str>) -> Result<DesktopServices, NotStarted> {
@@ -166,6 +160,10 @@ pub async fn start_browser(extra_origin: Option<&str>) -> Result<DesktopServices
         configured_telemetry(),
     )
     .await
+}
+
+pub fn desktop_profile() -> Result<PathBuf, String> {
+    configured_profile("desktop")
 }
 
 fn configured_profile(entrypoint: &str) -> Result<PathBuf, String> {
