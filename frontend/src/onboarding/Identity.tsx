@@ -1,4 +1,4 @@
-import type { ComponentChildren, JSX } from 'preact';
+import type { JSX } from 'preact';
 import { useState } from 'preact/hooks';
 import { USERNAME_MAX_LEN, USERNAME_MIN_LEN } from '../accounts/player-name';
 import { Button, Ring } from '../ui/Atoms';
@@ -10,15 +10,7 @@ import { Face } from './Face';
 import { Back, Next } from './Step';
 import type { Identity as IdentityState } from './use-identity';
 
-export function Identity({
-  identity,
-  onBack,
-  children,
-}: {
-  identity: IdentityState;
-  onBack: () => void;
-  children: ComponentChildren;
-}): JSX.Element {
+export function Identity({ identity, onBack }: { identity: IdentityState; onBack: () => void }): JSX.Element {
   const { view, player, canSignIn, name, nameError, look, match } = identity;
   const waiting = view === 'waiting';
   const offline = view === 'offline';
@@ -143,7 +135,6 @@ export function Identity({
           </p>
         )}
       </div>
-      {children}
       {!waiting && <Back onClick={onBack} />}
       {ready && offline && (
         <p class="cp-ob-note" id="cp-look-note">

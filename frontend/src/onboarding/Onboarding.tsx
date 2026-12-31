@@ -1,4 +1,4 @@
-import type { JSX } from 'preact';
+import type { ComponentChildren, JSX } from 'preact';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { WindowStrip } from '../app/shell/WindowControls';
 import { useModpackFileImport } from '../create/modpack-file';
@@ -22,7 +22,7 @@ import { useScore } from './score';
 
 type Step = 'welcome' | 'identity' | 'game';
 
-function Welcome({ hold }: { hold: number | null }): JSX.Element {
+function Welcome({ hold, children }: { hold: number | null; children: ComponentChildren }): JSX.Element {
   const panel = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const boot = document.querySelector('.cp-boot-logo')?.getBoundingClientRect();
@@ -47,6 +47,7 @@ function Welcome({ hold }: { hold: number | null }): JSX.Element {
         <AccentField compact feedback={playAccent} />
       </div>
       <Next label="Continue" />
+      {children}
     </div>
   );
 }
@@ -152,11 +153,11 @@ export function Onboarding(): JSX.Element {
       >
         <div class="cp-ob-layout">
           {step === 'welcome' ? (
-            <Welcome hold={hold} />
+            <Welcome hold={hold}>
+              <Privacy preferences={preferences} onChange={setPreferences} />
+            </Welcome>
           ) : step === 'identity' ? (
-            <Identity identity={identity} onBack={() => setStep('welcome')}>
-              <Privacy preferences={preferences} onChange={setPreferences} disabled={identity.view === 'waiting'} />
-            </Identity>
+            <Identity identity={identity} onBack={() => setStep('welcome')} />
           ) : (
             game && (
               <>

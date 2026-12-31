@@ -15,11 +15,9 @@ const PREFERENCES: { key: 'discord' | 'telemetry'; label: string; detail: string
 export function Privacy({
   preferences,
   onChange,
-  disabled,
 }: {
   preferences: Preferences;
   onChange: (preferences: Preferences) => void;
-  disabled: boolean;
 }): JSX.Element | null {
   const offered = PREFERENCES.filter(({ key }) => offers.value[key]);
   if (offered.length === 0) return null;
@@ -28,7 +26,6 @@ export function Privacy({
       {offered.map(({ key, label, detail }) => (
         <label key={key}>
           <Toggle
-            disabled={disabled}
             on={preferences[key]}
             ariaLabel={label}
             onChange={() => onChange({ ...preferences, [key]: !preferences[key] })}

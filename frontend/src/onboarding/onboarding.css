@@ -105,7 +105,7 @@
 .cp-ob-colors {
   --on: 3;
 }
-.cp-ob-welcome > .cp-btn {
+.cp-ob-welcome > :is(.cp-btn, .cp-ob-prefs) {
   --on: 4;
 }
 
@@ -131,7 +131,8 @@
 
 .cp-ob-welcome[data-leaving] {
   position: absolute;
-  inset: var(--top) 24px 44px;
+  inset: var(--top) 24px 0;
+  padding-bottom: 44px;
   justify-content: center;
 }
 
@@ -247,7 +248,6 @@
   min-height: calc(286px + clamp(41px, 5.7vw, 71px));
 }
 .cp-ob-pane > :not(.cp-ob-slot),
-.cp-ob-prefs,
 .cp-ob-back {
   animation: cp-enter var(--t-move) var(--ease-out) backwards;
 }
