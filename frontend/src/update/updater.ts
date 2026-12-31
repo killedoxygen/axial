@@ -32,8 +32,10 @@ export const updateFlow = signal<UpdateFlow>({
 export const updateCheckState = signal<'idle' | 'checking' | 'error'>('idle');
 export const updateRestartRequested = signal(false);
 
-/** Set by "Update and restart": the update installs as soon as it is here, but not in the middle of a game. */
-const installWhenReady = signal(false);
+/** "Update and restart" was pressed: the player sees the update, and Axial restarts after it. */
+const asked = signal(false);
+/** Updates come and install by themselves. After one that couldn't, the player gets a button for it. */
+const button = signal<'none' | 'offer' | 'retry'>('none');
 let autoCheckFailures = 0;
 let pendingCheck: Promise<UpdateInfo | null> | null = null;
 
@@ -50,8 +52,14 @@ export function hasVisibleUpdate(): boolean {
   return !!(info?.available && local.dismissedUpdateVersion !== info.latest_version);
 }
 
-export function updateFlowActive(): boolean {
-  return updateFlow.value.phase !== 'idle';
+/** What the player sees of it. One that failed unasked is only an update to be had. */
+export function updatePhase(): UpdateFlow['phase'] {
+  const { phase } = updateFlow.value;
+  return phase === 'failed' && button.value !== 'retry' ? 'idle' : phase;
+}
+
+export function updateShows(): boolean {
+  return asked.value || updateFlow.value.phase === 'restart-pending' || (button.value !== 'none' && hasVisibleUpdate());
 }
 
 export function canInstallUpdateInApp(): boolean {
@@ -63,6 +71,7 @@ export function dismissAvailableUpdate(): void {
   if (!info?.available) return;
   local.dismissedUpdateVersion = info.latest_version;
   saveLocalState();
+  button.value = 'none';
   toast(`Hidden update ${displayVersion(info.latest_version)} for now`);
 }
 
@@ -96,18 +105,29 @@ export async function openUpdateChecksum(): Promise<void> {
   }
 }
 
-function isBusy(): boolean {
-  return (
-    activeDownload.value !== null ||
-    downloadQueue.value.view_model.queued_count > 0 ||
-    launchState.value.status !== 'idle' ||
-    Object.keys(launchSessions.value).length > 0
-  );
+function hasGame(): boolean {
+  return launchState.value.status !== 'idle' || Object.keys(launchSessions.value).length > 0;
 }
 
-/** Whether the downloaded update installs by itself once downloads and games finish. */
+function isBusy(): boolean {
+  return hasGame() || activeDownload.value !== null || downloadQueue.value.view_model.queued_count > 0;
+}
+
+/** Whether the next step comes by itself. */
+function goesOn(): boolean {
+  const { phase, can_download } = updateFlow.value;
+  if (phase === 'ready' || asked.value) return phase === 'ready' || can_download;
+  return phase === 'idle' && can_download && button.value === 'none' && hasVisibleUpdate();
+}
+
+/** A game has the connection and the disk for itself. Only what was asked for loads beside other downloads. */
+function isHeld(): boolean {
+  return asked.value && updateFlow.value.phase !== 'ready' ? hasGame() : isBusy();
+}
+
+/** Whether it goes on once downloads and games finish. */
 export function updateWaits(): boolean {
-  return installWhenReady.value && updateFlow.value.phase === 'ready' && isBusy();
+  return goesOn() && isHeld();
 }
 
 export async function restartDesktopApp(): Promise<void> {
@@ -127,65 +147,51 @@ export async function restartDesktopApp(): Promise<void> {
 
 export function receiveUpdate({ info, flow }: UpdateSnapshot): void {
   const { phase } = updateFlow.value;
-  const installs = installWhenReady.value;
+  const wasAsked = asked.value;
   batch(() => {
     updateInfo.value = info;
     updateFlow.value = flow;
-  });
-  if (flow.phase === phase) return;
-  if (flow.phase === 'failed') {
-    installWhenReady.value = false;
-    if (!hasVisibleUpdate() || Object.keys(launchSessions.value).length > 0) {
-      toast(flow.message || 'Update failed', 'err');
+    if (flow.phase === 'failed' && phase !== 'failed') {
+      asked.value = false;
+      button.value = wasAsked ? 'retry' : 'offer';
     }
-  }
+  });
+  if (flow.phase === phase || !wasAsked) return;
+  // A game hides the button that says it.
+  if (flow.phase === 'failed' && hasGame()) toast(flow.message || 'Update failed', 'err');
   if (flow.phase === 'ready') {
     Sound.ui('done');
-    if (!installs) {
-      toast(`Update ${displayVersion(flow.version)} downloaded. Restart to install.`);
-    } else if (isBusy()) {
-      toast(`Update ${displayVersion(flow.version)} ready. It installs once downloads and games finish.`);
-    }
+    if (isBusy()) toast(`Update ${displayVersion(flow.version)} ready. It installs once downloads and games finish.`);
   }
-  if (flow.phase === 'restart-pending' && (phase === 'ready' || phase === 'applying')) void restartInstalledUpdate();
+  if (flow.phase === 'restart-pending') {
+    asked.value = false;
+    void restartDesktopApp();
+  }
 }
 
 effect(() => {
-  if (!installWhenReady.value || updateFlow.value.phase !== 'ready' || isBusy()) return;
-  installWhenReady.value = false;
-  void applyUpdateAndRestart();
+  if (!goesOn() || isHeld()) return;
+  const version = updateInfo.value?.latest_version ?? '';
+  void order(updateFlow.value.phase === 'ready' ? applyUpdate() : downloadUpdate(version));
 });
 
 async function order(request: Promise<void>): Promise<void> {
   try {
     await request;
   } catch (err: unknown) {
-    installWhenReady.value = false;
     // An installation that failed says so itself.
-    if (!['applying', 'failed'].includes(updateFlow.value.phase))
-      toast(`Update request failed: ${errMessage(err)}`, 'err');
+    if (!asked.value || ['applying', 'failed'].includes(updateFlow.value.phase)) return;
+    batch(() => {
+      asked.value = false;
+      button.value = 'offer';
+    });
+    toast(`Update request failed: ${errMessage(err)}`, 'err');
   }
 }
 
-export async function startUpdateDownload(): Promise<void> {
-  const info = updateInfo.value;
-  if (!info?.available) return;
-  if (!canInstallUpdateInApp()) await openUpdateAction();
-  else await order(downloadUpdate(info.latest_version));
-}
-
-export async function downloadAndInstallUpdate(): Promise<void> {
-  installWhenReady.value = canInstallUpdateInApp();
-  await startUpdateDownload();
-}
-
-export async function applyUpdateAndRestart(): Promise<void> {
-  await order(applyUpdate());
-}
-
-async function restartInstalledUpdate(): Promise<void> {
-  if (hasNativeDesktopRuntime()) await restartDesktopApp();
-  else toast('Update applied. Restart Axial to finish.');
+export async function updateAndRestart(): Promise<void> {
+  if (canInstallUpdateInApp()) asked.value = true;
+  else await openUpdateAction();
 }
 
 export function checkForUpdates({ silent = false } = {}): Promise<UpdateInfo | null> {
@@ -221,7 +227,11 @@ async function runAutoUpdateCheck(): Promise<void> {
   const { phase, can_check } = updateFlow.value;
   if (phase === 'downloading' || phase === 'applying' || isBusy()) {
     queueAutoUpdateCheck(AUTO_CHECK_RETRY_MS);
-  } else if (!can_check || (await checkForUpdates({ silent: true }))) {
+    return;
+  }
+  if (!can_check || (await checkForUpdates({ silent: true }))) {
+    // One that couldn't install gets another chance.
+    button.value = 'none';
     queueAutoUpdateCheck(AUTO_CHECK_INTERVAL_MS);
   } else {
     const last = AUTO_CHECK_FAILURE_RETRY_DELAYS_MS.length - 1;

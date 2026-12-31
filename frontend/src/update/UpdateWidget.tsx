@@ -6,15 +6,14 @@ import { Face } from '../ui/Face';
 import { Icon } from '../ui/Icons';
 import {
   updateInfo,
-  applyUpdateAndRestart,
   canInstallUpdateInApp,
   dismissAvailableUpdate,
-  downloadAndInstallUpdate,
-  hasVisibleUpdate,
   openUpdateAction,
   openUpdateNotes,
   restartDesktopApp,
+  updateAndRestart,
   updateFlow,
+  updatePhase,
   updateRestartRequested,
   updateWaits,
 } from './updater';
@@ -28,14 +27,15 @@ function displayVersion(version: string): string {
 
 function triggerText(flow: UpdateFlow): string {
   if (updateRestartRequested.value) return 'Restarting';
-  switch (flow.phase) {
+  switch (updatePhase()) {
     case 'downloading':
       return flow.percent != null ? `${flow.percent}%` : 'Updating';
     case 'applying':
       return 'Installing';
     case 'ready':
+      return 'Updating';
     case 'restart-pending':
-      return 'Restart';
+      return 'Update ready';
     case 'failed':
       return 'Update failed';
     default:
@@ -45,15 +45,15 @@ function triggerText(flow: UpdateFlow): string {
 
 function triggerLabel(flow: UpdateFlow, latest: string): string {
   if (updateRestartRequested.value) return 'Update installed, restarting Axial';
-  switch (flow.phase) {
+  switch (updatePhase()) {
     case 'downloading':
       return flow.percent != null ? `Downloading update, ${flow.percent}%` : 'Downloading update';
     case 'applying':
       return 'Installing update';
     case 'ready':
-      return `Restart to update to ${latest}`;
+      return `Update ${latest} waits for downloads and games`;
     case 'restart-pending':
-      return 'Restart to finish updating';
+      return `Update ${latest} opens at the next start`;
     case 'failed':
       return 'Update failed. Show recovery options';
     default:
@@ -69,7 +69,7 @@ function bareVersion(version: string): string {
 function UpdateCard({ latest, onClose }: { latest: string; onClose: () => void }): JSX.Element {
   const info = updateInfo.value;
   const flow = updateFlow.value;
-  const { phase } = flow;
+  const phase = updatePhase();
   const inApp = canInstallUpdateInApp();
   const restartRequested = updateRestartRequested.value;
   const version = bareVersion(latest);
@@ -89,13 +89,13 @@ function UpdateCard({ latest, onClose }: { latest: string; onClose: () => void }
     const title = failed ? "Update didn't install" : staged ? `${version} is ready` : `Axial ${version}`;
     const sub = failed
       ? flow.message || 'Something went wrong while installing.'
-      : staged
-        ? updateWaits()
-          ? 'Waiting for downloads and games to finish.'
-          : null
-        : info?.current_version
-          ? `You have ${info.current_version}`
-          : null;
+      : updateWaits()
+        ? 'Waiting for downloads and games to finish.'
+        : phase === 'restart-pending'
+          ? 'It opens the next time you start Axial.'
+          : info?.current_version
+            ? `You have ${info.current_version}`
+            : null;
     head = (
       <Item art={<Face size={36} tone={failed ? 'err' : staged ? 'ok' : 'info'} />} title={title} line={sub} wrap />
     );
@@ -133,8 +133,8 @@ function UpdateCard({ latest, onClose }: { latest: string; onClose: () => void }
               variant="primary"
               icon="refresh"
               full
-              disabled={phase === 'failed' && !flow.can_download}
-              onClick={() => void downloadAndInstallUpdate()}
+              disabled={!flow.can_download}
+              onClick={() => void updateAndRestart()}
             >
               {phase === 'failed' ? 'Try again' : 'Update and restart'}
             </Button>
@@ -160,12 +160,6 @@ function UpdateCard({ latest, onClose }: { latest: string; onClose: () => void }
         </>
       )}
 
-      {phase === 'ready' && (
-        <Button variant="primary" icon="refresh" full onClick={() => void applyUpdateAndRestart()}>
-          Restart now
-        </Button>
-      )}
-
       {phase === 'restart-pending' && !restartRequested && (
         <Button variant="primary" icon="refresh" full onClick={() => void restartDesktopApp()}>
           Restart now
@@ -175,7 +169,7 @@ function UpdateCard({ latest, onClose }: { latest: string; onClose: () => void }
   );
 }
 
-export function UpdateWidget(): JSX.Element | null {
+export function UpdateWidget(): JSX.Element {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const flow = updateFlow.value;
@@ -196,13 +190,12 @@ export function UpdateWidget(): JSX.Element | null {
     };
   }, [open]);
 
-  const busy = flow.phase === 'downloading' || flow.phase === 'applying';
-  const staged = flow.phase === 'ready' || flow.phase === 'restart-pending';
-  if (!busy && !staged && !hasVisibleUpdate()) return null;
-
+  const phase = updatePhase();
+  const busy = phase === 'downloading' || phase === 'applying';
+  const staged = phase === 'ready' || phase === 'restart-pending';
   const latest = displayVersion(flow.version || updateInfo.value?.latest_version || '');
   const label = triggerLabel(flow, latest);
-  const failed = flow.phase === 'failed' && !updateRestartRequested.value;
+  const failed = phase === 'failed';
   const text = triggerText(flow);
 
   return (
@@ -221,7 +214,7 @@ export function UpdateWidget(): JSX.Element | null {
         {failed ? (
           <Face tone="err" size={24} />
         ) : busy ? (
-          <Ring progress={flow.phase === 'downloading' ? flow.percent : null} />
+          <Ring progress={phase === 'downloading' ? flow.percent : null} />
         ) : (
           <Icon name={staged ? 'refresh' : 'arrow-up'} size={15} stroke={2.2} />
         )}

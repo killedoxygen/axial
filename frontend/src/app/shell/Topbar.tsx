@@ -11,7 +11,7 @@ import { commandPaletteOpen, goBack, goForward, navigate, route } from '../route
 import { shortcutKeys } from '../shortcuts';
 import { launchSessions } from '../../launch/state';
 import { instances } from '../../instances/state';
-import { hasVisibleUpdate, updateFlow, updateFlowActive } from '../../update/updater';
+import { updateFlow, updateShows } from '../../update/updater';
 
 function assertUnreachable(value: never): never {
   throw new Error(`Unhandled route: ${JSON.stringify(value)}`);
@@ -95,7 +95,6 @@ export function Topbar(): JSX.Element {
   const crumbs = crumbsFor();
   const sessionActive = Object.keys(launchSessions.value).length > 0;
   const flow = updateFlow.value;
-  const hasUpdate = hasVisibleUpdate() || updateFlowActive();
   const updateBusy = flow.phase === 'downloading' || flow.phase === 'applying';
   const updateIndeterminate = flow.percent == null || flow.phase === 'applying';
   const updateRatio = flow.percent != null ? Math.min(100, Math.max(0, flow.percent)) / 100 : 0;
@@ -143,7 +142,7 @@ export function Topbar(): JSX.Element {
       >
         <StatusIndicator />
         <MusicWidget />
-        {hasUpdate && (
+        {updateShows() && (
           <div class="cp-update-collapse" data-collapsed={sessionActive}>
             <UpdateWidget />
           </div>

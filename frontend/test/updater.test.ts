@@ -121,42 +121,62 @@ function renderControls(h: ReturnType<typeof harness>, surface: 'widget' | 'abou
 }
 
 for (const surface of ['widget', 'about'] as const) {
-  test(`${surface} lets a failed update be tried again`, async () => {
+  test(`${surface} lets an update that was asked for and failed be tried again`, async () => {
     const h = harness();
+    await h.updater.updateAndRestart();
+    h.receive(flow('downloading'));
     h.receive(flow('failed', 'Update failed.'));
     const primary = renderControls(h, surface).find(
       (node) => node.type === 'Button' && node.props.variant === 'primary',
     );
     assert.ok(primary);
     assert.equal(primary.props.children, 'Try again');
+    h.calls.length = 0;
     (primary.props.onClick as () => void)();
     await settle();
     assert.deepEqual(h.calls, ['POST /update/download']);
   });
 }
 
-test('an update is downloaded, installed when asked and restarted into once it is in place', async () => {
+test('an update comes and installs by itself, and waits for the next start', async () => {
   const h = harness();
-  await h.updater.startUpdateDownload();
   assert.deepEqual(h.bodies, [{ version: '1.1.0' }]);
+  for (const phase of ['downloading', 'ready', 'applying'] as const) {
+    h.receive(flow(phase));
+    assert.equal(h.updater.updateShows(), false);
+  }
+  assert.deepEqual(h.calls, ['POST /update/download', 'POST /update/apply']);
+  h.receive(flow('restart-pending'));
+  await settle();
+  assert.equal(h.updater.updateShows(), true);
+  assert.deepEqual([h.restarts, h.notices], [0, []]);
+});
+
+test('an update that could not come by itself is offered without a word about it', async () => {
+  const h = harness();
+  h.receive(flow('downloading'));
+  h.receive(flow('failed', 'Offline.'));
+  await settle();
+  assert.deepEqual(h.calls, ['POST /update/download']);
+  assert.deepEqual([h.updater.updateShows(), h.updater.updatePhase(), h.notices], [true, 'idle', []]);
+  await h.updater.updateAndRestart();
   h.receive(flow('downloading'));
   h.receive(flow('ready'));
-  assert.deepEqual(h.calls, ['POST /update/download']);
-  await h.updater.applyUpdateAndRestart();
-  assert.deepEqual(h.calls, ['POST /update/download', 'POST /update/apply']);
   h.receive(flow('applying'));
-  assert.equal(h.restarts, 0);
   h.receive(flow('restart-pending'));
   await settle();
   assert.equal(h.restarts, 1);
   assert.equal(h.updater.updateRestartRequested.value, true);
 });
 
-test('an update that is in place when the window opens does not restart Axial by itself', async () => {
+test('an update gives way to a game and comes after it', () => {
   const h = harness();
-  h.receive(flow('restart-pending'));
-  await settle();
-  assert.equal(h.restarts, 0);
+  h.receive(flow('downloading'));
+  busy.game(h, true);
+  h.receive(flow('idle'));
+  assert.deepEqual(h.calls, ['POST /update/download']);
+  busy.game(h, false);
+  assert.deepEqual(h.calls, ['POST /update/download', 'POST /update/download']);
 });
 
 const busy: Record<string, (h: ReturnType<typeof harness>, active: boolean) => void> = {
@@ -176,35 +196,24 @@ const busy: Record<string, (h: ReturnType<typeof harness>, active: boolean) => v
 };
 
 for (const [activity, set] of Object.entries(busy)) {
-  test(`an update does not install itself during a ${activity}, but once after it`, async () => {
+  test(`an update does not install itself during a ${activity}, but once after it`, () => {
     const h = harness();
-    set(h, true);
-    await h.updater.downloadAndInstallUpdate();
     h.receive(flow('downloading'));
+    set(h, true);
     h.receive(flow('ready'));
     assert.deepEqual(h.calls, ['POST /update/download']);
     set(h, false);
+    h.receive(flow('applying'));
     set(h, true);
     set(h, false);
-    h.receive(flow('applying'));
     assert.deepEqual(h.calls, ['POST /update/download', 'POST /update/apply']);
   });
 }
 
-test('a request without an answer is not repeated, and the update goes on as it stands', async () => {
-  const h = harness();
-  h.answer = async () => {
-    throw new Error('Connection lost');
-  };
-  await h.updater.downloadAndInstallUpdate();
-  assert.deepEqual(h.notices, ['Update request failed: Connection lost']);
-  h.receive(flow('downloading'));
-  h.receive(flow('ready'));
-  assert.deepEqual(h.calls, ['POST /update/download']);
-});
-
 test('a check says what it found, and a background check stays quiet', async () => {
   const h = harness();
+  h.receive(flow('restart-pending'));
+  h.calls.length = 0;
   h.answer = async () => info;
   await h.updater.checkForUpdates();
   assert.deepEqual(h.calls, ['GET /update']);
@@ -219,9 +228,10 @@ test('a check says what it found, and a background check stays quiet', async () 
   assert.equal(h.notices[1], 'Could not check for updates: Offline');
 });
 
-test('the update dock owns a visible failure and the toast covers a collapsed dock', () => {
+test('a failure shows once: on the button, or in a notice while a game hides the button', async () => {
   for (const playing of [false, true]) {
     const h = harness();
+    await h.updater.updateAndRestart();
     busy.game(h, playing);
     h.receive(flow('applying'));
     h.receive(flow('failed', 'Installation failed.'));

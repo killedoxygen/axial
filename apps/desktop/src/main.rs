@@ -142,7 +142,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let setup_updates = services.updates.clone();
     let setup_tasks = services.tasks.clone();
     let setup_telemetry = services.telemetry.clone();
-    #[cfg(target_os = "macos")]
     let setup_sessions = services.sessions.clone();
     let event_lifecycle = lifecycle.clone();
     let event_bootstrap = bootstrap.clone();
@@ -222,6 +221,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 setup_updates,
                 setup_tasks,
                 setup_lifecycle.clone(),
+                setup_sessions.clone(),
             );
             if window::build_main_window(
                 app.handle(),

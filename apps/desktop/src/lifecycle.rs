@@ -98,12 +98,12 @@ impl DesktopLifecycle {
         let lifecycle = self.clone();
         // It goes on when nobody waits for the answer any more.
         let ending = tokio::spawn(async move {
-            let turn = lifecycle.0.turn.lock().await;
             lifecycle.save_edits(&app).await;
-            // The player is done with Axial, even if work needs a moment to end.
+            // The player is done with Axial, even if work or an update needs a moment to end.
             if let Some(window) = app.get_webview_window(crate::window::MAIN_WINDOW) {
                 let _ = window.hide();
             }
+            let turn = lifecycle.0.turn.lock().await;
             lifecycle.finish(ending).await;
             app.exit(0);
             // Until the process is gone, nobody else begins.

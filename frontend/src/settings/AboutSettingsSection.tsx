@@ -9,7 +9,6 @@ import { appVersion } from '../app/store';
 import {
   updateCheckState,
   updateInfo,
-  applyUpdateAndRestart,
   canInstallUpdateInApp,
   checkForUpdates,
   dismissAvailableUpdate,
@@ -18,8 +17,9 @@ import {
   openUpdateChecksum,
   openUpdateNotes,
   restartDesktopApp,
-  startUpdateDownload,
+  updateAndRestart,
   updateFlow,
+  updatePhase,
   updateRestartRequested,
   updateWaits,
 } from '../update/updater';
@@ -69,21 +69,22 @@ export function AboutSettingsSection(): JSX.Element {
   const checkState = updateCheckState.value;
   const [, setDismissedAt] = useState(0);
   const checking = checkState === 'checking';
-  const flowBusy = flowState.phase === 'downloading' || flowState.phase === 'applying';
-  const flowStaged = flowState.phase === 'ready' || flowState.phase === 'restart-pending';
+  const phase = updatePhase();
+  const flowBusy = phase === 'downloading' || phase === 'applying';
+  const flowStaged = phase === 'ready' || phase === 'restart-pending';
   const latestVersion = flowState.version || info?.latest_version || appVersion.value;
   const releaseChannel = displayReleaseChannel(appVersion.value);
   const status = flowBusy
-    ? flowState.phase === 'applying'
+    ? phase === 'applying'
       ? `Installing ${displayReleaseVersion(latestVersion)}…`
       : `Downloading ${displayReleaseVersion(latestVersion)}…`
     : flowStaged
-      ? flowState.phase === 'restart-pending'
+      ? phase === 'restart-pending'
         ? updateRestartRequested.value
           ? `Update installed. Axial is restarting into ${displayReleaseVersion(latestVersion)}`
-          : 'Update installed. Restart Axial when you are ready'
+          : `${displayReleaseVersion(latestVersion)} opens the next time you start Axial`
         : `${displayReleaseVersion(latestVersion)} is downloaded and ready to install`
-      : flowState.phase === 'failed'
+      : phase === 'failed'
         ? 'Update failed'
         : checking
           ? 'Checking for updates…'
@@ -92,16 +93,16 @@ export function AboutSettingsSection(): JSX.Element {
               ? `${displayReleaseVersion(latestVersion)} is available`
               : 'Axial is up to date'
             : 'Updates have not been checked yet';
-  const visibleUpdate = hasVisibleUpdate() && !flowBusy && !flowStaged;
+  const visibleUpdate = hasVisibleUpdate() && !flowBusy && !flowStaged && !updateWaits();
   const restartRequested = updateRestartRequested.value;
   const failure =
-    flowState.phase === 'failed'
+    phase === 'failed'
       ? flowState.message
       : checkState === 'error' && !flowBusy && !flowStaged
         ? 'Could not check for updates.'
         : undefined;
   const progress =
-    flowState.phase === 'downloading'
+    phase === 'downloading'
       ? flowState.total_bytes
         ? `${flowState.percent ?? 0}%, ${formatBytes(flowState.received_bytes)} of ${formatBytes(flowState.total_bytes)}`
         : formatBytes(flowState.received_bytes)
@@ -124,12 +125,7 @@ export function AboutSettingsSection(): JSX.Element {
       <Section title={status}>
         <p data-tone={failure ? 'err' : undefined}>{failure || progress || checkedLabel(info?.checked_at)}</p>
         <div class="cp-update-acts">
-          {flowState.phase === 'ready' && (
-            <Button variant="primary" icon="refresh" onClick={() => void applyUpdateAndRestart()}>
-              Restart to update
-            </Button>
-          )}
-          {flowStaged && flowState.phase !== 'ready' && (
+          {flowStaged && phase !== 'ready' && (
             <Button
               variant="primary"
               icon="refresh"
@@ -143,11 +139,11 @@ export function AboutSettingsSection(): JSX.Element {
             (canInstallUpdateInApp() ? (
               <Button
                 variant="primary"
-                icon="download"
-                disabled={flowState.phase === 'failed' && !flowState.can_download}
-                onClick={() => void startUpdateDownload()}
+                icon="refresh"
+                disabled={!flowState.can_download}
+                onClick={() => void updateAndRestart()}
               >
-                {flowState.phase === 'failed' ? 'Try again' : 'Download update'}
+                {phase === 'failed' ? 'Try again' : 'Update and restart'}
               </Button>
             ) : (
               <Button variant="primary" icon="globe" onClick={() => void openUpdateAction()}>

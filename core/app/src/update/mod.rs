@@ -201,11 +201,7 @@ impl UpdateService {
             return Err(UpdateError::Busy);
         }
         let attempt = Self::start(&mut inner);
-        inner.snapshot.flow.phase = UpdatePhase::Idle;
-        inner.snapshot.flow.version.clear();
-        inner.snapshot.flow.received_bytes = 0;
-        inner.snapshot.flow.total_bytes = None;
-        inner.snapshot.flow.percent = None;
+        Self::rest(&mut inner);
         inner.snapshot.flow.message = "Checking for updates…".into();
         self.publish(&mut inner);
         Ok(attempt)
@@ -284,6 +280,17 @@ impl UpdateService {
         self.publish(&mut inner);
     }
 
+    /// The download gave way to a game. It can start again from the beginning.
+    pub fn postponed(&self, attempt: UpdateAttempt) {
+        let mut inner = self.inner.lock().expect("update state poisoned");
+        if inner.active != Some(attempt) || inner.snapshot.flow.phase != UpdatePhase::Downloading {
+            return;
+        }
+        inner.active = None;
+        Self::rest(&mut inner);
+        self.publish(&mut inner);
+    }
+
     pub fn verifying(&self, attempt: UpdateAttempt) {
         let mut inner = self.inner.lock().expect("update state poisoned");
         if inner.active != Some(attempt) || inner.snapshot.flow.phase != UpdatePhase::Downloading {
@@ -355,6 +362,16 @@ impl UpdateService {
             return Err(UpdateError::Busy);
         }
         Ok(())
+    }
+
+    fn rest(inner: &mut Inner) {
+        let flow = &mut inner.snapshot.flow;
+        flow.phase = UpdatePhase::Idle;
+        flow.version.clear();
+        flow.received_bytes = 0;
+        flow.total_bytes = None;
+        flow.percent = None;
+        flow.message.clear();
     }
 
     fn start(inner: &mut Inner) -> UpdateAttempt {
@@ -432,6 +449,20 @@ mod tests {
         let snapshot = service.snapshot();
         service.failed(second, "Late failure.");
         assert_eq!(service.snapshot(), snapshot);
+    }
+
+    #[test]
+    fn a_download_that_gave_way_to_a_game_can_start_again() {
+        let service = configured();
+        available(&service);
+        let download = service.begin_download("1.1.0").unwrap();
+        service.progress(download, 80, Some(100));
+        service.postponed(download);
+        let UpdateSnapshot { info, flow } = service.snapshot();
+        assert!(info.unwrap().available);
+        assert_eq!((flow.phase, flow.received_bytes), (UpdatePhase::Idle, 0));
+        assert!(flow.can_download);
+        assert!(service.begin_download("1.1.0").is_ok());
     }
 
     #[test]

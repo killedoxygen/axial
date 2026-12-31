@@ -3,6 +3,7 @@
 
 use crate::lifecycle::DesktopLifecycle;
 use axial_app::{
+    launch::session::SessionManager,
     tasks::TaskOwner,
     update::{
         NativeUpdateAdapter, UpdateAttempt, UpdateError, UpdateFuture, UpdateInfo, UpdateService,
@@ -41,6 +42,7 @@ pub fn configure(
     service: UpdateService,
     tasks: TaskOwner,
     lifecycle: DesktopLifecycle,
+    sessions: SessionManager,
 ) {
     let result = (|| {
         if !supported_package() {
@@ -77,6 +79,7 @@ pub fn configure(
             target,
             tasks,
             lifecycle,
+            sessions,
             state: Arc::new(Mutex::new(Packages::default())),
         };
         service
@@ -165,7 +168,25 @@ struct NativeUpdates {
     target: String,
     tasks: TaskOwner,
     lifecycle: DesktopLifecycle,
+    sessions: SessionManager,
     state: Arc<Mutex<Packages>>,
+}
+
+impl NativeUpdates {
+    /// From Play until the game has ended. It has the connection and the disk for itself.
+    fn has_game(&self) -> bool {
+        let games = self.sessions.snapshots();
+        games.iter().any(|game| !game.view_model.terminal)
+    }
+
+    async fn game_starts(&self) {
+        let mut changes = self.sessions.subscribe_changes();
+        while !self.has_game() {
+            if changes.changed().await.is_err() {
+                std::future::pending().await
+            }
+        }
+    }
 }
 
 impl NativeUpdateAdapter for NativeUpdates {
@@ -214,6 +235,9 @@ impl NativeUpdateAdapter for NativeUpdates {
     fn download(&self, service: UpdateService, version: String) -> UpdateFuture<()> {
         let native = self.clone();
         Box::pin(async move {
+            if native.has_game() {
+                return Err(UpdateError::Busy);
+            }
             let (attempt, update) = {
                 let state = native.state.lock().expect("native update state poisoned");
                 let update = state.release.clone().ok_or(UpdateError::StaleRelease)?;
@@ -227,10 +251,14 @@ impl NativeUpdateAdapter for NativeUpdates {
             let work = tasks.try_spawn((), move |cancel| async move {
                 let guard = AttemptGuard::new(work_service.clone(), attempt);
                 let result = tokio::select! {
-                    result = download_verified(update, &work_service, attempt) => result,
+                    result = download_verified(update, &work_service, attempt) => result
+                        .and_then(|package| retain_stage(&native.state, &work_service, attempt, package)),
+                    _ = native.game_starts() => {
+                        work_service.postponed(attempt);
+                        Ok(())
+                    }
                     _ = cancel.cancelled() => Err(UpdateError::Failed("Update download cancelled during shutdown.".into())),
                 };
-                let result = result.and_then(|package| retain_stage(&native.state, &work_service, attempt, package));
                 guard.finish(&result);
             });
             if work.is_err() {
@@ -248,6 +276,9 @@ impl NativeUpdateAdapter for NativeUpdates {
     fn apply(&self, service: UpdateService) -> UpdateFuture<()> {
         let native = self.clone();
         Box::pin(async move {
+            if native.has_game() {
+                return Err(UpdateError::Busy);
+            }
             let attempt = service.begin_apply()?;
             let guard = AttemptGuard::new(service.clone(), attempt);
             // It goes on when nobody waits for the answer any more.
@@ -608,13 +639,18 @@ mod tests {
         }
     }
 
-    async fn lifecycle_fixture() -> (tempfile::TempDir, DesktopLifecycle, TaskOwner) {
+    async fn lifecycle_fixture() -> (
+        tempfile::TempDir,
+        DesktopLifecycle,
+        TaskOwner,
+        SessionManager,
+    ) {
         let directory = tempfile::tempdir().unwrap();
         let services = axial_api::start_in_profile(directory.path().join("profile"), None)
             .await
             .unwrap();
         let lifecycle = DesktopLifecycle::new(&services);
-        (directory, lifecycle, services.tasks)
+        (directory, lifecycle, services.tasks, services.sessions)
     }
 
     fn download_service(version: &str) -> (UpdateService, UpdateAttempt) {
@@ -732,7 +768,7 @@ mod tests {
         // A cancelled domain attempt cannot authorize installation even when
         // the native owner still has successfully verified, inert fixture bytes.
         service.failed(attempt, "The download attempt was cancelled.");
-        let (_directory, lifecycle, tasks) = lifecycle_fixture().await;
+        let (_directory, lifecycle, tasks, sessions) = lifecycle_fixture().await;
         let native = NativeUpdates {
             #[cfg(unix)]
             image: Arc::new(
@@ -742,6 +778,7 @@ mod tests {
             target: TARGET.into(),
             tasks,
             lifecycle: lifecycle.clone(),
+            sessions,
             state: Arc::new(Mutex::new(Packages {
                 staged: Some(package),
                 ..Default::default()
