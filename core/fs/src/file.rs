@@ -62,6 +62,14 @@ pub(crate) fn revision_witness(
     Ok(digest.finalize().into())
 }
 
+/// The witness of the file at this path. A change to the file gives it another one, even when
+/// its date is put back.
+pub fn revision(path: &Path) -> io::Result<[u8; 32]> {
+    let file = plain::open(path)?;
+    let (size, stamp) = platform::file_receipt_fields(&file)?;
+    revision_witness(platform::file_identity(&file)?, size, stamp)
+}
+
 impl std::hash::Hash for FileRevisionObservation {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.authority.as_ptr().hash(state);

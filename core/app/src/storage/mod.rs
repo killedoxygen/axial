@@ -41,7 +41,6 @@ pub const SCHEMA: &[Migration] = &[
     crate::instances::create::MIGRATION,
     crate::install::queue::MIGRATION,
     crate::content::install::MIGRATION,
-    crate::content::install::PROOF_MIGRATION,
     crate::skins::store::MIGRATION,
     crate::launch::GAMES_MIGRATION,
     crate::launch::reports::REPORT_MIGRATION,
@@ -49,7 +48,6 @@ pub const SCHEMA: &[Migration] = &[
     crate::launch::linking::MIGRATION,
     crate::faults::finder::MIGRATION,
     crate::guard::MIGRATION,
-    crate::guard::VERDICT_MIGRATION,
 ];
 
 #[derive(Debug, thiserror::Error)]

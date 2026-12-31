@@ -1,11 +1,10 @@
 use serde::{Deserialize, Serialize};
 use std::{io, path::Path};
 
-/// Identity, size, date and change time. While they stay the same, a file
-/// keeps its content, and a folder its entries. The change time is the part
-/// nobody can put back: swapping the bytes and restoring the date moves it.
+/// Identity, size and date. While they stay the same, a file keeps its content,
+/// and a folder its entries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Stamp(u64, u64, i64, i64);
+pub struct Stamp(u64, u64, i64);
 
 impl Stamp {
     /// Of a file or folder.
@@ -44,40 +43,18 @@ fn read(path: &Path) -> io::Result<(Stamp, bool)> {
         .mtime()
         .wrapping_mul(1_000_000_000)
         .wrapping_add(found.mtime_nsec());
-    let changed = found
-        .ctime()
-        .wrapping_mul(1_000_000_000)
-        .wrapping_add(found.ctime_nsec());
-    Ok((
-        Stamp(found.ino(), found.size(), date, changed),
-        found.is_dir(),
-    ))
+    Ok((Stamp(found.ino(), found.size(), date), found.is_dir()))
 }
 
 #[cfg(windows)]
 fn read(path: &Path) -> io::Result<(Stamp, bool)> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_BASIC_INFO, FileBasicInfo,
-        GetFileInformationByHandle, GetFileInformationByHandleEx,
+        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, GetFileInformationByHandle,
     };
     let file = open(path)?;
     let mut found = unsafe { std::mem::zeroed::<BY_HANDLE_FILE_INFORMATION>() };
     if unsafe { GetFileInformationByHandle(file.as_raw_handle().cast(), &mut found) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // ChangeTime is the Windows change time: restoring the write date
-    // after swapping the bytes still moves it.
-    let mut basic = unsafe { std::mem::zeroed::<FILE_BASIC_INFO>() };
-    if unsafe {
-        GetFileInformationByHandleEx(
-            file.as_raw_handle().cast(),
-            FileBasicInfo,
-            (&raw mut basic).cast(),
-            size_of::<FILE_BASIC_INFO>() as u32,
-        )
-    } == 0
-    {
         return Err(io::Error::last_os_error());
     }
     let join = |high: u32, low: u32| u64::from(high) << 32 | u64::from(low);
@@ -86,7 +63,6 @@ fn read(path: &Path) -> io::Result<(Stamp, bool)> {
         join(found.nFileIndexHigh, found.nFileIndexLow),
         join(found.nFileSizeHigh, found.nFileSizeLow),
         join(date.dwHighDateTime, date.dwLowDateTime) as i64,
-        basic.ChangeTime,
     );
     Ok((
         stamp,

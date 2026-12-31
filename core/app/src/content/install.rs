@@ -41,7 +41,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     io::{self, Read},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 pub const MAX_CONTENT_FILE_BYTES: u64 = 512 * 1024 * 1024;
@@ -52,20 +52,6 @@ pub const MIGRATION: Migration = Migration {
     sql: "CREATE TABLE content_batches (
         instance_id TEXT PRIMARY KEY NOT NULL,
         receipt_json TEXT NOT NULL CHECK(length(receipt_json) <= 16777216)
-    ) STRICT;",
-};
-
-/// A cache, rebuilt by hashing again: what a content file proved to be while
-/// its stamp stayed the same. It never grants anything on its own; a changed
-/// stamp is hashed in full again.
-pub const PROOF_MIGRATION: Migration = Migration {
-    id: "content-proofs.v1",
-    sql: "CREATE TABLE content_proofs (
-        file TEXT PRIMARY KEY NOT NULL,
-        stamp TEXT NOT NULL,
-        sha512 TEXT NOT NULL,
-        size INTEGER NOT NULL,
-        seen_at INTEGER NOT NULL
     ) STRICT;",
 };
 
@@ -260,10 +246,6 @@ pub(super) struct Proof {
 impl Proof {
     /// Hashes one content file, refusing one that changes or is too large.
     pub(super) fn read(path: &Path) -> Result<Self, MutationError> {
-        Self::read_stamped(path).map(|(proof, _)| proof)
-    }
-
-    fn read_stamped(path: &Path) -> Result<(Self, Stamp), MutationError> {
         let before = Stamp::of_file(path)?;
         if before.size() > MAX_CONTENT_FILE_BYTES {
             return Err(MutationError::Capacity);
@@ -280,13 +262,10 @@ impl Proof {
         if Stamp::of_file(path).ok() != Some(before) {
             return Err(MutationError::Changed);
         }
-        Ok((
-            Self {
-                size: before.size(),
-                sha512: hex::encode(digest.finalize()),
-            },
-            before,
-        ))
+        Ok(Self {
+            size: before.size(),
+            sha512: hex::encode(digest.finalize()),
+        })
     }
 
     pub(super) fn bytes(bytes: &[u8]) -> Self {
@@ -308,105 +287,6 @@ impl Proof {
             size: entry.size().ok_or(MutationError::Changed)?,
             sha512: entry.sha512().ok_or(MutationError::Changed)?.into(),
         })
-    }
-}
-
-/// Proofs a view or a plan may reuse instead of hashing gigabytes again.
-/// A stamp is identity, size, date and change time: swapping the bytes and
-/// restoring the date moves the change time, so the proof is made again.
-/// Nothing that moves or deletes a file trusts this; a change hashes in
-/// full where the proof matters.
-#[derive(Default)]
-struct ProofCache {
-    known: HashMap<PathBuf, (Stamp, Proof)>,
-    fresh: Vec<(String, String, Proof)>,
-}
-
-impl ProofCache {
-    fn load(storage: &MetadataStore, files: &[PathBuf]) -> Self {
-        let names: Vec<String> = files
-            .iter()
-            .map(|file| file.display().to_string())
-            .collect();
-        let rows = storage.read::<Vec<(String, String, String, i64)>, StorageError>(|db| {
-            let mut rows = db.prepare(
-                "SELECT file, stamp, sha512, size FROM content_proofs
-                 WHERE file IN (SELECT value FROM json_each(?1))",
-            )?;
-            let rows = rows
-                .query_map([serde_json::to_string(&names).unwrap_or_default()], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-                })?;
-            Ok(rows.collect::<Result<_, _>>()?)
-        });
-        let known = rows
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|(file, stamp, sha512, size)| {
-                let stamp: Stamp = serde_json::from_str(&stamp).ok()?;
-                let size = u64::try_from(size).ok()?;
-                Some((PathBuf::from(file), (stamp, Proof { size, sha512 })))
-            })
-            .collect();
-        Self {
-            known,
-            fresh: Vec::new(),
-        }
-    }
-
-    fn observe(&mut self, game: &Path, path: &str) -> Result<Option<Proof>, MutationError> {
-        let place = place(game, path)?;
-        let stamp = match Stamp::of_file(&place) {
-            Ok(stamp) => stamp,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(_) => return observe_path(game, path),
-        };
-        if let Some((known, proof)) = self.known.get(&place)
-            && *known == stamp
-        {
-            return Ok(Some(proof.clone()));
-        }
-        let (proof, stamp) = match Proof::read_stamped(&place) {
-            Ok(proved) => proved,
-            Err(MutationError::Files(FileTrouble::Missing)) => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        self.known.insert(place.clone(), (stamp, proof.clone()));
-        if let Ok(stamp) = serde_json::to_string(&stamp) {
-            self.fresh
-                .push((place.display().to_string(), stamp, proof.clone()));
-        }
-        Ok(Some(proof))
-    }
-
-    fn store(&self, storage: &MetadataStore) {
-        if self.fresh.is_empty() {
-            return;
-        }
-        let seen_at = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|since| since.as_secs() as i64)
-            .unwrap_or_default();
-        let rows: Vec<_> = self
-            .fresh
-            .iter()
-            .map(|(file, stamp, proof)| (file, stamp, &proof.sha512, proof.size, seen_at))
-            .collect();
-        let stored = storage.execute(
-            "INSERT OR REPLACE INTO content_proofs(file, stamp, sha512, size, seen_at)
-             SELECT value->>0, value->>1, value->>2, value->3, value->4 FROM json_each(?1)",
-            [serde_json::to_string(&rows).unwrap_or_default()],
-        );
-        if let Err(error) = stored {
-            tracing::warn!(%error, "The next view hashes these files again");
-            return;
-        }
-        // A cache, not a record: keep the newest proofs and drop the rest.
-        let _ = storage.execute(
-            "DELETE FROM content_proofs WHERE file NOT IN
-             (SELECT file FROM content_proofs ORDER BY seen_at DESC LIMIT 20000)",
-            [],
-        );
     }
 }
 
@@ -559,6 +439,8 @@ pub struct ContentMutations {
     completion: Option<Completion>,
     game: Option<Game>,
     local_packs: LocalPacks,
+    /// What a page has read already, by the revision of the file.
+    proofs: Arc<Mutex<HashMap<[u8; 32], Proof>>>,
     /// Serves one recorded address from this machine.
     #[cfg(test)]
     transfer_fixture: Option<(String, String)>,
@@ -573,6 +455,7 @@ impl ContentMutations {
             completion: None,
             game: None,
             local_packs: LocalPacks::default(),
+            proofs: Arc::default(),
             #[cfg(test)]
             transfer_fixture: None,
         }
@@ -987,11 +870,9 @@ impl ContentMutations {
                 .admit_view(id)
                 .map_err(|_| MutationError::Unavailable)?;
             let moving = running.as_ref().map_or(&[][..], |change| &change.changes);
-            let seen = observe_beside(
-                instance.folder(),
-                moving,
-                Some(self.directories.registry().storage()),
-            );
+            let seen = observe_beside(instance.folder(), moving, |game, path| {
+                self.known_proof(game, path)
+            });
             let current = instance.validate_current();
             let now = self.running(id)?;
             let operation = |change: &Option<Receipt>| change.as_ref().map(|it| it.operation_id);
@@ -1007,6 +888,31 @@ impl ContentMutations {
             // One began or ended meanwhile, so the files can be from both sides of it.
             running = now;
         }
+    }
+
+    /// Reads a file again only once it has changed. Enough to show or to plan with: a change to
+    /// the files goes by [`observe_path`], which always reads.
+    fn known_proof(&self, game: &Path, path: &str) -> Result<Option<Proof>, MutationError> {
+        let file = place(game, path)?;
+        let revision = axial_fs::revision(&file).ok();
+        let known = |revision| {
+            self.proofs
+                .lock()
+                .expect("proofs lock")
+                .get(&revision)
+                .cloned()
+        };
+        if let Some(proof) = revision.and_then(known) {
+            return Ok(Some(proof));
+        }
+        let proof = observe_path(game, path)?;
+        if let (Some(revision), Some(proof)) = (revision, &proof)
+            && axial_fs::revision(&file).ok() == Some(revision)
+        {
+            let mut proofs = self.proofs.lock().expect("proofs lock");
+            proofs.insert(revision, proof.clone());
+        }
+        Ok(proof)
     }
 
     /// The change that runs in an instance, or that the next start has to settle.
@@ -1917,30 +1823,17 @@ async fn identify_pack_members(
 pub(crate) fn observe(
     game: &Path,
 ) -> Result<(ContentManifest, LiveManagedContent, Option<Vec<u8>>), MutationError> {
-    observe_beside(game, &[], None)
+    observe_beside(game, &[], observe_path)
 }
 
 /// `moving` are the files of a change that runs. They are on their way, not missing.
-/// A view or a plan passes its storage so unchanged files are not hashed
-/// again; a change passes none and hashes in full, where the proof matters.
 fn observe_beside(
     game: &Path,
     moving: &[Change],
-    storage: Option<&MetadataStore>,
+    prove: impl Fn(&Path, &str) -> Result<Option<Proof>, MutationError>,
 ) -> Result<(ContentManifest, LiveManagedContent, Option<Vec<u8>>), MutationError> {
     let raw = read_path(game, MANIFEST_FILE)?;
     let mut manifest = ContentManifest::decode_managed(raw.as_deref())?;
-    let mut cache = storage.map(|storage| {
-        let files: Vec<PathBuf> = manifest
-            .entries()
-            .iter()
-            .filter(|entry| entry.kind() != ContentKind::Modpack)
-            .filter_map(|entry| entry_path(entry).ok())
-            .flat_map(|path| [path.clone(), alternate_path(&path)])
-            .filter_map(|path| place(game, &path).ok())
-            .collect();
-        ProofCache::load(storage, &files)
-    });
     let mut verified = HashSet::new();
     for entry in manifest.entries().to_vec() {
         if entry.kind() == ContentKind::Modpack {
@@ -1959,22 +1852,14 @@ fn observe_beside(
             verified.insert(entry.canonical_id().clone());
             continue;
         }
-        let (current, other) = match &mut cache {
-            Some(cache) => (
-                cache.observe(game, &path)?,
-                cache.observe(game, &alternate)?,
-            ),
-            None => (observe_path(game, &path)?, observe_path(game, &alternate)?),
-        };
+        let current = prove(game, &path)?;
+        let other = prove(game, &alternate)?;
         if current.as_ref() == Some(&proof) && other.is_none() {
             verified.insert(entry.canonical_id().clone());
         } else if current.is_none() && other.as_ref() == Some(&proof) {
             manifest.try_set_enabled(entry.canonical_id(), !entry.enabled())?;
             verified.insert(entry.canonical_id().clone());
         }
-    }
-    if let (Some(cache), Some(storage)) = (&cache, storage) {
-        cache.store(storage);
     }
     let live = LiveManagedContent::from_entries(
         manifest
@@ -3148,6 +3033,45 @@ pub(crate) mod tests {
             .unwrap();
         assert!(owner.installed(&id).unwrap().is_empty());
         assert!(!owner.has_unsettled_effects());
+    }
+
+    #[tokio::test]
+    async fn a_page_reads_a_file_again_only_when_it_has_changed() {
+        let (root, owner, id) = fixture().await;
+        let game = root.path().join("instances").join(id.as_str());
+        let mut manifest = ContentManifest::default();
+        manifest.try_upsert(entry(b"owned")).unwrap();
+        let raw = manifest.encode_managed().unwrap();
+        std::fs::write(game.join(MANIFEST_FILE), raw).unwrap();
+        let pack = game.join("resourcepacks/pack.zip");
+        std::fs::write(&pack, b"owned").unwrap();
+        let is_live = || {
+            let (_, manifest, live) = owner.instance_context(&id).unwrap();
+            live.contains(&manifest.entries()[0])
+        };
+        assert!(is_live());
+
+        // Only a page that doesn't read the file believes this.
+        let remember = |bytes| {
+            let mut proofs = owner.proofs.lock().unwrap();
+            assert_eq!(proofs.len(), 1);
+            proofs
+                .values_mut()
+                .for_each(|proof| *proof = Proof::bytes(bytes));
+        };
+        remember(b"other");
+        assert!(!is_live());
+        remember(b"owned");
+        assert!(is_live());
+
+        // The same size, and the date put back.
+        let date = std::fs::metadata(&pack).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&pack, b"OWNED").unwrap();
+        let file = std::fs::File::options().write(true).open(&pack).unwrap();
+        file.set_modified(date).unwrap();
+        drop(file);
+        assert!(!is_live());
     }
 
     #[tokio::test]
@@ -4717,89 +4641,5 @@ pub(crate) mod tests {
             let game = root.path().join("instances").join(id.as_str());
             assert!(paths.iter().all(|path| game.join(path).is_file()));
         }
-    }
-
-    #[test]
-    fn a_view_reuses_the_proof_of_an_unchanged_file_and_rehashes_a_changed_one() {
-        let temp = tempfile::tempdir().unwrap();
-        let game = temp.path().canonicalize().unwrap();
-        std::fs::create_dir(game.join("mods")).unwrap();
-        let file = game.join("mods/a.jar");
-        std::fs::write(&file, b"first").unwrap();
-        let storage = MetadataStore::in_memory().unwrap();
-        storage.migrate(&[PROOF_MIGRATION]).unwrap();
-
-        let mut cache = ProofCache::load(&storage, std::slice::from_ref(&file));
-        let proved = cache.observe(&game, "mods/a.jar").unwrap().unwrap();
-        assert_eq!(proved, Proof::bytes(b"first"));
-        cache.store(&storage);
-
-        // The stamp has not moved, so the file is not read again: even
-        // unreadable, the view still has its proof.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
-        }
-        let mut cache = ProofCache::load(&storage, std::slice::from_ref(&file));
-        assert_eq!(cache.observe(&game, "mods/a.jar").unwrap(), Some(proved));
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
-        }
-
-        // A changed file has a new stamp and is hashed in full again, at
-        // either spelling: the disabled twin never inherits the proof.
-        std::fs::write(&file, b"second, longer").unwrap();
-        let mut cache = ProofCache::load(&storage, std::slice::from_ref(&file));
-        assert_eq!(
-            cache.observe(&game, "mods/a.jar").unwrap(),
-            Some(Proof::bytes(b"second, longer"))
-        );
-        std::fs::rename(&file, game.join("mods/a.jar.disabled")).unwrap();
-        let twin = game.join("mods/a.jar.disabled");
-        let mut cache = ProofCache::load(&storage, std::slice::from_ref(&twin));
-        assert_eq!(cache.observe(&game, "mods/a.jar").unwrap(), None);
-        assert_eq!(
-            cache.observe(&game, "mods/a.jar.disabled").unwrap(),
-            Some(Proof::bytes(b"second, longer"))
-        );
-    }
-
-    /// Swapping the bytes in place and putting the date back must not keep
-    /// the old proof: the change time moves even when the date does not.
-    #[test]
-    fn a_swapped_file_with_its_date_put_back_is_hashed_again() {
-        let temp = tempfile::tempdir().unwrap();
-        let game = temp.path().canonicalize().unwrap();
-        std::fs::create_dir(game.join("mods")).unwrap();
-        let file = game.join("mods/a.jar");
-        std::fs::write(&file, b"first!").unwrap();
-        let date = std::fs::metadata(&file).unwrap().modified().unwrap();
-        let storage = MetadataStore::in_memory().unwrap();
-        storage.migrate(&[PROOF_MIGRATION]).unwrap();
-        let mut cache = ProofCache::load(&storage, std::slice::from_ref(&file));
-        assert_eq!(
-            cache.observe(&game, "mods/a.jar").unwrap(),
-            Some(Proof::bytes(b"first!"))
-        );
-        cache.store(&storage);
-
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        std::fs::write(&file, b"second").unwrap();
-        std::fs::File::options()
-            .write(true)
-            .open(&file)
-            .unwrap()
-            .set_times(std::fs::FileTimes::new().set_modified(date))
-            .unwrap();
-
-        let mut cache = ProofCache::load(&storage, std::slice::from_ref(&file));
-        assert_eq!(
-            cache.observe(&game, "mods/a.jar").unwrap(),
-            Some(Proof::bytes(b"second")),
-            "the cache kept the proof of the swapped file"
-        );
     }
 }
