@@ -36,6 +36,7 @@ objc2-foundation.workspace = true
 webkit2gtk = { version = "2.0.2", features = ["v2_20"] }
 
 [target.'cfg(windows)'.dependencies]
+tempfile.workspace = true
 webview2-com = "0.38.2"
 
 [build-dependencies]

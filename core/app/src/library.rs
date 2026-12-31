@@ -74,7 +74,7 @@ impl Root {
         let session = self.session.as_ref().expect("the folder is open");
         // Retained handles alone do not establish that the configured root
         // still names the admitted object.
-        session.validate_reset_preflight()?;
+        session.validate()?;
         Ok(session)
     }
 }
@@ -223,8 +223,7 @@ impl From<&RootSessionError> for OpenError {
     fn from(error: &RootSessionError) -> Self {
         let error = match error {
             RootSessionError::Busy => return Self::InUse,
-            RootSessionError::ProcessImage(error)
-            | RootSessionError::Create(error)
+            RootSessionError::Create(error)
             | RootSessionError::Open(error)
             | RootSessionError::Lease(error) => error,
         };

@@ -70,33 +70,28 @@ export function AboutSettingsSection(): JSX.Element {
   const [, setDismissedAt] = useState(0);
   const checking = checkState === 'checking';
   const flowBusy = flowState.phase === 'downloading' || flowState.phase === 'applying';
-  const restartRequired = flowState.phase === 'failed' && flowState.can_restart;
-  const flowStaged = flowState.phase === 'ready' || flowState.phase === 'restart-pending' || restartRequired;
+  const flowStaged = flowState.phase === 'ready' || flowState.phase === 'restart-pending';
   const latestVersion = flowState.version || info?.latest_version || appVersion.value;
   const releaseChannel = displayReleaseChannel(appVersion.value);
   const status = flowBusy
     ? flowState.phase === 'applying'
       ? `Installing ${displayReleaseVersion(latestVersion)}…`
       : `Downloading ${displayReleaseVersion(latestVersion)}…`
-    : restartRequired
-      ? updateRestartRequested.value
-        ? 'Restarting Axial…'
-        : 'Restart Axial before continuing'
-      : flowStaged
-        ? flowState.phase === 'restart-pending'
-          ? updateRestartRequested.value
-            ? `Update installed. Axial is restarting into ${displayReleaseVersion(latestVersion)}`
-            : 'Update installed. Restart Axial when you are ready'
-          : `${displayReleaseVersion(latestVersion)} is downloaded and ready to install`
-        : flowState.phase === 'failed'
-          ? 'Update failed'
-          : checking
-            ? 'Checking for updates…'
-            : info
-              ? info.available
-                ? `${displayReleaseVersion(latestVersion)} is available`
-                : 'Axial is up to date'
-              : 'Updates have not been checked yet';
+    : flowStaged
+      ? flowState.phase === 'restart-pending'
+        ? updateRestartRequested.value
+          ? `Update installed. Axial is restarting into ${displayReleaseVersion(latestVersion)}`
+          : 'Update installed. Restart Axial when you are ready'
+        : `${displayReleaseVersion(latestVersion)} is downloaded and ready to install`
+      : flowState.phase === 'failed'
+        ? 'Update failed'
+        : checking
+          ? 'Checking for updates…'
+          : info
+            ? info.available
+              ? `${displayReleaseVersion(latestVersion)} is available`
+              : 'Axial is up to date'
+            : 'Updates have not been checked yet';
   const visibleUpdate = hasVisibleUpdate() && !flowBusy && !flowStaged;
   const restartRequested = updateRestartRequested.value;
   const failure =

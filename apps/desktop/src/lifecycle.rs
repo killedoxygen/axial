@@ -112,15 +112,9 @@ impl DesktopLifecycle {
         let _ = ending.await;
     }
 
-    /// Ends all work for an update. The page still gets answers, and Axial stays
-    /// open until the guard is dropped.
-    pub async fn prepare_update(&self) -> OwnedMutexGuard<()> {
-        let turn = self.0.turn.clone().lock_owned().await;
-        self.send_skin().await;
-        if self.0.server.end_work().await.is_err() {
-            tracing::warn!("Going on before all work has ended");
-        }
-        turn
+    /// Axial does not end until the guard is dropped.
+    pub async fn stay_open(&self) -> OwnedMutexGuard<()> {
+        self.0.turn.clone().lock_owned().await
     }
 
     /// A page that does not answer, such as one that is still loading, has nothing to save.
@@ -222,8 +216,8 @@ mod tests {
     #[tokio::test]
     async fn an_update_is_not_cut_off_and_axial_can_close_after_it() {
         let (_directory, services, lifecycle) = fixture().await;
-        let replacing = lifecycle.prepare_update().await;
-        assert!(services.tasks.is_closing() && answers(&services).await);
+        let replacing = lifecycle.stay_open().await;
+        assert!(!services.tasks.is_closing() && answers(&services).await);
         assert!(lifecycle.0.turn.try_lock().is_err());
         drop(replacing);
         assert!(lifecycle.0.turn.try_lock().is_ok());

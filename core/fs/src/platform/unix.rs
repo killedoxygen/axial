@@ -340,23 +340,6 @@ pub(crate) fn capture_process_image_ancestry(path: &Path) -> io::Result<ProcessI
     Ok(ancestry)
 }
 
-pub(crate) fn validate_process_image_outside_root(
-    ancestry: &ProcessImageAncestry,
-    root: &RootGuard,
-) -> io::Result<()> {
-    validate_root(root)?;
-    validate_process_image_ancestry(ancestry)?;
-    for binding in &ancestry.bindings {
-        if binding.kind == EntryKind::Directory && binding.identity == root.identity {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "process image is inside the application root",
-            ));
-        }
-    }
-    Ok(())
-}
-
 fn validate_process_image_ancestry(ancestry: &ProcessImageAncestry) -> io::Result<()> {
     if process_image_identity(&ancestry.image)? != ancestry.identity {
         return Err(binding_changed("process image changed identity"));

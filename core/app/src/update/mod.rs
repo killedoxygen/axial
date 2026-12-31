@@ -50,7 +50,6 @@ pub struct UpdateFlow {
     pub can_check: bool,
     pub can_download: bool,
     pub can_apply: bool,
-    pub can_restart: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
@@ -100,7 +99,6 @@ struct Inner {
     arch: String,
     attempt: u64,
     active: Option<UpdateAttempt>,
-    terminal: bool,
     configured: bool,
 }
 
@@ -123,7 +121,6 @@ impl UpdateService {
                 can_check: false,
                 can_download: false,
                 can_apply: false,
-                can_restart: false,
             },
         };
         let (changes, _) = watch::channel(snapshot.clone());
@@ -135,7 +132,6 @@ impl UpdateService {
                 arch: arch.into(),
                 attempt: 0,
                 active: None,
-                terminal: false,
                 configured: false,
             })),
             changes,
@@ -189,7 +185,7 @@ impl UpdateService {
     /// Called once by the native package adapter after validating its trusted config.
     pub fn configure(&self, unsupported_reason: Option<&str>) {
         let mut inner = self.inner.lock().expect("update state poisoned");
-        if inner.configured || inner.active.is_some() || inner.terminal {
+        if inner.configured || inner.active.is_some() {
             return;
         }
         inner.configured = true;
@@ -311,14 +307,12 @@ impl UpdateService {
         true
     }
 
-    /// Called after shell admission has atomically excluded all other active work.
     pub fn begin_apply(&self) -> Result<UpdateAttempt, UpdateError> {
         let mut inner = self.inner.lock().expect("update state poisoned");
         Self::admit(&inner)?;
         if inner.snapshot.flow.phase != UpdatePhase::Ready {
             return Err(UpdateError::NotReady);
         }
-        inner.terminal = true;
         let attempt = Self::start(&mut inner);
         inner.snapshot.flow.phase = UpdatePhase::Applying;
         inner.snapshot.flow.message = "Installing update…".into();
@@ -357,7 +351,7 @@ impl UpdateService {
         if !inner.snapshot.flow.supported {
             return Err(UpdateError::Unsupported);
         }
-        if inner.active.is_some() || inner.terminal {
+        if inner.active.is_some() || inner.snapshot.flow.phase == UpdatePhase::RestartPending {
             return Err(UpdateError::Busy);
         }
         Ok(())
@@ -377,8 +371,7 @@ impl UpdateService {
         let flow = &mut inner.snapshot.flow;
         flow.can_check = flow.supported
             && inner.active.is_none()
-            && !inner.terminal
-            && flow.phase != UpdatePhase::Ready;
+            && !matches!(flow.phase, UpdatePhase::Ready | UpdatePhase::RestartPending);
         flow.can_download = flow.can_check
             && inner
                 .snapshot
@@ -387,7 +380,6 @@ impl UpdateService {
                 .is_some_and(|info| info.available);
         flow.can_apply =
             flow.supported && flow.phase == UpdatePhase::Ready && inner.active.is_none();
-        flow.can_restart = inner.terminal && inner.active.is_none();
         self.changes.send_replace(inner.snapshot.clone());
     }
 }
@@ -443,18 +435,17 @@ mod tests {
     }
 
     #[test]
-    fn applying_retains_terminal_fence_on_failure_and_restart_loses_only_memory_stage() {
+    fn a_failed_installation_can_be_tried_again() {
         let service = configured();
         available(&service);
         let download = service.begin_download("1.1.0").unwrap();
         service.staged(download);
         let apply = service.begin_apply().unwrap();
-        service.failed(apply, "Installation failed. Restart before continuing.");
-        assert!(service.snapshot().flow.can_restart);
-        assert_eq!(service.begin_check(), Err(UpdateError::Busy));
         assert_eq!(service.begin_download("1.1.0"), Err(UpdateError::Busy));
-        let restarted = configured();
-        assert_eq!(restarted.begin_apply(), Err(UpdateError::NotReady));
+        service.failed(apply, "Installation failed.");
+        assert_eq!(service.begin_apply(), Err(UpdateError::NotReady));
+        assert!(service.snapshot().flow.can_download);
+        assert!(service.begin_download("1.1.0").is_ok());
     }
 
     #[test]
@@ -507,7 +498,7 @@ mod tests {
         assert_eq!(service.snapshot(), applying);
         service.installed(apply);
         assert_eq!(service.snapshot().flow.phase, UpdatePhase::RestartPending);
-        assert!(service.snapshot().flow.can_restart);
         assert!(!service.snapshot().flow.can_apply);
+        assert_eq!(service.begin_check(), Err(UpdateError::Busy));
     }
 }

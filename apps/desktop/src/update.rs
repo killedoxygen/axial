@@ -21,14 +21,18 @@ use tauri_plugin_updater::{RemoteRelease, Update, Updater, UpdaterExt};
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+/// A connection that says nothing for this long is gone.
+const SILENCE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Old computers take a while to unpack the program.
+#[cfg(windows)]
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(3 * 60);
 const MAX_PACKAGE_BYTES: u64 = 512 * 1024 * 1024;
 const CONFIG_REQUIRED: &str =
     "In-app updates require a supported desktop package and a configured trusted release feed.";
 const CHECK_FAILED: &str = "Could not check the trusted update feed. Try again later.";
-const DOWNLOAD_FAILED: &str = "The update could not be downloaded and its signature verified. Check for updates and try again.";
-const INSTALL_FAILED: &str = "The installation could not be confirmed. Restart Axial and check its version before trying again.";
-const INTERRUPTED: &str =
-    "The update was interrupted. Restart Axial and check its version before trying again.";
+const DOWNLOAD_FAILED: &str = "The download didn't arrive complete. Check your connection.";
+const INSTALL_FAILED: &str = "Axial couldn't be replaced.";
+const INTERRUPTED: &str = "The update was interrupted.";
 
 /// Called during native setup, before the main window accepts update commands.
 /// Missing release inputs are an explicit unsupported state, never no-update success.
@@ -122,7 +126,7 @@ fn build_updater<R: Runtime>(
         .target(target)
         .timeout(CHECK_TIMEOUT)
         .version_comparator(release_is_newer)
-        .configure_client(|client| client.https_only(true))
+        .configure_client(|client| client.https_only(true).read_timeout(SILENCE_TIMEOUT))
         .build()
 }
 
@@ -146,13 +150,10 @@ fn release_is_newer(current: Version, release: RemoteRelease) -> bool {
 struct Packages {
     release: Option<Update>,
     staged: Option<VerifiedPackage>,
-    applying: bool,
 }
 
 /// Only `download_verified` constructs this; its bytes never leave the native owner.
 struct VerifiedPackage {
-    #[cfg(windows)]
-    update: Update,
     bytes: Vec<u8>,
 }
 
@@ -176,6 +177,8 @@ impl NativeUpdateAdapter for NativeUpdates {
             let tasks = native.tasks.clone();
             let work = tasks.try_spawn((), move |cancel| async move {
                 let guard = AttemptGuard::new(work_service.clone(), attempt);
+                #[cfg(windows)]
+                let _ = tokio::task::spawn_blocking(remove_replaced_program).await;
                 let result = tokio::select! {
                     result = native.updater.check() => result.map_err(|_| UpdateError::Failed(CHECK_FAILED.into())),
                     _ = cancel.cancelled() => Err(UpdateError::Failed("Update check cancelled during shutdown.".into())),
@@ -245,31 +248,11 @@ impl NativeUpdateAdapter for NativeUpdates {
     fn apply(&self, service: UpdateService) -> UpdateFuture<()> {
         let native = self.clone();
         Box::pin(async move {
-            {
-                let mut state = native.state.lock().expect("native update state poisoned");
-                if state.applying {
-                    return Err(UpdateError::Busy);
-                }
-                if state.staged.is_none() {
-                    return Err(UpdateError::NotReady);
-                }
-                state.applying = true;
-            }
-            // Applying is a terminal shell action: its worker must survive a
-            // disconnected HTTP waiter and cannot live inside the owner it joins.
-            #[cfg(windows)]
-            let (accepted, response) = tokio::sync::oneshot::channel();
+            let attempt = service.begin_apply()?;
+            let guard = AttemptGuard::new(service.clone(), attempt);
+            // It goes on when nobody waits for the answer any more.
             let worker = tokio::spawn(async move {
-                let installing = native.lifecycle.prepare_update().await;
-                let attempt = service.begin_apply()?;
-                let guard = AttemptGuard::new(service.clone(), attempt);
-                #[cfg(windows)]
-                {
-                    // The Windows plugin exits the process after spawning its
-                    // installer, so the page gets its answer before that.
-                    let _ = accepted.send(());
-                    native.lifecycle.stop_server().await;
-                }
+                let installing = native.lifecycle.stay_open().await;
                 let package = native
                     .state
                     .lock()
@@ -277,9 +260,10 @@ impl NativeUpdateAdapter for NativeUpdates {
                     .staged
                     .take()
                     .ok_or(UpdateError::NotReady)?;
+                #[cfg(windows)]
+                let result = tokio::spawn(run_installer(package.bytes)).await;
+                #[cfg(unix)]
                 let result = tokio::task::spawn_blocking(move || {
-                    #[cfg(windows)]
-                    return package.update.install(&package.bytes);
                     #[cfg(target_os = "linux")]
                     {
                         if !package.bytes.starts_with(b"\x7fELF")
@@ -304,22 +288,40 @@ impl NativeUpdateAdapter for NativeUpdates {
                 guard.finish(&result);
                 result
             });
-            #[cfg(not(windows))]
-            {
-                worker
-                    .await
-                    .map_err(|_| UpdateError::Failed(INTERRUPTED.into()))?
-            }
-            #[cfg(windows)]
-            {
-                let mut worker = worker;
-                tokio::select! {
-                    biased;
-                    result = &mut worker => result.map_err(|_| UpdateError::Failed(INTERRUPTED.into()))?,
-                    result = response => result.map_err(|_| UpdateError::Failed(INTERRUPTED.into())),
-                }
-            }
+            worker
+                .await
+                .map_err(|_| UpdateError::Failed(INTERRUPTED.into()))?
         })
+    }
+}
+
+/// The installer moves this program aside and puts the new one in its place, so
+/// Axial stays open until then. See `platform/installer.nsh`.
+#[cfg(windows)]
+async fn run_installer(bytes: Vec<u8>) -> std::io::Result<()> {
+    let folder = tempfile::Builder::new().prefix("axial-update-").tempdir()?;
+    let installer = folder.path().join("axial-setup.exe");
+    tokio::fs::write(&installer, bytes).await?;
+    let program = std::env::current_exe()?;
+    // NSIS wants the folder last and without quotes.
+    let mut target = std::ffi::OsString::from("/D=");
+    target.push(program.parent().ok_or(std::io::ErrorKind::NotFound)?);
+    let installed = tokio::process::Command::new(&installer)
+        .args(["/S", "/UPDATE"])
+        .raw_arg(target)
+        .kill_on_drop(true)
+        .status();
+    match tokio::time::timeout(INSTALL_TIMEOUT, installed).await?? {
+        status if status.success() => Ok(()),
+        status => Err(std::io::Error::other(status.to_string())),
+    }
+}
+
+/// The program an update moved aside ran until Axial opened again.
+#[cfg(windows)]
+fn remove_replaced_program() {
+    if let Ok(program) = std::env::current_exe() {
+        let _ = std::fs::remove_file(program.with_extension("old"));
     }
 }
 
@@ -448,11 +450,7 @@ async fn download_verified(
     }) {
         return Err(UpdateError::Failed(DOWNLOAD_FAILED.into()));
     }
-    Ok(VerifiedPackage {
-        #[cfg(windows)]
-        update,
-        bytes,
-    })
+    Ok(VerifiedPackage { bytes })
 }
 
 struct AttemptGuard {
@@ -751,7 +749,7 @@ mod tests {
         };
         assert_eq!(native.apply(service).await, Err(UpdateError::NotReady));
         // Axial is not left waiting for it.
-        lifecycle.prepare_update().await;
+        lifecycle.stay_open().await;
     }
 
     #[test]

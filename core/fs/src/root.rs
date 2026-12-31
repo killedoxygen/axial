@@ -2,8 +2,6 @@ use super::*;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RootSessionError {
-    #[error("running process image could not be retained")]
-    ProcessImage(#[source] io::Error),
     #[error("application root could not be created")]
     Create(#[source] io::Error),
     #[error("application root is not an exact physical directory")]
@@ -27,7 +25,6 @@ pub struct RootSessionAcquireObligation {
     pub(crate) error: RootSessionError,
     pub(crate) construction: Option<platform::RootConstruction>,
     pub(crate) lease: Option<platform::LeaseAcquisitionObligation>,
-    pub(crate) process_image: Option<platform::ProcessImageAncestry>,
     pub(crate) admission: Option<Arc<AdmittedAbsoluteDirectoryInner>>,
 }
 
@@ -78,13 +75,7 @@ impl RootSessionAcquireObligation {
                 }
             };
             match platform::reconcile_lease_acquisition(root, lease) {
-                Ok(lease) => {
-                    let process_image = self
-                        .process_image
-                        .take()
-                        .expect("root acquisition obligation retains process image ancestry");
-                    return finish_root_session(construction, identity, lease, process_image);
-                }
+                Ok(lease) => return finish_root_session(construction, identity, lease),
                 Err(lease) => {
                     self.error = RootSessionError::Lease(copy_io_error(
                         platform::lease_acquisition_error(&lease),
@@ -96,13 +87,7 @@ impl RootSessionAcquireObligation {
             }
         }
         match platform::reconcile_root_construction(construction) {
-            Ok(construction) => {
-                let process_image = self
-                    .process_image
-                    .take()
-                    .expect("root acquisition obligation retains process image ancestry");
-                try_acquire_lease_and_finish_root(construction, process_image)
-            }
+            Ok(construction) => try_acquire_lease_and_finish_root(construction),
             Err(error) => {
                 let (error, construction) = error.into_parts();
                 self.error = RootSessionError::Create(error);
@@ -223,14 +208,8 @@ impl_redacted_debug!(RootSession);
 
 impl RootSession {
     pub fn acquire(path: &Path) -> RootSessionAcquireOutcome {
-        let process_image = match capture_process_image_ancestry() {
-            Ok(process_image) => process_image,
-            Err(error) => {
-                return RootSessionAcquireOutcome::NoEffect(RootSessionError::ProcessImage(error));
-            }
-        };
         match platform::open_or_create_root(path) {
-            Ok(construction) => try_acquire_lease_and_finish_root(construction, process_image),
+            Ok(construction) => try_acquire_lease_and_finish_root(construction),
             Err(error) => {
                 let (error, construction) = error.into_parts();
                 match construction {
@@ -239,7 +218,6 @@ impl RootSession {
                             error: RootSessionError::Create(error),
                             construction: Some(construction),
                             lease: None,
-                            process_image: Some(process_image),
                             admission: None,
                         })
                     }
@@ -303,9 +281,8 @@ impl RootSession {
         Ok(directory)
     }
 
-    pub fn validate_reset_preflight(&self) -> io::Result<()> {
-        self.authority
-            .validate_retained_process_image_outside_root()?;
+    /// Whether the folder is still the one that was opened.
+    pub fn validate(&self) -> io::Result<()> {
         platform::validate_lease(&self.authority.lease)?;
         platform::validate_root(&self.authority.root)
     }
@@ -331,15 +308,8 @@ impl RootSession {
     }
 }
 
-pub(crate) fn capture_process_image_ancestry() -> io::Result<platform::ProcessImageAncestry> {
-    // Players move Axial or the folder around it to another drive and leave a link.
-    let executable = std::env::current_exe()?.canonicalize()?;
-    platform::capture_process_image_ancestry(&executable)
-}
-
 pub(crate) fn try_acquire_lease_and_finish_root(
     construction: platform::RootConstruction,
-    process_image: platform::ProcessImageAncestry,
 ) -> RootSessionAcquireOutcome {
     let identity = match platform::root_construction_identity(&construction) {
         Ok(identity) => identity,
@@ -349,7 +319,6 @@ pub(crate) fn try_acquire_lease_and_finish_root(
                     error: RootSessionError::Create(error),
                     construction: Some(construction),
                     lease: None,
-                    process_image: Some(process_image),
                     admission: None,
                 })
             } else {
@@ -364,7 +333,6 @@ pub(crate) fn try_acquire_lease_and_finish_root(
                 error: RootSessionError::Create(error),
                 construction: Some(construction),
                 lease: None,
-                process_image: Some(process_image),
                 admission: None,
             });
         }
@@ -380,7 +348,6 @@ pub(crate) fn try_acquire_lease_and_finish_root(
                     error: RootSessionError::Busy,
                     construction: Some(construction),
                     lease: None,
-                    process_image: Some(process_image),
                     admission: None,
                 })
             } else {
@@ -393,7 +360,6 @@ pub(crate) fn try_acquire_lease_and_finish_root(
                     error: RootSessionError::Lease(error),
                     construction: Some(construction),
                     lease: None,
-                    process_image: Some(process_image),
                     admission: None,
                 })
             } else {
@@ -407,19 +373,17 @@ pub(crate) fn try_acquire_lease_and_finish_root(
                 error,
                 construction: Some(construction),
                 lease: Some(lease),
-                process_image: Some(process_image),
                 admission: None,
             });
         }
     };
-    finish_root_session(construction, identity, lease, process_image)
+    finish_root_session(construction, identity, lease)
 }
 
 pub(crate) fn finish_root_session(
     construction: platform::RootConstruction,
     identity: platform::Identity,
     lease: platform::LeaseHandle,
-    process_image: platform::ProcessImageAncestry,
 ) -> RootSessionAcquireOutcome {
     use rand::RngCore;
 
@@ -457,7 +421,6 @@ pub(crate) fn finish_root_session(
             session_nonce,
             root,
             lease,
-            process_image,
         }),
     })
 }
