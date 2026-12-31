@@ -20,17 +20,17 @@
     "@biomejs/biome": "2.6.12",
     "@types/node": "26.6.12",
     "@types/react": "19.3.4",
-    "@types/three": "^0.184.1",
-    "esbuild": "^0.25.12",
+    "@types/three": "^0.188.0",
+    "esbuild": "^0.28.2",
     "prettier": "^3.10.3",
     "typescript": "^5.9.3"
   },
   "dependencies": {
     "@preact/signals": "^2.12.0",
-    "lucide-preact": "1.25.0",
+    "lucide-preact": "1.96.0",
     "preact": "^10.29.8",
     "react-markdown": "^9.1.0",
     "remark-gfm": "^4.0.1",
-    "three": "^0.184.0"
+    "three": "^0.188.0"
   }
 }
