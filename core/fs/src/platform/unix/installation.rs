@@ -14,10 +14,11 @@ pub struct InstalledImage {
 
 impl InstalledImage {
     pub fn capture(path: &Path) -> io::Result<Self> {
-        let live = capture_process_image_ancestry(path)?;
+        let path = path.canonicalize()?;
+        let live = capture_process_image_ancestry(&path)?;
         let revision = file_receipt_fields(&File::from(live.image.try_clone()?))?;
         Ok(Self {
-            path: path.into(),
+            path,
             live,
             revision,
         })

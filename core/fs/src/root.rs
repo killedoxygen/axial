@@ -332,7 +332,8 @@ impl RootSession {
 }
 
 pub(crate) fn capture_process_image_ancestry() -> io::Result<platform::ProcessImageAncestry> {
-    let executable = std::env::current_exe()?;
+    // Players move Axial or the folder around it to another drive and leave a link.
+    let executable = std::env::current_exe()?.canonicalize()?;
     platform::capture_process_image_ancestry(&executable)
 }
 
