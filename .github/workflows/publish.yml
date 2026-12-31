@@ -1,6 +1,7 @@
 name: Publish candidate
 
 # Publishes a built candidate as a GitHub pre-release and points the update feed at it.
+# With the tag and build of an older release, updates and new downloads go back to that one.
 on:
   workflow_dispatch:
     inputs:
@@ -60,6 +61,11 @@ jobs:
           CANDIDATE_TAG: ${{ inputs.tag }}
         run: |
           version="${CANDIDATE_TAG#v}"
+          # An older release is offered again when a newer one turned out bad. Its files are still there.
+          if gh release view "$CANDIDATE_TAG" -R "$GITHUB_REPOSITORY" > /dev/null; then
+            gh release download "$CANDIDATE_TAG" -R "$GITHUB_REPOSITORY" -p SHA256SUMS -O - | cmp - "$RUNNER_TEMP/publish/release/SHA256SUMS"
+            exit
+          fi
           gh release create "$CANDIDATE_TAG" -R "$GITHUB_REPOSITORY" --verify-tag --prerelease --title "Axial $version" --notes-file "$RUNNER_TEMP/publish/notes.md" "$RUNNER_TEMP"/publish/release/*
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
