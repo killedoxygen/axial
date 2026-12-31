@@ -6,19 +6,29 @@ updates:
       interval: weekly
       day: monday
     open-pull-requests-limit: 3
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: chore(ci)
 
   - package-ecosystem: cargo
     directory: /
+    ignore:
+      # Unpacks every download, now through two very young crates.
+      - dependency-name: flate2
+        versions: ["1.2.0"]
     schedule:
       interval: weekly
       day: monday
     open-pull-requests-limit: 3
+    cooldown:
+      default-days: 7
     groups:
-      cargo-dependencies:
-        patterns:
-          - "*"
+      # Dependabot counts 0.8 to 0.9 as minor, so patches get their own group.
+      cargo-patch:
+        update-types: [patch]
+      cargo-minor:
+        update-types: [minor]
     commit-message:
       prefix: chore(deps)
 
@@ -28,9 +38,13 @@ updates:
       interval: weekly
       day: monday
     open-pull-requests-limit: 3
+    cooldown:
+      default-days: 7
     groups:
-      frontend-dependencies:
-        patterns:
-          - "*"
+      # Dependabot counts 0.8 to 0.9 as minor, so patches get their own group.
+      frontend-patch:
+        update-types: [patch]
+      frontend-minor:
+        update-types: [minor]
     commit-message:
       prefix: chore(deps)
