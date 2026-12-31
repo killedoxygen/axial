@@ -41,6 +41,27 @@ pub(crate) const MIGRATION: Migration = Migration {
     ) STRICT;",
 };
 
+pub(crate) const VERDICT_MIGRATION: Migration = Migration {
+    id: "looked_at_mods.v2",
+    // What Modrinth answered about this exact revision, and when it was
+    // asked, so a dangerous file is not re-read, re-hashed and re-asked
+    // about at every launch while the player has yet to decide.
+    sql: "ALTER TABLE looked_at_mods ADD COLUMN sha512 TEXT;
+          ALTER TABLE looked_at_mods ADD COLUMN asked_at INTEGER;",
+};
+
+/// How long an unpublished answer stands before Modrinth is asked again.
+/// A file published in the meantime waits at most this long to be known;
+/// the player can always allow it by hand sooner.
+const ASKED_AGAIN: Duration = Duration::from_secs(24 * 60 * 60);
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|since| since.as_secs() as i64)
+        .unwrap_or_default()
+}
+
 /// The player waits for this answer.
 const ASKS: Duration = Duration::from_secs(5);
 
@@ -167,8 +188,9 @@ impl Guard {
 
     fn remember(&self, seen: &[(String, Signs)]) {
         let stored = self.storage.execute(
-            "INSERT OR REPLACE INTO looked_at_mods(file, signs)
-             SELECT value->>0, value->1 FROM json_each(?1)",
+            "INSERT INTO looked_at_mods(file, signs)
+             SELECT value->>0, value->1 FROM json_each(?1) WHERE true
+             ON CONFLICT(file) DO UPDATE SET signs = excluded.signs",
             [serde_json::to_string(seen).unwrap_or_default()],
         );
         if let Err(error) = stored {
@@ -176,12 +198,96 @@ impl Guard {
         }
     }
 
+    /// What was already asked about these exact revisions: their hash, and
+    /// when Modrinth last answered about it.
+    fn verdicts(
+        &self,
+        mods: &ModSet,
+        files: &[String],
+    ) -> HashMap<String, (Option<String>, Option<i64>)> {
+        let revisions: Vec<&String> = files
+            .iter()
+            .filter_map(|file| mods.files().get(file))
+            .collect();
+        let rows = self
+            .storage
+            .read::<Vec<(String, Option<String>, Option<i64>)>, StorageError>(|db| {
+                let mut rows = db.prepare(
+                    "SELECT file, sha512, asked_at FROM looked_at_mods
+                 WHERE file IN (SELECT value FROM json_each(?1))",
+                )?;
+                let rows = rows.query_map(
+                    [serde_json::to_string(&revisions).unwrap_or_default()],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )?;
+                Ok(rows.collect::<Result<_, _>>()?)
+            });
+        let by_revision: HashMap<_, _> = rows
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(file, sha512, asked_at)| (file, (sha512, asked_at)))
+            .collect();
+        files
+            .iter()
+            .filter_map(|file| {
+                let revision = mods.files().get(file)?;
+                Some((file.clone(), by_revision.get(revision).cloned()?))
+            })
+            .collect()
+    }
+
+    fn remember_verdicts(&self, mods: &ModSet, hashes: &HashMap<String, String>, asked: bool) {
+        let asked_at = asked.then(now);
+        let rows: Vec<_> = hashes
+            .iter()
+            .filter_map(|(hash, file)| {
+                let revision = mods.files().get(file)?;
+                Some((revision.clone(), hash.clone(), asked_at))
+            })
+            .collect();
+        if rows.is_empty() {
+            return;
+        }
+        let stored = self.storage.execute(
+            "UPDATE looked_at_mods SET sha512 = value->>1,
+                 asked_at = COALESCE(value->2, asked_at)
+             FROM json_each(?1) AS value WHERE file = value->>0",
+            [serde_json::to_string(&rows).unwrap_or_default()],
+        );
+        if let Err(error) = stored {
+            tracing::warn!(%error, "The next launch asks about these mods again");
+        }
+    }
+
     /// Those of the files that come from Modrinth or CurseForge, which look at them as well.
     async fn published(&self, mods: &ModSet, files: Vec<String>) -> Vec<String> {
+        // A revision Modrinth already answered about, recently enough, is
+        // not read, hashed or asked about again. The answer only ever says
+        // "not published": it can keep a file waiting, never let it start.
+        let verdicts = self.verdicts(mods, &files);
+        let fresh = now() - ASKED_AGAIN.as_secs() as i64;
+        let waiting: std::collections::HashSet<String> = files
+            .iter()
+            .filter(|file| {
+                verdicts
+                    .get(*file)
+                    .is_some_and(|(_, asked_at)| asked_at.is_some_and(|at| at > fresh))
+            })
+            .cloned()
+            .collect();
+        let known_hashes: HashMap<String, String> = verdicts
+            .into_iter()
+            .filter_map(|(file, (sha512, _))| Some((file, sha512?)))
+            .collect();
         let set = mods.clone();
         let read = blocking(move || {
             let folder = set.directory()?;
             let hash = |file: String| {
+                // The hash of this exact revision was already proved; the
+                // revision is its witness, so the file is not read again.
+                if let Some(hash) = known_hashes.get(&file) {
+                    return Ok((hash.clone(), file));
+                }
                 let hash = Sha512::digest(std::fs::read(folder.join(&file))?);
                 Ok((hex::encode(hash), file))
             };
@@ -208,12 +314,32 @@ impl Guard {
             })
             .filter_map(|hash| hashes.remove(hash))
             .collect();
-        let asked: Vec<_> = hashes.keys().cloned().collect();
+        // Only a file whose answer is stale is asked about again. The rest
+        // still pass the manifest and origin checks above and below, which
+        // cost no network and can only be settled by what Axial recorded.
+        let asked: Vec<_> = hashes
+            .iter()
+            .filter(|(_, file)| !waiting.contains(*file))
+            .map(|(hash, _)| hash.clone())
+            .collect();
+        let mut answered = false;
         if !asked.is_empty()
             && let Ok(Ok(known)) = tokio::time::timeout(ASKS, self.content.identify(&asked)).await
         {
+            answered = true;
             files.extend(known.keys().filter_map(|hash| hashes.remove(hash)));
         }
+        // Only an answer starts the wait, and only for the files it was
+        // about: remembering a waiting file must not renew its own wait.
+        // Without a network the next launch asks again, as it always has;
+        // the hash is kept either way.
+        let asked: std::collections::HashSet<_> = asked.into_iter().collect();
+        let (verdict, hashes_only): (HashMap<_, _>, HashMap<_, _>) = hashes
+            .iter()
+            .map(|(hash, file)| (hash.clone(), file.clone()))
+            .partition(|(hash, _)| asked.contains(hash));
+        self.remember_verdicts(mods, &verdict, answered);
+        self.remember_verdicts(mods, &hashes_only, false);
         let folder = mods.directory().unwrap_or_default();
         files.extend(hashes.into_values().filter(|file| {
             site_of(&folder.join(file)).is_some_and(|site| site.ends_with(".forgecdn.net"))
@@ -256,7 +382,7 @@ pub(crate) mod tests {
     /// One that remembers nothing yet and that nobody answers, like without a network.
     fn guard() -> Guard {
         let storage = Arc::new(MetadataStore::in_memory().unwrap());
-        storage.migrate(&[MIGRATION]).unwrap();
+        storage.migrate(&[MIGRATION, VERDICT_MIGRATION]).unwrap();
         Guard::new(storage, ContentService::at("http://127.0.0.1:9/"))
     }
 
@@ -348,5 +474,48 @@ pub(crate) mod tests {
         assert!(!second.admits(&id, &mods()).await);
         let signs = &threats.try_recv().unwrap().files["bad.jar"];
         assert_eq!(signs.keys().collect::<Vec<_>>(), [&Sign::Changed]);
+    }
+
+    #[tokio::test]
+    async fn an_unpublished_verdict_waits_without_asking_again_until_it_expires() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let game = game(&home);
+        let id = InstanceId::new();
+        let mods = || ModSet::observe(&game).unwrap();
+        fs::write(home.join("mods/bad.jar"), bad(b"")).unwrap();
+
+        // Modrinth answers twice, empty: nobody published this file. The
+        // second launch must not spend the second answer.
+        let (content, provider) =
+            crate::content::install::tests::metadata_provider(vec!["{}".into(), "{}".into()]).await;
+        let storage = Arc::new(MetadataStore::in_memory().unwrap());
+        storage.migrate(&[MIGRATION, VERDICT_MIGRATION]).unwrap();
+        let guard = Guard::new(storage.clone(), content);
+
+        assert!(!guard.admits(&id, &mods()).await);
+        let asked_at = |storage: &MetadataStore| {
+            storage
+                .read::<Option<i64>, StorageError>(|db| {
+                    Ok(db.query_row("SELECT asked_at FROM looked_at_mods", [], |row| row.get(0))?)
+                })
+                .unwrap()
+        };
+        let first = asked_at(&storage).expect("an answer starts the wait");
+
+        // Still waiting, never allowed, and the wait is not renewed.
+        assert!(!guard.admits(&id, &mods()).await);
+        assert_eq!(asked_at(&storage), Some(first));
+
+        // Once the answer is stale, Modrinth is asked again.
+        storage
+            .execute(
+                "UPDATE looked_at_mods SET asked_at = ?1",
+                [first - ASKED_AGAIN.as_secs() as i64 - 1],
+            )
+            .unwrap();
+        assert!(!guard.admits(&id, &mods()).await);
+        assert!(asked_at(&storage).is_some_and(|at| at >= first));
+        provider.await.unwrap();
     }
 }
