@@ -8,10 +8,19 @@ bullets. `## [Unreleased]` collects work that has not shipped yet.
 
 ## [Unreleased]
 
+## [0.4.0-rc.9] - 2027-01-01
+
 ### Updates
 - Axial updates itself. It looks for a new version, downloads and installs it without a question, and the new version opens the next time you start Axial. "Update ready" in the top bar offers to restart right away
 - An update never loads or installs beside a game. When you press Play, it stops and comes after the game
 - When Axial can't update itself, it shows the "Update" button as before
+- If a version of Axial doesn't open twice in a row, the next start looks for a newer one first, installs it and opens it
+
+### Anonymous usage stats
+- Setup and Settings offer anonymous usage stats again. They stay off until you switch them on. Axial then sends its version, your system, the mod loader you play with and whether games, installations and Axial itself start or fail. It never sends your name, files or servers, and where you live isn't looked up
+
+### Speed
+- The page of installed mods and packs opens at once when you come back to it, also with hundreds of files. Before, Axial read every file again each time
 
 ### Fixes
 - Axial starts when its folder is reached through a link, for example after AppData moved to another drive. Before, it said that it couldn't open its folder
