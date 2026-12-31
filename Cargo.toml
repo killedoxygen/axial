@@ -30,7 +30,7 @@ libc = "0.2.184"
 lzma-rs = "0.3.0"
 md5 = "0.8.0"
 mime_guess = "2.0.5"
-objc2 = "=0.6.4"
+objc2 = "=0.6.5"
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "libc", "objc2-core-foundation", "NSApplication", "NSButton", "NSControl", "NSResponder", "NSRunningApplication", "NSView", "NSWindow", "NSWorkspace"] }
 objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "block2", "objc2-core-foundation", "NSDictionary", "NSGeometry", "NSNotification", "NSOperation", "NSString"] }
 open = { version = "5.4.5", features = ["shellexecute-on-windows"] }
@@ -51,7 +51,7 @@ sysinfo = "0.37.2"
 tempfile = "3.27.0"
 tar = "0.4.44"
 tauri = { version = "=2.11.2" }
-tauri-build = { version = "=2.6.2" }
+tauri-build = { version = "=2.6.3" }
 tauri-plugin-dialog = "2.4.2"
 tauri-plugin-updater = { version = "~2.12.0", default-features = false, features = ["rustls-tls", "system-proxy"] }
 thiserror = "2.0.17"
@@ -63,7 +63,7 @@ tower-http = { version = "0.6.6", features = ["cors", "trace"] }
 tracing = "0.1.41"
 tracing-subscriber = { version = "0.3.20", features = ["env-filter"] }
 unicode-casefold = "=0.2.0"
-unicode-normalization = "=0.1.25"
+unicode-normalization = "=0.1.26"
 url = "2.5.7"
 uuid = { version = "1.23.0", features = ["v4", "serde"] }
 zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2"] }
