@@ -51,7 +51,6 @@ jobs:
           if-no-files-found: error
 
   package:
-    needs: source
     strategy:
       fail-fast: false
       matrix:
@@ -71,10 +70,11 @@ jobs:
             target: x86_64-pc-windows-msvc
             overlay: windows
             binary: axial-desktop.exe
-          - runner: macos-15-intel
+          # GitHub's Intel machines need three times as long, so Apple silicon builds the Intel package too.
+          - runner: macos-15
             platform: macos-amd64
-            bundler: cargo-tauri-x86_64-apple-darwin.zip
-            bundler_sha256: 157b919fa24c6c14ff34f5ae4046b8df59c894d1955b845f01a9a30d07abe8b9
+            bundler: cargo-tauri-aarch64-apple-darwin.zip
+            bundler_sha256: c0d45bb76b9501ee8871a1712bc8e45d0b6a97d0695e0de85b4477794f07682a
             target: x86_64-apple-darwin
             overlay: macos
             binary: bundle/portable/axial
@@ -86,16 +86,15 @@ jobs:
             overlay: macos
             binary: bundle/portable/axial
     runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      actions: read
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.tag }}
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: candidate-source
-          path: ${{ runner.temp }}/candidate-source
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 11.28.10
@@ -139,6 +138,25 @@ jobs:
           mkdir -p "$HOME/.cargo/bin"
           mv cargo-tauri* "$HOME/.cargo/bin/"
           cargo tauri --version
+      # Only somebody who may write here can start this workflow, so the libraries come from a trusted build.
+      - name: Take the compiled libraries of the last build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LIBRARIES: candidate-libraries-${{ matrix.platform }}
+        run: |
+          run=$(gh run list --workflow release.yml --event workflow_dispatch --status success --limit 1 --json databaseId --jq '.[].databaseId')
+          last="$RUNNER_TEMP/last/libraries.tar.zst"
+          # Libraries nobody needs any more stay in the archive, so one that has grown too large starts over.
+          if [[ -n "$run" ]] && gh run download "$run" --name "$LIBRARIES" --dir "$RUNNER_TEMP/last" && [[ $(wc -c < "$last") -lt 800000000 ]]; then
+            zstd -dc "$last" | tar -xf -
+          fi
+      - name: Take the verified source and compiler from the other job
+        shell: bash
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: until gh run download "$GITHUB_RUN_ID" --name candidate-source --dir "$RUNNER_TEMP/candidate-source"; do sleep 3; done
       - name: Build native candidate packages
         working-directory: apps/desktop
         shell: bash
@@ -193,6 +211,20 @@ jobs:
         with:
           name: candidate-assets-${{ matrix.platform }}
           path: ${{ runner.temp }}/handoff
+          if-no-files-found: error
+      - name: Keep the compiled libraries for the next build
+        shell: bash
+        env:
+          CANDIDATE_TARGET: ${{ matrix.target }}
+        run: |
+          mkdir "$RUNNER_TEMP/libraries"
+          tar -cf - --exclude '*axial[-_]*' target/{,"$CANDIDATE_TARGET"/}release/{deps,build,.fingerprint} | zstd -T0 -3 -q -o "$RUNNER_TEMP/libraries/libraries.tar.zst"
+          ls -l "$RUNNER_TEMP/libraries"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: candidate-libraries-${{ matrix.platform }}
+          path: ${{ runner.temp }}/libraries
+          compression-level: 0
           if-no-files-found: error
       - name: Retain build diagnostics
         if: always()
