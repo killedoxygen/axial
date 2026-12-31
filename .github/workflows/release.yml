@@ -42,7 +42,7 @@ jobs:
         run: |
           JAVA_HOME="${JAVA_HOME_21_X64:?JDK 21 required}" python3 -B runtime/build.py bundle
           cp .run-logs/m2-compiler/compiler.jar "$RUNNER_TEMP/compiler.jar"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: candidate-source
           path: |
@@ -207,7 +207,7 @@ jobs:
           node scripts/release/package.mjs --platform "$CANDIDATE_PLATFORM" --source "$RUNNER_TEMP/candidate-source/source.json" --binary "target/$CANDIDATE_TARGET/release/$CANDIDATE_BINARY" --bundle-root "target/$CANDIDATE_TARGET/release/bundle" --output "$RUNNER_TEMP/handoff"
           cargo tauri signer sign "$RUNNER_TEMP/handoff/artifacts.json" > /dev/null
           node scripts/release/contract.mjs verify-artifacts --source "$RUNNER_TEMP/candidate-source/source.json" --assets "$RUNNER_TEMP/handoff" --platform "$CANDIDATE_PLATFORM"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: candidate-assets-${{ matrix.platform }}
           path: ${{ runner.temp }}/handoff
@@ -220,7 +220,7 @@ jobs:
           mkdir "$RUNNER_TEMP/libraries"
           tar -cf - --exclude '*axial[-_]*' target/{,"$CANDIDATE_TARGET"/}release/{deps,build,.fingerprint} | zstd -T0 -3 -q -o "$RUNNER_TEMP/libraries/libraries.tar.zst"
           ls -l "$RUNNER_TEMP/libraries"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: candidate-libraries-${{ matrix.platform }}
           path: ${{ runner.temp }}/libraries
@@ -228,7 +228,7 @@ jobs:
           if-no-files-found: error
       - name: Retain build diagnostics
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: candidate-build-logs-${{ matrix.platform }}
           path: ${{ runner.temp }}/*.log
