@@ -14,7 +14,8 @@ from zipfile import ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parent
 LAB = ROOT.parent / ".run-logs/m2-compiler"
-CENTRAL = "https://repo.maven.apache.org/maven2/"
+# Google's copy of Maven Central, because the original turns build machines away for minutes.
+CENTRAL = "https://maven-central.storage-download.googleapis.com/maven2/"
 FABRIC = "https://maven.fabricmc.net/net/fabricmc/"
 NEOFORGE = "https://maven.neoforged.net/releases/"
 
