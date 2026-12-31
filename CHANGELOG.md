@@ -8,9 +8,14 @@ bullets. `## [Unreleased]` collects work that has not shipped yet.
 
 ## [Unreleased]
 
+### Updates
+- Axial updates itself. It looks for a new version, downloads and installs it without a question, and the new version opens the next time you start Axial. "Update ready" in the top bar offers to restart right away
+- An update never loads or installs beside a game. When you press Play, it stops and comes after the game
+- When Axial can't update itself, it shows the "Update" button as before
+
 ### Fixes
 - Axial starts when its folder is reached through a link, for example after AppData moved to another drive. Before, it said that it couldn't open its folder
-- On Windows, Axial stays open while an update installs and says so. Before, it vanished and an installer window took its place for a few seconds. This starts with the update after this one
+- On Windows, Axial stays open while an update installs. Before, it vanished and an installer window took its place for a few seconds. This starts with the update after this one
 - On Windows, a full disk, a power cut or an antivirus program can no longer leave a half-written Axial that doesn't start. The old version stays until the new one is complete
 - An update whose download stands still says so after 30 s and offers to try again. Before, it stood still for up to 15 minutes
 - When an update can't be installed, Axial goes on as before and offers to try again. Before, it had to be restarted first
