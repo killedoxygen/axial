@@ -5,6 +5,8 @@
     "windows": {
       "nsis": {
         "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
+        "installerHooks": "platform/installer.nsh",
         "customLanguageFiles": { "English": "platform/English.nsh" }
       }
     }

@@ -25,7 +25,7 @@ const info: UpdateInfo = {
   checked_at: '2026-09-27T10:00:00Z',
 };
 
-function flow(phase: UpdateFlow['phase'], message = '', terminal = false): UpdateFlow {
+function flow(phase: UpdateFlow['phase'], message = ''): UpdateFlow {
   return {
     phase,
     version: '1.1.0',
@@ -34,10 +34,9 @@ function flow(phase: UpdateFlow['phase'], message = '', terminal = false): Updat
     percent: 100,
     message,
     supported: true,
-    can_check: !terminal && (phase === 'idle' || phase === 'failed'),
-    can_download: !terminal && (phase === 'idle' || phase === 'failed'),
+    can_check: phase === 'idle' || phase === 'failed',
+    can_download: phase === 'idle' || phase === 'failed',
     can_apply: phase === 'ready',
-    can_restart: terminal || phase === 'restart-pending',
   };
 }
 
@@ -122,20 +121,17 @@ function renderControls(h: ReturnType<typeof harness>, surface: 'widget' | 'abou
 }
 
 for (const surface of ['widget', 'about'] as const) {
-  test(`${surface} installation failure offers restart while a failed download can retry`, async () => {
-    for (const terminal of [true, false]) {
-      const h = harness();
-      h.receive(flow('failed', 'Update failed.', terminal));
-      const primary = renderControls(h, surface).find(
-        (node) => node.type === 'Button' && node.props.variant === 'primary',
-      );
-      assert.ok(primary);
-      assert.equal(primary.props.children, terminal ? 'Restart now' : 'Try again');
-      (primary.props.onClick as () => void)();
-      await settle();
-      assert.equal(h.restarts, terminal ? 1 : 0);
-      assert.deepEqual(h.calls, terminal ? [] : ['POST /update/download']);
-    }
+  test(`${surface} lets a failed update be tried again`, async () => {
+    const h = harness();
+    h.receive(flow('failed', 'Update failed.'));
+    const primary = renderControls(h, surface).find(
+      (node) => node.type === 'Button' && node.props.variant === 'primary',
+    );
+    assert.ok(primary);
+    assert.equal(primary.props.children, 'Try again');
+    (primary.props.onClick as () => void)();
+    await settle();
+    assert.deepEqual(h.calls, ['POST /update/download']);
   });
 }
 

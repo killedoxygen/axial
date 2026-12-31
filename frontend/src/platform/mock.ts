@@ -1375,7 +1375,6 @@ function mockUpdateFlow(): UpdateFlow {
       can_check: false,
       can_download: false,
       can_apply: false,
-      can_restart: true,
     };
   }
   if (mockUpdateDownloadStartedAt === null) {
@@ -1390,7 +1389,6 @@ function mockUpdateFlow(): UpdateFlow {
       can_check: true,
       can_download: !onboarding,
       can_apply: false,
-      can_restart: false,
     };
   }
   const elapsed = Date.now() - mockUpdateDownloadStartedAt;
@@ -1407,7 +1405,6 @@ function mockUpdateFlow(): UpdateFlow {
       can_check: false,
       can_download: false,
       can_apply: true,
-      can_restart: false,
     };
   }
   return {
@@ -1421,7 +1418,6 @@ function mockUpdateFlow(): UpdateFlow {
     can_check: false,
     can_download: false,
     can_apply: false,
-    can_restart: false,
   };
 }
 

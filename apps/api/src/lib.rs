@@ -125,15 +125,10 @@ impl ServerHandle {
         while serving.changed().await.is_ok() {}
     }
 
-    /// Ends all work. What takes too long is cut off by the end of the process,
-    /// and the next start goes on from there, as after a power cut.
-    pub async fn end_work(&self) -> Result<(), StillBusy> {
-        self.tasks.shutdown(PATIENCE).await
-    }
-
-    /// Ends all work, then the local API.
+    /// Ends all work, then the local API. What takes too long is cut off by the end
+    /// of the process, and the next start goes on from there, as after a power cut.
     pub async fn shutdown(&self) -> Result<(), StillBusy> {
-        let ended = self.end_work().await;
+        let ended = self.tasks.shutdown(PATIENCE).await;
         self.stop.send_replace(true);
         let installs = self.installs.clone();
         let _ = tokio::time::timeout(PATIENCE, async {

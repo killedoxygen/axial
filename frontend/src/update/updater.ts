@@ -28,7 +28,6 @@ export const updateFlow = signal<UpdateFlow>({
   can_check: false,
   can_download: false,
   can_apply: false,
-  can_restart: false,
 });
 export const updateCheckState = signal<'idle' | 'checking' | 'error'>('idle');
 export const updateRestartRequested = signal(false);
@@ -128,6 +127,7 @@ export async function restartDesktopApp(): Promise<void> {
 
 export function receiveUpdate({ info, flow }: UpdateSnapshot): void {
   const { phase } = updateFlow.value;
+  const installs = installWhenReady.value;
   batch(() => {
     updateInfo.value = info;
     updateFlow.value = flow;
@@ -141,7 +141,7 @@ export function receiveUpdate({ info, flow }: UpdateSnapshot): void {
   }
   if (flow.phase === 'ready') {
     Sound.ui('done');
-    if (!installWhenReady.value) {
+    if (!installs) {
       toast(`Update ${displayVersion(flow.version)} downloaded. Restart to install.`);
     } else if (isBusy()) {
       toast(`Update ${displayVersion(flow.version)} ready. It installs once downloads and games finish.`);
@@ -161,7 +161,9 @@ async function order(request: Promise<void>): Promise<void> {
     await request;
   } catch (err: unknown) {
     installWhenReady.value = false;
-    toast(`Update request failed: ${errMessage(err)}`, 'err');
+    // An installation that failed says so itself.
+    if (!['applying', 'failed'].includes(updateFlow.value.phase))
+      toast(`Update request failed: ${errMessage(err)}`, 'err');
   }
 }
 

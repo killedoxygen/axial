@@ -72,7 +72,6 @@ function UpdateCard({ latest, onClose }: { latest: string; onClose: () => void }
   const { phase } = flow;
   const inApp = canInstallUpdateInApp();
   const restartRequested = updateRestartRequested.value;
-  const restartRequired = phase === 'failed' && flow.can_restart;
   const version = bareVersion(latest);
   const pct = flow.percent != null ? Math.round(Math.max(0, Math.min(100, flow.percent))) : null;
 
@@ -127,7 +126,7 @@ function UpdateCard({ latest, onClose }: { latest: string; onClose: () => void }
         </div>
       )}
 
-      {(phase === 'idle' || (phase === 'failed' && !restartRequired)) && (
+      {(phase === 'idle' || phase === 'failed') && (
         <>
           {inApp ? (
             <Button
@@ -167,7 +166,7 @@ function UpdateCard({ latest, onClose }: { latest: string; onClose: () => void }
         </Button>
       )}
 
-      {(phase === 'restart-pending' || restartRequired) && !restartRequested && (
+      {phase === 'restart-pending' && !restartRequested && (
         <Button variant="primary" icon="refresh" full onClick={() => void restartDesktopApp()}>
           Restart now
         </Button>
