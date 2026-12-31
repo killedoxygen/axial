@@ -41,7 +41,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     io::{self, Read},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 pub const MAX_CONTENT_FILE_BYTES: u64 = 512 * 1024 * 1024;
@@ -439,6 +439,8 @@ pub struct ContentMutations {
     completion: Option<Completion>,
     game: Option<Game>,
     local_packs: LocalPacks,
+    /// What a page has read already, by the revision of the file.
+    proofs: Arc<Mutex<HashMap<[u8; 32], Proof>>>,
     /// Serves one recorded address from this machine.
     #[cfg(test)]
     transfer_fixture: Option<(String, String)>,
@@ -453,6 +455,7 @@ impl ContentMutations {
             completion: None,
             game: None,
             local_packs: LocalPacks::default(),
+            proofs: Arc::default(),
             #[cfg(test)]
             transfer_fixture: None,
         }
@@ -867,7 +870,9 @@ impl ContentMutations {
                 .admit_view(id)
                 .map_err(|_| MutationError::Unavailable)?;
             let moving = running.as_ref().map_or(&[][..], |change| &change.changes);
-            let seen = observe_beside(instance.folder(), moving);
+            let seen = observe_beside(instance.folder(), moving, |game, path| {
+                self.known_proof(game, path)
+            });
             let current = instance.validate_current();
             let now = self.running(id)?;
             let operation = |change: &Option<Receipt>| change.as_ref().map(|it| it.operation_id);
@@ -883,6 +888,31 @@ impl ContentMutations {
             // One began or ended meanwhile, so the files can be from both sides of it.
             running = now;
         }
+    }
+
+    /// Reads a file again only once it has changed. Enough to show or to plan with: a change to
+    /// the files goes by [`observe_path`], which always reads.
+    fn known_proof(&self, game: &Path, path: &str) -> Result<Option<Proof>, MutationError> {
+        let file = place(game, path)?;
+        let revision = axial_fs::revision(&file).ok();
+        let known = |revision| {
+            self.proofs
+                .lock()
+                .expect("proofs lock")
+                .get(&revision)
+                .cloned()
+        };
+        if let Some(proof) = revision.and_then(known) {
+            return Ok(Some(proof));
+        }
+        let proof = observe_path(game, path)?;
+        if let (Some(revision), Some(proof)) = (revision, &proof)
+            && axial_fs::revision(&file).ok() == Some(revision)
+        {
+            let mut proofs = self.proofs.lock().expect("proofs lock");
+            proofs.insert(revision, proof.clone());
+        }
+        Ok(proof)
     }
 
     /// The change that runs in an instance, or that the next start has to settle.
@@ -1793,13 +1823,14 @@ async fn identify_pack_members(
 pub(crate) fn observe(
     game: &Path,
 ) -> Result<(ContentManifest, LiveManagedContent, Option<Vec<u8>>), MutationError> {
-    observe_beside(game, &[])
+    observe_beside(game, &[], observe_path)
 }
 
 /// `moving` are the files of a change that runs. They are on their way, not missing.
 fn observe_beside(
     game: &Path,
     moving: &[Change],
+    prove: impl Fn(&Path, &str) -> Result<Option<Proof>, MutationError>,
 ) -> Result<(ContentManifest, LiveManagedContent, Option<Vec<u8>>), MutationError> {
     let raw = read_path(game, MANIFEST_FILE)?;
     let mut manifest = ContentManifest::decode_managed(raw.as_deref())?;
@@ -1821,8 +1852,8 @@ fn observe_beside(
             verified.insert(entry.canonical_id().clone());
             continue;
         }
-        let current = observe_path(game, &path)?;
-        let other = observe_path(game, &alternate)?;
+        let current = prove(game, &path)?;
+        let other = prove(game, &alternate)?;
         if current.as_ref() == Some(&proof) && other.is_none() {
             verified.insert(entry.canonical_id().clone());
         } else if current.is_none() && other.as_ref() == Some(&proof) {
@@ -3002,6 +3033,45 @@ pub(crate) mod tests {
             .unwrap();
         assert!(owner.installed(&id).unwrap().is_empty());
         assert!(!owner.has_unsettled_effects());
+    }
+
+    #[tokio::test]
+    async fn a_page_reads_a_file_again_only_when_it_has_changed() {
+        let (root, owner, id) = fixture().await;
+        let game = root.path().join("instances").join(id.as_str());
+        let mut manifest = ContentManifest::default();
+        manifest.try_upsert(entry(b"owned")).unwrap();
+        let raw = manifest.encode_managed().unwrap();
+        std::fs::write(game.join(MANIFEST_FILE), raw).unwrap();
+        let pack = game.join("resourcepacks/pack.zip");
+        std::fs::write(&pack, b"owned").unwrap();
+        let is_live = || {
+            let (_, manifest, live) = owner.instance_context(&id).unwrap();
+            live.contains(&manifest.entries()[0])
+        };
+        assert!(is_live());
+
+        // Only a page that doesn't read the file believes this.
+        let remember = |bytes| {
+            let mut proofs = owner.proofs.lock().unwrap();
+            assert_eq!(proofs.len(), 1);
+            proofs
+                .values_mut()
+                .for_each(|proof| *proof = Proof::bytes(bytes));
+        };
+        remember(b"other");
+        assert!(!is_live());
+        remember(b"owned");
+        assert!(is_live());
+
+        // The same size, and the date put back.
+        let date = std::fs::metadata(&pack).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&pack, b"OWNED").unwrap();
+        let file = std::fs::File::options().write(true).open(&pack).unwrap();
+        file.set_modified(date).unwrap();
+        drop(file);
+        assert!(!is_live());
     }
 
     #[tokio::test]
