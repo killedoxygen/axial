@@ -18,8 +18,8 @@ importers:
         specifier: ^10.29.8
         version: 10.29.8
       react-markdown:
-        specifier: ^9.1.0
-        version: 9.1.0(@types/react@19.3.4)
+        specifier: ^10.1.0
+        version: 10.1.0(@types/react@19.3.4)
       remark-gfm:
         specifier: ^4.0.1
         version: 4.0.1
@@ -589,8 +589,8 @@ packages:
   property-information@7.2.0:
     resolution: {integrity: sha512-IAtzIB6sUiWaJYrX9smp3V46pBGbBeLFRGdh25kg1334VcBlD8HzhPeNIWQH9zhGmo2itIe25EHt9dQP7G5hmg==}
 
-  react-markdown@9.1.0:
-    resolution: {integrity: sha512-xaijuJB0kzGiUdG7nc2MOMDUDBWPyGAjZtUrow9XxUeua8IqeP+VlIfAZ3bphpcLTnSZXz6z9jcVC/TCwbfgdw==}
+  react-markdown@10.1.0:
+    resolution: {integrity: sha512-qKxVopLT/TyA6BX3Ue5NwabOsAzm0Q7kAPwq6L+wWDwisYs7R8vZ0nRXqq6rkueboxpkjvLGU9fWifiX/ZZFxQ==}
     peerDependencies:
       '@types/react': '>=18'
       react: '>=18'
@@ -1331,7 +1331,7 @@ snapshots:
 
   property-information@7.2.0: {}
 
-  react-markdown@9.1.0(@types/react@19.3.4):
+  react-markdown@10.1.0(@types/react@19.3.4):
     dependencies:
       '@types/hast': 3.0.5
       '@types/mdast': 4.0.4
