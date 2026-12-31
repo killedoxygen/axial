@@ -322,11 +322,8 @@ impl ResourceService {
             .directories
             .admit_read(id)
             .map_err(|_| ResourceError::Busy)?;
-        let (manifest, live, _) = crate::content::install::observe_cached(
-            read.folder(),
-            self.directories.registry().storage(),
-        )
-        .map_err(|_| ResourceError::Busy)?;
+        let (manifest, live, _) =
+            crate::content::install::observe(read.folder()).map_err(|_| ResourceError::Busy)?;
         read.validate_current().map_err(|_| ResourceError::Busy)?;
         let key = managed_content_name_key(&portable(name)?);
         if let Some(entry) = manifest.entries().iter().find(|entry| {
