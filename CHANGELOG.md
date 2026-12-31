@@ -8,6 +8,9 @@ bullets. `## [Unreleased]` collects work that has not shipped yet.
 
 ## [Unreleased]
 
+### Fixes
+- Axial starts when its folder is reached through a link, for example after AppData moved to another drive. Before, it said that it couldn't open its folder
+
 ## [0.4.0-rc.8] - 2026-12-31
 
 This candidate covers everything since rc.6. The rc.7 build was never published. Profiles of earlier candidates don't open in this one: Axial leaves the files as they are and names the folder to move away for a fresh start
