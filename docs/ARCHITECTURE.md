@@ -28,7 +28,7 @@ The launcher starts the installed Minecraft client or its configured loader. The
 
 The [guard](../core/app/src/guard/mod.rs) looks at every mod file once before any Java reads it, for Play, for launches that are prepared ahead and for test starts. It never runs the file. A file that does what stealers do and that nobody published on Modrinth waits until the player allows or disables it. That unpublished answer is remembered for a day against the file's exact revision, so waiting costs no re-read, re-hash or new question at each launch; it can only keep a file waiting, never let it start, and a changed file is a new revision that is looked at again.
 
-A content page reuses the proof of a managed file whose stamp has not moved, the same trust a game file's stamp already carries, kept in a cache that is rebuilt by hashing again. A change hashes in full where the proof matters; the cache only spares a view.
+A content page or plan reuses the proof of a managed file whose stamp has not moved, kept in a cache that is rebuilt by hashing again. The stamp carries the change time, so swapping the bytes and restoring the date is seen. Nothing that moves or deletes a file trusts the cache: a change hashes in full where the proof matters.
 
 [Quick Play](../core/app/src/launch/quick_play.rs) uses the destination arguments advertised by the installed version. A launch request or boot log alone cannot confirm world entry. Ordinary launches supply no in-game timing or world-entry signal.
 

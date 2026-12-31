@@ -236,12 +236,22 @@ impl Guard {
             .collect()
     }
 
-    fn remember_verdicts(&self, mods: &ModSet, hashes: &HashMap<String, String>, asked: bool) {
-        let asked_at = asked.then(now);
+    /// Only an answer starts the wait, and only for the files it was about:
+    /// remembering a waiting file must not renew its own wait. Without a
+    /// network the next launch asks again, as it always has; the hash is
+    /// kept either way.
+    fn remember_verdicts(
+        &self,
+        mods: &ModSet,
+        hashes: &HashMap<String, String>,
+        asked: &std::collections::HashSet<String>,
+        answered: bool,
+    ) {
         let rows: Vec<_> = hashes
             .iter()
             .filter_map(|(hash, file)| {
                 let revision = mods.files().get(file)?;
+                let asked_at = (answered && asked.contains(hash)).then(now);
                 Some((revision.clone(), hash.clone(), asked_at))
             })
             .collect();
@@ -329,17 +339,7 @@ impl Guard {
             answered = true;
             files.extend(known.keys().filter_map(|hash| hashes.remove(hash)));
         }
-        // Only an answer starts the wait, and only for the files it was
-        // about: remembering a waiting file must not renew its own wait.
-        // Without a network the next launch asks again, as it always has;
-        // the hash is kept either way.
-        let asked: std::collections::HashSet<_> = asked.into_iter().collect();
-        let (verdict, hashes_only): (HashMap<_, _>, HashMap<_, _>) = hashes
-            .iter()
-            .map(|(hash, file)| (hash.clone(), file.clone()))
-            .partition(|(hash, _)| asked.contains(hash));
-        self.remember_verdicts(mods, &verdict, answered);
-        self.remember_verdicts(mods, &hashes_only, false);
+        self.remember_verdicts(mods, &hashes, &asked.into_iter().collect(), answered);
         let folder = mods.directory().unwrap_or_default();
         files.extend(hashes.into_values().filter(|file| {
             site_of(&folder.join(file)).is_some_and(|site| site.ends_with(".forgecdn.net"))

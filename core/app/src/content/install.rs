@@ -56,8 +56,8 @@ pub const MIGRATION: Migration = Migration {
 };
 
 /// A cache, rebuilt by hashing again: what a content file proved to be while
-/// its stamp stayed the same, as game files already trust theirs. It never
-/// grants anything on its own; a changed stamp is hashed in full again.
+/// its stamp stayed the same. It never grants anything on its own; a changed
+/// stamp is hashed in full again.
 pub const PROOF_MIGRATION: Migration = Migration {
     id: "content-proofs.v1",
     sql: "CREATE TABLE content_proofs (
@@ -311,10 +311,11 @@ impl Proof {
     }
 }
 
-/// Proofs a view may reuse instead of hashing gigabytes again. A stamp is
-/// identity, size and date: while it stays the same, the file keeps its
-/// content, which is the same trust game files already place in theirs.
-/// Only a view uses this; a change still hashes in full where it matters.
+/// Proofs a view or a plan may reuse instead of hashing gigabytes again.
+/// A stamp is identity, size, date and change time: swapping the bytes and
+/// restoring the date moves the change time, so the proof is made again.
+/// Nothing that moves or deletes a file trusts this; a change hashes in
+/// full where the proof matters.
 #[derive(Default)]
 struct ProofCache {
     known: HashMap<PathBuf, (Stamp, Proof)>,
@@ -1919,17 +1920,9 @@ pub(crate) fn observe(
     observe_beside(game, &[], None)
 }
 
-/// What a page sees, reusing the proofs of files whose stamp has not moved.
-pub(crate) fn observe_cached(
-    game: &Path,
-    storage: &MetadataStore,
-) -> Result<(ContentManifest, LiveManagedContent, Option<Vec<u8>>), MutationError> {
-    observe_beside(game, &[], Some(storage))
-}
-
 /// `moving` are the files of a change that runs. They are on their way, not missing.
-/// A view passes its storage so unchanged files are not hashed again; a
-/// change passes none and hashes in full, where the proof matters.
+/// A view or a plan passes its storage so unchanged files are not hashed
+/// again; a change passes none and hashes in full, where the proof matters.
 fn observe_beside(
     game: &Path,
     moving: &[Change],
@@ -4771,6 +4764,42 @@ pub(crate) mod tests {
         assert_eq!(
             cache.observe(&game, "mods/a.jar.disabled").unwrap(),
             Some(Proof::bytes(b"second, longer"))
+        );
+    }
+
+    /// Swapping the bytes in place and putting the date back must not keep
+    /// the old proof: the change time moves even when the date does not.
+    #[test]
+    fn a_swapped_file_with_its_date_put_back_is_hashed_again() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().canonicalize().unwrap();
+        std::fs::create_dir(game.join("mods")).unwrap();
+        let file = game.join("mods/a.jar");
+        std::fs::write(&file, b"first!").unwrap();
+        let date = std::fs::metadata(&file).unwrap().modified().unwrap();
+        let storage = MetadataStore::in_memory().unwrap();
+        storage.migrate(&[PROOF_MIGRATION]).unwrap();
+        let mut cache = ProofCache::load(&storage, std::slice::from_ref(&file));
+        assert_eq!(
+            cache.observe(&game, "mods/a.jar").unwrap(),
+            Some(Proof::bytes(b"first!"))
+        );
+        cache.store(&storage);
+
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        std::fs::write(&file, b"second").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(date))
+            .unwrap();
+
+        let mut cache = ProofCache::load(&storage, std::slice::from_ref(&file));
+        assert_eq!(
+            cache.observe(&game, "mods/a.jar").unwrap(),
+            Some(Proof::bytes(b"second")),
+            "the cache kept the proof of the swapped file"
         );
     }
 }

@@ -709,14 +709,18 @@ pub(crate) mod tests {
         let known: ActivatedVersion = serde_json::from_str(&stored).unwrap();
         assert!(!inspect(&known).unwrap().1);
 
-        // Only reading can tell this one from the installed file.
+        // Swapping the bytes and putting the date back still moves the
+        // change time, so the file is read again and found changed.
         let client = temporary.path().join("versions/1.21.4/1.21.4.jar");
         let date = std::fs::metadata(&client).unwrap().modified().unwrap();
         let rewrite = |bytes: &[u8]| std::fs::write(&client, bytes).unwrap();
         rewrite(b"changed client");
         let file = std::fs::File::options().write(true).open(&client).unwrap();
         file.set_modified(date).unwrap();
-        assert!(!inspect(&known).unwrap().1);
+        assert!(matches!(
+            inspect(&known),
+            Err(InstallError::ClientJarCorrupt)
+        ));
         let unknown = inspect(&activated);
         assert!(matches!(unknown, Err(InstallError::ClientJarCorrupt)));
 
