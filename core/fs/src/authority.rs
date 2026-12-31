@@ -443,7 +443,6 @@ pub(crate) struct CapabilityAuthority {
     pub(crate) session_nonce: [u8; 16],
     pub(crate) root: platform::RootGuard,
     pub(crate) lease: platform::LeaseHandle,
-    pub(crate) process_image: platform::ProcessImageAncestry,
 }
 
 #[cfg(test)]
@@ -1055,10 +1054,6 @@ impl CapabilityAuthority {
         self.operations
             .lock()
             .map_err(|_| io::Error::other("filesystem capability operation lock was poisoned"))
-    }
-
-    pub(crate) fn validate_retained_process_image_outside_root(&self) -> io::Result<()> {
-        platform::validate_process_image_outside_root(&self.process_image, &self.root)
     }
 
     pub(crate) fn release_move_effect(
