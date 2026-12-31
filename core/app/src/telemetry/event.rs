@@ -64,6 +64,8 @@ impl TelemetryLoader {
 pub enum TelemetryLaunchOutcome {
     Success,
     Failure,
+    /// The player stopped it before the game was up.
+    Stopped,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -103,11 +105,20 @@ impl TelemetryErrorKind {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TelemetryEvent {
-    AppStarted { state_inspector: bool },
-    LaunchStarted { loader: Option<TelemetryLoader> },
-    LaunchCompleted { outcome: TelemetryLaunchOutcome },
-    InstanceCreated { loader: Option<TelemetryLoader> },
-    ErrorCaptured { kind: TelemetryErrorKind },
+    AppStarted,
+    LaunchStarted {
+        loader: Option<TelemetryLoader>,
+    },
+    LaunchCompleted {
+        loader: Option<TelemetryLoader>,
+        outcome: TelemetryLaunchOutcome,
+    },
+    InstanceCreated {
+        loader: Option<TelemetryLoader>,
+    },
+    ErrorCaptured {
+        kind: TelemetryErrorKind,
+    },
 }
 
 impl TelemetryEvent {
@@ -122,34 +133,30 @@ impl TelemetryEvent {
         let mut properties = json!({
             "distinct_id": identity,
             "$process_person_profile": false,
+            // The stats are anonymous, so nobody looks up where the player lives.
+            "$geoip_disable": true,
             "environment": environment,
+            // Every event says it, so a release that does worse than the last one stands out.
+            "app_version": env!("CARGO_PKG_VERSION"),
+            "os": std::env::consts::OS,
+            "arch": std::env::consts::ARCH,
         });
+        if let Self::LaunchStarted { loader }
+        | Self::LaunchCompleted { loader, .. }
+        | Self::InstanceCreated { loader } = self
+            && let Some(loader) = loader
+        {
+            properties["loader_key"] = json!(loader.key());
+        }
         let event = match self {
-            Self::AppStarted { state_inspector } => {
-                properties["app_version"] = json!(env!("CARGO_PKG_VERSION"));
-                properties["os"] = json!(std::env::consts::OS);
-                properties["arch"] = json!(std::env::consts::ARCH);
-                properties["active_flags"] = if state_inspector && cfg!(debug_assertions) {
-                    json!(["dev.state-inspector"])
-                } else {
-                    json!([])
-                };
-                "app_started"
-            }
-            Self::LaunchStarted { loader } | Self::InstanceCreated { loader } => {
-                if let Some(loader) = loader {
-                    properties["loader_key"] = json!(loader.key());
-                }
-                if matches!(self, Self::LaunchStarted { .. }) {
-                    "launch_started"
-                } else {
-                    "instance_created"
-                }
-            }
-            Self::LaunchCompleted { outcome } => {
+            Self::AppStarted => "app_started",
+            Self::LaunchStarted { .. } => "launch_started",
+            Self::InstanceCreated { .. } => "instance_created",
+            Self::LaunchCompleted { outcome, .. } => {
                 properties["outcome"] = json!(match outcome {
                     TelemetryLaunchOutcome::Success => "success",
                     TelemetryLaunchOutcome::Failure => "failure",
+                    TelemetryLaunchOutcome::Stopped => "stopped",
                 });
                 "launch_completed"
             }

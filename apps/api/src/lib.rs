@@ -315,58 +315,36 @@ async fn start_profile_inner(
         extra_origin,
     )?;
     let telemetry_for_init = telemetry.clone();
-    let (
-        profile,
-        library,
-        metadata,
-        settings,
-        accounts,
-        warnings,
-        consent,
-        identity,
-        inspector_override,
-    ) = tokio::task::spawn_blocking(move || {
-        let profile = Profile::admit(&profile_root)?;
-        let library = open_library(&profile)?;
-        #[cfg(debug_assertions)]
-        profile.finish_reset().map_err(|error| error.to_string())?;
-        profile.bind(&library)?;
-        let axial_app::rescue::Records {
-            metadata,
-            settings,
-            accounts,
-            warnings,
-        } = axial_app::rescue::open(&profile, &library, telemetry_for_init.export_configured())?;
-        let consent = settings
-            .current()
-            .map_err(|error| error.to_string())?
-            .telemetry_enabled;
-        let identity = settings
-            .telemetry_identity()
-            .map_err(|error| error.to_string())?;
-        let inspector_override = settings
-            .list_flags()
-            .map_err(|error| error.to_string())?
-            .flags
-            .iter()
-            .any(|flag| {
-                flag.key == axial_app::settings::STATE_INSPECTOR_FLAG
-                    && flag.enabled != flag.default_enabled
-            });
-        Ok::<_, NotStarted>((
-            profile,
-            library,
-            metadata,
-            settings,
-            accounts,
-            warnings,
-            consent,
-            identity,
-            inspector_override,
-        ))
-    })
-    .await
-    .map_err(|_| "Profile initialization was interrupted.".to_string())??;
+    let (profile, library, metadata, settings, accounts, warnings, consent, identity) =
+        tokio::task::spawn_blocking(move || {
+            let profile = Profile::admit(&profile_root)?;
+            let library = open_library(&profile)?;
+            #[cfg(debug_assertions)]
+            profile.finish_reset().map_err(|error| error.to_string())?;
+            profile.bind(&library)?;
+            let axial_app::rescue::Records {
+                metadata,
+                settings,
+                accounts,
+                warnings,
+            } = axial_app::rescue::open(
+                &profile,
+                &library,
+                telemetry_for_init.export_configured(),
+            )?;
+            let consent = settings
+                .current()
+                .map_err(|error| error.to_string())?
+                .telemetry_enabled;
+            let identity = settings
+                .telemetry_identity()
+                .map_err(|error| error.to_string())?;
+            Ok::<_, NotStarted>((
+                profile, library, metadata, settings, accounts, warnings, consent, identity,
+            ))
+        })
+        .await
+        .map_err(|_| "Profile initialization was interrupted.".to_string())??;
     // Recovery can commit real feature outcomes. It must observe the persisted
     // consent and identity loaded above, never the default startup state.
     telemetry
@@ -623,9 +601,7 @@ async fn start_profile_inner(
     finder.follow_games();
     launch.prepare_ahead();
     axial_app::telemetry::install_panic_capture(&telemetry);
-    telemetry.emit(TelemetryEvent::AppStarted {
-        state_inspector: inspector_override,
-    });
+    telemetry.emit(TelemetryEvent::AppStarted);
     let mut workers = JoinSet::new();
     let (serves, serving) = watch::channel(());
     workers.spawn(telemetry.clone().run(receiver.clone()));

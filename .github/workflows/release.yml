@@ -164,6 +164,8 @@ jobs:
           AXIAL_RUNTIME_COMPILER: ${{ runner.temp }}/candidate-source/compiler.jar
           CANDIDATE_TARGET: ${{ matrix.target }}
           CANDIDATE_OVERLAY: ${{ matrix.overlay }}
+          # The project key every Axial carries. It can only send anonymous stats, never read them.
+          AXIAL_TELEMETRY_API_KEY: ${{ secrets.POSTHOG_API_KEY }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |

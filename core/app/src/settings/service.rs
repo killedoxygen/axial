@@ -56,10 +56,14 @@ impl SettingsService {
                             owner.report_save_failure(error);
                         }
                     })?;
-                    consent.publish(
+                    let began = consent.publish(
                         commit.config.telemetry_enabled,
                         commit.telemetry_identity.as_deref(),
                     );
+                    // The start of Axial went by before the player agreed.
+                    if began {
+                        owner.telemetry.emit(TelemetryEvent::AppStarted);
+                    }
                     Ok(commit.config)
                 })
                 .await
@@ -210,9 +214,7 @@ mod tests {
     #[tokio::test]
     async fn consent_publishes_only_after_commit_and_failed_opt_out_is_not_exported() {
         let f = fixture(Telemetry::configured_for_test());
-        let event = TelemetryEvent::AppStarted {
-            state_inspector: false,
-        };
+        let event = TelemetryEvent::AppStarted;
         assert!(!f.telemetry.emit(event));
         f.settings
             .commit(patch(json!({"telemetry_enabled":true})))

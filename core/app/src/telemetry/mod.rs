@@ -238,13 +238,16 @@ impl Telemetry {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn publish_consent(&self, enabled: bool, identity: Option<&str>) {
+    /// Whether the player has only now agreed.
+    fn publish_consent(&self, enabled: bool, identity: Option<&str>) -> bool {
         let identity = identity.filter(|_| enabled).and_then(canonical_identity);
         let mut state = self.state_for_update();
         if state.identity != identity || !enabled {
             state.queue.clear();
         }
+        let began = state.identity.is_none() && identity.is_some();
         state.identity = identity;
+        began
     }
 }
 
@@ -256,8 +259,8 @@ pub struct ConsentChange<'a> {
 impl ConsentChange<'_> {
     /// Call only after the settings commit succeeds, before releasing this guard.
     /// The identity belongs to the profile; this never creates one.
-    pub fn publish(&self, enabled: bool, identity: Option<&str>) {
-        self.telemetry.publish_consent(enabled, identity);
+    pub fn publish(&self, enabled: bool, identity: Option<&str>) -> bool {
+        self.telemetry.publish_consent(enabled, identity)
     }
 }
 
@@ -267,8 +270,8 @@ pub struct OwnedConsentChange {
 }
 
 impl OwnedConsentChange {
-    pub fn publish(&self, enabled: bool, identity: Option<&str>) {
-        self.telemetry.publish_consent(enabled, identity);
+    pub fn publish(&self, enabled: bool, identity: Option<&str>) -> bool {
+        self.telemetry.publish_consent(enabled, identity)
     }
 }
 

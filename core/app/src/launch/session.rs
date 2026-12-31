@@ -51,6 +51,7 @@ pub(super) const STARTUP_OBSERVATION_TIMEOUT: Duration = Duration::from_secs(30)
 pub(super) struct LaunchAttemptTelemetry {
     clock: super::reports::LaunchClock,
     telemetry: Option<Arc<Telemetry>>,
+    loader: Option<TelemetryLoader>,
     completed: AtomicBool,
 }
 
@@ -69,14 +70,14 @@ impl LaunchAttemptTelemetry {
         telemetry: Option<Arc<Telemetry>>,
         loader: &str,
     ) -> Arc<Self> {
+        let loader = TelemetryLoader::from_key(loader);
         if let Some(telemetry) = &telemetry {
-            telemetry.emit(TelemetryEvent::LaunchStarted {
-                loader: TelemetryLoader::from_key(loader),
-            });
+            telemetry.emit(TelemetryEvent::LaunchStarted { loader });
         }
         Arc::new(Self {
             clock,
             telemetry,
+            loader,
             completed: AtomicBool::new(false),
         })
     }
@@ -86,7 +87,10 @@ impl LaunchAttemptTelemetry {
             return;
         }
         if let Some(telemetry) = &self.telemetry {
-            telemetry.emit(TelemetryEvent::LaunchCompleted { outcome });
+            telemetry.emit(TelemetryEvent::LaunchCompleted {
+                loader: self.loader,
+                outcome,
+            });
             if let Some(kind) = error {
                 telemetry.emit(TelemetryEvent::ErrorCaptured { kind });
             }
@@ -99,6 +103,11 @@ impl LaunchAttemptTelemetry {
 
     pub(super) fn failure(&self, error: Option<TelemetryErrorKind>) {
         self.complete(TelemetryLaunchOutcome::Failure, error);
+    }
+
+    /// The player changed their mind before the game was up.
+    fn stopped(&self) {
+        self.complete(TelemetryLaunchOutcome::Stopped, None);
     }
 
     pub(super) fn observe_startup(&self, boot: bool, has_output: bool, elapsed: Duration) -> bool {
@@ -435,12 +444,16 @@ impl SessionEntry {
     /// Ends the session: keeps its report and releases the instance.
     pub(super) async fn finish(self: &Arc<Self>, process: SettledProcess) {
         let outcome = self.outcome(&process);
-        self.telemetry.failure(match process {
-            SettledProcess::ChildExited { facts, .. } if !facts.stop_requested => {
-                Some(TelemetryErrorKind::LaunchStartupFailed)
-            }
-            _ => None,
-        });
+        match process {
+            SettledProcess::NoChild { stopped: false } => self.telemetry.failure(None),
+            SettledProcess::ChildExited {
+                facts,
+                startup_stalled,
+            } if startup_stalled || !facts.stop_requested => self
+                .telemetry
+                .failure(Some(TelemetryErrorKind::LaunchStartupFailed)),
+            _ => self.telemetry.stopped(),
+        }
         let (entry, result) = (Arc::clone(self), outcome.clone());
         let is_kept = blocking(move || Ok(entry.keep(&result))).await;
         {
@@ -1913,6 +1926,7 @@ pub(super) mod tests {
                     loader: Some(TelemetryLoader::Fabric)
                 },
                 TelemetryEvent::LaunchCompleted {
+                    loader: Some(TelemetryLoader::Fabric),
                     outcome: TelemetryLaunchOutcome::Success
                 },
             ]
@@ -1939,6 +1953,7 @@ pub(super) mod tests {
                     loader: Some(TelemetryLoader::Vanilla)
                 },
                 TelemetryEvent::LaunchCompleted {
+                    loader: Some(TelemetryLoader::Vanilla),
                     outcome: TelemetryLaunchOutcome::Failure
                 },
                 TelemetryEvent::ErrorCaptured {
@@ -1948,7 +1963,8 @@ pub(super) mod tests {
                     loader: Some(TelemetryLoader::Vanilla)
                 },
                 TelemetryEvent::LaunchCompleted {
-                    outcome: TelemetryLaunchOutcome::Failure
+                    loader: Some(TelemetryLoader::Vanilla),
+                    outcome: TelemetryLaunchOutcome::Stopped
                 },
             ]
         );
@@ -1983,6 +1999,7 @@ pub(super) mod tests {
                     loader: Some(TelemetryLoader::Vanilla)
                 },
                 TelemetryEvent::LaunchCompleted {
+                    loader: Some(TelemetryLoader::Vanilla),
                     outcome: TelemetryLaunchOutcome::Success
                 },
             ]

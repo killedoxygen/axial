@@ -123,6 +123,14 @@ async fn enable(telemetry: &Telemetry) {
     telemetry.consent_change().await.publish(true, Some(ID));
 }
 
+/// What each event says beside its own properties.
+fn every_event() -> Value {
+    json!({
+        "distinct_id": ID, "$process_person_profile": false, "$geoip_disable": true, "environment": "test",
+        "app_version": env!("CARGO_PKG_VERSION"), "os": std::env::consts::OS, "arch": std::env::consts::ARCH,
+    })
+}
+
 fn ordinary_event() -> TelemetryEvent {
     TelemetryEvent::LaunchStarted {
         loader: Some(TelemetryLoader::Fabric),
@@ -178,9 +186,7 @@ async fn collector_receives_only_closed_properties_and_capture_timestamp() {
         .await
         .publish(true, Some(&ID.to_uppercase()));
     let captured_after = time::UtcDateTime::now();
-    assert!(telemetry.emit(TelemetryEvent::AppStarted {
-        state_inspector: true
-    }));
+    assert!(telemetry.emit(TelemetryEvent::AppStarted));
     assert!(telemetry.report_frontend_error(frontend_report()));
     let captured_before = time::UtcDateTime::now();
     fixture.reply("200 OK", "", "{}");
@@ -191,22 +197,14 @@ async fn collector_receives_only_closed_properties_and_capture_timestamp() {
     let batch = body["batch"].as_array().unwrap();
     assert_eq!(batch.len(), 2);
     assert_eq!(batch[0]["event"], "app_started");
-    assert_eq!(
-        batch[0]["properties"],
-        json!({
-            "distinct_id": ID, "$process_person_profile": false, "environment": "test",
-            "app_version": env!("CARGO_PKG_VERSION"), "os": std::env::consts::OS, "arch": std::env::consts::ARCH,
-            "active_flags": if cfg!(debug_assertions) { vec!["dev.state-inspector"] } else { vec![] },
-        })
-    );
-    assert_eq!(
-        batch[1]["properties"],
-        json!({
-            "distinct_id": ID, "$process_person_profile": false, "environment": "test", "area": "frontend",
-            "$exception_list": [{"type": "frontend_error", "value": "Frontend error occurred."}],
-            "$exception_fingerprint": "frontend_error", "$exception_level": "error",
-        })
-    );
+    assert_eq!(batch[0]["properties"], every_event());
+    let mut error = every_event();
+    error["area"] = json!("frontend");
+    error["$exception_list"] =
+        json!([{"type": "frontend_error", "value": "Frontend error occurred."}]);
+    error["$exception_fingerprint"] = json!("frontend_error");
+    error["$exception_level"] = json!("error");
+    assert_eq!(batch[1]["properties"], error);
     for event in batch {
         assert_eq!(event.as_object().unwrap().len(), 3);
         let timestamp = crate::timestamp::parse(event["timestamp"].as_str().unwrap()).unwrap();
@@ -224,7 +222,7 @@ async fn collector_receives_only_closed_properties_and_capture_timestamp() {
 
 #[test]
 fn all_event_variants_have_fixed_names_and_bounded_properties() {
-    let base = json!({"distinct_id": ID, "$process_person_profile": false, "environment": "test"});
+    let base = every_event();
     for (loader, key) in [
         (TelemetryLoader::Vanilla, "vanilla"),
         (TelemetryLoader::Fabric, "fabric"),
@@ -243,15 +241,14 @@ fn all_event_variants_have_fixed_names_and_bounded_properties() {
             json!({"event": "launch_started", "properties": properties})
         );
     }
+    let mut quilt = base.clone();
+    quilt["loader_key"] = json!("quilt");
     assert_eq!(
         TelemetryEvent::InstanceCreated {
             loader: Some(TelemetryLoader::Quilt)
         }
         .batch_item(ID, "test"),
-        json!({"event": "instance_created", "properties": {
-            "distinct_id": ID, "$process_person_profile": false, "environment": "test",
-            "loader_key": "quilt"
-        }})
+        json!({"event": "instance_created", "properties": quilt})
     );
     for key in [PRIVATE, "Fabric", "guardian", ""] {
         assert_eq!(TelemetryLoader::from_key(key), None);
@@ -274,11 +271,16 @@ fn all_event_variants_have_fixed_names_and_bounded_properties() {
     for (outcome, label) in [
         (TelemetryLaunchOutcome::Success, "success"),
         (TelemetryLaunchOutcome::Failure, "failure"),
+        (TelemetryLaunchOutcome::Stopped, "stopped"),
     ] {
-        let mut properties = base.clone();
+        let mut properties = quilt.clone();
         properties["outcome"] = json!(label);
         assert_eq!(
-            TelemetryEvent::LaunchCompleted { outcome }.batch_item(ID, "test"),
+            TelemetryEvent::LaunchCompleted {
+                loader: Some(TelemetryLoader::Quilt),
+                outcome
+            }
+            .batch_item(ID, "test"),
             json!({"event": "launch_completed", "properties": properties})
         );
     }
@@ -347,13 +349,12 @@ async fn queue_evicts_oldest_and_sends_bounded_fifo_batches() {
     let mut fixture = CollectorFixture::start().await;
     let telemetry = fixture.telemetry();
     enable(&telemetry).await;
-    assert!(telemetry.emit(TelemetryEvent::AppStarted {
-        state_inspector: false
-    }));
+    assert!(telemetry.emit(TelemetryEvent::AppStarted));
     for _ in 0..QUEUE_CAPACITY - 1 {
         assert!(telemetry.emit(ordinary_event()));
     }
     assert!(telemetry.emit(TelemetryEvent::LaunchCompleted {
+        loader: None,
         outcome: TelemetryLaunchOutcome::Success
     }));
     let mut items = Vec::new();
@@ -421,9 +422,7 @@ async fn identity_change_discards_old_queue_while_failed_change_keeps_committed_
     let mut fixture = CollectorFixture::start().await;
     let telemetry = fixture.telemetry();
     enable(&telemetry).await;
-    assert!(telemetry.emit(TelemetryEvent::AppStarted {
-        state_inspector: false
-    }));
+    assert!(telemetry.emit(TelemetryEvent::AppStarted));
     // Acquiring and dropping without publication models a failed settings commit.
     drop(telemetry.consent_change_owned().await);
     fixture.reply("200 OK", "", "{}");
@@ -433,9 +432,7 @@ async fn identity_change_discards_old_queue_while_failed_change_keeps_committed_
         ID
     );
 
-    assert!(telemetry.emit(TelemetryEvent::AppStarted {
-        state_inspector: false
-    }));
+    assert!(telemetry.emit(TelemetryEvent::AppStarted));
     telemetry
         .consent_change()
         .await
