@@ -10,6 +10,15 @@ bullets. `## [Unreleased]` collects work that has not shipped yet.
 
 ### Fixes
 - Axial starts when its folder is reached through a link, for example after AppData moved to another drive. Before, it said that it couldn't open its folder
+- On Windows, Axial stays open while an update installs and says so. Before, it vanished and an installer window took its place for a few seconds. This starts with the update after this one
+- On Windows, a full disk, a power cut or an antivirus program can no longer leave a half-written Axial that doesn't start. The old version stays until the new one is complete
+- An update whose download stands still says so after 30 s and offers to try again. Before, it stood still for up to 15 minutes
+- When an update can't be installed, Axial goes on as before and offers to try again. Before, it had to be restarted first
+- What you type or change while an update installs is saved
+- Updates on Windows no longer leave the installer behind in the folder for temporary files
+- The installer for Windows shows Axial's icon
+- Axial keeps working when its program is replaced while it is open. Before, it said that it couldn't open its own folder until it was restarted
+- An instance's Java arguments show again when you come back to its settings. Before, the field was empty, new arguments replaced the saved ones and removing them had no effect
 
 ## [0.4.0-rc.8] - 2026-12-31
 
