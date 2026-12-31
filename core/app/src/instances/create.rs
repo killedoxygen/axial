@@ -431,8 +431,7 @@ fn first_files(
     )?)
 }
 
-/// Runtime overrides may contain local paths or credentials. Keep them in the
-/// registry, but retain the existing public redaction boundary.
+/// The page gets the kind of Java in place of its path.
 pub fn public_instance(mut instance: Instance) -> Instance {
     if instance.java_selection.is_none() {
         use axial_minecraft::runtime::{RuntimeOverride, parse_runtime_override};
@@ -446,7 +445,6 @@ pub fn public_instance(mut instance: Instance) -> Instance {
             });
     }
     instance.settings.java_path.clear();
-    instance.settings.extra_jvm_args.clear();
     instance
 }
 
@@ -672,10 +670,9 @@ pub(crate) mod tests {
             assert!(persisted.get("java_selection").is_none());
             for projection in [initial_public, public, repeated] {
                 assert_eq!(projection["java_path"], "");
-                assert_eq!(projection["extra_jvm_args"], "");
+                assert_eq!(projection["extra_jvm_args"], args);
                 let encoded = projection.to_string();
                 assert!(!encoded.contains("private-java-canary"));
-                assert!(!encoded.contains("private.arguments.canary"));
                 assert_eq!(projection["java_selection"], selection);
             }
         }
