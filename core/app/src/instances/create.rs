@@ -161,16 +161,7 @@ impl InstanceService {
         self.directories.registry()
     }
 
-    /// The library, and an instance that nobody else uses.
-    pub(super) fn reserve(
-        &self,
-        id: &InstanceId,
-    ) -> InstanceResult<(GenerationPin, ExclusionLease)> {
-        let pin = self.directories.admit_library()?;
-        Ok((pin, self.lease(id)?))
-    }
-
-    fn lease(&self, id: &InstanceId) -> InstanceResult<ExclusionLease> {
+    pub(super) fn lease(&self, id: &InstanceId) -> InstanceResult<ExclusionLease> {
         self.directories
             .exclusions()
             .try_acquire([id.as_str()], [])
