@@ -74,7 +74,7 @@ button.cp-wide {
 }
 
 /* One of 21 tones, numbered as in `tone.rs`: the theme's hue turned a little, on a ground of one
-   of three depths. The lightest has a dark mark. */
+   of three depths. The mark is always light and stands out alike on each; a dark fox is a negative. */
 .cp-tone {
   --cp-tone-h: calc(var(--hue) + var(--turn));
   --cp-tone-ground: oklch(var(--light) var(--chroma) var(--cp-tone-h));
@@ -91,9 +91,9 @@ button.cp-wide {
   --ink: 0.84 0.06;
 }
 .cp-tone[data-depth='2'] {
-  --light: 0.55;
-  --chroma: 0.052;
-  --ink: 0.24 0.035;
+  --light: 0.49;
+  --chroma: 0.055;
+  --ink: 0.94 0.05;
 }
 .cp-tone[data-turn='0'] {
   --turn: 0;

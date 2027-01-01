@@ -1,6 +1,6 @@
 name: Publish candidate
 
-# Publishes a built candidate as a GitHub pre-release and points the update feed at it. Run
+# Publishes a built candidate as a GitHub release and points the update feed at it. Run
 # it with the tag and build of an older release to go back to that one.
 on:
   workflow_dispatch:
@@ -55,7 +55,7 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 update -qq
           sudo apt-get -o Acquire::Retries=3 install -y minisign
           node scripts/release/publish.mjs --source "$source" --assets "$assets" --public-key apps/desktop/updater.pub --changelog CHANGELOG.md --guide apps/desktop/platform/install-guide.html --output "$RUNNER_TEMP/publish"
-      - name: Create the pre-release
+      - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
           CANDIDATE_TAG: ${{ inputs.tag }}
@@ -66,7 +66,8 @@ jobs:
             gh release download "$CANDIDATE_TAG" -R "$GITHUB_REPOSITORY" -p SHA256SUMS -O - | cmp - "$RUNNER_TEMP/publish/release/SHA256SUMS"
             exit
           fi
-          gh release create "$CANDIDATE_TAG" -R "$GITHUB_REPOSITORY" --verify-tag --prerelease --title "Axial $version" --notes-file "$RUNNER_TEMP/publish/notes.md" "$RUNNER_TEMP"/publish/release/*
+          [[ "$version" == *-* ]] && prerelease=true || prerelease=false
+          gh release create "$CANDIDATE_TAG" -R "$GITHUB_REPOSITORY" --verify-tag --prerelease="$prerelease" --title "Axial $version" --notes-file "$RUNNER_TEMP/publish/notes.md" "$RUNNER_TEMP"/publish/release/*
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: ${{ runner.temp }}/publish/site
