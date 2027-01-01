@@ -451,10 +451,10 @@ mod tests {
             Reply::json(project.clone()),
             Reply::json(versions.clone()),
             Reply::json(versions.clone()),
-            Reply::json(project.clone()),
-            Reply::json(versions.clone()),
-            Reply::json(project),
-            Reply::json(versions),
+            Reply::json(json!([project])),
+            Reply::json(versions[0].clone()),
+            Reply::json(json!([project])),
+            Reply::json(versions[2].clone()),
         ]);
         let id = CanonicalId("modrinth:ch7UHY2J".into());
         let detail = service.detail(&id).await.unwrap();
@@ -496,11 +496,15 @@ mod tests {
             .iter()
             .map(|request| request_url(request).path().to_owned());
         assert_eq!(
-            paths.take(3).collect::<Vec<_>>(),
+            paths.collect::<Vec<_>>(),
             [
                 "/v2/project/ch7UHY2J",
                 "/v2/project/ch7UHY2J/version",
-                "/v2/versions"
+                "/v2/versions",
+                "/v2/projects",
+                "/v2/version/7rxdscKW",
+                "/v2/projects",
+                "/v2/version/DdnfdzjY"
             ]
         );
     }

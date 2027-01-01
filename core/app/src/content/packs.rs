@@ -6,8 +6,8 @@
 use super::catalog::ContentService;
 use super::install::{MutationError, PlannedFile};
 use super::model::{
-    CanonicalContent, CanonicalId, ContentKind, ContentVersion, DependencyKind, FileRef,
-    LoaderGameFilter, ProviderId, VersionIdentity,
+    CanonicalId, ContentKind, ContentVersion, DependencyKind, FileRef, LoaderGameFilter,
+    ProviderId, VersionIdentity,
 };
 use super::provenance::ManagedContentFileName;
 use super::resolve::{ResolutionTarget, pick_filtered_version};
@@ -337,39 +337,53 @@ impl LocalPacks {
     }
 }
 
-/// Which version of a modpack to use. Queueing only asks for its metadata, and
-/// the download is part of the queued work.
+/// Which version of a modpack to use.
 pub enum PackVersion<'a> {
     Exact(&'a str),
     /// The best version that matches the filter. An empty filter matches every version.
     Newest(&'a LoaderGameFilter),
 }
 
+/// The title of a modpack and the version to use. Queueing only asks for these,
+/// and the download is part of the queued work.
 pub async fn resolve_pack_version(
     service: &ContentService,
     canonical_id: &CanonicalId,
     version: PackVersion<'_>,
-) -> PackResult<(CanonicalContent, ContentVersion)> {
-    let detail = service
-        .detail(canonical_id)
-        .await
-        .map_err(|_| PackError::Provider)?;
-    if detail.content.kind != ContentKind::Modpack {
-        return Err(PackError::Unsupported);
-    }
-    // detail() has checked the IDs of the project and its versions.
-    let version = match version {
-        PackVersion::Exact(id) => {
-            let named = detail.versions.iter().find(|version| version.id == id);
-            named
-                .filter(|version| version.primary_file().is_some())
-                .ok_or(PackError::SelectionChanged)?
+) -> PackResult<(String, ContentVersion)> {
+    let title = async {
+        let found = service.metadata(std::slice::from_ref(canonical_id)).await;
+        let found = found.map_err(|_| PackError::Provider)?;
+        let project = found.get(canonical_id).ok_or(PackError::Provider)?;
+        if project.kind != ContentKind::Modpack {
+            return Err(PackError::Unsupported);
         }
-        PackVersion::Newest(filter) => {
-            pick_filtered_version(&detail.versions, filter).ok_or(PackError::NoMatchingVersion)?
+        Ok(project.title.clone())
+    };
+    let version = async {
+        match version {
+            PackVersion::Exact(id) => {
+                let found = service.version(id).await;
+                let (project, version) = found.map_err(|error| {
+                    if error.is_not_found() {
+                        PackError::SelectionChanged
+                    } else {
+                        PackError::Provider
+                    }
+                })?;
+                (project == *canonical_id && version.primary_file().is_some())
+                    .then_some(version)
+                    .ok_or(PackError::SelectionChanged)
+            }
+            PackVersion::Newest(filter) => {
+                let versions = service.versions(canonical_id, filter).await;
+                let versions = versions.map_err(|_| PackError::Provider)?;
+                let newest = pick_filtered_version(&versions, filter);
+                newest.cloned().ok_or(PackError::NoMatchingVersion)
+            }
         }
-    }
-    .clone();
+    };
+    let (title, version) = tokio::try_join!(title, version)?;
     if version.dependencies.iter().any(|dependency| {
         dependency.kind == DependencyKind::Required
             && dependency.project_id.is_none()
@@ -379,7 +393,7 @@ pub async fn resolve_pack_version(
             "required dependency could not be identified",
         ));
     }
-    Ok((detail.content, version))
+    Ok((title, version))
 }
 
 /// Downloads the archive and checks it before its loader and files are read.
@@ -389,7 +403,7 @@ pub async fn resolve_pack(
     version: PackVersion<'_>,
     cancellation: &CancellationToken,
 ) -> PackResult<ResolvedPack> {
-    let (content, version) = resolve_pack_version(service, canonical_id, version).await?;
+    let (title, version) = resolve_pack_version(service, canonical_id, version).await?;
     let file = version.primary_file().ok_or(PackError::SelectionChanged)?;
     validate_download_url(&file.url)?;
     if file.size == Some(0) {
@@ -404,9 +418,9 @@ pub async fn resolve_pack(
     let bytes = download(&want, cancellation).await?;
     let archive = PackArchive::read(bytes)?;
     Ok(ResolvedPack {
-        canonical_id: content.canonical_id,
+        canonical_id: canonical_id.clone(),
         version_id: version.id.clone(),
-        name: content.title,
+        name: title,
         archive,
     })
 }
