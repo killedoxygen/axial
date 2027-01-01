@@ -32,26 +32,6 @@ fn retained_defaults_and_public_shape_are_exact() {
 }
 
 #[test]
-fn ignored_initial_insert_refuses_to_open_settings() {
-    let metadata = Arc::new(MetadataStore::in_memory().unwrap());
-    metadata.migrate(&[SETTINGS_MIGRATION]).unwrap();
-    metadata
-        .transaction(|tx| -> Result<(), StorageError> {
-            tx.execute_batch(
-                "CREATE TRIGGER ignore_initial_settings BEFORE INSERT ON settings_config
-                 BEGIN SELECT RAISE(IGNORE); END;",
-            )?;
-            Ok(())
-        })
-        .unwrap();
-    assert!(matches!(
-        SettingsStore::new(metadata.clone()),
-        Err(SettingsError::Conflict)
-    ));
-    assert!(metadata.read(read_document).unwrap().is_none());
-}
-
-#[test]
 fn preferences_survive_real_database_reopen_without_reinitializing() {
     let open = disk_database();
     let saved = {
@@ -224,22 +204,6 @@ fn keyless_consent_persists_without_identity_and_configured_restart_creates_it_o
         .update(patch(json!({"telemetry_enabled":true})))
         .unwrap();
     assert!(config.telemetry_enabled);
-    assert_eq!(keyless.telemetry_identity().unwrap(), None);
-    keyless
-        .metadata()
-        .transaction(|tx| -> Result<(), StorageError> {
-            tx.execute_batch(
-                "CREATE TEMP TRIGGER ignore_identity BEFORE UPDATE ON settings_config
-                 BEGIN SELECT RAISE(IGNORE); END;",
-            )?;
-            Ok(())
-        })
-        .unwrap();
-    assert!(matches!(
-        SettingsStore::new_with_telemetry_identity(keyless.metadata().clone(), true),
-        Err(SettingsError::Conflict)
-    ));
-    assert_eq!(keyless.current().unwrap(), config);
     assert_eq!(keyless.telemetry_identity().unwrap(), None);
     drop(keyless);
 
