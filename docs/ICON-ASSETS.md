@@ -28,6 +28,13 @@ Manrope outlines, so they render the same without the font. Redraw them when
 the mark changes. GitHub's social preview is uploaded by hand in the
 repository settings.
 
+`docs/brand/discord/` holds the pictures of Axial's Discord application, each as
+SVG and as the 1024 by 1024 PNG that is uploaded by hand in Discord's developer
+portal. `axial` is the application's icon and the large picture of the activity;
+the other four are its small pictures. Their file names are the asset names that
+`apps/desktop/src/presence/activity.rs` sends. They fill the whole square,
+because Discord rounds the corners itself.
+
 ## Loader marks
 
 `vanilla_icon.svg`, `fabric_icon.svg`, `forge_icon.svg`, `neoforge_icon.svg`

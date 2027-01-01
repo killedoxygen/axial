@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-label="Multiple sessions">
+  <title>Multiple sessions</title>
+  <rect width="1024" height="1024" fill="#87D576"/>
+  <rect x="244" y="244" width="356" height="356" rx="84" fill="#0B0F0A"/><rect x="424" y="424" width="356" height="356" rx="84" fill="#0B0F0A" stroke="#87D576" stroke-width="88" paint-order="stroke"/>
+</svg>
