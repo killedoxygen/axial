@@ -4,7 +4,7 @@ mod query;
 
 pub use normalize::normalize_supported_versions;
 
-pub use query::{fetch_builds, fetch_components, fetch_supported_versions, resolve_build};
+pub use query::{fetch_builds, fetch_supported_versions, resolve_build};
 #[cfg(feature = "test-support")]
 pub use query::{
     fetch_fabric_builds_for_test, fetch_fabric_game_versions_for_test,

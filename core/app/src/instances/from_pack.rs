@@ -626,12 +626,7 @@ mod tests {
 
     #[test]
     fn each_declared_loader_keeps_its_exact_build_coordinate() {
-        for component in [
-            LoaderComponentId::Fabric,
-            LoaderComponentId::Quilt,
-            LoaderComponentId::Forge,
-            LoaderComponentId::NeoForge,
-        ] {
+        for component in LoaderComponentId::ALL {
             let index = PackIndex {
                 name: "Example".into(),
                 version: "pack-v1".into(),

@@ -1,5 +1,5 @@
 use super::MAX_VERSION_ID_BYTES;
-use super::types::{LoaderBuildId, LoaderComponentId, LoaderComponentRecord, LoaderError};
+use super::types::{LoaderBuildId, LoaderComponentId, LoaderError};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 
 const INSTALLED_VERSION_ID_PREFIX: &str = "loader-v2-";
@@ -30,21 +30,6 @@ impl InstalledLoaderIdentity {
     pub fn loader_version(&self) -> &str {
         &self.loader_version
     }
-}
-
-pub fn loader_components() -> Vec<LoaderComponentRecord> {
-    [
-        LoaderComponentId::Fabric,
-        LoaderComponentId::Quilt,
-        LoaderComponentId::Forge,
-        LoaderComponentId::NeoForge,
-    ]
-    .into_iter()
-    .map(|id| LoaderComponentRecord {
-        id,
-        name: id.display_name().to_string(),
-    })
-    .collect()
 }
 
 pub fn build_id_for(
@@ -268,12 +253,7 @@ mod tests {
             ("1.20.1-pre1", "loader_\u{03b2}"),
         ];
 
-        for component_id in [
-            LoaderComponentId::Fabric,
-            LoaderComponentId::Quilt,
-            LoaderComponentId::Forge,
-            LoaderComponentId::NeoForge,
-        ] {
+        for component_id in LoaderComponentId::ALL {
             for (minecraft_version, loader_version) in coordinates {
                 let build_id = build_id_for(component_id, minecraft_version, loader_version);
                 assert_eq!(
@@ -325,12 +305,7 @@ mod tests {
             ("1.20.1-pre1", "loader_\u{03b2}"),
         ];
 
-        for component_id in [
-            LoaderComponentId::Fabric,
-            LoaderComponentId::Quilt,
-            LoaderComponentId::Forge,
-            LoaderComponentId::NeoForge,
-        ] {
+        for component_id in LoaderComponentId::ALL {
             for (minecraft_version, loader_version) in coordinates {
                 let version_id =
                     installed_version_id_for(component_id, minecraft_version, loader_version)

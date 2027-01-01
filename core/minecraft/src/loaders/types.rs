@@ -20,14 +20,11 @@ pub enum LoaderComponentId {
 }
 
 impl LoaderComponentId {
+    /// In the order of the create page.
+    pub const ALL: [Self; 4] = [Self::Fabric, Self::Quilt, Self::Forge, Self::NeoForge];
+
     pub fn parse(raw: &str) -> Option<Self> {
-        match raw {
-            "net.fabricmc.fabric-loader" => Some(Self::Fabric),
-            "org.quiltmc.quilt-loader" => Some(Self::Quilt),
-            "net.minecraftforge" => Some(Self::Forge),
-            "net.neoforged" => Some(Self::NeoForge),
-            _ => None,
-        }
+        Self::ALL.into_iter().find(|id| id.as_str() == raw)
     }
 
     pub fn as_str(self) -> &'static str {
@@ -56,12 +53,6 @@ impl LoaderComponentId {
             Self::NeoForge => "NeoForge",
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LoaderComponentRecord {
-    pub id: LoaderComponentId,
-    pub name: String,
 }
 
 /// Why a build is offered, the best reason first.
