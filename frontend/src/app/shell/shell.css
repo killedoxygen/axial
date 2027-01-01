@@ -450,7 +450,7 @@ button.cp-topbar-crumb:hover {
 }
 
 /* An unfocused window stops its ambient motion. */
-.cp-topbar[data-calm='true'] :is(.cp-ring-run, .cp-music-eq > span, .cp-boot-bar-fill) {
+.cp-topbar[data-calm='true'] :is(.cp-ring-run, .cp-music-eq > span) {
   animation-play-state: paused;
 }
 
@@ -516,21 +516,19 @@ button.cp-topbar-crumb:hover {
 .cp-boot-logo {
   display: block;
 }
-.cp-boot-logo.cp-mark--assembly .cp-mark-face,
-.cp-boot-logo.cp-mark--assembly .cp-mark-left,
-.cp-boot-logo.cp-mark--assembly .cp-mark-right {
+.cp-boot-logo :is(.cp-mark-face, .cp-mark-left, .cp-mark-right) {
   transition:
     opacity var(--t-move) var(--ease-out),
     transform 220ms cubic-bezier(0.3, 1.36, 0.35, 1);
 }
-.cp-boot-logo.cp-mark--assembly .cp-mark-face {
+.cp-boot-logo .cp-mark-face {
   transform: scale(var(--cp-mark-assembly-face-scale, 1));
 }
-.cp-boot-logo.cp-mark--assembly .cp-mark-left {
+.cp-boot-logo .cp-mark-left {
   opacity: var(--cp-mark-assembly-left-opacity, 1);
   transform: scale(var(--cp-mark-assembly-left-scale, 1));
 }
-.cp-boot-logo.cp-mark--assembly .cp-mark-right {
+.cp-boot-logo .cp-mark-right {
   opacity: var(--cp-mark-assembly-right-opacity, 1);
   transform: scale(var(--cp-mark-assembly-right-scale, 1));
 }
@@ -572,9 +570,7 @@ button.cp-topbar-crumb:hover {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .cp-boot-logo.cp-mark--assembly .cp-mark-face,
-  .cp-boot-logo.cp-mark--assembly .cp-mark-left,
-  .cp-boot-logo.cp-mark--assembly .cp-mark-right {
+  .cp-boot-logo :is(.cp-mark-face, .cp-mark-left, .cp-mark-right) {
     opacity: 1;
     transform: none;
   }
