@@ -1,4 +1,5 @@
 use super::model::*;
+use super::provenance::valid_sha512;
 use super::provider::*;
 use crate::tasks::CancellationToken;
 use axial_minecraft::fetch::{self, FetchError, Want};
@@ -182,7 +183,11 @@ impl ContentService {
     /// Asked for without compatibility filters. The resolver checks the version
     /// against its project and target.
     pub async fn version(&self, version_id: &str) -> ContentResult<(CanonicalId, ContentVersion)> {
-        validate_unique_identity_inputs("version", &[version_id.to_string()])?;
+        validate_unique_inputs(
+            "version",
+            &[version_id.to_string()],
+            valid_provider_identity,
+        )?;
         let version: dto::Version = self
             .read(
                 &format!("version/{version_id}"),
@@ -209,7 +214,7 @@ impl ContentService {
             .iter()
             .map(project_id_of)
             .collect::<ContentResult<Vec<_>>>()?;
-        validate_unique_identity_inputs("project", &projects)?;
+        validate_unique_inputs("project", &projects, valid_provider_identity)?;
         let mut result = HashMap::new();
         let mut seen = HashSet::new();
         for chunk in projects.chunks(MAX_BULK_IDS) {
@@ -245,7 +250,7 @@ impl ContentService {
         hashes: &[String],
     ) -> ContentResult<HashMap<String, VersionIdentity>> {
         validate_batch_item_count(hashes.len())?;
-        validate_unique_hash_inputs(hashes)?;
+        validate_unique_inputs("hash", hashes, valid_sha512)?;
         let mut result = HashMap::new();
         let mut seen = HashSet::new();
         for chunk in hashes.chunks(MAX_BULK_IDS) {
@@ -283,7 +288,7 @@ impl ContentService {
         ids: &[String],
     ) -> ContentResult<HashMap<String, VersionIdentity>> {
         validate_batch_item_count(ids.len())?;
-        validate_unique_identity_inputs("version", ids)?;
+        validate_unique_inputs("version", ids, valid_provider_identity)?;
         let mut result = HashMap::new();
         let mut seen = HashSet::new();
         for chunk in ids.chunks(MAX_BULK_IDS) {
