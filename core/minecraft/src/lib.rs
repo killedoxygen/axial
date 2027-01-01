@@ -53,5 +53,5 @@ pub use runtime::{
 };
 pub use version_meta::{
     AnalyzedMinecraftVersion, analyze_minecraft_version, compare_version_like,
-    enrich_loader_game_versions, manifest_release_entries, manifest_release_references,
+    enrich_loader_game_versions, manifest_release_entries,
 };

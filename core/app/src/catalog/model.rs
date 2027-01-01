@@ -1,7 +1,6 @@
 use axial_minecraft::portable_path::PortableFileName;
 use axial_minecraft::{
-    AnalyzedMinecraftVersion, VersionManifest, analyze_minecraft_version,
-    manifest_release_references,
+    AnalyzedMinecraftVersion, VersionManifest, analyze_minecraft_version, manifest_release_entries,
 };
 use std::collections::HashSet;
 use thiserror::Error;
@@ -91,7 +90,7 @@ pub(crate) fn metadata_url_allowed(raw: &str) -> bool {
 }
 
 pub(crate) fn catalog_rows(manifest: &VersionManifest) -> Vec<CatalogVersion> {
-    let releases = manifest_release_references(manifest);
+    let releases = manifest_release_entries(&manifest.versions);
     // Catalog order is Mojang's order.
     manifest
         .versions

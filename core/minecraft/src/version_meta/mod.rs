@@ -1,9 +1,9 @@
 mod parse;
 mod tokenize;
 
+use crate::ManifestEntry;
 use crate::lifecycle::LifecycleChannel;
 use crate::loaders::types::LoaderGameVersion;
-use crate::{ManifestEntry, manifest::VersionManifest};
 use parse::{ParsedVersionId, VersionShape, parse_version_id};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
@@ -27,10 +27,6 @@ pub struct MinecraftVersionMeta {
 pub struct AnalyzedMinecraftVersion {
     pub channel: LifecycleChannel,
     pub minecraft_meta: MinecraftVersionMeta,
-}
-
-pub fn manifest_release_references(manifest: &VersionManifest) -> Vec<ReleaseReference> {
-    manifest_release_entries(&manifest.versions)
 }
 
 pub fn manifest_release_entries(entries: &[ManifestEntry]) -> Vec<ReleaseReference> {
