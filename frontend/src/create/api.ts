@@ -28,16 +28,16 @@ export function createInstance(body: CreateInstanceRequest): Promise<CreateInsta
   return request('POST', '/instances', body);
 }
 
-export function executeSetup(planId: string, body: CreateInstanceRequest): Promise<CreateInstanceResponse> {
-  return request('POST', '/instances/setup', { plan_id: planId, ...body });
+export function executeSetup(planId: string, create: CreateInstanceRequest): Promise<CreateInstanceResponse> {
+  return request('POST', '/instances/setup', { plan_id: planId, create });
 }
 
 export function createFromModpack(
   canonicalId: string,
   versionId: string,
-  body: CreateInstanceRequest,
+  create: CreateInstanceRequest,
 ): Promise<CreateInstanceResponse> {
-  return request('POST', '/instances/modpack', { canonical_id: canonicalId, version_id: versionId, ...body });
+  return request('POST', '/instances/modpack', { canonical_id: canonicalId, version_id: versionId, create });
 }
 
 /** Identifies a local `.mrpack` so it can be set up through the ordinary modpack flow. */
