@@ -32,7 +32,9 @@ pub mod runtime;
 pub mod types;
 pub mod version_meta;
 
-pub use asset_index::{LegacyAssetFile, LegacyAssetLayout, LegacyAssets, legacy_assets};
+pub use asset_index::{
+    LegacyAssetFile, LegacyAssetLayout, LegacyAssets, asset_object, legacy_assets,
+};
 pub use download::{DownloadError, DownloadProgress, Downloader, InstalledFiles, Progress};
 pub use launch::{
     JavaVersion, LaunchVars, ResolvedLibrary, VersionJson, build_classpath,

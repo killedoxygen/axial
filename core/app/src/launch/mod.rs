@@ -3,6 +3,8 @@ mod compiler;
 pub mod coordinator;
 pub(crate) mod delivery;
 mod disk;
+#[cfg(unix)]
+mod dock;
 mod games;
 pub(crate) mod jvm;
 pub(crate) mod linking;

@@ -42,7 +42,7 @@ pub struct LegacyAssetFile {
 
 impl LegacyAssetFile {
     pub fn object_path(&self) -> String {
-        format!("objects/{}/{}", &self.hash[..2], self.hash)
+        object_path(&self.hash)
     }
 }
 
@@ -99,6 +99,17 @@ impl AssetObject {
 /// The named files of an installed index.
 pub fn legacy_assets(index: &[u8]) -> Result<Option<LegacyAssets>, DownloadError> {
     AssetIndex::parse(index)?.named()
+}
+
+/// Where the object with this name is, relative to the folder of the assets.
+pub fn asset_object(index: &[u8], name: &str) -> Option<String> {
+    let index = AssetIndex::parse(index).ok()?;
+    let (sha1, _) = index.objects.get(name)?.content().ok()?;
+    Some(object_path(&hex::encode(sha1)))
+}
+
+fn object_path(hash: &str) -> String {
+    format!("objects/{}/{hash}", &hash[..2])
 }
 
 #[cfg(test)]

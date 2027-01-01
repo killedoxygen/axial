@@ -217,6 +217,8 @@ async fn start(
         }
         tracing::info!(delivered, linked, "Selected launch runtime");
         let mut command = java(validated.program());
+        #[cfg(unix)]
+        super::dock::introduce(validated, &mut command);
         command.args(args.iter()).current_dir(validated.cwd());
         let session = entry.current().session_id;
         let output = Output::create(&validated.library_dir, &session, &mut command);
