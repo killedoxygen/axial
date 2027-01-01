@@ -59,7 +59,8 @@ pub struct SetupService {
     pub(super) instances: Arc<InstanceService>,
     catalog: Arc<Catalog>,
     pub(super) installs: Arc<InstallQueue>,
-    pub(super) content: Option<(Arc<ContentService>, Arc<ContentMutations>)>,
+    pub(super) content: ContentService,
+    pub(super) mutations: ContentMutations,
     plans: Mutex<BTreeMap<String, SetupOffer>>,
     pub(super) pending: Mutex<BTreeMap<InstanceId, RegisteredInstance>>,
     #[cfg(test)]
@@ -83,8 +84,8 @@ pub struct LibraryView {
 #[derive(Clone)]
 pub(crate) struct SetupWork {
     instances: Arc<InstanceService>,
-    content: Arc<ContentService>,
-    mutations: Arc<ContentMutations>,
+    content: ContentService,
+    mutations: ContentMutations,
     admitted: RegisteredInstance,
     stored: StoredSetupIntent,
     prepared_pack: Option<super::from_pack::PreparedPackCreation>,
@@ -125,7 +126,7 @@ impl SetupWork {
         }
         self.admitted.validate_current()?;
         let content = self.content.with_cancellation(cancel.clone());
-        let mutations = self.mutations.as_ref().clone().with_progress(progress);
+        let mutations = self.mutations.clone().with_progress(progress);
         match &self.stored {
             StoredSetupIntent::Content(stored) => {
                 if !mutations.installed_content_admitted(&self.admitted, &stored.artifacts)? {
@@ -174,12 +175,15 @@ impl SetupService {
         instances: Arc<InstanceService>,
         catalog: Arc<Catalog>,
         installs: Arc<InstallQueue>,
+        content: ContentService,
+        mutations: ContentMutations,
     ) -> Self {
         Self {
             instances,
             catalog,
             installs,
-            content: None,
+            content,
+            mutations,
             plans: Mutex::new(BTreeMap::new()),
             pending: Mutex::new(BTreeMap::new()),
             #[cfg(test)]
@@ -191,15 +195,6 @@ impl SetupService {
         }
     }
 
-    pub fn with_content(
-        mut self,
-        content: Arc<ContentService>,
-        mutations: Arc<ContentMutations>,
-    ) -> Self {
-        self.content = Some((content, mutations));
-        self
-    }
-
     pub async fn plan_setup(
         self: &Arc<Self>,
         request: InstanceSetupPlanRequest,
@@ -207,10 +202,6 @@ impl SetupService {
         if request.selections.is_empty() {
             return Err(InstanceError::InvalidInput);
         }
-        let (content, _) = self
-            .content
-            .as_ref()
-            .ok_or(InstanceError::SetupUnavailable)?;
         let (target, install, _) = self.resolve(&request.selection_id).await?;
         let resolution_target = ResolutionTarget {
             loader: target.loader_key.clone(),
@@ -226,7 +217,7 @@ impl SetupService {
             _ => return Err(InstanceError::Conflict),
         }
         let expires_at_ms = now_ms().saturating_add(5 * 60 * 1000);
-        let resolution = preview_draft(content, &resolution_target, &request.selections)
+        let resolution = preview_draft(&self.content, &resolution_target, &request.selections)
             .await
             .map_err(|_| InstanceError::SetupUnavailable)?;
         let plan = into_plan(&resolution);
@@ -279,15 +270,11 @@ impl SetupService {
         if offer.expires_at_ms <= now_ms() || offer.selection_id != request.create.selection_id {
             return Err(InstanceError::Conflict);
         }
-        let (content, _) = self
-            .content
-            .as_ref()
-            .ok_or(InstanceError::SetupUnavailable)?;
         let (target, install, pin) = self.resolve(&offer.selection_id).await?;
         if install != offer.plan.install {
             return Err(InstanceError::Conflict);
         }
-        let current = preview_draft(content, &offer.target, &offer.plan.selections())
+        let current = preview_draft(&self.content, &offer.target, &offer.plan.selections())
             .await
             .map_err(|_| InstanceError::SetupUnavailable)?;
         if content_fingerprint(&current)? != artifact_fingerprint(&offer.plan.artifacts)? {
@@ -443,12 +430,9 @@ impl SetupService {
                 view_model: setup_result(true),
             });
         }
-        let (_, mutations) = self
-            .content
-            .as_ref()
-            .ok_or(InstanceError::SetupUnavailable)?;
         if crate::content::install::has_pending(self.instances.registry().storage(), id)? {
-            match mutations
+            match self
+                .mutations
                 .resume(id)
                 .map_err(|_| InstanceError::SettlementRequired)?
                 .join()
@@ -503,10 +487,7 @@ impl SetupService {
         prepared_pack: Option<super::from_pack::PreparedPackCreation>,
         retry: bool,
     ) -> InstanceResult<CreateInstanceResponse> {
-        let (content, mutations) = self
-            .content
-            .as_ref()
-            .ok_or(InstanceError::SetupUnavailable)?;
+        let (content, mutations) = (&self.content, &self.mutations);
         let stored = self
             .stored_setup(&admitted.record().id)?
             .ok_or(InstanceError::SettlementRequired)?;
@@ -1044,7 +1025,7 @@ impl SetupService {
                 .into_iter()
                 .map(|entry| {
                     let full = ready.keys().any(|id| {
-                        loaders::api::decode_installed_version_id(id).is_ok_and(|found| {
+                        loaders::api::decode_installed_version_id(id).is_some_and(|found| {
                             found.component_id() == component
                                 && found.minecraft_version() == entry.id
                         })
@@ -1747,8 +1728,8 @@ pub(crate) mod tests {
 
     pub(crate) async fn pending_content_work(
         instances: Arc<InstanceService>,
-        content: Arc<ContentService>,
-        mutations: Arc<ContentMutations>,
+        content: ContentService,
+        mutations: ContentMutations,
     ) -> SetupWork {
         let mut resolution = approved_content();
         for item in &mut resolution.items {
@@ -1821,11 +1802,9 @@ pub(crate) mod tests {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             listener.set_nonblocking(true).unwrap();
             let origin = format!("http://{}", listener.local_addr().unwrap());
-            let content = Arc::new(ContentService::at(&format!("{origin}/")));
-            let mutations = Arc::new(ContentMutations::new(
-                instances.directories().clone(),
-                instances.tasks.clone(),
-            ));
+            let content = ContentService::at(&format!("{origin}/"));
+            let mutations =
+                ContentMutations::new(instances.directories().clone(), instances.tasks.clone());
             let mut work = pending_content_work(instances.clone(), content, mutations).await;
             let id = work.instance().record().id.clone();
             let directory = root.path().join("instances").join(id.as_str());

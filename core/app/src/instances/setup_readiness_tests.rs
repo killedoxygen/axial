@@ -66,7 +66,13 @@ fn compose_fixture(
         .with_physical_work(crate::install::artifacts::tests::fixture_physical_work()),
     );
     let accounts = Arc::new(AccountDirectory::new(storage.clone()).unwrap());
-    let service = SetupService::new(instances, Arc::new(Catalog::default()), queue);
+    let service = SetupService::new(
+        instances.clone(),
+        Arc::new(Catalog::default()),
+        queue,
+        ContentService::default(),
+        ContentMutations::new(instances.directories().clone(), instances.tasks.clone()),
+    );
     (service, accounts)
 }
 
@@ -570,11 +576,7 @@ async fn accepted_setup_fixture() -> (tempfile::TempDir, SetupService, SetupWork
     let (root, mut service, accounts) = fixture();
     crate::install::queue::tests::install_ready_fixture(&service.installs, "1.21.4").await;
     accounts.add_offline("FixturePlayer").unwrap();
-    let content = Arc::new(ContentService::default());
-    let mutations = Arc::new(ContentMutations::new(
-        service.instances.directories().clone(),
-        service.instances.tasks.clone(),
-    ));
+    let (content, mutations) = (service.content.clone(), service.mutations.clone());
     let work = super::tests::pending_content_work(
         service.instances.clone(),
         content.clone(),
@@ -596,9 +598,9 @@ async fn accepted_setup_fixture() -> (tempfile::TempDir, SetupService, SetupWork
             .installs
             .as_ref()
             .clone()
-            .with_content(content.clone(), mutations.clone()),
+            .with_content(content, mutations),
     );
-    (root, service.with_content(content, mutations), work)
+    (root, service, work)
 }
 
 #[cfg(unix)]
@@ -610,8 +612,8 @@ async fn interrupted_setups_go_on_by_themselves_and_one_that_cannot_holds_up_nob
     let (restored, broken, queue_id) =
         crate::install::queue::tests::interrupted_setup_fixture(&service.installs, &work).await;
     drop(work);
-    let (content, mutations) = service.content.as_ref().unwrap();
-    service.installs = Arc::new(restored.with_content(content.clone(), mutations.clone()));
+    let (content, mutations) = (service.content.clone(), service.mutations.clone());
+    service.installs = Arc::new(restored.with_content(content, mutations));
     let service = Arc::new(service);
     let mut changes = service.installs.changes();
     service.resume_interrupted();
@@ -655,19 +657,15 @@ async fn detached_setup_ready_resume(refuse_acknowledgement: bool) {
 
     fn open(root: &Path, library_id: LibraryId) -> Arc<SetupService> {
         let (mut service, _) = open_fixture(root, library_id);
-        let content = Arc::new(ContentService::default());
-        let mutations = Arc::new(ContentMutations::new(
-            service.instances.directories().clone(),
-            service.instances.tasks.clone(),
-        ));
+        let (content, mutations) = (service.content.clone(), service.mutations.clone());
         service.installs = Arc::new(
             service
                 .installs
                 .as_ref()
                 .clone()
-                .with_content(content.clone(), mutations.clone()),
+                .with_content(content, mutations),
         );
-        Arc::new(service.with_content(content, mutations))
+        Arc::new(service)
     }
 
     fn intent(service: &SetupService, id: &InstanceId) -> (String, bool) {
@@ -757,11 +755,10 @@ async fn detached_setup_ready_resume(refuse_acknowledgement: bool) {
         std::fs::write(game.join(MANIFEST_FILE), ORIGINAL).unwrap();
         std::fs::write(game.join("config/user.txt"), b"unrelated").unwrap();
         let accepted = intent(&service, &id);
-        let (content, mutations) = service.content.as_ref().unwrap();
         let work = SetupWork {
             instances: service.instances.clone(),
-            content: content.clone(),
-            mutations: mutations.clone(),
+            content: service.content.clone(),
+            mutations: service.mutations.clone(),
             admitted,
             stored,
             prepared_pack: Some(prepared),
@@ -774,7 +771,7 @@ async fn detached_setup_ready_resume(refuse_acknowledgement: bool) {
             assert_eq!(event.total, 1);
             assert_eq!(intent(&observer, &id), accepted);
             public_before(&game);
-            assert!(observer.content.as_ref().unwrap().1.has_unsettled_effects());
+            assert!(observer.mutations.has_unsettled_effects());
             std::process::exit(42);
         });
         let result = service
@@ -875,7 +872,7 @@ async fn detached_setup_ready_resume(refuse_acknowledgement: bool) {
     let after = intent(&service, id);
     let content_pending =
         crate::content::install::has_pending(service.instances.registry().storage(), id).unwrap();
-    let content_unsettled = service.content.as_ref().unwrap().1.has_unsettled_effects();
+    let content_unsettled = service.mutations.has_unsettled_effects();
     let after_receipt = content_receipt(&service, id);
     let content_queue_rows: i64 = service
         .instances

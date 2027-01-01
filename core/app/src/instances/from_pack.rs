@@ -240,13 +240,10 @@ impl SetupService {
         if request.version_id.is_empty() || request.version_id.len() > 256 {
             return Err(InstanceError::InvalidInput);
         }
-        let (content, mutations) = self
-            .content
-            .as_ref()
-            .ok_or(InstanceError::SetupUnavailable)?;
-        let pack = mutations
+        let pack = self
+            .mutations
             .resolve_pack(
-                content,
+                &self.content,
                 &CanonicalId(request.canonical_id),
                 PackVersion::Exact(&request.version_id),
             )

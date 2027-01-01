@@ -25,8 +25,7 @@ pub(crate) struct Target {
 
 impl Target {
     pub(crate) fn of(version_id: &str) -> Option<Self> {
-        let identity =
-            axial_minecraft::loaders::api::decode_installed_version_id(version_id).ok()?;
+        let identity = axial_minecraft::loaders::api::decode_installed_version_id(version_id)?;
         let minecraft = identity.minecraft_version().to_string();
         let loader_version = identity.loader_version();
         let loader_version = loader_version

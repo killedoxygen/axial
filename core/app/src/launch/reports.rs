@@ -333,7 +333,7 @@ fn safe_version_id(value: &str, redactor: &Redactor) -> Option<String> {
             .then(|| value.to_owned());
     }
     // A loader ID looks like a secret in free text, so its decoded parts are checked too.
-    let identity = axial_minecraft::loaders::api::decode_installed_version_id(value).ok()?;
+    let identity = axial_minecraft::loaders::api::decode_installed_version_id(value)?;
     (!redactor.contains_secret(value)
         && [identity.minecraft_version(), identity.loader_version()]
             .into_iter()

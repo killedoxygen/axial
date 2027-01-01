@@ -144,7 +144,7 @@ struct Work {
 struct Inner {
     instances: Arc<InstanceService>,
     setup: Arc<SetupService>,
-    content: Arc<ContentService>,
+    content: ContentService,
     guard: Guard,
     places: Vec<Place>,
     state: Mutex<State>,
@@ -177,7 +177,7 @@ impl ImportService {
     pub fn new(
         instances: Arc<InstanceService>,
         setup: Arc<SetupService>,
-        content: Arc<ContentService>,
+        content: ContentService,
         guard: Guard,
     ) -> Self {
         let user = UserFolders::current();
@@ -188,7 +188,7 @@ impl ImportService {
     pub(super) fn with_places(
         instances: Arc<InstanceService>,
         setup: Arc<SetupService>,
-        content: Arc<ContentService>,
+        content: ContentService,
         guard: Guard,
         places: Vec<Place>,
     ) -> Self {
