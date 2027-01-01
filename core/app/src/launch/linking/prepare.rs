@@ -333,15 +333,6 @@ impl Preparation {
         record: Option<Record>,
         failures: i64,
     ) -> io::Result<()> {
-        let source = this.clone();
-        let images: Vec<_> = blocking(move || {
-            let records = source.0.store().all()?;
-            Ok(records
-                .into_iter()
-                .filter_map(|(_, record)| Some(record?.image))
-                .collect())
-        })
-        .await?;
         let save = |record: &Record| {
             let (this, record) = (this.clone(), record.clone());
             blocking(move || this.0.store().put(&this.1.inputs, 0, Some(&record)))
@@ -379,7 +370,9 @@ impl Preparation {
             Some(dump) => {
                 let (source, wanted) = (this.clone(), dump.inputs.clone());
                 blocking(move || {
-                    Ok(images.into_iter().find(|image| {
+                    let records = source.0.store().all()?;
+                    let mut images = records.into_iter().filter_map(|(_, record)| Some(record?.image));
+                    Ok(images.find(|image| {
                         matches!(image, Image::Ready { inputs, outputs }
                             if *inputs == wanted && outputs.iter().all(|output| output.open(source.0.library(), "jsa").is_ok()))
                     }))
