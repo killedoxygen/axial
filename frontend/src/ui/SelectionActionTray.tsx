@@ -15,12 +15,10 @@ export interface SelectionAction {
 export function SelectionActionTray({
   itemLabel = 'item',
   actions,
-  ariaLabel,
   selection,
 }: {
   itemLabel?: string;
   actions: SelectionAction[];
-  ariaLabel?: string;
   selection: Pick<SelectionState<unknown>, 'selectedCount' | 'allSelected' | 'selectAll' | 'clear'>;
 }): JSX.Element | null {
   const { selectedCount, allSelected, selectAll, clear } = selection;
@@ -29,7 +27,7 @@ export function SelectionActionTray({
 
   return (
     <Tray
-      name={ariaLabel ?? `${selectedCount} selected ${noun}`}
+      name={`${selectedCount} selected ${noun}`}
       label={`${selectedCount} ${noun} selected`}
       quiet={
         <>

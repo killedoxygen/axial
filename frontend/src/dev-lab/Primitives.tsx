@@ -147,7 +147,9 @@ export function Primitives(): JSX.Element {
           <Keys parts={['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']} />
           <Keys parts={['esc']} />
           <Slider value={level} onChange={setLevel} ariaLabel="Slider" class="cp-spec-wide" />
-          <Meter value={62} style={{ width: '200px' }} ariaLabel="Progress" />
+          <div style={{ width: '200px' }}>
+            <Meter value={62} ariaLabel="Progress" />
+          </div>
           <Ring />
           <Ring progress={62} />
           <Ring progress={90} size={24} />

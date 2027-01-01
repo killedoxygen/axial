@@ -43,18 +43,16 @@ export function Switch({
   name,
   note,
   on,
-  disabled,
   onChange,
 }: {
   name: string;
   note?: string;
   on: boolean;
-  disabled?: boolean;
   onChange: () => void;
 }): JSX.Element {
   return (
     <label class="cp-switch">
-      <Toggle on={on} disabled={disabled} ariaLabel={name} onChange={onChange} />
+      <Toggle on={on} ariaLabel={name} onChange={onChange} />
       <span>
         {name}
         {note && <small>{note}</small>}

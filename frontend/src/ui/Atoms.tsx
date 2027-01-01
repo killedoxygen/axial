@@ -1,5 +1,5 @@
 import type { Tone } from '../generated/Tone';
-import type { ComponentChildren, CSSProperties, JSX } from 'preact';
+import type { ComponentChildren, JSX } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { Sound, type SoundKind } from '../app/sound';
 import { Face, type FaceTone } from './Face';
@@ -250,7 +250,6 @@ export function Notice({
   onDismiss,
   role,
   alarm,
-  class: cls,
 }: {
   tone?: Tone | 'accent';
   title?: ComponentChildren;
@@ -262,12 +261,11 @@ export function Notice({
   role?: 'alert' | 'status';
   /** Something broke, and that has to be seen before anything else on the page. */
   alarm?: boolean;
-  class?: string;
 }): JSX.Element {
   const [open, setOpen] = useState(false);
   return (
     <section
-      class={cls ? `cp-notice ${cls}` : 'cp-notice'}
+      class="cp-notice"
       data-tone={tone}
       data-alarm={alarm || undefined}
       role={role}
@@ -439,24 +437,19 @@ export function Tabs<T extends string>({
 
 export function Meter({
   value,
-  tone = 'accent',
   height = 4,
-  style,
   ariaLabel,
 }: {
   value: number;
-  tone?: 'accent' | 'warn' | 'err';
   height?: number;
-  style?: CSSProperties;
   ariaLabel?: string;
 }): JSX.Element {
-  const cls = tone === 'accent' ? 'cp-meter' : `cp-meter cp-meter--${tone}`;
   const finiteValue = Number.isFinite(value) ? value : 0;
   const boundedValue = Math.max(0, Math.min(100, finiteValue));
   return (
     <div
-      class={cls}
-      style={{ height: `${height}px`, ...style }}
+      class="cp-meter"
+      style={{ height: `${height}px` }}
       role="progressbar"
       aria-label={ariaLabel}
       aria-valuemin={0}
@@ -474,12 +467,8 @@ export function Input({
   placeholder,
   icon,
   trailing,
-  style,
   type = 'text',
-  autoFocus,
   onKeyDown,
-  onFocus,
-  onBlur,
   inputRef,
   invalid,
   ariaLabel,
@@ -490,12 +479,8 @@ export function Input({
   placeholder?: string;
   icon?: IconName;
   trailing?: ComponentChildren;
-  style?: CSSProperties;
   type?: 'text' | 'number';
-  autoFocus?: boolean;
   onKeyDown?: (e: KeyboardEvent) => void;
-  onFocus?: () => void;
-  onBlur?: () => void;
   inputRef?: { current: HTMLInputElement | null };
   invalid?: boolean;
   ariaLabel?: string;
@@ -506,7 +491,7 @@ export function Input({
     if (invalid) Sound.ui('wrong');
   }, [invalid]);
   return (
-    <div class={lead ? 'cp-field cp-field--lead' : 'cp-field'} style={style} aria-invalid={invalid || undefined}>
+    <div class={lead ? 'cp-field cp-field--lead' : 'cp-field'} aria-invalid={invalid || undefined}>
       {invalid ? <Face tone="err" /> : icon && <Icon name={icon} size={15} />}
       <input
         ref={inputRef}
@@ -514,11 +499,8 @@ export function Input({
         value={value}
         autocomplete="off"
         spellcheck={false}
-        autoFocus={autoFocus}
         onKeyDown={onKeyDown as any}
         onInput={(e: any) => onChange(e.currentTarget.value)}
-        onFocus={onFocus}
-        onBlur={onBlur}
         placeholder={placeholder}
         aria-label={ariaLabel}
       />
