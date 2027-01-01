@@ -22,13 +22,7 @@ const loader = {
 const label = 'Fabric 0.19.5 for Minecraft 1.20.1';
 
 function active(phase: string, pct: number, overrides: Partial<InstallQueueActiveViewModel> = {}) {
-  const step = { phase_id: phase, label: phase, progress_pct: pct };
-  const progress: InstallProgressViewModel = {
-    ...step,
-    active_step: { ...step, current: 0, total: 1 },
-    terminal: false,
-    failed: false,
-  };
+  const progress: InstallProgressViewModel = { phase_id: phase, label: phase, progress_pct: pct };
   return {
     queue_id: 'active-queue',
     install_id: 'first',

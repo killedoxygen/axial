@@ -286,20 +286,13 @@ impl Phase {
     }
 
     fn view(&self) -> InstallProgressViewModel {
-        let plain = |phase_id: &str, label: &str| InstallProgressViewModel {
-            phase_id: phase_id.into(),
-            label: label.into(),
-            progress_pct: 0,
-            terminal: false,
-            failed: false,
-            active_step: None,
-        };
-        match self {
-            Self::Queued(waiting) => plain("queued", waiting.label()),
-            Self::Starting => plain("starting", "Preparing install"),
-            Self::SettlementRequired => plain(
+        let (phase_id, label, progress_pct) = match self {
+            Self::Queued(waiting) => ("queued", waiting.label(), 0),
+            Self::Starting => ("starting", "Preparing install", 0),
+            Self::SettlementRequired => (
                 "settlement_required",
                 "This installation isn't finished yet",
+                0,
             ),
             Self::Running(event) => {
                 let label = match event.phase.as_str() {
@@ -321,36 +314,17 @@ impl Phase {
                 } else {
                     0
                 };
-                InstallProgressViewModel {
-                    progress_pct: percent,
-                    active_step: Some(InstallProgressStepViewModel {
-                        phase_id: event.phase.clone(),
-                        label: label.into(),
-                        progress_pct: percent,
-                        current: event.current,
-                        total: event.total,
-                    }),
-                    ..plain(&event.phase, label)
-                }
+                (event.phase.as_str(), label, percent)
             }
-            Self::Finished(outcome) => {
-                let (phase_id, label) = match outcome {
-                    InstallOutcome::Succeeded => ("done", "Installation complete"),
-                    InstallOutcome::Failed => ("error", "Installation failed"),
-                    InstallOutcome::Cancelled => ("cancelled", "Installation cancelled"),
-                    InstallOutcome::Removed => ("removed", "Removed from queue"),
-                };
-                InstallProgressViewModel {
-                    progress_pct: if *outcome == InstallOutcome::Succeeded {
-                        100
-                    } else {
-                        0
-                    },
-                    terminal: true,
-                    failed: *outcome == InstallOutcome::Failed,
-                    ..plain(phase_id, label)
-                }
-            }
+            Self::Finished(InstallOutcome::Succeeded) => ("done", "Installation complete", 100),
+            Self::Finished(InstallOutcome::Failed) => ("error", "Installation failed", 0),
+            Self::Finished(InstallOutcome::Cancelled) => ("cancelled", "Installation cancelled", 0),
+            Self::Finished(InstallOutcome::Removed) => ("removed", "Removed from queue", 0),
+        };
+        InstallProgressViewModel {
+            phase_id: phase_id.into(),
+            label: label.into(),
+            progress_pct,
         }
     }
 }
@@ -3627,7 +3601,7 @@ pub(crate) mod tests {
             .unwrap();
     }
     #[test]
-    fn terminal_status_is_separate_from_leaf_publication_progress() {
+    fn a_running_step_never_shows_as_complete() {
         for (phase, label, current, total, percent) in [
             ("client_jar", "Downloading Minecraft", 0, 1, 0),
             ("java_runtime", "Preparing Java", 3, 10, 30),
@@ -3643,12 +3617,7 @@ pub(crate) mod tests {
             assert_eq!(
                 serde_json::to_value(Phase::Running(event).view()).unwrap(),
                 serde_json::json!({
-                    "phase_id": phase, "label": label, "progress_pct": percent,
-                    "terminal": false, "failed": false,
-                    "active_step": {
-                        "phase_id": phase, "label": label, "progress_pct": percent,
-                        "current": current, "total": total
-                    }
+                    "phase_id": phase, "label": label, "progress_pct": percent
                 })
             );
         }

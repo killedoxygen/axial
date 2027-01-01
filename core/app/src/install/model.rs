@@ -15,24 +15,10 @@ pub struct InstallStartResponse {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, TS)]
-pub struct InstallProgressStepViewModel {
-    pub phase_id: String,
-    pub label: String,
-    pub progress_pct: u8,
-    pub current: i32,
-    pub total: i32,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, TS)]
 pub struct InstallProgressViewModel {
     pub phase_id: String,
     pub label: String,
     pub progress_pct: u8,
-    pub terminal: bool,
-    pub failed: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub active_step: Option<InstallProgressStepViewModel>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]

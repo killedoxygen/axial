@@ -352,7 +352,6 @@ test('the real instance header follows installation and backend readiness instea
     displayName: 'Minecraft',
     pct: 0,
     label: 'Preparing Minecraft',
-    activeStep: null,
     startedAt: 1,
   };
   assert.equal(status(), undefined);
