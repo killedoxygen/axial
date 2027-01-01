@@ -401,7 +401,6 @@ pub async fn resolve_pack(
     service: &ContentService,
     canonical_id: &CanonicalId,
     version: PackVersion<'_>,
-    cancellation: &CancellationToken,
 ) -> PackResult<ResolvedPack> {
     let (title, version) = resolve_pack_version(service, canonical_id, version).await?;
     let file = version.primary_file().ok_or(PackError::SelectionChanged)?;
@@ -415,7 +414,7 @@ pub async fn resolve_pack(
             file.sha512.as_deref(),
             file.sha1.as_deref(),
         )?);
-    let bytes = download(&want, cancellation).await?;
+    let bytes = download(&want, service.cancellation()).await?;
     let archive = PackArchive::read(bytes)?;
     Ok(ResolvedPack {
         canonical_id: canonical_id.clone(),
