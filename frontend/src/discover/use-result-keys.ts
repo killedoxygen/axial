@@ -1,3 +1,4 @@
+import { computed } from '@preact/signals';
 import type { RefObject } from 'preact';
 import { useLayoutEffect } from 'preact/hooks';
 import { Sound } from '../app/sound';
@@ -5,12 +6,12 @@ import { standing } from './in-instance';
 import { listed, loadedSearchKey, resultInHand, targetInstance } from './state';
 
 /** The result in hand: the one last taken while it is still listed, else the first that still has an action. */
-export function inHandResult(): string | null {
+export const inHandResult = computed<string | null>(() => {
   const items = listed.value;
   const held = resultInHand.value;
   if (held && items.some((item) => item.canonical_id === held)) return held;
   return (items.find((item) => !standing(targetInstance.value, item)) ?? items[0])?.canonical_id ?? null;
-}
+});
 
 /**
  * Works from the page and its search field: the arrows move through the list, Enter runs the row's
@@ -48,7 +49,7 @@ export function useResultKeys({
       }
 
       const list = listRef.current;
-      const held = inHandResult();
+      const held = inHandResult.value;
       if (!list || !held) return;
       const loose = !target || target === document.body;
       const onRow = target !== null && list.contains(target);
