@@ -29,11 +29,11 @@ let playbackVersion = 0;
 
 const FADE_MS = 800;
 export const musicStateVersion = signal(0);
-export const musicError = signal<string | null>(null);
+let failed = false;
 
 function playbackFailed(): void {
-  if (!musicError.value) toast('Could not load background music. Try again.', 'err');
-  musicError.value = 'Could not load background music. Try again.';
+  if (!failed) toast('Could not load background music. Try again.', 'err');
+  failed = true;
   Music.ready = false;
   notifyMusicState();
 }
@@ -120,7 +120,7 @@ export const Music = {
     if (cfg.music_volume != null && Number.isFinite(cfg.music_volume))
       this.volume = Math.max(0, Math.min(100, cfg.music_volume));
     if (cfg.music_track != null) this.track = clampTrack(cfg.music_track);
-    this.syncUI();
+    notifyMusicState();
   },
 
   setFileCount(count = DEFAULT_FILE_COUNT): void {
@@ -160,7 +160,7 @@ export const Music = {
     this.persist();
     if (this.enabled && !suppressed) void this.play();
     else if (!this.enabled) this.stop();
-    this.syncUI();
+    notifyMusicState();
   },
 
   setVolume(v: number): void {
@@ -174,7 +174,7 @@ export const Music = {
       }
     }
     this.debouncedPersist();
-    this.syncUI();
+    notifyMusicState();
   },
 
   async play(): Promise<void> {
@@ -198,7 +198,7 @@ export const Music = {
     const version = playbackVersion;
     pendingPlayVersion = version;
     const player = audio;
-    musicError.value = null;
+    failed = false;
     pendingPlay = (async () => {
       try {
         player.volume = 0;
@@ -208,7 +208,7 @@ export const Music = {
           return;
         }
         startFade(this.targetVolume);
-        this.syncUI();
+        notifyMusicState();
       } catch (error) {
         // Browsers refuse to play before the user's first click.
         if (version === playbackVersion && !(error instanceof DOMException && error.name === 'NotAllowedError'))
@@ -228,7 +228,7 @@ export const Music = {
     if (!player || player.paused) return;
     startFade(0, () => {
       player.pause();
-      this.syncUI();
+      notifyMusicState();
     });
   },
 
@@ -244,7 +244,7 @@ export const Music = {
       });
     }
     this.persist();
-    this.syncUI();
+    notifyMusicState();
   },
 
   // The user's own choice stays.
@@ -253,7 +253,7 @@ export const Music = {
     if (suppressed) return;
     suppressed = true;
     this.stop();
-    this.syncUI();
+    notifyMusicState();
   },
 
   unsuppress(): void {
@@ -264,10 +264,6 @@ export const Music = {
     } else if (this.enabled) {
       void this.play();
     }
-    this.syncUI();
-  },
-
-  syncUI(): void {
     notifyMusicState();
   },
 };
