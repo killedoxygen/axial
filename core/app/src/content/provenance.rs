@@ -6,7 +6,7 @@ use axial_minecraft::portable_path::{
     PortableFileName, PortablePathError, PortablePathKey, managed_content_name_is_reserved,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 pub const MANIFEST_FILE: &str = "axial.content.json";
 /// It names every file that a modpack brought, and some bring thousands.
@@ -544,22 +544,19 @@ impl ContentManifest {
     }
 }
 
-/// The entries whose files were read and match.
+/// The entries of a manifest whose files were read and match.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct LiveManagedContent {
-    entries: HashMap<CanonicalId, ManifestEntry>,
-}
+pub struct LiveManagedContent(pub(super) HashSet<CanonicalId>);
+
 impl LiveManagedContent {
     pub fn contains(&self, entry: &ManifestEntry) -> bool {
-        self.entries.get(entry.canonical_id()) == Some(entry)
+        self.0.contains(entry.canonical_id())
     }
+
+    #[cfg(test)]
     pub fn from_entries<'a>(entries: impl IntoIterator<Item = &'a ManifestEntry>) -> Self {
-        Self {
-            entries: entries
-                .into_iter()
-                .map(|entry| (entry.canonical_id.clone(), entry.clone()))
-                .collect(),
-        }
+        let ids = entries.into_iter().map(|entry| entry.canonical_id.clone());
+        Self(ids.collect())
     }
 }
 
