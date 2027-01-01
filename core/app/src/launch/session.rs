@@ -12,7 +12,7 @@ use super::{
     },
     output::{self, Output},
     prepare::{Again, PreparedSession},
-    reports::{LaunchProofRecord, LaunchReportStore, ReportError, SessionReportInput},
+    reports::{self, LaunchProofRecord, LaunchReportStore, ReportError},
     tool::blocking,
 };
 use crate::{
@@ -503,23 +503,9 @@ impl SessionEntry {
 
     fn report(&self, state: &EntryState, outcome: &SessionOutcome) -> LaunchProofRecord {
         let game = &state.game;
-        let mut report = LaunchProofRecord::from_session(SessionReportInput {
-            session_id: game.session_id.clone(),
-            instance_id: game.instance_id.to_string(),
-            version_id: game.version_id.clone(),
-            launched_at: game.launched_at.clone(),
-            ended_at: crate::timestamp::millis(time::UtcDateTime::now()),
-            outcome: outcome.clone(),
-            entries: state.logs.entries(),
-            exit_code: state.snapshot.exit_code,
-            boot_duration_ms: state.boot_duration_ms,
-            logs_dropped: state.logs.dropped_entries(),
-        });
-        report.scenario = game.scenario.clone();
-        report.stages = state.stages.clone();
         let runtime = game.process.as_ref().and_then(|it| it.runtime.clone());
-        if let Some(stage) = report
-            .stages
+        let mut stages = state.stages.clone();
+        if let Some(stage) = stages
             .iter_mut()
             .find(|stage| stage.stage == "runtime_selection")
         {
@@ -530,8 +516,24 @@ impl SessionEntry {
             }
             stage.result = runtime;
         }
-        report.stages.extend_from_slice(&state.milestones);
-        report
+        stages.extend_from_slice(&state.milestones);
+        LaunchProofRecord {
+            schema: reports::SCHEMA.into(),
+            schema_version: reports::SCHEMA_VERSION,
+            session_id: game.session_id.clone(),
+            instance_id: game.instance_id.to_string(),
+            version_id: game.version_id.clone(),
+            launched_at: game.launched_at.clone(),
+            recorded_at: crate::timestamp::millis(time::UtcDateTime::now()),
+            outcome: reports::outcome_name(outcome).into(),
+            session_outcome: outcome.clone(),
+            scenario: game.scenario.clone(),
+            exit_code: state.snapshot.exit_code,
+            boot_duration_ms: state.boot_duration_ms,
+            stages,
+            logs: state.logs.entries(),
+            logs_dropped: state.logs.dropped_entries(),
+        }
     }
 
     pub(super) fn publish(&self, update: impl FnOnce(&mut SessionSnapshot)) {
@@ -1105,18 +1107,15 @@ mod settlement_tests {
     ) -> LaunchProofRecord {
         let storage = Arc::new(MetadataStore::in_memory().unwrap());
         let reports = LaunchReportStore::new(storage).unwrap();
-        let report = LaunchProofRecord::from_session(SessionReportInput {
+        let report = LaunchProofRecord {
             session_id: "5e78e914-6048-4497-b550-6854ab586420".into(),
-            instance_id: "3e6fa5da-7b17-47f8-b7fd-0a610923d951".into(),
             version_id: version.into(),
-            launched_at: "2026-10-13T09:00:00.000Z".into(),
-            ended_at: "2026-10-13T09:00:05.000Z".into(),
-            outcome: outcome.clone(),
-            entries: logs.entries(),
+            session_outcome: outcome.clone(),
             exit_code: Some(code),
             boot_duration_ms: logs.evidence().boot_observed.then_some(1),
-            logs_dropped: 0,
-        });
+            logs: logs.entries(),
+            ..reports::tests::session_report()
+        };
         reports
             .record(report.clone(), &Redactor::new(Vec::new()))
             .unwrap();
