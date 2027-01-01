@@ -138,6 +138,7 @@ impl ServerHandle {
     }
 }
 
+/// `discord` says whether the shell can show Discord activity.
 pub async fn start_desktop(
     profile: PathBuf,
     extra_origin: Option<&str>,
@@ -946,7 +947,8 @@ mod tests {
         services.server.shutdown().await.unwrap();
         drop(services);
         let first_batches: Vec<_> = std::iter::from_fn(|| received.try_recv().ok()).collect();
-        // The first start had no consent. This one reads it from the profile.
+        // The initial launch occurred without consent. The reopened launch
+        // must observe persisted consent before publishing its startup event.
         let reopened = start_profile(root, None, false, false, collector())
             .await
             .unwrap();
