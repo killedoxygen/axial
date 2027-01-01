@@ -159,7 +159,6 @@ pub struct ManagedLibraryRoot {
 struct ManagedLibraryAuthority {
     root: ManagedDir,
     admission: Arc<ManagedLibraryAdmissionVerifier>,
-    lifecycle: Arc<ManagedAuthorityLifecycle>,
     published: Arc<workspace::Published>,
 }
 
@@ -168,16 +167,8 @@ struct ManagedLibraryAdmissionVerifier {
     root_identity: axial_fs::DirectoryFilesystemIdentity,
 }
 
-struct ManagedAuthorityLifecycle {
-    state: Mutex<ManagedAuthorityLifecycleState>,
-}
-
-struct ManagedAuthorityLifecycleState {
-    open: bool,
-}
-
 struct ManagedOperationPin {
-    admission: Option<Arc<ManagedLibraryAdmissionVerifier>>,
+    admission: Arc<ManagedLibraryAdmissionVerifier>,
     _retained: Option<Arc<dyn Send + Sync>>,
 }
 
@@ -190,7 +181,6 @@ pub struct ManagedLibraryOperation {
 #[cfg(any(test, feature = "test-support"))]
 pub struct ManagedLibraryTestAuthority {
     operation: ManagedLibraryOperation,
-    _root: ManagedLibraryRoot,
 }
 
 impl std::fmt::Debug for ManagedLibraryRoot {
@@ -209,60 +199,9 @@ impl std::fmt::Debug for ManagedLibraryOperation {
     }
 }
 
-impl Drop for ManagedLibraryRoot {
-    fn drop(&mut self) {
-        self.authority.close();
-    }
-}
-
-impl ManagedOperationPin {
-    fn verify_admission(&self) -> io::Result<()> {
-        match &self.admission {
-            Some(admission) => admission.verify(),
-            None => Ok(()),
-        }
-    }
-}
-
-impl ManagedAuthorityLifecycle {
-    fn new() -> Arc<Self> {
-        Arc::new(Self {
-            state: Mutex::new(ManagedAuthorityLifecycleState { open: true }),
-        })
-    }
-
-    fn close(&self) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.open = false;
-    }
-
-    fn acquire_pin(
-        &self,
-        admission: Option<Arc<ManagedLibraryAdmissionVerifier>>,
-    ) -> io::Result<Arc<ManagedOperationPin>> {
-        let state = self
-            .state
-            .lock()
-            .map_err(|_| io::Error::other("managed authority lifecycle lock was poisoned"))?;
-        if !state.open {
-            return Err(io::Error::new(
-                io::ErrorKind::NotConnected,
-                "managed authority generation is retiring",
-            ));
-        }
-        Ok(Arc::new(ManagedOperationPin {
-            admission,
-            _retained: None,
-        }))
-    }
-}
-
 fn verify_operation_admission(pin: &Option<Arc<ManagedOperationPin>>) -> io::Result<()> {
     match pin {
-        Some(pin) => pin.verify_admission(),
+        Some(pin) => pin.admission.verify(),
         None => Ok(()),
     }
 }
@@ -2151,11 +2090,7 @@ impl ManagedLibraryRoot {
         &self,
         retained: Arc<dyn Send + Sync>,
     ) -> io::Result<ManagedLibraryOperation> {
-        let mut operation = self.try_acquire()?;
-        Arc::get_mut(&mut operation.pin)
-            .expect("newly acquired operation pin is exclusive")
-            ._retained = Some(retained);
-        Ok(operation)
+        self.authority.try_acquire(Some(retained))
     }
 
     fn finish_construction(root: ManagedDir) -> io::Result<Self> {
@@ -2167,7 +2102,6 @@ impl ManagedLibraryRoot {
             authority: Arc::new(ManagedLibraryAuthority {
                 root,
                 admission,
-                lifecycle: ManagedAuthorityLifecycle::new(),
                 published: Arc::default(),
             }),
         };
@@ -2193,7 +2127,7 @@ impl ManagedLibraryRoot {
     }
 
     pub fn try_acquire(&self) -> io::Result<ManagedLibraryOperation> {
-        self.authority.try_acquire()
+        self.authority.try_acquire(None)
     }
 
     pub fn settle(&self) -> io::Result<()> {
@@ -2208,12 +2142,8 @@ impl ManagedLibraryRoot {
 #[cfg(any(test, feature = "test-support"))]
 impl ManagedLibraryTestAuthority {
     pub fn open(path: &Path) -> io::Result<Self> {
-        let root = ManagedLibraryRoot::open_for_test(path)?;
-        let operation = root.try_acquire()?;
-        Ok(Self {
-            operation,
-            _root: root,
-        })
+        let operation = ManagedLibraryRoot::open_for_test(path)?.try_acquire()?;
+        Ok(Self { operation })
     }
 
     pub fn operation(&self) -> &ManagedLibraryOperation {
@@ -2231,23 +2161,20 @@ impl std::ops::Deref for ManagedLibraryTestAuthority {
 }
 
 impl ManagedLibraryAuthority {
-    fn close(&self) {
-        self.lifecycle.close();
-    }
-
-    fn try_acquire(self: &Arc<Self>) -> io::Result<ManagedLibraryOperation> {
+    fn try_acquire(
+        self: &Arc<Self>,
+        retained: Option<Arc<dyn Send + Sync>>,
+    ) -> io::Result<ManagedLibraryOperation> {
         self.revalidate()?;
         let operation = ManagedLibraryOperation {
             authority: Arc::clone(self),
-            pin: self.acquire_open_pin()?,
+            pin: Arc::new(ManagedOperationPin {
+                admission: Arc::clone(&self.admission),
+                _retained: retained,
+            }),
         };
         operation.revalidate()?;
         Ok(operation)
-    }
-
-    fn acquire_open_pin(&self) -> io::Result<Arc<ManagedOperationPin>> {
-        self.lifecycle
-            .acquire_pin(Some(Arc::clone(&self.admission)))
     }
 
     fn revalidate(&self) -> io::Result<()> {
