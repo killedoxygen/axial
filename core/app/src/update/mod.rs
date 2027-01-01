@@ -26,12 +26,7 @@ pub struct UpdateInfo {
     pub current_version: String,
     pub latest_version: String,
     pub available: bool,
-    pub platform: String,
-    pub arch: String,
     pub notes_url: String,
-    pub action_url: String,
-    pub checksum_url: Option<String>,
-    pub action_label: String,
     pub checked_at: String,
 }
 
@@ -96,19 +91,13 @@ pub struct UpdateService {
 struct Inner {
     snapshot: UpdateSnapshot,
     current_version: String,
-    platform: String,
-    arch: String,
     attempt: u64,
     active: Option<UpdateAttempt>,
     configured: bool,
 }
 
 impl UpdateService {
-    pub fn new(
-        current_version: impl Into<String>,
-        platform: impl Into<String>,
-        arch: impl Into<String>,
-    ) -> Self {
+    pub fn new(current_version: impl Into<String>) -> Self {
         let snapshot = UpdateSnapshot {
             info: None,
             flow: UpdateFlow {
@@ -129,8 +118,6 @@ impl UpdateService {
             inner: Arc::new(Mutex::new(Inner {
                 snapshot,
                 current_version: current_version.into(),
-                platform: platform.into(),
-                arch: arch.into(),
                 attempt: 0,
                 active: None,
                 configured: false,
@@ -223,12 +210,7 @@ impl UpdateService {
             current_version: inner.current_version.clone(),
             latest_version,
             available: release.is_some(),
-            platform: inner.platform.clone(),
-            arch: inner.arch.clone(),
-            action_url: notes_url.clone(),
             notes_url,
-            checksum_url: None,
-            action_label: "Download update".into(),
             checked_at: crate::timestamp::now(),
         });
         inner.active = None;
@@ -407,7 +389,7 @@ mod tests {
     use super::*;
 
     fn configured() -> UpdateService {
-        let service = UpdateService::new("1.0.0", "linux", "x86_64");
+        let service = UpdateService::new("1.0.0");
         service.configure(None);
         service
     }
@@ -419,7 +401,7 @@ mod tests {
 
     #[test]
     fn unsupported_check_is_not_no_update_success() {
-        let service = UpdateService::new("1.0.0", "browser", "unknown");
+        let service = UpdateService::new("1.0.0");
         assert_eq!(service.begin_check(), Err(UpdateError::Unsupported));
         assert!(service.snapshot().info.is_none());
         assert!(!service.snapshot().flow.can_download);

@@ -116,7 +116,7 @@ mod tests {
     }
 
     fn fixture(complete_apply: bool) -> UpdateService {
-        let updates = UpdateService::new("1.0.0", "linux", "x86_64");
+        let updates = UpdateService::new("1.0.0");
         updates
             .attach_adapter(Arc::new(FixtureAdapter {
                 complete_apply,
@@ -252,7 +252,7 @@ mod tests {
 
     #[tokio::test]
     async fn native_failures_have_a_bounded_error_envelope() {
-        let updates = UpdateService::new("1.0.0", "linux", "x86_64");
+        let updates = UpdateService::new("1.0.0");
         updates
             .attach_adapter(Arc::new(FixtureAdapter {
                 complete_apply: false,
@@ -267,7 +267,7 @@ mod tests {
 
     #[tokio::test]
     async fn unsupported_check_download_and_apply_never_publish_success() {
-        let updates = UpdateService::new("1.0.0", "macos", "aarch64");
+        let updates = UpdateService::new("1.0.0");
         let before = updates.snapshot();
         for (method, path) in [
             ("GET", "/api/v1/update"),

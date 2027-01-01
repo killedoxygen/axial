@@ -95,7 +95,7 @@ async fn install_newer(app: &AppHandle) -> Result<(), UpdateError> {
     };
     tell_about_repair(app);
     // Nobody watches the progress of this one.
-    let service = UpdateService::new("", "", "");
+    let service = UpdateService::new("");
     service.configure(None);
     let attempt = service.begin_check()?;
     let package = download_verified(update, &service, attempt).await?;
@@ -742,7 +742,7 @@ mod tests {
     }
 
     fn download_service(version: &str) -> (UpdateService, UpdateAttempt) {
-        let service = UpdateService::new("0.1.0", "fixture", "fixture");
+        let service = UpdateService::new("0.1.0");
         service.configure(None);
         let check = service.begin_check().unwrap();
         assert!(service.checked(check, Some((version, ""))));
