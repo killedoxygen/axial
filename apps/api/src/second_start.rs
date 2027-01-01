@@ -30,7 +30,7 @@ where
     let place = format!("{} {secret}", listener.local_addr()?.port());
     axial_fs::write(&profile.join(FILE), place.as_bytes())?;
     loop {
-        let (mut stream, _) = listener.accept().await?;
+        let (mut stream, _) = crate::accept(&listener).await;
         let mut asked = [0; 32];
         let read = timeout(ANSWER, stream.read_exact(&mut asked)).await;
         if matches!(read, Ok(Ok(_))) && asked == secret.as_bytes() && show().await {
