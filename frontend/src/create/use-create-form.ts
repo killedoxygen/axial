@@ -169,13 +169,8 @@ export function useCreateForm() {
   // Staged picks narrow every loader's versions to the ones they all support.
   const draftAllows = useMemo(() => {
     if (!openDraft || !draftCandidates) return () => true;
-    return (row: CreateVersionRow) => {
-      const loader = loaderKeyFromSourceId(row.source_id);
-      return draftCandidates.some(
-        (candidate) =>
-          loaderKeyFromWire(candidate.loader) === loader && candidate.game_version === row.minecraft_version_id,
-      );
-    };
+    return (row: CreateVersionRow) =>
+      draftCandidateFor(loaderKeyFromSourceId(row.source_id), row.minecraft_version_id) !== null;
   }, [openDraft, draftCandidates]);
 
   const sourceRows = useMemo<VersionRowModel[]>(
