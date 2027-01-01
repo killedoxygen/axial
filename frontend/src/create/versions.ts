@@ -1,6 +1,7 @@
 import { LOADER_COMPONENT_IDS, loaderKeyFromComponentId, type Channel, type LoaderKey } from './defaults';
 import type { CreateLoaderBuildsView } from '../generated/CreateLoaderBuildsView';
 import type { CreateVersionRow } from '../generated/CreateVersionRow';
+import type { LifecycleChannel } from '../generated/LifecycleChannel';
 import type { LoaderComponentId } from '../generated/LoaderComponentId';
 
 /** A create source: plain Minecraft or one loader. */
@@ -39,21 +40,13 @@ export function sourceIdFromLoaderKey(loader: LoaderKey): CreateSourceId {
 }
 
 /** The create filter a version's lifecycle channel files it under. Unknown stays explicit, never guessed from a name. */
-export function normalizeChannel(value: string | undefined): Channel {
-  switch (value) {
-    case 'stable':
-    case 'release':
-      return 'release';
-    case 'preview':
-    case 'experimental':
-    case 'snapshot':
-      return 'snapshot';
-    case 'legacy':
-      return 'legacy';
-    default:
-      return 'unknown';
-  }
-}
+const CHANNELS: Record<LifecycleChannel, Channel> = {
+  stable: 'release',
+  preview: 'snapshot',
+  experimental: 'snapshot',
+  legacy: 'legacy',
+  unknown: 'unknown',
+};
 
 export function versionRow(row: CreateVersionRow): VersionRowModel {
   return {
@@ -62,7 +55,7 @@ export function versionRow(row: CreateVersionRow): VersionRowModel {
     selectionId: row.selection_id,
     displayName: row.display_name,
     hint: row.hint ?? null,
-    channel: normalizeChannel(row.channel),
+    channel: CHANNELS[row.channel],
     downloadState: row.download_state === 'base' || row.download_state === 'full' ? row.download_state : 'none',
     createEnabled: row.create_enabled,
     disabledReason: row.disabled_reason ?? null,
