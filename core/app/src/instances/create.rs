@@ -47,7 +47,9 @@ pub const MIGRATION: Migration = Migration {
 pub struct CreateInstanceRequest {
     pub name: String,
     pub selection_id: String,
+    /// Nothing sends it any more, but unfinished setups hold it.
     #[serde(default)]
+    #[ts(skip)]
     pub icon: String,
     /// One of the library's `tones`, if the player chose it.
     pub tone: Option<u8>,

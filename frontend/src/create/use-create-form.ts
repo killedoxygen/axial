@@ -25,15 +25,7 @@ import type { CreateOption } from '../generated/CreateOption';
 import type { CreateView } from '../generated/CreateView';
 import type { CreateVersionRow } from '../generated/CreateVersionRow';
 import type { Commit, Game } from '../launch/GameFields';
-import {
-  defaultIconFor,
-  defaultNameFor,
-  freeName,
-  LOADER_LABELS,
-  loaderKeyFromWire,
-  type Channel,
-  type LoaderKey,
-} from './defaults';
+import { defaultNameFor, freeName, LOADER_LABELS, loaderKeyFromWire, type Channel, type LoaderKey } from './defaults';
 import { cachedView, fetchView } from './catalog';
 import { useVersionSearch } from './find';
 import {
@@ -390,7 +382,6 @@ export function useCreateForm() {
         openIfCurrent: isCurrent,
         name: trimmed,
         selectionId: setupSelectionId ?? createSelectionId,
-        icon: defaultIconFor(identityKey),
         setupPlanId,
         ...(pack ? { modpack: { canonicalId: pack.canonical_id, versionId: pack.version_id } } : {}),
         initialSettings: {

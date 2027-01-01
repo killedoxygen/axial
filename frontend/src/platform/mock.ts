@@ -1658,7 +1658,7 @@ function createInstance(body: unknown): CreateInstanceResponse {
     jvm_preset: typeof body.jvm_preset_id === 'string' ? body.jvm_preset_id : '',
     performance_mode: typeof body.performance_mode === 'string' ? body.performance_mode : '',
     auto_optimize: body.auto_optimize !== false,
-    icon: typeof body.icon === 'string' ? body.icon : '',
+    icon: '',
     version_display: selection.versionDisplay,
   });
   instanceFixtures.push(created);

@@ -80,7 +80,6 @@ function harness(options: { requestError?: Error; late?: boolean } = {}) {
 const args = {
   name: '  My instance  ',
   selectionId: 'minecraft|1.21.1',
-  icon: 'stack',
   openIfCurrent: () => true,
 };
 
@@ -137,11 +136,7 @@ test('create sends effective defaults and opens the instance', async () => {
   const result = await h.create.createInstance({ ...args, initialSettings });
   assert.equal(result.ok, true);
   assert.deepEqual(h.requests, [
-    [
-      'POST',
-      '/instances',
-      { name: 'My instance', selection_id: 'minecraft|1.21.1', icon: 'stack', ...initialSettings },
-    ],
+    ['POST', '/instances', { name: 'My instance', selection_id: 'minecraft|1.21.1', ...initialSettings }],
   ]);
   assert.deepEqual(h.navigation, [{ name: 'instance', id: 'instance-7' }]);
   assert.deepEqual(h.notices, [['Instance created. Download queued.', 'ok']]);
@@ -169,7 +164,7 @@ test('staged setup commits the exact opaque plan and selection', async () => {
       '/instances/setup',
       {
         plan_id: 'setup-plan-8',
-        create: { name: 'My instance', selection_id: 'resolved|build+opaque', icon: 'stack' },
+        create: { name: 'My instance', selection_id: 'resolved|build+opaque' },
       },
     ],
   ]);
@@ -185,7 +180,7 @@ test('pack handoff keeps provider identity and exact version', async () => {
       {
         canonical_id: 'modrinth:opaque/pack',
         version_id: 'release+7',
-        create: { name: 'My instance', selection_id: 'minecraft|1.21.1', icon: 'stack' },
+        create: { name: 'My instance', selection_id: 'minecraft|1.21.1' },
       },
     ],
   ]);

@@ -4,7 +4,7 @@ import { contentCompatibility, planInstanceSetup } from '../content/api';
 import { cachedView, fetchView, listViews } from '../create/catalog';
 import { loaderBuilds } from '../create/api';
 import { createInstance, type CreateInstanceArgs } from '../create/create-instance';
-import { defaultIconFor, defaultNameFor, loaderKeyFromWire, type LoaderKey } from '../create/defaults';
+import { defaultNameFor, type LoaderKey } from '../create/defaults';
 import { sourceIdFromLoaderKey, versionRow, type VersionRowModel } from '../create/versions';
 import { kind, loading } from '../discover/state';
 import { importLaunchers } from '../import/api';
@@ -92,10 +92,9 @@ async function withLoader(loader: LoaderKey, version: string): Promise<string> {
 }
 
 async function create(
-  loader: LoaderKey,
   args: Pick<CreateInstanceArgs, 'name' | 'selectionId' | 'setupPlanId' | 'modpack'>,
 ): Promise<string> {
-  const result = await createInstance({ ...args, icon: defaultIconFor(loader) });
+  const result = await createInstance(args);
   if (!result.ok) throw new Error(result.error);
   return result.id;
 }
@@ -107,11 +106,11 @@ async function installWithShaders(version: string): Promise<void> {
     SHADERS,
   );
   if (!plan_id) throw new Error(plan.conflicts[0]?.detail ?? 'Could not prepare the shaders. Try again.');
-  await create('fabric', { name: 'Minecraft with shaders', selectionId: selection_id, setupPlanId: plan_id });
+  await create({ name: 'Minecraft with shaders', selectionId: selection_id, setupPlanId: plan_id });
 }
 
 export async function installPack(pack: ModpackTarget): Promise<void> {
-  await create(loaderKeyFromWire(pack.loader), {
+  await create({
     name: pack.name,
     selectionId: pack.selection_id,
     modpack: { canonicalId: pack.canonical_id, versionId: pack.version_id },
@@ -149,8 +148,8 @@ export async function startFirstGame(game: FirstGame): Promise<void> {
   if (game.pick === 'shaders') return installWithShaders(version.id);
   const name = defaultNameFor(loader, version.displayName);
   if (loader === 'vanilla') {
-    await create(loader, { name: `Minecraft ${name}`, selectionId: version.selectionId });
+    await create({ name: `Minecraft ${name}`, selectionId: version.selectionId });
     return;
   }
-  await browse('mod', await create(loader, { name, selectionId: await withLoader(loader, version.id) }));
+  await browse('mod', await create({ name, selectionId: await withLoader(loader, version.id) }));
 }
