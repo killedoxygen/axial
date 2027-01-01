@@ -46,35 +46,27 @@ export function useStagedSkinPng({ onDetected }: { onDetected?: (variant: SkinVa
     const token = tokenRef.current;
     urlRef.current = objectUrl;
     setWardrobeNotice(null);
-    setStaged({ file, objectUrl, detectedVariant: 'classic', normalizeStatus: 'checking' });
+    const checking: StagedSkinUpload = { file, objectUrl, detectedVariant: 'classic', normalizeStatus: 'checking' };
+    setStaged(checking);
 
     void normalizeSkinUpload(file)
       .then((metadata) => {
         if (token !== tokenRef.current) return;
         onDetected?.(metadata.variant_suggestion);
-        setStaged((current) =>
-          current?.objectUrl === objectUrl
-            ? {
-                ...current,
-                detectedVariant: metadata.variant_suggestion,
-                normalizeStatus: 'ready',
-                normalizeError: undefined,
-                normalizedDataUrl: metadata.normalized_data_url,
-              }
-            : current,
-        );
+        setStaged({
+          ...checking,
+          detectedVariant: metadata.variant_suggestion,
+          normalizeStatus: 'ready',
+          normalizedDataUrl: metadata.normalized_data_url,
+        });
       })
       .catch((err) => {
         if (token !== tokenRef.current) return;
-        setStaged((current) =>
-          current?.objectUrl === objectUrl
-            ? {
-                ...current,
-                normalizeStatus: 'error',
-                normalizeError: skinActionErrorMessage(err, 'Skin validation failed.'),
-              }
-            : current,
-        );
+        setStaged({
+          ...checking,
+          normalizeStatus: 'error',
+          normalizeError: skinActionErrorMessage(err, 'Skin validation failed.'),
+        });
       });
   };
 
