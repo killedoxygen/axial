@@ -1,8 +1,7 @@
 //! What the loaders offer, kept on disk for the time without a network.
 
 use crate::loaders::types::{
-    CachedCatalog, LOADER_CATALOG_SCHEMA_VERSION, LoaderAvailability, LoaderCatalogState,
-    LoaderError, catalog_time_ms,
+    CachedCatalog, LOADER_CATALOG_SCHEMA_VERSION, LoaderError, catalog_time_ms,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -10,66 +9,37 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const NOT_KEPT: &str = "Loader catalog is available, but the offline cache could not be updated.";
-
 /// The kept answer if it is new, else that of the server, and the old one if there is none.
+/// Says whether the answer is fresh, which only the old one is not.
 pub async fn resolve_cached<T: Serialize + DeserializeOwned>(
     library: &Path,
     name: &str,
     keep_for: Duration,
     live: impl Future<Output = Result<T, LoaderError>>,
-) -> Result<(T, LoaderCatalogState), LoaderError> {
-    let now = LoaderAvailability {
-        fresh: true,
-        stale: false,
-        cache_hit: false,
-        checked_at_ms: catalog_time_ms(),
-        last_success_at_ms: None,
-        last_error: None,
-        last_failure_kind: None,
-    };
+) -> Result<(T, bool), LoaderError> {
     let mut kept = read::<T>(library, name);
     if let Some(kept) = kept.take_if(|kept| is_new(kept.fetched_at_ms, keep_for)) {
-        let availability = LoaderAvailability {
-            cache_hit: true,
-            last_success_at_ms: Some(kept.fetched_at_ms),
-            ..now
-        };
-        return Ok((kept.value, LoaderCatalogState { availability }));
+        return Ok((kept.value, true));
     }
     match live.await {
         Ok(value) => {
             let new = CachedCatalog::new(value);
-            let is_kept = write(library, name, &new).is_ok();
-            let availability = LoaderAvailability {
-                last_success_at_ms: Some(new.fetched_at_ms),
-                last_error: (!is_kept).then(|| NOT_KEPT.to_owned()),
-                ..now
-            };
-            Ok((new.value, LoaderCatalogState { availability }))
+            // The answer counts also if it can't be kept.
+            let _ = write(library, name, &new);
+            Ok((new.value, true))
         }
         Err(error) => {
             let Some(failure_kind) = error.availability_failure_kind() else {
                 return Err(error);
             };
-            let message = failure_kind.as_str().to_owned();
             let Some(kept) = kept else {
                 return Err(LoaderError::CatalogUnavailable {
-                    message,
+                    message: failure_kind.as_str().to_owned(),
                     provider_failure_kind: error.provider_failure_kind(),
                     provider_status: error.provider_status(),
                 });
             };
-            let availability = LoaderAvailability {
-                fresh: false,
-                stale: true,
-                cache_hit: true,
-                last_success_at_ms: Some(kept.fetched_at_ms),
-                last_error: Some(message),
-                last_failure_kind: Some(failure_kind),
-                ..now
-            };
-            Ok((kept.value, LoaderCatalogState { availability }))
+            Ok((kept.value, false))
         }
     }
 }
@@ -115,10 +85,9 @@ mod tests {
     async fn ask(
         library: &Path,
         answer: Result<&str, LoaderError>,
-    ) -> Result<(String, LoaderAvailability), LoaderError> {
+    ) -> Result<(String, bool), LoaderError> {
         let live = std::future::ready(answer.map(str::to_owned));
-        let (value, state) = resolve_cached(library, NAME, MINUTE, live).await?;
-        Ok((value, state.availability))
+        resolve_cached(library, NAME, MINUTE, live).await
     }
 
     fn no_answer() -> Result<&'static str, LoaderError> {
@@ -131,10 +100,10 @@ mod tests {
     #[tokio::test]
     async fn the_server_is_asked_once_the_kept_answer_is_old() {
         let library = tempfile::tempdir().unwrap();
-        let (value, state) = ask(library.path(), Ok("first")).await.unwrap();
-        assert!(value == "first" && state.fresh && !state.cache_hit);
-        let (value, state) = ask(library.path(), Ok("second")).await.unwrap();
-        assert!(value == "first" && state.fresh && state.cache_hit);
+        let (value, fresh) = ask(library.path(), Ok("first")).await.unwrap();
+        assert!(value == "first" && fresh);
+        let (value, fresh) = ask(library.path(), Ok("second")).await.unwrap();
+        assert!(value == "first" && fresh);
 
         let now = catalog_time_ms();
         for (date, schema) in [
@@ -143,8 +112,8 @@ mod tests {
             (now, LOADER_CATALOG_SCHEMA_VERSION - 1),
         ] {
             write(library.path(), NAME, &kept_at(date, schema)).unwrap();
-            let (value, state) = ask(library.path(), Ok("new")).await.unwrap();
-            assert!(value == "new" && !state.cache_hit);
+            let (value, fresh) = ask(library.path(), Ok("new")).await.unwrap();
+            assert!(value == "new" && fresh);
         }
     }
 
@@ -160,16 +129,15 @@ mod tests {
         ));
         let old = kept_at(1, LOADER_CATALOG_SCHEMA_VERSION);
         write(library.path(), NAME, &old).unwrap();
-        let (value, state) = ask(library.path(), no_answer()).await.unwrap();
-        assert!(value == "kept" && state.stale && state.last_success_at_ms == Some(1));
+        let (value, fresh) = ask(library.path(), no_answer()).await.unwrap();
+        assert!(value == "kept" && !fresh);
     }
 
     #[tokio::test]
     async fn an_answer_that_cannot_be_kept_still_counts() {
         let library = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(folder(library.path()).join(NAME)).unwrap();
-        let (value, state) = ask(library.path(), Ok("live")).await.unwrap();
-        assert!(value == "live" && state.fresh);
-        assert_eq!(state.last_error.as_deref(), Some(NOT_KEPT));
+        let (value, fresh) = ask(library.path(), Ok("live")).await.unwrap();
+        assert!(value == "live" && fresh);
     }
 }

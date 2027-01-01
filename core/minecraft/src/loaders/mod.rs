@@ -20,12 +20,12 @@ pub use index::{
 };
 pub use install::LoaderInstall;
 pub use types::{
-    LOADER_CATALOG_SCHEMA_VERSION, LoaderArtifactKind, LoaderAvailability, LoaderBuildId,
-    LoaderBuildMetadata, LoaderBuildRecord, LoaderBuildSubjectKind, LoaderCatalogState,
-    LoaderComponentId, LoaderComponentRecord, LoaderError, LoaderGameVersion, LoaderInstallSource,
-    LoaderInstallStrategy, LoaderInstallability, LoaderPreOperationFailureKind,
-    LoaderProviderFailureKind, LoaderSelectionMeta, LoaderSelectionReason, LoaderSelectionSource,
-    LoaderTerm, LoaderTermEvidence, LoaderTermSource, LoaderVersionIndex,
+    LOADER_CATALOG_SCHEMA_VERSION, LoaderArtifactKind, LoaderBuildId, LoaderBuildMetadata,
+    LoaderBuildRecord, LoaderBuildSubjectKind, LoaderComponentId, LoaderComponentRecord,
+    LoaderError, LoaderGameVersion, LoaderInstallSource, LoaderInstallStrategy,
+    LoaderInstallability, LoaderPreOperationFailureKind, LoaderProviderFailureKind,
+    LoaderSelectionMeta, LoaderSelectionReason, LoaderSelectionSource, LoaderTerm,
+    LoaderTermEvidence, LoaderTermSource, LoaderVersionIndex,
 };
 
 pub(crate) const MAX_VERSION_ID_BYTES: usize =

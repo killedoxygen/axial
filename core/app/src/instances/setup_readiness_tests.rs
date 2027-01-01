@@ -4,7 +4,7 @@ use crate::accounts::directory::AccountDirectory;
 pub(super) struct LoaderCatalogFixture {
     pub builds: Vec<LoaderBuildRecord>,
     pub versions: Vec<axial_minecraft::LoaderGameVersion>,
-    pub state: loaders::LoaderCatalogState,
+    pub fresh: bool,
 }
 
 pub(crate) fn fixture() -> (tempfile::TempDir, SetupService, Arc<AccountDirectory>) {
@@ -123,14 +123,7 @@ fn stale_loader_catalog() -> LoaderCatalogFixture {
             LoaderSelectionReason::Stable,
         )],
         versions: vec![serde_json::from_value(serde_json::json!({"id":"1.21.4"})).unwrap()],
-        state: loaders::LoaderCatalogState {
-            availability: loaders::LoaderAvailability {
-                fresh: false,
-                stale: true,
-                cache_hit: true,
-                ..Default::default()
-            },
-        },
+        fresh: false,
     }
 }
 
@@ -148,8 +141,7 @@ async fn loader_picker_retains_beta_labels_without_treating_unknown_as_an_unstab
         (LoaderSelectionReason::Unknown, false),
     ];
     let mut catalog = stale_loader_catalog();
-    catalog.state.availability.fresh = true;
-    catalog.state.availability.stale = false;
+    catalog.fresh = true;
     catalog.builds = cases
         .iter()
         .enumerate()
@@ -211,8 +203,7 @@ async fn incompatible_quilt_build_is_disabled_and_rejected_even_when_installed()
     );
     let mut catalog = stale_loader_catalog();
     catalog.builds = vec![incompatible.clone(), compatible.clone()];
-    catalog.state.availability.fresh = true;
-    catalog.state.availability.stale = false;
+    catalog.fresh = true;
     service.loader_catalog_fixture = Some(catalog);
     for version in [minecraft, &incompatible.version_id, &compatible.version_id] {
         crate::install::queue::tests::install_ready_fixture(&service.installs, version).await;
@@ -228,15 +219,12 @@ async fn incompatible_quilt_build_is_disabled_and_rejected_even_when_installed()
     );
     let mut service = Arc::new(service);
     for fresh in [true, false] {
-        let availability = &mut Arc::get_mut(&mut service)
+        Arc::get_mut(&mut service)
             .unwrap()
             .loader_catalog_fixture
             .as_mut()
             .unwrap()
-            .state
-            .availability;
-        availability.fresh = fresh;
-        availability.stale = !fresh;
+            .fresh = fresh;
         let view = service
             .loader_builds(component.as_str(), minecraft)
             .await
@@ -1097,17 +1085,7 @@ async fn offline_loader_creation_reuses_only_the_exact_preferred_verified_build(
         .loader_catalog_fixture
         .as_mut()
         .unwrap()
-        .state
-        .availability
         .fresh = true;
-    Arc::get_mut(&mut service)
-        .unwrap()
-        .loader_catalog_fixture
-        .as_mut()
-        .unwrap()
-        .state
-        .availability
-        .stale = false;
     let fresh = service
         .loader_builds(LoaderComponentId::Fabric.as_str(), "1.21.4")
         .await

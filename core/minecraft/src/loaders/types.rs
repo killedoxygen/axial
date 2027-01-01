@@ -163,25 +163,6 @@ fn minecraft_version_subject_kind() -> VersionSubjectKind {
     VersionSubjectKind::MinecraftVersion
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct LoaderAvailability {
-    pub fresh: bool,
-    pub stale: bool,
-    pub cache_hit: bool,
-    pub checked_at_ms: i64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_success_at_ms: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_error: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_failure_kind: Option<LoaderPreOperationFailureKind>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct LoaderCatalogState {
-    pub availability: LoaderAvailability,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LoaderInstallStrategy {
