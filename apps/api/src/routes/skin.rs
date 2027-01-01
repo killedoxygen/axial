@@ -356,7 +356,7 @@ async fn reset_cape(
 
 #[cfg(test)]
 mod tests {
-    use crate::fixture::{Api, Profile};
+    use crate::fixture::{Api, Profile, skin_png};
     use axial_app::accounts::{microsoft::MinecraftProfile, model::AccountId};
     use reqwest::{Method, StatusCode};
     use serde_json::{Value, json};
@@ -369,23 +369,12 @@ mod tests {
     impl Fixture {
         async fn new() -> Self {
             let profile = Profile::start().await;
-            let mut png = Vec::new();
-            {
-                let mut encoder = png::Encoder::new(&mut png, 64, 64);
-                encoder.set_color(png::ColorType::Rgba);
-                encoder.set_depth(png::BitDepth::Eight);
-                encoder
-                    .write_header()
-                    .unwrap()
-                    .write_image_data(&[11, 22, 33, 255].repeat(64 * 64))
-                    .unwrap();
-            }
             let (status, saved) = Api::json(
                 profile
                     .api
                     .builder(Method::POST, "/api/v1/skins?name=Fixture%20skin")
                     .header("content-type", "image/png")
-                    .body(png),
+                    .body(skin_png()),
             )
             .await;
             assert_eq!(status, StatusCode::OK, "{saved}");

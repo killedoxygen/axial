@@ -947,54 +947,27 @@ mod tests {
 
     #[tokio::test]
     async fn saved_skin_media_ticket_reads_real_png_and_cannot_read_config() {
-        let temporary = tempfile::tempdir().unwrap();
-        let services = start_in_profile(temporary.path().join("replacement"), None)
-            .await
-            .unwrap();
-        let bootstrap = services.server.bootstrap();
-        let client = reqwest::Client::new();
-        let mut png = Vec::new();
-        {
-            let mut encoder = png::Encoder::new(&mut png, 64, 64);
-            encoder.set_color(png::ColorType::Rgba);
-            encoder.set_depth(png::BitDepth::Eight);
-            encoder
-                .write_header()
-                .unwrap()
-                .write_image_data(&[24, 96, 160, 255].repeat(64 * 64))
-                .unwrap();
-        }
-        let saved: serde_json::Value = client
-            .post(format!("{}/api/v1/skins?name=Fixture", bootstrap.base_url))
-            .header(transport::CAPABILITY_HEADER, &bootstrap.capability)
-            .header("content-type", "image/png")
-            .body(png)
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
+        let profile = fixture::Profile::start().await;
+        let (_, saved) = fixture::Api::json(
+            profile
+                .api
+                .builder(reqwest::Method::POST, "/api/v1/skins?name=Fixture")
+                .header("content-type", "image/png")
+                .body(fixture::skin_png()),
+        )
+        .await;
         let key = saved["texture_key"].as_str().unwrap();
-        let ticket: serde_json::Value = client
-            .post(format!("{}/api/v1/transport/tickets", bootstrap.base_url))
-            .header(transport::CAPABILITY_HEADER, &bootstrap.capability)
-            .json(&serde_json::json!({"audience":"media"}))
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
+        let audience = serde_json::json!({"audience":"media"});
+        let ticket = profile
+            .api
+            .post("/api/v1/transport/tickets", audience)
+            .await;
         let grant = ticket["ticket"].as_str().unwrap();
+        let client = &profile.api.client;
         let file = client
             .get(format!(
                 "{}/api/v1/skins/{key}/file?axial_ticket={grant}",
-                bootstrap.base_url
+                profile.api.base
             ))
             .send()
             .await
@@ -1012,7 +985,7 @@ mod tests {
             client
                 .get(format!(
                     "{}/api/v1/config?axial_ticket={grant}",
-                    bootstrap.base_url
+                    profile.api.base
                 ))
                 .send()
                 .await
@@ -1020,7 +993,7 @@ mod tests {
                 .status(),
             reqwest::StatusCode::UNAUTHORIZED
         );
-        services.server.shutdown().await.unwrap();
+        profile.close().await;
     }
 
     #[tokio::test]

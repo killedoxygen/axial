@@ -13,6 +13,20 @@ pub(crate) fn temporary() -> tempfile::TempDir {
     tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap()
 }
 
+/// A skin of one colour.
+pub(crate) fn skin_png() -> Vec<u8> {
+    let mut png = Vec::new();
+    let mut encoder = png::Encoder::new(&mut png, 64, 64);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().unwrap();
+    writer
+        .write_image_data(&[24, 96, 160, 255].repeat(64 * 64))
+        .unwrap();
+    writer.finish().unwrap();
+    png
+}
+
 pub(crate) struct Profile {
     pub(crate) services: DesktopServices,
     pub(crate) api: Api,
