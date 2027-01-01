@@ -15,11 +15,6 @@
   --enter-scale: 0.95;
   animation: cp-enter var(--t-pop) var(--ease-spring) backwards;
 }
-.cp-update-progress-line {
-  color: var(--text-dim);
-  font: var(--type-body);
-  font-variant-numeric: tabular-nums;
-}
 .cp-update-progress {
   display: flex;
   flex-direction: column;
@@ -29,6 +24,9 @@
   display: flex;
   justify-content: space-between;
   gap: var(--s3);
+  color: var(--text-dim);
+  font: var(--type-body);
+  font-variant-numeric: tabular-nums;
 }
 /* The ghost labels, not their padding, meet the card's content edges. */
 .cp-update-card-links {

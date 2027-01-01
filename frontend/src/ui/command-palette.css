@@ -104,6 +104,3 @@
   margin-top: 2px;
   padding: 0 var(--s4);
 }
-.cp-cmd > .cp-legend > span {
-  gap: var(--s2);
-}
