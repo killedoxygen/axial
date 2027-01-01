@@ -427,12 +427,8 @@ impl SetupService {
                 return Err(InstanceError::Conflict);
             }
         }
-        let attached = if retry {
-            self.installs.retry_attached_setup(id).await
-        } else {
-            self.installs.resume_attached_setup(id).await
-        }
-        .map_err(|_| InstanceError::SettlementRequired)?;
+        let attached = self.installs.resume_attached_setup(id, retry).await;
+        let attached = attached.map_err(|_| InstanceError::SettlementRequired)?;
         if attached.is_some() {
             return Ok(CreateInstanceResponse {
                 instance: self.instances.registry().get_live(id)?.instance,
@@ -551,15 +547,7 @@ impl SetupService {
             stored,
             prepared_pack,
         };
-        let result = if retry {
-            self.installs
-                .retry_setup_content(work.request(), work.prerequisite(), work)
-                .await
-        } else {
-            self.installs
-                .enqueue_setup_content(work.request(), work.prerequisite(), work)
-                .await
-        };
+        let result = self.installs.enqueue_setup(work, retry).await;
         let instance = admitted.record().instance.clone();
         let success = result.is_ok();
         if success {
