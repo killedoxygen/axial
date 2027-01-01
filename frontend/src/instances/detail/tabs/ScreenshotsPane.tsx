@@ -9,7 +9,7 @@ import { SelectionActionTray, SelectionCheckbox } from '../../../ui/SelectionAct
 import { selectionMenuItem, selectionToggleLabel, useSelection } from '../../../ui/selection';
 import { formatBytes, fmtMoment } from '../../../ui/format';
 import type { EnrichedInstance } from '../../../generated/EnrichedInstance';
-import type { InstanceScreenshotInfo } from '../../../generated/InstanceScreenshotInfo';
+import type { InstanceFileInfo } from '../../../generated/InstanceFileInfo';
 import type { ResourceLoadState } from '../resources';
 import { openInstanceFolder } from '../instance-actions';
 import { Pane, PaneBar } from '../components/pane';
@@ -29,7 +29,7 @@ const SCREENSHOT_SORT_LABELS: Record<ScreenshotSort, string> = {
 const GIVEN_NAME = /^\d{4}-\d{2}-\d{2}_\d{2}\.\d{2}\.\d{2}(_\d+)?\.png$/;
 
 /** When it was taken, under the name if the player gave it one. The name Minecraft gives only says the same again. */
-function Caption({ shot }: { shot: InstanceScreenshotInfo }): JSX.Element {
+function Caption({ shot }: { shot: InstanceFileInfo }): JSX.Element {
   const taken = fmtMoment(shot.modified_at);
   const size = formatBytes(shot.size);
   return GIVEN_NAME.test(shot.name) ? (
@@ -41,7 +41,7 @@ function Caption({ shot }: { shot: InstanceScreenshotInfo }): JSX.Element {
 
 type OptimisticScreenshotRename = {
   previousName: string;
-  shot: InstanceScreenshotInfo;
+  shot: InstanceFileInfo;
 };
 
 export function ScreenshotsPane({
@@ -75,9 +75,9 @@ export function ScreenshotsPane({
   const totalBytes = useMemo(() => screenshots.reduce((sum, shot) => sum + shot.size, 0), [screenshots]);
   const selection = useSelection(
     sortedScreenshots,
-    useCallback((shot: InstanceScreenshotInfo) => shot.name, []),
+    useCallback((shot: InstanceFileInfo) => shot.name, []),
   );
-  const menuItems = (shot: InstanceScreenshotInfo) =>
+  const menuItems = (shot: InstanceFileInfo) =>
     screenshotMenuItems({
       inst,
       shot,
@@ -92,7 +92,7 @@ export function ScreenshotsPane({
     selection.clear();
     onRefresh();
   };
-  const handleLightboxRename = (shot: InstanceScreenshotInfo, newName: string): void => {
+  const handleLightboxRename = (shot: InstanceFileInfo, newName: string): void => {
     setOptimisticRename({ previousName: shot.name, shot: { ...shot, name: newName } });
     setViewer((current) => (current === viewer && current?.name === shot.name ? { name: newName } : current));
     onRefresh();

@@ -1,22 +1,13 @@
 //! The screenshots of an instance.
 
-use super::ResourceError;
+use super::{InstanceFileInfo, ResourceError};
 use crate::files::PortableName;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::path::Path;
-use ts_rs::TS;
 
 pub(super) const FOLDER: &str = "screenshots";
 /// Screenshots are served as they are.
 pub const SCREENSHOT_FILE_MAX_BYTES: u64 = 32 * 1024 * 1024;
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-pub struct InstanceScreenshotInfo {
-    pub name: String,
-    pub size: u64,
-    /// RFC 3339 UTC, or an empty string when the filesystem has no timestamp.
-    pub modified_at: String,
-}
 
 #[derive(Debug, Deserialize)]
 pub struct RenameScreenshotRequest {
@@ -49,14 +40,8 @@ pub(crate) fn screenshot_name(name: &str) -> Result<PortableName, ResourceError>
     Ok(name)
 }
 
-pub(crate) fn list_screenshots(game: &Path) -> Result<Vec<InstanceScreenshotInfo>, ResourceError> {
-    let files = super::files(game, FOLDER, screenshot_name)?;
-    let files = files.into_iter().map(|file| InstanceScreenshotInfo {
-        name: file.name,
-        size: file.size,
-        modified_at: file.modified_at,
-    });
-    Ok(files.collect())
+pub(crate) fn list_screenshots(game: &Path) -> Result<Vec<InstanceFileInfo>, ResourceError> {
+    super::files(game, FOLDER, screenshot_name)
 }
 
 pub(crate) fn screenshot_media(game: &Path, name: &str) -> Result<ScreenshotMedia, ResourceError> {
@@ -98,21 +83,5 @@ mod tests {
         for name in ["shot.gif", "notes.txt", "png", "shot.png.exe"] {
             assert_eq!(content_type_for_valid_name(name), None);
         }
-    }
-
-    #[test]
-    fn inventory_preserves_existing_wire_fields_and_timestamp_format() {
-        let row = InstanceScreenshotInfo {
-            name: "castle.png".into(),
-            size: 124,
-            modified_at: "2026-05-31T12:00:00+00:00".into(),
-        };
-        assert_eq!(
-            serde_json::to_value(row).unwrap(),
-            serde_json::json!({
-                "name": "castle.png", "size": 124,
-                "modified_at": "2026-05-31T12:00:00+00:00"
-            })
-        );
     }
 }

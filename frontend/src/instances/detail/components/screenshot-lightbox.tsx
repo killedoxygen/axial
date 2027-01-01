@@ -3,7 +3,7 @@ import { IconButton } from '../../../ui/Atoms';
 import { Viewer } from '../../../ui/Viewer';
 import { formatBytes, fmtRelative } from '../../../ui/format';
 import type { EnrichedInstance } from '../../../generated/EnrichedInstance';
-import type { InstanceScreenshotInfo } from '../../../generated/InstanceScreenshotInfo';
+import type { InstanceFileInfo } from '../../../generated/InstanceFileInfo';
 import { deleteScreenshots, renameScreenshot, screenshotFileUrl } from '../screenshot-actions';
 import { resourceMutationState } from '../bulk-actions';
 import { PaneDoing, PaneRefusal } from './resource-bits';
@@ -18,11 +18,11 @@ export function ScreenshotLightbox({
   onRefresh,
 }: {
   inst: EnrichedInstance;
-  shots: InstanceScreenshotInfo[];
+  shots: InstanceFileInfo[];
   name: string;
   onSelect: (name: string) => void;
   onClose: () => void;
-  onRename: (shot: InstanceScreenshotInfo, newName: string) => void;
+  onRename: (shot: InstanceFileInfo, newName: string) => void;
   onRefresh: () => void;
 }): JSX.Element | null {
   const index = shots.findIndex((shot) => shot.name === name);

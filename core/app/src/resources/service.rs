@@ -1,6 +1,6 @@
 //! What the player does with the mods, worlds, screenshots, packs and logs of an instance.
 
-use super::{metadata, mods, packs, screenshots, worlds};
+use super::{InstanceFileInfo, metadata, mods, packs, screenshots, worlds};
 use crate::{
     content::{
         install::{ContentMutations, MutationError, recorded},
@@ -50,13 +50,6 @@ pub enum ResourceError {
     Required(RequiredRefusal),
 }
 
-#[derive(Clone, Debug, Serialize, TS)]
-pub struct InstanceLogInfo {
-    pub name: String,
-    pub size: u64,
-    pub modified_at: String,
-}
-
 #[derive(Debug, Serialize, TS)]
 pub struct InstanceLogTailResponse {
     pub name: String,
@@ -73,8 +66,8 @@ pub struct InstanceResourcesResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub mods_error: Option<String>,
-    pub screenshots: Vec<screenshots::InstanceScreenshotInfo>,
-    pub logs: Vec<InstanceLogInfo>,
+    pub screenshots: Vec<InstanceFileInfo>,
+    pub logs: Vec<InstanceFileInfo>,
 }
 
 #[derive(Debug, Serialize, TS)]
@@ -156,14 +149,11 @@ impl ResourceService {
         self.read(id, worlds::list_worlds)
     }
 
-    pub fn screenshots(
-        &self,
-        id: &InstanceId,
-    ) -> Result<Vec<screenshots::InstanceScreenshotInfo>, ResourceError> {
+    pub fn screenshots(&self, id: &InstanceId) -> Result<Vec<InstanceFileInfo>, ResourceError> {
         self.read(id, screenshots::list_screenshots)
     }
 
-    pub fn logs(&self, id: &InstanceId) -> Result<Vec<InstanceLogInfo>, ResourceError> {
+    pub fn logs(&self, id: &InstanceId) -> Result<Vec<InstanceFileInfo>, ResourceError> {
         self.read(id, list_logs)
     }
 
@@ -575,14 +565,8 @@ fn log_name(name: &str) -> Result<PortableName, ResourceError> {
     Ok(name)
 }
 
-fn list_logs(game: &Path) -> Result<Vec<InstanceLogInfo>, ResourceError> {
-    let files = super::files(game, LOGS, log_name)?;
-    let files = files.into_iter().map(|file| InstanceLogInfo {
-        name: file.name,
-        size: file.size,
-        modified_at: file.modified_at,
-    });
-    Ok(files.collect())
+fn list_logs(game: &Path) -> Result<Vec<InstanceFileInfo>, ResourceError> {
+    super::files(game, LOGS, log_name)
 }
 
 #[cfg(test)]
