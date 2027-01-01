@@ -263,16 +263,8 @@ impl PhysicalWorkOwner {
         self.inner.pressure.constrained()
     }
 
-    pub fn storage_slow(&self) -> bool {
-        self.inner.pressure.storage_slow()
-    }
-
     pub fn observe_io(&self, bytes: u64, elapsed: Duration) {
         self.inner.pressure.io(bytes, elapsed);
-    }
-
-    pub fn worker_limit(&self) -> usize {
-        self.inner.worker_limit
     }
 
     /// Optional work waits while the computer is busy, which a test can't rule out.
@@ -394,16 +386,6 @@ impl PhysicalWorkOwner {
         })
     }
 
-    pub async fn reserve_scratch(
-        &self,
-        bytes: u64,
-    ) -> Result<Option<PhysicalScratchPermit>, PhysicalWorkError> {
-        Ok(self
-            .reserve_scratch_inner(bytes)
-            .await?
-            .map(|permit| PhysicalScratchPermit { _permit: permit }))
-    }
-
     /// Doesn't wait for memory that is still in use.
     pub fn try_reserve_scratch(
         &self,
@@ -421,23 +403,6 @@ impl PhysicalWorkOwner {
             available_scratch_bytes: self.inner.scratch.available_permits() as u64
                 * SCRATCH_UNIT_BYTES,
         }
-    }
-
-    pub fn scratch_limit_bytes(&self) -> u64 {
-        self.inner.scratch_limit_bytes
-    }
-
-    /// Runs `work` on the calling thread. Its scoped jobs may use the admitted
-    /// workers.
-    pub fn try_run_inline_parallel<T, Work>(
-        &self,
-        request: PhysicalWorkRequest,
-        work: Work,
-    ) -> Result<T, PhysicalWorkError>
-    where
-        Work: FnOnce(&PhysicalWorkParallelism) -> T,
-    {
-        Ok(self.try_admit(request)?.run_inline(work))
     }
 
     /// A second background slot, only for reading ahead while nothing else
@@ -966,9 +931,9 @@ mod tests {
     fn host_limits_leave_room_for_foreground_and_bound_large_machines() {
         for (cores, workers, background) in [(1, 2, 1), (2, 2, 1), (8, 6, 2), (128, 8, 2)] {
             let owner = PhysicalWorkOwner::new(PhysicalWorkLimits::for_host(cores));
-            assert_eq!(owner.worker_limit(), workers);
+            assert_eq!(owner.inner.worker_limit, workers);
             assert_eq!(owner.inner.background.available_permits(), background);
-            assert_eq!(owner.scratch_limit_bytes(), SCRATCH_LIMIT_BYTES);
+            assert_eq!(owner.inner.scratch_limit_bytes, SCRATCH_LIMIT_BYTES);
         }
     }
 
@@ -1025,10 +990,9 @@ mod tests {
         let before = idle(&owner);
         let width = |request| {
             owner
-                .try_run_inline_parallel(request, |workers| {
-                    workers.run_ranges(16, 4, |range| range).len()
-                })
+                .try_admit(request)
                 .unwrap()
+                .run_inline(|workers| workers.run_ranges(16, 4, |range| range).len())
         };
         let read = PhysicalWorkRequest::foreground(PhysicalIoClass::Read, 0);
         let readers = width(read);
@@ -1135,18 +1099,16 @@ mod tests {
                     .unwrap()
             });
             let observed = owner
-                .try_run_inline_parallel(
-                    PhysicalWorkRequest::foreground(PhysicalIoClass::Read, 0),
-                    |parallelism| {
-                        let gate = std::sync::Barrier::new(width);
-                        parallelism.run_ranges(10, 4, |range| {
-                            let snapshot = owner.snapshot(PhysicalWorkClass::Foreground);
-                            gate.wait();
-                            (range, std::thread::current().id(), snapshot)
-                        })
-                    },
-                )
-                .unwrap();
+                .try_admit(PhysicalWorkRequest::foreground(PhysicalIoClass::Read, 0))
+                .unwrap()
+                .run_inline(|parallelism| {
+                    let gate = std::sync::Barrier::new(width);
+                    parallelism.run_ranges(10, 4, |range| {
+                        let snapshot = owner.snapshot(PhysicalWorkClass::Foreground);
+                        gate.wait();
+                        (range, std::thread::current().id(), snapshot)
+                    })
+                });
             drop(held);
             assert_eq!(
                 observed
@@ -1177,11 +1139,9 @@ mod tests {
             (10, 1, vec![0..10]),
         ] {
             let observed = owner
-                .try_run_inline_parallel(
-                    PhysicalWorkRequest::foreground(PhysicalIoClass::Read, 0),
-                    |parallelism| parallelism.run_ranges(len, max_workers, |range| range),
-                )
-                .unwrap();
+                .try_admit(PhysicalWorkRequest::foreground(PhysicalIoClass::Read, 0))
+                .unwrap()
+                .run_inline(|parallelism| parallelism.run_ranges(len, max_workers, |range| range));
             assert_eq!(observed, ranges, "{len} entries on {max_workers} workers");
             assert_eq!(idle(&owner), before);
         }
@@ -1191,18 +1151,17 @@ mod tests {
     fn weighted_ranges_preserve_order_and_cover_skewed_files_once() {
         let owner = PhysicalWorkOwner::new(PROCESS_LIMITS);
         let before = idle(&owner);
-        let observed = owner.try_run_inline_parallel(
-            PhysicalWorkRequest::foreground(PhysicalIoClass::Read, 0),
-            |workers| {
+        let (unequal, large) = owner
+            .try_admit(PhysicalWorkRequest::foreground(PhysicalIoClass::Read, 0))
+            .unwrap()
+            .run_inline(|workers| {
                 let sizes = [1, 0, 1, 1, 4, 4, 4];
                 (
                     workers.run_weighted_ranges(sizes.len(), 4, |i| sizes[i], |r| r),
                     workers.run_weighted_ranges(5, 2, |i| if i < 3 { 0 } else { u64::MAX }, |r| r),
                 )
-            },
-        );
+            });
         let after = idle(&owner);
-        let (unequal, large) = observed.unwrap();
         assert_eq!(unequal, [0..4, 4..5, 5..6, 6..7]);
         assert_eq!(large, [0..4, 4..5]);
         assert_eq!(before, after);
@@ -1214,19 +1173,17 @@ mod tests {
         let before = idle(&owner);
         let caller = std::thread::current().id();
         let observed = owner
-            .try_run_inline_parallel(
-                PhysicalWorkRequest::background(PhysicalIoClass::Read, 0),
-                |parallelism| {
-                    parallelism.run_ranges(10, 4, |range| {
-                        (
-                            range,
-                            std::thread::current().id(),
-                            owner.snapshot(PhysicalWorkClass::Background),
-                        )
-                    })
-                },
-            )
-            .unwrap();
+            .try_admit(PhysicalWorkRequest::background(PhysicalIoClass::Read, 0))
+            .unwrap()
+            .run_inline(|parallelism| {
+                parallelism.run_ranges(10, 4, |range| {
+                    (
+                        range,
+                        std::thread::current().id(),
+                        owner.snapshot(PhysicalWorkClass::Background),
+                    )
+                })
+            });
         assert_eq!(observed.len(), 1);
         let (range, thread, snapshot) = &observed[0];
         assert_eq!((range.clone(), *thread), (0..10, caller));
@@ -1246,8 +1203,7 @@ mod tests {
             scratch_bytes: SCRATCH_UNIT_BYTES,
         });
         let scratch = owner
-            .reserve_scratch(SCRATCH_UNIT_BYTES)
-            .await
+            .try_reserve_scratch(SCRATCH_UNIT_BYTES)
             .expect("reserve process scratch")
             .expect("nonzero scratch permit");
         let waiting = owner.group();

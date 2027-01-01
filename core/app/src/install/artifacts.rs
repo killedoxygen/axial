@@ -610,14 +610,12 @@ pub(crate) mod tests {
     /// Runs `work` under one read admission that doesn't wait.
     pub(crate) fn admitted<T>(work: impl FnOnce(&PhysicalWorkParallelism) -> T) -> T {
         fixture_physical_work()
-            .try_run_inline_parallel(
-                axial_resource::PhysicalWorkRequest::foreground(
-                    axial_resource::PhysicalIoClass::Read,
-                    0,
-                ),
-                work,
-            )
+            .try_admit(axial_resource::PhysicalWorkRequest::foreground(
+                axial_resource::PhysicalIoClass::Read,
+                0,
+            ))
             .expect("fixture inventory worker")
+            .run_inline(work)
     }
 
     pub(crate) async fn preparation_child(selector: &str) -> bool {

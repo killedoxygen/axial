@@ -79,10 +79,6 @@ impl Pressure {
         }
     }
 
-    pub fn storage_slow(&self) -> bool {
-        !self.ignored() && self.slow_until.load(Relaxed) > self.millis()
-    }
-
     pub fn dispatched(&self, latency: Duration) {
         if latency >= Duration::from_millis(32) {
             self.quiet_until.fetch_max(self.millis() + 2_000, Relaxed);
@@ -127,7 +123,6 @@ mod tests {
         assert!(!pressure.constrained());
         pressure.io(4096, Duration::from_millis(30));
         assert!(pressure.constrained());
-        assert!(pressure.storage_slow());
         pressure.slow_until.store(0, Relaxed);
         assert!(!pressure.constrained());
         pressure.dispatched(Duration::from_millis(40));
