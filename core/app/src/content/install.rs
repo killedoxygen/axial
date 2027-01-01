@@ -410,14 +410,6 @@ impl JarScreen {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
-pub struct MutationReceipt {
-    pub operation_id: String,
-    pub instance_id: InstanceId,
-    pub status: &'static str,
-    pub changed_files: usize,
-}
-
 /// What else becomes true in the transaction that ends a complete change, so that no exit can come
 /// between them.
 pub(crate) type Completion =
@@ -508,7 +500,7 @@ impl ContentMutations {
         instance: RegisteredInstance,
         pack: ResolvedPack,
         include_overrides: bool,
-    ) -> Result<TaskHandle<Result<MutationReceipt, MutationError>>, MutationError> {
+    ) -> Result<TaskHandle<Result<(), MutationError>>, MutationError> {
         let plan = pack.archive.plan_all(include_overrides)?;
         let service = service.clone();
         let owner = self.clone();
@@ -586,7 +578,7 @@ impl ContentMutations {
         version_id: String,
         plan: PackPlan,
         cancel: &CancellationToken,
-    ) -> Result<MutationReceipt, MutationError> {
+    ) -> Result<(), MutationError> {
         let target = &instance.record().instance;
         if cancel.is_cancelled() {
             return Err(MutationError::Cancelled);
@@ -613,12 +605,7 @@ impl ContentMutations {
                 .collect::<HashSet<_>>()
                 == destinations
             {
-                return Ok(MutationReceipt {
-                    operation_id: uuid::Uuid::new_v4().to_string(),
-                    instance_id: target.id.clone(),
-                    status: "complete",
-                    changed_files: 0,
-                });
+                return Ok(());
             }
             return Err(MutationError::Conflict);
         }
@@ -783,7 +770,7 @@ impl ContentMutations {
         canonical_id: &CanonicalId,
         version_id: &str,
         selection_ids: &[String],
-    ) -> Result<TaskHandle<Result<MutationReceipt, MutationError>>, MutationError> {
+    ) -> Result<TaskHandle<Result<(), MutationError>>, MutationError> {
         let id = &instance.record().instance.id;
         let files = self
             .pack_preview(service, id, canonical_id, Some(version_id))
@@ -1096,7 +1083,7 @@ impl ContentMutations {
         &self,
         plan: TargetedPlan,
         allow_incompatible: bool,
-    ) -> Result<TaskHandle<Result<MutationReceipt, MutationError>>, MutationError> {
+    ) -> Result<TaskHandle<Result<(), MutationError>>, MutationError> {
         let instance = self
             .directories
             .admit(plan.state().instance_id())
@@ -1112,7 +1099,7 @@ impl ContentMutations {
         plan: TargetedPlan,
         allow_incompatible: bool,
         replace: Vec<String>,
-    ) -> Result<TaskHandle<Result<MutationReceipt, MutationError>>, MutationError> {
+    ) -> Result<TaskHandle<Result<(), MutationError>>, MutationError> {
         if &instance.record().instance.id != plan.state().instance_id() {
             return Err(MutationError::Changed);
         }
@@ -1131,7 +1118,7 @@ impl ContentMutations {
         instance: RegisteredInstance,
         receipt: Receipt,
         cancel: &CancellationToken,
-    ) -> Result<MutationReceipt, MutationError> {
+    ) -> Result<(), MutationError> {
         let screen = JarScreen::new(&instance, &self.game_of(instance.record()), &receipt);
         self.accept(
             instance,
@@ -1215,7 +1202,7 @@ impl ContentMutations {
         &self,
         instance: RegisteredInstance,
         ids: &[CanonicalId],
-    ) -> Result<TaskHandle<Result<MutationReceipt, MutationError>>, MutationError> {
+    ) -> Result<TaskHandle<Result<(), MutationError>>, MutationError> {
         if ids.is_empty() || ids.iter().collect::<HashSet<_>>().len() != ids.len() {
             return Err(MutationError::Changed);
         }
@@ -1253,7 +1240,7 @@ impl ContentMutations {
         content: &CanonicalId,
         enabled: bool,
         with_dependents: bool,
-    ) -> Result<TaskHandle<Result<MutationReceipt, MutationError>>, MutationError> {
+    ) -> Result<TaskHandle<Result<(), MutationError>>, MutationError> {
         let instance = self
             .directories
             .admit(id)
@@ -1368,7 +1355,7 @@ impl ContentMutations {
         &self,
         id: &InstanceId,
         files: Vec<(PortableName, Vec<u8>)>,
-    ) -> Result<TaskHandle<Result<MutationReceipt, MutationError>>, MutationError> {
+    ) -> Result<TaskHandle<Result<(), MutationError>>, MutationError> {
         let instance = self
             .directories
             .admit(id)
@@ -1454,7 +1441,7 @@ impl ContentMutations {
         after: ContentManifest,
         sources: HashMap<String, Source>,
         cancel: &CancellationToken,
-    ) -> Result<MutationReceipt, MutationError> {
+    ) -> Result<(), MutationError> {
         let receipt = self.prepare_batch(&instance, before, raw, after, sources, None)?;
         self.accept_batch(instance, receipt, cancel).await
     }
@@ -1539,7 +1526,7 @@ impl ContentMutations {
         instance: RegisteredInstance,
         receipt: Receipt,
         cancel: &CancellationToken,
-    ) -> Result<MutationReceipt, MutationError> {
+    ) -> Result<(), MutationError> {
         self.accept(instance, receipt, HashMap::new(), None, None, cancel)
             .await
     }
@@ -1554,7 +1541,7 @@ impl ContentMutations {
         pack: Option<&PackPlan>,
         screen: Option<&JarScreen>,
         cancel: &CancellationToken,
-    ) -> Result<MutationReceipt, MutationError> {
+    ) -> Result<(), MutationError> {
         if cancel.is_cancelled() {
             return Err(MutationError::Cancelled);
         }
@@ -1583,7 +1570,7 @@ impl ContentMutations {
         }
         result?;
         self.progress.step("content_commit", 1, 1);
-        Ok(receipt.completed())
+        Ok(())
     }
 
     fn persist_receipt(&self, receipt: &Receipt) -> Result<(), MutationError> {
@@ -1657,7 +1644,7 @@ impl ContentMutations {
     pub fn resume(
         &self,
         id: &InstanceId,
-    ) -> Result<TaskHandle<Result<MutationReceipt, MutationError>>, MutationError> {
+    ) -> Result<TaskHandle<Result<(), MutationError>>, MutationError> {
         let instance = self
             .directories
             .admit_content_settlement(id)
@@ -1684,9 +1671,7 @@ impl ContentMutations {
                     return Err(MutationError::Cancelled);
                 };
                 change::forget(&instance, &receipt).await;
-                complete
-                    .then(|| receipt.completed())
-                    .ok_or(MutationError::Cancelled)
+                complete.then_some(()).ok_or(MutationError::Cancelled)
             })
             .map_err(|_| MutationError::Unavailable)
     }
@@ -1706,17 +1691,6 @@ fn clear_ended(directories: &InstanceDirectories) -> Option<()> {
         }
     }
     Some(())
-}
-
-impl Receipt {
-    fn completed(&self) -> MutationReceipt {
-        MutationReceipt {
-            operation_id: self.operation_id.to_string(),
-            instance_id: self.instance_id.clone(),
-            status: "complete",
-            changed_files: self.changes.len(),
-        }
-    }
 }
 
 fn entries(files: &[PlannedFile]) -> ContentResult<Vec<ManifestEntry>> {
@@ -2572,7 +2546,7 @@ pub(crate) mod tests {
         let payload = vec![42; 17 * 1024 * 1024];
         let instance = owner.directories.admit(&id).unwrap();
         let record = receipt(&instance, &payload);
-        let result = owner
+        owner
             .accept(
                 instance,
                 record,
@@ -2583,7 +2557,6 @@ pub(crate) mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(result.status, "complete");
         let directory = root.path().join("instances").join(id.as_str());
         assert_eq!(
             std::fs::read(directory.join("resourcepacks/pack.zip")).unwrap(),
@@ -3114,7 +3087,7 @@ pub(crate) mod tests {
             b"unowned pack bytes",
         )
         .unwrap();
-        let result = owner
+        owner
             .remove(
                 owner.directories.admit(&id).unwrap(),
                 std::slice::from_ref(&canonical_id),
@@ -3124,7 +3097,6 @@ pub(crate) mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(result.changed_files, 0);
         assert!(owner.installed(&id).unwrap().is_empty());
         assert_eq!(
             std::fs::read(directory.join("resourcepacks/user.zip")).unwrap(),
@@ -3714,7 +3686,7 @@ pub(crate) mod tests {
                 ("overrides/config/empty.txt", b""),
             ],
         );
-        let result = owner
+        owner
             .install_pack(
                 &catalog(&owner),
                 owner.directories.admit(&id).unwrap(),
@@ -3726,7 +3698,6 @@ pub(crate) mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(result.changed_files, 3);
         assert_eq!(
             std::fs::read(directory.join("config/nested/settings.txt")).unwrap(),
             b"client"
@@ -3744,22 +3715,18 @@ pub(crate) mod tests {
             b"user bytes"
         );
         assert!(!owner.has_unsettled_effects());
-        assert_eq!(
-            owner
-                .install_pack(
-                    &catalog(&owner),
-                    owner.directories.admit(&id).unwrap(),
-                    pack.clone(),
-                    true
-                )
-                .unwrap()
-                .join()
-                .await
-                .unwrap()
-                .unwrap()
-                .changed_files,
-            0
-        );
+        owner
+            .install_pack(
+                &catalog(&owner),
+                owner.directories.admit(&id).unwrap(),
+                pack.clone(),
+                true,
+            )
+            .unwrap()
+            .join()
+            .await
+            .unwrap()
+            .unwrap();
         std::fs::write(directory.join("config/nested/settings.txt"), b"user edit").unwrap();
         assert!(matches!(
             owner
@@ -3832,7 +3799,7 @@ pub(crate) mod tests {
     async fn full_pack_honors_excluded_overrides() {
         let (root, owner, id) = fixture().await;
         let pack = pack(&[], &[("overrides/config/settings.txt", b"client")]);
-        let result = owner
+        owner
             .install_pack(
                 &catalog(&owner),
                 owner.directories.admit(&id).unwrap(),
@@ -3844,7 +3811,6 @@ pub(crate) mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(result.changed_files, 0);
         assert!(
             !root
                 .path()
@@ -3922,7 +3888,7 @@ pub(crate) mod tests {
                 assert!(!directory.join("config/settings.txt").exists());
                 assert!(!directory.join(MANIFEST_FILE).exists());
             } else {
-                assert_eq!(result.unwrap().changed_files, 2);
+                result.unwrap();
                 assert_eq!(
                     std::fs::read(directory.join("config/downloaded/data.bin")).unwrap(),
                     b"download"
@@ -4465,7 +4431,7 @@ pub(crate) mod tests {
                     source: None,
                 });
             }
-            let result = owner
+            owner
                 .accept(
                     instance,
                     receipt,
@@ -4476,7 +4442,6 @@ pub(crate) mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(result.changed_files, 2 + variants.len());
             assert_eq!(
                 std::fs::read(directory.join("resourcepacks/known.zip")).unwrap(),
                 b"known"
