@@ -2,18 +2,13 @@ import { useEffect, useMemo, useState } from 'preact/hooks';
 import type { ContextMenuItem } from './ContextMenu';
 
 export interface SelectionState<T> {
-  selectedIds: Set<string>;
   selectedItems: T[];
   selectedCount: number;
   allSelected: boolean;
-  someSelected: boolean;
   isSelected: (id: string) => boolean;
-  select: (id: string) => void;
-  deselect: (id: string) => void;
   toggle: (id: string) => void;
   clear: () => void;
   selectAll: () => void;
-  selectOnly: (id: string) => void;
 }
 
 export function useSelection<T>(items: T[], getId: (item: T) => string): SelectionState<T> {
@@ -42,22 +37,12 @@ export function useSelection<T>(items: T[], getId: (item: T) => string): Selecti
 
   const selectedCount = selectedIds.size;
   const allSelected = itemIds.length > 0 && selectedCount === itemIds.length;
-  const someSelected = selectedCount > 0 && !allSelected;
 
   return {
-    selectedIds,
     selectedItems,
     selectedCount,
     allSelected,
-    someSelected,
     isSelected: (id) => selectedIds.has(id),
-    select: (id) => setSelectedIds((current) => new Set(current).add(id)),
-    deselect: (id) =>
-      setSelectedIds((current) => {
-        const next = new Set(current);
-        next.delete(id);
-        return next;
-      }),
     toggle: (id) =>
       setSelectedIds((current) => {
         const next = new Set(current);
@@ -70,7 +55,6 @@ export function useSelection<T>(items: T[], getId: (item: T) => string): Selecti
       }),
     clear: () => setSelectedIds(new Set()),
     selectAll: () => setSelectedIds(new Set(itemIds)),
-    selectOnly: (id) => setSelectedIds(new Set([id])),
   };
 }
 
