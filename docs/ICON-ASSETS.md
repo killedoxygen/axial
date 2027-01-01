@@ -38,7 +38,7 @@ because Discord rounds the corners itself.
 ## Loader marks
 
 `vanilla_icon.svg`, `fabric_icon.svg`, `forge_icon.svg`, `neoforge_icon.svg`
-and `quilt_icon.svg` under `frontend/static/` are repository-authored redrawings
+and `quilt_icon.svg` under `frontend/static/` are Axial's redrawings
 of each loader's own logo: the creeper's face, Fabric's length of cloth,
 Forge's anvil, NeoForge's fox, and Quilt's nine patches with one turned. They
 are rendered as monochrome CSS masks in creation tiles, downloads and instance
@@ -78,7 +78,7 @@ The import names other launchers with `launcher_<name>.svg` under
 launcher has the vanilla mark, and ElyPrismLauncher and Freesm Launcher have
 Prism's, because their logos have the same shape.
 
-- `modrinth` and `curseforge` are byte-exact from Simple Icons.
+- `modrinth` and `curseforge` are the unchanged files of Simple Icons.
 - `prism` and `multimc` are Axial's own drawings on the same 24 by 24 view box:
   a hexagon around its cube, and a grass block with the infinity sign.
   MultiMC's licence leaves its logo out.
@@ -92,30 +92,27 @@ remain their owners'.
 
 ## Interface icons
 
-The interface icon registry in `frontend/src/ui/Icons.tsx` exposes 52 semantic
-names backed by exact `lucide-preact@1.25.0`. UI component contracts accept the
-closed `IconName` union; backend and domain strings remain untyped until a UI
-presenter maps them to that union. The `stroke` prop maps directly to Lucide's
-`strokeWidth`, preserving intentional per-surface weight adjustments.
+`frontend/src/ui/Icons.tsx` names the icons of the interface. They come from
+`lucide-preact`, except for two that it lacks. The `stroke` prop is Lucide's
+`strokeWidth`.
 
-The byte-exact upstream ISC/MIT notice ships at
+The package's ISC/MIT notice ships unchanged at
 `frontend/static/licenses/Lucide-ISC.txt`. Update it together with the package.
 
 ## Worlds empty art
 
-The Worlds empty state uses the repository-authored masks
+The empty Worlds page uses two masks that were drawn for Axial,
 `frontend/static/worlds-empty-base.svg` and
-`frontend/static/worlds-empty-accent.svg`. Keep their shared view box and
-separate base/accent geometry so theme colors remain CSS-owned.
+`frontend/static/worlds-empty-accent.svg`. They share a view box and are
+two files so that CSS can give each its own colour.
 
 ## Default skins
 
 `frontend/static/skins/` holds Minecraft's nine default player skins: Steve,
-Alex, Ari, Efe, Kai, Makena, Noor, Sunny and Zuri. Each PNG is byte-exact with
-Mojang's texture of the same SHA-256 at `https://textures.minecraft.net/texture/`,
-so its hash is its upstream address. They are Mojang's artwork, shipped only so
-the skin library and player heads have the game's own defaults offline, under
-the Minecraft Usage Guidelines.
+Alex, Ari, Efe, Kai, Makena, Noor, Sunny and Zuri. Each PNG is the
+unchanged file from `https://textures.minecraft.net/texture/`, where its address
+is its SHA-256. They are Mojang's artwork and are shipped, under the Minecraft
+Usage Guidelines, so that the skins and player heads are there offline.
 
 ## First game photos
 

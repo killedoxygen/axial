@@ -4,32 +4,30 @@ Axial is one desktop process: a Tauri shell hosts the Preact interface, which ta
 
 | Path | Role |
 |---|---|
-| `apps/desktop` | Tauri shell: windows, native sign-in, updater, Discord presence and process lifetime. |
-| `apps/api` | Authenticated loopback HTTP API; thin adapters over `core/app`. Also runs headless (`task dev:api`). |
-| `core/app` | Application features, one module per feature (`install`, `launch`, `instances`, `content`, `accounts`, `settings`, ...). Owns SQLite state, the sealed sign-ins (their key is in the system keyring), operation recovery and the public wire types. |
-| `core/minecraft` | Minecraft and loader domain: version metadata, downloads, Java runtimes, loader installers and processors, the installation of game files. |
-| `runtime` | [Compatibility compiler](RUNTIME.md), subsystem templates, local vanilla assembly and loader-native linking. Automatic activation is disabled during qualification. |
-| `core/fs` | Capability-scoped filesystem: root/lease admission, staged writes, atomic promotion, and observation windows. |
-| `core/resource` | Process-wide physical work admission (worker and I/O budgets). |
+| `apps/desktop` | Tauri shell: windows, native sign-in, updater, Discord presence and shutdown. |
+| `apps/api` | The loopback HTTP API over `core/app`. Also runs without the desktop app (`task dev:api`). |
+| `core/app` | Application features, one module per feature (`install`, `launch`, `instances`, `content`, `accounts`, `settings`, ...). Also holds the SQLite database, the sealed sign-ins (their key is in the system keyring), the recovery of interrupted work and the wire types. |
+| `core/minecraft` | Minecraft and its loaders: version metadata, downloads, Java runtimes, loader installers and processors, the installation of game files. |
+| `runtime` | The [compiler](../runtime/README.md) that makes games start faster, and the Java code that runs in the game. |
+| `core/fs` | Files: who may use a folder, staged writes and atomic moves. |
+| `core/resource` | Limits for work on the processor and the disk, shared by the whole process. |
 | `frontend` | Preact interface. `frontend/src/generated` holds wire types generated from `core/app` (`task contracts:generate`). |
-| `acceptance` | Integration fixtures, fake providers, and [launcher and game benchmarks](../acceptance/bench/README.md). |
+| `acceptance` | Test fixtures, a fake Java and [benchmarks for the launcher and the game](../acceptance/bench/README.md). |
 | `scripts` | Release packaging and the app icons. |
 
 ## Key rules
 
-- Each behaviour, piece of state and wire contract has one owner module. HTTP routes do not contain product logic.
+- Each behaviour, piece of state and wire type belongs to one module. HTTP routes contain no product logic.
 - A game file is right when its hash is. An installation leaves what is right, downloads the rest beside the library and moves it to its place, and records the version last. An interrupted one goes on at the next start.
-- A durable record names an instance's folder by its ID. It never holds a disk or file number: a copy, a restored backup and sometimes a restart change those. Only caches may compare them, because they are rebuilt.
-- Wire types are generated from Rust; the frontend never hand-mirrors backend state.
+- A stored record names an instance's folder by its ID. It never holds a disk or file number: a copy, a restored backup and sometimes a restart change those. Only caches may compare them, because they are rebuilt.
+- Wire types are generated from Rust, and the frontend doesn't copy them by hand.
 
-## Game integration
+## Starting a game
 
-The launcher starts the installed Minecraft client or its configured loader. The [launch coordinator](../core/app/src/launch/coordinator.rs) owns admission, prepares verified native libraries and revalidates the launch receipt immediately before spawn. Preflight can warm the same native files under the background work budget. A running session retains its receipts through process and output settlement.
+The [launch coordinator](../core/app/src/launch/coordinator.rs) gets the account, the files, the Java and the native libraries ready and builds the command. The files of the command are checked again right before the start. When an instance is selected, most of this can happen ahead of Play. The native libraries stay until the process and its output have ended.
 
 The [guard](../core/app/src/guard/mod.rs) looks at every mod file once before any Java reads it, for Play, for launches that are prepared ahead and for test starts. It never runs the file. A file that does what stealers do and that nobody published on Modrinth waits until the player allows or disables it.
 
-[Quick Play](../core/app/src/launch/quick_play.rs) uses the destination arguments advertised by the installed version. A launch request or boot log alone cannot confirm world entry. Ordinary launches supply no in-game timing or world-entry signal.
+[Quick Play](../core/app/src/launch/quick_play.rs) uses the arguments that the installed version knows. Axial doesn't learn whether the player reached the world.
 
-The [delivery owner](../core/app/src/launch/delivery.rs) keeps the original launch plan intact. Admission checks the optimization preference, loader, version, JVM, exact classpath and managed input revisions. The process owner validates the ordinary launch and rechecks the optional artifact immediately before spawn. If the optional proof fails, it selects the original command. If the ordinary proof fails, it refuses the launch. Selection is logged separately from the preference. The [process owner](../core/app/src/launch/supervise.rs) starts a game a second time only if prepared code was in use and the game crashed before its title, once in each Play and with the original command.
-
-The [compiler](../runtime/README.md) runs offline during explicit preparation. Rust publishes a separate immutable JAR and then its receipt through the managed library and keeps the receipt's digest in the metadata store. Neither file grants itself permission to run. The catalog has no dependency on compiler coverage. Normal builds continue to start the installed game while the [release gates](RUNTIME.md#release-gates) are open.
+With `Optimize automatically` on, Axial [prepares a faster start](RUNTIME.md) in the background. The original command is always built too. If the prepared files no longer fit, the game starts with the original command. If a file of the original command is wrong, the launch is refused. When a prepared game crashes before its title, [the session](../core/app/src/launch/supervise.rs) starts it once more with the original command.
