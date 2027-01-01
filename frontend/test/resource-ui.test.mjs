@@ -345,8 +345,6 @@ test('mixed mod deletion routes managed entries through content ownership', asyn
         {
           canonical_id: 'modrinth:owned',
           kind: 'mod',
-          provider: 'modrinth',
-          project_id: 'owned',
           version_id: 'current',
           filename: 'managed.jar',
           enabled: false,
@@ -364,8 +362,6 @@ function managed(id, filename, requiredBy) {
     canonical_id: id,
     title: filename.replace(/\.jar$/, ''),
     kind: /** @type {const} */ ('mod'),
-    provider: /** @type {const} */ ('modrinth'),
-    project_id: id,
     version_id: 'current',
     filename,
     enabled: true,

@@ -318,7 +318,7 @@ async fn plan(
                 .setup
                 .plan_content(&id(&instance_id)?, &request.selections)
                 .await?;
-            view::into_instance_plan(&plan, instance_id, new_game)
+            view::into_instance_plan(&plan, new_game)
         }
         TargetRef::Draft {
             loader,
@@ -330,7 +330,7 @@ async fn plan(
             let resolution = view::preview_draft(&state.service, &target, &request.selections)
                 .await
                 .map_err(|_| unavailable())?;
-            view::into_plan(&resolution, None, &target)
+            view::into_plan(&resolution)
         }
     }))
 }
@@ -797,14 +797,12 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{listing}");
         assert_eq!(
             listing["entries"],
-            json!([{"canonical_id":"modrinth:owned","kind":"mod","provider":"modrinth",
-                "project_id":"owned","version_id":"v1","filename":"owned.jar","enabled":true,
+            json!([{"canonical_id":"modrinth:owned","kind":"mod","version_id":"v1","filename":"owned.jar","enabled":true,
                 "title":"Historical owned"}])
         );
         assert_eq!(
             listing["packs"],
-            json!([{"canonical_id":"modrinth:pack","provider":"modrinth","project_id":"pack",
-                "version_id":"v1","paths":[]}])
+            json!([{"canonical_id":"modrinth:pack","provider":"modrinth","paths":[]}])
         );
         let (status, updates) = fixture.get(&format!("{endpoint}/updates")).await;
         assert_eq!((status, updates), (StatusCode::OK, json!({"updates":[]})));

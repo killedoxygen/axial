@@ -69,9 +69,6 @@ async function settle() {
 const selection = { canonical_id: 'modrinth:project', kind: 'mod', version_id: 'pinned-version' };
 /** @type {import('../src/generated/ResolutionPlan').ResolutionPlan} */
 const conflictPlan = {
-  instance_id: 'instance-a',
-  loader: 'fabric',
-  game_version: '1.21.1',
   items: [],
   conflicts: [{ canonical_id: selection.canonical_id, kind: 'incompatible', detail: 'Requires another version.' }],
   total_download_bytes: 0,
@@ -332,15 +329,12 @@ test('a staged pack is read with the active Discover filters and decides which p
   ]);
   assert.equal(staging.value.pending, true);
   requests[1].response.resolve({
-    loader: 'fabric',
-    game_version: '1.21.1',
     total_download_bytes: 0,
     items: [
       {
         canonical_id: 'modrinth:needs-mod',
         title: 'Needs mod',
         kind: 'mod',
-        project_id: 'needs-mod',
         version_id: 'v',
         version_number: '1',
         filename: 'needs-mod.jar',
@@ -415,8 +409,6 @@ test('a fit check that failed is not a fit, and asking again replaces it', async
   await asked(3);
   assert.deepEqual(requests[2].args, requests[1].args);
   requests[2].response.resolve({
-    loader: 'fabric',
-    game_version: '1.21.1',
     total_download_bytes: 0,
     items: [],
     conflicts: [],
@@ -696,7 +688,6 @@ test('install the rest re-plans without unavailable selections and what needs th
     canonical_id: id,
     title: id,
     kind: 'mod',
-    project_id: id.slice('modrinth:'.length),
     version_id: 'v',
     version_number: '1',
     filename: `${id}.jar`,
@@ -707,8 +698,6 @@ test('install the rest re-plans without unavailable selections and what needs th
   });
   /** @type {import('../src/generated/ResolutionPlan').ResolutionPlan} */
   const partialPlan = {
-    loader: 'fabric',
-    game_version: '1.21.1',
     items: [item(ok.canonical_id, []), item(needsGone.canonical_id, ['gone'])],
     conflicts: [
       { canonical_id: gone.canonical_id, title: 'Gone', kind: 'unavailable', detail: 'No compatible version.' },

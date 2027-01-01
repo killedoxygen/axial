@@ -232,7 +232,7 @@ impl SetupService {
         let resolution = preview_draft(content, &resolution_target, &request.selections)
             .await
             .map_err(|_| InstanceError::SetupUnavailable)?;
-        let plan = into_plan(&resolution, None, &resolution_target);
+        let plan = into_plan(&resolution);
         let plan_id = if resolution.conflicts.is_empty() {
             let mut plans = self.plans.lock().expect("setup plans lock poisoned");
             plans.retain(|_, plan| plan.expires_at_ms > now_ms());

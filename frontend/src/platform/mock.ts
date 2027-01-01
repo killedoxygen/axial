@@ -448,8 +448,6 @@ function mockEntry(
     canonical_id: canonicalId,
     title,
     kind,
-    provider: 'modrinth',
-    project_id: projectId,
     version_id: `${projectId}-${version}`,
     filename,
     enabled: true,
@@ -479,9 +477,7 @@ const mockInstancePacks: Record<string, InstalledPack[]> = {
     {
       canonical_id: 'modrinth:1KVo5zza',
       provider: 'modrinth',
-      project_id: '1KVo5zza',
       title: 'Fabulously Optimized',
-      version_id: '1KVo5zza-6.4.0',
       version_number: '6.4.0',
       paths: [
         'mods/fabric-api-0.129.0+1.21.5.jar',
@@ -765,7 +761,6 @@ function mockResolvePlan(instanceId: string | undefined, selections: ResolutionS
         canonical_id: entry.id,
         title: item?.title ?? entry.id,
         kind: item?.kind ?? ('mod' as ContentKind),
-        project_id: projectId,
         version_id: `${projectId}-${latest?.number ?? '1.0.0'}`,
         version_number: latest?.number ?? '1.0.0',
         filename: `${projectId}-${latest?.number ?? '1.0.0'}.${extension}`,
@@ -783,9 +778,6 @@ function mockResolvePlan(instanceId: string | undefined, selections: ResolutionS
   const local = instanceId ? (mockLocalMods[instanceId] ?? []) : [];
   const existing = items.filter((item) => !item.already_installed && local.some((mod) => mod.name === item.filename));
   return {
-    instance_id: instanceId,
-    loader: 'fabric',
-    game_version: '1.21.6',
     new_game: items.some((item) => item.kind === 'mod') ? mockNewGame(instanceId) : undefined,
     items: items.map((item) => (existing.includes(item) ? { ...item, existing_file: 'different' as const } : item)),
     conflicts: [
@@ -921,8 +913,6 @@ function mockContentInstall(body: unknown): InstallAccepted {
       canonical_id: item.canonical_id,
       title: item.title,
       kind: item.kind,
-      provider: 'modrinth',
-      project_id: item.project_id,
       version_id: item.version_id,
       filename: item.filename,
       enabled: true,
@@ -968,11 +958,8 @@ function mockModpackFiles(instanceId: string, canonicalId: string): ModpackFiles
   const item = mockCatalogItem(canonicalId);
   if (!item) throw apiError(404, 'Not Found', { error: 'content not found' });
   return {
-    canonical_id: canonicalId,
     version_id: `${item.project_id}-v1`,
     name: item.title,
-    minecraft: MOCK_FABRIC_MC_VERSION,
-    loader: 'fabric',
     new_game: mockNewGame(instanceId),
     files: [
       {
@@ -1017,7 +1004,7 @@ function mockContentUpdates(instanceId: string): UpdatesResponse {
     const latest = seed?.versions[0];
     if (!latest) return [];
     if (mockConflictsFor([entry.canonical_id], installed).length > 0) return [];
-    const latestId = `${entry.project_id}-${latest.number}`;
+    const latestId = `${entry.canonical_id.replace('modrinth:', '')}-${latest.number}`;
     if (latestId === entry.version_id) return [];
     return [
       {

@@ -5,7 +5,7 @@ import type { ContentKind } from "./ContentKind";
 import type { ExistingFileState } from "./ExistingFileState";
 import type { ResolutionReason } from "./ResolutionReason";
 
-export type PlanItem = { canonical_id: CanonicalId, title: string, kind: ContentKind, project_id: string, version_id: string, version_number: string, filename: string, sha1?: string, sha512?: string, size?: number, dependencies?: Array<ContentDependency>, reason: ResolutionReason, already_installed: boolean, update: boolean, 
+export type PlanItem = { canonical_id: CanonicalId, title: string, kind: ContentKind, version_id: string, version_number: string, filename: string, size?: number, dependencies?: Array<ContentDependency>, reason: ResolutionReason, already_installed: boolean, update: boolean, 
 /**
  * A file of the player is there already.
  */
