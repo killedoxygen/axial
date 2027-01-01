@@ -569,18 +569,34 @@ impl PhysicalWorkAdmission {
         T: Send + 'static,
         Work: FnOnce(PhysicalWorkCancellation, PhysicalWorkParallelism) -> T + Send + 'static,
     {
+        self.run_blocking(None, work).await
+    }
+
+    async fn run_blocking<T, Work>(
+        self,
+        registration: Option<PhysicalWorkGroupRegistration>,
+        work: Work,
+    ) -> Result<T, PhysicalWorkError>
+    where
+        T: Send + 'static,
+        Work: FnOnce(PhysicalWorkCancellation, PhysicalWorkParallelism) -> T + Send + 'static,
+    {
         let cancelled = Arc::new(AtomicBool::new(false));
         let mut cancel_on_drop = CancelOnDrop {
             cancelled: Arc::clone(&cancelled),
             armed: true,
         };
         let cancellation = PhysicalWorkCancellation {
-            group_cancelled: None,
+            group_cancelled: registration
+                .as_ref()
+                .map(|registration| Arc::clone(&registration.inner.cancelled)),
             task_cancelled: cancelled,
         };
         let queued = Instant::now();
         let task = tokio::task::spawn_blocking(move || {
             self.owner.pressure.dispatched(queued.elapsed());
+            // Ends after the admission, so a drained group holds no workers.
+            let _registration = registration;
             let _admission = self;
             let parallelism = _admission.parallelism();
             if cancellation.is_cancelled() {
@@ -793,29 +809,11 @@ impl PhysicalWorkGroup {
                 return Err(PhysicalWorkError::Cancelled);
             }
         };
-        let task_cancelled = Arc::new(AtomicBool::new(false));
-        let mut cancel_on_drop = CancelOnDrop {
-            cancelled: Arc::clone(&task_cancelled),
-            armed: true,
-        };
-        let cancellation = PhysicalWorkCancellation {
-            group_cancelled: Some(Arc::clone(&self.inner.cancelled)),
-            task_cancelled,
-        };
-        let queued = Instant::now();
-        let task = tokio::task::spawn_blocking(move || {
-            admission.owner.pressure.dispatched(queued.elapsed());
-            let _registration = registration;
-            let _admission = admission;
-            if cancellation.is_cancelled() {
-                PhysicalWorkOutput::Cancelled
-            } else {
-                PhysicalWorkOutput::Complete(work(cancellation))
-            }
-        });
-        let result = map_task_result(task.await);
-        cancel_on_drop.armed = false;
-        result
+        admission
+            .run_blocking(Some(registration), move |cancellation, _| {
+                work(cancellation)
+            })
+            .await
     }
 
     pub fn cancel(&self) {
