@@ -23,7 +23,7 @@ use crate::{
     launch::{
         bench::{self, Stage},
         coordinator::LaunchCoordinator,
-        mods::ModSet,
+        mods::{ModListing, ModSet},
         outcome::SessionOutcomeKind,
         session::{SessionManager, SessionPhase, SessionSnapshot},
         tool::blocking,
@@ -61,7 +61,9 @@ pub enum FaultError {
 pub(super) struct Record {
     pub(super) view: Fault,
     /// The mods it failed with. Any change makes the record worthless.
-    mods: Option<ModSet>,
+    mods: Option<ModListing>,
+    /// The same mods, if the player has to say whether they are dangerous.
+    suspects: Option<ModSet>,
     pack: Arc<Pack>,
     fault: Arc<Failure>,
     /// How long it was in its world.
@@ -87,6 +89,7 @@ impl Record {
                 search: None,
             },
             mods: None,
+            suspects: None,
             pack: Arc::default(),
             fault: Arc::default(),
             stayed: Duration::ZERO,
@@ -350,7 +353,7 @@ impl Finder {
             }
             return None;
         }
-        let mods = ModSet::observe(scoped).ok()?;
+        let mods = ModListing::of(scoped).ok()?;
         let pack = read_pack(game, &loader).ok()?;
         if pack.mods.is_empty() {
             return None;
@@ -434,6 +437,7 @@ impl Finder {
 
     fn danger(&self, threat: &Threat) -> Option<Record> {
         let admitted = self.instances.admit_read(&threat.instance).ok()?;
+        let listing = ModListing::of(admitted.game_directory()).ok()?;
         let loader = &admitted.record().instance.loader_key;
         let pack = read_pack(admitted.folder(), loader).ok()?;
         let files = threat.files.keys();
@@ -461,7 +465,8 @@ impl Finder {
         let mut record = Record::new(&threat.instance, state);
         record.view.evidence = signs.map(|(_, shown)| shown.clone()).collect();
         record.view.mods = pack.mods.len();
-        record.mods = Some(threat.mods.clone());
+        record.mods = Some(listing);
+        record.suspects = Some(threat.mods.clone());
         Some(record)
     }
 
@@ -471,12 +476,12 @@ impl Finder {
             let FaultState::Dangerous { mods, .. } = &record.view.state else {
                 return None;
             };
-            Some((mods.clone(), record.mods.clone()?))
+            Some((mods.clone(), record.suspects.clone()?))
         });
-        let (mods, set) = found.ok_or(FaultError::NothingToFind)?;
+        let (mods, suspects) = found.ok_or(FaultError::NothingToFind)?;
         let guard = self.launch.guard.as_ref();
         let guard = guard.ok_or(FaultError::NothingToFind)?;
-        guard.trust(&set, mods.iter().map(|one| &one.file));
+        guard.trust(&suspects, mods.iter().map(|one| &one.file));
         self.put(id, None);
         Ok(())
     }
