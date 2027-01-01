@@ -55,11 +55,6 @@ impl DesktopLifecycle {
         self.0.may_exit.load(Ordering::Acquire)
     }
 
-    /// Returns once Axial is not about to end.
-    pub async fn stays_open(&self) {
-        drop(self.0.turn.lock().await);
-    }
-
     pub fn allow_exit(&self) {
         self.0.may_exit.store(true, Ordering::Release);
     }
