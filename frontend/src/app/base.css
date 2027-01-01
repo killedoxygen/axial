@@ -269,11 +269,6 @@ textarea:focus-visible {
     opacity: 0.55;
   }
 }
-@keyframes cp-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
 /* What enters comes from a small offset and scale, which it sets itself. It only fills
    backwards: an animation that stays on the element would make it the containing block of the
    popovers that open inside it. */
@@ -340,14 +335,6 @@ textarea:focus-visible {
 }
 
 [data-game-idle]
-  :is(
-    .cp-music-eq > span,
-    .cp-ring-run,
-    [data-ghost],
-    .cp-mark-left,
-    .cp-mark-right,
-    .cp-rail-tile .cp-loader,
-    .cp-status-wave
-  ) {
+  :is(.cp-music-eq > span, .cp-ring-run, .cp-mark-left, .cp-mark-right, .cp-rail-tile .cp-loader, .cp-status-wave) {
   animation-play-state: paused !important;
 }
