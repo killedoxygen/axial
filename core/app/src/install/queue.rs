@@ -2649,6 +2649,16 @@ pub(crate) mod tests {
         })
     }
 
+    /// Keeps installations waiting.
+    fn hold_library(exclusions: &Exclusions, pin: &GenerationPin) -> ExclusionLease {
+        exclusions
+            .try_acquire(
+                std::iter::empty::<String>(),
+                [ArtifactKey(pin.library_id())],
+            )
+            .unwrap()
+    }
+
     pub(crate) fn fixture() -> (
         tempfile::TempDir,
         Arc<MetadataStore>,
@@ -2930,14 +2940,7 @@ pub(crate) mod tests {
         assert!(queue.snapshot().active.is_none());
         assert!(queue.snapshot().items.is_empty());
         let pin = queue.inner.library.admit().unwrap();
-        let _writer = queue
-            .inner
-            .exclusions
-            .try_acquire(
-                std::iter::empty::<String>(),
-                [ArtifactKey(pin.library_id())],
-            )
-            .unwrap();
+        let _writer = hold_library(&queue.inner.exclusions, &pin);
         let accepted = queue
             .enqueue(InstallQueueRequest::Vanilla {
                 version_id: version.into(),
@@ -3100,12 +3103,7 @@ pub(crate) mod tests {
     async fn retry_moves_existing_and_new_intents_to_front_across_restart() {
         let (_root, storage, library, exclusions, owner, queue) = fixture();
         let pin = library.admit().unwrap();
-        let blocker = exclusions
-            .try_acquire(
-                std::iter::empty::<String>(),
-                [ArtifactKey(pin.library_id())],
-            )
-            .unwrap();
+        let blocker = hold_library(&exclusions, &pin);
         let mut original_ids = Vec::new();
         for version in ["first", "second", "third"] {
             let accepted = queue
@@ -3169,12 +3167,7 @@ pub(crate) mod tests {
     async fn an_unreadable_entry_is_shown_as_failed_and_the_others_stay() {
         let (_root, storage, library, exclusions, owner, queue) = fixture();
         let pin = library.admit().unwrap();
-        let _blocker = exclusions
-            .try_acquire(
-                std::iter::empty::<String>(),
-                [ArtifactKey(pin.library_id())],
-            )
-            .unwrap();
+        let _blocker = hold_library(&exclusions, &pin);
         let mut ids = Vec::new();
         for version in ["unreadable", "waiting"] {
             let accepted = queue
@@ -3246,12 +3239,7 @@ pub(crate) mod tests {
             if user_edit {
                 std::fs::write(directory.join("notes.txt"), b"Keep these notes").unwrap();
             }
-            let blocker = exclusions
-                .try_acquire(
-                    std::iter::empty::<String>(),
-                    [ArtifactKey(work.instance().generation().library_id())],
-                )
-                .unwrap();
+            let blocker = hold_library(&exclusions, work.instance().generation());
             let queue = queue.with_content(content.clone(), mutations.clone());
             let accepted = queue
                 .enqueue_setup_content(work.request(), work.prerequisite(), work.clone())
@@ -3346,12 +3334,7 @@ pub(crate) mod tests {
             ])
             .unwrap();
         let pin = library.admit().unwrap();
-        let blocker = exclusions
-            .try_acquire(
-                std::iter::empty::<String>(),
-                [ArtifactKey(pin.library_id())],
-            )
-            .unwrap();
+        let blocker = hold_library(&exclusions, &pin);
         let accepted = queue
             .enqueue(InstallQueueRequest::Vanilla {
                 version_id: "content-target".into(),
@@ -3405,12 +3388,7 @@ pub(crate) mod tests {
             let (_root, _storage, library, exclusions, _owner, queue) = fixture();
             // Only the end of the work is tested. Nothing is downloaded.
             let pin = library.admit().unwrap();
-            let _blocker = exclusions
-                .try_acquire(
-                    std::iter::empty::<String>(),
-                    [ArtifactKey(pin.library_id())],
-                )
-                .unwrap();
+            let _blocker = hold_library(&exclusions, &pin);
             let telemetry = Telemetry::configured_for_test();
             if enabled {
                 telemetry
@@ -3666,12 +3644,7 @@ pub(crate) mod tests {
     async fn queued_removal_has_no_payload_effect_and_outlasts_a_restart() {
         let (root, storage, library, exclusions, owner, queue) = fixture();
         let pin = library.admit().unwrap();
-        let blocker = exclusions
-            .try_acquire(
-                std::iter::empty::<String>(),
-                [ArtifactKey(pin.library_id())],
-            )
-            .unwrap();
+        let blocker = hold_library(&exclusions, &pin);
         let before = std::fs::read_dir(root.path()).unwrap().count();
         let queued = queue
             .enqueue(InstallQueueRequest::Vanilla {
@@ -3705,12 +3678,7 @@ pub(crate) mod tests {
     async fn an_interrupted_install_runs_again_before_the_rest_of_the_queue() {
         let (_root, storage, library, exclusions, owner, queue) = fixture();
         let pin = library.admit().unwrap();
-        let writer = exclusions
-            .try_acquire(
-                std::iter::empty::<String>(),
-                [ArtifactKey(pin.library_id())],
-            )
-            .unwrap();
+        let writer = hold_library(&exclusions, &pin);
         for version_id in ["interrupted", "waiting"] {
             queue
                 .enqueue(InstallQueueRequest::Vanilla {
