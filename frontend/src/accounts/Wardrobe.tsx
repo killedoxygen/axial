@@ -81,7 +81,7 @@ export function Wardrobe({
 
   const skins = data.skins;
   const savedByKey = useMemo(() => new Map(skins.map((skin) => [skin.texture_key, skin])), [skins]);
-  const sorted = useMemo(() => sortSavedSkins(skins, 'recent'), [skins]);
+  const sorted = useMemo(() => sortSavedSkins(skins), [skins]);
   const ownSkins = sorted.filter((skin) => skin.source !== DEFAULT_SKIN_SOURCE);
   const capes = account?.minecraft_profile?.capes ?? [];
   const capeSrc = (capeId: string | null | undefined): string | undefined => {

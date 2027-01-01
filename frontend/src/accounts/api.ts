@@ -7,7 +7,7 @@ import type { SkinNormalizeResponse } from '../generated/SkinNormalizeResponse';
 import type { SkinVariant } from '../generated/SkinVariant';
 import type { StatusResponse } from '../generated/StatusResponse';
 import type { UsernameProfile } from '../generated/UsernameProfile';
-import type { SavedSkinSort, StagedSkinUpload, UploadSkinVariant } from './types';
+import type { StagedSkinUpload, UploadSkinVariant } from './types';
 
 export const DEFAULT_SKIN_SOURCE = 'minecraft_default_skin';
 
@@ -175,21 +175,6 @@ export function boundedMessage(value: string | undefined, fallback: string): str
   return trimmed.length > 180 ? `${trimmed.slice(0, 177)}…` : trimmed;
 }
 
-export function savedSkinSourceLabel(source: string): string {
-  switch (source) {
-    case DEFAULT_SKIN_SOURCE:
-      return 'Minecraft default';
-    case 'minecraft_profile_skin':
-      return 'Minecraft profile';
-    case 'minecraft_username_skin':
-      return 'Player lookup';
-    case 'local_upload':
-      return 'Your file';
-    default:
-      return 'Saved skin';
-  }
-}
-
 function savedSkinRecentTime(skin: SavedSkinRecord): number {
   const updatedAt = Date.parse(skin.updated_at);
   if (Number.isFinite(updatedAt)) return updatedAt;
@@ -197,40 +182,12 @@ function savedSkinRecentTime(skin: SavedSkinRecord): number {
   return Number.isFinite(createdAt) ? createdAt : 0;
 }
 
-function savedSkinCompareByName(left: SavedSkinRecord, right: SavedSkinRecord): number {
-  return left.name.localeCompare(right.name, undefined, { numeric: true, sensitivity: 'base' });
-}
-
-export function sortSavedSkins(skins: SavedSkinRecord[], sort: SavedSkinSort): SavedSkinRecord[] {
-  return skins
-    .map((skin, index) => ({ skin, index }))
-    .sort((left, right) => {
-      const nameCompare = savedSkinCompareByName(left.skin, right.skin);
-      const recentCompare = savedSkinRecentTime(right.skin) - savedSkinRecentTime(left.skin);
-
-      let result = 0;
-      if (sort === 'name') {
-        result = nameCompare || recentCompare;
-      } else if (sort === 'equipped') {
-        result =
-          Number(Boolean(right.skin.applied_at)) - Number(Boolean(left.skin.applied_at)) ||
-          recentCompare ||
-          nameCompare;
-      } else if (sort === 'source') {
-        result =
-          savedSkinSourceLabel(left.skin.source).localeCompare(savedSkinSourceLabel(right.skin.source), undefined, {
-            numeric: true,
-            sensitivity: 'base',
-          }) ||
-          nameCompare ||
-          recentCompare;
-      } else {
-        result = recentCompare || nameCompare;
-      }
-
-      return result || left.index - right.index;
-    })
-    .map(({ skin }) => skin);
+export function sortSavedSkins(skins: SavedSkinRecord[]): SavedSkinRecord[] {
+  return [...skins].sort(
+    (left, right) =>
+      savedSkinRecentTime(right) - savedSkinRecentTime(left) ||
+      left.name.localeCompare(right.name, undefined, { numeric: true, sensitivity: 'base' }),
+  );
 }
 
 export function skinActionErrorMessage(error: unknown, fallback: string): string {
