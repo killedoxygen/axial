@@ -20,7 +20,6 @@ pub(crate) enum Flush {
     Full,
     #[cfg(target_os = "macos")]
     Ordered,
-    Never,
 }
 
 #[derive(Clone)]

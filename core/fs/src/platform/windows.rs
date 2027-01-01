@@ -1743,7 +1743,6 @@ pub(crate) fn settle_publication(
     source_name: &OsStr,
     destination_parent: &DirectoryHandle,
     destination_name: &OsStr,
-    _: Flush,
 ) -> io::Result<()> {
     let staged_identity = file_identity(staged_file)?;
     let (staged_size, staged_stamp) = file_receipt_fields(staged_file)?;
@@ -2165,7 +2164,6 @@ pub(crate) fn park_directory_no_replace(
     expected: Identity,
     park_name: &OsStr,
     cleanup: &DirectoryCleanupHandle,
-    _: Flush,
 ) -> Result<(), ParkDirectoryError> {
     let admitted = directory_identity(source)
         .and_then(|identity| {
@@ -2586,10 +2584,6 @@ fn rename_handle_no_replace(
 
 pub(crate) fn sync_directory(_directory: &DirectoryHandle) -> io::Result<()> {
     Ok(())
-}
-
-pub(crate) fn sync_directory_with(directory: &DirectoryHandle, _: Flush) -> io::Result<()> {
-    sync_directory(directory)
 }
 
 pub(crate) fn try_acquire_lease(root: &RootGuard, name: &OsStr) -> LeaseAcquisitionOutcome {

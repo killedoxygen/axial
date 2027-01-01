@@ -2,20 +2,16 @@ use super::*;
 
 /// `Before` only orders a write ahead of later ones, so the caller must sync
 /// the named directory before it reports success. On other volumes, and on
-/// platforms without ordered writes, it syncs in full. `Never` is for a copy
-/// whose original stays: an interruption removes all of it, and the system
-/// writes the finished one out in its own time.
+/// platforms without ordered writes, it syncs in full.
 #[derive(Clone, Copy)]
 pub enum SyncMode<'a> {
     Full,
     Before(&'a Directory),
-    Never,
 }
 
 impl SyncMode<'_> {
     pub(crate) fn flush(self, _on: platform::Identity) -> Flush {
         match self {
-            Self::Never => Flush::Never,
             #[cfg(target_os = "macos")]
             Self::Before(end) if end.inner.identity.physical.device == _on.device => Flush::Ordered,
             _ => Flush::Full,
@@ -27,13 +23,7 @@ impl SyncMode<'_> {
             Flush::Full => platform::sync_publication_file(&file.handle),
             #[cfg(target_os = "macos")]
             Flush::Ordered => platform::sync_before_flush(&file.handle),
-            Flush::Never => Ok(()),
         }
-    }
-
-    pub(crate) fn sync_directory(self, directory: &Directory) -> io::Result<()> {
-        let flush = self.flush(directory.inner.identity.physical);
-        platform::sync_directory_with(directory.inner.handle(), flush)
     }
 }
 
@@ -394,15 +384,6 @@ impl Directory {
         destination: &Directory,
         destination_name: &LeafName,
     ) -> DirectoryMoveOutcome {
-        self.move_no_replace_with_sync(destination, destination_name, SyncMode::Full)
-    }
-
-    pub fn move_no_replace_with_sync(
-        self,
-        destination: &Directory,
-        destination_name: &LeafName,
-        sync: SyncMode<'_>,
-    ) -> DirectoryMoveOutcome {
         let Some(binding) = self.inner.parent.as_ref() else {
             return DirectoryMoveOutcome::NoEffect {
                 error: io::Error::new(
@@ -494,7 +475,6 @@ impl Directory {
             destination_name,
             reported_success,
             &mut token,
-            sync,
         ) {
             Ok((true, directory)) => DirectoryMoveOutcome::Applied(directory),
             Ok((false, directory)) => DirectoryMoveOutcome::NoEffect {
@@ -544,14 +524,6 @@ impl Directory {
     }
 
     pub(crate) fn park_as(self, park_name: LeafName) -> DirectoryParkOutcome {
-        self.park_as_with_sync(park_name, SyncMode::Full)
-    }
-
-    pub(crate) fn park_as_with_sync(
-        self,
-        park_name: LeafName,
-        sync: SyncMode<'_>,
-    ) -> DirectoryParkOutcome {
         let Some(binding) = self.inner.parent.as_ref() else {
             return DirectoryParkOutcome::NoEffect {
                 error: io::Error::new(
@@ -650,7 +622,6 @@ impl Directory {
             self.inner.identity.physical,
             park_name.as_os_str(),
             &guard.record().cleanup,
-            sync.flush(parent.inner.identity.physical),
         );
         match effect {
             Ok(()) => {
@@ -1286,20 +1257,21 @@ impl Directory {
         file.validate(&operation)
     }
 
-    /// Reserves a file in a private directory. The caller must clean up the whole
-    /// directory, also after a crash.
-    pub fn create_stage_at(&self, name: &LeafName) -> FileCreateOutcome {
-        self.create_stage_with(name, platform::create_file)
+    pub fn create_stage(&self) -> FileCreateOutcome {
+        for _ in 0..MAX_STAGE_ATTEMPTS {
+            match self.create_stage_at(&random_leaf(".axial-stage-")) {
+                FileCreateOutcome::NoEffect(error)
+                    if error.kind() == io::ErrorKind::AlreadyExists => {}
+                outcome => return outcome,
+            }
+        }
+        FileCreateOutcome::NoEffect(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "could not reserve a unique staged file",
+        ))
     }
 
-    fn create_stage_with(
-        &self,
-        name: &LeafName,
-        create: impl FnOnce(
-            &platform::DirectoryHandle,
-            &OsStr,
-        ) -> Result<std::fs::File, platform::CreateFileError>,
-    ) -> FileCreateOutcome {
+    fn create_stage_at(&self, name: &LeafName) -> FileCreateOutcome {
         let operation = match self.admit_create(name) {
             Ok(operation) => operation,
             Err(error) => return FileCreateOutcome::NoEffect(error),
@@ -1312,28 +1284,7 @@ impl Directory {
             Ok(reservation) => reservation,
             Err(error) => return FileCreateOutcome::NoEffect(error),
         };
-        execute_stage_create(self, name, authority, &operation, reservation, create)
-    }
-
-    pub fn create_stage(&self) -> FileCreateOutcome {
-        self.create_random_stage(|name| self.create_stage_at(name))
-    }
-
-    fn create_random_stage(
-        &self,
-        mut create: impl FnMut(&LeafName) -> FileCreateOutcome,
-    ) -> FileCreateOutcome {
-        for _ in 0..MAX_STAGE_ATTEMPTS {
-            match create(&random_leaf(".axial-stage-")) {
-                FileCreateOutcome::NoEffect(error)
-                    if error.kind() == io::ErrorKind::AlreadyExists => {}
-                outcome => return outcome,
-            }
-        }
-        FileCreateOutcome::NoEffect(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "could not reserve a unique staged file",
-        ))
+        execute_stage_create(self, name, authority, &operation, reservation)
     }
 
     pub fn entries(&self, limit: usize) -> io::Result<DirectoryListing> {
@@ -1508,14 +1459,10 @@ impl Directory {
     }
 
     pub fn sync(&self) -> io::Result<()> {
-        self.sync_with(SyncMode::Full)
-    }
-
-    pub fn sync_with(&self, sync: SyncMode<'_>) -> io::Result<()> {
         let authority = self.authority()?;
         let operation = authority.enter()?;
         self.validate(&operation)?;
-        sync.sync_directory(self)?;
+        platform::sync_directory(self.inner.handle())?;
         self.validate(&operation)
     }
 

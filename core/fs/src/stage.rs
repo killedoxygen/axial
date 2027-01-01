@@ -95,9 +95,8 @@ pub(crate) fn execute_stage_create(
     authority: &Arc<CapabilityAuthority>,
     operation: &CapabilityOperation,
     mut reservation: StageCreateToken,
-    create: impl FnOnce(&platform::DirectoryHandle, &OsStr) -> Result<File, platform::CreateFileError>,
 ) -> FileCreateOutcome {
-    let handle = match create(directory.inner.handle(), name.as_os_str()) {
+    let handle = match platform::create_file(directory.inner.handle(), name.as_os_str()) {
         Ok(handle) => handle,
         Err(platform::CreateFileError::NoEffect(error)) => {
             match authority.take_stage_create(operation, &reservation) {
@@ -206,7 +205,6 @@ impl FilePromotionObligation {
                     self.retained.file.name.as_os_str(),
                     self.destination.inner.handle(),
                     self.destination_name.as_os_str(),
-                    Flush::Full,
                 );
                 self.retained
                     .token
@@ -468,25 +466,10 @@ impl_error_accessor!(StageDiscardObligation);
 
 impl SealedStagedFile {
     pub fn promote_no_replace(
-        self,
-        source_parent: &Directory,
-        destination_parent: &Directory,
-        destination_name: &LeafName,
-    ) -> FilePromotionOutcome {
-        self.promote_no_replace_with_sync(
-            source_parent,
-            destination_parent,
-            destination_name,
-            SyncMode::Full,
-        )
-    }
-
-    pub(crate) fn promote_no_replace_with_sync(
         mut self,
         source_parent: &Directory,
         destination_parent: &Directory,
         destination_name: &LeafName,
-        sync: SyncMode<'_>,
     ) -> FilePromotionOutcome {
         let authority = match source_parent.authority() {
             Ok(authority) => authority,
@@ -504,7 +487,7 @@ impl SealedStagedFile {
             return FilePromotionOutcome::NoEffect { error, item: self };
         }
         if self.published.is_none() {
-            match admit_publication_bytes(&self.file, sync) {
+            match admit_publication_bytes(&self.file, SyncMode::Full) {
                 Ok(handle) => self.published = Some(handle),
                 Err(error) => {
                     return FilePromotionOutcome::NoEffect { error, item: self };
@@ -608,8 +591,6 @@ impl SealedStagedFile {
                     self.file.name.as_os_str(),
                     destination_parent.inner.handle(),
                     destination_name.as_os_str(),
-                    // A rename never leaves the volume, so both parents get the same.
-                    sync.flush(destination_parent.inner.identity.physical),
                 );
                 self.token.record_publication(attempt_id, receipt.clone());
                 if let Err(error) = settlement {
