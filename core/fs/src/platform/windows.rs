@@ -5,7 +5,6 @@ use std::os::windows::fs::FileExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{Component, PathBuf, Prefix};
-use std::sync::RwLock;
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO,
     FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
@@ -27,7 +26,6 @@ const ERROR_SHARING_VIOLATION: i32 = 32;
 const ERROR_DELETE_PENDING: i32 = 303;
 const STATUS_DELETE_PENDING: i32 = 0xC000_0056_u32 as i32;
 const OBJ_CASE_INSENSITIVE: u32 = 0x40;
-const LEASE_NAME_CLASS_VALIDATION_ATTEMPTS: usize = 4;
 
 pub(crate) struct DirectoryHandle {
     file: File,
@@ -100,7 +98,7 @@ pub(crate) struct DirectoryCleanupHandle {
 }
 
 pub(crate) struct RootGuard {
-    handle: DirectoryHandle,
+    pub(super) handle: DirectoryHandle,
     pub(crate) identity: Identity,
     bindings: Vec<RootBinding>,
 }
@@ -1815,7 +1813,7 @@ pub(crate) fn sync_directory(_directory: &DirectoryHandle) -> io::Result<()> {
 
 pub(crate) fn try_acquire_lease(root: &RootGuard, name: &OsStr) -> io::Result<LeaseHandle> {
     validate_root(root)?;
-    let name_class_revision = RwLock::new(validate_windows_lease_name_class(root, name, false)?);
+    let name_class_revision = RwLock::new(validate_lease_name_class(root, name)?);
     let handle = nt_open_relative(
         &root.handle,
         name,
@@ -1840,7 +1838,7 @@ pub(crate) fn try_acquire_lease(root: &RootGuard, name: &OsStr) -> io::Result<Le
     })?;
     require_file(&handle)?;
     let identity = object_identity(&handle)?;
-    validate_windows_lease_binding(root, name, &handle, identity, &name_class_revision)?;
+    validate_lease_binding(root, name, &handle, identity, &name_class_revision)?;
     Ok(LeaseHandle {
         handle,
         identity,
@@ -1851,7 +1849,7 @@ pub(crate) fn try_acquire_lease(root: &RootGuard, name: &OsStr) -> io::Result<Le
 }
 
 pub(crate) fn validate_lease(lease: &LeaseHandle) -> io::Result<()> {
-    validate_windows_lease_binding(
+    validate_lease_binding(
         &lease.root,
         &lease.name,
         &lease.handle,
@@ -1860,19 +1858,7 @@ pub(crate) fn validate_lease(lease: &LeaseHandle) -> io::Result<()> {
     )
 }
 
-fn validate_windows_lease_binding(
-    root: &RootGuard,
-    name: &OsStr,
-    handle: &File,
-    expected: Identity,
-    name_class_revision: &RwLock<Option<DirectoryStamp>>,
-) -> io::Result<()> {
-    validate_root(root)?;
-    validate_windows_lease_direct_binding(root, name, handle, expected)?;
-    validate_cached_windows_lease_name_class(root, name, handle, expected, name_class_revision)
-}
-
-fn validate_windows_lease_direct_binding(
+pub(super) fn validate_lease_file(
     root: &RootGuard,
     name: &OsStr,
     handle: &File,
@@ -1889,118 +1875,6 @@ fn validate_windows_lease_direct_binding(
         return Err(binding_changed("application root lease binding changed"));
     }
     Ok(())
-}
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum LeaseNameClassState {
-    Absent,
-    Exact,
-    Invalid,
-}
-
-fn observe_windows_lease_name_class(
-    root: &RootGuard,
-    name: &OsStr,
-) -> io::Result<LeaseNameClassState> {
-    let mut matching = 0_usize;
-    let mut exact = false;
-    let completion = visit_entries(
-        &root.handle,
-        crate::MAX_DIRECTORY_LIST_ENTRIES,
-        |candidate, kind| {
-            if leaf_names_equal(candidate, name) {
-                matching += 1;
-                exact = matching == 1 && candidate == name && kind == EntryKind::File;
-            }
-            Ok(ControlFlow::Continue(()))
-        },
-    )?;
-    if completion != VisitCompletion::Complete {
-        return Err(binding_changed(
-            "application root lease enumeration exceeded its bound",
-        ));
-    }
-    Ok(match matching {
-        0 => LeaseNameClassState::Absent,
-        1 if exact => LeaseNameClassState::Exact,
-        _ => LeaseNameClassState::Invalid,
-    })
-}
-
-fn validate_windows_lease_name_class(
-    root: &RootGuard,
-    name: &OsStr,
-    require_exact: bool,
-) -> io::Result<Option<DirectoryStamp>> {
-    for attempt in 0..LEASE_NAME_CLASS_VALIDATION_ATTEMPTS {
-        let revision = directory_revision(&root.handle)?;
-        let state = observe_windows_lease_name_class(root, name)?;
-        if directory_revision(&root.handle)? != revision {
-            if attempt + 1 == LEASE_NAME_CLASS_VALIDATION_ATTEMPTS {
-                return Err(io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    "application root lease name remained unstable during root churn",
-                ));
-            }
-            continue;
-        }
-        return match state {
-            LeaseNameClassState::Exact => Ok(Some(revision)),
-            LeaseNameClassState::Absent if !require_exact => Ok(None),
-            LeaseNameClassState::Absent | LeaseNameClassState::Invalid => Err(binding_changed(
-                "application root lease has an aliased or noncanonical name",
-            )),
-        };
-    }
-    unreachable!("lease name-class retry loop has a non-zero bound")
-}
-
-fn validate_cached_windows_lease_name_class(
-    root: &RootGuard,
-    name: &OsStr,
-    handle: &File,
-    expected: Identity,
-    cached_revision: &RwLock<Option<DirectoryStamp>>,
-) -> io::Result<()> {
-    let observed_revision = directory_revision(&root.handle)?;
-    if cached_revision
-        .read()
-        .map_err(|_| io::Error::other("lease name-class proof lock is poisoned"))?
-        .as_ref()
-        == Some(&observed_revision)
-    {
-        return Ok(());
-    }
-    let mut cached_revision = cached_revision
-        .write()
-        .map_err(|_| io::Error::other("lease name-class proof lock is poisoned"))?;
-    for attempt in 0..LEASE_NAME_CLASS_VALIDATION_ATTEMPTS {
-        validate_windows_lease_direct_binding(root, name, handle, expected)?;
-        let revision = directory_revision(&root.handle)?;
-        if cached_revision.as_ref() == Some(&revision) {
-            return Ok(());
-        }
-        *cached_revision = None;
-        let state = observe_windows_lease_name_class(root, name)?;
-        validate_windows_lease_direct_binding(root, name, handle, expected)?;
-        if directory_revision(&root.handle)? != revision {
-            if attempt + 1 == LEASE_NAME_CLASS_VALIDATION_ATTEMPTS {
-                return Err(io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    "application root lease name remained unstable during root churn",
-                ));
-            }
-            continue;
-        }
-        if state != LeaseNameClassState::Exact {
-            return Err(binding_changed(
-                "application root lease has an aliased or noncanonical name",
-            ));
-        }
-        *cached_revision = Some(revision);
-        return Ok(());
-    }
-    unreachable!("lease name-class retry loop has a non-zero bound")
 }
 
 fn nt_open_relative(
