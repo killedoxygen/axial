@@ -295,19 +295,18 @@ function CommandRow({
   );
 }
 
-export function CommandPalette(): JSX.Element | null {
-  const open = commandPaletteOpen.value;
+export function CommandPalette(): JSX.Element {
   const [query, setQuery] = useState('');
   const [activeId, setActiveId] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const leaving = useLeave<HTMLDivElement>();
-  const drag = useDraggableOverlay<HTMLDivElement>({ id: 'command-center', enabled: open });
+  const drag = useDraggableOverlay<HTMLDivElement>('command-center');
 
   // Text with a version in it may name an instance to create; anything else is left to the commands.
-  const versions = useVersionSearch(open && /\d/.test(query) ? query : '', { source: 'vanilla', limit: CREATE_LIMIT });
+  const versions = useVersionSearch(/\d/.test(query) ? query : '', { source: 'vanilla', limit: CREATE_LIMIT });
   const creatable = (versions?.rows ?? []).filter((version) => version.createEnabled);
-  const commands = open ? [...buildCommands(), ...creatable.map(createCommand)] : [];
+  const commands = [...buildCommands(), ...creatable.map(createCommand)];
   const sections = useMemo(() => {
     const matched = matchSections(commands, query);
     // Text that names a loader is asking for that instance, ahead of whatever else it happens to resemble.
@@ -318,27 +317,22 @@ export function CommandPalette(): JSX.Element | null {
   const active = flat.find((command) => command.id === activeId) ?? flat[0] ?? null;
 
   useLayoutEffect(() => {
-    if (!open) return undefined;
     Sound.ui('rise');
     return () => Sound.ui('fall');
-  }, [open]);
+  }, []);
 
-  // Opening starts clean and hands focus back to where it was on close.
+  // Hands focus back to where it was on close.
   useEffect(() => {
-    if (!open) return undefined;
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    setQuery('');
-    setActiveId(null);
     const frame = window.requestAnimationFrame(() => inputRef.current?.focus());
     return () => {
       window.cancelAnimationFrame(frame);
       if (opener?.isConnected && (!document.activeElement || document.activeElement === document.body)) opener.focus();
     };
-  }, [open]);
+  }, []);
 
   // Enter must never meet the rows of the text before.
   useLayoutEffect(() => {
-    if (!open) return undefined;
     const onKey = (event: KeyboardEvent): void => {
       const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
       if (step !== 0) {
@@ -362,14 +356,12 @@ export function CommandPalette(): JSX.Element | null {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, active, flat]);
+  }, [active, flat]);
 
   useScrollEdges(listRef, [flat]);
   useLayoutEffect(() => {
     if (active) document.getElementById(`cp-cmd-${active.id}`)?.scrollIntoView({ block: 'nearest' });
   }, [active?.id, flat.length]);
-
-  if (!open) return null;
 
   return (
     <div

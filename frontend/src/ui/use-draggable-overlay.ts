@@ -20,12 +20,7 @@ interface DragState {
   size: OverlaySize;
 }
 
-export interface DraggableOverlayOptions {
-  id: string;
-  enabled: boolean;
-}
-
-export interface DraggableOverlayResult<T extends HTMLElement> {
+interface DraggableOverlayResult<T extends HTMLElement> {
   surfaceRef: RefObject<T | null>;
   dragHandleProps: {
     onPointerDown: (event: TargetedPointerEvent<HTMLElement>) => void;
@@ -137,10 +132,7 @@ function persistPosition(id: string, point: OverlayPosition): void {
   saveLocalState();
 }
 
-export function useDraggableOverlay<T extends HTMLElement>({
-  id,
-  enabled,
-}: DraggableOverlayOptions): DraggableOverlayResult<T> {
+export function useDraggableOverlay<T extends HTMLElement>(id: string): DraggableOverlayResult<T> {
   const surfaceRef = useRef<T>(null);
   const dragRef = useRef<DragState | null>(null);
   const cleanupDragRef = useRef<(() => void) | null>(null);
@@ -181,14 +173,6 @@ export function useDraggableOverlay<T extends HTMLElement>({
   }, []);
 
   useEffect(() => {
-    if (!enabled) {
-      cleanupDragRef.current?.();
-      cleanupDragRef.current = null;
-      dragRef.current = null;
-      cancelQueuedPosition();
-      return;
-    }
-
     const saved = storedPosition(id);
     if (!saved) {
       setPosition(null);
@@ -207,11 +191,9 @@ export function useDraggableOverlay<T extends HTMLElement>({
     });
 
     return () => window.cancelAnimationFrame(frame);
-  }, [applyPosition, cancelQueuedPosition, enabled, id]);
+  }, [applyPosition, id]);
 
   useEffect(() => {
-    if (!enabled) return;
-
     const syncPosition = (): void => {
       const current = positionRef.current;
       const el = surfaceRef.current;
@@ -232,7 +214,7 @@ export function useDraggableOverlay<T extends HTMLElement>({
       window.removeEventListener('resize', handleResize);
       resizeObserver?.disconnect();
     };
-  }, [applyPosition, enabled, id]);
+  }, [applyPosition, id]);
 
   useEffect(() => {
     return () => {
@@ -244,7 +226,7 @@ export function useDraggableOverlay<T extends HTMLElement>({
 
   const startDrag = useCallback(
     (event: TargetedPointerEvent<HTMLElement>): void => {
-      if (!enabled || event.button !== 0) return;
+      if (event.button !== 0) return;
       const target = event.target instanceof HTMLElement ? event.target : null;
       if (target?.closest(DRAG_IGNORE_SELECTOR)) return;
 
@@ -320,7 +302,7 @@ export function useDraggableOverlay<T extends HTMLElement>({
       window.addEventListener('pointercancel', onPointerCancel);
       event.preventDefault();
     },
-    [applyPosition, cancelQueuedPosition, enabled, id, queuePosition],
+    [applyPosition, cancelQueuedPosition, id, queuePosition],
   );
 
   const style = useMemo<CSSProperties | undefined>(() => {
