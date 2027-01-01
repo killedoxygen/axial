@@ -332,40 +332,25 @@ pub(super) fn validate_batch_item_count(count: usize) -> ContentResult<()> {
     Ok(())
 }
 
-pub(super) fn validate_unique_identity_inputs(label: &str, values: &[String]) -> ContentResult<()> {
+pub(super) fn validate_unique_inputs(
+    label: &str,
+    values: &[String],
+    is_valid: fn(&str) -> bool,
+) -> ContentResult<()> {
     let mut seen = HashSet::with_capacity(values.len());
     for value in values {
-        if !valid_provider_identity(value) {
+        if !is_valid(value) {
             return Err(ContentError::Invalid(format!(
                 "content provider {label} input is invalid"
             )));
         }
         if !seen.insert(value.as_str()) {
-            return Err(duplicate_batch_input(label));
+            return Err(ContentError::Invalid(format!(
+                "content provider batch contains a duplicate {label} input"
+            )));
         }
     }
     Ok(())
-}
-
-pub(super) fn validate_unique_hash_inputs(values: &[String]) -> ContentResult<()> {
-    let mut seen = HashSet::with_capacity(values.len());
-    for value in values {
-        if !valid_sha512(value) {
-            return Err(ContentError::Invalid(
-                "content provider hash input is invalid".to_string(),
-            ));
-        }
-        if !seen.insert(value.as_str()) {
-            return Err(duplicate_batch_input("hash"));
-        }
-    }
-    Ok(())
-}
-
-pub(super) fn duplicate_batch_input(label: &str) -> ContentError {
-    ContentError::Invalid(format!(
-        "content provider batch contains a duplicate {label} input"
-    ))
 }
 
 pub(super) fn validate_batch_result_identity(
@@ -374,12 +359,7 @@ pub(super) fn validate_batch_result_identity(
     requested: &HashSet<&str>,
     seen: &mut HashSet<String>,
 ) -> ContentResult<()> {
-    let identity_valid = if label == "hash" {
-        valid_sha512(value)
-    } else {
-        valid_provider_identity(value)
-    };
-    if !identity_valid || !requested.contains(value) {
+    if !requested.contains(value) {
         return Err(ContentError::ProviderMetadataInvalid(format!(
             "content provider returned an unexpected {label} identity"
         )));
@@ -1058,9 +1038,14 @@ mod tests {
             validate_batch_result_identity("hash", &"b".repeat(128), &requested, &mut seen)
                 .is_err()
         );
-        assert!(validate_unique_hash_inputs(&[hash.clone(), hash]).is_err());
+        assert!(validate_unique_inputs("hash", &[hash.clone(), hash], valid_sha512).is_err());
         assert!(
-            validate_unique_identity_inputs("project", &["same".into(), "same".into()]).is_err()
+            validate_unique_inputs(
+                "project",
+                &["same".into(), "same".into()],
+                valid_provider_identity
+            )
+            .is_err()
         );
     }
 }
