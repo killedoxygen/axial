@@ -281,35 +281,32 @@ export function endLookupPreview(): void {
   reconcileWardrobeSelection();
 }
 
-export async function runWardrobeOp<T>(op: WardrobeOp, task: () => Promise<T>): Promise<T | undefined> {
-  if (wardrobeOp.value) return undefined;
+export async function runWardrobeOp(op: WardrobeOp, task: () => Promise<void>): Promise<void> {
+  if (wardrobeOp.value) return;
   wardrobeOp.value = op;
   try {
-    return await task();
+    await task();
   } finally {
     wardrobeOp.value = null;
   }
 }
 
-async function wardrobeAction(
+/** Runs one command of the wardrobe and says how it ended, if the account is still the same by then. */
+export async function wardrobeAction(
   op: WardrobeOp,
   fallbackError: string,
   task: () => Promise<string | null | void>,
-): Promise<boolean> {
-  if (wardrobeOp.value) return false;
-  wardrobeOp.value = op;
-  wardrobeNotice.value = null;
-  const capture = captureWardrobeContext();
-  try {
-    const summary = await task();
-    if (summary && isWardrobeContextCurrent(capture)) toast(summary);
-    return true;
-  } catch (err: unknown) {
-    if (isWardrobeContextCurrent(capture)) wardrobeNotice.value = skinActionErrorMessage(err, fallbackError);
-    return false;
-  } finally {
-    wardrobeOp.value = null;
-  }
+): Promise<void> {
+  await runWardrobeOp(op, async () => {
+    const capture = captureWardrobeContext();
+    wardrobeNotice.value = null;
+    try {
+      const summary = await task();
+      if (summary && isWardrobeContextCurrent(capture)) toast(summary);
+    } catch (err: unknown) {
+      if (isWardrobeContextCurrent(capture)) wardrobeNotice.value = skinActionErrorMessage(err, fallbackError);
+    }
+  });
 }
 
 export async function applySavedSkin(

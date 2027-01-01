@@ -90,5 +90,5 @@ export function useStagedSkinPng({ onDetected }: { onDetected?: (variant: SkinVa
 
   useEffect(() => release, []);
 
-  return { inputRef, staged, stage, clear, refuse, resetInput, openPicker };
+  return { inputRef, staged, stage, clear, refuse, openPicker };
 }
