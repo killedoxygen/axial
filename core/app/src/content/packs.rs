@@ -478,13 +478,10 @@ impl PreviewFile {
         let (Some(identity), Some(other)) = (&self.identity, &other.identity) else {
             return false;
         };
-        identity.dependencies.iter().any(|dependency| {
-            dependency.kind == DependencyKind::Required
-                && match &dependency.project_id {
-                    Some(project) => *project == other.project_id,
-                    None => dependency.version_id.as_ref() == Some(&other.version_id),
-                }
-        })
+        identity
+            .dependencies
+            .iter()
+            .any(|dependency| dependency.requires_project(&other.project_id, &other.version_id))
     }
 
     /// The file exactly as the pack names it.
