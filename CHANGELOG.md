@@ -8,6 +8,9 @@ bullets. `## [Unreleased]` collects work that has not shipped yet.
 
 ## [Unreleased]
 
+### Fixes
+- The mark on an instance is easy to see on every colour. On some, the NeoForge fox was dark and hard to make out
+
 ## [0.4.0-rc.11] - 2027-01-01
 
 ### Security
