@@ -220,38 +220,6 @@ impl<T> CachedCatalog<T> {
     }
 }
 
-macro_rules! loader_failure_kinds {
-    ($type_name:ident { $($variant:ident => $name:literal),+ $(,)? }) => {
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-        #[serde(rename_all = "snake_case")]
-        pub enum $type_name {
-            $($variant),+
-        }
-
-        impl $type_name {
-            pub const ALL: &'static [Self] = &[$(Self::$variant),+];
-
-            pub const fn as_str(self) -> &'static str {
-                match self {
-                    $(Self::$variant => $name),+
-                }
-            }
-        }
-    };
-}
-
-loader_failure_kinds!(LoaderPreOperationFailureKind {
-    InvalidMinecraftVersion => "invalid_minecraft_version",
-    InvalidBuildId => "invalid_build_id",
-    CatalogUnavailable => "catalog_unavailable",
-    BuildNotFound => "build_not_found",
-    ProviderHttpFailure => "provider_http_failure",
-    ProviderNetworkFailure => "provider_network_failure",
-    ProviderRateLimited => "provider_rate_limited",
-    ProviderResponseTooLarge => "provider_response_too_large",
-    ProviderSchemaInvalid => "provider_schema_invalid",
-});
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoaderProviderFailureKind {
     Network,
@@ -264,47 +232,20 @@ pub enum LoaderProviderFailureKind {
     SchemaInvalid,
 }
 
-impl LoaderProviderFailureKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Network => "network",
-            Self::Timeout => "timeout",
-            Self::HttpNotFound => "http_not_found",
-            Self::HttpRateLimited => "http_rate_limited",
-            Self::HttpServer => "http_server",
-            Self::HttpStatus => "http_status",
-            Self::ResponseTooLarge => "response_too_large",
-            Self::SchemaInvalid => "schema_invalid",
-        }
-    }
-}
-
 #[derive(Debug, Error)]
 pub enum LoaderError {
     #[error("invalid minecraft version")]
     InvalidMinecraftVersion,
     #[error("invalid loader build id")]
     InvalidBuildId,
-    #[error("loader catalog is unavailable: {message}")]
-    CatalogUnavailable {
-        message: String,
-        provider_failure_kind: Option<LoaderProviderFailureKind>,
-        provider_status: Option<u16>,
-    },
     #[error("selected loader build is not available in the upstream catalog: {0}")]
     BuildNotFound(String),
     #[error("loader profile is invalid: {0}")]
     InvalidProfile(String),
-    #[error("loader provider is unavailable: {kind:?}")]
-    ProviderUnavailable {
-        kind: LoaderProviderFailureKind,
-        status: Option<u16>,
-    },
-    #[error("loader provider data is invalid: {kind:?}")]
-    ProviderDataInvalid {
-        kind: LoaderProviderFailureKind,
-        status: Option<u16>,
-    },
+    #[error("loader provider is unavailable: {0:?}")]
+    ProviderUnavailable(LoaderProviderFailureKind),
+    #[error("loader provider data is invalid: {0:?}")]
+    ProviderDataInvalid(LoaderProviderFailureKind),
     #[error("loader processor failed: {0}")]
     ProcessorFailed(String),
     #[error(transparent)]
@@ -321,93 +262,16 @@ impl LoaderError {
         match self {
             Self::InvalidMinecraftVersion => "invalid_minecraft_version",
             Self::InvalidBuildId => "invalid_build_id",
-            Self::CatalogUnavailable { .. } => "catalog_unavailable",
             Self::BuildNotFound(_) => "build_not_found",
             Self::InvalidProfile(_) => "invalid_profile",
-            Self::ProviderUnavailable { .. } => "provider_unavailable",
-            Self::ProviderDataInvalid { .. } => "provider_data_invalid",
+            Self::ProviderUnavailable(_) => "provider_unavailable",
+            Self::ProviderDataInvalid(_) => "provider_data_invalid",
             Self::ProcessorFailed(_) => "processor_failed",
             Self::Download(DownloadError::Fetch(_)) => "request",
             Self::Download(DownloadError::Metadata(_)) => "metadata",
             Self::Download(DownloadError::JavaUnavailable { .. }) => "java_unavailable",
             Self::Parse(_) => "parse_failed",
             Self::Download(DownloadError::File(_)) | Self::Io(_) => "file_operation",
-        }
-    }
-
-    pub fn pre_operation_failure_kind(&self) -> Option<LoaderPreOperationFailureKind> {
-        match self {
-            Self::CatalogUnavailable {
-                provider_failure_kind: Some(kind),
-                ..
-            } => Some(provider_pre_operation_failure_kind(*kind)),
-            Self::CatalogUnavailable { .. } => {
-                Some(LoaderPreOperationFailureKind::CatalogUnavailable)
-            }
-            Self::BuildNotFound(_) => Some(LoaderPreOperationFailureKind::BuildNotFound),
-            Self::InvalidMinecraftVersion => {
-                Some(LoaderPreOperationFailureKind::InvalidMinecraftVersion)
-            }
-            Self::InvalidBuildId => Some(LoaderPreOperationFailureKind::InvalidBuildId),
-            _ => None,
-        }
-    }
-
-    pub fn availability_failure_kind(&self) -> Option<LoaderPreOperationFailureKind> {
-        self.pre_operation_failure_kind().or_else(|| match self {
-            Self::ProviderUnavailable { kind, .. } | Self::ProviderDataInvalid { kind, .. } => {
-                Some(provider_pre_operation_failure_kind(*kind))
-            }
-            _ => None,
-        })
-    }
-
-    pub fn provider_failure_kind(&self) -> Option<LoaderProviderFailureKind> {
-        match self {
-            Self::CatalogUnavailable {
-                provider_failure_kind,
-                ..
-            } => *provider_failure_kind,
-            Self::ProviderUnavailable { kind, .. } | Self::ProviderDataInvalid { kind, .. } => {
-                Some(*kind)
-            }
-            _ => None,
-        }
-    }
-
-    pub fn provider_status(&self) -> Option<u16> {
-        match self {
-            Self::CatalogUnavailable {
-                provider_status, ..
-            } => *provider_status,
-            Self::ProviderUnavailable { status, .. } | Self::ProviderDataInvalid { status, .. } => {
-                *status
-            }
-            _ => None,
-        }
-    }
-}
-
-fn provider_pre_operation_failure_kind(
-    kind: LoaderProviderFailureKind,
-) -> LoaderPreOperationFailureKind {
-    match kind {
-        LoaderProviderFailureKind::Timeout | LoaderProviderFailureKind::Network => {
-            LoaderPreOperationFailureKind::ProviderNetworkFailure
-        }
-        LoaderProviderFailureKind::HttpRateLimited => {
-            LoaderPreOperationFailureKind::ProviderRateLimited
-        }
-        LoaderProviderFailureKind::HttpServer
-        | LoaderProviderFailureKind::HttpStatus
-        | LoaderProviderFailureKind::HttpNotFound => {
-            LoaderPreOperationFailureKind::ProviderHttpFailure
-        }
-        LoaderProviderFailureKind::ResponseTooLarge => {
-            LoaderPreOperationFailureKind::ProviderResponseTooLarge
-        }
-        LoaderProviderFailureKind::SchemaInvalid => {
-            LoaderPreOperationFailureKind::ProviderSchemaInvalid
         }
     }
 }
