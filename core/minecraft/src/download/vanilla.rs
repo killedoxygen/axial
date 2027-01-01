@@ -99,11 +99,11 @@ impl Downloader {
             let index = fetch::fetch(&Want::new(&index.url, MAX_INDEX).hash(hash)).await?;
             let index = AssetIndex::parse(&index)?;
             let sounds = assets::wanted(&index, &self.objects)?;
-            self.folder.prepare(sounds).await
+            self.folder.prepare(sounds, |_| ()).await
         };
         tokio::try_join!(
-            self.folder.prepare(program(&version)?),
-            self.folder.prepare(libraries(&version)?),
+            self.folder.prepare(program(&version)?, |_| ()),
+            self.folder.prepare(libraries(&version)?, |_| ()),
             sounds,
             self.runtimes
                 .prepare(&version.java_version, self.java.as_deref()),

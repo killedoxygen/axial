@@ -42,13 +42,24 @@ impl ManagedRuntimeCache {
         }
         let list = match source {
             Source::List(list) => {
+                let wanted = list.wanted();
+                let total = wanted.len();
+                // An older build stays usable until the whole new one is here.
+                let is_update = component.is_installed();
+                if is_update {
+                    let report = |ready| done(ready, total);
+                    folder.prepare(wanted.clone(), report).await?;
+                }
                 let kept = list.clone();
                 let begun = component.clone();
                 let begin = move |_: &GameFolder| begun.begin().and_then(|()| begun.sweep(&kept));
                 folder.run(begin).await?;
-                let wanted = list.wanted();
-                let total = wanted.len();
-                folder.bring(wanted, |ready| done(ready, total)).await?;
+                let report = |ready| {
+                    if !is_update {
+                        done(ready, total);
+                    }
+                };
+                folder.bring(wanted, report).await?;
                 list
             }
             Source::Archive(archive) => {
@@ -84,7 +95,7 @@ impl ManagedRuntimeCache {
         }
         let folder = component.folder().await;
         match source(&component, catalog).await? {
-            Source::List(list) => folder.prepare(list.wanted()).await,
+            Source::List(list) => folder.prepare(list.wanted(), |_| ()).await,
             Source::Archive(archive) => download_archive(&folder, &archive).await.map(|_| ()),
         }
     }
@@ -198,6 +209,9 @@ mod tests {
     use crate::test_server::{Server, serve_files};
     use std::sync::Mutex;
 
+    /// A file that is listed, but can't be downloaded.
+    const GONE: &str = "lib/gone";
+
     /// Mojang's catalog with one runtime of these files, the program first.
     fn offer(files: &[(&str, &[u8])]) -> Server {
         serve_files(|origin| {
@@ -206,7 +220,9 @@ mod tests {
             for (index, (path, bytes)) in files.iter().enumerate() {
                 let url = format!("/file{index}");
                 list.add_file(path, bytes, index == 0, &format!("{origin}{url}"));
-                served.push((url, bytes.to_vec()));
+                if *path != GONE {
+                    served.push((url, bytes.to_vec()));
+                }
             }
             // Only the lists for other systems than Windows have links.
             if cfg!(unix) {
@@ -266,6 +282,14 @@ mod tests {
         assert_eq!(server.paths()[asked..], ["/all", "/list", "/file1"]);
         assert_eq!(installed.verified(), Some(build));
         assert!(!at("lib/extra").exists());
+
+        // An update that breaks off leaves the installed build as it was.
+        let broken = offer(&[(JAVA, b"java"), ("legal/text", b"half"), (GONE, b"")]);
+        cache
+            .install(&java, Some(&broken.url("/all")), |_, _| ())
+            .await
+            .unwrap_err();
+        assert_eq!(installed.verified(), Some(build));
 
         let newer = offer(&[(JAVA, b"java"), ("legal/text", b"new")]);
         cache
