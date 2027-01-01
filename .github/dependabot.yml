@@ -34,6 +34,14 @@ updates:
 
   - package-ecosystem: npm
     directory: /frontend
+    ignore:
+      # Our own icons are drawn to match these, and the skin viewer needs nothing newer.
+      - dependency-name: lucide-preact
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: three
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "@types/three"
+        update-types: ["version-update:semver-minor"]
     schedule:
       interval: weekly
       day: monday
