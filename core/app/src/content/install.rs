@@ -867,6 +867,14 @@ impl ContentMutations {
         }
     }
 
+    /// What is installed, to plan a change with.
+    pub(crate) fn observe_to_plan(
+        &self,
+        game: &Path,
+    ) -> Result<(ContentManifest, LiveManagedContent, Option<Vec<u8>>), MutationError> {
+        observe_beside(game, &[], |game, path| self.known_proof(game, path))
+    }
+
     /// Reads a file again only once it has changed. Enough to show or to plan with: a change to
     /// the files goes by [`observe_path`], which always reads.
     fn known_proof(&self, game: &Path, path: &str) -> Result<Option<Proof>, MutationError> {
@@ -1038,7 +1046,7 @@ impl ContentMutations {
         allow_incompatible: bool,
         replace: &[String],
     ) -> Result<Option<String>, MutationError> {
-        let (manifest, live, _) = observe(instance.folder())?;
+        let (manifest, live, _) = self.observe_to_plan(instance.folder())?;
         let installed = |id: &CanonicalId| manifest.find(id).filter(|entry| live.contains(entry));
         let id = |selection: &ResolutionSelection| CanonicalId(selection.canonical_id.clone());
         let mut staying = HashSet::new();
@@ -1127,7 +1135,7 @@ impl ContentMutations {
         allow_incompatible: bool,
         replace: &[String],
     ) -> Result<Receipt, MutationError> {
-        let (before, live, raw) = observe(instance.folder())?;
+        let (before, live, raw) = self.observe_to_plan(instance.folder())?;
         let game = self.game_of(instance.record());
         let current = ContentPlanState::from_instance(instance.record(), &game, &before, &live)
             .map_err(|_| MutationError::Changed)?;
@@ -1199,7 +1207,7 @@ impl ContentMutations {
         let owner = self.clone();
         self.tasks
             .try_spawn(instance.clone(), move |cancel| async move {
-                let (before, live, raw) = observe(instance.folder())?;
+                let (before, live, raw) = owner.observe_to_plan(instance.folder())?;
                 let mut after = before.clone();
                 for id in &ids {
                     let entry = before.find(id).ok_or(MutationError::NotFound)?;
@@ -1238,7 +1246,7 @@ impl ContentMutations {
         let owner = self.clone();
         self.tasks
             .try_spawn(instance.clone(), move |cancel| async move {
-                let (before, live, raw) = observe(instance.folder())?;
+                let (before, live, raw) = owner.observe_to_plan(instance.folder())?;
                 let old = before.find(&content).ok_or(MutationError::NotFound)?;
                 if old.kind() == ContentKind::Modpack {
                     return Err(MutationError::Conflict);
@@ -1755,7 +1763,7 @@ async fn identify_pack_members(
         .collect())
 }
 
-pub(crate) fn observe(
+fn observe(
     game: &Path,
 ) -> Result<(ContentManifest, LiveManagedContent, Option<Vec<u8>>), MutationError> {
     observe_beside(game, &[], observe_path)
@@ -2980,6 +2988,34 @@ pub(crate) mod tests {
         file.set_modified(date).unwrap();
         drop(file);
         assert!(!is_live());
+    }
+
+    #[tokio::test]
+    async fn a_change_reads_its_files_itself_and_trusts_no_kept_hash() {
+        let (root, owner, id) = fixture().await;
+        let game = root.path().join("instances").join(id.as_str());
+        let mut manifest = ContentManifest::default();
+        manifest.try_upsert(entry(b"owned")).unwrap();
+        let raw = manifest.encode_managed().unwrap();
+        std::fs::write(game.join(MANIFEST_FILE), &raw).unwrap();
+        let pack = game.join("resourcepacks/pack.zip");
+        std::fs::write(&pack, b"yours").unwrap();
+        let kept = (axial_fs::revision(&pack).unwrap(), Proof::bytes(b"owned"));
+        owner.proofs.lock().unwrap().extend([kept]);
+        let (_, planned, live) = owner.instance_context(&id).unwrap();
+        assert!(live.contains(&planned.entries()[0]));
+
+        let content = CanonicalId("modrinth:pack".into());
+        let instance = owner.directories.admit(&id).unwrap();
+        let removed = owner.remove(instance, std::slice::from_ref(&content));
+        let removed = removed.unwrap().join().await.unwrap();
+        assert!(matches!(removed, Err(MutationError::Changed)));
+        let disabled = owner.set_enabled(&id, &content, false, false);
+        let disabled = disabled.unwrap().join().await.unwrap();
+        assert!(matches!(disabled, Err(MutationError::Changed)));
+        assert_eq!(std::fs::read(&pack).unwrap(), b"yours");
+        assert_eq!(std::fs::read(game.join(MANIFEST_FILE)).unwrap(), raw);
+        assert!(!owner.has_unsettled_effects());
     }
 
     #[tokio::test]
