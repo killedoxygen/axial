@@ -99,7 +99,6 @@ pub(crate) enum OwnedEffect {
     ParkedDirectoryTreeRemoval(RetainedDirectoryTreeRemoval),
     DirectoryTreeRemoval(DirectoryTreeRemovalObligation),
     FilePromotion(OwnedReceipt<Box<FilePromotionObligation>>),
-    FileReplace(Box<OwnedReceipt<FileReplaceObligation>>),
     FileMove(OwnedReceipt<FileMoveObligation>),
     DirectoryMove(OwnedReceipt<DirectoryMoveObligation>),
 }
@@ -139,37 +138,6 @@ impl ReceiptEffect for Box<FilePromotionObligation> {
     fn project(effect: OwnedEffect) -> Result<OwnedReceipt<Self>, OwnedEffect> {
         match effect {
             OwnedEffect::FilePromotion(owned) => Ok(owned),
-            effect => Err(effect),
-        }
-    }
-}
-
-impl ReceiptEffect for FileReplaceObligation {
-    type Applied = (FileCapability, Option<ParkedFile>);
-    type NoEffect = (SealedStagedFile, ReplaceDestination);
-
-    fn reconcile_owned(self) -> Resolution<Self::Applied, Self::NoEffect, Self> {
-        match self.reconcile() {
-            FileReplaceResolution::Replaced { current, displaced } => {
-                Resolution::Applied((current, displaced))
-            }
-            FileReplaceResolution::NoEffect {
-                staged,
-                destination,
-            } => Resolution::NoEffect((staged, destination)),
-            FileReplaceResolution::Indeterminate(obligation) => {
-                Resolution::Indeterminate(obligation)
-            }
-        }
-    }
-
-    fn wrap(owned: OwnedReceipt<Self>) -> OwnedEffect {
-        OwnedEffect::FileReplace(Box::new(owned))
-    }
-
-    fn project(effect: OwnedEffect) -> Result<OwnedReceipt<Self>, OwnedEffect> {
-        match effect {
-            OwnedEffect::FileReplace(owned) => Ok(*owned),
             effect => Err(effect),
         }
     }
@@ -287,8 +255,6 @@ pub enum ReceiptOutcome<A, N, R> {
 
 pub type FilePromotionReceipt = Receipt<Box<FilePromotionObligation>>;
 
-pub type FileReplaceReceipt = Receipt<FileReplaceObligation>;
-
 pub type FileMoveReceipt = Receipt<FileMoveObligation>;
 
 pub type DirectoryMoveReceipt = Receipt<DirectoryMoveObligation>;
@@ -296,19 +262,11 @@ pub type DirectoryMoveReceipt = Receipt<DirectoryMoveObligation>;
 pub type FilePromotionReceiptOutcome =
     ReceiptOutcome<FileCapability, SealedStagedFile, FilePromotionReceipt>;
 
-pub type FileReplaceReceiptOutcome = ReceiptOutcome<
-    (FileCapability, Option<ParkedFile>),
-    (SealedStagedFile, ReplaceDestination),
-    FileReplaceReceipt,
->;
-
 pub type FileMoveReceiptOutcome = ReceiptOutcome<FileCapability, FileCapability, FileMoveReceipt>;
 
 pub type DirectoryMoveReceiptOutcome = ReceiptOutcome<Directory, Directory, DirectoryMoveReceipt>;
 
 impl_owned_receipt!(Box<FilePromotionObligation>, FilePromotionReceiptOutcome);
-
-impl_owned_receipt!(FileReplaceObligation, FileReplaceReceiptOutcome);
 
 impl_owned_receipt!(FileMoveObligation, FileMoveReceiptOutcome);
 
@@ -777,7 +735,6 @@ impl OwnedEffect {
             | Self::ParkedDirectoryTreeRemoval(_)
             | Self::DirectoryTreeRemoval(_) => true,
             Self::FilePromotion(owned) => owned.is_domain_pending(),
-            Self::FileReplace(owned) => owned.is_domain_pending(),
             Self::FileMove(owned) => owned.is_domain_pending(),
             Self::DirectoryMove(owned) => owned.is_domain_pending(),
             _ => false,
@@ -787,7 +744,6 @@ impl OwnedEffect {
     pub(crate) fn is_unresolved(&self) -> bool {
         match self {
             Self::FilePromotion(owned) => owned.is_pending(),
-            Self::FileReplace(owned) => owned.is_pending(),
             Self::FileMove(owned) => owned.is_pending(),
             Self::DirectoryMove(owned) => owned.is_pending(),
             _ => true,
@@ -872,9 +828,6 @@ impl OwnedEffect {
                 }
             },
             Self::FilePromotion(owned) => owned.settle().map(Self::FilePromotion),
-            Self::FileReplace(owned) => (*owned)
-                .settle()
-                .map(|owned| Self::FileReplace(Box::new(owned))),
             Self::FileMove(owned) => owned.settle().map(Self::FileMove),
             Self::DirectoryMove(owned) => owned.settle().map(Self::DirectoryMove),
         }
