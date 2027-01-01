@@ -211,7 +211,11 @@ pub fn window_start_dragging(
     bootstrap: State<'_, DesktopBootstrap>,
 ) -> Result<(), String> {
     require_main_window(&window, &bootstrap)?;
+    #[cfg(target_os = "linux")]
+    frame::hold();
+    #[cfg(not(target_os = "linux"))]
     window
         .start_dragging()
-        .map_err(|_| "Could not drag the window.".into())
+        .map_err(|_| "Could not drag the window.")?;
+    Ok(())
 }

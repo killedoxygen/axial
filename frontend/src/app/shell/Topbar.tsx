@@ -1,9 +1,8 @@
 import type { CSSProperties, JSX } from 'preact';
-import { useEffect, useState } from 'preact/hooks';
 import { Icon } from '../../ui/Icons';
 import { IconButton, Keys } from '../../ui/Atoms';
 import { nameOutOfSight } from '../../ui/OwnName';
-import { WindowControls } from './WindowControls';
+import { useWindowCalm } from './window';
 import { StatusIndicator } from '../../activity/StatusIndicator';
 import { MusicWidget } from '../../music/MusicWidget';
 import { UpdateWidget } from '../../update/UpdateWidget';
@@ -69,25 +68,6 @@ function crumbsFor(): Crumb[] {
   }
 }
 
-function useWindowCalm(): boolean {
-  const [calm, setCalm] = useState(false);
-  useEffect(() => {
-    const update = (): void => {
-      setCalm(document.hidden || !document.hasFocus());
-    };
-    update();
-    window.addEventListener('focus', update);
-    window.addEventListener('blur', update);
-    document.addEventListener('visibilitychange', update);
-    return () => {
-      window.removeEventListener('focus', update);
-      window.removeEventListener('blur', update);
-      document.removeEventListener('visibilitychange', update);
-    };
-  }, []);
-  return calm;
-}
-
 export function Topbar(): JSX.Element {
   const calm = useWindowCalm();
 
@@ -102,18 +82,19 @@ export function Topbar(): JSX.Element {
         <IconButton icon="arrow-left" tooltip="Back" onClick={goBack} />
         <IconButton icon="arrow-right" tooltip="Forward" onClick={goForward} />
       </div>
-      <div class="cp-topbar-crumbs cp-nodrag">
+      <div class="cp-topbar-crumbs">
         {crumbs.map((c, i) => (
           <>
             {i > 0 && <Icon name="chevron-right" size={12} />}
-            <button
-              class="cp-topbar-crumb"
-              onClick={c.onClick}
-              disabled={!c.onClick}
-              aria-current={c.onClick ? undefined : 'page'}
-            >
-              {c.label}
-            </button>
+            {c.onClick ? (
+              <button class="cp-topbar-crumb" onClick={c.onClick}>
+                {c.label}
+              </button>
+            ) : (
+              <span class="cp-topbar-crumb" aria-current="page">
+                {c.label}
+              </span>
+            )}
           </>
         ))}
       </div>
@@ -142,7 +123,6 @@ export function Topbar(): JSX.Element {
           </div>
         )}
       </div>
-      <WindowControls />
     </div>
   );
 }
