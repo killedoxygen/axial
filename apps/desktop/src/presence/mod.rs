@@ -13,8 +13,9 @@ use serde_json::Value;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::watch;
 
-/// How soon a Discord that opens or restarts during a game shows it.
-const LOOK_AGAIN: Duration = Duration::from_secs(30);
+/// How often to look whether Discord is there. After a restart it takes two
+/// looks: one finds the old connection closed, the next one connects.
+const LOOK_AGAIN: Duration = Duration::from_secs(15);
 
 /// Discord clears the activity itself when Axial ends.
 pub fn start(settings: &SettingsStore, instances: Arc<InstanceService>, sessions: SessionManager) {

@@ -41,11 +41,13 @@ impl Game {
 }
 
 /// A version from another launcher can carry a name that the player gave it.
-/// Mojang's names have numbers, single letters and these few words.
+/// Mojang's names have numbers, single letters and these few words, and fewer
+/// dots than an address.
 fn named_by_mojang(version: &str) -> bool {
     version
         .bytes()
         .all(|byte| byte.is_ascii_alphanumeric() || b" .-_".contains(&byte))
+        && version.matches('.').count() < 3
         && version
             .split(|letter: char| !letter.is_ascii_alphabetic())
             .all(|word| {
@@ -101,6 +103,7 @@ mod tests {
         for public in [
             "26.4.1",
             "26.4-snapshot-10",
+            "26.4-rc-2",
             "1.21.11-rc3",
             "1.14.2 Pre-Release 4",
             "24w14a",
@@ -117,6 +120,7 @@ mod tests {
             "b1.8_alice",
             "1.21\nsecret",
             "/1.21",
+            "1.21.1-192.0.2.42",
         ] {
             assert!(!named_by_mojang(private), "{private}");
         }
