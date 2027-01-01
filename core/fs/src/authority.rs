@@ -940,11 +940,6 @@ pub(crate) struct DirectoryParkRecordGuard {
     pub(crate) record: Option<DirectoryParkSettlementRecord>,
 }
 
-pub(crate) enum SessionDrainSettlement {
-    Ready,
-    Pending,
-}
-
 impl DirectoryParkRecordGuard {
     pub(crate) fn record(&self) -> &DirectoryParkSettlementRecord {
         self.record
@@ -2570,6 +2565,9 @@ impl CapabilityAuthority {
     pub(crate) fn begin_terminal_drain(&self) -> io::Result<()> {
         {
             let mut state = self.state()?;
+            if state.phase == AUTHORITY_DRAINING {
+                return Ok(());
+            }
             if state.phase != AUTHORITY_LIVE {
                 return Err(stale_capability());
             }
@@ -2679,14 +2677,20 @@ impl CapabilityAuthority {
         }
     }
 
-    pub(crate) fn try_finish_drain(self: &Arc<Self>) -> io::Result<SessionDrainSettlement> {
+    pub(crate) fn finish_drain(self: &Arc<Self>) -> io::Result<()> {
+        let unfinished = || {
+            io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "filesystem session still has unsettled effects",
+            )
+        };
         let (cleanup_ids, create_cleanup_ids, directory_create_cleanup_ids) = {
             let state = self.state()?;
             if state.phase != AUTHORITY_DRAINING {
                 return Err(stale_capability());
             }
             if state.active != 0 || !state.moves.is_empty() {
-                return Ok(SessionDrainSettlement::Pending);
+                return Err(unfinished());
             }
             (
                 state
@@ -2740,10 +2744,10 @@ impl CapabilityAuthority {
             || !state.file_parks.is_empty()
             || !state.directory_parks.is_empty()
         {
-            return Ok(SessionDrainSettlement::Pending);
+            return Err(unfinished());
         }
         state.phase = AUTHORITY_REVOKED;
-        Ok(SessionDrainSettlement::Ready)
+        Ok(())
     }
 }
 
