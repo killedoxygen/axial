@@ -181,9 +181,9 @@ fn configured_telemetry() -> Option<CollectorConfig> {
         .ok()
         .and_then(|label| TelemetryEnvironment::from_label(&label))
         .unwrap_or(if cfg!(debug_assertions) {
-            TelemetryEnvironment::Development
+            TelemetryEnvironment::DEVELOPMENT
         } else {
-            TelemetryEnvironment::Production
+            TelemetryEnvironment::PRODUCTION
         });
     match std::env::var("AXIAL_TELEMETRY_HOST") {
         Ok(host) => CollectorConfig::new(key, &host, environment).ok(),
@@ -914,7 +914,7 @@ mod tests {
         let (host, mut received, stop, collecting) = telemetry_collector().await;
         let collector = || {
             Some(
-                CollectorConfig::new("phc_fixture_key", &host, TelemetryEnvironment::Test).unwrap(),
+                CollectorConfig::new("phc_fixture_key", &host, TelemetryEnvironment::TEST).unwrap(),
             )
         };
         let temporary = tempfile::tempdir().unwrap();

@@ -1,46 +1,26 @@
 use super::event::QueuedEvent;
 use serde_json::json;
-use std::time::Duration;
+use std::{borrow::Cow, time::Duration};
 use url::{Host, Url};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
 pub const DEFAULT_COLLECTOR: &str = "https://eu.i.posthog.com";
 
-#[derive(Clone, Debug)]
-pub enum TelemetryEnvironment {
-    Development,
-    Production,
-    Test,
-    /// Checked again when the collector is made.
-    Custom(String),
-}
+/// A short label without anything that could identify somebody.
+pub struct TelemetryEnvironment(Cow<'static, str>);
 
 impl TelemetryEnvironment {
+    pub const DEVELOPMENT: Self = Self(Cow::Borrowed("dev"));
+    pub const PRODUCTION: Self = Self(Cow::Borrowed("production"));
+    pub const TEST: Self = Self(Cow::Borrowed("test"));
+
     pub fn from_label(raw: &str) -> Option<Self> {
         let label = raw.trim().to_ascii_lowercase();
-        if label.is_empty()
-            || label.len() > 32
-            || !label
+        let is_valid = (1..=32).contains(&label.len())
+            && label
                 .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-        {
-            return None;
-        }
-        Some(match label.as_str() {
-            "dev" => Self::Development,
-            "production" => Self::Production,
-            "test" => Self::Test,
-            _ => Self::Custom(label),
-        })
-    }
-
-    fn label(&self) -> &str {
-        match self {
-            Self::Development => "dev",
-            Self::Production => "production",
-            Self::Test => "test",
-            Self::Custom(label) => label,
-        }
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'));
+        is_valid.then_some(Self(label.into()))
     }
 }
 
@@ -62,8 +42,6 @@ impl CollectorConfig {
         host: &str,
         environment: TelemetryEnvironment,
     ) -> Result<Self, CollectorConfigurationError> {
-        let environment = TelemetryEnvironment::from_label(environment.label())
-            .ok_or(CollectorConfigurationError)?;
         let key = key.trim();
         if !(8..=128).contains(&key.len())
             || !key.starts_with("phc_")
@@ -115,7 +93,7 @@ impl CollectorConfig {
     pub(super) async fn send(&self, identity: &str, events: Vec<QueuedEvent>) -> bool {
         let body = json!({
             "api_key": self.key,
-            "batch": events.into_iter().map(|event| event.batch_item(identity, self.environment.label())).collect::<Vec<_>>(),
+            "batch": events.into_iter().map(|event| event.batch_item(identity, &self.environment.0)).collect::<Vec<_>>(),
         });
         // Never log the answer, the error, the key or the address. A failure must
         // not send an event itself.
