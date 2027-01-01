@@ -210,26 +210,6 @@
 .cp-ob-prefs label:is(:hover, :focus-within) {
   color: var(--text);
 }
-.cp-ob-detail {
-  position: absolute;
-  bottom: calc(100% + 6px);
-  left: 50%;
-  translate: -50% 0;
-  width: max-content;
-  max-width: min(460px, 100vw - 32px);
-  color: var(--text-dim);
-  font: var(--type-small);
-  opacity: 0;
-  white-space: normal;
-  text-align: center;
-  pointer-events: none;
-  transition: opacity var(--t-quick) var(--ease-out);
-}
-.cp-ob-prefs label:hover .cp-ob-detail,
-.cp-ob-prefs:not(:hover) label:focus-within .cp-ob-detail {
-  opacity: 1;
-}
-
 @media (max-height: 630px) {
   .cp-ob-welcome h1 {
     font-size: clamp(30px, 8vw, 40px);
