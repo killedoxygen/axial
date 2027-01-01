@@ -1080,16 +1080,14 @@ impl CapabilityAuthority {
             operation.window_effect = note_window_effect(self);
             return Ok(operation);
         }
-        let mut operation = self.admit_operation()?;
-        operation.window_effect = note_window_effect(self);
+        let operation = self.admit_operation(true)?;
         self.validate_entry(false)?;
         Ok(operation)
     }
 
     /// Enters an effect that may move, park, restore or remove a directory.
     pub(crate) fn enter_directory_rebinding(self: &Arc<Self>) -> io::Result<CapabilityOperation> {
-        let mut operation = self.admit_operation()?;
-        operation.window_effect = note_window_effect(self);
+        let operation = self.admit_operation(true)?;
         self.validate_entry(true)?;
         Ok(operation)
     }
@@ -1110,7 +1108,7 @@ impl CapabilityAuthority {
         else {
             return self.enter();
         };
-        let mut operation = self.admit_operation()?;
+        let mut operation = self.admit_operation(false)?;
         if !root_validated {
             platform::validate_lease(&self.lease)?;
             platform::validate_root(&self.root)?;
@@ -1137,7 +1135,7 @@ impl CapabilityAuthority {
         platform::validate_root(&self.root)
     }
 
-    pub(crate) fn admit_operation(self: &Arc<Self>) -> io::Result<CapabilityOperation> {
+    fn admit_operation(self: &Arc<Self>, window_effect: bool) -> io::Result<CapabilityOperation> {
         let mut state = self.state()?;
         if state.phase != AUTHORITY_LIVE
             && !(matches!(state.phase, AUTHORITY_QUIESCING | AUTHORITY_DRAINING)
@@ -1145,6 +1143,17 @@ impl CapabilityAuthority {
         {
             return Err(stale_capability());
         }
+        self.begin_operation(&mut state, window_effect)
+    }
+
+    /// Counts one more active operation once its phase is admitted. Dropping
+    /// the operation takes the lock of `state` again, so the caller must not
+    /// fail before it has released that lock.
+    fn begin_operation(
+        self: &Arc<Self>,
+        state: &mut OperationState,
+        window_effect: bool,
+    ) -> io::Result<CapabilityOperation> {
         state.active = state
             .active
             .checked_add(1)
@@ -1153,7 +1162,7 @@ impl CapabilityAuthority {
             authority: self.clone(),
             windowed: false,
             remembers_files: false,
-            window_effect: false,
+            window_effect: window_effect && note_window_effect(self),
         })
     }
 
@@ -1188,16 +1197,7 @@ impl CapabilityAuthority {
         {
             return Err(stale_capability());
         }
-        state.active = state
-            .active
-            .checked_add(1)
-            .ok_or_else(|| io::Error::other("filesystem capability operation count overflowed"))?;
-        let operation = CapabilityOperation {
-            authority: self.clone(),
-            windowed: false,
-            remembers_files: false,
-            window_effect: note_window_effect(self),
-        };
+        let operation = self.begin_operation(&mut state, true)?;
         drop(state);
         self.validate_entry(true)?;
         Ok(operation)
@@ -1211,16 +1211,7 @@ impl CapabilityAuthority {
         if state.phase != AUTHORITY_LIVE || !state.effect_owner_handles.contains_key(&owner_id) {
             return Err(stale_capability());
         }
-        state.active = state
-            .active
-            .checked_add(1)
-            .ok_or_else(|| io::Error::other("filesystem capability operation count overflowed"))?;
-        let operation = CapabilityOperation {
-            authority: self.clone(),
-            windowed: false,
-            remembers_files: false,
-            window_effect: note_window_effect(self),
-        };
+        let operation = self.begin_operation(&mut state, true)?;
         drop(state);
         self.validate_entry(true)?;
         Ok(operation)
@@ -1398,16 +1389,7 @@ impl CapabilityAuthority {
         if !admitted || !phase_admitted {
             return Err(stale_capability());
         }
-        state.active = state
-            .active
-            .checked_add(1)
-            .ok_or_else(|| io::Error::other("filesystem capability operation count overflowed"))?;
-        let operation = CapabilityOperation {
-            authority: self.clone(),
-            windowed: false,
-            remembers_files: false,
-            window_effect: note_window_effect(self),
-        };
+        let operation = self.begin_operation(&mut state, true)?;
         drop(state);
         self.validate_entry(false)?;
         Ok(operation)
@@ -1429,16 +1411,7 @@ impl CapabilityAuthority {
         if !admitted || !phase_admitted {
             return Err(stale_capability());
         }
-        state.active = state
-            .active
-            .checked_add(1)
-            .ok_or_else(|| io::Error::other("filesystem capability operation count overflowed"))?;
-        let operation = CapabilityOperation {
-            authority: self.clone(),
-            windowed: false,
-            remembers_files: false,
-            window_effect: note_window_effect(self),
-        };
+        let operation = self.begin_operation(&mut state, true)?;
         drop(state);
         self.validate_entry(true)?;
         Ok(operation)
@@ -2354,27 +2327,25 @@ impl CapabilityAuthority {
             {
                 return Err(stale_capability());
             }
-            if !state.stages.contains_key(&id) {
+            let Some(header) = state.stages.get(&id) else {
                 return Ok(());
+            };
+            if header.cleanup.is_none() {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "stage cleanup is already in progress",
+                ));
             }
-            let active = state.active.checked_add(1).ok_or_else(|| {
-                io::Error::other("filesystem capability operation count overflowed")
-            })?;
+            let operation = self.begin_operation(&mut state, true)?;
             let header = state
                 .stages
                 .get_mut(&id)
                 .expect("prevalidated stage header remains registered");
-            let cleanup = header.cleanup.take().ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    "stage cleanup is already in progress",
-                )
-            })?;
             let record = StageRecord {
                 parent: header.parent.clone(),
                 name: header.name.clone(),
                 identity: header.identity,
-                cleanup: Some(cleanup),
+                cleanup: header.cleanup.take(),
                 phase: header.phase,
                 carrier: header.carrier,
                 promotion: header
@@ -2390,16 +2361,7 @@ impl CapabilityAuthority {
                         displaced_park: promotion.displaced_park,
                     }),
             };
-            state.active = active;
-            (
-                record,
-                CapabilityOperation {
-                    authority: self.clone(),
-                    windowed: false,
-                    remembers_files: false,
-                    window_effect: note_window_effect(self),
-                },
-            )
+            (record, operation)
         };
         forget_window_files_or_fail(self);
         let result = platform::validate_lease(&self.lease)
@@ -2569,9 +2531,7 @@ impl CapabilityAuthority {
                     "stage create authority is still live",
                 ));
             }
-            let active = state.active.checked_add(1).ok_or_else(|| {
-                io::Error::other("filesystem capability operation count overflowed")
-            })?;
+            let operation = self.begin_operation(&mut state, true)?;
             let header = state
                 .stage_creations
                 .get_mut(&id)
@@ -2586,16 +2546,7 @@ impl CapabilityAuthority {
                 phase: header.phase,
                 checked_out: true,
             };
-            state.active = active;
-            (
-                record,
-                CapabilityOperation {
-                    authority: self.clone(),
-                    windowed: false,
-                    remembers_files: false,
-                    window_effect: note_window_effect(self),
-                },
-            )
+            (record, operation)
         };
         forget_window_files_or_fail(self);
         let result = platform::validate_lease(&self.lease)
@@ -2698,9 +2649,7 @@ impl CapabilityAuthority {
                     "directory create authority is still live",
                 ));
             }
-            let active = state.active.checked_add(1).ok_or_else(|| {
-                io::Error::other("filesystem capability operation count overflowed")
-            })?;
+            let operation = self.begin_operation(&mut state, true)?;
             let header = state
                 .directory_creations
                 .get_mut(&id)
@@ -2715,16 +2664,7 @@ impl CapabilityAuthority {
                 phase: header.phase,
                 checked_out: true,
             };
-            state.active = active;
-            (
-                record,
-                CapabilityOperation {
-                    authority: self.clone(),
-                    windowed: false,
-                    remembers_files: false,
-                    window_effect: note_window_effect(self),
-                },
-            )
+            (record, operation)
         };
         forget_window_files_or_fail(self);
         let result = platform::validate_lease(&self.lease)
