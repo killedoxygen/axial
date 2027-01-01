@@ -1,7 +1,6 @@
 //! Types that several features send.
 
 use serde::{Deserialize, Serialize};
-use std::{fmt, str::FromStr};
 use ts_rs::TS;
 
 /// Text for the player, without details of the provider.
@@ -86,28 +85,6 @@ impl OperationId {
 impl Default for OperationId {
     fn default() -> Self {
         Self::new()
-    }
-}
-impl fmt::Display for OperationId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-impl FromStr for OperationId {
-    type Err = InvalidOperationId;
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        Self::parse(value)
-    }
-}
-impl TryFrom<String> for OperationId {
-    type Error = InvalidOperationId;
-    fn try_from(value: String) -> Result<Self, Self::Error> {
-        Self::parse(&value)
-    }
-}
-impl From<OperationId> for String {
-    fn from(value: OperationId) -> Self {
-        value.0
     }
 }
 
