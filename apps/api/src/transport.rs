@@ -100,11 +100,6 @@ impl LocalApiAuthority {
         })
     }
 
-    #[cfg(test)]
-    pub fn capability_for_test(&self) -> &str {
-        &self.inner.capability
-    }
-
     fn authenticate(&self, request: &Request) -> bool {
         if request
             .headers()
@@ -416,7 +411,7 @@ fn platform_webview_origin() -> &'static str {
 mod tests {
     use super::*;
     use async_stream::stream;
-    use axum::{Router, body::Body, middleware, routing::post};
+    use axum::{Router, body::Body, routing::post};
     use std::convert::Infallible;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tower::ServiceExt;
@@ -428,7 +423,7 @@ mod tests {
     #[tokio::test]
     async fn invalid_ticket_requests_use_bounded_json_errors_after_authentication() {
         let authority = authority();
-        let routes = super::protected_router(Router::new(), authority.clone());
+        let routes = protected_router(Router::new(), authority.clone());
         for (content_type, body, status) in [
             (None, "{}".to_owned(), StatusCode::UNSUPPORTED_MEDIA_TYPE),
             (
@@ -450,7 +445,7 @@ mod tests {
             let mut request = Request::builder()
                 .method(Method::POST)
                 .uri("/api/v1/transport/tickets")
-                .header(CAPABILITY_HEADER, authority.capability_for_test());
+                .header(CAPABILITY_HEADER, authority.bootstrap().capability);
             if let Some(content_type) = content_type {
                 request = request.header(header::CONTENT_TYPE, content_type);
             }
@@ -501,7 +496,7 @@ mod tests {
                 },
             ),
         );
-        let response = super::protected_router(routes, authority)
+        let response = protected_router(routes, authority)
             .oneshot(
                 axum::http::Request::builder()
                     .uri(format!(
@@ -519,21 +514,16 @@ mod tests {
         assert_eq!(&body[..], b"a+b");
     }
 
-    fn protected_router(authority: LocalApiAuthority, effects: Arc<AtomicUsize>) -> Router {
+    fn counting_router(authority: LocalApiAuthority, effects: Arc<AtomicUsize>) -> Router {
         async fn effect(State(effects): State<Arc<AtomicUsize>>, body: Body) -> StatusCode {
             effects.fetch_add(1, Ordering::SeqCst);
             drop(body);
             StatusCode::NO_CONTENT
         }
-        Router::new()
+        let routes = Router::new()
             .route("/api/v1/status", post(effect))
-            .route("/api/v1/launch/{id}/events", post(effect))
-            .route("/api/v1/music/track", post(effect))
-            .with_state(effects)
-            .layer(middleware::from_fn_with_state(
-                authority,
-                authenticate_request,
-            ))
+            .with_state(effects);
+        protected_router(routes, authority)
     }
 
     #[tokio::test]
@@ -544,7 +534,7 @@ mod tests {
             (None, None, StatusCode::UNAUTHORIZED),
             (Some("wrong"), None, StatusCode::UNAUTHORIZED),
             (
-                Some(authority.capability_for_test()),
+                Some(authority.bootstrap().capability.as_str()),
                 Some("https://public.example"),
                 StatusCode::FORBIDDEN,
             ),
@@ -564,7 +554,7 @@ mod tests {
             if let Some(origin) = origin {
                 request = request.header(header::ORIGIN, origin);
             }
-            let response = protected_router(authority.clone(), Arc::clone(&effects))
+            let response = counting_router(authority.clone(), Arc::clone(&effects))
                 .oneshot(request.body(body).unwrap())
                 .await
                 .unwrap();
@@ -578,12 +568,12 @@ mod tests {
     async fn exact_capability_reaches_handler_and_rotates_with_authority() {
         let first = authority();
         let effects = Arc::new(AtomicUsize::new(0));
-        let response = protected_router(first.clone(), Arc::clone(&effects))
+        let response = counting_router(first.clone(), Arc::clone(&effects))
             .oneshot(
                 Request::builder()
                     .method(Method::POST)
                     .uri("/api/v1/status")
-                    .header(CAPABILITY_HEADER, first.capability_for_test())
+                    .header(CAPABILITY_HEADER, first.bootstrap().capability)
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -593,12 +583,12 @@ mod tests {
         assert_eq!(effects.load(Ordering::SeqCst), 1);
 
         let second = authority();
-        let response = protected_router(second, effects)
+        let response = counting_router(second, effects)
             .oneshot(
                 Request::builder()
                     .method(Method::POST)
                     .uri("/api/v1/status")
-                    .header(CAPABILITY_HEADER, first.capability_for_test())
+                    .header(CAPABILITY_HEADER, first.bootstrap().capability)
                     .body(Body::empty())
                     .unwrap(),
             )
