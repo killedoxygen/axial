@@ -465,7 +465,6 @@ export function useCreateForm() {
     recheckSpace: () => setSpaceCheck((n) => n + 1),
     source: {
       id: sourceId,
-      key: sourceKey,
       label: pack
         ? pack.loader_label
         : (sourceOptions.find((option) => option.id === sourceId)?.label ?? LOADER_LABELS[sourceKey]),
@@ -477,7 +476,6 @@ export function useCreateForm() {
         setQueuedCreate(null);
       },
     },
-    identityKey,
     versions: {
       rows: versionRows,
       selected: selectedVersionRow,
@@ -525,7 +523,6 @@ export function useCreateForm() {
     },
     staged: {
       dropped: draftDropped,
-      drops: draftDrops,
       error: picked ? picked.error : draftError,
       /** Ask again what the pack's instance takes, when that check failed. */
       retry: picked ? recheck : undefined,
