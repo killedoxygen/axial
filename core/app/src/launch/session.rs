@@ -37,7 +37,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::watch;
 use ts_rs::TS;
@@ -1013,7 +1013,7 @@ impl SessionManager {
         for entry in &entries {
             entry.stop();
         }
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
             while entries
                 .iter()
                 .any(|entry| entry.current().phase != SessionPhase::Exited)
@@ -1268,6 +1268,7 @@ mod settlement_tests {
 pub(super) mod tests {
     use super::*;
     use crate::launch::supervise::{Blame, finish_without_process, supervise};
+    use std::time::Duration;
     use tokio::process::Command;
 
     pub(in crate::launch) async fn native_fixture() -> (
