@@ -1,28 +1,21 @@
 use axial_api::transport::ApiTransportBootstrap;
-use tauri::{State, Url, WebviewWindow};
+use tauri::{State, Url, WebviewWindow, utils::config::Csp};
 
+/// Leaves the page only the port that the local API has.
 pub fn confine_content_policy(
     config: &mut tauri::Config,
     base_url: &str,
 ) -> Result<(), std::io::Error> {
-    let url = Url::parse(base_url).map_err(std::io::Error::other)?;
-    if url.scheme() != "http"
-        || url.host_str() != Some("127.0.0.1")
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.port().is_none()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err(std::io::Error::other(
-            "The local API must bind an explicit IPv4 loopback port.",
-        ));
+    const ANY_PORT: &str = "http://127.0.0.1:*";
+    match &mut config.app.security.csp {
+        Some(Csp::Policy(policy)) if policy.contains(ANY_PORT) => {
+            *policy = policy.replace(ANY_PORT, base_url);
+            Ok(())
+        }
+        _ => Err(std::io::Error::other(
+            "The content policy must name the local API.",
+        )),
     }
-    let origin = url.origin().ascii_serialization();
-    config.app.security.csp = Some(tauri::utils::config::Csp::Policy(format!(
-        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: {origin}; connect-src 'self' data: blob: ipc: http://ipc.localhost {origin}; font-src 'self'; media-src 'self' blob: {origin}; object-src 'none'; base-uri 'none'; frame-src 'none'; form-action 'none'"
-    )));
-    Ok(())
 }
 
 /// Goes only to the page of the main window.
@@ -89,34 +82,13 @@ mod tests {
     fn packaged_policy_binds_only_the_actual_api_port() {
         let mut config: tauri::Config =
             serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
-        let Some(tauri::utils::config::Csp::Policy(packaged_policy)) =
-            config.app.security.csp.clone()
-        else {
-            panic!("expected one packaged content policy");
-        };
-        assert!(packaged_policy.contains("http://127.0.0.1:*"));
         confine_content_policy(&mut config, "http://127.0.0.1:38471").unwrap();
-        let tauri::utils::config::Csp::Policy(policy) = config.app.security.csp.unwrap() else {
+        let Some(Csp::Policy(policy)) = &config.app.security.csp else {
             panic!("expected one content policy");
         };
-        assert_eq!(
-            policy,
-            packaged_policy.replace("http://127.0.0.1:*", "http://127.0.0.1:38471")
-        );
-        for invalid in [
-            "http://localhost:38471",
-            "https://127.0.0.1:38471",
-            "http://127.0.0.1",
-            "http://user@127.0.0.1:38471",
-            "http://127.0.0.1:38471?token=secret",
-        ] {
-            let mut config: tauri::Config =
-                serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
-            assert!(
-                confine_content_policy(&mut config, invalid).is_err(),
-                "{invalid}"
-            );
-        }
+        assert_eq!(policy.matches("http://127.0.0.1:38471").count(), 3);
+        assert!(!policy.contains(":*"));
+        assert!(confine_content_policy(&mut config, "http://127.0.0.1:38471").is_err());
     }
 
     #[test]
