@@ -102,6 +102,7 @@ export function ModsPane({
         icon: 'puzzle',
         pack: membership.get(`mods/${base}`),
         disabled: !mod.enabled,
+        hint: mod.has_disabled_twin ? 'The mods folder also has a disabled file with this name' : undefined,
         update: update && updateLabel(update.latest_version_number, game, update.latest_channel, num),
       };
     });

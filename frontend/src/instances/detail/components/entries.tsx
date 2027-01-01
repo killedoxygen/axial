@@ -1,7 +1,7 @@
 import type { ComponentChildren, HTMLAttributes, JSX, Ref } from 'preact';
 import { memo } from 'preact/compat';
 import { useCallback, useMemo, useRef, useState } from 'preact/hooks';
-import type { IconName } from '../../../ui/Icons';
+import { Icon, type IconName } from '../../../ui/Icons';
 import { Button, Chip, Count, Empty, Fact, Input } from '../../../ui/Atoms';
 import { Art } from '../../../ui/Art';
 import { Item, RowMenu } from '../../../ui/Item';
@@ -9,6 +9,7 @@ import { openContextMenu, type ContextMenuItem } from '../../../ui/ContextMenu';
 import { SelectionActionTray, type SelectionAction } from '../../../ui/SelectionActionTray';
 import { selectionMenuItem, useSelection } from '../../../ui/selection';
 import { settleChildren } from '../../../ui/motion';
+import { tipProps } from '../../../ui/Tip';
 import { resourceMutationState } from '../bulk-actions';
 import { forgetUpdateCheck } from '../mod-provenance-cache';
 import type { LoadState } from '../resources';
@@ -27,6 +28,8 @@ export interface EntryView {
   /** The modpack that placed this file. */
   pack?: string;
   disabled?: boolean;
+  /** Something odd about the file, told when the mark after its name is pointed at. */
+  hint?: string;
   /** An unpacked folder rather than an archive. */
   folder?: boolean;
   /** The version an update leads to. */
@@ -56,6 +59,7 @@ function sameEntry(left: EntryView, right: EntryView): boolean {
       left.artUrl === right.artUrl &&
       left.icon === right.icon &&
       left.disabled === right.disabled &&
+      left.hint === right.hint &&
       left.folder === right.folder &&
       sameLabel(left.num, right.num) &&
       sameLabel(left.update, right.update))
@@ -87,6 +91,11 @@ const Entry = memo(
         >
           {view.disabled && <Chip>Disabled</Chip>}
           {view.folder && <Chip icon="folder">Folder</Chip>}
+          {view.hint && (
+            <span class="cp-entry-hint" role="img" tabIndex={0} aria-label={view.hint} {...tipProps(view.hint)}>
+              <Icon name="info" size={14} />
+            </span>
+          )}
         </Item>
         {update && (
           <Button

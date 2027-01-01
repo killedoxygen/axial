@@ -18,6 +18,8 @@ pub struct InstanceModInfo {
     /// RFC 3339 UTC, or empty when the filesystem supplies no timestamp.
     pub modified_at: String,
     pub enabled: bool,
+    /// A disabled file with the same name lies beside this one and is not listed.
+    pub has_disabled_twin: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
@@ -120,24 +122,30 @@ fn listed_mod_name(name: &str) -> Option<PortableFileName> {
 }
 
 /// The enabled and the disabled file of one name count as the same, as in the
-/// record of the content.
+/// record of the content. The game loads the enabled one, so that one is listed.
 fn collect_mods(
     entries: impl IntoIterator<Item = (PortableFileName, u64, String)>,
 ) -> Result<Vec<InstanceModInfo>, ResourceError> {
-    let mut mods = BTreeMap::new();
+    let mut mods = BTreeMap::<_, InstanceModInfo>::new();
     for (name, size, modified_at) in entries {
-        let entry = InstanceModInfo {
+        let mut entry = InstanceModInfo {
             name: name.as_str().into(),
             size,
             modified_at,
             enabled: name.key().as_str().ends_with(".jar"),
+            has_disabled_twin: false,
         };
-        if mods
-            .insert(managed_content_name_key(&name), entry)
-            .is_some()
-        {
-            return Err(ResourceError::Unsupported);
+        let key = managed_content_name_key(&name);
+        if let Some(other) = mods.remove(&key) {
+            if other.enabled == entry.enabled || other.has_disabled_twin {
+                return Err(ResourceError::Unsupported);
+            }
+            if other.enabled {
+                entry = other;
+            }
+            entry.has_disabled_twin = true;
         }
+        mods.insert(key, entry);
     }
     Ok(mods.into_values().collect())
 }
@@ -185,15 +193,28 @@ mod tests {
     }
 
     #[test]
-    fn listing_refuses_casefold_and_enabled_disabled_collisions() {
+    fn listing_refuses_names_that_differ_only_in_case() {
         for names in [
-            ["Straße.jar", "STRASSE.JAR"],
-            ["sodium.jar", "SODIUM.jar.disabled"],
+            ["Straße.jar", "STRASSE.JAR"].as_slice(),
+            &["x.jar", "x.jar.disabled", "X.jar.disabled"],
         ] {
             assert!(matches!(
-                collect_mods(names.map(|name| entry(name, 1))),
+                collect_mods(names.iter().map(|name| entry(name, 1))),
                 Err(ResourceError::Unsupported)
             ));
+        }
+    }
+
+    #[test]
+    fn listing_shows_the_enabled_file_and_tells_of_its_disabled_twin() {
+        for names in [
+            ["sodium.jar", "sodium.jar.disabled"],
+            ["sodium.jar.disabled", "sodium.jar"],
+        ] {
+            let mods = collect_mods(names.map(|name| entry(name, 1))).unwrap();
+            assert_eq!(mods.len(), 1);
+            assert_eq!(mods[0].name, "sodium.jar");
+            assert!(mods[0].enabled && mods[0].has_disabled_twin);
         }
     }
 
@@ -204,7 +225,8 @@ mod tests {
             serde_json::to_value(&mods).unwrap(),
             serde_json::json!([{
                 "name": "example.jar", "size": 3,
-                "modified_at": "2026-09-08T12:34:56+00:00", "enabled": true
+                "modified_at": "2026-09-08T12:34:56+00:00", "enabled": true,
+                "has_disabled_twin": false
             }])
         );
     }

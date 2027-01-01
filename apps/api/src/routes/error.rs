@@ -213,6 +213,7 @@ impl PublicError for ResourceError {
             Self::InvalidName => StatusCode::BAD_REQUEST,
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::Conflict
+            | Self::DisabledTwin
             | Self::Busy
             | Self::Managed
             | Self::Pending

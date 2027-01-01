@@ -147,7 +147,7 @@ const shot = { name: 'photo #1.png', size: 25, modified_at: '2026-09-08T12:00:00
 
 /** @param {string} name @param {boolean} [enabled] @returns {import('../src/generated/InstanceModInfo').InstanceModInfo} */
 function mod(name, enabled = true) {
-  return { name, enabled, size: 25, modified_at: shot.modified_at };
+  return { name, enabled, size: 25, modified_at: shot.modified_at, has_disabled_twin: false };
 }
 
 /** @param {ResourceActions} actions @returns {string} */

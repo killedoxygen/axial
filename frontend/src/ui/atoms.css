@@ -798,8 +798,15 @@
 }
 .cp-tip--float {
   z-index: var(--z-tip);
+  width: max-content;
   max-width: min(260px, calc(100vw - 20px));
+  height: auto;
+  min-height: 26px;
+  padding-block: 5px;
+  border-radius: 13px;
   overflow: hidden;
+  white-space: normal;
+  text-wrap: pretty;
   pointer-events: none;
 }
 .cp-popover.cp-tip--float {
