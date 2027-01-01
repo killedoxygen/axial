@@ -927,18 +927,31 @@ impl SetupService {
         let registry_revision = self.installs.snapshot().registry_revision;
         let ready = self.ready_versions()?;
         let records = self.instances.registry().list()?;
+        let pending = self.pending_setups()?;
         Ok(LibraryView {
+            tones: super::tone::upcoming(records.iter().filter_map(|record| record.instance.tone)),
             instances: records
                 .into_iter()
-                .map(|record| self.view_with(record.instance, &ready))
-                .collect::<InstanceResult<_>>()?,
-            tones: self.instances.registry().tones()?,
+                .map(|record| {
+                    let is_pending = pending.contains(record.instance.id.as_str());
+                    self.view_with(record.instance, &ready, is_pending)
+                })
+                .collect(),
             registry_revision,
         })
     }
 
     pub fn view(&self, instance: Instance) -> InstanceResult<EnrichedInstance> {
-        self.view_with(instance, &self.ready_versions()?)
+        let is_pending = has_pending(self.instances.registry().storage(), &instance.id)?;
+        Ok(self.view_with(instance, &self.ready_versions()?, is_pending))
+    }
+
+    fn pending_setups(&self) -> InstanceResult<BTreeSet<String>> {
+        self.instances.registry().storage().read(|db| {
+            let mut ids = db.prepare("SELECT instance_id FROM instance_setups")?;
+            let ids = ids.query_map([], |row| row.get(0))?;
+            Ok(ids.collect::<Result<_, _>>()?)
+        })
     }
 
     fn ready_versions(&self) -> InstanceResult<BTreeMap<String, bool>> {
@@ -951,7 +964,8 @@ impl SetupService {
         &self,
         instance: Instance,
         ready: &BTreeMap<String, bool>,
-    ) -> InstanceResult<EnrichedInstance> {
+        is_pending: bool,
+    ) -> EnrichedInstance {
         use LaunchPrimaryAction::{Install, Launch};
         let quick_play = ready.get(&instance.version_id);
         let item = Game::of(&instance).install_item();
@@ -960,27 +974,26 @@ impl SetupService {
             .as_ref()
             .map(|loader| loader.loader_version.clone())
             .unwrap_or_default();
-        let (state_id, label, primary_action, install_target) =
-            if has_pending(self.instances.registry().storage(), &instance.id)? {
-                // Without its accepted work in the queue nothing continues by itself.
-                let queued = self
-                    .installs
-                    .has_setup_work(&instance.id)
-                    .then(|| setup_queue_target(&self.installs.snapshot(), &instance))
-                    .flatten();
-                match queued {
-                    Some(item) => ("setup_queued", "Install", Install, Some(item)),
-                    None => ("setup_pending", "Resume setup", Install, None),
-                }
-            } else if quick_play.is_some() {
-                ("ready", "Play", Launch, Some(item))
-            } else {
-                ("install", "Install", Install, Some(item))
-            };
+        let (state_id, label, primary_action, install_target) = if is_pending {
+            // Without its accepted work in the queue nothing continues by itself.
+            let queued = self
+                .installs
+                .has_setup_work(&instance.id)
+                .then(|| setup_queue_target(&self.installs.snapshot(), &instance))
+                .flatten();
+            match queued {
+                Some(item) => ("setup_queued", "Install", Install, Some(item)),
+                None => ("setup_pending", "Resume setup", Install, None),
+            }
+        } else if quick_play.is_some() {
+            ("ready", "Play", Launch, Some(item))
+        } else {
+            ("install", "Install", Install, Some(item))
+        };
         let loader_label = instance.loader_label().to_owned();
         let minecraft_label = instance.minecraft_version.clone();
         let supports_mods = instance.loader_key != "vanilla";
-        Ok(EnrichedInstance {
+        EnrichedInstance {
             version_display: InstanceVersionDisplay {
                 loader_key: instance.loader_key.clone(),
                 loader_label: loader_label.clone(),
@@ -1004,7 +1017,7 @@ impl SetupService {
             },
             install_target,
             instance: super::create::public_instance(instance),
-        })
+        }
     }
 
     pub(crate) fn exclusions(&self) -> &crate::tasks::Exclusions {
