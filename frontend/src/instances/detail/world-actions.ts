@@ -1,6 +1,6 @@
 import { launchActionOf } from '../../launch/action';
 import { quickPlay } from '../../launch/controller';
-import { prompt, showChoice } from '../../ui/Dialog';
+import { prompt } from '../../ui/Dialog';
 import type { ContextMenuItem } from '../../ui/ContextMenu';
 import { toast, toastFolder } from '../../app/toast';
 import type { EnrichedInstance } from '../../generated/EnrichedInstance';
@@ -35,14 +35,14 @@ export async function renameWorld(inst: EnrichedInstance, worldName: string, onD
 
 export async function deleteWorld(inst: EnrichedInstance, worldName: string, onDone: () => void): Promise<void> {
   await runResourceMutation(inst.id, 'Delete world', async (ask) => {
-    const choice = await ask(() =>
-      showChoice<'delete'>(
-        `Delete "${worldName}" from this instance. This removes the save folder from disk.`,
-        [{ value: 'delete', label: 'Delete world', variant: 'danger' }],
-        { title: 'Delete world' },
-      ),
+    const confirmed = await ask(() =>
+      confirmDeleteItems({
+        count: 1,
+        itemLabel: 'world',
+        message: `Delete "${worldName}" from this instance. This removes the save folder from disk.`,
+      }),
     );
-    if (choice !== 'delete') return;
+    if (!confirmed) return;
     await deleteWorldCommand(inst.id, worldName);
     toast('World deleted');
     onDone();
