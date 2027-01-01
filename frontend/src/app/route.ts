@@ -14,15 +14,7 @@ function sameRoute(a: InterfaceRoute, b: InterfaceRoute): boolean {
   return routeScrollKey(a) === routeScrollKey(b);
 }
 
-export const VIEW_SCROLL_MEMORY_LIMIT = 64;
 export const VIEW_SCROLL_RESTORE_TIMEOUT_MS = 5_000;
-
-export interface ViewScrollMemory {
-  get(key: string): number | undefined;
-  set(key: string, top: number): void;
-  delete(key: string): void;
-  readonly size: number;
-}
 
 export function routeScrollKey(r: InterfaceRoute): string {
   switch (r.name) {
@@ -41,38 +33,7 @@ export function routeSupportsViewScroll(r: InterfaceRoute): boolean {
   return r.name === 'home' || r.name === 'discover' || r.name === 'downloads';
 }
 
-export function createViewScrollMemory(maxEntries = VIEW_SCROLL_MEMORY_LIMIT): ViewScrollMemory {
-  const limit = Number.isFinite(maxEntries) ? Math.max(1, Math.floor(maxEntries)) : VIEW_SCROLL_MEMORY_LIMIT;
-  const positions = new Map<string, number>();
-
-  return {
-    get(key) {
-      const top = positions.get(key);
-      if (top === undefined) return undefined;
-      positions.delete(key);
-      positions.set(key, top);
-      return top;
-    },
-    set(key, top) {
-      positions.delete(key);
-      if (!Number.isFinite(top) || top <= 0) return;
-      positions.set(key, top);
-      while (positions.size > limit) {
-        const oldest = positions.keys().next().value;
-        if (oldest === undefined) break;
-        positions.delete(oldest);
-      }
-    },
-    delete(key) {
-      positions.delete(key);
-    },
-    get size() {
-      return positions.size;
-    },
-  };
-}
-
-const viewScrollMemory = createViewScrollMemory();
+const viewScrollMemory = new Map<string, number>();
 
 interface PendingViewScrollRestore {
   key: string;
@@ -95,7 +56,9 @@ function rememberViewScroll(): void {
   const key = routeScrollKey(route.value);
   if (pendingViewScrollRestore?.key === key) return;
   const view = viewElement();
-  if (view) viewScrollMemory.set(key, view.scrollTop);
+  if (!view) return;
+  if (view.scrollTop > 0) viewScrollMemory.set(key, view.scrollTop);
+  else viewScrollMemory.delete(key);
 }
 
 /** Scrolls before the next paint. */
@@ -180,8 +143,7 @@ export function restoreViewScroll(key: string, timeoutMs = VIEW_SCROLL_RESTORE_T
   view.addEventListener('focusin', stop);
 
   pendingViewScrollRestore = { key, stop };
-  const boundedTimeout = Number.isFinite(timeoutMs) ? Math.max(0, timeoutMs) : VIEW_SCROLL_RESTORE_TIMEOUT_MS;
-  deadline = setTimeout(stop, boundedTimeout);
+  deadline = setTimeout(stop, timeoutMs);
   return stop;
 }
 
