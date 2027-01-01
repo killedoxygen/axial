@@ -2308,9 +2308,7 @@ fn content_failure(error: &MutationError) -> InstallError {
             PackError::Invalid(_) | PackError::Unsupported | PackError::DisallowedHost,
         ) => InstallError::ContentInvalid,
         MutationError::Pack(PackError::NoMatchingVersion)
-        | MutationError::Content(ContentError::Unavailable | ContentError::Invalid(_)) => {
-            InstallError::ContentUnavailable
-        }
+        | MutationError::Content(ContentError::Invalid(_)) => InstallError::ContentUnavailable,
         MutationError::Pending => InstallError::SettlementRequired,
         MutationError::Cancelled
         | MutationError::Content(ContentError::Cancelled)

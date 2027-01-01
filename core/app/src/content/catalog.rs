@@ -22,8 +22,6 @@ pub enum ContentError {
     ProviderMetadataInvalid(String),
     #[error("content request was invalid: {0}")]
     Invalid(String),
-    #[error("content is not available for the requested loader or game version")]
-    Unavailable,
 }
 
 impl ContentError {
