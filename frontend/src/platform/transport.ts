@@ -2,7 +2,6 @@ import type { ErrorResponse } from '../generated/ErrorResponse';
 import { getNativeApiTransportBootstrap } from './native';
 
 declare const __AXIAL_WEB_API_BASE__: string;
-declare const __AXIAL_TEST_API_CAPABILITY__: string;
 
 const API_PATH = '/api/v1';
 const WEB_API_BASE = normalizeApiBaseUrl(__AXIAL_WEB_API_BASE__ ?? '');
@@ -172,7 +171,7 @@ async function decode<T>(response: Response): Promise<T> {
 export async function apiFetch(input: string, init: RequestInit = {}): Promise<Response> {
   await initializeApiBase();
   if (__AXIAL_MOCK_API__) return fetch(input, init);
-  if (!__AXIAL_MOCK_API__ && typeof window !== 'undefined' && Date.now() >= mediaTicketRefreshAt) {
+  if (typeof window !== 'undefined' && Date.now() >= mediaTicketRefreshAt) {
     await refreshMediaTicket();
   }
   const target = new URL(input, browserBaseUrl());
@@ -253,7 +252,7 @@ async function recoverBrowserTransport(): Promise<boolean> {
     return true;
   }
   if (nativeTransport || __AXIAL_TEST_API_CAPABILITY__ || !apiBaseInitialized) return false;
-  transportRecoveryPromise ??= (async () => {
+  transportRecoveryPromise = (async () => {
     apiBaseInitialized = false;
     apiBaseInitPromise = null;
     apiCapability = '';

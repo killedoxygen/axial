@@ -18,7 +18,6 @@ import { warmHome } from '../home/HomeView';
 /** How long the first state may take before the player hears about it. A slow, busy computer needs a while. */
 const STATE_PATIENCE_MS = 40_000;
 
-let apiInitialized = false;
 let activeAttempt: Promise<void> | null = null;
 let interfaceReady = false;
 
@@ -50,10 +49,7 @@ async function launcherState(): Promise<void> {
 }
 
 async function runApplicationBootstrap(): Promise<void> {
-  if (!apiInitialized) {
-    await initializeApiBase();
-    apiInitialized = true;
-  }
+  await initializeApiBase();
 
   const [configRes, statusRes, systemRes, musicStatusRes] = await Promise.all([
     getConfig(),
