@@ -359,6 +359,33 @@ async fn play_starts_nothing_until_an_account_is_chosen() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn a_linked_mod_starts_only_if_it_is_clean() {
+    use crate::guard::tests::{bad, guard, link};
+
+    let (root, mut coordinator, id) = launch_fixture().await;
+    coordinator.guard = Some(guard());
+    let admitted = coordinator.instances.admit_read(&id).unwrap();
+    let game = admitted.game_directory();
+    let mut instance = admitted.record().clone();
+    instance.loader_key = "fabric".into();
+    let mods = game.read_projection().unwrap().join("mods");
+    std::fs::create_dir_all(&mods).unwrap();
+    let elsewhere = root.path().join("elsewhere.jar");
+    std::fs::write(&elsewhere, crate::testing::zip(&[("a", b"clean")])).unwrap();
+    link(&elsewhere, &mods.join("linked.jar"));
+    let found = coordinator.admitted_mods(&instance, game).await;
+    assert!(found.unwrap().is_none());
+    std::fs::write(&elsewhere, bad(b"")).unwrap();
+    let found = coordinator.admitted_mods(&instance, game).await;
+    assert_eq!(found.map(drop), Err(LaunchError::UncheckedMods));
+    std::fs::rename(&elsewhere, mods.join("bad.jar")).unwrap();
+    std::fs::remove_file(mods.join("linked.jar")).unwrap();
+    let found = coordinator.admitted_mods(&instance, game).await;
+    assert_eq!(found.map(drop), Err(LaunchError::DangerousMods));
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn without_a_sign_in_a_player_gets_into_their_own_worlds_only() {
     use crate::accounts::microsoft::MinecraftProfile;
 

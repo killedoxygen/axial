@@ -3,4 +3,4 @@
 /**
  * The page reads these texts.
  */
-export type LaunchError = "invalid_request" | "invalid_intent" | "intent_conflict" | "at_capacity" | "instance_not_found" | "instance_busy" | "instance_changed" | "account_changed" | "no_account" | "online_account_unavailable" | "library_unavailable" | "install_unavailable" | "runtime_unavailable" | "settings_changed" | "dangerous_mods" | "plan_rejected" | "incompatible_preset" | "incompatible_global_preset" | "cancelled" | "closed" | "preparation_failed";
+export type LaunchError = "invalid_request" | "invalid_intent" | "intent_conflict" | "at_capacity" | "instance_not_found" | "instance_busy" | "instance_changed" | "account_changed" | "no_account" | "online_account_unavailable" | "library_unavailable" | "install_unavailable" | "runtime_unavailable" | "settings_changed" | "dangerous_mods" | "unchecked_mods" | "plan_rejected" | "incompatible_preset" | "incompatible_global_preset" | "cancelled" | "closed" | "preparation_failed";

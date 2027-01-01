@@ -8,6 +8,10 @@ bullets. `## [Unreleased]` collects work that has not shipped yet.
 
 ## [Unreleased]
 
+### Security
+- Other programs and accounts on the same computer can no longer get control of a running Axial
+- Before a game starts, Axial also looks at mods behind links, in deep folders and with unusual names. It tells when a part of a mod is broken or too large to look at
+
 ### Fixes
 - Installing or updating many mods at once works on slow connections too. When looking up their versions took longer than five minutes, it failed each time. They are also looked up several at a time now
 - The list of mods opens again when a mod is in the folder twice, once switched on and once switched off. It shows the one that Minecraft loads, with a small mark that tells of the other

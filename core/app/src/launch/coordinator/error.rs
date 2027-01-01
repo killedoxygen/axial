@@ -91,6 +91,10 @@ pub enum LaunchError {
     #[error("A mod in this instance looks dangerous, so Axial did not start the game.")]
     DangerousMods,
     #[error(
+        "Axial can't tell whether the mods in this instance are safe, so it did not start the game. Take links and unusual file names out of the mods folder, then try again."
+    )]
+    UncheckedMods,
+    #[error(
         "The game couldn't be started with these settings. Check the instance's Java arguments."
     )]
     PlanRejected,
