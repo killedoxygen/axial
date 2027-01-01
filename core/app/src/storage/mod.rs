@@ -63,8 +63,6 @@ pub enum StorageError {
     WrongApplication,
     #[error("metadata callback left an unowned transaction")]
     UnownedTransaction,
-    #[error("invalid metadata execution limits")]
-    InvalidLimits,
     #[error("metadata database failed: {0}")]
     Sqlite(rusqlite::Error),
 }
@@ -144,7 +142,6 @@ impl MetadataStore {
         path: impl AsRef<Path>,
         limits: StorageLimits,
     ) -> StorageResult<Self> {
-        Self::validate_limits(limits)?;
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
             | OpenFlags::SQLITE_OPEN_CREATE
             | OpenFlags::SQLITE_OPEN_NO_MUTEX
@@ -160,19 +157,7 @@ impl MetadataStore {
 
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn in_memory_with_limits(limits: StorageLimits) -> StorageResult<Self> {
-        Self::validate_limits(limits)?;
         Self::initialize(Connection::open_in_memory()?, limits, true)
-    }
-
-    fn validate_limits(limits: StorageLimits) -> StorageResult<()> {
-        if limits.busy_timeout > Duration::from_secs(30)
-            || limits.execution_timeout.is_zero()
-            || limits.execution_timeout > Duration::from_secs(30)
-            || limits.max_vm_instructions < 1_000
-        {
-            return Err(StorageError::InvalidLimits);
-        }
-        Ok(())
     }
 
     fn initialize(
