@@ -2,7 +2,7 @@ import { toast } from '../../app/toast';
 import { prompt } from '../../ui/Dialog';
 import type { ContextMenuItem } from '../../ui/ContextMenu';
 import type { EnrichedInstance } from '../../generated/EnrichedInstance';
-import type { InstanceScreenshotInfo } from '../../generated/InstanceScreenshotInfo';
+import type { InstanceFileInfo } from '../../generated/InstanceFileInfo';
 import { confirmDeleteItems, partialFailureMessage, runBulkMutation, runResourceMutation } from './bulk-actions';
 import { deleteScreenshot, renameScreenshot as renameScreenshotCommand, screenshotUrl } from '../api';
 
@@ -52,7 +52,7 @@ export async function renameScreenshot(
 
 export async function deleteScreenshots(
   inst: EnrichedInstance,
-  shots: InstanceScreenshotInfo[],
+  shots: InstanceFileInfo[],
   onDone: () => void,
   onFailure?: () => void,
 ): Promise<void> {
@@ -88,7 +88,7 @@ export function screenshotMenuItems({
   onRefresh,
 }: {
   inst: EnrichedInstance;
-  shot: InstanceScreenshotInfo;
+  shot: InstanceFileInfo;
   selectionItem: ContextMenuItem;
   onView: () => void;
   onRefresh: () => void;

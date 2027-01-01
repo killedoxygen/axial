@@ -10,16 +10,18 @@ pub mod worlds;
 
 use crate::files::PortableName;
 use axial_fs::EntryKind;
+use serde::Serialize;
 use std::{
     ffi::OsString,
     fs, io,
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
+use ts_rs::TS;
 
 pub use service::{
-    InstanceLogInfo, InstanceLogTailResponse, InstanceResourcesResponse, ResourceCommand,
-    ResourceError, ResourceService,
+    InstanceLogTailResponse, InstanceResourcesResponse, ResourceCommand, ResourceError,
+    ResourceService,
 };
 
 /// What lies in a folder of the game. A folder that is missing holds nothing.
@@ -30,11 +32,13 @@ fn entries(game: &Path, folder: &str) -> Result<Vec<(OsString, EntryKind)>, Reso
     }
 }
 
-/// A file with its size and the date of its last change, as the page shows them.
-struct Listed {
-    name: String,
-    size: u64,
-    modified_at: String,
+/// A log or screenshot, as the page lists it.
+#[derive(Clone, Debug, Serialize, TS)]
+pub struct InstanceFileInfo {
+    pub name: String,
+    pub size: u64,
+    /// RFC 3339 UTC, or an empty string when the filesystem has no timestamp.
+    pub modified_at: String,
 }
 
 /// The files with such names in a folder of the game, the newest first.
@@ -42,7 +46,7 @@ fn files(
     game: &Path,
     folder: &str,
     known: fn(&str) -> Result<PortableName, ResourceError>,
-) -> Result<Vec<Listed>, ResourceError> {
+) -> Result<Vec<InstanceFileInfo>, ResourceError> {
     let mut files = Vec::new();
     for (name, kind) in entries(game, folder)? {
         let Some(name) = name.to_str().filter(|name| known(name).is_ok()) else {
@@ -51,7 +55,7 @@ fn files(
         // The game may take a file away meanwhile.
         let file = fs::symlink_metadata(game.join(folder).join(name));
         if let (EntryKind::File, Ok(file)) = (kind, file) {
-            files.push(Listed {
+            files.push(InstanceFileInfo {
                 name: name.into(),
                 size: file.len(),
                 modified_at: modified_at(&file),
