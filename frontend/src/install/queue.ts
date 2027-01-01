@@ -18,15 +18,12 @@ import type { InstallQueueViewModel } from '../generated/InstallQueueViewModel';
 import type { InstallQueuedItemViewModel } from '../generated/InstallQueuedItemViewModel';
 
 export type ActiveDownload = {
-  queueId: string;
-  operationId?: string;
   kind: 'vanilla' | 'loader' | 'content';
   item: InstallItem;
   displayName: string;
   /** Estimated install progress. The measured counts belong to activeStep. */
   pct: number;
   label: string;
-  phase: string;
   activeStep: InstallProgressStepViewModel | null;
   startedAt: number | null;
 };
@@ -35,8 +32,6 @@ export type DownloadFailure = {
   operationId: string;
   item: InstallItem;
   displayName: string;
-  /** The instance a content operation targeted, when it was one. */
-  instanceId?: string;
   viewModel: InstallFailureViewModel;
   failedAt: number;
 };
@@ -108,7 +103,6 @@ export const downloadFailures = computed<DownloadFailure[]>(() =>
     operationId: failure.operation_id,
     item: failure.install_item,
     displayName: failure.label,
-    instanceId: failure.install_item.content?.instance_id,
     viewModel: failure.failure_view_model,
     failedAt: failure.failed_at_ms,
   })),
@@ -150,14 +144,11 @@ function updateOverallProgress(snapshot: InstallQueueStateResponse): void {
 
 function activeDownloadFromQueue(active: InstallQueueActiveViewModel): ActiveDownload {
   return {
-    queueId: active.queue_id,
-    operationId: active.operation_id ?? undefined,
     kind: active.kind,
     item: active.install_item,
     displayName: active.label,
     pct: overall.value?.pct ?? 0,
     label: active.progress.label,
-    phase: active.progress.phase_id,
     activeStep: active.progress.active_step ?? null,
     startedAt: active.install_started_at_ms ?? null,
   };
