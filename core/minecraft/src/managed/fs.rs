@@ -1937,41 +1937,6 @@ fn absolute_root_key(path: &Path) -> Result<PathBuf, LoaderError> {
     Ok(normalized)
 }
 
-#[cfg(any(test, feature = "test-support"))]
-fn acquire_root_session(path: &Path) -> Result<RootSession, LoaderError> {
-    settle_root_session_acquisition(RootSession::acquire(path))
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn settle_root_session_acquisition(
-    mut outcome: axial_fs::RootSessionAcquireOutcome,
-) -> Result<RootSession, LoaderError> {
-    for _ in 0..3 {
-        outcome = match outcome {
-            axial_fs::RootSessionAcquireOutcome::Acquired(session) => return Ok(session),
-            axial_fs::RootSessionAcquireOutcome::NoEffect(error) => {
-                return Err(refused(error.to_string()));
-            }
-            axial_fs::RootSessionAcquireOutcome::AppliedUnverified(obligation) => {
-                obligation.reconcile()
-            }
-        };
-    }
-    match outcome {
-        axial_fs::RootSessionAcquireOutcome::Acquired(session) => Ok(session),
-        axial_fs::RootSessionAcquireOutcome::NoEffect(error) => Err(refused(error.to_string())),
-        axial_fs::RootSessionAcquireOutcome::AppliedUnverified(obligation) => {
-            let error = obligation.error().to_string();
-            if let Err(obligation) = obligation.cleanup()
-                && obligation.acknowledge_preserved().is_err()
-            {
-                std::process::abort();
-            }
-            Err(refused(error))
-        }
-    }
-}
-
 impl ManagedLibraryRoot {
     /// Uses a root that is already open, without a second lease. The owner must
     /// keep the root and give its pin to every operation through
@@ -2009,7 +1974,7 @@ impl ManagedLibraryRoot {
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn open_for_test(path: &Path) -> io::Result<Self> {
         let configured_path = absolute_root_key(path).map_err(loader_io)?;
-        let session = acquire_root_session(&configured_path).map_err(loader_io)?;
+        let session = RootSession::acquire(&configured_path).map_err(io::Error::other)?;
         let directory = session.root()?;
         let effects = directory.create_effect_owner()?;
         let root = ManagedDir::from_directory_with_session_and_path(
@@ -4464,7 +4429,7 @@ mod library_lifecycle_tests {
             let path = parent.join("library");
             std::fs::create_dir_all(&path).unwrap();
             std::fs::write(path.join("artifact.bin"), b"original").unwrap();
-            let session = acquire_root_session(&path).unwrap();
+            let session = RootSession::acquire(&path).unwrap();
             let root = ManagedLibraryRoot::from_directory(session.root().unwrap()).unwrap();
             let operation = root.try_acquire().unwrap();
             let file = operation

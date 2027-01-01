@@ -29,11 +29,6 @@ const STATUS_DELETE_PENDING: i32 = 0xC000_0056_u32 as i32;
 const OBJ_CASE_INSENSITIVE: u32 = 0x40;
 const LEASE_NAME_CLASS_VALIDATION_ATTEMPTS: usize = 4;
 
-struct NtOpenResult {
-    handle: File,
-    information: usize,
-}
-
 pub(crate) struct DirectoryHandle {
     file: File,
     enumeration: std::sync::Arc<std::sync::Mutex<()>>,
@@ -119,7 +114,7 @@ struct AbsoluteDirectoryBinding {
 
 pub(crate) struct RootGuard {
     handle: DirectoryHandle,
-    identity: Identity,
+    pub(crate) identity: Identity,
     bindings: Vec<RootBinding>,
 }
 
@@ -128,78 +123,6 @@ struct RootBinding {
     name: OsString,
     identity: Identity,
     exact_name: bool,
-}
-
-pub(crate) struct RootConstruction {
-    target: PathBuf,
-    guard: Option<RootGuard>,
-    created: Vec<RootCreatedBinding>,
-    unclassified: Vec<RootCreationReservation>,
-}
-
-pub(crate) struct RootCreatedBinding {
-    parent: DirectoryHandle,
-    name: OsString,
-    identity: Identity,
-    child: DirectoryHandle,
-    deletion: Option<File>,
-    published: bool,
-}
-
-pub(crate) struct RootConstructionError {
-    error: io::Error,
-    construction: Option<RootConstruction>,
-}
-
-struct RootCreationReservation {
-    parent: DirectoryHandle,
-    name: OsString,
-    child: Option<DirectoryHandle>,
-    published: bool,
-}
-
-pub(crate) enum LeaseAcquisitionOutcome {
-    Acquired(LeaseHandle),
-    NoEffect(io::Error),
-    AppliedUnverified(LeaseAcquisitionObligation),
-}
-
-pub(crate) struct LeaseAcquisitionObligation {
-    error: io::Error,
-    handle: Option<File>,
-    name: OsString,
-    state: LeaseAcquisitionState,
-}
-
-enum LeaseAcquisitionState {
-    Created { identity: Option<Identity> },
-    Opened { identity: Option<Identity> },
-    Unclassified { identity: Option<Identity> },
-    DeletionAdmitted { identity: Identity },
-}
-
-impl LeaseAcquisitionState {
-    fn identity(&self) -> Option<Identity> {
-        match self {
-            Self::Created { identity }
-            | Self::Opened { identity }
-            | Self::Unclassified { identity } => *identity,
-            Self::DeletionAdmitted { identity } => Some(*identity),
-        }
-    }
-
-    fn retain_identity(&mut self, retained: Identity) {
-        match self {
-            Self::Created { identity }
-            | Self::Opened { identity }
-            | Self::Unclassified { identity } => *identity = Some(retained),
-            Self::DeletionAdmitted { identity } => *identity = retained,
-        }
-    }
-
-    fn is_created(&self) -> bool {
-        matches!(self, Self::Created { .. } | Self::DeletionAdmitted { .. })
-    }
 }
 
 pub(crate) struct LeaseHandle {
@@ -380,245 +303,46 @@ fn windows_absolute_components(path: &Path) -> io::Result<(PathBuf, Vec<OsString
     Ok((anchor, names))
 }
 
-#[expect(
-    clippy::result_large_err,
-    reason = "the linear root-construction failure is immediately unpacked for retry or cleanup and must retain its exact handles"
-)]
-pub(crate) fn open_or_create_root(path: &Path) -> Result<RootConstruction, RootConstructionError> {
-    let mut components = path.components();
-    let Some(Component::Prefix(prefix)) = components.next() else {
-        return Err(RootConstructionError::without_effect(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "application root has no volume",
-        )));
-    };
-    if !matches!(
-        prefix.kind(),
-        Prefix::Disk(_) | Prefix::UNC(_, _) | Prefix::VerbatimDisk(_) | Prefix::VerbatimUNC(_, _)
-    ) {
-        return Err(RootConstructionError::without_effect(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "application root uses an unsupported Windows namespace",
-        )));
-    }
-    if !matches!(components.next(), Some(Component::RootDir)) {
-        return Err(RootConstructionError::without_effect(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "application root is not absolute",
-        )));
-    }
-    let mut anchor = PathBuf::from(prefix.as_os_str());
-    anchor.push(std::path::MAIN_SEPARATOR_STR);
-    let (mut current, _) =
-        open_root_anchor(&anchor).map_err(RootConstructionError::without_effect)?;
+pub(crate) fn open_or_create_root(path: &Path) -> io::Result<RootGuard> {
+    let (anchor, names) = windows_absolute_components(path)?;
+    let (mut current, _) = open_root_anchor(&anchor)?;
     let mut bindings = Vec::new();
-    let mut created = Vec::new();
-    let mut unclassified = Vec::new();
-    for component in components {
-        let Component::Normal(name) = component else {
-            return Err(root_construction_error(
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "application root contains an unsupported component",
-                ),
-                path,
-                created,
-                unclassified,
-            ));
-        };
-        let child = match open_root_chain_directory(&current, name) {
-            Ok(child) => child,
+    for name in names {
+        let child = match open_root_chain_directory(&current, &name) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                if created.try_reserve(1).is_err() || unclassified.try_reserve(1).is_err() {
-                    return Err(root_construction_error(
-                        io::Error::other("could not reserve root construction recovery capacity"),
-                        path,
-                        created,
-                        unclassified,
+                let created = create_root_chain_directory(&current, &name)?;
+                let child = open_root_chain_directory(&current, &name)?;
+                if directory_identity(&child)? != directory_identity(&created)? {
+                    return Err(binding_changed(
+                        "created root directory changed before observation",
                     ));
                 }
-                let retained_name = name.to_os_string();
-                let parent = match clone_directory_handle(&current) {
-                    Ok(parent) => parent,
-                    Err(error) => {
-                        return Err(root_construction_error(error, path, created, unclassified));
-                    }
-                };
-                match create_root_chain_directory(&current, name) {
-                    Ok(creator) => {
-                        let identity = match directory_identity(&creator) {
-                            Ok(identity) => identity,
-                            Err(error) => {
-                                unclassified.push(RootCreationReservation {
-                                    parent,
-                                    name: retained_name,
-                                    child: Some(creator),
-                                    published: true,
-                                });
-                                return Err(root_construction_error(
-                                    error,
-                                    path,
-                                    created,
-                                    unclassified,
-                                ));
-                            }
-                        };
-                        created.push(RootCreatedBinding {
-                            parent,
-                            name: retained_name,
-                            identity,
-                            child: creator,
-                            deletion: None,
-                            published: true,
-                        });
-                        let observation = match open_root_chain_directory(&current, name) {
-                            Ok(observation) => observation,
-                            Err(error) => {
-                                return Err(root_construction_error(
-                                    error,
-                                    path,
-                                    created,
-                                    unclassified,
-                                ));
-                            }
-                        };
-                        match directory_identity(&observation) {
-                            Ok(observed) if observed == identity => {}
-                            Ok(_) => {
-                                return Err(root_construction_error(
-                                    binding_changed(
-                                        "created root directory changed before observation",
-                                    ),
-                                    path,
-                                    created,
-                                    unclassified,
-                                ));
-                            }
-                            Err(error) => {
-                                return Err(root_construction_error(
-                                    error,
-                                    path,
-                                    created,
-                                    unclassified,
-                                ));
-                            }
-                        }
-                        let cleanup_observation = match clone_directory_handle(&observation) {
-                            Ok(observation) => observation,
-                            Err(error) => {
-                                return Err(root_construction_error(
-                                    error,
-                                    path,
-                                    created,
-                                    unclassified,
-                                ));
-                            }
-                        };
-                        let creator = std::mem::replace(
-                            &mut created
-                                .last_mut()
-                                .expect("created root binding is retained")
-                                .child,
-                            cleanup_observation,
-                        );
-                        let DirectoryHandle {
-                            file: creator,
-                            enumeration: _,
-                        } = creator;
-                        created
-                            .last_mut()
-                            .expect("created root binding is retained")
-                            .deletion = Some(creator);
-                        observation
-                    }
-                    Err(CreateDirectoryError::NoEffect(error)) => {
-                        return Err(root_construction_error(error, path, created, unclassified));
-                    }
-                    Err(CreateDirectoryError::CreatedUnclassified(error)) => {
-                        unclassified.push(RootCreationReservation {
-                            parent,
-                            name: retained_name,
-                            child: None,
-                            published: true,
-                        });
-                        return Err(root_construction_error(error, path, created, unclassified));
-                    }
-                    Err(CreateDirectoryError::AppliedUnverified { error, retained }) => {
-                        match directory_identity(&retained) {
-                            Ok(identity) => created.push(RootCreatedBinding {
-                                parent,
-                                name: retained_name,
-                                identity,
-                                child: retained,
-                                deletion: None,
-                                published: true,
-                            }),
-                            Err(_) => unclassified.push(RootCreationReservation {
-                                parent,
-                                name: retained_name,
-                                child: Some(retained),
-                                published: true,
-                            }),
-                        }
-                        return Err(root_construction_error(error, path, created, unclassified));
-                    }
-                }
+                child
             }
-            Err(error) => {
-                return Err(root_construction_error(error, path, created, unclassified));
-            }
+            opened => opened?,
         };
-        let identity = match directory_identity(&child) {
-            Ok(identity) => identity,
-            Err(error) => {
-                return Err(root_construction_error(error, path, created, unclassified));
-            }
-        };
+        let identity = directory_identity(&child)?;
         bindings.push(RootBinding {
             parent: current,
-            name: name.to_os_string(),
+            name,
             identity,
             exact_name: false,
         });
         current = child;
     }
-    let identity = match directory_identity(&current) {
-        Ok(identity) => identity,
-        Err(error) => {
-            return Err(root_construction_error(error, path, created, unclassified));
-        }
-    };
-    if bindings.is_empty() {
-        return Err(root_construction_error(
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "application root cannot be a volume root",
-            ),
-            path,
-            created,
-            unclassified,
+    let Some(binding) = bindings.last() else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "application root cannot be a volume root",
         ));
-    }
+    };
     let guard = RootGuard {
         handle: current,
-        identity,
+        identity: binding.identity,
         bindings,
     };
-    if let Err(error) = validate_root(&guard) {
-        return Err(root_construction_error_with_guard(
-            error,
-            path,
-            guard,
-            created,
-            unclassified,
-        ));
-    }
-    Ok(RootConstruction {
-        target: path.to_path_buf(),
-        guard: Some(guard),
-        created,
-        unclassified,
-    })
+    validate_root(&guard)?;
+    Ok(guard)
 }
 
 pub(crate) fn clone_directory_handle(directory: &DirectoryHandle) -> io::Result<DirectoryHandle> {
@@ -627,359 +351,9 @@ pub(crate) fn clone_directory_handle(directory: &DirectoryHandle) -> io::Result<
     Ok(handle)
 }
 
-impl RootConstructionError {
-    fn without_effect(error: io::Error) -> Self {
-        Self {
-            error,
-            construction: None,
-        }
-    }
-
-    pub(crate) fn into_parts(self) -> (io::Error, Option<RootConstruction>) {
-        (self.error, self.construction)
-    }
-}
-
-fn root_construction_error(
-    error: io::Error,
-    target: &Path,
-    created: Vec<RootCreatedBinding>,
-    unclassified: Vec<RootCreationReservation>,
-) -> RootConstructionError {
-    let construction =
-        (!created.is_empty() || !unclassified.is_empty()).then(|| RootConstruction {
-            target: target.to_path_buf(),
-            guard: None,
-            created,
-            unclassified,
-        });
-    RootConstructionError {
-        error,
-        construction,
-    }
-}
-
-fn root_construction_error_with_guard(
-    error: io::Error,
-    target: &Path,
-    guard: RootGuard,
-    created: Vec<RootCreatedBinding>,
-    unclassified: Vec<RootCreationReservation>,
-) -> RootConstructionError {
-    if created.is_empty() && unclassified.is_empty() {
-        return RootConstructionError::without_effect(error);
-    }
-    RootConstructionError {
-        error,
-        construction: Some(RootConstruction {
-            target: target.to_path_buf(),
-            guard: Some(guard),
-            created,
-            unclassified,
-        }),
-    }
-}
-
-pub(crate) fn root_construction_has_effect(construction: &RootConstruction) -> bool {
-    !construction.created.is_empty() || !construction.unclassified.is_empty()
-}
-
-pub(crate) fn root_construction_has_unclassified(construction: &RootConstruction) -> bool {
-    !construction.unclassified.is_empty()
-}
-
-pub(crate) fn acknowledge_preserved_root_construction(construction: RootConstruction) {
-    debug_assert!(!construction.unclassified.is_empty());
-    drop(construction);
-}
-
-pub(crate) fn root_construction_guard(construction: &RootConstruction) -> io::Result<&RootGuard> {
-    if !construction.unclassified.is_empty()
-        || construction
-            .created
-            .iter()
-            .any(|binding| !binding.published)
-    {
-        return Err(io::Error::other(
-            "application root construction retains unpublished debris",
-        ));
-    }
-    let guard = construction
-        .guard
-        .as_ref()
-        .ok_or_else(|| io::Error::other("application root construction is not complete"))?;
-    validate_root(guard)?;
-    Ok(guard)
-}
-
-pub(crate) fn root_construction_identity(construction: &RootConstruction) -> io::Result<Identity> {
-    Ok(root_construction_guard(construction)?.identity)
-}
-
-pub(crate) fn finish_root_construction(mut construction: RootConstruction) -> RootGuard {
-    assert!(
-        construction.unclassified.is_empty()
-            && construction.created.iter().all(|binding| binding.published),
-        "only a fully classified root construction can be finished"
-    );
-    construction
-        .guard
-        .take()
-        .expect("completed root construction retains its guard")
-}
-
-#[expect(
-    clippy::result_large_err,
-    reason = "root reconciliation returns its exact linear construction directly to the bounded caller retry loop"
-)]
-pub(crate) fn reconcile_root_construction(
-    mut construction: RootConstruction,
-) -> Result<RootConstruction, RootConstructionError> {
-    while let Some(creation) = construction.unclassified.pop() {
-        match classify_or_settle_root_creation(creation) {
-            Ok(Some(binding)) => construction.created.push(binding),
-            Ok(None) => {}
-            Err((error, creation)) => {
-                construction.unclassified.push(creation);
-                return Err(RootConstructionError {
-                    error,
-                    construction: Some(construction),
-                });
-            }
-        }
-    }
-    for binding in &mut construction.created {
-        match root_chain_binding_state(&binding.parent, &binding.name, binding.identity) {
-            Ok(BindingState::Exact) => {}
-            Ok(BindingState::Absent | BindingState::Occupied) => binding.published = false,
-            Err(error) => {
-                return Err(RootConstructionError {
-                    error,
-                    construction: Some(construction),
-                });
-            }
-        }
-    }
-    let mut unpublished = Vec::new();
-    for binding in std::mem::take(&mut construction.created) {
-        if binding.published {
-            construction.created.push(binding);
-        } else {
-            unpublished.push(binding);
-        }
-    }
-    if !unpublished.is_empty() {
-        let debris = RootConstruction {
-            target: construction.target.clone(),
-            guard: None,
-            created: unpublished,
-            unclassified: Vec::new(),
-        };
-        if let Err(error) = cleanup_root_construction(debris) {
-            let (error, debris) = error.into_parts();
-            if let Some(mut debris) = debris {
-                construction.created.append(&mut debris.created);
-                construction.unclassified.append(&mut debris.unclassified);
-            }
-            return Err(RootConstructionError {
-                error,
-                construction: Some(construction),
-            });
-        }
-    }
-    if construction
-        .guard
-        .as_ref()
-        .is_some_and(|guard| validate_root(guard).is_ok())
-    {
-        return Ok(construction);
-    }
-    let target = construction.target.clone();
-    match open_or_create_root(&target) {
-        Ok(mut next) => {
-            construction.created.append(&mut next.created);
-            construction.unclassified.append(&mut next.unclassified);
-            next.created = construction.created;
-            next.unclassified = construction.unclassified;
-            Ok(next)
-        }
-        Err(error) => {
-            let (error, next) = error.into_parts();
-            if let Some(mut next) = next {
-                construction.created.append(&mut next.created);
-                construction.unclassified.append(&mut next.unclassified);
-            }
-            construction.guard = None;
-            Err(RootConstructionError {
-                error,
-                construction: Some(construction),
-            })
-        }
-    }
-}
-
-#[expect(
-    clippy::result_large_err,
-    reason = "root cleanup failure must return its exact linear construction for the bounded caller retry loop"
-)]
-pub(crate) fn cleanup_root_construction(
-    mut construction: RootConstruction,
-) -> Result<(), RootConstructionError> {
-    construction.guard.take();
-    while let Some(creation) = construction.unclassified.pop() {
-        match classify_or_settle_root_creation(creation) {
-            Ok(Some(binding)) => construction.created.push(binding),
-            Ok(None) => {}
-            Err((error, creation)) => {
-                construction.unclassified.push(creation);
-                return Err(RootConstructionError {
-                    error,
-                    construction: Some(construction),
-                });
-            }
-        }
-    }
-    while let Some(mut binding) = construction.created.pop() {
-        let cleanup = (|| {
-            if retained_directory_is_removed(&binding.child, binding.identity)? {
-                sync_directory(&binding.parent)?;
-                return if retained_directory_is_removed(&binding.child, binding.identity)? {
-                    Ok(())
-                } else {
-                    Err(binding_changed(
-                        "created root cleanup removal proof did not remain stable",
-                    ))
-                };
-            }
-            if directory_identity(&binding.child)? != binding.identity
-                || !entries(&binding.child, 1)?.entries.is_empty()
-            {
-                return Err(binding_changed(
-                    "created root directory changed before cleanup",
-                ));
-            }
-            if binding.deletion.is_none() {
-                binding.deletion = Some(binding.child.try_clone()?);
-            }
-            let deletion = binding
-                .deletion
-                .as_ref()
-                .expect("root cleanup retains deletion authority");
-            require_directory(deletion)?;
-            if object_identity(deletion)? != binding.identity {
-                return Err(binding_changed(
-                    "root cleanup deleter does not retain the created directory",
-                ));
-            }
-            let deletion_observation = DirectoryHandle::new(deletion.try_clone()?);
-            if !entries(&deletion_observation, 1)?.entries.is_empty() {
-                return Err(binding_changed(
-                    "root cleanup deleter observed a non-empty directory",
-                ));
-            }
-            match root_chain_binding_state(&binding.parent, &binding.name, binding.identity)? {
-                BindingState::Absent => {
-                    set_delete(deletion)?;
-                    let standard = query_standard(deletion)?;
-                    if !standard.DeletePending && standard.NumberOfLinks != 0 {
-                        return Err(binding_changed(
-                            "root cleanup deleter did not retain deletion state",
-                        ));
-                    }
-                    drop(binding.deletion.take());
-                    sync_directory(&binding.parent)?;
-                    return if retained_directory_is_removed(&binding.child, binding.identity)? {
-                        Ok(())
-                    } else {
-                        Err(binding_changed(
-                            "created root directory cleanup was not exact",
-                        ))
-                    };
-                }
-                BindingState::Exact | BindingState::Occupied => {}
-            }
-            set_delete(deletion)?;
-            let standard = query_standard(deletion)?;
-            if !standard.DeletePending && standard.NumberOfLinks != 0 {
-                return Err(binding_changed(
-                    "root cleanup deleter did not retain deletion state",
-                ));
-            }
-            drop(binding.deletion.take());
-            sync_directory(&binding.parent)?;
-            if !retained_directory_is_removed(&binding.child, binding.identity)? {
-                return Err(binding_changed(
-                    "created root directory cleanup was not exact",
-                ));
-            }
-            Ok(())
-        })();
-        if let Err(error) = cleanup {
-            construction.created.push(binding);
-            return Err(RootConstructionError {
-                error,
-                construction: Some(construction),
-            });
-        }
-    }
-    Ok(())
-}
-
 fn retained_directory_is_removed(child: &DirectoryHandle, expected: Identity) -> io::Result<bool> {
     let standard = query_standard(child)?;
     Ok(object_identity(child)? == expected && standard.NumberOfLinks == 0)
-}
-
-fn classify_or_settle_root_creation(
-    mut creation: RootCreationReservation,
-) -> Result<Option<RootCreatedBinding>, (io::Error, RootCreationReservation)> {
-    let identity = match creation.child.as_ref() {
-        Some(child) => match directory_identity(child) {
-            Ok(identity) => Some(identity),
-            Err(error) => return Err((error, creation)),
-        },
-        None => None,
-    };
-    if let (Some(identity), Some(child)) = (identity, creation.child.as_ref()) {
-        match retained_directory_is_removed(child, identity) {
-            Ok(true) => return Ok(None),
-            Ok(false) => {}
-            Err(error) => return Err((error, creation)),
-        }
-    }
-    let state = match identity {
-        Some(identity) => {
-            match root_chain_binding_state(&creation.parent, &creation.name, identity) {
-                Ok(state) => state,
-                Err(error) => return Err((error, creation)),
-            }
-        }
-        None => match root_chain_directory_identity(&creation.parent, &creation.name) {
-            Ok(None) => BindingState::Absent,
-            Ok(Some(_)) => BindingState::Occupied,
-            Err(error) => return Err((error, creation)),
-        },
-    };
-    match identity {
-        Some(identity) => {
-            let child = creation
-                .child
-                .take()
-                .expect("classified root creation retains its child");
-            Ok(Some(RootCreatedBinding {
-                parent: creation.parent,
-                name: creation.name,
-                identity,
-                child,
-                deletion: None,
-                published: creation.published && state == BindingState::Exact,
-            }))
-        }
-        None => Err((
-            binding_changed("unclassified root creation could not be proven exact"),
-            creation,
-        )),
-    }
 }
 
 fn open_root_anchor(path: &Path) -> io::Result<(DirectoryHandle, Identity)> {
@@ -1174,17 +548,6 @@ fn open_root_chain_directory_with_attributes(
     Ok(handle)
 }
 
-fn root_chain_directory_identity(
-    parent: &DirectoryHandle,
-    name: &OsStr,
-) -> io::Result<Option<Identity>> {
-    match open_root_chain_directory(parent, name) {
-        Ok(handle) => Ok(Some(directory_identity(&handle)?)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
 fn root_chain_binding_state(
     parent: &DirectoryHandle,
     name: &OsStr,
@@ -1287,32 +650,24 @@ fn opened_file_leaf_name(file: &File) -> io::Result<OsString> {
 fn create_root_chain_directory(
     parent: &DirectoryHandle,
     name: &OsStr,
-) -> Result<DirectoryHandle, CreateDirectoryError> {
-    let handle = DirectoryHandle::new(
-        nt_open_relative_with_attributes(
-            parent,
-            name,
-            FILE_LIST_DIRECTORY
-                | FILE_TRAVERSE_ACCESS
-                | FILE_READ_ATTRIBUTES
-                | FILE_WRITE_ATTRIBUTES
-                | DELETE_ACCESS
-                | SYNCHRONIZE_ACCESS,
-            ntapi::ntioapi::FILE_CREATE,
-            ntapi::ntioapi::FILE_DIRECTORY_FILE
-                | ntapi::ntioapi::FILE_OPEN_REPARSE_POINT
-                | ntapi::ntioapi::FILE_SYNCHRONOUS_IO_NONALERT,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            OBJ_CASE_INSENSITIVE,
-        )
-        .map_err(CreateDirectoryError::NoEffect)?,
-    );
-    if let Err(error) = require_directory(&handle) {
-        return Err(CreateDirectoryError::AppliedUnverified {
-            error,
-            retained: handle,
-        });
-    }
+) -> io::Result<DirectoryHandle> {
+    let handle = DirectoryHandle::new(nt_open_relative_with_attributes(
+        parent,
+        name,
+        FILE_LIST_DIRECTORY
+            | FILE_TRAVERSE_ACCESS
+            | FILE_READ_ATTRIBUTES
+            | FILE_WRITE_ATTRIBUTES
+            | DELETE_ACCESS
+            | SYNCHRONIZE_ACCESS,
+        ntapi::ntioapi::FILE_CREATE,
+        ntapi::ntioapi::FILE_DIRECTORY_FILE
+            | ntapi::ntioapi::FILE_OPEN_REPARSE_POINT
+            | ntapi::ntioapi::FILE_SYNCHRONOUS_IO_NONALERT,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        OBJ_CASE_INSENSITIVE,
+    )?);
+    require_directory(&handle)?;
     Ok(handle)
 }
 
@@ -2586,15 +1941,10 @@ pub(crate) fn sync_directory(_directory: &DirectoryHandle) -> io::Result<()> {
     Ok(())
 }
 
-pub(crate) fn try_acquire_lease(root: &RootGuard, name: &OsStr) -> LeaseAcquisitionOutcome {
-    if let Err(error) = validate_root(root) {
-        return LeaseAcquisitionOutcome::NoEffect(error);
-    }
-    let name_class_revision = match validate_windows_lease_name_class(root, name, false) {
-        Ok(revision) => RwLock::new(revision),
-        Err(error) => return LeaseAcquisitionOutcome::NoEffect(error),
-    };
-    let opened = match nt_open_relative_with_information(
+pub(crate) fn try_acquire_lease(root: &RootGuard, name: &OsStr) -> io::Result<LeaseHandle> {
+    validate_root(root)?;
+    let name_class_revision = RwLock::new(validate_windows_lease_name_class(root, name, false)?);
+    let handle = nt_open_relative(
         &root.handle,
         name,
         FILE_READ_DATA_ACCESS
@@ -2608,238 +1958,24 @@ pub(crate) fn try_acquire_lease(root: &RootGuard, name: &OsStr) -> LeaseAcquisit
             | ntapi::ntioapi::FILE_OPEN_REPARSE_POINT
             | ntapi::ntioapi::FILE_SYNCHRONOUS_IO_NONALERT,
         0,
-        0,
-    ) {
-        Ok(opened) => opened,
-        Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => {
-            return LeaseAcquisitionOutcome::NoEffect(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                error,
-            ));
+    )
+    .map_err(|error| {
+        if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION) {
+            io::Error::new(io::ErrorKind::WouldBlock, error)
+        } else {
+            error
         }
-        Err(error) => return LeaseAcquisitionOutcome::NoEffect(error),
-    };
-    let state = match opened.information {
-        value if value == ntapi::ntioapi::FILE_CREATED as usize => {
-            LeaseAcquisitionState::Created { identity: None }
-        }
-        value if value == ntapi::ntioapi::FILE_OPENED as usize => {
-            LeaseAcquisitionState::Opened { identity: None }
-        }
-        _ => LeaseAcquisitionState::Unclassified { identity: None },
-    };
-    if let Err(error) = require_file(&opened.handle) {
-        return lease_acquisition_failure(error, opened.handle, state, name);
-    }
-    let identity = match object_identity(&opened.handle) {
-        Ok(identity) => identity,
-        Err(error) => {
-            return lease_acquisition_failure(error, opened.handle, state, name);
-        }
-    };
-    if let Err(error) = validate_root(root) {
-        let mut state = state;
-        state.retain_identity(identity);
-        return lease_acquisition_failure(error, opened.handle, state, name);
-    }
-    if let Err(error) =
-        validate_windows_lease_binding(root, name, &opened.handle, identity, &name_class_revision)
-    {
-        let mut state = state;
-        state.retain_identity(identity);
-        return lease_acquisition_failure(error, opened.handle, state, name);
-    }
-    let retained_root = match retain_root_proof(root) {
-        Ok(root) => root,
-        Err(error) => {
-            let mut state = state;
-            state.retain_identity(identity);
-            return lease_acquisition_failure(error, opened.handle, state, name);
-        }
-    };
-    LeaseAcquisitionOutcome::Acquired(LeaseHandle {
-        handle: opened.handle,
+    })?;
+    require_file(&handle)?;
+    let identity = object_identity(&handle)?;
+    validate_windows_lease_binding(root, name, &handle, identity, &name_class_revision)?;
+    Ok(LeaseHandle {
+        handle,
         identity,
-        root: retained_root,
+        root: retain_root_proof(root)?,
         name: name.to_os_string(),
         name_class_revision,
     })
-}
-
-fn lease_acquisition_failure(
-    error: io::Error,
-    handle: File,
-    state: LeaseAcquisitionState,
-    name: &OsStr,
-) -> LeaseAcquisitionOutcome {
-    if matches!(&state, LeaseAcquisitionState::Opened { .. }) {
-        LeaseAcquisitionOutcome::NoEffect(error)
-    } else {
-        LeaseAcquisitionOutcome::AppliedUnverified(LeaseAcquisitionObligation {
-            error,
-            handle: Some(handle),
-            name: name.to_os_string(),
-            state,
-        })
-    }
-}
-
-pub(crate) fn reconcile_lease_acquisition(
-    root: &RootGuard,
-    mut obligation: LeaseAcquisitionObligation,
-) -> Result<LeaseHandle, LeaseAcquisitionObligation> {
-    if let Err(error) = validate_root(root) {
-        obligation.error = error;
-        return Err(obligation);
-    }
-    let Some(handle) = obligation.handle.as_ref() else {
-        obligation.error =
-            io::Error::other("lease acquisition no longer retains its native handle");
-        return Err(obligation);
-    };
-    if let Err(error) = require_file(handle) {
-        obligation.error = error;
-        return Err(obligation);
-    }
-    let identity = match object_identity(handle) {
-        Ok(identity) => identity,
-        Err(error) => {
-            obligation.error = error;
-            return Err(obligation);
-        }
-    };
-    if obligation
-        .state
-        .identity()
-        .is_some_and(|expected| expected != identity)
-    {
-        obligation.error = binding_changed("lease acquisition handle changed identity");
-        return Err(obligation);
-    }
-    obligation.state.retain_identity(identity);
-    let name_class_revision = RwLock::new(None);
-    if let Err(error) = validate_windows_lease_binding(
-        root,
-        &obligation.name,
-        handle,
-        identity,
-        &name_class_revision,
-    ) {
-        obligation.error = error;
-        return Err(obligation);
-    }
-    let retained_root = match retain_root_proof(root) {
-        Ok(root) => root,
-        Err(error) => {
-            obligation.error = error;
-            return Err(obligation);
-        }
-    };
-    Ok(LeaseHandle {
-        handle: obligation
-            .handle
-            .take()
-            .expect("reconciled lease acquisition retains its handle"),
-        identity,
-        root: retained_root,
-        name: obligation.name.clone(),
-        name_class_revision,
-    })
-}
-
-pub(crate) fn cleanup_lease_acquisition(
-    root: &RootGuard,
-    name: &OsStr,
-    mut obligation: LeaseAcquisitionObligation,
-) -> Result<(), LeaseAcquisitionObligation> {
-    if obligation.name != name {
-        obligation.error = binding_changed("lease acquisition cleanup name changed");
-        return Err(obligation);
-    }
-    if let Err(error) = validate_root(root) {
-        obligation.error = error;
-        return Err(obligation);
-    }
-    if matches!(
-        &obligation.state,
-        LeaseAcquisitionState::DeletionAdmitted { .. }
-    ) {
-        return match sync_directory(&root.handle) {
-            Ok(()) => Ok(()),
-            Err(error) => {
-                obligation.error = error;
-                Err(obligation)
-            }
-        };
-    }
-    if !obligation.state.is_created() {
-        obligation.error = io::Error::other("lease acquisition creation disposition is not exact");
-        return Err(obligation);
-    }
-    if obligation.handle.is_none() {
-        obligation.error =
-            io::Error::other("created lease cleanup lost its retained native handle");
-        return Err(obligation);
-    }
-    let handle = obligation
-        .handle
-        .as_ref()
-        .expect("created lease cleanup retains its native handle");
-    if let Err(error) = require_file(handle) {
-        obligation.error = error;
-        return Err(obligation);
-    }
-    let identity = match object_identity(handle) {
-        Ok(identity) => identity,
-        Err(error) => {
-            obligation.error = error;
-            return Err(obligation);
-        }
-    };
-    if obligation
-        .state
-        .identity()
-        .is_some_and(|expected| expected != identity)
-    {
-        obligation.error = binding_changed("created lease cleanup identity changed");
-        return Err(obligation);
-    }
-    obligation.state.retain_identity(identity);
-    let name_class_revision = RwLock::new(None);
-    if let Err(error) =
-        validate_windows_lease_binding(root, name, handle, identity, &name_class_revision)
-    {
-        obligation.error = error;
-        return Err(obligation);
-    }
-    if let Err(error) = set_delete(handle) {
-        obligation.error = error;
-        return Err(obligation);
-    }
-    let standard = match query_standard(handle) {
-        Ok(standard) => standard,
-        Err(error) => {
-            obligation.error = error;
-            return Err(obligation);
-        }
-    };
-    if !standard.DeletePending && standard.NumberOfLinks != 0 {
-        obligation.error = binding_changed("created lease cleanup did not retain deletion state");
-        return Err(obligation);
-    }
-    obligation.state = LeaseAcquisitionState::DeletionAdmitted { identity };
-    drop(obligation.handle.take());
-    match sync_directory(&root.handle) {
-        Ok(()) => Ok(()),
-        Err(error) => {
-            obligation.error = error;
-            Err(obligation)
-        }
-    }
-}
-
-pub(crate) fn lease_acquisition_error(obligation: &LeaseAcquisitionObligation) -> &io::Error {
-    &obligation.error
 }
 
 pub(crate) fn validate_lease(lease: &LeaseHandle) -> io::Result<()> {
@@ -3015,27 +2151,6 @@ fn nt_open_relative_with_attributes(
     share: u32,
     object_flags: u32,
 ) -> io::Result<File> {
-    Ok(nt_open_relative_with_information(
-        parent,
-        name,
-        desired_access,
-        disposition,
-        options,
-        share,
-        object_flags,
-    )?
-    .handle)
-}
-
-fn nt_open_relative_with_information(
-    parent: &DirectoryHandle,
-    name: &OsStr,
-    desired_access: u32,
-    disposition: u32,
-    options: u32,
-    share: u32,
-    object_flags: u32,
-) -> io::Result<NtOpenResult> {
     use ntapi::ntioapi::{IO_STATUS_BLOCK, NtCreateFile};
     use ntapi::ntrtl::RtlNtStatusToDosError;
     use ntapi::winapi::shared::ntdef::{
@@ -3095,10 +2210,7 @@ fn nt_open_relative_with_information(
     } else {
         // NT_SUCCESS means that the output holds a valid handle that we own.
         // After a failure its content is unspecified.
-        Ok(NtOpenResult {
-            handle: unsafe { File::from_raw_handle(handle.cast()) },
-            information: status.Information,
-        })
+        Ok(unsafe { File::from_raw_handle(handle.cast()) })
     }
 }
 
