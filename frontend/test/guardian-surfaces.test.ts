@@ -12,20 +12,6 @@ import {
 } from '../src/launch/presenters';
 import type { InstallQueueNoticeViewModel } from '../src/generated/InstallQueueNoticeViewModel';
 import type { SessionSnapshot } from '../src/generated/SessionSnapshot';
-import type { SessionViewModel } from '../src/generated/SessionViewModel';
-
-function launchViewModel(stateId: string, label: string, overrides: Partial<SessionViewModel> = {}): SessionViewModel {
-  return {
-    state_id: stateId,
-    label,
-    progress_pct: 88,
-    terminal: false,
-    playing: false,
-    process_live: false,
-    can_stop: false,
-    ...overrides,
-  };
-}
 
 test('launch action presentation follows backend launch, install, queued, and progress states', () => {
   const base = { installQueued: false, installing: false, preparing: null };
@@ -93,41 +79,23 @@ test('launch action presentation follows backend launch, install, queued, and pr
   assert.equal(progress.disabled, true);
 });
 
-test('launch session presentation distinguishes active recovery from a live process', () => {
-  const session = (state: string, viewModel: SessionViewModel) =>
-    ({ session_id: `session-${state}`, view_model: viewModel }) as SessionSnapshot;
+test('launch session presentation tells a live process from a playing game', () => {
+  const session = (label: string, playing: boolean, live: boolean): SessionSnapshot =>
+    ({
+      process_alive: live,
+      stop_allowed: live,
+      view_model: { label, terminal: false, playing },
+    }) as SessionSnapshot;
 
-  const recovering = session('recovering', launchViewModel('recovering', 'Guardian is repairing startup'));
-  assert.equal(launchSessionIsPlaying(recovering), false);
-  assert.equal(launchSessionCanStop(recovering), false);
-  assert.equal(launchSessionHasLiveProcess(recovering), false);
-  assert.equal(launchSessionActivityLabel(recovering), 'Guardian is repairing startup');
-
-  for (const state of ['queued', 'planning', 'preparing', 'settling']) {
-    const label = state === 'settling' ? 'Finalizing session' : 'Preparing launch';
-    const current = session(state, launchViewModel(state, label));
-    assert.equal(launchSessionIsPlaying(current), false, state);
-    assert.equal(launchSessionCanStop(current), false, state);
-    assert.equal(launchSessionHasLiveProcess(current), false, state);
-  }
-  for (const state of ['starting', 'monitoring']) {
-    const current = session(
-      state,
-      launchViewModel(state, 'Starting Minecraft', { process_live: true, can_stop: true }),
-    );
-    assert.equal(launchSessionIsPlaying(current), false, state);
-    assert.equal(launchSessionCanStop(current), true, state);
-    assert.equal(launchSessionHasLiveProcess(current), true, state);
-  }
-  for (const state of ['running', 'degraded']) {
-    const label = state === 'degraded' ? 'Running with warnings' : 'Playing';
-    const current = session(
-      state,
-      launchViewModel(state, label, { playing: true, process_live: true, can_stop: true }),
-    );
-    assert.equal(launchSessionIsPlaying(current), true, state);
-    assert.equal(launchSessionCanStop(current), true, state);
-    assert.equal(launchSessionHasLiveProcess(current), true, state);
+  for (const [label, playing, live] of [
+    ['Finishing session', false, false],
+    ['Starting Minecraft', false, true],
+    ['Playing', true, true],
+  ] as const) {
+    const current = session(label, playing, live);
+    assert.equal(launchSessionIsPlaying(current), playing, label);
+    assert.equal(launchSessionCanStop(current), live, label);
+    assert.equal(launchSessionHasLiveProcess(current), live, label);
     assert.equal(launchSessionActivityLabel(current), label);
   }
 });

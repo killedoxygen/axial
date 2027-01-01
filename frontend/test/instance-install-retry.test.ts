@@ -389,15 +389,9 @@ test('the real instance header follows installation and backend readiness instea
     [inst.id]: {
       session_id: 'session-1',
       launched_at: '2026-09-27T09:00:00Z',
-      view_model: {
-        state_id: 'running',
-        label: 'Playing',
-        progress_pct: 100,
-        terminal: false,
-        playing: true,
-        process_live: true,
-        can_stop: true,
-      },
+      process_alive: true,
+      stop_allowed: true,
+      view_model: { label: 'Playing', terminal: false, playing: true },
     } as SessionSnapshot,
   };
   assert.equal(status(), 'Playing');

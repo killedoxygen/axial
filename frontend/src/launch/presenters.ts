@@ -3,18 +3,18 @@ import type { LaunchAction } from './action';
 import type { LaunchState } from './state';
 import type { IconName } from '../ui/Icons';
 
-type LaunchSessionPresentationInput = Pick<SessionSnapshot, 'view_model'>;
+type LaunchSessionPresentationInput = Pick<SessionSnapshot, 'view_model' | 'process_alive' | 'stop_allowed'>;
 
 export function launchSessionIsPlaying(session: LaunchSessionPresentationInput | undefined): boolean {
   return session?.view_model.playing === true;
 }
 
 export function launchSessionCanStop(session: LaunchSessionPresentationInput | undefined): boolean {
-  return session?.view_model.can_stop === true;
+  return session?.stop_allowed === true;
 }
 
 export function launchSessionHasLiveProcess(session: LaunchSessionPresentationInput | undefined): boolean {
-  return session?.view_model.process_live === true;
+  return session?.process_alive === true;
 }
 
 export function launchSessionActivityLabel(session: LaunchSessionPresentationInput | undefined): string {
