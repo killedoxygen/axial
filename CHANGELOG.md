@@ -8,9 +8,17 @@ bullets. `## [Unreleased]` collects work that has not shipped yet.
 
 ## [Unreleased]
 
+## [0.4.0-rc.11] - 2027-01-01
+
 ### Security
 - Other programs and accounts on the same computer can no longer get control of a running Axial
 - Before a game starts, Axial also looks at mods behind links, in deep folders and with unusual names. It tells when a part of a mod is broken or too large to look at
+
+### Mods and packs
+- Looking for updates is much quicker, above all with many mods, because Axial asks Modrinth about all of them together. 319 mods need 26 requests instead of 319
+- In large instances, adding or removing a mod and switching it on or off is quicker. Axial no longer reads all the others each time
+- Opening a project, reviewing a modpack and picking mods for a new instance take less time
+- When a version doesn't say which of its files is the main one, Axial installs the first, as Modrinth recommends. Before, it couldn't be installed
 
 ### Fixes
 - Installing or updating many mods at once works on slow connections too. When looking up their versions took longer than five minutes, it failed each time. They are also looked up several at a time now
@@ -23,6 +31,10 @@ bullets. `## [Unreleased]` collects work that has not shipped yet.
 - Links in descriptions that start with http:// open. When a link can't be opened, Axial says so
 - Axial keeps the reports of the newest 50 launches instead of all, so its database stays small
 - A short problem with a connection inside your computer no longer stops Axial's pages until a restart
+- After a quick change of accounts, the skins page shows the skin of the right account
+- When you cancel adding a skin, the next one no longer gets its name and arms
+- The search and a question stay open when you select text in them and let go of the mouse beside them
+- When a very large change of many mods fails, you can try it again
 
 ## [0.4.0-rc.10] - 2027-01-01
 
