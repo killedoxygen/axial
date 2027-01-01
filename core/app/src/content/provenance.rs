@@ -128,33 +128,6 @@ impl ManifestEntry {
     ) -> ContentResult<Self> {
         let filename = ManagedContentFileName::new_exact(&file.filename)
             .map_err(|_| invalid("invalid content filename"))?;
-        Self::managed_file(
-            canonical_id,
-            provider,
-            project_id,
-            version_id,
-            kind,
-            filename,
-            file.sha512.clone(),
-            file.size,
-            dependencies,
-            title,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn managed_file(
-        canonical_id: CanonicalId,
-        provider: ProviderId,
-        project_id: String,
-        version_id: String,
-        kind: ContentKind,
-        filename: ManagedContentFileName,
-        sha512: Option<String>,
-        size: Option<u64>,
-        dependencies: Vec<ContentDependency>,
-        title: Option<String>,
-    ) -> ContentResult<Self> {
         let entry = Self {
             canonical_id,
             provider,
@@ -162,8 +135,8 @@ impl ManifestEntry {
             version_id,
             kind,
             filename: Some(filename),
-            sha512,
-            size,
+            sha512: file.sha512.clone(),
+            size: file.size,
             dependencies,
             enabled: true,
             installed_at: crate::timestamp::now(),
