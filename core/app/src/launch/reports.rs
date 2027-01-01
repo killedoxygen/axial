@@ -69,19 +69,11 @@ impl StageTimings {
         label: &'static str,
         work: impl std::future::Future<Output = Result<T, E>>,
     ) -> Result<T, E> {
-        let started_at_ms = now_ms();
         let started = std::time::Instant::now();
         let result = work.await;
-        let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        self.record(LaunchProofStage {
-            stage: stage.to_owned(),
-            label: label.to_owned(),
-            started_at_ms,
-            ended_at_ms: Some(started_at_ms.saturating_add(duration_ms)),
-            duration_ms: Some(duration_ms),
-            result: Some(if result.is_ok() { "ok" } else { "failed" }.to_owned()),
-            fallback_reason: None,
-        });
+        let mut stage = since(stage, label, started);
+        stage.result = Some(if result.is_ok() { "ok" } else { "failed" }.into());
+        self.record(stage);
         result
     }
 
