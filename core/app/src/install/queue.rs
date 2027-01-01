@@ -456,10 +456,7 @@ impl InstallQueue {
             let request = serde_json::from_str::<InstallQueueRequest>(&request).ok();
             let (Some(item), Some(request)) = (&item, request) else {
                 tracing::warn!("An install in the queue could not be read and was dropped.");
-                storage.transaction(|db| {
-                    db.execute("DELETE FROM install_queue WHERE id=?1", [&id])?;
-                    Ok::<_, InstallError>(())
-                })?;
+                storage.execute("DELETE FROM install_queue WHERE id=?1", [&id])?;
                 if let Some(item) = item {
                     state.failures.push_front(queue_failure(
                         &id,
@@ -1114,10 +1111,7 @@ impl InstallQueue {
                 return Err(InstallError::LibraryUnavailable);
             }
             if front && state.queued.iter().any(|id| id == &existing_id) {
-                self.inner.storage.transaction(|db| {
-                    db.execute("UPDATE install_queue SET accepted_at=(SELECT MIN(accepted_at)-1 FROM install_queue) WHERE id=?1", [&existing_id])?;
-                    Ok::<_, InstallError>(())
-                })?;
+                self.inner.storage.execute("UPDATE install_queue SET accepted_at=(SELECT MIN(accepted_at)-1 FROM install_queue) WHERE id=?1", [&existing_id])?;
                 state.queued.retain(|id| id != &existing_id);
                 state.queued.push_front(existing_id.clone());
             }
@@ -1441,14 +1435,14 @@ impl InstallQueue {
             Ok((receipt, has_news)) if *has_news || !was_ready => {
                 update_version(storage, receipt.files(), Some(&record))
             }
-            Err(_) if was_ready && !is_ready => storage.transaction(|db| {
-                db.execute(
+            Err(_) if was_ready && !is_ready => storage
+                .execute(
                     "UPDATE installed_versions SET is_ready=0
                      WHERE version_id=?1 AND inventory_json=?2",
                     params![version_id, record],
-                )?;
-                Ok(())
-            }),
+                )
+                .map(drop)
+                .map_err(InstallError::from),
             _ => Ok(()),
         };
         if let Err(error) = stored {
@@ -1503,11 +1497,10 @@ impl InstallQueue {
         let request = entry.request.clone();
         let cancel = entry.cancel.clone();
         let setup = entry.setup.clone();
-        let started = self.inner.storage.transaction(|db| {
-            db.execute("UPDATE install_queue SET is_started=1 WHERE id=?1", [&id])
-                .map(drop)
-                .map_err(InstallError::from)
-        });
+        let started = self
+            .inner
+            .storage
+            .execute("UPDATE install_queue SET is_started=1 WHERE id=?1", [&id]);
         if started.is_err() {
             return;
         }
@@ -1966,20 +1959,16 @@ impl InstallQueue {
             .run_parallel(move |_, workers| {
                 let receipt = ActivatedVersion::from(installed).verify(pin, &workers)?;
                 let encoded = encode(receipt.files())?;
-                storage.transaction(|db| {
-                    db.execute(
-                        "INSERT OR REPLACE INTO installed_versions
-                         (version_id,inventory_json,is_ready,quick_play)
-                         VALUES(?1,?2,1,?3)",
-                        params![
-                            receipt.files().version_id,
-                            encoded,
-                            crate::launch::quick_play::supported(receipt.version()),
-                        ],
-                    )
-                    .map(drop)
-                    .map_err(InstallError::from)
-                })?;
+                storage.execute(
+                    "INSERT OR REPLACE INTO installed_versions
+                     (version_id,inventory_json,is_ready,quick_play)
+                     VALUES(?1,?2,1,?3)",
+                    params![
+                        receipt.files().version_id,
+                        encoded,
+                        crate::launch::quick_play::supported(receipt.version()),
+                    ],
+                )?;
                 inventories.insert(&receipt);
                 Ok(())
             })
@@ -2145,14 +2134,12 @@ fn update_version(
     known: Option<&str>,
 ) -> Result<(), InstallError> {
     let encoded = encode(version)?;
-    storage.transaction(|db| {
-        db.execute(
-            "UPDATE installed_versions SET inventory_json=?2, is_ready=1
-             WHERE version_id=?1 AND inventory_json=ifnull(?3,inventory_json)",
-            params![version.version_id, encoded, known],
-        )?;
-        Ok(())
-    })
+    storage.execute(
+        "UPDATE installed_versions SET inventory_json=?2, is_ready=1
+         WHERE version_id=?1 AND inventory_json=ifnull(?3,inventory_json)",
+        params![version.version_id, encoded, known],
+    )?;
+    Ok(())
 }
 
 fn encode(version: &ActivatedVersion) -> Result<String, InstallError> {
@@ -3801,10 +3788,7 @@ pub(crate) mod tests {
 
     fn mark_running(storage: &MetadataStore, id: &str) {
         storage
-            .transaction(|db| {
-                db.execute("UPDATE install_queue SET is_started=1 WHERE id=?1", [id])?;
-                Ok::<_, InstallError>(())
-            })
+            .execute("UPDATE install_queue SET is_started=1 WHERE id=?1", [id])
             .unwrap();
     }
     #[test]

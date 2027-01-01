@@ -237,14 +237,12 @@ impl SettingsStore {
         &self,
         preferences: &serde_json::Value,
     ) -> Result<(), SettingsError> {
-        self.metadata.transaction(|transaction| {
-            transaction.execute(
-                "INSERT INTO settings_interface(singleton, document) VALUES(1, ?1)
-                 ON CONFLICT(singleton) DO UPDATE SET document = excluded.document",
-                [preferences.to_string()],
-            )?;
-            Ok(())
-        })
+        self.metadata.execute(
+            "INSERT INTO settings_interface(singleton, document) VALUES(1, ?1)
+             ON CONFLICT(singleton) DO UPDATE SET document = excluded.document",
+            [preferences.to_string()],
+        )?;
+        Ok(())
     }
 
     pub fn list_flags(&self) -> Result<FlagsResponse, SettingsError> {
