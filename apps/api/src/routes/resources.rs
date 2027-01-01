@@ -3,7 +3,6 @@ use super::{
     media,
 };
 use crate::picked::PickedFiles;
-use axial_app::public::StatusResponse;
 use axial_app::{
     content::install::MAX_CONTENT_FILE_BYTES,
     instances::{create::InstanceService, model::InstanceId},
@@ -118,8 +117,7 @@ pub fn router(state: Resources) -> Router {
         .route(
             "/api/v1/instances/{id}/worlds/{name}/icon",
             file(ART_CACHE, |state, id, name| {
-                let icon = state.world_icon(id, name)?;
-                Ok((icon.content_type, icon.bytes))
+                Ok(("image/png", state.world_icon(id, name)?))
             }),
         )
         .layer(DefaultBodyLimit::max(4096))
@@ -264,24 +262,24 @@ async fn open_folder(
     State(state): State<Arc<InstanceService>>,
     Path(raw): Path<String>,
     query: Result<Query<FolderQuery>, QueryRejection>,
-) -> ApiResult<StatusResponse> {
+) -> ApiResult<()> {
     let query = query.or_refuse(|| FolderError::InvalidFolder)?;
     let id = id(&raw)?;
     show(move || folders::folder(&state, &id, query.sub.as_deref())).await
 }
 
-async fn open_library(State(state): State<Arc<InstanceService>>) -> ApiResult<StatusResponse> {
+async fn open_library(State(state): State<Arc<InstanceService>>) -> ApiResult<()> {
     show(move || folders::library(&state)).await
 }
 
 async fn show(
     find: impl FnOnce() -> Result<PathBuf, FolderError> + Send + 'static,
-) -> ApiResult<StatusResponse> {
+) -> ApiResult<()> {
     let folder = tokio::task::spawn_blocking(find)
         .await
         .map_err(|_| FolderError::Prepare(FileTrouble::Unknown))??;
     crate::player_programs::open_folder(folder).await?;
-    Ok(Json(StatusResponse::OK))
+    Ok(Json(()))
 }
 
 #[cfg(test)]

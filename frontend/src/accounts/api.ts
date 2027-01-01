@@ -5,7 +5,6 @@ import type { MinecraftCape } from '../generated/MinecraftCape';
 import type { SavedSkinRecord } from '../generated/SavedSkinRecord';
 import type { SkinNormalizeResponse } from '../generated/SkinNormalizeResponse';
 import type { SkinVariant } from '../generated/SkinVariant';
-import type { StatusResponse } from '../generated/StatusResponse';
 import type { UsernameProfile } from '../generated/UsernameProfile';
 import type { StagedSkinUpload, UploadSkinVariant } from './types';
 
@@ -42,19 +41,19 @@ export function syncMinecraftProfile(id: string): Promise<AccountListResponse> {
   return request('POST', `${account(id)}/sync`);
 }
 
-export function applySavedSkinCommand(textureKey: string, query: URLSearchParams): Promise<StatusResponse> {
+export function applySavedSkinCommand(textureKey: string, query: URLSearchParams): Promise<void> {
   return request('POST', `${skin(textureKey)}/apply?${query}`);
 }
 
-export function flushPendingSkin(query: URLSearchParams): Promise<StatusResponse> {
+export function flushPendingSkin(query: URLSearchParams): Promise<void> {
   return request('POST', `/skins/flush?${query}`);
 }
 
-export function cancelPendingSkin(query: URLSearchParams): Promise<StatusResponse> {
+export function cancelPendingSkin(query: URLSearchParams): Promise<void> {
   return request('DELETE', `/skins/pending?${query}`);
 }
 
-export function deleteSavedSkinRecord(textureKey: string): Promise<unknown> {
+export function deleteSavedSkinRecord(textureKey: string): Promise<void> {
   return request('DELETE', skin(textureKey));
 }
 
@@ -74,11 +73,11 @@ export function saveProfileSkin(query: URLSearchParams): Promise<SavedSkinRecord
   return request('POST', `/skins/from-profile?${query}`);
 }
 
-export function resetProfileSkinCommand(query: URLSearchParams): Promise<StatusResponse> {
+export function resetProfileSkinCommand(query: URLSearchParams): Promise<void> {
   return request('POST', `/skin/profile/reset?${query}`);
 }
 
-export function resetProfileCapeCommand(query: URLSearchParams): Promise<StatusResponse> {
+export function resetProfileCapeCommand(query: URLSearchParams): Promise<void> {
   return request('POST', `/skin/cape/reset?${query}`);
 }
 

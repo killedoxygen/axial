@@ -28,7 +28,7 @@ use axial_app::{
     },
     live::Change,
     music::MusicStatusResponse,
-    public::{ApplicationStatus, ErrorResponse, OperationId, StatusResponse, Tone},
+    public::{ApplicationStatus, ErrorResponse, OperationId, Tone},
     resources::{
         InstanceLogTailResponse, InstanceResourcesResponse, ResourceCommand,
         mods::{InstanceModMetadata, ModImportResponse},
@@ -88,7 +88,7 @@ fn export(destination: &Path) -> Result<(), Box<dyn std::error::Error>> {
         .with_out_dir(destination);
     export!(&config;
         // Shared
-        ErrorResponse, OperationId, StatusResponse, ApplicationStatus, Tone,
+        ErrorResponse, OperationId, ApplicationStatus, Tone,
         // What the stream tells
         Change,
         // Settings and system

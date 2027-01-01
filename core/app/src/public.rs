@@ -28,19 +28,6 @@ pub enum Tone {
     Mute,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
-pub struct StatusResponse {
-    pub status: &'static str,
-}
-
-impl StatusResponse {
-    pub const OK: Self = Self::new("ok");
-
-    pub const fn new(status: &'static str) -> Self {
-        Self { status }
-    }
-}
-
 /// What the shell needs before its first view.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 pub struct ApplicationStatus {

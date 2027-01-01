@@ -47,12 +47,6 @@ pub struct RenameWorldRequest {
     pub name: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct WorldIcon {
-    pub bytes: Vec<u8>,
-    pub content_type: &'static str,
-}
-
 /// The errors leave out paths.
 pub(crate) fn world_name(value: &str) -> Result<PortableFileName, ResourceError> {
     PortableFileName::new_exact(value).map_err(|_| ResourceError::InvalidName)
@@ -237,17 +231,13 @@ fn contents(world: PathBuf, left: &mut usize) -> (Option<u64>, Option<SystemTime
     (Some(bytes), latest)
 }
 
-pub(crate) fn world_icon(game: &Path, name: &str) -> Result<WorldIcon, ResourceError> {
+pub(crate) fn world_icon(game: &Path, name: &str) -> Result<Vec<u8>, ResourceError> {
     let icon = format!("{SAVES}/{}/icon.png", world_name(name)?.as_str());
-    let bytes = inside(game, &icon)
+    inside(game, &icon)
         .and_then(|icon| axial_fs::read(&icon, WORLD_ICON_MAX_BYTES))
         .ok()
         .filter(|bytes| super::metadata::is_png(bytes))
-        .ok_or(ResourceError::NotFound)?;
-    Ok(WorldIcon {
-        bytes,
-        content_type: "image/png",
-    })
+        .ok_or(ResourceError::NotFound)
 }
 
 #[cfg(test)]

@@ -10,7 +10,6 @@ import type { JavaRuntimesResponse } from '../generated/JavaRuntimesResponse';
 import type { ModImportResponse } from '../generated/ModImportResponse';
 import type { CreateInstanceResponse } from '../generated/CreateInstanceResponse';
 import type { ResourceCommand } from '../generated/ResourceCommand';
-import type { StatusResponse } from '../generated/StatusResponse';
 
 const instance = (id: string): string => `/instances/${encodeURIComponent(id)}`;
 const named = (id: string, folder: string, name: string): string =>
@@ -33,11 +32,11 @@ export function deleteInstance(id: string, keepFiles: boolean): Promise<void> {
 }
 
 /** Shows the folder that all instances share. */
-export function openLibraryFolder(): Promise<StatusResponse> {
+export function openLibraryFolder(): Promise<void> {
   return request('POST', '/instances/open-folder');
 }
 
-export function openFolder(id: string, sub?: string): Promise<StatusResponse> {
+export function openFolder(id: string, sub?: string): Promise<void> {
   const query = sub ? `?${new URLSearchParams({ sub })}` : '';
   return request('POST', `${instance(id)}/open-folder${query}`);
 }

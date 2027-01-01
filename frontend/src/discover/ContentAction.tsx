@@ -3,7 +3,6 @@ import { useState } from 'preact/hooks';
 import { Button, Chip, Kbd, Ring } from '../ui/Atoms';
 import { Icon } from '../ui/Icons';
 import type { ContentVersion } from '../generated/ContentVersion';
-import type { InstallState } from '../generated/InstallState';
 import type { EnrichedInstance } from '../generated/EnrichedInstance';
 import { fits, loaderAlong, type Runnable, standing } from './in-instance';
 import type { InstallFlow } from './install-flow';
@@ -16,7 +15,7 @@ interface Actionable extends Runnable {
   canonical_id: string;
   title: string;
   icon_url?: string;
-  install_state?: InstallState;
+  installed?: boolean;
 }
 
 /** Names the loader that comes along, so that nothing has to be asked afterwards. */
