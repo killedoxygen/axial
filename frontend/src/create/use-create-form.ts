@@ -168,7 +168,6 @@ export function useCreateForm() {
     if (openDraft && draftCandidates?.length === 0) return;
     if (openDraft && appliedSource === sourceId) return;
     void loadCreateView(sourceId);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sourceId, draftCandidates, draftError]);
 
   const sourceOptions = useMemo<CreateOption[]>(() => backendView?.sources ?? [], [backendView]);
@@ -455,7 +454,6 @@ export function useCreateForm() {
       setQueuedCreate(null);
       void submit(true);
     } else if (!awaitingCreate) setQueuedCreate(null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [queuedCreate, selectionId, appliedSource, sourceId, canCreate, awaitingCreate]);
 
   return {

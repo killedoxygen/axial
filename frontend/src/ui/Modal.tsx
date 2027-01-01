@@ -79,7 +79,6 @@ export function Modal({
       document.removeEventListener('keydown', onKeyDown);
       if (!dialogOpen.value) previouslyFocused?.focus?.();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   return createPortal(

@@ -94,7 +94,6 @@ export function VersionPicker({
       setEnterOn(null);
       enter(hand);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enterOn, query, open, versions.searchPending]);
 
   useLayoutEffect(() => {
@@ -102,7 +101,6 @@ export function VersionPicker({
   }, [versions.channel, query]);
   useLayoutEffect(() => {
     if (open && hand) document.getElementById(rowId(hand))?.scrollIntoView({ block: 'nearest' });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, hand?.selectionId]);
 
   const step = (by: 1 | -1): void => {
