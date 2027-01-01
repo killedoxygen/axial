@@ -82,19 +82,10 @@ fn fake_java() -> (Vec<u8>, Vec<u8>) {
     let python = python.trim().replace('\'', "'\\''");
     let launcher =
         format!("#!/bin/sh\nexec '{python}' \"$(dirname \"$0\")/fake_java.py\" \"$@\"\n");
-    let config = json!({
-        "java_version":"17.0.12", "arch":std::env::consts::ARCH,
-        "events":[
-            {"stream":"stdout","text":"LWJGL Version: fixture\n"},
-            {"stream":"stderr","text":"Fixture standard error\n"}
-        ],
-        "stall_ms":30000, "descendant_depth":1, "descendant_stall_ms":30000,
-        "descendants_ignore_sigterm":true, "report_lifecycle":true
-    });
     // The check runs inside the game process, after Java was probed.
     let prelude = format!(
-        r#"import json, os, pathlib, sys
-os.environ["AXIAL_FAKE_JAVA"] = {config_literal}
+        r#"import os, pathlib, sys
+ARCH = "{arch}"
 if ("net.minecraft.client.main.Main" in sys.argv[1:] or "--fixture-descendant" in sys.argv[1:]) and os.environ.get("{GAME_LEASH}"):
     import socket, threading
     leash = socket.create_connection(("127.0.0.1", int(os.environ["{GAME_LEASH}"])), timeout=5)
@@ -127,7 +118,7 @@ if "net.minecraft.client.main.Main" in sys.argv[1:]:
     print("Fixture heap MiB " + str(heap_mb), flush=True)
     print("Fixture command validated", flush=True)
 "#,
-        config_literal = serde_json::to_string(&config.to_string()).unwrap(),
+        arch = std::env::consts::ARCH,
         asset_prefix = &sha1(ASSET)[..2],
         asset_hash = sha1(ASSET),
         asset_literal = format!(
@@ -683,10 +674,8 @@ async fn running_game(api: &Api, session: &str) -> BTreeSet<u64> {
             };
             let processes: BTreeSet<_> = lines
                 .iter()
-                .filter_map(|line| line["text"].as_str()?.strip_prefix("AXIAL_FAKE_JAVA "))
-                .map(|line| serde_json::from_str::<Value>(line).unwrap())
-                .filter(|line| line["event"] == "started")
-                .map(|line| line["pid"].as_u64().unwrap())
+                .filter_map(|line| line["text"].as_str()?.strip_prefix("Fixture process "))
+                .map(|process| process.parse().unwrap())
                 .collect();
             if said("stdout", "LWJGL Version: fixture")
                 && said("stdout", "Fixture command validated")
