@@ -148,9 +148,6 @@ impl InstalledImage {
     }
 }
 
-#[cfg(test)]
-mod tests {}
-
 #[cfg(all(test, target_os = "macos"))]
 #[test]
 fn bundle_requires_complete_archive_validation_before_exchange() {

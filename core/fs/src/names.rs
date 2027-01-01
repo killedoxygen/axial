@@ -58,10 +58,5 @@ pub(crate) fn validate_leaf_name(value: &OsStr) -> Result<(), InvalidLeafName> {
         }
     }
 
-    #[cfg(not(any(unix, windows)))]
-    if value.to_string_lossy().contains(['\0', '/', '\\']) {
-        return Err(InvalidLeafName);
-    }
-
     Ok(())
 }

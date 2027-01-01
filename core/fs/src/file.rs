@@ -154,10 +154,6 @@ pub struct FileParkRequest {
 impl_redacted_debug!(FileParkRequest);
 
 impl FileParkRequest {
-    pub fn into_parts(self) -> (FileCapability, FileRevision, [u8; 32]) {
-        (self.file, self.expected.revision, self.expected.sha256)
-    }
-
     pub(crate) fn validate_revision(&self, operation: &CapabilityOperation) -> io::Result<()> {
         match self.expected.metadata {
             ContentMetadata::Exact => self

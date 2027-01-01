@@ -127,7 +127,7 @@ impl FileRemovalObligation {
     }
 
     pub(crate) fn reconcile_admitted(
-        mut self,
+        self,
         mut parked: ParkedFile,
         authority: Arc<CapabilityAuthority>,
         operation: CapabilityOperation,
@@ -150,15 +150,9 @@ impl FileRemovalObligation {
                 guard.disarm(&mut parked.token, &operation);
                 FileRemovalResolution::Applied(())
             }
-            Ok(()) => {
+            _ => {
                 drop(operation);
-                self.parked = Some(parked);
-                FileRemovalResolution::Indeterminate(self)
-            }
-            Err(_) => {
-                drop(operation);
-                self.parked = Some(parked);
-                FileRemovalResolution::Indeterminate(self)
+                self.retain(parked)
             }
         }
     }
