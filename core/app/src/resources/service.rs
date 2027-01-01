@@ -336,7 +336,11 @@ impl ResourceService {
             from.with_suffix(".disabled")
                 .map_err(|_| ResourceError::InvalidName)?
         };
-        if !enabled && to != from && at(read.folder(), MODS, to.as_str())?.exists() {
+        let has_twin = |mods: Vec<mods::InstanceModInfo>| {
+            let mut mods = mods.iter();
+            mods.any(|listed| listed.name == name && listed.has_disabled_twin)
+        };
+        if !enabled && mods::list_mods(read.folder()).is_ok_and(has_twin) {
             return Err(ResourceError::DisabledTwin);
         }
         drop(read);

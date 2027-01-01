@@ -137,7 +137,7 @@ fn collect_mods(
         };
         let key = managed_content_name_key(&name);
         if let Some(other) = mods.remove(&key) {
-            if other.enabled == entry.enabled {
+            if other.enabled == entry.enabled || other.has_disabled_twin {
                 return Err(ResourceError::Unsupported);
             }
             if other.enabled {
@@ -194,11 +194,15 @@ mod tests {
 
     #[test]
     fn listing_refuses_names_that_differ_only_in_case() {
-        let names = ["Straße.jar", "STRASSE.JAR"];
-        assert!(matches!(
-            collect_mods(names.map(|name| entry(name, 1))),
-            Err(ResourceError::Unsupported)
-        ));
+        for names in [
+            ["Straße.jar", "STRASSE.JAR"].as_slice(),
+            &["x.jar", "x.jar.disabled", "X.jar.disabled"],
+        ] {
+            assert!(matches!(
+                collect_mods(names.iter().map(|name| entry(name, 1))),
+                Err(ResourceError::Unsupported)
+            ));
+        }
     }
 
     #[test]

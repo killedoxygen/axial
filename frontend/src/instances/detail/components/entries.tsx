@@ -92,7 +92,7 @@ const Entry = memo(
           {view.disabled && <Chip>Disabled</Chip>}
           {view.folder && <Chip icon="folder">Folder</Chip>}
           {view.hint && (
-            <span class="cp-entry-hint" role="img" aria-label={view.hint} {...tipProps(view.hint)}>
+            <span class="cp-entry-hint" role="img" tabIndex={0} aria-label={view.hint} {...tipProps(view.hint)}>
               <Icon name="info" size={14} />
             </span>
           )}
