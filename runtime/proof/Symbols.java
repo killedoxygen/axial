@@ -110,7 +110,6 @@ public final class Symbols {
         String property = type("world/level/block/state/properties/Property");
         String bool = type("world/level/block/state/properties/BooleanProperty");
         String registry = type("core/registries/BuiltInRegistries");
-        String client = type("client/Minecraft");
         String world = "world/level/";
         String base = type(world + "block/state/BlockBehaviour$BlockStateBase");
         String cache = type(world + "block/state/BlockBehaviour$BlockStateBase$Cache");
@@ -140,13 +139,6 @@ public final class Symbols {
         for (String coord : List.of("minX", "minY", "minZ", "maxX", "maxY", "maxZ")) member(box, coord, "D");
         member(type("core/IdMap"), "getId", "(Ljava/lang/Object;)I");
         String object = "Ljava/lang/Object;", value = "Ljava/lang/Comparable;", prop = ref(property);
-        type("client/gui/screens/TitleScreen");
-        member(client, "getOverlay", "()Lnet/minecraft/client/gui/screens/Overlay;");
-        member(client, "screen", "Lnet/minecraft/client/gui/screens/Screen;");
-        member(client, "player", "Lnet/minecraft/client/player/LocalPlayer;");
-        member(client, "getInstance", "()" + ref(client));
-        member(client, "run", "()V");
-        member(client, "stop", "()V");
         member(type("SharedConstants"), "tryDetectVersion", "()V");
         member(type("server/Bootstrap"), "bootStrap", "()V");
         member(type("core/Registry"), "getKey", "(" + object + ")Lnet/minecraft/resources/ResourceLocation;",
