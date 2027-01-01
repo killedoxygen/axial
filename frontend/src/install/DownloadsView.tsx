@@ -130,7 +130,7 @@ export function DownloadsView(): JSX.Element {
             line={
               <span class="cp-dl-step">
                 <b>{pct}%</b>
-                <span>{active.activeStep?.label ?? active.label}</span>
+                <span>{active.label}</span>
                 {active.startedAt !== null && <span>{formatElapsedTime(active.startedAt, now)}</span>}
               </span>
             }

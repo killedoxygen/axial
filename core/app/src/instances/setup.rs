@@ -1955,7 +1955,7 @@ pub(crate) mod tests {
         let mut queue: InstallQueueStateResponse = serde_json::from_value(serde_json::json!({
             "revision":1, "registry_revision":0,
             "active": {"queue_id":"runtime", "kind":"loader", "title":"Runtime", "label":"Runtime", "summary":"Installing",
-                "install_item":runtime, "progress":{"phase_id":"libraries", "label":"Libraries", "progress_pct":30, "terminal":false, "failed":false}},
+                "install_item":runtime, "progress":{"phase_id":"libraries", "label":"Libraries", "progress_pct":30}},
             "items":[{"queue_id":"content", "state_id":"queued", "kind":"content", "title":"Content", "label":"Content",
                 "summary":"Waiting", "detail":"", "position":1, "total":1, "install_item":content,
                 "remove_action":{"action":"remove_from_queue", "label":"Remove", "enabled":true}}]

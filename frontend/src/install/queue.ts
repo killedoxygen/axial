@@ -11,7 +11,6 @@ import { installQueueNoticePresentation } from './presenters';
 import type { InstallAccepted } from '../generated/InstallAccepted';
 import type { InstallFailureViewModel } from '../generated/InstallFailureViewModel';
 import type { InstallItem } from '../generated/InstallItem';
-import type { InstallProgressStepViewModel } from '../generated/InstallProgressStepViewModel';
 import type { InstallQueueActiveViewModel } from '../generated/InstallQueueActiveViewModel';
 import type { InstallQueueStateResponse } from '../generated/InstallQueueStateResponse';
 import type { InstallQueuedItemViewModel } from '../generated/InstallQueuedItemViewModel';
@@ -20,10 +19,9 @@ export type ActiveDownload = {
   kind: 'vanilla' | 'loader' | 'content';
   item: InstallItem;
   displayName: string;
-  /** Estimated install progress. The measured counts belong to activeStep. */
+  /** Estimated install progress. */
   pct: number;
   label: string;
-  activeStep: InstallProgressStepViewModel | null;
   startedAt: number | null;
 };
 
@@ -119,7 +117,6 @@ function updateOverallProgress(snapshot: InstallQueueStateResponse): void {
   const share = STEP_SHARES[phase];
   if (share)
     pct = Math.max(pct, Math.round(share[0] + ((share[1] - share[0]) * Math.max(0, Math.min(100, step))) / 100));
-  if (active.progress.terminal && !active.progress.failed) pct = 100;
   overall.value = { identity, pct };
 }
 
@@ -130,7 +127,6 @@ function activeDownloadFromQueue(active: InstallQueueActiveViewModel): ActiveDow
     displayName: active.label,
     pct: overall.value?.pct ?? 0,
     label: active.progress.label,
-    activeStep: active.progress.active_step ?? null,
     startedAt: active.install_started_at_ms ?? null,
   };
 }
