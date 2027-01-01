@@ -87,9 +87,7 @@ test('install queue notices render backend copy and backend action tone for ever
 test('create surfaces preserve backend display copy', () => {
   assert.equal(
     createResultToastMessage({
-      state_id: 'created',
       tone: 'ok',
-      title: 'Instance created',
       summary: 'Instance created.',
       detail: 'Install queued.',
     }),

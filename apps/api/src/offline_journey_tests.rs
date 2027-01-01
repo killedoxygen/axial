@@ -990,8 +990,8 @@ async fn an_instance_is_kept_when_its_installation_is_refused() {
         )
         .await;
     assert_eq!(
-        created["view_model"]["state_id"],
-        "created_install_unavailable"
+        created["view_model"]["summary"],
+        "Instance created. Installation could not be queued."
     );
     let instance = created["id"].as_str().unwrap().to_owned();
     let save = journey.game_folder(&instance).join("saves/user-level.dat");

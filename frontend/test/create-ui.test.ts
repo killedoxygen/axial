@@ -25,9 +25,7 @@ function created(overrides: Partial<CreateInstanceResponse> = {}): CreateInstanc
   return {
     id: 'instance-7',
     view_model: {
-      state_id: 'created',
       tone: 'ok',
-      title: 'Created',
       summary: 'Instance created.',
       detail: 'Download queued.',
     },
