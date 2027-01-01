@@ -1950,8 +1950,7 @@ pub(crate) mod tests {
             "active": {"queue_id":"runtime", "kind":"loader", "title":"Runtime", "label":"Runtime", "summary":"Installing",
                 "install_item":runtime, "progress":{"phase_id":"libraries", "label":"Libraries", "progress_pct":30}},
             "items":[{"queue_id":"content", "state_id":"queued", "kind":"content", "title":"Content", "label":"Content",
-                "summary":"Waiting", "detail":"", "position":1, "total":1, "install_item":content,
-                "remove_action":{"action":"remove_from_queue", "label":"Remove", "enabled":true}}]
+                "summary":"Waiting", "detail":"", "position":1, "total":1, "install_item":content}]
         })).unwrap();
         assert_eq!(setup_queue_target(&queue, &instance), Some(runtime));
         queue.active.as_mut().unwrap().install_item = queue.items.remove(0).install_item;

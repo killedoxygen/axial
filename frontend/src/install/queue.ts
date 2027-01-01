@@ -141,14 +141,11 @@ export function handleInstallClick(item: InstallItem): void {
 }
 
 export function retryFailedInstall(failure: DownloadFailure): void {
-  const action = failure.viewModel.retry_action;
-  if (action?.action !== 'retry' || action.enabled !== true) return;
   void enqueue(failure.item, { retry: true }).catch(showInstallQueueError);
 }
 
 export async function removeQueuedInstall(queueId: string): Promise<void> {
-  const item = downloadQueue.value.find((candidate) => candidate.queue_id === queueId);
-  if (!item || item.remove_action.action !== 'remove_from_queue' || item.remove_action.enabled !== true) return;
+  if (!downloadQueue.value.some((item) => item.queue_id === queueId)) return;
   try {
     showInstallNotice(await removeQueued(queueId));
   } catch (error: unknown) {
@@ -158,8 +155,6 @@ export async function removeQueuedInstall(queueId: string): Promise<void> {
 
 /** The queue remembers it, so it also holds after a reload. */
 export async function dismissInstallFailure(failure: DownloadFailure): Promise<void> {
-  const action = failure.viewModel.dismiss_action;
-  if (action.action !== 'dismiss' || !action.enabled) return;
   try {
     await dismissFailure(failure.operationId);
   } catch (error: unknown) {

@@ -2206,7 +2206,7 @@ fn failure_view(error: InstallError, detail: Option<String>) -> InstallFailureVi
         InstallError::ContentIncompatible => ("It doesn't fit", Tone::Err),
         _ => ("Installation failed", Tone::Err),
     };
-    let disabled_reason = match error {
+    let retry_refusal = match error {
         InstallError::UpdatesWait => {
             Some("They can come once their authors publish versions that fit.".into())
         }
@@ -2225,12 +2225,7 @@ fn failure_view(error: InstallError, detail: Option<String>) -> InstallFailureVi
         summary: error.to_string(),
         detail,
         details: Vec::new(),
-        retry_action: InstallActionViewModel {
-            enabled: disabled_reason.is_none(),
-            disabled_reason,
-            ..InstallActionViewModel::enabled("retry", "Try again")
-        },
-        dismiss_action: InstallActionViewModel::enabled("dismiss", "Dismiss"),
+        retry_refusal,
     }
 }
 fn queue_failure(
@@ -2290,10 +2285,6 @@ fn project(state: &State) -> InstallQueueStateResponse {
                     position: index + 1,
                     total,
                     install_item: entry.item.clone(),
-                    remove_action: InstallActionViewModel::enabled(
-                        "remove_from_queue",
-                        "Remove from queue",
-                    ),
                 })
         })
         .collect();
@@ -2377,7 +2368,7 @@ pub(crate) mod tests {
             let summary = view["summary"].as_str().unwrap();
             assert_eq!(summary, expected.to_string());
             assert!(!summary.contains("/private"), "{summary}");
-            assert_eq!(view["retry_action"]["enabled"], retry, "{summary}");
+            assert_eq!(view.get("retry_refusal").is_none(), retry, "{summary}");
         }
     }
 
@@ -2455,7 +2446,7 @@ pub(crate) mod tests {
         let detail = "Sodium Extra needs Fabric Loader 0.20.1 or newer. This instance has 0.19.3.";
         let failure = failure_view(InstallError::ContentIncompatible, Some(detail.into()));
         assert_eq!(failure.detail.as_deref(), Some(detail));
-        assert!(!failure.retry_action.enabled);
+        assert!(failure.retry_refusal.is_some());
         assert!(!failure.summary.contains("connection"));
     }
 
@@ -3463,7 +3454,6 @@ pub(crate) mod tests {
         assert!(queued.active.is_none());
         assert_eq!(queued.items.len(), 1);
         let id = queued.items[0].queue_id.clone();
-        assert_eq!(queued.items[0].remove_action.action, "remove_from_queue");
         queue.remove(&id).await.unwrap();
         assert!(queue.snapshot().items.is_empty());
         assert_eq!(

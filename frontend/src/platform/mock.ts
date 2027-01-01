@@ -642,8 +642,6 @@ let mockQueueFailures: InstallQueueFailureViewModel[] = [
       summary: 'This would stop the game from loading, so nothing was changed.',
       detail: "Simple Voice Chat can't be used with lithium 0.15.0.",
       details: [],
-      retry_action: { action: 'retry', label: 'Try again', enabled: true },
-      dismiss_action: { action: 'dismiss', label: 'Dismiss', enabled: true },
     },
   },
 ];

@@ -68,7 +68,6 @@ function Target({ item, title }: { item: InstallItem; title: string }): JSX.Elem
 function FailureRow({ failure }: { failure: DownloadFailure }): JSX.Element {
   const view = failure.viewModel;
   const reasons = [view.summary || 'Install failed.', view.detail, ...view.details.slice(1)].filter(Boolean);
-  const dismiss = view.dismiss_action;
   const title = failure.displayName || view.title || 'Install failed';
   return (
     <div class="cp-row">
@@ -78,13 +77,8 @@ function FailureRow({ failure }: { failure: DownloadFailure }): JSX.Element {
       <Fact>{formatFailureTime(failure.failedAt)}</Fact>
       <span class="cp-acts">
         {view.tone === 'err' && <RetryInstall failure={failure} />}
-        <Button
-          variant="ghost"
-          onClick={() => void dismissInstallFailure(failure)}
-          disabled={dismiss?.enabled !== true}
-          title={dismiss?.disabled_reason || undefined}
-        >
-          {dismiss?.label || 'Dismiss'}
+        <Button variant="ghost" onClick={() => void dismissInstallFailure(failure)}>
+          Dismiss
         </Button>
       </span>
     </div>
@@ -161,9 +155,7 @@ export function DownloadsView(): JSX.Element {
                 </Item>
                 <Button
                   variant="ghost"
-                  label={item.remove_action.label}
-                  title={item.remove_action.disabled_reason || undefined}
-                  disabled={!item.remove_action.enabled}
+                  label="Remove from queue"
                   onClick={() => void removeQueuedInstall(item.queue_id)}
                 >
                   Remove
