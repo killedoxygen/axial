@@ -16,8 +16,8 @@ import { activeAccount } from '../../accounts/snapshot';
 import { accountSkinSrc } from '../../accounts/player-skin';
 import { AccountHead, AccountKindChip } from '../../accounts/account-face';
 import { Music, musicStateVersion } from '../../music/music';
-import { local, saveLocalState } from '../local-state';
-import { Sound } from '../sound';
+import { local } from '../local-state';
+import { setButtonSounds } from '../sound';
 import { openInstanceContextMenu } from '../../instances/detail/instance-menu';
 import type { EnrichedInstance } from '../../generated/EnrichedInstance';
 import { shortcutKeys } from '../shortcuts';
@@ -188,12 +188,7 @@ function UserMenu({ onClose }: { onClose: () => void }): JSX.Element {
 
   const account = activeAccount();
 
-  const toggleSounds = (): void => {
-    const next = !soundsOn;
-    local.sounds = next;
-    Sound.enabled = next;
-    saveLocalState();
-  };
+  const toggleSounds = (): void => setButtonSounds(!soundsOn);
 
   const toggleMusic = (): void => {
     Music.toggle();
