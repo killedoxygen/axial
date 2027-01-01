@@ -24,7 +24,7 @@ use axum::{
     routing::get,
 };
 
-/// Media bodies are never sniffed; `cache` states their reuse policy.
+/// Without `nosniff` a browser would guess the type of these bytes.
 pub(crate) fn media(content_type: &'static str, cache: &'static str, bytes: Vec<u8>) -> Response {
     (
         [

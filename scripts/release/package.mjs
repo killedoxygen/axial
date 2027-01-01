@@ -53,7 +53,7 @@ export async function packageArtifacts({ platform, source, binary, bundleRoot, o
   const artifacts = payloads(platform, source.tag);
   output = path.resolve(output);
   bundleRoot = path.resolve(bundleRoot);
-  // Refuse an existing directory: a failed/retried candidate never mixes builds.
+  // Fails for an existing directory, so that two builds never mix.
   await mkdir(output, { recursive: false });
   const work = await mkdtemp(path.join(output, ".package-"));
   try {
@@ -103,7 +103,7 @@ export async function packageArtifacts({ platform, source, binary, bundleRoot, o
       }
     }
     if (sign) {
-      // The signed trusted comment must identify the final OS, CPU and version.
+      // The signed comment must name the system, processor and version.
       const { name } = artifacts.find((item) => item.role === "updater");
       await exec("cargo", ["tauri", "signer", "sign", "--app-version", source.version, path.join(output, name)], { timeout: 120000 });
       artifacts.push({ name: `${name}.sig`, role: "updater-signature" });

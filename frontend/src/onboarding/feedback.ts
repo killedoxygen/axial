@@ -24,7 +24,7 @@ export function playKey(erasing: boolean): void {
 }
 
 let notched = 0;
-/** The dial passing a choice. A quick turn keeps its ratchet without running the clicks together. */
+/** A quick turn skips notches, so that the clicks stay apart. */
 export function playNotch(): void {
   const now = performance.now();
   if (now - notched < 40) return;

@@ -3,8 +3,8 @@ import { IconButton } from './Atoms';
 import { SelectionCheckbox } from './SelectionActionTray';
 import { selectionToggleLabel } from './selection';
 
-/* What every list row, card and dialog says a thing with. The row itself is a `.cp-row` or a table's `.cp-tr`;
-   `item.css` holds how it lights and how these parts follow it. */
+/* The row itself is a `.cp-row` or a table's `.cp-tr`; `item.css` says how these parts follow
+   it. */
 
 export function Item({
   art,
@@ -59,7 +59,6 @@ export function Item({
   );
 }
 
-/** An item's shape while it is on its way. */
 export function ItemGhost({ art }: { art: ComponentChildren }): JSX.Element {
   return (
     <span class="cp-item cp-ghost" aria-hidden="true">

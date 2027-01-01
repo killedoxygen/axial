@@ -1,4 +1,4 @@
-//! Runtime wire compatibility and explicit selection policy.
+//! The Java types of the API, and which Java is chosen.
 
 pub use axial_minecraft::{
     JavaArchitecture, JavaProbeError, JavaRequirement, JavaRequirementRefusal, JavaRuntimeInfo,
@@ -14,8 +14,7 @@ pub struct JavaRuntimesResponse {
     pub runtimes: Vec<JavaRuntimeResult>,
 }
 
-/// Bounded public failure vocabulary. Raw paths, process output and OS errors
-/// are deliberately excluded from user-facing error text.
+/// The player reads these, so they hold no paths, output or system errors.
 #[derive(Clone, Debug, Error, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum JavaDiscoveryError {

@@ -27,10 +27,7 @@ export function Picture({ url, onFail }: { url: string; onFail?: () => void }): 
   );
 }
 
-/**
- * What a thing looks like, in a square holder: its own picture, or what stands for it when it has none or it fails
- * to load.
- */
+/** Shows the thing's own picture, or what stands for it when it has none or it fails to load. */
 export function Art({
   url,
   icon,

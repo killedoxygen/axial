@@ -9,8 +9,9 @@ import java.util.function.BiPredicate;
 import java.util.stream.Stream;
 
 /**
- * The first reload lists each folder of the packs that cannot change. The table names their files. Without it the first
- * question about a folder of the client finds them. Never keep the listing of a user pack or directory.
+ * The first reload lists each folder of the packs that cannot change. The table names their files.
+ * Without it the first question about a folder of the client finds them. A pack or folder of the
+ * player can change, so its listing is never kept.
  */
 public final class PackIndex {
     public static Stream<Path> find(Path root, int depth, BiPredicate<Path, BasicFileAttributes> test,
@@ -44,8 +45,8 @@ public final class PackIndex {
             URI source = owner.getProtectionDomain().getCodeSource().getLocation().toURI();
             FileSystem fs = root.getFileSystem();
             if (fs.getClass().getName().equals("cpw.mods.niofs.union.UnionFileSystem")) {
-                // Both the game class and its built-in asset marker must belong
-                // to this exact read-only mount. Other packs get their own FS.
+                // Only the archive that holds both the game's class and its
+                // asset marker. Other packs have their own file system.
                 return fs.isReadOnly() && Paths.get(source).getFileSystem() == fs
                     && Paths.get(owner.getResource("/assets/.mcassetsroot").toURI()).getFileSystem() == fs;
             }

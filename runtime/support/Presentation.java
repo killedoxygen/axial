@@ -1,6 +1,6 @@
 package axial.runtime;
 
-/** The initial splash owns a single successful transition on the render thread. */
+/** The first splash fades out faster, once, on the render thread. */
 public final class Presentation {
     private static boolean finished;
     private static long titleUntil;

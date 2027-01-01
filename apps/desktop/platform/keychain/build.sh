@@ -1,7 +1,7 @@
 #!/bin/bash
-# Audit build for the frozen Keychain owner (Swift 6.3.1, macOS 26.4 SDK).
-# Compare the output with axial-keychain. A different CDHash needs a Keychain
-# migration before it can ship. Release builds only copy the pinned bytes.
+# Builds axial-keychain (Swift 6.3.1, macOS 26.4 SDK) to compare with the one in
+# this folder. A different CDHash loses access to the stored key, so it needs a
+# migration. Release builds copy the file as it is.
 set -euo pipefail
 out="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 cd "$(dirname "$0")"

@@ -35,7 +35,7 @@ type DevLabViewComponent = (typeof import('../dev-lab/DevLabView'))['DevLabView'
 
 const deferredViewPreloads: (() => Promise<void>)[] = [];
 
-/** Limit speculative imports to one per idle slice. Navigation can always load a skipped view. */
+/** One view for each idle moment. */
 export function preloadDeferredViews(): void {
   let index = 0;
   const next = (): void => {
@@ -88,7 +88,7 @@ function createPageRouteLoader<P extends object>(load: () => Promise<ComponentTy
   return createRouteLoader(load, { restoresViewScroll: true });
 }
 
-/** An overlay shows nothing until its code arrives; a route says it is loading. */
+/** Only a route says that it is loading. */
 function createOverlayLoader<P extends object>(load: () => Promise<ComponentType<P>>): ComponentType<P> {
   return createRouteLoader(load, { silent: true });
 }
@@ -197,7 +197,7 @@ function CurrentView(): JSX.Element {
   }
 }
 
-/** One place's page. Going to another place, it leaves over the view while the next arrives. */
+/** Going to another place, the page leaves over the view while the next arrives. */
 function RoutePage(): JSX.Element {
   const leaving = useLeave<HTMLDivElement>(leaveView);
   return (

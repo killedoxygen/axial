@@ -1,7 +1,6 @@
-//! Which instance would fit a staged set of content? Given what the user picked
-//! before they have an instance, this scores every (loader, Minecraft version)
-//! pair the picks between them support and ranks the ones that lose the least.
-//! The frontend renders the candidates; the ranking is policy and stays here.
+//! Which instance fits the content a player picked before having one? Scores
+//! every pair of loader and Minecraft version that the picks support, and ranks
+//! the ones that lose the least first.
 
 use super::catalog::ContentService;
 use super::model::LoaderGameFilter;
@@ -11,8 +10,7 @@ use axial_minecraft::LoaderComponentId;
 use serde::Serialize;
 use ts_rs::TS;
 
-/// Preference between candidates that are otherwise tied. Fabric first because
-/// it is where most of Modrinth lives.
+/// Breaks ties. Fabric comes first because most of Modrinth is made for it.
 const LOADER_RANK: [LoaderComponentId; 4] = [
     LoaderComponentId::Fabric,
     LoaderComponentId::NeoForge,
@@ -20,8 +18,8 @@ const LOADER_RANK: [LoaderComponentId; 4] = [
     LoaderComponentId::Quilt,
 ];
 
-/// Provider-authoritative compatibility for the retained create/discovery tray.
-/// An explicit version pin restricts both its loader and game-version pairs.
+/// What fits the picks of the create page. A pinned version only counts with
+/// its own loaders and Minecraft versions.
 pub async fn compatibility(
     service: &ContentService,
     selections: &[ResolutionSelection],
@@ -155,9 +153,7 @@ pub struct CompatCandidate {
     pub loader: String,
     pub loader_label: String,
     pub game_version: String,
-    /// What to POST to `/instances` to create this instance. The create API is
-    /// addressable by loader and Minecraft version, so no version browsing is
-    /// needed to act on a candidate.
+    /// What to POST to `/instances` to create this instance.
     pub selection_id: String,
     pub summary: String,
     pub supported_count: usize,
@@ -268,8 +264,8 @@ fn item_supports(item: &CompatItem, loader: Option<LoaderComponentId>, game_vers
     })
 }
 
-/// The loaders worth considering: those the picks actually ship for. When
-/// nothing needs a loader, vanilla is the only candidate.
+/// The loaders that the picks ship for. When nothing needs a loader, vanilla is
+/// the only candidate.
 fn candidate_loaders(items: &[CompatItem]) -> Vec<Option<LoaderComponentId>> {
     let needs_loader = items.iter().any(|item| item.kind.filters_by_loader());
     if !needs_loader {
@@ -311,8 +307,8 @@ fn candidate_game_versions(items: &[CompatItem]) -> Vec<String> {
     versions
 }
 
-/// `1.21.6` yes, `24w14a` or `1.21.6-rc1` no. Snapshots are not somewhere to
-/// send a user who just wants their mods to work.
+/// `1.21.6` yes, `24w14a` or `1.21.6-rc1` no. Who just wants their mods to work
+/// shouldn't be sent to a snapshot.
 fn is_release_version(value: &str) -> bool {
     !value.is_empty()
         && value

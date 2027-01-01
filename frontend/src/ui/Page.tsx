@@ -2,15 +2,13 @@ import type { ComponentChildren, HTMLAttributes, JSX } from 'preact';
 import { cn } from './cn';
 import { OwnName } from './OwnName';
 
-/* What every page is made of. `page.css` holds the one distance between the parts, the heights of their lines and
-   what a wide window is used for. */
+/* `page.css` has the distances, the heights of the lines and what a wide window is used for. */
 
 type Attributes = Omit<HTMLAttributes<HTMLElement>, 'title' | 'class' | 'children'> & {
   class?: string;
   [data: `data-${string}`]: unknown;
 };
 
-/** A place: its first line, then what it holds. */
 export function Page({ class: cls, children, ...rest }: Attributes & { children?: ComponentChildren }): JSX.Element {
   return (
     <div class={cn('cp-page', cls)} {...(rest as object)}>
@@ -20,8 +18,8 @@ export function Page({ class: cls, children, ...rest }: Attributes & { children?
 }
 
 /**
- * A page's first line: the tabs that are its views or what searches it, and its tools at the right. What the page is
- * called stands in the bar above and is not said again; only a thing has a name of its own here (`OwnName`).
+ * The tabs or the search of a page, and its tools at the right. The page's name stands in the top
+ * bar. Only an instance or a project has its name here (`OwnName`).
  */
 export function PageTop({
   note,
@@ -42,7 +40,6 @@ export function PageTop({
   );
 }
 
-/** The first lines of a place with a world behind them: the instance's name, what is known about it and the way in. */
 export function Hero({
   name,
   facts,
@@ -58,7 +55,7 @@ export function Hero({
   );
 }
 
-/** The line above a list: what narrows it at the left, what is done with it at the right. */
+/** Filters at the left, actions at the right. */
 export function Toolbar({
   filters,
   tools,
@@ -77,7 +74,6 @@ export function Toolbar({
   );
 }
 
-/** A part of a page under a name of its own. */
 export function Section({
   title,
   beside,

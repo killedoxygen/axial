@@ -11,7 +11,7 @@ import java.util.zip.*;
 
 import org.objectweb.asm.ClassReader;
 
-/** Class files that nobody defined yet. Resolution never uses a game class loader. */
+/** Class files that were not defined. No game class loader is asked. */
 final class Inputs {
     record FileSpec(String path, String sha256) {}
     record Request(int java, FileSpec client, List<FileSpec> libraries) {}
@@ -167,7 +167,6 @@ final class Inputs {
         });
     }
 
-    /** What the program itself consists of. */
     Set<String> types() { return classes.keySet(); }
     boolean ambiguous(String name) { return duplicates.contains(name); }
 

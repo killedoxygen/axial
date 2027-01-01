@@ -1,10 +1,9 @@
-/* Covers: the tile fills a square, the name and facts sit under it. */
 .cp-covers {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(var(--cover), 1fr));
   gap: var(--s4) var(--s3);
 }
-/* The table: the one place in the library with a header row, since four columns need naming. */
+/* The only list with a header row, because its four columns need names. */
 .cp-library-table {
   grid-template-columns: minmax(200px, 3fr) minmax(130px, 1.5fr) minmax(84px, 1fr) minmax(110px, 1.2fr) max-content;
 }

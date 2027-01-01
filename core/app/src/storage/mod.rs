@@ -1,10 +1,7 @@
-//! SQLite metadata ownership. Features own SQL and their domain transactions.
+//! The profile's database. Each feature has its own tables and queries.
 //!
-//! All callbacks are synchronous and must contain only short metadata work. Async
-//! callers use `spawn_blocking`; a callback must never perform network or process
-//! work, await, or call this store recursively. SQLite execution and lock waits
-//! are bounded independently. The application supplies an isolated, admitted
-//! metadata path; payload paths and file authority never belong in this owner.
+//! Callbacks block and must be short: no network, no processes, no waiting and no
+//! second call to this store. Async callers use `spawn_blocking`.
 
 use axial_fs::FileTrouble;
 use std::{
@@ -22,17 +19,15 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, Transactio
 
 pub type StorageResult<T> = Result<T, StorageError>;
 
-/// Feature-owned migration identifiers are stable and globally unique. The
-/// composition owner supplies migrations in dependency order. Applied SQL is
-/// preserved verbatim so editing an already applied migration is refused.
+/// Each name is unique and stays the same. The text of an applied migration is
+/// kept and compared, so editing one is refused.
 #[derive(Clone, Copy, Debug)]
 pub struct Migration {
     pub id: &'static str,
     pub sql: &'static str,
 }
 
-/// The application schema in dependency order. Composition and test fixtures
-/// apply this one list; feature constructors may re-apply their own entries.
+/// All tables, in the order in which they depend on each other.
 pub const SCHEMA: &[Migration] = &[
     crate::settings::SETTINGS_MIGRATION,
     crate::settings::INTERFACE_MIGRATION,
@@ -124,8 +119,7 @@ impl Default for StorageLimits {
     }
 }
 
-/// A single connection deliberately serializes short feature transactions. It
-/// is not an application state container or a generic feature repository.
+/// One connection, so transactions run one after another.
 #[derive(Debug)]
 pub struct MetadataStore {
     connection: Mutex<Connection>,
@@ -140,9 +134,8 @@ const MIGRATION_TABLE: &str = "CREATE TABLE IF NOT EXISTS _axial_schema_migratio
 ) STRICT;";
 
 impl MetadataStore {
-    /// The parent directory must already be admitted and present. This method
-    /// never creates payload directories, recreates corrupt data, or follows a
-    /// symbolic link in place of the metadata file.
+    /// The folder must exist. A damaged file is not replaced, and a link in its
+    /// place is refused.
     pub fn open(path: impl AsRef<Path>) -> StorageResult<Self> {
         Self::open_with_limits(path, StorageLimits::default())
     }
@@ -199,8 +192,8 @@ impl MetadataStore {
     }
 
     fn configure(connection: &Connection, memory: bool) -> StorageResult<()> {
-        // Validate before any pragma that could persistently alter an existing
-        // database. What happens to a damaged one is up to `rescue`.
+        // Check before any pragma that changes the file. `rescue` deals with a
+        // damaged one.
         verify_integrity(connection)?;
         let application_id: i64 =
             connection.pragma_query_value(None, "application_id", |row| row.get(0))?;
@@ -220,8 +213,7 @@ impl MetadataStore {
         connection.pragma_update(None, "foreign_keys", true)?;
         connection.pragma_update(None, "trusted_schema", false)?;
         connection.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
-        // Metadata stays in the isolated application root. DELETE journaling
-        // avoids assuming WAL/shared-memory support on all admitted filesystems.
+        // WAL needs shared memory, which not every file system has.
         let mode: String = connection.pragma_update_and_check(
             None,
             "journal_mode",
@@ -249,9 +241,8 @@ impl MetadataStore {
         })
     }
 
-    /// Runs a query-only callback. Domain errors remain typed. A read-only
-    /// snapshot transaction must finish inside the callback; transactions may
-    /// not escape and connection configuration must not change.
+    /// Only reads. A transaction must end inside the callback, and the settings
+    /// of the connection must stay.
     pub fn read<T, E>(&self, read: impl FnOnce(&Connection) -> Result<T, E>) -> Result<T, E>
     where
         E: From<StorageError>,
@@ -285,9 +276,7 @@ impl MetadataStore {
         self.transaction(|transaction| Ok(transaction.execute(sql, values)?))
     }
 
-    /// Executes one immediate transaction and commits only an `Ok` result.
-    /// Returning a feature error always rolls back. The lifetime of the supplied
-    /// transaction cannot escape the callback into an asynchronous operation.
+    /// Runs one transaction and commits it if the result is `Ok`.
     pub fn transaction<T, E>(
         &self,
         write: impl FnOnce(&Transaction<'_>) -> Result<T, E>,
@@ -300,8 +289,8 @@ impl MetadataStore {
             return Err(StorageError::Closed.into());
         }
         let budget = ExecutionBudget::new(&mut connection, self.limits).map_err(E::from)?;
-        // The budget holds the connection's mutable borrow; use an unchecked
-        // IMMEDIATE transaction through it under our exclusive connection mutex.
+        // The budget borrows the connection, so this needs an unchecked
+        // transaction. The mutex keeps everyone else out.
         let transaction = match Transaction::new_unchecked(&budget, TransactionBehavior::Immediate)
         {
             Ok(transaction) => transaction,
@@ -331,8 +320,8 @@ impl MetadataStore {
         if result.is_err() {
             self.check_after_failed_callback(&mut connection);
         }
-        // Make accidental transaction ownership changes a closed-mutation
-        // state even when SQLite's transaction destructor has settled them.
+        // A callback that ended the transaction itself closes the database for
+        // writing.
         if !connection.is_autocommit() {
             let _ = connection.execute_batch("ROLLBACK");
             self.mutation_closed.store(true, Ordering::Release);
@@ -341,8 +330,7 @@ impl MetadataStore {
         result
     }
 
-    /// Applies a complete feature migration group atomically. Calls from feature
-    /// constructors are idempotent; global dependency order belongs to composition.
+    /// Applies all of these or none, and skips those that were applied before.
     pub fn migrate(&self, migrations: &[Migration]) -> StorageResult<()> {
         let mut ids = HashSet::new();
         for migration in migrations {
@@ -412,8 +400,8 @@ impl MetadataStore {
     }
 
     fn check_after_failed_callback(&self, connection: &mut Connection) {
-        // A feature error may wrap SQLite's corruption error. Checking here
-        // permits typed feature errors without losing storage's fail-closed rule.
+        // The feature's error can hide that SQLite found damage, so the file is
+        // checked here.
         let verified = ExecutionBudget::new(connection, self.limits)
             .and_then(|budget| verify_integrity(&budget));
         if verified.is_err() {
@@ -430,7 +418,7 @@ fn verify_integrity(connection: &Connection) -> StorageResult<()> {
     Ok(())
 }
 
-/// Bounds SQLite execution while it holds the connection; access goes through it.
+/// Limits how long SQLite may take while it holds the connection.
 struct ExecutionBudget<'a>(&'a mut Connection);
 
 impl std::ops::Deref for ExecutionBudget<'_> {

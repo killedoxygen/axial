@@ -181,8 +181,8 @@ pub fn installed_version_id_for(
     Ok(version_id)
 }
 
-/// Decode the selected loader coordinate without conferring installation or
-/// filesystem authority. Installation still resolves and verifies its build.
+/// Reads the loader and its versions from the ID. The build is still looked up
+/// when it is installed.
 pub fn decode_installed_version_id(
     version_id: &str,
 ) -> Result<InstalledLoaderIdentity, LoaderError> {

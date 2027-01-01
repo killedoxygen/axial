@@ -1,5 +1,4 @@
-//! The one owner of public HTTP failures: each feature error's status and its
-//! sanitized body. Bodies carry owner copy, never extractor or provider detail.
+//! The status and the text of each public failure.
 
 use axial_app::{
     accounts::{model::AccountError, session::AuthError},
@@ -33,7 +32,6 @@ use std::fmt::Display;
 
 pub(crate) type ApiResult<T> = Result<Json<T>, ApiError>;
 
-/// A rendered public failure.
 pub(crate) struct ApiError(Response);
 
 impl ApiError {
@@ -52,11 +50,11 @@ impl IntoResponse for ApiError {
     }
 }
 
-/// A feature failure whose display text is already sanitized public copy.
+/// A failure whose text can be shown as it is.
 pub(crate) trait PublicError: Sized + Display {
     fn status(&self) -> StatusCode;
 
-    /// Owners whose failures carry more than a message override the body.
+    /// For failures that carry more than a message.
     fn into_api(self) -> ApiError {
         ApiError::body(self.status(), ErrorResponse::new(self.to_string()))
     }
@@ -68,7 +66,7 @@ impl<E: PublicError> From<E> for ApiError {
     }
 }
 
-/// Extractor rejections can echo untrusted input; routes answer with fixed refusals.
+/// Extractor errors can repeat untrusted input, so the answer is a fixed text.
 pub(crate) trait Extracted<T> {
     fn or_refuse<E: Into<ApiError>>(self, refusal: impl FnOnce() -> E) -> Result<T, ApiError>;
 }
@@ -85,7 +83,7 @@ impl<T> Extracted<T> for Result<Query<T>, QueryRejection> {
     }
 }
 
-/// Settings bodies keep the rejection's status with fixed copy.
+/// Keeps the status of the rejection, with a fixed text.
 pub(crate) fn json_rejection(error: JsonRejection) -> ApiError {
     let status = error.status();
     let message = match status {
@@ -123,7 +121,6 @@ impl PublicError for SettingsError {
     }
 }
 
-/// Account failures name a stable code beside their message.
 #[derive(Serialize)]
 struct AccountFailure {
     error: String,
@@ -400,7 +397,6 @@ impl PublicError for MusicError {
     }
 }
 
-/// Update failures name a stable code beside their message.
 #[derive(Serialize)]
 struct UpdateFailure {
     code: &'static str,

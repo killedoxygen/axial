@@ -11,7 +11,7 @@ function fmtElapsed(startedAt: string | undefined, now: number): string {
   return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${r}` : `${m}:${r}`;
 }
 
-/** How long the game has run. It ticks by itself, so the page around it is not drawn again every second. */
+/** Ticks by itself, so that the page isn't drawn every second. */
 export function PlayClock({ since }: { since?: string }): JSX.Element {
   const now = useNowTicker(true);
   return <span class="cp-instance-clock">{fmtElapsed(since, now)}</span>;

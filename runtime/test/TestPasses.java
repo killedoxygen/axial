@@ -15,7 +15,7 @@ import org.objectweb.asm.commons.*;
 import static axial.Contracts.*;
 import static org.objectweb.asm.Opcodes.*;
 
-/** Run edited game classes against stub libraries. Only the library names are real. */
+/** Runs edited game classes against stub libraries with the real names. */
 final class TestPasses {
     public interface Voice {
         static Voice getNarrator() {

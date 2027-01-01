@@ -1,8 +1,8 @@
 import { local, saveLocalState } from './local-state';
 
 /**
- * What the user has done, counted. It tells a first-timer from a regular, so a tip is shown to those it helps and
- * a caution to those it protects. A new key needs no registration here; name it `area.what`.
+ * Counts what the user has done, so that a tip only comes to those it helps. A new key needs no
+ * registration; name it `area.what`.
  */
 export type Habit = 'create.by-hand' | 'create.quick' | 'tip.quick-create';
 
@@ -15,7 +15,7 @@ export function noteHabit(key: Habit): void {
   saveLocalState();
 }
 
-/** True the first time only: for what is said once, such as a tip. */
+/** True the first time only. */
 export function firstTime(key: Habit): boolean {
   if (habit(key) > 0) return false;
   noteHabit(key);

@@ -3,12 +3,15 @@ package axial.runtime;
 import java.lang.invoke.MethodHandle;
 import com.mojang.text2speech.Narrator;
 
-/** A disabled narrator needs no native engine. Availability checks still query the real device. */
+/**
+ * A narrator that is off needs no native engine. Questions whether it is available still reach the
+ * real one.
+ */
 public final class Speech implements Narrator {
     private Narrator engine;
 
-    // The independently linked screen can load before the narrator. Publish an
-    // unbound operation only, never the active client or its native engine.
+    // The screen can load before the narrator. Keep only the way to read the
+    // setting here, not the client or its engine.
     private static final class Mode {
         final MethodHandle read;
         final Object off;

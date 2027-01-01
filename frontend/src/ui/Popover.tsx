@@ -31,9 +31,9 @@ function along(align: 'start' | 'center' | 'end', start: number, length: number,
 }
 
 /**
- * Floats from its anchor without moving anything around it: on its side of the anchor, or the opposite side where
- * the window is short. Mounted only while open; a press, scroll or resize outside it (or its nested popovers), or
- * Escape, dismisses it. A `passive` popover, like a tooltip, never takes focus or Escape from what it describes.
+ * Floats beside its anchor, or on the opposite side where there is no room. Mounted only while
+ * open. Escape, or a press, scroll or resize outside of it and its nested popovers, closes it. A
+ * `passive` one, like a tooltip, never takes focus or Escape.
  */
 export function Popover({
   anchor,
@@ -108,7 +108,6 @@ export function Popover({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // It leaves the way it came, after it is gone.
   useLayoutEffect(() => {
     if (!passive) Sound.ui('open');
     return () => {
@@ -153,7 +152,7 @@ export function Popover({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Inside a dialog it stays in the dialog, so its focus trap and modality still include it.
+  // Inside a dialog it must be part of the dialog, because of its focus trap.
   const host = anchorElement(anchor)?.closest<HTMLElement>('[role="dialog"]') ?? document.body;
   return createPortal(
     <NestedPopovers.Provider value={register}>

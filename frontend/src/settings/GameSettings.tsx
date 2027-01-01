@@ -6,7 +6,6 @@ import { JavaPathField } from '../launch/RuntimeFields';
 import { saveConfigPatch, useAutoSave } from './autosave';
 import { config } from './state';
 
-/** What every game starts with, unless its instance says otherwise. */
 export function GameSettings(): JSX.Element {
   const cfg = config.value;
   const { commit } = useAutoSave({ send: saveConfigPatch, errorLabel: 'settings' });

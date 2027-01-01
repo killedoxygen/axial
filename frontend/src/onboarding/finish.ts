@@ -69,7 +69,8 @@ export async function finishOnboarding(choice: Choice, preferences: Preferences)
   try {
     await saveConfigPatch(patch);
   } catch (error) {
-    // The settings owner reads back a write whose response was lost.
+    // After a lost answer the settings were read again, so this shows whether
+    // the change was saved.
     const saved = config.value;
     if (!saved || (Object.keys(patch) as (keyof typeof patch)[]).some((key) => saved[key] !== patch[key])) throw error;
   }

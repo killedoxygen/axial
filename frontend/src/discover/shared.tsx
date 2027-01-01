@@ -30,7 +30,6 @@ export const KIND_NOUN: Record<ContentKind, string> = {
   shader_pack: 'shader pack',
 };
 
-/** What has to run on an instance's game. */
 export function gameLabel({ version_display }: EnrichedInstance): string {
   return version_display.supports_mods ? version_display.summary_label : `Minecraft ${version_display.minecraft_label}`;
 }

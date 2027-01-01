@@ -1,13 +1,13 @@
-/* Motion that CSS alone cannot do, as plain DOM so any component can use it. The rules of the motion itself
-   (curves, times, where things enter from) stay in `base.css`. */
+/* Motion that CSS alone can't do. The curves, times and where things enter from are in
+   `base.css`. */
 
 /** The item each thumb was last under, and where that was. */
 const seated = new WeakMap<HTMLElement, { item: HTMLElement; at: string }>();
 
 /**
- * Keeps a thumb under the active item of its track, so a choice glides from one item to the next instead of
- * blinking. Given as the thumb's `ref`: it runs after every render, and again whenever the track or an item
- * changes size. An item that grows takes its thumb along at once, so nothing ever stands outside it.
+ * Keeps a thumb under the active item of its track. Given as the thumb's `ref`: it runs after every
+ * render, and again when the track or an item changes size. An item that grows takes its thumb
+ * along at once.
  */
 export function glideThumb(thumb: HTMLElement | null): (() => void) | undefined {
   const track = thumb?.parentElement;
@@ -54,7 +54,7 @@ export function glideTiming(token: '--t-move' | '--t-size') {
   };
 }
 
-/** A copy of an element that looks as it did: what canvases showed, what fields held, how far lists were scrolled. */
+/** Also copies what canvases showed, what fields held and how far lists were scrolled. */
 function copyOf(element: HTMLElement): { copy: HTMLElement; restoreScroll: () => void } {
   const copy = element.cloneNode(true) as HTMLElement;
   const live = [...element.querySelectorAll<HTMLElement>('canvas, input, textarea, [data-scrolls]')];
@@ -100,8 +100,8 @@ function leave(ghost: HTMLElement): void {
 }
 
 /**
- * Plays a surface's exit after it has been unmounted: an inert copy stands where it was, leaves, and removes
- * itself. Nothing has to stay mounted to animate out.
+ * Plays a surface's exit after it was unmounted: an inert copy stands where it was, leaves and
+ * removes itself.
  */
 export function leaveBehind(element: HTMLElement | null): void {
   if (!element?.isConnected || reduced()) return;
@@ -115,8 +115,8 @@ export function leaveBehind(element: HTMLElement | null): void {
 const VIEW_COPY_LIMIT = 3000;
 
 /**
- * The same for a whole page. `route` wraps the page inside the scrolling view; its copy is laid over the view at
- * the scroll offset it had and fades, while the next page arrives underneath.
+ * The same for a whole page. `route` wraps the page inside the scrolling view; its copy lies over
+ * the view at the same scroll offset and fades while the next page arrives.
  */
 export function leaveView(route: HTMLElement | null): void {
   const view = route?.parentElement;
@@ -153,10 +153,10 @@ const seats = new WeakMap<
 const SETTLE_LIMIT = 60;
 
 /**
- * Lets the items of a list glide to their new places when it is reordered or one of them goes, instead of
- * jumping. Given as the list's `ref`: it runs after every render, compares each child's place with the last one,
- * and moves by transform only. A list that changed width is being laid out again, not rearranged; nor is one
- * that kept its size while something outside it carried it, items and all, to a new place.
+ * Lets the items of a list glide to their new places when it is reordered or one of them goes.
+ * Given as the list's `ref`: it runs after every render, compares each child's place with the last
+ * one, and moves by transform only. Nothing glides when the list changed its width, or when
+ * something outside moved the list as a whole.
  */
 export function settleChildren(list: HTMLElement | null): void {
   if (!list) return;
@@ -201,10 +201,10 @@ function seenAt(part: HTMLElement): { x: number; y: number; opacity: number } {
 const held = new WeakMap<HTMLElement, Animation>();
 
 /**
- * One movement for parts that change their places all over a page. Called right before the change, it gives back what
- * is called right after it: every part glides from where it was seen to its new place. What goes fades out where it
- * stands and the others wait for that, what is new fades in once they have nearly arrived, so no two lie on each
- * other. It starts from what is on screen, so a change mid-way turns it around.
+ * For parts that change their places all over a page. Call it right before the change and what it
+ * returns right after: every part glides from where it was seen to its new place. What goes fades
+ * out first, and what is new fades in once the others have nearly arrived, so no two lie on each
+ * other. A change midway turns it around.
  */
 export function holdPlaces(parts: HTMLElement[]): () => void {
   const before = parts.map(seenAt);
@@ -257,11 +257,11 @@ export function holdPlaces(parts: HTMLElement[]): () => void {
 const edges = new WeakMap<HTMLElement, () => void>();
 
 /**
- * One movement for a box that opens or closes: its lower edge glides, and `below`, which stands under it, goes with it.
- * Called right before the change, it gives back what is called right after it. The box slides up behind its own top
- * while what it holds stays in place, so nothing is laid out on the way. It goes no further than the window shows, so
- * a long text opens as calmly as a short one. It starts from what is on screen, so a change mid-way turns it around.
- * The start of a box that closes comes back into view.
+ * For a box that opens or closes: its lower edge glides, and `below`, which stands under it, goes
+ * with it. Call it right before the change and what it returns right after. The box slides up
+ * behind its own top while its content stays in place, so nothing is laid out on the way. It goes
+ * no further than the window shows, so a long text opens as fast as a short one. A change midway
+ * turns it around. The start of a box that closes comes back into view.
  */
 export function holdEdge(box: HTMLElement, below: HTMLElement[]): (closes: boolean) => void {
   const inside = box.firstElementChild as HTMLElement;
@@ -300,9 +300,9 @@ export function holdEdge(box: HTMLElement, below: HTMLElement[]): (closes: boole
 const widths = new WeakMap<HTMLElement, { width: number; label: string; running?: Animation }>();
 
 /**
- * Lets a control whose words change grow or shrink to them instead of snapping. Given as its `ref`. It starts
- * from the width last on screen, so a change that arrives mid-way carries on from there; small changes, such as
- * a figure ticking over, are left alone.
+ * Lets a control whose words change grow or shrink to them. Given as its `ref`. It starts from the
+ * width on screen, so a change midway carries on from there. Small changes, such as a figure
+ * ticking over, are left alone.
  */
 export function settleWidth(control: HTMLElement | null): void {
   if (!control) return;

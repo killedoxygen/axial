@@ -19,7 +19,6 @@ export function CreateView(): JSX.Element | null {
   if (!createOpen.value) return null;
   return (
     <Modal label="Create instance" onClose={closeCreate}>
-      {/* An identified modpack file reopens the card in its setup mode. */}
       <CreateCard
         key={
           createModpack.value

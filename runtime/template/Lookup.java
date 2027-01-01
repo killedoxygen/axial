@@ -3,7 +3,7 @@ package schema;
 import axial.runtime.Neighbours;
 import java.util.*;
 
-/** Owners with their own neighbour representation still populate it in game order. */
+/** Classes with their own table still fill it in the order of the game. */
 final class Lookup {
     static void axial$connect(List<State> states, Property[] keys, int[] stride, Comparable<?>[][] domains) {
         Map<Object, State> index = new LinkedHashMap<>();

@@ -2,8 +2,8 @@ import CryptoKit
 import Foundation
 import Security
 
-// Only an Axial release can use this fixed Keychain identity. The release key
-// attests the build's one-use code signing certificate, never a path or PID.
+// Lets only an Axial release use this Keychain entry. The release key vouches
+// for the code signing certificate that each build makes for itself.
 let publisher = "N+isR1IVoI3sJJOjvnMWbYekZNLwV0WZfe4cn06qm/4="
 func authorized(_ ticket: String) -> Bool {
     let pid = getppid()
@@ -26,7 +26,7 @@ func authorized(_ ticket: String) -> Bool {
     guard parts.count == 3, let time = UInt64(parts[0]), let signature = Data(base64Encoded: String(parts[1])),
           signature.count == 64, let seal = Data(base64Encoded: String(parts[2])),
           let key = try? Curve25519.Signing.PublicKey(rawRepresentation: Data(base64Encoded: publisher)!) else { return false }
-    // Minisign authenticates the 64-byte signature followed by its exact trusted comment.
+    // Minisign signs the 64-byte signature followed by the trusted comment.
     let comment = "timestamp:\(time)\tfile:axial-mac-\(digest)"
     return key.isValidSignature(seal, for: signature + Data(comment.utf8))
 }

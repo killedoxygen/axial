@@ -10,7 +10,7 @@ import type { Change } from '../generated/Change';
 
 type Part = Change['part'];
 
-/** Everything that changes by itself arrives here, each part whole, and goes to the feature that owns it. */
+/** What changes by itself arrives here and goes to the feature that owns it. */
 const receive: { [P in Part]: (value: Extract<Change, { part: P }>['value']) => void } = {
   installs: receiveInstalls,
   library: receiveLibrary,

@@ -1,4 +1,4 @@
-/** What each of an instance's listings last answered, so a pane paints at once and refreshes underneath. */
+/** The last answer of each list, so that a pane shows something at once. */
 interface Listing {
   data: unknown;
   /** The latest read to start. Only its answer is kept. */

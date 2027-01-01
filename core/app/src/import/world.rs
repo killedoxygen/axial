@@ -1,5 +1,3 @@
-//! Worlds, read from their `level.dat`.
-
 use super::{moment, outside::Outside};
 use std::io::Read;
 

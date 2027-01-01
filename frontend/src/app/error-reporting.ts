@@ -83,8 +83,8 @@ function errorPayload(
   return {
     kind,
     name: errorName(error),
-    // Error messages, stacks, filenames and thrown values can contain credentials,
-    // paths or account names. Never read or send them, even to the local API.
+    // Messages, stacks, filenames and thrown values can contain credentials, paths
+    // or account names, so don't read or send them, not even to the local API.
     message:
       kind === 'render'
         ? 'Render failed.'

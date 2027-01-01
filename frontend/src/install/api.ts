@@ -10,7 +10,6 @@ export function removeQueued(queueId: string): Promise<InstallAccepted> {
   return request('DELETE', `/install/queue/${encodeURIComponent(queueId)}`);
 }
 
-/** Dismisses a retained failure. */
 export function dismissFailure(operationId: string): Promise<InstallAccepted> {
   return request('DELETE', `/install/queue/failures/${encodeURIComponent(operationId)}`);
 }

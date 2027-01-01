@@ -1,4 +1,4 @@
-//! Closed telemetry vocabulary. Raw diagnostics never become event properties.
+//! The events that Axial can send. None holds raw diagnostics.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -185,8 +185,7 @@ pub enum FrontendErrorKind {
     Render,
 }
 
-/// Retains the existing frontend request shape. The source text is discarded;
-/// it is neither logged nor copied into public errors or telemetry.
+/// The text of the error is dropped: it is neither logged nor sent.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FrontendErrorReportRequest {

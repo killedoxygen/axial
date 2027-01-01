@@ -1,4 +1,4 @@
-"""Audit closed disposable worlds. Read Anvil palettes and entity records without changing the save."""
+"""Count the blocks and entities of closed test worlds."""
 
 import io
 import json

@@ -1,5 +1,5 @@
-//! Creation requirements taken from the retained pack archive, never from its
-//! provider summary. Queue admission remains with installation coordination.
+//! Creates an instance from a modpack. What it needs comes from the archive,
+//! not from the provider's summary.
 
 use super::{
     create::{CreateInstanceRequest, CreateTarget, SetupIntent},
@@ -22,8 +22,8 @@ use sha2::{Digest, Sha512};
 use std::sync::Arc;
 use ts_rs::TS;
 
-/// The reserved launcher name of a file-imported pack archive kept in the
-/// instance until its setup settles. Pack destinations can never use it.
+/// The archive of a pack from a file, kept in the instance until its setup
+/// ends. No pack may place a file here.
 pub(super) const STORED_ARCHIVE: &str = ".axial-pack-setup.mrpack";
 
 #[derive(Clone, Debug, Serialize, TS)]
@@ -72,10 +72,10 @@ pub fn target_from_pack_index(
     }
 }
 
-/// A local `.mrpack` whose exact bytes are a published Modrinth version's
-/// primary file keeps that provider identity, so updates and setup resume use
-/// the provider. Any other valid archive becomes a local pack: it is held until
-/// creation stores a copy in the instance. Both then use the ordinary modpack path.
+/// What a `.mrpack` from a file is. If Modrinth published the same bytes, it counts
+/// as that version, so updates and an interrupted setup can use the provider.
+/// Otherwise it is a local pack, kept until the creation stores a copy in the
+/// instance.
 pub async fn modpack_file_target(
     service: &ContentService,
     mutations: &ContentMutations,
@@ -122,8 +122,8 @@ pub async fn modpack_file_target(
     Ok(target)
 }
 
-/// Private retained creation input. The client selection is only a consistency
-/// check; it cannot choose a different loader while importing these pack bytes.
+/// The client also sends a loader. It must match the one in the pack and can't
+/// change it.
 #[derive(Clone, Debug)]
 pub struct PreparedPackCreation {
     target: ModpackTarget,
@@ -169,8 +169,7 @@ impl PreparedPackCreation {
     }
 }
 
-/// Retained /instances/modpack request shape. Instance settings are validated
-/// again by the instance owner when its reservation is created.
+/// The instance checks its settings when it is created.
 #[derive(Clone, Debug)]
 pub struct CreateFromModpackRequest {
     pub canonical_id: String,
@@ -211,7 +210,7 @@ impl<'de> Deserialize<'de> for CreateFromModpackRequest {
                         .ok_or_else(|| M::Error::missing_field("version_id"))?,
                 )
                 .map_err(M::Error::custom)?;
-                // Reuse the instance owner's settings and unknown-field boundary.
+                // The settings refuse unknown fields themselves.
                 let create = serde_json::from_value(serde_json::Value::Object(fields))
                     .map_err(M::Error::custom)?;
                 Ok(CreateFromModpackRequest {
@@ -225,8 +224,7 @@ impl<'de> Deserialize<'de> for CreateFromModpackRequest {
     }
 }
 
-/// The existing setup intent owns the handoff to content and installation.
-/// Archive bytes and filesystem recovery remain with those feature owners.
+/// The pack that an accepted setup installs.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct StoredPackSetup {
@@ -294,8 +292,8 @@ impl StoredPackSetup {
 }
 
 impl SetupService {
-    /// Resolve and authenticate before reserving an identity. Once accepted,
-    /// instance creation, pack publication and queue handoff outlive the caller.
+    /// The archive is checked before the instance gets its ID. From then on the
+    /// work goes on without the caller.
     pub async fn create_from_modpack(
         self: &Arc<Self>,
         request: CreateFromModpackRequest,
@@ -359,8 +357,8 @@ impl StoredPackSetup {
         cancel: &CancellationToken,
     ) -> InstanceResult<()> {
         admitted.validate_current()?;
-        // A content commit can precede the setup handoff commit. Verify its
-        // retained destination witnesses to resume without redownloading.
+        // An exit can come after the files are in place and before the setup
+        // knows it. They are checked, so nothing is downloaded again.
         if !mutations.installed_pack_admitted(
             admitted,
             &self.canonical_id,
@@ -667,8 +665,8 @@ mod tests {
         assert_eq!(std::fs::read(game.join(STORED_ARCHIVE)).unwrap(), bytes);
         drop((pack, prepared));
 
-        // After a restart nothing is retained in memory: the setup reads the
-        // stored copy. A payload failing its hashes installs nothing.
+        // After a restart the setup reads the stored copy. A file with a wrong
+        // hash installs nothing.
         let cdn = crate::testing::Server::start(vec![
             crate::testing::Reply::ok(b"member BYTES".as_slice()),
             crate::testing::Reply::ok(MEMBER),
@@ -728,7 +726,7 @@ mod tests {
             entry.pack_paths().collect::<Vec<_>>(),
             vec!["resourcepacks/member.zip", "config/fixture.txt"]
         );
-        // The settled setup is idempotent without its stored copy.
+        // A finished setup can run again without its stored copy.
         install().await.unwrap();
     }
 

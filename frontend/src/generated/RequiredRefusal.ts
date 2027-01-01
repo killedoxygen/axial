@@ -2,6 +2,6 @@
 import type { RequiredContent } from "./RequiredContent";
 
 /**
- * Public refusal naming the enabled content that still needs the target.
+ * Names the enabled content that still needs the target.
  */
 export type RequiredRefusal = { error: string, required_by: Array<RequiredContent>, };

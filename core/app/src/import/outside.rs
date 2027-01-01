@@ -1,5 +1,5 @@
-//! Folders that belong to another launcher. Axial only ever reads them: this
-//! type has no way to write, and it refuses files that hold sign-ins.
+//! Folders of another launcher. This type can't write, and it refuses files
+//! that hold sign-ins.
 
 use super::notes::Notes;
 use crate::library::GenerationPin;
@@ -73,7 +73,6 @@ impl Outside {
         }
     }
 
-    /// The folders in this one.
     pub(super) fn folders(&self) -> io::Result<Vec<Self>> {
         let names = self.names(EntryKind::Directory)?;
         Ok(names

@@ -1,6 +1,3 @@
-/* Discover: three levels, each quieter than the last (what you browse, the search, its refinements), then one list. */
-
-/* The instance content is being installed into: its name opens it, the cross leaves the mode. */
 .cp-discover-target {
   display: flex;
   align-items: center;
@@ -127,7 +124,6 @@
   color: var(--accent);
 }
 
-/* The picks in the tray: their pictures, how many, and a press to see them all. */
 .cp-picks {
   display: inline-flex;
   align-items: center;
@@ -161,7 +157,6 @@
 .cp-picks[aria-expanded='true'] > svg {
   rotate: 180deg;
 }
-/* Every pick, by kind, with what it would run on or why it would be left out. */
 .cp-picks-list {
   display: flex;
   flex-direction: column;
@@ -171,7 +166,7 @@
   overflow-y: auto;
 }
 
-/* ── One project, from top to bottom: what it is with its action, how it looks, what its author says, its versions ── */
+/* ── One project ── */
 /* Where the name would be squeezed, what is done with it goes on a line of its own. */
 .cp-top:has(> .cp-content-copy) {
   flex-wrap: wrap;

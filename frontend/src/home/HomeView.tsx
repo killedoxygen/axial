@@ -85,7 +85,6 @@ function Destinations({ inst }: { inst: EnrichedInstance }): JSX.Element {
   );
 }
 
-/** The last-played instance: its name as display type, its facts, and the way in. */
 function Lead({ inst }: { inst: EnrichedInstance }): JSX.Element {
   const session = launchSessions.value[inst.id];
   const install = instanceInstallStatus(inst);
@@ -136,7 +135,7 @@ function Lead({ inst }: { inst: EnrichedInstance }): JSX.Element {
   );
 }
 
-/** One shelf of the other instances' tiles, as many as fit, then the way to add one. */
+/** As many as fit, then the way to add one. */
 function Shelf({ list, total }: { list: EnrichedInstance[]; total: number }): JSX.Element {
   const rowRef = useRef<HTMLDivElement>(null);
   const [fit, setFit] = useState(SHELF_LIMIT);

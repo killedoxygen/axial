@@ -13,7 +13,6 @@ use axum::{
 };
 use std::sync::Arc;
 
-/// Mount beneath the composition owner's capability and stream-ticket checks.
 pub fn router(queue: Arc<InstallQueue>, setup: Arc<SetupService>) -> Router {
     Router::new()
         .route("/api/v1/install/prepare", post(prepare))
@@ -192,8 +191,8 @@ mod tests {
                 art_seed:0, tone:None, settings:InstanceSettings::default(), java_selection:None, icon:String::new(),
                 loader_key:"vanilla".into(), minecraft_version:"1.21.4".into(), revision:1,
             })?;
-            // This rejection fixture intentionally has no filesystem authority.
-            // Changed retry intent must fail before directory admission.
+            // This fixture has no folder. A retry with other choices must fail
+            // before one is needed.
             tx.execute("INSERT INTO instance_setups(instance_id,request_json,is_stopped) VALUES(?1,?2,0)", params![
                 id.as_str(), stored.to_string(),
             ])?;

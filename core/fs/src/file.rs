@@ -35,8 +35,8 @@ impl PartialEq for FileRevisionObservation {
 impl Eq for FileRevisionObservation {}
 
 impl FileRevisionObservation {
-    /// Durable comparison evidence for this exact revision, never filesystem authority.
-    /// Matches `FileCapability::revision_witness` for the same physical revision.
+    /// Identifies this revision and can be stored. Matches
+    /// `FileCapability::revision_witness` for the same revision.
     pub fn witness(&self) -> io::Result<[u8; 32]> {
         revision_witness(self.identity, self.size, self.stamp)
     }
@@ -135,8 +135,8 @@ impl ExpectedFileContent {
         }
     }
 
-    /// Retains the original identity, size, data timestamp and digest. Other
-    /// metadata may change; admission still hashes the original expected bytes.
+    /// Keeps the identity, size, date and digest. Other metadata may change,
+    /// and the content is still hashed.
     pub fn immutable(revision: FileRevision, sha256: [u8; 32]) -> Self {
         Self {
             revision,
@@ -193,13 +193,13 @@ impl FileCapability {
         self.revision().map(|_| ())
     }
 
-    /// A negative filter using captured identities, not validation or authority.
-    /// A possible match must still be verified with `same_file`.
+    /// Rules files out by their captured identities. A possible match must still
+    /// be checked with `same_file`.
     pub fn could_be_same_file(&self, other: &Self) -> bool {
         Weak::ptr_eq(&self.authority, &other.authority) && self.identity == other.identity
     }
 
-    /// Hashes exactly the evidence compared by `could_be_same_file`.
+    /// Hashes what `could_be_same_file` compares.
     pub fn hash_captured_identity(&self, hasher: &mut impl std::hash::Hasher) {
         use std::hash::Hash;
         self.authority.as_ptr().hash(hasher);
@@ -225,9 +225,9 @@ impl FileCapability {
         self.move_no_replace_internal(destination, destination_name, true)
     }
 
-    /// Like `move_no_replace`, but an applied move is not yet durable: the caller must
-    /// `Directory::sync` both parents before treating it as durable. Batched publication
-    /// uses this to sync each touched directory once instead of after every move.
+    /// Like `move_no_replace`, but the move only survives a power cut once the caller
+    /// has called `Directory::sync` on both parents. So a batch syncs each directory
+    /// once.
     pub fn move_no_replace_deferring_parent_sync(
         self,
         destination: &Directory,
@@ -356,7 +356,7 @@ impl FileCapability {
         self.validate(&operation)
     }
 
-    /// Authenticates original content without replacing its retained revision.
+    /// Checks the content without replacing the remembered revision.
     pub fn validate_content(&self, expected: &ExpectedFileContent) -> io::Result<()> {
         let authority = self.parent.authority()?;
         let operation = authority.enter_observation()?;
@@ -489,8 +489,7 @@ impl FileCapability {
 
     pub(crate) fn validate(&self, operation: &CapabilityOperation) -> io::Result<()> {
         self.parent.validate(operation)?;
-        // An observation defers a remembered file to the window's revalidation
-        // of its single-link binding.
+        // A file that the window remembers is checked when the window closes.
         let remembered =
             operation.windowed && self.observe_remembered_binding(&operation.authority);
         if remembered && operation.remembers_files {
@@ -516,7 +515,6 @@ impl FileCapability {
         Ok(())
     }
 
-    /// Relies on an exact binding this thread's window remembers, if any.
     pub(crate) fn observe_remembered_binding(&self, authority: &Arc<CapabilityAuthority>) -> bool {
         with_observation_window(authority, |window| {
             let remembered = window.files.iter_mut().rev().find(|file| {
@@ -529,7 +527,7 @@ impl FileCapability {
         .unwrap_or(false)
     }
 
-    /// Returns whether the window remembers the binding; it does not during effects.
+    /// Returns whether the window remembers the file. During changes it doesn't.
     pub(crate) fn remember_binding(
         &self,
         authority: &Arc<CapabilityAuthority>,
@@ -544,7 +542,7 @@ impl FileCapability {
             observed: true,
         };
         let full = with_observation_window(authority, |window| {
-            // Remembered bindings pin only parents the bounded directory cache pins.
+            // The window only remembers files in directories that it caches.
             if window.effects != 0 || window.position(&self.parent.inner).is_none() {
                 return ControlFlow::Break(false);
             }

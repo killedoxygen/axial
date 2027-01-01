@@ -1,5 +1,3 @@
-/* Every picture: a project's art, an instance's tile, a loader's mark, a screenshot. */
-
 /* A square holder. The row it stands in sets `--pic`, or it is given its own size. */
 .cp-art {
   position: relative;
@@ -27,7 +25,7 @@
   border-radius: 0;
 }
 
-/* It fades in over its holder once it has loaded, so a list filling with pictures never flickers. */
+/* Fades in once it has loaded. */
 .cp-picture {
   position: absolute;
   inset: 0;
@@ -47,7 +45,6 @@
   image-rendering: pixelated;
 }
 
-/* A wide picture. In hand it grows a little, as a cover does. */
 .cp-wide {
   position: relative;
   display: grid;
@@ -76,8 +73,8 @@ button.cp-wide {
   mask: var(--cp-loader-src) center / contain no-repeat;
 }
 
-/* The colours of an instance: one of 21 tones, which `tone.rs` hands out by the same numbers. Each is the theme's hue
-   turned a little, on a ground of one of three depths; the lightest carries a dark mark. */
+/* One of 21 tones, numbered as in `tone.rs`: the theme's hue turned a little, on a ground of one
+   of three depths. The lightest has a dark mark. */
 .cp-tone {
   --cp-tone-h: calc(var(--hue) + var(--turn));
   --cp-tone-ground: oklch(var(--light) var(--chroma) var(--cp-tone-h));
@@ -119,7 +116,6 @@ button.cp-wide {
 .cp-tone[data-turn='6'] {
   --turn: -22;
 }
-/* An instance's tile: its loader's mark on its own ground. */
 .cp-tile {
   container-type: size;
   background: linear-gradient(

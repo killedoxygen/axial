@@ -9,7 +9,10 @@ import java.util.*;
 import java.util.function.BiPredicate;
 import java.util.zip.*;
 
-/** Gives every class to the loader's own transformers and records what they return. It defines no game class. */
+/**
+ * Gives every class to the loader's own transformers and records what they return. Defines no class
+ * of the game.
+ */
 public final class Link {
     interface Transform { byte[] apply(String name) throws Throwable; }
 

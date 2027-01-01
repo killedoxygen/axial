@@ -135,7 +135,7 @@ async function browse(what: ContentKind, target?: string): Promise<void> {
   });
 }
 
-/** Does what the open picture said, and leaves the window where that choice continues. */
+/** Opens the page where the choice goes on. */
 export async function startFirstGame(game: FirstGame): Promise<void> {
   if (game.pick === 'before') return navigate({ name: 'import' });
   if (game.pick === 'pack') return browse('modpack');

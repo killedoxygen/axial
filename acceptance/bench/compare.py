@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Compare completed runs of the same workload on the same machine."""
 import argparse
 from collections import defaultdict
 import json
@@ -7,8 +6,8 @@ import math
 from pathlib import Path
 import statistics
 
-# A relative threshold alone makes sub-millisecond variation dominate the result.
-# Floors are milliseconds, MiB or CPU milliseconds per second as indicated.
+# A relative threshold alone would flag sub-millisecond noise. Floors are
+# milliseconds, MiB or CPU milliseconds per second.
 FLOORS = {
     "instances": 1, "detail": 1, "readiness": .25, "install": 100,
     "java_discovery": .5, "runtime": 1, "installation": 1, "natives": 1, "plan": 1,

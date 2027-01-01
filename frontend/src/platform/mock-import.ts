@@ -11,7 +11,6 @@ const names: Partial<Record<Launcher, string>> = {
   minecraft: 'Minecraft Launcher',
   atlauncher: 'ATLauncher',
 };
-// launcher, name, loader, loader version, Minecraft, mods, worlds, GB, days since it was played
 const seeds: [Launcher, string, string, string, string, number, number, number, number][] = [
   ['minecraft', 'Latest release', 'vanilla', '', '1.21.11', 0, 7, 2.36, 0.1],
   ['modrinth', 'Cobblemon Official', 'fabric', '0.16.14', '1.21.1', 112, 2, 3.18, 1],

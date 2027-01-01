@@ -1,5 +1,5 @@
-//! Queue requests for content changes. Labels name what changes; they carry
-//! no install authority, and the queued mutation still refuses authoritatively.
+//! Queue requests for content changes. The labels are only shown, and the
+//! change checks everything again when it runs.
 
 use super::{
     install::ContentMutations, model::CanonicalId, provenance::RequiredRefusal,
@@ -11,7 +11,8 @@ use crate::{
 };
 
 impl ContentMutations {
-    /// Selections already recorded are updates; others use the caller's label.
+    /// Content that is installed already is an update. The rest gets the
+    /// caller's label.
     pub fn install_request(
         &self,
         instance: &InstanceId,
@@ -45,7 +46,8 @@ impl ContentMutations {
         }
     }
 
-    /// Names the enabled content that still needs the targets before queueing.
+    /// Refuses before queueing if enabled content still needs the targets, and
+    /// names it.
     pub fn uninstall_request(
         &self,
         instance: &InstanceId,
@@ -72,7 +74,7 @@ impl ContentMutations {
         })
     }
 
-    /// Selected files of a resolved pack version, applied to an existing instance.
+    /// Chosen files of a modpack for an instance that exists.
     pub fn pack_files_request(
         instance: &InstanceId,
         canonical_id: CanonicalId,

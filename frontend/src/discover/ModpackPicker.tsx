@@ -94,7 +94,8 @@ export function ModpackPicker({
                   (file) =>
                     file.compatible &&
                     !file.installed &&
-                    // Updating a project at another version is a deliberate choice.
+                    // Only replaces another installed version if the player chooses
+                    // it.
                     (initial ? !file.installed_version_id : previous.has(file.selection_id)),
                 )
                 .map((file) => file.selection_id),

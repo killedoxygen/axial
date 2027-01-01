@@ -210,7 +210,10 @@ function UserMenu({ onClose }: { onClose: () => void }): JSX.Element {
     label: string;
     onSelect: () => void;
     right?: JSX.Element;
-    /** A setting the row switches: shown as a switch, announced as a checked menu item. */
+    /**
+     * A setting that the row switches: looks like a switch and is announced as a checked
+     * menu item.
+     */
     checked?: boolean;
   }): JSX.Element => (
     <button

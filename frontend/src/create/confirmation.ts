@@ -10,7 +10,7 @@ export function dismissCreateOffer(): void {
   pending = undefined;
 }
 
-/** Enter may mean "select" to someone still learning the shortcut. */
+/** Enter may mean "select" to someone who doesn't know the shortcut yet. */
 export function enterCreates(name: string, create: () => void): boolean {
   dismissCreateOffer();
   if (habit('create.quick') >= 3 || local.quietCautions.includes(caution)) return true;

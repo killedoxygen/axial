@@ -1,5 +1,3 @@
-//! Local HTTP fixtures only. No real account, keyring or provider mutations.
-
 use std::time::Duration;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -136,8 +134,7 @@ async fn texture_cache_keeps_exact_url_and_image_kind_identity() {
     assert!(requests.recv().await.unwrap().contains("/texture/first"));
     assert!(requests.recv().await.unwrap().contains("/texture/second"));
     assert!(requests.try_recv().is_err());
-    // Skin and cape formats have separate cache identities: a skin cache hit
-    // cannot cause an unvalidated skin image to be returned as a cape.
+    // Skins and capes are cached apart, so a skin is never returned as a cape.
     assert!(delivery.cape(&first_url).await.is_err());
 }
 

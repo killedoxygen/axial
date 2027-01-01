@@ -52,7 +52,7 @@ interface MockRequest {
 
 type InstanceFixture = Omit<EnrichedInstance, 'java_selection'>;
 
-// Reviewed override identities from core/minecraft/src/launch/mod.rs.
+// From core/minecraft/src/launch/mod.rs.
 const javaComponents: readonly string[] = [
   'java-runtime-epsilon',
   'java-runtime-delta',
@@ -342,7 +342,7 @@ const MOCK_SEEDS: MockSeed[] = [
   },
 ];
 
-/** The projects' own art, so the mock looks like a live catalogue. */
+/** The projects' own pictures. */
 const MOCK_ART: Record<string, [icon: string, cover?: string]> = {
   'modrinth:AANobbMI': [
     'AANobbMI/295862f4724dc3f78df3447ad6072b2dcd3ef0c9_96.webp',
@@ -1473,7 +1473,6 @@ const instanceFixtures: InstanceFixture[] = [
 
 if (onboarding) instanceFixtures.length = 0;
 
-/** Everything the stream tells, as it is now. */
 function changes(): Change[] {
   return [
     { part: 'installs', value: mockInstallQueue() },

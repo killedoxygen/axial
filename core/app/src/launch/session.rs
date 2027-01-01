@@ -1,7 +1,6 @@
-//! The one owner of running games. A session is started here or taken back from
-//! an Axial that ended before its game; from then on both are the same.
-//! Accepted work survives loss of the HTTP waiter. Only the launch coordinator
-//! can supply a `PreparedSession`; this module has no public command constructor.
+//! Running games. A session is started here or taken back from an Axial that
+//! ended before its game; from then on both are the same. It goes on when the
+//! request that started it is gone.
 
 use super::{
     QuickPlay,
@@ -45,8 +44,8 @@ use ts_rs::TS;
 const RETAINED_TERMINAL_SESSIONS: usize = 64;
 const MAX_SESSION_IDENTITIES: usize = 4096;
 
-/// One accepted attempt spans preparation and its eventual process. It is complete once
-/// the game has loaded or ended before; later stops/crashes cannot duplicate it.
+/// One launch, from its preparation until the game has loaded or ended. What happens
+/// later isn't counted again.
 pub(super) struct LaunchAttemptTelemetry {
     clock: super::reports::LaunchClock,
     telemetry: Option<Arc<Telemetry>>,
@@ -168,7 +167,7 @@ pub struct SessionSnapshot {
     pub launched_at: String,
     pub started_at_ms: Option<u64>,
     pub pid: Option<u32>,
-    /// True while any owned process may still execute, including descendants.
+    /// Also true while only children of the game run.
     pub process_alive: bool,
     pub stop_allowed: bool,
     pub exit_code: Option<i32>,
@@ -332,8 +331,8 @@ impl SessionStore {
     }
 }
 
-/// Known only after native cleanup and either verified child/tree/output
-/// settlement or the branch which never created a child.
+/// Known once the native libraries are removed and the process tree and its
+/// output have ended, or if there never was a process.
 pub(super) enum SettledProcess {
     NoChild {
         stopped: bool,
@@ -663,7 +662,7 @@ impl SessionEntry {
     }
 
     fn stop(&self) -> SessionSnapshot {
-        // Exact entry identity means a late stop can never kill a new incarnation.
+        // A late stop must not end a newer session.
         if self.current().phase != SessionPhase::Exited {
             self.stop.send_replace(true);
             self.publish(|snapshot| {
@@ -744,7 +743,7 @@ impl SessionManager {
             self.changes.clone(),
         );
         let prepared = Arc::new(prepared);
-        // The task owner retains a separate preparation reference across a panic.
+        // Still there for the cleanup if the task panics.
         let started = self.own(&entry, Arc::clone(&prepared), |entry, cancel| {
             super::supervise::run(prepared, again, entry, cancel)
         });
@@ -832,7 +831,7 @@ impl SessionManager {
         .map(drop)
     }
 
-    /// Dropping the handle of the task only drops a waiter, not accepted work.
+    /// Dropping the handle doesn't end the work.
     fn own<G, F, W>(
         &self,
         entry: &Arc<SessionEntry>,
@@ -890,9 +889,8 @@ impl SessionManager {
         self.entry(instance_id).map(|entry| entry.current())
     }
 
-    /// Borrow only an accepted live session's exact target admission. The
-    /// returned clone keeps its exclusion and generation pinned across Stop;
-    /// terminal history itself must not keep those capabilities alive.
+    /// The instance of a running session. The clone keeps holding it after
+    /// Stop. The history of ended sessions holds nothing.
     pub(crate) fn running_instance(&self, instance_id: &InstanceId) -> Option<RegisteredInstance> {
         if self.tasks.is_closing() {
             return None;

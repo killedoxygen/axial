@@ -1,14 +1,13 @@
 import { desktopChromeMode, desktopPlatform, loadDesktopChrome, nativeCommands } from '../../platform/native';
 
 /**
- * The window's chrome, in one place. The desktop shell says which it draws:
+ * The window's chrome. The desktop shell says which it is:
  * - `mac-overlay`: the system's traffic lights float over the top of the rail.
  * - `custom-frameless` (Windows, Linux): no system frame, so `WindowControls` draws the buttons.
  * - `native-decorated` and `browser`: the system frames the window and nothing is drawn here.
  * `html[data-desktop-chrome]` and `html[data-desktop-platform]` carry this to `chrome.css`.
  */
 
-/** Whether the launcher draws the window's buttons. */
 export function drawsWindowControls(): boolean {
   return desktopChromeMode() === 'custom-frameless';
 }
@@ -39,8 +38,8 @@ export async function toggleWindowMaximized(): Promise<boolean> {
   return (await command('window_toggle_maximize')) === true;
 }
 
-// WKWebView and WebKitGTK ignore CSS app-region, so one delegated listener moves the window.
-// `.cp-drag` drags across its whole area, controls excepted; an overlay's backdrop (`[data-window-drag-strip]`)
+// WKWebView and WebKitGTK ignore CSS app-region, so a listener moves the window. `.cp-drag` drags
+// across its whole area, controls excepted; an overlay's backdrop (`[data-window-drag-strip]`)
 // drags only within the chrome's height, so the rest of it still dismisses the overlay.
 const NOT_A_HANDLE = '.cp-nodrag, button, input, select, textarea, a, [role="button"]';
 
@@ -73,7 +72,6 @@ function installWindowDrag(): void {
   );
 }
 
-/** Learns the chrome from the desktop shell, tells the stylesheet, and makes the frame draggable. */
 export async function installWindowChrome(): Promise<void> {
   await loadDesktopChrome();
   const root = document.documentElement;

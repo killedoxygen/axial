@@ -7,11 +7,11 @@ export type ModpackFileOption = { selection_id: string, filename: string, kind: 
  */
 needs_loader: boolean, 
 /**
- * The destination is occupied, or this exact project version is managed.
+ * The destination is taken, or this version is installed.
  */
 installed: boolean, 
 /**
- * The managed version of the same project when it differs from the pack's.
- * Choosing the file then updates that project deliberately.
+ * The installed version of the same project, if it is another one.
+ * Choosing the file updates the project.
  */
 installed_version_id?: string, };

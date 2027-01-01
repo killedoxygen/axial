@@ -25,7 +25,6 @@ pub async fn fetch_builds(
     parse_builds_from_maven_metadata(minecraft_version, &xml)
 }
 
-/// Normalize provider bytes without performing network or filesystem work.
 pub fn parse_builds_from_maven_metadata(
     minecraft_version: &str,
     xml: &str,

@@ -7,7 +7,7 @@ import static axial.Facts.unique;
 import static axial.Pass.Cardinality.ONE;
 import static org.objectweb.asm.Opcodes.*;
 
-/** Only a successful completion callback may arm the shorter first transition. */
+/** Only a reload that succeeded shortens the first fade. */
 final class Presentation {
     private static final String INITIAL = "axial$initial";
 

@@ -25,7 +25,7 @@ pub fn confine_content_policy(
     Ok(())
 }
 
-/// Process capabilities reach only the local, admitted main WebView.
+/// Goes only to the page of the main window.
 #[derive(Clone)]
 pub struct DesktopBootstrap {
     transport: ApiTransportBootstrap,

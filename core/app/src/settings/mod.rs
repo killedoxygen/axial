@@ -1,5 +1,4 @@
-//! Preferences and feature flags; the last write wins. Instance records own their overrides;
-//! library lifecycle owns every root selection and its filesystem authority.
+//! Settings and feature flags. The last write wins.
 
 mod flags;
 mod model;
@@ -27,7 +26,6 @@ use crate::storage::{
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
-/// The composition may register this migration before constructing settings.
 pub const SETTINGS_MIGRATION: Migration = Migration {
     id: "settings_v1",
     sql: "CREATE TABLE settings_config (
@@ -107,13 +105,12 @@ impl Document {
 pub struct SettingsStore {
     metadata: Arc<MetadataStore>,
     telemetry_identity_enabled: bool,
-    // Couples a committed local mutation and its public notification; no mutex
-    // or metadata transaction is held across network/process/filesystem I/O.
+    // A change and its notification happen under this lock. It is never held
+    // while waiting for anything else.
     changes: Mutex<watch::Sender<ConfigView>>,
 }
 
-/// Private commit result for the workflow that owns telemetry consent admission.
-/// This identity is never serialized into the public settings response.
+/// What telemetry has to know about a change. Never sent to the page.
 pub struct SettingsCommit {
     pub config: ConfigView,
     pub telemetry_identity: Option<String>,
@@ -124,8 +121,8 @@ impl SettingsStore {
         Self::new_with_telemetry_identity(metadata, false)
     }
 
-    /// Composition supplies exporter availability, without coupling persistence
-    /// to the telemetry runtime. Keyless profiles retain their consent preference.
+    /// The caller says whether this build can send stats. Without a key the
+    /// consent is still stored.
     pub fn new_with_telemetry_identity(
         metadata: Arc<MetadataStore>,
         exporter_configured: bool,
@@ -213,8 +210,8 @@ impl SettingsStore {
         })
     }
 
-    /// Only the telemetry owner needs this private identity. Disabled consent
-    /// clears it durably; turning consent back on creates a fresh identity.
+    /// Only telemetry uses this ID. Withdrawing consent deletes it, and a new
+    /// consent makes a new one.
     pub fn telemetry_identity(&self) -> Result<Option<String>, SettingsError> {
         self.metadata
             .read(|connection| Ok(required_document(connection)?.telemetry_install_id))
@@ -344,8 +341,8 @@ fn next_revision(revision: u64) -> Result<u64, SettingsError> {
 }
 
 fn read_document(connection: &rusqlite::Connection) -> Result<Option<Document>, SettingsError> {
-    // Reject oversized/corrupt data before allocating its contents. SQLite's
-    // length(blob) counts bytes, including embedded NULs.
+    // Check the size before reading the text. SQLite's length() of a BLOB
+    // counts bytes, also behind a NUL.
     let row = connection.query_row(
         "SELECT revision, length(CAST(document AS BLOB)), CASE WHEN length(CAST(document AS BLOB)) <= ?1 THEN document END FROM settings_config WHERE singleton = 1",
         [MAX_DOCUMENT_BYTES], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, Option<String>>(2)?))

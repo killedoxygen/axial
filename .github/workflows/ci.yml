@@ -129,7 +129,7 @@ jobs:
           done
           sudo journalctl -u axial-build-deps --no-pager
           [[ $state == active ]]
-      # Keep the exporter on the standalone application feature set, without workspace test support.
+      # Built without the workspace's test features.
       - name: Verify generated public wire types
         env:
           CACHE_HIT: ${{ steps.restore.outputs.cache-hit }}
@@ -152,8 +152,8 @@ jobs:
           key: ${{ steps.programs.outputs.key }}
           path: .cache/verification
 
-  # Test the API and desktop together. New members run here by default.
-  # The excluded crates normally enable Tokio's test utilities for the workspace.
+  # The excluded crates switch on Tokio's test utilities for the whole workspace,
+  # so they run on their own.
   workspace:
     runs-on: ubuntu-24.04
     env:
@@ -213,7 +213,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # Only split compiled programs. A cache miss needs a single Cargo build per suite.
+  # A cache miss builds each suite once.
   partitions:
     runs-on: ubuntu-24.04
     outputs:
@@ -246,7 +246,7 @@ jobs:
           key: ${{ steps.libraries-key.outputs.key }}
           path: .cache/verification
 
-  # Preserve the test-support features normally enabled by the workspace's dev-dependencies.
+  # The features that the workspace's dev-dependencies switch on.
   app:
     runs-on: ubuntu-24.04
     needs: partitions

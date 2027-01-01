@@ -12,8 +12,7 @@ const ID: &str = "4d8fa83c-5815-4ea2-aac1-ddcc336c405e";
 const NEXT_ID: &str = "9f36d907-26bd-494f-a3db-c21adf43b3da";
 const PRIVATE: &str = "/Users/private/account@example.com?token=canary";
 
-// The real reqwest transport talks only to this loopback HTTP fixture. A held
-// response exposes the send's admission lifetime without a provider dependency.
+// A loopback server. A held answer shows how long sending keeps its lock.
 struct CollectorFixture {
     host: String,
     requests: mpsc::UnboundedReceiver<Value>,
@@ -180,7 +179,7 @@ async fn consent_and_valid_identity_are_required_before_any_egress() {
 async fn collector_receives_only_closed_properties_and_capture_timestamp() {
     let mut fixture = CollectorFixture::start().await;
     let telemetry = fixture.telemetry();
-    // Accepted alternate casing is normalized before it becomes distinct_id.
+    // Upper case is accepted and becomes lower case.
     telemetry
         .consent_change()
         .await
@@ -423,7 +422,7 @@ async fn identity_change_discards_old_queue_while_failed_change_keeps_committed_
     let telemetry = fixture.telemetry();
     enable(&telemetry).await;
     assert!(telemetry.emit(TelemetryEvent::AppStarted));
-    // Acquiring and dropping without publication models a failed settings commit.
+    // As when storing the settings failed.
     drop(telemetry.consent_change_owned().await);
     fixture.reply("200 OK", "", "{}");
     assert_eq!(telemetry.flush_once().await, 1);

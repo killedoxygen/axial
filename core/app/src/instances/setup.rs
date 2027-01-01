@@ -1,5 +1,4 @@
-//! Create selection and setup projections. Provider records, registry
-//! publication and installation keep their separate authorities.
+//! Creates instances and sets up their content.
 
 use super::{
     create::{CreateInstanceRequest, CreateTarget, InstanceService, SetupIntent},
@@ -82,8 +81,7 @@ pub struct LibraryView {
 
 type QueuedSetup = (Instance, CreateResultView);
 
-/// The queue schedules this accepted setup, while instances retains its exact
-/// plan and completion authority. This value has no queue or scheduler owner.
+/// One accepted setup in the install queue.
 #[derive(Clone)]
 pub(crate) struct SetupWork {
     instances: Arc<InstanceService>,
@@ -115,8 +113,8 @@ impl SetupWork {
         Ok(removed.then(|| self.admitted.record().instance.id.clone()))
     }
 
-    /// The queue verifies the exact runtime prerequisite before entering this
-    /// method. File publication and incomplete receipts remain content-owned.
+    /// The queue has checked the version before. The content keeps its own
+    /// journal.
     pub(crate) async fn execute(
         &self,
         cancel: &CancellationToken,
@@ -249,9 +247,8 @@ impl SetupService {
                     target: resolution_target,
                     expires_at_ms,
                     plan: StoredSetupPlan {
-                        // Pin the entire approved closure, including unversioned
-                        // dependencies. A later provider release cannot change an
-                        // accepted setup into a request for different artifacts.
+                        // Keep the exact versions that the player accepted, so
+                        // that a newer release can't change them.
                         artifacts: approved_artifacts(&resolution)?,
                         install,
                     },
@@ -383,8 +380,8 @@ impl SetupService {
         Ok(ids.iter().filter_map(|id| id.parse().ok()).collect())
     }
 
-    /// Whether this Downloads retry was one of an accepted setup. Ordinary
-    /// content remains queue-owned.
+    /// Whether this retry in Downloads belonged to a setup. The queue retries
+    /// everything else.
     pub async fn retry_queued_setup(
         self: &Arc<Self>,
         request: &InstallQueueRequest,
@@ -506,8 +503,8 @@ impl SetupService {
     ) -> InstanceResult<CreateInstanceResponse> {
         let installs = self.installs.clone();
         let (sender, receiver) = tokio::sync::oneshot::channel();
-        // Accepted work owns every effect and retained guard. This waiter only
-        // invalidates read projections after release, even if the caller leaves.
+        // The work goes on without the caller. This only updates the views once
+        // it has ended.
         tokio::spawn(async move {
             let result = match work.join().await {
                 Ok(result) => {
@@ -633,7 +630,7 @@ impl SetupService {
         let mut verified_target = None;
         let request = match parts.as_slice() {
             ["vanilla", version] if !version.is_empty() => {
-                // Existing verified installations remain selectable offline.
+                // An installed version can be chosen offline.
                 let present = !loaders::is_canonical_installed_loader_id(version)
                     && self
                         .installs
@@ -729,7 +726,7 @@ impl SetupService {
         ))
     }
 
-    /// The accepted create and its queue handoff outlive the HTTP waiter.
+    /// Goes on if the request that asked for it ends.
     pub async fn create(
         self: &Arc<Self>,
         request: CreateInstanceRequest,
@@ -1590,7 +1587,6 @@ pub(super) struct StoredSetupPlan {
     install: InstallQueueRequest,
 }
 
-/// A plan the player looks at.
 #[derive(Clone)]
 struct SetupOffer {
     selection_id: String,
@@ -1684,8 +1680,8 @@ impl<'de> Deserialize<'de> for InstanceSetupExecuteRequest {
                         .ok_or_else(|| M::Error::missing_field("plan_id"))?,
                 )
                 .map_err(M::Error::custom)?;
-                // Deserialize the remaining flat fields through their single
-                // owner. Serde flatten does not enforce its deny_unknown_fields.
+                // Serde's flatten would ignore deny_unknown_fields, so the rest
+                // is read by its own type.
                 let create = serde_json::from_value(serde_json::Value::Object(fields))
                     .map_err(M::Error::custom)?;
                 Ok(InstanceSetupExecuteRequest { plan_id, create })
@@ -1864,8 +1860,8 @@ pub(crate) mod tests {
         let records = registry.list().unwrap();
         assert_eq!(records.len(), 4);
         for record in records {
-            // Ordinary creation has no durable content-setup intent. A retry
-            // must work from the registry after the old queue/profile is gone.
+            // An instance without content has no stored setup. A retry has to
+            // work from its record alone.
             assert!(!has_pending(registry.storage(), &record.instance.id).unwrap());
             let target = Game::of(&record.instance).install_item();
             assert_eq!(target.version_id, record.instance.version_id);

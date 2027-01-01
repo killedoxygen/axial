@@ -21,7 +21,7 @@ final class Indexed {
         return (State) factory.create(owner, keys, values);
     }
 
-    // States differing only on one axis share that axis's entire transition row.
+    // States that differ in one property share its whole row.
     static void axial$connect(List<State> states, Property[] keys,
                                int[] stride, Comparable<?>[][] domains) {
         State[][][] rows = new State[states.size()][stride.length][];

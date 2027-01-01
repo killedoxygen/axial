@@ -8,7 +8,7 @@ import org.objectweb.asm.tree.*;
 import static axial.Pass.Cardinality.*;
 import static org.objectweb.asm.Opcodes.*;
 
-/** The bakery still sees every state. Only work with a repeated answer is shared. */
+/** The bakery still sees every state. Only repeated answers are shared. */
 final class Models {
     private static final String NAMES = "()Ljava/util/Collection;", TEXTURES = "(Ljava/util/function/Function;Ljava/util/Set;)Ljava/util/Collection;",
         STREAM = "java/util/stream/Stream", TEST = "\\(L[^;]+;Ljava/lang/String;\\)Ljava/util/function/Predicate;",

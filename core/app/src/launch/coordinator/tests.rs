@@ -259,8 +259,8 @@ fn an_early_runtime_serves_only_the_requirement_of_the_verified_version() {
     assert_eq!(adopt::<&str>(None, &expected), None);
 }
 
-// The cache has no runtime. The early search provisions nothing and the
-// original path still owns the refusal, including after cancellation.
+// No Java is installed. The early search must not install one, and the ordinary
+// path refuses the launch.
 #[cfg(unix)]
 #[tokio::test]
 async fn early_java_search_never_provisions_and_keeps_cancellation() {
@@ -442,7 +442,8 @@ async fn a_prepared_launch_ignores_what_others_put_into_the_versions_folder() {
             .find(|stage| stage.stage == "runtime_selection")
             .unwrap();
         assert_eq!(selection.fallback_reason.as_deref(), Some("disabled"));
-        // A custom Java path is probed once, after the verified version names its requirement.
+        // The player's own Java is looked at once, after the checked version says what it
+        // needs.
         let stages = prepared
             .stages()
             .iter()
@@ -480,8 +481,7 @@ async fn a_prepared_launch_ignores_what_others_put_into_the_versions_folder() {
             .iter()
             .any(|key| arg.starts_with(key))
         }));
-        // The Automatic heap in the actual command is the one recorded and
-        // reserved for this session.
+        // The heap on the command is the one that is reserved.
         let xmx = prepared
             .validated_command()
             .args()
@@ -576,8 +576,8 @@ fn account_change_during_install_readiness_rejects_the_captured_launch() {
             None,
         );
         tokio::pin!(preparation);
-        // Poll the actual owner once: ready_version cannot finish while
-        // its only blocking worker is held. No timing sleep selects this window.
+        // The only worker is held, so ready_version can't finish during this
+        // poll.
         let first =
             std::future::poll_fn(|context| Poll::Ready(preparation.as_mut().poll(context))).await;
         let was_pending = first.is_pending();

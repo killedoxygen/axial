@@ -4,7 +4,6 @@ import { KIND_ICON } from '../discover/shared';
 import { Art } from '../ui/Art';
 import { Chip } from '../ui/Atoms';
 
-/** How many of the picks a version leaves out, and which. */
 export function LeftOut({ picks }: { picks: ReadonlyArray<{ title: string }> }): JSX.Element | null {
   return picks.length === 0 ? null : (
     <Chip tone="warn" icon="alert" title={picks.map((pick) => pick.title).join(', ')}>

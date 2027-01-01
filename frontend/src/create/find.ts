@@ -11,7 +11,6 @@ import {
   type VersionRowModel,
 } from './versions';
 
-/** Where a typed version is looked for. */
 export interface SearchScope {
   /** Where text that names no loader looks. */
   source: CreateSourceId;

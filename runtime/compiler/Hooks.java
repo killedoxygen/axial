@@ -288,7 +288,7 @@ final class Hooks {
 
         private boolean choice(String type) { return LIBRARY.matcher(type).matches() && classes.containsKey(type) && (node(type).access & ACC_ENUM) != 0; }
 
-        /** A library can enter every method of an object that it gets. */
+        /** A library can call every method of an object that it gets. */
         private Set<String> make(String type) {
             if (!own(type)) return Set.of();
             String mark = "new " + type;

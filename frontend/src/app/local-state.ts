@@ -1,7 +1,6 @@
 import { getInterfacePreferences, saveInterfacePreferences } from '../settings/api';
 import { toast } from './toast';
 
-/** A page of the launcher. */
 export type InterfaceRoute =
   | { name: 'home' | 'instances' | 'downloads' | 'import' | 'accounts' | 'settings' | 'dev-lab' }
   | { name: 'instance'; id: string }
@@ -23,7 +22,7 @@ export interface OverlayPosition {
   scaleY?: number;
 }
 
-/** What the interface remembers for itself. The backend only keeps it. */
+/** What the interface remembers. The backend only stores it. */
 export interface LocalPreferences {
   theme: string;
   customHue: number;
@@ -35,7 +34,6 @@ export interface LocalPreferences {
   shortcuts: Record<string, ShortcutBinding>;
   overlayPositions: Record<string, OverlayPosition>;
   dismissedUpdateVersion: string;
-  /** How often the user has done each counted thing. */
   habits: Record<string, number>;
   /** Cautions the user asked not to be shown again. */
   quietCautions: string[];

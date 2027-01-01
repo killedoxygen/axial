@@ -1,4 +1,5 @@
-//! Session-local bounded output ingestion. Raw bytes never enter history or public events.
+//! The output of one game as lines for the log. What is private is hidden before anything
+//! is kept.
 
 use std::{borrow::Cow, collections::VecDeque, sync::LazyLock};
 
@@ -79,7 +80,7 @@ pub struct LogEntry {
     pub truncated: bool,
 }
 
-/// No Debug/Serialize implementation: exact credentials remain private to the session.
+/// Holds the sign-in, so it has neither Debug nor Serialize.
 pub struct Redactor {
     secrets: Vec<String>,
 }
@@ -158,8 +159,7 @@ impl PendingLine {
     }
 }
 
-/// Create one collector per accepted session incarnation. The session actor fences
-/// reader events before calling it, and never reuses a collector for a later attempt.
+/// One for each session.
 pub struct LogCollector {
     redactor: Redactor,
     stdout: PendingLine,
@@ -192,8 +192,8 @@ impl LogCollector {
         }
     }
 
-    /// The process reader supplies fixed, bounded chunks. Oversized caller input is
-    /// discarded in full and produces one marker, preventing unbounded return vectors.
+    /// The reader hands over chunks of a fixed size. A larger one is dropped and
+    /// leaves one mark.
     pub fn push(&mut self, stream: LogStream, bytes: &[u8]) -> Vec<LogEntry> {
         if self.pending(stream).finished {
             return Vec::new();
@@ -232,8 +232,8 @@ impl LogCollector {
         emitted
     }
 
-    /// Flush only after actual EOF. Calling this on a read error would manufacture
-    /// complete output drainage; the session owner instead retains unresolved state.
+    /// Call this only at the real end of the output. After a read error there can be
+    /// more.
     pub fn finish_stream(&mut self, stream: LogStream) -> Vec<LogEntry> {
         if self.pending(stream).finished {
             return Vec::new();
@@ -247,8 +247,8 @@ impl LogCollector {
         self.stdout.finished && self.stderr.finished
     }
 
-    /// Drop credentials after both streams have reached EOF. Until then late
-    /// output still needs the complete session redaction context.
+    /// Forgets the sign-in once both streams have ended. Until then late output
+    /// is still checked for it.
     pub fn clear_secrets(&mut self) -> bool {
         if !self.outputs_drained() {
             return false;

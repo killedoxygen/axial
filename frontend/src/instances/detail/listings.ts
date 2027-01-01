@@ -33,7 +33,6 @@ export function useListing<T>(
   return { ...state, refresh: () => setStamp((value) => value + 1) };
 }
 
-/** Where an instance's files came from and what is newer, read again with its content. */
 export function useModProvenance(
   instanceId: string,
   stamp: number,

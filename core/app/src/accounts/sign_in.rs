@@ -1,5 +1,5 @@
-//! What a Microsoft sign-in leaves behind. It lies sealed beside its account in
-//! the profile's records. Only the key that opens it is in the system's keyring.
+//! What a Microsoft sign-in leaves behind. It is stored sealed in the profile's
+//! database. The key is in the system's keyring.
 
 use std::{
     fmt,

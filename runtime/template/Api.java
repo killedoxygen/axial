@@ -4,7 +4,8 @@ import axial.runtime.Neighbours;
 import java.util.*;
 import java.util.function.*;
 
-// Compile-only signatures. The linker resolves every reference before emission.
+// Only for compiling: the compiler replaces or removes what the game doesn't
+// have.
 interface Domain extends Collection<Comparable<?>> {}
 abstract class Property { abstract Domain getPossibleValues(); }
 interface Values {}

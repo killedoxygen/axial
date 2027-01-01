@@ -1,4 +1,4 @@
-//! Profile texture delivery and provider mutations, with bounded responses.
+//! Textures of profiles, and changes at Minecraft.
 
 use super::lookup::{ProfileLookup, ProfileMediaError, TextureUrl, http_client, read_response};
 use crate::{
@@ -57,7 +57,7 @@ impl TextureDelivery {
         }
         .map_err(|_| ProfileMediaError::InvalidImage)?;
         let mut cache = self.cache.lock().await;
-        // Immutable texture URLs and a strict entry/byte bound keep this optional cache safe.
+        // A texture address always has the same picture, so a small cache is enough.
         if cache.len() >= 64 {
             cache.clear();
         }
@@ -140,7 +140,7 @@ impl ProfileProvider {
         token: &str,
         expected_id: &str,
     ) -> Result<MinecraftProfile, ProfileMediaError> {
-        // The sign-in owner fetches and validates profiles; this only maps its refusals.
+        // Only translates the errors: the sign-in has checked the profile.
         let profile = minecraft_profile(token, &self.profile_endpoint)
             .await
             .map_err(provider_error)?;
@@ -218,7 +218,7 @@ impl ProfileProvider {
         request: reqwest::RequestBuilder,
         expected_id: &str,
     ) -> Result<Option<MinecraftProfile>, ProfileMediaError> {
-        // A send/read failure after mutation admission is not evidence that nothing changed.
+        // A failure while sending or reading doesn't say whether Minecraft changed anything.
         let response = request
             .header(reqwest::header::ACCEPT, "application/json")
             .send()

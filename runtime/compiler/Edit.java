@@ -7,7 +7,7 @@ import org.objectweb.asm.tree.*;
 
 import static org.objectweb.asm.Opcodes.*;
 
-/** A private copy of one class. Points in the pristine program address their counterparts here. */
+/** A copy of one class. A point in the original also leads to its counterpart here. */
 final class Edit {
     static final String HANDLE = "Ljava/lang/invoke/MethodHandle;";
     private static final String OBJECT = "Ljava/lang/Object;", HELPERS = "axial/runtime/";

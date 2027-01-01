@@ -1,6 +1,4 @@
-//! Deterministic integration, not real-JVM gameplay or installed-package proof.
-//! Every install source comes over loopback HTTP and must pass the normal
-//! downloader, managed-runtime, publication, queue and launch owners.
+//! Installs and starts small games from a loopback server with a fake Java.
 
 use super::{DesktopServices, TestInputs, fixture::Api, start_in_profile, start_profile_for_test};
 use axial_minecraft::download::InstallTestEndpoints;
@@ -34,9 +32,8 @@ const LEFT_GAME_PROFILE: &str = "AXIAL_TEST_LEFT_GAME_PROFILE";
 const LEFT_GAME_INSTANCE: &str = "AXIAL_TEST_LEFT_GAME_INSTANCE";
 const GAME_LEASH: &str = "AXIAL_TEST_GAME_LEASH";
 const CANARY: &[u8] = b"a user file that Axial must leave alone";
-// Journey fixtures share this binary's process-wide physical-work owner, whose
-// installed-version inspection refuses rather than waits while every worker is
-// held. Each fixture holds this so one test's installs cannot refuse another's reads.
+// The tests share one budget for disk work, and looking at an installed version fails
+// when it is used up. So one test runs at a time.
 static PROCESS_WORK: Turn<()> = Turn::const_new(());
 
 fn sha1(bytes: &[u8]) -> String {
@@ -90,8 +87,7 @@ fn fake_java() -> (Vec<u8>, Vec<u8>) {
         "stall_ms":30000, "descendant_depth":1, "descendant_stall_ms":30000,
         "descendants_ignore_sigterm":true, "report_lifecycle":true
     });
-    // Instrument only this downloaded fixture, never process-global test env.
-    // Command checks execute inside the actual owned child after Java probing.
+    // The check runs inside the game process, after Java was probed.
     let prelude = format!(
         r#"import json, os, pathlib, sys
 os.environ["AXIAL_FAKE_JAVA"] = {config_literal}
@@ -254,7 +250,7 @@ fn provider_routes(
         .unwrap(),
     );
     if corrupt_client {
-        // Change one byte after all parent metadata has committed to its digest.
+        // The metadata still names the old digest.
         routes.get_mut("GET /artifacts/client.jar").unwrap()[0] ^= 1;
     }
     if fabric_artifact_failure {
@@ -370,7 +366,7 @@ impl Provider {
     }
 
     fn seed_catalog(&self, library: &Path) -> Vec<u8> {
-        // The catalog uses the production URL policy even with a loopback install provider.
+        // The catalog only accepts production addresses, also in this test.
         let mut manifest: Value =
             serde_json::from_slice(&self.state.routes["GET /version_manifest_v2.json"]).unwrap();
         manifest["versions"][0]["url"] =

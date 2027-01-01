@@ -78,7 +78,7 @@ export function fossils(p: Print): void {
   p.cut('#f9ad65', 'M-2400 150L-262 280 26 232 1100 313V750H-2400Z');
   p.cut('#d36049', 'M-390 314l286-55 208 38 257-78 368 57-204 147-948 75Z');
   const rise = p.range(0.94, 1.06);
-  // One spine follows the sand bank. The far ribs pass behind it, the near ribs in front.
+  // The far ribs pass behind the spine, the near ones in front.
   for (let i = 0; i < 7; i++) {
     const s = [0.28, 0.39, 0.53, 0.66, 0.75, 0.78, 0.69][i] * rise;
     const rib = p.stamp(-319 + 76 * i, 320 + 9 * i, s);

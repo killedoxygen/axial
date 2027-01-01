@@ -1,5 +1,3 @@
-//! Retained content preview shapes shared by discovery and instance setup.
-
 use super::{
     catalog::{ContentResult, ContentService, MAX_BULK_IDS},
     install::ContentMutations,
@@ -55,7 +53,7 @@ pub struct PlanItem {
     pub reason: ResolutionReason,
     pub already_installed: bool,
     pub update: bool,
-    /// An untracked file already at this destination.
+    /// A file of the player is there already.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub existing_file: Option<ExistingFileState>,
@@ -64,9 +62,9 @@ pub struct PlanItem {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum ExistingFileState {
-    /// Same bytes as the planned file; it is adopted without downloading.
+    /// It has the planned bytes and is kept.
     Identical,
-    /// Different bytes; installing requires replacing it.
+    /// Installing replaces it.
     Different,
 }
 
@@ -75,7 +73,6 @@ pub struct PlanConflict {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub canonical_id: Option<CanonicalId>,
-    /// The project the conflict is about, when its metadata was resolved.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub title: Option<String>,
@@ -161,8 +158,8 @@ pub fn into_plan(
     }
 }
 
-/// An instance plan also reports untracked files at its destinations: equal
-/// bytes are adopted, different bytes need an explicit replacement choice.
+/// Also names the files of the player at the destinations. One with the same
+/// bytes is kept, and another one needs the player's choice.
 pub fn into_instance_plan(
     plan: &TargetedPlan,
     instance_id: String,
@@ -234,8 +231,8 @@ pub struct SearchItem {
     pub install_state: Option<InstallState>,
 }
 
-/// A provider page marking results the instance has live. An unreadable or
-/// unknown instance only omits the marks; discovery stays available.
+/// Marks the results that the instance has. If the instance can't be read, only
+/// the marks are missing.
 pub async fn search(
     service: &ContentService,
     mutations: &ContentMutations,
@@ -289,7 +286,7 @@ pub struct InstalledEntry {
     pub required_by: Vec<CanonicalId>,
 }
 
-/// Pack provenance owns no file; its recorded paths only mark membership.
+/// Only its name and paths are known here. The files belong to other entries.
 #[derive(Clone, Debug, Serialize, TS)]
 pub struct InstalledPack {
     pub canonical_id: CanonicalId,
@@ -305,7 +302,7 @@ pub struct InstalledPack {
     pub version_number: Option<String>,
 }
 
-/// Live managed files and the packs that placed them.
+/// The installed files and the packs that placed them.
 pub fn installed(manifest: &ContentManifest, live: &LiveManagedContent) -> InstalledContent {
     let entries = manifest
         .entries()

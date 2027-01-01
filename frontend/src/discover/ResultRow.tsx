@@ -14,7 +14,7 @@ import { ContentStats, KIND_ICON, KIND_NOUN, tagLabel } from './shared';
 const PREFETCH_HOVER_MS = 150;
 const PREFETCH_FOCUS_MS = 250;
 
-/** Where looks are what is being chosen, a result leads with the screenshot its author chose, or without one its art. */
+/** The screenshot that the author chose, or else the art. */
 function Cover({ item }: { item?: SearchItem }): JSX.Element {
   const [failed, setFailed] = useState<string | null>(null);
   const url = item?.cover_url;
@@ -26,10 +26,7 @@ function Cover({ item }: { item?: SearchItem }): JSX.Element {
   );
 }
 
-/**
- * One result, read left to right: what it is (art, name, author) over one line of what it does, its kinds, how used
- * it is, and the one action on the page's right edge. The row opens its details; the action never does.
- */
+/** The row opens its details, its action doesn't. */
 export function ResultRow({
   item,
   browsing,
@@ -107,7 +104,6 @@ export function ResultRow({
   );
 }
 
-/** A row's shape while the first page is on its way. */
 export function ResultGhost({ covers }: { covers: boolean }): JSX.Element {
   return (
     <div class="cp-tr">

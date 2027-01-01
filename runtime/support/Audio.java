@@ -6,7 +6,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
-/** Open the default sound device while resources load. The original caller still receives the result. */
+/** Opens the default sound device while resources load. The original call gets the result. */
 public final class Audio {
     private static final long UNUSED = TimeUnit.MINUTES.toNanos(1);
     private static FutureTask<Long> device;

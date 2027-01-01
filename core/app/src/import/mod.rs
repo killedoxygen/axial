@@ -1,9 +1,8 @@
-//! Moving in from other launchers. This module finds and reads their
-//! instances; creating, copying, installing and recognising mods stay with
-//! their owners. `docs/IMPORT.md` describes the formats and what comes along.
+//! Moving in from other launchers: finds and reads their instances.
+//! `docs/IMPORT.md` describes the formats and what comes along.
 //!
-//! Nothing here can write to another launcher's folder, and files that hold
-//! sign-ins are never opened. What is read there is untrusted.
+//! What is read there is untrusted, and files that hold sign-ins are never
+//! opened.
 
 mod described;
 mod downloads;
@@ -96,7 +95,6 @@ impl Launcher {
     }
 }
 
-/// An instance as another launcher describes it.
 #[derive(Clone, Debug)]
 struct Found {
     launcher: Launcher,

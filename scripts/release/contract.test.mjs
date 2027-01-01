@@ -54,7 +54,7 @@ async function sourceFixture(t) {
     metadata: { workspace_root: root, workspace_members: packages.map(({ id }) => id), packages } };
 }
 
-// Independent expected filenames make these fixtures sensitive to matrix drift.
+// Written out, so that a change of the build matrix shows.
 const ARTIFACTS = {
   "linux-amd64": [["", "portable"], [".tar.gz", "portable-archive"], [".AppImage", "updater"]],
   "windows-amd64": [[".exe", "portable"], [".zip", "portable-archive"], ["-setup.exe", "updater"]],

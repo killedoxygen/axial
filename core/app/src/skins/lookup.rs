@@ -1,4 +1,4 @@
-//! Bounded Mojang profile lookup. Provider URLs never grant general network access.
+//! Looks up Mojang profiles.
 
 use crate::{accounts::model::validate_username, media::SkinVariant};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -201,7 +201,7 @@ impl ProfileLookup {
     }
 
     pub async fn download(&self, texture: &TextureUrl) -> Result<Vec<u8>, ProfileMediaError> {
-        // Recheck even internal values: a fixture client cannot confer authority to another client.
+        // Check the address again: a client for tests accepts others.
         let texture = self.texture_url(texture.as_str())?;
         let response = self
             .http

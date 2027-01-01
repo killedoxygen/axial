@@ -16,8 +16,7 @@ pub(crate) fn fixture() -> (tempfile::TempDir, SetupService, Arc<AccountDirector
     (root, service, accounts)
 }
 
-/// Setup, instances and their task owner with "1.21.4" already installed, for
-/// features that build on setup.
+/// A setup with "1.21.4" already installed.
 pub(crate) async fn ready_fixture() -> (tempfile::TempDir, Arc<SetupService>, Arc<InstanceService>)
 {
     let (root, service, _) = fixture();
@@ -314,7 +313,7 @@ async fn automatic_resolution_keeps_the_freshly_selected_provider_build() {
     let library = service.instances.directories().library().clone();
     let owner = service.instances.tasks.clone();
     let registry_revision = service.installs.snapshot().registry_revision;
-    // The provider build is fetched once; both later install resolutions fail.
+    // The list of builds is fetched once. Both later requests fail.
     let server = Server::start(vec![
         Reply::ok(FABRIC_BUILDS),
         Reply::status(404, ""),
@@ -811,7 +810,6 @@ async fn detached_setup_ready_resume(refuse_acknowledgement: bool) {
 
     let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let library_id = LibraryId::new();
-    // The child enters the crash branch before any case-specific work.
     let selector = "instances::setup::readiness_tests::detached_setup_resumes_after_ready_content_rollback_or_retains_refused_intent";
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", selector, "--nocapture"])

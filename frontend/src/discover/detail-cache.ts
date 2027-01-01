@@ -36,7 +36,7 @@ export interface DetailCache<T> {
   schedulePrefetch: (key: string, delayMs?: number) => () => void;
 }
 
-/** Creates a bounded cache with separate cached reads and deduplicated refreshes. */
+/** Keeps the last details. Requests for the same key share one fetch. */
 export function createDetailCache<T>(
   fetchDetail: (key: string) => Promise<T>,
   options: DetailCacheOptions = {},

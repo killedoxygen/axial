@@ -301,7 +301,6 @@ fn listed(folder: &Outside) -> Option<io::Result<Vec<Found>>> {
     prism::instances(folder).or_else(|| modrinth::instances(folder))
 }
 
-/// An instance that describes itself.
 fn one(folder: &Outside, expected: Launcher) -> Option<Found> {
     prism::instance(folder).or_else(|| described::instance(folder, expected))
 }

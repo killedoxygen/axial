@@ -79,7 +79,7 @@ async function runApplicationBootstrap(): Promise<void> {
   devMode.value = statusRes.dev_mode;
   Music.setFileCount(musicStatusRes?.count);
 
-  // Who is playing is known before the first frame, wherever the launcher opens; it never rejects.
+  // Never rejects.
   await Promise.all([launcherState(), refreshAccountsData()]);
 
   // Home's picture belongs to its first frame.

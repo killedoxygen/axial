@@ -7,7 +7,6 @@ import org.objectweb.asm.tree.*;
 
 import static org.objectweb.asm.Opcodes.*;
 
-/** Everything that one capability matched and changed. */
 final class Contracts {
     enum Reason { MISSING, AMBIGUOUS, UNVERIFIED, MISSING_CLASS, AMBIGUOUS_CLASS, MISSING_MEMBER, DESCRIPTOR, ACCESS,
                   BEHAVIOR, JAVA_TARGET, OWNERSHIP_CONFLICT, MISSING_PREREQUISITE, OUTPUT_CONFLICT }
@@ -33,7 +32,7 @@ final class Contracts {
         this.program = program;
     }
 
-    /** Record the matched members and open their class for editing. */
+    /** Notes the matched members and opens their class for editing. */
     Edit edit(Pass.Site site) {
         var pristine = type(site.owner());
         if (pristine.methods.stream().anyMatch(m -> m.name.startsWith("axial$")))

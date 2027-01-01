@@ -116,7 +116,7 @@ function setup(overrides = {}) {
 /** @template T @returns {{ promise: Promise<T>, resolve: (value: T) => void, reject: (reason: unknown) => void }} */
 function deferred() {
   /** @type {((value: T) => void) | undefined} */
-  // Promise executors run synchronously before this helper returns.
+  // The executor has run before this helper returns.
   let resolve;
   /** @type {((reason: unknown) => void) | undefined} */
   let reject;

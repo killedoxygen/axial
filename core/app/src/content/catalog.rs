@@ -1,5 +1,3 @@
-//! Fresh Modrinth reads for discovery, dependency resolution and pack provenance.
-
 use super::model::*;
 use super::provider::*;
 use crate::tasks::CancellationToken;
@@ -57,7 +55,6 @@ impl ContentService {
         }
     }
 
-    /// Bind a retained content operation to its own cancellation request.
     pub fn with_cancellation(&self, cancellation: CancellationToken) -> Self {
         Self {
             cancellation,
@@ -182,8 +179,8 @@ impl ContentService {
             .collect())
     }
 
-    /// Pinned dependencies must be fetched without compatibility filters, then
-    /// checked against their actual project and target by the resolver.
+    /// Asked for without compatibility filters. The resolver checks the version
+    /// against its project and target.
     pub async fn version(&self, version_id: &str) -> ContentResult<(CanonicalId, ContentVersion)> {
         validate_unique_identity_inputs("version", &[version_id.to_string()])?;
         let version: dto::Version = self

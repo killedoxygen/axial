@@ -8,7 +8,7 @@ import static axial.Contracts.*;
 import static axial.Pass.Cardinality.*;
 import static org.objectweb.asm.Opcodes.*;
 
-/** The narrator library identifies its only long-lived owner in every client. */
+/** The object that holds the narrator for good is found through its library. */
 final class Speech {
     private static final String API = "com/mojang/text2speech/Narrator", VOICE = "L" + API + ";";
     private static final String OBJECT = "Ljava/lang/Object;";
@@ -96,9 +96,9 @@ final class Speech {
         return null;
     }
 
-    // An availability query is irrelevant when its false branch leaves the region at
-    // once and everything observable on its true branch still requires another setting.
-    // The result reads the current setting and OFF again, in evaluation order.
+    // An availability query can go when its false branch leaves the region at once and
+    // everything visible on its true branch needs another setting as well. The result
+    // reads the setting and OFF again, in the same order.
     private static List<AbstractInsnNode> irrelevant(Program p, Program.Point query) {
         var flow = p.flow(query);
         if (!(flow.use(query.at()) instanceof JumpInsnNode branch)) return List.of();
@@ -132,7 +132,7 @@ final class Speech {
         return List.of();
     }
 
-    /** A static getter whose repetition cannot be observed. */
+    /** A static getter that can be called again without any effect. */
     private static boolean accessor(Program p, MethodInsnNode call, int depth) {
         if (depth == 0 || call.getOpcode() != INVOKESTATIC || !call.desc.startsWith("()") || !p.game(call.owner)) return false;
         for (var method : p.code(call.owner).methods)
@@ -163,7 +163,7 @@ final class Speech {
         return sites;
     }
 
-    // A private predicate that observes nothing after the query only decides whether to narrate.
+    // A private question that does nothing else after the query only decides whether to narrate.
     private static boolean decides(Flow flow, Program.Point call) {
         if ((call.method().access & ACC_PRIVATE) == 0 || !call.method().desc.equals("()Z")) return false;
         for (var node : call.method().instructions)

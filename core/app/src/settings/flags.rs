@@ -37,7 +37,7 @@ pub struct FlagsResponse {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FlagOverridePatch {
-    /// Explicit null removes an override; omission is rejected.
+    /// `null` removes the override. The field must be there.
     #[serde(deserialize_with = "required_nullable")]
     pub enabled: Option<bool>,
 }

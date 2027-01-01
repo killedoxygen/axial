@@ -65,8 +65,8 @@ export async function setFlagOverride(key: string, enabled: boolean | null): Pro
       try {
         acceptFlags(await setFlag(key, enabled));
       } catch (err) {
-        // A rejected or uncertain write is reconciled with a read. Never replay
-        // a mutation merely to infer whether the previous request committed.
+        // After an error it is unknown whether the change was saved, so read
+        // the flags and don't send it again.
         try {
           await loadFlags();
         } catch (refreshError) {

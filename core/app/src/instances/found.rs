@@ -87,8 +87,8 @@ impl Folders {
     }
 }
 
-/// What the game and its loader wrote into the folder names the version. The
-/// name and the settings of the instance were only in its record.
+/// The version comes from what the game and its loader wrote into the folder.
+/// The name and the settings were only in the lost record.
 fn describe(id: &InstanceId, folder: &Path, root: &GenerationPin) -> Option<Instance> {
     let game = crate::import::own_game(folder, root)?;
     let (kind, version_id, loader_key) = match &game.loader {

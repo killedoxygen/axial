@@ -1,4 +1,4 @@
-//! Command construction from verified, retained feature capabilities.
+//! Builds the command that starts a game.
 
 #[cfg(all(test, windows))]
 #[path = "classpath_fixture.rs"]
@@ -21,8 +21,8 @@ use axial_minecraft::{
 use axial_resource::{PhysicalIoClass, PhysicalWorkOwner, PhysicalWorkRequest};
 use std::path::Path;
 
-/// Builds the command in one admitted worker, off the async executor. Waiting
-/// for admission ends on cancellation; an admitted build is always joined.
+/// Builds the command on a worker. Waiting for the worker can be cancelled,
+/// building can't.
 pub(crate) async fn build_admitted(
     request: LaunchPlanRequest,
     work: &PhysicalWorkOwner,
@@ -299,8 +299,8 @@ fn native_properties(
 }
 
 fn configure_native_paths(args: &mut Vec<String>, natives: &str) {
-    // Verified native payloads are immutable. Runtime extraction and scratch
-    // use ordinary JVM/library defaults, never this exact-cleanup directory.
+    // The folder of native libraries must stay as it is to be removed later, so
+    // Java and the libraries unpack their own files elsewhere.
     args.retain(|arg| !sets_runtime_temp_directory(arg));
     if !natives.is_empty() {
         args.push(format!("-Djava.library.path={natives}"));
@@ -325,8 +325,7 @@ fn valid_player_name(auth: &super::model::LaunchAuthContext) -> bool {
     if auth.is_offline() {
         crate::accounts::model::validate_username(&auth.player_name).is_ok()
     } else {
-        // Microsoft accepts historical one- and two-character profile names.
-        // Offline account creation retains the stricter local naming rule.
+        // Microsoft still has profiles with names of one and two characters.
         !auth.player_name.is_empty()
             && auth.player_name.len() <= 16
             && auth
@@ -383,8 +382,9 @@ pub(crate) fn sort_foreign_args(input: &str) -> (Vec<String>, bool) {
     (accepted, refused)
 }
 
-/// Explicit arguments pass to the VM as written, which reports what it does
-/// not support; only launcher-owned settings and option ordering are refused.
+/// The player's arguments reach Java as written, and Java reports what it
+/// doesn't support. Only launcher-owned settings and option ordering are
+/// refused.
 fn validate_extra_args(args: &[String]) -> Result<(), LaunchPlanError> {
     let unlock = args
         .iter()
@@ -524,7 +524,7 @@ mod tests {
                 .windows(2)
                 .any(|pair| pair == ["--gameDir", game])
         );
-        // The pre-1.6 index is copied where the client reads it, not left hashed.
+        // Before 1.6 the sounds are copied to where the client reads them.
         let resources = Path::new(game).join("resources");
         assert!(
             command.args()[main + 1..]
@@ -640,7 +640,7 @@ mod tests {
                     validate_extra_args(&[argument.clone()]),
                     Err(LaunchPlanError::ReservedJvmArgument)
                 );
-                // Provider arguments are stripped rather than refused.
+                // Arguments of the version are removed and not refused.
                 let mut provider_args = vec![argument, "-Dunrelated.tmpdir=value".into()];
                 configure_native_paths(&mut provider_args, "");
                 assert_eq!(provider_args, ["-Dunrelated.tmpdir=value"]);

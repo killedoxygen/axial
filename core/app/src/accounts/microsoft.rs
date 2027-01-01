@@ -279,7 +279,7 @@ impl ProfileClient {
     }
 }
 
-/// Compare parsed URL components: string prefix checks admit lookalike paths.
+/// A string prefix would also accept similar paths.
 pub fn is_redirect_url(url: &url::Url) -> bool {
     url.scheme() == "https"
         && url.host_str() == Some("login.live.com")
@@ -387,7 +387,7 @@ pub struct MinecraftCape {
     pub url: String,
 }
 
-/// Private provider result. Credentials are neither serializable nor debug printable.
+/// Holds secrets, so it is neither serializable nor printable.
 pub(super) struct MicrosoftMinecraftSession {
     pub oauth: OAuthToken,
     pub game: MinecraftSession,

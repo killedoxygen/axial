@@ -17,7 +17,7 @@ fn seconds(value: UtcDateTime) -> String {
     format!("{}T{hour:02}:{minute:02}:{second:02}", value.date())
 }
 
-// Persisted metadata uses an explicit UTC offset and groups fractional seconds in threes.
+// Stored in UTC, with the fraction in groups of three digits.
 pub(crate) fn rfc3339(value: UtcDateTime) -> String {
     let base = seconds(value);
     match value.nanosecond() {

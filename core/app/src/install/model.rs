@@ -107,7 +107,8 @@ pub enum InstallQueueContentActionRequest {
         selections: Vec<InstallQueueContentSelection>,
         #[serde(default)]
         allow_incompatible: bool,
-        /// Untracked destination files the person chose to replace.
+        /// The player's own files at the destination that they chose to
+        /// replace.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[ts(optional = nullable)]
         replace_files: Vec<String>,
@@ -178,8 +179,7 @@ pub struct InstallQueueActiveViewModel {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub operation_id: Option<OperationId>,
-    /// Unix epoch milliseconds for when the install session began running.
-    /// Omitted while the queue entry is only reserved in the active lane.
+    /// Unix milliseconds. Missing until the installation runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub install_started_at_ms: Option<u64>,
@@ -223,12 +223,12 @@ pub struct InstallQueueNoticeViewModel {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, TS)]
 pub struct InstallQueueStateResponse {
-    /// A fresh queue incarnation permits clients to rebase after process restart.
+    /// Another one after each start, so that a client begins anew.
     pub queue_epoch: String,
     pub revision: u64,
-    /// Changes whenever a completed operation may change installed/instance views.
+    /// Changes when a finished operation may have changed versions or instances.
     pub registry_revision: u64,
-    /// Undismissed failures, newest first. A later success for the same item clears its failure.
+    /// Newest first. A later success of the same item clears its failure.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(optional = nullable)]
     pub failures: Vec<InstallQueueFailureViewModel>,
@@ -248,7 +248,7 @@ pub struct InstallQueueStateResponse {
     pub removed_instance_id: Option<String>,
 }
 
-/// What a command starts or changes is told by the stream, not by its reply.
+/// The stream tells what a command starts or changes.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
 pub struct InstallAccepted {
     pub started_install: Option<InstallStartResponse>,
@@ -282,7 +282,7 @@ impl From<&InstallQueueRequest> for InstallKind {
     }
 }
 
-/// A terminal result is emitted only after file and metadata effects settle.
+/// Reported once the files and the records are stored.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InstallOutcome {

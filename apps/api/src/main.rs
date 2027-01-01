@@ -14,8 +14,7 @@ async fn main() {
             std::process::exit(1);
         }
     };
-    // The secret capability is available only through native IPC or an exact
-    // admitted browser origin; it must never enter logs or command output.
+    // Never log the bootstrap itself: it holds the secret of the API.
     tracing::info!(base_url = %services.server.bootstrap().base_url, "replacement local API listening");
     let asked = tokio::select! {
         () = services.server.wait() => false,

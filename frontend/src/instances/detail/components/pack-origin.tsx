@@ -18,7 +18,6 @@ export function packLabel(pack: InstalledPack): string {
   return pack.version_number ? `${title} ${pack.version_number}` : title;
 }
 
-/** The modpacks an instance was installed from; a pack with a Modrinth page opens it. */
 export function PackFacts({ packs, instanceId }: { packs: InstalledPack[]; instanceId: string }): JSX.Element {
   return (
     <>

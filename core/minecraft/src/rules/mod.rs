@@ -32,7 +32,7 @@ pub fn default_environment() -> Environment {
     let mut features = HashMap::new();
     features.insert("is_demo_user".to_string(), false);
     features.insert("has_custom_resolution".to_string(), false);
-    // Quick Play needs a launcher-provided log path and launch target support.
+    // Quick Play needs a path for its log, which Axial doesn't give.
     features.insert("has_quick_plays_support".to_string(), false);
     features.insert("is_quick_play_singleplayer".to_string(), false);
     features.insert("is_quick_play_multiplayer".to_string(), false);
@@ -124,8 +124,8 @@ pub fn native_classifier_candidates(base: &str, os_arch: &str) -> Vec<String> {
     candidates
 }
 
-/// Native name markers and the platform each selects. The first marker found
-/// decides, so architecture-qualified markers precede their unqualified base.
+/// The markers in native names and their platforms. The first one found
+/// decides, so longer ones come first.
 const NATIVE_PLATFORMS: &[(&[&str], &str, &str)] = &[
     (&["windows-arm64"], "windows", "arm64"),
     (&["windows-x86"], "windows", "x86"),
@@ -137,8 +137,8 @@ const NATIVE_PLATFORMS: &[(&[&str], &str, &str)] = &[
     (&["natives-linux"], "linux", "x86_64"),
 ];
 
-/// Whether a natives artifact name targets the environment's platform. Names
-/// without a recognized platform marker are not filtered.
+/// Whether natives are for this platform. Names without a known marker are
+/// kept.
 pub fn native_name_matches_env(name: &str, env: &Environment) -> bool {
     let lower = name.to_ascii_lowercase();
     if !lower.contains("natives-") {

@@ -1,5 +1,3 @@
-//! Saved skin library and account-bound profile media.
-
 pub mod delivery;
 pub mod library;
 pub mod lookup;

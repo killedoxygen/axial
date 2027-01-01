@@ -1,5 +1,6 @@
-//! Looks for what a mod never needs and a thief cannot do without, in the classes of
-//! an archive. They are read, never run. Whoever hides everything stays unseen.
+//! Looks in the classes of an archive for what a mod never needs and a thief can't
+//! do without. The classes are read, never run. Code that hides all of it is not
+//! found.
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use regex::Regex;
@@ -14,7 +15,7 @@ use ts_rs::TS;
 const MAX_ENTRY: u64 = 64 << 20;
 const MAX_DEPTH: u8 = 3;
 const MAX_SHOWN: usize = 200;
-/// What Java hands to a method that picks the target of a call.
+/// The first parameters of a method that picks the target of a call.
 const LINKER: &str = "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;";
 
 /// Something that no player wants from a mod.
@@ -29,7 +30,7 @@ pub enum Sign {
     Session,
     /// It reports to an address of its author.
     Reports,
-    /// It runs code that it gets from the internet.
+    /// It runs code from the internet.
     Loads,
     /// It starts with the computer, or switches its protection off.
     Stays,

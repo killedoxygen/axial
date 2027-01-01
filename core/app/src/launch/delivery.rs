@@ -238,7 +238,7 @@ pub(super) struct Execution<'a> {
     pub(super) args: Cow<'a, [String]>,
 }
 
-/// Called once in the admitted spawn section. Never modify or retry the stock command.
+/// Called once, right before the start. The original command stays as it is.
 pub(super) fn select<'a>(candidate: Option<&'a Selection>, stock: &'a [String]) -> Execution<'a> {
     planned(candidate.filter(|selection| selection.valid()), stock)
 }

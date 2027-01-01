@@ -11,7 +11,7 @@ pub enum TelemetryEnvironment {
     Development,
     Production,
     Test,
-    /// Collector construction validates this label even when built directly.
+    /// Checked again when the collector is made.
     Custom(String),
 }
 
@@ -44,7 +44,7 @@ impl TelemetryEnvironment {
     }
 }
 
-/// Credentials and the collector URL deliberately have no Debug implementation.
+/// Holds the key, so it has no Debug.
 pub struct CollectorConfig {
     key: String,
     endpoint: Url,
@@ -57,7 +57,6 @@ pub struct CollectorConfig {
 pub struct CollectorConfigurationError;
 
 impl CollectorConfig {
-    /// Exports are enabled only by explicit construction.
     pub fn new(
         key: &str,
         host: &str,
@@ -118,8 +117,8 @@ impl CollectorConfig {
             "api_key": self.key,
             "batch": events.into_iter().map(|event| event.batch_item(identity, self.environment.label())).collect::<Vec<_>>(),
         });
-        // Never log response bodies, request errors, collector credentials or URLs.
-        // Export failure is best effort and cannot recursively emit an exception.
+        // Never log the answer, the error, the key or the address. A failure must
+        // not send an event itself.
         self.client
             .post(self.endpoint.clone())
             .json(&body)

@@ -133,7 +133,7 @@ pub(crate) struct LeaseHandle {
 
 impl Drop for LeaseHandle {
     fn drop(&mut self) {
-        // A pre-exec duplicate must not retain this owner or unlock its parent.
+        // A copy in a forked child must not unlock the parent.
         if self.process == std::process::id() {
             let _ = unsafe { libc::flock(self.handle.as_raw_fd(), libc::LOCK_UN) };
         }
@@ -1017,7 +1017,7 @@ fn retained_directory_is_removed(child: &DirectoryHandle, expected: Identity) ->
     }
     #[cfg(target_os = "linux")]
     return Ok(stat.st_nlink == 0);
-    // Darwin retains link count two and a stale F_GETPATH after rmdir.
+    // After rmdir, Darwin keeps a link count of two and an old F_GETPATH.
     #[cfg(target_os = "macos")]
     return Ok(retained_directory_path_identity(child)? != Some(expected));
 }
@@ -1247,9 +1247,8 @@ fn remove_tree_leaf(
             "directory tree retained entry changed before removal",
         ));
     }
-    // CapabilityAuthority and the root lease serialize cooperating writers.
-    // Linux offers no unprivileged fd-targeted unlink, so a process racing
-    // this private name outside that authority cannot be excluded here.
+    // Linux can't delete a file by its handle without privileges, so another
+    // program that swaps this name right now can't be excluded.
     rfs::unlinkat(parent, name, AtFlags::empty())?;
     #[cfg(target_os = "linux")]
     if identity_from_stat(rfs::fstat(&retained)?) != expected_identity {
@@ -1528,7 +1527,7 @@ pub(crate) fn file_binding_state(
     }
 }
 
-/// Whether `name` binds `expected` as an exact single-link regular file.
+/// Whether `name` is the only link to `expected`, a regular file.
 pub(crate) fn exact_file_binding(
     parent: &DirectoryHandle,
     name: &OsStr,
@@ -1886,8 +1885,8 @@ fn full_fsync(handle: &impl AsRawFd) -> io::Result<()> {
     sync_fd(handle, libc::F_FULLFSYNC)
 }
 
-// Order this write ahead of later writes. A full sync on the same volume must
-// flush the device cache before the group can be acknowledged as durable.
+// Only orders this write ahead of later ones. A full sync on the same volume
+// must follow before the group counts as safe.
 #[cfg(target_os = "macos")]
 pub(crate) fn sync_before_flush(handle: &impl AsRawFd) -> io::Result<()> {
     match sync_fd(handle, libc::F_BARRIERFSYNC) {
@@ -2532,8 +2531,6 @@ fn validate_cached_lease_name_class(
     cached_revision: &RwLock<Option<DirectoryStamp>>,
 ) -> io::Result<()> {
     let observed_revision = directory_revision(&root.handle)?;
-    // This is the same kernel-revision trust boundary as exact directory binding:
-    // cooperative namespace mutations invalidate the proof before another scan is skipped.
     if cached_revision
         .read()
         .map_err(|_| io::Error::other("lease name-class proof lock is poisoned"))?

@@ -1,7 +1,7 @@
 import { Sound } from '../app/sound';
 import { homeBar, instrument, room, sound, BAR, type Note } from './composition';
 
-/** What the music owner needs from a track, whether it is a file or the launcher's own piece. */
+/** What the music needs from a track, a file or the launcher's own piece. */
 export type Player = Pick<HTMLAudioElement, 'volume' | 'paused' | 'play' | 'pause'>;
 
 /** Notes are handed to the audio clock this early, so a slowed timer in a hidden window can't open a gap. */

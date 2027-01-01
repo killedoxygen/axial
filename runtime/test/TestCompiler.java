@@ -15,7 +15,7 @@ import static axial.Families.Family;
 import static axial.Pass.Cardinality.*;
 import static org.objectweb.asm.Opcodes.*;
 
-/** Small generated archives exercise the production index, resolver, and refusal boundaries. */
+/** Small generated archives for the index, the resolver and what they refuse. */
 public final class TestCompiler {
     private static final String MAIN = "net/minecraft/client/main/Main";
     private static final Symbol HELPER = new Symbol("a/Helper", "read", "()I");

@@ -1,5 +1,5 @@
-//! Shared test composition: production owners over an isolated root, and a
-//! scripted loopback HTTP server. No test doubles of application owners.
+//! What the tests share: the real services in a temporary folder, and a
+//! loopback server.
 
 use std::{
     io::{Read, Write},
@@ -20,8 +20,7 @@ use crate::{
     tasks::{Exclusions, TaskOwner},
 };
 
-/// A library, metadata store, instance directories and task owner over one
-/// temporary root created under the canonicalized temporary parent.
+/// The services over one temporary folder.
 pub(crate) struct Fixture {
     pub root: tempfile::TempDir,
     pub library: LibraryLifecycle,
@@ -64,8 +63,7 @@ impl Fixture {
 }
 
 impl Builder {
-    /// Whole-budget fixtures choose their own capacity so unrelated waiters
-    /// cannot consume it.
+    /// Tests that fill the whole budget need one of their own.
     #[cfg(windows)]
     pub(crate) fn tasks(mut self, capacity: usize) -> Self {
         self.tasks = capacity;
@@ -99,8 +97,7 @@ impl Builder {
         }
     }
 
-    /// Opens the owners over an existing root, as a restarted application does.
-    /// The previous owners must be dropped first.
+    /// Opens the folder again, as after a restart. Drop the old services first.
     pub(crate) fn reopen(self, fixture: Fixture) -> Fixture {
         let Fixture {
             root,
@@ -192,8 +189,8 @@ impl Request {
     }
 }
 
-/// Answers one connection per scripted reply, in order, on its own thread so
-/// paused or blocked test runtimes cannot stall it. Every request is captured.
+/// Answers one connection with each reply, in order, on a thread of its own, so
+/// that a paused test can't stop it. Keeps every request.
 pub(crate) struct Server {
     pub origin: String,
     thread: JoinHandle<Served>,
@@ -224,8 +221,8 @@ impl Server {
         format!("{}{path}", self.origin)
     }
 
-    /// Joins the server once every scripted reply was served. Call it after the
-    /// client finished: it blocks the calling thread.
+    /// Waits until every reply was used. It blocks, so call it after the client
+    /// is done.
     pub(crate) fn finish(self) -> Served {
         self.thread
             .join()

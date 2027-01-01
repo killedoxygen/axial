@@ -14,9 +14,11 @@ export interface InstallWorkflowSnapshot {
   staged: ResolutionSelection[];
 }
 
-/** Selections not blocked by an unavailable conflict, directly or through a
- * required dependency. Empty when none or all would be blocked or a blocked
- * project cannot be identified. */
+/**
+ * Selections that no unavailable conflict blocks, directly or through a
+ * dependency. Empty if that leaves none or all, or if a blocked project can't
+ * be identified.
+ */
 export function installableSelections(selections: ResolutionSelection[], plan: ResolutionPlan): ResolutionSelection[] {
   const unavailable = plan.conflicts.filter((conflict) => conflict.kind === 'unavailable');
   if (unavailable.length === 0 || unavailable.some((conflict) => !conflict.canonical_id)) return [];
@@ -37,7 +39,7 @@ export function installableSelections(selections: ResolutionSelection[], plan: R
   return kept.length === selections.length ? [] : kept;
 }
 
-/** Owns the decisions that wait for the person, never the accepted backend operation. */
+/** Holds the decisions that wait for the person. */
 export function createInstallWorkflow(actions: InstallActions, onChange: () => void) {
   let instanceId: string | undefined;
   let generation = 0;

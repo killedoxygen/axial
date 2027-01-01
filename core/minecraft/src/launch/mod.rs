@@ -63,8 +63,8 @@ impl VersionJson {
         effective_java_version_for(base, &self.kind, &self.java_version)
     }
 
-    /// Derive the launch inputs from the original metadata. Any substituted
-    /// artifact must also be present in the activated inventory on reopen.
+    /// Derives the launch from the original metadata. A substituted library
+    /// must also be among the installed files when the version is opened again.
     pub fn apply_launch_defaults(&mut self, env: &Environment) -> Vec<LibraryArtifact> {
         if self.asset_index.id.is_empty() {
             self.asset_index.id.clone_from(&self.assets);
@@ -579,8 +579,8 @@ pub fn resolve_arguments(
     ArgumentTemplates::prepare(version, env).resolve(vars)
 }
 
-/// Rule selection depends only on verified metadata and the host environment.
-/// Bind player, JVM and directory values only when constructing a command.
+/// The rules only depend on the metadata and this computer. The player, Java
+/// and folders are filled in when a command is built.
 pub struct ArgumentTemplates {
     jvm: Vec<String>,
     game: Vec<String>,
@@ -914,8 +914,8 @@ fn resolve_logging_arg(entry: &LoggingEntry, assets_root: &str) -> String {
 }
 
 fn substitute_vars(input: &str, var_map: &HashMap<&str, String>) -> String {
-    // Expand only tokens in the original template. A path or player value
-    // containing a placeholder must remain literal, regardless of map order.
+    // Only expands names in the original template: a path or player name that
+    // contains one stays as it is.
     let mut output = String::with_capacity(input.len());
     let mut rest = input;
     while let Some((prefix, token)) = rest.split_once("${") {

@@ -8,14 +8,14 @@ import type { InstallStartResponse } from "./InstallStartResponse";
 
 export type InstallQueueStateResponse = { 
 /**
- * A fresh queue incarnation permits clients to rebase after process restart.
+ * Another one after each start, so that a client begins anew.
  */
 queue_epoch: string, revision: number, 
 /**
- * Changes whenever a completed operation may change installed/instance views.
+ * Changes when a finished operation may have changed versions or instances.
  */
 registry_revision: number, 
 /**
- * Undismissed failures, newest first. A later success for the same item clears its failure.
+ * Newest first. A later success of the same item clears its failure.
  */
 failures?: Array<InstallQueueFailureViewModel>, active?: InstallQueueActiveViewModel, items: Array<InstallQueuedItemViewModel>, view_model: InstallQueueViewModel, notice?: InstallQueueNoticeViewModel, started_install?: InstallStartResponse, removed_instance_id?: string, };

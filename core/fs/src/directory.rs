@@ -1,10 +1,10 @@
 use super::*;
 
-/// A batch may order writes individually and finish with one full device flush.
-/// With `Before`, the caller must sync the named directory before reporting
-/// success. Other volumes and platforms without ordered writes sync in full.
-/// `Never` is for a copy whose original stays: an interruption removes all of
-/// it, and the system writes the finished one out in its own time.
+/// `Before` only orders a write ahead of later ones, so the caller must sync
+/// the named directory before it reports success. On other volumes, and on
+/// platforms without ordered writes, it syncs in full. `Never` is for a copy
+/// whose original stays: an interruption removes all of it, and the system
+/// writes the finished one out in its own time.
 #[derive(Clone, Copy)]
 pub enum SyncMode<'a> {
     Full,
@@ -292,7 +292,8 @@ pub(crate) struct AdmittedAbsoluteDirectoryInner {
 impl_redacted_debug!(Directory);
 
 impl Directory {
-    /// Caller-available space on this open directory's volume, including quotas.
+    /// The free space on this directory's volume that the user may use,
+    /// including quotas.
     pub fn available_bytes(&self) -> Option<u64> {
         platform::available_bytes(self.inner.handle())
     }
@@ -317,8 +318,8 @@ impl Directory {
         self.validate(&operation)
     }
 
-    /// Derive a read/process projection from retained parent bindings. Neither
-    /// the supplied spelling nor the returned path grants mutation authority.
+    /// The path of this directory below the anchor, for reading and for other
+    /// processes. Changes never go through it.
     pub fn project_from(
         &self,
         anchor: &Directory,
@@ -373,7 +374,7 @@ impl Directory {
         }
     }
 
-    /// Validate both exact capability bindings and their retained ancestry.
+    /// Checks both directories and everything between them.
     pub fn validate_within(&self, anchor: &Directory) -> io::Result<()> {
         let authority = self.authority()?;
         let operation = authority.enter()?;
@@ -717,9 +718,9 @@ impl Directory {
         Ok(())
     }
 
-    /// Validates levels up to the first directory already validated in this
-    /// thread's window, then caches the walked chain when it fits. Returns
-    /// `None` unless this thread's window for `authority` has validated the root.
+    /// Validates upwards to the first directory that this thread's window has
+    /// already validated, then caches the chain if it fits. Returns `None` unless
+    /// this thread's window for `authority` has validated the root.
     pub(crate) fn validate_in_observation_window(
         &self,
         authority: &Arc<CapabilityAuthority>,
@@ -775,12 +776,12 @@ impl Directory {
         });
         match cached_walk {
             Some((true, _)) => return Some(Ok(())),
-            // Other windows hold the budget; this observation validates fully.
+            // Other windows use up the budget, so this one validates in full.
             Some((false, true)) | None => return None,
             Some((false, false)) => {}
         }
-        // Confirms observations so far, then keeps only the walk's cached
-        // ancestors so the cache stays ancestor-closed and bounded.
+        // Confirms what was read so far, then keeps only the cached directories
+        // above this one.
         let mut retained = Vec::new();
         if cached_ancestor.is_some() {
             retained.push(current.clone());
@@ -813,7 +814,6 @@ impl Directory {
             window.observed = true;
             window.directories.try_extend(&mut cache)
         });
-        // Uncached, the chain this observation relied on is validated in full.
         cached.unwrap_or(false).then_some(Ok(()))
     }
 }
@@ -1056,11 +1056,9 @@ impl Directory {
         self.validate(&operation)
     }
 
-    /// Sample retained parents in anchor-first order, excluding the descendant.
-    /// Revisions are observations, not an atomic snapshot or ongoing authority.
-    /// Bounds all retained parent edges at 0..=256 before allocation or I/O;
-    /// separate absolute ancestry guards retain their normal validation.
-    /// Returns `None` when the retained chain exceeds the requested budget.
+    /// The revisions of the parents from the anchor down, without this
+    /// directory. They are read one after another and not as one snapshot.
+    /// Returns `None` if the chain is longer than the budget.
     pub fn parent_revisions_to(
         &self,
         descendant: &Self,
@@ -1156,21 +1154,21 @@ impl Directory {
         Ok(())
     }
 
-    /// Runs `observe` with this thread's read-only observations of this root
-    /// session sharing one validation of the root, lease and each retained
-    /// directory ancestry, all revalidated before a result is returned. Any
-    /// non-observation entry meanwhile first revalidates the window and keeps
-    /// its own full validation. Nested calls join this authority's open window.
+    /// Lets the reads of this root session inside `observe` share one
+    /// validation of the root, the lease and the directories. All are validated
+    /// again before the result is returned. Anything else than a read validates
+    /// the window first and then itself in full. Nested calls join the open
+    /// window.
     pub fn observe_validated<T>(&self, observe: impl FnOnce() -> T) -> io::Result<T> {
         self.validation_window(false, observe)
     }
 
-    /// Runs `work` like [`Self::observe_validated`], except that its file
-    /// effects share the window's validation too. Directory rebinding entries
-    /// keep their full validation and discard the window's directories. A
-    /// displacement is reported when the window closes, after effects already
-    /// applied through the retained handles. Nested calls join an open window
-    /// without changing its kind.
+    /// Like [`Self::observe_validated`], but changes to files share the
+    /// validation too. Moving or removing a directory is still validated in
+    /// full and drops the window's directories. That a directory was displaced
+    /// is only reported when the window closes, after changes were already made
+    /// through the open handles. Nested calls join an open window and don't
+    /// change its kind.
     pub fn batch_validated<T>(&self, work: impl FnOnce() -> T) -> io::Result<T> {
         self.validation_window(true, work)
     }
@@ -1274,8 +1272,8 @@ impl Directory {
             Err(error) => return DirectoryCreateOutcome::NoEffect(error),
         };
         let authority = &operation.authority;
-        // Until the native identity is known, even unrelated subtrees must be
-        // reserved. Publish the reservation and its classification together.
+        // Until the identity is known, unrelated subtrees must be reserved too.
+        // Publish the reservation and its classification together.
         let (mut reservation, mut state) =
             match authority.reserve_directory_create(&operation, self, name) {
                 Ok(reservation) => reservation,
@@ -1323,7 +1321,6 @@ impl Directory {
         let authority = self.authority()?;
         let operation = authority.enter_observation()?;
         let file = self.open_file_unvalidated_in(name, &operation)?;
-        // The open just bound the name; a window revalidates the binding later.
         if !(operation.remembers_files && file.remember_binding(&authority)?) {
             file.validate(&operation)?;
         }
@@ -1349,7 +1346,7 @@ impl Directory {
         ))
     }
 
-    /// Reobserve the exact leaf against original evidence without retaining a file.
+    /// Checks the file against its earlier revision without keeping it open.
     pub fn validate_file_revision_observation(
         &self,
         name: &LeafName,
@@ -1360,18 +1357,16 @@ impl Directory {
         let file = self.open_file_unvalidated_in(name, &operation)?;
         #[cfg(test)]
         authority.pause_file_observation_after_open(self, name)?;
-        // Retaining admission does not freeze externally replaceable root bindings.
+        // The root's name can still be replaced from outside.
         authority.validate_after_observation(&operation)?;
-        // As in open_file, the open established this binding. An observation
-        // window can own its closing check while the handle supplies the stamp.
         if operation.remembers_files {
             file.remember_binding(&authority)?;
         }
         file.validate_revision_observation_in(&operation, expected)
     }
 
-    /// Reserve an exclusive slot in a private directory. The caller must own
-    /// cleanup of the entire directory, including incomplete slots after a crash.
+    /// Reserves a file in a private directory. The caller must clean up the whole
+    /// directory, also after a crash.
     pub fn create_stage_at(&self, name: &LeafName) -> FileCreateOutcome {
         self.create_stage_with(name, platform::create_file)
     }
@@ -1432,9 +1427,9 @@ impl Directory {
         Ok(DirectoryListing { entries, state })
     }
 
-    /// Borrow each native name while scanning. Results are provisional until
-    /// the scan completes and the directory binding is confirmed. The visitor
-    /// must not start another scan on the same handle.
+    /// Lends each name during the scan. The results only count once the scan
+    /// has finished and the directory was confirmed. The visitor must not start
+    /// another scan on the same handle.
     pub fn visit_entries(
         &self,
         limit: usize,

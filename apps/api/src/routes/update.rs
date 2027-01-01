@@ -1,5 +1,3 @@
-//! Native package authority stays with the desktop adapter; HTTP carries only
-//! commands and the feature-owned update state.
 use super::error::{ApiError, ApiResult, update_failure};
 use axial_app::update::{UpdateError, UpdateInfo, UpdateService};
 use axum::{

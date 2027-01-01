@@ -81,7 +81,6 @@ public final class Contents {
         return (archive.startsWith(here) ? here.relativize(archive) : archive).toString();
     }
 
-    /** What the table knows about a pack, or null. */
     static ByteBuffer pack(FileSystem files) {
         try {
             Path first = first(files);

@@ -7,6 +7,6 @@ import type { SessionViewModel } from "./SessionViewModel";
 
 export type SessionSnapshot = { session_id: string, instance_id: InstanceId, revision: number, phase: SessionPhase, launched_at: string, started_at_ms: number | null, pid: number | null, 
 /**
- * True while any owned process may still execute, including descendants.
+ * Also true while only children of the game run.
  */
 process_alive: boolean, stop_allowed: boolean, exit_code: number | null, tree_settled: boolean, output_drained: boolean, boot_observed: boolean, outcome: SessionOutcome | null, notice: SessionNotice | null, view_model: SessionViewModel, };

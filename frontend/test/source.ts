@@ -21,10 +21,9 @@ export function commonJs(filename: string): string {
 }
 
 /**
- * Runs one source module with its imports replaced. Relative imports are keyed by their path under `src`
- * without an extension (`app/toast`, `install/queue`), so a stub names the module it stands in for wherever it is
- * imported from. Packages are keyed by name and load for real unless stubbed. A missing stub is an error, so a test
- * reviews every collaborator its module reaches.
+ * Runs one source module with its imports replaced. Relative imports are keyed by their path under
+ * `src` without an extension (`app/toast`, `install/queue`). Packages are keyed by name and load
+ * for real unless stubbed. A missing stub is an error.
  */
 export function loadSource<T>(
   path: string,
@@ -62,7 +61,6 @@ export function loadSource<T>(
   return module.exports as T;
 }
 
-/** The parts every page is made of, for real. */
 export const pageParts = loadSource<typeof import('../src/ui/Page')>('ui/Page.tsx', {
   'ui/cn': loadSource('ui/cn.ts'),
   'ui/OwnName': { OwnName: 'OwnName' },
@@ -80,7 +78,7 @@ function sourceKey(file: string): string {
     .replace(/\.(tsx?|mjs|js)$/, '');
 }
 
-/** A request the transport would send; the test answers it. */
+/** A request that the test answers. */
 export type Call = (method: string, path: string, body?: unknown) => Promise<unknown>;
 
 export function isApiError(error: unknown): error is Error & { status: number; payload?: unknown } {
@@ -89,7 +87,7 @@ export function isApiError(error: unknown): error is Error & { status: number; p
   );
 }
 
-/** A real feature `api.ts` over a fake transport, so its paths and bodies are the ones under test. */
+/** Loads a feature's `api.ts` over a fake transport. */
 export function apiModule<T>(path: string, call: Call): T {
   return loadSource<T>(path, {
     'platform/transport': {
@@ -101,7 +99,6 @@ export function apiModule<T>(path: string, call: Call): T {
   });
 }
 
-/** The real rule for what an instance offers, with the installation that is running. */
 export function launchActions(
   activeDownload: { value: unknown } = { value: null },
 ): typeof import('../src/launch/action') {

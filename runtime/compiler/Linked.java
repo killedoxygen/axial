@@ -450,7 +450,9 @@ final class Linked {
             return add(parent) && (own || !linked.containsKey(parent)) && interfaces.getOrDefault(parent, asInterface) == asInterface;
         }
 
-        /** A class with previewed features is newer than any Java, because no game turns them on. */
+        /**
+         * Classes with preview features have a higher version than any Java. No game turns them on.
+         */
         private static int version(byte[] type) {
             int version = ByteBuffer.wrap(type).getInt(4);
             return (version & V_PREVIEW) == V_PREVIEW ? Integer.MAX_VALUE : version & 0xffff;

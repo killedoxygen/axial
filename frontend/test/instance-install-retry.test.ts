@@ -117,8 +117,7 @@ for (const component of [
         assert.equal(h.instanceInstallStatus(parsed).state, 'queued');
         h.downloads.downloadQueue.value.items = [];
       }
-      // Reloaded registry response and an empty queue are sufficient. The
-      // frontend never decodes the opaque installed/build identities.
+      // The frontend never reads the installed and build IDs.
       const restarted = harness();
       const refreshed: EnrichedInstance = JSON.parse(JSON.stringify(wire));
       const status = restarted.instanceInstallStatus(refreshed);

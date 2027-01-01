@@ -10,8 +10,8 @@ import static axial.Contracts.*;
 import static org.objectweb.asm.Opcodes.*;
 
 /**
- * Java methods compiled against placeholder types. A match binds every placeholder to what it found,
- * so an edit never searches for a name. Placeholders never enter the game.
+ * Java methods compiled against placeholder types. A match replaces every placeholder by what it
+ * found.
  */
 final class Template extends Remapper {
     private static final String SCHEMA = "schema/";

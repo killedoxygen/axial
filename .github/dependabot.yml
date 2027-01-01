@@ -14,7 +14,8 @@ updates:
   - package-ecosystem: cargo
     directory: /
     ignore:
-      # Unpacks every download, now through two very young crates.
+      # Unpacks every download, and its newest versions pull in two very young
+      # crates.
       - dependency-name: flate2
         versions: ["1.2.0"]
     schedule:

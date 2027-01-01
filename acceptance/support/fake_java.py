@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""A bounded process fixture, never a replacement for a real JVM acceptance run.
+"""A stand-in for Java in tests.
 
-Set AXIAL_FAKE_JAVA to a JSON object. Launch arguments are otherwise ignored.
-Children inherit pipes and the process group, deliberately exercising tree cleanup.
+Set AXIAL_FAKE_JAVA to a JSON object. Other launch arguments are ignored.
+Children inherit the pipes and the process group, so tests can check that Axial
+ends the whole tree.
 """
 
 import json
@@ -64,7 +65,6 @@ def lifecycle(config, event, depth):
 
 
 def jvm_options(arguments):
-    """Read launcher options, stopping before the main class or launch target."""
     options = []
     arguments = iter(arguments)
     for argument in arguments:
@@ -111,8 +111,8 @@ def run(config):
             stream.flush()
     time.sleep(config.get("descendant_stall_ms", 30000) / 1000 if child_mode else config.get("stall_ms", 0) / 1000)
     lifecycle(config, "exiting", depth)
-    # An exited parent with pipe-owning descendants is an intentional scenario.
-    # Reap only a child already finished; the application must own tree shutdown.
+    # Some tests need a parent that ends before its children. The application has
+    # to end those.
     if child is not None:
         child.poll()
     return 0 if child_mode else config.get("exit_code", 0)

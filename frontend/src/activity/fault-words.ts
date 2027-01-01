@@ -45,7 +45,6 @@ const EITHER = 'Each of them works without the other, so disabling one is enough
 
 const numberWord = (value: number): string => NUMBERS[value] ?? String(value);
 
-/** What a mod calls something it needs, as a name. */
 function nameOf(id: string): string {
   const words = id.split(/[-_]+/).map((word) => word.charAt(0).toUpperCase() + word.slice(1));
   return NAMES[id] ?? words.join(' ');

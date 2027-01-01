@@ -98,7 +98,7 @@ function rememberViewScroll(): void {
   if (view) viewScrollMemory.set(key, view.scrollTop);
 }
 
-/** Immediately applies a route's last position before the next browser paint. */
+/** Scrolls before the next paint. */
 export function prepareViewScroll(key: string): void {
   if (routeScrollKey(route.value) !== key) return;
   const view = viewElement();
@@ -106,8 +106,8 @@ export function prepareViewScroll(key: string): void {
 }
 
 /**
- * Restores a mounted route, retrying as async content grows. The returned
- * cleanup only stops this restore, so an old route cannot cancel a newer one.
+ * Tries again as the content grows. The returned cleanup only stops this try,
+ * so an old route can't cancel a newer one.
  */
 export function restoreViewScroll(key: string, timeoutMs = VIEW_SCROLL_RESTORE_TIMEOUT_MS): () => void {
   cancelViewScrollRestore();
@@ -258,7 +258,7 @@ export interface CreateModpackDraft {
 }
 
 export const createModpack = signal<CreateModpackDraft | null>(null);
-/** A version found elsewhere, such as the command palette, that the dialog opens on and creates. */
+/** A version found elsewhere, such as in the command palette, that the dialog starts with. */
 export const createQuick = signal<VersionRowModel | null>(null);
 let createIntent = Symbol();
 
@@ -275,7 +275,6 @@ export function openCreate(): void {
   createOpen.value = true;
 }
 
-/** Opens the dialog on `version` and creates it. */
 export function quickCreate(version: VersionRowModel): void {
   openCreate();
   createQuick.value = version;

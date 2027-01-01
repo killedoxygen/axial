@@ -1,4 +1,4 @@
-//! Says why Axial could not start. Closing it always works.
+//! Says why Axial could not start.
 use tauri::{WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
@@ -16,7 +16,7 @@ pub fn report(context: tauri::Context<tauri::Wry>, message: String) {
                 .expect("startup response uses constant valid headers")
         })
         .setup(move |app| {
-            // This window has no native capability or domain connection.
+            // This window can't call any command.
             let window = WebviewWindowBuilder::new(app, "startup-error", WebviewUrl::CustomProtocol(
                 tauri::Url::parse("axial-startup://localhost/").expect("fixed startup URL"),
             ))
