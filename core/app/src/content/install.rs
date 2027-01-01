@@ -3558,9 +3558,11 @@ pub(crate) mod tests {
             &[("overrides/config/settings.txt", b"must not copy")],
         );
         let target = super::super::resolve::validated_target("vanilla", "1.21.4").unwrap();
-        let preview = super::super::packs::preview_files(&service, pack, &target, &[], installed)
-            .await
-            .unwrap();
+        let occupied = ["resourcepacks/Faithful: 32x.zip".to_owned()];
+        let preview =
+            super::super::packs::preview_files(&service, pack, &target, &occupied, installed)
+                .await
+                .unwrap();
         provider.await.unwrap();
         let shown = preview.snapshot();
         assert_eq!(shown.files.len(), 1);

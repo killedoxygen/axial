@@ -603,13 +603,13 @@ pub async fn preview_files(
         .map_err(|_| PackError::Provider)?;
     let occupied = occupied_paths
         .iter()
+        // A pack can't hold a name that isn't portable.
+        .filter_map(|path| PortableRelativePath::new_exact(path).ok())
         .map(|path| {
-            let path =
-                PortableRelativePath::new_exact(path).map_err(|_| PackError::SelectionChanged)?;
             let key = path.key().as_str().to_string();
-            Ok(key.strip_suffix(".disabled").unwrap_or(&key).to_string())
+            key.strip_suffix(".disabled").unwrap_or(&key).to_string()
         })
-        .collect::<PackResult<HashSet<_>>>()?;
+        .collect::<HashSet<_>>();
     let made_for_target = index.minecraft == target.game_version
         && target.loader
             == index
