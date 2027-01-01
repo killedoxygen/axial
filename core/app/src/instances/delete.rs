@@ -18,7 +18,8 @@ impl InstanceService {
         id: &InstanceId,
         keep_files: bool,
     ) -> InstanceResult<TaskHandle<InstanceResult<()>>> {
-        let (pin, lease) = self.reserve(id)?;
+        let pin = self.directories().admit_library()?;
+        let lease = self.lease(id)?;
         if crate::content::install::has_pending(self.registry().storage(), id)? {
             return Err(InstanceError::Busy);
         }

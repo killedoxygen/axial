@@ -6,7 +6,6 @@ use std::{collections::HashSet, path::Path};
 use super::{
     copy::{Copier, Everything, made_again, unfinished},
     create::{Contents, InstanceService, public_instance},
-    directory::InstanceDirectories,
     model::{Instance, InstanceError, InstanceId, InstanceResult},
 };
 use crate::tasks::{CancellationToken, TaskHandle};
@@ -18,18 +17,8 @@ impl InstanceService {
         id: &InstanceId,
         request: DuplicateRequest,
     ) -> InstanceResult<TaskHandle<InstanceResult<Instance>>> {
-        let (pin, source_lease) = self.reserve(id)?;
-        if crate::content::install::has_pending(self.registry().storage(), id)?
-            || super::setup::has_pending(self.registry().storage(), id)?
-        {
-            return Err(InstanceError::Busy);
-        }
-        let source = InstanceDirectories::admit_record(
-            self.registry().clone(),
-            self.registry().get_live(id)?,
-            pin.clone(),
-            source_lease,
-        )?;
+        let source = self.directories.admit(id)?;
+        let pin = source.generation().clone();
         let names = self
             .registry()
             .list()?
@@ -40,7 +29,7 @@ impl InstanceService {
         instance.id = InstanceId::new();
         instance.tone = None;
         instance.name = choose_duplicate_name(&instance.name, &names, request.name.as_deref())?;
-        let (_, lease) = self.reserve(&instance.id)?;
+        let lease = self.lease(&instance.id)?;
         let service = self.clone();
         self.tasks
             .try_spawn_blocking((pin.clone(), lease, source.clone()), move |cancel| {
