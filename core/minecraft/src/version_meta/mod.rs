@@ -8,7 +8,6 @@ use parse::{ParsedVersionId, VersionShape, parse_version_id};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use tokenize::{TokenKind, tokenize_version_id};
-use ts_rs::TS;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReleaseReference {
@@ -16,18 +15,8 @@ pub struct ReleaseReference {
     pub release_time: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct MinecraftVersionMeta {
-    #[serde(default)]
-    pub family: String,
-    #[serde(default)]
-    pub base_id: String,
-    #[serde(default)]
-    pub effective_version: String,
-    #[serde(default)]
-    pub variant_of: String,
-    #[serde(default)]
-    pub variant_kind: String,
     #[serde(default)]
     pub display_name: String,
     #[serde(default)]
@@ -65,26 +54,13 @@ pub fn analyze_minecraft_version(
     releases: &[ReleaseReference],
 ) -> AnalyzedMinecraftVersion {
     let parsed = parse_version_id(id);
-    let family = classify_version_family(&parsed, raw_kind, stable_hint);
-    let effective_version = effective_version_for(&parsed, family, release_time, releases);
-    let display_name = display_name_for(&parsed);
-    let display_hint = display_hint_for(&parsed, family, &effective_version);
-    let channel = classify_lifecycle(&parsed, raw_kind, stable_hint);
+    let release = estimated_release(&parsed, raw_kind, release_time, stable_hint, releases);
 
     AnalyzedMinecraftVersion {
-        channel,
+        channel: classify_lifecycle(&parsed, raw_kind, stable_hint),
         minecraft_meta: MinecraftVersionMeta {
-            family: family.to_string(),
-            base_id: parsed.base_id.clone(),
-            effective_version,
-            variant_of: if parsed.variant_kind.is_empty() {
-                String::new()
-            } else {
-                parsed.base_id.clone()
-            },
-            variant_kind: parsed.variant_kind.clone(),
-            display_name,
-            display_hint,
+            display_name: display_name_for(&parsed),
+            display_hint: display_hint_for(&parsed, release),
         },
     }
 }
@@ -149,76 +125,31 @@ fn classify_lifecycle(
     }
 }
 
-fn classify_version_family(
+/// The release that a snapshot most likely led to.
+fn estimated_release(
     parsed: &ParsedVersionId,
     raw_kind: &str,
+    release_time: &str,
     stable_hint: Option<bool>,
-) -> &'static str {
-    match &parsed.shape {
-        VersionShape::OldBeta { .. } => "old_beta",
-        VersionShape::OldAlpha { .. } => "old_alpha",
-        VersionShape::ReleaseCandidate { .. } => "release_candidate",
-        VersionShape::PreRelease { .. } => "pre_release",
-        VersionShape::ReleaseSnapshot { .. } => "release_snapshot",
-        VersionShape::CombatTest { .. } => "combat_test",
-        VersionShape::DeepDarkExperimentalSnapshot { .. } => "deep_dark_experimental_snapshot",
-        VersionShape::ExperimentalSnapshot { .. } => "experimental_snapshot",
-        VersionShape::WeeklySnapshot { is_potato, .. } if *is_potato => "potato_snapshot",
-        VersionShape::WeeklySnapshot { .. } => "weekly_snapshot",
-        VersionShape::Release { .. } => "release",
-        VersionShape::Unknown if raw_kind == "old_beta" => "old_beta",
-        VersionShape::Unknown if raw_kind == "old_alpha" => "old_alpha",
-        VersionShape::Unknown if raw_kind == "snapshot" || matches!(stable_hint, Some(false)) => {
-            "snapshot"
+    releases: &[ReleaseReference],
+) -> Option<String> {
+    match (&parsed.shape, raw_kind) {
+        (VersionShape::ReleaseSnapshot { release, .. }, _) => {
+            return Some(next_release_after(release, releases).unwrap_or_else(|| release.clone()));
         }
-        _ => "release",
+        (VersionShape::WeeklySnapshot { .. }, _) | (VersionShape::Unknown, "snapshot") => {}
+        (VersionShape::Unknown, kind)
+            if stable_hint == Some(false) && !matches!(kind, "old_beta" | "old_alpha") => {}
+        _ => return None,
     }
-}
-
-fn effective_version_for(
-    parsed: &ParsedVersionId,
-    family: &str,
-    release_time: &str,
-    releases: &[ReleaseReference],
-) -> String {
-    if uses_estimated_target_release(family) {
-        return snapshot_effective_version_for(parsed, release_time, releases);
+    if release_time.trim().is_empty() {
+        return None;
     }
-    if let Some(base) = parsed.shape.base_release() {
-        return base.to_string();
-    }
-    if family == "release" || family == "old_beta" || family == "old_alpha" {
-        return parsed.base_id.clone();
-    }
-    String::new()
-}
-
-fn snapshot_effective_version_for(
-    parsed: &ParsedVersionId,
-    release_time: &str,
-    releases: &[ReleaseReference],
-) -> String {
-    if let Some(release) = snapshot_technical_release(parsed) {
-        return next_release_after(release, releases).unwrap_or_else(|| release.to_string());
-    }
-    if release_time.trim().is_empty() || releases.is_empty() {
-        return String::new();
-    }
-
-    let Some(target) = estimated_release_by_timeline(release_time, releases) else {
-        return String::new();
-    };
-    if target.release_time.as_str() <= release_time {
-        return next_release_after(&target.id, releases).unwrap_or_else(|| target.id.clone());
-    }
-    target.id.clone()
-}
-
-fn snapshot_technical_release(parsed: &ParsedVersionId) -> Option<&str> {
-    match &parsed.shape {
-        VersionShape::ReleaseSnapshot { release, .. } => Some(release.as_str()),
-        _ => None,
-    }
+    let target = estimated_release_by_timeline(release_time, releases)?;
+    let next = (target.release_time.as_str() <= release_time)
+        .then(|| next_release_after(&target.id, releases))
+        .flatten();
+    Some(next.unwrap_or_else(|| target.id.clone()))
 }
 
 fn estimated_release_by_timeline<'a>(
@@ -275,14 +206,11 @@ fn display_name_for(parsed: &ParsedVersionId) -> String {
     }
 }
 
-fn display_hint_for(parsed: &ParsedVersionId, family: &str, effective_version: &str) -> String {
+fn display_hint_for(parsed: &ParsedVersionId, estimated_release: Option<String>) -> String {
     let mut hints = Vec::new();
 
-    if uses_estimated_target_release(family)
-        && !effective_version.is_empty()
-        && effective_version != parsed.base_id
-    {
-        hints.push(format!("~ {effective_version}"));
+    if let Some(release) = estimated_release.filter(|release| *release != parsed.base_id) {
+        hints.push(format!("~ {release}"));
     }
 
     match &parsed.shape {
@@ -295,49 +223,19 @@ fn display_hint_for(parsed: &ParsedVersionId, family: &str, effective_version: &
         _ => {}
     }
 
-    if !parsed.variant_kind.is_empty() {
-        hints.push(variant_display_label(&parsed.variant_kind));
+    match parsed.variant_kind.as_str() {
+        "unobfuscated" => hints.push("Unobfuscated".to_string()),
+        "original" => hints.push("Original".to_string()),
+        _ => {}
     }
 
     hints.join(", ")
-}
-
-fn uses_estimated_target_release(family: &str) -> bool {
-    matches!(
-        family,
-        "weekly_snapshot" | "potato_snapshot" | "release_snapshot" | "snapshot"
-    )
-}
-
-fn variant_display_label(variant_kind: &str) -> String {
-    match variant_kind {
-        "unobfuscated" => "Unobfuscated".to_string(),
-        "original" => "Original".to_string(),
-        other => title_case(other),
-    }
 }
 
 fn normalize_numeric_label(label: &str) -> String {
     label
         .replace(['I', 'i', 'l', 'L'], "1")
         .replace(['O', 'o'], "0")
-}
-
-fn title_case(value: &str) -> String {
-    value
-        .split(['-', '_', ' '])
-        .filter(|part| !part.is_empty())
-        .map(|part| {
-            let mut chars = part.chars();
-            match chars.next() {
-                Some(first) => {
-                    first.to_ascii_uppercase().to_string() + &chars.as_str().to_ascii_lowercase()
-                }
-                None => String::new(),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 fn compare_special_shapes(left: &ParsedVersionId, right: &ParsedVersionId) -> Ordering {
@@ -499,8 +397,6 @@ mod tests {
     fn classifies_unobfuscated_release_as_release_with_variant_hint() {
         let analysis = analyze_minecraft_version("1.21.11_unobfuscated", "release", "", None, &[]);
         assert_eq!(analysis.channel, LifecycleChannel::Stable);
-        assert_eq!(analysis.minecraft_meta.variant_kind, "unobfuscated");
-        assert_eq!(analysis.minecraft_meta.variant_of, "1.21.11");
         assert_eq!(analysis.minecraft_meta.display_name, "1.21.11");
         assert_eq!(analysis.minecraft_meta.display_hint, "Unobfuscated");
     }
@@ -518,8 +414,6 @@ mod tests {
             }],
         );
         assert_eq!(analysis.channel, LifecycleChannel::Preview);
-        assert_eq!(analysis.minecraft_meta.family, "weekly_snapshot");
-        assert_eq!(analysis.minecraft_meta.effective_version, "1.21.11");
         assert_eq!(analysis.minecraft_meta.display_name, "25w46a");
         assert_eq!(
             analysis.minecraft_meta.display_hint,
@@ -572,8 +466,6 @@ mod tests {
             &releases,
         );
 
-        assert_eq!(analysis.minecraft_meta.family, "weekly_snapshot");
-        assert_eq!(analysis.minecraft_meta.effective_version, "26.1.2");
         assert_eq!(analysis.minecraft_meta.display_hint, "~ 26.1.2");
     }
 
@@ -603,9 +495,6 @@ mod tests {
         );
 
         assert_eq!(analysis.channel, LifecycleChannel::Preview);
-        assert_eq!(analysis.minecraft_meta.family, "release_snapshot");
-        assert_eq!(analysis.minecraft_meta.base_id, "26.1-snapshot-9");
-        assert_eq!(analysis.minecraft_meta.effective_version, "26.1.1");
         assert_eq!(analysis.minecraft_meta.display_name, "26.1 Snapshot 9");
         assert_eq!(analysis.minecraft_meta.display_hint, "~ 26.1.1");
     }
@@ -623,7 +512,6 @@ mod tests {
             }],
         );
 
-        assert_eq!(analysis.minecraft_meta.effective_version, "26.1");
         assert_eq!(analysis.minecraft_meta.display_hint, "~ 26.1");
     }
 
@@ -631,8 +519,6 @@ mod tests {
     fn humanizes_experimental_snapshot_names() {
         let analysis = analyze_minecraft_version("1.18_experimentaI-snapshot-6", "", "", None, &[]);
         assert_eq!(analysis.channel, LifecycleChannel::Experimental);
-        assert_eq!(analysis.minecraft_meta.family, "experimental_snapshot");
-        assert_eq!(analysis.minecraft_meta.effective_version, "1.18");
         assert_eq!(
             analysis.minecraft_meta.display_name,
             "1.18 Experimental Snapshot 6"
@@ -643,8 +529,6 @@ mod tests {
     fn humanizes_combat_test_names() {
         let analysis = analyze_minecraft_version("1.16_combat-3", "", "", None, &[]);
         assert_eq!(analysis.channel, LifecycleChannel::Experimental);
-        assert_eq!(analysis.minecraft_meta.family, "combat_test");
-        assert_eq!(analysis.minecraft_meta.effective_version, "1.16");
         assert_eq!(analysis.minecraft_meta.display_name, "1.16 Combat Test 3");
     }
 
@@ -653,7 +537,6 @@ mod tests {
         let analysis = analyze_minecraft_version("1.7.10_pre4", "", "", Some(false), &[]);
 
         assert_eq!(analysis.channel, LifecycleChannel::Preview);
-        assert_eq!(analysis.minecraft_meta.family, "pre_release");
         assert_eq!(analysis.minecraft_meta.display_name, "1.7.10");
         assert_eq!(analysis.minecraft_meta.display_hint, "Pre-release 4");
     }
@@ -663,7 +546,6 @@ mod tests {
         let analysis = analyze_minecraft_version("26.2", "release", "", Some(false), &[]);
 
         assert_eq!(analysis.channel, LifecycleChannel::Preview);
-        assert_eq!(analysis.minecraft_meta.family, "release");
         assert_eq!(analysis.minecraft_meta.display_name, "26.2");
     }
 
@@ -692,10 +574,8 @@ mod tests {
     fn raw_old_alpha_beta_kind_classifies_unknown_ids_as_legacy_families() {
         let beta = analyze_minecraft_version("classic-server-test", "old_beta", "", None, &[]);
         assert_eq!(beta.channel, LifecycleChannel::Legacy);
-        assert_eq!(beta.minecraft_meta.family, "old_beta");
 
         let alpha = analyze_minecraft_version("classic-client-test", "old_alpha", "", None, &[]);
         assert_eq!(alpha.channel, LifecycleChannel::Legacy);
-        assert_eq!(alpha.minecraft_meta.family, "old_alpha");
     }
 }

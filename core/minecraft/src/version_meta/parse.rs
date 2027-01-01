@@ -34,7 +34,6 @@ pub(crate) enum VersionShape {
         year: u32,
         week: u32,
         channel: String,
-        is_potato: bool,
     },
     CombatTest {
         release: String,
@@ -52,18 +51,6 @@ pub(crate) enum VersionShape {
 }
 
 impl VersionShape {
-    pub(crate) fn base_release(&self) -> Option<&str> {
-        match self {
-            Self::PreRelease { release, .. }
-            | Self::ReleaseCandidate { release, .. }
-            | Self::ReleaseSnapshot { release, .. }
-            | Self::CombatTest { release, .. }
-            | Self::ExperimentalSnapshot { release, .. }
-            | Self::DeepDarkExperimentalSnapshot { release, .. } => Some(release.as_str()),
-            _ => None,
-        }
-    }
-
     pub(crate) fn stage_label(&self) -> &str {
         match self {
             Self::PreRelease { label, .. }
@@ -201,12 +188,10 @@ fn parse_weekly_snapshot(tokens: &[VersionToken]) -> Option<VersionShape> {
     if channel.is_empty() {
         return None;
     }
-    let is_potato = channel.to_ascii_lowercase().contains("potato");
     Some(VersionShape::WeeklySnapshot {
         year,
         week,
         channel,
-        is_potato,
     })
 }
 
