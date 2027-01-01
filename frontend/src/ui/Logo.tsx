@@ -2,26 +2,20 @@ import type { CSSProperties, JSX } from 'preact';
 
 import brandMark from '../../../assets/brand-mark.json';
 
-type LogoMotion = 'none' | 'assembly';
-
 const viewBox = brandMark.view_box.join(' ');
 
 export function Logo({
   className,
-  motion = 'none',
   size = 32,
   style,
 }: {
   className?: string;
-  motion?: LogoMotion;
   size?: number;
   style?: CSSProperties;
 }): JSX.Element {
-  const classes = ['cp-mark', motion !== 'none' && `cp-mark--${motion}`, className].filter(Boolean).join(' ');
-
   return (
     <svg
-      class={classes}
+      class={className ? `cp-mark ${className}` : 'cp-mark'}
       width={size}
       height={size}
       viewBox={viewBox}

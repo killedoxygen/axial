@@ -76,7 +76,7 @@ export function BootSplash(): JSX.Element | null {
       aria-live={state === 'error' ? 'assertive' : 'polite'}
     >
       <div class="cp-boot-stack">
-        <Logo className="cp-boot-logo" motion="assembly" size={64} style={bootLogoStyle(progress)} />
+        <Logo className="cp-boot-logo" size={64} style={bootLogoStyle(progress)} />
         {state === 'error' ? (
           <>
             <div class="cp-boot-error-title">
