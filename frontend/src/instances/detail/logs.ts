@@ -11,8 +11,6 @@ export interface ClassifiedLogLine {
   index: number;
   text: string;
   kind: LogLineKind;
-  label: string;
-  important: boolean;
 }
 
 export const LOG_FILTER_LABELS: Record<LogFilter, string> = {
@@ -65,32 +63,16 @@ export function classifyLogLine(text: string): LogLineKind {
   return 'info';
 }
 
-export function logLineLabel(kind: LogLineKind): string {
-  if (kind === 'error') return 'ERR';
-  if (kind === 'warning') return 'WARN';
-  if (kind === 'system') return 'SYS';
-  return 'INFO';
-}
-
 export function classifyLogText(text: string): ClassifiedLogLine[] {
   if (!text) return [];
   const normalized = text.replace(/\r\n?/g, '\n');
   const rawLines = normalized.endsWith('\n') ? normalized.slice(0, -1).split('\n') : normalized.split('\n');
-  return rawLines.map((line, index) => {
-    const kind = classifyLogLine(line);
-    return {
-      index,
-      text: line,
-      kind,
-      label: logLineLabel(kind),
-      important: kind !== 'info',
-    };
-  });
+  return rawLines.map((line, index) => ({ index, text: line, kind: classifyLogLine(line) }));
 }
 
 export function logLineMatchesFilter(line: ClassifiedLogLine, filter: LogFilter): boolean {
   if (filter === 'all') return true;
-  if (filter === 'important') return line.important;
+  if (filter === 'important') return line.kind !== 'info';
   if (filter === 'errors') return line.kind === 'error';
   if (filter === 'warnings') return line.kind === 'warning';
   return line.kind === 'system' || line.kind === 'info';
