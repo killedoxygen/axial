@@ -9,6 +9,7 @@ import { appVersion } from '../app/store';
 import {
   updateCheckState,
   updateInfo,
+  bareVersion,
   canInstallUpdateInApp,
   checkForUpdates,
   dismissAvailableUpdate,
@@ -26,12 +27,8 @@ import {
 } from '../update/updater';
 import { formatBytes } from '../ui/format';
 
-function displayReleaseVersion(version: string): string {
-  return version.replace(/^[vV]/, '');
-}
-
 function displayReleaseChannel(version: string): string {
-  const prerelease = version.replace(/^[vV]/, '').split('-', 2)[1]?.split('.', 1)[0];
+  const prerelease = bareVersion(version).split('-', 2)[1]?.split('.', 1)[0];
   switch (prerelease) {
     case 'dev':
       return 'Development';
@@ -68,21 +65,21 @@ export function AboutSettingsSection(): JSX.Element {
   const releaseChannel = displayReleaseChannel(appVersion.value);
   const status = flowBusy
     ? phase === 'applying'
-      ? `Installing ${displayReleaseVersion(latestVersion)}…`
-      : `Downloading ${displayReleaseVersion(latestVersion)}…`
+      ? `Installing ${bareVersion(latestVersion)}…`
+      : `Downloading ${bareVersion(latestVersion)}…`
     : flowStaged
       ? phase === 'restart-pending'
         ? updateRestartRequested.value
-          ? `Update installed. Axial is restarting into ${displayReleaseVersion(latestVersion)}`
-          : `${displayReleaseVersion(latestVersion)} opens the next time you start Axial`
-        : `${displayReleaseVersion(latestVersion)} is downloaded and ready to install`
+          ? `Update installed. Axial is restarting into ${bareVersion(latestVersion)}`
+          : `${bareVersion(latestVersion)} opens the next time you start Axial`
+        : `${bareVersion(latestVersion)} is downloaded and ready to install`
       : phase === 'failed'
         ? 'Update failed'
         : checking
           ? 'Checking for updates…'
           : info
             ? info.available
-              ? `${displayReleaseVersion(latestVersion)} is available`
+              ? `${bareVersion(latestVersion)} is available`
               : 'Axial is up to date'
             : 'Updates have not been checked yet';
   const visibleUpdate = hasVisibleUpdate() && !flowBusy && !flowStaged && !updateWaits();
@@ -109,11 +106,7 @@ export function AboutSettingsSection(): JSX.Element {
 
   return (
     <>
-      <Item
-        art={<Face size={48} />}
-        title="Axial"
-        line={`${displayReleaseVersion(appVersion.value)}, ${releaseChannel}`}
-      />
+      <Item art={<Face size={48} />} title="Axial" line={`${bareVersion(appVersion.value)}, ${releaseChannel}`} />
       <Section title={status}>
         <p data-tone={failure ? 'err' : undefined}>{failure || progress || checkedLabel(info?.checked_at)}</p>
         <div class="cp-update-acts">
