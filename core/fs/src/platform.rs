@@ -14,6 +14,30 @@ pub(crate) enum BindingState {
     Occupied,
 }
 
+pub(crate) fn file_binding_state(
+    parent: &DirectoryHandle,
+    name: &OsStr,
+    expected: Identity,
+) -> io::Result<BindingState> {
+    match entry_observation(parent, name)? {
+        None => Ok(BindingState::Absent),
+        Some((EntryKind::File, identity)) if identity == expected => Ok(BindingState::Exact),
+        Some(_) => Ok(BindingState::Occupied),
+    }
+}
+
+pub(crate) fn directory_binding_state(
+    parent: &DirectoryHandle,
+    name: &OsStr,
+    expected: Identity,
+) -> io::Result<BindingState> {
+    match entry_observation(parent, name)? {
+        None => Ok(BindingState::Absent),
+        Some((EntryKind::Directory, identity)) if identity == expected => Ok(BindingState::Exact),
+        Some(_) => Ok(BindingState::Occupied),
+    }
+}
+
 /// What a `SyncMode` means for one file or directory.
 #[derive(Clone, Copy)]
 pub(crate) enum Flush {
@@ -267,6 +291,18 @@ fn validate_applied_publication(
 pub(crate) struct DirectoryEntries {
     pub(crate) entries: Vec<(OsString, EntryKind)>,
     pub(crate) complete: bool,
+}
+
+pub(crate) fn entries(parent: &DirectoryHandle, limit: usize) -> io::Result<DirectoryEntries> {
+    let mut entries = Vec::new();
+    let completion = visit_entries(parent, limit, |name, kind| {
+        entries.push((name.to_os_string(), kind));
+        Ok(ControlFlow::Continue(()))
+    })?;
+    Ok(DirectoryEntries {
+        entries,
+        complete: completion == VisitCompletion::Complete,
+    })
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

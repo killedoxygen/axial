@@ -893,30 +893,6 @@ where
     }
 }
 
-pub(crate) fn entries(parent: &DirectoryHandle, limit: usize) -> io::Result<DirectoryEntries> {
-    let mut entries = Vec::new();
-    let completion = visit_entries(parent, limit, |name, kind| {
-        entries.push((name.to_os_string(), kind));
-        Ok(ControlFlow::Continue(()))
-    })?;
-    Ok(DirectoryEntries {
-        entries,
-        complete: completion == VisitCompletion::Complete,
-    })
-}
-
-pub(crate) fn file_binding_state(
-    parent: &DirectoryHandle,
-    name: &OsStr,
-    expected: Identity,
-) -> io::Result<BindingState> {
-    match entry_observation(parent, name)? {
-        None => Ok(BindingState::Absent),
-        Some((EntryKind::File, identity)) if identity == expected => Ok(BindingState::Exact),
-        Some(_) => Ok(BindingState::Occupied),
-    }
-}
-
 /// Whether `name` is the only link to `expected`, a regular file.
 pub(crate) fn exact_file_binding(
     parent: &DirectoryHandle,
@@ -931,18 +907,6 @@ pub(crate) fn exact_file_binding(
         ),
         Err(error) if error == rustix::io::Errno::NOENT => Ok(false),
         Err(error) => Err(error.into()),
-    }
-}
-
-pub(crate) fn directory_binding_state(
-    parent: &DirectoryHandle,
-    name: &OsStr,
-    expected: Identity,
-) -> io::Result<BindingState> {
-    match entry_observation(parent, name)? {
-        None => Ok(BindingState::Absent),
-        Some((EntryKind::Directory, identity)) if identity == expected => Ok(BindingState::Exact),
-        Some(_) => Ok(BindingState::Occupied),
     }
 }
 
