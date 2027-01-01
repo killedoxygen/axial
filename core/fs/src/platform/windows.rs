@@ -2158,23 +2158,6 @@ pub(crate) fn restore_parked_file(
     open_file(parent, original_name)
 }
 
-pub(crate) fn settle_restored_file(
-    parent: &DirectoryHandle,
-    park_name: &OsStr,
-    parked: &FileCleanupHandle,
-    expected: Identity,
-    original_name: &OsStr,
-) -> io::Result<File> {
-    sync_directory(parent)?;
-    if file_identity(&parked.observation)? != expected
-        || file_binding_state(parent, park_name, expected)? != BindingState::Absent
-        || file_binding_state(parent, original_name, expected)? != BindingState::Exact
-    {
-        return Err(binding_changed("file restoration remains unsettled"));
-    }
-    open_file(parent, original_name)
-}
-
 pub(crate) fn park_directory_no_replace(
     parent: &DirectoryHandle,
     source_name: &OsStr,
@@ -2385,59 +2368,6 @@ pub(crate) fn settle_removed_directory(
         ));
     }
     Ok(())
-}
-
-pub(crate) fn restore_parked_directory(
-    parent: &DirectoryHandle,
-    park_name: &OsStr,
-    parked: &mut DirectoryCleanupHandle,
-    expected: Identity,
-    original_name: &OsStr,
-) -> io::Result<DirectoryHandle> {
-    if directory_identity(&parked.observation)? != expected
-        || directory_binding_state(parent, park_name, expected)? != BindingState::Exact
-    {
-        return Err(binding_changed(
-            "parked directory changed before restoration",
-        ));
-    }
-    if parked.deletion.is_none() {
-        let observation = open_directory_cleanup_observation(parent, park_name, expected)?;
-        *parked = open_directory_cleanup_deleter(parent, park_name, expected, observation)?;
-    }
-    rename_handle_no_replace(
-        parked
-            .deletion
-            .as_ref()
-            .expect("cleanup authority admitted a deleter"),
-        parent,
-        parent,
-        original_name,
-    )?;
-    sync_directory(parent)?;
-    if directory_binding_state(parent, park_name, expected)? != BindingState::Absent
-        || directory_binding_state(parent, original_name, expected)? != BindingState::Exact
-    {
-        return Err(binding_changed("restored directory topology was not exact"));
-    }
-    open_directory(parent, original_name).map(|(handle, _)| handle)
-}
-
-pub(crate) fn settle_restored_directory(
-    parent: &DirectoryHandle,
-    park_name: &OsStr,
-    parked: &DirectoryCleanupHandle,
-    expected: Identity,
-    original_name: &OsStr,
-) -> io::Result<DirectoryHandle> {
-    sync_directory(parent)?;
-    if directory_identity(&parked.observation)? != expected
-        || directory_binding_state(parent, park_name, expected)? != BindingState::Absent
-        || directory_binding_state(parent, original_name, expected)? != BindingState::Exact
-    {
-        return Err(binding_changed("directory restoration remains unsettled"));
-    }
-    open_directory(parent, original_name).map(|(handle, _)| handle)
 }
 
 fn require_ntfs_publication_volume(
