@@ -27,7 +27,6 @@ export interface LocalPreferences {
   theme: string;
   customHue: number;
   sounds: boolean;
-  hideSkinNametag: boolean;
   instancesAs: 'grid' | 'list';
   selectedSkin: string;
   selectedSkinsByAccount: Record<string, string>;
@@ -44,7 +43,6 @@ export const defaults: LocalPreferences = {
   theme: 'obsidian',
   customHue: 140,
   sounds: true,
-  hideSkinNametag: false,
   instancesAs: 'grid',
   selectedSkin: '',
   selectedSkinsByAccount: {},
