@@ -1344,12 +1344,7 @@ function mockUpdateInfo(): UpdateInfo {
     current_version: 'mock-dev',
     latest_version: MOCK_UPDATE_VERSION,
     available: !onboarding,
-    platform: 'mock',
-    arch: 'mock',
     notes_url: `https://github.com/killedoxygen/axial/releases/tag/v${MOCK_UPDATE_VERSION}`,
-    action_url: `https://github.com/killedoxygen/axial/releases/download/v${MOCK_UPDATE_VERSION}/axial-mock-${MOCK_UPDATE_VERSION}.tar.gz`,
-    checksum_url: null,
-    action_label: 'Download update',
     checked_at: new Date().toISOString(),
   };
 }

@@ -16,12 +16,7 @@ const info: UpdateInfo = {
   current_version: '1.0.0',
   latest_version: '1.1.0',
   available: true,
-  platform: 'windows',
-  arch: 'x86_64',
   notes_url: '',
-  action_url: '',
-  checksum_url: null,
-  action_label: 'Download update',
   checked_at: '2026-09-27T10:00:00Z',
 };
 

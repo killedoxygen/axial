@@ -526,11 +526,7 @@ async fn start_profile_inner(
     ) {
         tracing::warn!("leftover native libraries could not all be settled; they stay preserved");
     }
-    let updates = UpdateService::new(
-        env!("CARGO_PKG_VERSION"),
-        std::env::consts::OS,
-        std::env::consts::ARCH,
-    );
+    let updates = UpdateService::new(env!("CARGO_PKG_VERSION"));
     let (stop, receiver) = watch::channel(false);
     let live = Live {
         installs: installs.clone(),

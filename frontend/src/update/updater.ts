@@ -75,7 +75,7 @@ export function dismissAvailableUpdate(): void {
   toast(`Hidden update ${displayVersion(info.latest_version)} for now`);
 }
 
-export async function openLink(url: string | null | undefined, what: string): Promise<void> {
+export async function openLink(url: string | undefined, what: string): Promise<void> {
   if (!url) return;
   try {
     await openExternalURL(url);
@@ -85,15 +85,11 @@ export async function openLink(url: string | null | undefined, what: string): Pr
 }
 
 export function openUpdateAction(): Promise<void> {
-  return openLink(updateInfo.value?.action_url, 'the release');
+  return openLink(updateInfo.value?.notes_url, 'the release');
 }
 
 export function openUpdateNotes(): Promise<void> {
   return openLink(updateInfo.value?.notes_url, 'the release notes');
-}
-
-export function openUpdateChecksum(): Promise<void> {
-  return openLink(updateInfo.value?.checksum_url, 'the checksum');
 }
 
 function hasGame(): boolean {

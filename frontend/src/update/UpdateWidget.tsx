@@ -140,7 +140,7 @@ function UpdateCard({ latest, onClose }: { latest: string; onClose: () => void }
             </Button>
           ) : (
             <Button variant="primary" icon="globe" full onClick={() => void openUpdateAction()}>
-              {info?.action_label || 'Open release'}
+              Download update
             </Button>
           )}
           <div class="cp-update-card-links">

@@ -15,7 +15,6 @@ import {
   hasVisibleUpdate,
   openLink,
   openUpdateAction,
-  openUpdateChecksum,
   openUpdateNotes,
   restartDesktopApp,
   updateAndRestart,
@@ -139,17 +138,12 @@ export function AboutSettingsSection(): JSX.Element {
               </Button>
             ) : (
               <Button variant="primary" icon="globe" onClick={() => void openUpdateAction()}>
-                {info?.action_label || 'Open release'}
+                Download update
               </Button>
             ))}
           {(flowBusy || flowStaged || visibleUpdate) && (
             <Button variant="secondary" onClick={() => void openUpdateNotes()}>
               Release notes
-            </Button>
-          )}
-          {visibleUpdate && info?.checksum_url && (
-            <Button variant="secondary" onClick={() => void openUpdateChecksum()}>
-              Checksum
             </Button>
           )}
           {!flowBusy && !flowStaged && (
