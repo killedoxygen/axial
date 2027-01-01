@@ -1,7 +1,7 @@
 import { signal } from '@preact/signals';
 import type { Tone } from '../generated/Tone';
 
-export interface ToastAction {
+interface ToastAction {
   label: string;
   run: () => void;
   primary?: boolean;

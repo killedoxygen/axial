@@ -2,7 +2,7 @@ import type { SystemResourceResponse } from '../generated/SystemResourceResponse
 import type { ConfigView } from '../generated/ConfigView';
 
 /** The heap an Automatic choice aims for; the launch owner may choose less on a busy host. */
-export const AUTOMATIC_MEMORY_TARGET_MB = 4096;
+const AUTOMATIC_MEMORY_TARGET_MB = 4096;
 
 export function isAutomaticMemory(cfg: Pick<ConfigView, 'max_memory_mb'> | null | undefined): boolean {
   return cfg?.max_memory_mb === 0;

@@ -206,7 +206,7 @@ export interface CreateDraftItem {
 
 export const createDraft = signal<CreateDraftItem[] | null>(null);
 
-export interface CreateModpackDraft {
+interface CreateModpackDraft {
   canonical_id: string;
   version_id: string;
   name: string;

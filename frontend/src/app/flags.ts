@@ -4,12 +4,12 @@ import { getFlags, setFlag } from '../settings/api';
 import type { FlagViewModel } from '../generated/FlagViewModel';
 import type { FlagsResponse } from '../generated/FlagsResponse';
 
-export interface FeatureFlagsLoadState {
+interface FeatureFlagsLoadState {
   status: 'idle' | 'loading' | 'ready' | 'error';
   error: string | null;
 }
 
-export type KnownFlagKey = 'dev.state-inspector';
+type KnownFlagKey = 'dev.state-inspector';
 
 export const featureFlags = signal<FlagViewModel[] | null>(null);
 export const featureFlagsLoadState = signal<FeatureFlagsLoadState>({ status: 'idle', error: null });

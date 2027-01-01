@@ -3,7 +3,7 @@ import { Icon, type IconName } from './Icons';
 import { glideThumb } from './motion';
 import { useChoiceNavigation } from './use-choice-navigation';
 
-export type SegmentedOption<T extends string> = {
+type SegmentedOption<T extends string> = {
   value: T;
   label: string;
   icon?: IconName;

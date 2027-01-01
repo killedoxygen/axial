@@ -25,7 +25,7 @@ export function openContextMenu(e: MouseEvent, items: ContextMenuItem[], under?:
   current.value = { at: under?.getBoundingClientRect() ?? new DOMRect(e.clientX, e.clientY, 0, 0), items };
 }
 
-export function closeContextMenu(): void {
+function closeContextMenu(): void {
   current.value = null;
 }
 

@@ -31,7 +31,7 @@ export type Choice =
   /** `lookChosen` is false while the look is only the automatic suggestion. */
   | { kind: 'offline'; name: string; look: Look; lookChosen: boolean };
 
-export type IdentityView = 'waiting' | 'signed-in' | 'offline';
+type IdentityView = 'waiting' | 'signed-in' | 'offline';
 
 type MatchedLook = Look & { lookup: UsernameProfile; pixels: Pixel[] };
 

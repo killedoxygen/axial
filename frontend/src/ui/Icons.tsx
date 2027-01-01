@@ -122,7 +122,7 @@ const REGISTRY = {
 
 export type IconName = keyof typeof REGISTRY;
 
-export interface IconProps {
+interface IconProps {
   name: IconName;
   size?: number;
   stroke?: number;
