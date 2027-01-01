@@ -2022,12 +2022,6 @@ fn pack_stale_paths(
     Ok(stale)
 }
 
-pub(super) fn is_direct_content(path: &str) -> bool {
-    path.split_once('/').is_some_and(|(parent, name)| {
-        matches!(parent, "mods" | "resourcepacks" | "shaderpacks") && !name.contains('/')
-    })
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;

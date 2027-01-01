@@ -9,10 +9,10 @@
 
 use super::{
     install::{
-        JarScreen, MAX_CONTENT_FILE_BYTES, MutationError, Proof, alternate_path, is_direct_content,
-        observe_path, read_path,
+        JarScreen, MAX_CONTENT_FILE_BYTES, MutationError, Proof, alternate_path, observe_path,
+        read_path,
     },
-    packs::{Overrides, PackPlan},
+    packs::{Overrides, PackPlan, content_kind},
     provenance::MANIFEST_FILE,
 };
 use crate::{
@@ -359,7 +359,7 @@ pub(super) fn preflight(game: &Path, receipt: &Receipt) -> Result<(), MutationEr
     // Of a file and its disabled copy only one may exist.
     let twins = receipt.changes.iter().map(|change| &change.path);
     let twins = twins
-        .filter(|path| is_direct_content(path))
+        .filter(|path| content_kind(path).is_some())
         .map(|path| alternate_path(path))
         .filter(|path| !changed.contains(path.as_str()))
         .map(|path| (path, None));
