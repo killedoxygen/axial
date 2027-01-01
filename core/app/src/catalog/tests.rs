@@ -89,7 +89,7 @@ fn all_retained_families_and_variants_have_backend_authored_labels() {
 }
 
 #[test]
-fn invalid_provider_identity_and_metadata_sources_never_become_descriptors() {
+fn invalid_provider_identity_and_metadata_sources_are_refused() {
     for id in ["../outside", "CON", "1.21.", "1.21/child"] {
         assert!(
             decode_manifest(&manifest(&[(id, "release")])).is_err(),
@@ -132,14 +132,13 @@ async fn live_manifest_is_persisted_and_reused_by_a_new_catalog_instance() {
         .await;
     assert!(cached.fresh);
     assert_eq!(cached.versions[0].id, new_release);
-    let selected = restarted
-        .resolve_install(root.path(), new_release, &CancellationToken::new())
+    restarted
+        .require_version(root.path(), new_release, &CancellationToken::new())
         .await
         .unwrap();
-    assert_eq!(selected.id(), new_release);
     assert!(matches!(
         restarted
-            .resolve_install(root.path(), "absent", &CancellationToken::new())
+            .require_version(root.path(), "absent", &CancellationToken::new())
             .await,
         Err(CatalogError::UnknownVersion)
     ));
