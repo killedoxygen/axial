@@ -588,66 +588,18 @@ fn list_logs(game: &Path) -> Result<Vec<InstanceLogInfo>, ResourceError> {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use crate::{
-        content::provenance::ContentManifest,
-        instances::{
-            create::{CreateInstanceRequest, CreateTarget, InstanceService},
-            directory::Registry,
-        },
-        library::LibraryLifecycle,
-        storage::MetadataStore,
-        tasks::Exclusions,
-    };
-    use std::sync::Arc;
+    use crate::content::provenance::ContentManifest;
 
     pub(in crate::resources) async fn fixture() -> (tempfile::TempDir, ResourceService, InstanceId)
     {
-        let root = tempfile::tempdir().unwrap();
-        let library = LibraryLifecycle::open(&root.path().canonicalize().unwrap()).unwrap();
-        let service = compose_fixture(library, MetadataStore::in_memory().unwrap());
-        let id = create_fixture_instance(&service).await;
-        (root, service, id)
-    }
-
-    fn compose_fixture(library: LibraryLifecycle, storage: MetadataStore) -> ResourceService {
-        let storage = Arc::new(storage);
-        storage
-            .migrate(&[
-                crate::instances::directory::MIGRATION,
-                crate::instances::create::MIGRATION,
-                crate::content::install::MIGRATION,
-            ])
-            .unwrap();
-        let directories =
-            InstanceDirectories::new(Registry::new(storage), library, Exclusions::new());
-        let tasks = TaskOwner::new(16);
-        let content = ContentMutations::new(directories.clone(), tasks.clone());
-        ResourceService::new(directories, content, tasks)
-    }
-
-    async fn create_fixture_instance(service: &ResourceService) -> InstanceId {
-        let instances = InstanceService::new(service.directories.clone(), service.tasks.clone());
-        instances
-            .create(
-                CreateInstanceRequest {
-                    name: "Resources".into(),
-                    selection_id: "vanilla|1.21.4".into(),
-                    ..Default::default()
-                },
-                CreateTarget {
-                    selection_id: "vanilla|1.21.4".into(),
-                    version_id: "1.21.4".into(),
-                    minecraft_version: "1.21.4".into(),
-                    loader_key: "vanilla".into(),
-                },
-                instances.directories().library().admit().unwrap(),
-            )
-            .unwrap()
-            .join()
+        let fixture = crate::testing::Fixture::builder().in_memory().build();
+        let instances = fixture.instances();
+        let id = crate::instances::create::tests::create(&instances, "Resources")
             .await
-            .unwrap()
-            .unwrap()
-            .id
+            .id;
+        let content = ContentMutations::new(fixture.directories.clone(), fixture.tasks.clone());
+        let service = ResourceService::new(fixture.directories, content, fixture.tasks);
+        (fixture.root, service, id)
     }
 
     fn recorded_mod(game: &std::path::Path, enabled: bool) -> Vec<u8> {
