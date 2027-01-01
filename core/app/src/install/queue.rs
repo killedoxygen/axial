@@ -2181,7 +2181,7 @@ fn content_failure(error: &MutationError) -> InstallError {
         | MutationError::Pack(PackError::SelectionChanged | PackError::Conflict(_)) => {
             InstallError::ContentConflict
         }
-        MutationError::Required => InstallError::ContentRequired,
+        MutationError::Required(_) => InstallError::ContentRequired,
         MutationError::Incompatible(_) => InstallError::ContentIncompatible,
         MutationError::NeedsLoader(_) => InstallError::NoLoaderFits,
         MutationError::Integrity | MutationError::Pack(PackError::Integrity) => {
@@ -2421,9 +2421,14 @@ pub(crate) mod tests {
 
     #[test]
     fn content_refusals_keep_their_cause_and_block_futile_retries() {
-        use crate::content::{catalog::ContentError, packs::PackError};
+        use crate::content::{
+            catalog::ContentError, packs::PackError, provenance::RequiredRefusal,
+        };
         for (error, expected) in [
-            (MutationError::Required, InstallError::ContentRequired),
+            (
+                MutationError::Required(RequiredRefusal::new(&[], &[])),
+                InstallError::ContentRequired,
+            ),
             (MutationError::Changed, InstallError::ContentConflict),
             (
                 MutationError::Files(FileTrouble::InUse),

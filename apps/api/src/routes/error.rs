@@ -183,7 +183,7 @@ impl PublicError for MutationError {
             Self::Changed
             | Self::Conflict
             | Self::Pending
-            | Self::Required
+            | Self::Required(_)
             | Self::Managed
             | Self::Duplicate(_)
             | Self::Incompatible(_)
