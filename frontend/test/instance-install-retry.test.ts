@@ -65,14 +65,8 @@ function instance(installTarget: InstallItem | null): EnrichedInstance {
 function queued(installTarget: InstallItem): InstallQueuedItemViewModel {
   return {
     queue_id: 'queued-loader',
-    state_id: 'queued',
     kind: 'loader',
-    title: 'Loader',
     label: 'Loader',
-    summary: 'Queued',
-    detail: 'Waiting',
-    position: 1,
-    total: 1,
     install_item: installTarget,
   };
 }
@@ -84,11 +78,9 @@ function failed(installTarget: InstallItem): DownloadFailure {
     displayName: 'Loader',
     failedAt: 1,
     viewModel: {
-      state_id: 'failed',
       title: 'Install failed',
       tone: 'err',
       summary: 'Try again',
-      details: [],
     },
   };
 }
@@ -354,7 +346,7 @@ test('the real instance header follows installation and backend readiness instea
   assert.equal(status(), undefined);
   assert.equal(h.primaryLabel(), 'Installing');
   h.downloads.activeDownload.value = null;
-  h.downloads.downloadQueue.value = [{ ...queued(installTarget), title: 'Queued install' }];
+  h.downloads.downloadQueue.value = [queued(installTarget)];
   assert.equal(status(), undefined);
   assert.equal(h.primaryLabel(), 'Queued');
   h.downloads.downloadQueue.value = [];

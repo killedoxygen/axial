@@ -110,7 +110,7 @@ function updateOverallProgress(snapshot: InstallQueueStateResponse): void {
     overall.value = null;
     return;
   }
-  const identity = JSON.stringify([active.queue_id, active.install_id, active.operation_id]);
+  const identity = active.operation_id;
   const { phase_id: phase, progress_pct: step } = active.progress;
   const previous = overall.peek();
   let pct = previous?.identity === identity && phase !== 'queued' && phase !== 'starting' ? previous.pct : 0;

@@ -17,14 +17,8 @@ export function RetryInstall({ failure }: { failure: DownloadFailure }): JSX.Ele
 
 export function DownloadFailureNotice({ failure }: { failure: DownloadFailure }): JSX.Element {
   const view = failure.viewModel;
-  const more = view.details.slice(1);
-
   return (
-    <Notice
-      tone={view.tone}
-      title={view.title || failure.displayName || 'Install failed'}
-      details={more.length > 0 ? more.map((line) => <p key={line}>{line}</p>) : undefined}
-    >
+    <Notice tone={view.tone} title={view.title || failure.displayName || 'Install failed'}>
       <p>{view.summary || 'Install failed.'}</p>
       {view.detail && <p>{view.detail}</p>}
     </Notice>

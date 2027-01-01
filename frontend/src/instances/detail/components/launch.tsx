@@ -10,7 +10,6 @@ import type { DownloadFailure } from '../../../install/queue';
 import type { InstanceInstallProgress } from '../../../install/status';
 import type { SessionNotice } from '../../../generated/SessionNotice';
 import type { EnrichedInstance } from '../../../generated/EnrichedInstance';
-import type { InstallQueuedItemViewModel } from '../../../generated/InstallQueuedItemViewModel';
 import { launchActionPresentation } from '../../../launch/presenters';
 
 export function LaunchOutcomeNotice({ inst, notice }: { inst: EnrichedInstance; notice: SessionNotice }): JSX.Element {
@@ -66,14 +65,12 @@ export function InstallBarrierPane({
   installTarget,
   installLabel,
   installQueued,
-  installQueuedView,
   installProgress,
   installFailure,
 }: {
   installTarget: string;
   installLabel: string;
   installQueued: boolean;
-  installQueuedView?: InstallQueuedItemViewModel;
   installProgress: InstanceInstallProgress | null;
   installFailure: DownloadFailure | null;
 }): JSX.Element {
@@ -87,21 +84,17 @@ export function InstallBarrierPane({
 
   const pct = installProgress ? Math.max(0, Math.min(100, Math.round(installProgress.pct))) : 0;
   const targetLabel = installLabel || installTarget;
-  const heading = installQueued
-    ? installQueuedView?.title || installLabel
-    : installProgress?.label || 'Installing required files';
+  const heading = installQueued ? installLabel : installProgress?.label || 'Installing required files';
   const body = installProgress
     ? ''
     : installQueued
-      ? installQueuedView?.summary || `${targetLabel} is waiting in the download queue.`
+      ? 'Waiting to install'
       : `Axial is preparing the required version files for ${targetLabel}.`;
-  const detail = installQueued && !installProgress ? installQueuedView?.detail || '' : '';
 
   return (
     <Section class="cp-install" title={heading} aria-live="polite">
       {body && <p>{body}</p>}
       <Meter value={pct} height={6} ariaLabel={`Install progress for ${targetLabel}`} />
-      {detail && <p>{detail}</p>}
     </Section>
   );
 }

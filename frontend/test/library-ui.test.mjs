@@ -180,7 +180,7 @@ function libraryHarness(initialInstances = [], recent = []) {
   /** @type {{ navigations: { name: string, id?: string }[], create: number, menus: MenuCall[], filtered: string[] }} */
   const calls = { navigations: [], create: 0, menus: [], filtered: [] };
   const launches = { selected: '', count: 0 };
-  /** @type {Map<string, { state: string, installing: boolean, label?: string, queuedItem?: { title: string } }>} */
+  /** @type {Map<string, { state: string, installing: boolean, label?: string }>} */
   const installs = new Map();
   const running = { value: /** @type {unknown} */ (null) };
   const imports = {
@@ -481,12 +481,7 @@ test('Home and List play the clicked instance while shelf buttons navigate with 
 
 test('home says Queued and keeps the backend session label without inferring playing from existence', () => {
   const h = libraryHarness([instance('busy')]);
-  h.installs.set('busy', {
-    state: 'queued',
-    installing: true,
-    label: 'fallback',
-    queuedItem: { title: 'Waiting for Java' },
-  });
+  h.installs.set('busy', { state: 'queued', installing: true, label: 'fallback' });
   h.store.launchSessions.value.busy = { view_model: { playing: false, label: 'Settling process output' } };
   let banner = ownComponent(h.home(), 'Lead');
   let button = ofType(banner, parts.Button)[0];

@@ -48,7 +48,7 @@ export function instanceActionOf(inst: EnrichedInstance): InstanceAction {
   }
   const pending = pendingInstall(inst);
   if (pending) {
-    const icon = instanceInstallStatus(inst).queuedItem ? 'clock' : 'download';
+    const icon = instanceInstallStatus(inst).state === 'queued' ? 'clock' : 'download';
     return { kind: 'wait', label: pending, icon, disabled: true, run: () => {} };
   }
   const { primary_action, label } = launchActionOf(inst);

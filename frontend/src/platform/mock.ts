@@ -619,7 +619,6 @@ function mockModMetadataList(instanceId: string): Array<{ name: string; metadata
 let mockQueueFailures: InstallQueueFailureViewModel[] = [
   {
     failed_at_ms: Date.parse('2026-07-06T19:42:00.000Z'),
-    queue_id: 'mock-failed-content',
     install_id: 'mock-failed-content',
     operation_id: '5b0e6a35-1d43-4c5e-9a54-1f4b9f0f3c21',
     label: 'Install Simple Voice Chat',
@@ -636,12 +635,10 @@ let mockQueueFailures: InstallQueueFailureViewModel[] = [
       },
     },
     failure_view_model: {
-      state_id: 'failed',
       title: "It doesn't fit",
       tone: 'err',
       summary: 'This would stop the game from loading, so nothing was changed.',
       detail: "Simple Voice Chat can't be used with lithium 0.15.0.",
-      details: [],
     },
   },
 ];
@@ -653,7 +650,7 @@ function mockDismissFailure(operationId: string): InstallAccepted {
 
 const mockQueued = (detail: string): InstallAccepted => ({
   started_install: null,
-  notice: { state_id: 'queued', tone: 'info', message: 'Content queued', detail },
+  notice: { tone: 'info', message: 'Content queued', detail },
 });
 
 function mockCatalogItem(canonicalId: string): SearchItem | undefined {

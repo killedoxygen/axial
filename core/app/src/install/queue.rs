@@ -1055,7 +1055,6 @@ impl InstallQueue {
                 state.registry_revision = state.registry_revision.saturating_add(1);
                 publish(&queue.inner, &mut state);
                 let notice = result.err().map(|error| InstallQueueNoticeViewModel {
-                    state_id: "instance_stays".into(),
                     tone: Tone::Warn,
                     message: "Removed from queue. Its instance is still there.".into(),
                     detail: Some(error.to_string()),
@@ -2219,12 +2218,10 @@ fn failure_view(error: InstallError, detail: Option<String>) -> InstallFailureVi
         _ => None,
     };
     InstallFailureViewModel {
-        state_id: "failed".into(),
         title: title.into(),
         tone,
         summary: error.to_string(),
         detail,
-        details: Vec::new(),
         retry_refusal,
     }
 }
@@ -2236,7 +2233,6 @@ fn queue_failure(
 ) -> InstallQueueFailureViewModel {
     InstallQueueFailureViewModel {
         failed_at_ms: now_ms(),
-        queue_id: id.into(),
         install_id: id.into(),
         operation_id,
         label: item_label(&item),
@@ -2251,39 +2247,27 @@ fn publish(inner: &Inner, state: &mut State) {
 fn project(state: &State) -> InstallQueueStateResponse {
     let active = state.active.as_ref().and_then(|id| {
         let entry = state.entries.get(id)?;
-        let progress = entry.status.phase.view();
         Some(InstallQueueActiveViewModel {
             queue_id: id.clone(),
-            install_id: Some(id.clone()),
-            operation_id: Some(entry.status.operation_id.clone()),
+            operation_id: entry.status.operation_id.clone(),
             install_started_at_ms: entry.started_at,
             kind: (&entry.request).into(),
-            title: item_label(&entry.item),
             label: item_label(&entry.item),
-            summary: progress.label.clone(),
             install_item: entry.item.clone(),
-            progress,
+            progress: entry.status.phase.view(),
         })
     });
-    let total = state.queued.len();
     let items: Vec<_> = state
         .queued
         .iter()
-        .enumerate()
-        .filter_map(|(index, id)| {
+        .filter_map(|id| {
             state
                 .entries
                 .get(id)
                 .map(|entry| InstallQueuedItemViewModel {
                     queue_id: id.clone(),
-                    state_id: "queued".into(),
                     kind: (&entry.request).into(),
-                    title: item_label(&entry.item),
                     label: item_label(&entry.item),
-                    summary: "Waiting to install".into(),
-                    detail: String::new(),
-                    position: index + 1,
-                    total,
                     install_item: entry.item.clone(),
                 })
         })
@@ -2326,7 +2310,6 @@ pub(crate) mod tests {
         ] {
             let view = serde_json::to_value(failure_view((&failure).into(), None)).unwrap();
             assert_eq!(view["summary"], summary);
-            assert_eq!(view["state_id"], "failed");
             assert!(!view.to_string().contains("private"));
             assert!(!view.to_string().contains("secret"));
         }
@@ -2692,13 +2675,11 @@ pub(crate) mod tests {
                     .unwrap();
                 let queued = project(&state).items.pop().unwrap();
                 assert_eq!(queued.label, expected);
-                assert_eq!(queued.title, expected);
                 assert_eq!(queued.install_item, item);
                 assert_eq!(state.queued.pop_front().as_deref(), Some(id.as_str()));
                 state.active = Some(id.clone());
                 let active = project(&state).active.unwrap();
                 assert_eq!(active.label, expected);
-                assert_eq!(active.title, expected);
                 assert_eq!(active.install_item, item);
                 id
             };

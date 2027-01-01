@@ -32,15 +32,12 @@ pub struct InstallStatusResponse {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, TS)]
 pub struct InstallFailureViewModel {
-    pub state_id: String,
     pub title: String,
     pub tone: Tone,
     pub summary: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub detail: Option<String>,
-    #[serde(default)]
-    pub details: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub retry_refusal: Option<String>,
@@ -127,41 +124,27 @@ pub struct InstallLoaderItem {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, TS)]
 pub struct InstallQueuedItemViewModel {
     pub queue_id: String,
-    pub state_id: String,
     pub kind: InstallKind,
-    pub title: String,
     pub label: String,
-    pub summary: String,
-    pub detail: String,
-    pub position: usize,
-    pub total: usize,
     pub install_item: InstallItem,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, TS)]
 pub struct InstallQueueActiveViewModel {
     pub queue_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub install_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub operation_id: Option<OperationId>,
+    pub operation_id: OperationId,
     /// Unix milliseconds. Missing until the installation runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub install_started_at_ms: Option<u64>,
     pub kind: InstallKind,
-    pub title: String,
     pub label: String,
-    pub summary: String,
     pub install_item: InstallItem,
     pub progress: InstallProgressViewModel,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, TS)]
 pub struct InstallQueueNoticeViewModel {
-    pub state_id: String,
     pub tone: Tone,
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -222,7 +205,6 @@ pub enum InstallOutcome {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, TS)]
 pub struct InstallQueueFailureViewModel {
     pub failed_at_ms: u64,
-    pub queue_id: String,
     pub install_id: String,
     pub operation_id: OperationId,
     pub label: String,
