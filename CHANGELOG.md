@@ -12,6 +12,7 @@ bullets. `## [Unreleased]` collects work that has not shipped yet.
 
 ### Fixes
 - On Macs with Apple silicon and a Retina screen, Minecraft 1.6 to 1.12.2 fills its window again. Before, the picture took up a quarter of it and clicks landed beside the buttons. Installed games get this by themselves
+- On Macs, Minecraft up to 1.2.5 no longer makes the system ask whether it may receive keystrokes from any application. It looked for gamepads that it never used, and opened the keyboard for that
 
 ## [0.4.0-rc.9] - 2027-01-01
 

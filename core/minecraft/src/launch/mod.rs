@@ -633,6 +633,11 @@ impl ArgumentTemplates {
             {
                 jvm.push("-Dorg.lwjgl.opengl.Display.allowSoftwareOpenGL=true".into());
             }
+            // Up to 1.2.5 the game looks for gamepads that it never reads. On macOS jinput opens
+            // the keyboard for that, and the system asks whether Java may receive all keystrokes.
+            if env.os_name == "osx" && version.release_time.as_str() < "2012-07" {
+                jvm.push("-Djinput.useDefaultPlugin=false".into());
+            }
             (jvm, legacy())
         } else if let Some(arguments) = &version.arguments {
             let mut game = legacy();
@@ -1249,6 +1254,24 @@ mod tests {
             version.id = id.into();
             let (jvm, _) = resolve_arguments(&version, &env, &vars);
             assert!(!jvm.iter().any(|arg| arg == software));
+        }
+    }
+
+    #[test]
+    fn only_old_mac_clients_leave_gamepads_alone() {
+        let mut env = default_environment();
+        let mut version = default_version();
+        version.minecraft_arguments = "${auth_player_name}".into();
+        for (os, released, expected) in [
+            ("osx", "2012-03-29T22:00:00+00:00", true),
+            ("osx", "2012-07-25T22:00:00+00:00", false),
+            ("windows", "2012-03-29T22:00:00+00:00", false),
+        ] {
+            env.os_name = os.into();
+            version.release_time = released.into();
+            let (jvm, _) = resolve_arguments(&version, &env, &default_launch_vars());
+            let flag = "-Djinput.useDefaultPlugin=false";
+            assert_eq!(jvm.iter().any(|arg| arg == flag), expected);
         }
     }
 
