@@ -103,7 +103,6 @@ export function Primitives(): JSX.Element {
       <Group title="Fields">
         <Line>
           <Input value={text} onChange={setText} icon="search" placeholder="Search" />
-          <Input value="4096" onChange={() => {}} trailing={<span class="cp-unit">MB</span>} />
           <Input value="Fabric/Lab" onChange={() => {}} invalid />
           <SelectField value={filter} onChange={setFilter} options={FILTERS} ariaLabel="Filter" />
           <SelectField value={filter} onChange={setFilter} options={FILTERS} ariaLabel="Filter" disabled />
