@@ -22,8 +22,8 @@ export function useResultKeys({
   searchKey,
   onOpen,
 }: {
-  listRef: RefObject<HTMLElement>;
-  searchRef: RefObject<HTMLInputElement>;
+  listRef: RefObject<HTMLElement | null>;
+  searchRef: RefObject<HTMLInputElement | null>;
   /** The search the page asks for now. */
   searchKey: string;
   onOpen: (canonicalId: string) => void;

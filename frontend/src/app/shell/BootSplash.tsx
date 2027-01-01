@@ -1,4 +1,4 @@
-import type { JSX } from 'preact';
+import type { CSSProperties, JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { startApplicationBootstrap } from '../bootstrap';
 import { bootCleared, bootstrapError, bootstrapState } from '../store';
@@ -10,7 +10,7 @@ const MIN_DISPLAY_MS = 500;
 const FILL_SETTLE_MS = 240;
 const LEAVE_MS = 360;
 
-type BootLogoStyle = JSX.CSSProperties & Record<string, string>;
+type BootLogoStyle = CSSProperties & Record<string, string>;
 
 function clamp01(value: number): number {
   return Math.min(1, Math.max(0, value));

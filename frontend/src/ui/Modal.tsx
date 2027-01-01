@@ -1,5 +1,5 @@
-import type { ComponentChildren, JSX } from 'preact';
-import { createPortal } from 'preact/compat';
+import type { ComponentChildren, HTMLAttributes, JSX } from 'preact';
+import { createPortal } from 'preact';
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import { Sound } from '../app/sound';
 import { leaveBehind } from './motion';
@@ -22,14 +22,19 @@ export function Modal({
   onClose: () => void;
   class?: string;
   children: ComponentChildren;
-} & Pick<JSX.HTMLAttributes<HTMLDivElement>, 'onKeyDown'>): JSX.Element {
+} & Pick<HTMLAttributes<HTMLDivElement>, 'onKeyDown'>): JSX.Element {
   const panelRef = useRef<HTMLDivElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
   const suspended = dialogOpen.value;
 
   useLayoutEffect(() => {
     Sound.ui('rise');
-    return () => Sound.ui('fall');
+    return () => {
+      Sound.ui('fall');
+      // Both leave after they are gone. An effect would clean up too late to still find them.
+      leaveBehind(overlayRef.current);
+      leaveBehind(panelRef.current);
+    };
   }, []);
 
   useEffect(() => {
@@ -73,9 +78,6 @@ export function Modal({
     return () => {
       document.removeEventListener('keydown', onKeyDown);
       if (!dialogOpen.value) previouslyFocused?.focus?.();
-      // Both leave after they are gone.
-      leaveBehind(overlayRef.current);
-      leaveBehind(panelRef.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

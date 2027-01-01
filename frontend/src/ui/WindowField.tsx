@@ -1,4 +1,4 @@
-import type { JSX } from 'preact';
+import type { JSX, TargetedFocusEvent } from 'preact';
 import { useMemo, useState } from 'preact/hooks';
 import { Input } from './Atoms';
 import { SelectField } from './Select';
@@ -28,7 +28,7 @@ export function WindowField({
 
   const activePreset = presets.find((p) => p.w === width && p.h === height)?.id ?? 'custom';
 
-  const commitDrafts = (event: JSX.TargetedFocusEvent<HTMLDivElement>): void => {
+  const commitDrafts = (event: TargetedFocusEvent<HTMLDivElement>): void => {
     if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
     const w = wDraft ? clampDim(Number(wDraft)) : width;
     const h = hDraft ? clampDim(Number(hDraft)) : height;

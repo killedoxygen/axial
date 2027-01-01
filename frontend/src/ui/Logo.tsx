@@ -1,4 +1,4 @@
-import type { JSX } from 'preact';
+import type { CSSProperties, JSX } from 'preact';
 
 import brandMark from '../../../assets/brand-mark.json';
 
@@ -15,7 +15,7 @@ export function Logo({
   className?: string;
   motion?: LogoMotion;
   size?: number;
-  style?: JSX.CSSProperties;
+  style?: CSSProperties;
 }): JSX.Element {
   const classes = ['cp-mark', motion !== 'none' && `cp-mark--${motion}`, className].filter(Boolean).join(' ');
 
@@ -28,7 +28,7 @@ export function Logo({
       xmlns="http://www.w3.org/2000/svg"
       aria-hidden="true"
       focusable="false"
-      style={{ width: size, height: size, ...style }}
+      style={{ width: `${size}px`, height: `${size}px`, ...style }}
     >
       <g class="cp-mark-left">
         <path fill={brandMark.color} d={brandMark.paths.left_gills} />

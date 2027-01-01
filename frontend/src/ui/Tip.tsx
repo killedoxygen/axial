@@ -1,5 +1,5 @@
 import { signal } from '@preact/signals';
-import type { ComponentChildren, JSX } from 'preact';
+import type { ComponentChildren, JSX, TargetedEvent } from 'preact';
 import { Popover } from './Popover';
 
 let shown = 0;
@@ -31,9 +31,9 @@ export function tipProps(
   content: ComponentChildren,
   side: 'below' | 'right' = 'below',
 ): {
-  onMouseEnter: (event: JSX.TargetedEvent<HTMLElement>) => void;
+  onMouseEnter: (event: TargetedEvent<HTMLElement>) => void;
   onMouseLeave: () => void;
-  onFocus: (event: JSX.TargetedEvent<HTMLElement>) => void;
+  onFocus: (event: TargetedEvent<HTMLElement>) => void;
   onBlur: () => void;
 } {
   const show = (target: HTMLElement): void => showTip(content, target, side);

@@ -1,4 +1,4 @@
-import type { ComponentChildren, JSX } from 'preact';
+import type { ComponentChildren, CSSProperties, JSX } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { Ring, Status } from '../ui/Atoms';
 import { openContextMenu, type ContextMenuItem } from '../ui/ContextMenu';
@@ -67,7 +67,7 @@ function faceShift(width: number, height: number): string {
   return `${(FACE * Math.min(1, Math.max(0, (1 - width / figure) * 3))).toFixed(1)}%`;
 }
 
-const px = ({ left, width }: Place): JSX.CSSProperties => ({ left: `${PAGE_EDGE + left}px`, width: `${width}px` });
+const px = ({ left, width }: Place): CSSProperties => ({ left: `${PAGE_EDGE + left}px`, width: `${width}px` });
 
 /**
  * Every skin is a door in the colour of its clothes with its figure behind it, all in one row that starts with the way
@@ -182,7 +182,7 @@ export function SkinDoors({
             {
               width: `${last.left + last.width + 2 * PAGE_EDGE}px`,
               '--open': `${places[openAt]!.width}px`,
-            } as JSX.CSSProperties
+            } as CSSProperties
           }
         >
           <div
@@ -194,7 +194,7 @@ export function SkinDoors({
               {
                 ...px(places[liveAt < 0 ? openAt : liveAt + 1]!),
                 '--face': closing ? faceShift(places[liveAt + 1]!.width, height) : '0%',
-              } as JSX.CSSProperties
+              } as CSSProperties
             }
           >
             {figure(rest.open === openKey)}
@@ -223,7 +223,7 @@ export function SkinDoors({
                 door={door}
                 named={place.width >= NAMED}
                 late={arrived.current}
-                style={{ ...px(place), ...closed } as JSX.CSSProperties}
+                style={{ ...px(place), ...closed } as CSSProperties}
                 room={index + 1 === openAt && room}
                 live={index === liveAt}
               />
@@ -248,7 +248,7 @@ function Door({
   named: boolean;
   /** It joins a row that already stands. */
   late: boolean;
-  style: JSX.CSSProperties;
+  style: CSSProperties;
   /** What it holds while it is the open one. */
   room: ComponentChildren;
   /** The live figure stands behind it. */
@@ -266,7 +266,7 @@ function Door({
       data-live={live || undefined}
       data-plain={hue === null || undefined}
       data-came={came || undefined}
-      style={{ ...style, '--door-h': (hue ?? 0).toFixed(1) } as JSX.CSSProperties}
+      style={{ ...style, '--door-h': (hue ?? 0).toFixed(1) } as CSSProperties}
       onContextMenu={menuOf(door)}
     >
       <button

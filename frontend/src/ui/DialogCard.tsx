@@ -1,8 +1,8 @@
-import type { ComponentChildren, JSX } from 'preact';
+import type { ComponentChildren, HTMLAttributes, JSX } from 'preact';
 import { Button, IconButton } from './Atoms';
 import { Face, type FaceTone } from './Face';
 
-export interface DialogProps extends Omit<JSX.HTMLAttributes<HTMLDivElement>, 'title' | 'children' | 'ref' | 'class'> {
+export interface DialogProps extends Omit<HTMLAttributes<HTMLDivElement>, 'title' | 'children' | 'ref' | 'class'> {
   title: string;
   titleId?: string;
   face?: FaceTone;

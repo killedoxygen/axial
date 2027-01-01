@@ -1,4 +1,4 @@
-import type { ComponentChildren, JSX, Ref } from 'preact';
+import type { ComponentChildren, HTMLAttributes, JSX, Ref } from 'preact';
 import { IconButton, Notice } from '../../../ui/Atoms';
 import { Toolbar } from '../../../ui/Page';
 import type { LoadState } from '../resources';
@@ -29,7 +29,7 @@ export function Pane({
   /** A refusal that is not the listing's own. */
   note?: string;
   /** The pane's own element, for a pane that takes dropped files. */
-  surface?: JSX.HTMLAttributes<HTMLDivElement> & { ref?: Ref<HTMLDivElement>; 'data-drop-state'?: string };
+  surface?: HTMLAttributes<HTMLDivElement> & { ref?: Ref<HTMLDivElement>; 'data-drop-state'?: string };
   children?: ComponentChildren;
 }): JSX.Element {
   return (

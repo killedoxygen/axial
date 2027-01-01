@@ -1,4 +1,4 @@
-import type { ComponentChildren, JSX } from 'preact';
+import type { ComponentChildren, JSX, TargetedPointerEvent } from 'preact';
 import { useRef, useState } from 'preact/hooks';
 import { Sound } from '../app/sound';
 
@@ -80,16 +80,16 @@ export function Slider({
     }
     if (commit) onCommit?.(next);
   };
-  const pointAt = (event: JSX.TargetedPointerEvent<HTMLElement>): number => {
+  const pointAt = (event: TargetedPointerEvent<HTMLElement>): number => {
     const rect = event.currentTarget.getBoundingClientRect();
     return clamp((event.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
   };
-  const follow = (event: JSX.TargetedPointerEvent<HTMLElement>): void => {
+  const follow = (event: TargetedPointerEvent<HTMLElement>): void => {
     const at = pointAt(event);
     setDrag(at);
     move(min + at * range, false);
   };
-  const release = (event: JSX.TargetedPointerEvent<HTMLElement>): void => {
+  const release = (event: TargetedPointerEvent<HTMLElement>): void => {
     if (drag === null) return;
     move(min + pointAt(event) * range, true);
     setDrag(null);

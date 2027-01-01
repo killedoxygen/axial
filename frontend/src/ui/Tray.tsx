@@ -1,5 +1,5 @@
 import type { ComponentChildren, JSX } from 'preact';
-import { createPortal } from 'preact/compat';
+import { createPortal } from 'preact';
 
 /**
  * The bar at the bottom of a page: what is chosen and what can be done with it, or how far a long job is. The list

@@ -1,4 +1,4 @@
-import type { ComponentChildren, JSX, Ref } from 'preact';
+import type { ComponentChildren, HTMLAttributes, JSX, Ref } from 'preact';
 import { memo } from 'preact/compat';
 import { useCallback, useMemo, useRef, useState } from 'preact/hooks';
 import type { IconName } from '../../../ui/Icons';
@@ -194,7 +194,7 @@ export function EntryPane({
   menu: (key: string, selectionItem: ContextMenuItem) => ContextMenuItem[];
   actions: (selected: EntryView[], clear: () => void) => SelectionAction[];
   /** The pane's own element, for a pane that takes dropped files. */
-  surface?: JSX.HTMLAttributes<HTMLDivElement> & { ref?: Ref<HTMLDivElement>; 'data-drop-state'?: string };
+  surface?: HTMLAttributes<HTMLDivElement> & { ref?: Ref<HTMLDivElement>; 'data-drop-state'?: string };
   children?: ComponentChildren;
 }): JSX.Element {
   const [q, setQ] = useState('');

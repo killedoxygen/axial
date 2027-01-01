@@ -1,4 +1,4 @@
-import type { JSX } from 'preact';
+import type { TargetedKeyboardEvent } from 'preact';
 import { useRef } from 'preact/hooks';
 import { Sound } from '../app/sound';
 
@@ -26,7 +26,7 @@ export function useChoiceNavigation<T extends string>(
     if (!blocked(index) && option.value !== value) onChange(option.value);
   };
 
-  const onKeyDown = (event: JSX.TargetedKeyboardEvent<HTMLButtonElement>, index: number): void => {
+  const onKeyDown = (event: TargetedKeyboardEvent<HTMLButtonElement>, index: number): void => {
     let target: number;
     if (event.key === 'ArrowRight' || event.key === 'ArrowDown') target = step(index, 1);
     else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') target = step(index, -1);
@@ -46,6 +46,6 @@ export function useChoiceNavigation<T extends string>(
     disabled: blocked(index),
     tabIndex: index === tabStop ? 0 : -1,
     onClick: () => select(index),
-    onKeyDown: (event: JSX.TargetedKeyboardEvent<HTMLButtonElement>) => onKeyDown(event, index),
+    onKeyDown: (event: TargetedKeyboardEvent<HTMLButtonElement>) => onKeyDown(event, index),
   });
 }

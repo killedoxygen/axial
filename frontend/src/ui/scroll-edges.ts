@@ -2,7 +2,7 @@ import type { RefObject } from 'preact';
 import { useLayoutEffect } from 'preact/hooks';
 
 /** Says on a scrolling list which of its edges has more behind it, for `.cp-fades`. `deps` are what its length follows. */
-export function useScrollEdges(ref: RefObject<HTMLElement>, deps: unknown[]): void {
+export function useScrollEdges(ref: RefObject<HTMLElement | null>, deps: unknown[]): void {
   useLayoutEffect(() => {
     const list = ref.current;
     if (!list) return undefined;

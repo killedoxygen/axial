@@ -1,5 +1,5 @@
 import type { Tone } from '../generated/Tone';
-import type { JSX, ComponentChildren } from 'preact';
+import type { ComponentChildren, CSSProperties, JSX } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { Sound, type SoundKind } from '../app/sound';
 import { Face, type FaceTone } from './Face';
@@ -450,7 +450,7 @@ export function Meter({
   value: number;
   tone?: 'accent' | 'warn' | 'err';
   height?: number;
-  style?: JSX.CSSProperties;
+  style?: CSSProperties;
   ariaLabel?: string;
 }): JSX.Element {
   const cls = tone === 'accent' ? 'cp-meter' : `cp-meter cp-meter--${tone}`;
@@ -459,7 +459,7 @@ export function Meter({
   return (
     <div
       class={cls}
-      style={{ height, ...style }}
+      style={{ height: `${height}px`, ...style }}
       role="progressbar"
       aria-label={ariaLabel}
       aria-valuemin={0}
@@ -493,8 +493,8 @@ export function Input({
   placeholder?: string;
   icon?: IconName;
   trailing?: ComponentChildren;
-  style?: JSX.CSSProperties;
-  type?: string;
+  style?: CSSProperties;
+  type?: 'text' | 'number';
   autoFocus?: boolean;
   onKeyDown?: (e: KeyboardEvent) => void;
   onFocus?: () => void;
@@ -513,7 +513,7 @@ export function Input({
       {invalid ? <Face tone="err" /> : icon && <Icon name={icon} size={15} />}
       <input
         ref={inputRef}
-        type={type}
+        type={type as 'text'}
         value={value}
         autocomplete="off"
         spellcheck={false}

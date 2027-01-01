@@ -1,4 +1,4 @@
-import type { JSX } from 'preact';
+import type { CSSProperties, JSX } from 'preact';
 import {
   Activity,
   Archive,
@@ -139,7 +139,7 @@ export interface IconProps {
   size?: number;
   stroke?: number;
   color?: string;
-  style?: JSX.CSSProperties;
+  style?: CSSProperties;
 }
 
 export function Icon({ name, size = 18, stroke = 2, color = 'currentColor', style }: IconProps): JSX.Element {

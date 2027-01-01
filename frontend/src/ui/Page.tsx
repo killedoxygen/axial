@@ -1,11 +1,11 @@
-import type { ComponentChildren, JSX } from 'preact';
+import type { ComponentChildren, HTMLAttributes, JSX } from 'preact';
 import { cn } from './cn';
 import { OwnName } from './OwnName';
 
 /* What every page is made of. `page.css` holds the one distance between the parts, the heights of their lines and
    what a wide window is used for. */
 
-type Attributes = Omit<JSX.HTMLAttributes<HTMLElement>, 'title' | 'class' | 'children'> & {
+type Attributes = Omit<HTMLAttributes<HTMLElement>, 'title' | 'class' | 'children'> & {
   class?: string;
   [data: `data-${string}`]: unknown;
 };

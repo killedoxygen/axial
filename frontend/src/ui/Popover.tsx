@@ -1,6 +1,5 @@
-import type { ComponentChildren, JSX, RefObject } from 'preact';
-import { createContext } from 'preact';
-import { createPortal } from 'preact/compat';
+import type { ComponentChildren, HTMLAttributes, JSX, RefObject } from 'preact';
+import { createContext, createPortal } from 'preact';
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef } from 'preact/hooks';
 import { Sound } from '../app/sound';
 import { leaveBehind } from './motion';
@@ -8,7 +7,7 @@ import { leaveBehind } from './motion';
 const MARGIN = 10;
 
 /** An element, a ref to one, or a bare point such as the cursor. */
-export type PopoverAnchor = RefObject<HTMLElement> | HTMLElement | DOMRect;
+export type PopoverAnchor = RefObject<HTMLElement | null> | HTMLElement | DOMRect;
 
 type Register = (element: HTMLElement) => () => void;
 
@@ -49,7 +48,7 @@ export function Popover({
   class: className,
   children,
   ...props
-}: Omit<JSX.HTMLAttributes<HTMLDivElement>, 'ref' | 'style' | 'class'> & {
+}: Omit<HTMLAttributes<HTMLDivElement>, 'ref' | 'style' | 'class'> & {
   anchor: PopoverAnchor;
   popoverRef?: { current: HTMLDivElement | null };
   onDismiss: () => void;

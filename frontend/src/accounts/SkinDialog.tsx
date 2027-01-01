@@ -1,4 +1,4 @@
-import type { ComponentChildren, JSX } from 'preact';
+import type { ComponentChildren, HTMLAttributes, JSX } from 'preact';
 import { Button } from '../ui/Atoms';
 import { Field } from '../ui/Field';
 import { Dialog } from '../ui/Modal';
@@ -40,7 +40,7 @@ export function SkinDialog({
   onClose: () => void;
   onSave: (wear: boolean) => void;
   children: ComponentChildren;
-} & Pick<JSX.HTMLAttributes<HTMLDivElement>, 'onDragEnter' | 'onDragOver' | 'onDragLeave' | 'onDrop'> & {
+} & Pick<HTMLAttributes<HTMLDivElement>, 'onDragEnter' | 'onDragOver' | 'onDragLeave' | 'onDrop'> & {
     'data-drop'?: boolean;
   }): JSX.Element {
   const { skinActionsEnabled: canWear, account } = wardrobeContext.value;

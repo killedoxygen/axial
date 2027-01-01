@@ -66,7 +66,7 @@ export function ResultRow({
   }, [inHand]);
 
   return (
-    <article
+    <div
       class="cp-tr"
       role="listitem"
       data-press="true"
@@ -103,7 +103,7 @@ export function ResultRow({
       <span class="cp-acts">
         <ContentAction item={item} instance={instance} flow={flow} inHand={inHand} />
       </span>
-    </article>
+    </div>
   );
 }
 

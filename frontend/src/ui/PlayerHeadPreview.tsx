@@ -1,4 +1,4 @@
-import type { JSX } from 'preact';
+import type { CSSProperties, JSX } from 'preact';
 import { useState } from 'preact/hooks';
 import { DEFAULT_SKINS } from '../accounts/default-skins';
 
@@ -17,7 +17,7 @@ export function PlayerHeadPreview({
   ariaLabel?: string;
   title?: string;
   class?: string;
-  style?: JSX.CSSProperties;
+  style?: CSSProperties;
 }): JSX.Element {
   const [failedTextureSrcs, setFailedTextureSrcs] = useState<Set<string>>(() => new Set());
   const fallbackSrc = DEFAULT_SKINS[0].src;
@@ -44,7 +44,7 @@ export function PlayerHeadPreview({
       aria-label={ariaLabel}
       aria-hidden={ariaLabel ? undefined : true}
       title={title}
-      style={{ width: dim, height: dim, borderRadius: radius, ...style }}
+      style={{ width: dim, height: dim, borderRadius: `${radius}px`, ...style }}
     >
       <div class="cp-player-head-texture" data-player-head-texture="minecraft" aria-hidden="true">
         <div class="cp-player-head-texture-layer cp-player-head-texture-face">

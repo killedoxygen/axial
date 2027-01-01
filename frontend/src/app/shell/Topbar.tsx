@@ -1,4 +1,4 @@
-import type { JSX } from 'preact';
+import type { CSSProperties, JSX } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { Icon } from '../../ui/Icons';
 import { IconButton, Keys } from '../../ui/Atoms';
@@ -136,7 +136,7 @@ export function Topbar(): JSX.Element {
         class="cp-topbar-actions cp-nodrag"
         style={
           updateBusy && !updateIndeterminate
-            ? ({ '--cp-update-ratio': String(updateRatio) } as JSX.CSSProperties)
+            ? ({ '--cp-update-ratio': String(updateRatio) } as CSSProperties)
             : undefined
         }
       >

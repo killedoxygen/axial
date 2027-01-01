@@ -1,4 +1,4 @@
-import type { JSX, RefObject } from 'preact';
+import type { CSSProperties, RefObject, TargetedPointerEvent } from 'preact';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { local, saveLocalState } from '../app/local-state';
 import { Sound } from '../app/sound';
@@ -25,13 +25,13 @@ export interface DraggableOverlayOptions {
 }
 
 export interface DraggableOverlayResult<T extends HTMLElement> {
-  surfaceRef: RefObject<T>;
+  surfaceRef: RefObject<T | null>;
   dragHandleProps: {
-    onPointerDown: (event: JSX.TargetedPointerEvent<HTMLElement>) => void;
+    onPointerDown: (event: TargetedPointerEvent<HTMLElement>) => void;
   };
   isDragging: boolean;
   isPositioned: boolean;
-  style: JSX.CSSProperties | undefined;
+  style: CSSProperties | undefined;
 }
 
 function isOverlayPosition(value: unknown): value is OverlayPosition {
@@ -264,7 +264,7 @@ export function useDraggableOverlay<T extends HTMLElement>({
   }, [cancelQueuedPosition]);
 
   const startDrag = useCallback(
-    (event: JSX.TargetedPointerEvent<HTMLElement>): void => {
+    (event: TargetedPointerEvent<HTMLElement>): void => {
       if (!enabled || event.button !== 0) return;
       const target = event.target instanceof HTMLElement ? event.target : null;
       if (target?.closest(DRAG_IGNORE_SELECTOR)) return;
@@ -347,7 +347,7 @@ export function useDraggableOverlay<T extends HTMLElement>({
     [applyPosition, cancelQueuedPosition, clampMargin, enabled, id, queuePosition],
   );
 
-  const style = useMemo<JSX.CSSProperties | undefined>(() => {
+  const style = useMemo<CSSProperties | undefined>(() => {
     if (!position) return undefined;
     return {
       position: 'absolute',
