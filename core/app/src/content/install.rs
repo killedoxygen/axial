@@ -1799,13 +1799,7 @@ fn observe_beside(
             verified.insert(entry.canonical_id().clone());
         }
     }
-    let live = LiveManagedContent::from_entries(
-        manifest
-            .entries()
-            .iter()
-            .filter(|entry| verified.contains(entry.canonical_id())),
-    );
-    Ok((manifest, live, raw))
+    Ok((manifest, LiveManagedContent(verified), raw))
 }
 
 /// The files that Axial installed here, without a look at the files.
