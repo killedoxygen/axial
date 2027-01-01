@@ -53,7 +53,7 @@ impl CollectorFixture {
 
     fn telemetry(&self) -> Arc<Telemetry> {
         Arc::new(Telemetry::new(Some(
-            CollectorConfig::new("phc_local_fixture", &self.host, TelemetryEnvironment::Test)
+            CollectorConfig::new("phc_local_fixture", &self.host, TelemetryEnvironment::TEST)
                 .unwrap(),
         )))
     }
@@ -650,7 +650,7 @@ fn collector_configuration_rejects_unsafe_destinations_and_keeps_errors_fixed() 
         "file:///private",
         "not a URL",
     ] {
-        let error = CollectorConfig::new("phc_local_fixture", host, TelemetryEnvironment::Test)
+        let error = CollectorConfig::new("phc_local_fixture", host, TelemetryEnvironment::TEST)
             .err()
             .unwrap();
         assert_eq!(
@@ -667,7 +667,7 @@ fn collector_configuration_rejects_unsafe_destinations_and_keeps_errors_fixed() 
         &format!("phc_{}", "x".repeat(125)),
     ] {
         assert!(
-            CollectorConfig::new(key, "https://example.com", TelemetryEnvironment::Test).is_err()
+            CollectorConfig::new(key, "https://example.com", TelemetryEnvironment::TEST).is_err()
         );
     }
     for host in [
@@ -677,7 +677,7 @@ fn collector_configuration_rejects_unsafe_destinations_and_keeps_errors_fixed() 
         "http://[::1]:1",
     ] {
         assert!(
-            CollectorConfig::new("phc_local_fixture", host, TelemetryEnvironment::Test).is_ok()
+            CollectorConfig::new("phc_local_fixture", host, TelemetryEnvironment::TEST).is_ok()
         );
     }
 }
@@ -730,14 +730,6 @@ async fn explicit_custom_environment_is_normalized_and_validated_before_export()
         &"x".repeat(33),
     ] {
         assert!(TelemetryEnvironment::from_label(invalid).is_none());
-        assert!(
-            CollectorConfig::new(
-                "phc_local_fixture",
-                &fixture.host,
-                TelemetryEnvironment::Custom(invalid.into())
-            )
-            .is_err()
-        );
     }
     assert!(TelemetryEnvironment::from_label(&"x".repeat(32)).is_some());
     fixture.assert_idle().await;

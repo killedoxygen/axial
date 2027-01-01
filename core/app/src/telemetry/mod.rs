@@ -67,7 +67,7 @@ impl Telemetry {
             CollectorConfig::new(
                 "phc_domain_fixture",
                 "http://127.0.0.1:9",
-                TelemetryEnvironment::Test,
+                TelemetryEnvironment::TEST,
             )
             .expect("fixed local collector configuration"),
         )))
