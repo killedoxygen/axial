@@ -698,9 +698,7 @@ impl SetupService {
                     .await;
                 let view_model = match &install_queue {
                     Ok(queue) => CreateResultView {
-                        state_id: "created",
                         tone: Tone::Ok,
-                        title: "Instance created",
                         summary: if *queue {
                             "Instance created. Installation is queued."
                         } else {
@@ -709,9 +707,7 @@ impl SetupService {
                         detail: None,
                     },
                     Err(error) => CreateResultView {
-                        state_id: "created_install_unavailable",
                         tone: Tone::Warn,
-                        title: "Instance created",
                         summary: "Instance created. Installation could not be queued.",
                         detail: Some(if *error == InstallError::Files(FileTrouble::DiskFull) {
                             "Free up disk space, then use Install on this instance."
@@ -1330,9 +1326,7 @@ pub struct CreateInstanceResponse {
 }
 #[derive(Serialize, TS)]
 pub struct CreateResultView {
-    pub state_id: &'static str,
     pub tone: Tone,
-    pub title: &'static str,
     pub summary: &'static str,
     pub detail: Option<&'static str>,
 }
@@ -1608,17 +1602,13 @@ fn artifact_fingerprint(files: &[PlannedFile]) -> InstanceResult<String> {
 fn setup_result(success: bool) -> CreateResultView {
     if success {
         CreateResultView {
-            state_id: "setup_complete",
             tone: Tone::Ok,
-            title: "Instance created",
             summary: "Instance created and selected content installed.",
             detail: None,
         }
     } else {
         CreateResultView {
-            state_id: "setup_pending",
             tone: Tone::Warn,
-            title: "Instance setup incomplete",
             summary: "The instance was created, but its content or installation setup needs to be resumed.",
             detail: Some("This instance stays unavailable until its accepted setup is completed."),
         }
@@ -1627,9 +1617,7 @@ fn setup_result(success: bool) -> CreateResultView {
 
 fn setup_queued_result() -> CreateResultView {
     CreateResultView {
-        state_id: "setup_queued",
         tone: Tone::Ok,
-        title: "Instance created",
         summary: "Instance setup is queued. Required game files install before its content.",
         detail: None,
     }

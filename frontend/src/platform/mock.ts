@@ -1644,9 +1644,7 @@ function createInstance(body: unknown): CreateInstanceResponse {
   return {
     id: created.id,
     view_model: {
-      state_id: 'created',
       tone: 'ok',
-      title: 'Instance created',
       summary: `Created ${created.name}`,
       detail: null,
     },

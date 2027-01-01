@@ -484,8 +484,7 @@ async fn automatic_resolution_keeps_the_freshly_selected_provider_build() {
         assert_eq!(
             created["view_model"],
             serde_json::json!({
-                "state_id": "created_install_unavailable", "tone": "warn",
-                "title": "Instance created",
+                "tone": "warn",
                 "summary": "Instance created. Installation could not be queued.",
                 "detail": "Use Install on this instance to try again."
             })
@@ -936,7 +935,10 @@ async fn detached_setup_ready_resume(refuse_acknowledgement: bool) {
         .expect("setup resume must finish within its bound")
         .expect("proven Content rollback must requeue the same accepted setup");
     assert_eq!(response.id, *id);
-    assert_eq!(response.view_model.state_id, "setup_queued");
+    assert_eq!(
+        response.view_model.summary,
+        "Instance setup is queued. Required game files install before its content."
+    );
     assert!(attached && queued.active.is_none());
     let mut others = queued.items.iter().filter(|item| item.queue_id != blocker);
     let item = others.next().unwrap();
