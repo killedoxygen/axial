@@ -2,6 +2,7 @@ import type { SessionSnapshot } from '../generated/SessionSnapshot';
 import type { JSX } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { useLeave } from './use-leave';
+import { useVeil } from './use-veil';
 import { useDraggableOverlay } from './use-draggable-overlay';
 import { useScrollEdges } from './scroll-edges';
 import { Music } from '../music/music';
@@ -301,6 +302,7 @@ export function CommandPalette(): JSX.Element {
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const leaving = useLeave<HTMLDivElement>();
+  const veil = useVeil(close);
   const drag = useDraggableOverlay<HTMLDivElement>('command-center');
 
   // Text with a version in it may name an instance to create; anything else is left to the commands.
@@ -364,14 +366,7 @@ export function CommandPalette(): JSX.Element {
   }, [active?.id, flat.length]);
 
   return (
-    <div
-      ref={leaving}
-      class="cp-cmd-overlay"
-      data-window-drag-strip
-      onClick={(event) => {
-        if (event.target === event.currentTarget) close();
-      }}
-    >
+    <div ref={leaving} class="cp-cmd-overlay" data-window-drag-strip {...veil}>
       <div
         class="cp-cmd cp-pop"
         ref={drag.surfaceRef}

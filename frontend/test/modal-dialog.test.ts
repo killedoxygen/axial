@@ -163,6 +163,7 @@ function harness(
       'preact/hooks': { ...dialogHooks, useLayoutEffect: dialogHooks.useEffect },
       'app/sound': sound,
       'ui/use-leave': { useLeave: () => () => {} },
+      'ui/use-veil': { useVeil: () => ({}) },
       'ui/Atoms': { Button: 'Button', Input: 'Input', Status: 'Status' },
       'ui/DialogCard': card,
       'ui/Field': { Field: 'Field' },
