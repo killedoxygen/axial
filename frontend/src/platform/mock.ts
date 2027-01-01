@@ -997,7 +997,7 @@ function mockContentUpdates(instanceId: string): UpdatesResponse {
       },
     ];
   });
-  return { updates };
+  return { updates, complete: true };
 }
 
 function mockInstanceResources(instanceId: string): InstanceResourcesResponse {

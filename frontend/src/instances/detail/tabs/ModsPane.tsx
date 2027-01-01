@@ -58,7 +58,7 @@ export function ModsPane({
   const busy = resourceMutationState(inst.id).status === 'pending';
   const [filter, setFilter] = useState<ModFilter>('all');
   const [stamp, setStamp] = useState(0);
-  const { provenance, error: provenanceError } = useModProvenance(inst.id, stamp);
+  const { provenance, error: provenanceError } = useModProvenance(inst, stamp);
   // Without it, rows show filenames.
   const metadata = useListing(inst.id, 'mods/metadata', () => fetchModMetadata(inst.id));
   const dropSurfaceRef = useRef<HTMLDivElement | null>(null);

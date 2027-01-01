@@ -97,7 +97,7 @@ function setup(overrides = {}) {
     confirm: async () => true,
     prompt: async () => null,
     list: async () => ({ entries: [] }),
-    updates: async () => ({ updates: [] }),
+    updates: async () => ({ updates: [], complete: true }),
     art: async () => ({ art: [] }),
     install: async () => ({ accepted: true }),
     uninstall: async () => ({ accepted: true }),
@@ -485,7 +485,7 @@ test('failed update check retains listed mod details and an explicit failure', a
       throw new Error('Offline');
     },
   });
-  await actions.fetchModProvenance(instance.id);
+  await actions.fetchModProvenance(instance.id, instance.version_id);
   const latest = actions.cachedModProvenance(instance.id);
   assert.ok(latest);
   assert.equal(latest.entries.get('a.jar')?.canonical_id, 'modrinth:a');
@@ -511,21 +511,52 @@ test('a project is asked for its picture once, and an unanswered request is aske
     assert.ok(provenance);
     return ['a.jar', 'b.jar'].map((file) => actions.artFor(provenance, provenance.entries.get(file), undefined));
   };
-  await actions.fetchModProvenance(instance.id);
+  await actions.fetchModProvenance(instance.id, instance.version_id);
   assert.deepEqual(pictures(), [undefined, undefined]);
-  await actions.fetchModProvenance(instance.id);
-  await actions.fetchModProvenance(instance.id);
+  await actions.fetchModProvenance(instance.id, instance.version_id);
+  await actions.fetchModProvenance(instance.id, instance.version_id);
   assert.deepEqual(pictures(), ['https://cdn.example/a.png', undefined]);
   assert.equal(asked, 2);
+});
+
+test('updates are asked for again only when something installed changed, or the last answer was not whole', async () => {
+  let version = 'v1';
+  let complete = false;
+  let asked = 0;
+  const { actions } = setup({
+    list: async () => ({
+      entries: [{ kind: 'mod', filename: 'a.jar', canonical_id: 'modrinth:a', version_id: version }],
+    }),
+    updates: async () => {
+      asked += 1;
+      return { updates: [], complete };
+    },
+  });
+  const look = async (game = 'fabric 1') => {
+    await actions.fetchModProvenance(instance.id, game);
+    return asked;
+  };
+  assert.equal(await look(), 1);
+  complete = true;
+  assert.equal(await look(), 2);
+  assert.equal(await look(), 2);
+  version = 'v2';
+  assert.equal(await look(), 3);
+  assert.equal(await look('fabric 2'), 4);
+  actions.forgetUpdateCheck(instance.id);
+  assert.equal(await look('fabric 2'), 5);
+  assert.equal(await look('fabric 2'), 5);
 });
 
 test('late provenance update failure cannot replace newer instance details', async () => {
   const oldUpdates = deferred();
   let checks = 0;
-  const { actions } = setup({ updates: async () => (++checks === 1 ? oldUpdates.promise : { updates: [] }) });
-  const first = actions.fetchModProvenance(instance.id);
+  const { actions } = setup({
+    updates: async () => (++checks === 1 ? oldUpdates.promise : { updates: [], complete: true }),
+  });
+  const first = actions.fetchModProvenance(instance.id, instance.version_id);
   await Promise.resolve();
-  await actions.fetchModProvenance(instance.id);
+  await actions.fetchModProvenance(instance.id, instance.version_id);
   const newest = actions.cachedModProvenance(instance.id);
   assert.ok(newest);
   oldUpdates.reject(new Error('Stale error'));

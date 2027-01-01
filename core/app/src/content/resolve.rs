@@ -1032,13 +1032,14 @@ pub async fn available_updates(
     target: &ResolutionTarget,
     manifest: &ContentManifest,
     live: &LiveManagedContent,
-) -> Result<Vec<AvailableUpdate>, ContentError> {
+) -> Result<super::view::UpdatesResponse, ContentError> {
     let installed: Vec<_> = manifest
         .entries()
         .iter()
         .filter(|entry| live.contains(entry))
         .cloned()
         .collect();
+    let mut complete = true;
     let mut candidates = Vec::new();
     for entry in &installed {
         if entry.kind() == ContentKind::Modpack {
@@ -1049,7 +1050,10 @@ pub async fn available_updates(
             .await
         {
             Ok(versions) => versions,
-            Err(ContentError::Provider(_) | ContentError::ProviderMetadataInvalid(_)) => continue,
+            Err(error @ (ContentError::Provider(_) | ContentError::ProviderMetadataInvalid(_))) => {
+                complete &= !error.is_transient();
+                continue;
+            }
             Err(error) => return Err(error),
         };
         if let Some(version) = newer_version(&versions, entry.version_id()) {
@@ -1067,7 +1071,10 @@ pub async fn available_updates(
     dependency_ids.sort_unstable();
     let dependency_versions = match service.version_identities(&dependency_ids).await {
         Ok(identities) => identities,
-        Err(ContentError::Provider(_) | ContentError::ProviderMetadataInvalid(_)) => HashMap::new(),
+        Err(error @ (ContentError::Provider(_) | ContentError::ProviderMetadataInvalid(_))) => {
+            complete &= !error.is_transient();
+            HashMap::new()
+        }
         Err(error) => return Err(error),
     };
     let mut updates = Vec::new();
@@ -1097,7 +1104,7 @@ pub async fn available_updates(
             });
         }
     }
-    Ok(updates)
+    Ok(super::view::UpdatesResponse { updates, complete })
 }
 
 /// The version to update to: the newest one that is at least as stable as the
@@ -1630,7 +1637,8 @@ mod tests {
 
         let updates = available_updates(&fixture.service, &resolver_target(), &manifest, &live)
             .await
-            .unwrap();
+            .unwrap()
+            .updates;
 
         assert_eq!(
             serde_json::to_value(updates).unwrap(),
@@ -1698,6 +1706,7 @@ mod tests {
             )
             .await
             .unwrap()
+            .updates
             .is_empty()
         );
         let updates = available_updates(
@@ -1707,17 +1716,21 @@ mod tests {
             &LiveManagedContent::from_entries([&root]),
         )
         .await
-        .unwrap();
+        .unwrap()
+        .updates;
         assert_eq!(updates.len(), 1);
         assert_eq!(updates[0].latest_version_id, "v3");
     }
 
     #[tokio::test]
     async fn available_updates_isolate_provider_failures() {
-        for response in [
-            ProviderResponse::Status(404),
-            ProviderResponse::Status(503),
-            ProviderResponse::Json(json!({"invalid": "version list"})),
+        for (response, complete) in [
+            (ProviderResponse::Status(404), true),
+            (ProviderResponse::Status(503), false),
+            (
+                ProviderResponse::Json(json!({"invalid": "version list"})),
+                true,
+            ),
         ] {
             let fixture = ProviderFixture::new(
                 Vec::new(),
@@ -1734,7 +1747,7 @@ mod tests {
             manifest
                 .try_upsert(update_entry("unavailable", ContentKind::Mod, None))
                 .unwrap();
-            let updates = available_updates(
+            let answer = available_updates(
                 &fixture.service,
                 &resolver_target(),
                 &manifest,
@@ -1742,7 +1755,8 @@ mod tests {
             )
             .await
             .expect("an unavailable project contributes no update");
-            assert!(updates.is_empty());
+            assert!(answer.updates.is_empty());
+            assert_eq!(answer.complete, complete);
 
             manifest
                 .try_upsert(update_entry(
@@ -1758,7 +1772,8 @@ mod tests {
                 &LiveManagedContent::from_entries(manifest.entries()),
             )
             .await
-            .expect("an unavailable project must not hide another project's update");
+            .expect("an unavailable project must not hide another project's update")
+            .updates;
             assert_eq!(
                 serde_json::to_value(updates).unwrap(),
                 json!([{
@@ -1862,7 +1877,8 @@ mod tests {
                 &LiveManagedContent::from_entries(manifest.entries()),
             )
             .await
-            .unwrap();
+            .unwrap()
+            .updates;
             let expected_projects = if resolved {
                 vec![
                     "modrinth:dependent",
@@ -1935,7 +1951,8 @@ mod tests {
             };
             let updates = available_updates(&fixture.service, &resolver_target(), &manifest, &live)
                 .await
-                .unwrap();
+                .unwrap()
+                .updates;
             assert_eq!(updates.is_empty(), blocked);
             if !blocked {
                 assert_eq!(updates[0].canonical_id.as_str(), "modrinth:dependent");

@@ -37,7 +37,7 @@ export function PacksPane({
   const [stamp, setStamp] = useState(0);
   // Read again when the tab opens: files may have been put into the folder since the page did.
   useEffect(() => listing.refresh(), []);
-  const { provenance } = useModProvenance(inst.id, stamp);
+  const { provenance } = useModProvenance(inst, stamp);
   const busy = resourceMutationState(inst.id).status === 'pending';
 
   const refresh = (): void => {
