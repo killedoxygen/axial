@@ -1,4 +1,4 @@
-"""Build the libraries that Axial brings along because no project publishes them. See README.md."""
+"""Build the libraries that no project publishes. Needs an Apple Silicon Mac with Xcode's tools and an arm64 JDK 8."""
 
 import argparse
 import concurrent.futures

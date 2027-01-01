@@ -1,5 +1,5 @@
 //! MultiMC and the launchers that began as a copy of it. All of them write the
-//! same files; see `docs/IMPORT.md`.
+//! same files.
 
 use super::{
     Found, Launcher, Note, Problem, Version, moment,
