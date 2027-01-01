@@ -77,7 +77,7 @@ pub(crate) fn build(request: LaunchPlanRequest) -> Result<ValidatedLaunchCommand
     }
     let settings = &request.settings;
     validate_settings(settings)?;
-    let (maximum, mut minimum) = heap(settings);
+    let (maximum, mut minimum) = (settings.max_memory_mb, settings.min_memory_mb);
     // Java 8 only takes more memory while a tenth of the time goes into cleaning it. A client that
     // Axial prepared leaves little to clean, so it would keep what it started with. Since 1.13 a
     // world needs more than that, and Java would clean without end while somebody plays.
@@ -331,20 +331,13 @@ fn valid_player_name(auth: &super::model::LaunchAuthContext) -> bool {
     }
 }
 
-fn heap(settings: &LaunchOptions) -> (i32, i32) {
-    (
-        settings.max_memory_mb.unwrap_or(4096),
-        settings.min_memory_mb.unwrap_or(512),
-    )
-}
-
 pub(crate) fn validate_settings(settings: &LaunchOptions) -> Result<(), LaunchPlanError> {
     if let Some((width, height)) = settings.resolution {
         if !(320..=16384).contains(&width) || !(320..=16384).contains(&height) {
             return Err(LaunchPlanError::InvalidResolution);
         }
     }
-    let (maximum, minimum) = heap(settings);
+    let (maximum, minimum) = (settings.max_memory_mb, settings.min_memory_mb);
     if !(crate::settings::HEAP_MIN_MB..=crate::settings::HEAP_MAX_MB).contains(&maximum)
         || !(crate::settings::INITIAL_HEAP_MIN_MB..=maximum).contains(&minimum)
     {

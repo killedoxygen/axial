@@ -589,8 +589,8 @@ pub(super) fn launch_options(
         _ => return Err(LaunchError::PlanRejected),
     };
     Ok(LaunchOptions {
-        min_memory_mb: Some(effective.min_memory_mb.min(max_memory_mb)),
-        max_memory_mb: Some(max_memory_mb),
+        min_memory_mb: effective.min_memory_mb.min(max_memory_mb),
+        max_memory_mb,
         resolution,
         extra_jvm_args: super::plan::split_extra_args(&effective.extra_jvm_args)
             .map_err(|_| LaunchError::PlanRejected)?,

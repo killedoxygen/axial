@@ -15,10 +15,7 @@ fn managed_vanilla_uses_the_same_metadata_threshold_with_either_optimization_set
         .unwrap();
         // The game refuses to start when it should begin with more than it may use.
         let small = launch_options(&settings, 256).unwrap();
-        assert_eq!(
-            (small.min_memory_mb, small.max_memory_mb),
-            (Some(256), Some(256))
-        );
+        assert_eq!((small.min_memory_mb, small.max_memory_mb), (256, 256));
         let mut options = launch_options(&settings, 4096).unwrap();
         options.defer_metadata_gc = resources::has_startup_headroom(&host, 4096);
         for (major, size) in [(21, 64), (25, 128)] {
