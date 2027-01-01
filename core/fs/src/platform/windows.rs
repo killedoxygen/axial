@@ -99,19 +99,6 @@ pub(crate) struct DirectoryCleanupHandle {
     deletion: Option<File>,
 }
 
-pub(crate) struct AbsoluteDirectoryGuard {
-    handle: DirectoryHandle,
-    identity: Identity,
-    bindings: Vec<AbsoluteDirectoryBinding>,
-}
-
-struct AbsoluteDirectoryBinding {
-    parent: DirectoryHandle,
-    name: OsString,
-    identity: Identity,
-    exact_name: bool,
-}
-
 pub(crate) struct RootGuard {
     handle: DirectoryHandle,
     pub(crate) identity: Identity,
@@ -122,7 +109,6 @@ struct RootBinding {
     parent: DirectoryHandle,
     name: OsString,
     identity: Identity,
-    exact_name: bool,
 }
 
 pub(crate) struct LeaseHandle {
@@ -201,53 +187,32 @@ pub(crate) fn leaf_names_equal_native(first: &OsStr, second: &OsStr) -> bool {
     unsafe { RtlEqualUnicodeString(&first, &second, 1) != 0 }
 }
 
-pub(crate) fn open_absolute_directory_guard(path: &Path) -> io::Result<AbsoluteDirectoryGuard> {
+/// The identity of the directory at this path. Every name on the way must be
+/// spelled exactly as it is on the disk.
+pub(crate) fn absolute_directory_identity(path: &Path) -> io::Result<Identity> {
     let (anchor, names) = windows_absolute_components(path)?;
-    let (mut current, _) = open_root_anchor(&anchor)?;
+    let (mut current, mut identity) = open_root_anchor(&anchor)?;
     let mut bindings = Vec::new();
     for name in names {
-        let child =
-            open_root_chain_directory_with_attributes(&current, &name, OBJ_CASE_INSENSITIVE)?;
-        let identity = directory_identity(&child)?;
-        bindings.push(AbsoluteDirectoryBinding {
+        let child = open_root_chain_directory(&current, &name)?;
+        identity = directory_identity(&child)?;
+        bindings.push(RootBinding {
             parent: current,
             name,
             identity,
-            exact_name: true,
         });
         current = child;
     }
-    let identity = directory_identity(&current)?;
-    let guard = AbsoluteDirectoryGuard {
-        handle: current,
-        identity,
-        bindings,
-    };
-    validate_absolute_directory_guard(&guard)?;
-    Ok(guard)
-}
-
-pub(crate) fn absolute_directory_identity(guard: &AbsoluteDirectoryGuard) -> Identity {
-    guard.identity
-}
-
-fn validate_absolute_directory_guard(guard: &AbsoluteDirectoryGuard) -> io::Result<()> {
-    if directory_identity(&guard.handle)? != guard.identity {
-        return Err(binding_changed("external directory changed identity"));
-    }
-    for binding in &guard.bindings {
-        let state = if binding.exact_name {
-            root_chain_exact_binding_state(&binding.parent, &binding.name, binding.identity)?
-        } else {
-            root_chain_binding_state(&binding.parent, &binding.name, binding.identity)?
-        };
-        if state != BindingState::Exact {
+    for binding in &bindings {
+        if root_chain_exact_binding_state(&binding.parent, &binding.name, binding.identity)?
+            != BindingState::Exact
+        {
             return Err(binding_changed(
                 "external directory ancestry changed binding",
             ));
         }
     }
-    Ok(())
+    Ok(identity)
 }
 
 fn windows_absolute_components(path: &Path) -> io::Result<(PathBuf, Vec<OsString>)> {
@@ -308,7 +273,6 @@ pub(crate) fn open_or_create_root(path: &Path) -> io::Result<RootGuard> {
             parent: current,
             name,
             identity,
-            exact_name: false,
         });
         current = child;
     }
@@ -372,7 +336,6 @@ fn retain_root_proof(root: &RootGuard) -> io::Result<RootGuard> {
                 parent: clone_directory_handle(&binding.parent)?,
                 name: binding.name.clone(),
                 identity: binding.identity,
-                exact_name: binding.exact_name,
             })
         })
         .collect::<io::Result<Vec<_>>>()?;
@@ -388,12 +351,9 @@ fn retain_root_proof(root: &RootGuard) -> io::Result<RootGuard> {
 pub(crate) fn validate_root(root: &RootGuard) -> io::Result<()> {
     validate_root_handle(root)?;
     for binding in &root.bindings {
-        let state = if binding.exact_name {
-            root_chain_exact_binding_state(&binding.parent, &binding.name, binding.identity)?
-        } else {
-            root_chain_binding_state(&binding.parent, &binding.name, binding.identity)?
-        };
-        if state != BindingState::Exact {
+        if root_chain_binding_state(&binding.parent, &binding.name, binding.identity)?
+            != BindingState::Exact
+        {
             return Err(binding_changed("application root ancestry changed binding"));
         }
     }
@@ -507,14 +467,6 @@ fn open_root_chain_directory(
     parent: &DirectoryHandle,
     name: &OsStr,
 ) -> io::Result<DirectoryHandle> {
-    open_root_chain_directory_with_attributes(parent, name, OBJ_CASE_INSENSITIVE)
-}
-
-fn open_root_chain_directory_with_attributes(
-    parent: &DirectoryHandle,
-    name: &OsStr,
-    object_flags: u32,
-) -> io::Result<DirectoryHandle> {
     let handle = DirectoryHandle::new(nt_open_relative_with_attributes(
         parent,
         name,
@@ -524,7 +476,7 @@ fn open_root_chain_directory_with_attributes(
             | ntapi::ntioapi::FILE_OPEN_REPARSE_POINT
             | ntapi::ntioapi::FILE_SYNCHRONOUS_IO_NONALERT,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-        object_flags,
+        OBJ_CASE_INSENSITIVE,
     )?);
     require_directory(&handle)?;
     Ok(handle)

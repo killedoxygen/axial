@@ -279,8 +279,7 @@ impl Directory {
         let authority = self.authority()?;
         let operation = authority.enter()?;
         self.validate(&operation)?;
-        let ancestry = platform::open_absolute_directory_guard(path)?;
-        if platform::absolute_directory_identity(&ancestry) != self.inner.identity.physical {
+        if platform::absolute_directory_identity(path)? != self.inner.identity.physical {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "directory projection does not match its retained capability",
