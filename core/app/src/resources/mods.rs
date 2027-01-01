@@ -102,12 +102,7 @@ pub(crate) fn list_mods(game: &Path) -> Result<Vec<InstanceModInfo>, ResourceErr
             continue;
         };
         let file = fs::symlink_metadata(game.join("mods").join(name.as_str()))?;
-        mods.push(InstanceModInfo {
-            name: name.as_str().into(),
-            size: file.len(),
-            modified_at: super::modified_at(&file),
-            enabled: false,
-        });
+        mods.push((name, file.len(), super::modified_at(&file)));
     }
     collect_mods(mods)
 }
@@ -133,15 +128,16 @@ fn listed_mod_name(name: &str) -> Option<PortableFileName> {
 /// The enabled and the disabled file of one name count as the same, as in the
 /// record of the content.
 fn collect_mods(
-    entries: impl IntoIterator<Item = InstanceModInfo>,
+    entries: impl IntoIterator<Item = (PortableFileName, u64, String)>,
 ) -> Result<Vec<InstanceModInfo>, ResourceError> {
     let mut mods = BTreeMap::new();
-    for entry in entries {
-        let Some(name) = listed_mod_name(&entry.name) else {
-            continue;
+    for (name, size, modified_at) in entries {
+        let entry = InstanceModInfo {
+            name: name.as_str().into(),
+            size,
+            modified_at,
+            enabled: name.key().as_str().ends_with(".jar"),
         };
-        let enabled = name.key().as_str().ends_with(".jar");
-        let entry = InstanceModInfo { enabled, ..entry };
         if mods
             .insert(managed_content_name_key(&name), entry)
             .is_some()
@@ -156,13 +152,9 @@ fn collect_mods(
 mod tests {
     use super::*;
 
-    fn entry(name: &str, size: u64) -> InstanceModInfo {
-        InstanceModInfo {
-            name: name.to_string(),
-            size,
-            modified_at: "2026-09-08T12:34:56+00:00".to_string(),
-            enabled: false,
-        }
+    fn entry(name: &str, size: u64) -> (PortableFileName, u64, String) {
+        let name = listed_mod_name(name).unwrap();
+        (name, size, "2026-09-08T12:34:56+00:00".to_string())
     }
 
     #[test]
