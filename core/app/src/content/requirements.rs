@@ -2,10 +2,11 @@
 //! the loader versions or mod versions a mod asks for, so they are read from
 //! the downloaded jars. What can't be read never stops an install.
 
+use crate::resources::metadata::{entry_bytes, lenient_json};
 use axial_minecraft::loaders::LoaderComponentId;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
-use std::io::{Cursor, Read};
+use std::io::Cursor;
 
 const MAX_METADATA_BYTES: u64 = 1 << 20;
 const MAX_NESTED_JAR_BYTES: u64 = 64 << 20;
@@ -323,27 +324,13 @@ fn wanted(predicates: &[String]) -> Option<String> {
     Some(predicate.trim_start_matches('=').to_string())
 }
 
-fn read_entry(
-    archive: &mut zip::ZipArchive<Cursor<&[u8]>>,
-    name: &str,
-    limit: u64,
-) -> Option<Vec<u8>> {
-    let entry = archive.by_name(name).ok()?;
-    if entry.size() > limit {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    entry.take(limit).read_to_end(&mut bytes).ok()?;
-    Some(bytes)
-}
-
 fn fabric(
     archive: &mut zip::ZipArchive<Cursor<&[u8]>>,
     depth: usize,
     budget: &mut usize,
 ) -> Option<Declared> {
-    let metadata = read_entry(archive, "fabric.mod.json", MAX_METADATA_BYTES)?;
-    let json = crate::resources::metadata::lenient_json(&metadata)?;
+    let metadata = entry_bytes(archive, "fabric.mod.json", MAX_METADATA_BYTES)?;
+    let json = lenient_json(&metadata)?;
     let id = json.get("id")?.as_str()?.to_string();
     let version = json
         .get("version")
@@ -405,7 +392,7 @@ fn fabric(
     {
         let nested = if depth < MAX_NESTED_DEPTH && *budget > 0 {
             *budget -= 1;
-            read_entry(archive, file, MAX_NESTED_JAR_BYTES).and_then(|bytes| {
+            entry_bytes(archive, file, MAX_NESTED_JAR_BYTES).and_then(|bytes| {
                 let mut nested = zip::ZipArchive::new(Cursor::new(bytes.as_slice())).ok()?;
                 fabric(&mut nested, depth + 1, budget)
             })
@@ -424,7 +411,7 @@ fn fabric(
 }
 
 fn forge(archive: &mut zip::ZipArchive<Cursor<&[u8]>>, name: &str) -> Option<Declared> {
-    let metadata = read_entry(archive, name, MAX_METADATA_BYTES)?;
+    let metadata = entry_bytes(archive, name, MAX_METADATA_BYTES)?;
     let table: toml::Table = std::str::from_utf8(&metadata).ok()?.parse().ok()?;
     let mut declared = Declared {
         name: table
