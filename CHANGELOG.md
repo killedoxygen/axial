@@ -8,6 +8,15 @@ bullets. `## [Unreleased]` collects work that has not shipped yet.
 
 ## [Unreleased]
 
+### Shaders
+- Shaders work right after you add them, in a plain game too. Axial brings Iris or Oculus, the mod that runs them, and the shader is on at the next start. What you have chosen in the game stays
+- If nothing runs shaders on an instance's version, Discover says so before you install one
+- Every instance has a Shaders tab. It shows which shader is on, turns on another one, and brings Iris or Oculus for shaders that you added earlier
+- Discover no longer lists shaders that only work as resource packs
+
+### Discover
+- "Add mods", "Add resource packs" and "Add shader packs" open Discover on just that kind
+
 ## [0.4.0-rc.10] - 2027-01-01
 
 ### Discord

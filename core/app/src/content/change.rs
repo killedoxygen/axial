@@ -83,6 +83,11 @@ impl Receipt {
         }
     }
 
+    pub(super) fn and(mut self, change: Option<Change>) -> Self {
+        self.changes.extend(change);
+        self
+    }
+
     pub(super) fn after_manifest(&self) -> &[u8] {
         &self.after_manifest
     }
@@ -121,6 +126,7 @@ pub(super) enum Source {
     Download(String),
     /// Another file of the instance.
     Local(String),
+    Written(Vec<u8>),
     Override,
 }
 
@@ -263,6 +269,7 @@ async fn prepare(mut work: Work<'_>, game: &Path, folder: &Path) -> Result<(), M
         let from = match (work.payloads.remove(&change.path), &change.source) {
             (Some(bytes), _) => Near::Bytes(bytes),
             (None, Some(Source::Local(path))) => Near::Copy(inside(game, path)?),
+            (None, Some(Source::Written(bytes))) => Near::Bytes(bytes.clone()),
             (None, Some(Source::Override)) => Near::Override(change.path.clone()),
             (None, Some(Source::Download(url))) => {
                 let want = Want::new(url, MAX_CONTENT_FILE_BYTES)

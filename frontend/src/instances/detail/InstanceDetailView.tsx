@@ -160,10 +160,8 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
   }
 
   const showModsTab = inst.version_display.supports_mods;
-  // Mods and shader loaders both need a mod loader; resource packs work everywhere.
-  const modTabs: Tab[] = ['mods', 'shaderpacks'];
-  const activeTab: Tab = !showModsTab && modTabs.includes(currentTab) ? 'worlds' : currentTab;
-  const visibleTabs = showModsTab ? TABS : TABS.filter((t) => !modTabs.includes(t.id));
+  const activeTab: Tab = !showModsTab && currentTab === 'mods' ? 'worlds' : currentTab;
+  const visibleTabs = showModsTab ? TABS : TABS.filter((t) => t.id !== 'mods');
   const launchAction = launchActionOf(inst);
   const installStatus = instanceInstallStatus(inst);
   const installTarget = installStatus.target;

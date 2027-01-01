@@ -3,7 +3,7 @@ import { contentCompatibility, getModpackTarget, planContent } from '../content/
 import { toast, errMessage } from '../app/toast';
 import type { CompatCandidate } from '../generated/CompatCandidate';
 import type { ModpackTarget } from '../generated/ModpackTarget';
-import { installableSelections } from './install-workflow';
+import { installableSelections, needsLoader } from './install-workflow';
 import { gameVersion, loader, selectionOf, tray, unstage, type TrayItem } from './state';
 
 const SETTLE_MS = 120;
@@ -110,8 +110,8 @@ export function recheck(): void {
 
 /** The picks with no build for a pack's loader and version, or that need one of those. */
 async function dropsAt(target: ModpackTarget, extras: TrayItem[]): Promise<ReadonlySet<string>> {
-  // A pack with no loader takes no mods; planned together, they would refuse the rest with them.
-  const loaderless = target.loader ? [] : extras.filter((item) => item.kind === 'mod');
+  // A pack with no loader takes no mods or shaders; planned together, they would refuse the rest with them.
+  const loaderless = target.loader ? [] : extras.filter(needsLoader);
   const asked = extras.filter((item) => !loaderless.includes(item)).map(selectionOf);
   const drops = new Set(loaderless.map((item) => item.canonical_id));
   if (asked.length === 0) return drops;

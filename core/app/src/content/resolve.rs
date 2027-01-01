@@ -8,6 +8,7 @@ use super::model::{
     LoaderGameFilter, ProjectMetadata, ProviderId, ReleaseChannel, VersionIdentity,
 };
 use super::provenance::{ContentManifest, LiveManagedContent, ManifestEntry, listed};
+use super::shaders::{self, ShaderLoader};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -38,6 +39,7 @@ pub enum ResolutionConflictReason {
     NoCompatibleVersion,
     RequiredDependencyUnidentified,
     StabilizationFailed,
+    NoShaderLoader,
     ExactVersionConflict {
         needed_by: Vec<String>,
     },
@@ -59,6 +61,7 @@ impl ResolutionConflictReason {
             Self::NoCompatibleVersion
             | Self::RequiredDependencyUnidentified
             | Self::StabilizationFailed
+            | Self::NoShaderLoader
             | Self::ExactVersionConflict { .. } => ResolutionConflictKind::Unavailable,
         }
     }
@@ -73,6 +76,9 @@ impl ResolutionConflictReason {
                 "It needs something that could not be identified.".into()
             }
             Self::StabilizationFailed => "What it needs contradicts itself.".into(),
+            Self::NoShaderLoader => {
+                "Nothing runs shaders with this loader and Minecraft version.".into()
+            }
             Self::ExactVersionConflict { needed_by } => match needed_by.as_slice() {
                 [] => "Different versions of it are needed.".into(),
                 [one] => format!("{one} needs another version of it."),
@@ -355,14 +361,18 @@ impl TargetedPlan {
         state: ContentPlanState,
         selections: &[ResolutionSelection],
         staying: &HashSet<CanonicalId>,
+        runs_shaders: bool,
         manifest: &ContentManifest,
         live: &LiveManagedContent,
     ) -> Result<Self, ResolutionError> {
         // Counts from before the requests, so a slow provider can't extend it.
         let expires_at = std::time::Instant::now() + std::time::Duration::from_secs(300);
         let target = state.target();
-        let resolution =
-            resolve_beside(service, target, selections, staying, manifest, live).await?;
+        let resolution = if runs_shaders {
+            resolve_beside(service, target, selections, staying, manifest, live).await?
+        } else {
+            resolve_with_shaders(service, target, selections, staying, manifest, live).await?
+        };
         Ok(Self {
             state,
             resolution,
@@ -465,7 +475,7 @@ fn require_installable_kind(
     if kind == ContentKind::Modpack {
         return Err(ResolutionError::ModpackRequiresInstance);
     }
-    if !target.supports_mods && kind.requires_mod_loader() {
+    if !target.supports_mods && kind == ContentKind::Mod {
         return Err(ResolutionError::ModLoaderRequired);
     }
     Ok(())
@@ -526,7 +536,7 @@ pub async fn resolve_content(
     live_content: &LiveManagedContent,
 ) -> Result<ContentResolution, ResolutionError> {
     let staying = HashSet::new();
-    resolve_beside(
+    resolve_with_shaders(
         service,
         target,
         selections,
@@ -535,6 +545,48 @@ pub async fn resolve_content(
         live_content,
     )
     .await
+}
+
+/// New shader packs bring the mod that runs them, because nothing here does yet.
+async fn resolve_with_shaders(
+    service: &ContentService,
+    target: &ResolutionTarget,
+    selections: &[ResolutionSelection],
+    staying: &HashSet<CanonicalId>,
+    manifest: &ContentManifest,
+    live: &LiveManagedContent,
+) -> Result<ContentResolution, ResolutionError> {
+    let id = |selection: &ResolutionSelection| CanonicalId(selection.canonical_id.clone());
+    let is_installed = |id: &CanonicalId| manifest.find(id).is_some_and(|it| live.contains(it));
+    let packs: Vec<_> = selections
+        .iter()
+        .filter(|selection| selection.kind == ContentKind::ShaderPack)
+        .map(id)
+        .filter(|id| !is_installed(id))
+        .collect();
+    if packs.is_empty() || shaders::is_chosen(selections) {
+        return resolve_beside(service, target, selections, staying, manifest, live).await;
+    }
+    if !target.supports_mods {
+        return Err(ResolutionError::ModLoaderRequired);
+    }
+    let loader = shaders::for_game(service, target).await?;
+    let mut all = selections.to_vec();
+    all.extend(loader.map(ShaderLoader::selection));
+    let resolution = resolve_beside(service, target, &all, staying, manifest, live).await;
+    let mut resolution = resolution?;
+    if loader.is_none() {
+        for id in packs {
+            let pack = resolution.items.iter().find(|item| item.canonical_id == id);
+            let subject_title = pack.map(|item| item.title.clone());
+            resolution.conflicts.push(ResolutionConflict {
+                canonical_id: Some(id),
+                subject_title,
+                reason: ResolutionConflictReason::NoShaderLoader,
+            });
+        }
+    }
+    Ok(resolution)
 }
 
 /// `staying` is installed and keeps its version, whatever else needs it.
@@ -1596,6 +1648,7 @@ mod tests {
             state.clone(),
             &[selection("modrinth:root", ContentKind::Mod)],
             &HashSet::new(),
+            false,
             &ContentManifest::default(),
             &LiveManagedContent::default(),
         )

@@ -1,17 +1,23 @@
 import type { JSX } from 'preact';
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { mediaTicketEpoch } from '../../../platform/transport';
-import { Button } from '../../../ui/Atoms';
+import { Button, Notice } from '../../../ui/Atoms';
 import { navigate } from '../../../app/route';
+import { showKind } from '../../../discover/state';
+import { getShaderSupport } from '../../../content/api';
+import { ContentAction } from '../../../discover/ContentAction';
+import { InstallConflictSheet, useInstallFlow } from '../../../discover/install-flow';
+import { gameLabel, NO_SHADERS } from '../../../discover/shared';
+import type { ShaderSupport } from '../../../generated/ShaderSupport';
 import type { EnrichedInstance } from '../../../generated/EnrichedInstance';
 import { fileArtUrl, type PackFolder } from '../../api';
-import { useModProvenance, type useListing } from '../listings';
+import { useListing, useModProvenance } from '../listings';
 import type { InstancePackInfo } from '../../../generated/InstancePackInfo';
 import { openInstanceFolder } from '../instance-actions';
 import { EntryPane, compareEntries, fileDisplayName, type EntryView } from '../components/entries';
 import { packMembership } from '../components/pack-origin';
 import { resourceMutationState } from '../bulk-actions';
-import { applyModUpdates, artFor, updateFor } from '../mod-actions';
+import { applyModUpdates, artFor, setModsEnabled, updateFor } from '../mod-actions';
 import { PACK_NOUN, packMenuItems, removePacks, type PackRow } from '../pack-actions';
 import { updateLabel } from '../version-label';
 
@@ -20,8 +26,7 @@ const KIND = { resourcepacks: 'resource_pack', shaderpacks: 'shader_pack' } as c
 const EMPTY_HINT: Record<PackFolder, string> = {
   resourcepacks:
     'Find resource packs in Discover, or drop .zip files into the folder. Turn them on in game from Options.',
-  shaderpacks:
-    'Find shaders in Discover, or drop .zip files into the folder. Shaders need a shader loader such as Iris.',
+  shaderpacks: 'Find shaders in Discover, or drop .zip files into the folder.',
 };
 
 export function PacksPane({
@@ -39,10 +44,16 @@ export function PacksPane({
   useEffect(() => listing.refresh(), []);
   const { provenance } = useModProvenance(inst.id, stamp);
   const busy = resourceMutationState(inst.id).status === 'pending';
+  const shaders = useListing(inst.id, `${folder}/support`, () =>
+    folder === 'shaderpacks' ? getShaderSupport(inst.id) : Promise.resolve(null),
+  );
+  const support = shaders.data;
+  const on = support?.state === 'runs' ? support.on : undefined;
 
   const refresh = (): void => {
     setStamp((value) => value + 1);
     listing.refresh();
+    shaders.refresh();
   };
 
   const game = inst.version_display.minecraft_label;
@@ -58,7 +69,8 @@ export function PacksPane({
       const base = pack.name.replace(/\.disabled$/i, '');
       const entry = pack.directory ? undefined : managed.get(base);
       const update = updateFor(provenance, entry);
-      byKey.set(pack.name, { pack, entry, update });
+      const canTurnOn = support?.state === 'runs' && pack.enabled && pack.name !== on;
+      byKey.set(pack.name, { pack, entry, update, canTurnOn });
       return {
         key: pack.name,
         title: entry?.title ?? fileDisplayName(pack.name),
@@ -74,16 +86,20 @@ export function PacksPane({
         icon: folder === 'resourcepacks' ? 'image' : 'palette',
         pack: membership.get(`${folder}/${base}`),
         disabled: !pack.enabled,
+        on: pack.name === on,
         folder: pack.directory,
         update: update && updateLabel(update.latest_version_number, game, update.latest_channel),
       };
     });
     return { rows: rows.sort(compareEntries), byKey };
-  }, [listing.data, provenance, folder, game, inst.id, mediaTicketEpoch]);
+  }, [listing.data, provenance, folder, game, inst.id, mediaTicketEpoch, support]);
 
   const pending = useMemo(() => [...byKey.values()].flatMap((row) => (row.update ? [row.update] : [])), [byKey]);
   const openFolder = (): void => void openInstanceFolder(inst.id, folder);
-  const browse = (): void => navigate({ name: 'discover', target: inst.id });
+  const browse = (): void => {
+    showKind(KIND[folder]);
+    navigate({ name: 'discover', target: inst.id });
+  };
 
   return (
     <EntryPane
@@ -108,7 +124,7 @@ export function PacksPane({
       }
       empty={{
         title: `No ${noun}s in this instance`,
-        hint: EMPTY_HINT[folder],
+        hint: support?.state === 'missing' ? NO_SHADERS : EMPTY_HINT[folder],
         actions: (
           <>
             <Button variant="secondary" icon="compass" onClick={browse}>
@@ -143,6 +159,54 @@ export function PacksPane({
             ),
         },
       ]}
-    />
+    >
+      {rows.length > 0 && support && <ShaderNotice inst={inst} support={support} onDone={refresh} />}
+    </EntryPane>
+  );
+}
+
+/** Why none of the shader packs shows in the game, and what changes that. */
+function ShaderNotice({
+  inst,
+  support,
+  onDone,
+}: {
+  inst: EnrichedInstance;
+  support: ShaderSupport;
+  onDone: () => void;
+}): JSX.Element | null {
+  const flow = useInstallFlow(inst.id);
+  if (support.state === 'runs') return null;
+  if (support.state === 'missing') {
+    return <Notice title={`No shaders for ${gameLabel(inst)}`}>{NO_SHADERS}</Notice>;
+  }
+  if (support.state === 'disabled') {
+    const { name, title } = support;
+    return (
+      <Notice
+        title={`Shaders need ${title}, which is disabled`}
+        actions={
+          <Button icon="play" onClick={() => void setModsEnabled(inst, [{ name, enabled: false }], true, onDone)}>
+            Enable {title}
+          </Button>
+        }
+      />
+    );
+  }
+  const { canonical_id, title, loader_key } = support;
+  return (
+    <>
+      <Notice
+        title={`Shaders need ${title}`}
+        actions={
+          <ContentAction
+            item={{ canonical_id, title, kind: 'mod', loaders: [loader_key ?? inst.version_display.loader_key] }}
+            instance={inst}
+            flow={flow}
+          />
+        }
+      />
+      <InstallConflictSheet flow={flow} />
+    </>
   );
 }

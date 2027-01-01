@@ -233,6 +233,10 @@ pub(super) fn build_facets(query: &ContentQuery) -> String {
     {
         groups.push(vec![format!("categories:{loader}")]);
     }
+    if query.kind == ContentKind::ShaderPack {
+        // The others are resource packs, and do nothing among the shaders.
+        groups.push(vec!["categories:iris".into()]);
+    }
     if let Some(game_version) = query
         .game_version
         .as_ref()
@@ -765,11 +769,11 @@ mod tests {
 
     #[test]
     fn filters_preserve_all_content_kinds_and_sort_orders() {
-        for (kind, upstream, loader_applies) in [
-            (ContentKind::Mod, "mod", true),
-            (ContentKind::Modpack, "modpack", true),
-            (ContentKind::ShaderPack, "shader", false),
-            (ContentKind::ResourcePack, "resourcepack", false),
+        for (kind, upstream, category) in [
+            (ContentKind::Mod, "mod", Some("fabric")),
+            (ContentKind::Modpack, "modpack", Some("fabric")),
+            (ContentKind::ShaderPack, "shader", Some("iris")),
+            (ContentKind::ResourcePack, "resourcepack", None),
         ] {
             let mut query = ContentQuery::new(kind);
             query.loader = Some("fabric".into());
@@ -777,13 +781,15 @@ mod tests {
             query.categories = vec!["adventure".into(), "".into()];
             let facets: Vec<Vec<String>> = serde_json::from_str(&build_facets(&query)).unwrap();
             assert_eq!(facets[0], [format!("project_type:{upstream}")]);
-            assert_eq!(
-                facets.contains(&vec!["categories:fabric".into()]),
-                loader_applies
-            );
+            for expected in ["fabric", "iris"] {
+                assert_eq!(
+                    facets.contains(&vec![format!("categories:{expected}")]),
+                    category == Some(expected)
+                );
+            }
             assert!(facets.contains(&vec!["versions:1.21.6".into()]));
             assert!(facets.contains(&vec!["categories:adventure".into()]));
-            assert_eq!(facets.len(), if loader_applies { 4 } else { 3 });
+            assert_eq!(facets.len(), if category.is_some() { 4 } else { 3 });
         }
         assert_eq!(
             [

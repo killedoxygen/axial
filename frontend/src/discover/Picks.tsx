@@ -14,8 +14,9 @@ import type { ResolutionSelection } from '../generated/ResolutionSelection';
 import { navigate } from '../app/route';
 import { tellQueued } from './actions';
 import { type Fit, recheck, staging } from './fit';
-import { loaderAlong } from './in-instance';
+import { comesAlong, loaderAlong } from './in-instance';
 import { InstallConflictSheet, useInstallFlow } from './install-flow';
+import { needsLoader } from './install-workflow';
 import { createEach, openStaged, type StagedPack } from './make';
 import { InstanceTargetPicker, KIND_ICON, KIND_NOUN, tagLabel } from './shared';
 import { clearTray, selectionOf, targetInstance, tray, unstage, unstageAll, type TrayItem } from './state';
@@ -70,13 +71,19 @@ export function Picks(): JSX.Element | null {
   const count = plural(items.length, 'pick', 'picks');
   const minecraft = instance?.version_display.minecraft_label;
   const loaders = candidates.filter(({ game_version }) => game_version === minecraft).map(({ loader }) => loader);
-  const along =
-    instance && extras.some(({ kind }) => kind === 'mod') && loaderAlong(instance, { kind: 'mod', loaders });
+  const along = instance && extras.some(needsLoader) ? loaderAlong(instance, { kind: 'mod', loaders }) : undefined;
+  const names =
+    instance &&
+    comesAlong(
+      instance,
+      extras.map(({ kind }) => kind),
+      along,
+    );
 
   const addToInstance = async (): Promise<void> => {
     const taken = extras.map(selectionOf);
     setWorking(true);
-    const outcome = await flow.add(taken, plural(taken.length, 'pick', 'picks'), along || undefined);
+    const outcome = await flow.add(taken, plural(taken.length, 'pick', 'picks'), along);
     setWorking(false);
     if (outcome.status === 'queued') queued(taken, outcome.plan);
   };
@@ -109,7 +116,7 @@ export function Picks(): JSX.Element | null {
         }
         facts={
           instance ? (
-            along && <Chip icon="puzzle">Adds {tagLabel(along)}</Chip>
+            names && <Chip icon="puzzle">Adds {names}</Chip>
           ) : (
             <span class="cp-facts" aria-live="polite">
               {pending ? (

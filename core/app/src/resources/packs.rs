@@ -99,7 +99,7 @@ pub(crate) fn list_packs(
     Ok(packs)
 }
 
-fn pack_name(name: &str) -> Result<PortableName, ResourceError> {
+pub(crate) fn pack_name(name: &str) -> Result<PortableName, ResourceError> {
     PortableName::new_exact(name)
         .ok()
         .filter(|name| !managed_content_name_is_reserved(name))

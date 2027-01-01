@@ -15,10 +15,19 @@ import { errMessage } from '../app/toast';
 import { actionVerb } from './ContentAction';
 import { gameVersionOptions, KIND_CATEGORIES, LOADER_OPTIONS, SORT_OPTIONS } from './filters';
 import { staging } from './fit';
+import { isShaderInVain } from './in-instance';
 import { InstallConflictSheet, useInstallFlow } from './install-flow';
 import { InstallTarget } from './InstallTarget';
 import { ResultGhost, ResultRow } from './ResultRow';
-import { gameLabel, InstanceTargetPicker, KIND_NOUN, KIND_TABS, tagLabel, usesLoaderFilter } from './shared';
+import {
+  gameLabel,
+  InstanceTargetPicker,
+  KIND_NOUN,
+  KIND_TABS,
+  NO_SHADERS,
+  tagLabel,
+  usesLoaderFilter,
+} from './shared';
 import {
   category,
   clearFilters,
@@ -39,6 +48,7 @@ import {
   targetInstance,
   total,
   tray,
+  showKind,
 } from './state';
 import { Picks } from './Picks';
 import { inHandResult, useResultKeys } from './use-result-keys';
@@ -135,13 +145,13 @@ export function DiscoverView(): JSX.Element {
   useResultKeys({ listRef, searchRef, searchKey, onOpen: open });
 
   const changeKind = (next: ContentKind): void => {
-    kind.value = next;
+    showKind(next);
     if (!usesLoaderFilter(next)) loader.value = '';
-    category.value = '';
   };
 
-  const items = listed.value;
-  const found = total.value - (results.value.length - items.length);
+  const noShaders = instance && isShaderInVain(instance, currentKind);
+  const items = noShaders ? [] : listed.value;
+  const found = noShaders ? 0 : total.value - (results.value.length - items.length);
   const isLoading = loading.value;
   const error = searchError.value;
   const inHand = inHandResult();
@@ -324,6 +334,8 @@ export function DiscoverView(): JSX.Element {
             <ResultGhost key={index} covers={covers} />
           ))}
         </div>
+      ) : noShaders ? (
+        <Empty title={`No shaders for ${gameLabel(instance)}`}>{NO_SHADERS}</Empty>
       ) : items.length === 0 ? (
         <Empty
           title="Nothing matched"

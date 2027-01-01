@@ -17,6 +17,7 @@ use super::{
         ContentPlanState, ExistingFile, Refused, ResolutionError, ResolutionSelection,
         ResolutionTarget, TargetedPlan, validated_target,
     },
+    shaders::{self, ShaderSupport},
 };
 use crate::{
     files::{PortableName, ScopedPath},
@@ -854,6 +855,12 @@ impl ContentMutations {
         Ok((target, view.manifest, view.live))
     }
 
+    /// What the files of the instance tell about its shaders. `None` if nothing there runs them.
+    pub(crate) fn shaders(&self, id: &InstanceId) -> Result<Option<ShaderSupport>, MutationError> {
+        let view = self.view(id)?;
+        Ok(shaders::support(view.instance.folder(), &view.manifest))
+    }
+
     pub fn installed(&self, id: &InstanceId) -> Result<ContentManifest, MutationError> {
         Ok(self.view(id)?.manifest)
     }
@@ -989,10 +996,11 @@ impl ContentMutations {
         selections: &[ResolutionSelection],
     ) -> Result<TargetedPlan, MutationError> {
         self.refuse_while_playing(id)?;
-        self.plan_beside(service, id, selections, &HashSet::new())
+        self.plan_beside(service, id, selections, &HashSet::new(), false)
             .await
     }
 
+    /// For selections that name everything that was accepted, so nothing comes along.
     pub async fn plan_admitted(
         &self,
         service: &ContentService,
@@ -1003,7 +1011,7 @@ impl ContentMutations {
             .validate_current()
             .map_err(|_| MutationError::Changed)?;
         let id = &instance.record().instance.id;
-        self.plan_beside(service, id, selections, &HashSet::new())
+        self.plan_beside(service, id, selections, &HashSet::new(), true)
             .await
     }
 
@@ -1016,6 +1024,7 @@ impl ContentMutations {
         id: &InstanceId,
         selections: &[ResolutionSelection],
         staying: &HashSet<CanonicalId>,
+        is_complete: bool,
     ) -> Result<TargetedPlan, MutationError> {
         let View {
             instance,
@@ -1025,14 +1034,26 @@ impl ContentMutations {
         let game = self.game_of(instance.record());
         let state = ContentPlanState::from_instance(instance.record(), &game, &manifest, &live)
             .map_err(|_| MutationError::Changed)?;
-        let mut plan = TargetedPlan::resolve(service, state, selections, staying, &manifest, &live)
-            .await
-            .map_err(|error| match error {
-                ResolutionError::ModLoaderRequired => {
-                    MutationError::NeedsLoader(game.minecraft_version.clone())
-                }
-                error => error.into(),
-            })?;
+        let is_shader = |it: &ResolutionSelection| it.kind == ContentKind::ShaderPack;
+        let runs_shaders = is_complete
+            || !selections.iter().any(is_shader)
+            || shaders::installed(instance.folder(), &manifest).is_some();
+        let mut plan = TargetedPlan::resolve(
+            service,
+            state,
+            selections,
+            staying,
+            runs_shaders,
+            &manifest,
+            &live,
+        )
+        .await
+        .map_err(|error| match error {
+            ResolutionError::ModLoaderRequired => {
+                MutationError::NeedsLoader(game.minecraft_version.clone())
+            }
+            error => error.into(),
+        })?;
         // Files that a change has brought meanwhile are not the player's, whether it still runs
         // or has ended.
         let folder = instance.folder();
@@ -1071,6 +1092,7 @@ impl ContentMutations {
                     &instance.record().instance.id,
                     &selections,
                     &staying,
+                    false,
                 )
                 .await?;
             let checks_mods = plan.state().target().checks_mods();
@@ -1204,6 +1226,7 @@ impl ContentMutations {
                 after.try_set_enabled(&file.canonical_id, false)?;
             }
         }
+        let shader = shaders::switch_on(game, &before, &files);
         let sources = files
             .into_iter()
             .map(|file| {
@@ -1217,7 +1240,8 @@ impl ContentMutations {
                 ))
             })
             .collect::<Result<HashMap<_, _>, MutationError>>()?;
-        self.prepare_batch(instance, before, raw, after, sources, Some(replace))
+        let receipt = self.prepare_batch(instance, before, raw, after, sources, Some(replace))?;
+        Ok(receipt.and(shader))
     }
 
     pub fn remove(

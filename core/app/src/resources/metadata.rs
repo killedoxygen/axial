@@ -178,6 +178,16 @@ pub(crate) fn mod_title<R: Read + Seek>(archive: &mut zip::ZipArchive<R>) -> Opt
     mod_metadata(archive).0.title
 }
 
+/// What the loaders call the mod in a file.
+pub(crate) fn mod_id(path: &Path) -> Option<String> {
+    let mut archive = open(path, ARCHIVE_READ_BYTES)?;
+    MANIFESTS.iter().find_map(|manifest| {
+        let bytes = entry_bytes(&mut archive, manifest.path, METADATA_MAX_BYTES)?;
+        let tree = (manifest.parse)(&bytes)?;
+        (manifest.facts)(&tree).id.map(str::to_owned)
+    })
+}
+
 /// Describe a mod from its manifests and name its icon. Each fact is the first manifest's that
 /// states it, and the icon is the first named place that holds a file, so a manifest that is
 /// unreadable, incomplete or wrong about its art costs only what it alone knew.

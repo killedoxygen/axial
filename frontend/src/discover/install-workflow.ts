@@ -14,6 +14,11 @@ export interface InstallWorkflowSnapshot {
   staged: ResolutionSelection[];
 }
 
+/** What a game without a mod loader can't show. A shader needs one for the mod that runs it. */
+export function needsLoader({ kind }: Pick<ResolutionSelection, 'kind'>): boolean {
+  return kind === 'mod' || kind === 'shader_pack';
+}
+
 /**
  * Selections that no unavailable conflict blocks, directly or through a
  * dependency. Empty if that leaves none or all, or if a blocked project can't

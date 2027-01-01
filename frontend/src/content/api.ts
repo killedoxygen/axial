@@ -13,6 +13,7 @@ import type { ModpackTarget } from '../generated/ModpackTarget';
 import type { ModpackFilesPlan } from '../generated/ModpackFilesPlan';
 import type { ResolutionPlan } from '../generated/ResolutionPlan';
 import type { TargetRef } from '../generated/TargetRef';
+import type { ShaderSupport } from '../generated/ShaderSupport';
 import type { RequiredRefusal } from '../generated/RequiredRefusal';
 import type { InstallAccepted } from '../generated/InstallAccepted';
 
@@ -143,6 +144,11 @@ export function installModpack(
 
 export function listInstanceContent(instanceId: string): Promise<InstalledContent> {
   return request('GET', `/instances/${encodeURIComponent(instanceId)}/content`);
+}
+
+/** What the shader packs of an instance need to show. */
+export function getShaderSupport(instanceId: string): Promise<ShaderSupport> {
+  return request('GET', `/instances/${encodeURIComponent(instanceId)}/content/shaders`);
 }
 
 export function getInstanceContentArt(instanceId: string): Promise<ArtResponse> {

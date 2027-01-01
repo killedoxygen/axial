@@ -8,5 +8,4 @@ pub mod from_pack;
 pub mod game;
 pub mod model;
 pub mod setup;
-mod shaders;
 mod tone;

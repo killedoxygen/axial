@@ -1,3 +1,4 @@
+import type { ShaderSupport } from '../generated/ShaderSupport';
 import type { ApplicationStatus } from '../generated/ApplicationStatus';
 import type { Change } from '../generated/Change';
 import type { CreateOption } from '../generated/CreateOption';
@@ -608,6 +609,22 @@ function mockPacks(instanceId: string, folder: 'resourcepacks' | 'shaderpacks'):
       metadata: mockPackMetadata[entry.filename] ?? { authors: [], icon: false },
     }));
   return [...managed, ...(mockLocalPacks[instanceId]?.[folder] ?? [])].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+const MOCK_IRIS = { canonical_id: 'modrinth:YL57xq9U', title: 'Iris' };
+const mockShaderOn: Record<string, string> = {};
+
+function mockShaderSupport(instanceId: string): ShaderSupport {
+  const { loader_key, supports_mods } = findInstance(instanceId).version_display;
+  if (loader_key === 'forge') return { state: 'missing' };
+  const iris = (mockInstanceContent[instanceId] ?? []).some((entry) => entry.canonical_id === MOCK_IRIS.canonical_id);
+  if (iris) return { state: 'runs', on: mockShaderOn[instanceId] ?? mockPacks(instanceId, 'shaderpacks')[0]?.name };
+  return { state: 'needs', ...MOCK_IRIS, ...(!supports_mods && { loader_key: 'fabric' }) };
+}
+
+function mockTurnOnShader(instanceId: string, name: string): unknown {
+  mockShaderOn[instanceId] = name;
+  return { status: 'ok' };
 }
 
 function mockDeletePack(instanceId: string, folder: 'resourcepacks' | 'shaderpacks', name: string): unknown {
@@ -1310,6 +1327,7 @@ const handlers: Record<string, Handler> = {
   'POST /instances/{id}/mods/import': (body, path, request) =>
     mockImportMod(instanceIdFromSubPath(path), request?.searchParams.get('name') ?? '', body),
   'GET /instances/{id}/content': (_body, path) => mockInstanceContentList(instanceIdFromContentPath(path)),
+  'GET /instances/{id}/content/shaders': (_body, path) => mockShaderSupport(instanceIdFromSubPath(path)),
   'GET /instances/{id}/content/art': (_body, path) => mockContentArt(instanceIdFromSubPath(path)),
   'GET /instances/{id}/content/updates': (_body, path) => mockContentUpdates(instanceIdFromSubPath(path)),
   'GET /instances/{id}/resources': (_body, path) => mockInstanceResources(instanceIdFromSubPath(path)),
@@ -1320,6 +1338,8 @@ const handlers: Record<string, Handler> = {
     mockDeletePack(instanceIdFromSubPath(path), 'resourcepacks', lastPathSegment(path)),
   'DELETE /instances/{id}/shaderpacks/{name}': (_body, path) =>
     mockDeletePack(instanceIdFromSubPath(path), 'shaderpacks', lastPathSegment(path)),
+  'POST /instances/{id}/shaderpacks/{name}/on': (_body, path) =>
+    mockTurnOnShader(instanceIdFromSubPath(path), decodeURIComponent((path ?? '').split('/')[4] ?? '')),
   'DELETE /install/queue/failures/{id}': (_body, path) => mockDismissFailure(lastPathSegment(path)),
   'PUT /instances/{id}/mods/{name}': (body, path) =>
     mockSetModEnabled(instanceIdFromSubPath(path), modNameFromPath(path), body),
@@ -1532,6 +1552,10 @@ function handlerKey(method: string, path: string): string {
   if (/^\/accounts\/[^/]+\/select$/.test(path)) return `${method} /accounts/{id}/select`;
   if (/^\/instances\/[^/]+\/content$/.test(path)) return `${method} /instances/{id}/content`;
   if (/^\/instances\/[^/]+\/content\/uninstall$/.test(path)) return `${method} /instances/{id}/content/uninstall`;
+  if (/^\/instances\/[^/]+\/content\/shaders$/.test(path)) return `${method} /instances/{id}/content/shaders`;
+  if (/^\/instances\/[^/]+\/shaderpacks\/[^/]+\/on$/.test(path)) {
+    return `${method} /instances/{id}/shaderpacks/{name}/on`;
+  }
   if (/^\/instances\/[^/]+\/content\/art$/.test(path)) return `${method} /instances/{id}/content/art`;
   if (/^\/instances\/[^/]+\/content\/updates$/.test(path)) return `${method} /instances/{id}/content/updates`;
   if (/^\/instances\/[^/]+\/resources$/.test(path)) return `${method} /instances/{id}/resources`;

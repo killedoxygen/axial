@@ -144,7 +144,6 @@ impl SetupWork {
                         .await
                         .map_err(|_| InstanceError::SettlementRequired)??;
                 }
-                super::shaders::start_with_pack(self.admitted.folder(), &stored.artifacts);
             }
             StoredSetupIntent::Modpack(stored) => {
                 stored
