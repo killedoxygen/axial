@@ -614,7 +614,7 @@ async fn interrupted_setups_go_on_by_themselves_and_one_that_cannot_holds_up_nob
     let (content, mutations) = service.content.as_ref().unwrap();
     service.installs = Arc::new(restored.with_content(content.clone(), mutations.clone()));
     let service = Arc::new(service);
-    let (_, mut changes) = service.installs.subscribe();
+    let mut changes = service.installs.changes();
     service.resume_interrupted();
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         while !service.installs.status(&queue_id).unwrap().done {

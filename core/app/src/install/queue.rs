@@ -204,7 +204,8 @@ struct Inner {
     owner: TaskOwner,
     runtime: ManagedRuntimeCache,
     state: Mutex<State>,
-    latest: watch::Sender<InstallQueueStateResponse>,
+    changed: watch::Sender<()>,
+    lineup: watch::Sender<Lineup>,
     scheduling: AtomicBool,
     natives: super::vanilla::NativeRetention,
     inventories: InventoryRetention,
@@ -212,6 +213,21 @@ struct Inner {
 impl Inner {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().expect("install queue lock")
+    }
+}
+/// What the queue did to the library and what it still has to do. Progress leaves it alone.
+pub(crate) struct Lineup {
+    pub registry_revision: u64,
+    active: Option<String>,
+    queued: VecDeque<String>,
+}
+impl Lineup {
+    fn of(state: &State) -> Self {
+        Self {
+            registry_revision: state.registry_revision,
+            active: state.active.clone(),
+            queued: state.queued.clone(),
+        }
     }
 }
 struct State {
@@ -414,7 +430,6 @@ impl InstallQueue {
                 },
             );
         }
-        let (latest, _) = watch::channel(project(&state));
         let work = axial_resource::process_physical_work();
         work.set_host_probe(crate::launch::resources::host_pressure);
         Ok(Self {
@@ -424,8 +439,9 @@ impl InstallQueue {
                 exclusions,
                 owner,
                 runtime,
+                lineup: watch::Sender::new(Lineup::of(&state)),
                 state: Mutex::new(state),
-                latest,
+                changed: watch::Sender::new(()),
                 scheduling: AtomicBool::new(false),
                 natives: super::vanilla::NativeRetention::default(),
                 inventories: InventoryRetention::default(),
@@ -648,14 +664,12 @@ impl InstallQueue {
         state.registry_revision = state.registry_revision.saturating_add(1);
         publish(&self.inner, &mut state);
     }
-    pub fn subscribe(
-        &self,
-    ) -> (
-        InstallQueueStateResponse,
-        watch::Receiver<InstallQueueStateResponse>,
-    ) {
-        let state = self.inner.state();
-        (project(&state), self.inner.latest.subscribe())
+    /// Resolves whenever the snapshot is another one, also with each step of a download.
+    pub fn changes(&self) -> watch::Receiver<()> {
+        self.inner.changed.subscribe()
+    }
+    pub(crate) fn lineup(&self) -> watch::Receiver<Lineup> {
+        self.inner.lineup.subscribe()
     }
     /// Without the history and what a restart needs.
     pub fn status(&self, id: &str) -> Result<InstallStatusResponse, InstallError> {
@@ -1113,7 +1127,7 @@ impl InstallQueue {
             return;
         }
         let queue = self.clone();
-        let mut queue_changes = self.inner.latest.subscribe();
+        let mut queue_changes = self.changes();
         tokio::spawn(async move {
             loop {
                 {
@@ -2242,7 +2256,16 @@ fn queue_failure(
 }
 fn publish(inner: &Inner, state: &mut State) {
     state.revision = state.revision.saturating_add(1);
-    inner.latest.send_replace(project(state));
+    inner.changed.send_replace(());
+    inner.lineup.send_if_modified(|lineup| {
+        let is_same = lineup.registry_revision == state.registry_revision
+            && lineup.active == state.active
+            && lineup.queued == state.queued;
+        if !is_same {
+            *lineup = Lineup::of(state);
+        }
+        !is_same
+    });
 }
 fn project(state: &State) -> InstallQueueStateResponse {
     let active = state.active.as_ref().and_then(|id| {
@@ -2864,7 +2887,8 @@ pub(crate) mod tests {
         let joined_id = id.clone();
         let waiter = tokio::spawn(async move { joined_queue.join_worker(&joined_id, task).await });
         completion.await.unwrap();
-        let (terminal, mut changes) = queue.subscribe();
+        let mut lineup = queue.lineup();
+        let terminal = queue.snapshot();
         assert!(queue.status(&id).unwrap().done);
         assert!(terminal.active.is_none());
         assert!(
@@ -2874,8 +2898,8 @@ pub(crate) mod tests {
         );
         release.add_permits(1);
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            while changes.borrow_and_update().registry_revision == terminal.registry_revision {
-                changes.changed().await.unwrap();
+            while lineup.borrow_and_update().registry_revision == terminal.registry_revision {
+                lineup.changed().await.unwrap();
             }
         })
         .await

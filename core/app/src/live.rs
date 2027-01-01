@@ -58,7 +58,7 @@ impl Live {
             ..
         } = self.clone();
         select_all([
-            part(installs.subscribe().1, move || {
+            part(installs.changes(), move || {
                 Change::Installs(installs.snapshot())
             }),
             part(sessions.subscribe_changes(), move || {
@@ -137,12 +137,12 @@ fn import(import: ImportService) -> BoxStream<'static, Change> {
 /// set an instance up.
 fn library(setup: Arc<SetupService>, installs: Arc<InstallQueue>) -> BoxStream<'static, Change> {
     let mut released = setup.exclusions().released();
-    let (_, mut queue) = installs.subscribe();
+    let mut lineup = installs.lineup();
     stream! {
         let mut sent: Option<LibraryView> = None;
         loop {
             released = released.resubscribe();
-            let before = work(&queue.borrow_and_update());
+            lineup.mark_unchanged();
             match setup.library() {
                 Ok(library) => if sent.as_ref() != Some(&library) {
                     sent = Some(library.clone());
@@ -152,19 +152,9 @@ fn library(setup: Arc<SetupService>, installs: Arc<InstallQueue>) -> BoxStream<'
             }
             select! {
                 _ = released.recv() => {}
-                _ = queue.wait_for(|now| work(now) != before) => {}
+                _ = lineup.changed() => {}
             }
         }
     }
     .boxed()
-}
-
-fn work(queue: &InstallQueueStateResponse) -> impl PartialEq + use<> {
-    let waiting: Vec<_> = queue
-        .items
-        .iter()
-        .map(|item| item.queue_id.clone())
-        .collect();
-    let active = queue.active.as_ref().map(|active| active.queue_id.clone());
-    (queue.registry_revision, active, waiting)
 }
