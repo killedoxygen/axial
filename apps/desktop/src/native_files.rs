@@ -32,18 +32,10 @@ pub trait FileTarget: Clone + Send + Sync + 'static {
 }
 
 /// The one dialog a target may show, and what the drag in progress would add.
+#[derive(Clone)]
 pub struct Files<K> {
     pub picker: Arc<Mutex<()>>,
     hovered: Arc<StdMutex<Option<K>>>,
-}
-
-impl<K> Clone for Files<K> {
-    fn clone(&self) -> Self {
-        Self {
-            picker: self.picker.clone(),
-            hovered: self.hovered.clone(),
-        }
-    }
 }
 
 impl<K> Default for Files<K> {
