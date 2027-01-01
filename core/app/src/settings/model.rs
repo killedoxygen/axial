@@ -27,7 +27,7 @@ pub const HEAP_MIN_MB: i32 = 512;
 pub const INITIAL_HEAP_MIN_MB: i32 = 256;
 /// The largest global maximum heap a user may choose.
 pub const GLOBAL_HEAP_MAX_MB: i32 = 32768;
-/// The largest heap any instance override or launch request may carry.
+/// The largest heap any instance override may carry.
 pub const HEAP_MAX_MB: i32 = 1024 * 1024;
 
 setting_enum!(ConfigPerformanceMode { Managed => "managed", Vanilla => "vanilla", Custom => "custom" });

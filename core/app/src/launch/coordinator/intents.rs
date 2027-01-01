@@ -13,10 +13,6 @@ pub struct LaunchRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quick_play: Option<crate::launch::QuickPlay>,
     #[serde(default)]
-    pub max_memory_mb: Option<i32>,
-    #[serde(default)]
-    pub min_memory_mb: Option<i32>,
-    #[serde(default)]
     pub client_started_at_ms: Option<i64>,
     #[serde(default)]
     pub intent_key: Option<String>,
@@ -33,14 +29,6 @@ impl LaunchRequest {
         if let Some(key) = &self.intent_key {
             validate_intent_key(key)?;
         }
-        for memory in [self.max_memory_mb, self.min_memory_mb]
-            .into_iter()
-            .flatten()
-        {
-            if !(0..=1024 * 1024).contains(&memory) {
-                return Err(LaunchError::InvalidMemory);
-            }
-        }
         if self.client_started_at_ms.is_some_and(|value| value < 0) {
             return Err(LaunchError::InvalidRequest);
         }
@@ -51,8 +39,6 @@ impl LaunchRequest {
         self.instance_id == other.instance_id
             && self.version_id == other.version_id
             && self.quick_play == other.quick_play
-            && self.max_memory_mb == other.max_memory_mb
-            && self.min_memory_mb == other.min_memory_mb
     }
 }
 

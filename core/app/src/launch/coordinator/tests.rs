@@ -615,8 +615,6 @@ pub(super) fn request() -> LaunchRequest {
         instance_id: InstanceId::new(),
         quick_play: None,
         version_id: None,
-        max_memory_mb: None,
-        min_memory_mb: None,
         client_started_at_ms: None,
         intent_key: Some(uuid::Uuid::new_v4().to_string()),
     }
@@ -665,9 +663,6 @@ fn transport_cannot_supply_command_authority() {
     let mut invalid = request();
     invalid.intent_key = Some("../intent".into());
     assert_eq!(invalid.validate(), Err(LaunchError::InvalidIntent));
-    invalid.intent_key = None;
-    invalid.max_memory_mb = Some(-1);
-    assert_eq!(invalid.validate(), Err(LaunchError::InvalidMemory));
 }
 
 #[test]

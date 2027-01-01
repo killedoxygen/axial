@@ -2,4 +2,4 @@
 import type { InstanceId } from "./InstanceId";
 import type { QuickPlay } from "./QuickPlay";
 
-export type LaunchRequest = { instance_id: InstanceId, version_id?: string, quick_play?: QuickPlay, max_memory_mb?: number, min_memory_mb?: number, client_started_at_ms?: number, intent_key?: string, };
+export type LaunchRequest = { instance_id: InstanceId, version_id?: string, quick_play?: QuickPlay, client_started_at_ms?: number, intent_key?: string, };
