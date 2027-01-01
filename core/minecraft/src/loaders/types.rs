@@ -106,8 +106,6 @@ pub struct LoaderBuildMetadata {
     pub terms: Vec<LoaderTerm>,
     #[serde(default)]
     pub selection: LoaderSelectionMeta,
-    #[serde(default)]
-    pub display_tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

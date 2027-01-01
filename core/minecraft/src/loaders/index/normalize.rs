@@ -181,15 +181,6 @@ mod tests {
                         LoaderSelectionReason::Unstable
                     },
                 },
-                display_tags: if default_rank >= 1_000 {
-                    vec!["recommended".to_string()]
-                } else if default_rank >= 900 {
-                    vec!["latest".to_string()]
-                } else if default_rank >= 800 {
-                    Vec::new()
-                } else {
-                    vec!["beta".to_string()]
-                },
             },
             strategy: LoaderInstallStrategy::ForgeModern,
             artifact_kind: LoaderArtifactKind::InstallerJar,

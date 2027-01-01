@@ -384,11 +384,7 @@ pub fn infer_loader_build_metadata(
         stable_hint,
     );
 
-    LoaderBuildMetadata {
-        display_tags: loader_display_tags(&terms),
-        terms,
-        selection,
-    }
+    LoaderBuildMetadata { terms, selection }
 }
 
 pub fn apply_forge_promotion_selection(
@@ -483,34 +479,6 @@ fn infer_loader_selection(
         default_rank,
         reason,
     }
-}
-
-pub fn loader_display_tags(terms: &[LoaderTerm]) -> Vec<String> {
-    [
-        LoaderTerm::Recommended,
-        LoaderTerm::Latest,
-        LoaderTerm::Nightly,
-        LoaderTerm::Dev,
-        LoaderTerm::ReleaseCandidate,
-        LoaderTerm::PreRelease,
-        LoaderTerm::Beta,
-        LoaderTerm::Alpha,
-        LoaderTerm::Snapshot,
-    ]
-    .into_iter()
-    .filter(|term| terms.contains(term))
-    .map(|term| match term {
-        LoaderTerm::Recommended => "recommended".to_string(),
-        LoaderTerm::Latest => "latest".to_string(),
-        LoaderTerm::Nightly => "nightly".to_string(),
-        LoaderTerm::Dev => "dev".to_string(),
-        LoaderTerm::ReleaseCandidate => "rc".to_string(),
-        LoaderTerm::PreRelease => "pre-release".to_string(),
-        LoaderTerm::Beta => "beta".to_string(),
-        LoaderTerm::Alpha => "alpha".to_string(),
-        LoaderTerm::Snapshot => "snapshot".to_string(),
-    })
-    .collect()
 }
 
 pub fn neoforge_to_minecraft_version(version: &str) -> Option<String> {
@@ -610,7 +578,6 @@ mod tests {
             metadata.selection.reason,
             LoaderSelectionReason::Recommended
         );
-        assert_eq!(metadata.display_tags, vec!["recommended".to_string()]);
     }
 
     #[test]
@@ -621,10 +588,6 @@ mod tests {
         assert_eq!(
             metadata.selection.reason,
             LoaderSelectionReason::LatestUnstable
-        );
-        assert_eq!(
-            metadata.display_tags,
-            vec!["latest".to_string(), "beta".to_string()]
         );
     }
 
@@ -642,7 +605,6 @@ mod tests {
         let metadata = infer_loader_build_metadata("0.16.11", false, false, Some(false));
         assert!(metadata.terms.is_empty());
         assert_eq!(metadata.selection.reason, LoaderSelectionReason::Unstable);
-        assert!(metadata.display_tags.is_empty());
     }
 
     #[test]
