@@ -9,11 +9,10 @@ import statistics
 # A relative threshold alone would flag sub-millisecond noise. Floors are
 # milliseconds, MiB or CPU milliseconds per second.
 FLOORS = {
-    "instances": 1, "detail": 1, "readiness": .25, "install": 100,
+    "instances": 1, "detail": 1, "install": 100,
     "java_discovery": .5, "runtime": 1, "installation": 1, "natives": 1, "plan": 1,
     "request_to_spawn": 10, "play_to_spawn": 10,
     "idle_rss_mib": 8, "idle_cpu_ms_per_second": 2,
-    "feedback": 1,
 }
 
 
@@ -77,10 +76,8 @@ def read(path):
                     raise ValueError("unconfirmed installation")
                 pending_install = None
                 add(kind, row["elapsed_ms"])
-            elif kind in ("instances", "detail", "readiness", "feedback"):
+            elif kind in ("instances", "detail"):
                 add(kind, row["elapsed_ms"])
-            elif kind in ("frame_p95", "tick_p95"):
-                raise ValueError("gameplay timing requires a settled session report")
             elif kind in ("launch_admission", "launch_reconciled"):
                 if (index not in requests or index in sessions or body["session_id"] in launched
                     or requests[index]["instance_id"] != body["instance_id"]):
