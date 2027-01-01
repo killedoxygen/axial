@@ -52,7 +52,7 @@ mod tests {
         std::fs::write(music.join("sublunar-hum.mp3"), b"second-music").unwrap();
         assert_eq!(
             profile.api.get("/api/v1/music/status").await,
-            json!({"tracks": [{"cached": true, "file": "vapor-halo.mp3"}, {"cached": true, "file": "sublunar-hum.mp3"}], "count": 2})
+            json!({"count": 2})
         );
         for (suffix, expected) in [
             ("", b"first-music".as_slice()),

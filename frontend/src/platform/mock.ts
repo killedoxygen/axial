@@ -1185,7 +1185,6 @@ const handlers: Record<string, Handler> = {
     max_allocatable_gb: 16,
   }),
   'GET /music/status': () => ({
-    tracks: [],
     count: 0,
   }),
   'GET /instances/create-view': (_body, _path, request): CreateView => createInstanceView(request),

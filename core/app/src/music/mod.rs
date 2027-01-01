@@ -12,14 +12,7 @@ pub const MUSIC_FILES: [&str; 2] = ["vapor-halo.mp3", "sublunar-hum.mp3"];
 const MUSIC_SOURCE: &str = "https://github.com/killedoxygen/axial/releases/download/music-v2/";
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, TS)]
-pub struct MusicTrackStatus {
-    pub cached: bool,
-    pub file: String,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, TS)]
 pub struct MusicStatusResponse {
-    pub tracks: Vec<MusicTrackStatus>,
     pub count: usize,
 }
 
@@ -61,13 +54,8 @@ impl MusicService {
     }
 
     pub fn status(&self) -> MusicStatusResponse {
-        let tracks = MUSIC_FILES.map(|file| MusicTrackStatus {
-            cached: self.shared.folder.join(file).is_file(),
-            file: file.into(),
-        });
         MusicStatusResponse {
-            count: tracks.len(),
-            tracks: tracks.into(),
+            count: MUSIC_FILES.len(),
         }
     }
 
@@ -127,7 +115,7 @@ mod tests {
         let requests = server.finish().requests;
         assert_eq!(requests.len(), 2);
         assert!(requests[1].path().ends_with(MUSIC_FILES[1]));
-        let cached = music.status().tracks.into_iter().map(|track| track.cached);
-        assert_eq!(cached.collect::<Vec<_>>(), [false, true]);
+        let kept = MUSIC_FILES.map(|file| folder.join(file).is_file());
+        assert_eq!(kept, [false, true]);
     }
 }
