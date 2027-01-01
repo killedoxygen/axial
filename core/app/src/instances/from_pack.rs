@@ -122,17 +122,15 @@ pub async fn modpack_file_target(
     Ok(target)
 }
 
-/// The client also sends a loader. It must match the one in the pack and can't
-/// change it.
 #[derive(Clone, Debug)]
-pub struct PreparedPackCreation {
-    target: ModpackTarget,
-    version_id: String,
-    plan: PackPlan,
+pub(super) struct PreparedPackCreation {
+    pub(super) target: ModpackTarget,
+    pub(super) installed_version_id: String,
+    pub(super) plan: PackPlan,
 }
 
 impl PreparedPackCreation {
-    pub fn new(
+    pub(super) fn new(
         canonical_id: CanonicalId,
         pack_version_id: String,
         archive: PackArchive,
@@ -140,7 +138,7 @@ impl PreparedPackCreation {
         let index = archive.index();
         let target =
             target_from_pack_index(canonical_id, pack_version_id, index.name.clone(), index);
-        let version_id = match &index.loader {
+        let installed_version_id = match &index.loader {
             Some(loader) => {
                 installed_version_id_for(loader.component_id, &index.minecraft, &loader.version)
                     .map_err(|_| PackError::Invalid("loader coordinate is invalid"))?
@@ -150,22 +148,9 @@ impl PreparedPackCreation {
         let plan = archive.plan_all(true)?;
         Ok(Self {
             target,
-            version_id,
+            installed_version_id,
             plan,
         })
-    }
-
-    pub fn target(&self) -> &ModpackTarget {
-        &self.target
-    }
-    pub fn installed_version_id(&self) -> &str {
-        &self.version_id
-    }
-    pub fn plan(&self) -> &PackPlan {
-        &self.plan
-    }
-    pub fn into_plan(self) -> PackPlan {
-        self.plan
     }
 }
 
@@ -212,17 +197,17 @@ impl StoredPackSetup {
         target: &CreateTarget,
         install: InstallQueueRequest,
     ) -> InstanceResult<Self> {
-        if prepared.installed_version_id() != target.version_id()
-            || prepared.target().selection_id != target.selection_id()
-            || prepared.target().minecraft != target.minecraft_version()
-            || prepared.target().loader.as_deref().unwrap_or("vanilla") != target.loader_key()
+        if prepared.installed_version_id != target.version_id()
+            || prepared.target.selection_id != target.selection_id()
+            || prepared.target.minecraft != target.minecraft_version()
+            || prepared.target.loader.as_deref().unwrap_or("vanilla") != target.loader_key()
         {
             return Err(InstanceError::Conflict);
         }
         Ok(Self {
-            canonical_id: prepared.target().canonical_id.clone(),
-            version_id: prepared.target().version_id.clone(),
-            archive_fingerprint: prepared.plan().fingerprint().to_owned(),
+            canonical_id: prepared.target.canonical_id.clone(),
+            version_id: prepared.target.version_id.clone(),
+            archive_fingerprint: prepared.plan.fingerprint().to_owned(),
             install,
         })
     }
@@ -233,11 +218,11 @@ impl StoredPackSetup {
         prepared: &PreparedPackCreation,
         installed_version_id: &str,
     ) -> InstanceResult<()> {
-        let target = prepared.target();
+        let target = &prepared.target;
         if target.canonical_id != self.canonical_id
             || target.version_id != self.version_id
-            || prepared.installed_version_id() != installed_version_id
-            || prepared.plan().fingerprint() != self.archive_fingerprint
+            || prepared.installed_version_id != installed_version_id
+            || prepared.plan.fingerprint() != self.archive_fingerprint
         {
             return Err(InstanceError::Conflict);
         }
@@ -269,10 +254,10 @@ impl SetupService {
         let archive = (pack.canonical_id.provider() == Some(ProviderId::Local))
             .then(|| pack.archive.bytes().clone());
         let prepared = PreparedPackCreation::new(pack.canonical_id, pack.version_id, pack.archive)?;
-        if prepared.target().selection_id != request.create.selection_id {
+        if prepared.target.selection_id != request.create.selection_id {
             return Err(PackError::SelectionChanged.into());
         }
-        let (target, install, pin) = self.resolve(&prepared.target().selection_id).await?;
+        let (target, install, pin) = self.resolve(&prepared.target.selection_id).await?;
         let stored = StoredPackSetup::new(&prepared, &target, install)?;
         let setup = SetupIntent {
             request_json: serde_json::to_string(&StoredSetupIntent::Modpack(stored))
@@ -343,7 +328,7 @@ impl StoredPackSetup {
                     admitted.clone(),
                     self.canonical_id.clone(),
                     self.version_id.clone(),
-                    prepared.into_plan(),
+                    prepared.plan,
                     cancel,
                 )
                 .await?;
@@ -438,8 +423,8 @@ mod tests {
     #[test]
     fn creation_includes_client_overrides_and_pins_the_archive_for_retry() {
         let prepared = prepared(b"client defaults");
-        assert_eq!(prepared.target().version_id, "provider-v1");
-        assert_eq!(prepared.plan().destinations(), vec!["config/fixture.txt"]);
+        assert_eq!(prepared.target.version_id, "provider-v1");
+        assert_eq!(prepared.plan.destinations(), vec!["config/fixture.txt"]);
         let stored = StoredPackSetup::new(
             &prepared,
             &target(),

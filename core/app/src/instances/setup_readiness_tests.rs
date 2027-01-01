@@ -707,7 +707,7 @@ async fn detached_setup_ready_resume(refuse_acknowledgement: bool) {
         .unwrap();
         let stored: StoredSetupIntent = serde_json::from_value(serde_json::json!({
             "kind":"modpack", "canonical_id":"modrinth:accepted-fixture", "version_id":"fixture-v1",
-            "archive_fingerprint":prepared.plan().fingerprint(),
+            "archive_fingerprint":prepared.plan.fingerprint(),
             "install":{"kind":"vanilla", "version_id":"1.21.4"}
         }))
         .unwrap();
