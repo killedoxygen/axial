@@ -20,21 +20,16 @@ macro_rules! impl_redacted_debug {
     };
 }
 
-#[allow(dead_code)]
 mod authority;
-#[allow(dead_code)]
 mod directory;
 mod file;
 mod moves;
 mod names;
 mod owner;
-#[allow(dead_code)]
 mod park;
 mod plain;
 mod platform;
-#[allow(dead_code)]
 mod root;
-#[allow(dead_code)]
 mod stage;
 mod stamp;
 mod trouble;

@@ -66,7 +66,6 @@ pub enum EntryKind {
 pub struct DirectoryEntry {
     pub(crate) name: OsString,
     pub(crate) kind: EntryKind,
-    pub(crate) parent: DirectoryIdentity,
 }
 
 impl fmt::Debug for DirectoryEntry {
@@ -1273,7 +1272,6 @@ impl Directory {
             entries.push(DirectoryEntry {
                 name: name.to_owned(),
                 kind,
-                parent: self.inner.identity,
             });
         })?;
         Ok(DirectoryListing { entries, state })
