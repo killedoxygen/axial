@@ -3,6 +3,7 @@ import test from 'node:test';
 import { apiModule, fakeHooks, loadSource, requireDependency } from './source';
 import { enrichedInstance } from './wire';
 import type { EnrichedInstance } from '../src/generated/EnrichedInstance';
+import type { InstanceResourcesResponse } from '../src/generated/InstanceResourcesResponse';
 
 const signals: typeof import('@preact/signals') = requireDependency('@preact/signals');
 const jsx = requireDependency('preact/jsx-runtime');
@@ -17,6 +18,13 @@ type Event = {
   stopPropagation(): void;
 };
 type Listener = (event: Event) => void;
+
+const emptyResources: InstanceResourcesResponse = {
+  worlds: [],
+  mods: [],
+  screenshots: [],
+  logs: [],
+};
 
 function nodes(value: unknown): Node[] {
   if (Array.isArray(value)) return value.flatMap(nodes);
@@ -189,11 +197,6 @@ function harness(
     toast: (message: string) => notices.push(message),
     errMessage: (error: unknown) => (error instanceof Error && error.message ? error.message : 'Unknown error'),
   };
-  const resources = source<typeof import('../src/instances/detail/resources')>(
-    'instances/detail/resources.ts',
-    { 'instances/api': api },
-    globals,
-  );
   const mutations = source<typeof import('../src/instances/detail/bulk-actions')>(
     'instances/detail/bulk-actions.ts',
     {
@@ -288,7 +291,7 @@ function harness(
   let lightboxTree: Node[] = [];
   let resourceState: import('../src/instances/detail/resources').ResourceLoadState = {
     status: 'ready',
-    data: { ...resources.emptyResources(), screenshots: [shot, { ...shot, name: 'neighbor.png' }] },
+    data: { ...emptyResources, screenshots: [shot, { ...shot, name: 'neighbor.png' }] },
   };
   let renameClick: (() => void) | undefined;
   let modalTree: Node[] = [];
@@ -457,7 +460,7 @@ function harness(
       resourceState = {
         status: 'ready',
         data: {
-          ...resources.emptyResources(),
+          ...emptyResources,
           screenshots: [
             { ...shot, name: 'after.png' },
             { ...shot, name: 'neighbor.png' },
