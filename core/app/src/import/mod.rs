@@ -1,5 +1,4 @@
 //! Moving in from other launchers: finds and reads their instances.
-//! `docs/IMPORT.md` describes the formats and what comes along.
 //!
 //! What is read there is untrusted, and files that hold sign-ins are never
 //! opened.
