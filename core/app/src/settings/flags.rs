@@ -5,13 +5,6 @@ use ts_rs::TS;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
 #[serde(rename_all = "lowercase")]
-pub enum FlagStage {
-    Experimental,
-    Beta,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
-#[serde(rename_all = "lowercase")]
 pub enum FlagSource {
     Default,
     Override,
@@ -22,9 +15,6 @@ pub struct FlagViewModel {
     pub key: String,
     pub title: String,
     pub description: String,
-    pub stage: FlagStage,
-    pub dev_only: bool,
-    pub default_enabled: bool,
     pub enabled: bool,
     pub source: FlagSource,
 }
@@ -66,9 +56,6 @@ pub(super) fn project(
             key: STATE_INSPECTOR_FLAG.into(),
             title: "State inspector".into(),
             description: "Show the live state inspector tab in the Dev Lab.".into(),
-            stage: FlagStage::Experimental,
-            dev_only: true,
-            default_enabled: false,
             enabled: overridden.unwrap_or(false),
             source: if overridden.is_some() {
                 FlagSource::Override
