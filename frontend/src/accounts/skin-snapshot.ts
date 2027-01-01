@@ -37,7 +37,6 @@ interface SnapshotEntry {
   input: SkinSnapshotInput;
   state: SnapshotState;
   listeners: Set<() => void>;
-  priority: number;
   requestedAt: number;
   hydrated: boolean;
   hydratePromise: Promise<void> | null;
@@ -182,41 +181,18 @@ function pruneSnapshotCache(): void {
   }
 }
 
-function idle(callback: () => void): void {
-  const requestIdle = (
-    window as Window & {
-      requestIdleCallback?: (next: () => void, options?: { timeout: number }) => number;
-    }
-  ).requestIdleCallback;
-  if (requestIdle) {
-    requestIdle(callback, { timeout: 700 });
-    return;
-  }
-  window.setTimeout(callback, 60);
-}
-
 function scheduleQueue(): void {
   if (running || queue.length === 0) return;
-  queue.sort((left, right) => right.priority - left.priority || left.requestedAt - right.requestedAt);
-  const next = queue[0];
-  if (next.priority < 0) {
-    idle(processQueue);
-    return;
-  }
   queueMicrotask(processQueue);
 }
 
 function processQueue(): void {
   if (running || queue.length === 0) return;
-  queue.sort((left, right) => right.priority - left.priority || left.requestedAt - right.requestedAt);
+  queue.sort((left, right) => left.requestedAt - right.requestedAt);
   const entry = queue.shift();
   if (!entry) return;
   if (entry.state.status === 'ready') {
     scheduleQueue();
-    return;
-  }
-  if (!entry.hydrated) {
-    if (!queue.includes(entry)) queue.push(entry);
     return;
   }
 
@@ -277,7 +253,6 @@ function ensureEntry(input: SkinSnapshotInput): SnapshotEntry {
     input,
     state: { status: 'idle' },
     listeners: new Set(),
-    priority: 0,
     requestedAt: Date.now(),
     hydrated: false,
     hydratePromise: null,
@@ -293,11 +268,10 @@ export function getSkinSnapshot(input: SkinSnapshotInput): SnapshotState {
   return ensureEntry(input).state;
 }
 
-export function requestSkinSnapshot(input: SkinSnapshotInput, priority = 0): void {
+export function requestSkinSnapshot(input: SkinSnapshotInput): void {
   const entry = ensureEntry(input);
   if (entry.state.status === 'ready' || entry.state.status === 'loading') return;
   entry.generationRequested = true;
-  entry.priority = Math.max(entry.priority, priority);
   if (entry.state.status !== 'queued') {
     setEntryState(entry, { status: 'queued' });
   }

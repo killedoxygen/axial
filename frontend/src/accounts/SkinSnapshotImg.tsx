@@ -29,7 +29,7 @@ export function SkinSnapshotImg({
   useEffect(() => {
     const update = (): void => setVersion((value) => value + 1);
     const unsubscribe = subscribeSkinSnapshot(input, update);
-    const timer = window.setTimeout(() => requestSkinSnapshot(input, 4), last.current ? REDRAW_AFTER_MS : 0);
+    const timer = window.setTimeout(() => requestSkinSnapshot(input), last.current ? REDRAW_AFTER_MS : 0);
     update();
     return () => {
       window.clearTimeout(timer);
