@@ -229,13 +229,28 @@ impl GameFolder {
         Ok(files)
     }
 
-    /// Downloads what is missing, but leaves it beside the library for the installation.
-    pub async fn prepare(&self, wanted: Vec<Wanted>) -> Result<(), DownloadError> {
-        let (_, missing) = self.look(wanted).await?;
+    /// Downloads what is missing, but leaves it beside the library for the installation. `done`
+    /// gets the number of files that are here.
+    pub async fn prepare(
+        &self,
+        wanted: Vec<Wanted>,
+        done: impl Fn(usize) + Sync,
+    ) -> Result<(), DownloadError> {
+        let (files, missing) = self.look(wanted).await?;
+        let mut ready = files.len();
+        done(ready);
         self.make_room(&missing)?;
-        let download = |wanted| async move { self.download_part(&wanted).await.map(|_| ()) };
-        let downloads = stream::iter(missing).map(download);
-        downloads.buffer_unordered(PARALLEL).try_collect().await
+        let download = |wanted| async move { self.download_part(&wanted).await };
+        let mut downloads = pin!(
+            stream::iter(missing)
+                .map(download)
+                .buffer_unordered(PARALLEL)
+        );
+        while downloads.try_next().await?.is_some() {
+            ready += 1;
+            done(ready);
+        }
+        Ok(())
     }
 
     fn make_room(&self, missing: &[Wanted]) -> Result<(), DownloadError> {
@@ -686,7 +701,7 @@ mod tests {
         let server = serve_files(|_| vec![("/a".to_owned(), b"bytes".to_vec())]);
         let wants = vec![wanted(&server, "a", b"bytes")];
         let folder = open(root.path(), &[], false).await;
-        folder.prepare(wants.clone()).await.unwrap();
+        folder.prepare(wants.clone(), |_| ()).await.unwrap();
         assert!(!root.path().join("a").exists());
         folder.bring(wants, |_| ()).await.unwrap();
         assert_eq!(fs::read(root.path().join("a")).unwrap(), b"bytes");
