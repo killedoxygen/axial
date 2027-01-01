@@ -1077,7 +1077,7 @@ impl CapabilityAuthority {
         Ok(operation)
     }
 
-    /// Enters an effect that may move, park, restore or remove a directory.
+    /// Enters an effect that may move, park or remove a directory.
     pub(crate) fn enter_directory_rebinding(self: &Arc<Self>) -> io::Result<CapabilityOperation> {
         let operation = self.admit_operation(true)?;
         self.validate_entry(true)?;
@@ -2935,8 +2935,6 @@ impl CapabilityAuthority {
                     files,
                     directories,
                     directory_create_preservations,
-                    file_restores: Vec::new(),
-                    directory_restores: Vec::new(),
                 },
                 permits,
             });

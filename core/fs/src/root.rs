@@ -173,15 +173,13 @@ pub(crate) struct SessionDrainRecoveryState {
     pub(crate) files: Vec<ParkedFile>,
     pub(crate) directories: Vec<ParkedDirectory>,
     pub(crate) directory_create_preservations: Vec<DirectoryCreatePreservation>,
-    pub(crate) file_restores: Vec<FileRestoreObligation>,
-    pub(crate) directory_restores: Vec<DirectoryRestoreObligation>,
 }
 
 impl_redacted_debug!(SessionDrainRecoveryState);
 
 impl SessionDrainRecoveryState {
     pub(crate) fn file_count(&self) -> usize {
-        self.files.len().saturating_add(self.file_restores.len())
+        self.files.len()
     }
 }
 

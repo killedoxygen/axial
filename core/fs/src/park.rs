@@ -62,17 +62,13 @@ impl_redacted_debug!(FileParkObligation);
 
 impl FileParkObligation {
     pub fn reconcile(self) -> FileParkResolution {
-        settle_file_park(self, false)
-    }
-
-    pub fn restore(self) -> FileParkResolution {
-        settle_file_park(self, true)
+        settle_file_park(self)
     }
 }
 
 impl_error_accessor!(FileParkObligation);
 
-#[must_use = "a parked file must be removed, restored, acknowledged as preserved, or retained as an obligation"]
+#[must_use = "a parked file must be removed, acknowledged as preserved, or retained as an obligation"]
 pub struct ParkedFile {
     pub(crate) parent: Directory,
     pub(crate) original_name: LeafName,
@@ -165,63 +161,6 @@ impl FileRemovalObligation {
 
 impl_error_accessor!(FileRemovalObligation);
 
-pub(crate) type FileRestoreOutcome = Outcome<FileCapability, ParkedFile, FileRestoreObligation>;
-
-pub(crate) type FileRestoreResolution =
-    Resolution<FileCapability, ParkedFile, FileRestoreObligation>;
-
-#[must_use = "file restore obligations must be reconciled"]
-pub struct FileRestoreObligation {
-    pub(crate) error: io::Error,
-    pub(crate) parked: Option<ParkedFile>,
-}
-
-impl_redacted_debug!(FileRestoreObligation);
-
-impl FileRestoreObligation {
-    pub fn reconcile(mut self) -> FileRestoreResolution {
-        let parked = self
-            .parked
-            .take()
-            .expect("restore obligation retains parked file");
-        let authority = match parked.authority() {
-            Ok(authority) => authority,
-            Err(_) => return self.retain(parked),
-        };
-        let operation = match authority.enter_file_park(&parked.token) {
-            Ok(operation) => operation,
-            Err(_) => return self.retain(parked),
-        };
-        self.reconcile_admitted(parked, authority, operation)
-    }
-
-    pub(crate) fn reconcile_admitted(
-        self,
-        parked: ParkedFile,
-        authority: Arc<CapabilityAuthority>,
-        operation: CapabilityOperation,
-    ) -> FileRestoreResolution {
-        match settle_file_restore_admitted(parked, authority, operation) {
-            FileRestoreSettlement::Restored(file) => FileRestoreResolution::Applied(file),
-            FileRestoreSettlement::NoEffect(parked) => FileRestoreResolution::NoEffect(parked),
-            FileRestoreSettlement::Indeterminate(parked) => self.retain(parked),
-        }
-    }
-
-    pub(crate) fn retain(mut self, parked: ParkedFile) -> FileRestoreResolution {
-        self.parked = Some(parked);
-        FileRestoreResolution::Indeterminate(self)
-    }
-}
-
-impl_error_accessor!(FileRestoreObligation);
-
-pub(crate) enum FileRestoreSettlement {
-    Restored(FileCapability),
-    NoEffect(ParkedFile),
-    Indeterminate(ParkedFile),
-}
-
 impl ParkedFile {
     pub fn validate_current(&self) -> io::Result<()> {
         let (operation, guard) = self.checkout_current()?;
@@ -265,7 +204,7 @@ impl ParkedFile {
     pub fn remove(self) -> FileRemovalOutcome {
         if !self.verified {
             return FileRemovalOutcome::NoEffect {
-                error: identity_changed("unverified parked file can only be restored"),
+                error: identity_changed("unverified parked file can't be removed"),
                 item: self,
             };
         }
@@ -291,7 +230,7 @@ impl ParkedFile {
     ) -> FileRemovalOutcome {
         if !self.verified {
             return FileRemovalOutcome::NoEffect {
-                error: identity_changed("unverified parked file can only be restored"),
+                error: identity_changed("unverified parked file can't be removed"),
                 item: self,
             };
         }
@@ -329,80 +268,6 @@ impl ParkedFile {
                         FileRemovalOutcome::NoEffect { error, item: self }
                     }
                     _ => FileRemovalOutcome::AppliedUnverified(FileRemovalObligation {
-                        error,
-                        parked: Some(self),
-                    }),
-                }
-            }
-        }
-    }
-
-    pub fn restore(self) -> FileRestoreOutcome {
-        let authority = match self.authority() {
-            Ok(authority) => authority,
-            Err(error) => {
-                return FileRestoreOutcome::NoEffect { error, item: self };
-            }
-        };
-        let operation = match authority.enter_file_park(&self.token) {
-            Ok(operation) => operation,
-            Err(error) => {
-                return FileRestoreOutcome::NoEffect { error, item: self };
-            }
-        };
-        self.restore_admitted(authority, operation)
-    }
-
-    pub(crate) fn restore_admitted(
-        mut self,
-        authority: Arc<CapabilityAuthority>,
-        operation: CapabilityOperation,
-    ) -> FileRestoreOutcome {
-        if let Err(error) = self.validate(&operation) {
-            return FileRestoreOutcome::NoEffect { error, item: self };
-        }
-        let mut guard = match authority.take_file_park(&operation, &self.token) {
-            Ok(guard) => guard,
-            Err(error) => {
-                return FileRestoreOutcome::NoEffect { error, item: self };
-            }
-        };
-        let restoration = {
-            let record = guard.record_mut();
-            platform::restore_parked_file(
-                record.parent.inner.handle(),
-                record.name.as_os_str(),
-                &mut record.cleanup,
-                record.identity,
-                record.original_name.as_os_str(),
-            )
-        };
-        match restoration {
-            Ok(handle) => {
-                let restored = FileCapability::new(
-                    handle,
-                    self.identity,
-                    self.parent.clone(),
-                    self.original_name.clone(),
-                    self.authority.clone(),
-                );
-                if restored.validate(&operation).is_ok() {
-                    guard.disarm(&mut self.token, &operation);
-                    FileRestoreOutcome::Applied(restored)
-                } else {
-                    FileRestoreOutcome::AppliedUnverified(FileRestoreObligation {
-                        error: identity_changed("restored file lost its authority chain"),
-                        parked: Some(self),
-                    })
-                }
-            }
-            Err(error) => {
-                drop(guard);
-                match self.binding_state() {
-                    Ok(platform::BindingState::Exact) if self.validate(&operation).is_ok() => {
-                        FileRestoreOutcome::NoEffect { error, item: self }
-                    }
-                    _ => FileRestoreOutcome::AppliedUnverified(FileRestoreObligation {
                         error,
                         parked: Some(self),
                     }),
@@ -474,53 +339,6 @@ impl ParkedFile {
     }
 }
 
-pub(crate) fn settle_file_restore_admitted(
-    mut parked: ParkedFile,
-    authority: Arc<CapabilityAuthority>,
-    operation: CapabilityOperation,
-) -> FileRestoreSettlement {
-    if parked.parent.validate(&operation).is_err() {
-        return FileRestoreSettlement::Indeterminate(parked);
-    }
-    let guard = match authority.take_file_park(&operation, &parked.token) {
-        Ok(guard) => guard,
-        Err(_) => return FileRestoreSettlement::Indeterminate(parked),
-    };
-    match platform::settle_restored_file(
-        guard.record().parent.inner.handle(),
-        guard.record().name.as_os_str(),
-        &guard.record().cleanup,
-        guard.record().identity,
-        guard.record().original_name.as_os_str(),
-    ) {
-        Ok(handle) => {
-            let restored = FileCapability::new(
-                handle,
-                parked.identity,
-                parked.parent.clone(),
-                parked.original_name.clone(),
-                parked.authority.clone(),
-            );
-            if restored.validate(&operation).is_ok() {
-                guard.disarm(&mut parked.token, &operation);
-                FileRestoreSettlement::Restored(restored)
-            } else {
-                drop(guard);
-                FileRestoreSettlement::Indeterminate(parked)
-            }
-        }
-        Err(_) => {
-            drop(guard);
-            match parked.binding_state() {
-                Ok(platform::BindingState::Exact) if parked.validate(&operation).is_ok() => {
-                    FileRestoreSettlement::NoEffect(parked)
-                }
-                _ => FileRestoreSettlement::Indeterminate(parked),
-            }
-        }
-    }
-}
-
 pub type DirectoryParkOutcome = Outcome<ParkedDirectory, Directory, DirectoryParkObligation>;
 
 pub(crate) type DirectoryParkResolution =
@@ -540,17 +358,13 @@ impl_redacted_debug!(DirectoryParkObligation);
 
 impl DirectoryParkObligation {
     pub fn reconcile(self) -> DirectoryParkResolution {
-        settle_directory_park(self, false)
-    }
-
-    pub fn restore(self) -> DirectoryParkResolution {
-        settle_directory_park(self, true)
+        settle_directory_park(self)
     }
 }
 
 impl_error_accessor!(DirectoryParkObligation);
 
-#[must_use = "a parked directory must be removed, restored, or retained as an obligation"]
+#[must_use = "a parked directory must be removed or retained as an obligation"]
 pub struct ParkedDirectory {
     pub(crate) parent: Directory,
     pub(crate) original_name: LeafName,
@@ -641,23 +455,8 @@ impl Drop for DirectoryTreeRemovalObligation {
     }
 }
 
-pub(crate) type DirectoryRestoreOutcome =
-    Outcome<Directory, ParkedDirectory, DirectoryRestoreObligation>;
-
-pub(crate) type DirectoryRestoreResolution =
-    Resolution<Directory, ParkedDirectory, DirectoryRestoreObligation>;
-
-#[must_use = "directory restore obligations must be reconciled"]
-pub struct DirectoryRestoreObligation {
-    pub(crate) error: io::Error,
-    pub(crate) parked: Option<ParkedDirectory>,
-}
-
-impl_redacted_debug!(DirectoryRestoreObligation);
-
 pub(crate) fn settle_directory_park(
     mut obligation: DirectoryParkObligation,
-    force_restore: bool,
 ) -> DirectoryParkResolution {
     let directory_identity = obligation
         .directory
@@ -698,34 +497,6 @@ pub(crate) fn settle_directory_park(
             )
         }
         (Ok(platform::BindingState::Absent), Ok(platform::BindingState::Exact)) => {
-            if force_restore {
-                let restoration = {
-                    let record = guard.record_mut();
-                    platform::restore_parked_directory(
-                        record.parent.inner.handle(),
-                        record.name.as_os_str(),
-                        &mut record.cleanup,
-                        record.identity,
-                        record.original_name.as_os_str(),
-                    )
-                };
-                return match restoration {
-                    Ok(_)
-                        if obligation
-                            .directory
-                            .as_ref()
-                            .expect("directory park obligation retains directory")
-                            .validate(&operation)
-                            .is_ok() =>
-                    {
-                        guard.disarm(&mut obligation.token, &operation);
-                        DirectoryParkResolution::NoEffect(
-                            obligation.directory.take().expect("parked directory"),
-                        )
-                    }
-                    _ => DirectoryParkResolution::Indeterminate(obligation),
-                };
-            }
             let directory = obligation.directory.take().expect("parked directory");
             if obligation.parent.validate(&operation).is_err() {
                 return DirectoryParkResolution::Indeterminate(obligation);
@@ -880,82 +651,6 @@ impl ParkedDirectory {
                     error,
                     parked: Some(self),
                 })
-            }
-        }
-    }
-
-    pub fn restore(self) -> DirectoryRestoreOutcome {
-        let authority = match self.authority() {
-            Ok(authority) => authority,
-            Err(error) => {
-                return DirectoryRestoreOutcome::NoEffect { error, item: self };
-            }
-        };
-        let operation = match authority.enter_directory_park(&self.token) {
-            Ok(operation) => operation,
-            Err(error) => {
-                return DirectoryRestoreOutcome::NoEffect { error, item: self };
-            }
-        };
-        self.restore_admitted(authority, operation)
-    }
-
-    pub(crate) fn restore_admitted(
-        mut self,
-        authority: Arc<CapabilityAuthority>,
-        operation: CapabilityOperation,
-    ) -> DirectoryRestoreOutcome {
-        if let Err(error) = self.validate(&operation) {
-            return DirectoryRestoreOutcome::NoEffect { error, item: self };
-        }
-        let mut guard = match authority.take_directory_park(&operation, &self.token) {
-            Ok(guard) => guard,
-            Err(error) => {
-                return DirectoryRestoreOutcome::NoEffect { error, item: self };
-            }
-        };
-        let restoration = {
-            let record = guard.record_mut();
-            platform::restore_parked_directory(
-                record.parent.inner.handle(),
-                record.name.as_os_str(),
-                &mut record.cleanup,
-                record.identity,
-                record.original_name.as_os_str(),
-            )
-        };
-        match restoration {
-            Ok(handle) => {
-                let restored = Directory::from_handle(
-                    handle,
-                    self.identity,
-                    self.authority.clone(),
-                    Some(DirectoryParent {
-                        directory: self.parent.clone(),
-                        name: self.original_name.as_os_str().to_os_string(),
-                    }),
-                );
-                if restored.validate(&operation).is_ok() {
-                    guard.disarm(&mut self.token, &operation);
-                    DirectoryRestoreOutcome::Applied(restored)
-                } else {
-                    DirectoryRestoreOutcome::AppliedUnverified(DirectoryRestoreObligation {
-                        error: identity_changed("restored directory lost its authority chain"),
-                        parked: Some(self),
-                    })
-                }
-            }
-            Err(error) => {
-                drop(guard);
-                match self.binding_state() {
-                    Ok(platform::BindingState::Exact) if self.validate(&operation).is_ok() => {
-                        DirectoryRestoreOutcome::NoEffect { error, item: self }
-                    }
-                    _ => DirectoryRestoreOutcome::AppliedUnverified(DirectoryRestoreObligation {
-                        error,
-                        parked: Some(self),
-                    }),
-                }
             }
         }
     }
@@ -1273,10 +968,7 @@ pub(crate) fn finish_new_file_park(
     }
 }
 
-pub(crate) fn settle_file_park(
-    mut obligation: FileParkObligation,
-    force_restore: bool,
-) -> FileParkResolution {
+pub(crate) fn settle_file_park(mut obligation: FileParkObligation) -> FileParkResolution {
     #[cfg(test)]
     let restored_proof_pause = obligation.restored_proof_pause.take();
     let request = obligation
@@ -1354,7 +1046,7 @@ pub(crate) fn settle_file_park(
                 drop(guard);
                 return FileParkResolution::Indeterminate(obligation);
             }
-            if force_restore || obligation.phase == FileParkPhase::RestoringRejectedReceipt {
+            if obligation.phase == FileParkPhase::RestoringRejectedReceipt {
                 let restoration = {
                     let record = guard.record_mut();
                     platform::restore_parked_file(
@@ -1425,7 +1117,7 @@ pub(crate) fn settle_file_park(
                         obligation.error = error;
                         obligation.phase = FileParkPhase::RestoringRejectedReceipt;
                         drop(guard);
-                        return settle_file_park(obligation, true);
+                        return settle_file_park(obligation);
                     }
                 };
                 obligation.digest_verified = true;

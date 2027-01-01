@@ -328,21 +328,9 @@ fn sealed_stage_refuses_live_park_original_reservation() {
         ),
     };
     assert!(matches!(staged.discard(), StageDiscardOutcome::Discarded));
-    let restored = match parked.restore() {
-        FileRestoreOutcome::Applied(file) => file,
-        FileRestoreOutcome::NoEffect { error, .. } => {
-            panic!("park restoration had no effect: {error}")
-        }
-        FileRestoreOutcome::AppliedUnverified(obligation) => {
-            panic!("park restoration was indeterminate: {}", obligation.error())
-        }
-    };
-    assert_eq!(
-        std::fs::read(&original_path).expect("restored payload"),
-        b"original payload"
-    );
+    assert!(matches!(parked.remove(), FileRemovalOutcome::Applied(())));
 
-    drop((restored, root));
+    drop(root);
     assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
 }
 
@@ -360,17 +348,9 @@ fn file_park_checkout_roundtrip_preserves_learned_revision() {
     parked
         .validate_current()
         .expect("second checkout restored learned revision");
-    let restored = match parked.restore() {
-        FileRestoreOutcome::Applied(file) => file,
-        FileRestoreOutcome::NoEffect { error, .. } => {
-            panic!("park restoration had no effect: {error}")
-        }
-        FileRestoreOutcome::AppliedUnverified(obligation) => {
-            panic!("park restoration was indeterminate: {}", obligation.error())
-        }
-    };
+    assert!(matches!(parked.remove(), FileRemovalOutcome::Applied(())));
 
-    drop((restored, root));
+    drop(root);
     assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
 }
 
@@ -421,21 +401,10 @@ fn hardlink_aliases_cannot_hold_independent_file_parks() {
         temporary.path().join("second.bin"),
         temporary.path().join("first.park"),
     )
-    .expect("restore first park topology");
-    let restored = match first.restore() {
-        FileRestoreOutcome::Applied(file) => file,
-        FileRestoreOutcome::NoEffect { error, .. } => {
-            panic!("first park restoration had no effect: {error}")
-        }
-        FileRestoreOutcome::AppliedUnverified(obligation) => {
-            panic!(
-                "first park restoration was indeterminate: {}",
-                obligation.error()
-            )
-        }
-    };
+    .expect("put back the first park");
+    assert!(matches!(first.remove(), FileRemovalOutcome::Applied(())));
 
-    drop((restored, root));
+    drop(root);
     assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
 }
 
@@ -556,19 +525,11 @@ fn absolute_descendant_admission_cannot_bypass_directory_park_reservation() {
     assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
     drop((operation, authority, admitted));
 
-    let restored = match parked.restore() {
-        DirectoryRestoreOutcome::Applied(directory) => directory,
-        DirectoryRestoreOutcome::NoEffect { error, .. } => {
-            panic!("directory restoration had no effect: {error}")
-        }
-        DirectoryRestoreOutcome::AppliedUnverified(obligation) => {
-            panic!(
-                "directory restoration was indeterminate: {}",
-                obligation.error()
-            )
-        }
-    };
-    drop((restored, root));
+    assert!(matches!(
+        parked.remove_tree(),
+        DirectoryTreeRemovalOutcome::Removed
+    ));
+    drop(root);
     assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
 }
 
@@ -604,19 +565,12 @@ fn directory_subtree_reservations_reject_nested_owners_in_both_orders() {
             obligation.error()
         ),
     };
-    let nested_file = match nested_park.restore() {
-        FileRestoreOutcome::Applied(file) => file,
-        FileRestoreOutcome::NoEffect { error, .. } => {
-            panic!("nested file restoration had no effect: {error}")
-        }
-        FileRestoreOutcome::AppliedUnverified(obligation) => {
-            panic!(
-                "nested file restoration was indeterminate: {}",
-                obligation.error()
-            )
-        }
-    };
-    drop((nested_file, child));
+    assert!(matches!(
+        nested_park.remove(),
+        FileRemovalOutcome::Applied(())
+    ));
+    std::fs::write(temporary.path().join("tree/child/owned.bin"), b"payload").expect("nested file");
+    drop(child);
 
     let parked_tree = match tree.park_as(LeafName::new("tree.park").expect("tree park leaf")) {
         DirectoryParkOutcome::Applied(parked) => parked,
@@ -727,17 +681,12 @@ fn directory_subtree_reservations_reject_nested_owners_in_both_orders() {
         ),
     };
     drop((nested_file, parked_child, parked_tree_view, authority));
-    let restored_tree = match parked_tree.restore() {
-        DirectoryRestoreOutcome::Applied(directory) => directory,
-        DirectoryRestoreOutcome::NoEffect { error, .. } => {
-            panic!("tree restoration had no effect: {error}")
-        }
-        DirectoryRestoreOutcome::AppliedUnverified(obligation) => {
-            panic!("tree restoration was indeterminate: {}", obligation.error())
-        }
-    };
+    assert!(matches!(
+        parked_tree.remove_tree(),
+        DirectoryTreeRemovalOutcome::Removed
+    ));
 
-    drop((restored_tree, root));
+    drop(root);
     assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
 }
 
@@ -2226,19 +2175,10 @@ fn raw_file_and_directory_parks_refuse_drain_until_settled() {
         outcome => panic!("raw directory park did not refuse revocation: {outcome:?}"),
     };
     assert_eq!(directory_refusal.error().kind(), io::ErrorKind::WouldBlock);
-    let directory = match parked_directory.restore() {
-        DirectoryRestoreOutcome::Applied(directory) => directory,
-        DirectoryRestoreOutcome::NoEffect { error, .. } => {
-            panic!("raw directory restore had no effect: {error}")
-        }
-        DirectoryRestoreOutcome::AppliedUnverified(obligation) => {
-            panic!(
-                "raw directory restore was not verified: {}",
-                obligation.error()
-            )
-        }
-    };
-    drop(directory);
+    assert!(matches!(
+        parked_directory.remove_empty(),
+        DirectoryRemovalOutcome::Applied(())
+    ));
     assert!(matches!(
         directory_refusal.retry(),
         RootRevokeOutcome::Revoked
@@ -4284,19 +4224,11 @@ fn stable_headers_reserve_checked_out_creates_and_directory_parks() {
     unrelated.settle(&operation).expect("settle sibling move");
     drop(guard);
     drop(operation);
-    let restored = match parked.restore() {
-        DirectoryRestoreOutcome::Applied(directory) => directory,
-        DirectoryRestoreOutcome::NoEffect { error, .. } => {
-            panic!("directory restoration had no effect: {error}")
-        }
-        DirectoryRestoreOutcome::AppliedUnverified(obligation) => {
-            panic!(
-                "directory restoration was indeterminate: {}",
-                obligation.error()
-            )
-        }
-    };
+    assert!(matches!(
+        parked.remove_empty(),
+        DirectoryRemovalOutcome::Applied(())
+    ));
 
-    drop((restored, authority, root));
+    drop((authority, root));
     assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
 }
