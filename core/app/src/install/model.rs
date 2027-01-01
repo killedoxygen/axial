@@ -211,8 +211,6 @@ pub struct InstallQueueNoticeViewModel {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, TS)]
 pub struct InstallQueueStateResponse {
-    /// Another one after each start, so that a client begins anew.
-    pub queue_epoch: String,
     pub revision: u64,
     /// Changes when a finished operation may have changed versions or instances.
     pub registry_revision: u64,

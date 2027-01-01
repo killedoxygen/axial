@@ -212,7 +212,6 @@ struct Inner {
 struct State {
     /// Ends the download that runs while the player still chooses.
     preparing: CancellationToken,
-    epoch: String,
     registry_revision: u64,
     revision: u64,
     queued: VecDeque<String>,
@@ -430,7 +429,6 @@ impl InstallQueue {
     ) -> Result<Self, InstallError> {
         let mut state = State {
             preparing: CancellationToken::new(),
-            epoch: uuid::Uuid::new_v4().to_string(),
             registry_revision: 0,
             revision: 1,
             queued: VecDeque::new(),
@@ -2485,7 +2483,6 @@ fn project(state: &State) -> InstallQueueStateResponse {
         .cloned()
         .collect();
     InstallQueueStateResponse {
-        queue_epoch: state.epoch.clone(),
         revision: state.revision,
         registry_revision: state.registry_revision,
         failures,
