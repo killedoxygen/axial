@@ -18,6 +18,15 @@ function assertUnreachable(value: never): never {
 
 type Crumb = { label: string; onClick?: () => void };
 
+const INSTANCES: Crumb = { label: 'Instances', onClick: () => navigate({ name: 'instances' }) };
+
+function trailTo(id: string | undefined): Crumb[] {
+  const target = id ? instances.value.find((i) => i.id === id) : undefined;
+  return target
+    ? [INSTANCES, { label: target.name, onClick: () => navigate({ name: 'instance', id: target.id }) }]
+    : [];
+}
+
 /**
  * Where you are. A page about one thing carries its name itself, so here stands the way back, and
  * the name only while the large one is out of sight.
@@ -31,30 +40,18 @@ function crumbsFor(): Crumb[] {
     case 'instances':
       return [{ label: 'Instances' }];
     // Discover for one instance shows that instance.
-    case 'discover': {
-      const target = r.target ? instances.value.find((i) => i.id === r.target) : undefined;
-      if (!target) return [{ label: 'Discover' }];
+    case 'discover':
+      return [...trailTo(r.target), { label: 'Discover' }];
+    case 'content':
       return [
-        { label: 'Instances', onClick: () => navigate({ name: 'instances' }) },
-        { label: target.name, onClick: () => navigate({ name: 'instance', id: target.id }) },
-        { label: 'Discover' },
+        ...trailTo(r.target),
+        { label: 'Discover', onClick: () => navigate({ name: 'discover', target: r.target }) },
+        ...own,
       ];
-    }
-    case 'content': {
-      const target = r.target ? instances.value.find((i) => i.id === r.target) : undefined;
-      const trail = target
-        ? [
-            { label: 'Instances', onClick: () => navigate({ name: 'instances' }) },
-            { label: target.name, onClick: () => navigate({ name: 'instance', id: target.id }) },
-          ]
-        : [];
-      return [...trail, { label: 'Discover', onClick: () => navigate({ name: 'discover', target: r.target }) }, ...own];
-    }
-    case 'instance': {
-      return [{ label: 'Instances', onClick: () => navigate({ name: 'instances' }) }, ...own];
-    }
+    case 'instance':
+      return [INSTANCES, ...own];
     case 'import':
-      return [{ label: 'Instances', onClick: () => navigate({ name: 'instances' }) }, { label: 'Bring over' }];
+      return [INSTANCES, { label: 'Bring over' }];
     case 'dev-lab':
       return [{ label: 'Settings', onClick: () => navigate({ name: 'settings' }) }, { label: 'Dev lab' }];
     case 'downloads':
