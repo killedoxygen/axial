@@ -13,6 +13,12 @@ bullets. `## [Unreleased]` collects work that has not shipped yet.
 ### Discord
 - Discord shows your friends that you play Minecraft, with which version and mod loader and for how long. Names of instances, accounts and servers are never sent. You can switch it off in Settings
 
+### Window
+- On Windows and Linux, the buttons that minimise, maximise and close Axial look like the rest of the top bar. They also work while a dialog is open
+- On Linux, the window has round corners, a soft shadow and a thin line around it. You resize it just outside its edge. Desktops without shadows show a plain frame
+- On Windows 11, the line around the window has Axial's colours
+- The whole top moves the window, also the name of the page and the corner with the axolotl. Double-click it to fill the screen
+
 ### Fixes
 - On Macs with Apple silicon and a Retina screen, Minecraft 1.6 to 1.12.2 fills its window again. Before, the picture took up a quarter of it and clicks landed beside the buttons. Installed games get this by themselves
 - On Macs, Minecraft up to 1.2.5 no longer makes the system ask whether it may receive keystrokes from any application. It looked for gamepads that it never used, and opened the keyboard for that
@@ -24,6 +30,9 @@ bullets. `## [Unreleased]` collects work that has not shipped yet.
 - The axolotl in the top bar says again what it tells while a game is in front. Its words stayed invisible until you came back to Axial
 - When you try on, add or delete a skin, the whole row moves as one. Before, the skins slid over each other. After you delete one, the skin beside it opens
 - Axial says plainly that the skin of an offline account doesn't show in Minecraft yet
+- On Linux desktops such as Xfce, a click on the top bar no longer leaves the window stuck to the mouse, and a double click there fills the screen
+- Moving the window no longer marks the words in the top bar
+- On small Windows screens, Axial opens as large as the screen instead of reaching past its edge
 
 ## [0.4.0-rc.9] - 2027-01-01
 
