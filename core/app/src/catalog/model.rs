@@ -3,7 +3,6 @@ use axial_minecraft::{
     AnalyzedMinecraftVersion, ManifestEntry, VersionManifest, analyze_minecraft_version,
     manifest_release_references,
 };
-use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use thiserror::Error;
 use url::Url;
@@ -11,49 +10,17 @@ use url::Url;
 pub const MAX_MANIFEST_BYTES: usize = 8 << 20;
 const MAX_MANIFEST_ENTRIES: usize = 16_384;
 
-/// Never holds text of the provider or local paths, because the player reads it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CatalogFailure {
-    Unavailable,
-    Malformed,
-    Cancelled,
-    CacheUnavailable,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CatalogStateId {
-    Ready,
-    Empty,
-    Stale,
-    Malformed,
-    Unavailable,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct CatalogState {
-    pub state_id: CatalogStateId,
-    pub label: String,
-    pub fresh: bool,
-    pub stale: bool,
-    pub cache_hit: bool,
-    /// A stale list that is empty shows as empty and not as unavailable.
-    pub empty: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub failure: Option<CatalogFailure>,
-}
-
 #[derive(Clone, Debug)]
 pub struct CatalogVersion {
     pub id: String,
     pub meta: AnalyzedMinecraftVersion,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct CatalogSnapshot {
     pub versions: Vec<CatalogVersion>,
-    pub catalog_state: CatalogState,
+    /// False when this is an older list, or none at all.
+    pub fresh: bool,
 }
 
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
@@ -68,16 +35,6 @@ pub enum CatalogError {
     Cancelled,
     #[error("Axial is still finishing an installation.")]
     Busy,
-}
-
-impl CatalogError {
-    pub(crate) fn failure(&self) -> CatalogFailure {
-        match self {
-            Self::Malformed => CatalogFailure::Malformed,
-            Self::Cancelled => CatalogFailure::Cancelled,
-            _ => CatalogFailure::Unavailable,
-        }
-    }
 }
 
 /// A version as the provider lists it. Callers can't make one up.
@@ -151,7 +108,7 @@ pub(crate) fn metadata_url_allowed(raw: &str) -> bool {
         )
 }
 
-fn catalog_rows(manifest: &VersionManifest) -> Vec<CatalogVersion> {
+pub(crate) fn catalog_rows(manifest: &VersionManifest) -> Vec<CatalogVersion> {
     let releases = manifest_release_references(manifest);
     // Catalog order is Mojang's order.
     manifest
@@ -168,44 +125,4 @@ fn catalog_rows(manifest: &VersionManifest) -> Vec<CatalogVersion> {
             ),
         })
         .collect()
-}
-
-pub(crate) fn snapshot_from(
-    manifest: Option<&VersionManifest>,
-    fresh: bool,
-    cache_hit: bool,
-    failure: Option<CatalogFailure>,
-) -> CatalogSnapshot {
-    let versions = manifest.map(catalog_rows).unwrap_or_default();
-    let empty = manifest.is_some() && versions.is_empty();
-    let stale = manifest.is_some() && !fresh;
-    let (state_id, label) = if stale {
-        (CatalogStateId::Stale, "Showing cached Minecraft versions")
-    } else if manifest.is_some() && empty {
-        (CatalogStateId::Empty, "No Minecraft versions available")
-    } else if manifest.is_some() {
-        (CatalogStateId::Ready, "Minecraft versions ready")
-    } else if failure == Some(CatalogFailure::Malformed) {
-        (
-            CatalogStateId::Malformed,
-            "Minecraft version catalog is invalid",
-        )
-    } else {
-        (
-            CatalogStateId::Unavailable,
-            "Minecraft versions unavailable",
-        )
-    };
-    CatalogSnapshot {
-        versions,
-        catalog_state: CatalogState {
-            state_id,
-            label: label.into(),
-            fresh,
-            stale,
-            cache_hit,
-            empty,
-            failure,
-        },
-    }
 }

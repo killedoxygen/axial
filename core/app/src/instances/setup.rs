@@ -808,7 +808,7 @@ impl SetupService {
             if snapshot.versions.iter().any(|entry| entry.id == minecraft) {
                 return Ok(Some(format!("vanilla|{minecraft}")));
             }
-            return if snapshot.catalog_state.fresh {
+            return if snapshot.fresh {
                 Ok(None)
             } else {
                 Err(InstanceError::VersionUnavailable)
@@ -1064,13 +1064,10 @@ impl SetupService {
             let (mut versions, fresh) = self
                 .loader_version_catalog(&library, component, &cancel)
                 .await?;
-            let metadata = self
-                .catalog
+            self.catalog
                 .enrich_loader_versions(&library, &mut versions, &cancel)
-                .await;
-            if metadata.failure == Some(crate::catalog::CatalogFailure::Cancelled) {
-                return Err(InstanceError::Cancelled);
-            }
+                .await
+                .map_err(|_| InstanceError::Cancelled)?;
             if !fresh {
                 notices.push(CreateNotice::catalog_unavailable());
             }
@@ -1100,7 +1097,7 @@ impl SetupService {
                 .collect()
         } else {
             let snapshot = self.catalog.snapshot(&library, &cancel).await;
-            let fresh = snapshot.catalog_state.fresh;
+            let fresh = snapshot.fresh;
             if !fresh {
                 notices.push(CreateNotice::catalog_unavailable());
             }

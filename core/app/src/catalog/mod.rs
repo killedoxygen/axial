@@ -2,18 +2,15 @@
 
 mod model;
 
-pub use model::{
-    CatalogError, CatalogFailure, CatalogSnapshot, CatalogState, CatalogStateId, CatalogVersion,
-    VersionDescriptor,
-};
+pub use model::{CatalogError, CatalogSnapshot, CatalogVersion, VersionDescriptor};
 
 use crate::tasks::CancellationToken;
 use axial_minecraft::fetch::{self, FetchError, Want};
 use axial_minecraft::manifest::{self, MANIFEST_URL};
 use axial_minecraft::{
-    LoaderGameVersion, VersionManifest, enrich_loader_game_versions, manifest_release_references,
+    LoaderGameVersion, VersionManifest, enrich_loader_game_versions, manifest_release_entries,
 };
-use model::{MAX_MANIFEST_BYTES, decode_manifest, snapshot_from};
+use model::{MAX_MANIFEST_BYTES, catalog_rows, decode_manifest};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -32,20 +29,16 @@ impl Default for Catalog {
 struct ManifestLookup {
     manifest: VersionManifest,
     fresh: bool,
-    cache_hit: bool,
-    failure: Option<CatalogFailure>,
 }
 
 impl Catalog {
     pub async fn snapshot(&self, library: &Path, cancel: &CancellationToken) -> CatalogSnapshot {
         match self.load_manifest(library, cancel).await {
-            Ok(lookup) => snapshot_from(
-                Some(&lookup.manifest),
-                lookup.fresh,
-                lookup.cache_hit,
-                lookup.failure,
-            ),
-            Err(error) => snapshot_from(None, false, false, Some(error.failure())),
+            Ok(lookup) => CatalogSnapshot {
+                versions: catalog_rows(&lookup.manifest),
+                fresh: lookup.fresh,
+            },
+            Err(_) => CatalogSnapshot::default(),
         }
     }
 
@@ -69,47 +62,26 @@ impl Catalog {
             .ok_or(CatalogError::UnknownVersion)
     }
 
-    /// Adds which loaders each version has and which builds they recommend.
+    /// Adds which loaders each version has and which builds they recommend, without the
+    /// manifest if it can't be read. Only fails when it is cancelled.
     pub async fn enrich_loader_versions(
         &self,
         library: &Path,
         versions: &mut Vec<LoaderGameVersion>,
         cancel: &CancellationToken,
-    ) -> CatalogState {
-        let lookup = self.load_manifest(library, cancel).await;
-        let state = match &lookup {
-            Ok(lookup) => {
-                snapshot_from(
-                    Some(&lookup.manifest),
-                    lookup.fresh,
-                    lookup.cache_hit,
-                    lookup.failure,
-                )
-                .catalog_state
-            }
-            Err(error) => snapshot_from(None, false, false, Some(error.failure())).catalog_state,
+    ) -> Result<(), CatalogError> {
+        let entries = match self.load_manifest(library, cancel).await {
+            Ok(lookup) => lookup.manifest.versions,
+            Err(CatalogError::Cancelled) => return Err(CatalogError::Cancelled),
+            Err(_) => Vec::new(),
         };
-        let mut order = None;
-        if let Ok(lookup) = lookup {
-            let releases = manifest_release_references(&lookup.manifest);
-            enrich_loader_game_versions(versions, &lookup.manifest.versions, &releases);
-            order = Some(
-                lookup
-                    .manifest
-                    .versions
-                    .iter()
-                    .enumerate()
-                    .map(|(index, entry)| (entry.id.clone(), index))
-                    .collect::<HashMap<_, _>>(),
-            );
-        } else {
-            enrich_loader_game_versions(versions, &[], &[]);
-        }
+        enrich_loader_game_versions(versions, &entries, &manifest_release_entries(&entries));
+        let order: HashMap<_, _> = entries.into_iter().map(|entry| entry.id).zip(0..).collect();
         *versions = axial_minecraft::loaders::index::normalize_supported_versions(
             std::mem::take(versions),
-            order.as_ref(),
+            Some(&order),
         );
-        state
+        Ok(())
     }
 
     async fn load_manifest(
@@ -127,18 +99,15 @@ impl Catalog {
             return Ok(ManifestLookup {
                 manifest,
                 fresh: true,
-                cache_hit: true,
-                failure: None,
             });
         }
         match self.fetch_manifest(cancel).await {
             Ok((manifest, bytes)) => {
-                let written = manifest::keep(library, &bytes);
+                // Without a copy on the disk it is only read again next time.
+                let _ = manifest::keep(library, &bytes);
                 Ok(ManifestLookup {
                     manifest,
                     fresh: true,
-                    cache_hit: false,
-                    failure: written.err().map(|_| CatalogFailure::CacheUnavailable),
                 })
             }
             Err(CatalogError::Cancelled) => Err(CatalogError::Cancelled),
@@ -146,10 +115,7 @@ impl Catalog {
                 Ok((manifest, _)) => Ok(ManifestLookup {
                     manifest,
                     fresh: false,
-                    cache_hit: true,
-                    failure: Some(error.failure()),
                 }),
-                Err(CatalogError::Malformed) => Err(CatalogError::Malformed),
                 Err(_) => Err(error),
             },
         }

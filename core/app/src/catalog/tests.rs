@@ -69,7 +69,7 @@ fn all_retained_families_and_variants_have_backend_authored_labels() {
     ];
     let bytes = manifest(&cases.iter().map(|row| (row.0, row.1)).collect::<Vec<_>>());
     let decoded = decode_manifest(&bytes).unwrap();
-    let rows = snapshot_from(Some(&decoded), true, false, None).versions;
+    let rows = catalog_rows(&decoded);
     for (row, expected) in rows.iter().zip(cases) {
         assert_eq!(row.id, expected.0, "catalog retains provider order");
         assert_eq!(row.meta.minecraft_meta.family, expected.2);
@@ -84,7 +84,7 @@ fn all_retained_families_and_variants_have_backend_authored_labels() {
         ("1.21.11_unobfuscated", "release"),
     ]))
     .unwrap();
-    let rows = snapshot_from(Some(&variants), true, false, None).versions;
+    let rows = catalog_rows(&variants);
     assert_eq!(rows[0].meta.minecraft_meta.variant_kind, "original");
     assert_eq!(rows[1].meta.minecraft_meta.variant_kind, "unobfuscated");
     assert_eq!(rows[1].meta.minecraft_meta.display_name, "1.21.11");
@@ -127,14 +127,13 @@ async fn live_manifest_is_persisted_and_reused_by_a_new_catalog_instance() {
         .snapshot(root.path(), &CancellationToken::new())
         .await;
     server.finish();
-    assert_eq!(snapshot.catalog_state.state_id, CatalogStateId::Ready);
-    assert!(!snapshot.catalog_state.cache_hit);
+    assert!(snapshot.fresh);
     assert_eq!(snapshot.versions[0].id, new_release);
     let restarted = Catalog::default();
     let cached = restarted
         .snapshot(root.path(), &CancellationToken::new())
         .await;
-    assert!(cached.catalog_state.fresh && cached.catalog_state.cache_hit);
+    assert!(cached.fresh);
     assert_eq!(cached.versions[0].id, new_release);
     let selected = restarted
         .resolve_install(root.path(), new_release, &CancellationToken::new())
@@ -160,12 +159,7 @@ async fn malformed_refresh_preserves_stale_records_without_poisoning_the_cache()
         .snapshot(root.path(), &CancellationToken::new())
         .await;
     server.finish();
-    assert_eq!(snapshot.catalog_state.state_id, CatalogStateId::Stale);
-    assert_eq!(
-        snapshot.catalog_state.failure,
-        Some(CatalogFailure::Malformed)
-    );
-    assert!(snapshot.catalog_state.stale && !snapshot.catalog_state.fresh);
+    assert!(!snapshot.fresh);
     assert_eq!(snapshot.versions[0].id, "1.21.11");
     assert_eq!(
         fs::read(root.path().join("cache/version_manifest_v2.json")).unwrap(),
@@ -174,23 +168,14 @@ async fn malformed_refresh_preserves_stale_records_without_poisoning_the_cache()
 }
 
 #[tokio::test]
-async fn valid_empty_catalog_is_distinct_from_malformed_response_and_missing_cache() {
+async fn a_valid_empty_catalog_is_fresh_and_a_malformed_one_is_not() {
     let root = tempfile::tempdir().unwrap();
     let (catalog, server) = fixture_catalog(manifest(&[]));
     let empty = catalog
         .snapshot(root.path(), &CancellationToken::new())
         .await;
     server.finish();
-    assert_eq!(empty.catalog_state.state_id, CatalogStateId::Empty);
-    assert!(empty.catalog_state.empty && empty.catalog_state.fresh);
-    make_cache_stale(root.path());
-    let (catalog, server) = fixture_catalog(b"{}".to_vec());
-    let stale_empty = catalog
-        .snapshot(root.path(), &CancellationToken::new())
-        .await;
-    server.finish();
-    assert_eq!(stale_empty.catalog_state.state_id, CatalogStateId::Stale);
-    assert!(stale_empty.catalog_state.empty);
+    assert!(empty.fresh && empty.versions.is_empty());
 
     let other_root = tempfile::tempdir().unwrap();
     let (catalog, server) = fixture_catalog(b"{}".to_vec());
@@ -198,8 +183,7 @@ async fn valid_empty_catalog_is_distinct_from_malformed_response_and_missing_cac
         .snapshot(other_root.path(), &CancellationToken::new())
         .await;
     server.finish();
-    assert_eq!(malformed.catalog_state.state_id, CatalogStateId::Malformed);
-    assert!(!malformed.catalog_state.empty);
+    assert!(!malformed.fresh && malformed.versions.is_empty());
 }
 
 #[tokio::test]
@@ -208,9 +192,6 @@ async fn cancelled_request_does_not_publish_a_cache() {
     let cancel = CancellationToken::new();
     cancel.cancel();
     let snapshot = Catalog::default().snapshot(root.path(), &cancel).await;
-    assert_eq!(
-        snapshot.catalog_state.failure,
-        Some(CatalogFailure::Cancelled)
-    );
+    assert!(!snapshot.fresh);
     assert!(!root.path().join("cache/version_manifest_v2.json").exists());
 }
