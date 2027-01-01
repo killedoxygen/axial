@@ -143,7 +143,7 @@ impl LaunchCoordinator {
                     Box::pin(async {
                         match newer.or_else(|| adopt(early, &required)) {
                             Some(_) if cancellation.is_cancelled() => {
-                                Err(JavaDiscoveryError::Cancelled)
+                                Err(JavaProbeError::Cancelled.into())
                             }
                             Some(found) => Ok(found),
                             None => {

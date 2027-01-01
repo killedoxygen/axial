@@ -44,27 +44,28 @@ impl JavaArchitecture {
     }
 }
 
+/// The player reads these, so they hold no paths, output or system errors.
 #[derive(Clone, Copy, Debug, Error, PartialEq, Eq)]
 pub enum JavaProbeError {
-    #[error("java executable is missing")]
+    #[error("The selected Java executable is missing.")]
     Missing,
-    #[error("java executable path is not absolute")]
+    #[error("Select an absolute path to a Java executable.")]
     InvalidPath,
-    #[error("java executable is not an executable regular file")]
+    #[error("The selected Java file is not an executable regular file.")]
     NotExecutable,
-    #[error("java executable exceeds the fingerprint size limit")]
+    #[error("The selected Java executable exceeds the inspection limit.")]
     ExecutableTooLarge,
-    #[error("java executable changed after it was fingerprinted")]
+    #[error("The selected Java executable changed. Select it again.")]
     Replaced,
-    #[error("java probe timed out")]
+    #[error("Java did not respond before the probe deadline.")]
     TimedOut,
-    #[error("java probe output exceeded its limit")]
+    #[error("Java produced too much diagnostic output.")]
     OutputLimit,
-    #[error("java did not report a valid version")]
+    #[error("Java did not report a valid version.")]
     InvalidVersion,
-    #[error("java executable could not run")]
+    #[error("The selected Java executable could not run.")]
     Failed,
-    #[error("java probe was cancelled")]
+    #[error("The Java probe was cancelled.")]
     Cancelled,
 }
 

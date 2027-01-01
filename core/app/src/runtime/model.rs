@@ -16,76 +16,16 @@ pub struct JavaRuntimesResponse {
 /// The player reads these, so they hold no paths, output or system errors.
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub enum JavaDiscoveryError {
-    #[error("The selected Java executable is missing.")]
-    Missing,
-    #[error("Select an absolute path to a Java executable.")]
-    InvalidPath,
-    #[error("The selected Java file is not an executable regular file.")]
-    NotExecutable,
-    #[error("The selected Java executable exceeds the inspection limit.")]
-    ExecutableTooLarge,
-    #[error("The selected Java executable changed. Select it again.")]
-    Replaced,
-    #[error("Java did not respond before the probe deadline.")]
-    TimedOut,
-    #[error("Java produced too much diagnostic output.")]
-    OutputLimit,
-    #[error("Java did not report a valid version.")]
-    InvalidVersion,
-    #[error("Java did not report a recognized architecture.")]
-    UnknownArchitecture,
-    #[error("The selected Java executable could not run.")]
-    Failed,
-    #[error("The Java probe was cancelled.")]
-    Cancelled,
-    #[error("Java {required} is required; the selected executable provides Java {actual}.")]
-    IncompatibleVersion { required: u32, actual: u32 },
-    #[error("Java 8 update 312 or newer is required.")]
-    OutdatedJava8,
-    #[error("The selected Java is made for another processor than this version needs here.")]
-    IncompatibleArchitecture {
-        required: JavaArchitecture,
-        actual: JavaArchitecture,
-    },
+    #[error(transparent)]
+    Probe(#[from] JavaProbeError),
+    #[error(transparent)]
+    Requirement(#[from] JavaRequirementRefusal),
     #[error("The managed Java runtime is not ready.")]
     ManagedNotReady,
     #[error("Managed Java runtime acquisition failed: {}.", .0.as_str())]
     ManagedSource(axial_minecraft::runtime::RuntimeSourceFailureKind),
     #[error("The managed Java runtime is unavailable for this platform.")]
     ManagedUnsupportedPlatform,
-}
-
-impl From<JavaRequirementRefusal> for JavaDiscoveryError {
-    fn from(refusal: JavaRequirementRefusal) -> Self {
-        match refusal {
-            JavaRequirementRefusal::InvalidVersion => Self::InvalidVersion,
-            JavaRequirementRefusal::IncompatibleVersion { required, actual } => {
-                Self::IncompatibleVersion { required, actual }
-            }
-            JavaRequirementRefusal::OutdatedJava8 => Self::OutdatedJava8,
-            JavaRequirementRefusal::UnknownArchitecture => Self::UnknownArchitecture,
-            JavaRequirementRefusal::IncompatibleArchitecture { required, actual } => {
-                Self::IncompatibleArchitecture { required, actual }
-            }
-        }
-    }
-}
-
-impl From<JavaProbeError> for JavaDiscoveryError {
-    fn from(error: JavaProbeError) -> Self {
-        match error {
-            JavaProbeError::Missing => Self::Missing,
-            JavaProbeError::InvalidPath => Self::InvalidPath,
-            JavaProbeError::NotExecutable => Self::NotExecutable,
-            JavaProbeError::ExecutableTooLarge => Self::ExecutableTooLarge,
-            JavaProbeError::Replaced => Self::Replaced,
-            JavaProbeError::TimedOut => Self::TimedOut,
-            JavaProbeError::OutputLimit => Self::OutputLimit,
-            JavaProbeError::InvalidVersion => Self::InvalidVersion,
-            JavaProbeError::Failed => Self::Failed,
-            JavaProbeError::Cancelled => Self::Cancelled,
-        }
-    }
 }
 
 #[cfg(test)]
@@ -109,27 +49,23 @@ mod tests {
             architecture: JavaArchitecture::Aarch64,
             translates_x86_64: false,
         };
-        let request = |info: &JavaRuntimeInfo, architecture| {
-            request
-                .validate(info, architecture)
-                .map_err(JavaDiscoveryError::from)
-        };
+        let request = |info: &JavaRuntimeInfo, architecture| request.validate(info, architecture);
         assert_eq!(
             request(&info(8, 311), JavaArchitecture::Aarch64),
-            Err(JavaDiscoveryError::OutdatedJava8)
+            Err(JavaRequirementRefusal::OutdatedJava8)
         );
         assert!(request(&info(8, 312), JavaArchitecture::Aarch64).is_ok());
         assert!(matches!(
             request(&info(17, 10), JavaArchitecture::Aarch64),
-            Err(JavaDiscoveryError::IncompatibleVersion { .. })
+            Err(JavaRequirementRefusal::IncompatibleVersion { .. })
         ));
         assert!(matches!(
             request(&info(8, 312), JavaArchitecture::X86_64),
-            Err(JavaDiscoveryError::IncompatibleArchitecture { .. })
+            Err(JavaRequirementRefusal::IncompatibleArchitecture { .. })
         ));
         assert_eq!(
             request(&info(8, 312), JavaArchitecture::Unknown),
-            Err(JavaDiscoveryError::UnknownArchitecture)
+            Err(JavaRequirementRefusal::UnknownArchitecture)
         );
         assert!(
             JavaRequirement {

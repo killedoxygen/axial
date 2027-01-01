@@ -3,7 +3,10 @@
 //! The files and the answers of a managed Java are checked once for each build,
 //! by one task at a time. Both are remembered across restarts.
 
-use super::model::{JavaDiscoveryError, JavaRequirement, JavaRuntimesResponse};
+use super::model::{
+    JavaDiscoveryError, JavaProbeError, JavaRequirement, JavaRequirementRefusal,
+    JavaRuntimesResponse,
+};
 use crate::tasks::{CancellationToken, TaskOwner};
 use axial_minecraft::fetch::FetchError;
 use axial_minecraft::runtime::{JavaAnswers, RuntimeSourceFailureKind};
@@ -97,7 +100,7 @@ impl RuntimeDiscovery {
         path: &Path,
         id_hint: Option<&str>,
         cancellation: impl std::future::Future<Output = ()>,
-    ) -> Result<JavaProbeReceipt, axial_minecraft::JavaProbeError> {
+    ) -> Result<JavaProbeReceipt, JavaProbeError> {
         #[cfg(test)]
         if let Some(timeout) = self.probe_timeout {
             return axial_minecraft::runtime::probe_java_within(
@@ -141,7 +144,7 @@ impl RuntimeDiscovery {
         if component.is_some_and(|component| component.is_installed()) {
             match self.select(java, "", cancellation).await {
                 // The installation replaces a damaged or old one.
-                Err(error) if error == JavaDiscoveryError::Replaced || outdated(&error) => (),
+                Err(error) if error == JavaProbeError::Replaced.into() || outdated(&error) => (),
                 result => return result,
             }
         }
@@ -154,7 +157,7 @@ impl RuntimeDiscovery {
         cancellation
             .run(self.cache.install(java, catalog, |_, _| ()))
             .await
-            .ok_or(JavaDiscoveryError::Cancelled)?
+            .ok_or(JavaProbeError::Cancelled)?
             .map_err(provision_error)?;
         self.select(java, "", cancellation).await
     }
@@ -214,12 +217,12 @@ impl RuntimeDiscovery {
                 .cache
                 .component(&component)
                 .filter(ManagedRuntimeComponent::is_installed)
-                .ok_or(JavaDiscoveryError::Missing)?;
+                .ok_or(JavaProbeError::Missing)?;
             self.select_managed(admitted, cancellation).await?
         } else {
             let path = Path::new(requested);
             if !path.is_absolute() {
-                return Err(JavaDiscoveryError::InvalidPath);
+                return Err(JavaProbeError::InvalidPath.into());
             }
             // Nobody checked the libraries of a custom Java, so it is asked
             // each time.
@@ -261,14 +264,14 @@ impl RuntimeDiscovery {
                 let (build, receipt) = process_physical_work()
                     .admit(PhysicalWorkRequest::foreground(PhysicalIoClass::Read, 0))
                     .await
-                    .map_err(|_| JavaDiscoveryError::Failed)?
+                    .map_err(|_| JavaProbeError::Failed)?
                     .run(move |_| {
                         let build = checked.verified()?;
                         Some((build, checked.launch_receipt().ok()?))
                     })
                     .await
-                    .map_err(|_| JavaDiscoveryError::Failed)?
-                    .ok_or(JavaDiscoveryError::Replaced)?;
+                    .map_err(|_| JavaProbeError::Failed)?
+                    .ok_or(JavaProbeError::Replaced)?;
                 if let Some(started) = started {
                     tracing::debug!(
                         stage = "runtime_observation",
@@ -303,7 +306,7 @@ impl RuntimeDiscovery {
                         stored,
                     });
                 }
-                let proven = proven.as_mut().ok_or(JavaDiscoveryError::Failed)?;
+                let proven = proven.as_mut().ok_or(JavaProbeError::Failed)?;
                 // A launch may have asked about more options since.
                 let answers = proven.probe.answers();
                 if proven.stored != Some(answers.option_sets()) {
@@ -313,17 +316,17 @@ impl RuntimeDiscovery {
                 let probe = proven.probe.clone();
                 receipt
                     .validate_program(probe.executable())
-                    .map_err(|_| JavaDiscoveryError::Replaced)?;
+                    .map_err(|_| JavaProbeError::Replaced)?;
                 Ok(SelectedRuntime {
                     probe,
                     managed: Some(receipt),
                 })
             })
-            .map_err(|_| JavaDiscoveryError::Failed)?;
+            .map_err(|_| JavaProbeError::Failed)?;
         tokio::select! {
             biased;
-            () = cancellation.cancelled() => Err(JavaDiscoveryError::Cancelled),
-            result = task.join() => result.map_err(|_| JavaDiscoveryError::Failed)?,
+            () = cancellation.cancelled() => Err(JavaProbeError::Cancelled.into()),
+            result = task.join() => result.map_err(|_| JavaProbeError::Failed)?,
         }
     }
 }
@@ -332,7 +335,10 @@ impl RuntimeDiscovery {
 fn outdated(error: &JavaDiscoveryError) -> bool {
     matches!(
         error,
-        JavaDiscoveryError::OutdatedJava8 | JavaDiscoveryError::IncompatibleArchitecture { .. }
+        JavaDiscoveryError::Requirement(
+            JavaRequirementRefusal::OutdatedJava8
+                | JavaRequirementRefusal::IncompatibleArchitecture { .. }
+        )
     )
 }
 
@@ -543,7 +549,7 @@ esac
         assert_eq!(after_restart.probe.answers().option_sets(), 1);
         assert_eq!(first.probe.info().update, 3);
         assert_eq!(second.probe.executable(), first.probe.executable());
-        assert_eq!(tampered, Some(JavaDiscoveryError::Replaced));
+        assert_eq!(tampered, Some(JavaProbeError::Replaced.into()));
         assert_eq!(rebuilt.probe.info().update, 4);
         assert_eq!(discovery.probes.load(Ordering::Relaxed), 2);
     }
@@ -595,6 +601,6 @@ esac
         let cancel = CancellationToken::new();
         let selected = discovery.select(&legacy, "", &cancel).await.err();
         tasks.shutdown(Duration::from_secs(5)).await.unwrap();
-        assert_eq!(selected, Some(JavaDiscoveryError::OutdatedJava8));
+        assert_eq!(selected, Some(JavaRequirementRefusal::OutdatedJava8.into()));
     }
 }
