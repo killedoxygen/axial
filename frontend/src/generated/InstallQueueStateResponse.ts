@@ -3,7 +3,7 @@ import type { InstallQueueActiveViewModel } from "./InstallQueueActiveViewModel"
 import type { InstallQueueFailureViewModel } from "./InstallQueueFailureViewModel";
 import type { InstallQueuedItemViewModel } from "./InstallQueuedItemViewModel";
 
-export type InstallQueueStateResponse = { revision: number, 
+export type InstallQueueStateResponse = { 
 /**
  * Changes when a finished operation may have changed versions or instances.
  */

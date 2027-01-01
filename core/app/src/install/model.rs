@@ -154,7 +154,6 @@ pub struct InstallQueueNoticeViewModel {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, TS)]
 pub struct InstallQueueStateResponse {
-    pub revision: u64,
     /// Changes when a finished operation may have changed versions or instances.
     pub registry_revision: u64,
     /// Newest first. A later success of the same item clears its failure.

@@ -49,7 +49,6 @@ export function enrichedInstance(overrides: Partial<EnrichedInstance> = {}): Enr
 
 export function queueSnapshot(overrides: Partial<InstallQueueStateResponse> = {}): InstallQueueStateResponse {
   return {
-    revision: 1,
     registry_revision: 0,
     items: [],
     ...overrides,

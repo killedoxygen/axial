@@ -234,7 +234,6 @@ struct State {
     /// Ends the download that runs while the player still chooses.
     preparing: CancellationToken,
     registry_revision: u64,
-    revision: u64,
     queued: VecDeque<String>,
     active: Option<String>,
     entries: BTreeMap<String, Entry>,
@@ -370,7 +369,6 @@ impl InstallQueue {
         let mut state = State {
             preparing: CancellationToken::new(),
             registry_revision: 0,
-            revision: 1,
             queued: VecDeque::new(),
             active: None,
             entries: BTreeMap::new(),
@@ -625,7 +623,7 @@ impl InstallQueue {
             .failures
             .retain(|failure| &failure.operation_id != operation_id);
         if state.failures.len() != before {
-            publish(&self.inner, &mut state);
+            publish(&self.inner, &state);
         }
     }
     /// The game that something in the queue gives this instance.
@@ -662,7 +660,7 @@ impl InstallQueue {
     pub(crate) fn invalidate_registry(&self) {
         let mut state = self.inner.state();
         state.registry_revision = state.registry_revision.saturating_add(1);
-        publish(&self.inner, &mut state);
+        publish(&self.inner, &state);
     }
     /// Resolves whenever the snapshot is another one, also with each step of a download.
     pub fn changes(&self) -> watch::Receiver<()> {
@@ -946,7 +944,7 @@ impl InstallQueue {
             });
             first.and_then(|()| self.admit_locked(&mut state, request, item, pin, setup, false))
         };
-        publish(&self.inner, &mut state);
+        publish(&self.inner, &state);
         result.map(|id| InstallAccepted {
             started_install: (state.entries.get(&id)).map(|entry| start_response(entry.view(&id))),
             notice: None,
@@ -1067,7 +1065,7 @@ impl InstallQueue {
                 let result = work.remove().await;
                 let mut state = queue.inner.state();
                 state.registry_revision = state.registry_revision.saturating_add(1);
-                publish(&queue.inner, &mut state);
+                publish(&queue.inner, &state);
                 let notice = result.err().map(|error| InstallQueueNoticeViewModel {
                     tone: Tone::Warn,
                     message: "Removed from queue. Its instance is still there.".into(),
@@ -1101,7 +1099,7 @@ impl InstallQueue {
         entry.setup = None;
         state.queued.remove(position);
         state.registry_revision = state.registry_revision.saturating_add(1);
-        publish(&self.inner, &mut state);
+        publish(&self.inner, &state);
         Ok(())
     }
 
@@ -1407,7 +1405,7 @@ impl InstallQueue {
             state.active = None;
             state.queued.push_front(id);
         }
-        publish(&self.inner, &mut state);
+        publish(&self.inner, &state);
     }
 
     async fn join_worker(&self, id: &str, handle: TaskHandle<()>) {
@@ -1742,7 +1740,7 @@ impl InstallQueue {
             if entry.setup.is_some() {
                 state.registry_revision = state.registry_revision.saturating_add(1);
             }
-            publish(&self.inner, &mut state);
+            publish(&self.inner, &state);
         }
         let mut mutations = mutations
             .as_ref()
@@ -1862,7 +1860,7 @@ impl InstallQueue {
             return;
         }
         entry.status.phase = Phase::Running(event);
-        publish(&self.inner, &mut state);
+        publish(&self.inner, &state);
     }
 
     fn complete(
@@ -1909,7 +1907,7 @@ impl InstallQueue {
         }
         state.queued.retain(|queued| queued != id);
         state.registry_revision = state.registry_revision.saturating_add(1);
-        publish(&self.inner, &mut state);
+        publish(&self.inner, &state);
         drop(state);
         if outcome == InstallOutcome::Failed {
             if let Some(telemetry) = &self.telemetry {
@@ -1932,7 +1930,7 @@ impl InstallQueue {
         if setup_changed {
             state.registry_revision = state.registry_revision.saturating_add(1);
         }
-        publish(&self.inner, &mut state);
+        publish(&self.inner, &state);
     }
 }
 
@@ -2254,8 +2252,7 @@ fn queue_failure(
         failure_view_model: failure,
     }
 }
-fn publish(inner: &Inner, state: &mut State) {
-    state.revision = state.revision.saturating_add(1);
+fn publish(inner: &Inner, state: &State) {
     inner.changed.send_replace(());
     inner.lineup.send_if_modified(|lineup| {
         let is_same = lineup.registry_revision == state.registry_revision
@@ -2307,7 +2304,6 @@ fn project(state: &State) -> InstallQueueStateResponse {
         .cloned()
         .collect();
     InstallQueueStateResponse {
-        revision: state.revision,
         registry_revision: state.registry_revision,
         failures,
         active,
@@ -2648,13 +2644,13 @@ pub(crate) mod tests {
         assert_eq!(labels(&queue), ["Quilt 0.19.5 for Minecraft 1.20.1"]);
 
         let failure = queue.snapshot().failures.remove(0);
-        let revision = queue.snapshot().revision;
+        let mut changes = queue.changes();
         queue.dismiss_failure(&failure.operation_id);
-        let dismissed = queue.snapshot();
-        assert!(dismissed.failures.is_empty());
-        assert!(dismissed.revision > revision);
+        assert!(queue.snapshot().failures.is_empty());
+        assert!(changes.has_changed().unwrap());
+        changes.mark_unchanged();
         queue.dismiss_failure(&failure.operation_id);
-        assert_eq!(queue.snapshot().revision, dismissed.revision);
+        assert!(!changes.has_changed().unwrap());
     }
 
     #[tokio::test]
