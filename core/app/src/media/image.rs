@@ -14,8 +14,6 @@ const SKIN_PNG_DECODER_BUDGET_BYTES: usize = SKIN_PNG_MAX_BYTES * 2;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NormalizedSkinPng {
-    pub original_width: u32,
-    pub original_height: u32,
     pub variant_suggestion: SkinVariant,
     pub png_bytes: Vec<u8>,
 }
@@ -24,8 +22,6 @@ pub fn normalize_skin_png(bytes: &[u8]) -> Result<NormalizedSkinPng, MediaError>
     let decoded = decode_skin_png(bytes)?;
     let (rgba, variant_suggestion) = normalize_skin_rgba(decoded.height, decoded.rgba);
     Ok(NormalizedSkinPng {
-        original_width: decoded.width,
-        original_height: decoded.height,
         variant_suggestion,
         png_bytes: encode_skin_png(&rgba)?,
     })
@@ -55,7 +51,6 @@ fn normalize_skin_rgba(height: u32, rgba: Vec<u8>) -> (Vec<u8>, SkinVariant) {
 }
 
 struct DecodedSkinPng {
-    width: u32,
     height: u32,
     rgba: Vec<u8>,
 }
@@ -122,7 +117,6 @@ fn decode_skin_png_with_budget(
     reader.finish().map_err(|_| MediaError::InvalidPng)?;
 
     Ok(DecodedSkinPng {
-        width: frame.width,
         height: frame.height,
         rgba,
     })

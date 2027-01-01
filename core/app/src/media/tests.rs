@@ -38,10 +38,6 @@ fn legacy_conversion_preserves_faces_copies_limbs_and_removes_opaque_hat() {
         }
     }
     let normalized = normalize_skin_png(&png(64, 32, &source)).unwrap();
-    assert_eq!(
-        (normalized.original_width, normalized.original_height),
-        (64, 32)
-    );
     assert_eq!(normalized.variant_suggestion, SkinVariant::Classic);
     let decoded = rgba(&normalized.png_bytes);
     assert_eq!(decoded.len(), 64 * 64 * 4);
