@@ -525,12 +525,7 @@ fn retained_directory_path_identity(child: &DirectoryHandle) -> io::Result<Optio
 }
 
 pub(crate) fn clone_root(root: &RootGuard) -> io::Result<DirectoryHandle> {
-    Ok(rfs::openat(
-        &root.handle,
-        ".",
-        directory_flags(),
-        Mode::empty(),
-    )?)
+    clone_directory_handle(&root.handle)
 }
 
 fn retain_root_proof(root: &RootGuard) -> io::Result<RootGuard> {
@@ -616,17 +611,7 @@ pub(super) fn remove_tree_leaf(
         OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
     )?;
-    let stat = rfs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)?;
-    let observed_kind = match FileType::from_raw_mode(stat.st_mode) {
-        FileType::RegularFile => EntryKind::File,
-        FileType::Directory => EntryKind::Directory,
-        FileType::Symlink => EntryKind::Link,
-        _ => EntryKind::Other,
-    };
-    if observed_kind != expected_kind
-        || observed_kind == EntryKind::Directory
-        || identity_from_stat(stat) != expected_identity
-    {
+    if entry_observation(parent, name)? != Some((expected_kind, expected_identity)) {
         return Err(binding_changed(
             "directory tree entry changed before removal",
         ));
@@ -834,18 +819,22 @@ pub(crate) fn write_at(file: &File, bytes: &[u8], offset: u64) -> io::Result<usi
     file.write_at(bytes, offset)
 }
 
+fn entry_kind(file_type: FileType) -> EntryKind {
+    match file_type {
+        FileType::RegularFile => EntryKind::File,
+        FileType::Directory => EntryKind::Directory,
+        FileType::Symlink => EntryKind::Link,
+        _ => EntryKind::Other,
+    }
+}
+
 pub(super) fn entry_observation(
     parent: &DirectoryHandle,
     name: &OsStr,
 ) -> io::Result<Option<(EntryKind, Identity)>> {
     match rfs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
         Ok(stat) => Ok(Some((
-            match FileType::from_raw_mode(stat.st_mode) {
-                FileType::RegularFile => EntryKind::File,
-                FileType::Directory => EntryKind::Directory,
-                FileType::Symlink => EntryKind::Link,
-                _ => EntryKind::Other,
-            },
+            entry_kind(FileType::from_raw_mode(stat.st_mode)),
             identity_from_stat(stat),
         ))),
         Err(error) if error == rustix::io::Errno::NOENT => Ok(None),
@@ -877,14 +866,11 @@ where
         }
         let borrowed_name = OsStr::from_bytes(raw_name.to_bytes());
         let kind = match entry.file_type() {
-            FileType::RegularFile => EntryKind::File,
-            FileType::Directory => EntryKind::Directory,
-            FileType::Symlink => EntryKind::Link,
             FileType::Unknown => match entry_observation(parent, borrowed_name)? {
                 Some((kind, _)) => kind,
                 None => continue,
             },
-            _ => EntryKind::Other,
+            known => entry_kind(known),
         };
         if visitor(borrowed_name, kind)?.is_break() {
             return Ok(VisitCompletion::Stopped);
@@ -1228,7 +1214,7 @@ fn settle_publication_observation(
     Ok(())
 }
 
-pub(crate) fn sync_publication_directory(directory: &DirectoryHandle) -> io::Result<()> {
+pub(crate) fn sync_directory(directory: &DirectoryHandle) -> io::Result<()> {
     sync_directory_with(directory, Flush::Full)
 }
 
@@ -1644,10 +1630,6 @@ pub(crate) fn settle_removed_directory(
     Ok(())
 }
 
-pub(crate) fn sync_directory(directory: &DirectoryHandle) -> io::Result<()> {
-    sync_publication_directory(directory)
-}
-
 pub(crate) fn try_acquire_lease(root: &RootGuard, name: &OsStr) -> io::Result<LeaseHandle> {
     validate_root(root)?;
     let name_class_revision = RwLock::new(validate_lease_name_class(root, name, false)?);
@@ -1678,7 +1660,7 @@ pub(crate) fn try_acquire_lease(root: &RootGuard, name: &OsStr) -> io::Result<Le
     lock_lease(&handle)?;
     validate_lease_binding(root, name, &handle, identity, &name_class_revision)?;
     if created {
-        sync_publication_directory(&root.handle)?;
+        sync_directory(&root.handle)?;
         validate_lease_binding(root, name, &handle, identity, &name_class_revision)?;
     }
     Ok(LeaseHandle {
