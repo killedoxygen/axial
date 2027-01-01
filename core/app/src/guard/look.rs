@@ -373,7 +373,7 @@ impl Look {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use crate::faults::pack::tests::jar;
+    use crate::testing::zip as jar;
 
     /// A class with these texts that uses these methods. It has no code that could run.
     pub(in crate::guard) fn class(texts: &[&str], uses: &[&str], code: &[u8]) -> Vec<u8> {

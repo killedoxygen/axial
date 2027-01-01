@@ -1206,19 +1206,10 @@ pub(super) mod tests {
         Arc<crate::install::vanilla::PreparedNatives>,
     ) {
         use sha1::{Digest, Sha1};
-        use std::io::Write;
         let root = crate::testing::temp_dir();
         let authority =
             axial_minecraft::managed_path::ManagedLibraryTestAuthority::open(root.path()).unwrap();
-        let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-        archive
-            .start_file(
-                "fixture-native.bin",
-                zip::write::SimpleFileOptions::default(),
-            )
-            .unwrap();
-        archive.write_all(b"owned native fixture").unwrap();
-        let archive = archive.finish().unwrap().into_inner();
+        let archive = crate::testing::zip(&[("fixture-native.bin", b"owned native fixture")]);
         std::fs::create_dir_all(root.path().join("libraries/fixture")).unwrap();
         std::fs::write(root.path().join("libraries/fixture/native.jar"), &archive).unwrap();
         let version = serde_json::from_value(serde_json::json!({

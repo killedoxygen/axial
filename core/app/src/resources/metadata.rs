@@ -529,19 +529,7 @@ impl Seek for Bounded {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use std::io::Write;
-
-    pub(crate) fn jar(entries: &[(&str, &[u8])]) -> Vec<u8> {
-        let mut bytes = io::Cursor::new(Vec::new());
-        let mut zip = zip::ZipWriter::new(&mut bytes);
-        for (name, content) in entries {
-            zip.start_file(*name, zip::write::SimpleFileOptions::default())
-                .unwrap();
-            zip.write_all(content).unwrap();
-        }
-        zip.finish().unwrap();
-        bytes.into_inner()
-    }
+    use crate::testing::zip as jar;
 
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 

@@ -649,7 +649,7 @@ async fn detached_setup_ready_resume(refuse_acknowledgement: bool) {
         instances::from_pack::PreparedPackCreation,
         library::LibraryId,
     };
-    use std::{io::Write, path::Path, process::Command, time::Duration};
+    use std::{path::Path, process::Command, time::Duration};
 
     const ROOT: &str = "AXIAL_SETUP_READY_CRASH_ROOT";
     const LIBRARY: &str = "AXIAL_SETUP_READY_CRASH_LIBRARY";
@@ -710,18 +710,14 @@ async fn detached_setup_ready_resume(refuse_acknowledgement: bool) {
             LibraryId::parse(&std::env::var(LIBRARY).unwrap()).unwrap(),
         );
         crate::install::queue::tests::install_ready_fixture(&service.installs, "1.21.4").await;
-        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-        for (path, bytes) in [
-            ("modrinth.index.json", br#"{"formatVersion":1,"game":"minecraft","versionId":"fixture-v1","name":"Accepted fixture","dependencies":{"minecraft":"1.21.4"},"files":[]}"#.as_slice()),
-            ("overrides/config/accepted.txt", b"accepted payload".as_slice()),
-        ] {
-            zip.start_file(path, zip::write::SimpleFileOptions::default()).unwrap();
-            zip.write_all(bytes).unwrap();
-        }
+        let archive = crate::testing::zip(&[
+            ("modrinth.index.json", br#"{"formatVersion":1,"game":"minecraft","versionId":"fixture-v1","name":"Accepted fixture","dependencies":{"minecraft":"1.21.4"},"files":[]}"#),
+            ("overrides/config/accepted.txt", b"accepted payload"),
+        ]);
         let prepared = PreparedPackCreation::new(
             CanonicalId("modrinth:accepted-fixture".into()),
             "fixture-v1".into(),
-            PackArchive::read(zip.finish().unwrap().into_inner()).unwrap(),
+            PackArchive::read(archive).unwrap(),
         )
         .unwrap();
         let stored: StoredSetupIntent = serde_json::from_value(serde_json::json!({

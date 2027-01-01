@@ -852,11 +852,11 @@ mod tests {
         assert_eq!(
             updates,
             json!({"updates":[{
-                    "canonical_id":"modrinth:updateable", "kind":"resource_pack",
-                    "current_version_id":"v1", "latest_version_id":"updateable-v2",
-                    "latest_version_number":"2.0", "latest_channel":"release",
-                    "title":"Installed updateable"
-                }],"complete":false})
+                "canonical_id":"modrinth:updateable", "kind":"resource_pack",
+                "current_version_id":"v1", "latest_version_id":"updateable-v2",
+                "latest_version_number":"2.0", "latest_channel":"release",
+                "title":"Installed updateable"
+            }],"complete":false})
         );
         let mut paths = fixture.paths.lock().unwrap().clone();
         paths.sort();

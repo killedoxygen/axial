@@ -705,7 +705,7 @@ pub(super) fn starts_left(left: usize) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::faults::pack::tests::jar;
+    use crate::testing::zip as jar;
 
     /// A game that fails with any of these sets of mods in it.
     #[derive(Default)]

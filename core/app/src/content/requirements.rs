@@ -619,17 +619,13 @@ impl Version {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
 
     fn jar(entries: &[(&str, Vec<u8>)]) -> Vec<u8> {
-        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-        for (name, bytes) in entries {
-            writer
-                .start_file(*name, zip::write::SimpleFileOptions::default())
-                .unwrap();
-            writer.write_all(bytes).unwrap();
-        }
-        writer.finish().unwrap().into_inner()
+        let entries: Vec<_> = entries
+            .iter()
+            .map(|(name, bytes)| (*name, bytes.as_slice()))
+            .collect();
+        crate::testing::zip(&entries)
     }
 
     fn fabric_jar(metadata: serde_json::Value, nested: &[(&str, Vec<u8>)]) -> Vec<u8> {

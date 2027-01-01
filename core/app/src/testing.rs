@@ -56,6 +56,17 @@ pub(crate) fn recorded(
     .unwrap()
 }
 
+/// An archive with these files, such as a mod or a pack.
+pub(crate) fn zip(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, bytes) in files {
+        zip.start_file(*name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
 /// Axial refuses a path with a link in it, and on a Mac the usual temporary folder has one.
 pub(crate) fn temp_dir() -> tempfile::TempDir {
     tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap()

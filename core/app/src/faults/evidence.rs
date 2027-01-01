@@ -738,7 +738,7 @@ impl Reading {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::faults::pack::tests::jar;
+    use crate::testing::zip as jar;
 
     fn pack(mods: &[(&str, &str, &str)]) -> Pack {
         let jars = mods.iter().map(|(id, config, package)| {

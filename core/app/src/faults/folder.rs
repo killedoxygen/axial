@@ -189,7 +189,7 @@ pub(super) fn settings_of(game: &Path, pack: &Pack, who: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::faults::pack::tests::jar;
+    use crate::testing::zip as jar;
 
     #[test]
     fn settings_belong_to_the_mod_with_the_longest_matching_name() {

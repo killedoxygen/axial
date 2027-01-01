@@ -811,18 +811,8 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn natives_come_from_a_checked_jar_without_a_checksum_of_the_provider() {
-        use std::io::Write;
-
         let (temporary, library, mut activated) = fixture();
-        let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-        archive
-            .start_file(
-                "fixture-native.bin",
-                zip::write::SimpleFileOptions::default(),
-            )
-            .unwrap();
-        archive.write_all(b"owned native fixture").unwrap();
-        let archive = archive.finish().unwrap().into_inner();
+        let archive = crate::testing::zip(&[("fixture-native.bin", b"owned native fixture")]);
         let version = serde_json::to_vec(&serde_json::json!({
             "id": "1.21.4", "type": "release", "libraries": [{
                 "name": "fixture:native:1",

@@ -358,19 +358,14 @@ mod tests {
     use crate::content::packs::{PackLoader, parse_pack_index};
     use crate::instances::create::tests::target;
     use axial_minecraft::loaders::{LoaderComponentId, parse_build_id};
-    use std::io::{Cursor, Write};
 
     fn archive(config: &[u8]) -> PackArchive {
-        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
-        for (path, bytes) in [
-            ("modrinth.index.json", br#"{"formatVersion":1,"game":"minecraft","versionId":"display-v1","name":"Fixture pack","dependencies":{"minecraft":"1.21.4"},"files":[]}"#.as_slice()),
-            ("overrides/config/fixture.txt", b"common defaults".as_slice()),
+        PackArchive::read(crate::testing::zip(&[
+            ("modrinth.index.json", br#"{"formatVersion":1,"game":"minecraft","versionId":"display-v1","name":"Fixture pack","dependencies":{"minecraft":"1.21.4"},"files":[]}"#),
+            ("overrides/config/fixture.txt", b"common defaults"),
             ("client-overrides/config/fixture.txt", config),
-        ] {
-            zip.start_file(path, zip::write::SimpleFileOptions::default()).unwrap();
-            zip.write_all(bytes).unwrap();
-        }
-        PackArchive::read(zip.finish().unwrap().into_inner()).unwrap()
+        ]))
+        .unwrap()
     }
 
     fn prepared(config: &[u8]) -> PreparedPackCreation {
@@ -499,21 +494,15 @@ mod tests {
         const MEMBER: &[u8] = b"member bytes";
         const CDN: &str = "https://cdn.modrinth.com/data/private/member.zip";
         let (_root, service) = super::super::create::tests::fixture();
-        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
         let index = serde_json::json!({"formatVersion":1,"game":"minecraft","versionId":"2.0",
             "name":"Private pack","dependencies":{"minecraft":"1.21.4"},"files":[{
                 "path":"resourcepacks/member.zip","downloads":[CDN],"fileSize":MEMBER.len(),
                 "hashes":{"sha1":hex::encode(Sha1::digest(MEMBER)),
                     "sha512":hex::encode(Sha512::digest(MEMBER))}}]});
-        for (path, bytes) in [
-            ("modrinth.index.json", serde_json::to_vec(&index).unwrap()),
-            ("overrides/config/fixture.txt", b"defaults".to_vec()),
-        ] {
-            zip.start_file(path, zip::write::SimpleFileOptions::default())
-                .unwrap();
-            zip.write_all(&bytes).unwrap();
-        }
-        let bytes = zip.finish().unwrap().into_inner();
+        let bytes = crate::testing::zip(&[
+            ("modrinth.index.json", index.to_string().as_bytes()),
+            ("overrides/config/fixture.txt", b"defaults"),
+        ]);
         let pack = read_local_pack(bytes.clone()).unwrap();
         let prepared = PreparedPackCreation::new(
             pack.canonical_id.clone(),
