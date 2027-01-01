@@ -18,7 +18,6 @@ export function Viewer({
 }: {
   title: string;
   line?: string;
-  /** Where each of them is. */
   pictures: string[];
   at: number;
   onStep: (at: number) => void;

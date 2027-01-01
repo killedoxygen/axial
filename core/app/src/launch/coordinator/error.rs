@@ -55,7 +55,7 @@ pub(super) fn session_error(error: SessionError) -> LaunchError {
     }
 }
 
-/// Only bounded domain text can cross the transport boundary.
+/// The page reads these texts.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error, Serialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum LaunchError {
@@ -125,7 +125,6 @@ pub(super) fn serialize_runtime_failure<S: serde::Serializer>(
     _: &JavaDiscoveryError,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
-    // The public code stays fixed.
     LaunchError::RuntimeUnavailable.serialize(serializer)
 }
 

@@ -183,8 +183,8 @@ impl Drop for RootSessionAcquireObligation {
 pub struct RootSession {
     pub(crate) root_identity: DirectoryIdentity,
     pub(crate) authority: Arc<CapabilityAuthority>,
-    /// The absolute directory admission this root was acquired through, revalidated
-    /// around every root and directory admission.
+    /// The absolute directory that this root was opened through. It is validated
+    /// with the root.
     pub(crate) admission: Option<Arc<AdmittedAbsoluteDirectoryInner>>,
 }
 

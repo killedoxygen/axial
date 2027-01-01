@@ -15,8 +15,8 @@ thread_local! {
     static ASKED: Cell<bool> = const { Cell::new(false) };
 }
 
-// Retain routing only while the event loop can receive ExitRequested. Tauri's
-// exit() falls back to process::exit after that receiver has disappeared.
+// Lives as long as the event loop. Afterwards Tauri's exit() ends the process
+// at once.
 pub struct Guard {
     _application: Rc<tauri::AppHandle>,
 }
@@ -34,7 +34,7 @@ pub fn install(handle: &tauri::AppHandle) -> io::Result<Guard> {
     }
     let mut builder =
         ClassBuilder::new(c"AxialTerminationDelegate", previous).ok_or_else(invalid)?;
-    // This is AppKit's exact delegate signature, including NSUInteger reply.
+    // The signature of AppKit's delegate, which answers with an NSUInteger.
     unsafe {
         builder.add_method(selector, should_terminate as extern "C" fn(_, _, _) -> _);
     }
@@ -42,8 +42,8 @@ pub fn install(handle: &tauri::AppHandle) -> io::Result<Guard> {
     if guarded.instance_size() != previous.instance_size() {
         return Err(invalid());
     }
-    // Main-thread-only installation, before run_return: a zero-ivar subclass
-    // adds one absent method and inherits all existing Tao delegate behavior.
+    // Runs on the main thread before the event loop starts. The subclass adds
+    // one method that Tao's delegate lacks and keeps the rest.
     let replaced = unsafe { AnyObject::set_class(object, guarded) };
     assert!(std::ptr::eq(replaced, previous));
     application.setDelegate(Some(&delegate));

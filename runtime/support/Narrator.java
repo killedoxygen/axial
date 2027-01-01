@@ -1,6 +1,6 @@
 package com.mojang.text2speech;
 
-// Compile-only signatures. The compiler keeps the overloads that the installed library declares.
+// Only for compiling: the compiler replaces or removes what the game doesn't have.
 public interface Narrator {
     static Narrator getNarrator() { throw new AssertionError(); }
     void say(String text);

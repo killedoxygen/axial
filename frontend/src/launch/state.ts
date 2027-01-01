@@ -2,7 +2,6 @@ import { signal } from '@preact/signals';
 import type { SessionNotice } from '../generated/SessionNotice';
 import type { SessionSnapshot } from '../generated/SessionSnapshot';
 
-/** What a click on Play waits for: until the game shows up among the sessions. */
 export type LaunchState = { status: 'idle' } | { status: 'preparing'; instanceId: string; label: string };
 
 export const launchState = signal<LaunchState>({ status: 'idle' });

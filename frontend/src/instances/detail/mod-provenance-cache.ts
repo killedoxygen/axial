@@ -4,20 +4,19 @@ import type { InstalledEntry } from '../../generated/InstalledEntry';
 import type { InstalledPack } from '../../generated/InstalledPack';
 
 export interface ModProvenance {
-  /** Managed mods by filename. */
+  /** By filename. */
   entries: Map<string, InstalledEntry>;
-  /** Managed content of every kind, for the resource and shader pack panes. */
+  /** Of every kind, for the resource and shader packs. */
   managed: InstalledEntry[];
-  /** Modpacks this instance came from. */
   packs: InstalledPack[];
-  /** Available updates for every managed kind, by canonical id. */
+  /** Of every kind, by canonical id. */
   updates: Map<string, AvailableUpdate>;
   updateError?: string;
   /** The provider's picture of each managed project, by canonical id; null where it has none. */
   art: Map<string, string | null>;
 }
 
-// A signal, so the instance header's pack chips follow whichever pane last read provenance.
+// A signal, so that the header follows what a pane has read.
 const provenanceCache = signal<ReadonlyMap<string, ModProvenance>>(new Map());
 const provenanceGenerations = new Map<string, number>();
 let nextGeneration = 0;

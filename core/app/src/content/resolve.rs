@@ -1,7 +1,5 @@
-//! Resolve provider-authored content selections into a concrete dependency
-//! closure. The engine owns graph traversal, exact dependency stabilization,
-//! installed-content conflicts and version choice; callers adapt the domain
-//! result to their transport and execution surfaces.
+//! Finds the versions that fit together for what the player chose, with
+//! everything they need.
 
 use super::catalog::{ContentError, ContentService};
 use super::install::{PlannedFile, validate_planned_artifact};
@@ -30,7 +28,7 @@ pub enum ResolutionReason {
 pub enum ResolutionConflictKind {
     Unavailable,
     Incompatible,
-    /// A file the content owner does not track already occupies a destination.
+    /// A file that Axial did not install is in the way.
     ExistingFile,
 }
 
@@ -99,8 +97,7 @@ impl ResolutionConflictReason {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ResolutionConflict {
     pub canonical_id: Option<CanonicalId>,
-    /// Raw provider-authored title for an Application adapter to bound and
-    /// sanitize. Core never formats it into public copy.
+    /// The title as the provider gives it, unchecked.
     pub subject_title: Option<String>,
     pub reason: ResolutionConflictReason,
 }
@@ -119,8 +116,8 @@ pub struct ResolutionTarget {
 }
 
 impl ResolutionTarget {
-    /// Provider version filter for the content kind. Resource and shader packs
-    /// are not tagged with the instance's mod loader upstream.
+    /// The provider's filter for this kind. Resource packs and shaders are not
+    /// tagged with the mod loader.
     pub fn filter_for(&self, kind: ContentKind) -> LoaderGameFilter {
         LoaderGameFilter {
             loader: (kind.filters_by_loader() && self.supports_mods).then(|| self.loader.clone()),
@@ -200,8 +197,7 @@ pub struct ContentResolution {
 }
 
 impl ContentResolution {
-    /// Files that actually need downloading: what is already installed at the
-    /// resolved version is left alone.
+    /// The files to download: not the ones that are installed in this version.
     pub fn to_install(&self) -> Result<Vec<PlannedFile>, ContentError> {
         self.items
             .iter()
@@ -273,8 +269,7 @@ impl ContentResolution {
     }
 }
 
-/// An observation made by the instance/content owners while holding admission.
-/// This is a precondition, never filesystem authority or a wire DTO.
+/// What is installed, as it was when the plan was made.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ContentPlanState {
     instance_id: crate::instances::model::InstanceId,
@@ -334,19 +329,19 @@ impl ContentPlanState {
     }
 }
 
-/// An untracked file observed at a planned destination while planning. It is
-/// advisory: the mutation owner observes destinations again before publication.
+/// A file of the player at a planned destination. It is looked for again before
+/// anything is written.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExistingFile {
     pub canonical_id: CanonicalId,
-    /// Instance-relative destination, for example `mods/sodium.jar`.
+    /// From the instance folder, for example `mods/sodium.jar`.
     pub path: String,
-    /// The existing bytes equal the planned artifact, so it can be adopted.
+    /// It has the planned bytes, so it can be kept.
     pub identical: bool,
 }
 
-/// Bound dependency closure. There is deliberately no deserializer: clients
-/// cannot reconstruct authority by returning a serialized preview.
+/// A finished plan. It has no deserializer, so a client can't hand in one of
+/// its own.
 pub struct TargetedPlan {
     state: ContentPlanState,
     resolution: ContentResolution,
@@ -363,7 +358,7 @@ impl TargetedPlan {
         manifest: &ContentManifest,
         live: &LiveManagedContent,
     ) -> Result<Self, ResolutionError> {
-        // Network time consumes the lifetime too; a slow provider cannot extend it.
+        // Counts from before the requests, so a slow provider can't extend it.
         let expires_at = std::time::Instant::now() + std::time::Duration::from_secs(300);
         let target = state.target();
         let resolution =
@@ -389,8 +384,7 @@ impl TargetedPlan {
         &self.state
     }
 
-    /// The mutation owner recreates `current` from verified observations under
-    /// its retained instance/library admission immediately before publication.
+    /// `current` is read again right before the files are written.
     pub fn validate_current(&self, current: &ContentPlanState) -> Result<(), PlanValidationError> {
         self.validate_at(current, std::time::Instant::now())
     }
@@ -463,7 +457,7 @@ pub fn validated_target(
     })
 }
 
-/// Reject a provider-authored type the target cannot physically accept.
+/// Refuses a type that the target can't use.
 fn require_installable_kind(
     kind: ContentKind,
     target: &ResolutionTarget,
@@ -568,9 +562,7 @@ async fn resolve_beside(
     }
 
     for _ in 0..MAX_PASSES {
-        // Provider reads contain the HTTP/decompression state. Keep each
-        // iterative pass behind a heap boundary instead of embedding its
-        // complete future in every caller (API and setup both wrap this).
+        // A pass is a large future. Boxing it keeps it out of every caller.
         let pass = Box::pin(resolve_pass(
             service,
             target,
@@ -1025,8 +1017,8 @@ pub struct AvailableUpdate {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub title: Option<String>,
-    /// The modpack that installed this exact file. Its members are coupled to
-    /// the pack, so bulk updates leave them alone.
+    /// The modpack that installed this exact file. Updates leave it alone,
+    /// because it belongs to the pack.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub pack: Option<UpdatePack>,
@@ -1040,7 +1032,7 @@ pub struct UpdatePack {
     pub title: Option<String>,
 }
 
-/// Provider failure omits that project's update, not other projects' candidates.
+/// A project that can't be read is left out.
 pub async fn available_updates(
     service: &ContentService,
     target: &ResolutionTarget,
@@ -1114,12 +1106,11 @@ pub async fn available_updates(
     Ok(updates)
 }
 
-/// The version an installed entry should move to, if any: the newest one at
-/// least as stable as the installed one. A stable install is never offered a
-/// prerelease, and a prerelease is never offered an older stable release.
-/// An installed version the provider no longer lists moves to the best listed
-/// one. Ranking is local and deterministic; provider response order has no
-/// authority.
+/// The version to update to: the newest one that is at least as stable as the
+/// installed one. So a stable version is never offered a prerelease, and a
+/// prerelease no older stable version. If the provider doesn't list the
+/// installed version any more, the best listed one is offered. The order of the
+/// provider's answer doesn't count.
 pub fn newer_version<'a>(
     versions: &'a [ContentVersion],
     current_version_id: &str,
@@ -1140,10 +1131,9 @@ pub fn newer_version<'a>(
         .max_by(|left, right| compare_version_age(left, right))
 }
 
-/// Whether moving to this version would introduce a declared incompatibility
-/// or, if `names_bind`, replace a version that an installed dependent names. The
-/// entry being updated is exempt from incompatibility checks because it is
-/// being replaced.
+/// Whether this version would contradict something installed or, if
+/// `names_bind`, replace a version that an installed dependent names. What the
+/// updated entry itself says doesn't count, because it is replaced.
 pub fn version_conflicts_with_installed(
     version: &ContentVersion,
     own_id: &CanonicalId,

@@ -49,7 +49,6 @@ const QUICK_CATEGORIES = 4;
 /** Where looks are what is being chosen, a result shows its screenshot. Four in ten modpacks have none, all have art. */
 const COVER_KINDS: ReadonlySet<ContentKind> = new Set(['resource_pack', 'shader_pack']);
 
-/** The categories the results carry most, as one-click refinements. */
 function commonCategories(): string[] {
   const count = (slug: string): number => listed.value.filter((item) => item.categories.includes(slug)).length;
   return KIND_CATEGORIES[kind.value]
@@ -60,7 +59,6 @@ function commonCategories(): string[] {
     .map((one) => one.slug);
 }
 
-/** Three levels, each quieter than the last (what you browse, the search, its refinements), then one list. */
 export function DiscoverView(): JSX.Element {
   const instance = targetInstance.value;
   const flow = useInstallFlow(instance?.id);

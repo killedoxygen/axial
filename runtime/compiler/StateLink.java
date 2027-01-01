@@ -9,7 +9,9 @@ import static axial.Facts.unique;
 import static axial.Pass.Cardinality.ONE;
 import static org.objectweb.asm.Opcodes.*;
 
-/** The constructor owns enumeration, factory calls and the complete neighbour graph. */
+/**
+ * The constructor lists the states, creates them and connects each with its neighbours.
+ */
 final class StateLink {
     private static final String COLLECT = "com/google/common/collect/", DFU = "com/mojang/serialization/";
     private static final String FROZEN = COLLECT + "ImmutableList", SORTED = COLLECT + "ImmutableSortedMap";

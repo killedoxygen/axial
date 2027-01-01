@@ -43,8 +43,8 @@ enum PublicationReceiptState {
 
 #[derive(Clone, Eq, PartialEq)]
 struct PublicationBinding {
-    // This revision fence assumes the staged handle remains under cooperative ownership. It is
-    // not a cryptographic proof against an external same-size, timestamp-restoring writer.
+    // This relies on nobody else writing the staged file. A writer that keeps its size and
+    // restores its date would go unnoticed.
     attempt_id: u64,
     staged_file: Identity,
     sealed_size: u64,
@@ -309,10 +309,9 @@ pub(crate) enum ParkDirectoryError {
     AppliedUnverified(io::Error),
 }
 
-/// Appends the one portable leaf-name equivalence key: full case folding followed by
-/// canonical decomposition. Two names are portable aliases exactly when their keys
-/// are equal. `bounded` keeps the key and scratch within their reserved capacity and
-/// fails rather than allocating.
+/// Appends the key under which portable names are compared: case folding, then
+/// canonical decomposition. Names with the same key are the same name on some disk.
+/// With `bounded` it fails instead of allocating more than was reserved.
 pub(crate) fn write_portable_key(
     name: &str,
     key: &mut Vec<u8>,

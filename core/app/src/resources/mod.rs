@@ -1,4 +1,4 @@
-//! User-owned instance resources. File selectors never confer root authority.
+//! The files of an instance that belong to the player.
 
 pub mod folders;
 pub mod metadata;

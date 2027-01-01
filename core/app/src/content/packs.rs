@@ -1,7 +1,7 @@
-//! Retained Modrinth pack manifests and authenticated payload planning.
+//! Modrinth packs: the archive, its index and the files it names.
 //!
-//! An archive is retained by the plan so preview and execution cannot quietly
-//! reopen different bytes. Publication belongs to the content mutation owner.
+//! The plan keeps the archive, so that the installation uses the same bytes as
+//! the preview.
 
 use super::catalog::ContentService;
 use super::install::{MutationError, PlannedFile};
@@ -33,10 +33,10 @@ pub(crate) const MAX_OVERRIDE_ENTRY_BYTES: u64 = 128 << 20;
 pub(crate) const MAX_OVERRIDE_TOTAL_BYTES: u64 = 2 << 30;
 const MAX_ARCHIVE_ENTRIES: usize = 30_000;
 const MAX_INDEX_FILES: usize = 10_000;
-/// Declared payload bytes across every indexed file of one pack.
+/// All files that the index of one pack names.
 const MAX_INDEX_DOWNLOAD_BYTES: u64 = 4 << 30;
-/// Download hosts the Modrinth pack format permits. A pack imported from a
-/// file has no provider review, so each of its files must use one of them.
+/// The hosts that Modrinth's pack format allows. Nobody reviewed a pack from a
+/// file, so each of its files must use one of them.
 const LOCAL_DOWNLOAD_HOSTS: [&str; 4] = [
     "cdn.modrinth.com",
     "github.com",
@@ -166,7 +166,7 @@ struct PackOverride {
     sha512: String,
 }
 
-/// The retained bytes confer read authority only. No caller path is retained.
+/// The bytes of an archive.
 #[derive(Clone, Debug)]
 pub struct PackArchive {
     bytes: Arc<[u8]>,
@@ -229,8 +229,8 @@ impl PackArchive {
         &self.bytes
     }
 
-    /// An archive without provider review must carry the format's complete
-    /// integrity facts and use only its permitted download hosts.
+    /// Nobody reviewed a pack from a file, so its index must be complete and
+    /// may only use the allowed hosts.
     pub fn check_local(&self) -> PackResult<()> {
         for file in &self.index.files {
             if file.sha1.is_none() || file.sha512.is_none() || file.size.is_none() {
@@ -243,8 +243,8 @@ impl PackArchive {
         Ok(())
     }
 
-    /// Full imports may include overrides. Selected imports must be created
-    /// from a reviewed file preview and cannot include arbitrary config files.
+    /// A whole pack can bring overrides. Chosen files come from a preview and
+    /// can't include settings files.
     pub fn plan_all(&self, include_overrides: bool) -> PackResult<PackPlan> {
         self.plan(self.index.files.clone(), include_overrides)
     }
@@ -292,8 +292,8 @@ pub struct PackPlan {
     overrides: Vec<PackOverride>,
 }
 
-/// A provider version and its authenticated, retained archive. Provider version
-/// IDs stay separate from the pack's own display version in its index.
+/// A published version with its archive. Its ID is the provider's, not the
+/// version that the index shows.
 #[derive(Clone, Debug)]
 pub struct ResolvedPack {
     pub canonical_id: CanonicalId,
@@ -302,8 +302,8 @@ pub struct ResolvedPack {
     pub archive: PackArchive,
 }
 
-/// A pack read from a file. Its identity is the archive's SHA-512, so the
-/// same bytes resolve to the same pack again from a stored copy.
+/// Reads a pack from a file. Its ID is the SHA-512 of the archive, so a stored
+/// copy gives the same pack again.
 pub fn read_local_pack(bytes: impl Into<Arc<[u8]>>) -> PackResult<ResolvedPack> {
     let bytes = bytes.into();
     let hash = hex::encode(Sha512::digest(bytes.as_ref()));
@@ -317,8 +317,8 @@ pub fn read_local_pack(bytes: impl Into<Arc<[u8]>>) -> PackResult<ResolvedPack> 
     })
 }
 
-/// File-imported packs awaiting instance creation, newest first. Count and
-/// archive bytes are bounded; an evicted pack must be chosen again.
+/// Packs from files that wait for their instance, newest first. The oldest are
+/// dropped when there are too many, and must be chosen again.
 #[derive(Clone, Default)]
 pub(crate) struct LocalPacks(Arc<Mutex<VecDeque<ResolvedPack>>>);
 
@@ -349,13 +349,11 @@ impl LocalPacks {
     }
 }
 
-/// Queue admission resolves only bounded provider metadata. Archive transfer
-/// and authenticated planning remain accepted work, not request-owned effects.
-/// Which modpack version to resolve.
+/// Which version of a modpack to use. Queueing only asks for its metadata, and
+/// the download is part of the queued work.
 pub enum PackVersion<'a> {
-    /// A version the user or a retained plan already chose.
     Exact(&'a str),
-    /// The default version among those matching a filter; an empty filter matches every version.
+    /// The best version that matches the filter. An empty filter matches every version.
     Newest(&'a LoaderGameFilter),
 }
 
@@ -371,7 +369,7 @@ pub async fn resolve_pack_version(
     if detail.content.kind != ContentKind::Modpack {
         return Err(PackError::Unsupported);
     }
-    // detail() already validates the canonical project and exact version IDs.
+    // detail() has checked the IDs of the project and its versions.
     let version = match version {
         PackVersion::Exact(id) => {
             pick_version(&detail.versions, Some(id)).ok_or(PackError::SelectionChanged)?
@@ -393,8 +391,7 @@ pub async fn resolve_pack_version(
     Ok((detail.content, version))
 }
 
-/// Resolve and authenticate the archive before deriving loader requirements or
-/// selectable files.
+/// Downloads the archive and checks it before its loader and files are read.
 pub async fn resolve_pack(
     service: &ContentService,
     canonical_id: &CanonicalId,
@@ -435,10 +432,10 @@ pub struct ModpackFileOption {
     pub compatible: bool,
     /// This is a mod or needs one of the pack, so it comes with the new game.
     pub needs_loader: bool,
-    /// The destination is occupied, or this exact project version is managed.
+    /// The destination is taken, or this version is installed.
     pub installed: bool,
-    /// The managed version of the same project when it differs from the pack's.
-    /// Choosing the file then updates that project deliberately.
+    /// The installed version of the same project, if it is another one.
+    /// Choosing the file updates the project.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub installed_version_id: Option<String>,
@@ -511,8 +508,8 @@ impl PreviewFile {
     }
 }
 
-/// Eligibility and file identity are retained privately; a wire request cannot
-/// submit compatibility flags or promote a config path into a selectable mod.
+/// The server keeps what a file is and whether it fits. A request only names
+/// it, so it can't turn a settings file into a mod.
 #[derive(Clone, Debug)]
 pub struct PackFilePreview {
     pack: ResolvedPack,
@@ -582,10 +579,9 @@ impl PackFilePreview {
     }
 }
 
-/// `occupied_paths` comes from the admitted instance inventory. It includes
-/// enabled, disabled and alias variants; missing ownership never means absent.
-/// `installed` maps live managed projects to their version, so a pack member
-/// is recognised by project identity even under another filename.
+/// `occupied_paths` also holds disabled files and other spellings of a name.
+/// `installed` gives the version of each installed project, so a member is
+/// recognised under another filename as well.
 pub async fn preview_files(
     service: &ContentService,
     pack: ResolvedPack,
@@ -792,7 +788,7 @@ pub fn parse_pack_index(raw: &str) -> PackResult<PackIndex> {
             }
         }
     }
-    // Unknown loader declarations cannot silently become Vanilla.
+    // An unknown loader must not turn into vanilla.
     if dto.dependencies.keys().any(|key| {
         !matches!(
             key.as_str(),
@@ -822,8 +818,8 @@ pub fn parse_pack_index(raw: &str) -> PackResult<PackIndex> {
                 return Err(PackError::TooLarge);
             }
         }
-        // Prefer a mirror on a permitted host, so a file-imported pack can
-        // list other mirrors as long as one of them is allowed.
+        // Prefer an allowed host. A pack from a file may list other mirrors
+        // beside it.
         let urls = file
             .downloads
             .iter()
@@ -1015,7 +1011,7 @@ pub(crate) fn validate_pack_path(value: &str) -> PackResult<PortableRelativePath
     Ok(path)
 }
 
-/// Nested files are pack payloads, never direct managed mod ownership.
+/// Files in subfolders belong to the pack and are never managed as mods.
 fn content_kind(path: &str) -> Option<ContentKind> {
     match path.rsplit_once('/')?.0 {
         "mods" => Some(ContentKind::Mod),

@@ -34,10 +34,9 @@ const kinds = {
     volume: 0.057,
     follows: true,
   },
-  /** A dialog or the palette comes, and `fall` as it goes. */
+  /** A dialog or the palette opens; `fall` is for when it closes. */
   rise: { make: foley(CAP, [0, 0.62, 0.92, 0.085, 0.5, 1.3], [0.01, 0.12, 0.2, 260, 700]), volume: 0.052 },
   danger: { make: foley(CAP, [0, 0.35, 1.02, 0.013, 1, 0.7, 0.03, 0.4, 0.5, 0.1, 0.2, 0.86]), volume: 0.07 },
-  /** A tile of the rail. */
   tile: {
     make: foley(CAP, [0, 0.3, 1.3, 0.012, 0.85, 1.02, 0.082, 0.24, 1.5], [0.012, 0.1, 0.52, 420, 900]),
     volume: 0.051,
@@ -81,10 +80,8 @@ const kinds = {
   fall: { make: foley(CAP, [0, 0.4, 1.45, 0.06, 0.6, 1.04]), volume: 0.044, follows: true },
   /** The next of several: a picture, a skin, a track. */
   flip: { make: keycap, volume: 0.039, rate: 0.92 },
-  /** Typing. */
   key: { make: keycap, volume: 0.02 },
   erase: { make: keycap, volume: 0.019, rate: 0.84 },
-  /** A menu or a dropdown. */
   open: {
     make: foley(KEY, [0, 0.6, 1.3, 0.055, 0.22, 1.9], [0.006, 0.085, 0.49, 500, 1300]),
     volume: 0.036,
@@ -137,7 +134,7 @@ function sound(kind: SoundKind): void {
   const since = last?.kind === kind ? now - last.at : Infinity;
   if (since < GAP || (follows && last && now < last.until && mattersMore(last.kind, kind))) return;
   last?.cut?.();
-  // No hand presses the same way twice.
+  // Vary it a little, so that repeated sounds don't seem mechanical.
   const strength = volume * (0.88 + Math.random() * 0.24) * (since < REPEATS ? 0.7 : 1);
   const played = Sound.play(make, strength, rate * (0.96 + Math.random() * 0.08));
   // Its last third only fades away.
@@ -155,7 +152,6 @@ export const Sound = {
       if (this.ctx.state !== 'running') void this.ctx.resume().catch(() => {});
     } catch {}
   },
-  /** At once, and beside whatever else sounds. */
   play(make: Make, volume: number, rate = 1): { seconds: number; cut: () => void } | undefined {
     if (!this.enabled) return undefined;
     this.activate();

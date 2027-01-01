@@ -1,5 +1,3 @@
-//! Selected-account profile sync against a loopback Minecraft services fixture.
-
 use super::{
     directory::AccountDirectory,
     microsoft::MinecraftProfile,

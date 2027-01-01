@@ -1,5 +1,5 @@
-//! Private completed preparation. Retaining this object retains every
-//! capability inside the validated command until the session settles.
+//! A launch that is ready to start. It keeps what its command uses until the
+//! session ends.
 
 use crate::{
     accounts::{
@@ -49,9 +49,7 @@ pub(super) struct PreparedSession {
 }
 
 impl PreparedSession {
-    /// Called only after the coordinator has completed account/profile,
-    /// runtime and installation preparation under retained
-    /// instance authority. No caller-authored command can reach this point.
+    /// Called once the account, the Java and the files are ready.
     pub(super) fn new(
         instance_id: InstanceId,
         version_id: String,
@@ -84,7 +82,7 @@ impl PreparedSession {
             stages,
             memory,
         };
-        // The process actor checks the files of the command at the actual spawn boundary.
+        // The files of the command are checked right before the start.
         prepared.validate_context()?;
         Ok(prepared)
     }
@@ -142,9 +140,8 @@ impl PreparedSession {
         std::mem::take(&mut self.secrets)
     }
 
-    /// Repeated by the process actor immediately before spawning, under the
-    /// command's `REVALIDATION` admission. A command never starts for
-    /// another player than the chosen one.
+    /// Checked again right before the start. A command never starts for another
+    /// player than the chosen one.
     pub(super) fn validate_before_spawn(
         &self,
         workers: &axial_resource::PhysicalWorkParallelism,
@@ -192,8 +189,8 @@ impl PreparedSession {
     }
 }
 
-/// Accepted launch work retains its admission while exact native cleanup is
-/// retried. Cancellation is not permission to abandon an owned directory.
+/// Keeps the instance while removing the native libraries is tried again. A
+/// cancellation doesn't end this.
 pub(super) async fn try_settle_natives(
     natives: Option<Arc<crate::install::vanilla::PreparedNatives>>,
 ) -> bool {
@@ -233,7 +230,6 @@ pub(super) mod tests {
     use sha1::{Digest, Sha1};
     use std::os::unix::fs::PermissionsExt;
 
-    /// The process actor's pre-spawn proof under the command's own admission.
     pub(in crate::launch) async fn validate_before_spawn(
         prepared: &PreparedSession,
     ) -> Result<(), PrepareError> {
@@ -244,7 +240,6 @@ pub(super) mod tests {
             .run_inline(|workers| prepared.validate_before_spawn(workers))
     }
 
-    /// The retained command's own proof under its admission.
     pub(in crate::launch) async fn revalidate_command(
         prepared: &PreparedSession,
     ) -> Result<(), super::super::model::LaunchPlanError> {
@@ -277,8 +272,7 @@ pub(super) mod tests {
         (root, prepared.unwrap())
     }
 
-    /// A prepared session whose command `plan` builds from the fixture's
-    /// verified request.
+    /// A session whose command `plan` builds from the fixture's request.
     async fn fixture_with_plan(
         legacy: bool,
         plan: impl AsyncFnOnce(

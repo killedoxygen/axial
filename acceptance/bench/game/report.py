@@ -1,4 +1,4 @@
-"""Summarize only settled trials. Timing and sampled profiles stay separate."""
+"""Summarize the finished trials."""
 
 import json
 import math
@@ -32,7 +32,7 @@ def crossings(frames, positions):
 
 
 def stalls(wd, record, frames, pauses):
-    """Attribute frames to collections and to stalls of the whole host."""
+    """Match long frames with collections and with stalls of the host."""
     out = {}
     first = record.get("first_frame_ms")
     if first is not None:
@@ -327,7 +327,7 @@ def profile(wd, record):
                     "Render thread": "client",
                     "Server thread": "server",
                 }.get(thread, "worker")
-            # Charge the closest classified frame, never a launcher at the base of every stack.
+            # Every stack ends in the launcher, so the closest classified frame counts.
             bucket = "other"
             for frame in stack:
                 cls, _, method = frame.partition("#")
@@ -377,7 +377,7 @@ if __name__ == "__main__":
                 phase = record["mode"] if record["warm"] else "cold"
                 groups[f"{machine}/{record['arm']}/{phase}"].append((wd.name, data))
         (wd / "metrics.json").write_text(json.dumps(data, indent=2))
-    # Each launch carries equal weight, even if a faster client presents more frames.
+    # Each launch counts the same, even if a faster client draws more frames.
     timings = {}
     for key, runs in groups.items():
         fields = set.intersection(*(set(data) for _, data in runs))
@@ -389,7 +389,8 @@ if __name__ == "__main__":
         timings[key] = {
             "trials": [name for name, _ in runs],
             "medians": grouped,
-            # Start, length and longest frame in ms. These trials still count above.
+            # Start, length and longest frame in ms. These trials count above as
+            # well.
             "host_gaps": {
                 name: data["host_gaps"] for name, data in runs if data.get("host_gaps")
             },

@@ -1,5 +1,3 @@
-//! Resource selectors are resolved only through registered instance authority.
-
 use super::{
     error::{ApiError, ApiResult, Extracted},
     media,
@@ -131,7 +129,7 @@ pub fn router(state: Resources) -> Router {
             }),
         )
         .layer(DefaultBodyLimit::max(4096))
-        // The handler bounds the jar.
+        // The handler limits the size.
         .route("/api/v1/instances/{id}/mods/import", post(import_mod))
         .with_state(state)
 }
@@ -140,7 +138,6 @@ fn id(raw: &str) -> Result<InstanceId, ResourceError> {
     raw.parse().map_err(|_| ResourceError::InvalidName)
 }
 
-/// Filesystem reads run off the async workers.
 async fn blocking<T: Send + 'static>(
     state: Resources,
     raw: &str,
@@ -318,7 +315,7 @@ mod tests {
         let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         zip.start_file("fabric.mod.json", zip::write::SimpleFileOptions::default())
             .unwrap();
-        // Larger than the router's 4 KiB JSON limit; the handler owns this bound.
+        // More than the 4 KiB that the router allows for JSON.
         zip.write_all(&vec![7; 64 * 1024]).unwrap();
         let jar = zip.finish().unwrap().into_inner();
         assert_eq!(

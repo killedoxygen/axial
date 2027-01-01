@@ -7,7 +7,7 @@ use std::path::Path;
 use ts_rs::TS;
 
 pub(super) const FOLDER: &str = "screenshots";
-/// Original screenshot bytes are served without decoding or recompression.
+/// Screenshots are served as they are.
 pub const SCREENSHOT_FILE_MAX_BYTES: u64 = 32 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]

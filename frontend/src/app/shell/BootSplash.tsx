@@ -20,7 +20,7 @@ function progressSegment(progress: number, start: number, end: number): number {
   return clamp01((progress - start) / (end - start));
 }
 
-// The face stays opaque so the gill roots beneath it never show through while they fade in.
+// The face is opaque, so the gills beneath don't show through while they fade in.
 function bootLogoStyle(progress: number): BootLogoStyle {
   const face = progressSegment(progress, 0, 35);
   const left = progressSegment(progress, 14, 58);

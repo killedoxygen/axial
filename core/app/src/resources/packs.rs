@@ -1,7 +1,5 @@
-//! Resource pack and shader pack inventory of a game folder.
-//!
-//! Minecraft and shader loaders choose active packs in game; this listing only
-//! describes what is installed.
+//! Resource packs and shaders of a game folder. Which ones are on is chosen in
+//! the game.
 
 use super::metadata::{
     ArchiveKind, ContentFileMetadata, ICON_MAX_BYTES, ReadBudget, archive_icon, archive_metadata,
@@ -43,7 +41,7 @@ impl PackFolder {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 pub struct InstancePackInfo {
     pub name: String,
-    /// An unpacked pack folder rather than a `.zip` archive.
+    /// A folder instead of a `.zip`.
     pub directory: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -120,7 +118,6 @@ fn archive_state(name: &PortableName) -> Option<bool> {
     }
 }
 
-/// Validate a pack archive selector for deletion.
 pub(crate) fn archive_name(name: &str) -> Result<PortableName, ResourceError> {
     let name = pack_name(name)?;
     archive_state(&name).ok_or(ResourceError::InvalidName)?;

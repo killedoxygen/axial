@@ -11,8 +11,8 @@ import org.objectweb.asm.tree.*;
 import static org.objectweb.asm.Opcodes.*;
 
 /**
- * One archive of a mod loader with a way to take linked classes. The rest of the loader stays as its authors built
- * it. An archive with any other shape is refused.
+ * One archive of a mod loader with a way to take linked classes. An archive with any other shape is
+ * refused.
  */
 final class Loaders {
     private static final String LOAD = "axial/load/", TABLE = LOAD + "Table", BYTES = "(Ljava/lang/String;)[B", LOADER = "Ljava/lang/ClassLoader;";

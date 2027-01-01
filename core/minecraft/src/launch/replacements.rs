@@ -1,11 +1,12 @@
 //! Libraries that stand in for the ones that the metadata names.
 //!
-//! Current updates of Java 8 broke two generations of Forge. The loader of
-//! 1.16 has a repaired release, and a tweaker of our own repairs that of 1.7.
+//! Current updates of Java 8 broke two generations of Forge. The loader of 1.16
+//! has a repaired release, and a tweaker of our own repairs that of 1.7.
 //!
-//! Mojang names no arm64 macOS library before 1.19. The set keeps the API each
-//! older client calls: LWJGL 2.9.4 for every LWJGL 2 client, and LWJGL 3.3.1,
-//! the release Mojang moved to for Apple silicon, for every LWJGL 3 client.
+//! Mojang names no arm64 macOS library before 1.19. The replacements keep the
+//! API that older clients call: LWJGL 2.9.4 for every LWJGL 2 client, and LWJGL
+//! 3.3.1, the release Mojang moved to for Apple silicon, for every LWJGL 3
+//! client.
 //!
 //! `runtime/libraries` builds and documents the artifacts that nobody publishes.
 

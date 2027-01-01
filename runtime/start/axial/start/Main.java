@@ -6,12 +6,13 @@ import java.security.MessageDigest;
 import java.util.Arrays;
 
 /**
- * Starts the real entry point and decides what Java compiles meanwhile. Java compiles code twice: quickly at first and
- * thoroughly once it keeps running. A game that loads runs most of its code for a moment only. The thorough compiler
- * then takes half of all processor time and little of its work is ever used, so it waits for a break between new
- * classes. Once the game has loaded, Java decides alone as it always does.
+ * Starts the real entry point and decides what Java compiles meanwhile. Java compiles code twice:
+ * quickly at first and thoroughly once it keeps running. A game that loads runs most of its code
+ * for a moment only. The thorough compiler then takes half of all processor time and little of its
+ * work is ever used, so it waits for a break between new classes. Once the game has loaded, Java
+ * decides alone as it always does.
  *
- * It belongs to the classes of Java itself. The class path stays the one of the game, and no archive there opens for this.
+ * It is added to the classes of Java itself, so the class path of the game stays as it is.
  */
 public final class Main extends Thread {
     private static final int QUICK = 2, RECORDS = 3, THOROUGH = 4;

@@ -1,4 +1,4 @@
-/* The blocks, how much, and beside it what belongs to the choice. In a narrow place the advice goes underneath. */
+/* In a narrow place the advice goes underneath. */
 .cp-memfield {
   --gap: 4px;
   display: flex;
@@ -42,8 +42,7 @@
   border-radius: 0;
   background: none;
 }
-/* The same blocks twice. The lit ones are cut at the handle (--r), so they move with it on the same frame and
-   settle with it. */
+/* The lit blocks are cut at the handle (--r), so they move with it. */
 .cp-memfield-blocks {
   position: absolute;
   inset: 0;

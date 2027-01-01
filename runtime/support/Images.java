@@ -8,7 +8,7 @@ import java.util.zip.*;
 import javax.imageio.ImageIO;
 import javax.imageio.stream.MemoryCacheImageInputStream;
 
-/** Decode the common PNG layouts directly. ImageIO reads every other file, from the same bytes. */
+/** Decodes the common PNG layouts. ImageIO reads every other file, from the same bytes. */
 public final class Images {
     private static final int LIMIT = 16 << 20;
     private static final long SIGNATURE = 0x89504e470d0a1a0aL;
@@ -16,7 +16,7 @@ public final class Images {
     // Eight bits per sample in the header's depth, colour, compression and filter fields.
     private static final int INDEXED = 0x08030000, RGB = 0x08020000, RGBA = 0x08060000;
 
-    /** The source stays open and caller-owned. */
+    /** The caller closes the source. */
     public static BufferedImage read(InputStream source) throws IOException {
         if (source == null) return ImageIO.read(source);
         BufferedImage ready = Assets.image(source);

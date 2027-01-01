@@ -7,8 +7,8 @@ import { fmtMem } from './format';
 const FLOOR_GB = 1;
 
 /**
- * One block per GB up to the ceiling as the slider's own track, then how much it is: what is lit follows the handle
- * exactly, so it never lags while it is dragged.
+ * One block per GB as the slider's track, then the amount. What is lit follows the handle while it
+ * is dragged.
  */
 export function MemoryField({
   value,
@@ -33,7 +33,10 @@ export function MemoryField({
   const highBound = Math.min(ceiling, Math.max(recMax, ceiling * 0.75));
   const blocks = Math.round(ceiling);
   const zone = (gb: number): 'err' | 'warn' | undefined => (gb > highBound ? 'err' : gb > recMax ? 'warn' : undefined);
-  /** The blocks, drawn once unlit and once lit. The handle's place cuts the lit ones. */
+  /**
+   * The blocks are drawn once unlit and once lit, and the lit ones are cut at the
+   * handle.
+   */
   const strip = (layer: 'off' | 'lit'): JSX.Element => (
     <div class="cp-memfield-blocks" data-layer={layer}>
       {Array.from({ length: blocks }, (_, i) => (

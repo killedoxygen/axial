@@ -1,4 +1,4 @@
-//! The settings workflow. Telemetry consent changes only after a durable commit.
+//! Changes the settings. Telemetry learns of a new consent once it is stored.
 
 use super::{
     ConfigPatch, ConfigView, FlagOverridePatch, FlagsResponse, SettingsError, SettingsStore,
@@ -49,7 +49,8 @@ impl SettingsService {
             }
             owner
                 .blocking(move |owner| {
-                    // An opt-out that fails must not export its own failure.
+                    // When opting out fails, that failure must not be sent
+                    // either.
                     let report = patch.telemetry_enabled != Some(false);
                     let commit = owner.store.commit(patch).inspect_err(|error| {
                         if report {
@@ -102,8 +103,7 @@ impl SettingsService {
             .await
     }
 
-    /// The accepted task owns the write through persistence and publication,
-    /// even when the requester stops waiting or shutdown begins.
+    /// The write goes on when the request ends or Axial closes.
     async fn owned<T, F, Fut>(&self, work: F) -> Result<T, SettingsError>
     where
         T: Send + 'static,

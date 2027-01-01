@@ -2,7 +2,7 @@ package axial;
 
 import java.util.*;
 
-/** Matching reads the pristine program. Rewriting applies the evidence it found and never searches. */
+/** Matching reads the original program. Rewriting uses what the match found and doesn't search. */
 interface Pass {
     enum Cardinality { ONE, EACH }
 

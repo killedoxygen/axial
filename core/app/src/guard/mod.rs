@@ -104,7 +104,6 @@ impl Guard {
         false
     }
 
-    /// Whether every file of these is known and nobody has to decide about it.
     pub(crate) fn trusts(&self, mods: &ModSet) -> bool {
         self.look_at(mods).is_ok_and(|files| files.is_empty())
     }

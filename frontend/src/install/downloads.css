@@ -1,5 +1,4 @@
-/* The one running install: what, into where, how far and which step; its bar runs across the page. It is what the
-   player came to look at, so it stands larger than what waits under it. */
+/* The running install. Its bar runs across the page. */
 .cp-dl-now {
   --pic: 44px;
   display: grid;

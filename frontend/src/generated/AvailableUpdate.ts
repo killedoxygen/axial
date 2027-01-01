@@ -6,7 +6,7 @@ import type { UpdatePack } from "./UpdatePack";
 
 export type AvailableUpdate = { canonical_id: CanonicalId, kind: ContentKind, current_version_id: string, latest_version_id: string, latest_version_number: string, latest_channel: ReleaseChannel, title?: string, 
 /**
- * The modpack that installed this exact file. Its members are coupled to
- * the pack, so bulk updates leave them alone.
+ * The modpack that installed this exact file. Updates leave it alone,
+ * because it belongs to the pack.
  */
 pack?: UpdatePack, };

@@ -5,11 +5,10 @@ import type { Fault } from '../generated/Fault';
 import { clearLaunchNotice } from '../launch/state';
 import { dismissFault, freshSettings, searchFault, stopFaultSearch, trustMods } from './api';
 
-/** What Axial does in the background and what it found out about games that failed. */
 export const activity = signal<Activity>({ preparing: null, faults: [] });
 
 export function receiveActivity(next: Activity): void {
-  // What was read about a failed game says more than the plain notice of its end, and it also outlives it.
+  // The notice of the game's end goes once its crash was read, because that says more.
   for (const fault of [...activity.value.faults, ...next.faults])
     if (fault.state.kind !== 'reading') clearLaunchNotice(fault.instance_id);
   activity.value = next;
@@ -30,7 +29,6 @@ const LOOKED_INTO: ReadonlySet<Fault['state']['kind']> = new Set([
 
 export const isCrash = (fault: Fault): boolean => !LOOKED_INTO.has(fault.state.kind);
 
-/** What a command changed comes back through the stream. */
 const command =
   (send: (instanceId: string) => Promise<void>) =>
   async (instanceId: string): Promise<void> => {

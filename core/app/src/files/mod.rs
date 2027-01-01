@@ -1,7 +1,4 @@
-//! Private adapters around the retained capability filesystem.
-//!
-//! A spelling is never authority. Entry access starts from a generation-pinned
-//! directory and the leaf implementation validates handles, ancestry and names.
+//! Access to folders of the profile.
 
 pub(crate) use axial_minecraft::portable_path::{
     PortableFileName as PortableName, PortableRelativePath as ScopedPath,
@@ -18,8 +15,7 @@ pub(crate) struct ScopedDirectory {
 }
 
 impl ScopedDirectory {
-    /// Only lifecycle/feature owners may pair an already admitted capability
-    /// with its pin. This constructor does not open or infer a root from a path.
+    /// The caller has checked that the folder belongs to this root.
     pub(crate) fn from_admitted(directory: Directory, pin: GenerationPin) -> io::Result<Self> {
         pin.revalidate()?;
         directory.validate_within(&pin.directory()?)?;

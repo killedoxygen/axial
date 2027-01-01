@@ -1,4 +1,4 @@
-"""One isolated Apple Silicon trial per process. Never uses the player's profile."""
+"""One isolated Apple Silicon trial per process."""
 
 import argparse
 import fcntl
@@ -336,7 +336,7 @@ def execute(wd, command, env, seconds):
                 samples.append([time.time_ns() // 1_000_000])
                 time.sleep(0.01)
         finally:
-            # Successful runs always exit via Minecraft.stop(). Reap on every error path.
+            # The game is still running only after an error.
             if proc.poll() is None:
                 interrupted.append("timeout")
                 os.killpg(proc.pid, signal.SIGTERM)

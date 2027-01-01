@@ -1,4 +1,4 @@
-//! Host memory facts and the retained manual allocation recommendations.
+//! The memory of the computer, and how much of it to recommend.
 
 use serde::Serialize;
 use std::path::Path;
@@ -16,7 +16,8 @@ pub(crate) struct HostResources {
 
 impl HostResources {
     pub(crate) fn sample(total: u64, available: u64, limit: Option<u64>) -> Self {
-        // A missing total invalidates the sample. Zero available memory is real.
+        // Without a total the numbers mean nothing. Zero available memory can be
+        // real.
         let total_mb = (total > 0).then_some(total);
         Self {
             total_mb,
@@ -91,7 +92,8 @@ pub(crate) fn group_limit_mb(membership: &str, root: &Path) -> Option<u64> {
     {
         return None;
     }
-    // cgroup v2 enforces the tightest memory.max, including enclosing slices.
+    // With cgroup v2 the smallest memory.max counts, also that of a slice
+    // around it.
     group
         .ancestors()
         .take(64)
@@ -111,7 +113,7 @@ pub struct SystemResourceResponse {
     pub max_allocatable_gb: u64,
 }
 
-/// A synchronous host query; HTTP callers run it on a blocking worker.
+/// Blocks.
 pub fn system_resource_status() -> SystemResourceResponse {
     recommendations(capture_host())
 }

@@ -37,7 +37,9 @@ abstract class Upload {
     private View[] views;
     private int width, height;
 
-    /** Fill the atlas from contents of its own size, which upload like those of any sprite. */
+    /**
+     * Fills the atlas from contents of its own size, which upload like those of any sprite.
+     */
     boolean axial$compose() {
         VarHandle levels;
         try {

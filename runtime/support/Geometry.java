@@ -3,7 +3,10 @@ package axial.runtime;
 import java.lang.invoke.*;
 import java.util.*;
 
-/** One registry bootstrap. Never retain a block, a state or a world after it returns. */
+/**
+ * Lives as long as one start of the registries. Don't keep a block, a state or a world
+ * after that.
+ */
 public final class Geometry {
     private static volatile Geometry active;
     private final Thread owner = Thread.currentThread();
@@ -40,7 +43,7 @@ public final class Geometry {
         return cache != null && cache.owner == Thread.currentThread() ? cache : null;
     }
 
-    // Only wall constructors use these factories. Minecraft builds all distinct shapes.
+    // Only walls use these. Minecraft still builds each distinct shape.
     public static Object box(double x, double y, double z, double u, double v, double w,
                              MethodHandle original) throws Throwable {
         Geometry cache = current();

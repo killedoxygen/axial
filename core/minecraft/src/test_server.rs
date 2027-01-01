@@ -27,7 +27,7 @@ pub(crate) fn response(status: &str, headers: &[(&str, &str)], body: &[u8]) -> V
     bytes
 }
 
-/// Serves one scripted raw response per connection, in order, then stops accepting.
+/// Answers one connection with each response, in order, then stops accepting.
 pub(crate) async fn serve(responses: Vec<Vec<u8>>) -> Server {
     start(move |listener, requests| async move {
         for response in responses {
@@ -39,8 +39,8 @@ pub(crate) async fn serve(responses: Vec<Vec<u8>>) -> Server {
     })
 }
 
-/// Serves every connection until finished, answering with `route(request_path)`.
-/// Requires a Tokio runtime context; binding is synchronous.
+/// Answers every connection with `route(request_path)` until finished. Needs a
+/// Tokio runtime.
 pub(crate) fn serve_routes(route: impl Fn(&str) -> Vec<u8> + Send + Sync + 'static) -> Server {
     let route = Arc::new(route);
     start(move |listener, requests| async move {
@@ -108,7 +108,6 @@ impl Server {
         format!("{}{path}", self.origin)
     }
 
-    /// Request paths received so far.
     pub(crate) fn paths(&self) -> Vec<String> {
         let requests = self.requests.lock().unwrap();
         requests

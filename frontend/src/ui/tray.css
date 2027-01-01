@@ -1,5 +1,4 @@
-/* ── The tray: what is chosen in the list above it and what can be done with it, or how far a long job is. One line, so a
-   pill like the controls in it, centred on the content area. ── */
+/* ── The tray: one line, centred on the content area ── */
 .cp-tray-place {
   position: fixed;
   left: var(--cp-rail-w);
@@ -37,7 +36,6 @@
   display: flex;
   margin-left: var(--s1);
 }
-/* The list ends above it. */
 .cp-tray-room {
   flex: none;
   width: 100%;

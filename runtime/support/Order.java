@@ -47,7 +47,6 @@ public final class Order {
         }
     }
 
-    /** The threads that a listener gets. */
     public static Executor threads(Executor threads, Object listener, Class<?> models) {
         Preparation reload = Preparation.active;
         if (reload == null || threads == null) return threads;

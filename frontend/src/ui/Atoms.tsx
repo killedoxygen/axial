@@ -146,7 +146,7 @@ export function Chip({
   );
 }
 
-/** How many, beside the words it counts, in their colour. With a `label` it is also read out as it changes. */
+/** With a `label` it is also read out as it changes. */
 export function Count({ children, label }: { children: number; label?: string }): JSX.Element {
   return (
     <span class="cp-count" aria-live={label ? 'polite' : undefined} aria-label={label}>
@@ -159,8 +159,9 @@ const RING =
   'M8 1.75H10.1A4.15 4.15 0 0 1 14.25 5.9V10.1A4.15 4.15 0 0 1 10.1 14.25H5.9A4.15 4.15 0 0 1 1.75 10.1V5.9A4.15 4.15 0 0 1 5.9 1.75Z';
 
 /**
- * Still going. With `progress` (0 to 100) the stroke runs clockwise from the top; without it a short stroke travels
- * round. With `edge` (its holder's corner radius) it is drawn slim along the holder's own edge instead of beside it.
+ * Still going. With `progress` (0 to 100) the stroke runs clockwise from the top; without it a
+ * short stroke travels round. With `edge` (its holder's corner radius) it runs along the holder's
+ * edge instead of beside it.
  */
 export function Ring({
   progress,
@@ -239,10 +240,7 @@ export function Status({
   );
 }
 
-/**
- * What a page has to say. The face leads the first line, and all that follows starts at the same edge as the face.
- * Everything to press is one group at the other edge, so it is never mistaken for part of the text.
- */
+/** The text starts at one edge, and everything to press is one group at the other. */
 export function Notice({
   tone = 'info',
   title,
@@ -301,7 +299,7 @@ export function Notice({
   );
 }
 
-/** Nothing here: the mascot asleep, a line of what would be here, and the way to add it. */
+/** Nothing here: says what would be here, and how to add it. */
 export function Empty({
   title,
   children,
@@ -360,7 +358,6 @@ export function Kbd({ children: key }: { children: string }): JSX.Element {
   );
 }
 
-/** A key combination, one cap per key. */
 export function Keys({ parts }: { parts: readonly string[] }): JSX.Element {
   return (
     <span class="cp-keys">

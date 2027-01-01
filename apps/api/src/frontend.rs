@@ -1,4 +1,4 @@
-//! The interface, carried by the server for use in a browser.
+//! Serves the interface to a browser.
 
 use axum::{
     Router,
@@ -11,14 +11,12 @@ use include_dir::{Dir, include_dir};
 
 static EMBEDDED_FRONTEND: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../../frontend/dist");
 
-/// Add only the non-API fallback after the authenticated API routes are complete.
 pub(crate) fn router(api: Router) -> Router {
     api.fallback(get(serve_embedded_frontend))
 }
 
 async fn serve_embedded_frontend(uri: Uri) -> Response {
-    // The authenticated API router reserves this namespace. Keep the boundary
-    // explicit here too so a future composition change cannot return HTML for API calls.
+    // An unknown API path must not answer with the page.
     if uri.path() == "/api" || uri.path().starts_with("/api/") {
         return crate::routes::error::ApiError::new(
             StatusCode::NOT_FOUND,

@@ -1,5 +1,5 @@
-//! Package effects are owned here; callers can request work but cannot provide
-//! a feed, signing key, package path, or installation bytes.
+//! Updates Axial. The page can ask for work, but it can't name a feed, a key, a
+//! path or the bytes.
 
 use crate::{lifecycle::DesktopLifecycle, starts::Starts};
 use axial_app::{
@@ -37,8 +37,8 @@ const DOWNLOAD_FAILED: &str = "The download didn't arrive complete. Check your c
 const INSTALL_FAILED: &str = "Axial couldn't be replaced.";
 const INTERRUPTED: &str = "The update was interrupted.";
 
-/// Called during native setup, before the main window accepts update commands.
-/// Missing release inputs are an explicit unsupported state, never no-update success.
+/// Called before the main window opens. A build without release inputs reports that
+/// it can't update, and not that it is up to date.
 pub fn configure(
     app: &AppHandle,
     service: UpdateService,
@@ -135,7 +135,7 @@ fn validate_config(config: &tauri_plugin_updater::Config) -> Result<(), &'static
     {
         return Err(CONFIG_REQUIRED);
     }
-    // Tauri decodes the public key and validates signatures during download.
+    // Tauri checks the public key and the signatures during the download.
     Ok(())
 }
 
@@ -185,7 +185,7 @@ struct Packages {
     staged: Option<VerifiedPackage>,
 }
 
-/// Only `download_verified` constructs this; its bytes never leave the native owner.
+/// Only `download_verified` makes this.
 struct VerifiedPackage {
     bytes: Vec<u8>,
 }
@@ -221,7 +221,7 @@ impl Program {
         let path = std::path::PathBuf::from(app.env().appimage.ok_or(CONFIG_REQUIRED)?);
         #[cfg(target_os = "macos")]
         let path = tauri::process::current_binary(&app.env()).map_err(|_| CONFIG_REQUIRED)?;
-        // Tauri reports App for standalone Mac executables as well.
+        // Tauri says App for a bare Mac program as well.
         #[cfg(target_os = "macos")]
         if !path.ends_with("Contents/MacOS/axial-desktop") {
             return Err(CONFIG_REQUIRED);
@@ -380,7 +380,7 @@ impl NativeUpdateAdapter for NativeUpdates {
                 );
                 return Err(UpdateError::Busy);
             }
-            // Dropping this waiter does not cancel TaskOwner's accepted download.
+            // The download goes on when nobody waits for it.
             Ok(())
         })
     }
@@ -469,7 +469,8 @@ fn valid_bundle(path: &std::path::Path) -> bool {
 }
 
 fn validate_release(update: &Update, target: &str) -> Result<(), UpdateError> {
-    // Dynamic responses cannot establish the artifact's platform slot.
+    // A feed with one answer for every system doesn't say which package this
+    // is.
     let selected = update
         .raw_json
         .get("platforms")
@@ -498,8 +499,7 @@ fn validate_release(update: &Update, target: &str) -> Result<(), UpdateError> {
     Ok(())
 }
 
-/// The trusted static feed supplies this optional extension to retain the
-/// existing release-notes entrypoint. Standard Tauri `notes` is text, not a URL.
+/// Our feed adds this field. Tauri's own `notes` is a text and not an address.
 fn notes_url(update: &Update) -> &str {
     update
         .raw_json
@@ -553,8 +553,8 @@ async fn download_verified(
             "The update package exceeds the supported size.".into(),
         ));
     }
-    // Tauri authenticates this exact comment and checks its version. Bind the
-    // verified bytes to the OS and CPU as well, even if a feed swaps its slots.
+    // Tauri has checked this comment and its version. It also names the system
+    // and the processor, so a feed can't hand out another one's package.
     let signature = STANDARD.decode(&update.signature).ok().and_then(|bytes| {
         minisign_verify::Signature::decode(std::str::from_utf8(&bytes).ok()?).ok()
     });
@@ -611,8 +611,7 @@ mod tests {
     use serde_json::json;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    // Disposable Tauri test key. Only the public half is retained.
-    // The bytes below are inert text, not an executable or installable package.
+    // The public half of a throwaway key.
     const PAYLOAD: &[u8] = b"Axial updater fixture only; not an installable package.\n";
     const KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDVDNEIyMkU5NkQ0ODQ0NkIKUldSclJFaHQ2U0pMWEdnVmppVGZ2TTNNWi9KV0JqLzJHQm5JNTdUU0pzZW0vTGdvRXBqeUMrcWcK";
     const SIGNATURE: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSclJFaHQ2U0pMWExsMjQ5VmpLbVVrYVBjWElRREhVSFkvanhLZG1HRU9WQ0QzTFo4OHlEL255d1VIVk5FZEVxa1RwZ0pZTG02Wm5zYkJJWHd4aDB2SHVUZWFoaE1vTHdZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NTMwOTM4CWZpbGU6YXhpYWwtbWFjb3MtYXJtNjQtOS45LjkuYXBwLnRhci5negl2ZXJzaW9uOjkuOS45CnhiRnNTRlFUYWdVVkRHZHFTMzdCZXQzSnJ0V05mT3djSVlSMVJtdGFvWURiUHBCVWQ1eHlrVWF2RGZFUjltSDRWbzVGV3VDSGRBUCtSZmNQRTlWU0NRPT0K";
@@ -774,7 +773,6 @@ mod tests {
         assert_eq!(service.snapshot().flow.phase, UpdatePhase::Ready);
         assert!(state.lock().unwrap().staged.is_some());
         assert!(service.snapshot().flow.can_apply);
-        // No test invokes install or requests restart.
     }
 
     #[tokio::test]
@@ -857,8 +855,8 @@ mod tests {
         let update = fixture.updater.check().await.unwrap().unwrap();
         let (service, attempt) = download_service("9.9.9");
         let package = download_verified(update, &service, attempt).await.unwrap();
-        // A cancelled domain attempt cannot authorize installation even when
-        // the native owner still has successfully verified, inert fixture bytes.
+        // A cancelled download must not be installed, even if its bytes were
+        // verified.
         service.failed(attempt, "The download attempt was cancelled.");
         let (directory, lifecycle, tasks, sessions) = lifecycle_fixture().await;
         let native = NativeUpdates {

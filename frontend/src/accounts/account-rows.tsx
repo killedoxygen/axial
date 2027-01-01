@@ -91,7 +91,6 @@ export function AccountList({
   );
 }
 
-/** The two ways to add an account. */
 export function AccountAdders({ onDone }: { onDone?: () => void }): JSX.Element {
   const snapshot = accountsSnapshot.value;
   const busy = accountsOp.value !== null || snapshot.state !== 'ready';

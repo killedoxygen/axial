@@ -1,5 +1,4 @@
-/* An instance reads from the top-left like Home: its name, its facts, the way in; then the tabs and the pane, flat on
-   the panel. Its world stands across the top of the panel, behind none of them. */
+/* Laid out from the top left like Home. */
 .cp-instance {
   position: relative;
 }
@@ -42,7 +41,6 @@
   margin-top: var(--s4);
 }
 
-/* A pane: its toolbar on one 32px line, then its content. Nothing here sits on a holder. */
 .cp-pane {
   flex: 1;
   display: flex;
@@ -55,7 +53,6 @@
 .cp-pane[data-drop-state='active'] {
   background: var(--accent-soft);
 }
-/* The toolbar's free space says what is being done to the files. */
 .cp-pane-doing {
   flex: 1;
   min-width: 0;
@@ -82,7 +79,6 @@
   margin-left: 0.6ch;
   color: var(--warn-text);
 }
-/* Screenshots: groups by day, each a grid of shots with a caption under the picture. */
 .cp-shots {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(var(--shot), 1fr));
@@ -108,7 +104,7 @@
   padding-top: var(--s2);
 }
 
-/* Logs: the file's own lines, set tight; the level is the line's colour. */
+/* Logs: the level is the line's colour. */
 .cp-log {
   display: grid;
   /* One thread with a long name must not take the room from every line. */
@@ -150,7 +146,7 @@
   color: var(--err-text);
 }
 
-/* A crash is told in words below; the world behind it has lost its colour, and gets it back with the answer. */
+/* After a crash the world loses its colour until there is an answer. */
 .cp-instance > .cp-vista {
   transition: filter 600ms var(--ease-out);
 }
@@ -158,7 +154,7 @@
   filter: saturate(0.12) brightness(0.8);
 }
 
-/* The mods of a search. They stand still and go dark one by one, so the eye finds what is left. */
+/* The mods of a search. They stand still and go dark one by one. */
 .cp-search-wall {
   display: grid;
   grid-template-columns: repeat(auto-fill, 28px);

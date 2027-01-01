@@ -1,5 +1,4 @@
-//! Update progress authority. Package discovery, signature verification and installation
-//! are native effects; neither HTTP callers nor persisted paths can mint a staged update.
+//! The state of an update. The desktop app finds, checks and installs the package.
 
 use std::{
     future::Future,
@@ -77,8 +76,8 @@ pub enum UpdateError {
 
 pub type UpdateFuture<T> = Pin<Box<dyn Future<Output = Result<T, UpdateError>> + Send + 'static>>;
 
-/// Installed once by the desktop shell. HTTP commands supply no package paths,
-/// signing keys, endpoints or bytes; the native owner retains that authority.
+/// The desktop app provides this. A request names no path, key, address or
+/// bytes.
 pub trait NativeUpdateAdapter: Send + Sync {
     fn check(&self, service: UpdateService) -> UpdateFuture<UpdateInfo>;
     fn download(&self, service: UpdateService, version: String) -> UpdateFuture<()>;
@@ -177,12 +176,12 @@ impl UpdateService {
             .clone()
     }
 
-    /// `watch` subscribes atomically to the latest state and rebases a slow reader.
+    /// A slow reader gets the newest state.
     pub fn subscribe(&self) -> watch::Receiver<UpdateSnapshot> {
         self.changes.subscribe()
     }
 
-    /// Called once by the native package adapter after validating its trusted config.
+    /// Called once, after the desktop app has checked its configuration.
     pub fn configure(&self, unsupported_reason: Option<&str>) {
         let mut inner = self.inner.lock().expect("update state poisoned");
         if inner.configured || inner.active.is_some() {
@@ -207,7 +206,7 @@ impl UpdateService {
         Ok(attempt)
     }
 
-    /// `release` comes only from the native updater's validated release response.
+    /// `release` comes from an answer that the updater has checked.
     pub fn checked(&self, attempt: UpdateAttempt, release: Option<(&str, &str)>) -> bool {
         let mut inner = self.inner.lock().expect("update state poisoned");
         if inner.active != Some(attempt) || inner.snapshot.flow.phase != UpdatePhase::Idle {
@@ -300,8 +299,8 @@ impl UpdateService {
         self.publish(&mut inner);
     }
 
-    /// Native adapter calls this only after successful signature verification and
-    /// retention of the exact bytes/Update pair. No path or HTTP DTO grants this state.
+    /// Called only after the signature was checked, while the desktop app keeps those
+    /// bytes.
     pub fn staged(&self, attempt: UpdateAttempt) -> bool {
         let mut inner = self.inner.lock().expect("update state poisoned");
         if inner.active != Some(attempt) || inner.snapshot.flow.phase != UpdatePhase::Downloading {

@@ -19,7 +19,6 @@ export function openOnKey(e: KeyboardEvent, open: () => void): void {
   open();
 }
 
-/** A cover: the instance's tile, its name, and its version or what is going on with it. */
 export function InstanceCard({
   inst,
   onContextMenu,

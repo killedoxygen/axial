@@ -9,9 +9,9 @@ import org.objectweb.asm.tree.analysis.AnalyzerException;
 import static org.objectweb.asm.Opcodes.*;
 
 /**
- * Lambda classes, written ahead of time. The platform otherwise spins one when a call site first runs, on the
- * thread that runs it. These make the same conversions, and a site without captures keeps its single instance.
- * A site that needs anything else stays as it is.
+ * Lambda classes, written ahead of time. Java otherwise makes one when its site first runs, on the
+ * thread that runs it. These do the same conversions, and a site without captures keeps its one
+ * instance. A site that needs anything else stays as it is.
  */
 final class Lambdas {
     private static final String FACTORY = "java/lang/invoke/LambdaMetafactory";

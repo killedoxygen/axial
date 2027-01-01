@@ -1,4 +1,4 @@
-//! Asset index format: hashed objects and the legacy trees named by the index.
+//! The asset index: objects by hash, and the named folders of old versions.
 
 use crate::download::DownloadError;
 use crate::fetch::Hash;
@@ -49,7 +49,7 @@ impl LegacyAssetFile {
 #[derive(Debug)]
 pub struct LegacyAssets {
     pub layout: LegacyAssetLayout,
-    /// Sorted by path; no two paths alias under portable comparison.
+    /// Sorted by path, and no two are the same name on some disk.
     pub files: Vec<LegacyAssetFile>,
 }
 
@@ -59,8 +59,7 @@ impl AssetIndex {
     }
 
     /// The named tree that the index requires, or `None` if its objects are only read by hash.
-    /// As in Mojang's launcher, `map_to_resources` selects the game directory even when
-    /// `virtual` is also set.
+    /// As in Mojang's launcher, `map_to_resources` wins over `virtual`.
     pub(crate) fn named(&self) -> Result<Option<LegacyAssets>, DownloadError> {
         let layout = match (self.map_to_resources, self.virtual_tree) {
             (true, _) => LegacyAssetLayout::Resources,

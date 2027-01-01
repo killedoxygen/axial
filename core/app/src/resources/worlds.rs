@@ -47,20 +47,19 @@ pub struct RenameWorldRequest {
     pub name: String,
 }
 
-/// Bounded icon bytes for the media adapter. This is not a filesystem projection.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorldIcon {
     pub bytes: Vec<u8>,
     pub content_type: &'static str,
 }
 
-/// Public messages intentionally omit physical paths and provider diagnostics.
+/// The errors leave out paths.
 pub(crate) fn world_name(value: &str) -> Result<PortableFileName, ResourceError> {
     PortableFileName::new_exact(value).map_err(|_| ResourceError::InvalidName)
 }
 
-// The original stem may fill either portable filename limit. Keep the digest
-// outside the truncated stem so distinct long world names stay distinguishable.
+// A long name is cut to fit. The digest comes after the cut, so that two long
+// names stay apart.
 pub(crate) fn backup_name(
     world: &PortableFileName,
     timestamp: &str,

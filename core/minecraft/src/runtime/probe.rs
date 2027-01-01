@@ -1,7 +1,7 @@
-//! Bounded Java diagnostics bound to immutable executable evidence.
+//! Asks a Java about its version and options.
 //!
-//! Cancellation terminates the contained tree; the probe still returns only
-//! after that tree is reaped, so callers retain it in an owned task.
+//! Cancelling ends the processes, but the probe only returns once they are
+//! reaped, so run it in a task that isn't dropped.
 
 use super::model::JavaRuntimeInfo;
 use crate::process::{OwnedProcess, SpawnError, java};
@@ -18,11 +18,11 @@ use ts_rs::TS;
 
 const MAX_EXECUTABLE_BYTES: u64 = 64 << 20;
 const MAX_OUTPUT_BYTES: usize = 64 << 10;
-/// A capability probe prints the VM's complete final flag table.
+/// The probe prints all flags of the VM.
 const MAX_FLAG_TABLE_BYTES: usize = 1 << 20;
 // Java that the disk still has to read took more than 30 seconds on slow ones.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
-/// Distinct option sets one receipt remembers; launcher presets are fewer.
+/// The launcher has fewer presets than this.
 const MAX_REMEMBERED_OPTION_SETS: usize = 16;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, TS)]
@@ -82,22 +82,22 @@ struct FileIdentity {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ExecutableIdentity {
     requested: PathBuf,
-    /// The console sibling actually run for diagnostics and processors.
+    /// The console program beside it, which answers the questions and runs
+    /// tools.
     selected: PathBuf,
     requested_file: FileIdentity,
     selected_file: Option<FileIdentity>,
 }
 
-/// Nonforgeable evidence of a successful probe of these exact executable bytes.
-/// It is independent of managed-file write authority and never grants any.
+/// A Java that answered, and the bytes of the program that did.
 #[derive(Clone, Debug)]
 pub struct JavaProbeReceipt {
     identity: ExecutableIdentity,
     info: JavaRuntimeInfo,
     architecture: JavaArchitecture,
-    /// The deadline this runtime was probed within, reused for its capability probes.
+    /// Also used for later questions about options.
     timeout: Duration,
-    /// Option sets already started on these exact bytes, and whether the VM applied them.
+    /// Option sets that were tried with this Java, and whether it applied them.
     applied: std::sync::Arc<std::sync::Mutex<Vec<(Vec<String>, bool)>>>,
 }
 
@@ -140,7 +140,7 @@ impl JavaProbeReceipt {
         })
     }
 
-    /// The file fingerprint buffer; no Java process is started by revalidation.
+    /// The buffer for hashing the file.
     pub const REVALIDATION_SCRATCH_BYTES: u64 = 16 << 10;
     pub fn info(&self) -> &JavaRuntimeInfo {
         &self.info
@@ -154,8 +154,8 @@ impl JavaProbeReceipt {
         &self.identity.requested
     }
 
-    /// Rechecks the requested alias, the selected console sibling, metadata
-    /// and digest immediately before spawn. This never starts a process.
+    /// Checks the path, the console program, the metadata and the digest right
+    /// before a start. Starts nothing itself.
     pub fn revalidate(&self) -> Result<(), JavaProbeError> {
         match fingerprint(&self.identity.requested) {
             Ok(identity) if identity == self.identity => Ok(()),
@@ -168,11 +168,11 @@ impl JavaProbeReceipt {
         Ok(self.identity.selected.clone())
     }
 
-    /// Whether this exact VM accepts and applies every `-XX:` option in
-    /// `options`: it must start with them and list each in its final flag table
-    /// as set from the command line, booleans with the requested value. A VM
-    /// that ignores options it does not know, or prints no HotSpot flag table,
-    /// proves nothing. The answer is remembered for these exact bytes.
+    /// Whether this Java applies every `-XX:` option in `options`: it must
+    /// start with them and list each in its final flags as set on the command
+    /// line, switches with the wanted value. Some Javas ignore options they
+    /// don't know, and one without a HotSpot table proves nothing. The answer
+    /// is remembered.
     pub async fn applies_options(
         &self,
         options: &[String],
@@ -220,9 +220,9 @@ fn flags_applied(table: &str, options: &[String]) -> bool {
     options.iter().all(|option| flag_applied(table, option))
 }
 
-/// Whether `-XX:` `option` appears in a HotSpot `-XX:+PrintFlagsFinal` table as
-/// set from the command line. Java 8 marks changed flags `:=`; later releases
-/// name the `{command line}` origin.
+/// Whether a HotSpot `-XX:+PrintFlagsFinal` table lists this option as set on
+/// the command line. Java 8 marks changed flags `:=`; later releases name the
+/// `{command line}` origin.
 fn flag_applied(table: &str, option: &str) -> bool {
     let Some(flag) = option.strip_prefix("-XX:") else {
         return false;
@@ -270,7 +270,6 @@ fn is_same_number(printed: &str, given: &str) -> bool {
     }
 }
 
-/// A HotSpot size option's byte count, such as `16M`.
 fn flag_size(value: &str) -> Option<u64> {
     let (digits, scale) = match value.as_bytes().last()? {
         b'k' | b'K' => (&value[..value.len() - 1], 1 << 10),
@@ -289,8 +288,8 @@ pub async fn probe_java(
     probe_with_timeout(path, id_hint, cancellation, PROBE_TIMEOUT, Vec::new()).await
 }
 
-/// `probe_java` with an explicit deadline, for fixtures whose probe is a
-/// script gated on test files rather than a real Java executable.
+/// `probe_java` with its own time limit, for tests whose Java is a script that
+/// waits for files.
 #[cfg(any(test, feature = "test-support"))]
 pub async fn probe_java_within(
     path: &Path,
@@ -301,8 +300,8 @@ pub async fn probe_java_within(
     probe_with_timeout(path, id_hint, cancellation, timeout, Vec::new()).await
 }
 
-/// Check a VM's suggested flags in the identity probe itself. A VM that rejects
-/// the suggestion still gets a plain version probe.
+/// Tries the suggested flags in the same probe. A Java that refuses them is
+/// asked again without.
 pub async fn probe_java_with_options(
     path: &Path,
     id_hint: Option<&str>,
@@ -388,7 +387,6 @@ async fn probe_with_timeout(
     })
 }
 
-/// Runs `executable` with `args`; `None` when it exits unsuccessfully.
 async fn run(
     executable: &Path,
     args: &[String],
@@ -430,7 +428,7 @@ async fn run(
         () = tokio::time::sleep(timeout) => Err(JavaProbeError::TimedOut),
         result = completed => result,
     };
-    // A diagnostic leaves no descendants behind, even after its leader succeeds.
+    // What the program started must end too.
     process.settle().await;
     result
 }
@@ -473,8 +471,8 @@ fn fingerprint(path: &Path) -> Result<ExecutableIdentity, JavaProbeError> {
     })
 }
 
-/// Windows diagnostics and processors need the console `java.exe` beside a
-/// selected `javaw.exe`; elsewhere the requested executable runs as is.
+/// Windows needs the `java.exe` beside a `javaw.exe` to read its output.
+/// Elsewhere it is the same program.
 fn console_executable(path: &Path) -> PathBuf {
     if cfg!(windows)
         && path
@@ -511,7 +509,7 @@ fn fingerprint_file(path: &Path) -> Result<FileIdentity, JavaProbeError> {
     {
         use rustix::fs::OFlags;
         use std::os::unix::fs::OpenOptionsExt as _;
-        // Do not hang opening a FIFO raced over the inspected regular file.
+        // The file could have been replaced by a FIFO, which would block here.
         options.custom_flags((OFlags::NONBLOCK | OFlags::NOFOLLOW).bits() as i32);
     }
     let mut file: File = options.open(&canonical).map_err(file_error)?;
@@ -594,7 +592,7 @@ fn property<'a>(output: &'a str, key: &str) -> Option<&'a str> {
         .find_map(|(name, value)| (name.trim() == key).then_some(value.trim()))
 }
 
-/// The `java.version` property, else the `openjdk|java [version] "X"` banner.
+/// From the `java.version` property or the `openjdk|java [version] "X"` banner.
 /// Pre-release and build suffixes are not updates: `22-ea+27` is Java 22.0.
 /// Legacy `1.8.0_312` is Java 8 update 312; JEP 322 `17.0.2` is 17 update 2.
 fn parse_java_version(output: &str) -> Option<(u32, u32)> {

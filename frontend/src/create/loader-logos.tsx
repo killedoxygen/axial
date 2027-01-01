@@ -19,7 +19,6 @@ export function LoaderLogo({
   class: className,
 }: {
   loader: LoaderKey;
-  /** Its side, where its holder does not set it. */
   size?: number;
   class?: string;
 }): JSX.Element {

@@ -355,7 +355,8 @@ struct Checked {
     is_doubted: AtomicBool,
 }
 
-/// An installed version whose files were right. Keeps the library in place while it is used.
+/// An installed version whose files were right. The library stays in place while this
+/// exists.
 #[derive(Clone)]
 pub struct InstalledVersionReceipt {
     pin: GenerationPin,
@@ -571,9 +572,8 @@ pub(crate) mod tests {
 
     const CHILD: &str = "AXIAL_INVENTORY_PREPARATION_CHILD";
 
-    /// A test running alone in its `preparation_child` process composes the
-    /// real process budget; tests sharing the harness process each get their
-    /// own, so unrelated tests cannot refuse their non-waiting admissions.
+    /// A test in a `preparation_child` process uses the budget of the process.
+    /// Others get their own, so that they can't refuse each other's work.
     pub(crate) fn fixture_physical_work() -> axial_resource::PhysicalWorkOwner {
         if std::env::var_os(CHILD).is_some() {
             axial_resource::process_physical_work()
@@ -582,8 +582,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// Runs `work` under one non-waiting foreground read admission of the
-    /// fixture's physical work owner.
+    /// Runs `work` under one read admission that doesn't wait.
     pub(crate) fn admitted<T>(work: impl FnOnce(&PhysicalWorkParallelism) -> T) -> T {
         fixture_physical_work()
             .try_run_inline_parallel(

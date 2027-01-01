@@ -1,5 +1,3 @@
-//! Settings, interface preferences and feature flags.
-
 use super::error::{ApiResult, json_rejection};
 use axial_app::settings::{
     ConfigPatch, ConfigView, FlagOverridePatch, FlagsResponse, SettingsService,

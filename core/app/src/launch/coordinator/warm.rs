@@ -29,9 +29,9 @@ impl LaunchCoordinator {
         task.join().await.ok().flatten().unwrap_or_default()
     }
 
-    /// Prepare verified inputs, bounded managed natives and an already-installed JVM.
-    /// No account reads, installation, external executables or launch authority.
-    /// Return a retry delay in milliseconds only for transient contention.
+    /// Gets the files, the native libraries and an installed Java ready. Doesn't read
+    /// accounts, install anything or start a game. Returns the milliseconds until
+    /// another try is worth it, if something else was in the way.
     pub async fn warm(&self, id: InstanceId) -> Option<u32> {
         const AFTER_PRESSURE_MS: u32 = 2_250;
         self.anticipate(id.clone());
@@ -92,8 +92,8 @@ impl LaunchCoordinator {
             };
             let guards = (_read, admitted);
             let natives = if let Ok(root) = root {
-                // Publication is owned work. A lost warm request or a racing
-                // shutdown cannot detach a generated directory from settlement.
+                // Runs as a task of its own, so that a lost request or a
+                // shutdown still removes the folder.
                 let retention = coordinator.installs.natives();
                 let environment = crate::launch::plan::environment(
                     settings.window_width > 0 && settings.window_height > 0,

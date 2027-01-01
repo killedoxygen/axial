@@ -21,7 +21,6 @@ export interface DialogProps extends Omit<HTMLAttributes<HTMLDivElement>, 'title
   children?: ComponentChildren;
 }
 
-/** The inside of every dialog: what it is about, what it holds, and at the foot what can be done. */
 export function DialogCard({
   title,
   titleId,

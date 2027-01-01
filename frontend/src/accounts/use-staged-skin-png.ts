@@ -7,8 +7,8 @@ import { type StagedSkinUpload } from './types';
 import { type SkinVariant } from '../generated/SkinVariant';
 
 /**
- * One staged skin PNG and its file input: owns the preview object URL and invalidates a pending normalization when
- * the file is replaced, cleared or unmounted. Callers admit files and decide what staging means for their draft.
+ * A picked skin PNG and its file input. Releases the preview and ignores a late answer when the
+ * file is replaced, cleared or unmounted.
  */
 export function useStagedSkinPng({ onDetected }: { onDetected?: (variant: SkinVariant) => void } = {}) {
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -83,7 +83,7 @@ export function useStagedSkinPng({ onDetected }: { onDetected?: (variant: SkinVa
       });
   };
 
-  /** Prefers the native picker, falling back to the file input where none exists. */
+  /** Uses the system's file dialog, or the file input where there is none. */
   const openPicker = (admit: (file: File) => void): void => {
     resetInput();
     void (async () => {

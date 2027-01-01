@@ -9,7 +9,6 @@ import java.util.*;
 import java.util.zip.*;
 import org.objectweb.asm.*;
 
-/** Whether mods that were made for the Java of an old release also run on a newer one. */
 final class Newer {
     private static final int MAX_DEPTH = 4;
     private static final long MAX_BYTES = 2L << 30;

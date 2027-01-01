@@ -1,9 +1,10 @@
-//! The one owner of contained process trees, spawned here or taken back from an
+//! Processes with everything they start, started here or taken back from an
 //! earlier run.
 //!
-//! Unix children lead a fresh process group; Windows children start suspended
-//! inside a kill-on-close Job. A successful leader wait is never proof that the
-//! tree settled, and a group ID is never signalled after it has been seen gone.
+//! On Unix a child leads a new process group. On Windows it starts suspended
+//! inside a job that is killed with its last handle. The end of the first
+//! process doesn't mean that the others have ended, and a group ID that was
+//! seen gone is never signalled again, because another group can get it.
 
 use serde::{Deserialize, Serialize};
 use std::ffi::{OsStr, OsString};
@@ -64,7 +65,7 @@ const SETTLE_POLL: Duration = Duration::from_millis(10);
 /// The system tells only the parent when a process ends.
 const FORMER_POLL: Duration = Duration::from_millis(250);
 
-/// One exact process. An id alone soon belongs to another one.
+/// A process and when it started. An id alone soon belongs to another one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProcessIdentity {
@@ -92,8 +93,8 @@ pub struct ProcessOutput {
     pub stderr: ChildStderr,
 }
 
-/// A spawn error may still own a contained process whose settlement must be
-/// retried. The caller retains it, with its admission leases, until it settles.
+/// A failed start can leave a process. Keep the error with the leases until it
+/// has settled.
 pub enum SpawnError {
     BeforeSpawn(io::Error),
     Unsettled(OwnedProcess, io::Error),
@@ -107,7 +108,6 @@ impl OwnedProcess {
         let Leader::Child(child) = &mut process.leader else {
             unreachable!("a started process is a child");
         };
-        // Both pipes were configured above and cannot be missing.
         let output = ProcessOutput {
             stdin: child.stdin.take(),
             stdout: child.stdout.take().expect("spawned stdout pipe"),
@@ -184,7 +184,7 @@ impl OwnedProcess {
         }
     }
 
-    /// Observes the leader's exit. Cancel-safe.
+    /// Waits for the end of the first process. Can be cancelled.
     pub async fn wait(&mut self) -> io::Result<Option<ExitStatus>> {
         if let Leader::Child(child) = &mut self.leader {
             let status = child.wait().await?;
@@ -198,12 +198,12 @@ impl OwnedProcess {
     }
 
     pub fn terminate(&mut self) -> io::Result<()> {
-        // Reaping the leader first keeps Darwin's EPERM for a zombie-only group
-        // from being mistaken for a live tree.
+        // Darwin answers EPERM for a group of zombies, so reap the leader
+        // first.
         self.has_ended()?;
         let tree = self.tree.terminate();
-        // An unattached Windows child is still suspended and has no descendants;
-        // kill it directly and never resume it uncontained.
+        // A Windows child outside the job is still suspended and has started
+        // nothing, so it can be killed alone. Never resume it.
         let leader = match &mut self.leader {
             Leader::Child(child) => child.start_kill(),
             Leader::Former(former) => former.terminate(),
@@ -215,8 +215,8 @@ impl OwnedProcess {
         {
             return Err(error);
         }
-        // The tree may have exited between the leader wait and the signal; only
-        // a subsequent exact settlement resolves the failure.
+        // The tree may have ended between the two calls. Only a look at the
+        // tree decides.
         match tree {
             Err(error) if !self.has_ended()? || !self.tree.settled().unwrap_or(false) => Err(error),
             _ => Ok(()),
@@ -230,8 +230,8 @@ impl OwnedProcess {
         self.tree.settled()
     }
 
-    /// Kills the whole tree and reaps it, retrying transient failures without
-    /// releasing containment. Callers bound this with their own deadline.
+    /// Kills the whole tree and reaps it, and tries again until that works.
+    /// Callers set their own time limit.
     pub async fn settle(&mut self) {
         loop {
             let _ = self.terminate();
@@ -245,8 +245,7 @@ impl OwnedProcess {
 
 impl Drop for OwnedProcess {
     fn drop(&mut self) {
-        // Unexpected owner destruction still kills the known group or job, but
-        // is never reported as settlement.
+        // Kills the group or job, but nobody learns whether it has settled.
         if !self.outlives {
             let _ = self.terminate();
         }
@@ -427,7 +426,7 @@ impl ProcessIdentity {
 
 #[cfg(unix)]
 struct Tree {
-    /// Cleared once the group is seen gone so a recycled ID is never signalled.
+    /// Cleared once the group is gone, because its ID can be given away again.
     group: Option<rustix::process::Pid>,
 }
 
@@ -466,8 +465,8 @@ impl Tree {
         let Some(group) = self.group else {
             return Ok(true);
         };
-        // Never kill a live descendant just to check settlement. Confirm a
-        // zombie-only group twice around SIGKILL in case a member forked.
+        // Checking must not kill a living process. So look twice whether only
+        // zombies are left, in case one forked before.
         for confirm in [false, true] {
             match rustix::process::test_kill_process_group(group) {
                 Err(rustix::io::Errno::SRCH) => break,
@@ -513,8 +512,8 @@ fn bsd_info(pid: libc::pid_t, zombies: bool) -> io::Result<Option<libc::proc_bsd
 fn group_has_only_zombies(group: rustix::process::Pid) -> io::Result<bool> {
     const MAX_MEMBERS: usize = 4096;
     let group = group.as_raw_nonzero().get();
-    // Darwin's null-buffer sizing call reports the system-wide process count,
-    // not the group's size, so bound the listing directly.
+    // Without a buffer Darwin returns the number of all processes and not of
+    // the group.
     let mut pids = vec![0 as libc::pid_t; MAX_MEMBERS + 1];
     let buffer_bytes = (pids.len() * std::mem::size_of::<libc::pid_t>()) as i32;
     let listed = unsafe { libc::proc_listpgrppids(group, pids.as_mut_ptr().cast(), buffer_bytes) };
@@ -710,7 +709,8 @@ impl Tree {
             return Err(io::Error::last_os_error());
         }
         self.attached = true;
-        // Assignment precedes the first instruction, so no child escapes the job.
+        // The process is in the job before its first instruction, so no child
+        // escapes.
         if unsafe { ntapi::ntpsapi::NtResumeProcess(process.cast()) } < 0 {
             return Err(io::Error::other("contained process could not resume"));
         }

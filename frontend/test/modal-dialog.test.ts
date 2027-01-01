@@ -419,7 +419,7 @@ function harness(
       content.ref.current = panel;
       modalHooks.flush();
     }
-    // Dialog initializes its input draft in an effect; commit its ensuing render too.
+    // The dialog fills its field in an effect, which draws it again.
     for (let pass = 0; pass < 2; pass++) {
       dialogHooks.begin();
       dialogTree = nodes(dialogs.DialogHost()).flatMap((node) =>

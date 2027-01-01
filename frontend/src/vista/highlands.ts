@@ -100,7 +100,6 @@ export function taiga(p: Print): void {
     156,
     60,
   );
-  // Curtains of light fold back on themselves above the tree line.
   const shift = p.range(-31, 18);
   p.cut(
     p.wash(0, 238, p.tint('#00ecde00', 'auroraGreen'), glow),

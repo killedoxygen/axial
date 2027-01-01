@@ -6,7 +6,7 @@ import { signal } from '@preact/signals';
 export type ResourceMutationState =
   { status: 'idle' } | { status: 'asking' } | { status: 'pending'; label: string } | { status: 'error'; error: string };
 
-/** Puts a question before the work, or into it. Nothing runs until it is answered. */
+/** Nothing runs until the question is answered. */
 export type Ask = <T>(question: () => Promise<T>) => Promise<T>;
 
 const mutations = signal<ReadonlyMap<string, ResourceMutationState>>(new Map());
@@ -16,7 +16,7 @@ export function resourceMutationState(instanceId: string): ResourceMutationState
   return mutations.value.get(instanceId) ?? idleMutation;
 }
 
-/** Owns only the in-flight UI intent. Backend admission remains authoritative. */
+/** One change at a time in this window. The backend checks for itself. */
 export async function runResourceMutation(
   instanceId: string,
   label: string,

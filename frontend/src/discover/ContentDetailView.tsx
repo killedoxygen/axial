@@ -30,7 +30,6 @@ interface Loaded {
   error: string | null;
 }
 
-/** One project, from top to bottom: what it is with its action, how it looks, what its author says, its versions. */
 export function ContentDetailView(): JSX.Element {
   const current = route.value;
   const canonicalId = current.name === 'content' ? current.id : '';

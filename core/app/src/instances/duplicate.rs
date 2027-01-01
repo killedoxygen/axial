@@ -1,7 +1,5 @@
-//! A duplicate becomes visible only after its independent payload is published.
-//!
-//! Display names are metadata, never directory authority. The source remains
-//! unchanged.
+//! Duplicates an instance. The copy shows up once all its files are there, and
+//! the original stays as it is.
 
 use std::{collections::HashSet, path::Path};
 
@@ -67,7 +65,7 @@ pub(super) fn copy_game(
     Copier::new(cancel, &mut rest).folder(source, target)
 }
 
-/// Retained API input: omitting the body or a blank name chooses a suffix.
+/// Without a name the copy gets that of the original with a number.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DuplicateRequest {

@@ -1,5 +1,4 @@
-//! Matching files to published projects by their bytes. Only an exact hash
-//! match makes a file managed content.
+//! Finds the published project of a file by its hash.
 
 use super::{
     catalog::ContentService,
@@ -37,7 +36,7 @@ pub(crate) async fn identities(
     Ok(identities)
 }
 
-/// Best-effort display metadata: a provider failure leaves projects out.
+/// The names and pictures of projects. One that can't be read is left out.
 async fn projects(
     service: &ContentService,
     ids: impl IntoIterator<Item = CanonicalId>,
@@ -138,7 +137,7 @@ pub(crate) async fn recognise(
                 .map(|project| project.title.clone())
                 .or_else(|| identity.title.clone()),
         );
-        // A name that content ownership cannot hold leaves the file local.
+        // The record can't hold this name, so the file stays local.
         let Ok(entry) = entry else { continue };
         if !file.enabled {
             disabled.push(id.clone());

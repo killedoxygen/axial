@@ -13,7 +13,7 @@ export async function warmVistas(): Promise<void> {
   try {
     posters.value ??= await import('./posters');
   } catch {
-    // A missing illustration must never hold up the launcher.
+    // The launcher works without its picture.
   }
 }
 

@@ -1,14 +1,14 @@
-/* The design language, taken from the brand mark.
+/* The shapes come from the brand mark.
    - Head: anything you press or type in is a pill, 28 / 32 / 36 high.
-   - Eye: anything that marks or labels (chips, checks, keycaps, thumbs, the socket a solid button's icon sits in)
-     is a rounded square whose corner is 5/16 of its side.
-   - Ring: the eye's outline, traced. The only mark for "still going".
-   - Face: the mascot carries an outcome wherever a generic status icon would sit. Neutral shows no face.
-   Flat: nothing on the panel casts a shadow. Colour comes from the theme only.
-   A row in hand sets --chip-bg (and --chip-bg-hover): what rests on it (chips, art, quiet buttons) lifts one fill. */
+   - Eye: anything that marks or labels (chips, checks, keycaps, thumbs, the socket of a solid
+     button's icon) is a rounded square whose corner is 5/16 of its side.
+   - Ring: the eye's outline, for what is still going.
+   - Face: shows how something ended, where others have a status icon. Neutral shows no face.
+   No shadows on the panel, and colours only from the theme. A row in hand sets --chip-bg (and
+   --chip-bg-hover), so that what rests on it lifts one fill. */
 
-/* ── Buttons. Four kinds: the main thing to do, a normal one, a quiet one and a dangerous one. How big one is and how
-   loud its colour is follow from where it stands, so nothing that uses one has to say it. ── */
+/* ── Buttons: the main thing to do, a normal one, a quiet one and a dangerous one. Size and
+   colour follow from where one stands. ── */
 .cp-btn,
 .cp-ibtn {
   --size: var(--h);
@@ -93,7 +93,8 @@
 .cp-btn--ghost:hover:not([disabled]) {
   color: var(--text);
 }
-/* A breath of colour: what is dangerous, what is switched on, and the main thing to do with a list or a message. */
+/* A little colour: what is dangerous, what is switched on, and the main thing to do with a list
+   or a message. */
 .cp-btn:is(.cp-btn--primary, .cp-btn--danger, [aria-pressed='true']) {
   --tint: var(--accent);
   --face: color-mix(in oklab, var(--tint) 16%, transparent);
@@ -105,8 +106,7 @@
   --tint: var(--err);
   color: var(--err-text);
 }
-/* Solid: the main thing to do on a page or in a dialog, and wherever Enter runs it. It is the mascot, a head whose
-   leading icon sits in its eye. */
+/* Solid: the main thing to do on a page or in a dialog, and wherever Enter runs it. */
 .cp-btn--primary:not(:is(.cp-row, .cp-tr, .cp-notice, .cp-toolbar) *),
 .cp-btn--primary:has(> .cp-kbd),
 .cp-dialog-foot > .cp-btn--danger {
@@ -145,7 +145,7 @@
   background: var(--in-eye);
   color: inherit;
 }
-/* A busy button swaps its icon for the ring; a solid one keeps it in the eye. */
+/* While busy, the ring takes the icon's place. */
 .cp-btn > .cp-ring:first-child {
   color: inherit;
 }
@@ -541,7 +541,7 @@
   background: var(--fill-2);
   overflow: hidden;
 }
-/* The fill is the whole bar, scaled: progress never lays anything out. */
+/* Scaled, so that progress causes no layout. */
 .cp-meter > span {
   display: block;
   height: 100%;
@@ -557,7 +557,7 @@
   background: var(--err);
 }
 
-/* ── Tabs: pills in a row. The current one takes the rail's selection, a neutral fill and an accent icon. ── */
+/* ── Tabs ── */
 .cp-tabs {
   position: relative;
   isolation: isolate;
@@ -566,8 +566,8 @@
   flex-wrap: wrap;
   gap: 2px;
 }
-/* The thumb: the fill under whichever item of a track is chosen. `glideThumb` keeps it there, so a choice
-   glides from one item to the next. Shared by tabs and the segmented control. */
+/* The fill under the chosen item of a track. `glideThumb` moves it. Shared by the tabs and the
+   segmented control. */
 .cp-thumb {
   position: absolute;
   top: 0;
@@ -658,7 +658,7 @@
   color: var(--text);
 }
 
-/* ── Notice and empty state: the face speaks, on the open panel ── */
+/* ── Notice and empty state ── */
 .cp-notices {
   display: flex;
   flex-direction: column;
@@ -675,7 +675,6 @@
 .cp-notice:not(:has(> .cp-notice-tools)) {
   grid-template-columns: minmax(0, 1fr);
 }
-/* Nothing else on the page is this loud, so it is found at once. */
 .cp-notice[data-alarm] {
   padding: var(--s4) var(--s4) var(--s4) var(--s4);
   border-radius: var(--rad-row);
@@ -824,7 +823,6 @@
   font: var(--type-label);
   white-space: nowrap;
 }
-/* Hung from its target by the tip host. */
 .cp-tip--float {
   z-index: var(--z-tip);
   max-width: min(260px, calc(100vw - 20px));
@@ -841,7 +839,7 @@
   color: var(--text);
 }
 
-/* ── Press: whatever can be pressed gives a little under the hand, tiles by their holder ── */
+/* ── Press ── */
 :is(.cp-swatch, .cp-topbar-search):active:not(:disabled),
 .cp-cover:active .cp-cover-art {
   scale: 0.97;

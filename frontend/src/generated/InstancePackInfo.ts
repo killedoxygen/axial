@@ -3,7 +3,7 @@ import type { ContentFileMetadata } from "./ContentFileMetadata";
 
 export type InstancePackInfo = { name: string, 
 /**
- * An unpacked pack folder rather than a `.zip` archive.
+ * A folder instead of a `.zip`.
  */
 directory: boolean, size?: number, 
 /**

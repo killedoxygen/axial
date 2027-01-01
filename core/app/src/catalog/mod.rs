@@ -1,7 +1,4 @@
-//! Minecraft catalog projections and exact provider descriptors.
-//!
-//! Structural metadata and loader identities remain the proven Minecraft leaf.
-//! This boundary owns freshness and safe transport errors, without a second version parser.
+//! The Minecraft versions and loader builds that can be installed.
 
 mod model;
 
@@ -52,8 +49,7 @@ impl Catalog {
         }
     }
 
-    /// Selection for a new install must be supported by a current catalog. The downloader still
-    /// owns final authenticated installation; this descriptor is not a publication capability.
+    /// A new install needs a current catalog. The downloader still checks the files.
     pub async fn resolve_install(
         &self,
         library: &Path,
@@ -73,8 +69,7 @@ impl Catalog {
             .ok_or(CatalogError::UnknownVersion)
     }
 
-    /// Loader providers own stable hints and build availability; Minecraft interpretation and
-    /// ordering are the same leaf functions used for Vanilla and installed records.
+    /// Adds which loaders each version has and which builds they recommend.
     pub async fn enrich_loader_versions(
         &self,
         library: &Path,

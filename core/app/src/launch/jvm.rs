@@ -1,9 +1,8 @@
-//! The one launch JVM policy: the launcher flags each performance mode adds to
-//! a game's own version arguments and explicit preset compatibility. Explicit
-//! choices are honoured or refused, never rewritten.
+//! The Java flags that each performance mode adds to those of the version. What
+//! the player chose is used or refused, but never changed.
 //!
-//! Automatic follows the game's required Java generation. The exact VM
-//! must report each option applied. Vanilla adds only heap bounds.
+//! Automatic follows the Java that the game needs, and the Java must know each
+//! option. Vanilla only sets the heap.
 
 use super::{model::LaunchPlanError, resources::Room};
 use crate::settings::ConfigPerformanceMode;
@@ -16,10 +15,9 @@ pub const PRESET_LEGACY: &str = "legacy";
 pub const PRESET_LEGACY_PVP: &str = "legacy_pvp";
 pub const PRESET_LEGACY_HEAVY: &str = "legacy_heavy";
 
-/// Probe one stable set per runtime. MetaspaceSize raises the initial GC
-/// threshold during class loading. It neither preallocates nor caps metadata.
+/// One set for each Java. MetaspaceSize raises the size of the class data at
+/// which the first collection runs. It takes no memory and is no limit.
 pub(crate) fn automatic_args(major: u32, room: Room) -> Vec<String> {
-    // Compilation thresholds stay at VM defaults throughout gameplay.
     let mut args = match major {
         8 => vec!["-XX:+UseG1GC".to_string()],
         21 => vec!["-XX:MetaspaceSize=64M".to_string()],
@@ -89,7 +87,7 @@ pub(crate) async fn proven_launcher_args(
         return Ok(args);
     }
     tokio::pin!(cancellation);
-    // Callers observe their own cancellation before classifying this.
+    // The caller checks for its own cancellation first.
     let mut applies = async |args: &[String]| {
         let applied = probe.applies_options(args, &mut cancellation).await;
         applied.map_err(|_| LaunchPlanError::RuntimeChanged)
@@ -154,8 +152,8 @@ fn preset_args(preset: &str, info: &JavaRuntimeInfo) -> Vec<String> {
         ],
         PRESET_ULTRA_LOW_LATENCY => {
             let mut args = vec!["-XX:+UseZGC".to_string()];
-            // JEP 490 makes ZGC generational unconditionally in JDK 24 and
-            // obsoletes this selector.
+            // Since Java 24 ZGC is always generational (JEP 490) and this
+            // option is obsolete.
             if (21..24).contains(&info.major) {
                 args.push("-XX:+ZGenerational".to_string());
             }
@@ -185,9 +183,9 @@ fn g1_args(pause_millis: i32) -> Vec<String> {
     ]
 }
 
-/// Whether a preset is meant for games on this Java: the legacy presets for
-/// Java 8, the concurrent collectors, which Java 8 doesn't have, for later ones.
-/// Whether the runtime can run it is proven separately on the exact VM.
+/// Whether a preset is meant for games on this Java: the legacy presets for Java
+/// 8, the concurrent collectors, which Java 8 doesn't have, for later ones. The
+/// runtime itself is asked whether it can run it.
 pub(crate) fn preset_targets(preset: &str, java_major: u32) -> bool {
     match preset {
         "" | PRESET_PERFORMANCE => true,
@@ -338,9 +336,9 @@ mod tests {
         }
     }
 
-    /// A VM that answers flag-table probes with `axial-minecraft`'s
-    /// `runtime/flag_tables`: captured HotSpot 25 and Temurin 8 tables,
-    /// and an OpenJ9 response written to its no-table layout.
+    /// A Java that answers questions about its options from the tables in
+    /// `axial-minecraft`'s `runtime/flag_tables`: recorded from HotSpot 25 and
+    /// Temurin 8, and one written for OpenJ9, which prints no table.
     #[cfg(unix)]
     async fn vm(root: &std::path::Path, version: &str, g1_table: &str) -> JavaProbeReceipt {
         use std::os::unix::fs::PermissionsExt as _;
@@ -415,7 +413,8 @@ mod tests {
         assert!(patience(8).iter().all(|arg| legacy_args.contains(arg)));
         assert!(legacy_args.contains(&"-XX:MaxGCPauseMillis=200".to_string()));
         assert!(legacy_args.contains(&"-XX:G1ReservePercent=20".to_string()));
-        // Automatic adds nothing where the VM does not prove G1, and refuses nothing.
+        // Automatic adds nothing when the Java doesn't report G1, and refuses
+        // nothing.
         assert_eq!(proven(Managed, "", &openj9).await, Ok(Vec::new()));
         assert_eq!(
             proven(Vanilla, PRESET_PERFORMANCE, &openj9).await,
@@ -432,7 +431,7 @@ mod tests {
                 "-XX:+DisableExplicitGC".to_string()
             ])
         );
-        // Explicit presets the VM refuses or silently ignores are refused, never replaced.
+        // A preset that the Java refuses or ignores is refused and not replaced.
         for (preset, probe) in [
             (PRESET_LEGACY, &modern),
             (PRESET_PERFORMANCE, &openj9),

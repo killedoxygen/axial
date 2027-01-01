@@ -41,7 +41,7 @@ export async function commitInstall(
   plan?: ResolutionPlan,
   allowIncompatible = false,
 ): Promise<AddOutcome> {
-  // Confirming a reviewed plan replaces exactly the existing files it named.
+  // Only replaces the files that the reviewed plan named.
   const replaceFiles =
     allowIncompatible && plan
       ? plan.conflicts.flatMap((conflict) =>

@@ -60,7 +60,7 @@ pub struct CreateInstanceRequest {
     pub auto_optimize: Option<bool>,
 }
 
-/// Constructed by setup only after provider/installed-version validation.
+/// Made by the setup, which has checked the version.
 #[derive(Clone, Debug)]
 pub struct CreateTarget {
     pub(crate) selection_id: String,
@@ -111,8 +111,8 @@ impl CreateTarget {
 #[derive(Clone)]
 pub(crate) struct SetupIntent {
     pub request_json: String,
-    /// A file-imported pack archive, stored in the instance before it becomes
-    /// visible so an interrupted setup can resume from the same bytes.
+    /// The archive of a pack from a file. It is stored before the instance
+    /// shows up, so that an interrupted setup can go on with it.
     pub archive: Option<Arc<[u8]>>,
 }
 
@@ -293,9 +293,9 @@ impl InstanceService {
         Ok(public_instance(record.instance))
     }
 
-    /// Playing sessions may lend their existing admission for next-launch
-    /// metadata. File mutations and deletion still require a fresh exclusion.
-    /// Retain exact committed state for response projection before redaction.
+    /// A running game may lend its hold on the instance, which is enough for
+    /// the settings of the next launch. Returns the stored record before
+    /// anything is hidden from the page.
     pub fn update_record_with_sessions(
         &self,
         id: &InstanceId,

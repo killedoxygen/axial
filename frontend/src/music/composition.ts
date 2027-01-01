@@ -1,5 +1,7 @@
-/** The launcher's one piece of music: an opening the welcome screen plays, a first part for setting up, the chord
- *  that opens Home, and a longer part that carries on from there. Only notes and an instrument; `score.ts` keeps time. */
+/**
+ * The launcher's own piece: an opening for the welcome, a part for setting up, the chord that opens
+ * Home, and a longer part after it. Here are only notes and an instrument; `score.ts` keeps time.
+ */
 
 export const BAR = 4.2;
 /** The step the opening is counted in: a third of a quarter of a bar. */
@@ -184,7 +186,7 @@ export function homeBar(bar: number): Note[] {
   return notes;
 }
 
-/** Two dim, uneven reflections. Leave the low register out of the feedback. */
+/** Two quiet echoes, without the low notes. */
 export function room(context: BaseAudioContext, out: AudioNode): AudioNode {
   const input = context.createGain();
   const lowCut = context.createBiquadFilter();

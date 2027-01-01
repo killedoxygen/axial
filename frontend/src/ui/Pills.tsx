@@ -1,7 +1,6 @@
 import type { ComponentChildren, JSX } from 'preact';
 import { Icon, type IconName } from './Icons';
 
-/** A filter that is on or off. */
 export function Pill({
   on,
   icon,

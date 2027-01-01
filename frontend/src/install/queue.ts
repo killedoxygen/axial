@@ -83,8 +83,8 @@ export const activeDownload = computed<ActiveDownload | null>(() => {
 });
 
 /**
- * The queue has moved on (an install finished) and the instances have not been checked since: what they say about
- * being installed or ready is from before, so nothing should present it as an outcome.
+ * An install has finished but the instances were not read again yet, so what they say about being
+ * ready is old.
  */
 export const installedStateSettling = computed<boolean>(() => {
   const snapshot = queueSnapshot.value;
@@ -96,7 +96,7 @@ export const downloadQueue = computed<DownloadQueue>(() => {
   return snapshot ? { items: snapshot.items, view_model: snapshot.view_model } : emptyDownloadQueue;
 });
 
-/** Undismissed failures, newest first. Dismissal is owned by the queue. */
+/** Newest first. */
 export const downloadFailures = computed<DownloadFailure[]>(() =>
   (queueSnapshot.value?.failures ?? []).map((failure) => ({
     operationId: failure.operation_id,
@@ -108,7 +108,7 @@ export const downloadFailures = computed<DownloadFailure[]>(() =>
   })),
 );
 
-// Downloads overlap. Each range estimates how far a step can advance the shared meter.
+// Downloads overlap, so these shares of the meter are estimates.
 const STEP_SHARES: Record<string, [from: number, to: number]> = {
   version_json: [0, 3],
   client_jar: [3, 12],
@@ -157,7 +157,6 @@ function activeDownloadFromQueue(active: InstallQueueActiveViewModel): ActiveDow
   };
 }
 
-/** What the queue has to say about a request it accepted. */
 export function showInstallNotice(accepted: InstallAccepted): void {
   const notice = installQueueNoticePresentation(accepted.notice);
   if (notice) toast(notice.message, notice.tone, { detail: notice.detail });
@@ -183,7 +182,7 @@ export async function removeQueuedInstall(queueId: string): Promise<void> {
   }
 }
 
-/** Dismissal belongs to the queue, so it holds across pages, clients and reloads. */
+/** The queue remembers it, so it also holds after a reload. */
 export async function dismissInstallFailure(failure: DownloadFailure): Promise<void> {
   const action = failure.viewModel.dismiss_action;
   if (action.action !== 'dismiss' || !action.enabled) return;

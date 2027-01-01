@@ -8,7 +8,7 @@ export type FaceTone = Tone | 'accent';
 const head = brandMark.paths.face.split('Z')[0] + 'Z';
 const { left_gills: leftGills, right_gills: rightGills } = brandMark.paths;
 
-// Symmetric cutouts keep the eyes and mouth readable against any surface, including artwork.
+// The eyes and mouth are cut out, so that they can be read on any surface.
 const expressions: Record<FaceTone | 'hungry', { eyes: string; mouth: string }> = {
   accent: { eyes: 'M165 253v12M335 253v12', mouth: 'M216 290Q250 323 284 290' },
   info: { eyes: 'M165 250v18M335 250v18', mouth: 'M228 300h44' },
@@ -18,7 +18,6 @@ const expressions: Record<FaceTone | 'hungry', { eyes: string; mouth: string }> 
   err: { eyes: 'M135 227l46 46m0-46-46 46M319 227l46 46m0-46-46 46', mouth: 'M217 318q33-37 66 0' },
   hungry: { eyes: 'M165 238v12M335 238v12', mouth: 'M250 304v4' },
 };
-/** What it can look like. */
 export type Look = keyof typeof expressions;
 
 export function Face({

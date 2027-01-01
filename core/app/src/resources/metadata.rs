@@ -1,7 +1,7 @@
-//! Display metadata read from mod jars and pack archives.
+//! Names, icons and descriptions from mod jars and packs.
 //!
-//! Reads are bounded per archive and per listing. Metadata is best-effort
-//! display text: it never identifies content or grants file authority.
+//! How much is read is limited for each archive and each list. The texts are
+//! only shown and never identify content.
 
 use serde::Serialize;
 use std::{
@@ -11,9 +11,9 @@ use std::{
 };
 use ts_rs::TS;
 
-/// Bytes one archive may consume, including its central directory.
+/// Bytes read from one archive, with its central directory.
 const ARCHIVE_READ_BYTES: u64 = 8 * 1024 * 1024;
-/// Bytes one listing may consume across every archive it describes.
+/// Bytes read for one list.
 pub(crate) const LISTING_READ_BYTES: u64 = 96 * 1024 * 1024;
 const METADATA_MAX_BYTES: u64 = 256 * 1024;
 pub(crate) const ICON_MAX_BYTES: u64 = 512 * 1024;
@@ -35,11 +35,12 @@ pub struct ContentFileMetadata {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub description: Option<String>,
-    /// The icon route can serve a PNG for this file.
+    /// There is a PNG to serve for this file.
     pub icon: bool,
 }
 
-/// Remaining bytes for one listing. Exhaustion leaves later files undescribed.
+/// What is left to read for one list. Files after that stay without a
+/// description.
 pub(crate) struct ReadBudget {
     remaining: u64,
 }
@@ -50,7 +51,6 @@ impl ReadBudget {
             remaining: LISTING_READ_BYTES,
         }
     }
-    /// Reserve bytes before reading them.
     pub(crate) fn take(&mut self, bytes: u64) -> bool {
         let reserved = self.remaining >= bytes;
         if reserved {
@@ -70,13 +70,13 @@ pub(crate) enum ArchiveKind {
     ResourcePack,
 }
 
-/// Describe an archive. Unreadable or unrecognised archives yield no metadata.
+/// An archive that can't be read or recognised has no metadata.
 pub(crate) fn archive_metadata(
     path: &Path,
     kind: ArchiveKind,
     budget: &mut ReadBudget,
 ) -> ContentFileMetadata {
-    // Reserve the archive's allowance up front and refund what it did not read.
+    // Reserve the whole allowance and give back what was not read.
     let allowance = budget.remaining.min(ARCHIVE_READ_BYTES);
     budget.remaining -= allowance;
     let Some(mut archive) = open(path, allowance) else {
@@ -97,7 +97,7 @@ pub(crate) fn archive_metadata(
     metadata
 }
 
-/// The archive's icon bytes, when it names a bounded PNG.
+/// The icon of an archive, if it names a PNG that isn't too large.
 pub(crate) fn archive_icon(path: &Path, kind: ArchiveKind) -> Option<Vec<u8>> {
     let mut archive = open(path, ARCHIVE_READ_BYTES)?;
     let path = match kind {
@@ -400,7 +400,7 @@ fn pack_metadata(bytes: &[u8]) -> ContentFileMetadata {
     }
 }
 
-/// Flattens a Minecraft text component without following unbounded nesting.
+/// Flattens a Minecraft text component down to a limited depth.
 fn component_text(value: &serde_json::Value, depth: usize, out: &mut String) {
     if depth > 8 || out.len() > DESCRIPTION_CHARS * 4 {
         return;
@@ -502,7 +502,7 @@ fn entry_bytes<R: Read + Seek>(
     (bytes.len() as u64 <= max).then_some(bytes)
 }
 
-/// Refuses to read more of a file than its allowance.
+/// Refuses to read more than its allowance.
 struct Bounded {
     file: File,
     allowance: u64,

@@ -140,7 +140,7 @@ input::placeholder {
   --text: oklch(0.96 0.005 var(--hue));
   --text-dim: oklch(0.74 0.01 var(--hue));
   --text-mute: oklch(0.65 0.012 var(--hue));
-  /* The accent: the main action, what is chosen and what is running. Nothing else. */
+  /* The accent: the main action, what is chosen and what is running. */
   --accent: oklch(0.78 0.14 var(--hue));
   --accent-fill: oklch(0.53 0.15 var(--hue));
   --accent-fill-hover: oklch(0.58 0.15 var(--hue));
@@ -205,7 +205,7 @@ input::placeholder {
   /* A row in hand sticks out of its page by the bleed, so its content does not. */
   --bleed: var(--s3);
 
-  /* The one shadow, for overlays only. */
+  /* For overlays only. */
   --shadow-pop: 0 16px 40px -16px oklch(0 0 0 / 0.62);
 
   /* What lies over the page, lowest first. */
@@ -217,12 +217,10 @@ input::placeholder {
   --z-tip: 60;
   --z-top: 70;
 
-  /* Motion: fluid, never abrupt and never slow. Things start at once, travel far enough to be seen, and land
-     with a little spring.
-     A picture in hand grows by --grow.
-     Curves: --ease-out for colour and anything answering the pointer; --ease-in for what leaves; --ease-spring for what lands (it passes
-     its rest by a hair and settles); --ease-glide for what travels or changes size.
-     Times: a press, a hover or colour, something popping in, a surface moving, a size changing. */
+  /* Motion. A picture in hand grows by --grow. Curves: --ease-out for colour and anything
+     answering the pointer; --ease-in for what leaves; --ease-spring for what lands (it passes
+     its rest by a hair and settles); --ease-glide for what travels or changes size. Times: a
+     press, a hover or colour, something popping in, a surface moving, a size changing. */
   --ease-out: cubic-bezier(0.25, 1, 0.5, 1);
   --ease-spring: cubic-bezier(0.3, 1.28, 0.5, 1);
   --ease-glide: cubic-bezier(0.32, 0.72, 0, 1);
@@ -235,7 +233,6 @@ input::placeholder {
   --t-size: 420ms;
 }
 
-/* One focus ring for everything that takes focus. */
 :focus-visible {
   outline: 1.5px solid var(--accent);
   outline-offset: 2px;
@@ -277,17 +274,17 @@ textarea:focus-visible {
     transform: rotate(360deg);
   }
 }
-/* The one entrance: from a small offset (and scale) to rest. What enters says where from.
-   It fills backwards only: once arrived, nothing of the animation stays on the element, so a surface is never
-   left as the containing block of the popovers that open inside it. */
+/* What enters comes from a small offset and scale, which it sets itself. It only fills
+   backwards: an animation that stays on the element would make it the containing block of the
+   popovers that open inside it. */
 @keyframes cp-enter {
   from {
     opacity: 0;
     transform: translate(var(--enter-x, 0), var(--enter-y, 4px)) scale(var(--enter-scale, 1));
   }
 }
-/* The one exit: back the way it came, quicker than it arrived. `leaveBehind` stands a copy of an unmounted
-   surface in its place, and the copy leaves by this rule; nothing inside the copy moves on its own. */
+/* What leaves goes back the way it came, quicker. `leaveBehind` puts a copy of the unmounted
+   surface in its place, and the copy leaves by this rule. */
 @keyframes cp-leave {
   to {
     opacity: 0;
@@ -317,8 +314,8 @@ textarea:focus-visible {
   }
 }
 
-/* Reduced motion: nothing travels, scales or loops; colour and opacity still ease, so the interface stays soft.
-   The ring keeps turning, slowly, because it is the only sign of work. */
+/* With reduced motion nothing travels, scales or loops. Colour and opacity still ease, and the
+   ring still turns, slowly, because nothing else shows that work goes on. */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

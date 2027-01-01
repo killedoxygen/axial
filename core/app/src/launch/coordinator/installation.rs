@@ -1,5 +1,5 @@
-//! The files, the Java and the natives of one accepted launch. Every branch is
-//! joined before any result is used, so a failure abandons no accepted work.
+//! The files, the Java and the native libraries of one launch. All of these end
+//! before any result is used.
 
 use super::*;
 use crate::{
@@ -53,8 +53,8 @@ impl LaunchCoordinator {
             ..
         } = launch;
         let instance = &admitted.record().instance;
-        // Only the verified version names its runtime. Until it does, verify the
-        // installed one that this release usually needs beside the installation check.
+        // Only the checked version names its Java. Until then the installed one that
+        // this release usually needs is checked beside it.
         let early = async {
             if !launch.settings.java_path.trim().is_empty() {
                 return None;
@@ -133,8 +133,7 @@ impl LaunchCoordinator {
             false => None,
         };
         let runtime = stages.time("runtime", "Java runtime", async {
-            // Provisioning holds the entire download pipeline across yields.
-            // Keep it off the nested launch and installation join frames.
+            // The future of a download is large, so it is boxed.
             let discovery = self.runtime_discovery(settings, &required);
             let newer = newer.as_ref().map(|newer| newer.runtime.clone());
             let runtime = stages
@@ -217,8 +216,8 @@ impl LaunchCoordinator {
                         .await
                         .map_err(|_| LaunchError::InstallUnavailable)?
                         .map(Arc::new);
-                    // Retained before any sibling result is read: every
-                    // later refusal settles this exact directory.
+                    // Stored before any other result is read, so that every
+                    // later refusal removes the folder.
                     *launch
                         .natives
                         .lock()
@@ -241,7 +240,7 @@ impl LaunchCoordinator {
     }
 }
 
-/// A runtime found before the version was verified serves only the requirement that the version names.
+/// A Java found early only counts if the checked version asks for the same.
 pub(super) fn adopt<T>(
     found: Option<(axial_minecraft::JavaVersion, T)>,
     required: &axial_minecraft::JavaVersion,

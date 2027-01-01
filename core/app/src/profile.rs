@@ -1,4 +1,5 @@
-//! The application profile: path admission and its identity marker.
+//! The profile folder: which one may be used, and the marker that says it is
+//! one.
 use crate::{library::LibraryLifecycle, public::APPLICATION_ID};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -31,17 +32,17 @@ fn identity(marker: &[u8]) -> Option<Uuid> {
         .then_some(identity.profile_id)
 }
 
-/// An admitted profile path whose identity is bound once its root is open.
+/// A profile folder that may be used. Its marker is checked again once it is
+/// open.
 pub struct Profile {
     root: PathBuf,
     id: Uuid,
-    /// `None` for an absent or empty directory that becomes a new profile.
+    /// `None` for a missing or empty folder, which becomes a new profile.
     marker: Option<Vec<u8>>,
 }
 
 impl Profile {
-    /// Path admission only reads. A refusal leaves no filesystem effect, so an
-    /// unrelated directory never receives a root lease or marker.
+    /// Only reads, so a folder that is refused stays as it was.
     pub fn admit(requested: &Path) -> Result<Self, &'static str> {
         if !requested.is_absolute()
             || requested
@@ -50,7 +51,6 @@ impl Profile {
         {
             return Err(INVALID);
         }
-        // Resolve the existing ancestor before creating anything.
         let mut ancestor = requested;
         let mut missing = Vec::new();
         while !ancestor.try_exists().map_err(|_| UNKNOWN)? {
@@ -103,8 +103,8 @@ impl Profile {
         fs::remove_file(request)
     }
 
-    /// Once the folder is open, its marker must still be the admitted one. A new
-    /// profile gets its marker here, before anything else is in it.
+    /// Once the folder is open, its marker must still be the same. A new profile
+    /// gets its marker here, before anything else is in it.
     pub fn bind(&self, library: &LibraryLifecycle) -> Result<(), &'static str> {
         let pin = library.admit().map_err(|_| UNKNOWN)?;
         let root = pin.read_projection().map_err(|_| UNKNOWN)?;

@@ -130,7 +130,7 @@ fn reads_cannot_mutate_metadata() {
             })
             .is_err()
     );
-    // The failed read resets query-only state, so the real transaction can write.
+    // Writing works again after a failed read.
     store
         .transaction(|tx| -> StorageResult<()> {
             tx.execute("INSERT INTO parents VALUES (1)", [])?;
@@ -344,7 +344,7 @@ fn process_crash_recovery_distinguishes_committed_and_uncommitted_rows() {
     }
 }
 
-/// Launched only by the parent test using a fresh isolated fixture directory.
+/// The parent test starts this with a folder of its own.
 #[test]
 #[ignore = "subprocess fixture, started by process_crash_recovery test"]
 fn storage_crash_fixture_child() {

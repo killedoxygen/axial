@@ -7,6 +7,6 @@ import type { ResolutionReason } from "./ResolutionReason";
 
 export type PlanItem = { canonical_id: CanonicalId, title: string, kind: ContentKind, project_id: string, version_id: string, version_number: string, filename: string, sha1?: string, sha512?: string, size?: number, dependencies?: Array<ContentDependency>, reason: ResolutionReason, already_installed: boolean, update: boolean, 
 /**
- * An untracked file already at this destination.
+ * A file of the player is there already.
  */
 existing_file?: ExistingFileState, };

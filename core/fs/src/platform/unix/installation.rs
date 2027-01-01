@@ -4,8 +4,8 @@ use std::io::Read;
 #[cfg(any(target_os = "linux", test))]
 use std::{fs::Permissions, io::Write, os::unix::fs::PermissionsExt};
 
-/// The executable selected at startup. A second launcher or an external install
-/// changing that binding while we download invalidates this update.
+/// The program that was started. If another launcher or an installer changes it
+/// while we download, this update no longer counts.
 pub struct InstalledImage {
     path: PathBuf,
     live: ProcessImageAncestry,
@@ -32,8 +32,8 @@ impl InstalledImage {
         Ok(())
     }
 
-    /// Keep a complete, validated image at the launch path on both sides of
-    /// the only commit syscall. A failed exchange never retires the live image.
+    /// There is a complete program at the launch path before and after the
+    /// exchange, also if it fails.
     fn replace(
         &self,
         depth: usize,
@@ -136,8 +136,8 @@ impl InstalledImage {
                     return Err(invalid());
                 }
             }
-            // Read the gzip trailer, too. A truncated stream can still contain
-            // the tar end marker and an otherwise complete bundle.
+            // Read the gzip trailer too: a truncated stream can still contain
+            // the end marker of the tar.
             let mut decoder = archive.into_inner();
             io::copy(&mut decoder, &mut io::sink())?;
             if decoder.limit() == 0 || !verify(&directory.join("Axial.app")) {

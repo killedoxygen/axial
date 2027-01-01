@@ -4,10 +4,7 @@ import { Toolbar } from '../../../ui/Page';
 import type { LoadState } from '../resources';
 import { PaneDoing, PaneRefusal, ResourceStatus } from './resource-bits';
 
-/**
- * What an instance tab shows: its toolbar on one line, what its listing says of itself, then its content. Every
- * tab is this frame, so they share one layout and nothing moves when the tab changes or its facts arrive.
- */
+/** Every tab has this frame, so nothing moves when the tab changes or its content arrives. */
 export function Pane({
   instanceId,
   bar,
@@ -28,7 +25,7 @@ export function Pane({
   onRetry: () => void;
   /** A refusal that is not the listing's own. */
   note?: string;
-  /** The pane's own element, for a pane that takes dropped files. */
+  /** The pane's own element, for panes that take dropped files. */
   surface?: HTMLAttributes<HTMLDivElement> & { ref?: Ref<HTMLDivElement>; 'data-drop-state'?: string };
   children?: ComponentChildren;
 }): JSX.Element {
@@ -44,8 +41,8 @@ export function Pane({
 }
 
 /**
- * A pane's toolbar: its own controls, then what is being done to the files in the free space, a fact about the
- * listing, and the tools every pane ends with (refresh, the folder, then its own).
+ * The pane's own controls, what is being done to the files, a fact about the list, then refresh,
+ * the folder and the pane's tools.
  */
 export function PaneBar({
   instanceId,

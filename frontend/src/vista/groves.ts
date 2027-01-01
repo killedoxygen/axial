@@ -115,7 +115,6 @@ export function windmill(p: Print): void {
   );
   mill('#bd3b2b', 'M-64-157l35-55 30-14-26 56 29 13Z');
   mill('#622834', 'M-78-84h147v10H-78Z M-69-98H62v6H-69Z M-61-96h6v15h-6Z M50-96h6v16h-6Z');
-  // The sails share the hub. Each broad blade trails its spar.
   const hub = p.stamp(72, 136, 0.93);
   hub(
     '#4a2632',

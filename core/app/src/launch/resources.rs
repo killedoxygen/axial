@@ -56,9 +56,9 @@ fn is_small_host(capacity_mb: Option<u64>) -> bool {
     capacity_mb.is_some_and(|limit| limit < SMALL_HOST_MB)
 }
 
-/// MetaspaceSize changes a collection threshold without committing memory.
-/// Keep a free-memory cushion for transient objects and account for all
-/// maximum heaps, including this launch, against the effective limit once.
+/// MetaspaceSize only moves the first collection and takes no memory. Some
+/// memory has to stay free for short-lived objects, beside the maximum heaps of
+/// all games and of this launch.
 pub(super) fn has_startup_headroom(host: &HostResources, reserved_mb: u64) -> bool {
     host.available_mb
         .is_some_and(|free| free >= MEMORY_HEADROOM_MB)
@@ -67,10 +67,10 @@ pub(super) fn has_startup_headroom(host: &HostResources, reserved_mb: u64) -> bo
             .is_some_and(|limit| limit.saturating_sub(reserved_mb) >= MEMORY_HEADROOM_MB)
 }
 
-/// Decides the maximum heap in MiB. Automatic sizes from the effective memory limit
-/// less headroom and the heaps other running games reserved, never more than
-/// half the host or the target. It does not read available memory, which
-/// already excludes those games' resident pages, so nothing is counted twice.
+/// Decides the maximum heap in MiB. Automatic takes the memory limit without the
+/// headroom and the heaps of other running games, and at most half of the host or
+/// the target. It ignores the available memory, which is already without those
+/// games, so nothing counts twice.
 pub(super) fn decide_heap(
     choice: crate::settings::HeapChoice,
     capacity_mb: Option<u64>,
@@ -102,10 +102,8 @@ pub(super) fn crowds_out(host: &HostResources, reserved_mb: u64, files: u64) -> 
         .is_some_and(|limit| limit.saturating_sub(reserved_mb + (files >> 20)) < PREPARED_ROOM_MB)
 }
 
-/// Decides this launch's heap against every other running game's reservation
-/// and records it in the process activity ledger in one step. The lease is
-/// held for the session's life; concurrent starts never size against the
-/// same unreserved memory.
+/// Decides this heap and reserves it in one step, so that two starts never
+/// count on the same memory. The lease lasts as long as the session.
 pub(super) fn reserve_heap(
     work: &axial_resource::PhysicalWorkOwner,
     choice: crate::settings::HeapChoice,
@@ -127,13 +125,13 @@ pub(super) fn reserve_heap(
 #[cfg(not(windows))]
 fn load() -> Option<f64> {
     let mut values = [0.0];
-    // The native function writes at most the one supplied element.
+    // It writes at most the one element that it gets.
     let observed = unsafe { libc::getloadavg(values.as_mut_ptr(), 1) };
     (observed == 1).then_some(values[0])
 }
 
-// This budget covers bounded file work. Starting a JVM still requires
-// separate headroom for its heap, native buffers and deferred collections.
+// Enough for work with files. Starting a Java needs more, for its heap, native
+// buffers and collections.
 pub(super) fn preparation_headroom(host: &HostResources) -> Option<bool> {
     let limit = host.capacity_mb?;
     let reserve = (limit / 8).clamp(512, 1536);
@@ -160,8 +158,8 @@ pub(crate) fn host_pressure() -> axial_resource::HostPressure {
     classify_pressure(&host, busy, memory_normal)
 }
 
-// Compression can drive the available-byte estimate to zero even while
-// macOS reports normal pressure. Never substitute this hint for a byte count.
+// With compressed memory macOS can report zero available bytes under normal
+// pressure. This is not a number of bytes.
 #[cfg(target_os = "macos")]
 fn normal_memory_pressure() -> Option<bool> {
     let mut level = 0u32;
@@ -211,7 +209,7 @@ fn windows_cpu_busy() -> bool {
     let ticks =
         |time: FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
     let [mut idle, mut kernel, mut user] = [FILETIME::default(); 3];
-    // All outputs are writable for the call. Kernel time includes idle time.
+    // All three values are writable. Kernel time includes idle time.
     if unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) } == 0 {
         return false;
     }

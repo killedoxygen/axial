@@ -1,4 +1,4 @@
-//! Feature-owned application logic. The desktop and HTTP shells adapt this crate.
+//! The application. The desktop and HTTP shells use this crate.
 
 pub mod accounts;
 pub mod catalog;

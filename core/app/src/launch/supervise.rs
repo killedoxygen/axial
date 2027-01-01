@@ -1,9 +1,8 @@
-//! The session process actor. It spawns the validated command or gets a game
-//! that was taken back, follows its output, observes startup and stop, then
-//! settles the contained tree, the prepared natives and the outcome.
+//! Follows one game: starts the command or gets a game that was taken back,
+//! reads its output, sees it start and stop, then ends the process tree,
+//! removes the native libraries and records the outcome.
 //!
-//! Settlement retries back off and never give up: an unresolved tree stays
-//! owned and visible until it settles.
+//! Cleaning up is tried again with growing pauses and never given up.
 
 use super::{
     bench::{is_from_loading, is_loader_page},
@@ -22,7 +21,7 @@ use std::{
     time::{Duration, UNIX_EPOCH},
 };
 
-/// Settlement becomes visibly unresolved after this long; it still continues.
+/// From here on the page shows that the cleanup hangs. It still goes on.
 pub(super) const SETTLEMENT_DEADLINE: Duration = Duration::from_secs(5);
 const SETTLE_RETRY_FIRST: Duration = Duration::from_millis(10);
 const SETTLE_RETRY_LONGEST: Duration = Duration::from_secs(1);
@@ -34,8 +33,8 @@ const RUNNING_POLL: Duration = Duration::from_millis(250);
 
 type Natives = Option<Arc<crate::install::vanilla::PreparedNatives>>;
 
-/// On a panic the task owner retains preparation and this sentinel marks the
-/// session nonterminal. It never claims a child/tree was reaped by Drop.
+/// Marks the session if its task panics, because then nobody knows whether the
+/// process has ended.
 struct SettlementSentinel(Arc<SessionEntry>);
 
 impl Drop for SettlementSentinel {
@@ -170,7 +169,7 @@ async fn start(
 ) -> Result<Started, NotStarted> {
     let began = std::time::Instant::now();
     let mut stop = entry.stop.subscribe();
-    // The command proof has this admission beside spawn.
+    // The command is checked on this worker right before the start.
     let work = axial_resource::process_physical_work();
     let admission = tokio::select! {
         biased;
@@ -186,8 +185,8 @@ async fn start(
         );
         NotStarted { stopped: false }
     })?;
-    // The exact proof, command and spawn run with no await between them; the
-    // admission is released as soon as the process exists.
+    // Nothing waits between the check and the start. The worker is free once
+    // the process exists.
     let started = admission.run_inline(|workers| {
         if *stop.borrow() || cancellation.is_cancelled() {
             return Err(NoSpawn::Stopped);
@@ -504,13 +503,13 @@ async fn record_recency(entry: &SessionEntry) {
         tokio::task::spawn_blocking(move || instance.record_successful_launch(&launched_at)).await,
         Ok(Ok(()))
     ) {
-        // Recency is best effort. Its atomic failure leaves no file effect.
+        // Only the order of the list depends on this.
         tracing::warn!("Successful launch recency could not be saved.");
     }
 }
 
-/// Terminates and reaps the whole tree, reads the rest of the output and settles
-/// natives.
+/// Ends the whole process tree, reads the rest of the output and removes the
+/// native libraries.
 async fn settle(
     mut process: OwnedProcess,
     mut output: Output,

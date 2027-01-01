@@ -25,7 +25,6 @@ import type { EntryView } from './entries';
 import { faultWords, isMisfit, listed, neededOf } from '../../../activity/fault-words';
 
 const nothing = (): void => {};
-/** A version as the list shows it. */
 const versionIn =
   (inst: EnrichedInstance) =>
   (raw: string): string =>
@@ -325,7 +324,6 @@ function Either({ inst, mods }: { inst: EnrichedInstance; mods: FaultMod[] }): J
   );
 }
 
-/** What is known about a game that failed, and what the player can do about it. */
 export function FaultNotice({
   inst,
   fault,

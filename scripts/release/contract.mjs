@@ -132,8 +132,9 @@ function minisignText(text, kind) {
   return `${decoded}\n`;
 }
 
-// The caller supplies the trusted key out of band. A checksum or .sig filename
-// is never treated as publisher authentication. Minisign performs verification.
+// The caller must get the key from somewhere else than the release files.
+// Minisign checks the signature; that a checksum or .sig file exists says
+// nothing.
 export async function verifyUpdaterSignature(directory, manifest, publicKeyFile) {
   check(publicKeyFile, "publisher_key_unavailable");
   await regularFile(publicKeyFile, 8192);

@@ -49,7 +49,6 @@ final class Flow {
         return node;
     }
 
-    /** The instructions that do something. */
     static List<AbstractInsnNode> code(MethodNode method) {
         return Arrays.stream(method.instructions.toArray()).filter(node -> node.getOpcode() >= 0).toList();
     }

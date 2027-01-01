@@ -14,7 +14,7 @@ export function loaderBuilds(source: string, minecraftVersion: string): Promise<
   return request('GET', `/instances/create-view/loader-builds?${query}`);
 }
 
-/** The request lifetime is the lifetime of the speculative download. */
+/** Ending the request stops the download. */
 export async function prepareDownloads(version: string, signal: AbortSignal): Promise<boolean> {
   try {
     await request('POST', '/install/prepare', version, signal);
@@ -28,7 +28,6 @@ export function createInstance(body: CreateInstanceRequest): Promise<CreateInsta
   return request('POST', '/instances', body);
 }
 
-/** Creates the instance a setup plan described, then installs its content. */
 export function executeSetup(planId: string, body: CreateInstanceRequest): Promise<CreateInstanceResponse> {
   return request('POST', '/instances/setup', { plan_id: planId, ...body });
 }

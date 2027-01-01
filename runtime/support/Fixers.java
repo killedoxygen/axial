@@ -36,13 +36,11 @@ public final class Fixers {
         });
     }
 
-    /** Something else that can wait. */
     static void idle(Task task) {
         synchronized (deferred) { deferred.add(task); }
         work();
     }
 
-    /** The game is idle. */
     public static void resume() {
         synchronized (deferred) { started = true; }
         work();

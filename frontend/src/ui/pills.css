@@ -1,5 +1,4 @@
-/* ── Pills: filters that can be on or off, one alone or many of one kind over as many lines as they need. They are
-   quieter than the list they narrow: no fill until one is on. ── */
+/* ── Pills: filters. No fill until one is on. ── */
 .cp-pills {
   display: flex;
   flex-wrap: wrap;

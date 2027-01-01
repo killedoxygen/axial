@@ -58,7 +58,6 @@ public final class Table {
 
     static boolean serves(String name) { return state == SERVING && !Configs.late(name) && locate(name) != 0; }
 
-    /** The loader is about to enter the game. */
     static void enter(ClassLoader game) {
         Ahead.game = game;
         if (state == SERVING) Ahead.start();
@@ -216,7 +215,6 @@ public final class Table {
         if (archive != 0) origins.set(archive - 1, found);
     }
 
-    /** The number of its archive, or zero for a class that has to ask. */
     private static int archive(String name) {
         int entry = state == SERVING && !(Configs.others() && Configs.late(name)) ? locate(name) : 0;
         return entry == 0 ? 0 : data.getChar(entry + 1);

@@ -25,7 +25,6 @@ const FIGURE = { around: 128, ratio: 0.53 };
 /** How wide the open door is by its height, and a closed one, which shows the face from eye to eye, by its figure's. */
 const OPEN = { least: 270, share: 0.6 };
 const CLOSED = { least: 58, share: 0.19 };
-/** The first door, which only holds a plus, never grows wider than this. */
 const PLUS = 104;
 /** From here on a closed door can say its name. */
 const NAMED = 80;
@@ -82,7 +81,6 @@ export function SkinDoors({
   figure,
 }: {
   doors: SkinDoor[];
-  /** The key of the skin in hand. */
   open: string;
   add: { disabled: boolean; dropping: boolean; onAdd: () => void };
   /** What the open door holds besides its figure and name. */

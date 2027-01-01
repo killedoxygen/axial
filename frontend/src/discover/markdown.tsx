@@ -36,9 +36,7 @@ function onlyWords(title: string): () => (tree: TextNode) => void {
 }
 
 /**
- * Project descriptions are untrusted, author-written Markdown. ReactMarkdown
- * builds elements instead of using innerHTML; raw HTML and remote images stay
- * disabled, while GFM covers the syntax commonly used by content providers.
+ * Descriptions are written by strangers: raw HTML and remote images stay off.
  */
 export function ProjectBody({ body, title }: { body: string; title: string }): JSX.Element | null {
   if (!body.trim()) return null;

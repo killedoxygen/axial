@@ -353,7 +353,7 @@ impl Linked {
         self.files.iter().map(|file| file.size()).sum()
     }
 
-    /// Called once in the admitted spawn section. Anything that changed leaves the command as it was.
+    /// Called once, right before the start. Anything that changed leaves the command as it was.
     pub(super) fn apply<'a>(&self, stock: Cow<'a, [String]>) -> (bool, Cow<'a, [String]>) {
         if self.files.iter().any(|file| file.revalidate().is_err())
             || self.mods.as_ref().is_some_and(|mods| !mods.valid())

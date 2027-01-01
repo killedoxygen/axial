@@ -76,8 +76,8 @@ impl Exclusions {
         matches!(held.get(&Key::Target(id.into())), Some(Held::Playing))
     }
 
-    /// Readiness checks share a marker. An admitted writer replaces it, so
-    /// even a completed intervening operation invalidates the old checks.
+    /// Checks share a mark. A writer replaces it, so a check also notices a
+    /// change that began and ended meanwhile.
     pub(crate) fn observe_target(
         &self,
         id: &str,
@@ -101,7 +101,7 @@ impl Exclusions {
         Ok(read)
     }
 
-    /// Reserve exclusive targets and exclusive artifact mutation authority.
+    /// Takes these targets and artifacts for writing.
     pub fn try_acquire<I, S, A>(
         &self,
         targets: I,
@@ -115,9 +115,8 @@ impl Exclusions {
         self.acquire(targets, artifacts, ArtifactAccess::Write)
     }
 
-    /// Reserve exclusive targets and shared artifact use. Independent sessions
-    /// can retain the same artifacts, while their presence excludes writers.
-    /// No reservation is published unless every target and artifact is compatible.
+    /// Takes these targets for itself and shares the artifacts with other readers,
+    /// which keeps writers out. Takes all of them or none.
     pub fn try_acquire_read_artifacts<I, S, A>(
         &self,
         targets: I,

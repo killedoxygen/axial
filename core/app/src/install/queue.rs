@@ -52,7 +52,6 @@ use std::{
 };
 use tokio::sync::watch;
 
-/// Failures retained for display until dismissed or superseded.
 const RETAINED_FAILURES: usize = 8;
 /// More mods than any instance has, and few enough for one request.
 const MAX_CHANGED_CONTENT: usize = 2048;
@@ -237,7 +236,6 @@ impl Entry {
     }
 }
 
-/// One install's queue state. Display text is derived only by [`Status::view`].
 #[derive(Clone)]
 struct Status {
     revision: u64,
@@ -523,8 +521,7 @@ impl InstallQueue {
         })
     }
 
-    /// Attach before sharing the queue. Consent and event bounds remain owned
-    /// by telemetry; installation only reports a settled, persisted failure.
+    /// Call this before the queue is shared.
     pub fn with_telemetry(mut self, telemetry: Arc<Telemetry>) -> Self {
         self.telemetry = Some(telemetry);
         self
@@ -539,16 +536,15 @@ impl InstallQueue {
         self
     }
 
-    /// Configure the real downloader's loopback providers before sharing this
-    /// queue. This acceptance-only seam cannot provide readiness or receipts.
+    /// Download from loopback servers. Call this before the queue is shared.
     #[cfg(feature = "test-support")]
     pub fn with_test_endpoints(mut self, endpoints: InstallTestEndpoints) -> Self {
         self.test_endpoints = Some(endpoints);
         self
     }
 
-    /// Compose a fixture-owned budget before sharing this queue, so unrelated
-    /// tests in the same process cannot refuse its non-waiting admissions.
+    /// Use a budget of its own, so that tests in the same process can't refuse
+    /// each other's work. Call this before the queue is shared.
     #[cfg(test)]
     pub(crate) fn with_physical_work(mut self, work: PhysicalWorkOwner) -> Self {
         self.work = work;
@@ -686,7 +682,7 @@ impl InstallQueue {
     pub fn snapshot(&self) -> InstallQueueStateResponse {
         project(&self.inner.state.lock().expect("install queue lock"))
     }
-    /// Dismissal is shared by every client. An absent failure is already dismissed.
+    /// Dismissed for every window. A failure that is gone counts as dismissed.
     pub fn dismiss_failure(&self, operation_id: &OperationId) -> InstallQueueStateResponse {
         let mut state = self.inner.state.lock().expect("install queue lock");
         let before = state.failures.len();
@@ -743,7 +739,7 @@ impl InstallQueue {
         let state = self.inner.state.lock().expect("install queue lock");
         (project(&state), self.inner.latest.subscribe())
     }
-    /// The public progress projection omits internal history and recovery data.
+    /// Without the history and what a restart needs.
     pub fn status(&self, id: &str) -> Result<InstallStatusResponse, InstallError> {
         let state = self.inner.state.lock().expect("install queue lock");
         let entry = state.entries.get(id).ok_or(InstallError::NotFound)?;
@@ -1253,7 +1249,7 @@ impl InstallQueue {
         }
     }
 
-    /// May be called after startup to resume only entries that never began effects.
+    /// Starts the entries that had not begun before the exit.
     pub fn resume_queued(&self) {
         let mut changes = self.inner.owner.subscribe();
         let mut released = self.inner.exclusions.released();
@@ -1324,14 +1320,14 @@ impl InstallQueue {
         self.inner.inventories.release_idle();
     }
 
-    /// Verified native directories this queue's library keeps for reuse.
+    /// The unpacked native libraries that are kept for the next launch.
     pub(crate) fn natives(&self) -> super::vanilla::NativeRetention {
         self.inner.natives.clone()
     }
 
-    /// Settles native directories an earlier run left behind, unless a game
-    /// from then still runs. Run once at startup, before launches are admitted;
-    /// blocking I/O.
+    /// Removes native libraries that an earlier run left behind, unless a game
+    /// from then still runs. Call it once at startup, before the first launch.
+    /// It blocks.
     pub fn recover_native_directories(&self) -> Result<usize, InstallError> {
         let pin = self
             .inner
@@ -1353,8 +1349,8 @@ impl InstallQueue {
             .map_err(|_| InstallError::SettlementRequired)
     }
 
-    /// Settles every retained native directory no session uses. Called once
-    /// launches have stopped (shutdown); blocking I/O.
+    /// Removes all native libraries that no game uses. Call it after the last
+    /// launch. It blocks.
     pub fn settle_retained_natives(&self) -> std::io::Result<()> {
         self.inner.natives.settle_idle()
     }
@@ -2051,7 +2047,7 @@ impl InstallQueue {
             .map(|failure| {
                 queue_failure(id, entry.status.operation_id.clone(), item.clone(), failure)
             });
-        // A terminal result for an item supersedes its earlier failure.
+        // The newest result of an item replaces its earlier failure.
         state
             .failures
             .retain(|previous| previous.install_item != item);
@@ -2092,7 +2088,6 @@ impl InstallQueue {
     }
 }
 
-/// The folder an installation writes into.
 struct InstallFolder {
     files: GameFolder,
     /// The version was installed before, but something is wrong with it.
@@ -2101,7 +2096,7 @@ struct InstallFolder {
 
 enum WorkFailure {
     Failed(InstallError),
-    /// A refusal with a player-readable detail.
+    /// Refused, with a text for the player.
     Explained(InstallError, String),
     /// The change is done, except for what the detail tells.
     Partly(String),
@@ -2200,7 +2195,7 @@ fn validate_content_request(
                     .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
         })
     }
-    /// A file-imported pack is named by its archive's SHA-512.
+    /// A pack from a file is named by its SHA-512.
     fn pack(value: &str) -> bool {
         canonical(value)
             || value.strip_prefix("local:").is_some_and(|hash| {
@@ -2342,8 +2337,7 @@ fn setup_failure(error: InstanceError) -> MutationError {
         _ => MutationError::Changed,
     }
 }
-/// Classify by the content owner's refusal so local failures never claim the
-/// network was at fault.
+/// A local failure must not blame the network.
 fn content_failure(error: &MutationError) -> InstallError {
     use crate::content::{catalog::ContentError, packs::PackError};
     match error {
@@ -2497,7 +2491,8 @@ fn project(state: &State) -> InstallQueueStateResponse {
         (_, 0) => ("empty", "Install queue"),
         _ => ("queued", "Install queue"),
     };
-    // Keep the failure if a queued retry is removed, but never offer both actions at once.
+    // The failure comes back if its retry is removed from the queue, but both are never
+    // offered at once.
     let failures = state
         .failures
         .iter()
@@ -3444,8 +3439,7 @@ pub(crate) mod tests {
     async fn settled_failure_telemetry_is_consent_gated_and_emitted_once() {
         for enabled in [false, true] {
             let (_root, _storage, library, exclusions, _owner, queue) = fixture();
-            // Exercise only the terminal coordination boundary, without
-            // running a provider or claiming a payload publication fixture.
+            // Only the end of the work is tested. Nothing is downloaded.
             let pin = library.admit().unwrap();
             let _blocker = exclusions
                 .try_acquire(
@@ -3498,7 +3492,7 @@ pub(crate) mod tests {
             };
             assert_eq!(telemetry.queued_events_for_test(), expected);
             if !enabled {
-                // Opting in later must not replay an opted-out terminal event.
+                // Events from before the player agreed are not sent later.
                 telemetry
                     .consent_change()
                     .await
@@ -3672,7 +3666,7 @@ pub(crate) mod tests {
         let warm = queue.ready_version(&pin, version).await.map(drop);
         let retained = queue.inner.inventories.len();
 
-        // The index sorts into the first range and the client into the last.
+        // The index sorts before all others and the client after them.
         let client = root
             .path()
             .join(format!("versions/{version}/{version}.jar"));

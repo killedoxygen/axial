@@ -19,7 +19,7 @@ export interface Actionable extends Runnable {
   install_state?: InstallState;
 }
 
-/** Installing says which loader comes along, so nothing has to be asked afterwards. */
+/** Names the loader that comes along, so that nothing has to be asked afterwards. */
 function withLoader(instance: EnrichedInstance, item: Runnable): string {
   const loader = loaderAlong(instance, item);
   return loader ? ` with ${tagLabel(loader)}` : '';
@@ -34,9 +34,10 @@ export function actionVerb(item: Actionable, instance: EnrichedInstance | null):
 }
 
 /**
- * The one thing to do with a piece of content, wherever it is listed, and then how far it is. With a target instance
- * it is installed there (a modpack opens to choose which of its files). With none it joins the picks, and the bar
- * asks where they go. `creates` turns a modpack straight into an instance. `version` pins all of these to one version.
+ * What can be done with a piece of content, and then how far it is. With a target instance it is
+ * installed there (a modpack opens to choose which of its files). With none it joins the picks, and
+ * the bar asks where they go. `creates` turns a modpack straight into an instance. `version` pins
+ * all of these to one version.
  */
 export function ContentAction({
   item,

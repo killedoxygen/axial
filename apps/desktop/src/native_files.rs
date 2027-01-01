@@ -22,7 +22,6 @@ pub trait FileTarget: Clone + Send + Sync + 'static {
     fn files(&self) -> &Files<Self::Kind>;
     /// `Err(None)` ignores the paths; `Err(Some(_))` refuses a drop with a message.
     fn classify(&self, paths: &[PathBuf]) -> Result<Self::Kind, Option<String>>;
-    /// Blocking.
     fn read(&self, kind: Self::Kind, paths: &[PathBuf]) -> Result<Self::Selection, String>;
     /// The payload fields besides `type`, `position` and `error`.
     fn fields(

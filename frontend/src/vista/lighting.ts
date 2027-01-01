@@ -1,6 +1,6 @@
 import { PRESET_HUES, wrapHue } from '../app/tokens';
 
-// Each row is one ink under five kinds of light, in hue order around the wheel.
+// Each row is one ink in the five preset hues, in order around the wheel.
 type Swatch = [nether: number, birch: number, obsidian: number, deepslate: number, end: number];
 const { nether, birch, obsidian, deepslate, end } = PRESET_HUES;
 const hues = [nether, birch, obsidian, deepslate, end, nether + 360];
@@ -86,7 +86,7 @@ export type Tone = keyof typeof palette;
 
 const STRENGTH = 0.82;
 
-/** Resolve the two neighbouring lights once per print. Custom reds cross the 360° seam. */
+/** Custom reds cross the 360° seam. */
 export function lighting(hue: number) {
   const position = nether + wrapHue(hue - nether);
   const right = hues.findIndex((stop) => stop > position);

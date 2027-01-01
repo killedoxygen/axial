@@ -11,14 +11,14 @@ import org.objectweb.asm.util.CheckClassAdapter;
 import static axial.Contracts.*;
 import static org.objectweb.asm.Opcodes.*;
 
-/** The single writer for edited classes. Methods without an edit keep their original bytes. */
+/** Writes the edited classes. Methods without an edit keep their original bytes. */
 final class Emitter {
     static byte[] emit(Program program, byte[] original, ClassNode edited) {
         try {
             var changed = new HashSet<String>();
             byte[] bytes = write(program, original, edited, changed);
-            // Installed code can rely on loader types that a request does not list. An edit
-            // may repeat such a relation, but it cannot introduce one.
+            // Installed code can rely on loader types that a request doesn't list. An edit
+            // may repeat that, but not add to it.
             var unproven = verify(program, bytes, changed::contains);
             if (!unproven.isEmpty()) unproven.removeAll(verify(program, original, method -> true));
             if (!unproven.isEmpty()) throw new Refused(Reason.MISSING_CLASS, unproven.iterator().next());

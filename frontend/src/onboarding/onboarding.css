@@ -82,7 +82,7 @@
   justify-items: center;
 }
 
-/* The welcome arrives on the opening's beats: the mark sets off, lands a beat later, then each part. */
+/* The parts of the welcome arrive on the beats of the opening. */
 .cp-ob-welcome .cp-mark {
   animation: cp-ob-mark calc(var(--beat) * 1.2) cubic-bezier(0.5, 0, 0.3, 1) var(--rest) backwards;
 }

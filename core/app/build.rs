@@ -5,8 +5,8 @@ fn main() {
     println!("cargo:rerun-if-env-changed=AXIAL_RUNTIME_COMPILER");
     println!("cargo:rerun-if-changed=../../runtime/compiler.sha256");
     let output = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    // Embed the same verified bytes in API and desktop. No runtime search
-    // through the working directory or a user-controlled executable path.
+    // The path comes from the build alone. Axial never looks for a compiler at
+    // run time.
     let compiler = env::var_os("AXIAL_RUNTIME_COMPILER").map(|path| {
         let path = PathBuf::from(path)
             .canonicalize()

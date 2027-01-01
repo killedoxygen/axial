@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Run from apps/desktop. Only this build gets the ephemeral certificate's key.
-# The separate Keychain owner must stay byte-identical across launcher updates.
+# Run from apps/desktop. Only this build gets the key of its temporary
+# certificate. The separate Keychain program must stay the same to the byte
+# across updates.
 set -euo pipefail
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -49,7 +50,7 @@ portable="$release/bundle/portable"
     --config '{"bundle":{"createUpdaterArtifacts":false},"build":{"beforeBuildCommand":""}}' -- --locked
   mkdir -p "$portable"
   # A native launcher restarted by a translated parent can inherit its CPU
-  # preference. Ship only the chosen slice at each path, preserving its CDHash.
+  # preference. So ship only one slice at each path, which keeps its CDHash.
   owners=("$tmp/axial-keychain")
   if [[ "$CANDIDATE_TARGET" == x86_64-apple-darwin ]]; then
     lipo "$helper" -thin x86_64 -output "$tmp/axial-keychain"

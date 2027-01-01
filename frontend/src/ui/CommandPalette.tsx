@@ -186,7 +186,6 @@ function buildCommands(): Command[] {
   ];
 }
 
-/** A version the typed text names, such as `f1131`, offered as the instance it would make. */
 function createCommand(version: VersionRowModel): Command {
   const loader = loaderKeyFromSourceId(version.sourceId);
   return {

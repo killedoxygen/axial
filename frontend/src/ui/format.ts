@@ -44,8 +44,10 @@ export function fmtRelative(iso?: string): string {
   return `${y} year${y === 1 ? '' : 's'} ago`;
 }
 
-/** Day-granularity time since, spelled out for prose: "today", "yesterday",
- * "12 days ago". Sub-day precision would be noise where this is shown. */
+/**
+ * Day-granularity time since, spelled out for prose: "today", "yesterday", "12
+ * days ago".
+ */
 export function formatAge(iso?: string): string {
   if (!iso) return 'unknown';
   const then = Date.parse(iso);

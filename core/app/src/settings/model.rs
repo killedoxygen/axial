@@ -18,8 +18,8 @@ macro_rules! setting_enum {
     };
 }
 
-/// A global maximum heap of zero is Automatic: launch resolves it from the
-/// observed host. Instance zero inherits the global choice.
+/// Zero means Automatic for the global setting, and the global value for an
+/// instance.
 pub const AUTOMATIC_HEAP_MB: i32 = 0;
 /// The smallest maximum heap the launcher starts a game with.
 pub const HEAP_MIN_MB: i32 = 512;
@@ -37,8 +37,8 @@ setting_enum!(ConfigJvmPreset {
     LegacyPvp => "legacy_pvp", LegacyHeavy => "legacy_heavy"
 });
 
-/// Public preferences. Library authority, telemetry identity and flag overrides
-/// have separate owners/projections and never appear in this response.
+/// The settings that the page gets. The ID for stats and the flags are not
+/// among them.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
 pub struct ConfigView {
     pub revision: u64,
@@ -192,8 +192,7 @@ fn ensure(valid: bool, message: &'static str) -> Result<(), SettingsError> {
     }
 }
 
-/// Instance-owned persisted overrides. Zero/empty keeps the inherited global
-/// value, matching existing settings controls. No filesystem authority is held.
+/// Settings of one instance. Zero or empty means the global value.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct InstanceSettings {
@@ -208,8 +207,7 @@ pub struct InstanceSettings {
     pub auto_optimize: bool,
 }
 
-/// The maximum heap a launch was configured with. Automatic is resolved by
-/// the launch resources owner from the observed host and running games.
+/// The maximum heap. Launch turns Automatic into a number.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HeapChoice {
     Automatic,
@@ -217,7 +215,7 @@ pub enum HeapChoice {
 }
 
 impl HeapChoice {
-    /// The persisted global maximum: zero is Automatic.
+    /// Zero is Automatic.
     pub fn from_global(max_memory_mb: i32) -> Self {
         if max_memory_mb == AUTOMATIC_HEAP_MB {
             Self::Automatic
@@ -231,7 +229,7 @@ impl HeapChoice {
 pub struct EffectiveLaunchSettings {
     pub global_config_revision: u64,
     pub heap: HeapChoice,
-    /// The configured initial heap; the launch bounds it by the decided maximum.
+    /// The launch keeps it below the maximum.
     pub min_memory_mb: i32,
     pub java_path: String,
     pub window_width: i32,
@@ -270,8 +268,8 @@ impl InstanceSettings {
         )
     }
 
-    /// Base inheritance only. Launch owns host/version-derived defaults and
-    /// admission/probing of the selected Java path and explicit JVM arguments.
+    /// Puts the values of the instance over the global ones. Launch adds its
+    /// own defaults and checks the Java path and the arguments.
     pub fn effective(&self, global: &ConfigView) -> Result<EffectiveLaunchSettings, SettingsError> {
         self.validate()?;
         global.validate()?;

@@ -25,7 +25,7 @@ function Glyph({ name }: { name: keyof typeof GLYPHS }): JSX.Element {
   );
 }
 
-/** Minimise, maximise and close, where the launcher draws them: Windows and Linux, each in its own manner. */
+/** The launcher draws them on Windows and Linux. */
 export function WindowControls(): JSX.Element | null {
   const drawn = drawsWindowControls();
   const [maximized, setMaximized] = useState(false);
@@ -80,8 +80,8 @@ export function WindowControls(): JSX.Element | null {
 }
 
 /**
- * For a surface that covers the whole frame (the boot splash, onboarding): the strip along its top edge that the
- * window is dragged by, carrying the window's buttons where the launcher draws them.
+ * The strip along the top of a surface that covers the whole frame (the boot splash, onboarding).
+ * The window is dragged by it, and it holds the buttons where the launcher draws them.
  */
 export function WindowStrip(): JSX.Element | null {
   if (!ownsWindowFrame()) return null;

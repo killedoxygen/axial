@@ -26,7 +26,7 @@ fn session_report() -> LaunchProofRecord {
 #[test]
 fn canonical_loader_versions_survive_reports_but_not_unstructured_logs() {
     use axial_minecraft::loaders::{LoaderComponentId, installed_version_id_for};
-    // The identity codec, not the generic 96-byte field bound, limits length.
+    // The format of the ID limits its length, not the 96 bytes of other fields.
     let long = "x".repeat(100);
     for (component, loader) in [
         (LoaderComponentId::Fabric, "0.19.5"),

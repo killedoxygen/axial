@@ -6,7 +6,6 @@ import type { ContentFile } from '../../../platform/transport';
 import { toast, errMessage } from '../../../app/toast';
 import { importModFiles } from '../mod-import';
 
-/** Picker, drop surface and hidden browser input for adding local jars. */
 export function useModImport(
   instanceId: string,
   surfaceRef: RefObject<HTMLElement | null>,

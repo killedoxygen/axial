@@ -2,7 +2,9 @@ package schema;
 
 import java.util.*;
 
-/** A mixed-radix state number preserves sorted property order, last axis varying fastest. */
+/**
+ * Numbers the states so that the order of the properties stays. The last one varies fastest.
+ */
 final class StateSpace {
     static Frozen axial$build(Object owner, Factory factory, Collection<Property> properties, Codec codec) {
         Property[] keys = properties.toArray(new Property[0]);

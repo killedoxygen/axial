@@ -3,6 +3,6 @@ import type { InstallQueueNoticeViewModel } from "./InstallQueueNoticeViewModel"
 import type { InstallStartResponse } from "./InstallStartResponse";
 
 /**
- * What a command starts or changes is told by the stream, not by its reply.
+ * The stream tells what a command starts or changes.
  */
 export type InstallAccepted = { started_install: InstallStartResponse | null, notice: InstallQueueNoticeViewModel | null, };

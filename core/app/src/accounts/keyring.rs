@@ -28,15 +28,15 @@ pub(super) fn system() -> Arc<dyn Keyring> {
 
 struct OsKeyring;
 
-// Local development uses the calling executable's own keychain namespace.
-// Releases pin the same owner across builds and never fall back on refusal.
+// Local builds use the keychain entry of their own program. Releases share one
+// through this helper, and never fall back to another when it refuses.
 #[cfg(target_os = "macos")]
 struct ReleaseKeychain(&'static str);
 
 #[cfg(target_os = "macos")]
 impl ReleaseKeychain {
-    // A translated parent defaults to the Intel slice, which has a different
-    // Keychain identity. Keep the hardware-native owner across launcher builds.
+    // Under Rosetta a child starts as its Intel half, which has another
+    // Keychain identity. So the native half is asked for.
     #[cfg(target_arch = "x86_64")]
     fn translated() -> Result<bool, KeyringUnavailable> {
         let mut flag = 0i32;
@@ -97,8 +97,8 @@ impl ReleaseKeychain {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|_| unavailable)?;
-        // Validate the actual child before sending any secret, even if the
-        // installation changed between checking the file and spawning it.
+        // Check the running child before it gets a secret: the file can have
+        // changed since it was checked.
         let mut attrs = GuestAttributes::new();
         attrs.set_pid(child.id() as i32);
         if SecCode::copy_guest_with_attribues(None, &attrs, Flags::NONE)
@@ -160,8 +160,8 @@ impl Keyring for OsKeyring {
 
 #[cfg(target_os = "linux")]
 impl OsKeyring {
-    // Read back the persistent Secret Service entry itself. The keyutils cache
-    // can outlive a locked, removed or failed persistent entry.
+    // Read the entry of the Secret Service itself. The keyutils cache can
+    // outlive one that is locked, removed or failed.
     fn with_item<T>(
         name: &str,
         apply: impl FnOnce(
@@ -218,8 +218,8 @@ impl Keyring for OsKeyring {
 #[cfg(target_os = "macos")]
 impl OsKeyring {
     fn noninteractive() -> Result<(), KeyringUnavailable> {
-        // SecItem's file-based shim shares the process-wide interaction policy.
-        // Never restore it between concurrent operations.
+        // The whole process shares this policy, so it is never restored between
+        // operations that run at once.
         use std::sync::OnceLock;
         static POLICY: OnceLock<Result<(), KeyringUnavailable>> = OnceLock::new();
         *POLICY.get_or_init(|| {

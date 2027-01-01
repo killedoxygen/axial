@@ -11,7 +11,7 @@ use url::Url;
 pub const MAX_MANIFEST_BYTES: usize = 8 << 20;
 const MAX_MANIFEST_ENTRIES: usize = 16_384;
 
-/// Closed, safe failure labels. Provider text and local paths are never public copy.
+/// Never holds text of the provider or local paths, because the player reads it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CatalogFailure {
@@ -38,7 +38,7 @@ pub struct CatalogState {
     pub fresh: bool,
     pub stale: bool,
     pub cache_hit: bool,
-    /// A stale empty catalog stays explicitly empty rather than appearing unavailable.
+    /// A stale list that is empty shows as empty and not as unavailable.
     pub empty: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure: Option<CatalogFailure>,
@@ -80,7 +80,7 @@ impl CatalogError {
     }
 }
 
-/// An exact provider record admitted by the backend. Callers cannot fabricate URLs or hashes.
+/// A version as the provider lists it. Callers can't make one up.
 #[derive(Clone, Debug)]
 pub struct VersionDescriptor {
     entry: ManifestEntry,

@@ -2,11 +2,7 @@
 import type { CanonicalId } from "./CanonicalId";
 import type { ResolutionConflictKind } from "./ResolutionConflictKind";
 
-export type PlanConflict = { canonical_id?: CanonicalId, 
-/**
- * The project the conflict is about, when its metadata was resolved.
- */
-title?: string, kind: ResolutionConflictKind, detail: string, 
+export type PlanConflict = { canonical_id?: CanonicalId, title?: string, kind: ResolutionConflictKind, detail: string, 
 /**
  * Instance-relative file a replacement decision names.
  */

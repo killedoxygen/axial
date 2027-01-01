@@ -134,7 +134,6 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
     return whileVisible(() => reloadResources(true), LOG_RESOURCE_POLL_MS);
   }, [inst?.id, processLive, currentTab]);
 
-  // Installs, updates and removals change the instance's files whichever tab is open.
   const revision = contentRevision.value;
   const readRevision = useRef(revision);
   useEffect(() => {
@@ -168,8 +167,8 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
   const launchAction = launchActionOf(inst);
   const installStatus = instanceInstallStatus(inst);
   const installTarget = installStatus.target;
-  // Between an install ending and the instance being re-read, its readiness is from before the install: the
-  // button keeps working rather than flashing that stale answer.
+  // After an install the instance has to be read again. Until then the button keeps working,
+  // because what it knows is old.
   const installProgress =
     installStatus.progress ??
     (installStatus.settling && launchAction.primary_action === 'install' ? { pct: 0, label: 'Finishing up' } : null);

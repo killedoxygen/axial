@@ -59,9 +59,8 @@ pub use stamp::{Stamp, dates_folders};
 
 #[cfg(test)]
 fn test_tempdir() -> std::io::Result<tempfile::TempDir> {
-    // Root admission intentionally rejects symlink ancestry. macOS commonly
-    // spells its temporary parent through /var, so fixture roots must start at
-    // the physical parent. Individual alias/symlink tests still create theirs.
+    // Roots behind a symbolic link are refused, and macOS reaches its temporary
+    // folder through /var.
     tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir())?)
 }
 
@@ -87,9 +86,9 @@ pub const MAX_DIRECTORY_LIST_ENTRIES: usize = 100_000;
 pub const MAX_REVISION_DEPTH: usize = 256;
 const MAX_OUTSTANDING_EFFECTS: usize = 512;
 
-/// An effect attempt classified at its commit boundary: applied and verified, refused
-/// before any effect with its input returned, or applied without verification and
-/// retained by an obligation that must be reconciled.
+/// What became of a change: applied and verified, refused before anything happened,
+/// with the input given back, or applied but not verified. The last one must be
+/// reconciled.
 #[must_use = "filesystem effect outcomes must be explicitly settled"]
 #[derive(Debug)]
 pub enum Outcome<A, N, O> {
@@ -98,8 +97,6 @@ pub enum Outcome<A, N, O> {
     AppliedUnverified(O),
 }
 
-/// The reconciliation of an unverified effect, keeping the same three-way
-/// classification.
 #[must_use = "filesystem effect resolutions must be handled"]
 #[derive(Debug)]
 pub enum Resolution<A, N, O> {
@@ -108,14 +105,14 @@ pub enum Resolution<A, N, O> {
     Indeterminate(O),
 }
 
-/// An unverified effect obligation that reconciles into its outcome's classification.
+/// A change that wasn't verified and has to be reconciled.
 pub trait Reconcile<A, N>: Sized {
     fn reconcile(self) -> Resolution<A, N, Self>;
 }
 
 impl<A, N, O: Reconcile<A, N>> Outcome<A, N, O> {
-    /// Reconciles an unverified attempt once. `NoEffect` keeps the attempt's
-    /// refusal error; a no-effect found by reconciliation carries none.
+    /// Looks once at what became of the change. `NoEffect` keeps the error of a
+    /// refusal; if only this look found that nothing happened, there is none.
     pub fn reconcile(self) -> Resolution<A, (Option<io::Error>, N), O> {
         match self {
             Self::Applied(applied) => Resolution::Applied(applied),

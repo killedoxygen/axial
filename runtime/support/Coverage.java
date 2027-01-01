@@ -1,6 +1,9 @@
 package axial.runtime;
 
-/** Sample one texel quad on a four by four grid. Fully opaque or empty corners have a known result. */
+/**
+ * Samples the area between four texels on a four by four grid. If all corners are opaque or empty,
+ * the result is known.
+ */
 public final class Coverage {
     private static final float[] LOW = masks(.3f), HIGH = masks(.5f);
 

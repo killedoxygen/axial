@@ -18,7 +18,6 @@ const NOTCHES = 16;
 
 type ZoneTone = 'low' | 'sweet' | 'high' | 'extreme';
 
-/** The scale in bands around a recommended span: below it, in it, above it, and the last stretch. */
 function zones(
   recommended: [number, number],
   min: number,
@@ -36,9 +35,9 @@ function zones(
 }
 
 /**
- * The one slider. Its thumb follows the pointer exactly while it is dragged and settles on the nearest step when let
- * go; the value it reports is always a step. The thumb's place is published as a ratio, `--r`, for whatever the
- * track draws. Keys go to a hidden native range input.
+ * The thumb follows the pointer and settles on the nearest step when let go; the reported value is
+ * always a step. Its place is the ratio `--r`, for what the track draws. Keys go to a hidden native
+ * range input.
  */
 export function Slider({
   value,

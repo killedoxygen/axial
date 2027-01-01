@@ -10,8 +10,4 @@ java_arguments: boolean,
 /**
  * Absent until the instance is measured; the counts are zero until then.
  */
-bytes: number | null, mods: number, worlds: number, last_played: string | null, 
-/**
- * Why it cannot come along.
- */
-problem: string | null, notes: Array<string>, progress: ImportProgress, };
+bytes: number | null, mods: number, worlds: number, last_played: string | null, problem: string | null, notes: Array<string>, progress: ImportProgress, };

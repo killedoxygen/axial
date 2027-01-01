@@ -3,7 +3,6 @@ package bench;
 import java.nio.file.Path;
 import jdk.jfr.consumer.*;
 
-/** Stream only CPU stacks, sampled allocation weights and GC pauses. */
 public final class Profile {
     public static void main(String[] args) throws Exception {
         try (var events = new RecordingFile(Path.of(args[0]))) {

@@ -1,4 +1,4 @@
-//! One profile composed through production startup for HTTP tests.
+//! A profile for HTTP tests, started as in production.
 
 use crate::{DesktopServices, TestInputs, start_profile_for_test, transport};
 use axial_app::instances::{
@@ -133,7 +133,6 @@ impl Api {
         self.response(Method::GET, path, None).await
     }
 
-    /// The JSON body of a request that must succeed.
     pub(crate) async fn request(&self, method: Method, path: &str, body: Option<Value>) -> Value {
         let mut request = self.builder(method, path);
         if let Some(body) = body {

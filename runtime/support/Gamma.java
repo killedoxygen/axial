@@ -1,6 +1,6 @@
 package axial.runtime;
 
-/** Reuse only the exact byte-to-float inputs of the original mipmap calculation. */
+/** The mipmap calculation only asks for the 256 values of a byte. */
 public final class Gamma {
     private static final double[] LINEAR = new double[256];
     static {

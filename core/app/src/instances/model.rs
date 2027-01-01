@@ -1,5 +1,3 @@
-//! Instance metadata. Names and serialized location hints never authorize files.
-
 use crate::{
     content::{install::MutationError, packs::PackError},
     settings::InstanceSettings,
@@ -60,8 +58,8 @@ impl fmt::Display for InstanceId {
     }
 }
 
-/// Retained view fields remain flat in JSON. The revision is a compare-and-set
-/// precondition, not a launch/readiness projection.
+/// Its fields stay flat in JSON. An update must name the revision that it
+/// changes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct Instance {
     pub id: InstanceId,
@@ -75,7 +73,7 @@ pub struct Instance {
     pub tone: Option<u8>,
     #[serde(flatten)]
     pub settings: InstanceSettings,
-    /// Derived presentation only. The registry encoder excludes this field.
+    /// Only for the page, and not stored.
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub java_selection: Option<JavaSelection>,

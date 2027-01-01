@@ -1,5 +1,3 @@
-//! JSON files of other launchers.
-
 use super::{
     Found, Loader, Note, moment, played,
     settings::{java_arguments, joined, memory, window},

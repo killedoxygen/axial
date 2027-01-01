@@ -65,7 +65,6 @@ export function saveConfigPatch(patch: ConfigPatch): Promise<ConfigView> {
   });
 }
 
-/** `send` saves a patch and shows what was stored. */
 export function useAutoSave<Patch extends object>({
   send,
   errorLabel,

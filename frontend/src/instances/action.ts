@@ -40,7 +40,6 @@ export interface InstanceAction {
   run: () => void;
 }
 
-/** The one thing to do with an instance now, for every row and menu that offers it. */
 export function instanceActionOf(inst: EnrichedInstance): InstanceAction {
   const session = launchSessions.value[inst.id];
   if (session) {

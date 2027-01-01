@@ -1,4 +1,4 @@
-//! Export the public wire contract the frontend consumes, never runtime commands or credentials.
+//! Writes the wire types for the frontend.
 
 use axial_app::{
     accounts::view::AccountListResponse,

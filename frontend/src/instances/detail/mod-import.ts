@@ -3,8 +3,9 @@ import { plural } from '../../ui/format';
 import type { ContentFile } from '../../platform/transport';
 import { importMod } from '../api';
 
-/** Add jars one request at a time so one refusal names its own file. Resolves
- * true when any file was added, so the caller can refresh its resource list. */
+/**
+ * One request for each file, so that a refusal names it. True if any was added.
+ */
 export async function importModFiles(instanceId: string, files: ContentFile[]): Promise<boolean> {
   const imported: string[] = [];
   const failures: string[] = [];

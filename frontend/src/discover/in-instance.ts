@@ -102,8 +102,7 @@ export function fits(instance: EnrichedInstance, { kind, loaders, versions }: Ru
 
 const CHANNEL_RANK: Record<ContentVersion['channel'], number> = { release: 2, beta: 1, alpha: 0 };
 
-/** The version an add would choose for this instance: the backend prefers releases, then the newest
- * fitting version with one unambiguous file. Display only; the install plan remains authoritative. */
+/** The version that would be installed here. Only shown: the backend decides, by the same rules. */
 export function installCandidate(
   { kind, loaders, versions = [] }: Runnable,
   instance: EnrichedInstance,

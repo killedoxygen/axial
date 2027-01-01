@@ -1,4 +1,4 @@
-//! The one stream that tells the interface what is true.
+//! The event stream of the interface.
 
 use axial_app::live::Live;
 use axum::{

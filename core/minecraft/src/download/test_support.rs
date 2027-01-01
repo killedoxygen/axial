@@ -9,8 +9,8 @@ pub struct InstallTestEndpoints {
 }
 
 impl InstallTestEndpoints {
-    /// All fixture entrypoints belong to one literal loopback HTTP origin.
-    /// This API is absent unless the explicit `test-support` feature is enabled.
+    /// All addresses lead to one server on this computer. Only exists with the
+    /// feature `test-support`.
     pub fn from_loopback_base_url(base_url: &str) -> Result<Self, String> {
         let url = reqwest::Url::parse(base_url).map_err(|error| error.to_string())?;
         let loopback = url.host_str().is_some_and(|host| {

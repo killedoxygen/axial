@@ -13,8 +13,8 @@ export function inHandResult(): string | null {
 }
 
 /**
- * The keyboard runs the list from the page or its search field: the arrows move the hand, Enter runs the row's
- * action, Right opens its details and "/" returns to the search. Other controls keep their own keys.
+ * Works from the page and its search field: the arrows move through the list, Enter runs the row's
+ * action, Right opens its details and "/" returns to the search.
  */
 export function useResultKeys({
   listRef,
@@ -24,7 +24,6 @@ export function useResultKeys({
 }: {
   listRef: RefObject<HTMLElement | null>;
   searchRef: RefObject<HTMLInputElement | null>;
-  /** The search the page asks for now. */
   searchKey: string;
   onOpen: (canonicalId: string) => void;
 }): void {

@@ -3,7 +3,9 @@ package axial.runtime;
 import java.util.List;
 
 public final class Packing {
-    /** One-based identity IDs for at most 256 entries. Small palettes need no index. */
+    /**
+     * IDs from 1 for at most 256 entries, by identity. Small palettes need no index.
+     */
     public static short intern(List<Object> entries, short[] index, Object value) {
         if (index == null) {
             for (int i = 0; i < entries.size(); i++)
@@ -22,7 +24,9 @@ public final class Packing {
         return (short) entries.size();
     }
 
-    /** Translate padded words in encounter order. The last word may have unused lanes. */
+    /**
+     * Translates the packed values in their order. The last word can have unused places.
+     */
     public static long[] encode(long[] input, int size, int bits, short[] translation, int width) {
         int from = 64 / bits, to = 64 / width, mask = translation.length - 1;
         long[] result = new long[(size + to - 1) / to];

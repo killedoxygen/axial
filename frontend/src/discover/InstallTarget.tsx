@@ -6,8 +6,8 @@ import type { EnrichedInstance } from '../generated/EnrichedInstance';
 import { navigate, route } from '../app/route';
 
 /**
- * The instance content is being installed into. Its name opens it; the cross leaves the mode. `facts` adds the
- * loader and version it fixes, where the page has no refining line to carry them.
+ * The instance that content goes into. Its name opens it, the cross leaves the mode. `facts` adds
+ * its loader and version, where the page doesn't show them.
  */
 export function InstallTarget({ instance, facts }: { instance: EnrichedInstance; facts?: boolean }): JSX.Element {
   const leave = (): void => {

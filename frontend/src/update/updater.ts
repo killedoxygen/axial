@@ -34,7 +34,7 @@ export const updateRestartRequested = signal(false);
 
 /** "Update and restart" was pressed: the player sees the update, and Axial restarts after it. */
 const asked = signal(false);
-/** Updates come and install by themselves. After one that couldn't, the player gets a button for it. */
+/** Updates install by themselves. After one that couldn't, the player gets a button for it. */
 const button = signal<'none' | 'offer' | 'retry'>('none');
 let autoCheckFailures = 0;
 let pendingCheck: Promise<UpdateInfo | null> | null = null;
@@ -125,7 +125,6 @@ function isHeld(): boolean {
   return asked.value && updateFlow.value.phase !== 'ready' ? hasGame() : isBusy();
 }
 
-/** Whether it goes on once downloads and games finish. */
 export function updateWaits(): boolean {
   return goesOn() && isHeld();
 }
