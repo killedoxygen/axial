@@ -396,13 +396,8 @@ impl SetupService {
         Ok(true)
     }
 
-    async fn resume_setup_with_priority(
-        self: &Arc<Self>,
-        id: &InstanceId,
-        retry: bool,
-        expected: Option<&InstallQueueRequest>,
-    ) -> InstanceResult<CreateInstanceResponse> {
-        let stored = self.instances.registry().storage().read(|db| {
+    fn stored_setup(&self, id: &InstanceId) -> InstanceResult<Option<StoredSetupIntent>> {
+        self.instances.registry().storage().read(|db| {
             let json: Option<String> = db
                 .query_row(
                     "SELECT request_json FROM instance_setups WHERE instance_id=?1",
@@ -410,10 +405,19 @@ impl SetupService {
                     |row| row.get(0),
                 )
                 .optional()?;
-            json.map(|json| serde_json::from_str::<StoredSetupIntent>(&json))
+            json.map(|json| serde_json::from_str(&json))
                 .transpose()
                 .map_err(|_| InstanceError::SettlementRequired)
-        })?;
+        })
+    }
+
+    async fn resume_setup_with_priority(
+        self: &Arc<Self>,
+        id: &InstanceId,
+        retry: bool,
+        expected: Option<&InstallQueueRequest>,
+    ) -> InstanceResult<CreateInstanceResponse> {
+        let stored = self.stored_setup(id)?;
         if let Some(expected) = expected {
             let instance = self.instances.registry().get_live(id)?.instance;
             if stored
@@ -503,14 +507,9 @@ impl SetupService {
             .content
             .as_ref()
             .ok_or(InstanceError::SetupUnavailable)?;
-        let json: String = self.instances.registry().storage().read(|db| {
-            Ok::<_, InstanceError>(db.query_row(
-                "SELECT request_json FROM instance_setups WHERE instance_id=?1",
-                [admitted.record().instance.id.as_str()],
-                |row| row.get(0),
-            )?)
-        })?;
-        let stored = serde_json::from_str(&json).map_err(|_| InstanceError::SettlementRequired)?;
+        let stored = self
+            .stored_setup(&admitted.record().instance.id)?
+            .ok_or(InstanceError::SettlementRequired)?;
         let work = SetupWork {
             instances: self.instances.clone(),
             content: content.clone(),
