@@ -22,27 +22,6 @@ pub struct JavaRuntimeResult {
     pub source: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct RuntimeId(pub String);
-
-impl RuntimeId {
-    pub fn as_str(&self) -> &str {
-        self.0.as_str()
-    }
-}
-
-impl From<String> for RuntimeId {
-    fn from(value: String) -> Self {
-        Self(value)
-    }
-}
-
-impl From<&str> for RuntimeId {
-    fn from(value: &str) -> Self {
-        Self(value.to_string())
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuntimeSourceFailureKind {
     Unavailable,
@@ -65,7 +44,7 @@ impl RuntimeSourceFailureKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuntimeOverride {
     None,
-    Component(RuntimeId),
+    Component(String),
     ExecutablePath(PathBuf),
 }
 

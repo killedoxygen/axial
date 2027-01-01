@@ -13,7 +13,7 @@ pub use folder::{
 };
 pub use model::{
     JAVA_8_MINIMUM_UPDATE, JavaRequirement, JavaRequirementRefusal, JavaRuntimeInfo,
-    JavaRuntimeResult, RuntimeId, RuntimeOverride, RuntimeSourceFailureKind,
+    JavaRuntimeResult, RuntimeOverride, RuntimeSourceFailureKind,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use probe::probe_java_within;

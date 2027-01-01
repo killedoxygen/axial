@@ -57,7 +57,7 @@ pub use rules::default_environment;
 pub use runtime::{
     JavaArchitecture, JavaProbeError, JavaProbeReceipt, JavaRequirement, JavaRequirementRefusal,
     JavaRuntimeInfo, JavaRuntimeResult, ManagedRuntimeCache, ManagedRuntimeComponent,
-    ManagedRuntimeLaunchReceipt, RuntimeId, RuntimeOverride, RuntimeSourceFailureKind,
+    ManagedRuntimeLaunchReceipt, RuntimeOverride, RuntimeSourceFailureKind,
     is_known_runtime_component, parse_runtime_override, preferred_runtime_component, probe_java,
 };
 pub use types::VersionSubjectKind;
