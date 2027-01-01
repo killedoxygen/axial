@@ -24,7 +24,6 @@ pub struct OsRule {
 pub struct Environment {
     pub os_name: String,
     pub os_arch: String,
-    pub os_version: String,
     pub features: HashMap<String, bool>,
 }
 
@@ -41,7 +40,6 @@ pub fn default_environment() -> Environment {
     Environment {
         os_name: current_os_name().to_string(),
         os_arch: current_os_arch().to_string(),
-        os_version: String::new(),
         features,
     }
 }
@@ -158,16 +156,9 @@ fn rule_matches(rule: &Rule, env: &Environment) -> bool {
         if !os.arch.is_empty() && os.arch != env.os_arch {
             return false;
         }
-        if !os.version.is_empty() && env.os_version.is_empty() {
-            return false;
-        }
+        // Axial doesn't know the version of the system.
         if !os.version.is_empty() {
-            let Ok(regex) = regex::Regex::new(&os.version) else {
-                return false;
-            };
-            if !regex.is_match(&env.os_version) {
-                return false;
-            }
+            return false;
         }
     }
 
@@ -191,7 +182,7 @@ mod tests {
     use std::collections::HashMap;
 
     #[test]
-    fn os_version_rule_requires_a_known_matching_version() {
+    fn a_rule_for_a_system_version_does_not_apply() {
         let rules = vec![Rule {
             action: "allow".to_string(),
             os: Some(OsRule {
@@ -201,15 +192,11 @@ mod tests {
             }),
             features: None,
         }];
-        for (os_version, allowed) in [("", false), ("10.0.22631", true)] {
-            let env = Environment {
-                os_name: "windows".to_string(),
-                os_arch: "x86_64".to_string(),
-                os_version: os_version.to_string(),
-                features: HashMap::new(),
-            };
-
-            assert_eq!(evaluate_rules(&rules, &env), allowed, "{os_version:?}");
-        }
+        let env = Environment {
+            os_name: "windows".to_string(),
+            os_arch: "x86_64".to_string(),
+            features: HashMap::new(),
+        };
+        assert!(!evaluate_rules(&rules, &env));
     }
 }
