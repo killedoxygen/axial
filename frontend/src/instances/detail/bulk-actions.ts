@@ -77,7 +77,7 @@ export async function runBulkMutation<T>({
   onFailure,
 }: {
   items: T[];
-  action: (item: T) => Promise<void>;
+  action: (item: T) => Promise<unknown>;
   /** Null when `onDone` reports it. */
   success: (count: number) => string | null;
   partial: (done: number, total: number, err: unknown) => string;
