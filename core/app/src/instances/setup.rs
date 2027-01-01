@@ -1139,7 +1139,6 @@ impl SetupService {
         let mut sources = vec![CreateOption {
             id: "vanilla".into(),
             label: "Vanilla".into(),
-            enabled: true,
         }];
         sources.extend(
             loaders::fetch_components()
@@ -1147,31 +1146,13 @@ impl SetupService {
                 .map(|component| CreateOption {
                     id: component.id.as_str().into(),
                     label: component.name,
-                    enabled: true,
                 }),
         );
         Ok(CreateView {
             sources,
-            channels: [
-                ("stable", "Stable"),
-                ("preview", "Preview"),
-                ("experimental", "Experimental"),
-                ("legacy", "Legacy"),
-                ("unknown", "Other"),
-            ]
-            .into_iter()
-            .map(|(id, label)| CreateOption {
-                id: id.into(),
-                label: label.into(),
-                enabled: true,
-            })
-            .collect(),
             versions,
             preset_options: preset_options(),
             notices,
-            defaults: CreateDefaults {
-                source_id: source.into(),
-            },
         })
     }
 
@@ -1387,7 +1368,6 @@ pub struct CreateResultView {
 pub struct CreateOption {
     pub id: String,
     pub label: String,
-    pub enabled: bool,
 }
 #[derive(Serialize, ts_rs::TS)]
 pub struct CreateNotice {
@@ -1419,10 +1399,6 @@ pub struct CreateVersionRow {
     pub disabled_reason: Option<String>,
 }
 #[derive(Serialize, TS)]
-pub struct CreateDefaults {
-    pub source_id: String,
-}
-#[derive(Serialize, TS)]
 pub struct PresetOption {
     pub id: &'static str,
     pub label: &'static str,
@@ -1433,11 +1409,9 @@ pub struct PresetOption {
 #[derive(Serialize, TS)]
 pub struct CreateView {
     pub sources: Vec<CreateOption>,
-    pub channels: Vec<CreateOption>,
     pub versions: Vec<CreateVersionRow>,
     pub preset_options: Vec<PresetOption>,
     pub notices: Vec<CreateNotice>,
-    pub defaults: CreateDefaults,
 }
 #[derive(Serialize, ts_rs::TS)]
 pub struct AutoBuildOption {

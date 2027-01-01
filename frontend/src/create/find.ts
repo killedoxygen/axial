@@ -37,7 +37,6 @@ function findVersions(query: string, scope: SearchScope): VersionMatches & { rea
       .filter((row) => row.source_id === source && (scope.allows?.(row) ?? true))
       .map(versionRow);
   const offered = (cachedView(scope.source)?.sources ?? [])
-    .filter((option) => option.enabled)
     .map((option) => loaderKeyFromSourceId(option.id))
     .filter((loader) => scope.offers?.(loader) ?? true);
   const parsed = parseVersionQuery(query, offered);

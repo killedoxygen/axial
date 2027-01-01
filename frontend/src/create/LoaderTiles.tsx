@@ -16,7 +16,7 @@ export function LoaderTiles({
   source: CreateForm['source'];
   build: CreateForm['loaderBuild'];
 }): JSX.Element {
-  const options = source.options.length > 0 ? source.options : [{ id: source.id, label: source.label, enabled: true }];
+  const options = source.options.length > 0 ? source.options : [{ id: source.id, label: source.label }];
   return (
     <div class="cp-cr-loaders" role="radiogroup" aria-label="Loader">
       {options.map((option) => {
@@ -32,7 +32,7 @@ export function LoaderTiles({
             aria-checked={source.id === option.id}
             aria-label={option.label || LOADER_LABELS[key]}
             title={unsupported ? 'None of your picks runs on this loader' : LOADER_TAGLINES[key]}
-            disabled={!option.enabled || unsupported}
+            disabled={unsupported}
             onClick={() => source.choose(option.id as CreateSourceId)}
           >
             <LoaderLogo loader={key} size={18} />

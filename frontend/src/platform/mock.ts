@@ -1572,16 +1572,8 @@ function createInstanceView(request: MockRequest | undefined): CreateView {
   const sourceId = createSourceOptions().some((option) => option.id === requestedSource) ? requestedSource : 'vanilla';
   return {
     sources: createSourceOptions(),
-    channels: [
-      { id: 'stable', label: 'Stable', enabled: true },
-      { id: 'preview', label: 'Preview', enabled: true },
-      { id: 'experimental', label: 'Experimental', enabled: true },
-      { id: 'legacy', label: 'Legacy', enabled: true },
-      { id: 'unknown', label: 'Other', enabled: true },
-    ],
     versions: createVersionRows().filter((row) => row.source_id === sourceId),
     preset_options: createPresetOptions(),
-    defaults: { source_id: sourceId },
     notices: [],
   };
 }
@@ -1662,23 +1654,11 @@ function createInstance(body: unknown): CreateInstanceResponse {
 
 function createSourceOptions(): CreateOption[] {
   return [
-    { id: 'vanilla', label: 'Vanilla', enabled: true },
-    { id: FABRIC_COMPONENT_ID, label: 'Fabric', enabled: true },
-    {
-      id: 'net.minecraftforge',
-      label: 'Forge',
-      enabled: false,
-    },
-    {
-      id: 'net.neoforged',
-      label: 'NeoForge',
-      enabled: false,
-    },
-    {
-      id: 'org.quiltmc.quilt-loader',
-      label: 'Quilt',
-      enabled: false,
-    },
+    { id: 'vanilla', label: 'Vanilla' },
+    { id: FABRIC_COMPONENT_ID, label: 'Fabric' },
+    { id: 'net.minecraftforge', label: 'Forge' },
+    { id: 'net.neoforged', label: 'NeoForge' },
+    { id: 'org.quiltmc.quilt-loader', label: 'Quilt' },
   ];
 }
 
