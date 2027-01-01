@@ -13,7 +13,6 @@ pub(super) const MAX_PROVIDER_METADATA_BYTES: usize = 4 * 1024 * 1024;
 pub(super) const MAX_VERSION_LIST_BYTES: usize = 128 * 1024 * 1024;
 pub(super) const MAX_PROVIDER_DETAIL_BYTES: usize = 8 * 1024 * 1024;
 pub(super) const MAX_DETAIL_BODY_BYTES: usize = 4 * 1024 * 1024;
-pub(super) const MAX_PROVIDER_BATCH_ITEMS: usize = 4096;
 const MAX_PROVIDER_ID_BYTES: usize = 256;
 
 pub(super) mod dto {
@@ -321,15 +320,6 @@ pub(super) fn map_search_page(
         limit: response.limit,
         total: response.total_hits,
     })
-}
-
-pub(super) fn validate_batch_item_count(count: usize) -> ContentResult<()> {
-    if count > MAX_PROVIDER_BATCH_ITEMS {
-        return Err(ContentError::Invalid(
-            "content provider batch input exceeds its item bound".to_string(),
-        ));
-    }
-    Ok(())
 }
 
 pub(super) fn validate_unique_inputs(
@@ -884,7 +874,7 @@ mod tests {
     }
 
     #[test]
-    fn detail_and_batch_payloads_have_aggregate_bounds() {
+    fn the_text_of_a_project_is_bounded() {
         let project = |body: String| {
             serde_json::from_value(json!({"id":"p","title":"P","project_type":"mod","body":body}))
                 .unwrap()
@@ -894,8 +884,6 @@ mod tests {
             map_project_detail("p", project("x".repeat(MAX_DETAIL_BODY_BYTES + 1)), vec![])
                 .is_err()
         );
-        validate_batch_item_count(MAX_PROVIDER_BATCH_ITEMS).unwrap();
-        assert!(validate_batch_item_count(MAX_PROVIDER_BATCH_ITEMS + 1).is_err());
     }
 
     #[test]

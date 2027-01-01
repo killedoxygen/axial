@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 
 const DEFAULT_BASE_URL: &str = "https://api.modrinth.com/v2/";
 /// Projects, versions or hashes one provider request may name.
-pub(super) const MAX_BULK_IDS: usize = 100;
+const MAX_BULK_IDS: usize = 100;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ContentError {
@@ -196,7 +196,6 @@ impl ContentService {
         &self,
         ids: &[CanonicalId],
     ) -> ContentResult<HashMap<CanonicalId, ProjectMetadata>> {
-        validate_batch_item_count(ids.len())?;
         let projects = ids
             .iter()
             .map(project_id_of)
@@ -236,7 +235,6 @@ impl ContentService {
         &self,
         hashes: &[String],
     ) -> ContentResult<HashMap<String, VersionIdentity>> {
-        validate_batch_item_count(hashes.len())?;
         validate_unique_inputs("hash", hashes, valid_sha512)?;
         let mut result = HashMap::new();
         let mut seen = HashSet::new();
@@ -274,7 +272,6 @@ impl ContentService {
         &self,
         ids: &[String],
     ) -> ContentResult<HashMap<String, VersionIdentity>> {
-        validate_batch_item_count(ids.len())?;
         validate_unique_inputs("version", ids, valid_provider_identity)?;
         let mut result = HashMap::new();
         let mut seen = HashSet::new();
