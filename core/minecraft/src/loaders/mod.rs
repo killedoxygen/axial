@@ -24,8 +24,7 @@ pub use types::{
     LoaderBuildRecord, LoaderBuildSubjectKind, LoaderComponentId, LoaderComponentRecord,
     LoaderError, LoaderGameVersion, LoaderInstallSource, LoaderInstallStrategy,
     LoaderInstallability, LoaderPreOperationFailureKind, LoaderProviderFailureKind,
-    LoaderSelectionMeta, LoaderSelectionReason, LoaderSelectionSource, LoaderTerm,
-    LoaderTermEvidence, LoaderTermSource, LoaderVersionIndex,
+    LoaderSelectionMeta, LoaderSelectionReason, LoaderTerm, LoaderVersionIndex,
 };
 
 pub(crate) const MAX_VERSION_ID_BYTES: usize =

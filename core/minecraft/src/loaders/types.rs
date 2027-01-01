@@ -78,25 +78,6 @@ pub enum LoaderTerm {
     Dev,
 }
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Default, TS,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum LoaderTermSource {
-    ExplicitVersionLabel,
-    ExplicitApiFlag,
-    PromotionMarker,
-    #[default]
-    None,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS)]
-pub struct LoaderTermEvidence {
-    pub term: LoaderTerm,
-    #[serde(default)]
-    pub source: LoaderTermSource,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum LoaderSelectionReason {
@@ -111,33 +92,18 @@ pub enum LoaderSelectionReason {
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum LoaderSelectionSource {
-    ExplicitVersionLabel,
-    ExplicitApiFlag,
-    PromotionMarker,
-    AbsenceOfRecommended,
-    #[default]
-    None,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 pub struct LoaderSelectionMeta {
     #[serde(default)]
     pub default_rank: i32,
     #[serde(default)]
     pub reason: LoaderSelectionReason,
-    #[serde(default)]
-    pub source: LoaderSelectionSource,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 pub struct LoaderBuildMetadata {
     #[serde(default)]
     pub terms: Vec<LoaderTerm>,
-    #[serde(default)]
-    pub evidence: Vec<LoaderTermEvidence>,
     #[serde(default)]
     pub selection: LoaderSelectionMeta,
     #[serde(default)]

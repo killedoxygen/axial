@@ -47,9 +47,8 @@ pub use loaders::{
     LoaderBuildRecord, LoaderBuildSubjectKind, LoaderComponentId, LoaderComponentRecord,
     LoaderError, LoaderGameVersion, LoaderInstall, LoaderInstallStrategy, LoaderInstallability,
     LoaderPreOperationFailureKind, LoaderProviderFailureKind, LoaderSelectionMeta,
-    LoaderSelectionReason, LoaderSelectionSource, LoaderTerm, LoaderTermEvidence, LoaderTermSource,
-    LoaderVersionIndex, build_id_for, fetch_components, installed_version_id_for,
-    is_canonical_installed_loader_id, loader_components, parse_build_id,
+    LoaderSelectionReason, LoaderTerm, LoaderVersionIndex, build_id_for, fetch_components,
+    installed_version_id_for, is_canonical_installed_loader_id, loader_components, parse_build_id,
 };
 pub use manifest::{ManifestEntry, VersionManifest};
 pub use paths::libraries_dir;
