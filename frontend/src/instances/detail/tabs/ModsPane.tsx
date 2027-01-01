@@ -1,7 +1,7 @@
 import type { JSX } from 'preact';
 import { useMemo, useRef, useState } from 'preact/hooks';
 import { mediaTicketEpoch } from '../../../platform/transport';
-import { Button, IconButton } from '../../../ui/Atoms';
+import { Button, IconButton, Notice } from '../../../ui/Atoms';
 import { SelectField } from '../../../ui/Select';
 import { navigate } from '../../../app/route';
 import { faultOf } from '../../../activity/state';
@@ -77,6 +77,7 @@ export function ModsPane({
   const mods = resources.data?.mods;
   const refusal = resources.status === 'ready' ? resources.data.mods_error : undefined;
   const listing: LoadState<unknown> = refusal ? { status: 'error', data: resources.data, error: refusal } : resources;
+  const unmanaged = resources.data?.unmanaged_mods ?? [];
   const game = inst.version_display.minecraft_label;
   const { rows, byKey } = useMemo(() => {
     const byKey = new Map<string, ModRow>();
@@ -227,6 +228,11 @@ export function ModsPane({
       }}
     >
       {modImport.input}
+      {unmanaged.length > 0 && (
+        <Notice tone="warn" title={`Axial can't change ${unmanaged.join(', ')}`}>
+          Links stay as they are, and so do files whose names differ only in upper and lower case.
+        </Notice>
+      )}
     </EntryPane>
   );
 }

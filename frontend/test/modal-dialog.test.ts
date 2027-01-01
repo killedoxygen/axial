@@ -21,6 +21,7 @@ type Listener = (event: Event) => void;
 
 const emptyResources: InstanceResourcesResponse = {
   mods: [],
+  unmanaged_mods: [],
   screenshots: [],
   logs: [],
 };

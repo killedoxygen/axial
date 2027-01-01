@@ -249,6 +249,7 @@ test('settlement returns to file logs and keeps compressed archives selectable w
     status: 'ready',
     data: {
       mods: [],
+      unmanaged_mods: [],
       screenshots: [],
       logs: [
         { name: 'latest.log', size: 15, modified_at: '2026-09-27T09:00:00Z' },

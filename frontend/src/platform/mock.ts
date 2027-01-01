@@ -1040,6 +1040,7 @@ function mockInstanceResources(instanceId: string): InstanceResourcesResponse {
   );
   return {
     mods,
+    unmanaged_mods: [],
     screenshots: [],
     logs: [],
   };

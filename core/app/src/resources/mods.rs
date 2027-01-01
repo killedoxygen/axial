@@ -85,22 +85,36 @@ pub(crate) fn validate_import(
     Ok(portable)
 }
 
-/// The mods of a game folder. There is no list with one that isn't a normal file.
-pub(crate) fn list_mods(game: &Path) -> Result<Vec<InstanceModInfo>, ResourceError> {
+/// What a mods folder holds.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct ListedMods {
+    pub mods: Vec<InstanceModInfo>,
+    /// Links, and names that differ only in upper and lower case. Axial can't change these.
+    pub unmanaged: Vec<String>,
+}
+
+pub(crate) fn list_mods(game: &Path) -> Result<ListedMods, ResourceError> {
     let mut mods = Vec::new();
+    let mut links = Vec::new();
     for (name, kind) in super::entries(game, "mods")? {
-        match kind {
-            EntryKind::Directory => continue,
-            EntryKind::Link | EntryKind::Other => return Err(ResourceError::Unsupported),
-            EntryKind::File => {}
-        }
         let Some(name) = name.to_str().and_then(listed_mod_name) else {
             continue;
         };
+        match kind {
+            EntryKind::Directory => continue,
+            EntryKind::Link | EntryKind::Other => {
+                links.push(name.as_str().to_owned());
+                continue;
+            }
+            EntryKind::File => {}
+        }
         let file = fs::symlink_metadata(game.join("mods").join(name.as_str()))?;
         mods.push((name, file.len(), super::modified_at(&file)));
     }
-    collect_mods(mods)
+    let mut listed = collect_mods(mods);
+    listed.unmanaged.append(&mut links);
+    listed.unmanaged.sort_unstable();
+    Ok(listed)
 }
 
 pub fn validate_mod_filename(name: &str) -> Result<(), ResourceError> {
@@ -123,12 +137,10 @@ fn listed_mod_name(name: &str) -> Option<PortableFileName> {
 
 /// The enabled and the disabled file of one name count as the same, as in the
 /// record of the content. The game loads the enabled one, so that one is listed.
-fn collect_mods(
-    entries: impl IntoIterator<Item = (PortableFileName, u64, String)>,
-) -> Result<Vec<InstanceModInfo>, ResourceError> {
-    let mut mods = BTreeMap::<_, InstanceModInfo>::new();
+fn collect_mods(entries: impl IntoIterator<Item = (PortableFileName, u64, String)>) -> ListedMods {
+    let mut same = BTreeMap::<_, Vec<InstanceModInfo>>::new();
     for (name, size, modified_at) in entries {
-        let mut entry = InstanceModInfo {
+        let entry = InstanceModInfo {
             name: name.as_str().into(),
             size,
             modified_at,
@@ -136,18 +148,21 @@ fn collect_mods(
             has_disabled_twin: false,
         };
         let key = managed_content_name_key(&name);
-        if let Some(other) = mods.remove(&key) {
-            if other.enabled == entry.enabled || other.has_disabled_twin {
-                return Err(ResourceError::Unsupported);
-            }
-            if other.enabled {
-                entry = other;
-            }
-            entry.has_disabled_twin = true;
-        }
-        mods.insert(key, entry);
+        same.entry(key).or_default().push(entry);
     }
-    Ok(mods.into_values().collect())
+    let mut listed = ListedMods::default();
+    for mut files in same.into_values() {
+        files.sort_by_key(|file| !file.enabled);
+        match files.as_mut_slice() {
+            [_] => listed.mods.append(&mut files),
+            [on, off] if on.enabled && !off.enabled => {
+                on.has_disabled_twin = true;
+                listed.mods.push(on.clone());
+            }
+            _ => (listed.unmanaged).extend(files.into_iter().map(|file| file.name)),
+        }
+    }
+    listed
 }
 
 #[cfg(test)]
@@ -193,15 +208,16 @@ mod tests {
     }
 
     #[test]
-    fn listing_refuses_names_that_differ_only_in_case() {
+    fn names_that_differ_only_in_case_are_told_apart_from_the_mods() {
         for names in [
             ["Straße.jar", "STRASSE.JAR"].as_slice(),
             &["x.jar", "x.jar.disabled", "X.jar.disabled"],
         ] {
-            assert!(matches!(
-                collect_mods(names.iter().map(|name| entry(name, 1))),
-                Err(ResourceError::Unsupported)
-            ));
+            let names = names.iter().chain(&["sodium.jar"]);
+            let listed = collect_mods(names.clone().map(|name| entry(name, 1)));
+            assert_eq!(listed.mods.len(), 1);
+            assert_eq!(listed.mods[0].name, "sodium.jar");
+            assert_eq!(listed.unmanaged.len(), names.count() - 1);
         }
     }
 
@@ -211,7 +227,7 @@ mod tests {
             ["sodium.jar", "sodium.jar.disabled"],
             ["sodium.jar.disabled", "sodium.jar"],
         ] {
-            let mods = collect_mods(names.map(|name| entry(name, 1))).unwrap();
+            let mods = collect_mods(names.map(|name| entry(name, 1))).mods;
             assert_eq!(mods.len(), 1);
             assert_eq!(mods[0].name, "sodium.jar");
             assert!(mods[0].enabled && mods[0].has_disabled_twin);
@@ -220,7 +236,7 @@ mod tests {
 
     #[test]
     fn listing_preserves_wire_shape() {
-        let mods = collect_mods([entry("example.jar", 3)]).unwrap();
+        let mods = collect_mods([entry("example.jar", 3)]).mods;
         assert_eq!(
             serde_json::to_value(&mods).unwrap(),
             serde_json::json!([{
@@ -234,7 +250,7 @@ mod tests {
     #[test]
     fn listing_reads_real_metadata_and_keeps_unrelated_entries_untouched() {
         let game = tempfile::tempdir().unwrap();
-        assert_eq!(list_mods(game.path()).unwrap(), vec![]);
+        assert_eq!(list_mods(game.path()).unwrap(), ListedMods::default());
         let mods = game.path().join("mods");
         std::fs::create_dir(&mods).unwrap();
         std::fs::create_dir(mods.join("folder.jar")).unwrap();
@@ -242,7 +258,7 @@ mod tests {
         std::fs::write(mods.join("B.JAR"), b"active").unwrap();
         std::fs::write(mods.join("a.jar"), b"").unwrap();
         std::fs::write(mods.join("README.txt"), b"user notes").unwrap();
-        let entries = list_mods(game.path()).unwrap();
+        let entries = list_mods(game.path()).unwrap().mods;
         assert_eq!(
             entries
                 .iter()
@@ -268,7 +284,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn listing_refuses_symlinks_without_reading_the_target() {
+    fn listing_names_symlinks_without_reading_the_target() {
         let game = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
         let secret = outside.path().join("outside.jar");
@@ -276,10 +292,11 @@ mod tests {
         let mods = game.path().join("mods");
         std::fs::create_dir(&mods).unwrap();
         std::os::unix::fs::symlink(&secret, mods.join("linked.jar")).unwrap();
-        assert!(matches!(
-            list_mods(game.path()),
-            Err(ResourceError::Unsupported)
-        ));
+        std::os::unix::fs::symlink(outside.path(), mods.join("shared")).unwrap();
+        std::fs::write(mods.join("sodium.jar"), b"own").unwrap();
+        let listed = list_mods(game.path()).unwrap();
+        assert_eq!(listed.mods.len(), 1);
+        assert_eq!(listed.unmanaged, ["linked.jar"]);
         assert_eq!(std::fs::read(secret).unwrap(), b"outside bytes");
     }
 }

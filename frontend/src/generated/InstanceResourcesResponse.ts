@@ -6,4 +6,8 @@ export type InstanceResourcesResponse = { mods: Array<InstanceModInfo>,
 /**
  * Why the mods could not be listed. The other lists don't depend on them.
  */
-mods_error?: string, screenshots: Array<InstanceFileInfo>, logs: Array<InstanceFileInfo>, };
+mods_error?: string, 
+/**
+ * Files in the mods folder that Axial can't change, such as links.
+ */
+unmanaged_mods: Array<string>, screenshots: Array<InstanceFileInfo>, logs: Array<InstanceFileInfo>, };

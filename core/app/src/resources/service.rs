@@ -66,6 +66,8 @@ pub struct InstanceResourcesResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub mods_error: Option<String>,
+    /// Files in the mods folder that Axial can't change, such as links.
+    pub unmanaged_mods: Vec<String>,
     pub screenshots: Vec<InstanceFileInfo>,
     pub logs: Vec<InstanceFileInfo>,
 }
@@ -115,15 +117,16 @@ impl ResourceService {
 
     pub fn resources(&self, id: &InstanceId) -> Result<InstanceResourcesResponse, ResourceError> {
         self.read(id, |game| {
-            let (mods, mods_error) = match mods::list_mods(game) {
-                Ok(mods) => (mods, None),
-                Err(error) => (Vec::new(), Some(error.to_string())),
+            let (listed, mods_error) = match mods::list_mods(game) {
+                Ok(listed) => (listed, None),
+                Err(error) => (mods::ListedMods::default(), Some(error.to_string())),
             };
             let screenshots = screenshots::list_screenshots(game)?;
             let logs = list_logs(game)?;
             Ok(InstanceResourcesResponse {
-                mods,
+                mods: listed.mods,
                 mods_error,
+                unmanaged_mods: listed.unmanaged,
                 screenshots,
                 logs,
             })
@@ -166,7 +169,7 @@ impl ResourceService {
     ) -> Result<Vec<mods::InstanceModMetadata>, ResourceError> {
         self.read(id, |game| {
             let mut budget = metadata::ReadBudget::listing();
-            let described = mods::list_mods(game)?.into_iter().map(|listed| {
+            let described = mods::list_mods(game)?.mods.into_iter().map(|listed| {
                 let file = game.join(MODS).join(&listed.name);
                 let kind = metadata::ArchiveKind::Mod;
                 mods::InstanceModMetadata {
@@ -324,8 +327,8 @@ impl ResourceService {
             from.with_suffix(".disabled")
                 .map_err(|_| ResourceError::InvalidName)?
         };
-        let has_twin = |mods: Vec<mods::InstanceModInfo>| {
-            let mut mods = mods.iter();
+        let has_twin = |listed: mods::ListedMods| {
+            let mut mods = listed.mods.iter();
             mods.any(|listed| listed.name == name && listed.has_disabled_twin)
         };
         if !enabled && mods::list_mods(read.folder()).is_ok_and(has_twin) {
@@ -1058,7 +1061,8 @@ pub(super) mod tests {
                 ("Shared", None, true)
             ]
         );
-        assert!(resources.mods_error.is_some());
+        assert_eq!(resources.mods_error, None);
+        assert_eq!(resources.unmanaged_mods, ["linked.jar"]);
     }
 
     #[tokio::test]

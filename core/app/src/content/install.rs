@@ -344,8 +344,11 @@ impl JarScreen {
         }
         let mut installed = Inventory::new();
         match crate::resources::mods::list_mods(folder) {
-            Ok(mods) => {
-                for name in mods.iter().map(|info| format!("mods/{}", info.name)) {
+            Ok(listed) => {
+                if !listed.unmanaged.is_empty() {
+                    installed.mark_incomplete();
+                }
+                for name in listed.mods.iter().map(|info| format!("mods/{}", info.name)) {
                     if !name.ends_with(".jar")
                         || receipt.changes.iter().any(|change| change.path == name)
                     {
@@ -1383,7 +1386,12 @@ impl ContentMutations {
         }) {
             return Err(duplicate());
         }
-        for listed in present {
+        for other in &present.unmanaged {
+            if managed_content_name_key(&portable(other)?) == key {
+                return Err(duplicate());
+            }
+        }
+        for listed in present.mods {
             let file = format!("mods/{}", listed.name);
             if managed_content_name_key(&portable(&listed.name)?) == key
                 || listed.size == proof.size && observe_path(game, &file)?.as_ref() == Some(&proof)
