@@ -4,7 +4,7 @@ import { Button } from '../ui/Atoms';
 import { Face } from '../ui/Face';
 import { Item } from '../ui/Item';
 import { Section } from '../ui/Page';
-import { hasNativeDesktopRuntime, openExternalURL } from '../platform/native';
+import { hasNativeDesktopRuntime } from '../platform/native';
 import { appVersion } from '../app/store';
 import {
   updateCheckState,
@@ -13,6 +13,7 @@ import {
   checkForUpdates,
   dismissAvailableUpdate,
   hasVisibleUpdate,
+  openLink,
   openUpdateAction,
   openUpdateChecksum,
   openUpdateNotes,
@@ -23,7 +24,6 @@ import {
   updateRestartRequested,
   updateWaits,
 } from '../update/updater';
-import { toast, errMessage } from '../app/toast';
 import { formatBytes } from '../ui/format';
 
 function displayReleaseVersion(version: string): string {
@@ -53,14 +53,6 @@ function checkedLabel(raw: string | undefined): string | undefined {
   const time = at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
   const day = at.toDateString() === new Date().toDateString() ? 'today' : at.toLocaleDateString();
   return `Last checked ${day} at ${time}`;
-}
-
-async function openHomepage(): Promise<void> {
-  try {
-    await openExternalURL('https://github.com/killedoxygen/axial');
-  } catch (err: unknown) {
-    toast(`Could not open the homepage: ${errMessage(err)}`, 'err');
-  }
 }
 
 export function AboutSettingsSection(): JSX.Element {
@@ -178,7 +170,10 @@ export function AboutSettingsSection(): JSX.Element {
         </div>
       </Section>
       <div>
-        <Button variant="secondary" onClick={() => void openHomepage()}>
+        <Button
+          variant="secondary"
+          onClick={() => void openLink('https://github.com/killedoxygen/axial', 'the homepage')}
+        >
           Homepage
         </Button>
       </div>

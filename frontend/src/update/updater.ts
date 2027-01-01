@@ -75,34 +75,25 @@ export function dismissAvailableUpdate(): void {
   toast(`Hidden update ${displayVersion(info.latest_version)} for now`);
 }
 
-export async function openUpdateAction(): Promise<void> {
-  const url = updateInfo.value?.action_url;
+export async function openLink(url: string | null | undefined, what: string): Promise<void> {
   if (!url) return;
   try {
     await openExternalURL(url);
   } catch (err: unknown) {
-    toast(`Could not open the release: ${errMessage(err)}`, 'err');
+    toast(`Could not open ${what}: ${errMessage(err)}`, 'err');
   }
 }
 
-export async function openUpdateNotes(): Promise<void> {
-  const url = updateInfo.value?.notes_url;
-  if (!url) return;
-  try {
-    await openExternalURL(url);
-  } catch (err: unknown) {
-    toast(`Could not open the release notes: ${errMessage(err)}`, 'err');
-  }
+export function openUpdateAction(): Promise<void> {
+  return openLink(updateInfo.value?.action_url, 'the release');
 }
 
-export async function openUpdateChecksum(): Promise<void> {
-  const url = updateInfo.value?.checksum_url;
-  if (!url) return;
-  try {
-    await openExternalURL(url);
-  } catch (err: unknown) {
-    toast(`Could not open the checksum: ${errMessage(err)}`, 'err');
-  }
+export function openUpdateNotes(): Promise<void> {
+  return openLink(updateInfo.value?.notes_url, 'the release notes');
+}
+
+export function openUpdateChecksum(): Promise<void> {
+  return openLink(updateInfo.value?.checksum_url, 'the checksum');
 }
 
 function hasGame(): boolean {
