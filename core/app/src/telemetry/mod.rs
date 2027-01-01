@@ -22,7 +22,7 @@ use std::{
     },
     time::Duration,
 };
-use tokio::sync::{Notify, OwnedRwLockWriteGuard, RwLock, RwLockWriteGuard, watch};
+use tokio::sync::{Notify, OwnedRwLockWriteGuard, RwLock, watch};
 
 pub const QUEUE_CAPACITY: usize = 64;
 pub const BATCH_CAPACITY: usize = 20;
@@ -84,17 +84,10 @@ impl Telemetry {
             .collect()
     }
 
-    pub async fn consent_change(&self) -> ConsentChange<'_> {
-        ConsentChange {
-            telemetry: self,
-            _admission: self.admission.write().await,
-        }
-    }
-
     /// Move this into the write of the settings, so that a lost request can't
     /// release it before the choice is stored.
-    pub async fn consent_change_owned(self: &Arc<Self>) -> OwnedConsentChange {
-        OwnedConsentChange {
+    pub async fn consent_change(self: &Arc<Self>) -> ConsentChange {
+        ConsentChange {
             telemetry: self.clone(),
             _admission: self.admission.clone().write_owned().await,
         }
@@ -249,24 +242,13 @@ impl Telemetry {
     }
 }
 
-pub struct ConsentChange<'a> {
-    telemetry: &'a Telemetry,
-    _admission: RwLockWriteGuard<'a, ()>,
-}
-
-impl ConsentChange<'_> {
-    /// Call this once the choice is stored. The ID comes from the profile.
-    pub fn publish(&self, enabled: bool, identity: Option<&str>) -> bool {
-        self.telemetry.publish_consent(enabled, identity)
-    }
-}
-
-pub struct OwnedConsentChange {
+pub struct ConsentChange {
     telemetry: Arc<Telemetry>,
     _admission: OwnedRwLockWriteGuard<()>,
 }
 
-impl OwnedConsentChange {
+impl ConsentChange {
+    /// Call this once the choice is stored. The ID comes from the profile.
     pub fn publish(&self, enabled: bool, identity: Option<&str>) -> bool {
         self.telemetry.publish_consent(enabled, identity)
     }

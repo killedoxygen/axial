@@ -118,7 +118,7 @@ async fn read_request(stream: &mut TcpStream) -> Value {
     serde_json::from_slice(&bytes[header_end..]).unwrap()
 }
 
-async fn enable(telemetry: &Telemetry) {
+async fn enable(telemetry: &Arc<Telemetry>) {
     telemetry.consent_change().await.publish(true, Some(ID));
 }
 
@@ -166,7 +166,7 @@ async fn consent_and_valid_identity_are_required_before_any_egress() {
     assert_eq!(telemetry.flush_once().await, 0);
     fixture.assert_idle().await;
 
-    let keyless = Telemetry::new(None);
+    let keyless = Arc::new(Telemetry::new(None));
     enable(&keyless).await;
     assert!(!keyless.export_configured());
     assert!(!keyless.emit(ordinary_event()));
@@ -391,7 +391,7 @@ async fn revocation_waits_for_admitted_send_and_fences_later_exports() {
         ID
     );
     let mut revoke = Box::pin(async {
-        let change = telemetry.consent_change_owned().await;
+        let change = telemetry.consent_change().await;
         change.publish(false, None);
     });
     assert!(
@@ -423,7 +423,7 @@ async fn identity_change_discards_old_queue_while_failed_change_keeps_committed_
     enable(&telemetry).await;
     assert!(telemetry.emit(TelemetryEvent::AppStarted));
     // As when storing the settings failed.
-    drop(telemetry.consent_change_owned().await);
+    drop(telemetry.consent_change().await);
     fixture.reply("200 OK", "", "{}");
     assert_eq!(telemetry.flush_once().await, 1);
     assert_eq!(
@@ -457,7 +457,7 @@ async fn cancelled_send_releases_admission_without_requeueing_uncertain_delivery
     fixture.request().await;
     send.abort();
     assert!(send.await.unwrap_err().is_cancelled());
-    let guard = timeout(Duration::from_secs(1), telemetry.consent_change_owned())
+    let guard = timeout(Duration::from_secs(1), telemetry.consent_change())
         .await
         .unwrap();
     guard.publish(false, None);
@@ -710,9 +710,9 @@ fn frontend_requests_are_closed_and_bounded_before_admission() {
 async fn explicit_custom_environment_is_normalized_and_validated_before_export() {
     let mut fixture = CollectorFixture::start().await;
     let environment = TelemetryEnvironment::from_label("  Release_EU-2  ").unwrap();
-    let telemetry = Telemetry::new(Some(
+    let telemetry = Arc::new(Telemetry::new(Some(
         CollectorConfig::new("phc_local_fixture", &fixture.host, environment).unwrap(),
-    ));
+    )));
     enable(&telemetry).await;
     assert!(telemetry.emit(ordinary_event()));
     fixture.reply("200 OK", "", "{}");
