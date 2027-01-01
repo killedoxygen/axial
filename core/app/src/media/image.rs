@@ -3,16 +3,14 @@ use super::{MediaError, SkinVariant};
 use sha2::{Digest, Sha256};
 use std::io::Cursor;
 
-pub const CAPE_TEXTURE_MAX_DIMENSION: u32 = 512;
-pub const SKIN_WIDTH: u32 = 64;
-pub const SKIN_HEIGHT: u32 = 64;
-pub const LEGACY_SKIN_HEIGHT: u32 = 32;
-pub const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+const CAPE_TEXTURE_MAX_DIMENSION: u32 = 512;
+const SKIN_WIDTH: u32 = 64;
+const SKIN_HEIGHT: u32 = 64;
+const LEGACY_SKIN_HEIGHT: u32 = 32;
+const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 pub const SKIN_PNG_MAX_BYTES: usize = 256 * 1024;
 pub const CAPE_PNG_MAX_BYTES: usize = 256 * 1024;
 const SKIN_PNG_DECODER_BUDGET_BYTES: usize = SKIN_PNG_MAX_BYTES * 2;
-
-pub type SkinPngValidationError = MediaError;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NormalizedSkinPng {
@@ -56,41 +54,37 @@ fn normalize_skin_rgba(height: u32, rgba: Vec<u8>) -> (Vec<u8>, SkinVariant) {
     (rgba, variant)
 }
 
-pub struct DecodedSkinPng {
-    pub width: u32,
-    pub height: u32,
-    pub rgba: Vec<u8>,
+struct DecodedSkinPng {
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
 }
 
-pub fn validate_skin_png(bytes: &[u8]) -> Result<(), SkinPngValidationError> {
-    decode_skin_png_validated(bytes).map(|_| ())
+pub fn validate_skin_png(bytes: &[u8]) -> Result<(), MediaError> {
+    decode_skin_png(bytes).map(|_| ())
 }
 
 #[cfg(test)]
 pub fn validate_skin_png_with_budget(
     bytes: &[u8],
     decoder_budget_bytes: usize,
-) -> Result<(), SkinPngValidationError> {
+) -> Result<(), MediaError> {
     decode_skin_png_with_budget(bytes, decoder_budget_bytes).map(|_| ())
 }
 
-pub fn decode_skin_png(bytes: &[u8]) -> Result<DecodedSkinPng, MediaError> {
-    decode_skin_png_validated(bytes)
-}
-
-fn decode_skin_png_validated(bytes: &[u8]) -> Result<DecodedSkinPng, SkinPngValidationError> {
+fn decode_skin_png(bytes: &[u8]) -> Result<DecodedSkinPng, MediaError> {
     decode_skin_png_with_budget(bytes, SKIN_PNG_DECODER_BUDGET_BYTES)
 }
 
 fn decode_skin_png_with_budget(
     bytes: &[u8],
     decoder_budget_bytes: usize,
-) -> Result<DecodedSkinPng, SkinPngValidationError> {
+) -> Result<DecodedSkinPng, MediaError> {
     if bytes.len() > SKIN_PNG_MAX_BYTES {
-        return Err(SkinPngValidationError::TooLarge);
+        return Err(MediaError::TooLarge);
     }
     if !png_ends_exactly_at_iend(bytes) {
-        return Err(SkinPngValidationError::InvalidPng);
+        return Err(MediaError::InvalidPng);
     }
     let mut decoder = png::Decoder::new_with_limits(
         Cursor::new(bytes),
@@ -103,33 +97,29 @@ fn decode_skin_png_with_budget(
     decoder.set_transformations(
         png::Transformations::EXPAND | png::Transformations::ALPHA | png::Transformations::STRIP_16,
     );
-    let mut reader = decoder
-        .read_info()
-        .map_err(|_| SkinPngValidationError::InvalidPng)?;
+    let mut reader = decoder.read_info().map_err(|_| MediaError::InvalidPng)?;
     let info = reader.info();
     if info.width != SKIN_WIDTH || !matches!(info.height, LEGACY_SKIN_HEIGHT | SKIN_HEIGHT) {
-        return Err(SkinPngValidationError::InvalidDimensions);
+        return Err(MediaError::InvalidDimensions);
     }
     if info.animation_control.is_some() {
-        return Err(SkinPngValidationError::InvalidPng);
+        return Err(MediaError::InvalidPng);
     }
 
     let size = reader.output_buffer_size().ok_or(MediaError::InvalidPng)?;
     let mut buffer = vec![0; size];
     let frame = reader
         .next_frame(&mut buffer)
-        .map_err(|_| SkinPngValidationError::InvalidPng)?;
+        .map_err(|_| MediaError::InvalidPng)?;
     if frame.width != SKIN_WIDTH || !matches!(frame.height, LEGACY_SKIN_HEIGHT | SKIN_HEIGHT) {
-        return Err(SkinPngValidationError::InvalidDimensions);
+        return Err(MediaError::InvalidDimensions);
     }
     let rgba = png_frame_to_rgba(
         &buffer[..frame.buffer_size()],
         frame.color_type,
         frame.bit_depth,
     )?;
-    reader
-        .finish()
-        .map_err(|_| SkinPngValidationError::InvalidPng)?;
+    reader.finish().map_err(|_| MediaError::InvalidPng)?;
 
     Ok(DecodedSkinPng {
         width: frame.width,
@@ -172,9 +162,9 @@ fn png_frame_to_rgba(
     data: &[u8],
     color_type: png::ColorType,
     bit_depth: png::BitDepth,
-) -> Result<Vec<u8>, SkinPngValidationError> {
+) -> Result<Vec<u8>, MediaError> {
     if bit_depth != png::BitDepth::Eight {
-        return Err(SkinPngValidationError::InvalidPng);
+        return Err(MediaError::InvalidPng);
     }
 
     match color_type {
@@ -200,11 +190,11 @@ fn png_frame_to_rgba(
             }
             Ok(rgba)
         }
-        png::ColorType::Indexed => Err(SkinPngValidationError::InvalidPng),
+        png::ColorType::Indexed => Err(MediaError::InvalidPng),
     }
 }
 
-pub fn normalize_legacy_skin_rgba(rgba: &[u8]) -> Vec<u8> {
+fn normalize_legacy_skin_rgba(rgba: &[u8]) -> Vec<u8> {
     let mut normalized = vec![0; (SKIN_WIDTH * SKIN_HEIGHT * 4) as usize];
     let row_len = (SKIN_WIDTH * 4) as usize;
     for row in 0..LEGACY_SKIN_HEIGHT as usize {
