@@ -42,39 +42,53 @@ fn make_cache_stale(root: &Path) {
 #[test]
 fn all_retained_families_and_variants_have_backend_authored_labels() {
     let cases = [
-        ("1.21.11", "release", "release", "stable"),
-        ("1.7.10_pre4", "snapshot", "pre_release", "preview"),
-        ("1.21.11-rc3", "snapshot", "release_candidate", "preview"),
-        ("26.1-snapshot-9", "snapshot", "release_snapshot", "preview"),
-        ("25w46a", "snapshot", "weekly_snapshot", "preview"),
-        ("24w14potato", "snapshot", "potato_snapshot", "preview"),
-        ("1.16_combat-3", "snapshot", "combat_test", "experimental"),
+        ("1.21.11", "release", "1.21.11", "stable"),
+        ("1.7.10_pre4", "snapshot", "1.7.10", "preview"),
+        ("1.21.11-rc3", "snapshot", "1.21.11", "preview"),
+        ("26.1-snapshot-9", "snapshot", "26.1 Snapshot 9", "preview"),
+        ("25w46a", "snapshot", "25w46a", "preview"),
+        ("24w14potato", "snapshot", "24w14potato", "preview"),
+        (
+            "1.16_combat-3",
+            "snapshot",
+            "1.16 Combat Test 3",
+            "experimental",
+        ),
         (
             "1.18_experimentaI-snapshot-6",
             "snapshot",
-            "experimental_snapshot",
+            "1.18 Experimental Snapshot 6",
             "experimental",
         ),
         (
             "1.19_deep_dark_experimental_snapshot-1",
             "snapshot",
-            "deep_dark_experimental_snapshot",
+            "1.19 Deep Dark Experimental Snapshot 1",
             "experimental",
         ),
-        ("b1.7.3", "old_beta", "old_beta", "legacy"),
-        ("a1.2.6", "old_alpha", "old_alpha", "legacy"),
-        ("classic-server-test", "old_beta", "old_beta", "legacy"),
-        ("unrecognized-snapshot", "snapshot", "snapshot", "preview"),
-        ("custom-id", "", "release", "unknown"),
+        ("b1.7.3", "old_beta", "Beta 1.7.3", "legacy"),
+        ("a1.2.6", "old_alpha", "Alpha 1.2.6", "legacy"),
+        (
+            "classic-server-test",
+            "old_beta",
+            "classic-server-test",
+            "legacy",
+        ),
+        (
+            "unrecognized-snapshot",
+            "snapshot",
+            "unrecognized-snapshot",
+            "preview",
+        ),
+        ("custom-id", "", "custom-id", "unknown"),
     ];
     let bytes = manifest(&cases.iter().map(|row| (row.0, row.1)).collect::<Vec<_>>());
     let decoded = decode_manifest(&bytes).unwrap();
     let rows = catalog_rows(&decoded);
     for (row, expected) in rows.iter().zip(cases) {
         assert_eq!(row.id, expected.0, "catalog retains provider order");
-        assert_eq!(row.meta.minecraft_meta.family, expected.2);
+        assert_eq!(row.meta.minecraft_meta.display_name, expected.2);
         assert_eq!(serde_json::to_value(row.meta.channel).unwrap(), expected.3);
-        assert!(!row.meta.minecraft_meta.display_name.is_empty());
     }
     let variants = decode_manifest(&manifest(&[
         ("1.21.11_original", "release"),
@@ -82,8 +96,7 @@ fn all_retained_families_and_variants_have_backend_authored_labels() {
     ]))
     .unwrap();
     let rows = catalog_rows(&variants);
-    assert_eq!(rows[0].meta.minecraft_meta.variant_kind, "original");
-    assert_eq!(rows[1].meta.minecraft_meta.variant_kind, "unobfuscated");
+    assert_eq!(rows[0].meta.minecraft_meta.display_hint, "Original");
     assert_eq!(rows[1].meta.minecraft_meta.display_name, "1.21.11");
     assert_eq!(rows[1].meta.minecraft_meta.display_hint, "Unobfuscated");
 }
