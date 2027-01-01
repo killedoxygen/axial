@@ -77,16 +77,7 @@ async fn intent(
     ))
 }
 
-fn session_id(id: &str) -> Result<(), LaunchError> {
-    uuid::Uuid::parse_str(id)
-        .ok()
-        .filter(|uuid| !uuid.is_nil() && uuid.to_string() == id)
-        .map(|_| ())
-        .ok_or(LaunchError::InvalidRequest)
-}
-
 async fn kill(State(state): State<LaunchState>, Path(id): Path<String>) -> ApiResult<()> {
-    session_id(&id)?;
     if !state.sessions.stop_by_session_id(&id) {
         return Err(LaunchError::InstanceNotFound.into());
     }
@@ -97,7 +88,6 @@ async fn logs(
     State(state): State<LaunchState>,
     Path(id): Path<String>,
 ) -> ApiResult<SessionLogsResponse> {
-    session_id(&id)?;
     let entries = state
         .sessions
         .logs_by_session_id(&id)
