@@ -16,20 +16,6 @@ pub struct RootSession {
     pub(crate) authority: Arc<CapabilityAuthority>,
 }
 
-pub(crate) struct SessionDrainRecoveryState {
-    pub(crate) files: Vec<ParkedFile>,
-    pub(crate) directories: Vec<ParkedDirectory>,
-    pub(crate) directory_create_preservations: Vec<DirectoryCreatePreservation>,
-}
-
-impl_redacted_debug!(SessionDrainRecoveryState);
-
-impl SessionDrainRecoveryState {
-    pub(crate) fn file_count(&self) -> usize {
-        self.files.len()
-    }
-}
-
 impl_redacted_debug!(RootSession);
 
 impl RootSession {
@@ -171,12 +157,11 @@ impl Drop for RootSession {
 pub enum RootRevokeOutcome {
     Revoked,
     Pending(RootRevokeDrain),
-    Recovery { recovery: RootRevokeRecovery },
     Refused(RootRevokeStartFailure),
     Failed(RootRevokeDrainFailure),
 }
 
-#[must_use = "revocation drain must be settled or transferred with recovery authority"]
+#[must_use = "revocation drain must be settled"]
 pub struct RootRevokeDrain {
     pub(crate) session: Option<RootSession>,
 }
@@ -194,36 +179,11 @@ impl RootRevokeDrain {
                 self.session = Some(session);
                 RootRevokeOutcome::Pending(self)
             }
-            Ok(SessionDrainSettlement::Recovery { recovery, permits }) => {
-                self.session = Some(session);
-                RootRevokeOutcome::Recovery {
-                    recovery: RootRevokeRecovery {
-                        drain: self,
-                        recovery,
-                        permits,
-                    },
-                }
-            }
             Err(error) => {
                 self.session = Some(session);
                 RootRevokeOutcome::Failed(RootRevokeDrainFailure::new(self, error))
             }
         }
-    }
-}
-
-#[must_use = "revocation recovery must settle every abandoned effect before the drain can finish"]
-pub struct RootRevokeRecovery {
-    pub(crate) drain: RootRevokeDrain,
-    pub(crate) recovery: SessionDrainRecoveryState,
-    pub(crate) permits: Vec<DrainRecoveryPermit>,
-}
-
-impl_redacted_debug!(RootRevokeRecovery);
-
-impl RootRevokeRecovery {
-    pub fn file_count(&self) -> usize {
-        self.recovery.file_count()
     }
 }
 
