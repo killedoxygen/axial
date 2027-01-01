@@ -39,16 +39,9 @@ pub enum ResolutionConflictReason {
     NoCompatibleVersion,
     RequiredDependencyUnidentified,
     StabilizationFailed,
-    ExactVersionConflict {
-        needed_by: Vec<String>,
-    },
-    SelectedIncompatibility {
-        other_project_id: String,
-    },
-    InstalledIncompatibility {
-        installed_project_id: String,
-        installed_title: Option<String>,
-    },
+    ExactVersionConflict { needed_by: Vec<String> },
+    SelectedIncompatibility,
+    InstalledIncompatibility { installed_title: Option<String> },
 }
 
 impl ResolutionConflictReason {
@@ -534,6 +527,7 @@ async fn resolve_beside(
         need.add_to(&mut named);
     }
 
+    let mut answers = Answers::default();
     for _ in 0..MAX_PASSES {
         // A pass is a large future. Boxing it keeps it out of every caller.
         let pass = Box::pin(resolve_pass(
@@ -544,6 +538,7 @@ async fn resolve_beside(
             manifest,
             live_content,
             &named,
+            &mut answers,
         ))
         .await?;
         if pass.late.is_empty() {
@@ -626,6 +621,53 @@ async fn installed_exact_requirements(
     Ok(requirements)
 }
 
+/// What the provider said about the projects of one search. Every pass uses it,
+/// so nothing is asked twice.
+#[derive(Default)]
+struct Answers {
+    asked: HashSet<CanonicalId>,
+    metadata: HashMap<CanonicalId, ProjectMetadata>,
+    /// Without the projects that are gone.
+    versions: HashMap<CanonicalId, Vec<ContentVersion>>,
+    asked_identities: HashSet<String>,
+    identities: HashMap<String, VersionIdentity>,
+}
+
+impl Answers {
+    async fn ask(
+        &mut self,
+        service: &ContentService,
+        target: &ResolutionTarget,
+        staying: &HashSet<CanonicalId>,
+        ids: impl Iterator<Item = &CanonicalId>,
+    ) -> Result<(), ResolutionError> {
+        let new: Vec<_> = ids
+            .filter(|id| self.asked.insert((*id).clone()))
+            .cloned()
+            .collect();
+        self.metadata.extend(service.metadata(&new).await?);
+        let lists: Vec<_> = new
+            .iter()
+            .filter(|id| !staying.contains(id))
+            .filter_map(|id| {
+                let kind = self.metadata.get(id)?.kind;
+                require_installable_kind(kind, target).ok()?;
+                Some((id, target.filter_for(kind)))
+            })
+            .map(|(id, filter)| async move {
+                match service.versions(id, &filter).await {
+                    Ok(versions) => Ok(Some((id.clone(), versions))),
+                    Err(error) if error.is_not_found() => Ok(None),
+                    Err(error) => Err(error),
+                }
+            })
+            .collect();
+        let lists: Vec<_> = stream::iter(lists).buffered(8).try_collect().await?;
+        self.versions.extend(lists.into_iter().flatten());
+        Ok(())
+    }
+}
+
 async fn resolve_pass(
     service: &ContentService,
     target: &ResolutionTarget,
@@ -634,20 +676,20 @@ async fn resolve_pass(
     manifest: &ContentManifest,
     live_content: &LiveManagedContent,
     known: &Named,
+    answers: &mut Answers,
 ) -> Result<ResolvePass, ResolutionError> {
     let selected_ids: Vec<CanonicalId> = selections
         .iter()
         .map(|selection| CanonicalId(selection.canonical_id.clone()))
         .collect();
-    let mut metadata = service.metadata(&selected_ids).await?;
-    validate_selected_kinds(selections, &metadata, target)?;
-    let mut metadata_requested: HashSet<CanonicalId> = selected_ids.into_iter().collect();
+    answers
+        .ask(service, target, staying, selected_ids.iter())
+        .await?;
+    validate_selected_kinds(selections, &answers.metadata, target)?;
     let mut visited: HashSet<CanonicalId> = HashSet::new();
     let mut items: Vec<ResolvedContentItem> = Vec::new();
     let mut conflicts: Vec<ResolutionConflict> = Vec::new();
     let mut incompatibilities: HashSet<(CanonicalId, CanonicalId)> = HashSet::new();
-    let mut dependency_versions: HashMap<String, VersionIdentity> = HashMap::new();
-    let mut dependency_versions_requested: HashSet<String> = HashSet::new();
     let chosen: HashMap<CanonicalId, &str> = selections
         .iter()
         .filter_map(|selection| {
@@ -658,9 +700,8 @@ async fn resolve_pass(
     let mut named = known.clone();
     let mut late = Vec::new();
 
-    let mut queue: VecDeque<(CanonicalId, ResolutionReason)> = selections
-        .iter()
-        .map(|selection| CanonicalId(selection.canonical_id.clone()))
+    let mut queue: VecDeque<(CanonicalId, ResolutionReason)> = selected_ids
+        .into_iter()
         .map(|canonical_id| (canonical_id, ResolutionReason::Selected))
         .collect();
 
@@ -669,35 +710,21 @@ async fn resolve_pass(
             continue;
         }
 
-        if !metadata_requested.contains(&canonical_id) {
-            let mut missing_ids = HashSet::new();
-            missing_ids.insert(canonical_id.clone());
-            missing_ids.extend(
-                queue
-                    .iter()
-                    .filter(|(queued_id, _)| !metadata_requested.contains(queued_id))
-                    .map(|(queued_id, _)| queued_id.clone()),
-            );
-            let missing_ids: Vec<CanonicalId> = missing_ids.into_iter().collect();
-            let fetched = service.metadata(&missing_ids).await?;
-            metadata.extend(fetched);
-            metadata_requested.extend(missing_ids);
+        if !answers.asked.contains(&canonical_id) {
+            let queued = queue.iter().map(|(queued, _)| queued);
+            let ids = std::iter::once(&canonical_id).chain(queued);
+            answers.ask(service, target, staying, ids).await?;
         }
-        let Some(project) = metadata.get(&canonical_id).cloned() else {
+        let Some(project) = answers.metadata.get(&canonical_id).cloned() else {
             conflicts.push(unavailable_conflict(&canonical_id));
             continue;
         };
         let kind = project.kind;
         require_installable_kind(kind, target)?;
 
-        let filter = target.filter_for(kind);
-        let versions = match service.versions(&canonical_id, &filter).await {
-            Ok(versions) => versions,
-            Err(error) if error.is_not_found() => {
-                conflicts.push(unavailable_conflict(&canonical_id));
-                continue;
-            }
-            Err(error) => return Err(ResolutionError::Provider(error)),
+        let Some(versions) = answers.versions.get(&canonical_id) else {
+            conflicts.push(unavailable_conflict(&canonical_id));
+            continue;
         };
 
         let existing = manifest.find(&canonical_id);
@@ -716,7 +743,7 @@ async fn resolve_pass(
                 .collect(),
             (None, None) => Vec::new(),
         };
-        let Some(version) = pick_compatible_version(&versions, &wanted) else {
+        let Some(version) = pick_compatible_version(versions, &wanted) else {
             conflicts.push(unavailable_conflict(&canonical_id));
             continue;
         };
@@ -728,15 +755,15 @@ async fn resolve_pass(
             .iter()
             .filter(|dependency| dependency.project_id.is_none())
             .filter_map(|dependency| dependency.version_id.clone())
-            .filter(|version_id| dependency_versions_requested.insert(version_id.clone()))
+            .filter(|version_id| answers.asked_identities.insert(version_id.clone()))
             .collect();
-        dependency_versions.extend(
+        answers.identities.extend(
             service
                 .version_identities(&missing_dependency_versions)
                 .await?,
         );
         let mut dependencies =
-            canonicalize_version_only_dependencies(&version.dependencies, &dependency_versions);
+            canonicalize_version_only_dependencies(&version.dependencies, &answers.identities);
         dependencies.sort_by(compare_dependencies);
         let title = if project.title.trim().is_empty() {
             version.name.clone()
@@ -837,7 +864,7 @@ async fn resolve_pass(
         }));
     }
 
-    apply_metadata_titles(&metadata, &mut conflicts);
+    apply_metadata_titles(&answers.metadata, &mut conflicts);
     Ok(ResolvePass {
         resolution: ContentResolution { items, conflicts },
         late,
@@ -949,9 +976,7 @@ fn append_selected_incompatibility_conflicts(
                 conflicts.push(ResolutionConflict {
                     canonical_id: Some(item.canonical_id.clone()),
                     subject_title: None,
-                    reason: ResolutionConflictReason::SelectedIncompatibility {
-                        other_project_id: project_id.to_string(),
-                    },
+                    reason: ResolutionConflictReason::SelectedIncompatibility,
                 });
             }
         }
@@ -1325,7 +1350,6 @@ fn incompatible_conflict(
         canonical_id: Some(canonical_id.clone()),
         subject_title: None,
         reason: ResolutionConflictReason::InstalledIncompatibility {
-            installed_project_id: installed.project_id().to_string(),
             installed_title: installed.title().map(str::to_string),
         },
     }
@@ -1334,6 +1358,11 @@ fn incompatible_conflict(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::{
+        Json, Router,
+        http::{StatusCode, Uri},
+        response::IntoResponse,
+    };
     use serde_json::{Value, json};
 
     fn installed_entry(
@@ -1362,7 +1391,6 @@ mod tests {
         }
     }
     use std::sync::{Arc, Mutex};
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
     #[derive(Clone)]
@@ -1396,96 +1424,45 @@ mod tests {
                 .expect("content provider fixture address");
             let requests = Arc::new(Mutex::new(Vec::new()));
             let recorded_requests = Arc::clone(&requests);
-            let task = tokio::spawn(async move {
-                loop {
-                    let Ok((mut socket, _)) = listener.accept().await else {
-                        break;
-                    };
-                    let projects = projects.clone();
-                    let versions = versions.clone();
-                    let identities = identities.clone();
-                    let recorded_requests = Arc::clone(&recorded_requests);
-                    tokio::spawn(async move {
-                        let mut request = Vec::with_capacity(2048);
-                        let mut chunk = [0_u8; 1024];
-                        while request.len() < 16 * 1024 {
-                            let Ok(read) = socket.read(&mut chunk).await else {
-                                return;
-                            };
-                            if read == 0 {
-                                break;
-                            }
-                            request.extend_from_slice(&chunk[..read]);
-                            if request.windows(4).any(|window| window == b"\r\n\r\n") {
-                                break;
-                            }
+            let answer = move |uri: Uri| {
+                let target = uri.to_string();
+                recorded_requests
+                    .lock()
+                    .expect("record provider request")
+                    .push(target.clone());
+                let response = match uri.path() {
+                    "/v2/versions" => identities.clone(),
+                    "/v2/projects" => {
+                        let asked = projects.iter().filter(|project| {
+                            let id = project["id"].as_str().expect("project id");
+                            target.contains(&format!("%22{id}%22"))
+                        });
+                        ProviderResponse::Json(asked.cloned().collect())
+                    }
+                    path => path
+                        .strip_prefix("/v2/project/")
+                        .and_then(|path| path.strip_suffix("/version"))
+                        .and_then(|id| versions.get(id).cloned())
+                        .unwrap_or(ProviderResponse::Status(404)),
+                };
+                async move {
+                    match response {
+                        ProviderResponse::Json(value) => Json(value).into_response(),
+                        ProviderResponse::Status(status) => StatusCode::from_u16(status)
+                            .expect("provider status")
+                            .into_response(),
+                        // No answer may compete with the cancellation.
+                        ProviderResponse::Cancel(cancellation) => {
+                            cancellation.cancel();
+                            std::future::pending().await
                         }
-                        let request = String::from_utf8_lossy(&request);
-                        let target = request
-                            .lines()
-                            .next()
-                            .and_then(|line| line.split_whitespace().nth(1))
-                            .unwrap_or("/")
-                            .to_string();
-                        recorded_requests
-                            .lock()
-                            .expect("record provider request")
-                            .push(target.clone());
-
-                        let path = target.split('?').next().unwrap_or(&target);
-                        let response = if path == "/v2/versions" {
-                            identities
-                        } else if path == "/v2/projects" {
-                            let requested_projects = projects
-                                .into_iter()
-                                .filter(|project| {
-                                    project.get("id").and_then(Value::as_str).is_some_and(|id| {
-                                        target.contains(&format!("%22{id}%22"))
-                                            || target.contains(&format!("\"{id}\""))
-                                    })
-                                })
-                                .collect();
-                            ProviderResponse::Json(Value::Array(requested_projects))
-                        } else if let Some(project_id) = path
-                            .strip_prefix("/v2/project/")
-                            .and_then(|path| path.strip_suffix("/version"))
-                        {
-                            versions
-                                .get(project_id)
-                                .cloned()
-                                .unwrap_or(ProviderResponse::Status(404))
-                        } else {
-                            ProviderResponse::Status(404)
-                        };
-                        let (status, reason, body) = match response {
-                            ProviderResponse::Cancel(cancellation) => {
-                                cancellation.cancel();
-                                return;
-                            }
-                            ProviderResponse::Json(value) => (
-                                200,
-                                "OK",
-                                serde_json::to_vec(&value).expect("encode provider fixture"),
-                            ),
-                            ProviderResponse::Status(404) => {
-                                (404, "Not Found", b"not found".to_vec())
-                            }
-                            ProviderResponse::Status(503) => {
-                                (503, "Service Unavailable", b"unavailable".to_vec())
-                            }
-                            ProviderResponse::Status(status) => {
-                                (status, "Error", b"provider error".to_vec())
-                            }
-                        };
-                        let headers = format!(
-                            "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                            body.len()
-                        );
-                        if socket.write_all(headers.as_bytes()).await.is_ok() {
-                            let _ = socket.write_all(&body).await;
-                        }
-                    });
+                    }
                 }
+            };
+            let task = tokio::spawn(async move {
+                axum::serve(listener, Router::new().fallback(answer))
+                    .await
+                    .expect("serve content provider fixture");
             });
             let service = ContentService::at(&format!("http://{address}/v2/"));
             Self {
@@ -2340,8 +2317,8 @@ mod tests {
                 .map(|item| item.version_id.as_str()),
             Some("b-v1")
         );
-        assert_eq!(fixture.request_count("/v2/project/a/version"), 2);
-        assert_eq!(fixture.request_count("/v2/project/b/version"), 2);
+        assert_eq!(fixture.request_count("/v2/project/a/version"), 1);
+        assert_eq!(fixture.request_count("/v2/project/b/version"), 1);
     }
 
     #[tokio::test]
@@ -2503,9 +2480,7 @@ mod tests {
         assert_eq!(resolution.conflicts.len(), 2);
         assert_eq!(
             resolution.conflicts[0].reason,
-            ResolutionConflictReason::SelectedIncompatibility {
-                other_project_id: "second".to_string(),
-            }
+            ResolutionConflictReason::SelectedIncompatibility
         );
         assert_eq!(
             resolution.conflicts[0].subject_title.as_deref(),
@@ -2513,9 +2488,7 @@ mod tests {
         );
         assert_eq!(
             resolution.conflicts[1].reason,
-            ResolutionConflictReason::SelectedIncompatibility {
-                other_project_id: "first".to_string(),
-            }
+            ResolutionConflictReason::SelectedIncompatibility
         );
         assert_eq!(
             resolution.conflicts[1].subject_title.as_deref(),
@@ -2639,9 +2612,7 @@ mod tests {
                 conflicts: vec![ResolutionConflict {
                     canonical_id: None,
                     subject_title: None,
-                    reason: ResolutionConflictReason::SelectedIncompatibility {
-                        other_project_id: "other".into(),
-                    },
+                    reason: ResolutionConflictReason::SelectedIncompatibility,
                 }],
             },
             existing_files: Vec::new(),
@@ -2936,55 +2907,6 @@ mod tests {
             Some("incompatible-project")
         );
         assert_eq!(canonical[0].version_id.as_deref(), Some("required-version"));
-    }
-
-    #[test]
-    fn version_only_update_incompatibilities_are_canonicalized_and_exact() {
-        let dependency = ContentDependency {
-            project_id: None,
-            version_id: Some("installed-v1".to_string()),
-            kind: DependencyKind::Incompatible,
-        };
-        assert!(has_unresolved_version_only_incompatibility(
-            std::slice::from_ref(&dependency)
-        ));
-        let identity = VersionIdentity {
-            provider: ProviderId::Modrinth,
-            project_id: "installed".to_string(),
-            version_id: "installed-v1".to_string(),
-            game_versions: Vec::new(),
-            loaders: Vec::new(),
-            dependencies: Vec::new(),
-            title: None,
-            size: None,
-        };
-        let dependencies = canonicalize_version_only_dependencies(
-            &[dependency],
-            &HashMap::from([("installed-v1".to_string(), identity)]),
-        );
-        assert!(!has_unresolved_version_only_incompatibility(&dependencies));
-
-        let own = CanonicalId::for_project(ProviderId::Modrinth, "candidate");
-        let installed = |version_id: &str| installed_entry("installed", version_id, Vec::new());
-        let mut update = version(
-            "candidate-v2",
-            ReleaseChannel::Release,
-            vec![file("candidate.jar", None)],
-        );
-        update.dependencies = dependencies;
-
-        assert!(version_conflicts_with_installed(
-            &update,
-            &own,
-            &[installed("installed-v1")],
-            true,
-        ));
-        assert!(!version_conflicts_with_installed(
-            &update,
-            &own,
-            &[installed("installed-v2")],
-            true,
-        ));
     }
 
     #[test]

@@ -441,19 +441,9 @@ pub(super) fn wanted(range: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
-    use std::io::Write as _;
-
-    pub(crate) fn jar(entries: &[(&str, &[u8])]) -> Vec<u8> {
-        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
-        for (name, bytes) in entries {
-            zip.start_file(*name, zip::write::SimpleFileOptions::default())
-                .unwrap();
-            zip.write_all(bytes).unwrap();
-        }
-        zip.finish().unwrap().into_inner()
-    }
+    use crate::testing::zip as jar;
 
     fn pack(loader: &str, jars: Vec<(&str, Vec<u8>)>) -> Pack {
         let jars = jars.into_iter().map(|(name, jar)| (name.to_owned(), jar));

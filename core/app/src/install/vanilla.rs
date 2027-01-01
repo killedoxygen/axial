@@ -1357,16 +1357,8 @@ mod tests {
         /// A version whose one native archive is distinct for each `n`.
         fn version(&self, n: usize) -> VersionJson {
             use sha1::{Digest, Sha1};
-            use std::io::Write;
-            let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-            archive
-                .start_file(
-                    "fixture-native.bin",
-                    zip::write::SimpleFileOptions::default(),
-                )
-                .unwrap();
-            write!(archive, "owned native fixture {n}").unwrap();
-            let archive = archive.finish().unwrap().into_inner();
+            let native = format!("owned native fixture {n}");
+            let archive = crate::testing::zip(&[("fixture-native.bin", native.as_bytes())]);
             let path = format!("fixture/native-{n}.jar");
             std::fs::create_dir_all(self.root.path().join("libraries/fixture")).unwrap();
             std::fs::write(self.root.path().join("libraries").join(&path), &archive).unwrap();
@@ -1417,7 +1409,6 @@ mod tests {
 
     #[tokio::test]
     async fn dispatch_is_optional_and_bound_to_the_source_archive() {
-        use std::io::Write;
         let env = axial_minecraft::default_environment();
         let fixture = NativeFixture::new();
         let mut version = fixture.version(1);
@@ -1434,12 +1425,7 @@ mod tests {
         let mut add = |name: &str, file: &str| {
             let path = axial_minecraft::launch::maven_to_path(name);
             let absolute = fixture.root.path().join("libraries").join(&path);
-            let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
-            archive
-                .start_file(file, zip::write::SimpleFileOptions::default())
-                .unwrap();
-            archive.write_all(b"payload").unwrap();
-            let bytes = archive.finish().unwrap().into_inner();
+            let bytes = crate::testing::zip(&[(file, b"payload")]);
             std::fs::create_dir_all(absolute.parent().unwrap()).unwrap();
             std::fs::write(&absolute, &bytes).unwrap();
             version.libraries.push(serde_json::from_value(serde_json::json!({

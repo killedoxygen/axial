@@ -1131,7 +1131,7 @@ impl ContentMutations {
         after.try_upsert_batch(entries(&files)?)?;
         for file in &files {
             if let Some(old) = before.find(&file.canonical_id) {
-                after.try_set_enabled(&file.canonical_id, old.enabled())?;
+                after.set_enabled(&file.canonical_id, old.enabled());
             }
         }
         self.prepare_files(instance, before, raw, after, files, replace)
@@ -1161,7 +1161,7 @@ impl ContentMutations {
                 && observe_path(game, &path)?.is_none()
                 && observe_path(game, &disabled)? == Some(Proof::entry(entry)?)
             {
-                after.try_set_enabled(&file.canonical_id, false)?;
+                after.set_enabled(&file.canonical_id, false);
             }
         }
         let sources = files
@@ -1258,7 +1258,7 @@ impl ContentMutations {
                     if old.enabled() == enabled {
                         continue;
                     }
-                    after.try_set_enabled(old.canonical_id(), enabled)?;
+                    after.set_enabled(old.canonical_id(), enabled);
                     let new = after
                         .find(old.canonical_id())
                         .ok_or(MutationError::NotFound)?;
@@ -1787,7 +1787,7 @@ fn observe_beside(
         if current.as_ref() == Some(&proof) && other.is_none() {
             verified.insert(entry.canonical_id().clone());
         } else if current.is_none() && other.as_ref() == Some(&proof) {
-            manifest.try_set_enabled(entry.canonical_id(), !entry.enabled())?;
+            manifest.set_enabled(entry.canonical_id(), !entry.enabled());
             verified.insert(entry.canonical_id().clone());
         }
     }
@@ -1957,7 +1957,6 @@ pub(crate) mod tests {
         tasks::Exclusions,
         testing::recorded,
     };
-    use std::io::Write;
 
     fn catalog(_: &ContentMutations) -> ContentService {
         ContentService::default()
@@ -2019,28 +2018,14 @@ pub(crate) mod tests {
     }
 
     fn pack_with_index(index: serde_json::Value, overrides: &[(&str, &[u8])]) -> ResolvedPack {
-        let mut writer = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
-        writer
-            .start_file(
-                "modrinth.index.json",
-                zip::write::SimpleFileOptions::default(),
-            )
-            .unwrap();
-        writer
-            .write_all(&serde_json::to_vec(&index).unwrap())
-            .unwrap();
-        for (path, bytes) in overrides {
-            writer
-                .start_file(*path, zip::write::SimpleFileOptions::default())
-                .unwrap();
-            writer.write_all(bytes).unwrap();
-        }
+        let index = index.to_string();
+        let mut files = vec![("modrinth.index.json", index.as_bytes())];
+        files.extend_from_slice(overrides);
         ResolvedPack {
             canonical_id: CanonicalId::for_project(ProviderId::Modrinth, "fixture-pack"),
             version_id: "pack-v1".into(),
             name: "Pack fixture".into(),
-            archive: super::super::packs::PackArchive::read(writer.finish().unwrap().into_inner())
-                .unwrap(),
+            archive: super::super::packs::PackArchive::read(crate::testing::zip(&files)).unwrap(),
         }
     }
 
@@ -2682,14 +2667,9 @@ pub(crate) mod tests {
         .await;
         let game = root.path().join("instances").join(id.as_str());
         let jar = |project: &str, version: &str, depends: serde_json::Value| {
-            let mut writer = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
-            writer
-                .start_file("fabric.mod.json", zip::write::SimpleFileOptions::default())
-                .unwrap();
             let metadata = serde_json::json!({"schemaVersion":1, "id":project, "name":project,
                 "version":version, "depends":depends});
-            writer.write_all(metadata.to_string().as_bytes()).unwrap();
-            writer.finish().unwrap().into_inner()
+            crate::testing::zip(&[("fabric.mod.json", metadata.to_string().as_bytes())])
         };
         // The new "pinned" doesn't know the newest engine yet.
         let any = serde_json::json!({});
@@ -2810,19 +2790,9 @@ pub(crate) mod tests {
         .await;
         let game = root.path().join("instances").join(id.as_str());
         let jar = |depends: serde_json::Value| {
-            let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-            writer
-                .start_file("fabric.mod.json", zip::write::SimpleFileOptions::default())
-                .unwrap();
-            writer
-                .write_all(
-                    serde_json::json!({"schemaVersion":1,"id":"extra","version":"1.0.0",
-                        "name":"Extra","depends":depends})
-                    .to_string()
-                    .as_bytes(),
-                )
-                .unwrap();
-            writer.finish().unwrap().into_inner()
+            let metadata = serde_json::json!({"schemaVersion":1, "id":"extra", "version":"1.0.0",
+                "name":"Extra", "depends":depends});
+            crate::testing::zip(&[("fabric.mod.json", metadata.to_string().as_bytes())])
         };
         let refused = [
             (
@@ -3147,7 +3117,7 @@ pub(crate) mod tests {
                 vec![],
             ))
             .unwrap();
-        before.try_set_enabled(&member_id, false).unwrap();
+        before.set_enabled(&member_id, false);
         std::fs::write(
             directory.join(MANIFEST_FILE),
             before.encode_managed().unwrap(),
@@ -3425,21 +3395,9 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn local_modpack_file_keeps_a_published_identity_or_becomes_a_local_pack() {
         let (_root, owner, _id) = fixture().await;
-        let mut writer = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
-        writer
-            .start_file(
-                "modrinth.index.json",
-                zip::write::SimpleFileOptions::default(),
-            )
-            .unwrap();
-        writer
-            .write_all(
-                &serde_json::to_vec(&serde_json::json!({"name":"Fixture pack",
-                    "dependencies":{"minecraft":"1.21.4", "fabric-loader":"0.16.10"}, "files":[]}))
-                .unwrap(),
-            )
-            .unwrap();
-        let bytes = writer.finish().unwrap().into_inner();
+        let index = serde_json::json!({"name":"Fixture pack",
+            "dependencies":{"minecraft":"1.21.4", "fabric-loader":"0.16.10"}, "files":[]});
+        let bytes = crate::testing::zip(&[("modrinth.index.json", index.to_string().as_bytes())]);
         let archive = super::super::packs::PackArchive::read(bytes.clone()).unwrap();
         let hash = Proof::bytes(&bytes).sha512;
         let version = serde_json::json!({
@@ -3506,15 +3464,11 @@ pub(crate) mod tests {
             ))
         ));
         let (service, provider) = metadata_provider(Vec::new()).await;
-        let mut writer = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
-        writer
-            .start_file("fabric.mod.json", zip::write::SimpleFileOptions::default())
-            .unwrap();
         assert!(matches!(
             crate::instances::from_pack::modpack_file_target(
                 &service,
                 &owner,
-                writer.finish().unwrap().into_inner()
+                crate::testing::zip(&[("fabric.mod.json", b"")])
             )
             .await,
             Err(super::super::packs::PackError::Unsupported)

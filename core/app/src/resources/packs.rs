@@ -186,7 +186,7 @@ mod tests {
         std::fs::create_dir(&packs).unwrap();
         std::fs::write(
             packs.join("Faithful.zip"),
-            super::super::metadata::tests::jar(&[
+            crate::testing::zip(&[
                 ("pack.mcmeta", br#"{"pack":{"description":"32x"}}"#),
                 ("pack.png", b"\x89PNG\r\n\x1a\nicon"),
             ]),

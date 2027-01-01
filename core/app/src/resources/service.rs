@@ -550,7 +550,7 @@ pub(super) mod tests {
                 vec![],
             ))
             .unwrap();
-        manifest.try_set_enabled(&id, enabled).unwrap();
+        manifest.set_enabled(&id, enabled);
         let mut raw = b" \n".to_vec();
         raw.extend(manifest.encode_managed().unwrap());
         raw.extend_from_slice(b"\n ");
@@ -674,12 +674,7 @@ pub(super) mod tests {
     }
 
     fn jar(marker: &[u8]) -> Vec<u8> {
-        use std::io::Write;
-        let mut zip = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
-        zip.start_file("fabric.mod.json", zip::write::SimpleFileOptions::default())
-            .unwrap();
-        zip.write_all(marker).unwrap();
-        zip.finish().unwrap().into_inner()
+        crate::testing::zip(&[("fabric.mod.json", marker)])
     }
 
     #[tokio::test]

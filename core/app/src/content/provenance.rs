@@ -492,7 +492,7 @@ impl ContentManifest {
                 candidate.entries.push(entry);
             }
         }
-        candidate.encode_managed()?;
+        candidate.validate()?;
         *self = candidate;
         Ok(())
     }
@@ -505,22 +505,14 @@ impl ContentManifest {
     }
 
     /// Without an entry of this ID there is nothing to change.
-    pub fn try_set_enabled(&mut self, id: &CanonicalId, enabled: bool) -> ContentResult<()> {
-        let Some(index) = self
+    pub fn set_enabled(&mut self, id: &CanonicalId, enabled: bool) {
+        if let Some(entry) = self
             .entries
-            .iter()
-            .position(|entry| &entry.canonical_id == id)
-        else {
-            return Ok(());
-        };
-        if self.entries[index].enabled == enabled {
-            return Ok(());
+            .iter_mut()
+            .find(|entry| &entry.canonical_id == id)
+        {
+            entry.enabled = enabled;
         }
-        let mut candidate = self.clone();
-        candidate.entries[index].enabled = enabled;
-        candidate.encode_managed()?;
-        *self = candidate;
-        Ok(())
     }
 
     fn validate(&self) -> ContentResult<()> {

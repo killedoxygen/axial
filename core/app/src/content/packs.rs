@@ -1312,24 +1312,13 @@ mod tests {
     }
 
     fn local(files: serde_json::Value) -> PackResult<ResolvedPack> {
-        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-        writer
-            .start_file(INDEX_FILE, zip::write::SimpleFileOptions::default())
-            .unwrap();
         let index = serde_json::json!({"formatVersion":1,"game":"minecraft","name":"Private",
             "versionId":"1.0","dependencies":{"minecraft":"1.21.1","fabric-loader":"0.16.10"},
             "files":files});
-        writer
-            .write_all(&serde_json::to_vec(&index).unwrap())
-            .unwrap();
-        writer
-            .start_file(
-                "overrides/config/a.txt",
-                zip::write::SimpleFileOptions::default(),
-            )
-            .unwrap();
-        writer.write_all(b"defaults").unwrap();
-        read_local_pack(writer.finish().unwrap().into_inner())
+        read_local_pack(crate::testing::zip(&[
+            (INDEX_FILE, index.to_string().as_bytes()),
+            ("overrides/config/a.txt", b"defaults"),
+        ]))
     }
 
     fn member(path: &str, downloads: &[&str]) -> serde_json::Value {

@@ -237,10 +237,9 @@ pub(crate) mod tests {
             model::{CanonicalId, ContentKind},
             provenance::{MANIFEST_FILE, PackInstallation, PackInstalledFile},
         },
-        faults::pack::tests::jar,
         files::ScopedDirectory,
         library::LibraryLifecycle,
-        testing::recorded,
+        testing::{recorded, zip as jar},
     };
     use std::{fs, path::Path};
 
