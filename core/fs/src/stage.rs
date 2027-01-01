@@ -283,8 +283,8 @@ pub enum ReplaceDestination {
         name: LeafName,
     },
     Existing(FileParkRequest),
-    /// A changed destination was restored without granting deletion authority.
-    /// Callers need a fresh content admission before another replacement attempt.
+    /// The changed destination was restored and may not be deleted. Check its
+    /// content again before another try.
     Preserved(FileCapability),
 }
 
@@ -501,7 +501,7 @@ impl StagedFile {
     }
 }
 
-/// Open the shared read handle early so on-access scanning stays out of serialized promotion.
+/// Open the read handle early, so that virus scanners don't hold up the promotion.
 fn admit_publication_bytes(file: &FileCapability, sync: SyncMode<'_>) -> io::Result<File> {
     sync.sync_file(file)?;
     let handle = platform::open_file(file.parent.inner.handle(), file.name.as_os_str())?;
@@ -541,8 +541,8 @@ pub struct SealedStagedFile {
     pub(crate) file: FileCapability,
     pub(crate) token: StageToken,
     pub(crate) revision: FileRevision,
-    /// Shared read handle that becomes the promoted file's capability; absent
-    /// until scratch-sealed bytes are made durable for promotion.
+    /// Becomes the handle of the promoted file. Missing until the bytes are
+    /// safe on the disk.
     pub(crate) published: Option<File>,
 }
 
@@ -1127,7 +1127,7 @@ impl fmt::Debug for StagedWriter<'_> {
 }
 
 impl StagedWriter<'_> {
-    /// Completes this writer; sealing the stage is the durability boundary.
+    /// Finishes writing. Only sealing the stage makes the bytes safe.
     pub fn finish(self) -> io::Result<()> {
         self.staged.file.validate(&self.operation)
     }

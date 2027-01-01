@@ -7,7 +7,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.Function;
 
-/** In-process test driver. Game classes remain untouched, including in the packaging trials. */
+/** Drives the game from inside its process without changing its classes. */
 public final class Play {
     private static final Properties names = new Properties();
     private static final boolean modern = Boolean.getBoolean("bench.modern");
@@ -25,7 +25,7 @@ public final class Play {
         Thread owner = Thread.currentThread();
         Thread.ofPlatform().daemon().name("Workload").start(() -> {
             try {
-                // Wait for normal initialization. Loading Minecraft earlier can change the loader's behavior.
+                // Loading Minecraft earlier can change what the loader does.
                 while (owner.isAlive()) {
                     for (var frame : owner.getStackTrace()) {
                         if (frame.getClassName().equals(names.get("Minecraft"))
@@ -117,7 +117,8 @@ public final class Play {
         }
     }
 
-    // A completed future on first observation gives an upper bound only.
+    // If it is already complete at the first look, the time is only an upper
+    // bound.
     private static CompletableFuture<Long> reload;
     private static boolean observedLate;
 
@@ -225,8 +226,8 @@ public final class Play {
             type("WorldOptions"), Function.class, type("Screen")).invoke(flow, "bench", settings, options, generator, screen());
     }
 
-    // Read each ring on its owning thread. Validate frame coverage against the game's
-    // monotonic clock so a wrapped or reset buffer cannot silently hide a stall.
+    // Each ring is read on the thread that writes it. Comparing it with the game's
+    // clock shows when it wrapped or was reset.
     private static long firstFrame, lastFrame;
     private static int nextTick;
     private static double x, z, distance;
@@ -235,7 +236,7 @@ public final class Play {
     private static long frames() throws Exception {
         long end = (long) get(client, "Minecraft.lastNanoTime");
         if (lastFrame == 0) {
-            // The game has its own clock. Place its first frame on the wall clock used by the GC log.
+            // The game has its own clock. The GC log uses the wall clock.
             long age = (long) call(null, "Util.getNanos") - end;
             long nanos = System.nanoTime(), wall = System.currentTimeMillis();
             firstFrame = lastFrame = end;
@@ -263,7 +264,8 @@ public final class Play {
         int count = (int) call(server, "MinecraftServer.getTickCount");
         long[] ring = (long[]) call(server, "MinecraftServer.getTickTimesNanos");
         if (nextTick == 0) {
-            // A slow overlay delays this first count. Recover the join burst from the ring.
+            // A slow overlay delays this first count. The ring still holds the ticks before
+            // it.
             trace.append("first_count\t").append(count).append('\n');
             nextTick = Math.max(1, count - ring.length + 2);
         }
@@ -274,8 +276,8 @@ public final class Play {
         }
     }
 
-    // Seed 42. Follow the inlet, cross the beach and turn downriver. Steer
-    // using the observed position so minor tick differences do not accumulate.
+    // Follows the inlet of seed 42, crosses the beach and turns downriver.
+    // Steers by the observed position, so small tick differences don't add up.
     private static final double[][] route = {
         {-26, -4}, {-24, 1}, {-16, 4.5}, {-11, 4.5}, {-4, 4.5}, {5, 9}, {18, 19},
         {45, 23}, {44, 44}, {42, 68}, {30, 94}, {52, 127}, {68, 182}

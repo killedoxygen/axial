@@ -6,7 +6,7 @@ import { Reset } from '../ui/Field';
 import { Icon } from '../ui/Icons';
 import type { CreateForm } from './use-create-form';
 
-/** What the game starts with. Closed, it reads out the values; most leave them as in Settings. */
+/** Closed, it shows the values. */
 export function Options({ options }: { options: CreateForm['options'] }): JSX.Element {
   const [open, setOpen] = useState(false);
   const { game, version, fastStart } = options;

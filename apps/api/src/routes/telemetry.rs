@@ -8,7 +8,6 @@ use axum::{
 };
 use std::sync::Arc;
 
-/// Mount inside the local API's authenticated, exact-origin transport boundary.
 pub fn router(telemetry: Arc<Telemetry>) -> Router {
     Router::new()
         .route("/api/v1/telemetry/frontend-error", post(frontend_error))

@@ -123,7 +123,7 @@ async function online<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
-/** A JSON command or read. The response is the generated wire type the route returns. */
+/** The answer has the generated type of the route. */
 export async function request<T>(method: Method, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   if (__AXIAL_MOCK_API__) {
     const { mockApi } = await import('./mock');
@@ -138,7 +138,7 @@ export async function request<T>(method: Method, path: string, body?: unknown, s
   return ONLINE.test(path) ? online(answer) : answer();
 }
 
-/** A command whose body is a file rather than JSON. */
+/** Sends a file instead of JSON. */
 export async function send<T>(method: Method, path: string, body: Blob, contentType: string): Promise<T> {
   if (__AXIAL_MOCK_API__) {
     const { mockApi } = await import('./mock');
@@ -162,7 +162,7 @@ export function sendContentFile<T>(path: string, file: ContentFile): Promise<T> 
   return request('POST', `${path}?${query}`);
 }
 
-/** The one decode step: a success body is the route's wire type, anything else is an `ApiError`. */
+/** A success has the type of the route, anything else is an `ApiError`. */
 async function decode<T>(response: Response): Promise<T> {
   const payload = await readJsonPayload(response);
   if (!response.ok) throw new ApiRequestError(response, payload);

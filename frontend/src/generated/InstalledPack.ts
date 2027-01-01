@@ -3,6 +3,6 @@ import type { CanonicalId } from "./CanonicalId";
 import type { ProviderId } from "./ProviderId";
 
 /**
- * Pack provenance owns no file; its recorded paths only mark membership.
+ * Only its name and paths are known here. The files belong to other entries.
  */
 export type InstalledPack = { canonical_id: CanonicalId, provider: ProviderId, project_id: string, version_id: string, paths: Array<string>, title?: string, version_number?: string, };

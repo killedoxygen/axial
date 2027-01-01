@@ -1,4 +1,3 @@
-/* A cover: the instance's tile as a square, and under it what it is. */
 .cp-cover {
   display: flex;
   flex-direction: column;
@@ -32,8 +31,7 @@
 .cp-cover[data-installing='true'] .cp-tile {
   opacity: var(--rest);
 }
-/* The cover's marks are drawn in its tile's ink. An unchosen one is an empty, quieter box, so it never reads
-   as chosen. */
+/* Drawn in the tile's ink. An unchosen one is an empty, quieter box. */
 .cp-cover-art > .cp-check {
   position: absolute;
   top: 10px;
@@ -63,7 +61,6 @@
 :where(.cp-cover):hover .cp-cover-art {
   scale: var(--grow);
 }
-/* What the cover will do. */
 .cp-cover-play {
   position: absolute;
   right: 10px;

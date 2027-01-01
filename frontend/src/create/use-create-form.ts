@@ -59,7 +59,6 @@ const AS_IN_SETTINGS: Game = {
   performance_mode: '',
 };
 
-/** The create form's one state owner: source, version, identity, options, staged picks and submission. */
 export function useCreateForm() {
   const pack = createModpack.value;
   const draft = createDraft.value;
@@ -410,7 +409,7 @@ export function useCreateForm() {
         if (quickly) noteHabit('create.quick');
         else {
           noteHabit('create.by-hand');
-          // Said once, to someone who keeps making instances the long way.
+          // Shown once, to someone who keeps making instances the long way.
           if (habit('create.by-hand') >= 3 && habit('create.quick') === 0 && firstTime('tip.quick-create')) {
             toast('Tip: type "forge 1.13.1" in the Minecraft field and press Enter to create it.', 'info', {
               duration: 12_000,

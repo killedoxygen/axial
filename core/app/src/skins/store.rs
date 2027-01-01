@@ -1,4 +1,4 @@
-//! Feature-owned SQLite schema and queries for the saved skin library.
+//! The tables of the saved skins.
 
 use std::sync::Arc;
 
@@ -429,7 +429,7 @@ fn read_png(connection: &Connection, key: &str) -> Result<Option<Vec<u8>>, SkinL
     let Some(record) = get(connection, key)? else {
         return Ok(None);
     };
-    // Check SQLite's actual value length before copying the BLOB into Rust.
+    // Check the size before reading the picture.
     let length: i64 = connection.query_row(
         "SELECT length(png) FROM saved_skins WHERE texture_key=?1",
         [key],

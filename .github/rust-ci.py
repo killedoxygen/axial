@@ -1,5 +1,3 @@
-"""Reuse compiled Linux programs on exact build inputs. Never reuse test outcomes."""
-
 import hashlib
 import json
 import os
@@ -21,7 +19,7 @@ def output(name, value):
 
 
 def key():
-    # Keep paths and mode bits in the identity, including fixtures used by include_str!.
+    # Includes paths and mode bits, and the fixtures that include_str! reads.
     paths = [".", ":!docs", ":!.vscode"]
     if job != "workspace":
         paths.extend([":!frontend", ":!apps/*/src/**"])
@@ -31,7 +29,7 @@ def key():
     for item in [job, str(root), os.environ["ImageOS"], os.environ["ImageVersion"], *args]:
         digest.update(item.encode() + b"\0")
     if job == "workspace":
-        # Only stage additional shared libraries the stock runner does not provide.
+        # The stock runner lacks these shared libraries.
         listing = subprocess.check_output(["ldconfig", "-p"], text=True)
         Path(os.environ["RUNNER_TEMP"], "base-libraries").write_text(listing)
     output("key", f"linux-{job}-{digest.hexdigest()}")
@@ -50,12 +48,12 @@ def stage():
     if job == "wire-contracts":
         programs = [(root, root / "target/debug/examples/export_contracts")]
     else:
-        # Cargo emits the compiler inventory before running the native test harnesses.
+        # Cargo prints the compiled programs before it runs them.
         log = Path(os.environ["RUNNER_TEMP"], "application-tests.log").read_text(errors="replace")
         artifacts, finished, tests = log.partition('{"reason":"build-finished","success":true}')
         if not finished:
             return
-        # Rustdoc has its own harness. Keep any nonempty or unknown inventory under Cargo.
+        # Doc tests can't be split, so any that exist stay with Cargo.
         docs = re.split(r"(?m)^ +Doc-tests \S+$", tests)[1:]
         if not docs or any(not re.fullmatch(
             r"\s*running 0 tests\s+test result: ok\. 0 passed; 0 failed; 0 ignored; "

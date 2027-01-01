@@ -12,7 +12,6 @@ export function isSameInstallItem(left: InstallItem, right: InstallItem): boolea
   return left.loader.component_id === right.loader.component_id && left.loader.build_id === right.loader.build_id;
 }
 
-/** The queue request that installs this item again. */
 export function installQueueRequest(item: InstallItem): InstallQueueRequest {
   if (item.content) {
     const { new_game } = item.content;

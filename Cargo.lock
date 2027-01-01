@@ -144,7 +144,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "axial-api"
-version = "0.4.0-rc.9"
+version = "0.4.0-rc.10"
 dependencies = [
  "async-stream",
  "axial-app",
@@ -179,7 +179,7 @@ dependencies = [
 
 [[package]]
 name = "axial-app"
-version = "0.4.0-rc.9"
+version = "0.4.0-rc.10"
 dependencies = [
  "async-stream",
  "axial-fs",
@@ -225,7 +225,7 @@ dependencies = [
 
 [[package]]
 name = "axial-desktop"
-version = "0.4.0-rc.9"
+version = "0.4.0-rc.10"
 dependencies = [
  "axial-api",
  "axial-app",
@@ -258,7 +258,7 @@ dependencies = [
 
 [[package]]
 name = "axial-fs"
-version = "0.4.0-rc.9"
+version = "0.4.0-rc.10"
 dependencies = [
  "flate2",
  "getrandom 0.4.4",
@@ -278,7 +278,7 @@ dependencies = [
 
 [[package]]
 name = "axial-minecraft"
-version = "0.4.0-rc.9"
+version = "0.4.0-rc.10"
 dependencies = [
  "axial-fs",
  "axial-resource",
@@ -315,7 +315,7 @@ dependencies = [
 
 [[package]]
 name = "axial-resource"
-version = "0.4.0-rc.9"
+version = "0.4.0-rc.10"
 dependencies = [
  "thiserror 2.0.24",
  "tokio",

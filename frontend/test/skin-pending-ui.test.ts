@@ -261,7 +261,7 @@ test('native picker validation failures reach the upload hook and wardrobe notic
   }
 });
 
-/** Keeps hook state across renders so a workflow observes its own earlier updates; effects mount once. */
+/** Keeps hook state across renders. Effects run once. */
 function hookRuntime() {
   const slots: unknown[] = [];
   const mountEffects: (() => void | (() => void))[] = [];
@@ -315,7 +315,7 @@ function hookRuntime() {
   };
 }
 
-/** The production staging owner over the harness transport, with each normalization answered by the test. */
+/** The test answers each normalization. */
 function stagedSkinPngFixture(h: ReturnType<typeof harness>) {
   const runtime = hookRuntime();
   const revoked: string[] = [];

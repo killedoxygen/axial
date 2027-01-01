@@ -1,4 +1,4 @@
-//! Who plays. Sign-ins never enter these records.
+//! Who plays.
 
 use axial_minecraft::offline_uuid;
 use serde::{Deserialize, Deserializer, Serialize};

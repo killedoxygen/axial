@@ -9,7 +9,7 @@ import org.objectweb.asm.tree.*;
 import static axial.Pass.Cardinality.*;
 import static org.objectweb.asm.Opcodes.*;
 
-/** Library calls anchor these edits. No game name or release number takes part in a match. */
+/** No game name or release number takes part in a match. */
 record Edges(String id, Pass.Cardinality expects, Function<Program, List<Pass.Site>> matcher,
              BiConsumer<Pass.Site, Edit> rewriter) implements Pass {
     private static final String ZIP = "java/util/zip/ZipFile";
@@ -54,7 +54,7 @@ record Edges(String id, Pass.Cardinality expects, Function<Program, List<Pass.Si
     static final Pass MIPMAP_GAMMA = movable("mipmap_gamma", ONE, Edges::channels,
         (site, e) -> site.points().forEach(point -> e.redirect(point, "Gamma")));
 
-    /** Preparation follows the point that settles which device the first request selects. */
+    /** After the point that decides which device is asked for first. */
     static final Pass AUDIO_INIT = movable("audio_init", EACH, Edges::devices, (site, e) -> {
         for (var point : site.points()) {
             var call = (MethodInsnNode) point.at();
@@ -202,7 +202,8 @@ record Edges(String id, Pass.Cardinality expects, Function<Program, List<Pass.Si
         return found;
     }
 
-    // The library object must own its whole construction so that preparation starts exactly once per object.
+    // The library object must do its whole construction itself, so that the preparation starts once
+    // for each object.
     private static List<Site> unnamed(Program p, Program.Point open) {
         var type = p.code(open.owner());
         var created = new ArrayList<Program.Point>();

@@ -1,6 +1,5 @@
-/* One track for every slider. The thumb's place is the ratio --r, which the fill follows. Everything that moves is
-   a transform, so dragging never lays anything out. While dragged the thumb follows the pointer; let go, it glides
-   to the step it settled on. */
+/* The thumb's place is the ratio --r, which the fill follows. Everything that moves is a
+   transform, so dragging causes no layout. */
 .cp-slider {
   --r: 0;
   --settle: var(--t-pop) var(--ease-spring);

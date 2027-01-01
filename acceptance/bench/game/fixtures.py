@@ -1,4 +1,4 @@
-"""Read the pinned Apple Silicon materializations in an isolated Axial test library."""
+"""Read the Apple Silicon installations of the isolated test library."""
 
 import hashlib
 import json
@@ -74,8 +74,8 @@ def eligible(entry):
 
 
 def libraries(version):
-    # The pinned versions use explicit modern classifiers. Keep the first applicable
-    # version of each artifact and classifier, as core/minecraft/src/launch does.
+    # Keep the first version of each artifact and classifier, as
+    # core/minecraft/src/launch does.
     jars, seen = {}, set()
     for entry in version["libraries"]:
         name = entry["name"]
@@ -179,7 +179,6 @@ def extract_natives(jars, target):
 
 
 def arguments(version, jars, wd, world):
-    # Offline test identity only.
     values = {
         "auth_player_name": "TestPlayer",
         "auth_uuid": "0" * 32,

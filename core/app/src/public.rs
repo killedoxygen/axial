@@ -1,10 +1,10 @@
-//! Shared public boundary. Feature payloads remain owned by their feature modules.
+//! Types that several features send.
 
 use serde::{Deserialize, Serialize};
 use std::{fmt, str::FromStr};
 use ts_rs::TS;
 
-/// Public failures contain sanitized user-facing copy, never provider diagnostics.
+/// Text for the player, without details of the provider.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct ErrorResponse {
     pub error: String,
@@ -18,7 +18,7 @@ impl ErrorResponse {
     }
 }
 
-/// How a view model reads at a glance. Every view model shares this vocabulary.
+/// The tone of a message, the same for every view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum Tone {
@@ -29,7 +29,6 @@ pub enum Tone {
     Mute,
 }
 
-/// A command acknowledgement without further payload.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
 pub struct StatusResponse {
     pub status: &'static str,
@@ -53,10 +52,10 @@ pub struct ApplicationStatus {
     pub warnings: Vec<String>,
 }
 
-/// Names the default profile directory and binds each profile marker to this application.
+/// Names the default profile folder. Each profile's marker holds it too.
 pub const APPLICATION_ID: &str = "com.killedoxygen.axial";
 
-/// Stable public correlation identity. It does not grant operation authority.
+/// Names an operation so that a client can follow it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, TS)]
 #[ts(type = "string")]
 pub struct OperationId(String);

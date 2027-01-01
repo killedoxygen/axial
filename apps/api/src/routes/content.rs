@@ -1,5 +1,3 @@
-//! Authenticated HTTP adaptation of retained content operations.
-
 use super::error::{ApiError, ApiResult, Extracted};
 use crate::picked::PickedFiles;
 use axial_app::{
@@ -54,7 +52,7 @@ pub fn router(state: Arc<ContentRoutes>) -> Router {
         .route("/api/v1/instances/{id}/content/updates", get(updates))
         .route("/api/v1/instances/{id}/content/uninstall", post(uninstall))
         .layer(DefaultBodyLimit::max(256 * 1024))
-        // The handler bounds the archive.
+        // The handler limits the size.
         .route("/api/v1/content/modpack/file", post(modpack_file))
         .with_state(state)
 }
@@ -68,7 +66,6 @@ fn unavailable() -> ApiError {
         "Content provider is unavailable. Try again later.",
     )
 }
-/// Why a provider read failed, without its request or response detail.
 fn read_failure(error: ContentError) -> ApiError {
     match error {
         ContentError::Invalid(_) => invalid(INVALID_QUERY),
@@ -94,8 +91,8 @@ struct PackFile {
     picked: Option<String>,
 }
 
-/// Read a local `.mrpack` as its published Modrinth version or as a local
-/// pack; creation then uses the ordinary modpack route.
+/// Reads a local `.mrpack`, as the version that Modrinth published if it knows
+/// the file.
 async fn modpack_file(
     State(state): Content,
     Extension(files): Extension<PickedFiles>,
@@ -445,8 +442,8 @@ mod tests {
     /// What is held back in these tests never arrives, so this only has to outlast a slow disk.
     const PATIENCE: Duration = Duration::from_secs(30);
 
-    /// A production profile whose content provider is this loopback fixture.
-    /// Unknown provider paths hold until the test releases them.
+    /// A profile whose content provider is a loopback server. It holds unknown
+    /// paths back until the test releases them.
     struct Fixture {
         profile: Profile,
         id: InstanceId,

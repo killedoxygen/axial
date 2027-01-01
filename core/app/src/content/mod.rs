@@ -1,5 +1,3 @@
-//! Content discovery, exact dependency plans, provenance, and admitted mutations.
-
 pub mod catalog;
 mod change;
 pub mod compatibility;

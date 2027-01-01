@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use crate::{files::ScopedDirectory, resources::worlds::BACKUPS};
 
-/// Metadata identity, never a substitute for an admitted filesystem capability.
+/// Tells profiles apart.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct LibraryId(Uuid);
 
@@ -63,7 +63,7 @@ struct Root {
     session: Option<RootSession>,
 }
 
-/// Keeps the profile folder in use. Cloning retains the same root.
+/// Keeps the profile folder in use, as does every clone.
 #[derive(Clone)]
 pub struct GenerationPin {
     root: Arc<Root>,
@@ -72,8 +72,7 @@ pub struct GenerationPin {
 impl Root {
     fn session(&self) -> io::Result<&RootSession> {
         let session = self.session.as_ref().expect("the folder is open");
-        // Retained handles alone do not establish that the configured root
-        // still names the admitted object.
+        // The folder can have been replaced while its handle stayed open.
         session.validate()?;
         Ok(session)
     }
@@ -185,7 +184,7 @@ impl LibraryLifecycle {
         Ok(pin)
     }
 
-    /// Construct once in composition and share clones. They keep this folder in use.
+    /// Made once and shared. Clones keep this folder in use.
     pub fn runtime_cache(&self) -> io::Result<ManagedRuntimeCache> {
         let pin = self.admit()?;
         let root = pin.read_projection()?.join("runtime");

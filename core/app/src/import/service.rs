@@ -99,7 +99,6 @@ pub struct ImportInstance {
     pub mods: usize,
     pub worlds: usize,
     pub last_played: Option<String>,
-    /// Why it cannot come along.
     pub problem: Option<String>,
     pub notes: Vec<String>,
     pub progress: ImportProgress,
@@ -235,7 +234,6 @@ impl ImportService {
         Ok(launchers(found, &[]))
     }
 
-    /// The picture that another launcher shows for this instance.
     pub fn picture(&self, id: u32) -> Result<(&'static str, Vec<u8>), ImportError> {
         let picture = self
             .0

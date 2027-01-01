@@ -21,7 +21,7 @@ export const PACK_NOUN: Record<PackFolder, string> = {
   shaderpacks: 'shader pack',
 };
 
-/** Managed packs leave through the content queue; local archives are deleted directly. Folders stay. */
+/** Managed packs go through the content queue, others are deleted directly. Folders stay. */
 export async function removePacks(
   inst: EnrichedInstance,
   folder: PackFolder,

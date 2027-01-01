@@ -3,7 +3,6 @@ import test from 'node:test';
 import { apiModule, loadSource, type Call } from './source';
 import { configView } from './wire';
 
-/** One window on a backend that keeps what it is sent. */
 function open(backend: { interface: unknown; config: ReturnType<typeof configView>; lose?: boolean }) {
   const calls: string[] = [];
   const notices: string[] = [];

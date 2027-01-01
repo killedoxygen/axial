@@ -57,7 +57,7 @@ function isPreparing(instanceId: string): boolean {
   return launchState.value.status === 'preparing' && launchState.value.instanceId === instanceId;
 }
 
-/** Ignore brief selections and never publish a speculative readiness result. */
+/** Skips short selections. */
 export function warmGame(instanceId?: string): (() => void) | undefined {
   if (!instanceId) return;
   let disposed = false;
@@ -115,7 +115,7 @@ async function startGame(instanceId?: string, target?: QuickPlay): Promise<void>
       performance.clearMeasures(name);
       performance.measure(name, { start: started });
     } catch {
-      // Older webviews may lack the start-time overload.
+      // Older webviews don't know this form of measure().
     }
   };
   measure('axial.play.readiness');
@@ -126,7 +126,7 @@ async function startGame(instanceId?: string, target?: QuickPlay): Promise<void>
   };
   clearLaunchNotice(inst.id);
   say('Starting launch');
-  // Measure the first rendering opportunity separately from saving and IPC.
+  // The first chance to draw, apart from saving and the request.
   if (started !== undefined && typeof window.requestAnimationFrame === 'function') {
     window.requestAnimationFrame(() => measure('axial.play.feedback'));
   }
@@ -165,7 +165,7 @@ function refusalOf(error: unknown): LaunchError | undefined {
   return (error as { payload?: { code?: LaunchError } }).payload?.code;
 }
 
-/** A launch is requested once. When the answer gets lost, what became of the request is asked for. */
+/** Never sent again: when the answer gets lost, ask what became of it. */
 async function requestLaunch(request: LaunchRequest & { intent_key: string }, onLost: () => void): Promise<string> {
   try {
     return (await launch(request)).session_id;

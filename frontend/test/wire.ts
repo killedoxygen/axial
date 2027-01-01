@@ -2,7 +2,7 @@ import type { ConfigView } from '../src/generated/ConfigView';
 import type { EnrichedInstance } from '../src/generated/EnrichedInstance';
 import type { InstallQueueStateResponse } from '../src/generated/InstallQueueStateResponse';
 
-/** Complete wire values, as the backend serializes them, for tests to override field by field. */
+/** Complete values as the backend sends them. Tests override single fields. */
 
 export function enrichedInstance(overrides: Partial<EnrichedInstance> = {}): EnrichedInstance {
   return {

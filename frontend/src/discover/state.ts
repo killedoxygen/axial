@@ -38,7 +38,9 @@ export const listed = computed<SearchItem[]>(() =>
 /** The result the pointer or the arrow keys last took; kept across a visit to its details. */
 export const resultInHand = signal<string | null>(null);
 export const total = signal(0);
-/** Signature of the search whose results are currently held, so remounts can skip refetching. */
+/**
+ * The search that the current results belong to, so that coming back doesn't fetch them again.
+ */
 export const loadedSearchKey = signal('');
 const loadedContextKey = signal('');
 const loadedAt = signal<number | null>(null);
@@ -121,7 +123,6 @@ export function stage(item: TrayItem): void {
   tray.value = [...rest, item];
 }
 
-/** Stage a search hit or detail record, optionally pinned to a version. */
 export function stageContent(
   item: { canonical_id: string; kind: ContentKind; title: string; icon_url?: string },
   version?: { id: string; version_number: string },

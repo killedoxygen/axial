@@ -1,4 +1,4 @@
-"""Balanced order for repeated timings. Run profilers separately after timing."""
+"""Repeat timings in balanced order. Profilers run separately."""
 
 import argparse
 import json
@@ -76,7 +76,7 @@ if __name__ == "__main__":
             launch(profile + "-cold", profile, "menu")
     elif args.part == "reopen":
         for profile in args.only:
-            # Always reopen with the original client or the original loader and mod set.
+            # Modded saves need the same mods again.
             for arm in ARMS if profile == "small" else ["stock"]:
                 launch(
                     f"{profile}-{arm}-reopen",

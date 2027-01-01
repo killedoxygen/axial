@@ -8,7 +8,8 @@ import org.objectweb.asm.tree.*;
 import static org.objectweb.asm.Opcodes.*;
 
 /**
- * Whether an initializer can run beside other startup work. Reflection and native code are outside this model.
+ * Whether an initializer can run beside other startup work. Doesn't look into reflection and native
+ * code.
  */
 final class Overlap {
     record Method(String owner, String key) {

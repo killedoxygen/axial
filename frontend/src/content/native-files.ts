@@ -1,7 +1,7 @@
 import { isRecord, type NativeDragDropPayload, type NativeDragDropType } from '../platform/native';
 import type { ContentFile, PickedFile } from '../platform/transport';
 
-// Bindings exist only in the desktop app; see native.ts for the shared shell bridge.
+// Only exists in the desktop app.
 const tauri = (): Window['__TAURI__'] | null => (typeof window === 'undefined' ? null : (window.__TAURI__ ?? null));
 
 function nativeError(reason: unknown, fallback: string): never {

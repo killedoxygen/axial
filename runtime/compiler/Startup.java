@@ -7,7 +7,7 @@ import org.objectweb.asm.tree.*;
 import static axial.Pass.Cardinality.*;
 import static org.objectweb.asm.Opcodes.*;
 
-/** Work that another thread can take from the entry point without a visible difference. */
+/** Work of the entry point that another thread can do without a visible difference. */
 final class Startup {
     static final String MAIN = "net/minecraft/client/main/Main", ENTRY = "main([Ljava/lang/String;)V";
     /** The composed client carries its class order here. A loader defines classes itself and has none. */
@@ -40,7 +40,10 @@ final class Startup {
 
     private static final String BRIDGE_PACKAGE = "ca/weblite/objc/", MESSAGES = BRIDGE_PACKAGE + "Runtime", LOADER = BRIDGE_PACKAGE + "RuntimeUtils";
 
-    /** Native code is outside every proof here. This archive was read: loading it sends no message to AppKit. */
+    /**
+     * Native code can't be checked here. This archive was read: loading it sends no message to
+     * AppKit.
+     */
     static final Pass BRIDGE = bridge("77e34a13bccffc6c8b1a0e3ed46ddb0ea7dd56f2104ecdfacaaec9e4054ac332");
 
     /** The library that a macOS window needs loads beside the registries. Every message stays where the game sends it. */

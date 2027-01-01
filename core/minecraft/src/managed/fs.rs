@@ -58,14 +58,14 @@ struct ManagedRoot {
     effect_transition: Mutex<()>,
     continuations: Mutex<ManagedEffectContinuations>,
     file_identities: Mutex<ManagedFileIdentities>,
-    /// Full SHA-1 digests this process computed, keyed by the exact hashed revision.
+    /// SHA-1 digests that this process computed, by revision of the file.
     verified_sha1: Mutex<HashMap<axial_fs::FileRevisionObservation, [u8; 20]>>,
     #[cfg(test)]
     file_identity_comparisons: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     directory_revalidations: std::sync::atomic::AtomicUsize,
     _session: Option<RootSession>,
-    // Application admission outlives every descendant and native effect owner.
+    // Outlives everything that was opened from it.
     _retained: Option<Arc<dyn Send + Sync>>,
 }
 
@@ -111,10 +111,10 @@ struct ManagedFileProof {
     capability: Mutex<Option<FileCapability>>,
 }
 
-/// Bounds retained digests; clearing only forces later full hashes.
+/// Clearing them only means that files are hashed again.
 const MAX_VERIFIED_SHA1_REVISIONS: usize = 1 << 16;
 
-/// Interned proofs keyed by captured file identity; dead entries are swept in amortized passes.
+/// Proofs by file identity. Dead ones are removed now and then.
 #[derive(Default)]
 struct ManagedFileIdentities {
     buckets: HashMap<u64, Vec<Weak<ManagedFileProof>>>,
@@ -164,8 +164,8 @@ impl std::fmt::Debug for ManagedFileIdentity {
     }
 }
 
-/// A bounded snapshot for checking several siblings. Ambiguity only
-/// invalidates lookups of the colliding key, just as in a single lookup.
+/// The names in a folder, for checking several files. An ambiguous name only
+/// fails its own lookup.
 #[derive(PartialEq, Eq)]
 pub(crate) struct ManagedChildNames(HashMap<PortablePathKey, Option<String>>);
 
@@ -361,8 +361,8 @@ pub(crate) enum ManagedGuardedFileMoveFailure {
     Indeterminate,
 }
 
-/// Directories changed by moves that deferred parent sync. Each is synced once, before
-/// the batch is reported durable; the retained handle count stays bounded.
+/// Directories changed by moves that didn't sync their parents. Each is synced once
+/// before the batch counts as safe.
 #[derive(Default)]
 pub(crate) struct ManagedDeferredDirectorySyncs {
     directories: Vec<ManagedDir>,
@@ -412,7 +412,7 @@ impl ManagedRoot {
             file_identity_comparisons: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             directory_revalidations: std::sync::atomic::AtomicUsize::new(0),
-            // RootSession remains last so owner/capability fields are released first.
+            // The session must be dropped last.
             _session: session,
             _retained: None,
         })
@@ -432,8 +432,8 @@ impl ManagedRoot {
         assert!(std::ptr::eq(self, Arc::as_ptr(transition.root)));
     }
 
-    /// Clears first what an earlier call left. One refused file fails its own install, not
-    /// everything after it.
+    /// Clears first what an earlier call left. So one refused file fails only its own
+    /// install.
     fn require_settled(self: &Arc<Self>) -> Result<(), LoaderError> {
         let transition = self.transition();
         if self.require_settled_locked(&transition).is_ok() {
@@ -1067,9 +1067,8 @@ impl ManagedDir {
         Ok(())
     }
 
-    /// Runs read-only observations of this root session in one validation
-    /// window; effects keep their own validation. An observation's own error
-    /// takes precedence over a failed closing validation.
+    /// Lets reads of this root session share one validation. An error of the
+    /// read wins over one of the closing validation.
     pub(crate) fn observe_validated<T, E>(
         &self,
         observe: impl FnOnce() -> Result<T, E>,
@@ -1078,9 +1077,9 @@ impl ManagedDir {
         self.validation_window(false, observe, closing_error)
     }
 
-    /// Runs file effects and observations of this root session in one batch
-    /// validation window; a displacement fails the batch when it closes.
-    /// Directory rebinding effects keep their own validation.
+    /// Lets reads and changes of files share one validation. If a directory was
+    /// displaced, the batch fails when it closes. Moving or removing a
+    /// directory is still validated by itself.
     pub(crate) fn batch_validated<T, E>(
         &self,
         work: impl FnOnce() -> Result<T, E>,
@@ -1270,7 +1269,8 @@ impl ManagedDir {
                 "managed directory listing bound is invalid".to_string(),
             ));
         }
-        // The root lease consumes an entry, but cannot enlarge the native bound.
+        // The lease of the root is an entry too, but the limit of the system
+        // stays.
         let requested = limit
             .saturating_add(usize::from(self.inner.is_root))
             .min(axial_fs::MAX_DIRECTORY_LIST_ENTRIES);
@@ -1409,8 +1409,6 @@ impl ManagedDir {
         let revision = file.revision()?;
         let observed = inspect(&file, &revision)?;
         let guard = self.guard_from_revision(name_leaf, file, revision);
-        // The open bound the name; validating the interned capability rechecks
-        // that binding, immediately or before the window returns.
         if !guard
             .identity
             .with_capability(|file| Ok(file.validate_revision(&guard.revision).is_ok()))?
@@ -1449,7 +1447,7 @@ impl ManagedDir {
         Ok(self.open_matching_file(name, guard)?.is_some())
     }
 
-    // The caller must have just verified the operation admission.
+    // The caller must have just revalidated the directory.
     fn open_matching_file(
         &self,
         name: &str,
@@ -1473,8 +1471,8 @@ impl ManagedDir {
             Ok(()) => guard.revision.size() == guard.size,
             Err(error) => {
                 if tracing::enabled!(tracing::Level::DEBUG) {
-                    // Diagnostic observation only: the retained guard and refusal
-                    // remain unchanged, including if this later read fails.
+                    // Only for the log. The refusal stays, also if this read
+                    // fails.
                     let observed = file.revision().ok();
                     let size_matches = observed
                         .as_ref()
@@ -1558,8 +1556,8 @@ impl ManagedDir {
             let file = self.open_matching_file(name, guard)?.ok_or_else(|| {
                 refused("managed guarded hash source is invalid or exceeds its bound".to_string())
             })?;
-            // Callbacks may acquire the root transition lock, whose writers also
-            // acquire file-proof locks. Keep this read on its own matched capability.
+            // Callbacks can take the root transition lock, whose holders also take
+            // the locks of file proofs. So no lock is held during this read.
             let (digest, cached) = self.inner.root.hash_revision(
                 &file,
                 &guard.revision,
@@ -1568,7 +1566,6 @@ impl ManagedDir {
             )?;
             check()?;
             self.revalidate()?;
-            // `file` was opened at `name`, so validating it rechecks that binding.
             if !guard.identity.matches(&file)? || file.validate_revision(&guard.revision).is_err() {
                 return Err(refused(
                     "managed guarded hash source changed during hashing".to_string(),
@@ -1812,7 +1809,7 @@ impl ManagedDir {
         let verified = self
             .read_guarded_file_bounded(name, &guard, size)
             .is_ok_and(|written| written == bytes);
-        // Promotion already synced this parent. Recheck admission after the readback.
+        // The promotion has already synced this parent.
         if self.revalidate().is_err() || !verified {
             return Err(ManagedCreateOnlyWriteFailure::PromotionAttempted {
                 final_guard: Some(guard),
@@ -1845,7 +1842,7 @@ impl ManagedDir {
         self.rename_guarded_file(name, guard, destination, destination_name, None)
     }
 
-    /// An applied move becomes durable once `syncs` is synced.
+    /// The move only survives a power cut once `syncs` is synced.
     pub(crate) fn rename_guarded_file_no_replace_deferring_sync(
         &self,
         name: &str,
@@ -1991,7 +1988,7 @@ impl ManagedDir {
         Ok(true)
     }
 
-    /// Both parents are synced by the filesystem owner before it returns an applied move.
+    /// Both parents are synced before an applied move is returned.
     pub(crate) fn move_child_guarded_no_replace(
         &self,
         name: &str,
@@ -2159,7 +2156,7 @@ impl ManagedDir {
         expected: ExpectedFileContent,
     ) -> Result<(), FileRemovalFailure> {
         use FileRemovalFailure::{AppliedUnsettled, Indeterminate, NoEffect};
-        // Removing the parked file fully syncs this same parent.
+        // Removing the parked file syncs the same parent.
         match self
             .inner
             .directory
@@ -2458,8 +2455,8 @@ fn sha256_file_revision(
     Ok(hasher.finalize().into())
 }
 
-/// Callers learn what a refused operation left behind. Only the log keeps the reason of
-/// the system, without its text, which can name private folders.
+/// Only the log keeps the system's reason, and without its text, which can name private
+/// folders.
 fn log_refusal(operation: &'static str, effect: &'static str, error: &io::Error) {
     tracing::warn!(
         operation,
@@ -2538,9 +2535,9 @@ fn settle_root_session_acquisition(
 }
 
 impl ManagedLibraryRoot {
-    /// Wrap an already admitted root without acquiring a second physical lease.
-    /// The lifecycle owner must retain this root and attach its generation pin
-    /// to every operation through `try_acquire_retaining`.
+    /// Uses a root that is already open, without a second lease. The owner must
+    /// keep the root and give its pin to every operation through
+    /// `try_acquire_retaining`.
     pub fn from_directory(directory: Directory) -> io::Result<Self> {
         let effects = directory.create_effect_owner()?;
         let root = ManagedDir::from_directory(directory, effects).map_err(loader_io)?;
@@ -2705,10 +2702,9 @@ impl ManagedLibraryOperation {
         self.authority.root.available_bytes()
     }
 
-    /// Runs read-only library observations sharing one validation window for
-    /// the library root and its current admission. Every relied-on directory,
-    /// root and lease is validated again before the result is returned; a
-    /// failed closing validation refuses the result.
+    /// Lets reads of the library share one validation. Every directory, the
+    /// root and the lease are validated again before the result is returned,
+    /// and the result is refused if that fails.
     pub fn observe_validated<T>(&self, observe: impl FnOnce() -> T) -> io::Result<T> {
         let library = || {
             self.authority
@@ -2724,8 +2720,8 @@ impl ManagedLibraryOperation {
         }
     }
 
-    /// Reuse one unchanged parent chain while observing related files. The
-    /// cursor owns no file descriptors beyond that chain and each returned file.
+    /// Checks the folders above related files only once while they stay
+    /// unchanged. Keeps no files open except for those it returns.
     pub fn file_batch(&self) -> ManagedLibraryFileBatch {
         ManagedLibraryFileBatch {
             operation: self.clone(),
@@ -2734,14 +2730,11 @@ impl ManagedLibraryOperation {
         }
     }
 
-    /// Native directories an earlier run of this application published under
-    /// `cache/natives` and left behind. Each becomes an exact cleanup receipt
-    /// only when `listed` accepts its manifest bytes and the directory holds
-    /// exactly the files that manifest lists, each with the listed size and
-    /// SHA-1, plus the manifest. Any other entry is left untouched. At most
-    /// `limit` directories are examined, with aggregate limits of 16 MiB of
-    /// manifests, 4096 retained file guards and 512 MiB of payload verification.
-    /// Entries beyond those budgets stay untouched. Blocking capability I/O.
+    /// The folders under `cache/natives` that an earlier run left. One is
+    /// returned for removal only if `listed` accepts its manifest and it holds
+    /// the listed files with their sizes and SHA-1, and nothing else. Everything
+    /// else stays untouched. Looks at no more than `limit` folders, 16 MiB of
+    /// manifests, 4096 files and 512 MiB of content. Blocks.
     pub fn recover_native_directories(
         &self,
         limit: usize,
@@ -2881,10 +2874,8 @@ impl ManagedLibraryOperation {
                         complete: false,
                     }),
                 };
-                // Exactly the listed files and the manifest, still unchanged.
                 Ok(receipt.revalidate().is_ok().then_some(receipt))
             })();
-            // A directory that cannot be proven is left exactly as found.
             if let Ok(Some(receipt)) = proven {
                 recovered.push(receipt);
             }
@@ -2892,8 +2883,8 @@ impl ManagedLibraryOperation {
         Ok(recovered)
     }
 
-    /// Publish a fresh native extraction owned by this generation. Every
-    /// post-creation failure returns its exact partial cleanup receipt.
+    /// Writes the native libraries of one launch. If it fails after the folder
+    /// was made, the error holds the receipt to remove what is there.
     pub fn publish_native_directory(
         &self,
         mut files: Vec<(PortableFileName, Vec<u8>)>,
@@ -2953,8 +2944,8 @@ impl ManagedLibraryOperation {
                 complete: false,
             }),
         };
-        // The fresh directory already has an owner. A failed closing check
-        // returns that same receipt with every promoted guard still attached.
+        // A failed closing check returns the same receipt, so that the folder
+        // can still be removed.
         let publication = self
             .authority
             .root
@@ -2969,8 +2960,8 @@ impl ManagedLibraryOperation {
         Ok(receipt)
     }
 
-    /// Publishes content under its own digest and reads it back. An interrupted
-    /// attempt can only leave identical content for a later one.
+    /// Writes content under its own digest and reads it back. After an
+    /// interruption the same content is at most there already.
     pub fn publish_compiled(
         &self,
         bytes: &[u8],
@@ -3010,7 +3001,7 @@ impl ManagedLibraryOperation {
         ))
     }
 
-    /// Capture a regular file from this admitted generation without accepting an absolute path.
+    /// Opens a file of this library by its relative path.
     pub fn observe_file(
         &self,
         relative: &PortableRelativePath,
@@ -3076,8 +3067,7 @@ impl ManagedLibraryOperation {
     }
 }
 
-/// A pinned, immutable observation of a single file in an admitted library generation.
-/// It grants bounded read authority only; it does not grant publication or deletion authority.
+/// A file of the library, held open for reading.
 pub struct ManagedLibraryFile {
     operation: ManagedLibraryOperation,
     directory: ManagedDir,
@@ -3085,10 +3075,8 @@ pub struct ManagedLibraryFile {
     guard: ManagedFileGuard,
 }
 
-/// A per-call observation cursor, not a readiness cache. Only the most recent
-/// parent chain is retained; portable path bounds limit its depth independently
-/// of the number of files. Namespace drift refreshes its exact-name proofs
-/// without replacing retained directory authority.
+/// Checks related files one after another. Keeps only the last chain of
+/// folders. When a folder has changed, its names are checked again.
 pub struct ManagedLibraryFileBatch {
     operation: ManagedLibraryOperation,
     parent: Option<FileBatchParent>,
@@ -3113,8 +3101,7 @@ impl FileBatchParent {
         self.revalidate_namespaces()
     }
 
-    // The deepest retained capability checks managed admission and every
-    // ancestor binding. Native revision reads still fence each namespace.
+    // The deepest folder also checks all above it.
     fn revalidate_namespaces(&mut self) -> io::Result<()> {
         let unchanged = if let Some((anchor, _)) = self.revisions.first() {
             match anchor.inner.directory.parent_revisions_to(
@@ -3135,8 +3122,8 @@ impl FileBatchParent {
         } else {
             true
         };
-        // Changed namespaces and deeper retained anchors keep the original
-        // sequential refresh; an earlier sample must not bless later aliases.
+        // Something has changed, so check the folders one by one from the top:
+        // an earlier sample says nothing about names that were added later.
         if !unchanged {
             for (index, name) in self
                 .relative
@@ -3190,8 +3177,8 @@ impl FileBatchParent {
                 FileCheck::Missing => {}
             }
         }
-        // Unlike cached ancestor proofs, the leaf namespace is fenced for
-        // this observation only, including absence and newly added aliases.
+        // The folder of the file is checked for this read only, for missing
+        // files and for names that are the same on some disk.
         self.directory.inner.directory.validate_revision(revision)?;
         self.revalidate_namespaces()
     }
@@ -3203,12 +3190,11 @@ fn revalidate_batch_child(
     name: &str,
     revision: &mut DirectoryRevision,
 ) -> io::Result<()> {
-    // A changed directory stamp expires the cached name proof. Recheck the
-    // exact portable name while retaining the original child capability.
+    // The folder has changed, so its names have to be checked again. The open
+    // child stays.
     for _ in 0..3 {
         child.revalidate().map_err(loader_io)?;
-        // Native revision reads already validate the retained ancestor chain;
-        // child revalidation supplies managed admission and settlement checks.
+        // Reading the revision also validates the folders above.
         let before = directory.inner.directory.revision()?;
         if before == *revision {
             return Ok(());
@@ -3233,8 +3219,7 @@ fn revalidate_batch_child(
     ))
 }
 
-/// A short-lived launch observation. Directory handles have weak authority:
-/// retaining the ancestry does not pin a generation or grant a file lease.
+/// What a launch saw of a file. It doesn't keep the file or the library open.
 pub struct ManagedInputRevision {
     path: PortableRelativePath,
     revision: axial_fs::FileRevisionObservation,
@@ -3294,7 +3279,7 @@ impl ManagedLibraryFileBatch {
                 }
             }
         }
-        // Re-establish portable name checks on any changed ancestor.
+        // Checks the names again in folders that have changed.
         self.validate_revision(&input.path, &input.revision)
     }
 
@@ -3306,8 +3291,8 @@ impl ManagedLibraryFileBatch {
         self.validate_revisions(std::iter::once((relative, expected)))
     }
 
-    /// Adjacent siblings share the parent and namespace checks. Each leaf still
-    /// opens against its own original revision inside the directory fence.
+    /// Files in the same folder share the checks of their parents. Each file is
+    /// still compared with its own revision.
     pub(crate) fn validate_revisions<'a>(
         &mut self,
         files: impl Iterator<
@@ -3354,8 +3339,7 @@ impl ManagedLibraryFileBatch {
         self.observe_file_sha1(relative, None).map(|(file, _)| file)
     }
 
-    /// Hash through the observation's open file only when its size matches
-    /// the requested bound.
+    /// Hashes the open file, but only if it has the expected size.
     pub(crate) fn observe_file_sha1(
         &mut self,
         relative: &PortableRelativePath,
@@ -3440,8 +3424,8 @@ impl ManagedLibraryFileBatch {
                     .sum::<usize>()
                     + shared.saturating_sub(1);
                 parent.relative.truncate(prefix_bytes);
-                // Keep the shared capabilities, not a new binding to the same
-                // names. The discarded branch need no longer exist.
+                // Keep the open folders and don't look their names up again.
+                // The branch that is dropped may be gone.
                 parent.revalidate()?;
                 parent
             }
@@ -3457,11 +3441,11 @@ impl ManagedLibraryFileBatch {
             .filter(|name| !name.is_empty())
             .skip(shared)
         {
-            // Capture before the alias-checked listing. A later stamp must
-            // never bless a namespace change during that walk.
+            // Read the revision before the names, so that a change meanwhile is
+            // noticed.
             let mut revision = parent.directory.passive_revision().map_err(loader_io)?;
-            // The object store has up to 256 siblings. Share one bounded
-            // portable-name scan only while the same namespace is unchanged.
+            // The object store has up to 256 folders, so list them once while
+            // it stays unchanged.
             let child = if parent.relative == "assets/objects" {
                 if self
                     .object_shards
@@ -3502,7 +3486,7 @@ impl ManagedLibraryFileBatch {
     }
 }
 
-/// Exact native extraction admitted only after every file and manifest was published.
+/// The native libraries of one launch, once all files and the manifest are written.
 pub struct ManagedNativeDirectory {
     operation: ManagedLibraryOperation,
     relative: PortableRelativePath,
@@ -3567,8 +3551,8 @@ struct ManagedNativeCleanup {
 
 struct NativeFile {
     guard: ManagedFileGuard,
-    // Published bytes are known before any game can use the file. Recovery
-    // instead captures exact guards and settles them before any reuse.
+    // Known for files that were written here. For those of an earlier run it is
+    // missing.
     sha256: Option<[u8; 32]>,
 }
 
@@ -3669,8 +3653,7 @@ impl ManagedNativeDirectory {
         &self.relative
     }
 
-    /// Conservative private bookkeeping capacity, excluding shared filesystem
-    /// authority. Each guard owns bounded portable names and a file proof.
+    /// An upper limit for the memory of this receipt, without what it shares.
     pub fn retained_storage_bound(&self) -> io::Result<u64> {
         let cleanup = self
             .cleanup
@@ -3743,9 +3726,8 @@ impl ManagedNativeDirectory {
             .inspect_err(|error| report_native_cleanup_failure("closing_admission", error))
     }
 
-    /// Settle only this fresh extraction after the process and output readers
-    /// have finished. A failure retains progress and native obligations in this
-    /// receipt, so its owner must keep it for retry. Blocking capability I/O.
+    /// Removes the folder. Call this after the process and its output have
+    /// ended. If it fails, keep the receipt and try again. Blocks.
     pub fn settle(&self) -> io::Result<()> {
         let mut cleanup = self
             .cleanup
@@ -3774,8 +3756,8 @@ impl ManagedNativeDirectory {
                         "Native directory check failed"
                     ),
                 }
-                // A retained park/removal may have completed despite its first
-                // error. Only a settled owner and exact absence advance it.
+                // A removal can have worked despite its error, so look whether
+                // the file is really gone.
                 self.operation.authority.root.settle().map_err(loader_io)?;
                 if cleanup
                     .directory
@@ -4285,8 +4267,8 @@ mod library_lifecycle_tests {
                         root,
                     ));
                     if !moved {
-                        // A denied fixture mutation is not a post-mutation guard test.
-                        // Prove the identical move works after releasing all capabilities.
+                        // Shows that the move was refused only because of the open
+                        // handles.
                         let control = std::fs::rename(&from, &to);
                         checks.push(("unretained move control", control.is_ok()));
                         let after = names();
@@ -4970,7 +4952,7 @@ mod library_lifecycle_tests {
             assert_eq!(std::fs::read(path.join("native.bin")).unwrap(), b"native");
             assert_eq!(std::fs::read(path.join("other.bin")).unwrap(), b"other");
             assert_eq!(std::fs::read(path.join(manifest)).unwrap(), b"{}");
-            // The same directory is recoverable through its complete, exact inventory.
+            // The same folder is found again through its manifest.
             for native in operation
                 .recover_native_directories(16, |_| {
                     Some(vec![

@@ -1,9 +1,7 @@
-//! Runtime selection retains verified executable and managed-component evidence.
+//! Finds the Java for a game.
 //!
-//! A managed runtime's complete tree proof and its Java probe are established
-//! once per exact build: one owned, single-flight task per component verifies
-//! the tree and asks Java only when its build is new. Both are remembered across
-//! restarts.
+//! The files and the answers of a managed Java are checked once for each build,
+//! by one task at a time. Both are remembered across restarts.
 
 use super::model::{JavaDiscoveryError, JavaRequirement, JavaRuntimesResponse};
 use crate::tasks::{CancellationToken, TaskOwner};
@@ -24,7 +22,7 @@ pub struct RuntimeDiscovery {
     cache: ManagedRuntimeCache,
     tasks: TaskOwner,
     probe_options: Vec<String>,
-    /// One slot per known managed component; bounded by that vocabulary.
+    /// One for each managed component.
     proven: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<Option<ProvenProbe>>>>>>,
     #[cfg(any(test, feature = "test-support"))]
     test_endpoints: Option<axial_minecraft::download::InstallTestEndpoints>,
@@ -34,7 +32,7 @@ pub struct RuntimeDiscovery {
     probe_timeout: Option<std::time::Duration>,
 }
 
-/// A successful probe of one exact verified managed build.
+/// The answers of one checked build.
 #[derive(Clone)]
 struct ProvenProbe {
     build: [u8; 32],
@@ -73,7 +71,7 @@ impl RuntimeDiscovery {
         }
     }
 
-    /// The hint belongs to this request. Only the exact VM's answers are shared.
+    /// The options belong to this request. Only the answers are shared.
     pub(crate) fn with_probe_options(&self, probe_options: Vec<String>) -> Self {
         Self {
             probe_options,
@@ -86,8 +84,8 @@ impl RuntimeDiscovery {
         &self.cache
     }
 
-    /// Fixture probes are scripts gated on test files; their deadline must not
-    /// depend on how loaded the machine running the suite is.
+    /// Test scripts wait for files, so their deadline must not depend on how
+    /// busy the computer is.
     #[cfg(test)]
     pub(crate) fn with_probe_timeout_for_test(mut self, timeout: std::time::Duration) -> Self {
         self.probe_timeout = Some(timeout);
@@ -130,7 +128,7 @@ impl RuntimeDiscovery {
         }
     }
 
-    /// The task owner retains an accepted probe when its HTTP waiter disappears.
+    /// The check goes on when its request is gone.
     pub async fn probe(&self, path: PathBuf) -> Result<JavaProbeReceipt, JavaDiscoveryError> {
         let task = self
             .tasks
@@ -172,14 +170,14 @@ impl RuntimeDiscovery {
         self.select(java, "", cancellation).await
     }
 
-    /// The installed managed runtime for a requirement that is only expected so far. Never
-    /// provisions, rebuilds or probes a custom path, and yields while verification would wait.
+    /// The installed Java for a requirement that is only expected so far. Installs nothing,
+    /// starts no custom Java, and gives up if it would have to wait.
     pub(crate) async fn find_installed(
         &self,
         java: &JavaVersion,
         cancellation: &CancellationToken,
     ) -> Option<SelectedRuntime> {
-        // Keep the workers that a launch admits without waiting.
+        // Leave the workers that a launch takes without waiting.
         if cancellation.is_cancelled()
             || process_physical_work()
                 .snapshot(axial_resource::PhysicalWorkClass::Foreground)
@@ -191,7 +189,7 @@ impl RuntimeDiscovery {
         self.select(java, "", cancellation).await.ok()
     }
 
-    /// Optional tools may borrow an installed VM. Never provision one or probe a custom path.
+    /// An installed Java for optional tools. Installs none and starts no custom one.
     pub(crate) async fn compiler_host(
         &self,
         cancel: &CancellationToken,
@@ -234,8 +232,8 @@ impl RuntimeDiscovery {
             if !path.is_absolute() {
                 return Err(JavaDiscoveryError::InvalidPath);
             }
-            // A custom executable's libraries are outside any verified tree, so
-            // it is probed each time.
+            // Nobody checked the libraries of a custom Java, so it is asked
+            // each time.
             #[cfg(test)]
             self.probes
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -247,9 +245,8 @@ impl RuntimeDiscovery {
         selected.check(&requirement).map(|()| selected)
     }
 
-    /// Verifies the component's complete tree and reuses the probe of the same
-    /// verified build. The work is owned by the task owner, so a waiter that
-    /// stops waiting never abandons a shared verification or probe.
+    /// Checks all files of the component and uses the stored answers for the
+    /// same build. The work goes on when nobody waits for it.
     async fn select_managed(
         &self,
         admitted: ManagedRuntimeComponent,
@@ -423,7 +420,7 @@ mod tests {
     async fn flip_header(path: &Path) -> std::io::Result<()> {
         use std::io::{Read, Seek, Write};
 
-        // An external reader can briefly deny writes after the probe. Only retry opening the fixture.
+        // Another program can hold the file for a moment after the check.
         let mut retries = 20;
         let mut file = loop {
             match fs::OpenOptions::new().read(true).write(true).open(path) {
@@ -667,14 +664,15 @@ esac
         let restarted = RuntimeDiscovery::new(cache.clone(), tasks.clone());
         let after_restart = restarted.select(&required(), "", &cancel).await.unwrap();
 
-        // Bytes changed under the same manifest are refused, never reprobed.
+        // Changed bytes under the same manifest are refused and not asked
+        // again.
         let executable = first.probe.executable().to_owned();
         let original = std::fs::read(&executable).unwrap();
         std::fs::write(&executable, java(scratch.path(), 9, false)).unwrap();
         let tampered = discovery.select(&required(), "", &cancel).await.err();
         std::fs::write(&executable, &original).unwrap();
 
-        // A republished build with its own manifest is a new proof.
+        // A build with another manifest is checked anew.
         cache
             .component(COMPONENT)
             .unwrap()

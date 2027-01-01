@@ -1,7 +1,5 @@
-//! Mod-file resources for registered instances.
-//!
-//! Resource mutations are executed by the content transaction owner so that a
-//! rename and its provenance update share one settlement obligation.
+//! The mods of an instance. Changes go through the content journal, so that a
+//! file and its record change together.
 
 use super::ResourceError;
 use crate::content::install::MAX_CONTENT_FILE_BYTES;
@@ -15,7 +13,6 @@ use ts_rs::TS;
 
 pub const MOD_IMPORT_MAX_FILES: usize = 64;
 
-/// The retained resource-list wire shape.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct InstanceModInfo {
     pub name: String,
@@ -34,18 +31,17 @@ pub struct InstanceModMetadata {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 pub struct UpdateModRequest {
     pub enabled: bool,
-    /// Disable the enabled content that needs this mod in the same batch.
+    /// Also disables the enabled content that needs this mod.
     #[serde(default)]
     pub with_dependents: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 pub struct ModImportResponse {
-    /// Filenames added to the instance's mods folder.
     pub imported: Vec<String>,
 }
 
-/// Import refusals name the person's own file; they never contain native paths.
+/// Names the player's own file, without its path.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ModImportError {
     #[error("Choose between 1 and {MOD_IMPORT_MAX_FILES} mod files.")]
@@ -72,7 +68,7 @@ pub enum ModImportError {
     Files(FileTrouble),
 }
 
-/// An enabled `.jar` selector whose bytes are a readable zip archive.
+/// An enabled `.jar` that can be read as a zip archive.
 pub(crate) fn validate_import(
     name: &str,
     bytes: &[u8],
@@ -116,7 +112,6 @@ pub(crate) fn list_mods(game: &Path) -> Result<Vec<InstanceModInfo>, ResourceErr
     collect_mods(mods)
 }
 
-/// Validate the client's selector. A valid selector still grants no file access.
 pub fn validate_mod_filename(name: &str) -> Result<(), ResourceError> {
     let portable = listed_mod_name(name).ok_or(ResourceError::InvalidName)?;
     if managed_content_name_is_reserved(&portable) {
@@ -135,7 +130,8 @@ fn listed_mod_name(name: &str) -> Option<PortableFileName> {
     }
 }
 
-/// Shares the enabled/disabled collision namespace used by content ownership.
+/// The enabled and the disabled file of one name count as the same, as in the
+/// record of the content.
 fn collect_mods(
     entries: impl IntoIterator<Item = InstanceModInfo>,
 ) -> Result<Vec<InstanceModInfo>, ResourceError> {

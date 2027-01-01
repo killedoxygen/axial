@@ -56,7 +56,6 @@ export function badlands(p: Print): void {
   p.cut('#eb6132', 'M-900 400L-360 326l316 3-76 9 208 2 392-32 112 78-983 94Z');
   p.cut('#ffbb5a', 'M-349 354l264-9 46 3-192 14-50 13 186-6-277 41Z');
 
-  // Move the bridge with the sun to keep a border of open sky.
   const shift = x - 40;
   const height = p.range(0.94, 1.01);
   const arch = p.stamp(shift, 345 * (1 - height), 1, height);
@@ -257,7 +256,6 @@ export function desert(p: Print): void {
   p.cut('#ffe59a', 'M-386 298l189 17-51 8 96 10-139-6 51-12Z');
   const rise = p.range(0.83, 1.06);
   const wall = p.stamp(0, 338, 1, rise);
-  // Sandstone cap, an undercut seam and the receding walls of the cave below.
   wall(
     '#c4572b',
     'M-179 0l35-17 39-7 18-21 17-2 16-16v-57l18-7v-50l-25-3v-27l-17-2v-32l56-10 18-19 85-10 30 10 54-3 33 23 41 9v49l-15 14v64l38 41 61 17 44 49Z',

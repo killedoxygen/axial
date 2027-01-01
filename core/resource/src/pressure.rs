@@ -9,14 +9,15 @@ use std::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HostPressure {
     Normal,
-    /// Optional work lacks headroom, but the OS reports normal memory pressure.
+    /// Too little memory for optional work, although the system reports normal
+    /// pressure.
     LowReserve,
     LimitedMemory,
     High,
 }
 
-/// Hints expire even when all workers are idle. Never revoke a permit or make
-/// required work wait for a positive health signal.
+/// Pressure is forgotten after a while, also when nothing runs. Required work
+/// never waits for it.
 #[derive(Default)]
 pub(super) struct Pressure {
     origin: OnceLock<Instant>,
@@ -109,7 +110,7 @@ impl Pressure {
     }
 
     pub fn io(&self, bytes: u64, elapsed: Duration) {
-        // Allow seek time plus 16 MiB/s. Only count time spent in local I/O.
+        // Allows for a seek and 16 MiB/s. Only count time spent on local files.
         if elapsed.as_micros() > 8_000 + u128::from(bytes) * 1_000_000 / (16 << 20) {
             self.slow_until.fetch_max(self.millis() + 1_000, Relaxed);
         }

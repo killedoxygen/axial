@@ -21,10 +21,10 @@ export interface InstallFlow {
   cancel: () => void;
 }
 
-/** The one way content gets added to an instance from the UI: plan first, and
- * when the plan has conflicts, or a loader that nobody was told about, hold it
- * (render it with InstallConflictSheet) until the person decides. Every add button shares this so none of them can
- * silently drop a conflict outcome. */
+/**
+ * Plans first. When the plan has conflicts, or a loader that nobody was told about, it waits until
+ * the person decides; show it with InstallConflictSheet.
+ */
 export function useInstallFlow(instanceId: string | undefined): InstallFlow {
   const [, redraw] = useState(0);
   const workflow = useRef<ReturnType<typeof createInstallWorkflow> | null>(null);

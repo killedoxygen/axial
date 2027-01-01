@@ -26,8 +26,8 @@ pub(crate) struct NativePaths {
     pub lwjgl: bool,
 }
 
-/// One published, verified native directory and the exact source archives it
-/// was extracted from. Immutable while any session uses it.
+/// One folder of native libraries and the archives they came from. It doesn't
+/// change while a game uses it.
 struct NativeTree {
     paths: NativePaths,
     directory: ManagedNativeDirectory,
@@ -36,8 +36,8 @@ struct NativeTree {
 }
 
 impl NativeTree {
-    /// Exact membership, original file identities and bytes, and every source
-    /// archive's revision still match what was extracted and published.
+    /// The folder holds exactly the files that were unpacked, and the archives
+    /// haven't changed since.
     fn revalidate(&self) -> Result<(), NativePreparationError> {
         self.directory
             .revalidate()
@@ -52,17 +52,15 @@ impl NativeTree {
     }
 }
 
-/// Native directories retention owns at once, whether in use, idle, being
-/// settled, unresolved, or reserved for a publication in progress.
+/// How many folders are kept at once, in whatever state.
 const MAX_RETAINED_NATIVES: usize = 4;
-/// Accounted bookkeeping all retained directories may hold: their source
-/// paths and names, published file guards and names, and the entries.
+/// How much memory the records of all kept folders may take.
 const MAX_RETAINED_NATIVE_BYTES: u64 = 4 << 20;
-/// Accounted guard state per published native file beyond its name.
+/// The estimate for each file beside its name.
 const NATIVE_FILE_GUARD_BYTES: u64 = 256;
 
 enum NativeSlot {
-    /// Capacity held for a publication that has not finished.
+    /// Holds the place of a folder that is not finished.
     Reserved,
     InUse {
         tree: Arc<NativeTree>,
@@ -72,14 +70,14 @@ enum NativeSlot {
         tree: Arc<NativeTree>,
         since: std::time::Instant,
     },
-    /// Its settlement is running; still counted until it reports.
+    /// It is being removed and counts until that is done.
     Settling,
-    /// Settlement failed (its files no longer match their proof); the exact
-    /// obligation stays owned here and the tree is never reused.
+    /// It could not be removed because its files have changed. It is not used
+    /// again.
     Unresolved {
         tree: Arc<NativeTree>,
     },
-    /// Startup cleanup is retained before its first file effect and on failure.
+    /// Left by an earlier run. Recorded before the first file is removed.
     Recovered {
         directory: Arc<ManagedNativeDirectory>,
     },
@@ -109,21 +107,17 @@ impl NativeLedger {
     }
 }
 
-/// Bounded reuse of verified native directories across this process's
-/// sessions. Capacity for every owned directory, including one still being
-/// published, settled or left unresolved, is reserved before publication; at
-/// capacity an idle directory is settled first, and otherwise the session
-/// owns its directory alone. An entry is reused only after its exact proof is
-/// rechecked. Unused entries are settled on eviction and when the owner
-/// releases them at shutdown; there is no timer. Nothing persists across a
-/// restart.
+/// Keeps folders of native libraries for the next launch of this run. Its place
+/// is reserved before a folder is made. When all are taken, one that no game
+/// uses goes first, and without such a one the launch keeps its folder to
+/// itself. A folder is checked again before each use. Those that no game uses
+/// are removed to make room and when Axial closes.
 #[derive(Clone, Default)]
 pub(crate) struct NativeRetention {
     ledger: Arc<Mutex<NativeLedger>>,
 }
 
-/// Capacity reserved for one fresh publication; dropping it uncommitted
-/// returns the capacity.
+/// The place for one new folder. Dropping it gives the place back.
 struct NativeReservation {
     retention: NativeRetention,
     id: u64,
@@ -155,8 +149,8 @@ impl NativeRetention {
             && !ledger.entries.iter().any(|entry| &entry.key == key)
     }
 
-    // Only admitted workers hold these locks. Peers recheck the published
-    // proof after the publisher releases its lock, without holding the ledger.
+    // Only workers hold these locks. Whoever waited checks the finished folder
+    // without holding the ledger.
     fn preparation(&self, key: [u8; 32]) -> Arc<Mutex<()>> {
         let mut ledger = self.lock();
         ledger.preparing.retain(|_, lock| lock.strong_count() > 0);
@@ -174,8 +168,8 @@ impl NativeRetention {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// A retained tree for `key`, if its proof still holds. A retained idle
-    /// tree whose proof fails is settled, or kept unresolved. Blocking I/O.
+    /// The folder for `key`, if its files are still right. Otherwise it is
+    /// removed if no game uses it. Blocks.
     fn reuse(&self, key: &[u8; 32]) -> Option<Arc<NativeTree>> {
         let (id, candidate) = self
             .lock()
@@ -209,7 +203,6 @@ impl NativeRetention {
                 }
                 entry.slot = NativeSlot::Settling;
                 drop(ledger);
-                // A failed settlement stays owned as an unresolved entry.
                 let _ = self.settle_entry(id, NativeSlot::Unresolved { tree: candidate });
                 None
             }
@@ -217,10 +210,10 @@ impl NativeRetention {
         }
     }
 
-    /// Capacity for a fresh tree of `bytes` accounted size, settling the
-    /// least recently used idle entries to make room. `None` when every
-    /// owned directory is in use or unresolved: the caller's session then
-    /// owns its directory alone. Blocking I/O.
+    /// A place for a new folder whose record takes `bytes`. Folders that no
+    /// game uses go first, the one used longest ago before the others. `None`
+    /// when every place is taken: the launch then keeps its folder to itself.
+    /// Blocks.
     fn reserve(&self, key: [u8; 32], bytes: u64) -> Option<NativeReservation> {
         self.reserve_for(key, bytes, false)
     }
@@ -269,14 +262,13 @@ impl NativeRetention {
             };
             let id = oldest.id;
             drop(ledger);
-            // A failed settlement stays owned and counted as unresolved.
             let _ = self.settle_entry(id, NativeSlot::Unresolved { tree });
         }
         None
     }
 
-    /// Settle a reserved entry, forgetting it only after all its files are gone.
-    /// A failure retains the exact receipt for another owner-driven attempt.
+    /// Removes a folder. It is forgotten once all its files are gone, and
+    /// otherwise stays for another attempt.
     fn settle_entry(&self, id: u64, retained: NativeSlot) -> std::io::Result<()> {
         let result = match &retained {
             NativeSlot::Unresolved { tree } => tree.directory.settle(),
@@ -317,8 +309,8 @@ impl NativeRetention {
         self.settle_entry(id, NativeSlot::Recovered { directory })
     }
 
-    /// Ends one session's use. True when the tree stays retained for reuse;
-    /// false when the caller owns its settlement.
+    /// Ends the use by one launch. False when the caller has to remove the
+    /// folder.
     fn release(&self, released: &Arc<NativeTree>) -> bool {
         let mut ledger = self.lock();
         let Some(entry) = ledger.entries.iter_mut().find(|entry| {
@@ -338,10 +330,7 @@ impl NativeRetention {
         true
     }
 
-    /// Settles every unused and unresolved entry once launches have
-    /// stopped. Succeeds only when retention owns nothing afterwards; an
-    /// entry in use, mid-publication or still unresolved is reported and kept.
-    /// Blocking I/O.
+    /// Removes every folder that no game uses. Fails if any is left. Blocks.
     pub(crate) fn settle_idle(&self) -> std::io::Result<()> {
         let unused = {
             let mut ledger = self.lock();
@@ -406,7 +395,6 @@ impl NativeRetention {
     }
 }
 
-/// The bookkeeping a fresh tree from `extraction` will retain.
 fn native_entry_bytes(extraction: &NativeExtraction, library_root: &Path) -> u64 {
     let sources = extraction.sources.iter().fold(0_u64, |bytes, source| {
         bytes.saturating_add(
@@ -426,8 +414,7 @@ fn native_entry_bytes(extraction: &NativeExtraction, library_root: &Path) -> u64
         )
 }
 
-/// One session's use of verified native files. Settling releases the use;
-/// the files are removed when no session uses them and retention ends.
+/// The native libraries of one launch.
 pub(crate) struct PreparedNatives {
     tree: Arc<NativeTree>,
     retention: Option<NativeRetention>,
@@ -435,8 +422,8 @@ pub(crate) struct PreparedNatives {
 }
 
 impl PreparedNatives {
-    /// Invoke only after the process tree and output have settled. A failed
-    /// cleanup leaves this receipt owning the remaining exact files for retry.
+    /// Call this once the process tree and its output have ended. After a
+    /// failure it can be called again.
     pub(crate) fn settle(&self) -> std::io::Result<()> {
         use std::sync::atomic::Ordering;
         if self.released.load(Ordering::Acquire) {
@@ -540,13 +527,11 @@ struct NativeManifestFile {
     size: u64,
 }
 
-/// Leftover native directories examined at startup.
+/// How many leftover folders a start looks at.
 const MAX_RECOVERED_NATIVE_DIRECTORIES: usize = 256;
 
-/// Settles native directories an earlier run of this application published
-/// and left behind (an exit while one was in use or retained). Each is
-/// removed only when its own manifest proves every file it holds; anything
-/// else stays exactly as found. Returns how many were settled. Blocking I/O.
+/// Removes the folders that an earlier run left behind, and returns how many. A
+/// folder only goes if its manifest names every file in it. Blocks.
 pub(crate) fn recover_native_directories(
     library: &ManagedLibraryOperation,
     retention: &NativeRetention,
@@ -582,8 +567,7 @@ struct NativeExtraction {
     files: Vec<(PortableFileName, Vec<u8>)>,
 }
 
-/// Immutable launch inputs from one fully verified inventory. No settings,
-/// account data, process handles or writable directories are retained.
+/// What a launch needs from an installed version.
 pub(crate) struct LaunchInputs {
     root: PathBuf,
     pub classpath: String,
@@ -715,8 +699,8 @@ pub(super) async fn prepare_natives(
     use axial_resource::{PhysicalIoClass, PhysicalWorkRequest};
     let warming = matches!(purpose, NativeUse::Warm);
 
-    // Speculation never evicts a tree or waits for capacity. Reserve both
-    // input and expanded bytes until publication has transferred ownership.
+    // Work ahead of Play neither removes a folder nor waits for a place. It
+    // reserves the memory for the archives and for what they unpack to.
     let admission = if warming {
         work.try_admit(PhysicalWorkRequest::background(
             PhysicalIoClass::Heavy,
@@ -729,8 +713,8 @@ pub(super) async fn prepare_natives(
     .map_err(|_| NativePreparationError::Limit)?;
     let prepared = admission
         .run_parallel(move |_, workers| -> Result<_, NativePreparationError> {
-            // A missing dispatch binary may only disable direct loading. Mandatory
-            // classifiers still go through their complete, independent checks.
+            // Without a dispatch library only direct loading is off. The libraries
+            // that the game needs are checked as always.
             let selected = if matches!(purpose, NativeUse::Optimized) {
                 &selected[..]
             } else {
@@ -740,8 +724,8 @@ pub(super) async fn prepare_natives(
                 return Ok(NativePreparation::Skipped);
             }
             let key = native_key(selected);
-            // A missing JNA binary falls back to the same mandatory classifiers
-            // as an ordinary launch. Serialize both publishers of that tree.
+            // Without the JNA library this is the same folder as for an
+            // ordinary launch, so both take the same lock.
             let (required, dispatch) = split_sources(selected);
             let base = if dispatch.is_some() && !required.is_empty() {
                 native_key(required)
@@ -864,8 +848,8 @@ impl NativePreparation {
                 reservation,
             } => (directory, reason, reservation),
         };
-        // The accepted task keeps this exact receipt and its capacity until
-        // settlement succeeds, even when a source changed after publication.
+        // The place stays taken until the folder is removed, even if an archive
+        // changed meanwhile.
         loop {
             let retained = directory.clone();
             if matches!(
@@ -928,8 +912,8 @@ fn jna(library: &ResolvedLibrary) -> bool {
             .ends_with(axial_minecraft::launch::maven_to_path(&library.name))
 }
 
-/// The native archives this version selects for `environment`, each with the
-/// exact integrity it must have. Reads no file.
+/// The native archives of this version for `environment`, with their digests.
+/// Reads no file.
 fn select_native_sources(
     library_root: &Path,
     version: &VersionJson,
@@ -937,8 +921,8 @@ fn select_native_sources(
     files: &ActivatedVersion,
     libraries: Vec<ResolvedLibrary>,
 ) -> Result<Arc<[SelectedNative]>, NativePreparationError> {
-    // This runs alongside discovery. Plan construction checks the prepared
-    // architecture against the actual probe before using the shortcut.
+    // The Java is still being looked for. The plan later checks that the
+    // architecture is the right one.
     let dispatch = JavaRequirement::for_game(&version.java_for(&version.id))
         .ok()
         .and_then(|java| dispatch_entry(&environment.os_name, java.architecture));
@@ -1053,8 +1037,8 @@ fn plan_native_extraction(
         });
     }
 
-    // Only overlap small archives when their compressed inputs fit alongside
-    // other admitted work. The expanded-byte and entry ceilings span all jobs.
+    // Only small archives are unpacked side by side, if they fit beside other
+    // work. The limits count all of them together.
     let work = axial_resource::process_physical_work();
     if warming && archive_bytes > 16 << 20 {
         return Err(NativePreparationError::Limit);
@@ -1282,7 +1266,7 @@ impl<'a> NativePayload<'a> {
             if entry.is_dir() || spelling.starts_with("META-INF/") {
                 continue;
             }
-            // The upstream macOS archive includes three builds with the same filename.
+            // The macOS archive holds three builds with the same filename.
             if glfw && spelling != "glfw-3.3.9.bin.MACOS/lib-x86_64/libglfw.3.dylib" {
                 continue;
             }
@@ -1705,8 +1689,8 @@ mod tests {
             "an unused tree stays retained for reuse"
         );
 
-        // A changed extracted file fails the proof: the failed tree is kept as
-        // an owned, unusable obligation and a fresh tree replaces it.
+        // A changed file: the folder is kept apart and a new one takes its
+        // place.
         let tampered = first.path().join("fixture-native.bin");
         std::fs::write(&tampered, b"changed").unwrap();
         let fresh = fixture.prepare(&version).await;
@@ -1717,8 +1701,7 @@ mod tests {
         assert_eq!(again.path(), fresh.path());
         again.settle().unwrap();
 
-        // Owner release settles every unused tree it can and reports what
-        // remains: the changed one, and one still in use.
+        // What remains is the changed folder and the one in use.
         assert!(retention.settle_idle().is_err());
         assert!(fresh.path().exists() && tampered.exists());
         fresh.settle().unwrap();
@@ -1739,14 +1722,14 @@ mod tests {
         }
         assert_eq!(retention.retained(), MAX_RETAINED_NATIVES);
 
-        // Every slot is in use: the next session owns its directory alone.
+        // Every place is taken, so the next launch keeps its folder to itself.
         let alone = fixture.prepare(&versions[4]).await;
         assert_eq!(retention.retained(), MAX_RETAINED_NATIVES);
         let alone_path = alone.path().to_owned();
         alone.settle().unwrap();
         assert!(!alone_path.exists());
 
-        // An idle directory is settled to make room for the next publication.
+        // A folder that no game uses makes room.
         let evicted = held.remove(0);
         let evicted_path = evicted.path().to_owned();
         evicted.settle().unwrap();
@@ -1755,7 +1738,7 @@ mod tests {
         assert!(!evicted_path.exists());
         assert_eq!(retention.retained(), MAX_RETAINED_NATIVES);
 
-        // An idle directory whose settlement fails stays owned and counted.
+        // One that can't be removed still counts.
         let damaged = held.remove(0);
         let damaged_path = damaged.path().to_owned();
         damaged.settle().unwrap();
@@ -1770,7 +1753,7 @@ mod tests {
             "the session owned its directory alone"
         );
 
-        // A reservation still publishing blocks release, as does use.
+        // A folder that is being made blocks this, as one in use does.
         held.push(admitted);
         let reservation = retention.reserve([9; 32], 1);
         assert!(reservation.is_none(), "every slot is owned");
@@ -1843,7 +1826,7 @@ mod tests {
         for n in 0..3 {
             let prepared = fixture.prepare(&fixture.version(n)).await;
             paths.push(prepared.path().to_owned());
-            // An exit while retained: no owner settles these directories.
+            // As after an exit, nobody removes these folders.
             std::mem::forget(prepared);
         }
         std::mem::forget(fixture.retention.clone());

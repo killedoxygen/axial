@@ -61,7 +61,7 @@ function triggerLabel(flow: UpdateFlow, latest: string): string {
   }
 }
 
-/** The card names the bare version; the dock's label keeps the `v`. */
+/** Without the `v`, which only the top bar's label keeps. */
 function bareVersion(version: string): string {
   return version.replace(/^v/i, '');
 }

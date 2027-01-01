@@ -42,16 +42,14 @@ function leftOut(item: TrayItem, packs: StagedPack[], fit: Fit | null): { label:
   };
 }
 
-/** Queued picks are no longer picked. */
 function queued(taken: ResolutionSelection[], plan?: ResolutionPlan): void {
   tellQueued(plural(taken.length, 'pick', 'picks'), plan);
   unstageAll(taken);
 }
 
 /**
- * The picks, read left to right: what they are (open it to review), what it runs on, then the one way to make it
- * real. Packs each become an instance and take the other picks that fit; with no pack the picks make one instance
- * or go into an existing one.
+ * Packs each become an instance and take the other picks that fit; with no pack the picks make one
+ * instance or go into an existing one.
  */
 export function Picks(): JSX.Element | null {
   const items = tray.value;

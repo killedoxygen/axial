@@ -29,8 +29,8 @@ const sourceRoot = resolve(frontend, 'src');
 /** @template T @param {T} value @returns {T} */
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
-// Execute the real clients, decoders and workflows. Only their external I/O
-// boundaries are substituted; no compiled files or shared build output.
+// Runs the real clients, decoders and workflows. Only what they talk to is
+// replaced.
 /** @template {keyof SourceModules} K @param {K} entry @param {Record<string, Record<string, unknown>>} [stubs] @returns {Promise<SourceModules[K]>} */
 async function loadSource(entry, stubs = {}) {
   const context = createContext({ URLSearchParams, setTimeout, clearTimeout });
@@ -242,7 +242,7 @@ async function actionHarness(planResponse = { ...conflictPlan, conflicts: [] }, 
   return { actions, requests, shown, notices };
 }
 
-/** The real staging owner over real signals; only the provider, notices and the tray's own module are stood in. */
+/** Only the provider, the notices and the tray's module are replaced. */
 async function picksHarness() {
   /** @type {Array<{ args: ApiCall, response: ReturnType<typeof deferred<unknown>> }>} */
   const requests = [];
@@ -334,7 +334,7 @@ test('a staged pack is read with the active Discover filters and decides which p
   assert.deepEqual([staging.value.fit, staging.value.pending], [null, true]);
   requests[0].response.resolve(packTarget('pack'));
   await asked(2);
-  // The pack's own loader and version are planned, never ranked among the versions the picks happen to share.
+  // The pack's own loader and version are planned, whatever versions the picks share.
   assert.deepEqual(requests[1].args, [
     'POST',
     '/content/plan',
@@ -485,7 +485,7 @@ test('a pack opens with the picks it takes, and picks alone or a plain create le
 });
 
 /**
- * The real picks, install action and queue client; instance creation, the provider and navigation are stood in.
+ * Only instance creation, the provider and navigation are replaced.
  * @param {{ unmade?: string[], refusing?: string[], whileQueueing?: (state: typeof import('../src/discover/state')) => void }} [given]
  * packs that are not created, instances that refuse a queue entry, and what the person does while one is asked for
  */

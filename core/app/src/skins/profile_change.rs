@@ -44,17 +44,15 @@ pub enum SkinError {
     Profile(#[from] ProfileMediaError),
 }
 
-/// The wardrobe of the selected account: the saved skins and its queued change, if any.
+/// The saved skins of the chosen account, and its waiting change.
 #[derive(Clone, Debug, Serialize, ts_rs::TS)]
 pub struct SavedSkinsResponse {
-    /// The selected account.
     pub account_id: Option<AccountId>,
     pub skins: Vec<SavedSkinRecord>,
     pub pending: Option<PendingSkinStatus>,
 }
 
-/// Constructed once per isolated application profile. The root pin and task
-/// owner outlive a disconnected HTTP waiter and all accepted provider effects.
+/// One for each profile. Its changes go on when the request is gone.
 pub struct ProfileMedia {
     pub library: SavedSkinLibrary,
     pub delivery: TextureDelivery,
@@ -1118,7 +1116,7 @@ mod tests {
             service.flush_account(&account).await,
             Err(ProfileMediaError::UncertainChange.into())
         );
-        // The next explicit apply first reads what the provider really has.
+        // Another try first asks what Minecraft has.
         choose(&service, &first);
         service.flush_account(&account).await.unwrap();
         close(&service).await;

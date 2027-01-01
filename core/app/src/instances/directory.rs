@@ -1,5 +1,5 @@
-//! The registry owns instance rows; other features compose its commands inside
-//! their own metadata transaction instead of writing the table directly.
+//! The records of instances and their folders. Other features call these
+//! commands in their own transaction and don't write the table.
 
 use super::model::{
     Instance, InstanceError, InstanceId, InstancePatch, InstanceRecord, InstanceResult,
@@ -20,8 +20,8 @@ use std::{
     sync::Arc,
 };
 
-/// Sole issuer of registered instance file authority. Mutations reserve the
-/// opaque target; reads retain and recheck its exact binding.
+/// Hands out the folders of registered instances. Whoever changes one holds it,
+/// and whoever reads it checks again afterwards that it is the same.
 #[derive(Clone)]
 pub struct InstanceDirectories {
     registry: Registry,
@@ -100,8 +100,8 @@ impl InstanceDirectories {
         Ok(admitted)
     }
 
-    /// The session lends its existing exclusion for metadata only. Startup
-    /// recency and earlier edits may have advanced the row since launch.
+    /// Uses the hold of the running game, which is enough for the record. The
+    /// record may have changed since the launch.
     pub(super) fn update_retained(
         &self,
         admitted: &RegisteredInstance,
@@ -212,8 +212,8 @@ pub(super) fn open_folder(pin: &GenerationPin, name: &str) -> InstanceResult<Sco
     Ok(instances_parent(pin)?.open_directory(&name)?)
 }
 
-/// Bounded resource reads retain the directory's generation pin, not a mutation
-/// lease. Recheck the live binding before returning owned bytes or metadata.
+/// An instance to read from. It doesn't stop changes, so check it again before
+/// handing out what was read.
 pub(crate) struct ReadInstance {
     registry: Registry,
     record: InstanceRecord,
@@ -282,8 +282,8 @@ fn validate_binding(
 /// The revision of a record that nothing has changed since its instance was made.
 pub(super) const CREATED_REVISION: u64 = 1;
 
-/// Retain this value through all work, including process output drainage and
-/// persistence. A clone transfers the same admission, not a new operation.
+/// Keep this until all work has ended, also the output and what is stored. A
+/// clone is the same hold.
 #[derive(Clone)]
 pub struct RegisteredInstance {
     registry: Registry,
@@ -337,8 +337,7 @@ impl RegisteredInstance {
         Ok(Self { record, ..self })
     }
 
-    /// The session calls this only after observing successful startup, while
-    /// retaining the same admission that was validated before process spawn.
+    /// The game has started and still holds its instance.
     pub(crate) fn record_successful_launch(&self, launched_at: &str) -> InstanceResult<()> {
         self.validate_current()?;
         self.registry
@@ -391,7 +390,7 @@ pub struct Registry {
 }
 
 impl Registry {
-    /// Migrations are run once by the composition owner before construction.
+    /// The tables must exist already.
     pub fn new(storage: Arc<MetadataStore>) -> Self {
         Self { storage }
     }
@@ -481,7 +480,7 @@ impl Registry {
         })
     }
 
-    /// Call only inside an admitted operation holding this instance's exclusion.
+    /// The caller holds this instance.
     pub fn update(&self, id: &InstanceId, patch: InstancePatch) -> InstanceResult<InstanceRecord> {
         self.storage.transaction(|tx| {
             let mut record = get_in(tx, id)?;

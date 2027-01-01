@@ -1,7 +1,7 @@
 import type { Print } from './print';
 
-// Keep alternate viewpoints on the edge of the landscape. The landmark owns
-// everything inside it, including its waterline, vegetation and light source.
+// Other viewpoints only change the edge of the landscape and leave the landmark
+// as it is.
 function overlook(p: Print): void {
   p.cut('#482442', 'M-2500 162L-548 201-426 281-352 365-217 403 62 467 204 458 346 408 421 380 1100 310V750H-2500Z');
   p.cut('#181827', 'M-2500 170L-584 220-435 315-361 373-229 431-120 443 49 493 242 467 417 394 1100 331V750H-2500Z');

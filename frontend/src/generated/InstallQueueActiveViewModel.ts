@@ -6,7 +6,6 @@ import type { OperationId } from "./OperationId";
 
 export type InstallQueueActiveViewModel = { queue_id: string, install_id?: string, operation_id?: OperationId, 
 /**
- * Unix epoch milliseconds for when the install session began running.
- * Omitted while the queue entry is only reserved in the active lane.
+ * Unix milliseconds. Missing until the installation runs.
  */
 install_started_at_ms?: number, kind: InstallKind, title: string, label: string, summary: string, install_item: InstallItem, progress: InstallProgressViewModel, };

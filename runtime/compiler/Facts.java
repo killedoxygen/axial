@@ -53,7 +53,6 @@ final class Facts {
         }, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG);
     }
 
-    /** Every class that a constant pool names. */
     static List<String> named(ClassReader reader) {
         var names = new ArrayList<String>();
         var buffer = new char[reader.getMaxStringLength()];

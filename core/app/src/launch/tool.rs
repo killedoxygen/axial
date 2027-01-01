@@ -1,4 +1,4 @@
-//! Runs one contained tool at a time ahead of Play.
+//! Runs one tool at a time ahead of Play.
 
 use axial_minecraft::process::{self, OwnedProcess, SpawnError};
 use std::{

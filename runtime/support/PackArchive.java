@@ -5,7 +5,10 @@ import java.lang.ref.SoftReference;
 import java.util.*;
 import java.util.zip.*;
 
-/** Bounded indexes for one open archive. ZipFile still owns decoding, duplicate names and every hit. */
+/**
+ * Two indexes for one open archive. ZipFile still decodes, handles duplicate names and answers
+ * every hit.
+ */
 public final class PackArchive extends ZipFile {
     private static final int MASK = (1 << 17) - 1;
     private BitSet names;
@@ -17,7 +20,8 @@ public final class PackArchive extends ZipFile {
     }
 
     @Override public synchronized ZipEntry getEntry(String name) {
-        // Preview reads open the pack only for metadata. Avoid scanning those archives.
+        // Previews open a pack only for its metadata, so the index waits for more
+        // lookups.
         if (++lookups == 64 && size() <= 16384) names = index();
         if (names != null && name != null && !names.get(name.hashCode() & MASK)) {
             for (int i = 0; i < name.length(); i++)
@@ -27,7 +31,8 @@ public final class PackArchive extends ZipFile {
         return super.getEntry(name);
     }
 
-    // Reloads list an archive once per resource kind. The memory stays reclaimable after them.
+    // Reloads list an archive once for each kind of resource. The memory can be reclaimed
+    // afterwards.
     @Override public synchronized Enumeration<? extends ZipEntry> entries() {
         List<ZipEntry> known = listing == null ? null : listing.get();
         if (known == null && ++scans > 1 && scans <= 4) {

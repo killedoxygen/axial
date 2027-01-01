@@ -1,4 +1,4 @@
-//! HTTP adapts domain-owned sessions; reconnects never repeat a launch mutation.
+//! Reconnecting to a session never repeats a launch.
 
 use super::error::{ApiResult, Extracted};
 use axial_app::launch::{

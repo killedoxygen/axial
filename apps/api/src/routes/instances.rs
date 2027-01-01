@@ -29,7 +29,6 @@ struct Services {
     sessions: SessionManager,
 }
 
-/// Authentication and origin admission are attached once by API composition.
 pub fn router(
     instances: Arc<InstanceService>,
     setup: Arc<SetupService>,

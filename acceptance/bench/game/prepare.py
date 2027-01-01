@@ -1,4 +1,4 @@
-"""Build the local workload driver and byte-identical packaging controls."""
+"""Build the test driver and the archives for the packaging comparison."""
 
 import argparse
 import fcntl
@@ -65,7 +65,6 @@ def compile_driver(java):
 
 
 def package(client, arm, entry):
-    # Every class and resource comes from the same verified local input.
     target = LAB / (arm + ".jar")
     expected = {}
     with ZipFile(client) as source, ZipFile(target, "x") as jar:

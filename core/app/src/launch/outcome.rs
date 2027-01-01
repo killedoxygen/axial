@@ -1,5 +1,4 @@
-//! Neutral launch evidence and terminal outcome classification.
-//! No repair, retry, relaunch, or process ownership is granted by an outcome.
+//! How a game ended and why.
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -74,7 +73,7 @@ impl GlCheck {
     }
 }
 
-/// Captured evidence contains no command arguments, paths, credentials, or raw output.
+/// Holds no arguments, paths, sign-ins or output.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LaunchEvidence {
     pub boot_observed: bool,
@@ -174,7 +173,7 @@ pub struct SessionOutcome {
 }
 
 impl SessionOutcome {
-    /// Used only when the process owner knows spawn did not create a child.
+    /// The system did not start the process.
     pub fn spawn_failed() -> Self {
         Self {
             kind: SessionOutcomeKind::Failed,

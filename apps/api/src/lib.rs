@@ -1,5 +1,3 @@
-//! Composition for the application and its local HTTP API.
-
 #[cfg(test)]
 mod fixture;
 #[cfg(feature = "embedded-frontend")]
@@ -82,7 +80,6 @@ impl<T: Into<String>> From<T> for NotStarted {
     }
 }
 
-/// Explicit shell dependencies. Features receive their own narrow dependencies.
 pub struct DesktopServices {
     pub server: Arc<ServerHandle>,
     pub tasks: TaskOwner,
@@ -110,7 +107,6 @@ pub struct ServerHandle {
     installs: Arc<InstallQueue>,
     stop: watch::Sender<bool>,
     serving: watch::Receiver<()>,
-    /// The local API and telemetry.
     workers: Mutex<JoinSet<()>>,
 }
 
@@ -196,8 +192,7 @@ fn configured_telemetry() -> Option<CollectorConfig> {
     }
 }
 
-/// Explicit profile injection keeps browser, desktop, and acceptance tests on
-/// the same composition without reading process-global configuration.
+/// Starts with the given profile instead of the one from the environment.
 pub async fn start_in_profile(
     profile_root: PathBuf,
     extra_origin: Option<&str>,
@@ -227,7 +222,7 @@ async fn start_profile(
     result
 }
 
-/// Test-only provider endpoints; credentials stay in memory under the app's task owner.
+/// Provider addresses for tests.
 #[cfg(test)]
 #[derive(Default)]
 struct TestInputs {
@@ -336,8 +331,8 @@ async fn start_profile_inner(
         })
         .await
         .map_err(|_| "Profile initialization was interrupted.".to_string())??;
-    // Recovery can commit real feature outcomes. It must observe the persisted
-    // consent and identity loaded above, never the default startup state.
+    // Recovery can report events, so it has to see the stored consent and not
+    // the default.
     telemetry
         .consent_change()
         .await
@@ -702,8 +697,8 @@ async fn serve(
                         }
                     }
                     connection.as_mut().graceful_shutdown();
-                    // Domain effects are already settled. Only transport I/O
-                    // may be dropped at this deadline, including idle SSE.
+                    // All work has ended. Only open connections such as event
+                    // streams are cut off here.
                     let _ = tokio::time::timeout(PATIENCE, &mut connection).await;
                 });
             }

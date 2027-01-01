@@ -135,7 +135,6 @@ export function SkinRoom({
   onSaveLookup,
 }: {
   model: SkinStageModel;
-  /** Who would wear it. */
   account: AccountView | null;
   canWear: boolean;
   offline: boolean;

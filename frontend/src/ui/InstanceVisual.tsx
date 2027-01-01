@@ -14,7 +14,6 @@ export function toneOf({ tone }: VisualInstance): { 'data-depth': number; 'data-
   return { 'data-depth': index % 3, 'data-turn': (index * 2) % 7 };
 }
 
-/** The loader whose mark stands for an instance. */
 export function loaderOf(inst: VisualInstance): LoaderKey {
   const key = inst.version_display?.loader_key;
   return key === 'fabric' || key === 'quilt' || key === 'forge' || key === 'neoforge' ? key : 'vanilla';

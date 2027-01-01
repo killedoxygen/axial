@@ -1,4 +1,4 @@
-//! Modrinth response decoding and validation, independent of transport.
+//! Reads the answers of Modrinth.
 
 use super::catalog::{ContentError, ContentResult};
 use super::compatibility::usual_first;
@@ -309,8 +309,8 @@ pub(super) fn map_search_page(
         .hits
         .into_iter()
         .map(|hit| {
-            // A project of several types is listed under each of them and keeps
-            // its primary type, the one installs are admitted against.
+            // A project of several types is listed under each of them. It keeps
+            // its primary type, which installs are checked against.
             let listed = hit.project_type == queried
                 || hit.all_project_types.iter().any(|kind| kind == queried);
             let item = map_search_hit(hit)?;
@@ -408,7 +408,7 @@ pub(super) fn project_id_of(id: &CanonicalId) -> ContentResult<String> {
     Ok(project.to_string())
 }
 
-/// Modrinth's loader tags, which search results mix into their categories.
+/// Modrinth mixes its loader tags into the categories of search results.
 const SEARCH_LOADER_TAGS: [&str; 29] = [
     "babric",
     "bta-babric",
@@ -446,7 +446,6 @@ pub(super) fn map_search_hit(hit: dto::SearchHit) -> ContentResult<CanonicalCont
     let kind = kind_from_project_type(&hit.project_type).ok_or_else(|| {
         ContentError::ProviderMetadataInvalid("unknown content project type".to_string())
     })?;
-    // Search hits list loaders among their categories rather than separately.
     let loaders = hit
         .categories
         .iter()
@@ -671,9 +670,10 @@ pub(super) fn map_dependency(
             !label.trim().is_empty() && label.len() <= 1024 && !label.chars().any(char::is_control)
         });
         match kind {
-            // Embedded records carry no separate dependency or file authority.
+            // An embedded file comes with this one.
             DependencyKind::Embedded if named || dependency.file_name.is_none() => return Ok(None),
-            // Preserve the unresolved requirement so install admission can refuse it.
+            // Keep a requirement that can't be identified, so that the install is
+            // refused.
             DependencyKind::Required if named => {}
             _ => {
                 return Err(ContentError::ProviderMetadataInvalid(
@@ -882,7 +882,7 @@ mod tests {
             Some("https://cdn.modrinth.com/data/textures/cover.webp")
         );
         assert_eq!(page.items[1].cover_url, None);
-        // Listed under another type only, the same hit does not belong to this page.
+        // The same hit under another type only doesn't belong to this page.
         let shaders = ContentQuery::new(ContentKind::ShaderPack);
         assert!(map_search_page(&shaders, serde_json::from_value(payload).unwrap()).is_err());
     }

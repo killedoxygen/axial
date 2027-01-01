@@ -5,7 +5,7 @@ export interface Pixel {
   tone: string;
 }
 
-/** Composite the two front layers before measuring each pixel's place in the theme's neutral range. */
+/** Put the two front layers together before placing each pixel in the theme's neutral range. */
 export async function readPortrait(src: string): Promise<Pixel[]> {
   const bitmap = await loadSkinBitmap(src);
   try {

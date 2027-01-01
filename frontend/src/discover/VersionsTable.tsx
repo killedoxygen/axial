@@ -23,7 +23,6 @@ const CHANNELS: SelectFieldOption<'' | ReleaseChannel>[] = [
 const FIRST_PAGE = 10;
 const GAME_VERSIONS_SHOWN = 3;
 
-/** The distinct values across the versions, under an "any" choice. */
 function valueOptions(
   versions: ContentVersion[],
   read: (version: ContentVersion) => string[],
@@ -35,7 +34,7 @@ function valueOptions(
   return [{ value: '', label: any }, ...values.map((value) => ({ value, label: label(value) }))];
 }
 
-/** Every version of a project. A target instance starts the filters on what fits it; they stay editable. */
+/** With a target instance the filters start on what fits it. */
 export function VersionsTable({
   detail,
   instance,

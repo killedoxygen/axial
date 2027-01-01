@@ -1,4 +1,4 @@
-//! Strict content ownership records. Decoding metadata never grants file authority.
+//! The record of installed content, kept in each instance.
 
 use super::catalog::{ContentError, ContentResult};
 use super::model::{CanonicalId, ContentDependency, ContentKind, FileRef, ProviderId};
@@ -75,13 +75,13 @@ pub struct ManifestEntry {
     title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pack_installation: Option<PackInstallation>,
-    /// Display version of a modpack, recorded from its index.
+    /// The version that the index of a modpack shows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     version_number: Option<String>,
 }
 
-/// Evidence for an idempotent creation handoff, not permission to overwrite or
-/// remove these paths. Pack removal continues to remove provenance only.
+/// Tells whether the creation has finished. It gives no permission to overwrite
+/// or remove these paths: removing a pack only removes its record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PackInstallation {
@@ -267,7 +267,7 @@ impl ManifestEntry {
         self.pack_installation.as_ref()
     }
 
-    /// Instance paths a modpack placed, for display membership only.
+    /// The paths that a modpack placed, to show what belongs to it.
     pub fn pack_paths(&self) -> impl Iterator<Item = &str> {
         self.pack_installation
             .iter()
@@ -278,7 +278,7 @@ impl ManifestEntry {
         self.version_number.as_deref()
     }
 
-    /// Display text only; an empty or oversized version is not recorded.
+    /// Only shown. An empty or too long version is not recorded.
     pub(crate) fn record_version_number(&mut self, version: &str) {
         let version = version.trim();
         self.version_number =
@@ -375,7 +375,7 @@ pub(super) fn listed(names: &[&str]) -> String {
     }
 }
 
-/// Public refusal naming the enabled content that still needs the target.
+/// Names the enabled content that still needs the target.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, ts_rs::TS)]
 pub struct RequiredRefusal {
     pub error: String,
@@ -486,7 +486,7 @@ impl ContentManifest {
         self.entries.iter().find(|entry| &entry.canonical_id == id)
     }
 
-    /// The modpack whose recorded installation placed this exact file.
+    /// The modpack that placed this exact file.
     pub fn installing_pack(&self, entry: &ManifestEntry) -> Option<&ManifestEntry> {
         let path = format!(
             "{}/{}",
@@ -544,7 +544,7 @@ impl ContentManifest {
         Ok(self.try_upsert_batch(vec![entry])?.into_iter().next())
     }
 
-    /// Validate the entire replacement before changing even the first entry.
+    /// Checks all entries before it changes the first.
     pub fn try_upsert_batch(
         &mut self,
         additions: Vec<ManifestEntry>,
@@ -626,7 +626,7 @@ impl ContentManifest {
     }
 }
 
-/// Only authenticated observations enter this resolver input; metadata alone is insufficient.
+/// The entries whose files were read and match.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LiveManagedContent {
     entries: HashMap<CanonicalId, ManifestEntry>,

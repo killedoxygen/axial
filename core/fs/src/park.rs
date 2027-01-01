@@ -8,7 +8,7 @@ pub enum FileParkOutcome {
         error: io::Error,
         request: FileParkRequest,
     },
-    /// The original binding was restored with stable but different content.
+    /// The original name was restored, but with other content.
     Preserved {
         error: io::Error,
         file: FileCapability,
@@ -21,7 +21,7 @@ pub enum FileParkOutcome {
 pub enum FileParkResolution {
     Parked(ParkedFile),
     NoEffect(FileParkRequest),
-    /// The original binding was restored with stable but different content.
+    /// The original name was restored, but with other content.
     Preserved {
         error: io::Error,
         file: FileCapability,
@@ -615,13 +615,12 @@ impl_redacted_debug!(DirectoryRemovalObligation);
 #[derive(Debug)]
 pub enum DirectoryTreeRemovalOutcome {
     Removed,
-    /// Native traversal did not start; the exact parked root remains owned by
-    /// a retry-only carrier.
+    /// Nothing was removed yet. The parked folder can only be tried again.
     Retained {
         error: io::Error,
         retained: RetainedDirectoryTreeRemoval,
     },
-    /// The parked root topology could not be proven after the attempt.
+    /// It is unknown what is left of the parked folder.
     Indeterminate(DirectoryTreeRemovalObligation),
 }
 
@@ -816,15 +815,12 @@ impl ParkedDirectory {
         }
     }
 
-    /// Removes every descendant bound inside the claimed parked root without
-    /// following links or reparse points. Entries concurrently introduced
-    /// inside that deletion root are part of the deletion scope; its original
-    /// and parked sibling bindings remain outside that scope.
+    /// Removes everything in the parked folder without following links or
+    /// reparse points, also what was added meanwhile.
     ///
-    /// The capability authority and root lease serialize cooperating namespace
-    /// writers. A non-cooperating process that concurrently rewrites the same
-    /// private namespace is outside that authority; Linux has no unprivileged
-    /// handle-targeted unlink that could close its final name/unlink race.
+    /// The root lease keeps other Axial code out, but not other programs: Linux
+    /// can't delete a file by its handle, so a program that swaps names in this
+    /// folder at that moment can't be excluded.
     pub fn remove_tree(self) -> DirectoryTreeRemovalOutcome {
         let authority = match self.authority() {
             Ok(authority) => authority,

@@ -37,10 +37,10 @@ type ModFile = Pick<InstanceModInfo, 'name' | 'enabled'>;
 
 export { cachedModProvenance, type ModProvenance } from './mod-provenance-cache';
 
-/** Provenance, pictures and update state for an instance's content, keyed by filename and
- * canonical id. Names land as soon as the listing does; pictures and updates are best-effort
- * and stream in as later snapshots so they never delay it. Snapshots are cached per instance so
- * revisiting the tab paints instantly; what was last found stays until the next check answers. */
+/**
+ * Names come with the list. Pictures and updates follow when they arrive. What was last found
+ * stays until then.
+ */
 export async function fetchModProvenance(
   instanceId: string,
   onData: (provenance: ModProvenance) => void,
@@ -138,7 +138,6 @@ export async function applyModUpdates(inst: EnrichedInstance, requested: Availab
   );
 }
 
-/** Queues these versions, whether they replace a file or join the instance. */
 export async function installModVersions(
   inst: EnrichedInstance,
   versions: ResolutionSelection[],
@@ -222,8 +221,7 @@ async function updateModEnabled(
   await setModEnabledCommand(inst.id, modName, enabled, withDependents);
 }
 
-/** Disable a mod; when others need it, offer to disable them too. Resolves
- * false when the person keeps it enabled. */
+/** False if the person keeps it enabled. */
 async function disableMod(inst: EnrichedInstance, mod: ModFile, title: string, ask: Ask): Promise<boolean> {
   try {
     await updateModEnabled(inst, mod.name, false);
@@ -269,8 +267,10 @@ export async function setModEnabled(
   });
 }
 
-/** Disable dependents before what they need: a dependent's own dependents are
- * a strict subset of its dependency's, so fewer dependents goes first. */
+/**
+ * Dependents first. Whatever needs a dependent needs its dependency too, so the
+ * mod with fewer dependents goes first.
+ */
 async function disableOrder(inst: EnrichedInstance, mods: ModFile[]): Promise<ModFile[]> {
   if (mods.length < 2) return mods;
   const listed = await listInstanceContent(inst.id).catch(() => null);

@@ -1,7 +1,6 @@
-//! What a mod jar's own loader metadata says it needs. Provider metadata cannot
-//! express loader-version floors or exact mod-id pins, so content installs read
-//! them from the staged jars before publication. Anything this module cannot
-//! parse is treated as unknown and never refuses an install.
+//! What the metadata in a mod's jar says it needs. The provider doesn't know
+//! the loader versions or mod versions a mod asks for, so they are read from
+//! the downloaded jars. What can't be read never stops an install.
 
 use axial_minecraft::loaders::LoaderComponentId;
 use std::cmp::Ordering;
@@ -16,7 +15,6 @@ const MAX_NESTED_JARS: usize = 4096;
 /// A copy inside of a mod says nothing, because the newest one is used.
 const UNKNOWN_VERSIONS: [&str; 3] = ["java", "fabric-loader", "mixinextras"];
 
-/// The game a mod joins: loader component, loader version and Minecraft version.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Target {
     loader: LoaderComponentId,
@@ -41,14 +39,14 @@ impl Target {
         })
     }
 
-    /// Quilt reinterprets Fabric metadata, so only loaders whose own metadata
-    /// format is read here are checked.
+    /// Quilt reads Fabric's metadata in its own way, so its mods are not
+    /// checked.
     pub(crate) fn is_checked(&self) -> bool {
         self.loader != LoaderComponentId::Quilt
     }
 }
 
-/// One jar's declarations, including the ids of jars nested inside it.
+/// What one jar says, with the ids of the jars inside it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Declared {
     name: Option<String>,
@@ -91,9 +89,8 @@ impl Jar {
     }
 }
 
-/// The mods that stay in the instance, the ids they provide and their own
-/// declarations. A partial inventory still checks versions but never reports
-/// a missing id.
+/// The mods that stay, with the ids that they provide. If some couldn't be
+/// read, versions are still checked, but no id counts as missing.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Inventory {
     provided: HashMap<String, Vec<Option<String>>>,
@@ -143,7 +140,8 @@ pub(crate) struct Refusal {
     pub(crate) candidates: Vec<usize>,
 }
 
-/// The candidates' own needs and conflicts, and those of staying mods they affect.
+/// What the candidates need and contradict, and what the staying mods say about
+/// them.
 pub(crate) fn refusals(
     target: &Target,
     candidates: &[(String, Declared)],
@@ -474,7 +472,7 @@ fn forge(archive: &mut zip::ZipArchive<Cursor<&[u8]>>, name: &str) -> Option<Dec
     Some(declared)
 }
 
-/// `None` when either side cannot be read; unknown is never a refusal.
+/// `None` when one side can't be read, which never stops an install.
 fn satisfies(loader: LoaderComponentId, version: &str, predicates: &[String]) -> Option<bool> {
     let version = Version::parse(version, false)?;
     let mut any_unknown = false;
@@ -552,8 +550,8 @@ fn lowest(range: &str) -> &str {
     range[..end].trim()
 }
 
-/// Numeric release components with an optional pre-release, build metadata
-/// ignored, matching how Fabric and Maven order mod versions.
+/// Numeric parts with an optional pre-release, as Fabric and Maven order mod
+/// versions. Build metadata is ignored.
 #[derive(Debug, PartialEq, Eq)]
 struct Version {
     parts: Vec<Option<u64>>,

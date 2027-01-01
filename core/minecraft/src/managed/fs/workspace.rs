@@ -1,12 +1,12 @@
-//! One disposable folder for tools that write their own files. Only what its
-//! owner publishes outlives it, and an interrupted run leaves it for the next.
+//! A folder for tools that write their own files. Only what is published from
+//! it stays. The next run removes what an interrupted one left.
 
 use super::*;
 
 const PARENT: &str = "compiled";
 const NAME: &str = "workspace";
 const UNUSED: &str = "unused";
-/// Everything that this folder publishes. Other files in it are not ours.
+/// What is published. Other files in it are not ours.
 const EXTENSIONS: [&str; 4] = ["jar", "json", "jsa", "tab"];
 /// Java maps no larger file at once.
 const MAX_OUTPUT_BYTES: u64 = i32::MAX as u64;

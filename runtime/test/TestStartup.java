@@ -8,7 +8,7 @@ import java.util.zip.*;
 import org.objectweb.asm.Type;
 import org.objectweb.asm.tree.*;
 
-/** Each region is ordinary code. The analysis reads its bytes and never runs it. */
+/** Each region is ordinary code that the analysis only reads. */
 final class TestStartup {
     interface Task { int run(int input); }
     interface Job { Object run(int input); }

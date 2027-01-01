@@ -36,7 +36,7 @@ export function presentationPaused(): boolean {
   return idle || document.hidden;
 }
 
-/** Only presentation work may sleep. Session lifecycles and recovery continue. */
+/** Only for what is drawn. Sessions and recovery must go on. */
 export function whileVisible(refresh: () => void, intervalMs: number): () => void {
   let timer: number | undefined;
   const sync = (): void => {

@@ -80,7 +80,6 @@ export const KIND_CATEGORIES: Record<ContentKind, string[]> = {
   ],
 };
 
-/** What can be made, and what the instances here already are. */
 export function gameVersionOptions(
   instances: EnrichedInstance[],
   catalog: CreateVersionRow[],

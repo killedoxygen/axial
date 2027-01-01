@@ -52,7 +52,8 @@ pub(crate) fn available_bytes(handle: &impl AsRawHandle) -> Option<u64> {
         FILE_FS_SIZE_INFORMATION, FileFsSizeInformation, IO_STATUS_BLOCK,
         NtQueryVolumeInformationFile,
     };
-    // Directory handles are synchronous. Both outputs live through the query.
+    // Directory handles are synchronous, and both outputs live through the
+    // query.
     let mut status = unsafe { std::mem::zeroed::<IO_STATUS_BLOCK>() };
     let mut size = unsafe { std::mem::zeroed::<FILE_FS_SIZE_INFORMATION>() };
     let result = unsafe {
@@ -1312,7 +1313,7 @@ fn opened_directory_leaf_name(directory: &DirectoryHandle) -> io::Result<OsStrin
 }
 
 fn opened_file_path(file: &File) -> io::Result<PathBuf> {
-    // Most paths fit the stack buffer; any refusal retries with the full bound.
+    // Most paths fit this buffer. If not, try again with the full size.
     let mut short = [0_u64; 2 * 1024 / size_of::<u64>()];
     if let Ok(path) = opened_file_path_in(file, &mut short) {
         return Ok(path);
@@ -1737,7 +1738,7 @@ pub(crate) fn file_binding_state(
     }
 }
 
-/// Whether `name` binds `expected` as an exact single-link regular file.
+/// Whether `name` is the only link to `expected`, a regular file.
 pub(crate) fn exact_file_binding(
     parent: &DirectoryHandle,
     name: &OsStr,
@@ -2695,8 +2696,7 @@ fn rename_handle_no_replace(
         .checked_mul(size_of::<u16>())
         .and_then(|value| u32::try_from(value).ok())
         .ok_or_else(name_too_long)?;
-    // FILE_RENAME_INFORMATION includes one UTF-16 slot; allocation follows the
-    // documented structure size plus the exact variable filename bytes.
+    // FILE_RENAME_INFORMATION already includes one UTF-16 unit of the name.
     let buffer_bytes = size_of::<FILE_RENAME_INFORMATION>()
         .checked_add(filename_bytes as usize)
         .ok_or_else(name_too_long)?;
@@ -3112,8 +3112,6 @@ fn validate_cached_windows_lease_name_class(
     cached_revision: &RwLock<Option<DirectoryStamp>>,
 ) -> io::Result<()> {
     let observed_revision = directory_revision(&root.handle)?;
-    // This is the same kernel-revision trust boundary as exact directory binding:
-    // cooperative namespace mutations invalidate the proof before another scan is skipped.
     if cached_revision
         .read()
         .map_err(|_| io::Error::other("lease name-class proof lock is poisoned"))?
@@ -3252,8 +3250,8 @@ fn nt_open_relative_with_information(
             "NtCreateFile succeeded without returning a handle",
         ))
     } else {
-        // NT_SUCCESS transfers one valid owned handle through the non-null
-        // output slot; failure leaves that slot unspecified and is never wrapped.
+        // NT_SUCCESS means that the output holds a valid handle that we own.
+        // After a failure its content is unspecified.
         Ok(NtOpenResult {
             handle: unsafe { File::from_raw_handle(handle.cast()) },
             information: status.Information,
@@ -3370,7 +3368,7 @@ fn query_basic(handle: &File) -> io::Result<FILE_BASIC_INFO> {
     if success == 0 {
         Err(io::Error::last_os_error())
     } else {
-        // The API initializes the complete fixed structure on success.
+        // The API fills the whole structure on success.
         Ok(unsafe { value.assume_init() })
     }
 }
@@ -3388,7 +3386,7 @@ fn query_standard(handle: &File) -> io::Result<FILE_STANDARD_INFO> {
     if success == 0 {
         Err(io::Error::last_os_error())
     } else {
-        // The API initializes the complete fixed structure on success.
+        // The API fills the whole structure on success.
         Ok(unsafe { value.assume_init() })
     }
 }
@@ -3406,7 +3404,7 @@ fn query_id(handle: &File) -> io::Result<FILE_ID_INFO> {
     if success == 0 {
         Err(io::Error::last_os_error())
     } else {
-        // The API initializes the complete fixed structure on success.
+        // The API fills the whole structure on success.
         Ok(unsafe { value.assume_init() })
     }
 }

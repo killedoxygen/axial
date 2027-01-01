@@ -1,4 +1,4 @@
-// Release builds are GUI applications; a console subsystem opens an empty terminal window.
+// Without this Windows opens an empty terminal window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod auth;
@@ -60,9 +60,9 @@ fn allow_more_open_files() {
 }
 
 fn app_context() -> tauri::Context<tauri::Wry> {
-    // Track the inline configuration read by the context macro.
+    // Rebuilds when the inline configuration changes, which the macro reads.
     let _ = option_env!("TAURI_CONFIG");
-    // The macro embeds platform symbols, so keep a single expansion.
+    // The macro embeds platform symbols, so it can only be expanded once.
     tauri::generate_context!()
 }
 
@@ -302,7 +302,7 @@ async fn give_up(
     std::process::exit(1)
 }
 
-/// Poisoning never discards retained ownership; the guarded state stays authoritative.
+/// The state is still right after a panic elsewhere.
 fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|error| error.into_inner())
 }

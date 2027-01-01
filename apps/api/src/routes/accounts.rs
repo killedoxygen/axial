@@ -18,15 +18,12 @@ struct Accounts {
 }
 
 impl Accounts {
-    /// Every command answers with the accounts as it left them.
     async fn after(&self, done: Result<(), AuthError>) -> ApiResult<AccountListResponse> {
         done?;
         Ok(Json(self.auth.account_list(self.sign_in_available).await?))
     }
 }
 
-/// Mount inside the authenticated local API boundary. The native composition sets
-/// `sign_in_available` only after its sign-in window commands are registered.
 pub fn router(auth: Arc<AuthService>, sign_in_available: bool) -> Router {
     Router::new()
         .route("/api/v1/accounts", get(list))

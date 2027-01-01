@@ -18,7 +18,7 @@ export interface Fit {
   drops: ReadonlySet<string> | null;
 }
 
-/** What a check found, or why it found nothing. A failed check is not an empty answer. */
+/** A failed check is not an empty answer. */
 type Answer<T> = { value: T } | { error: string };
 const errorOf = (answer: Answer<unknown> | null | undefined): string | null =>
   answer && 'error' in answer ? answer.error : null;
@@ -30,7 +30,6 @@ const extrasKey = (items: TrayItem[]): string =>
 const question = (target: ModpackTarget, extras: TrayItem[]): string =>
   `${target.loader ?? ''}\n${target.minecraft}\n\n\n${extrasKey(extras)}`;
 
-/** What each staged pack needs, by pack and pinned version. */
 const packTargets = signal<ReadonlyMap<string, ModpackTarget>>(new Map());
 /** Where picks with no pack can live, with the picks it answers. */
 const candidates = signal<{ key: string; answer: Answer<CompatCandidate[]> } | null>(null);
@@ -53,8 +52,8 @@ const questions = computed(() => {
 });
 
 /**
- * The staged picks as what they make: each pack an instance of its own with the other picks added where they fit,
- * or with no pack one new instance on the loader and version that keeps the most of them.
+ * Each pack becomes an instance with the other picks that fit. With no pack, the picks make one
+ * instance on the loader and version that keeps the most of them.
  */
 export const staging = computed(() => {
   const items = tray.value;
@@ -103,7 +102,6 @@ export const staging = computed(() => {
   };
 });
 
-/** Ask again for the checks that failed. */
 export function recheck(): void {
   if (errorOf(candidates.peek()?.answer)) candidates.value = null;
   leftOut.value = new Map([...leftOut.peek()].filter(([, answer]) => !errorOf(answer)));

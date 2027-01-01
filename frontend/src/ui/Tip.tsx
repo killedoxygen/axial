@@ -26,7 +26,6 @@ export function showTip(content: ComponentChildren, target: HTMLElement, side: '
   tip.value = { id: shown, content, target, side };
 }
 
-/** Handlers that name an element in a tooltip while it is pointed at or focused. */
 export function tipProps(
   content: ComponentChildren,
   side: 'below' | 'right' = 'below',
@@ -53,7 +52,6 @@ export function tipProps(
   };
 }
 
-/** The one tooltip, centred on its target's side. */
 export function TipHost(): JSX.Element | null {
   const current = tip.value;
   if (!current) return null;

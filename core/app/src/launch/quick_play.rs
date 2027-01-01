@@ -1,5 +1,6 @@
-//! Use only the target switches advertised by the installed game. The independent
-//! Quick Play history switch stays off, so the game needs no launcher log path.
+//! Starts a game right in a world or on a server, with the arguments that the
+//! version knows. Its separate history switch stays off, because it needs a log
+//! path.
 use super::coordinator::LaunchError;
 use crate::resources::worlds::world_name;
 use axial_minecraft::VersionJson;
@@ -82,7 +83,7 @@ impl QuickPlay {
     }
 }
 
-/// Keep only the proof, never an open handle that could block a game save.
+/// An open handle could keep the game from saving.
 pub(crate) struct Target {
     flag: String,
     value: String,

@@ -8,6 +8,7 @@ use super::queue::InstallError;
 use crate::library::GenerationPin;
 use axial_fs::Stamp;
 use axial_minecraft::files::{Damage, GameFile, check_workers};
+use axial_minecraft::launch::bundled_library;
 use axial_minecraft::loaders::game_libraries::name_for_forge;
 use axial_minecraft::managed_path::ManagedLibraryOperation;
 use axial_minecraft::portable_path::PortableFileName;
@@ -17,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use sha2::Digest as _;
 use std::{
     collections::BTreeMap,
+    fs, io,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -118,13 +120,14 @@ impl ActivatedVersion {
             .map_err(|_| InstallError::LibraryUnavailable)?;
         self.files
             .sort_unstable_by(|left, right| left.path.cmp(&right.path));
+        let version = self.read_version(&root);
         let news = self.check(&root, Inspection::All, true, workers)?;
         let has_news = !news.is_empty();
         for (index, stamp) in news.files {
             self.files[index].stamp = Some(stamp);
         }
         self.folders.extend(news.folders);
-        let version = self.read_version(&root)?;
+        let version = version?;
         let client_jar = root.join(self.client_path());
         let checked = Checked {
             launch: super::vanilla::LaunchInputs::prepare(
@@ -240,7 +243,7 @@ impl ActivatedVersion {
         }
     }
 
-    fn read_version(&self, root: &Path) -> Result<VersionJson, InstallError> {
+    fn read_version(&mut self, root: &Path) -> Result<VersionJson, InstallError> {
         let path = self.metadata_path();
         if self.file(&path).is_none() || self.file(&self.client_path()).is_none() {
             return Err(InstallError::NotReady);
@@ -256,15 +259,21 @@ impl ActivatedVersion {
         }
         let replaced =
             version.apply_launch_defaults(&axial_minecraft::rules::default_environment());
-        let is_there = |path: &str, sha1: &str, size: u64| {
-            self.file(&format!("libraries/{path}"))
-                .is_some_and(|file| file.sha1 == sha1 && file.size == size)
-        };
-        if !replaced
-            .iter()
-            .all(|jar| is_there(&jar.path, &jar.sha1, jar.size as u64))
-        {
-            return Err(InstallError::LibrariesCorrupt);
+        for jar in replaced {
+            let file = GameFile {
+                path: format!("libraries/{}", jar.path),
+                sha1: jar.sha1,
+                size: jar.size as u64,
+                stamp: None,
+            };
+            let is_listed = self
+                .file(&file.path)
+                .is_some_and(|known| known.sha1 == file.sha1 && known.size == file.size);
+            if !is_listed {
+                let bytes = bundled_library(&jar.url).ok_or(InstallError::LibrariesCorrupt)?;
+                self.renew(root, file, bytes)
+                    .map_err(|error| InstallError::Files(error.into()))?;
+            }
         }
         let index = &version.asset_index.id;
         if !index.is_empty()
@@ -274,6 +283,22 @@ impl ActivatedVersion {
             return Err(InstallError::NotReady);
         }
         Ok(version)
+    }
+
+    /// Puts a library that comes with this Axial in the place of the one from an older Axial.
+    fn renew(&mut self, root: &Path, file: GameFile, bytes: &[u8]) -> io::Result<()> {
+        // Another version may have it already.
+        if file.check(root, true).is_err() {
+            let path = axial_fs::inside(root, &file.path)?;
+            fs::create_dir_all(path.parent().unwrap_or(root))?;
+            axial_fs::write(&path, bytes)?;
+        }
+        let found = |known: &GameFile| known.path.cmp(&file.path);
+        match self.files.binary_search_by(found) {
+            Ok(index) => self.files[index] = file,
+            Err(index) => self.files.insert(index, file),
+        }
+        Ok(())
     }
 }
 
@@ -355,7 +380,8 @@ struct Checked {
     is_doubted: AtomicBool,
 }
 
-/// An installed version whose files were right. Keeps the library in place while it is used.
+/// An installed version whose files were right. The library stays in place while this
+/// exists.
 #[derive(Clone)]
 pub struct InstalledVersionReceipt {
     pin: GenerationPin,
@@ -571,9 +597,8 @@ pub(crate) mod tests {
 
     const CHILD: &str = "AXIAL_INVENTORY_PREPARATION_CHILD";
 
-    /// A test running alone in its `preparation_child` process composes the
-    /// real process budget; tests sharing the harness process each get their
-    /// own, so unrelated tests cannot refuse their non-waiting admissions.
+    /// A test in a `preparation_child` process uses the budget of the process.
+    /// Others get their own, so that they can't refuse each other's work.
     pub(crate) fn fixture_physical_work() -> axial_resource::PhysicalWorkOwner {
         if std::env::var_os(CHILD).is_some() {
             axial_resource::process_physical_work()
@@ -582,8 +607,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// Runs `work` under one non-waiting foreground read admission of the
-    /// fixture's physical work owner.
+    /// Runs `work` under one read admission that doesn't wait.
     pub(crate) fn admitted<T>(work: impl FnOnce(&PhysicalWorkParallelism) -> T) -> T {
         fixture_physical_work()
             .try_run_inline_parallel(
@@ -730,6 +754,40 @@ pub(crate) mod tests {
             inspect(&known),
             Err(InstallError::ClientJarMissing)
         ));
+    }
+
+    #[test]
+    fn an_update_of_axial_renews_its_own_library_in_an_installed_version() {
+        let (temporary, library, mut activated) = fixture();
+        let root = temporary.path();
+        let metadata = br#"{"id":"1.21.4",
+            "minecraftArguments":"--tweakClass cpw.mods.fml.common.launcher.FMLTweaker",
+            "libraries":[{"name":"net.minecraft:launchwrapper:1.9"}]}"#;
+        put(
+            root,
+            &mut activated,
+            "versions/1.21.4/1.21.4.json",
+            metadata,
+        );
+        let pin = library.admit().unwrap();
+        let inspect = |record: &ActivatedVersion| {
+            admitted(|workers| record.clone().inspect(pin.clone(), workers)).unwrap()
+        };
+        let path = "libraries/run/axial/tweaks/1/tweaks-1.jar";
+        let first = inspect(&activated).0.files().clone();
+        let new = std::fs::read(root.join(path)).unwrap();
+        put(root, &mut activated, path, b"from an older Axial");
+        // The second one stands for another version that shares the library.
+        for _ in 0..2 {
+            let (receipt, has_news) = inspect(&activated);
+            assert!(has_news && receipt.files().file(path) != activated.file(path));
+            assert_eq!(
+                receipt.files().file(path).unwrap().sha1,
+                first.file(path).unwrap().sha1
+            );
+            assert_eq!(std::fs::read(root.join(path)).unwrap(), new);
+            assert!(!inspect(receipt.files()).1);
+        }
     }
 
     #[test]

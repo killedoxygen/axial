@@ -1,5 +1,3 @@
-//! Provider-neutral catalog records. Raw file references confer no filesystem authority.
-
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -22,9 +20,8 @@ impl ContentKind {
         }
     }
 
-    /// Instance-relative directory this kind installs a single file into. A
-    /// modpack has none: it is a whole instance, imported rather than dropped in
-    /// a folder.
+    /// The folder of an instance that this kind goes into. A modpack has none,
+    /// because it becomes an instance of its own.
     pub fn install_subdir(self) -> Option<&'static str> {
         match self {
             Self::Mod => Some("mods"),
@@ -34,15 +31,15 @@ impl ContentKind {
         }
     }
 
-    /// Whether upstream tags this kind with the instance's mod loader. Modrinth
-    /// tags resource packs as `minecraft` and shaders as `iris`/`optifine`, so
-    /// filtering those by the instance loader would match nothing.
+    /// Whether Modrinth tags this kind with the mod loader. Resource packs are
+    /// tagged `minecraft` and shaders `iris` or `optifine`, so filtering those
+    /// by the loader would find nothing.
     pub fn filters_by_loader(self) -> bool {
         matches!(self, Self::Mod | Self::Modpack)
     }
 
-    /// Whether the target instance must have a mod loader to accept this kind.
-    /// Resource packs and shaders drop into a vanilla instance fine.
+    /// Whether this kind needs a mod loader. Resource packs and shaders work in
+    /// vanilla.
     pub fn requires_mod_loader(self) -> bool {
         matches!(self, Self::Mod)
     }
@@ -109,7 +106,6 @@ impl ContentQuery {
     }
 }
 
-/// Narrows a project's versions to those compatible with a target instance.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LoaderGameFilter {
     pub loader: Option<String>,
@@ -124,8 +120,7 @@ pub struct Page<T> {
     pub total: u64,
 }
 
-/// Stable identity for a piece of content across the app, namespaced by its
-/// authoritative service (`modrinth:AABBCC`).
+/// The ID of a project, with its provider in front (`modrinth:AABBCC`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 pub struct CanonicalId(pub String);
 
@@ -146,13 +141,11 @@ impl CanonicalId {
         }
     }
 
-    /// The provider-local project id (the part after the provider prefix).
     pub fn project_id(&self) -> &str {
         self.0.split_once(':').map(|(_, id)| id).unwrap_or(&self.0)
     }
 }
 
-/// A downloadable file with the integrity facts needed to verify it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct FileRef {
     pub url: String,
@@ -191,9 +184,8 @@ pub struct ContentDependency {
 }
 
 impl ContentDependency {
-    /// Whether this record requires the given project. Version-only provider
-    /// records can identify it through the version currently installed for
-    /// that project.
+    /// Whether this needs the given project. A record that only names a version
+    /// finds the project through the version installed for it.
     pub fn requires_project(&self, project_id: &str, current_version_id: &str) -> bool {
         if self.kind != DependencyKind::Required {
             return false;
@@ -204,8 +196,8 @@ impl ContentDependency {
         }
     }
 
-    /// Whether replacing the current project with `candidate_version_id`
-    /// would violate this dependency's exact version requirement.
+    /// Whether `candidate_version_id` in place of the current version would
+    /// break an exact version requirement.
     pub fn rejects_required_version(
         &self,
         project_id: &str,
@@ -251,8 +243,8 @@ pub struct ContentVersion {
 }
 
 impl ContentVersion {
-    /// Return the sole install authority for this version. Multiple primaries,
-    /// or multiple files without a primary, are ambiguous and fail closed.
+    /// The file to install for this version. Several primary files, or several
+    /// files without one, are ambiguous and give nothing.
     pub fn primary_file(&self) -> Option<&FileRef> {
         let mut primaries = self.files.iter().filter(|file| file.primary);
         let first_primary = primaries.next();
@@ -264,7 +256,6 @@ impl ContentVersion {
     }
 }
 
-/// Search/listing summary of a canonical piece of content.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct CanonicalContent {
     pub canonical_id: CanonicalId,
@@ -302,8 +293,6 @@ pub struct CanonicalContent {
     pub updated: Option<String>,
 }
 
-/// Provider-authored identity used by trusted workflows that only need a
-/// project's stable type and how it is shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectMetadata {
     pub kind: ContentKind,
@@ -331,9 +320,8 @@ pub struct ContentDetail {
     pub versions: Vec<ContentVersion>,
 }
 
-/// Resolves a file hash back to the project and version that published it.
-/// Modpack import uses the archive path to supply the content kind because the
-/// provider hash lookup does not report one.
+/// The project and version that published a file. The caller supplies the kind
+/// of content, because the lookup by hash doesn't report one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VersionIdentity {
     pub provider: ProviderId,

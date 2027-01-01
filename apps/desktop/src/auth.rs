@@ -1,5 +1,5 @@
-//! The OAuth window owns only the native interaction. The account service checks
-//! the callback and keeps the sign-in.
+//! The Microsoft sign-in window. The account service checks the callback and
+//! keeps the sign-in.
 use crate::bootstrap::DesktopBootstrap;
 use axial_app::{
     accounts::{
@@ -64,7 +64,7 @@ enum LoginEvent {
     Closed,
 }
 
-/// Destroy is native cleanup only; dropping a response does not drop this owner.
+/// Closes the window when it is dropped.
 struct LoginWindow<R: tauri::Runtime>(WebviewWindow<R>);
 impl<R: tauri::Runtime> Drop for LoginWindow<R> {
     fn drop(&mut self) {
@@ -100,7 +100,8 @@ impl NativeSignIn {
             .resizable(true)
             .center()
             .data_directory(self.webview_directory)
-            // WKWebView ignores the directory; OAuth cookies must not cross profiles.
+            // WKWebView ignores the directory, and the cookies must not reach other
+            // profiles.
             .incognito(cfg!(target_os = "macos"))
             .on_navigation(move |url| {
                 if microsoft::is_redirect_url(url) {

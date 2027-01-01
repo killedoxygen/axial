@@ -5,7 +5,7 @@ import java.util.function.Supplier;
 
 import static axial.Contracts.*;
 
-/** Every client resolves this one list. No entry knows a release number, a game name or a loader. */
+/** The list for every client. No entry knows a release number, a game name or a loader. */
 final class Families {
     /** One capability. At least one pass must apply. All of them can edit the same classes. */
     record Family(String id, List<String> requires, List<Pass> passes) {

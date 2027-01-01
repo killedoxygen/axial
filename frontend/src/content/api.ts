@@ -28,7 +28,6 @@ export interface ContentSearchInput {
   sort?: ContentSort;
   offset?: number;
   limit?: number;
-  /** Annotates each result with what this instance already has. */
   instanceId?: string;
 }
 

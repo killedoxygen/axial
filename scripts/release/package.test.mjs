@@ -14,7 +14,7 @@ async function temporary(t) {
   return root;
 }
 
-// Minimal header probes only; these bytes cannot launch or prove a native build.
+// Only headers, which no system could start.
 function header(platform) {
   const bytes = Buffer.alloc(128);
   if (platform === "linux-amd64") {

@@ -12,7 +12,6 @@ import type { FaceTone, Look } from '../ui/Face';
 import { loaderOf } from '../ui/InstanceVisual';
 import { activity, isCrash } from './state';
 
-/** What the axolotl does: each has a face and an act of its own. */
 export type OngoingState =
   | 'asleep'
   | 'starting'
@@ -29,7 +28,7 @@ export type OngoingState =
   | 'failed'
   | 'alarming';
 
-/** The expression of each, where it says something else than the colour. */
+/** Where the face says something else than the colour. */
 export const LOOKS: Partial<Record<OngoingState, Look>> = {
   starting: 'info',
   playing: 'ok',
@@ -40,7 +39,6 @@ export const LOOKS: Partial<Record<OngoingState, Look>> = {
   alarming: 'warn',
 };
 
-/** One thing that goes on, or that waits for the player. */
 export interface Ongoing {
   key: string;
   state: OngoingState;
@@ -102,7 +100,7 @@ export const quiet: Ongoing = {
   open: () => {},
 };
 
-/** Everything Axial does right now, first what waits for the player, then what gets done. */
+/** What waits for the player comes first. */
 export function ongoing(): Ongoing[] {
   const all = instances.value;
   const named = (id: string | null | undefined): EnrichedInstance | undefined => all.find((inst) => inst.id === id);

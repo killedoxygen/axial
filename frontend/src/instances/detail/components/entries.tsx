@@ -14,14 +14,12 @@ import type { LoadState } from '../resources';
 import { versionText, type VersionLabel } from '../version-label';
 import { Pane, PaneBar } from './pane';
 
-/** One row of a pane's list: a mod, a pack, a world. */
 export interface EntryView {
   key: string;
   title: string;
   /** The file's own name, told when its title is pointed at. */
   fileName?: string;
   byline?: string;
-  /** The row's figure: a version, a size. */
   num?: VersionLabel;
   artUrl?: string;
   icon: IconName;
@@ -72,10 +70,7 @@ interface EntryProps {
   onUpdate: (key: string) => void;
 }
 
-/**
- * A list row: art with its selection mark, name and a quiet second line, an update, a figure, a menu. It is drawn
- * again only when what it shows changes, so a long list stays cheap to select in, to refresh and to poll.
- */
+/** Only drawn again when what it shows changes, so a long list stays fast. */
 const Entry = memo(
   function Entry({ view, selected, busy, onToggle, onMenu, onUpdate }: EntryProps): JSX.Element {
     const { num, update } = view;
@@ -129,7 +124,6 @@ export function compareEntries(left: EntryView, right: EntryView): number {
   return titles.compare(left.title, right.title) || (left.key < right.key ? -1 : left.key > right.key ? 1 : 0);
 }
 
-/** The search box matches titles, filenames, second lines, figures and pack names. */
 export function entryMatches(view: EntryView, query: string): boolean {
   const needle = query.trim().toLowerCase();
   return (
@@ -147,10 +141,6 @@ export function fileDisplayName(name: string): string {
 
 const entryKey = (view: EntryView): string => view.key;
 
-/**
- * A pane that lists an instance's files: search, a filter and the pending updates on its toolbar, the rows, and the
- * tray for what is selected.
- */
 export function EntryPane({
   instanceId,
   noun,
@@ -193,7 +183,7 @@ export function EntryPane({
   empty: { title: string; hint: ComponentChildren; actions: JSX.Element };
   menu: (key: string, selectionItem: ContextMenuItem) => ContextMenuItem[];
   actions: (selected: EntryView[], clear: () => void) => SelectionAction[];
-  /** The pane's own element, for a pane that takes dropped files. */
+  /** The pane's own element, for panes that take dropped files. */
   surface?: HTMLAttributes<HTMLDivElement> & { ref?: Ref<HTMLDivElement>; 'data-drop-state'?: string };
   children?: ComponentChildren;
 }): JSX.Element {

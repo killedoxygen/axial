@@ -1,6 +1,5 @@
-//! The one downloader. Everything Axial gets from the internet comes through here:
-//! HTTPS only, the system's proxy, one size limit per answer, one retry rule and one
-//! limit for downloads at a time. Dropping a future stops the download.
+//! Downloads: HTTPS only, the system's proxy, one size limit per answer, one retry
+//! rule and one limit for downloads at a time. Dropping a future stops the download.
 
 use axial_resource::process_physical_work;
 use reqwest::header::{ACCEPT_ENCODING, CONTENT_RANGE, RANGE};

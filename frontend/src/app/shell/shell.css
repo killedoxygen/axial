@@ -19,7 +19,7 @@
   align-items: center;
   gap: 6px;
   padding: 10px 0 var(--s3);
-  /* Depth by tone, like the solid button's socket: a lit top edge over a darker foot. Nothing casts. */
+  /* Like the solid button's socket: a lit top edge over a darker foot, and no shadow. */
   --rail-depth: inset 0 1px 0 oklch(1 0 0 / 0.05), inset 0 -1px 0 oklch(0 0 0 / 0.16);
 }
 .cp-rail-brand {
@@ -84,7 +84,6 @@
 .cp-rail-user:active {
   scale: 0.92;
 }
-/* The current place: a neutral fill and an accent icon. */
 .cp-rail-btn[data-active='true'] {
   background: var(--fill-2);
   color: var(--accent);
@@ -178,7 +177,7 @@
   position: absolute;
   inset: 0;
 }
-/* A game that starts or runs lights up its loader's mark. The mark breathes, slower once the game is there. */
+/* The mark breathes, slower once the game is there. */
 .cp-rail-tile[data-session-active='true'] .cp-rail-tile-art {
   --cp-tone-ink: oklch(0.9 0.12 var(--cp-tone-h));
   opacity: 1;
@@ -271,7 +270,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* The page's name, and the only place it stands. */
 .cp-topbar-crumb:disabled {
   color: var(--text);
   font: var(--type-action);
@@ -467,7 +465,7 @@
   height: 100%;
   background: transparent;
 }
-/* The scrollbar keeps its place whether a page is long or short, so nothing moves sideways when it is needed. */
+/* The scrollbar always has its room, so nothing moves sideways when it comes. */
 .cp-view {
   flex: 1;
   min-height: 0;

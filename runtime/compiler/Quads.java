@@ -9,7 +9,6 @@ import static axial.Facts.unique;
 import static axial.Pass.Cardinality.*;
 import static org.objectweb.asm.Opcodes.*;
 
-/** The faces of block models, which idle workers bake ahead of the one that owns the models. */
 final class Quads {
     private static final String FUNCTION = "Ljava/util/function/Function;", ANY = "Ljava/lang/Object;", MAP = "java/util/Map";
 

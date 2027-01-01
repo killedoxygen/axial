@@ -1,7 +1,4 @@
-//! Saved textures and metadata. Provider/account policy belongs to profile changes.
-//!
-//! Normalized PNGs are stored with their metadata in one SQLite transaction. No
-//! request or persisted record supplies a file path to this feature.
+//! The saved skins with their pictures.
 
 use std::sync::Arc;
 

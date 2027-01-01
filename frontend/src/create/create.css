@@ -1,9 +1,7 @@
-/* New instance: who it is, the loader, the version, what it starts with, then the one way to make it. */
 .cp-cr-version {
   font: var(--type-control);
   font-variant-numeric: tabular-nums;
 }
-/* Identity: the art tile with its reroll on the corner, and the name. */
 .cp-cr-art {
   --pic: 40px;
   position: relative;
@@ -28,7 +26,6 @@
 .cp-cr-reroll:hover {
   background: oklch(from var(--fill-3) calc(l + 0.06) c h);
 }
-/* Loader: logo tiles; the chosen one takes a neutral fill and its mark turns accent. */
 .cp-cr-loaders {
   display: flex;
   align-items: center;
@@ -143,7 +140,6 @@
   font: var(--type-body);
 }
 
-/* What it starts with, one press away: the line's name opens it. */
 .cp-cr-options {
   height: var(--h-sm);
   padding: 0;

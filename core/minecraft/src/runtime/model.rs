@@ -70,14 +70,12 @@ pub enum RuntimeOverride {
     ExecutablePath(PathBuf),
 }
 
-/// Java 8 builds older than this update cannot run supported versions safely.
 pub const JAVA_8_MINIMUM_UPDATE: u32 = 312;
 
-/// The Java a launch or loader processor may run, and the build managed
-/// acquisition may provision: the exact major, Java 8 at update
-/// [`JAVA_8_MINIMUM_UPDATE`] or newer, and the host architecture or x86_64
-/// where Windows on Arm translates it. The Apple silicon library set is native,
-/// so an Intel Java cannot load it.
+/// Which Java a game or a loader's tool needs: the major version, for Java 8 at
+/// least update [`JAVA_8_MINIMUM_UPDATE`], and the architecture of this
+/// computer, or x86_64 where Windows on Arm translates it. The libraries for
+/// Apple silicon are native, so an Intel Java can't load them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct JavaRequirement {
     pub major: u32,
@@ -116,7 +114,7 @@ impl JavaRequirement {
             .map_err(|_| JavaRequirementRefusal::InvalidVersion)
     }
 
-    /// The version alone, as published metadata states it before download.
+    /// Checks the version alone, as the metadata states it before the download.
     pub fn admits_version(&self, major: u32, update: u32) -> Result<(), JavaRequirementRefusal> {
         if self.major == 0 || major == 0 {
             return Err(JavaRequirementRefusal::InvalidVersion);
@@ -155,7 +153,6 @@ impl JavaRequirement {
         Ok(())
     }
 
-    /// A probed runtime: its reported version and architecture.
     pub fn validate(
         &self,
         info: &JavaRuntimeInfo,

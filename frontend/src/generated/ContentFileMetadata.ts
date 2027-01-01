@@ -2,6 +2,6 @@
 
 export type ContentFileMetadata = { title?: string, version?: string, authors: Array<string>, description?: string, 
 /**
- * The icon route can serve a PNG for this file.
+ * There is a PNG to serve for this file.
  */
 icon: boolean, };

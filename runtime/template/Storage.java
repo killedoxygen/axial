@@ -4,7 +4,7 @@ import axial.runtime.Packing;
 import java.util.*;
 import java.util.stream.LongStream;
 
-/** Serialize a section from its own words. Every other section takes the original path. */
+/** Writes a section from its own words. Every other section takes the original path. */
 abstract class Storage {
     private volatile Data data;
     private Strategy strategy;
@@ -13,8 +13,8 @@ abstract class Storage {
     static native int axial$width(Strategy layout, IdMap map, int size);
     static native Packed axial$result(List<Object> entries, Optional<LongStream> words, int width);
 
-    // Only the built-in, locally indexed palettes give a stable ID to value mapping.
-    // The global palette can consult an arbitrary IdMap on each access.
+    // Only the built-in local palettes always give the same value for an ID. The
+    // global one can ask any IdMap each time.
     private static boolean axial$local(Object storage, Object palette, int bits) {
         Class<?> words = storage.getClass(), values = palette.getClass();
         return words == ZeroStorage.class && values == SinglePalette.class ||
@@ -38,8 +38,8 @@ abstract class Storage {
                 int lanes = 64 / width;
                 return axial$result(entries, Optional.of(Arrays.stream(new long[(count + lanes - 1) / lanes])), width);
             }
-            // Discover the compact palette before choosing the serialization width.
-            // Zero means unseen. IDs in the translation are therefore one-based.
+            // Find the small palette before choosing the width. Zero means not seen
+            // yet, so the IDs here start at one.
             short[] ids = new short[1 << bits];
             short[] index = bits > 4 ? new short[2 * ids.length] : null;
             long[] words = storage.getRaw();

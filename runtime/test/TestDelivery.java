@@ -11,7 +11,6 @@ import org.objectweb.asm.commons.*;
 
 import static org.objectweb.asm.Opcodes.*;
 
-/** Select, edit, define and package archive owners from generated clients. */
 final class TestDelivery {
     private static class Fixture {
         private ZipFile pack;
@@ -84,7 +83,7 @@ final class TestDelivery {
         var request = new Inputs.Request(8, file, List.of());
         var inputs = new Inputs(path.getParent(), request);
         var result = Compiler.run(inputs, Families.ALL);
-        // Each archive owner is independent. One capability still owns them all.
+        // The archives are independent, but one capability owns them all.
         assert result.emitted().entrySet().stream().filter(e -> e.getValue().owner().equals("archive_index"))
             .map(Map.Entry::getKey).toList().equals(duplicate ? List.of("game/Other", "game/Resources") : List.of("game/Resources"));
         var output = result.classes().get("game/Resources");

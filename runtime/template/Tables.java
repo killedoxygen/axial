@@ -23,7 +23,7 @@ final class Tables {
 
 final class GridNeighbours {
     static void axial$connect(List<State> states, Property[] keys, int[] stride, Comparable<?>[][] domains) {
-        // The private table belongs to the state. Every lookup of a transition stays as Minecraft wrote it.
+        // Each state has its own table. Lookups stay as Minecraft wrote them.
         var tables = keys.length == 0 ? null : Neighbours.tables(states.get(0), State.class, "State.neighbours", Table.class, "State.populateNeighbours");
         if (tables == null) {
             Map<Object, State> index = new LinkedHashMap<>();
@@ -32,7 +32,8 @@ final class GridNeighbours {
             return;
         }
 
-        // The table copies its immutable key indices. Keep each state's cells private.
+        // Tables can share the key indices, which they copy. The cells belong to one
+        // state.
         var columns = new LinkedHashMap<Comparable<?>, Integer>();
         int[][] column = new int[keys.length][];
         for (int d = 0; d < keys.length; d++) {

@@ -1,4 +1,3 @@
-/* Settings: lines of fields on the page's left edge. A field is as wide as its control. */
 .cp-settings {
   display: flex;
   flex-direction: column;
@@ -30,7 +29,6 @@
   font: var(--type-label);
   white-space: nowrap;
 }
-/* Several controls for one setting. */
 .cp-setting-controls {
   display: flex;
   flex-wrap: wrap;

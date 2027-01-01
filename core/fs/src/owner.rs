@@ -81,7 +81,7 @@ pub(crate) struct EffectOwnerRecords {
 pub(crate) type ReceiptLiveness = Arc<AtomicBool>;
 
 pub(crate) fn receipt_is_live(live: &ReceiptLiveness) -> bool {
-    // Receipt Drop publishes abandonment even while settlement owns the extracted record.
+    // Dropping the receipt marks the change as abandoned even while it is being settled.
     live.load(Ordering::Acquire)
 }
 
@@ -104,7 +104,7 @@ pub(crate) enum OwnedEffect {
     DirectoryMove(OwnedReceipt<DirectoryMoveObligation>),
 }
 
-/// An effect an owner reconciles until a live receipt claims its terminal result.
+/// A change that its owner reconciles until a receipt takes the result.
 pub(crate) trait ReceiptEffect: Sized {
     type Applied;
     type NoEffect;
@@ -221,7 +221,7 @@ pub(crate) enum Owned<E: ReceiptEffect> {
     NoEffect(E::NoEffect),
 }
 
-/// An owner-held effect and the liveness of the receipt that may claim it.
+/// A change and whether its receipt still exists.
 pub(crate) struct OwnedReceipt<E: ReceiptEffect> {
     pub(crate) state: Owned<E>,
     pub(crate) live: ReceiptLiveness,
@@ -236,8 +236,8 @@ impl<E: ReceiptEffect> OwnedReceipt<E> {
         self.is_pending() || receipt_is_live(&self.live)
     }
 
-    /// Reconciles a pending effect; a settled result whose receipt was dropped is
-    /// abandoned instead of retained.
+    /// Reconciles a pending change. A result whose receipt was dropped is given
+    /// up.
     pub(crate) fn settle(self) -> Option<Self> {
         let state = match self.state {
             Owned::Pending(effect) => match effect.reconcile_owned() {
@@ -255,7 +255,8 @@ impl<E: ReceiptEffect> OwnedReceipt<E> {
     }
 }
 
-/// Claims an owner-settled effect. Dropping the receipt abandons its result.
+/// Takes the result of a settled change. Dropping the receipt gives the result
+/// up.
 #[must_use = "effect receipts must be claimed after explicit owner settlement"]
 pub struct Receipt<E> {
     pub(crate) owner: Arc<EffectOwnerState>,

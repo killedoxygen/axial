@@ -10,7 +10,7 @@ import { DialogCard, type DialogProps } from './DialogCard';
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-/** What stands on the page until it is closed: it holds the focus, and Escape or a press beside it closes it. */
+/** Holds the focus. Escape or a press beside it closes it. */
 export function Modal({
   label,
   onClose: close,
@@ -31,7 +31,7 @@ export function Modal({
     Sound.ui('rise');
     return () => {
       Sound.ui('fall');
-      // Both leave after they are gone. An effect would clean up too late to still find them.
+      // An effect would clean up too late to still find them.
       leaveBehind(overlayRef.current);
       leaveBehind(panelRef.current);
     };
@@ -52,7 +52,7 @@ export function Modal({
         return;
       }
       if (e.key === 'Tab' && panel) {
-        // Notices offering an action stay reachable from the dialog: the panel and they take turns in one cycle.
+        // Toasts with an action can be reached from the dialog, in the same Tab cycle.
         const groups = [panel, ...document.querySelectorAll<HTMLElement>('[data-modal-reachable]')]
           .map((scope) => ({
             scope,
@@ -112,7 +112,6 @@ export function Modal({
   );
 }
 
-/** A dialog that a page opens. `Dialog.tsx` asks the short questions. */
 export function Dialog(props: DialogProps & { onClose: () => void }): JSX.Element {
   return (
     <Modal label={props.title} onClose={() => !props.busy && props.onClose()}>

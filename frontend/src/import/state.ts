@@ -6,7 +6,7 @@ import { chooseImportFolder, lookForInstances, startImport, stopImport } from '.
 import type { ImportInstance } from '../generated/ImportInstance';
 import type { ImportState } from '../generated/ImportState';
 
-/** What other launchers have here, and how far bringing it over is. Null before the first look. */
+/** Null before the first look. */
 export const importing = signal<ImportState | null>(null);
 
 const is =

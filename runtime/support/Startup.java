@@ -15,8 +15,8 @@ public final class Startup {
     }
 
     /**
-     * Define and link classes ahead of their first use. No initializer runs here, so the game keeps its
-     * order. A class that cannot link reports its own error where the game needs it.
+     * Defines and links classes ahead of their first use. No initializer runs here, so the game
+     * keeps its order. A class that cannot link reports its own error where the game needs it.
      */
     private static void define() {
         if (!stock() || Runtime.getRuntime().availableProcessors() < 4) return;
@@ -41,7 +41,10 @@ public final class Startup {
 
     private static FutureTask<?> natives;
 
-    /** Start the first native library of the game now. It needs nothing that the entry thread does before it asks for it. */
+    /**
+     * Starts the first native library of the game now. It needs nothing from what the entry thread
+     * does before.
+     */
     public static void natives(String type) {
         // The game first tests a folder that was set for this library.
         if (!stock() || Runtime.getRuntime().availableProcessors() < 2 || !System.getProperty("jna.tmpdir", "").isEmpty()) return;
@@ -72,7 +75,10 @@ public final class Startup {
 
     private static FutureTask<Class<?>> bridge;
 
-    /** Load the library behind the window bridge while the game starts. The entry thread sends every message itself. */
+    /**
+     * Loads the library behind the window bridge while the game starts. The entry thread sends
+     * every message itself.
+     */
     public static void bridge(Class<?> game, String shared, String type) {
         if (Runtime.getRuntime().availableProcessors() < 2) return;
         try {
@@ -100,7 +106,9 @@ public final class Startup {
 
     private static FutureTask<?> processor;
 
-    /** Ask the system for the name of its processor. The game drops an error here. */
+    /**
+     * Asks the system for the name of its processor. The game drops an error here.
+     */
     public static void processor(Class<?> game, String question) {
         processor = ask("Ask for processor", () -> {
             Method ask = game.getDeclaredMethod(question);

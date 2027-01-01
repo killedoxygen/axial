@@ -5,7 +5,7 @@ import java.nio.file.FileSystem;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 
-/** What the first reload computes once. Everything ends with that reload and nothing outlives the process. */
+/** What the first reload computes once. All of it ends with that reload. */
 public final class Preparation {
     static volatile Preparation active;
     private static boolean started;

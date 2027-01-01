@@ -17,36 +17,33 @@ thread_local! {
         const { Cell::new(None) };
 }
 
-/// Directories retained by every thread's observation windows together, so
-/// concurrent windows cannot multiply pinned handles; overflow confirms and
-/// evicts the overflowing window's cache. Sized below a 128-descriptor limit
-/// with room for each concurrent window's own root ancestry.
+/// Directories that the windows of all threads keep open together. When there
+/// are more, the window checks its own and forgets them. Small enough for a
+/// limit of 128 open files.
 pub(crate) const MAX_OBSERVATION_WINDOW_DIRECTORIES: usize = 40;
 
 pub(crate) static WINDOW_RETAINED_DIRECTORIES: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
-/// Exact file bindings an observation window remembers; overflow confirms
-/// and forgets the remembered bindings.
+/// Files that one window remembers. When there are more, it checks them and
+/// forgets them.
 pub(crate) const MAX_OBSERVATION_WINDOW_FILES: usize = 256;
 
-/// Concurrently open windows per thread, one per authority. Further nested
-/// observations of other authorities keep per-entry validation.
+/// Open windows per thread, one for each authority. Others are checked entry by
+/// entry.
 pub(crate) const MAX_OBSERVATION_WINDOW_AUTHORITIES: usize = 4;
 
 thread_local! {
     pub(crate) static OBSERVATION_WINDOWS: RefCell<Vec<ObservationWindow>> = const { RefCell::new(Vec::new()) };
 }
 
-/// One thread's bracketed read-only observations of one authority. Every
-/// directory an observation relies on, and the root and lease, are validated
-/// again after that observation: when the window closes, when it overflows and
-/// before any non-observation entry. A cached directory is therefore never
-/// relied on for an effect or a returned result without later revalidation.
-/// A batch window also admits file effects as observations; see
-/// [`Directory::batch_validated`]. Exact file bindings observed in the window
-/// are remembered too; they are validated again at close, and before any
-/// effect entry, which then forgets them because effects may rebind files.
+/// Reads of one authority by one thread, checked together. Every directory that
+/// a read relied on is validated again, with the root and the lease: when the
+/// window closes, when it is full and before any change. So no change or result
+/// relies on a directory that wasn't checked afterwards. A batch window also
+/// lets file changes count as reads, see [`Directory::batch_validated`]. Files
+/// are remembered too. They are checked at the end, and before a change, which
+/// forgets them because it may replace them.
 pub(crate) struct ObservationWindow {
     pub(crate) authority: usize,
     pub(crate) batch: bool,
@@ -188,9 +185,9 @@ pub(crate) fn with_observation_window<T>(
     })
 }
 
-/// Validates the directories observed since the window's last confirmation.
-/// The caller validates the lease and root itself. Discarding also releases
-/// every cached directory handle.
+/// Validates the directories that the window relied on since the last check.
+/// The caller validates the lease and the root. Discarding also closes every
+/// cached directory.
 pub(crate) fn confirm_observation_window(
     authority: &Arc<CapabilityAuthority>,
     discard: bool,
@@ -1097,9 +1094,8 @@ impl CapabilityAuthority {
         Ok(operation)
     }
 
-    /// Enters a read-only observation. Inside this thread's observation window
-    /// for this authority, the window's bracketing root and lease validation
-    /// replaces the per-entry validation.
+    /// Enters a read. Inside a window of this thread, the check of the window
+    /// replaces the one for each entry.
     pub(crate) fn enter_observation(self: &Arc<Self>) -> io::Result<CapabilityOperation> {
         self.enter_windowed(true)
     }
@@ -1128,8 +1124,8 @@ impl CapabilityAuthority {
         Ok(operation)
     }
 
-    /// Revalidates the lease and root after a sample; a window defers this to
-    /// its closing validation, which follows every observation it admitted.
+    /// Checks the lease and the root after a read. A window does that when it
+    /// closes.
     pub(crate) fn validate_after_observation(
         &self,
         operation: &CapabilityOperation,
@@ -1161,11 +1157,9 @@ impl CapabilityAuthority {
         })
     }
 
-    /// Validates the root and lease for a non-observation entry and confirms
-    /// this thread's observation window before any effect relies on it. File
-    /// effects keep the confirmed directories; a directory rebinding entry
-    /// discards them so the window retains no handle to a moved or removed
-    /// directory.
+    /// Checks the root, the lease and this thread's window before a change.
+    /// Changes to files keep the cached directories. Moving or removing a
+    /// directory drops them, so that the window holds no handle to it.
     pub(crate) fn validate_entry(self: &Arc<Self>, rebinding: bool) -> io::Result<()> {
         platform::validate_lease(&self.lease)
             .and_then(|()| platform::validate_root(&self.root))
@@ -3277,8 +3271,8 @@ impl OperationState {
                 || record.identity.is_some_and(|identity| {
                     candidate_conflicts_with_subtree(identity, &record.parent)
                 })
-                // A new child cannot contain its parent or physical ancestors.
-                // Keep unknown descendants and every subtree mutation reserved.
+                // A new child can't contain its parent or the directories above
+                // it. Everything else stays reserved.
                 || record.identity.is_none()
                     && (candidate_subtree.is_some()
                         || candidate_leaves.iter().any(|(directory, _)| {
@@ -3376,7 +3370,8 @@ pub(crate) struct CapabilityOperation {
     pub(crate) authority: Arc<CapabilityAuthority>,
     pub(crate) windowed: bool,
     pub(crate) remembers_files: bool,
-    /// Counted in this thread's window as a live effect, which may rebind files.
+    /// Counts as a live effect in this thread's window, because it may rebind
+    /// files.
     pub(crate) window_effect: bool,
 }
 
@@ -3437,7 +3432,6 @@ impl StageToken {
             )
     }
 
-    /// The registry still knows this stage as this file, open for writing.
     pub(crate) fn validate_writing(
         &self,
         operation: &CapabilityOperation,

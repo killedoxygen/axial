@@ -1,4 +1,4 @@
-"""Build the offline compiler from a JDK and checksum-pinned Maven artifacts."""
+"""Builds the compiler from a JDK and pinned Maven artifacts."""
 
 import argparse
 import hashlib
@@ -19,7 +19,6 @@ CENTRAL = "https://maven-central.storage-download.googleapis.com/maven2/"
 FABRIC = "https://maven.fabricmc.net/net/fabricmc/"
 NEOFORGE = "https://maven.neoforged.net/releases/"
 
-# What the compiler contains.
 LIBRARIES = {
     CENTRAL + "org/ow2/asm/asm/9.9.1/asm-9.9.1.jar": "6f3828a215c920059a5efa2fb55c233d6c54ec5cadca99ce1b1bdd10077c7ddd",
     CENTRAL + "org/ow2/asm/asm-util/9.9.1/asm-util-9.9.1.jar": "c5ebbbeaf68126af094b42fa4800f59bc4413abd02d95b9aefad722cd257e207",
@@ -43,7 +42,7 @@ TESTED = {
 
 
 def fetch(url):
-    """A repository refuses a build machine for a while when others there asked too often."""
+    """A repository can refuse build machines for a while, so try again."""
     for pause in (5, 20, 60, None):
         try:
             with urllib.request.urlopen(url, timeout=30) as source:

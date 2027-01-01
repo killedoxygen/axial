@@ -1,5 +1,3 @@
-//! HTTP adaptation only. Mount under the authenticated local transport boundary.
-
 use super::{
     error::{ApiError, ApiResult, Extracted},
     media,

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure the running application API; retain each response and timing as JSONL."""
+"""Time the running API and write each response as JSONL."""
 import argparse, datetime, hashlib, http.client, json, pathlib, time, urllib.error, urllib.parse, urllib.request, uuid
 from compare import compare, read
 
@@ -73,7 +73,7 @@ with args.output.open("a", buffering=1) as output:
         print(kind, index, code, round(elapsed, 3) if elapsed is not None else "untimed", flush=True)
     if args.install:
         started = time.monotonic()
-        # Never replay an enqueue after a lost response. Retain the accepted ID before polling.
+        # Keep the accepted ID: repeating a lost request could queue the install twice.
         code, result, elapsed = request("POST", "/api/v1/install/queue",
                                         {"kind": "vanilla", "version_id": args.install})
         record("enqueue", 0, code, result, elapsed)
@@ -223,7 +223,6 @@ with args.output.open("a", buffering=1) as output:
                     raise RuntimeError("launch report unavailable or from another session")
                 if reports.get("outcome") not in ("exited", "stopped"):
                     raise RuntimeError("game session failed")
-# Validate only after the final owner and output file have settled.
 if args.baseline:
     compare(args.baseline, args.output, .10)
 else:

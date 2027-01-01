@@ -36,7 +36,7 @@ class Gradient {
   }
 }
 
-// Keep viewport transforms separate so a resize cannot silently reroll the drawing.
+// Recorded apart from the marks, so that a resize can be told from another drawing.
 function canvas(width: number, height: number, obstacle?: number) {
   const marks: unknown[] = [];
   const suns: number[] = [];

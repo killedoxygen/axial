@@ -13,7 +13,7 @@ import { fmtMem } from '../ui/format';
 import { buildWindowPresets } from '../ui/screen-presets';
 import { useJvmPresets } from './jvm-presets';
 
-/** What Settings and an instance have in common. In an instance, 0 and '' mean: as in Settings. */
+/** In an instance, 0 and '' mean: as in Settings. */
 export type Game = {
   max_memory_mb: number;
   min_memory_mb: number;
@@ -28,7 +28,7 @@ const TUNED = 'managed';
 const PLAIN = 'vanilla';
 const PLAIN_LABEL = 'Only Minecraft’s own';
 
-/** The mode and the preset together say one thing: whose Java arguments a game gets. */
+/** Whose Java arguments a game gets, which the mode and the preset say together. */
 function argumentsOf(mode: string, preset: string): string {
   if (mode === PLAIN || (mode === 'custom' && !preset)) return PLAIN;
   return preset || TUNED;
@@ -154,7 +154,6 @@ export function FastStart({
   );
 }
 
-/** What a game starts with, in a few words: its memory, its window, its Java arguments. */
 export function useGameSummary(game: Game, version?: string): string[] {
   const base = config.value;
   const width = game.window_width || base?.window_width || 854;
@@ -169,7 +168,7 @@ export function useGameSummary(game: Game, version?: string): string[] {
   ];
 }
 
-/** What a game starts with: for every game in Settings, or for one instance. */
+/** For all games in Settings, or for one instance. */
 export function GameFields({
   game,
   own = false,

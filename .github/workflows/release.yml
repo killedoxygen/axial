@@ -1,6 +1,5 @@
 name: Candidate artifacts
 
-# Builds and signs update packages with the updater key; it publishes nothing.
 on:
   workflow_dispatch:
     inputs:
@@ -55,7 +54,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # The package starts on no system with an older glibc than this one's.
+          # The package needs at least the glibc of this system.
           - runner: ubuntu-22.04
             platform: linux-amd64
             bundler: cargo-tauri-x86_64-unknown-linux-gnu.tgz
@@ -138,7 +137,7 @@ jobs:
           mkdir -p "$HOME/.cargo/bin"
           mv cargo-tauri* "$HOME/.cargo/bin/"
           cargo tauri --version
-      # Only somebody who may write here can start this workflow, so the libraries come from a trusted build.
+      # This workflow needs write access, so the libraries come from a trusted build.
       - name: Take the compiled libraries of the last build
         shell: bash
         env:
@@ -164,7 +163,7 @@ jobs:
           AXIAL_RUNTIME_COMPILER: ${{ runner.temp }}/candidate-source/compiler.jar
           CANDIDATE_TARGET: ${{ matrix.target }}
           CANDIDATE_OVERLAY: ${{ matrix.overlay }}
-          # The project key every Axial carries. It can only send anonymous stats, never read them.
+          # Axial sends its anonymous stats with this key.
           AXIAL_TELEMETRY_API_KEY: ${{ secrets.POSTHOG_API_KEY }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}

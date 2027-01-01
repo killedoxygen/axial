@@ -210,7 +210,7 @@ export const Music = {
         startFade(this.targetVolume);
         this.syncUI();
       } catch (error) {
-        // Autoplay denial is expected until the first user interaction.
+        // Browsers refuse to play before the user's first click.
         if (version === playbackVersion && !(error instanceof DOMException && error.name === 'NotAllowedError'))
           playbackFailed();
       }
@@ -247,7 +247,7 @@ export const Music = {
     this.syncUI();
   },
 
-  // Game-session suppression preserves the user's enabled preference.
+  // The user's own choice stays.
 
   suppress(): void {
     if (suppressed) return;

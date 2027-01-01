@@ -1,5 +1,3 @@
-//! Bounded image normalization.
-
 mod image;
 
 pub use image::{

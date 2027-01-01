@@ -200,7 +200,7 @@ impl ResourceService {
         self.read(id, |game| screenshots::screenshot_media(game, name))
     }
 
-    /// Display metadata for listed mod jars. Unreadable jars are undescribed.
+    /// What the listed mod jars say. One that can't be read is left out.
     pub fn mod_metadata(
         &self,
         id: &InstanceId,
@@ -239,7 +239,7 @@ impl ResourceService {
         self.read(id, |game| packs::pack_icon(game, name))
     }
 
-    /// Deletes an unmanaged pack archive; managed packs leave through content operations.
+    /// Deletes a pack that Axial did not install. The others are removed as content.
     pub fn delete_pack(&self, id: &InstanceId, folder: packs::PackFolder, name: &str) -> Command {
         let name = packs::archive_name(name)?;
         self.change(id, move |instance, _| {
@@ -308,8 +308,8 @@ impl ResourceService {
         })
     }
 
-    /// Disabling a managed mod other enabled content needs is refused with
-    /// their names unless `with_dependents` disables them too.
+    /// Refuses to disable a mod that enabled content needs and names that
+    /// content, unless `with_dependents` disables it too.
     pub fn set_mod_enabled(
         &self,
         id: &InstanceId,
@@ -381,7 +381,7 @@ impl ResourceService {
         self.change_mod(id, from, Some(to))
     }
 
-    /// Add jars as untracked local mods through the content transaction owner.
+    /// Adds the player's own jars through the content journal.
     pub fn import_mods(
         &self,
         id: &InstanceId,

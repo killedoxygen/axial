@@ -4,7 +4,10 @@ import java.lang.invoke.MethodHandle;
 import java.nio.ByteBuffer;
 import java.util.HashMap;
 
-/** One pristine SPIR-V copy per stage of one source in the first reload. Device modules mutate their inputs. */
+/**
+ * One untouched SPIR-V copy per stage in the first reload. Creating a module changes its input, so
+ * each request gets its own copy.
+ */
 public final class Shaders {
     private static final class Stage {
         final String id, text;
@@ -56,7 +59,7 @@ public final class Shaders {
 
     synchronized int hits() { return hits; }
 
-    /** Only a source of immutable text can answer again. */
+    /** Only a source whose text can't change answers again. */
     public static ByteBuffer compile(Object compiler, String id, String text, Object type, Object defines, Object source,
             Object device, Class<?> immutable, MethodHandle allocate, MethodHandle original) throws Throwable {
         Preparation reload = Preparation.active;

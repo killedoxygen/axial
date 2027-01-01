@@ -10,8 +10,7 @@ const BACKGROUND_WORKER_LIMIT: usize = 2;
 const HEAVY_IO_LIMIT: usize = 1;
 const SCRATCH_UNIT_BYTES: u64 = 1 << 20;
 const SCRATCH_LIMIT_BYTES: u64 = 512 << 20;
-/// Background workers admitted at once while any host activity (a running
-/// game) holds a lease. Foreground, recovery and shutdown work is unaffected.
+/// Background workers while a game runs. Other work isn't limited.
 const BACKGROUND_DURING_ACTIVITY: usize = 1;
 const PROCESS_LIMITS: PhysicalWorkLimits = PhysicalWorkLimits {
     workers: PROCESS_WORKER_LIMIT,
@@ -107,15 +106,14 @@ pub enum PhysicalWorkError {
     TaskStopped,
 }
 
-/// Owner-neutral record of what the host is running: how many activities
-/// and the memory they reserved.
+/// How many games run and how much memory they reserved.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ActivitySnapshot {
     pub count: usize,
     pub reserved_mib: u64,
 }
 
-/// One recorded activity; dropping it releases its count and reservation.
+/// One running game. Dropping it gives its memory back.
 pub struct ActivityLease {
     running: AtomicBool,
     owner: Arc<PhysicalWorkOwnerInner>,
@@ -123,8 +121,8 @@ pub struct ActivityLease {
 }
 
 impl ActivityLease {
-    /// Startup may itself need the link and workers. Quiet other work only
-    /// while the process exists.
+    /// A game's own preparation needs the network and the workers, so other
+    /// work is only slowed down once the process exists.
     pub fn set_running(&self, running: bool) {
         let count = &self.owner.running_activities;
         match (self.running.swap(running, Ordering::Relaxed), running) {
@@ -182,7 +180,7 @@ pub struct PhysicalWorkAdmission {
     _worker: OwnedSemaphorePermit,
 }
 
-/// The workers one admission lends to the calling thread's scoped jobs.
+/// The workers that one admission gives to scoped jobs of the calling thread.
 pub struct PhysicalWorkParallelism {
     owner: Arc<PhysicalWorkOwnerInner>,
     request: PhysicalWorkRequest,
@@ -251,12 +249,12 @@ pub fn process_physical_work() -> PhysicalWorkOwner {
 }
 
 impl PhysicalWorkOwner {
-    /// Sampled at most once per second from an active blocking worker.
+    /// Asked at most once per second, from a blocking worker.
     pub fn set_host_probe(&self, probe: fn() -> HostPressure) {
         let _ = self.inner.pressure.probe.set(probe);
     }
 
-    /// Asks the host now instead of relying on the latest sample. This can block.
+    /// Asks the system now. Can block.
     pub fn host_pressure(&self) -> HostPressure {
         self.inner.pressure.host()
     }
@@ -277,7 +275,7 @@ impl PhysicalWorkOwner {
         self.inner.worker_limit
     }
 
-    /// Optional work yields to a busy host, which a test of that work cannot rule out.
+    /// Optional work waits while the computer is busy, which a test can't rule out.
     #[cfg(feature = "test-support")]
     pub fn ignore_pressure_for_test(&self) {
         self.inner.pressure.ignored.store(true, Ordering::Relaxed);
@@ -309,12 +307,11 @@ impl PhysicalWorkOwner {
         }
     }
 
-    /// Scheduling hint only. The activity ledger owns admission and accounting.
+    /// Only a hint for scheduling.
     pub fn has_running_activity(&self) -> bool {
         self.inner.running_activities.load(Ordering::Relaxed) != 0
     }
 
-    /// The host activities currently recorded.
     pub fn activity(&self) -> ActivitySnapshot {
         *self
             .inner
@@ -328,9 +325,9 @@ impl PhysicalWorkOwner {
         self.inner.activity_changed.subscribe()
     }
 
-    /// Records one host activity, sized from the ledger it joins: `size` sees
-    /// every other activity's reservation and returns this one's, so two
-    /// concurrent starts can never both size against the same free memory.
+    /// Records a game. `size` sees what the others reserved and returns the
+    /// memory of this one, so that two starts at once never count on the same
+    /// memory.
     pub fn begin_activity(&self, size: impl FnOnce(&ActivitySnapshot) -> u64) -> ActivityLease {
         let mut ledger = self
             .inner
@@ -371,7 +368,7 @@ impl PhysicalWorkOwner {
         } else {
             None
         };
-        // Preserve progress on required background tasks even under pressure.
+        // Required work in the background goes on under pressure.
         let quieted = if request.class == PhysicalWorkClass::Background
             && (self.activity().count > 0 || self.under_pressure())
         {
@@ -407,7 +404,7 @@ impl PhysicalWorkOwner {
             .map(|permit| PhysicalScratchPermit { _permit: permit }))
     }
 
-    /// Reserve without waiting while earlier allocations remain retained.
+    /// Doesn't wait for memory that is still in use.
     pub fn try_reserve_scratch(
         &self,
         bytes: u64,
@@ -430,8 +427,8 @@ impl PhysicalWorkOwner {
         self.inner.scratch_limit_bytes
     }
 
-    /// Runs `work` on the calling thread with the admitted workers available
-    /// to its scoped jobs.
+    /// Runs `work` on the calling thread. Its scoped jobs may use the admitted
+    /// workers.
     pub fn try_run_inline_parallel<T, Work>(
         &self,
         request: PhysicalWorkRequest,
@@ -443,8 +440,8 @@ impl PhysicalWorkOwner {
         Ok(self.try_admit(request)?.run_inline(work))
     }
 
-    /// Spend a second background slot on speculative reads only while idle.
-    /// Keep a worker free for a foreground request even on a small host.
+    /// A second background slot, only for reading ahead while nothing else
+    /// runs. One worker stays free for the foreground.
     pub fn try_admit_idle_read(&self) -> Result<PhysicalWorkAdmission, PhysicalWorkError> {
         self.inner.pressure.sample_host();
         if self.activity().count != 0 || self.under_pressure() {
@@ -461,7 +458,7 @@ impl PhysicalWorkOwner {
         self.try_admit(read)
     }
 
-    /// Optional work must yield immediately when a worker or its scratch budget is busy.
+    /// Optional work gives up at once if no worker or memory is free.
     pub fn try_admit(
         &self,
         request: PhysicalWorkRequest,
@@ -540,8 +537,8 @@ impl PhysicalWorkOwner {
 }
 
 impl PhysicalWorkAdmission {
-    /// Runs `work` on the calling thread with this admission's workers lent
-    /// to its scoped jobs; the admission is released when `work` returns.
+    /// Runs `work` on the calling thread and lends its workers to scoped jobs.
+    /// The admission ends with `work`.
     pub fn run_inline<T, Work>(self, work: Work) -> T
     where
         Work: FnOnce(&PhysicalWorkParallelism) -> T,
@@ -599,7 +596,7 @@ impl PhysicalWorkAdmission {
 }
 
 impl PhysicalWorkParallelism {
-    /// Lend a read-only activity check to scoped jobs without lending worker admission.
+    /// Lets scoped jobs ask whether a game runs.
     pub fn activity_check(&self) -> impl Fn() -> bool + Sync + '_ {
         let ledger = &self.owner.activity;
         let pressure = &self.owner.pressure;
@@ -617,12 +614,10 @@ impl PhysicalWorkParallelism {
         self.request.parallelism
     }
 
-    /// Runs read-only `job` over contiguous ranges covering `0..len` and
-    /// returns the results in range order. This admission's workers are lent
-    /// first; foreground work may also take idle process workers without
-    /// waiting, while background work never grows beyond its admission. With
-    /// one worker, or when a lent worker stops, the whole pass runs on the
-    /// calling thread, so a job may run again and must not apply effects.
+    /// Runs `job` over ranges that cover `0..len` and returns the results in
+    /// order. Uses the admitted workers first. Foreground work may also take
+    /// idle ones, background work may not. If a worker stops, everything runs
+    /// again on the calling thread, so a job must not change anything.
     pub fn run_ranges<T, Job>(&self, len: usize, max_workers: usize, job: Job) -> Vec<T>
     where
         T: Send,
@@ -637,8 +632,8 @@ impl PhysicalWorkParallelism {
         })
     }
 
-    /// Like `run_ranges`, balancing estimated work while keeping adjacent
-    /// inputs together. Supply a stable cost, sampled up to twice per item.
+    /// Like `run_ranges`, but splits by cost and keeps neighbours together.
+    /// `cost` is asked up to twice per item and must return the same.
     pub fn run_weighted_ranges<T, Job>(
         &self,
         len: usize,
@@ -651,7 +646,6 @@ impl PhysicalWorkParallelism {
         Job: Fn(std::ops::Range<usize>) -> T + Sync,
     {
         self.run_partitioned(len, max_workers, job, |workers| {
-            // Sum in u128 so even a full slice of maximum-size files fits.
             let weight = |i| u128::from(cost(i).max(1));
             let mut remaining: u128 = (0..len).map(weight).sum();
             let mut ranges = Vec::with_capacity(workers);
@@ -727,8 +721,8 @@ impl PhysicalWorkParallelism {
     }
 }
 
-/// Spawns every job after the first, runs the first on the calling thread
-/// and joins every spawned worker before returning or resuming a panic.
+/// Runs the first job here and the others on threads, and joins all of them
+/// before it returns or passes a panic on.
 fn run_jobs<T, Work>(jobs: Vec<Work>) -> Result<Vec<T>, PhysicalWorkError>
 where
     T: Send,
@@ -953,7 +947,8 @@ struct PhysicalWorkLimits {
 
 impl PhysicalWorkLimits {
     fn for_host(cores: usize) -> Self {
-        // Leave capacity for the shell. Even a single core can overlap two I/O waits.
+        // Leaves cores for the interface. One core can still wait for two files at
+        // once.
         let workers = (cores - cores / 4).clamp(2, 8);
         Self {
             workers,
@@ -1167,7 +1162,6 @@ mod tests {
                 .collect::<std::collections::HashSet<_>>();
             assert_eq!(threads.len(), width);
             for (_, _, snapshot) in &observed {
-                // Extra workers run for the one admission without adding another.
                 assert_eq!(
                     (snapshot.active_admissions, snapshot.available_workers),
                     (1 + usize::from(holding > 0), 0)

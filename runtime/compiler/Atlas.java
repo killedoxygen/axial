@@ -122,7 +122,6 @@ final class Atlas {
         return (MethodInsnNode) unique(method.instructions, node -> node instanceof MethodInsnNode call && call.desc.matches(desc), desc);
     }
 
-    /** The distinct fields of one owner that a method reads. */
     private static Collection<FieldInsnNode> fields(MethodNode method, String owner) {
         var found = new LinkedHashMap<String, FieldInsnNode>();
         for (var node : method.instructions) if (node.getOpcode() == GETFIELD && ((FieldInsnNode) node).owner.equals(owner))

@@ -59,7 +59,7 @@ export function ModsPane({
   const [filter, setFilter] = useState<ModFilter>('all');
   const [stamp, setStamp] = useState(0);
   const { provenance, error: provenanceError } = useModProvenance(inst.id, stamp);
-  // Jar metadata is best-effort display text; rows fall back to filenames without it.
+  // Without it, rows show filenames.
   const metadata = useListing(inst.id, 'mods/metadata', () => fetchModMetadata(inst.id));
   const dropSurfaceRef = useRef<HTMLDivElement | null>(null);
   const modImport = useModImport(inst.id, dropSurfaceRef, onRefresh);

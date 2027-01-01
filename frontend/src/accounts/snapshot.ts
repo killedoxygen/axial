@@ -11,7 +11,6 @@ export interface AccountsSnapshot {
 // Kept apart from the commands so `player-skin` can observe it without importing them back.
 export const accountsSnapshot = signal<AccountsSnapshot>({ state: 'loading', accounts: [], signInAvailable: false });
 
-/** Who plays when a game starts. */
 export function activeAccount(snapshot = accountsSnapshot.value): AccountView | null {
   return snapshot.accounts.find((account) => account.active) ?? null;
 }

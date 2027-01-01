@@ -1,6 +1,6 @@
 package bench;
 
-/** Packaging control only. Initialize no client classes during the signer check. */
+/** Checks the signers without initializing client classes. */
 public final class Entry {
     public static void main(String[] args) throws Exception {
         ClassLoader loader = Entry.class.getClassLoader();

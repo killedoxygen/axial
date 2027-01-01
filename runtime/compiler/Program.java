@@ -10,9 +10,9 @@ import org.objectweb.asm.tree.*;
 import static axial.Contracts.*;
 import static org.objectweb.asm.Opcodes.*;
 
-/** Every definition visible to the game, read without defining any of them. */
+/** Every class that the game can see, read without defining it. */
 final class Program {
-    /** One instruction in the pristine program. */
+    /** One instruction in the original program. */
     record Point(String owner, MethodNode method, AbstractInsnNode at) {
         @Override public String toString() { return owner + "." + method.name + method.desc; }
     }
@@ -37,7 +37,7 @@ final class Program {
         return facts;
     }
 
-    /** Pristine instructions with their line numbers. Callers never mutate this tree. */
+    /** The original instructions with their line numbers. Don't change this tree. */
     ClassNode code(String name) {
         return code.computeIfAbsent(name, key -> {
             var definition = inputs.definition(key);
@@ -48,7 +48,7 @@ final class Program {
         });
     }
 
-    /** One structural answer serves every pass that asks for it. */
+    /** Keeps the answer for the other passes. */
     <T> T role(Class<T> type, Function<Program, T> match) {
         var known = roles.get(type);
         if (known == null) roles.put(type, known = match.apply(this));
@@ -66,7 +66,6 @@ final class Program {
         throw new Refused(Reason.MISSING_MEMBER, symbol.owner() + "." + symbol.name());
     }
 
-    /** Whether a class carries its own code for a method. */
     boolean declares(String type, String name, String desc) {
         return code(type).methods.stream().anyMatch(m -> m.name.equals(name) && m.desc.equals(desc) && (m.access & ACC_ABSTRACT) == 0);
     }
@@ -173,8 +172,8 @@ final class Program {
         return known;
     }
 
-    // The compiler's own platform supplies JDK hierarchies as bytes. Helpers come
-    // from this bundle. Any other name is unknown and refuses the edit.
+    // Java's own classes come from the Java that runs the compiler, helpers from
+    // this archive. An edit that needs any other class is refused.
     private static InputStream platform(String name) {
         return name.startsWith("axial/runtime/") ? Program.class.getResourceAsStream("/" + name + ".class")
             : ClassLoader.getPlatformClassLoader().getResourceAsStream(name + ".class");

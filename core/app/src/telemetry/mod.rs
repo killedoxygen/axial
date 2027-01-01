@@ -1,8 +1,8 @@
-//! Consent-fenced, bounded telemetry. Composition owns the flush task lifetime.
+//! Anonymous stats, sent only with consent.
 //!
-//! Settings holds `consent_change()` while persisting a consent/identity change,
-//! then publishes the committed values. The admission fence waits for an already
-//! admitted, time-bounded send before persistence can make revocation visible.
+//! Settings holds `consent_change()` while it stores a new choice and then
+//! publishes it. That waits for a batch that is being sent, so nothing is sent
+//! after consent was withdrawn.
 
 mod event;
 mod sink;
@@ -46,7 +46,7 @@ struct State {
 }
 
 impl Telemetry {
-    /// Starts with consent disabled. No environment or user profile is read.
+    /// Starts without consent.
     pub fn new(collector: Option<CollectorConfig>) -> Self {
         Self {
             collector,
@@ -60,7 +60,7 @@ impl Telemetry {
         self.collector.is_some()
     }
 
-    /// Domain producer fixtures inspect real admission without starting export.
+    /// Accepts events in tests and sends nothing.
     #[cfg(test)]
     pub(crate) fn configured_for_test() -> Arc<Self> {
         Arc::new(Self::new(Some(
@@ -91,8 +91,8 @@ impl Telemetry {
         }
     }
 
-    /// Move this guard into the accepted settings write so HTTP cancellation
-    /// cannot release export admission before its database commit settles.
+    /// Move this into the write of the settings, so that a lost request can't
+    /// release it before the choice is stored.
     pub async fn consent_change_owned(self: &Arc<Self>) -> OwnedConsentChange {
         OwnedConsentChange {
             telemetry: self.clone(),
@@ -100,7 +100,7 @@ impl Telemetry {
         }
     }
 
-    /// Admission is fail-closed when the state is poisoned or consent is absent.
+    /// Drops the event without consent.
     pub fn emit(&self, event: TelemetryEvent) -> bool {
         let Ok(mut state) = self.state.lock() else {
             return false;
@@ -152,7 +152,7 @@ impl Telemetry {
         true
     }
 
-    /// Does not acquire a blocking lock or inspect a panic payload/location.
+    /// Never blocks and doesn't read what the panic says.
     pub fn capture_panic(&self) {
         let Ok(mut state) = self.state.try_lock() else {
             return;
@@ -171,8 +171,7 @@ impl Telemetry {
         let Some(collector) = &self.collector else {
             return 0;
         };
-        // This lease deliberately survives network I/O. Consent changes wait for
-        // the bounded request before publishing their persisted state.
+        // Held while sending, so a change of consent waits for this batch.
         let _admission = self.admission.read().await;
         let Some((identity, events)) = self.drain_batch() else {
             return 0;
@@ -195,9 +194,8 @@ impl Telemetry {
         Some((identity, state.queue.drain(..count).collect()))
     }
 
-    /// No detached tasks. The composition task owner must await this on shutdown.
-    /// Shutdown attempts the bounded queue's remaining batches. Failed exports
-    /// are discarded, and every request is time bounded.
+    /// Await this at shutdown, which still tries to send what is queued. A failed
+    /// batch is dropped, and every request has a time limit.
     pub async fn run(self: Arc<Self>, mut shutdown: watch::Receiver<bool>) {
         let mut interval = tokio::time::interval(FLUSH_INTERVAL);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -219,8 +217,8 @@ impl Telemetry {
 
     async fn flush_remaining(&self) {
         for _ in 0..QUEUE_CAPACITY.div_ceil(BATCH_CAPACITY) {
-            // A failed request still drains its batch. Continue to the next
-            // batch, while bounding shutdown even if producers are still active.
+            // A failed batch is gone as well. Shutdown doesn't wait for events
+            // that still arrive.
             if self
                 .state
                 .lock()
@@ -257,8 +255,7 @@ pub struct ConsentChange<'a> {
 }
 
 impl ConsentChange<'_> {
-    /// Call only after the settings commit succeeds, before releasing this guard.
-    /// The identity belongs to the profile; this never creates one.
+    /// Call this once the choice is stored. The ID comes from the profile.
     pub fn publish(&self, enabled: bool, identity: Option<&str>) -> bool {
         self.telemetry.publish_consent(enabled, identity)
     }
@@ -276,8 +273,8 @@ impl OwnedConsentChange {
 }
 
 fn canonical_identity(identity: &str) -> Option<String> {
-    // Canonical shape prevents paths, credentials, usernames and alternate UUID
-    // representations from becoming an analytics distinct ID.
+    // Only a UUID in its usual form, so that no path, name or token can end up
+    // as the ID.
     if identity.len() != 36 {
         return None;
     }
@@ -290,8 +287,7 @@ fn canonical_identity(identity: &str) -> Option<String> {
 static PANIC_TARGET: OnceLock<Mutex<Weak<Telemetry>>> = OnceLock::new();
 static PANIC_INSTALLED: AtomicBool = AtomicBool::new(false);
 
-/// The process-global hook holds a weak reference and always chains its predecessor.
-/// No panic source data enters the exporter, including on error paths.
+/// Also calls the hook that was there before. Sends nothing of what the panic says.
 pub fn install_panic_capture(telemetry: &Arc<Telemetry>) {
     let slot = PANIC_TARGET.get_or_init(|| Mutex::new(Weak::new()));
     if let Ok(mut target) = slot.lock() {

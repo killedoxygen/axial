@@ -4,7 +4,6 @@
   gap: var(--s1);
 }
 
-/* Flags: the switch leads each row, as on the settings pages. */
 .cp-dev-flags {
   display: flex;
   flex-direction: column;
@@ -45,7 +44,6 @@
   font: var(--type-body);
 }
 
-/* Inspector */
 .cp-dev-inspector-row summary {
   display: flex;
   align-items: center;
@@ -95,7 +93,6 @@
   overflow-wrap: anywhere;
 }
 
-/* Playground */
 .cp-dev-playground-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
@@ -135,7 +132,6 @@
   background: oklch(0.72 0.13 var(--hue));
 }
 
-/* The primitives sheet. */
 .cp-spec {
   display: flex;
   flex-direction: column;

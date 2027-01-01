@@ -427,7 +427,8 @@ pub struct MutationReceipt {
     pub changed_files: usize,
 }
 
-/// What else becomes true in the transaction that ends a complete change, so that no exit can come between them.
+/// What else becomes true in the transaction that ends a complete change, so that no exit can come
+/// between them.
 pub(crate) type Completion =
     Arc<dyn Fn(&rusqlite::Transaction<'_>) -> rusqlite::Result<()> + Send + Sync>;
 
@@ -461,13 +462,11 @@ impl ContentMutations {
         }
     }
 
-    /// Attach to an operation-local clone; the queue owns observable lifecycle.
     pub(crate) fn with_progress(mut self, progress: Progress) -> Self {
         self.progress = progress;
         self
     }
 
-    /// Attach to an operation-local clone, like the progress.
     pub(crate) fn with_completion(mut self, completion: Completion) -> Self {
         self.completion = Some(completion);
         self
@@ -544,13 +543,12 @@ impl ContentMutations {
         self
     }
 
-    /// Hold a file-imported pack until an instance is created from it.
+    /// Keeps a pack from a file until an instance is created from it.
     pub fn retain_local_pack(&self, pack: ResolvedPack) {
         self.local_packs.retain(pack);
     }
 
-    /// Check a completed creation handoff without downloading the archive
-    /// again.
+    /// Whether a creation has finished, without downloading the archive again.
     pub(crate) fn installed_pack_admitted(
         &self,
         instance: &RegisteredInstance,
@@ -587,8 +585,8 @@ impl ContentMutations {
         Ok(true)
     }
 
-    /// The caller retains instance/setup admission. New destinations must be
-    /// absent; renamed known members retire only exact previously owned bytes.
+    /// The caller holds the instance. New destinations must be free, and only
+    /// files that the pack installed before are removed.
     pub(crate) async fn install_pack_admitted(
         &self,
         service: &ContentService,
@@ -942,8 +940,8 @@ impl ContentMutations {
         Ok(())
     }
 
-    /// An accepted setup may verify its frozen artifacts offline. Metadata
-    /// grants no completion authority until its exact live bytes also match.
+    /// Lets a setup check its files offline. The record alone doesn't count:
+    /// the files on disk must match it.
     pub(crate) fn installed_content_admitted(
         &self,
         instance: &RegisteredInstance,
@@ -1189,7 +1187,7 @@ impl ContentMutations {
         replace: &[String],
     ) -> Result<Receipt, MutationError> {
         let game = instance.folder();
-        // An exact untracked copy kept under its disabled name stays disabled.
+        // A file of the player with the same bytes stays disabled if it was.
         let owned = manifest_paths(&before)?;
         for file in &files {
             let entry = after
@@ -1730,8 +1728,8 @@ impl Receipt {
     }
 }
 
-/// Only a provider hash match grants direct managed-file provenance. Nested
-/// files, overrides and unrecognized members remain pack payloads.
+/// A file that the provider knows by its hash is managed on its own. Nested
+/// files, overrides and unknown members belong to the pack.
 fn entries(files: &[PlannedFile]) -> ContentResult<Vec<ManifestEntry>> {
     files.iter().map(PlannedFile::entry).collect()
 }
@@ -1977,8 +1975,8 @@ pub(super) fn observe_path(game: &Path, path: &str) -> Result<Option<Proof>, Mut
     }
 }
 
-/// A renamed member can retire both spellings, but pack destinations and
-/// projects absent from the new pack never become cleanup authority.
+/// A renamed member can leave files under both spellings. Files of projects
+/// that the new pack lacks are not removed.
 fn pack_stale_paths(
     before: &ContentManifest,
     after: &ContentManifest,
@@ -2128,8 +2126,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// An exact durable intent for exercising crash/cancellation boundaries
-    /// after acceptance, before the native transaction completes.
+    /// A recorded change as an exit leaves it, after it was accepted and before
+    /// it is complete.
     fn pack_record(instance: &RegisteredInstance, pack: &ResolvedPack) -> Receipt {
         let plan = pack.archive.plan_all(true).unwrap();
         let mut files = Vec::new();
@@ -3343,7 +3341,7 @@ pub(crate) mod tests {
             Err(MutationError::Conflict)
         ));
         std::fs::write(directory.join("resourcepacks/known.zip"), b"known").unwrap();
-        // No payload is supplied: any download attempt would fail this apply.
+        // No bytes are supplied, so any attempt to download would fail.
         owner
             .accept(
                 instance,
@@ -3574,8 +3572,8 @@ pub(crate) mod tests {
         );
         assert_eq!(target.loader.as_deref(), Some("fabric"));
 
-        // Unpublished bytes are a local pack identified by their SHA-512 and
-        // held for creation; nothing else is requested from the provider.
+        // A pack that nobody published is known by its SHA-512 and kept for the
+        // creation. The provider is asked nothing else.
         let (service, provider) = metadata_provider(vec!["{}".into()]).await;
         let target = crate::instances::from_pack::modpack_file_target(&service, &owner, bytes)
             .await
@@ -3606,7 +3604,6 @@ pub(crate) mod tests {
                 super::super::packs::PackError::SelectionChanged
             ))
         ));
-        // A jar is not a pack; it is refused before any provider request.
         let (service, provider) = metadata_provider(Vec::new()).await;
         let mut writer = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
         writer

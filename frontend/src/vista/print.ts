@@ -2,7 +2,7 @@ import { lighting, type Tone } from './lighting';
 
 type Ink = string | CanvasGradient;
 
-// Shadow, midtone and highlight inks for successive visits to a landscape.
+// Shadow, midtone and highlight inks for the further pictures of a landscape.
 const LIGHT = [
   [0x14182f, 0x8062ac, 0xffd9a8],
   [0x102034, 0x208484, 0xffe491],
@@ -23,7 +23,7 @@ const CIRRUS = [
   'M0 0l32-6 34-1 48-12 30 9 51 3 35 7-75-3-31 4Z M46-14l35-6 14 2Z',
 ];
 
-/** All plates use the same coordinates. (0, 0) is the top of the print over the landmark. */
+/** (0, 0) is the top of the print over the landmark. */
 export class Print {
   private daylight?: { sky: CanvasGradient; sun: string; x: number; y: number; size: number };
 
@@ -39,8 +39,8 @@ export class Print {
   ) {
     const mix = hue === undefined ? undefined : lighting(hue);
     if (edition) {
-      // Additional editions already use three inks. Light those once, keeping the
-      // original value of every mark for the separation into shadow, midtone and paper.
+      // Further editions use three inks. They are mixed with the light once and keep
+      // how bright each mark is.
       const [shadow, mid, paper] = LIGHT[(edition - 1) % LIGHT.length];
       this.inks = mix
         ? [mix(shadow, 'silhouette'), mix(mid, 'ridge', 0.32), mix(paper, 'cloud', 0.3)]
@@ -109,7 +109,7 @@ export class Print {
     return (ink, path) => this.cut(ink, path, x, y, sx, sy);
   }
 
-  // The same edge places the roots and then covers their ends, including on slopes.
+  // The same edge places the roots and then covers their ends.
   bank(ink: string, edge: [number, number][], plant?: (ground: (x: number) => number) => void): void {
     plant?.((x) => {
       const i = edge.findIndex(([right], index) => index > 0 && right >= x);
@@ -147,8 +147,8 @@ export class Print {
     }
   }
 
-  // Draw the sky last, behind the actual terrain. The nearest ink in the sun's padded
-  // square limits its size, even if a branch or a distant summit moves into that space.
+  // Draw the sky last, behind the terrain that is there. The nearest ink in the sun's
+  // square limits the sun's size.
   finish(): void {
     if (!this.daylight) return;
     const { sky, sun, x, y, size } = this.daylight;
@@ -220,7 +220,7 @@ export function firs(p: Print, ink: string, start: number, end: number, y: numbe
   }
 }
 
-/** A reusable tile of paper grain, kept finer than the landscape details. */
+/** Paper grain, made once and finer than the landscape's details. */
 let grain: HTMLCanvasElement | undefined;
 
 export function texture(ctx: CanvasRenderingContext2D, width: number, height: number): void {

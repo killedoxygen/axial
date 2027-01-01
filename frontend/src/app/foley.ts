@@ -1,4 +1,4 @@
-/** What the launcher sounds like: keycaps and felt, touched or brushed. Nothing in here is tuned to a note. */
+/** What the launcher sounds like: keycaps and felt, touched or brushed. None of it has a pitch. */
 
 export const RATE = 24000;
 /** Seconds until a touch is silent. */

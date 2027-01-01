@@ -6,7 +6,6 @@ import type { EnrichedInstance } from '../generated/EnrichedInstance';
 import type { SessionSnapshot } from '../generated/SessionSnapshot';
 import { Chip } from './Atoms';
 
-/** What a game runs on: its loader and its Minecraft version. */
 export function VersionChips({
   loader,
   minecraft,
@@ -22,7 +21,6 @@ export function VersionChips({
   );
 }
 
-/** What an instance is, as every card, page and list says it. */
 export function InstanceFacts({ inst }: { inst: Pick<EnrichedInstance, 'version_display'> }): JSX.Element {
   return <VersionChips loader={inst.version_display.loader_label} minecraft={inst.version_display.minecraft_label} />;
 }
@@ -36,7 +34,7 @@ export function SessionChip({ session }: { session: SessionSnapshot }): JSX.Elem
   );
 }
 
-/** What is going on with an instance, or null while nothing is. */
+/** Null while nothing is going on. */
 export function instanceState(inst: EnrichedInstance): JSX.Element | null {
   const session = launchSessions.value[inst.id];
   if (session) return <SessionChip session={session} />;

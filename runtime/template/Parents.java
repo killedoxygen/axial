@@ -11,8 +11,8 @@ final class Parents {
     static void propagateValidity(List<Model> pending) {
         var seen = new IdentityHashMap<Model, Boolean>();
         var path = new ArrayList<Model>();
-        // Discovery normally enqueues children first. A second visit to an
-        // unresolved node means the parent chain ends in a cycle.
+        // Children usually come first. Meeting an unresolved one twice means
+        // that its parents form a cycle.
         next:
         for (int i = pending.size() - 1; i >= 0; i--) {
             Model model = pending.get(i);

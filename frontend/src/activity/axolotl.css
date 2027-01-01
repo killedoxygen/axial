@@ -1,6 +1,7 @@
-/* The axolotl in the top bar and its acts. How it comes into a state is played once on the body, a round of what it
-   does then on the face; `Axolotl.tsx` starts the rounds. Whole pieces glide. What is inside the drawing (eyes, mouth)
-   is drawn again for every frame, so it only goes in single steps. */
+/* The axolotl in the top bar and its acts. The change into a state plays once on the body, what
+   it does there repeats on the face; `Axolotl.tsx` starts the rounds. Whole pieces glide. What
+   is inside the drawing (eyes, mouth) is drawn again for every frame, so it only goes in single
+   steps. */
 .cp-axo {
   position: absolute;
   left: calc(var(--faces) - 30px);
@@ -47,7 +48,7 @@
   animation: none !important;
 }
 
-/* Asleep it lies still. It has just sunk back, or looks up because the pointer woke it. */
+/* Asleep it lies still, after it sank back or looked up at the pointer. */
 .cp-axo[data-act='asleep'] .cp-axo-body {
   animation: cp-axo-settle 900ms ease-in-out;
 }
@@ -62,7 +63,7 @@
   }
 }
 
-/* Starting: down like a cat before the leap, and it can hardly wait. */
+/* Starting: it crouches like a cat before a leap. */
 .cp-axo[data-act='starting'] {
   .cp-axo-body {
     animation: cp-axo-wake 520ms ease-out;
@@ -120,7 +121,7 @@
   }
 }
 
-/* Playing: the leap out of the water it was crouching for, then hops, a flip and a little dance. */
+/* Playing: the leap, then hops, a flip and a dance. */
 .cp-axo[data-act='playing'] {
   .cp-axo-body {
     animation:
@@ -138,7 +139,7 @@
   &[data-round='0'] .cp-face {
     animation: cp-axo-dance 2800ms ease-in-out;
   }
-  /* A second game brings a friend, who does it all a beat later. */
+  /* With a second game there is a friend, a beat behind. */
   .cp-axo-friend .cp-face {
     animation-delay: 140ms;
   }
@@ -235,7 +236,6 @@
   }
 }
 
-/* Stopping: it gets heavy. */
 .cp-axo[data-act='stopping'] .cp-face {
   animation-name: cp-axo-sink;
 }
@@ -250,7 +250,7 @@
   }
 }
 
-/* Downloading: axolotls eat fish. One falls in from the left, the next from the right, and each gets snapped up. */
+/* Downloading: it snaps up fish, one from the left and the next from the right. */
 .cp-axo[data-act='fetching'] {
   .cp-face {
     animation: cp-axo-eat 3600ms ease-in-out;
@@ -359,7 +359,6 @@
   }
 }
 
-/* Removing: it swims along. */
 .cp-axo[data-act='removing'] {
   .cp-face {
     animation: cp-axo-swim 3600ms ease-in-out;
@@ -392,7 +391,7 @@
   }
 }
 
-/* Bringing over: it waddles along with a chest on its head, throws it up for fun and catches it. */
+/* Bringing over: it carries a chest on its head, throws it up and catches it. */
 .cp-axo[data-act='carrying'] {
   :is(.cp-face, .cp-axo-prop) {
     translate: 0 3px;
@@ -490,7 +489,6 @@
   }
 }
 
-/* Waiting: it blinks twice, and waits. */
 .cp-axo[data-act='waiting'] .cp-face-eyes {
   animation-name: cp-axo-wait;
 }
@@ -506,7 +504,6 @@
   }
 }
 
-/* Looking for a mod: left, right, and again. */
 .cp-axo[data-act='looking'] {
   .cp-face {
     animation-name: cp-axo-look;
@@ -544,7 +541,7 @@
   }
 }
 
-/* Speeding up: it trains. A sprint into the wind, then it gets its breath back. */
+/* Speeding up: it runs against the wind, then gets its breath back. */
 .cp-axo[data-act='ahead'] .cp-face {
   animation:
     cp-axo-sprint 3600ms,
@@ -640,7 +637,6 @@
   }
 }
 
-/* Done: a leap for joy, then content. */
 .cp-axo[data-act='done'] {
   .cp-axo-body {
     animation: cp-axo-joy 900ms ease-in-out;
@@ -680,7 +676,7 @@
   }
 }
 
-/* Crashed: the leap that went wrong. It hits its head, lands on its back, struggles up, and is still too dizzy. */
+/* Crashed: it hits its head, lands on its back, and gets up dizzy. */
 .cp-axo[data-act='crashed'] {
   .cp-axo-body {
     animation: cp-axo-bonk 1000ms;
@@ -785,7 +781,6 @@
   }
 }
 
-/* An install that failed: it lets its head hang and shakes it. */
 .cp-axo[data-act='failed'] .cp-face {
   animation: cp-axo-regret 2600ms ease-in-out;
 }
@@ -811,7 +806,6 @@
   }
 }
 
-/* A dangerous mod: it starts, twice. */
 .cp-axo[data-act='alarming'] .cp-face {
   animation-name: cp-axo-alert;
 }

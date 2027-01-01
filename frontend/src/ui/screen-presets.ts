@@ -1,7 +1,5 @@
-// Resolution presets derived from the current display in physical pixels.
-// The standard Screen API does not require permission; do not use the Window
-// Management API here because merely querying it prompts users for access to
-// manage windows across every attached display.
+// Sizes in physical pixels that this display has room for. The Screen API needs
+// no permission; the Window Management API would ask the user for one.
 
 export interface ScreenSize {
   w: number;

@@ -1,8 +1,8 @@
-"""Resolve only the diagnostic and input names used by the 1.21.1 test driver."""
+"""Resolve the names that the 1.21.1 test driver uses."""
 
 from zipfile import ZipFile
 
-# Methods include '(' to distinguish them from fields in Mojang's mapping.
+# The '(' tells methods from fields in Mojang's mapping.
 MEMBERS = {
     "Util": "getNanos(",
     "client.gui.screens.LoadingOverlay": "reload",

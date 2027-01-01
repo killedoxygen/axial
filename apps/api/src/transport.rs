@@ -234,8 +234,7 @@ pub async fn authenticate_request(
     if !authority.authenticate(&request) {
         return transport_error(StatusCode::UNAUTHORIZED, "API capability is required");
     }
-    // Transport grants are not domain input. Strict feature query decoders
-    // must see only their own parameters after the grant is authenticated.
+    // The routes refuse parameters that they don't know.
     if let Some(uri) = without_ticket(request.uri()) {
         *request.uri_mut() = uri;
     }
@@ -380,7 +379,6 @@ fn fresh_capability() -> String {
     )
 }
 
-/// Wrap the completed route tree once, before a body extractor or domain handler runs.
 pub fn protected_router(routes: axum::Router, authority: LocalApiAuthority) -> axum::Router {
     use axum::{
         middleware,

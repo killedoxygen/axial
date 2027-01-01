@@ -1,4 +1,4 @@
-// Minecraft skin texture semantics.
+// Reads Minecraft skins.
 use super::{MediaError, SkinVariant};
 use sha2::{Digest, Sha256};
 use std::io::Cursor;

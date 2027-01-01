@@ -1,4 +1,4 @@
-//! Private launch inputs and retained command authority. None are wire DTOs.
+//! What a launch is made from.
 
 use crate::accounts::model::Account;
 use crate::install::{queue::InstalledVersionReceipt, vanilla::PreparedNatives};
@@ -59,8 +59,8 @@ impl fmt::Debug for LaunchAuthContext {
     }
 }
 
-/// Values already selected by the settings/coordinator owner. The planner never
-/// changes a saved or explicit override to make a launch succeed.
+/// Chosen by the settings and the coordinator. The planner doesn't change them
+/// to make a launch work.
 #[derive(Clone)]
 pub(crate) struct LaunchOptions {
     pub delivery: Option<Arc<super::delivery::Prepared>>,
@@ -70,7 +70,7 @@ pub(crate) struct LaunchOptions {
     pub extra_jvm_args: Vec<String>,
     /// An explicit preset, or empty for Automatic.
     pub jvm_preset: String,
-    /// The mode's and preset's flags this exact runtime proved it applies.
+    /// The flags of the mode and the preset that this Java applies.
     pub launcher_args: Vec<String>,
     pub defer_metadata_gc: bool,
     pub performance_mode: crate::settings::ConfigPerformanceMode,
@@ -96,9 +96,8 @@ impl Default for LaunchOptions {
     }
 }
 
-/// Constructed only by launch coordination after retaining the registered
-/// instance lease and its library generation. Paths are projections of those
-/// capabilities, never values deserialized from a launch request.
+/// Made by the coordinator, which holds the instance. No path comes from a
+/// request.
 pub(crate) struct LaunchPlanRequest {
     pub quick_play: Option<super::quick_play::Target>,
     pub library_operation: ManagedLibraryOperation,
@@ -121,8 +120,7 @@ pub(crate) struct LaunchPlanRequest {
 pub(super) const REVALIDATION: PhysicalWorkRequest =
     PhysicalWorkRequest::foreground(PhysicalIoClass::Read, 0);
 
-/// There is no public constructor, deserializer, or raw command export. The
-/// session retains this object through process and output settlement.
+/// Kept until the process and its output have ended.
 pub(crate) struct ValidatedLaunchCommand {
     pub(super) delivery: Option<super::delivery::Selection>,
     /// Options for changed classes only. The original ones look for their native libraries themselves.
@@ -154,8 +152,7 @@ impl ValidatedLaunchCommand {
         &self.cwd
     }
 
-    /// Fingerprints and retained capabilities only, under a `REVALIDATION`
-    /// admission. Never starts Java.
+    /// Checks the files again. Starts no Java.
     pub(crate) fn revalidate(
         &self,
         workers: &PhysicalWorkParallelism,
@@ -193,7 +190,8 @@ impl fmt::Debug for ValidatedLaunchCommand {
     }
 }
 
-/// Deliberately contains no raw paths, arguments, provider errors, or tokens.
+/// The player reads these, so they hold no paths, arguments, provider errors or
+/// tokens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum LaunchPlanError {
     #[error("The library changed meanwhile. Try again.")]

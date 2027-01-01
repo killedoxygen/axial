@@ -1,4 +1,4 @@
-//! What the interface shows of an account: who it is and what can be done with it, never a secret.
+//! What the interface shows of an account.
 
 use super::{
     microsoft::MinecraftProfile,

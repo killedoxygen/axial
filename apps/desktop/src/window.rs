@@ -54,7 +54,7 @@ pub fn build_main_window(
 ) -> tauri::Result<WebviewWindow> {
     let builder = WebviewWindowBuilder::from_config(app, config)?
         .data_directory(webview_directory)
-        // WKWebView ignores data_directory; durable preferences live in profile metadata.
+        // WKWebView ignores data_directory. The profile keeps the preferences.
         .incognito(config.incognito || cfg!(target_os = "macos"))
         .decorations(!cfg!(any(target_os = "windows", target_os = "linux")))
         .on_navigation(move |url| bootstrap.allows_main_url(url))

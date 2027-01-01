@@ -1,4 +1,4 @@
-//! Sanitized launch proof reports and their durable store.
+//! The reports of launches and where they are stored.
 
 #[cfg(test)]
 mod tests;
@@ -57,8 +57,8 @@ pub struct LaunchProofStage {
     pub fallback_reason: Option<String>,
 }
 
-/// Wall-clock timings of the launch owner's own preparation stages, carried
-/// into the existing report. Best-effort metadata: never an obligation.
+/// How long each step of a launch took. Only measurements, so they may be
+/// missing.
 #[derive(Default)]
 pub(crate) struct StageTimings(std::sync::Mutex<Vec<LaunchProofStage>>);
 
@@ -112,8 +112,7 @@ impl StageTimings {
     }
 }
 
-/// Only the UI-to-request interval uses the caller's wall clock. Neither
-/// timestamp influences authorization, session outcomes or retry identity.
+/// Only the time from the click to the request uses the caller's clock.
 pub(super) struct LaunchClock {
     received: std::time::Instant,
     frontend_ms: Option<u64>,
@@ -182,8 +181,7 @@ fn epoch_ms() -> u64 {
         })
 }
 
-/// Includes sanitized output. IDs identify metadata only and never grant
-/// authority to a filesystem location.
+/// Includes the log without its private parts.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LaunchProofRecord {
@@ -204,8 +202,7 @@ pub struct LaunchProofRecord {
     pub logs_dropped: u64,
 }
 
-/// Process owners provide facts they observed. Additional scenario/device/stage
-/// evidence can be supplied through `record` once its feature owner has captured it.
+/// What is known at the end of a session. `record` can add more.
 pub struct SessionReportInput {
     pub session_id: String,
     pub instance_id: String,
@@ -250,7 +247,7 @@ fn outcome_name(outcome: &SessionOutcome) -> &'static str {
     }
 }
 
-/// Synchronous, bounded metadata methods. Async adapters run them on spawn_blocking.
+/// These methods block. Async callers use spawn_blocking.
 #[derive(Clone)]
 pub struct LaunchReportStore {
     metadata: Arc<MetadataStore>,
@@ -405,7 +402,6 @@ pub fn decode_report(bytes: &[u8]) -> Result<LaunchProofRecord, ReportError> {
     Ok(report)
 }
 
-/// Historical report keys are not live-session capabilities.
 pub fn valid_report_id(value: &str) -> bool {
     valid_id(value, b"_-")
 }
@@ -428,7 +424,7 @@ fn safe_version_id(value: &str, redactor: &Redactor) -> Option<String> {
         return (valid_id(value, b"_.-+ ") && redactor.redact_line(value) == value)
             .then(|| value.to_owned());
     }
-    // Canonical loader IDs look like secrets in free text. Inspect their decoded coordinates too.
+    // A loader ID looks like a secret in free text, so its decoded parts are checked too.
     let identity = axial_minecraft::loaders::api::decode_installed_version_id(value).ok()?;
     (!redactor.contains_secret(value)
         && [identity.minecraft_version(), identity.loader_version()]

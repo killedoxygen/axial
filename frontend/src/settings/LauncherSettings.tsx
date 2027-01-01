@@ -147,7 +147,6 @@ function Shortcuts(): JSX.Element {
   );
 }
 
-/** How Axial looks and sounds, what it tells others, and its keys. */
 export function LauncherSettings(): JSX.Element {
   return (
     <div class="cp-settings">

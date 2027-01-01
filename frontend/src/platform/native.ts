@@ -1,4 +1,6 @@
-/** Native events and command replies cross a separate boundary; these check their shape before use. */
+/**
+ * Events and answers from the desktop app have no checked types, so their shape is checked here.
+ */
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

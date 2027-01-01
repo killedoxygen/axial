@@ -2,8 +2,8 @@ import type { ComponentChildren, JSX } from 'preact';
 import { createPortal } from 'preact';
 
 /**
- * The bar at the bottom of a page: what is chosen and what can be done with it, or how far a long job is. The list
- * above it ends higher, so its last rows can be scrolled clear.
+ * The bar at the bottom of a page: what is chosen and what can be done with it, or how far a long
+ * job is. The list ends higher, so that its last rows can be scrolled clear.
  */
 export function Tray({
   name,
@@ -19,7 +19,6 @@ export function Tray({
   facts?: ComponentChildren;
   /** What changes the choice: all of them, none of them. */
   quiet?: ComponentChildren;
-  /** What to do with it. */
   children?: ComponentChildren;
 }): JSX.Element {
   return (

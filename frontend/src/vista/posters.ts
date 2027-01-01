@@ -36,7 +36,10 @@ type Subject = Pick<EnrichedInstance, 'id' | 'created_at' | 'art_seed'>;
 
 type Poster = { slot: number; seed: number };
 
-/** Assignment follows creation order, independent of which instance is selected or last played. */
+/**
+ * In order of creation, so a picture stays the same whichever instance is selected or was played
+ * last.
+ */
 export function assign(library: readonly Subject[]): Map<string, Poster> {
   const ordered = [...library].sort(
     (a, b) => Date.parse(a.created_at) - Date.parse(b.created_at) || a.id.localeCompare(b.id),

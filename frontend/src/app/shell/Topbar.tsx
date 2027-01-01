@@ -20,8 +20,8 @@ function assertUnreachable(value: never): never {
 type Crumb = { label: string; onClick?: () => void };
 
 /**
- * Where you are: the page's name, which stands nowhere else. A page about one thing carries that thing's name itself,
- * so here stands the way back to where it belongs, and its name only while the large one is out of sight.
+ * Where you are. A page about one thing carries its name itself, so here stands the way back, and
+ * the name only while the large one is out of sight.
  */
 function crumbsFor(): Crumb[] {
   const r = route.value;
@@ -31,8 +31,7 @@ function crumbsFor(): Crumb[] {
       return [{ label: 'Home' }];
     case 'instances':
       return [{ label: 'Instances' }];
-    // A targeted Discover shows the instance it is adding to, so the trail says
-    // where the content is headed, not just where you are.
+    // Discover for one instance shows that instance.
     case 'discover': {
       const target = r.target ? instances.value.find((i) => i.id === r.target) : undefined;
       if (!target) return [{ label: 'Discover' }];

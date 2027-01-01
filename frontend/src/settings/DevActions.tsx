@@ -5,7 +5,6 @@ import { errMessage, toast } from '../app/toast';
 import { hasNativeDesktopRuntime, requestNativeAppReset } from '../platform/native';
 import { Button } from '../ui/Atoms';
 
-/** Only in a development profile. */
 export function DevActions(): JSX.Element {
   const [resetting, setResetting] = useState(false);
   const resetInFlight = useRef(false);

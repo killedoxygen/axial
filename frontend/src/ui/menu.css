@@ -1,4 +1,3 @@
-/* Anything that floats: one surface, one soft shadow, no border. */
 .cp-pop {
   border-radius: var(--rad-pop);
   background: var(--pop);
@@ -6,7 +5,7 @@
   color: var(--text);
   --bleed: 0px;
 }
-/* Every popover arrives the same way: out of the edge it hangs from. */
+/* Out of the edge it hangs from. */
 .cp-popover {
   --enter-scale: 0.95;
   position: fixed;
@@ -76,7 +75,6 @@
 .cp-menu-item--danger:hover {
   background: var(--err-soft);
 }
-/* Groups are set apart by space, never a rule. */
 .cp-menu-gap {
   flex: none;
   height: 6px;

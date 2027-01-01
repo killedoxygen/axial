@@ -3,6 +3,7 @@ import type { ResolutionSelection } from "./ResolutionSelection";
 
 export type InstallQueueContentActionRequest = { "kind": "install", selections: Array<ResolutionSelection>, allow_incompatible: boolean, 
 /**
- * Untracked destination files the person chose to replace.
+ * The player's own files at the destination that they chose to
+ * replace.
  */
 replace_files?: Array<string>, } | { "kind": "uninstall", canonical_ids: Array<string>, } | { "kind": "modpack", canonical_id: string, version_id: string, selected_file_ids: Array<string>, include_overrides: boolean, };

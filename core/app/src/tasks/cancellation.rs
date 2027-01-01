@@ -14,7 +14,7 @@ impl CancellationToken {
         }
     }
 
-    /// Returns true only for the first cancellation request.
+    /// True only for the first call.
     pub fn cancel(&self) -> bool {
         self.requested.send_if_modified(|requested| {
             if *requested {
@@ -30,7 +30,7 @@ impl CancellationToken {
         *self.requested.borrow()
     }
 
-    /// Observes cancellation even when it happened before this waiter existed.
+    /// Also returns if it was cancelled before.
     pub async fn cancelled(&self) {
         let mut receiver = self.requested.subscribe();
         loop {

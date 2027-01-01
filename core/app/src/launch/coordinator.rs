@@ -1,5 +1,4 @@
-//! Public launch admission. Only this owner may turn a launch request into a
-//! prepared session; transport input never contains executable paths or args.
+//! Starts games. A request can't name a program, a path or an argument.
 
 mod error;
 mod installation;
@@ -241,8 +240,7 @@ impl LaunchCoordinator {
         T: Send + 'static,
         F: Future<Output = T> + Send,
     {
-        // The task owner keeps the exact extraction even if a later
-        // preparation step panics before handing it to the session.
+        // The native libraries have to be removed even if a later step panics.
         let native_retention = Arc::new(Mutex::new(None));
         let retained = (admitted.clone(), native_retention.clone());
         let coordinator = self.clone();
@@ -306,12 +304,9 @@ impl LaunchCoordinator {
         Ok((account, settings))
     }
 
-    /// Prepares one accepted launch. Account work runs beside the installation
-    /// chain; within it the runtime and natives run beside the files for the
-    /// game folder once the version names its runtime.
-    /// Every branch is joined before any result is used, so a failure never
-    /// abandons accepted sibling work, and a published native directory is
-    /// settled on every refusal.
+    /// Prepares one launch. The account is read beside the files, the Java and
+    /// the native libraries. All of these end before any result is used, so
+    /// nothing goes on after a refusal, and its native libraries are removed.
     #[allow(clippy::too_many_arguments)]
     async fn prepare(
         &self,
@@ -377,8 +372,8 @@ impl LaunchCoordinator {
             .as_ref()
             .map(|target| target.prepare(admitted.game_directory()))
             .transpose()?;
-        // The heap is decided against every other running game's reservation
-        // and reserved for this session's life in the same step.
+        // Counts what every other running game has reserved, and reserves the
+        // heap for this one in the same step.
         let work = axial_resource::process_physical_work();
         let is_second = memory.is_some();
         let memory = match memory {
