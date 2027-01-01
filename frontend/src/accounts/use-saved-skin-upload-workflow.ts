@@ -2,13 +2,13 @@ import { useState } from 'preact/hooks';
 import {
   captureWardrobeContext,
   isWardrobeContextCurrent,
-  runWardrobeOp,
   setWardrobeNotice,
   uploadSkinPng,
+  wardrobeAction,
   wardrobeBusy,
   wardrobeOp,
 } from './wardrobe-state';
-import { isPngFile, skinActionErrorMessage, stagedSkinVariant, uploadSkinName } from './api';
+import { isPngFile, stagedSkinVariant, uploadSkinName } from './api';
 import { useLift } from '../ui/use-lift';
 import { usePngDrop } from './use-png-drop';
 import { useStagedSkinPng } from './use-staged-skin-png';
@@ -50,24 +50,16 @@ export function useSavedSkinUploadWorkflow() {
       return;
     }
 
-    await runWardrobeOp({ kind: 'upload' }, async () => {
+    await wardrobeAction({ kind: 'upload' }, 'Could not save skin.', async () => {
       const capture = captureWardrobeContext();
-      setWardrobeNotice(null);
-      try {
-        await uploadSkinPng(file, {
-          name,
-          variant,
-          capeId,
-          applyAfterSave,
-          capture,
-        });
-        if (!isWardrobeContextCurrent(capture)) return;
-        clearStagedUpload();
-      } catch (err) {
-        if (isWardrobeContextCurrent(capture)) setWardrobeNotice(skinActionErrorMessage(err, 'Could not save skin.'));
-      } finally {
-        png.resetInput();
-      }
+      await uploadSkinPng(file, {
+        name,
+        variant,
+        capeId,
+        applyAfterSave,
+        capture,
+      });
+      if (isWardrobeContextCurrent(capture)) clearStagedUpload();
     });
   };
 

@@ -3,16 +3,15 @@ import {
   captureWardrobeContext,
   isWardrobeContextCurrent,
   keepDoor,
-  runWardrobeOp,
   selectSavedSkin,
   setWardrobeNotice,
+  wardrobeAction,
   wardrobeContext,
   wardrobeData,
   wardrobeOp,
   wearSavedSkin,
 } from './wardrobe-state';
 import { moveSavedSkin } from './player-skin';
-import { toast } from '../app/toast';
 import { showConfirm } from '../ui/Dialog';
 import {
   suggestedSavedSkinVariant,
@@ -151,50 +150,41 @@ export function useSavedSkinEditWorkflow() {
     const skin = editedSkin;
     const textureKey = skin.texture_key;
 
-    await runWardrobeOp({ kind: 'edit', key: textureKey }, async () => {
+    await wardrobeAction({ kind: 'edit', key: textureKey }, 'Could not update skin details.', async () => {
       const capture = captureWardrobeContext();
-      setWardrobeNotice(null);
-      try {
-        const skinActionsEnabled = wardrobeContext.value.skinActionsEnabled;
-        const previousCapeId = skin.cape_id ?? null;
-        const profileRelevantEdit = Boolean(
-          editReplacement || editVariant !== skin.variant || editCapeId !== previousCapeId,
-        );
-        const shouldReapplyEditedSkin = Boolean(skin.applied_at && profileRelevantEdit);
-        const shouldApplyEditedSkin = Boolean(
-          skinActionsEnabled && ((applyAfterSave && !skin.applied_at) || shouldReapplyEditedSkin),
-        );
-        let savedTextureKey = textureKey;
-        const savedMessage = editReplacement ? 'Skin texture replaced.' : 'Skin details updated.';
-        if (editReplacement) {
-          const saved = await replaceSavedSkinTexture(textureKey, editReplacement.file, {
-            name: trimmedEditName,
-            variant: editVariant,
-            capeId: editCapeId === previousCapeId ? undefined : editCapeId,
-          });
-          savedTextureKey = saved.texture_key;
-          moveSavedSkin(textureKey, savedTextureKey);
-          if (!skins.some((known) => known.texture_key === savedTextureKey)) keepDoor(textureKey, savedTextureKey);
-          if (isWardrobeContextCurrent(capture)) selectSavedSkin(saved.texture_key);
-        } else {
-          const updated = await updateSavedSkin(textureKey, {
-            name: trimmedEditName,
-            variant: editVariant,
-            ...(editCapeId !== previousCapeId && { cape_id: editCapeId }),
-          });
-          savedTextureKey = updated.texture_key;
-        }
-        if (!isWardrobeContextCurrent(capture)) return;
-        resetSkinEditState();
-        if (shouldApplyEditedSkin) {
-          await wearSavedSkin(savedTextureKey, capture);
-        } else {
-          toast(savedMessage);
-        }
-      } catch (err) {
-        if (isWardrobeContextCurrent(capture))
-          setWardrobeNotice(skinActionErrorMessage(err, 'Could not update skin details.'));
+      const skinActionsEnabled = wardrobeContext.value.skinActionsEnabled;
+      const previousCapeId = skin.cape_id ?? null;
+      const profileRelevantEdit = Boolean(
+        editReplacement || editVariant !== skin.variant || editCapeId !== previousCapeId,
+      );
+      const shouldReapplyEditedSkin = Boolean(skin.applied_at && profileRelevantEdit);
+      const shouldApplyEditedSkin = Boolean(
+        skinActionsEnabled && ((applyAfterSave && !skin.applied_at) || shouldReapplyEditedSkin),
+      );
+      let savedTextureKey = textureKey;
+      const savedMessage = editReplacement ? 'Skin texture replaced.' : 'Skin details updated.';
+      if (editReplacement) {
+        const saved = await replaceSavedSkinTexture(textureKey, editReplacement.file, {
+          name: trimmedEditName,
+          variant: editVariant,
+          capeId: editCapeId === previousCapeId ? undefined : editCapeId,
+        });
+        savedTextureKey = saved.texture_key;
+        moveSavedSkin(textureKey, savedTextureKey);
+        if (!skins.some((known) => known.texture_key === savedTextureKey)) keepDoor(textureKey, savedTextureKey);
+        if (isWardrobeContextCurrent(capture)) selectSavedSkin(saved.texture_key);
+      } else {
+        const updated = await updateSavedSkin(textureKey, {
+          name: trimmedEditName,
+          variant: editVariant,
+          ...(editCapeId !== previousCapeId && { cape_id: editCapeId }),
+        });
+        savedTextureKey = updated.texture_key;
       }
+      if (!isWardrobeContextCurrent(capture)) return;
+      resetSkinEditState();
+      if (!shouldApplyEditedSkin) return savedMessage;
+      await wearSavedSkin(savedTextureKey, capture);
     });
   };
 
