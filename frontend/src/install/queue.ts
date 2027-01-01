@@ -14,7 +14,6 @@ import type { InstallItem } from '../generated/InstallItem';
 import type { InstallProgressStepViewModel } from '../generated/InstallProgressStepViewModel';
 import type { InstallQueueActiveViewModel } from '../generated/InstallQueueActiveViewModel';
 import type { InstallQueueStateResponse } from '../generated/InstallQueueStateResponse';
-import type { InstallQueueViewModel } from '../generated/InstallQueueViewModel';
 import type { InstallQueuedItemViewModel } from '../generated/InstallQueuedItemViewModel';
 
 export type ActiveDownload = {
@@ -34,21 +33,6 @@ export type DownloadFailure = {
   displayName: string;
   viewModel: InstallFailureViewModel;
   failedAt: number;
-};
-
-export type DownloadQueue = {
-  items: InstallQueuedItemViewModel[];
-  view_model: InstallQueueViewModel;
-};
-
-export const emptyDownloadQueue: DownloadQueue = {
-  items: [],
-  view_model: {
-    queued_count: 0,
-    queued_count_label: 'No queued downloads',
-    section_title: 'Queue',
-    empty_title: 'Nothing downloading',
-  },
 };
 
 const queueSnapshot = signal<InstallQueueStateResponse | null>(null);
@@ -92,10 +76,7 @@ export const installedStateSettling = computed<boolean>(() => {
   return snapshot !== null && snapshot.registry_revision !== checkedInstalls.value;
 });
 
-export const downloadQueue = computed<DownloadQueue>(() => {
-  const snapshot = queueSnapshot.value;
-  return snapshot ? { items: snapshot.items, view_model: snapshot.view_model } : emptyDownloadQueue;
-});
+export const downloadQueue = computed<InstallQueuedItemViewModel[]>(() => queueSnapshot.value?.items ?? []);
 
 /** Newest first. */
 export const downloadFailures = computed<DownloadFailure[]>(() =>
@@ -170,7 +151,7 @@ export function retryFailedInstall(failure: DownloadFailure): void {
 }
 
 export async function removeQueuedInstall(queueId: string): Promise<void> {
-  const item = downloadQueue.value.items.find((candidate) => candidate.queue_id === queueId);
+  const item = downloadQueue.value.find((candidate) => candidate.queue_id === queueId);
   if (!item || item.remove_action.action !== 'remove_from_queue' || item.remove_action.enabled !== true) return;
   try {
     showInstallNotice(await removeQueued(queueId));

@@ -103,7 +103,7 @@ function hasGame(): boolean {
 }
 
 function isBusy(): boolean {
-  return hasGame() || activeDownload.value !== null || downloadQueue.value.view_model.queued_count > 0;
+  return hasGame() || activeDownload.value !== null || downloadQueue.value.length > 0;
 }
 
 /** Whether the next step comes by itself. */

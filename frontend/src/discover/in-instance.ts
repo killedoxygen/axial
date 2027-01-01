@@ -46,7 +46,7 @@ export function standing(
       (pick) => pick.canonical_id === item.canonical_id && (!versionId || pick.version_id === versionId),
     );
   if (activeDownload.value && brings(activeDownload.value.item)) return 'installing';
-  if (downloadQueue.value.items.some((queued) => brings(queued.install_item))) return 'queued';
+  if (downloadQueue.value.some((queued) => brings(queued.install_item))) return 'queued';
   const versions = held.value?.instanceId === instance.id ? held.value.versions : null;
   if (versionId) return versions?.get(item.canonical_id) === versionId ? 'installed' : null;
   return (versions ? versions.has(item.canonical_id) : item.install_state === 'installed') ? 'installed' : null;
@@ -55,7 +55,7 @@ export function standing(
 /** The loader that mods run on in an instance: the one that it has, or the one on its way into it. */
 function modLoader({ id, version_display }: EnrichedInstance): string | undefined {
   if (version_display.supports_mods) return version_display.loader_key;
-  const items = downloadQueue.value.items.map((queued) => queued.install_item);
+  const items = downloadQueue.value.map((queued) => queued.install_item);
   if (activeDownload.value) items.push(activeDownload.value.item);
   return items.find(({ content }) => content?.instance_id === id && content.new_game)?.content?.new_game?.loader_key;
 }

@@ -945,12 +945,6 @@ function mockInstallQueue(): InstallQueueStateResponse {
     registry_revision: mockRegistryRevision,
     failures: onboarding ? [] : mockQueueFailures,
     items: [],
-    view_model: {
-      queued_count: 0,
-      queued_count_label: '0 queued',
-      section_title: 'Queue',
-      empty_title: 'No installs queued',
-    },
   };
 }
 

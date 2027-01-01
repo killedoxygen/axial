@@ -2442,12 +2442,6 @@ fn project(state: &State) -> InstallQueueStateResponse {
         failures,
         active,
         items,
-        view_model: InstallQueueViewModel {
-            queued_count: total,
-            queued_count_label: format!("{total} queued"),
-            section_title: "Up next".into(),
-            empty_title: "No queued installs".into(),
-        },
         notice: None,
         started_install: None,
         removed_instance_id: None,

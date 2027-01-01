@@ -16,7 +16,7 @@ function harness() {
   const downloads = {
     activeDownload: { value: null as ActiveDownload | null },
     downloadFailures: { value: [] as DownloadFailure[] },
-    downloadQueue: { value: { items: [] as InstallQueuedItemViewModel[] } },
+    downloadQueue: { value: [] as InstallQueuedItemViewModel[] },
     installedStateSettling: { value: false },
   };
   const status = loadSource<typeof import('../src/install/status')>('install/status.ts', {
@@ -113,9 +113,9 @@ for (const component of [
         assert.equal(h.instanceInstallStatus(parsed).state, 'failed');
         h.downloads.downloadFailures.value = [];
       } else {
-        h.downloads.downloadQueue.value.items = [queued(installTarget)];
+        h.downloads.downloadQueue.value = [queued(installTarget)];
         assert.equal(h.instanceInstallStatus(parsed).state, 'queued');
-        h.downloads.downloadQueue.value.items = [];
+        h.downloads.downloadQueue.value = [];
       }
       // The frontend never reads the installed and build IDs.
       const restarted = harness();
@@ -140,7 +140,7 @@ test('an instance without a target cannot become a vanilla install or inherit a 
   const stale = target('net.fabricmc.fabric-loader');
   stale.version_id = wire.version_id;
   h.downloads.downloadFailures.value = [failed(stale)];
-  h.downloads.downloadQueue.value.items = [queued(stale)];
+  h.downloads.downloadQueue.value = [queued(stale)];
   const parsed = wire;
   assert.equal(parsed.install_target, null);
   const status = h.instanceInstallStatus(parsed);
@@ -156,7 +156,7 @@ test('an authoritative loader target does not match another build with the same 
   const other = structuredClone(expected);
   other.loader!.build_id = 'different-build';
   h.downloads.downloadFailures.value = [failed(other)];
-  h.downloads.downloadQueue.value.items = [queued(other)];
+  h.downloads.downloadQueue.value = [queued(other)];
   const status = h.instanceInstallStatus(instance(expected));
   assert.equal(status.state, 'idle');
   assert.ok(status.item);
@@ -358,10 +358,10 @@ test('the real instance header follows installation and backend readiness instea
   assert.equal(status(), undefined);
   assert.equal(h.primaryLabel(), 'Installing');
   h.downloads.activeDownload.value = null;
-  h.downloads.downloadQueue.value.items = [{ ...queued(installTarget), title: 'Queued install' }];
+  h.downloads.downloadQueue.value = [{ ...queued(installTarget), title: 'Queued install' }];
   assert.equal(status(), undefined);
   assert.equal(h.primaryLabel(), 'Queued');
-  h.downloads.downloadQueue.value.items = [];
+  h.downloads.downloadQueue.value = [];
   h.downloads.downloadFailures.value = [failed(installTarget)];
   assert.equal(status(), undefined);
   const failedPage = h.render();

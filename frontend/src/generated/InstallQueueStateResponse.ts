@@ -2,7 +2,6 @@
 import type { InstallQueueActiveViewModel } from "./InstallQueueActiveViewModel";
 import type { InstallQueueFailureViewModel } from "./InstallQueueFailureViewModel";
 import type { InstallQueueNoticeViewModel } from "./InstallQueueNoticeViewModel";
-import type { InstallQueueViewModel } from "./InstallQueueViewModel";
 import type { InstallQueuedItemViewModel } from "./InstallQueuedItemViewModel";
 import type { InstallStartResponse } from "./InstallStartResponse";
 
@@ -14,4 +13,4 @@ registry_revision: number,
 /**
  * Newest first. A later success of the same item clears its failure.
  */
-failures?: Array<InstallQueueFailureViewModel>, active?: InstallQueueActiveViewModel, items: Array<InstallQueuedItemViewModel>, view_model: InstallQueueViewModel, notice?: InstallQueueNoticeViewModel, started_install?: InstallStartResponse, removed_instance_id?: string, };
+failures?: Array<InstallQueueFailureViewModel>, active?: InstallQueueActiveViewModel, items: Array<InstallQueuedItemViewModel>, notice?: InstallQueueNoticeViewModel, started_install?: InstallStartResponse, removed_instance_id?: string, };

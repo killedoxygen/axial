@@ -93,7 +93,7 @@ function FailureRow({ failure }: { failure: DownloadFailure }): JSX.Element {
 
 export function DownloadsView(): JSX.Element {
   const active = activeDownload.value;
-  const { items: queue, view_model: queueView } = downloadQueue.value;
+  const queue = downloadQueue.value;
   const failures = downloadFailures.value;
   const now = useNowTicker(Boolean(active));
 
@@ -104,7 +104,7 @@ export function DownloadsView(): JSX.Element {
     return (
       <Page>
         <Empty
-          title={queueView.empty_title}
+          title="No queued installs"
           actions={
             <>
               <Button variant="secondary" icon="compass" onClick={() => navigate({ name: 'discover' })}>
@@ -152,7 +152,7 @@ export function DownloadsView(): JSX.Element {
       )}
 
       {queue.length > 0 && (
-        <Section title={queueView.section_title}>
+        <Section title="Up next">
           <div class="cp-rows">
             {queue.map((item) => (
               <div key={item.queue_id} class="cp-row">
