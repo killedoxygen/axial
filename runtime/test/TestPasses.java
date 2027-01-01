@@ -198,6 +198,101 @@ final class TestPasses {
         private static double square(double value) { return value * value; }
     }
 
+    public static class Level {
+        final int top;
+        final String below;
+        public Level(int top, String below) {
+            this.top = top;
+            this.below = below;
+        }
+        public String at(int y) { return y < top ? below : "air"; }
+    }
+
+    public static class Spring {
+        public static int asked;
+        public static long place(int x, int y, int z) { return (long) x << 38 | (long) (z & 0x3FFFFFF) << 12 | y & 0xFFF; }
+        public static int x(long place) { return (int) (place >> 38); }
+        public static int y(long place) { return (int) (place << 52 >> 52); }
+        public static int z(long place) { return (int) (place << 26 >> 38); }
+    }
+
+    public interface Sea { Level at(int x, int y, int z); }
+
+    public static class Ground {
+        final Sea sea;
+        final long[] springs = new long[2000];
+        final Level[] levels = new Level[2000];
+        boolean flows;
+        public Ground(Sea sea) {
+            this.sea = sea;
+            Arrays.fill(springs, Long.MAX_VALUE);
+        }
+        private static int index(int x, int y, int z) { return ((y + 4) * 10 + z + 2) * 10 + x + 2; }
+        private Level level(long spring) {
+            int x = Math.floorDiv(Spring.x(spring), 16), y = Math.floorDiv(Spring.y(spring), 12), z = Math.floorDiv(Spring.z(spring), 16), at = index(x, y, z);
+            if (levels[at] != null) return levels[at];
+            Spring.asked++;
+            return levels[at] = y > 4 || (x + y + z) % 3 != 0 ? sea.at(0, Spring.y(spring), 0) : new Level(y * 12 + 3, "water");
+        }
+        public String at(int x, int y, int z, double stone) {
+            if (stone > 0) {
+                flows = false;
+                return null;
+            }
+            Level world = sea.at(x, y, z);
+            if (world.at(y).equals("lava")) {
+                flows = false;
+                return "lava";
+            }
+            int right = Math.floorDiv(x - 5, 16), up = Math.floorDiv(y + 1, 12), back = Math.floorDiv(z - 5, 16);
+            int first = Integer.MAX_VALUE, second = Integer.MAX_VALUE, third = Integer.MAX_VALUE;
+            long nearest = 0, next = 0, last = 0;
+            for (int i = 0; i <= 1; i++)
+                for (int j = -1; j <= 1; j++)
+                    for (int k = 0; k <= 1; k++) {
+                        int a = right + i, b = up + j, c = back + k, at = index(a, b, c);
+                        long known = springs[at], spring;
+                        if (known != Long.MAX_VALUE) spring = known;
+                        else {
+                            var random = new Random(a * 31L + b * 17L + c);
+                            springs[at] = spring = Spring.place(a * 16 + random.nextInt(10), b * 12 + random.nextInt(9), c * 16 + random.nextInt(10));
+                        }
+                        int u = Spring.x(spring) - x, v = Spring.y(spring) - y, w = Spring.z(spring) - z;
+                        int away = u * u + v * v + w * w;
+                        if (first >= away) {
+                            last = next;
+                            next = nearest;
+                            nearest = spring;
+                            third = second;
+                            second = first;
+                            first = away;
+                        } else if (second >= away) {
+                            last = next;
+                            next = spring;
+                            third = second;
+                            second = away;
+                        } else if (third >= away) {
+                            last = spring;
+                            third = away;
+                        }
+                    }
+            var level = level(nearest);
+            flows = level != level(next) && second - first < 9;
+            return level.at(y) + (level.at(y).equals("air") && level == level(next) && level == level(last) ? "" : flows + " " + first + " " + second + " " + third + " " + nearest + " " + next + " " + last);
+        }
+        public String all(int corner) {
+            var found = new StringBuilder();
+            for (int x = corner; x < corner + 16; x++)
+                for (int z = 0; z < 16; z++)
+                    for (int y = 110; y >= -30; y--) found.append(at(x, y, z, (x * 7 + y * 3 + z) % 5 - 2)).append(',');
+            return found.toString();
+        }
+        public static String land(int corner) {
+            Level sea = new Level(20, "water"), deep = new Level(-20, "lava");
+            return new Ground((x, y, z) -> y < -20 ? deep : sea).all(corner);
+        }
+    }
+
     public static class Ring {
         public static CompletableFuture<List<Integer>> search(int count, Executor threads) {
             var found = new ArrayList<CompletableFuture<Integer>>();
@@ -351,7 +446,7 @@ final class TestPasses {
             game.put(Startup.MAIN, type(main, Startup.MAIN));
             for (var type : List.of(Mode.class, Screen.class, Kinds.class, Natives.class, Schemas.class,
                     Reports.class, Reserve.class, Registries.class, Game.class, Icon.class, Resources.class, Condition.class, Property.class, Selector.class, Reload.class,
-                    Spot.class, Formula.class, Sum.class, Noise.class, Place.class, Weather.class, Zoom.class, Ring.class))
+                    Spot.class, Formula.class, Sum.class, Noise.class, Place.class, Weather.class, Zoom.class, Level.class, Spring.class, Sea.class, Ground.class, Ring.class))
                 game.put("game/" + type.getSimpleName(), type(type, "game/" + type.getSimpleName()));
             game.put("game/Speaker", type(speaker, "game/Speaker"));
             game.put("game/Sound", type(sound, "game/Sound"));
@@ -499,6 +594,12 @@ final class TestPasses {
             }
     }
 
+    /** The same springs for every block, in the same order, whether they are near, equally far or all alike. */
+    private static void springs(Client client) throws Exception {
+        assert client.refusal("nearest_springs") == null;
+        for (int corner : new int[] {0, 16, -16}) assert client.loadClass("game.Ground").getMethod("land", int.class).invoke(null, corner).equals(Ground.land(corner));
+    }
+
     /** Other work gets its turn between the searches, and a search that fails tells the game why. */
     private static void turns(Client client) throws Exception {
         assert client.refusal("search_turns") == null;
@@ -541,6 +642,7 @@ final class TestPasses {
         files(client);
         climate(client);
         corners(client);
+        springs(client);
         turns(client);
         devices(root, null);
         devices(root, "headphones");
