@@ -1335,19 +1335,11 @@ pub(crate) fn park_file_no_replace(
 
 pub(crate) fn open_parked_file(
     parent: &DirectoryHandle,
-    park_name: &OsStr,
-    expected: Identity,
-) -> io::Result<FileCleanupHandle> {
-    open_cleanup_file(parent, park_name, expected)
-}
-
-fn open_cleanup_file(
-    parent: &DirectoryHandle,
     name: &OsStr,
     expected: Identity,
 ) -> io::Result<FileCleanupHandle> {
     let observation = open_file_cleanup_observation(parent, name, expected)?;
-    open_file_cleanup_deleter(parent, name, expected, observation).map(|(cleanup, _)| cleanup)
+    open_file_cleanup_deleter(parent, name, expected, observation)
 }
 
 fn open_file_cleanup_observation(
@@ -1379,7 +1371,7 @@ fn open_file_cleanup_deleter(
     name: &OsStr,
     expected: Identity,
     observation: File,
-) -> io::Result<(FileCleanupHandle, Identity)> {
+) -> io::Result<FileCleanupHandle> {
     let deletion = nt_open_relative(
         parent,
         name,
@@ -1395,17 +1387,13 @@ fn open_file_cleanup_deleter(
         FILE_SHARE_READ,
     )?;
     require_file(&deletion)?;
-    let admitted = file_identity(&deletion)?;
-    if admitted != expected || file_identity(&observation)? != expected {
+    if file_identity(&deletion)? != expected || file_identity(&observation)? != expected {
         return Err(binding_changed("cleanup file changed before admission"));
     }
-    Ok((
-        FileCleanupHandle {
-            observation,
-            deletion: Some(deletion),
-        },
-        admitted,
-    ))
+    Ok(FileCleanupHandle {
+        observation,
+        deletion: Some(deletion),
+    })
 }
 
 pub(crate) fn parked_file_receipt_fields(
@@ -1439,7 +1427,7 @@ pub(crate) fn remove_parked_file(
     }
     if parked.deletion.is_none() {
         let observation = parked.observation.try_clone()?;
-        *parked = open_file_cleanup_deleter(parent, park_name, expected, observation)?.0;
+        *parked = open_file_cleanup_deleter(parent, park_name, expected, observation)?;
     }
     let deletion = parked
         .deletion
@@ -1492,7 +1480,7 @@ pub(crate) fn restore_parked_file(
     }
     if parked.deletion.is_none() {
         let observation = parked.observation.try_clone()?;
-        *parked = open_file_cleanup_deleter(parent, park_name, expected, observation)?.0;
+        *parked = open_file_cleanup_deleter(parent, park_name, expected, observation)?;
     }
     rename_handle_no_replace(
         parked
@@ -1573,14 +1561,6 @@ pub(crate) fn park_directory_no_replace(
 }
 
 pub(crate) fn open_parked_directory(
-    parent: &DirectoryHandle,
-    park_name: &OsStr,
-    expected: Identity,
-) -> io::Result<DirectoryCleanupHandle> {
-    open_cleanup_directory(parent, park_name, expected)
-}
-
-fn open_cleanup_directory(
     parent: &DirectoryHandle,
     name: &OsStr,
     expected: Identity,
@@ -1890,7 +1870,6 @@ fn rename_handle_no_replace(
     use ntapi::ntioapi::{
         FILE_RENAME_INFORMATION, FileRenameInformation, IO_STATUS_BLOCK, NtSetInformationFile,
     };
-    use ntapi::ntrtl::RtlNtStatusToDosError;
 
     let encoded = encode_leaf(destination_name)?;
     let filename_bytes = encoded
@@ -1929,12 +1908,7 @@ fn rename_handle_no_replace(
             FileRenameInformation,
         )
     };
-    if renamed < 0 {
-        let win32 = unsafe { RtlNtStatusToDosError(renamed) };
-        Err(io::Error::from_raw_os_error(win32 as i32))
-    } else {
-        Ok(())
-    }
+    nt_status_result(renamed)
 }
 
 pub(crate) fn sync_directory(_directory: &DirectoryHandle) -> io::Result<()> {
@@ -2152,7 +2126,6 @@ fn nt_open_relative_with_attributes(
     object_flags: u32,
 ) -> io::Result<File> {
     use ntapi::ntioapi::{IO_STATUS_BLOCK, NtCreateFile};
-    use ntapi::ntrtl::RtlNtStatusToDosError;
     use ntapi::winapi::shared::ntdef::{
         InitializeObjectAttributes, OBJECT_ATTRIBUTES, UNICODE_STRING,
     };
@@ -2195,23 +2168,19 @@ fn nt_open_relative_with_attributes(
             0,
         )
     };
-    if result < 0 {
-        // The system's own translation turns a pending deletion into a denied access.
-        let win32 = if result == STATUS_DELETE_PENDING {
-            ERROR_DELETE_PENDING
-        } else {
-            unsafe { RtlNtStatusToDosError(result) as i32 }
-        };
-        Err(io::Error::from_raw_os_error(win32))
-    } else if handle.is_null() {
-        Err(io::Error::other(
-            "NtCreateFile succeeded without returning a handle",
-        ))
-    } else {
-        // NT_SUCCESS means that the output holds a valid handle that we own.
-        // After a failure its content is unspecified.
-        Ok(unsafe { File::from_raw_handle(handle.cast()) })
+    // The system's own translation turns a pending deletion into a denied access.
+    if result == STATUS_DELETE_PENDING {
+        return Err(io::Error::from_raw_os_error(ERROR_DELETE_PENDING));
     }
+    nt_status_result(result)?;
+    if handle.is_null() {
+        return Err(io::Error::other(
+            "NtCreateFile succeeded without returning a handle",
+        ));
+    }
+    // NT_SUCCESS means that the output holds a valid handle that we own.
+    // After a failure its content is unspecified.
+    Ok(unsafe { File::from_raw_handle(handle.cast()) })
 }
 
 fn encode_leaf(name: &OsStr) -> io::Result<Vec<u16>> {
@@ -2270,9 +2239,7 @@ fn is_file(basic: &FILE_BASIC_INFO, standard: &FILE_STANDARD_INFO) -> bool {
 fn retained_file_identity(handle: &File) -> io::Result<(Identity, u32)> {
     let basic = query_basic(handle)?;
     let standard = query_standard(handle)?;
-    if basic.FileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY) != 0
-        || standard.Directory
-    {
+    if !is_file(&basic, &standard) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "retained cleanup capability is not a regular file",
