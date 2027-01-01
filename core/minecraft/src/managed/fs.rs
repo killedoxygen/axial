@@ -6,9 +6,8 @@ use axial_fs::{
     DirectoryRemovalOutcome, DirectoryRevision, DirectoryTreeRemovalOutcome, EffectOwner,
     EntryKind, ExpectedFileContent, FileCapability, FileCreateOutcome, FileMoveOutcome,
     FileMoveReceipt, FileMoveReceiptOutcome, FileParkOutcome, FilePromotionOutcome,
-    FilePromotionReceipt, FilePromotionReceiptOutcome, FileRemovalOutcome, FileReplaceReceipt,
-    FileReplaceReceiptOutcome, LeafName, ParkedFile, ROOT_LEASE_NAME, RootSession,
-    SealedStagedFile, StageDiscardOutcome, StagedFile, SyncMode,
+    FilePromotionReceipt, FilePromotionReceiptOutcome, FileRemovalOutcome, LeafName, ParkedFile,
+    ROOT_LEASE_NAME, RootSession, SealedStagedFile, StageDiscardOutcome, StagedFile, SyncMode,
 };
 use sha1::{Digest as _, Sha1};
 use sha2::Sha256;
@@ -76,30 +75,11 @@ struct ManagedEffectContinuations {
 
 enum ManagedEffectContinuation {
     FilePromotion(FilePromotionReceipt),
-    FileReplace(FileReplaceReceipt),
     FileMove {
         receipt: FileMoveReceipt,
         identity: Arc<ManagedFileProof>,
     },
     DirectoryMove(DirectoryMoveReceipt),
-    TreeDirectoryMove {
-        receipt: DirectoryMoveReceipt,
-        parent: ManagedDirDescriptor,
-        stage_name: PortableFileName,
-        stage: ManagedDirDescriptor,
-    },
-    TreeCleanup {
-        parent: ManagedDirDescriptor,
-        stage_name: PortableFileName,
-        stage: ManagedDirDescriptor,
-    },
-}
-
-struct ManagedDirDescriptor {
-    directory: Directory,
-    identity: DirectoryIdentity,
-    path: PathBuf,
-    is_root: bool,
 }
 
 struct ManagedEffectTransition<'a> {
@@ -655,21 +635,6 @@ impl ManagedEffectContinuation {
                     None
                 }
             },
-            Self::FileReplace(receipt) => match receipt.claim() {
-                FileReplaceReceiptOutcome::Pending(receipt) => Some(Self::FileReplace(receipt)),
-                FileReplaceReceiptOutcome::Applied((current, displaced)) => {
-                    drop(current);
-                    if let Some(displaced) = displaced {
-                        retain_parked_file_removal_locked(transition, displaced);
-                    }
-                    None
-                }
-                FileReplaceReceiptOutcome::NoEffect((staged, destination)) => {
-                    drop(destination);
-                    retain_stage_discard_locked(transition, staged.discard());
-                    None
-                }
-            },
             Self::FileMove { receipt, identity } => match receipt.claim() {
                 FileMoveReceiptOutcome::Pending(receipt) => {
                     Some(Self::FileMove { receipt, identity })
@@ -687,94 +652,7 @@ impl ManagedEffectContinuation {
                     None
                 }
             },
-            Self::TreeDirectoryMove {
-                receipt,
-                parent,
-                stage_name,
-                stage,
-            } => match receipt.claim() {
-                DirectoryMoveReceiptOutcome::Pending(receipt) => Some(Self::TreeDirectoryMove {
-                    receipt,
-                    parent,
-                    stage_name,
-                    stage,
-                }),
-                DirectoryMoveReceiptOutcome::Applied(directory) => {
-                    drop((directory, parent, stage_name, stage));
-                    None
-                }
-                DirectoryMoveReceiptOutcome::NoEffect(directory) => {
-                    drop(directory);
-                    retain_tree_cleanup(transition, parent, stage_name, stage)
-                }
-            },
-            Self::TreeCleanup {
-                parent,
-                stage_name,
-                stage,
-            } => retain_tree_cleanup(transition, parent, stage_name, stage),
         }
-    }
-}
-
-fn retain_tree_cleanup(
-    transition: &ManagedEffectTransition<'_>,
-    parent: ManagedDirDescriptor,
-    stage_name: PortableFileName,
-    stage: ManagedDirDescriptor,
-) -> Option<ManagedEffectContinuation> {
-    let exact_descriptor = !stage.is_root
-        && stage.path == parent.path.join(stage_name.as_str())
-        && parent.directory.identity().ok() == Some(parent.identity);
-    if !exact_descriptor {
-        return Some(ManagedEffectContinuation::TreeCleanup {
-            parent,
-            stage_name,
-            stage,
-        });
-    }
-    let Ok(stage_leaf) = leaf(stage_name.as_str()) else {
-        return Some(ManagedEffectContinuation::TreeCleanup {
-            parent,
-            stage_name,
-            stage,
-        });
-    };
-    let opened = match parent.directory.open_directory(&stage_leaf) {
-        Ok(opened) => opened,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
-        Err(_) => {
-            return Some(ManagedEffectContinuation::TreeCleanup {
-                parent,
-                stage_name,
-                stage,
-            });
-        }
-    };
-    let opened_identity = match opened.identity() {
-        Ok(identity) => identity,
-        Err(_) => {
-            return Some(ManagedEffectContinuation::TreeCleanup {
-                parent,
-                stage_name,
-                stage,
-            });
-        }
-    };
-    if opened_identity != stage.identity {
-        return None;
-    }
-    let parent_directory = parent.restore(transition.root);
-    let stage_directory = stage.restore_with(opened, transition.root);
-    let cleanup = parent_directory.retain_child_tree_removal_locked(transition, &stage_directory);
-    if cleanup.is_err() {
-        Some(ManagedEffectContinuation::TreeCleanup {
-            parent,
-            stage_name,
-            stage,
-        })
-    } else {
-        None
     }
 }
 
@@ -808,23 +686,6 @@ fn retain_parked_file_removal_locked(transition: &ManagedEffectTransition<'_>, p
                 EffectOwner::retain_file_removal,
             );
         }
-    }
-}
-
-impl ManagedDirDescriptor {
-    fn restore(&self, root: &Arc<ManagedRoot>) -> ManagedDir {
-        self.restore_with(self.directory.clone(), root)
-    }
-
-    fn restore_with(&self, directory: Directory, root: &Arc<ManagedRoot>) -> ManagedDir {
-        ManagedDir::from_directory_inner(
-            directory,
-            self.identity,
-            root.clone(),
-            None,
-            self.path.clone(),
-            self.is_root,
-        )
     }
 }
 
@@ -2369,52 +2230,6 @@ impl ManagedDir {
                 );
                 self.inner.root.settle_locked(transition)?;
                 Err(unsettled("managed directory park remains unsettled"))
-            }
-        }
-    }
-
-    fn retain_child_tree_removal_locked(
-        &self,
-        transition: &ManagedEffectTransition<'_>,
-        child: &ManagedDir,
-    ) -> Result<(), LoaderError> {
-        self.inner.root.require_transition(transition);
-        if !Arc::ptr_eq(&self.inner.root, &child.inner.root)
-            || child.inner.path.parent() != Some(self.inner.path.as_path())
-            || child.inner.is_root
-        {
-            return Err(refused(
-                "managed tree removal target is not an admitted child".to_string(),
-            ));
-        }
-        match child.inner.directory.clone().park() {
-            DirectoryParkOutcome::Applied(parked) => match parked.remove_tree() {
-                DirectoryTreeRemovalOutcome::Removed => Ok(()),
-                DirectoryTreeRemovalOutcome::Retained { retained, .. } => {
-                    self.inner.root.retain_linear_locked(
-                        transition,
-                        retained,
-                        EffectOwner::retain_parked_directory_tree_removal,
-                    );
-                    Ok(())
-                }
-                DirectoryTreeRemovalOutcome::Indeterminate(obligation) => {
-                    self.inner.root.retain_linear_locked(
-                        transition,
-                        obligation,
-                        EffectOwner::retain_directory_tree_removal,
-                    );
-                    Ok(())
-                }
-            },
-            DirectoryParkOutcome::NoEffect { error, item: _ } => Err(error.into()),
-            DirectoryParkOutcome::AppliedUnverified(obligation) => {
-                self.inner.root.retain_linear_locked(
-                    transition,
-                    obligation,
-                    EffectOwner::retain_directory_park_removal,
-                );
-                Ok(())
             }
         }
     }
