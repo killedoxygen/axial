@@ -2,7 +2,6 @@
 
 use axial_app::{
     accounts::{model::AccountError, session::AuthError},
-    catalog::CatalogError,
     content::install::MutationError,
     content::packs::PackError,
     import::ImportError,
@@ -100,12 +99,6 @@ fn files_status(trouble: FileTrouble) -> StatusCode {
         FileTrouble::DiskFull => StatusCode::INSUFFICIENT_STORAGE,
         FileTrouble::InUse => StatusCode::CONFLICT,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
-    }
-}
-
-impl PublicError for CatalogError {
-    fn status(&self) -> StatusCode {
-        StatusCode::SERVICE_UNAVAILABLE
     }
 }
 
