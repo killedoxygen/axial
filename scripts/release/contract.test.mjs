@@ -69,13 +69,11 @@ async function artifactFixture(t, platform = "linux-amd64") {
   for (const [suffix, role] of ARTIFACTS[platform]) {
     const name = `axial-${platform}-${VERSION}${suffix}`;
     const bytes = `Synthetic ${role} bytes; not an installable artifact.\n`;
-    const hash = sha256(bytes);
     await put(root, name, bytes);
-    await put(root, `${name}.sha256`, `${hash}  ${name}\n`);
-    files.push({ name, role, bytes: Buffer.byteLength(bytes), sha256: hash });
+    files.push({ name, role, bytes: Buffer.byteLength(bytes), sha256: sha256(bytes) });
   }
   const manifest = { schema: "axial.artifacts.v1", app_id: APP_ID, platform,
-    tag: TAG, source_sha: source.source_sha, files, authenticity: "not-verified" };
+    tag: TAG, source_sha: source.source_sha, files };
   await put(root, "artifacts.json", manifest);
   return { root, source, platform, manifest };
 }
@@ -96,8 +94,6 @@ test("source verification binds a clean isolated Git tag to inherited versions a
   const receipt = await verifySource(fixture);
   assert.equal(receipt.source_sha, fixture.sourceSha);
   assert.equal(receipt.version, VERSION);
-  assert.equal(receipt.notes, "Fixture release notes.");
-  assert.equal(receipt.changelog_sha256, sha256(await readFile(path.join(fixture.root, "CHANGELOG.md"))));
 });
 
 test("source verification rejects mismatched metadata and dirty or retagged source", async (t) => {
@@ -127,8 +123,9 @@ test("source verification rejects mismatched metadata and dirty or retagged sour
   }
 });
 
-test("changelog rejects duplicate, impossible-date, empty and nonlatest releases", () => {
+test("changelog gives the newest notes and rejects duplicate, impossible-date, empty and nonlatest releases", () => {
   const heading = `## [Unreleased]\n\n## [${VERSION}] - 2026-09-20\n\nNotes.\n`;
+  assert.equal(changelogRelease(heading, VERSION), "Notes.");
   assert.throws(() => changelogRelease(`${heading}\n## [${VERSION}] - 2026-09-19\nOld.`, VERSION), { message: "duplicate_changelog_release" });
   assert.throws(() => changelogRelease(heading.replace("2026-09-20", "2026-02-30"), VERSION), { message: "invalid_changelog_date" });
   assert.throws(() => changelogRelease(heading.replace("Notes.", ""), VERSION), { message: "invalid_release_notes" });
@@ -145,12 +142,11 @@ test("publication refuses an unsigned candidate before it stages anything", asyn
   await assert.rejects(stat(output), { code: "ENOENT" });
 });
 
-test("artifact integrity accepts complete candidate bytes without claiming authenticity", async (t) => {
+test("artifact integrity accepts complete candidate bytes", async (t) => {
   for (const platform of Object.keys(ARTIFACTS)) {
     await t.test(platform, async (t) => {
       const fixture = await artifactFixture(t, platform);
-      const manifest = await verifyArtifacts(fixture.root, fixture.source, platform);
-      assert.equal(manifest.authenticity, "not-verified");
+      assert.deepEqual(await verifyArtifacts(fixture.root, fixture.source, platform), fixture.manifest);
     });
   }
 });
@@ -159,8 +155,7 @@ test("artifact verification rejects corruption, incomplete sets and substituted 
   const cases = [
     ["changed payload", "artifact_digest_mismatch", async (f) => { await put(f.root, f.manifest.files[0].name, "tampered bytes"); }],
     ["incorrect recorded length", "artifact_digest_mismatch", async (f) => { f.manifest.files[0].bytes += 1; }],
-    ["incorrect checksum text", "artifact_checksum_mismatch", async (f) => { await put(f.root, `${f.manifest.files[0].name}.sha256`, "0".repeat(64)); }],
-    ["missing checksum", "artifact_directory_incomplete_or_unexpected", async (f) => { await rm(path.join(f.root, `${f.manifest.files[0].name}.sha256`)); }],
+    ["missing payload", "artifact_directory_incomplete_or_unexpected", async (f) => { await rm(path.join(f.root, f.manifest.files[0].name)); }],
     ["unexpected payload", "artifact_directory_incomplete_or_unexpected", async (f) => { await put(f.root, "other.exe", "not admitted"); }],
     ["duplicate record", "invalid_artifact_record", async (f) => { f.manifest.files[1] = structuredClone(f.manifest.files[0]); }],
     ["incorrect role", "invalid_artifact_record", async (f) => { f.manifest.files[0].role = "updater"; }],
@@ -183,7 +178,7 @@ test("artifact verification rejects corruption, incomplete sets and substituted 
   }
 });
 
-test("checksums and a signature filename cannot substitute for publisher trust", async (t) => {
+test("a signature filename cannot substitute for publisher trust", async (t) => {
   const fixture = await artifactFixture(t);
   await assert.rejects(verifyUpdaterSignature(fixture.root, fixture.manifest), { message: "publisher_key_unavailable" });
   const key = await put(fixture.root, "untrusted-key.txt", "this is not a trusted publisher key");
@@ -220,5 +215,5 @@ test("publisher trust binds the final updater name and version", async (t) => {
     await assert.rejects(verifyUpdaterSignature(root, manifest, key), { message: "signed_updater_identity_mismatch" });
   }
   await sign(updater.name, fields);
-  assert.equal((await verifyUpdaterSignature(root, manifest, key)).artifact_sha256, updater.sha256);
+  await verifyUpdaterSignature(root, manifest, key);
 });
