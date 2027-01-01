@@ -59,7 +59,7 @@ pub(crate) struct Declared {
     complete: bool,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Jar {
     Mod(Declared),
     /// The loader ignores jars without its metadata.
