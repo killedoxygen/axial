@@ -62,7 +62,9 @@ pub struct UpdateAttempt(u64);
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum UpdateError {
-    #[error("In-app updates are unavailable for this build.")]
+    #[error(
+        "In-app updates are unavailable for this build because a trusted release feed has not been configured."
+    )]
     Unsupported,
     #[error("Another update operation is already active.")]
     Busy,

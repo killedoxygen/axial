@@ -416,11 +416,7 @@ impl PublicError for UpdateError {
             Self::NotReady => "update_not_ready",
             Self::Failed(_) => "update_failed",
         };
-        let message = if matches!(self, Self::Unsupported) {
-            "In-app updates are unavailable for this build because a trusted release feed has not been configured.".into()
-        } else {
-            self.to_string().chars().take(500).collect()
-        };
+        let message = self.to_string().chars().take(500).collect();
         update_failure(self.status(), code, message)
     }
 }
