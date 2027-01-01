@@ -66,6 +66,18 @@ function faceShift(width: number, height: number): string {
   return `${(FACE * Math.min(1, Math.max(0, (1 - width / figure) * 3))).toFixed(1)}%`;
 }
 
+/** The doors with those that have gone, each still in front of the one it stood before. */
+function withGone(before: SkinDoor[], now: SkinDoor[]): SkinDoor[] {
+  const row = [...now];
+  for (let index = before.length - 1; index >= 0; index -= 1) {
+    const door = before[index]!;
+    if (row.some(({ key }) => key === door.key)) continue;
+    const next = row.findIndex(({ key }) => key === before[index + 1]?.key);
+    row.splice(next < 0 ? row.length : next, 0, door);
+  }
+  return row;
+}
+
 const px = ({ left, width }: Place): CSSProperties => ({ left: `${PAGE_EDGE + left}px`, width: `${width}px` });
 
 /**
@@ -105,31 +117,51 @@ export function SkinDoors({
   );
   const openAt = add.dropping ? 0 : openDoor + 1;
   const openKey = add.dropping ? '' : doors[openDoor]!.key;
-  const places = placeDoors(width, height, doors.length + 1, openAt);
-  const last = places[places.length - 1]!;
+  const standing = placeDoors(width, height, doors.length + 1, openAt);
+  const plusPlace = standing[0]!;
+  const openPlace = standing[openAt]!;
+  const last = standing[standing.length - 1]!;
 
   // Doors slide when another one opens, comes or goes, not while the window changes its size.
   const row = [openKey, ...doors.map((door) => door.key)].join('\n');
-  const [rest, setRest] = useState({ row, open: openKey });
+  const turn = useRef({ row, count: 0 });
+  if (turn.current.row !== row) turn.current = { row, count: turn.current.count + 1 };
+  const { count } = turn.current;
+  const [rest, setRest] = useState({ count, open: openKey });
   useEffect(() => {
-    const timer = window.setTimeout(() => setRest({ row, open: openKey }), SLIDE_MS);
+    const timer = window.setTimeout(() => setRest({ count, open: openKey }), SLIDE_MS);
     return () => window.clearTimeout(timer);
-  }, [row]);
+  }, [count]);
+  // A door that goes shuts to nothing where it stood, and only then is it gone.
+  const sliding = rest.count !== count;
+  const stood = useRef(doors);
+  stood.current = sliding ? withGone(stood.current, doors) : doors;
+  const places = new Map<string, Place>();
+  let next: Place = { left: last.left + last.width, width: 0 };
+  for (const { key } of [...stood.current].reverse()) {
+    const index = doors.findIndex((door) => door.key === key);
+    next = index < 0 ? { left: next.left, width: 0 } : standing[index + 1]!;
+    places.set(key, next);
+  }
   // The live figure stays with the door it stood behind until that is closed.
-  const liveAt = doors.findIndex((door) => door.key === rest.open);
-  const closing = liveAt >= 0 && liveAt + 1 !== openAt;
+  const live = stood.current.find((door) => door.key === rest.open);
+  const livePlace = live ? places.get(live.key)! : openPlace;
+  const closing = live !== undefined && live.key !== openKey;
 
   // The open door always stands in the page as a whole, with the next one on either side in reach.
   const shown = width > 0;
   const arrived = useRef(false);
+  const scrolled = useRef(0);
   useLayoutEffect(() => {
     if (!shown) return;
     const box = ref.current!;
-    const { left, width: wide } = places[openAt]!;
-    const beside = Math.max(0, Math.min((width - wide) / 2, places[openAt ? 0 : 1]!.width));
-    const from = box.scrollLeft;
+    const { left, width: wide } = openPlace;
+    const beside = Math.max(0, Math.min((width - wide) / 2, standing[openAt ? 0 : 1]!.width));
+    // A row that got shorter may have moved already.
+    const from = scrolled.current;
     box.scrollLeft = Math.min(left - beside, Math.max(left + wide + beside - width, from));
-    const by = box.scrollLeft - from;
+    scrolled.current = box.scrollLeft;
+    const by = scrolled.current - from;
     if (by && arrived.current && !reduced()) {
       // Added to what is still moving, so that a second press carries on from there.
       box.firstElementChild!.animate([{ translate: `${by}px` }, { translate: '0px' }], {
@@ -170,8 +202,11 @@ export function SkinDoors({
       class="cp-doors"
       role="group"
       aria-label="Skins"
-      data-sliding={rest.row !== row || undefined}
+      data-sliding={sliding || undefined}
       onKeyDown={step}
+      onScroll={(event) => {
+        scrolled.current = event.currentTarget.scrollLeft;
+      }}
     >
       {shown && (
         <div
@@ -179,42 +214,38 @@ export function SkinDoors({
           style={
             {
               width: `${last.left + last.width + 2 * PAGE_EDGE}px`,
-              '--open': `${places[openAt]!.width}px`,
+              '--open': `${openPlace.width}px`,
             } as CSSProperties
           }
         >
           <div
             class="cp-door-live"
-            data-gone={liveAt < 0 || undefined}
+            data-gone={!live || undefined}
             data-closing={closing || undefined}
-            onContextMenu={menuOf(doors[liveAt])}
-            style={
-              {
-                ...px(places[liveAt < 0 ? openAt : liveAt + 1]!),
-                '--face': closing ? faceShift(places[liveAt + 1]!.width, height) : '0%',
-              } as CSSProperties
-            }
+            onContextMenu={menuOf(live)}
+            style={{ ...px(livePlace), '--face': closing ? faceShift(livePlace.width, height) : '0%' } as CSSProperties}
           >
             {figure(rest.open === openKey)}
           </div>
-          <div class="cp-door cp-door--add" data-open={add.dropping || undefined} style={px(places[0]!)}>
+          <div class="cp-door cp-door--add" data-open={add.dropping || undefined} style={px(plusPlace)}>
             <button
               type="button"
               class="cp-door-face"
               aria-label="Add skin"
-              title={places[0]!.width < NAMED ? 'Add skin' : undefined}
+              title={plusPlace.width < NAMED ? 'Add skin' : undefined}
               disabled={add.disabled}
               onClick={add.onAdd}
             >
               <Icon name="plus" size={22} stroke={2} />
             </button>
-            <div class="cp-door-title" data-unsaid={places[0]!.width < NAMED || undefined}>
+            <div class="cp-door-title" data-unsaid={plusPlace.width < NAMED || undefined}>
               <strong>{add.dropping ? 'Drop to add' : 'Add skin'}</strong>
             </div>
           </div>
-          {doors.map((door, index) => {
-            const place = places[index + 1]!;
-            const closed = index + 1 !== openAt && { '--face': faceShift(place.width, height) };
+          {stood.current.map((door) => {
+            const place = places.get(door.key)!;
+            const open = door.key === openKey;
+            const closed = !open && { '--face': faceShift(place.width, height) };
             return (
               <Door
                 key={door.key}
@@ -222,8 +253,9 @@ export function SkinDoors({
                 named={place.width >= NAMED}
                 late={arrived.current}
                 style={{ ...px(place), ...closed } as CSSProperties}
-                room={index + 1 === openAt && room}
-                live={index === liveAt}
+                room={open && room}
+                live={door === live}
+                gone={place.width === 0}
               />
             );
           })}
@@ -240,31 +272,39 @@ function Door({
   style,
   room,
   live,
+  gone,
 }: {
   door: SkinDoor;
   /** Wide enough for its name while it is closed. */
   named: boolean;
-  /** It joins a row that already stands. */
+  /** It joins a row that already stands, so it opens from nothing. */
   late: boolean;
   style: CSSProperties;
   /** What it holds while it is the open one. */
   room: ComponentChildren;
   /** The live figure stands behind it. */
   live: boolean;
+  gone: boolean;
 }): JSX.Element {
   const hue = useSkinHue(door.art.src, door.art.textureIdentity);
-  const [came] = useState(late);
-  const leaving = useLeave<HTMLDivElement>();
   const open = Boolean(room);
+  const ref = useRef<HTMLDivElement>(null);
+  const shut = useRef(late);
+  useLayoutEffect(() => {
+    if (!shut.current) return;
+    shut.current = false;
+    void ref.current!.offsetWidth;
+    ref.current!.style.width = style.width as string;
+  }, []);
   return (
     <div
-      ref={leaving}
+      ref={ref}
       class="cp-door"
       data-open={open || undefined}
       data-live={live || undefined}
       data-plain={hue === null || undefined}
-      data-came={came || undefined}
-      style={{ ...style, '--door-h': (hue ?? 0).toFixed(1) } as CSSProperties}
+      inert={gone}
+      style={{ ...style, ...(shut.current && { width: '0' }), '--door-h': (hue ?? 0).toFixed(1) } as CSSProperties}
       onContextMenu={menuOf(door)}
     >
       <button

@@ -4,15 +4,24 @@ import {
   captureWardrobeContext,
   endLookupPreview,
   isWardrobeContextCurrent,
+  keepDoor,
   previewLookupSkin,
   runWardrobeOp,
   selectSavedSkin,
   setWardrobeNotice,
+  wardrobeData,
   wardrobeOp,
 } from './wardrobe-state';
 import { clampPlayerNameInput, validateUsername } from './player-name';
 import { toast } from '../app/toast';
-import { lookupMinecraftSkin, savedSkinApplyErrorMessage, saveLookupSkin, skinActionErrorMessage } from './api';
+import {
+  lookupMinecraftSkin,
+  lookupSkinFileUrl,
+  savedSkinApplyErrorMessage,
+  saveLookupSkin,
+  skinActionErrorMessage,
+} from './api';
+import { fetchTextureBlob } from './skin-textures';
 import type { UsernameProfile } from '../generated/UsernameProfile';
 import type { SkinVariant } from '../generated/SkinVariant';
 
@@ -56,6 +65,9 @@ export function useSavedSkinLookupWorkflow() {
       setWardrobeNotice(null);
       try {
         const profile = await lookupMinecraftSkin(trimmedLookupUsername);
+        // The door opens with the figure behind it.
+        const src = lookupSkinFileUrl(profile);
+        await fetchTextureBlob(src, src).catch(() => {});
         if (requestId !== lookupRequest.current || !isWardrobeContextCurrent(capture)) return;
         setLookupProfile(profile);
         setLookupState('ready');
@@ -89,8 +101,10 @@ export function useSavedSkinLookupWorkflow() {
       setWardrobeNotice(null);
       try {
         const { username } = lookupProfile;
+        const { skins } = wardrobeData.value;
         const saved = await saveLookupSkin(username, lookupVariant);
         if (!isWardrobeContextCurrent(capture)) return;
+        if (!skins.some((skin) => skin.texture_key === saved.texture_key)) keepDoor('lookup', saved.texture_key);
         resetLookupForm();
         endLookupPreview();
         selectSavedSkin(saved.texture_key);

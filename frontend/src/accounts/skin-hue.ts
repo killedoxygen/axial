@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { loadBitmap } from './skin-textures';
 
 /** Where a skin's clothes are drawn: the body and the right arm, then the layer over them. */
@@ -57,5 +57,7 @@ export function useSkinHue(src: string, identity: string): number | null {
       current = false;
     };
   }, [src, identity]);
-  return hues.get(identity) ?? null;
+  const last = useRef<number | null>(null);
+  if (hues.has(identity)) last.current = hues.get(identity)!;
+  return last.current;
 }

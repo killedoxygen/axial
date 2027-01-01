@@ -153,6 +153,7 @@ function harness(saveNativeSkinPng = async (_png: Blob, _name: string): Promise<
     'accounts/use-saved-skin-upload-workflow': { useSavedSkinUploadWorkflow: () => ({ uploadDrop: {} }) },
     'accounts/use-saved-skin-native-drag-drop': { useSavedSkinNativeDragDrop() {} },
     'preact/hooks': {
+      useLayoutEffect() {},
       useMemo: <V>(read: () => V) => read(),
       useRef: <V>(value: V) => ({ current: value }),
     },

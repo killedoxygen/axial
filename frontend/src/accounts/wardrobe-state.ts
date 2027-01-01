@@ -101,6 +101,15 @@ export const wardrobeSelection = signal<WardrobeSelection>({ kind: 'none' });
 export const wardrobeOp = signal<WardrobeOp | null>(null);
 export const wardrobeNotice = signal<string | null>(null);
 
+const doorKeys = new Map<string, string>();
+/** The door that a saved or looked-up skin stands behind. */
+export const doorOf = (skin: string): string => doorKeys.get(skin) ?? skin;
+/** A looked-up skin keeps its door when it is saved, and a saved one when it gets another picture. */
+export function keepDoor(from: string, to: string): void {
+  doorKeys.set(to, doorOf(from));
+  doorKeys.set(from, `${from} ${doorKeys.size}`);
+}
+
 let wardrobeContextRevision = 0;
 let profileSeedRequestId = 0;
 let profileSeedKey: string | null = null;
@@ -235,7 +244,7 @@ export function reconcileWardrobeSelection(): void {
     wardrobeSelection.value = profileSkin ? { kind: 'profile' } : { kind: 'default', id: 'steve' };
     return;
   }
-  if (current.kind === 'saved' && data.skins.some((skin) => skin.texture_key === current.key)) return;
+  if (current.kind === 'saved') return;
   const preferredKey = preference.startsWith('saved:') ? preference.slice('saved:'.length) : null;
   const next =
     (preferredKey ? data.skins.find((skin) => skin.texture_key === preferredKey) : undefined) ??
@@ -340,7 +349,6 @@ export async function cancelPendingApply(): Promise<void> {
 }
 
 export async function deleteSavedSkin(skin: SavedSkinRecord): Promise<void> {
-  const capture = captureWardrobeContext();
   const name = skin.name.trim();
   const ok = await showConfirm(
     name
@@ -352,10 +360,6 @@ export async function deleteSavedSkin(skin: SavedSkinRecord): Promise<void> {
   await wardrobeAction({ kind: 'delete', key: skin.texture_key }, 'Could not delete skin.', async () => {
     await deleteSavedSkinRecord(skin.texture_key);
     moveSavedSkin(skin.texture_key);
-    if (!isWardrobeContextCurrent(capture)) return null;
-    if (wardrobeSelection.value.kind === 'saved' && wardrobeSelection.value.key === skin.texture_key) {
-      wardrobeSelection.value = { kind: 'none' };
-    }
     return name ? `Deleted "${name}"` : 'Skin deleted';
   });
 }

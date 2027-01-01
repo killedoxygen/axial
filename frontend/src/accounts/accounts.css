@@ -215,18 +215,6 @@
     left var(--t-size) var(--ease-glide),
     width var(--t-size) var(--ease-glide);
 }
-.cp-door[data-came] {
-  animation: cp-door-come var(--t-size) var(--ease-glide);
-}
-.cp-door[data-leaving] {
-  animation: cp-door-come var(--t-size) var(--ease-glide) reverse both !important;
-}
-@keyframes cp-door-come {
-  from {
-    width: 0;
-    opacity: 0;
-  }
-}
 .cp-door {
   --door-ink: color-mix(in oklab, var(--text) 36%, oklch(0.62 0.13 var(--door-h)));
   background: linear-gradient(
@@ -442,7 +430,7 @@
     translate var(--t-size) var(--ease-glide),
     filter var(--t-pop) var(--ease-out);
 }
-.cp-door-live:has([data-live]) ~ .cp-door[data-live]:not([data-leaving]) .cp-figure {
+.cp-door-live:has([data-live]) ~ .cp-door[data-live] .cp-figure {
   visibility: hidden;
   transition: visibility 0s var(--t-quick);
 }

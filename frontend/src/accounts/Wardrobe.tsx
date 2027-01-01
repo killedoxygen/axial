@@ -1,11 +1,12 @@
 import type { JSX } from 'preact';
-import { useMemo, useRef } from 'preact/hooks';
+import { useLayoutEffect, useMemo, useRef } from 'preact/hooks';
 import { DEFAULT_SKINS } from './default-skins';
 import {
   applySkin,
   cancelPendingApply,
   changeSavedSkinCape,
   deleteSavedSkin,
+  doorOf,
   downloadSavedSkin,
   flushPendingApply,
   inferredProfileSavedSkin,
@@ -207,7 +208,7 @@ export function Wardrobe({
 
   const editingSkin = edit.editKey ? (savedByKey.get(edit.editKey) ?? null) : null;
   const savedDoor = (skin: SavedSkinRecord): SkinDoor => ({
-    key: skin.texture_key,
+    key: doorOf(skin.texture_key),
     name: skin.name,
     worn: isWorn(skin),
     queued: queuedKey === skin.texture_key,
@@ -245,7 +246,7 @@ export function Wardrobe({
   if (lookedUp) {
     const src = lookupSkinFileUrl(lookedUp);
     doors.push({
-      key: 'lookup',
+      key: doorOf('lookup'),
       name: lookedUp.username,
       onOpen: () => {},
       art: {
@@ -277,12 +278,13 @@ export function Wardrobe({
   }
   const inHand =
     stage.kind === 'saved'
-      ? (DEFAULT_SKINS.find((skin) => savedDefaultSkin(skin, skins) === stage.skin)?.id ?? stage.skin.texture_key)
+      ? (DEFAULT_SKINS.find((skin) => savedDefaultSkin(skin, skins) === stage.skin)?.id ??
+        doorOf(stage.skin.texture_key))
       : stage.kind === 'default'
         ? stage.skin.id
         : stage.kind === 'profile'
           ? `profile:${account?.account_id}`
-          : stage.kind;
+          : doorOf(stage.kind);
 
   // The one worn stands first when the page opens, then the one in hand; what comes later stands in front of them.
   // Nothing else moves.
@@ -295,10 +297,21 @@ export function Wardrobe({
     doors.sort((left, right) => order.current.indexOf(left.key) - order.current.indexOf(right.key));
   }
 
-  // Until the skins are those of the account now played as, the doors stand as they did.
-  const standing = useRef<JSX.Element | null>(null);
-  if (data.state === 'ready') {
-    standing.current = (
+  // Until the skins are those of the account now played as, and the one in hand is among them, the doors stand as they
+  // did. If it was deleted, the door next to its own opens.
+  const stood = useRef<{ row: JSX.Element; doors: SkinDoor[]; open: string; selection: typeof selection } | null>(null);
+  const missing = selection.kind === 'saved' && !savedByKey.has(selection.key);
+  const deleted = data.state === 'ready' && missing && stood.current?.selection === selection && op?.kind !== 'edit';
+  useLayoutEffect(() => {
+    if (!deleted) return;
+    const { doors: before, open } = stood.current!;
+    const at = before.findIndex((door) => door.key === open);
+    const near = [...before.slice(at), ...before.slice(0, at).reverse()].map((door) => door.key);
+    const next = near.map((key) => doors.find((door) => door.key === key)).find(Boolean);
+    next?.onOpen();
+  }, [deleted]);
+  if (data.state === 'ready' && !(missing && stood.current)) {
+    const row = (
       <SkinDoors
         doors={doors}
         open={inHand}
@@ -333,6 +346,7 @@ export function Wardrobe({
         }
       />
     );
+    stood.current = { row, doors, open: inHand, selection };
   }
 
   return (
@@ -386,7 +400,7 @@ export function Wardrobe({
             <p>{text}</p>
           </Notice>
         ))}
-        {standing.current ?? <Status busy>Loading skins</Status>}
+        {stood.current?.row ?? <Status busy>Loading skins</Status>}
       </div>
 
       <SkinUploadDialog upload={upload} capes={capes} capeSrc={capeSrc} />

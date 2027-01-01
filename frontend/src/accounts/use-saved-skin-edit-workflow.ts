@@ -3,6 +3,7 @@ import {
   applySavedSkin,
   captureWardrobeContext,
   isWardrobeContextCurrent,
+  keepDoor,
   runWardrobeOp,
   selectSavedSkin,
   setWardrobeNotice,
@@ -62,10 +63,8 @@ export function useSavedSkinEditWorkflow() {
   };
 
   const hasUnsavedSkinEdit = (): boolean => {
-    if (!editKey) return false;
     const skin = skins.find((candidate) => candidate.texture_key === editKey);
-    if (!skin) return Boolean(editReplacement);
-    return savedSkinEditHasChanges(skin);
+    return Boolean(skin && savedSkinEditHasChanges(skin));
   };
 
   const resetSkinEditState = (): void => {
@@ -199,6 +198,7 @@ export function useSavedSkinEditWorkflow() {
           });
           savedTextureKey = saved.texture_key;
           moveSavedSkin(textureKey, savedTextureKey);
+          if (!skins.some((known) => known.texture_key === savedTextureKey)) keepDoor(textureKey, savedTextureKey);
           if (isWardrobeContextCurrent(capture)) selectSavedSkin(saved.texture_key);
         } else {
           const payload: { name: string; variant: SkinVariant; cape_id?: string | null } = {

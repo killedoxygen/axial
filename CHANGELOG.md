@@ -22,6 +22,8 @@ bullets. `## [Unreleased]` collects work that has not shipped yet.
 - On a Mac, the questions about your home network and your microphone say what Minecraft needs them for
 - On a Mac, voice chat mods can use your microphone. Before, macOS refused it without asking you
 - The axolotl in the top bar says again what it tells while a game is in front. Its words stayed invisible until you came back to Axial
+- When you try on, add or delete a skin, the whole row moves as one. Before, the skins slid over each other. After you delete one, the skin beside it opens
+- Axial says plainly that the skin of an offline account doesn't show in Minecraft yet
 
 ## [0.4.0-rc.9] - 2027-01-01
 
