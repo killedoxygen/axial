@@ -493,7 +493,6 @@ async fn device_token(
     current_date: UtcDateTime,
 ) -> Result<DeviceToken, MicrosoftAuthError> {
     let response = send_signed_request(
-        None,
         DEVICE_AUTHENTICATE_ENDPOINT,
         "/device/authenticate",
         json!({
@@ -530,7 +529,6 @@ async fn sisu_authenticate(
     current_date: UtcDateTime,
 ) -> Result<(String, String), MicrosoftAuthError> {
     let response: SignedRequestResponse<RedirectUri> = send_signed_request(
-        None,
         SISU_AUTHENTICATE_ENDPOINT,
         "/authenticate",
         json!({
@@ -690,7 +688,6 @@ async fn sisu_authorize(
     current_date: UtcDateTime,
 ) -> Result<SignedRequestResponse<SisuAuthorize>, MicrosoftAuthError> {
     send_signed_request(
-        None,
         SISU_AUTHORIZE_ENDPOINT,
         "/authorize",
         json!({
@@ -724,7 +721,6 @@ async fn xsts_authorize(
     current_date: UtcDateTime,
 ) -> Result<DeviceToken, MicrosoftAuthError> {
     let response = send_signed_request(
-        None,
         XSTS_AUTHORIZE_ENDPOINT,
         "/xsts/authorize",
         json!({
@@ -829,7 +825,6 @@ struct SignedRequestResponse<T> {
 }
 
 async fn send_signed_request<T: DeserializeOwned>(
-    authorization: Option<&str>,
     url: &str,
     url_path: &str,
     raw_body: serde_json::Value,
@@ -837,8 +832,6 @@ async fn send_signed_request<T: DeserializeOwned>(
     step: MicrosoftAuthStep,
     current_date: UtcDateTime,
 ) -> Result<SignedRequestResponse<T>, MicrosoftAuthError> {
-    let authorization_bytes =
-        authorization.map_or_else(Vec::new, |value| value.as_bytes().to_vec());
     let body = serde_json::to_vec(&raw_body)
         .map_err(|_| MicrosoftAuthError::new(MicrosoftAuthErrorKind::Parse, step))?;
     let file_time = ((current_date.unix_timestamp() as u128) + 11_644_473_600) * 10_000_000;
@@ -852,7 +845,7 @@ async fn send_signed_request<T: DeserializeOwned>(
     signature_payload.push(0);
     signature_payload.extend_from_slice(url_path.as_bytes());
     signature_payload.push(0);
-    signature_payload.extend_from_slice(&authorization_bytes);
+    // The requests have no authorization header, so its field is empty.
     signature_payload.push(0);
     signature_payload.extend_from_slice(&body);
     signature_payload.push(0);
@@ -877,10 +870,6 @@ async fn send_signed_request<T: DeserializeOwned>(
 
     if url != SISU_AUTHORIZE_ENDPOINT {
         request = request.header("x-xbl-contract-version", "1");
-    }
-
-    if let Some(authorization) = authorization {
-        request = request.header(reqwest::header::AUTHORIZATION, authorization);
     }
 
     let response = request
