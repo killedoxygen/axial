@@ -445,7 +445,6 @@ impl Registry {
         tx: &Transaction<'_>,
         mut instance: Instance,
     ) -> InstanceResult<InstanceRecord> {
-        instance.java_selection = None;
         instance.name = validate_name(&instance.name)?;
         instance
             .settings
@@ -527,10 +526,9 @@ fn name_taken(
 }
 
 fn record_params(record: &InstanceRecord) -> InstanceResult<[String; 3]> {
-    let mut stored = record.instance.clone();
-    stored.java_selection = None;
-    let json = serde_json::to_string(&stored).map_err(|_| InstanceError::InvalidInput)?;
-    Ok([stored.id.as_str().to_owned(), stored.name, json])
+    let instance = &record.instance;
+    let json = serde_json::to_string(instance).map_err(|_| InstanceError::InvalidInput)?;
+    Ok([instance.id.to_string(), instance.name.clone(), json])
 }
 
 pub(super) fn write(tx: &Transaction<'_>, record: &InstanceRecord) -> InstanceResult<()> {
@@ -585,7 +583,6 @@ pub(crate) mod tests {
             art_seed: 42,
             tone: None,
             settings: InstanceSettings::default(),
-            java_selection: None,
             icon: String::new(),
             loader_key: "vanilla".to_owned(),
             minecraft_version: "1.21.1".to_owned(),
@@ -606,27 +603,14 @@ pub(crate) mod tests {
             .unwrap()
     }
 
+    /// What 0.4.0-rc.9 stored.
+    const RELEASED: &str = r#"{"id":"3d842b0a-9767-45ba-aab2-c4146e89f34b","name":"Weekend / friends","version_id":"1.21.1","created_at":"2026-09-08T09:00:00Z","last_played_at":"","art_seed":42,"tone":0,"max_memory_mb":4096,"min_memory_mb":0,"java_path":" jre-legacy ","window_width":1280,"window_height":0,"jvm_preset":"smooth","performance_mode":"","extra_jvm_args":"-Dx=1","auto_optimize":false,"icon":"","loader_key":"vanilla","minecraft_version":"1.21.1","revision":2}"#;
+
     #[test]
-    fn registry_encoding_excludes_derived_java_selection() {
-        use super::super::model::JavaSelection;
-
-        let registry = memory();
-        let mut input = instance("Presentation is not authority");
-        input.java_selection = Some(JavaSelection::Custom);
-        let private = registry
-            .storage()
-            .transaction(|tx| registry.insert(tx, input))
-            .unwrap();
-        assert!(private.instance.java_selection.is_none());
-
-        let mut projected = private.clone();
-        projected.instance.java_selection = Some(JavaSelection::Component {
-            component: "jre-legacy".to_string(),
-        });
-        let [_, _, raw] = record_params(&projected).unwrap();
-        let stored: serde_json::Value = serde_json::from_str(&raw).unwrap();
-        assert!(stored.get("java_selection").is_none());
-        assert_eq!(stored, serde_json::to_value(private.instance).unwrap());
+    fn a_released_record_stays_as_it_is() {
+        let record = decode(RELEASED).unwrap();
+        assert_eq!(record.instance.settings.java_path, " jre-legacy ");
+        assert_eq!(record_params(&record).unwrap()[2], RELEASED);
     }
 
     #[test]

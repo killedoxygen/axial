@@ -5,7 +5,7 @@ import type { InstanceLaunchAction } from "./InstanceLaunchAction";
 import type { InstanceVersionDisplay } from "./InstanceVersionDisplay";
 import type { JavaSelection } from "./JavaSelection";
 
-export type EnrichedInstance = { version_display: InstanceVersionDisplay, launch_action: InstanceLaunchAction, install_target: InstallItem | null, id: InstanceId, name: string, version_id: string, created_at: string, last_played_at: string, 
+export type EnrichedInstance = { java_selection: JavaSelection, version_display: InstanceVersionDisplay, launch_action: InstanceLaunchAction, install_target: InstallItem | null, id: InstanceId, name: string, version_id: string, created_at: string, last_played_at: string, 
 /**
  * Chooses the land of its page.
  */
@@ -13,8 +13,4 @@ art_seed: number,
 /**
  * The colour of its tile. The registry gives one to an instance that comes without.
  */
-tone: number | null, 
-/**
- * Only for the page, and not stored.
- */
-java_selection?: JavaSelection, icon: string, loader_key: string, minecraft_version: string, revision: number, max_memory_mb: number, min_memory_mb: number, java_path: string, window_width: number, window_height: number, jvm_preset: string, performance_mode: string, extra_jvm_args: string, auto_optimize: boolean, };
+tone: number | null, icon: string, loader_key: string, minecraft_version: string, revision: number, max_memory_mb: number, min_memory_mb: number, java_path: string, window_width: number, window_height: number, jvm_preset: string, performance_mode: string, extra_jvm_args: string, auto_optimize: boolean, };
