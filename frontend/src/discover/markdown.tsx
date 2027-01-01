@@ -88,12 +88,10 @@ function isExternalURL(value: string): boolean {
 
 export function ExternalLink({
   href,
-  label,
   children,
   class: className,
 }: {
   href: string;
-  label?: string;
   children?: ComponentChildren;
   class?: string;
 }): JSX.Element {
@@ -106,7 +104,7 @@ export function ExternalLink({
         void openExternalURL(href);
       }}
     >
-      {children ?? label ?? href}
+      {children ?? href}
     </a>
   );
 }
