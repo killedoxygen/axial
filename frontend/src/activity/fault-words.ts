@@ -9,7 +9,7 @@ import type { Sign } from '../generated/Sign';
 import { isMacPlatform } from '../platform/native';
 import type { FaceTone } from '../ui/Face';
 
-export interface FaultWords {
+interface FaultWords {
   tone: FaceTone;
   title: string;
   lines: string[];

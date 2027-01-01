@@ -1,12 +1,12 @@
 // Sizes in physical pixels that this display has room for. The Screen API needs
 // no permission; the Window Management API would ask the user for one.
 
-export interface ScreenSize {
+interface ScreenSize {
   w: number;
   h: number;
 }
 
-export interface WindowPresetSpec {
+interface WindowPresetSpec {
   id: string;
   label: string;
   w: number;

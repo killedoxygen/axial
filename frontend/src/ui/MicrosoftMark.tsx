@@ -1,6 +1,6 @@
 import type { JSX } from 'preact';
 
-export interface MicrosoftMarkProps {
+interface MicrosoftMarkProps {
   size?: number;
 }
 

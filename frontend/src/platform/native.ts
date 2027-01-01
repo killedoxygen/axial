@@ -58,8 +58,8 @@ export function hasNativeDesktopRuntime(): boolean {
   return getTauriBinding() !== null;
 }
 
-export type DesktopPlatform = 'browser' | 'linux' | 'macos' | 'unknown' | 'windows';
-export type DesktopChromeMode = 'browser' | 'custom-frameless' | 'mac-overlay' | 'native-decorated';
+type DesktopPlatform = 'browser' | 'linux' | 'macos' | 'unknown' | 'windows';
+type DesktopChromeMode = 'browser' | 'custom-frameless' | 'mac-overlay' | 'native-decorated';
 
 export interface NativeDesktopChrome {
   platform: DesktopPlatform;
@@ -170,7 +170,7 @@ export function onNativeDragDrop(
   });
 }
 
-export interface NativeApiTransportBootstrap {
+interface NativeApiTransportBootstrap {
   base_url: string;
   capability: string;
 }

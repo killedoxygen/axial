@@ -7,7 +7,7 @@ import { leaveBehind } from './motion';
 const MARGIN = 10;
 
 /** An element, a ref to one, or a bare point such as the cursor. */
-export type PopoverAnchor = RefObject<HTMLElement | null> | HTMLElement | DOMRect;
+type PopoverAnchor = RefObject<HTMLElement | null> | HTMLElement | DOMRect;
 
 type Register = (element: HTMLElement) => () => void;
 

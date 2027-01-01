@@ -6,7 +6,7 @@ export function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
-export function snapToStep(value: number, min: number, max: number, step: number): number {
+function snapToStep(value: number, min: number, max: number, step: number): number {
   const safeStep = step > 0 ? step : 1;
   const snapped = Math.round((value - min) / safeStep) * safeStep + min;
   const decimals = Math.max(0, `${safeStep}`.split('.')[1]?.length ?? 0);

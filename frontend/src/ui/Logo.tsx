@@ -2,7 +2,7 @@ import type { CSSProperties, JSX } from 'preact';
 
 import brandMark from '../../../assets/brand-mark.json';
 
-export type LogoMotion = 'none' | 'assembly';
+type LogoMotion = 'none' | 'assembly';
 
 const viewBox = brandMark.view_box.join(' ');
 

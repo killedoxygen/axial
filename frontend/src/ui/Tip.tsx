@@ -20,7 +20,7 @@ export function hideTip(): void {
 }
 
 /** Shows a tooltip on an element, also unprompted; `hideTip` takes it down. */
-export function showTip(content: ComponentChildren, target: HTMLElement, side: 'below' | 'right' = 'below'): void {
+function showTip(content: ComponentChildren, target: HTMLElement, side: 'below' | 'right' = 'below'): void {
   if (!target.isConnected) return;
   shown += 1;
   tip.value = { id: shown, content, target, side };

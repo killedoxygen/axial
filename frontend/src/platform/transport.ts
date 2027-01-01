@@ -62,7 +62,7 @@ export function setApiBaseUrl(baseUrl: string): void {
   API = `${apiBaseUrl}${API_PATH}`;
 }
 
-export function apiUrl(path: string): string {
+function apiUrl(path: string): string {
   return `${API}${path.startsWith('/') ? path : `/${path}`}`;
 }
 

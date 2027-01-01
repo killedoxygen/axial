@@ -11,7 +11,7 @@ import { desktopPlatform, isMacPlatform } from '../platform/native';
 
 export type ShortcutId = 'open-settings' | 'new-instance' | 'command-palette' | 'launch-selected' | 'dismiss';
 
-export type ShortcutDef = {
+type ShortcutDef = {
   id: ShortcutId;
   label: string;
   defaultCombos: ShortcutBinding[];
