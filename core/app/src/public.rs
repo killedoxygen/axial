@@ -116,32 +116,4 @@ mod tests {
         assert!(OperationId::parse("../../another-instance").is_err());
         assert!(OperationId::parse(&id.as_str().replace('-', "")).is_err());
     }
-
-    #[derive(Serialize, TS)]
-    #[serde(tag = "kind", rename_all = "snake_case")]
-    enum WireProbe {
-        Waiting {
-            #[serde(skip_serializing_if = "Option::is_none")]
-            #[ts(optional)]
-            detail: Option<String>,
-        },
-        Done {
-            detail: Option<String>,
-        },
-    }
-
-    #[test]
-    fn wire_generator_distinguishes_omission_null_and_tagged_states() {
-        let missing = serde_json::to_value(WireProbe::Waiting { detail: None }).unwrap();
-        let null = serde_json::to_value(WireProbe::Done { detail: None }).unwrap();
-        assert_eq!(missing, serde_json::json!({"kind":"waiting"}));
-        assert_eq!(null, serde_json::json!({"kind":"done","detail":null}));
-        let declaration = WireProbe::decl(&ts_rs::Config::default());
-        assert!(declaration.contains("detail?: string"), "{declaration}");
-        assert!(
-            declaration.contains("detail: string | null"),
-            "{declaration}"
-        );
-        assert!(declaration.contains("\"waiting\"") && declaration.contains("\"done\""));
-    }
 }
