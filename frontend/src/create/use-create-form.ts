@@ -32,7 +32,6 @@ import {
   CHANNEL_ORDER,
   loaderKeyFromSourceId,
   createLoaderSelection,
-  normalizeChannel,
   sourceIdFromLoaderKey,
   versionRow,
   type CreateSourceId,
@@ -130,11 +129,6 @@ export function useCreateForm() {
   const applyCreateView = (source: CreateSourceId, view: CreateView): void => {
     setAppliedSource(source);
     setBackendView(view);
-    const enabled = view.sources.filter((option) => option.enabled);
-    if (!enabled.some((option) => option.id === source) && enabled.length) {
-      const fallback = enabled.find((option) => option.id === view.defaults.source_id) ?? enabled[0];
-      setSourceId(fallback.id as CreateSourceId);
-    }
   };
 
   const loadCreateView = async (source: CreateSourceId = sourceId): Promise<void> => {
@@ -163,10 +157,9 @@ export function useCreateForm() {
   }, [sourceId, draftCandidates, draftError]);
 
   const sourceOptions = useMemo<CreateOption[]>(() => backendView?.sources ?? [], [backendView]);
-  const channelOptions = useMemo<CreateOption[]>(() => backendView?.channels ?? [], [backendView]);
 
   const backendRows = useMemo<CreateVersionRow[]>(() => backendView?.versions ?? [], [backendView]);
-  const notices: CreateNotice[] = backendView?.defaults.source_id === sourceId ? backendView.notices : [];
+  const notices: CreateNotice[] = appliedSource === sourceId && backendView ? backendView.notices : [];
 
   const availableForSource = useMemo(
     () => backendRows.filter((row) => row.source_id === sourceId),
@@ -224,18 +217,10 @@ export function useCreateForm() {
   const identityKey = pack ? loaderKeyFromWire(pack.loader) : sourceKey;
   const selectionId = pack ? pack.selection_id : (selectedVersionRow?.selectionId ?? '');
 
-  const channelTabs = useMemo<Channel[]>(() => {
-    const backendTabs = channelOptions.map((option) => normalizeChannel(option.id));
-    const tabs =
-      backendTabs.length > 0
-        ? [...backendTabs, ...availableChannels.filter((c) => !backendTabs.includes(c))]
-        : availableChannels;
-    // Unclassified versions get a tab only where there are some.
-    return tabs.filter(
-      (value, index, values) =>
-        values.indexOf(value) === index && (value !== 'unknown' || availableChannels.includes(value)),
-    );
-  }, [channelOptions, availableChannels]);
+  // Unclassified versions get a tab only where there are some.
+  const channelTabs = backendView
+    ? CHANNEL_ORDER.filter((value) => value !== 'unknown' || availableChannels.includes(value))
+    : [];
 
   const draftCandidate = openDraft && selectedVersionRow ? draftCandidateFor(sourceKey, selectedVersionRow.id) : null;
   // With a pack the picks were already checked against its loader and version, where they were staged.
