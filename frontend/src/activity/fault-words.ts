@@ -40,6 +40,7 @@ const SIGNS: Record<Sign, string> = {
   watches: 'checks whether someone examines it',
   hides: 'hides what it connects to',
   scrambled: 'is written so that nobody can read it',
+  unread: 'holds something that Axial could not examine',
 };
 const EITHER = 'Each of them works without the other, so disabling one is enough.';
 
