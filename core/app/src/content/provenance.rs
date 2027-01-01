@@ -618,21 +618,17 @@ fn invalid(message: &str) -> ContentError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::recorded;
 
     fn entry(project: &str, filename: &str) -> ManifestEntry {
-        ManifestEntry::managed_file(
-            CanonicalId::for_project(ProviderId::Modrinth, project),
-            ProviderId::Modrinth,
-            project.into(),
-            "version".into(),
+        recorded(
+            project,
+            "version",
             ContentKind::Mod,
-            ManagedContentFileName::new_exact(filename).unwrap(),
-            Some("a".repeat(128)),
-            Some(3),
-            Vec::new(),
-            None,
+            filename,
+            b"abc",
+            vec![],
         )
-        .unwrap()
     }
 
     #[test]

@@ -235,13 +235,12 @@ pub(crate) mod tests {
     use crate::{
         content::{
             model::{CanonicalId, ContentKind},
-            provenance::{
-                MANIFEST_FILE, ManagedContentFileName, PackInstallation, PackInstalledFile,
-            },
+            provenance::{MANIFEST_FILE, PackInstallation, PackInstalledFile},
         },
         faults::pack::tests::jar,
         files::ScopedDirectory,
         library::LibraryLifecycle,
+        testing::recorded,
     };
     use std::{fs, path::Path};
 
@@ -323,19 +322,8 @@ pub(crate) mod tests {
 
         // Axial has downloaded it from there itself.
         let mut manifest = ContentManifest::default();
-        let entry = ManifestEntry::managed_file(
-            CanonicalId::for_project(ProviderId::Modrinth, "bad"),
-            ProviderId::Modrinth,
-            "bad".into(),
-            "v1".into(),
-            ContentKind::Mod,
-            ManagedContentFileName::new_exact("bad.jar").unwrap(),
-            Some(hex::encode(Sha512::digest(&bad))),
-            Some(bad.len() as u64),
-            vec![],
-            None,
-        );
-        manifest.try_upsert(entry.unwrap()).unwrap();
+        let entry = recorded("bad", "v1", ContentKind::Mod, "bad.jar", &bad, vec![]);
+        manifest.try_upsert(entry).unwrap();
         let second = guard();
         assert!(!second.admits(&id, &mods()).await);
         fs::write(home.join(MANIFEST_FILE), manifest.encode_managed().unwrap()).unwrap();
