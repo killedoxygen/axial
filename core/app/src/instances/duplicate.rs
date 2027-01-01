@@ -39,8 +39,7 @@ impl InstanceService {
         let mut instance = source.record().instance.clone();
         instance.id = InstanceId::new();
         instance.tone = None;
-        instance.name = choose_duplicate_name(&instance.name, &names, request.name.as_deref())
-            .map_err(|_| InstanceError::NameConflict)?;
+        instance.name = choose_duplicate_name(&instance.name, &names, request.name.as_deref())?;
         let (_, lease) = self.reserve(&instance.id)?;
         let service = self.clone();
         self.tasks
@@ -72,20 +71,15 @@ pub struct DuplicateRequest {
     pub name: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum DuplicateNameError {
-    Conflict,
-}
-
 fn choose_duplicate_name(
     source_name: &str,
     occupied: &[String],
     requested: Option<&str>,
-) -> Result<String, DuplicateNameError> {
+) -> InstanceResult<String> {
     let occupied: HashSet<&str> = occupied.iter().map(String::as_str).collect();
     if let Some(name) = requested.map(str::trim).filter(|name| !name.is_empty()) {
         return if occupied.contains(name) {
-            Err(DuplicateNameError::Conflict)
+            Err(InstanceError::NameConflict)
         } else {
             Ok(name.to_owned())
         };
@@ -166,19 +160,15 @@ mod tests {
     fn names_fill_copy_suffix_holes_and_refuse_explicit_conflicts() {
         let occupied = vec!["Pack".into(), "Pack copy".into(), "Pack copy 3".into()];
         for (source, requested, expected) in [
-            ("Pack", None, Ok("Pack copy 2")),
-            ("Pack", Some(" \t "), Ok("Pack copy 2")),
-            ("Other", None, Ok("Other copy")),
-            (
-                "Pack",
-                Some(" Pack copy "),
-                Err(DuplicateNameError::Conflict),
-            ),
-            ("Pack", Some(" My copy \n"), Ok("My copy")),
-            ("Pack", Some("pack"), Ok("pack")),
+            ("Pack", None, Some("Pack copy 2")),
+            ("Pack", Some(" \t "), Some("Pack copy 2")),
+            ("Other", None, Some("Other copy")),
+            ("Pack", Some(" Pack copy "), None),
+            ("Pack", Some(" My copy \n"), Some("My copy")),
+            ("Pack", Some("pack"), Some("pack")),
         ] {
             assert_eq!(
-                choose_duplicate_name(source, &occupied, requested),
+                choose_duplicate_name(source, &occupied, requested).ok(),
                 expected.map(String::from),
                 "{source} {requested:?}"
             );
