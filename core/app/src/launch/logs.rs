@@ -192,25 +192,13 @@ impl LogCollector {
         }
     }
 
-    /// The reader hands over chunks of a fixed size. A larger one is dropped and
-    /// leaves one mark.
-    pub fn push(&mut self, stream: LogStream, bytes: &[u8]) -> Vec<LogEntry> {
+    pub fn push(&mut self, stream: LogStream, bytes: &[u8]) {
         if self.pending(stream).finished {
-            return Vec::new();
+            return;
         }
-        if bytes.len() > MAX_OUTPUT_CHUNK_BYTES {
-            let pending = self.pending(stream);
-            pending.bytes.clear();
-            pending.gl_check.observe("");
-            pending.discarding = !bytes.ends_with(b"\n");
-            return vec![self.publish(stream, OVERSIZED_LINE.to_owned(), true)];
-        }
-        let mut emitted = Vec::new();
         for &byte in bytes {
             if byte == b'\n' {
-                if let Some(entry) = self.complete_line(stream) {
-                    emitted.push(entry);
-                }
+                self.complete_line(stream);
                 continue;
             }
             let pending = self.pending(stream);
@@ -224,23 +212,21 @@ impl LogCollector {
                 if let Ok(text) = std::str::from_utf8(&prefix) {
                     self.evidence.observe_line(text);
                 }
-                emitted.push(self.publish(stream, OVERSIZED_LINE.to_owned(), true));
+                self.publish(stream, OVERSIZED_LINE.to_owned(), true);
             } else {
                 pending.bytes.push(byte);
             }
         }
-        emitted
     }
 
     /// Call this only at the real end of the output. After a read error there can be
     /// more.
-    pub fn finish_stream(&mut self, stream: LogStream) -> Vec<LogEntry> {
+    pub fn finish_stream(&mut self, stream: LogStream) {
         if self.pending(stream).finished {
-            return Vec::new();
+            return;
         }
-        let entry = self.complete_line(stream);
+        self.complete_line(stream);
         self.pending(stream).finished = true;
-        entry.into_iter().collect()
     }
 
     pub fn outputs_drained(&self) -> bool {
@@ -249,12 +235,10 @@ impl LogCollector {
 
     /// Forgets the sign-in once both streams have ended. Until then late output
     /// is still checked for it.
-    pub fn clear_secrets(&mut self) -> bool {
-        if !self.outputs_drained() {
-            return false;
+    pub fn clear_secrets(&mut self) {
+        if self.outputs_drained() {
+            self.redactor.secrets.clear();
         }
-        self.redactor.secrets.clear();
-        true
     }
 
     pub fn entries(&self) -> Vec<LogEntry> {
@@ -280,15 +264,15 @@ impl LogCollector {
         }
     }
 
-    fn complete_line(&mut self, stream: LogStream) -> Option<LogEntry> {
+    fn complete_line(&mut self, stream: LogStream) {
         let pending = self.pending(stream);
         if pending.discarding {
             pending.discarding = false;
             pending.bytes.clear();
-            return None;
+            return;
         }
         if pending.bytes.is_empty() {
-            return None;
+            return;
         }
         let bytes = std::mem::take(&mut pending.bytes);
         let line = std::str::from_utf8(&bytes);
@@ -300,16 +284,18 @@ impl LogCollector {
                 .observe_failure(super::outcome::FailureClass::GraphicsUnavailable);
         }
         let Ok(line) = line else {
-            return Some(self.publish(stream, REDACTED_LINE.to_owned(), false));
+            return self.publish(stream, REDACTED_LINE.to_owned(), false);
         };
         self.evidence.observe_line(line);
-        let line = self.pending(stream).plain(line)?;
+        let Some(line) = self.pending(stream).plain(line) else {
+            return;
+        };
         let text = self.redactor.redact_line(&line);
         let truncated = line.chars().count() > MAX_LOG_LINE_CHARS;
-        Some(self.publish(stream, text, truncated))
+        self.publish(stream, text, truncated);
     }
 
-    fn publish(&mut self, source: LogStream, text: String, truncated: bool) -> LogEntry {
+    fn publish(&mut self, source: LogStream, text: String, truncated: bool) {
         let entry = LogEntry {
             sequence: self.next_sequence,
             source,
@@ -321,14 +307,13 @@ impl LogCollector {
             .checked_add(1)
             .expect("launch log sequence exhausted");
         self.history_bytes += entry.text.len();
-        self.history.push_back(entry.clone());
+        self.history.push_back(entry);
         while self.history.len() > MAX_LOG_ENTRIES || self.history_bytes > MAX_LOG_HISTORY_BYTES {
             if let Some(removed) = self.history.pop_front() {
                 self.history_bytes -= removed.text.len();
                 self.dropped_entries += 1;
             }
         }
-        entry
     }
 }
 
@@ -337,17 +322,24 @@ mod tests {
     use super::super::outcome::FailureClass;
     use super::*;
 
+    fn texts(collector: &LogCollector) -> Vec<&str> {
+        let entries = collector.history.iter();
+        entries.map(|entry| entry.text.as_str()).collect()
+    }
+
     #[test]
     fn credentials_crossing_every_chunk_boundary_are_never_published() {
         let raw = b"Before synthetic-value-12345 after\n";
         for split in 0..raw.len() {
             let mut collector = LogCollector::new(vec!["synthetic-value-12345".into()]);
-            assert!(collector.push(LogStream::Stdout, &raw[..split]).is_empty());
-            let events = collector.push(LogStream::Stdout, &raw[split..]);
+            collector.push(LogStream::Stdout, &raw[..split]);
+            assert!(collector.entries().is_empty());
+            collector.push(LogStream::Stdout, &raw[split..]);
+            let events = collector.entries();
             assert_eq!(events.len(), 1);
             assert_eq!(events[0].text, "Before *** after");
             assert!(
-                !serde_json::to_string(&collector.entries())
+                !serde_json::to_string(&events)
                     .unwrap()
                     .contains("synthetic-value")
             );
@@ -358,7 +350,8 @@ mod tests {
     fn privacy_checks_precede_display_truncation() {
         let mut collector = LogCollector::new(Vec::new());
         let line = format!("{} accessToken=credential\n", "visible ".repeat(123));
-        let events = collector.push(LogStream::Stderr, line.as_bytes());
+        collector.push(LogStream::Stderr, line.as_bytes());
+        let events = collector.entries();
         assert!(events[0].text.ends_with("accessToken=***"));
         assert!(events[0].truncated);
     }
@@ -366,16 +359,13 @@ mod tests {
     #[test]
     fn oversized_non_newline_output_is_bounded_and_recovers_at_the_next_line() {
         let mut collector = LogCollector::new(Vec::new());
-        let mut events = Vec::new();
         for _ in 0..256 {
-            events.extend(collector.push(LogStream::Stdout, &[b'x'; MAX_OUTPUT_CHUNK_BYTES]));
+            collector.push(LogStream::Stdout, &[b'x'; MAX_OUTPUT_CHUNK_BYTES]);
             assert!(collector.stdout.bytes.len() <= MAX_RAW_LINE_BYTES);
         }
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].text, OVERSIZED_LINE);
-        let events = collector.push(LogStream::Stdout, b"\nordinary game output\n");
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].text, "ordinary game output");
+        assert_eq!(texts(&collector), [OVERSIZED_LINE]);
+        collector.push(LogStream::Stdout, b"\nordinary game output\n");
+        assert_eq!(texts(&collector), [OVERSIZED_LINE, "ordinary game output"]);
     }
 
     #[test]
@@ -383,42 +373,38 @@ mod tests {
         let mut collector = LogCollector::new(Vec::new());
         collector.push(LogStream::Stdout, b"stdout tail");
         collector.push(LogStream::Stderr, b"stderr tail");
-        assert_eq!(
-            collector.finish_stream(LogStream::Stdout)[0].text,
-            "stdout tail"
-        );
+        collector.finish_stream(LogStream::Stdout);
+        assert_eq!(texts(&collector), ["stdout tail"]);
         assert!(!collector.outputs_drained());
-        assert!(
-            collector
-                .push(LogStream::Stdout, b"stale attempt\n")
-                .is_empty()
-        );
-        assert_eq!(
-            collector.finish_stream(LogStream::Stderr)[0].text,
-            "stderr tail"
-        );
+        collector.push(LogStream::Stdout, b"stale attempt\n");
+        assert_eq!(texts(&collector), ["stdout tail"]);
+        collector.finish_stream(LogStream::Stderr);
         assert!(collector.outputs_drained());
-        assert!(collector.finish_stream(LogStream::Stderr).is_empty());
+        collector.finish_stream(LogStream::Stderr);
+        assert_eq!(texts(&collector), ["stdout tail", "stderr tail"]);
     }
 
     #[test]
     fn logs_retain_classification_when_sensitive_output_is_hidden() {
         let mut collector = LogCollector::new(Vec::new());
-        let events = collector.push(
+        collector.push(
             LogStream::Stderr,
             b"java.lang.NoClassDefFoundError in /home/alice/game\n",
         );
-        assert_eq!(events[0].text, "java.lang.NoClassDefFoundError in ~/game");
+        assert_eq!(
+            texts(&collector),
+            ["java.lang.NoClassDefFoundError in ~/game"]
+        );
         assert_eq!(
             collector.evidence().failure_classes,
             vec![FailureClass::ClasspathModuleConflict]
         );
-        let events = collector.push(
+        collector.push(
             LogStream::Stdout,
             b"[Render thread/INFO]: LWJGL Version: 3.3.3\n",
         );
         assert!(collector.evidence().boot_observed);
-        assert!(events[0].text.contains("LWJGL"));
+        assert!(texts(&collector)[1].contains("LWJGL"));
     }
 
     #[test]
@@ -467,14 +453,14 @@ mod tests {
     #[test]
     fn an_event_reads_like_a_line_of_the_games_own_log() {
         let mut collector = LogCollector::new(Vec::new());
-        let events = collector.push(
+        collector.push(
             LogStream::Stdout,
             b"  <log4j:Event logger=\"a.B\" timestamp=\"1798337953649\" level=\"WARN\" thread=\"Render thread\">\n\
               \x20   <log4j:Message><![CDATA[Two\nlines]]></log4j:Message>\n\
               \x20   <log4j:Throwable><![CDATA[java.lang.Error: x\n\tat a.B.c(B.java:1)\n]]></log4j:Throwable>\n\
               \x20 </log4j:Event>\nplain\n",
         );
-        let shown: Vec<_> = events.iter().map(|entry| entry.text.as_str()).collect();
+        let shown = texts(&collector);
         assert_eq!(shown[0][9..], *"] [Render thread/WARN]: Two");
         let rest = ["lines", "java.lang.Error: x", "at a.B.c(B.java:1)", "plain"];
         assert_eq!(shown[1..], rest);
@@ -483,17 +469,12 @@ mod tests {
     #[test]
     fn invalid_utf8_and_terminal_controls_are_not_partially_exposed() {
         let mut collector = LogCollector::new(Vec::new());
+        collector.push(LogStream::Stdout, b"private\xffvalue\n");
+        collector.push(LogStream::Stdout, b"\x1b[31mprivate\n");
+        collector.push(LogStream::Stdout, b"ordinary\r\n");
         assert_eq!(
-            collector.push(LogStream::Stdout, b"private\xffvalue\n")[0].text,
-            REDACTED_LINE
-        );
-        assert_eq!(
-            collector.push(LogStream::Stdout, b"\x1b[31mprivate\n")[0].text,
-            REDACTED_LINE
-        );
-        assert_eq!(
-            collector.push(LogStream::Stdout, b"ordinary\r\n")[0].text,
-            "ordinary"
+            texts(&collector),
+            [REDACTED_LINE, REDACTED_LINE, "ordinary"]
         );
     }
 
