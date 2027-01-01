@@ -310,13 +310,7 @@ mod tests {
     }
 
     fn info(major: u32) -> JavaRuntimeInfo {
-        JavaRuntimeInfo {
-            id: String::new(),
-            major,
-            update: 0,
-            distribution: String::new(),
-            path: String::new(),
-        }
+        JavaRuntimeInfo { major, update: 0 }
     }
 
     /// A Java that answers questions about its options from the tables in
@@ -349,7 +343,7 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o755)).unwrap();
-        axial_minecraft::probe_java(&java, None, std::future::pending())
+        axial_minecraft::probe_java(&java, std::future::pending())
             .await
             .unwrap()
     }

@@ -127,13 +127,9 @@ impl JavaProbeReceipt {
 
     /// The receipt of the build that gave these answers, without starting it.
     pub fn remembered(path: &Path, answers: JavaAnswers) -> Result<Self, JavaProbeError> {
-        let identity = fingerprint(path)?;
         Ok(Self {
-            info: JavaRuntimeInfo {
-                path: identity.requested.to_string_lossy().into_owned(),
-                ..answers.info
-            },
-            identity,
+            identity: fingerprint(path)?,
+            info: answers.info,
             architecture: answers.architecture,
             timeout: PROBE_TIMEOUT,
             applied: std::sync::Arc::new(std::sync::Mutex::new(answers.applied)),
@@ -277,10 +273,9 @@ fn flag_size(value: &str) -> Option<u64> {
 
 pub async fn probe_java(
     path: &Path,
-    id_hint: Option<&str>,
     cancellation: impl Future<Output = ()>,
 ) -> Result<JavaProbeReceipt, JavaProbeError> {
-    probe_with_timeout(path, id_hint, cancellation, PROBE_TIMEOUT, Vec::new()).await
+    probe_with_timeout(path, cancellation, PROBE_TIMEOUT, Vec::new()).await
 }
 
 /// `probe_java` with its own time limit, for tests whose Java is a script that
@@ -288,27 +283,24 @@ pub async fn probe_java(
 #[cfg(any(test, feature = "test-support"))]
 pub async fn probe_java_within(
     path: &Path,
-    id_hint: Option<&str>,
     cancellation: impl Future<Output = ()>,
     timeout: Duration,
 ) -> Result<JavaProbeReceipt, JavaProbeError> {
-    probe_with_timeout(path, id_hint, cancellation, timeout, Vec::new()).await
+    probe_with_timeout(path, cancellation, timeout, Vec::new()).await
 }
 
 /// Tries the suggested flags in the same probe. A Java that refuses them is
 /// asked again without.
 pub async fn probe_java_with_options(
     path: &Path,
-    id_hint: Option<&str>,
     options: Vec<String>,
     cancellation: impl Future<Output = ()>,
 ) -> Result<JavaProbeReceipt, JavaProbeError> {
-    probe_with_timeout(path, id_hint, cancellation, PROBE_TIMEOUT, options).await
+    probe_with_timeout(path, cancellation, PROBE_TIMEOUT, options).await
 }
 
 async fn probe_with_timeout(
     path: &Path,
-    id_hint: Option<&str>,
     cancellation: impl Future<Output = ()>,
     timeout: Duration,
     options: Vec<String>,
@@ -367,13 +359,7 @@ async fn probe_with_timeout(
     };
     let (major, update) = parse_java_version(&output).ok_or(JavaProbeError::InvalidVersion)?;
     Ok(JavaProbeReceipt {
-        info: JavaRuntimeInfo {
-            id: id_hint.unwrap_or_default().to_owned(),
-            major,
-            update,
-            distribution: detect_distribution(&output).to_owned(),
-            path: identity.requested.to_string_lossy().into_owned(),
-        },
+        info: JavaRuntimeInfo { major, update },
         identity,
         architecture: property(&output, "os.arch")
             .map_or(JavaArchitecture::Unknown, JavaArchitecture::parse),
@@ -617,33 +603,6 @@ fn parse_java_version(output: &str) -> Option<(u32, u32)> {
     (major > 0).then(|| (major, rest.get(1).copied().unwrap_or(0)))
 }
 
-fn detect_distribution(output: &str) -> &'static str {
-    let identity = [
-        "java.vendor",
-        "java.vm.vendor",
-        "java.vm.name",
-        "java.runtime.name",
-        "java.runtime.version",
-        "java.vm.version",
-    ]
-    .into_iter()
-    .filter_map(|key| property(output, key))
-    .collect::<Vec<_>>()
-    .join(" ")
-    .to_ascii_uppercase();
-    [
-        ("graalvm", &["GRAALVM"][..]),
-        ("openj9", &["OPENJ9", "SEMERU", "IBM"][..]),
-        ("temurin", &["TEMURIN", "ECLIPSE", "ADOPTIUM"][..]),
-        ("zulu", &["AZUL", "ZULU"][..]),
-        ("oracle", &["ORACLE"][..]),
-        ("openjdk", &["OPENJDK"][..]),
-    ]
-    .into_iter()
-    .find(|(_, needles)| needles.iter().any(|needle| identity.contains(needle)))
-    .map_or("unknown", |(name, _)| name)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -681,49 +640,7 @@ mod tests {
     }
 
     #[test]
-    fn distribution_and_architecture_classify_identity_properties() {
-        for (output, expected) in [
-            (
-                "java.vendor = Oracle Corporation\njava.vm.name = GraalVM 64-Bit Server VM",
-                "graalvm",
-            ),
-            (
-                "java.vendor = OpenJDK\njava.runtime.name = GraalVM Runtime Environment",
-                "graalvm",
-            ),
-            (
-                "java.vendor = IBM Corporation\njava.vm.name = Eclipse OpenJ9 VM",
-                "openj9",
-            ),
-            (
-                "java.runtime.name = IBM Semeru Runtime Open Edition",
-                "openj9",
-            ),
-            (
-                "java.runtime.name = OpenJDK Runtime Environment Temurin-21.0.2+13",
-                "temurin",
-            ),
-            (
-                "user.dir = /Oracle/GraalVM\njava.vendor = Eclipse Adoptium",
-                "temurin",
-            ),
-            ("java.vm.vendor = Eclipse Foundation", "temurin"),
-            (
-                "java.vendor = Azul Systems, Inc.\njava.vm.name = OpenJDK 64-Bit Server VM",
-                "zulu",
-            ),
-            (
-                "java.vendor   =   Oracle Corporation\njava.vm.name = Java HotSpot(TM) 64-Bit Server VM",
-                "oracle",
-            ),
-            (
-                "java.vendor = Debian\njava.vm.name = OpenJDK 64-Bit Server VM\njava.runtime.version = 21.0.5+11-Debian-1",
-                "openjdk",
-            ),
-            ("java.home = /opt/java\nsun.arch.data.model = 64", "unknown"),
-        ] {
-            assert_eq!(detect_distribution(output), expected, "{output}");
-        }
+    fn architectures_go_by_many_names() {
         assert_eq!(JavaArchitecture::parse("amd64"), JavaArchitecture::X86_64);
         assert_eq!(
             JavaArchitecture::parse(" ARM64 "),
@@ -746,11 +663,8 @@ mod tests {
         let receipt = |identity| JavaProbeReceipt {
             identity,
             info: JavaRuntimeInfo {
-                id: String::new(),
                 major: 21,
                 update: 0,
-                distribution: String::new(),
-                path: String::new(),
             },
             architecture: JavaArchitecture::X86_64,
             timeout: PROBE_TIMEOUT,
@@ -789,7 +703,7 @@ mod tests {
 
     #[cfg(unix)]
     async fn probe(path: &Path) -> Result<JavaProbeReceipt, JavaProbeError> {
-        probe_java(path, None, std::future::pending()).await
+        probe_java(path, std::future::pending()).await
     }
 
     #[cfg(unix)]
@@ -797,12 +711,8 @@ mod tests {
     async fn successful_probe_binds_version_architecture_and_exact_bytes() {
         let root = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
         let path = script(root.path(), VALID);
-        let receipt = probe_java(&path, Some("custom"), std::future::pending())
-            .await
-            .unwrap();
+        let receipt = probe(&path).await.unwrap();
         assert_eq!((receipt.info().major, receipt.info().update), (21, 3));
-        assert_eq!(receipt.info().id, "custom");
-        assert_eq!(receipt.info().distribution, "temurin");
         assert_eq!(receipt.architecture(), JavaArchitecture::Aarch64);
         assert_eq!(receipt.revalidate(), Ok(()));
         fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
@@ -865,7 +775,6 @@ mod tests {
             Duration::from_secs(5),
             probe_with_timeout(
                 &hanging,
-                None,
                 std::future::pending(),
                 Duration::from_millis(50),
                 Vec::new(),
@@ -876,11 +785,7 @@ mod tests {
         assert_eq!(result.unwrap_err(), JavaProbeError::TimedOut);
         let cancelled = tokio::time::timeout(
             Duration::from_secs(5),
-            probe_java(
-                &hanging,
-                None,
-                tokio::time::sleep(Duration::from_millis(40)),
-            ),
+            probe_java(&hanging, tokio::time::sleep(Duration::from_millis(40))),
         )
         .await
         .unwrap();
@@ -967,10 +872,9 @@ esac
             ("-XX:+UseZGC", false, 4),
         ] {
             let options = vec![arg.to_owned()];
-            let receipt =
-                probe_java_with_options(&java, None, options.clone(), std::future::pending())
-                    .await
-                    .unwrap();
+            let receipt = probe_java_with_options(&java, options.clone(), std::future::pending())
+                .await
+                .unwrap();
             let result = receipt
                 .applies_options(&options, std::future::pending())
                 .await;

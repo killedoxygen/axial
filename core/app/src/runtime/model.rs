@@ -33,13 +33,7 @@ mod tests {
     use super::*;
 
     fn info(major: u32, update: u32) -> JavaRuntimeInfo {
-        JavaRuntimeInfo {
-            id: String::new(),
-            major,
-            update,
-            distribution: "zulu".into(),
-            path: String::new(),
-        }
+        JavaRuntimeInfo { major, update }
     }
 
     #[test]

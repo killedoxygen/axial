@@ -98,22 +98,14 @@ impl RuntimeDiscovery {
     async fn run_probe(
         &self,
         path: &Path,
-        id_hint: Option<&str>,
         cancellation: impl std::future::Future<Output = ()>,
     ) -> Result<JavaProbeReceipt, JavaProbeError> {
         #[cfg(test)]
         if let Some(timeout) = self.probe_timeout {
-            return axial_minecraft::runtime::probe_java_within(
-                path,
-                id_hint,
-                cancellation,
-                timeout,
-            )
-            .await;
+            return axial_minecraft::runtime::probe_java_within(path, cancellation, timeout).await;
         }
         let options = self.probe_options.clone();
-        axial_minecraft::runtime::probe_java_with_options(path, id_hint, options, cancellation)
-            .await
+        axial_minecraft::runtime::probe_java_with_options(path, options, cancellation).await
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -230,7 +222,7 @@ impl RuntimeDiscovery {
             self.probes
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             SelectedRuntime {
-                probe: self.run_probe(path, None, cancellation.cancelled()).await?,
+                probe: self.run_probe(path, cancellation.cancelled()).await?,
                 managed: None,
             }
         };
@@ -295,9 +287,7 @@ impl RuntimeDiscovery {
                             #[cfg(test)]
                             probes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                             let cancelled = cancel.cancelled();
-                            discovery
-                                .run_probe(&path, Some(&component), cancelled)
-                                .await?
+                            discovery.run_probe(&path, cancelled).await?
                         }
                     };
                     *proven = Some(ProvenProbe {
