@@ -3500,10 +3500,6 @@ pub struct ManagedNativePublicationFailure {
 }
 
 impl ManagedNativePublicationFailure {
-    pub fn error(&self) -> &io::Error {
-        &self.error
-    }
-
     pub fn into_parts(self) -> (io::Error, Option<ManagedNativeDirectory>) {
         (self.error, self.receipt)
     }
@@ -3525,18 +3521,6 @@ impl std::fmt::Debug for ManagedNativePublicationFailure {
             .field("error", &self.error)
             .field("retains_receipt", &self.receipt.is_some())
             .finish()
-    }
-}
-
-impl std::fmt::Display for ManagedNativePublicationFailure {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Display::fmt(&self.error, formatter)
-    }
-}
-
-impl std::error::Error for ManagedNativePublicationFailure {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(&self.error)
     }
 }
 
