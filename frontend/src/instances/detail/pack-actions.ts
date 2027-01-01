@@ -8,12 +8,14 @@ import type { EnrichedInstance } from '../../generated/EnrichedInstance';
 import type { InstancePackInfo } from '../../generated/InstancePackInfo';
 import { confirmDeleteItems, partialFailureMessage, runResourceMutation } from './bulk-actions';
 import { applyModUpdates, updateMenuLabel } from './mod-actions';
-import { deletePack, type PackFolder } from '../api';
+import { deletePack, turnOnShader, type PackFolder } from '../api';
 
 export interface PackRow {
   pack: InstancePackInfo;
   entry?: InstalledEntry;
   update?: AvailableUpdate;
+  /** Another pack that the game could show instead of the one that is on. */
+  canTurnOn?: boolean;
 }
 
 export const PACK_NOUN: Record<PackFolder, string> = {
@@ -80,6 +82,17 @@ export function packMenuItems(
 ): ContextMenuItem[] {
   const items: ContextMenuItem[] = [selectionItem, { divider: true, label: '', onSelect: () => undefined }];
   const { entry, update } = row;
+  if (row.canTurnOn) {
+    items.push({
+      icon: 'power',
+      label: 'Turn on',
+      onSelect: () =>
+        void runResourceMutation(inst.id, 'Turn on shader pack', async () => {
+          await turnOnShader(inst.id, row.pack.name);
+          onRefresh();
+        }),
+    });
+  }
   if (update) {
     items.push({
       icon: 'arrow-up',

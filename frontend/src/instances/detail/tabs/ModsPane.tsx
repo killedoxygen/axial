@@ -4,6 +4,7 @@ import { mediaTicketEpoch } from '../../../platform/transport';
 import { Button, IconButton } from '../../../ui/Atoms';
 import { SelectField } from '../../../ui/Select';
 import { navigate } from '../../../app/route';
+import { showKind } from '../../../discover/state';
 import { faultOf } from '../../../activity/state';
 import type { AvailableUpdate } from '../../../generated/AvailableUpdate';
 import type { InstalledEntry } from '../../../generated/InstalledEntry';
@@ -112,7 +113,10 @@ export function ModsPane({
   const bulkUpdates = bulkModUpdates(pending);
   const packKept = pending.length - bulkUpdates.length;
   const packTitle = pending.find((update) => update.pack)?.pack?.title ?? 'the modpack';
-  const browse = (): void => navigate({ name: 'discover', target: inst.id });
+  const browse = (): void => {
+    showKind('mod');
+    navigate({ name: 'discover', target: inst.id });
+  };
   const openFolder = (): void => void openInstanceFolder(inst.id, 'mods');
 
   const search = faultOf(inst.id)?.state;

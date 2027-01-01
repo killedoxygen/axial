@@ -4,8 +4,9 @@
 
 use super::catalog::ContentService;
 use super::model::LoaderGameFilter;
-use super::model::{CanonicalId, ContentKind};
+use super::model::{CanonicalId, ContentKind, ContentVersion};
 use super::resolve::{ResolutionError, ResolutionSelection};
+use super::shaders;
 use axial_minecraft::LoaderComponentId;
 use serde::Serialize;
 use ts_rs::TS;
@@ -35,7 +36,7 @@ pub async fn loaders_for(
     game_version: &str,
 ) -> Result<Vec<LoaderComponentId>, ResolutionError> {
     let items = supported(service, selections).await?;
-    if items.iter().all(|item| !item.kind.filters_by_loader()) {
+    if items.iter().all(|item| !item.kind.requires_mod_loader()) {
         // Something that they need is a mod, and they don't say for which loader.
         return Ok(LOADER_RANK.to_vec());
     }
@@ -65,6 +66,7 @@ async fn supported(
         .collect();
     let metadata = service.metadata(&ids).await?;
     let mut items = Vec::with_capacity(selections.len());
+    let mut shader_loaders = None;
     for selection in selections {
         let id = CanonicalId(selection.canonical_id.clone());
         let project = metadata.get(&id);
@@ -83,32 +85,66 @@ async fn supported(
         } else {
             Vec::new()
         };
+        let versions = versions.into_iter().filter(|version| {
+            let chosen = selection.version_id.as_ref();
+            chosen.is_none_or(|id| &version.id == id)
+        });
+        let versions: Vec<_> = versions.map(compat_version).collect();
+        let versions = if selection.kind == ContentKind::ShaderPack {
+            let loaders = match &shader_loaders {
+                Some(loaders) => loaders,
+                None => shader_loaders.insert(shader_loader_versions(service).await?),
+            };
+            run_by(loaders, &versions)
+        } else {
+            versions
+        };
         items.push(CompatItem {
             canonical_id: id,
             title: project
                 .map(|project| project.title.clone())
                 .unwrap_or_else(|| "Unavailable content".into()),
             kind: selection.kind,
-            versions: versions
-                .into_iter()
-                .filter(|version| {
-                    selection
-                        .version_id
-                        .as_ref()
-                        .is_none_or(|id| &version.id == id)
-                })
-                .map(|version| {
-                    let installable = version.primary_file().is_some();
-                    CompatVersion::from_provider(
-                        version.loaders,
-                        version.game_versions,
-                        installable,
-                    )
-                })
-                .collect(),
+            versions,
         });
     }
     Ok(items)
+}
+
+fn compat_version(version: ContentVersion) -> CompatVersion {
+    let installable = version.primary_file().is_some();
+    CompatVersion::from_provider(version.loaders, version.game_versions, installable)
+}
+
+async fn shader_loader_versions(
+    service: &ContentService,
+) -> Result<Vec<CompatVersion>, ResolutionError> {
+    let mut versions = Vec::new();
+    for loader in &shaders::OFFERED {
+        let id = CanonicalId(loader.selection().canonical_id);
+        let found = service.versions(&id, &LoaderGameFilter::default()).await?;
+        versions.extend(found.into_iter().map(compat_version));
+    }
+    Ok(versions)
+}
+
+/// A shader pack runs where the mod for it runs, on the versions of Minecraft that it is for.
+fn run_by(loaders: &[CompatVersion], pack: &[CompatVersion]) -> Vec<CompatVersion> {
+    let is_for = |game: &&String| {
+        let mut versions = pack.iter().filter(|version| version.installable);
+        versions.any(|version| version.game_versions.contains(game))
+    };
+    let loaders = loaders.iter().map(|loader| CompatVersion {
+        loaders: loader.loaders.clone(),
+        game_versions: loader
+            .game_versions
+            .iter()
+            .filter(is_for)
+            .cloned()
+            .collect(),
+        installable: loader.installable,
+    });
+    loaders.collect()
 }
 
 pub struct CompatItem {
@@ -254,7 +290,7 @@ fn item_supports(item: &CompatItem, loader: Option<LoaderComponentId>, game_vers
         {
             return false;
         }
-        if !item.kind.filters_by_loader() {
+        if !item.kind.requires_mod_loader() {
             return true;
         }
         match loader {
@@ -267,7 +303,7 @@ fn item_supports(item: &CompatItem, loader: Option<LoaderComponentId>, game_vers
 /// The loaders that the picks ship for. When nothing needs a loader, vanilla is
 /// the only candidate.
 fn candidate_loaders(items: &[CompatItem]) -> Vec<Option<LoaderComponentId>> {
-    let needs_loader = items.iter().any(|item| item.kind.filters_by_loader());
+    let needs_loader = items.iter().any(|item| item.kind.requires_mod_loader());
     if !needs_loader {
         return vec![None];
     }
@@ -276,7 +312,7 @@ fn candidate_loaders(items: &[CompatItem]) -> Vec<Option<LoaderComponentId>> {
         .copied()
         .filter(|loader| {
             items.iter().any(|item| {
-                item.kind.filters_by_loader()
+                item.kind.requires_mod_loader()
                     && item
                         .versions
                         .iter()
@@ -439,7 +475,7 @@ mod tests {
     }
 
     #[test]
-    fn packs_and_shader_tags_never_choose_or_veto_a_loader() {
+    fn resource_packs_never_choose_a_loader_and_shaders_follow_the_mod_that_runs_them() {
         let pack = || {
             item(
                 "faithful",
@@ -448,16 +484,38 @@ mod tests {
                 &["1.21.6"],
             )
         };
-        let shader = item(
-            "complementary",
-            ContentKind::ShaderPack,
-            &["iris", "optifine"],
-            &["1.21.6"],
-        );
+        // As a version of the pack and the versions of Iris and Oculus give it.
+        let shader = || {
+            let pack = [CompatVersion::from_provider(
+                vec!["iris".into()],
+                vec!["1.20.1".into(), "1.21.6".into()],
+                true,
+            )];
+            let loader = |loader: &str, games: &[&str]| {
+                let games = games.iter().map(|game| game.to_string()).collect();
+                CompatVersion::from_provider(vec![loader.into()], games, true)
+            };
+            let loaders = [
+                loader("fabric", &["1.20.1", "1.21.6", "26.4.1"]),
+                loader("forge", &["1.20.1"]),
+            ];
+            CompatItem {
+                versions: run_by(&loaders, &pack),
+                ..item("complementary", ContentKind::ShaderPack, &[], &[])
+            }
+        };
+        let forge_mod = item("forge-only", ContentKind::Mod, &["forge"], &["1.20.1"]);
         let sodium = item("sodium", ContentKind::Mod, &["fabric"], &["1.21.6"]);
         for (items, selection) in [
             (vec![pack()], "vanilla|1.21.6"),
-            (vec![shader], "vanilla|1.21.6"),
+            (
+                vec![shader(), pack()],
+                "loader_version|net.fabricmc.fabric-loader|1.21.6",
+            ),
+            (
+                vec![shader(), forge_mod],
+                "loader_version|net.minecraftforge|1.20.1",
+            ),
             (
                 vec![sodium, pack()],
                 "loader_version|net.fabricmc.fabric-loader|1.21.6",

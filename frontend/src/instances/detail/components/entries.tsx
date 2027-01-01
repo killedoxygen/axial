@@ -26,6 +26,8 @@ export interface EntryView {
   /** The modpack that placed this file. */
   pack?: string;
   disabled?: boolean;
+  /** The game shows it. */
+  on?: boolean;
   /** An unpacked folder rather than an archive. */
   folder?: boolean;
   /** The version an update leads to. */
@@ -55,6 +57,7 @@ function sameEntry(left: EntryView, right: EntryView): boolean {
       left.artUrl === right.artUrl &&
       left.icon === right.icon &&
       left.disabled === right.disabled &&
+      left.on === right.on &&
       left.folder === right.folder &&
       sameLabel(left.num, right.num) &&
       sameLabel(left.update, right.update))
@@ -85,6 +88,7 @@ const Entry = memo(
           select={{ name: view.title, selected, onToggle: () => onToggle(view.key) }}
         >
           {view.disabled && <Chip>Disabled</Chip>}
+          {view.on && <Chip tone="ok">On</Chip>}
           {view.folder && <Chip icon="folder">Folder</Chip>}
         </Item>
         {update && (

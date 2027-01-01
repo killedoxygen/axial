@@ -18,6 +18,13 @@ export const sort = signal<ContentSort>('relevance');
 effect(() => {
   if (route.value.name !== 'discover' && route.value.name !== 'content') sort.value = 'relevance';
 });
+/** Shows another kind. Each has its own categories. */
+export function showKind(next: ContentKind): void {
+  if (kind.value === next) return;
+  kind.value = next;
+  category.value = '';
+}
+
 /**
  * Whether browsing is narrowed to what the picks run on. Unset, it follows them: a staged pack fixes its loader
  * and version, so it narrows; picks alone can still land on several versions, so they do not.

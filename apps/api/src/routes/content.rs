@@ -8,6 +8,7 @@ use axial_app::{
         model::*,
         packs::{MAX_PACK_ARCHIVE_BYTES, ModpackFilesPlan, PackError, PackVersion},
         resolve::{self, ResolutionSelection},
+        shaders::ShaderSupport,
         view::{
             self, ArtResponse, CompatibilityResponse, InstalledContent, ResolutionPlan, SearchItem,
             TargetRef, UpdatesResponse,
@@ -49,6 +50,7 @@ pub fn router(state: Arc<ContentRoutes>) -> Router {
         .route("/api/v1/content/modpack/install", post(modpack_install))
         .route("/api/v1/instances/{id}/content", get(installed))
         .route("/api/v1/instances/{id}/content/art", get(art))
+        .route("/api/v1/instances/{id}/content/shaders", get(shaders))
         .route("/api/v1/instances/{id}/content/updates", get(updates))
         .route("/api/v1/instances/{id}/content/uninstall", post(uninstall))
         .layer(DefaultBodyLimit::max(256 * 1024))
@@ -379,6 +381,10 @@ async fn art(State(state): Content, Path(raw): Path<String>) -> ApiResult<ArtRes
         .await
         .map(Json)
         .map_err(|_| unavailable())
+}
+
+async fn shaders(State(state): Content, Path(raw): Path<String>) -> ApiResult<ShaderSupport> {
+    Ok(Json(state.setup.shaders(&id(&raw)?).await?))
 }
 
 async fn updates(State(state): Content, Path(raw): Path<String>) -> ApiResult<UpdatesResponse> {

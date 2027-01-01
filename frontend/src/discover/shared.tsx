@@ -34,6 +34,10 @@ export function gameLabel({ version_display }: EnrichedInstance): string {
   return version_display.supports_mods ? version_display.summary_label : `Minecraft ${version_display.minecraft_label}`;
 }
 
+/** Why an instance shows no shaders. */
+export const NO_SHADERS =
+  'Minecraft shows shaders only with a mod that runs them, and Modrinth has none for this game.';
+
 export function usesLoaderFilter(kind: ContentKind): boolean {
   return kind === 'mod' || kind === 'modpack';
 }

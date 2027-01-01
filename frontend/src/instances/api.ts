@@ -64,6 +64,10 @@ export function deletePack(id: string, folder: PackFolder, name: string): Promis
   return request('DELETE', named(id, folder, name));
 }
 
+export function turnOnShader(id: string, name: string): Promise<ResourceCommand> {
+  return request('POST', `${named(id, 'shaderpacks', name)}/on`, {});
+}
+
 export function setModEnabled(
   id: string,
   name: string,

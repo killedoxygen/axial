@@ -258,6 +258,17 @@ impl ResourceService {
         })
     }
 
+    /// Chooses the shader pack that the game shows.
+    pub fn turn_on_shader(&self, id: &InstanceId, name: &str) -> Command {
+        let name = packs::pack_name(name)?;
+        self.change(id, move |instance, _| {
+            let game = instance.folder();
+            let recorded = recorded(game).map_err(mutation_error)?;
+            crate::content::shaders::turn_on(game, &recorded, name.as_str())?;
+            Ok(ResourceCommand::ok(None))
+        })
+    }
+
     pub fn world_icon(
         &self,
         id: &InstanceId,

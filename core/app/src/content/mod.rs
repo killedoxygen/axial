@@ -10,4 +10,5 @@ mod queue;
 pub(crate) mod recognise;
 mod requirements;
 pub mod resolve;
+pub mod shaders;
 pub mod view;

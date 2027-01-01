@@ -6,6 +6,7 @@ use axial_app::{
         model::{ContentDetail, Page},
         packs::ModpackFilesPlan,
         provenance::RequiredRefusal,
+        shaders::ShaderSupport,
         view::{
             ArtResponse, CompatibilityResponse, InstalledContent, ResolutionPlan, SearchItem,
             TargetRef, UpdatesResponse,
@@ -101,7 +102,7 @@ fn export(destination: &Path) -> Result<(), Box<dyn std::error::Error>> {
         ModImportResponse, ResourceCommand,
         // Content
         Page<SearchItem>, ContentDetail, ResolutionPlan, TargetRef, CompatibilityResponse,
-        InstalledContent, ArtResponse, UpdatesResponse, ModpackTarget, ModpackFilesPlan, RequiredRefusal,
+        InstalledContent, ShaderSupport, ArtResponse, UpdatesResponse, ModpackTarget, ModpackFilesPlan, RequiredRefusal,
         // Installation
         InstallQueueStateResponse, InstallQueueRequest, InstallAccepted,
         // Moving in from other launchers

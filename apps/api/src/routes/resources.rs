@@ -73,6 +73,10 @@ pub fn router(state: Resources) -> Router {
                 state.delete_pack(id, PackFolder::ShaderPacks, name)
             }),
         )
+        .route(
+            "/api/v1/instances/{id}/shaderpacks/{name}/on",
+            named_command(MethodFilter::POST, ResourceService::turn_on_shader),
+        )
         .route("/api/v1/instances/{id}/worlds", listing(ResourceService::worlds))
         .route(
             "/api/v1/instances/{id}/screenshots",

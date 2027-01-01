@@ -12,7 +12,8 @@ use crate::{
         install::MutationError,
         model::CanonicalId,
         packs::ModpackFilesPlan,
-        resolve::{ResolutionSelection, TargetedPlan},
+        resolve::{ResolutionSelection, TargetedPlan, validated_target},
+        shaders::{self, ShaderLoader, ShaderSupport},
     },
     install::model::{InstallItem, InstallLoaderItem, InstallQueueRequest},
     storage::rusqlite::Transaction,
@@ -175,6 +176,37 @@ impl SetupService {
             mutations = mutations.with_game(game);
         }
         mutations.pack_files(content, id, pack, version_id).await
+    }
+
+    /// What the shader packs of an instance need to show.
+    pub async fn shaders(&self, id: &InstanceId) -> Result<ShaderSupport, MutationError> {
+        let (content, mutations) = self.content.as_ref().ok_or(MutationError::Unavailable)?;
+        if let Some(support) = mutations.shaders(id)? {
+            return Ok(support);
+        }
+        let record = self.instances.registry().get_live(id);
+        let record = record.map_err(|_| MutationError::Unavailable)?;
+        let game = Game::of(&record.instance);
+        let game = self.installs.coming_game(id).unwrap_or(game);
+        let needs = |loader: &ShaderLoader, loader_key| ShaderSupport::Needs {
+            canonical_id: loader.selection().canonical_id,
+            title: loader.title.into(),
+            loader_key,
+        };
+        if game.has_loader() {
+            let target = validated_target(&game.loader_key, &game.minecraft_version)
+                .map_err(|_| MutationError::Changed)?;
+            let loader = shaders::for_game(content, &target).await?;
+            return Ok(loader.map_or(ShaderSupport::Missing, |loader| needs(loader, None)));
+        }
+        for loader in &shaders::OFFERED {
+            match self.loader_for(id, &[loader.selection()]).await {
+                Ok(game) => return Ok(needs(loader, Some(game.loader_key))),
+                Err(MutationError::NeedsLoader(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(ShaderSupport::Missing)
     }
 
     /// The loader for content in a plain instance: the one with which most of it works, and

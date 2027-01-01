@@ -38,10 +38,10 @@ impl ContentKind {
         matches!(self, Self::Mod | Self::Modpack)
     }
 
-    /// Whether this kind needs a mod loader. Resource packs and shaders work in
-    /// vanilla.
+    /// Whether this kind needs a mod loader. A shader needs one for the mod that
+    /// runs it.
     pub fn requires_mod_loader(self) -> bool {
-        matches!(self, Self::Mod)
+        matches!(self, Self::Mod | Self::ShaderPack)
     }
 }
 
