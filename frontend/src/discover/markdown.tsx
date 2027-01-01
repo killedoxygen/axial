@@ -2,7 +2,7 @@ import type { ComponentChildren, JSX } from 'preact';
 import type { ReactElement, ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { openExternalURL } from '../platform/native';
+import { openLink } from '../app/open-link';
 
 /** The part of the parsed text that is looked at here. */
 interface TextNode {
@@ -101,7 +101,7 @@ export function ExternalLink({
       class={className}
       onClick={(event: MouseEvent) => {
         event.preventDefault();
-        void openExternalURL(href);
+        void openLink(href, 'the link');
       }}
     >
       {children ?? href}

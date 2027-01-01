@@ -263,6 +263,8 @@ export async function openExternalURL(url: string): Promise<void> {
     throw new Error('External URL must be an absolute HTTPS URL');
   }
 
+  // Old pages still link like this, and nearly every site has both.
+  if (externalUrl.protocol === 'http:') externalUrl.protocol = 'https:';
   if (externalUrl.protocol !== 'https:') {
     throw new Error('External URL must be an absolute HTTPS URL');
   }

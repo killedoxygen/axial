@@ -4,6 +4,7 @@ import { Face } from '../ui/Face';
 import { Item } from '../ui/Item';
 import { Section } from '../ui/Page';
 import { hasNativeDesktopRuntime } from '../platform/native';
+import { openLink } from '../app/open-link';
 import { appVersion } from '../app/store';
 import {
   updateCheckState,
@@ -12,7 +13,6 @@ import {
   checkForUpdates,
   dismissAvailableUpdate,
   hasVisibleUpdate,
-  openLink,
   openUpdateNotes,
   restartDesktopApp,
   updateFlow,
