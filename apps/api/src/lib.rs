@@ -279,6 +279,7 @@ async fn start_profile_inner(
             .local_addr()
             .map_err(|_| "Local API address is unavailable.")?,
         extra_origin,
+        !native_login,
     )?;
     let telemetry_for_init = telemetry.clone();
     let (profile, library, metadata, settings, accounts, warnings, consent, identity) =
