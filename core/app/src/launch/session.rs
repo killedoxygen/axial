@@ -290,7 +290,6 @@ pub(super) struct EntryState {
 
 pub(super) struct SessionEntry {
     pub(super) state: Mutex<EntryState>,
-    snapshot: watch::Sender<SessionSnapshot>,
     pub(super) stop: watch::Sender<bool>,
     changes: watch::Sender<u64>,
     store: SessionStore,
@@ -369,11 +368,9 @@ impl SessionEntry {
         store: SessionStore,
         changes: watch::Sender<u64>,
     ) -> Arc<Self> {
-        let snapshot = SessionSnapshot::starting(&game);
         Arc::new(Self {
-            snapshot: watch::channel(snapshot.clone()).0,
             state: Mutex::new(EntryState {
-                snapshot,
+                snapshot: SessionSnapshot::starting(&game),
                 logs: LogCollector::for_version(secrets, &game.version_id),
                 stages,
                 milestones: Vec::new(),
@@ -551,7 +548,6 @@ impl SessionEntry {
                 .revision
                 .checked_add(1)
                 .expect("session revision exhausted");
-            self.snapshot.send_replace(state.snapshot.clone());
             self.changes
                 .send_modify(|revision| *revision = revision.saturating_add(1));
         }
@@ -642,7 +638,7 @@ impl SessionEntry {
     }
 
     pub(super) fn current(&self) -> SessionSnapshot {
-        self.snapshot.borrow().clone()
+        self.lock().snapshot.clone()
     }
 
     fn stop(&self) {
