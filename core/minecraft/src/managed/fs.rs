@@ -942,12 +942,8 @@ impl ManagedDir {
     }
 
     pub(crate) fn sync(&self) -> Result<(), LoaderError> {
-        self.sync_with(SyncMode::Full)
-    }
-
-    pub(crate) fn sync_with(&self, sync: SyncMode<'_>) -> Result<(), LoaderError> {
         self.revalidate()?;
-        self.inner.directory.sync_with(sync)?;
+        self.inner.directory.sync()?;
         self.revalidate()
     }
 
@@ -969,27 +965,14 @@ impl ManagedDir {
     }
 
     pub(crate) fn open_or_create_child(&self, name: &str) -> Result<Self, LoaderError> {
-        self.create_child(name, true, SyncMode::Full)
+        self.create_child(name, true)
     }
 
     pub(crate) fn create_child_new(&self, name: &str) -> Result<Self, LoaderError> {
-        self.create_child_new_with_sync(name, SyncMode::Full)
+        self.create_child(name, false)
     }
 
-    pub(crate) fn create_child_new_with_sync(
-        &self,
-        name: &str,
-        sync: SyncMode<'_>,
-    ) -> Result<Self, LoaderError> {
-        self.create_child(name, false, sync)
-    }
-
-    fn create_child(
-        &self,
-        name: &str,
-        open_existing: bool,
-        sync: SyncMode<'_>,
-    ) -> Result<Self, LoaderError> {
+    fn create_child(&self, name: &str, open_existing: bool) -> Result<Self, LoaderError> {
         let name_leaf = leaf(name)?;
         let root = self.inner.root.clone();
         let transition = root.transition();
@@ -1007,7 +990,7 @@ impl ManagedDir {
         }
         match self.inner.directory.create_directory(&name_leaf) {
             DirectoryCreateOutcome::Created(directory) => {
-                self.inner.directory.sync_with(sync)?;
+                self.inner.directory.sync()?;
                 self.child_from_directory_locked(&transition, name, directory)
             }
             DirectoryCreateOutcome::NoEffect(error)
@@ -1375,17 +1358,12 @@ impl ManagedDir {
         })
     }
 
-    fn create_stage(&self, slot: Option<&LeafName>) -> Result<StagedFile, LoaderError> {
+    fn create_stage(&self) -> Result<StagedFile, LoaderError> {
         let root = self.inner.root.clone();
         let transition = root.transition();
         root.settle_locked(&transition)?;
         self.revalidate_locked(&transition)?;
-        let directory = &self.inner.directory;
-        let created = match slot {
-            Some(name) => directory.create_stage_at(name),
-            None => directory.create_stage(),
-        };
-        match created {
+        match self.inner.directory.create_stage() {
             FileCreateOutcome::Created(staged) => Ok(staged),
             FileCreateOutcome::NoEffect(error) => Err(error.into()),
             FileCreateOutcome::AppliedUnverified(obligation) => {
@@ -1557,7 +1535,7 @@ impl ManagedDir {
             )));
         }
         let mut staged = self
-            .create_stage(None)
+            .create_stage()
             .map_err(ManagedCreateOnlyWriteFailure::BeforePromotion)?;
         if let Err(error) = staged.write_all(bytes) {
             self.discard_stage(staged)
@@ -1753,17 +1731,6 @@ impl ManagedDir {
         destination: &ManagedDir,
         destination_name: &str,
     ) -> Result<ManagedDir, ManagedDirectoryMoveFailure> {
-        self.move_child_with_sync(name, child, destination, destination_name, SyncMode::Full)
-    }
-
-    pub(crate) fn move_child_with_sync(
-        &self,
-        name: &str,
-        child: ManagedDir,
-        destination: &ManagedDir,
-        destination_name: &str,
-        sync: SyncMode<'_>,
-    ) -> Result<ManagedDir, ManagedDirectoryMoveFailure> {
         let source_name = leaf(name).map_err(|_| ManagedDirectoryMoveFailure::BeforeMove)?;
         let destination_leaf =
             leaf(destination_name).map_err(|_| ManagedDirectoryMoveFailure::BeforeMove)?;
@@ -1788,11 +1755,12 @@ impl ManagedDir {
         {
             return Err(ManagedDirectoryMoveFailure::BeforeMove);
         }
-        match child.inner.directory.clone().move_no_replace_with_sync(
-            &destination.inner.directory,
-            &destination_leaf,
-            sync,
-        ) {
+        match child
+            .inner
+            .directory
+            .clone()
+            .move_no_replace(&destination.inner.directory, &destination_leaf)
+        {
             DirectoryMoveOutcome::Applied(directory) => destination
                 .child_from_directory_locked(&transition, destination_name, directory)
                 .map_err(|_| ManagedDirectoryMoveFailure::MoveAttempted),
