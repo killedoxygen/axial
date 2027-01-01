@@ -8,6 +8,9 @@ bullets. `## [Unreleased]` collects work that has not shipped yet.
 
 ## [Unreleased]
 
+### Pictures
+- Every instance has a giant of its own: a turtle, fox, whale, bear, owl, deer, snail, toad, ram, hedgehog, rhino or camel that fell asleep, with a small house and its land on its back. Your first twelve instances get twelve different ones, and no two pictures are the same
+
 ## [0.4.0-rc.11] - 2027-01-01
 
 ### Security
