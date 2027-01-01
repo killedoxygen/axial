@@ -289,7 +289,7 @@ mod tests {
         let installed = cache.component_for(&java).unwrap();
         assert!(installed.verified().is_some());
         let java = installed.java_executable_path();
-        let probe = crate::runtime::probe_java(&java, None, std::future::pending());
+        let probe = crate::runtime::probe_java(&java, std::future::pending());
         assert_eq!(probe.await.unwrap().info().major, 8);
     }
 }

@@ -6,13 +6,9 @@ use ts_rs::TS;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JavaRuntimeInfo {
-    pub id: String,
     pub major: u32,
     #[serde(default)]
     pub update: u32,
-    #[serde(default)]
-    pub distribution: String,
-    pub path: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
