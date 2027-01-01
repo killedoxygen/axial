@@ -33,6 +33,8 @@ pub enum ResourceError {
     NotFound,
     #[error("The files of this instance changed meanwhile. Try again.")]
     Conflict,
+    #[error("The mods folder also has a disabled file with this name. Remove it first.")]
+    DisabledTwin,
     #[error("The instance is in use. Wait for the game or the current change to finish.")]
     Busy,
     #[error("This is larger than Axial can handle.")]
@@ -334,6 +336,10 @@ impl ResourceService {
             from.with_suffix(".disabled")
                 .map_err(|_| ResourceError::InvalidName)?
         };
+        if !enabled && to != from && at(read.folder(), MODS, to.as_str())?.exists() {
+            return Err(ResourceError::DisabledTwin);
+        }
+        drop(read);
         self.change_mod(id, from, Some(to))
     }
 
@@ -657,6 +663,27 @@ pub(super) mod tests {
                 raw
             );
             assert!(service.directories.admit(&id).is_ok());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_mod_with_a_disabled_twin_keeps_both_files() {
+        for content in [b"managed".as_slice(), b"local".as_slice()] {
+            let (root, service, id) = fixture().await;
+            let mods = root.path().join("instances").join(id.as_str()).join("mods");
+            recorded_mod(mods.parent().unwrap(), true);
+            std::fs::write(mods.join("recorded.jar"), content).unwrap();
+            std::fs::write(mods.join("recorded.jar.disabled"), b"twin").unwrap();
+            let listed = service.resources(&id).unwrap();
+            assert_eq!(listed.mods_error, None);
+            assert!(listed.mods[0].has_disabled_twin);
+            assert!(matches!(
+                service.set_mod_enabled(&id, "recorded.jar", false, false),
+                Err(ResourceError::DisabledTwin)
+            ));
+            assert_eq!(std::fs::read(mods.join("recorded.jar")).unwrap(), content);
+            let twin = std::fs::read(mods.join("recorded.jar.disabled")).unwrap();
+            assert_eq!(twin, b"twin");
         }
     }
 

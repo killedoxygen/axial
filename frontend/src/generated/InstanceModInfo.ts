@@ -4,4 +4,8 @@ export type InstanceModInfo = { name: string, size: number,
 /**
  * RFC 3339 UTC, or empty when the filesystem supplies no timestamp.
  */
-modified_at: string, enabled: boolean, };
+modified_at: string, enabled: boolean, 
+/**
+ * A disabled file with the same name lies beside this one and is not listed.
+ */
+has_disabled_twin: boolean, };

@@ -493,10 +493,34 @@ const mockInstancePacks: Record<string, InstalledPack[]> = {
 
 const mockLocalMods: Record<string, InstanceModInfo[]> = {
   'mock-fabric-lab': [
-    { name: 'entityculling-fabric-1.7.4-mc1.21.5.jar', size: 312_000, modified_at: daysAgo(12), enabled: true },
-    { name: 'appleskin-fabric-mc1.21.5-3.0.6.jar', size: 1_020_000, modified_at: daysAgo(20), enabled: true },
-    { name: 'localcraft-tweaks-1.2.3.jar', size: 182_000, modified_at: daysAgo(30), enabled: true },
-    { name: 'handmade-patch.jar.disabled', size: 96_000, modified_at: daysAgo(45), enabled: false },
+    {
+      name: 'entityculling-fabric-1.7.4-mc1.21.5.jar',
+      size: 312_000,
+      modified_at: daysAgo(12),
+      enabled: true,
+      has_disabled_twin: false,
+    },
+    {
+      name: 'appleskin-fabric-mc1.21.5-3.0.6.jar',
+      size: 1_020_000,
+      modified_at: daysAgo(20),
+      enabled: true,
+      has_disabled_twin: false,
+    },
+    {
+      name: 'localcraft-tweaks-1.2.3.jar',
+      size: 182_000,
+      modified_at: daysAgo(30),
+      enabled: true,
+      has_disabled_twin: true,
+    },
+    {
+      name: 'handmade-patch.jar.disabled',
+      size: 96_000,
+      modified_at: daysAgo(45),
+      enabled: false,
+      has_disabled_twin: false,
+    },
   ],
 };
 
@@ -804,7 +828,13 @@ function mockImportMod(instanceId: string, name: string, body: unknown): unknown
   if (taken.some((existing) => existing.toLowerCase() === name.toLowerCase())) {
     throw apiError(409, 'Conflict', { error: `${name} is already in this instance.` });
   }
-  local.push({ name, size: body instanceof Blob ? body.size : 0, modified_at: daysAgo(0), enabled: true });
+  local.push({
+    name,
+    size: body instanceof Blob ? body.size : 0,
+    modified_at: daysAgo(0),
+    enabled: true,
+    has_disabled_twin: false,
+  });
   return { imported: [name] };
 }
 
@@ -1008,6 +1038,7 @@ function mockInstanceResources(instanceId: string): InstanceResourcesResponse {
       size: 240_000 + index * 87_000,
       modified_at: daysAgo(index + 2),
       enabled: entry.enabled,
+      has_disabled_twin: false,
     }));
   const mods = [...contentMods, ...(mockLocalMods[instanceId] ?? [])].sort((a, b) =>
     a.name.toLowerCase().localeCompare(b.name.toLowerCase()),
