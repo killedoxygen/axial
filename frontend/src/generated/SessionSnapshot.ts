@@ -5,7 +5,7 @@ import type { SessionOutcome } from "./SessionOutcome";
 import type { SessionPhase } from "./SessionPhase";
 import type { SessionViewModel } from "./SessionViewModel";
 
-export type SessionSnapshot = { session_id: string, instance_id: InstanceId, revision: number, phase: SessionPhase, launched_at: string, started_at_ms: number | null, pid: number | null, 
+export type SessionSnapshot = { session_id: string, instance_id: InstanceId, phase: SessionPhase, launched_at: string, started_at_ms: number | null, pid: number | null, 
 /**
  * Also true while only children of the game run.
  */

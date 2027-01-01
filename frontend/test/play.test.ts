@@ -35,7 +35,6 @@ function session(phase: SessionSnapshot['phase'], overrides: Partial<SessionSnap
   return {
     session_id: 'session-1',
     instance_id: 'instance-1',
-    revision: 1,
     phase,
     launched_at: '2026-09-08T08:00:00Z',
     started_at_ms: null,
@@ -116,7 +115,7 @@ test('a game is announced once and has a row from its start until it has ended',
   assert.equal(h.launchState.value.status, 'idle');
   assert.equal(h.launchSessions.value['instance-1']?.phase, 'starting');
   h.launch.receiveSessions([session('running')]);
-  h.launch.receiveSessions([session('running', { revision: 2 })]);
+  h.launch.receiveSessions([session('running')]);
   assert.deepEqual(h.sounds, ['ready']);
   assert.equal(h.instances.value[0].last_played_at, session('running').launched_at);
   const notice = { message: 'The game crashed.', detail: null, details: [], tone: 'err' as const };
