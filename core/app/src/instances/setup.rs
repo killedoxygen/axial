@@ -575,15 +575,7 @@ impl SetupService {
         if selection.trim().len() > 2048 {
             return Err(InstanceError::InvalidInput);
         }
-        self.admit_library()
-    }
-
-    fn admit_library(&self) -> InstanceResult<GenerationPin> {
-        self.instances
-            .directories()
-            .library()
-            .admit()
-            .map_err(|_| InstanceError::LibraryUnavailable)
+        self.instances.directories().admit_library()
     }
 
     pub async fn resolve(
@@ -1031,7 +1023,7 @@ impl SetupService {
         } else {
             Some(LoaderComponentId::parse(source).ok_or(InstanceError::InvalidInput)?)
         };
-        let pin = self.admit_library()?;
+        let pin = self.instances.directories().admit_library()?;
         let source = source.to_owned();
         let service = Arc::clone(self);
         self.instances
@@ -1182,7 +1174,7 @@ impl SetupService {
         minecraft: &str,
     ) -> InstanceResult<CreateLoaderBuildsView> {
         let component = LoaderComponentId::parse(source).ok_or(InstanceError::InvalidInput)?;
-        let pin = self.admit_library()?;
+        let pin = self.instances.directories().admit_library()?;
         let source = source.to_owned();
         let minecraft = minecraft.to_owned();
         let service = Arc::clone(self);

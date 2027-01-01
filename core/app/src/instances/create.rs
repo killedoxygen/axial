@@ -164,11 +164,7 @@ impl InstanceService {
         &self,
         id: &InstanceId,
     ) -> InstanceResult<(GenerationPin, ExclusionLease)> {
-        let pin = self
-            .directories
-            .library()
-            .admit()
-            .map_err(|_| InstanceError::LibraryUnavailable)?;
+        let pin = self.directories.admit_library()?;
         Ok((pin, self.lease(id)?))
     }
 
@@ -181,11 +177,7 @@ impl InstanceService {
 
     /// Ends what an exit interrupted, before anything uses an instance.
     pub fn recover(&self) -> InstanceResult<()> {
-        let pin = self
-            .directories
-            .library()
-            .admit()
-            .map_err(|_| InstanceError::LibraryUnavailable)?;
+        let pin = self.directories.admit_library()?;
         let instances = instances_folder(&pin)?;
         let entries = match list(&instances) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
