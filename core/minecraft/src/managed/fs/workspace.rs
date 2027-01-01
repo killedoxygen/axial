@@ -76,8 +76,6 @@ impl ManagedLibraryOperation {
             published: &self.authority.published,
             names: Vec::new(),
         };
-        // An interrupted move only brings its file back for the next pass.
-        let mut syncs = ManagedDeferredDirectorySyncs::default();
         for name in parent
             .entries_bounded(MAX_MANAGED_DIRECTORY_ENTRIES)
             .map_err(loader_io)?
@@ -97,9 +95,9 @@ impl ManagedLibraryOperation {
                 Some(folder) => folder,
                 None => unused.insert(parent.create_child_new(UNUSED).map_err(loader_io)?),
             };
-            let _ = parent.rename_guarded_file_no_replace_deferring_sync(
-                name, &mut guard, folder, name, &mut syncs,
-            );
+            // An interrupted move only brings its file back for the next pass.
+            let _ = parent
+                .rename_guarded_file_no_replace_deferring_sync(name, &mut guard, folder, name);
         }
         unused.map_or(Ok(()), |unused| {
             parent.remove_child_tree(UNUSED, unused).map_err(loader_io)
