@@ -489,10 +489,7 @@ impl ContentMutations {
                     super::packs::PackError::SelectionChanged,
                 ));
         }
-        Ok(
-            super::packs::resolve_pack(service, canonical_id, version, &CancellationToken::new())
-                .await?,
-        )
+        Ok(super::packs::resolve_pack(service, canonical_id, version).await?)
     }
 
     pub fn install_pack(

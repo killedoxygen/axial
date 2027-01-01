@@ -61,6 +61,10 @@ impl ContentService {
         }
     }
 
+    pub(super) fn cancellation(&self) -> &CancellationToken {
+        &self.cancellation
+    }
+
     fn endpoint(&self, path: &str, query: &[(&str, String)]) -> ContentResult<String> {
         let mut url = self
             .base_url
