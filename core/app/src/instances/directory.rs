@@ -395,11 +395,6 @@ impl Registry {
         })
     }
 
-    /// The tones that the next instances get, as they would come one after the other.
-    pub(crate) fn tones(&self) -> InstanceResult<Vec<u8>> {
-        self.storage.read(tones)
-    }
-
     /// Removes the records that can't be read. Their folders are still there.
     pub(crate) fn keep_readable(&self, tx: &Transaction<'_>) -> InstanceResult<()> {
         let mut statement = tx.prepare("SELECT id, record_json FROM instances")?;
