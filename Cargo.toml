@@ -59,7 +59,7 @@ toml = { version = "1.1.6", default-features = false, features = ["std", "parse"
 time = { version = "0.3.55", features = ["formatting", "local-offset", "macros", "parsing"] }
 tokio = { version = "1.48.0", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tower = "0.5.2"
-tower-http = { version = "0.6.6", features = ["cors", "trace"] }
+tower-http = { version = "0.7.1", features = ["cors", "trace"] }
 tracing = "0.1.41"
 tracing-subscriber = { version = "0.3.20", features = ["env-filter"] }
 unicode-casefold = "=0.2.0"
