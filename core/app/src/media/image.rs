@@ -23,44 +23,37 @@ pub struct NormalizedSkinPng {
 }
 
 pub fn normalize_skin_png(bytes: &[u8]) -> Result<NormalizedSkinPng, MediaError> {
-    // Minecraft accepts 64x32 legacy skins, but Axial stores normalized 64x64 PNGs.
-    if bytes.len() > SKIN_PNG_MAX_BYTES {
-        return Err(MediaError::TooLarge);
-    }
-    if !bytes.starts_with(PNG_SIGNATURE) {
-        return Err(MediaError::InvalidPng);
-    }
-
     let decoded = decode_skin_png(bytes)?;
-    let original_height = decoded.height;
-    let legacy_shaped = original_height == LEGACY_SKIN_HEIGHT
-        || (original_height == SKIN_HEIGHT
-            && (is_padded_legacy_skin_rgba(&decoded.rgba)
-                || (legacy_head_overlay_is_fully_opaque(&decoded.rgba)
-                    && has_legacy_copied_limb_regions(&decoded.rgba))));
-    let mut normalized_rgba = if legacy_shaped {
-        normalize_legacy_skin_rgba(&decoded.rgba)
-    } else {
-        decoded.rgba
-    };
-    let variant_suggestion = if legacy_shaped {
-        "classic"
-    } else {
-        suggest_skin_variant(&normalized_rgba)
-    };
-    force_skin_base_alpha(&mut normalized_rgba, variant_suggestion);
-    let png_bytes = encode_skin_png(&normalized_rgba)?;
-
+    let (rgba, variant_suggestion) = normalize_skin_rgba(decoded.height, decoded.rgba);
     Ok(NormalizedSkinPng {
         original_width: decoded.width,
-        original_height,
-        variant_suggestion: if variant_suggestion == "slim" {
-            SkinVariant::Slim
-        } else {
-            SkinVariant::Classic
-        },
-        png_bytes,
+        original_height: decoded.height,
+        variant_suggestion,
+        png_bytes: encode_skin_png(&rgba)?,
     })
+}
+
+/// What a skin shows. Two files with the same pixels are the same skin.
+pub fn skin_pixels(bytes: &[u8]) -> Result<Vec<u8>, MediaError> {
+    let decoded = decode_skin_png(bytes)?;
+    Ok(normalize_skin_rgba(decoded.height, decoded.rgba).0)
+}
+
+/// Minecraft accepts 64x32 legacy skins, but Axial stores normalized 64x64 PNGs.
+fn normalize_skin_rgba(height: u32, rgba: Vec<u8>) -> (Vec<u8>, SkinVariant) {
+    let legacy_shaped = height == LEGACY_SKIN_HEIGHT
+        || (height == SKIN_HEIGHT
+            && (is_padded_legacy_skin_rgba(&rgba)
+                || (legacy_head_overlay_is_fully_opaque(&rgba)
+                    && has_legacy_copied_limb_regions(&rgba))));
+    let (mut rgba, variant) = if legacy_shaped {
+        (normalize_legacy_skin_rgba(&rgba), SkinVariant::Classic)
+    } else {
+        let variant = suggest_skin_variant(&rgba);
+        (rgba, variant)
+    };
+    force_skin_base_alpha(&mut rgba, variant);
+    (rgba, variant)
 }
 
 pub struct DecodedSkinPng {
@@ -336,16 +329,10 @@ fn clear_skin_region(rgba: &mut [u8], start_x: u32, start_y: u32, width: u32, he
     }
 }
 
-fn force_skin_base_alpha(rgba: &mut [u8], variant: &str) {
+fn force_skin_base_alpha(rgba: &mut [u8], variant: SkinVariant) {
     set_skin_base_region_alpha(rgba, 0, 0, 32, 16, variant);
     set_skin_base_region_alpha(rgba, 0, 16, 64, 16, variant);
     set_skin_base_region_alpha(rgba, 16, 48, 32, 16, variant);
-}
-
-fn has_transparent_skin_base_pixels(rgba: &[u8], variant: &str) -> bool {
-    skin_base_region_has_transparent_pixels(rgba, 0, 0, 32, 16, variant)
-        || skin_base_region_has_transparent_pixels(rgba, 0, 16, 64, 16, variant)
-        || skin_base_region_has_transparent_pixels(rgba, 16, 48, 32, 16, variant)
 }
 
 fn set_skin_base_region_alpha(
@@ -354,7 +341,7 @@ fn set_skin_base_region_alpha(
     start_y: u32,
     width: u32,
     height: u32,
-    variant: &str,
+    variant: SkinVariant,
 ) {
     for y in start_y..start_y + height {
         for x in start_x..start_x + width {
@@ -369,45 +356,23 @@ fn set_skin_base_region_alpha(
     }
 }
 
-fn skin_base_region_has_transparent_pixels(
-    rgba: &[u8],
-    start_x: u32,
-    start_y: u32,
-    width: u32,
-    height: u32,
-    variant: &str,
-) -> bool {
-    for y in start_y..start_y + height {
-        for x in start_x..start_x + width {
-            if is_slim_unused_arm_pixel(x, y, variant) {
-                continue;
-            }
-            let alpha_index = ((y * SKIN_WIDTH + x) * 4 + 3) as usize;
-            if rgba.get(alpha_index).copied().unwrap_or(255) != 255 {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-fn is_slim_unused_arm_pixel(x: u32, y: u32, variant: &str) -> bool {
-    variant == "slim"
+fn is_slim_unused_arm_pixel(x: u32, y: u32, variant: SkinVariant) -> bool {
+    variant == SkinVariant::Slim
         && (((54..56).contains(&x) && (20..32).contains(&y))
             || ((46..48).contains(&x) && (52..64).contains(&y)))
 }
 
-fn suggest_skin_variant(rgba: &[u8]) -> &'static str {
+fn suggest_skin_variant(rgba: &[u8]) -> SkinVariant {
     // Slim skins leave the classic right-arm strip transparent in the normalized texture.
     for y in 20..32 {
         for x in 54..56 {
             let alpha_index = ((y * SKIN_WIDTH + x) * 4 + 3) as usize;
             if rgba.get(alpha_index).copied().unwrap_or(255) != 0 {
-                return "classic";
+                return SkinVariant::Classic;
             }
         }
     }
-    "slim"
+    SkinVariant::Slim
 }
 
 fn encode_skin_png(rgba: &[u8]) -> Result<Vec<u8>, MediaError> {
@@ -449,20 +414,6 @@ pub fn texture_key(bytes: &[u8]) -> String {
         key.push(HEX[(byte & 0x0f) as usize] as char);
     }
     key
-}
-
-pub fn is_valid_normalized_skin_cache_png(bytes: &[u8]) -> bool {
-    if !bytes.starts_with(PNG_SIGNATURE) {
-        return false;
-    }
-
-    decode_skin_png(bytes).is_ok_and(|decoded| {
-        decoded.width == SKIN_WIDTH
-            && decoded.height == SKIN_HEIGHT
-            && !has_transparent_skin_base_pixels(&decoded.rgba, suggest_skin_variant(&decoded.rgba))
-            && !(legacy_head_overlay_is_fully_opaque(&decoded.rgba)
-                && has_legacy_copied_limb_regions(&decoded.rgba))
-    })
 }
 
 pub fn normalize_cape_png(bytes: &[u8]) -> Result<Vec<u8>, MediaError> {

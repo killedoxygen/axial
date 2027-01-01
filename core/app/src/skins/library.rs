@@ -22,7 +22,6 @@ pub const USERNAME_SKIN_SOURCE: &str = "minecraft_username_skin";
 
 #[derive(Clone, Debug, Serialize, ts_rs::TS)]
 pub struct SkinNormalizeResponse {
-    pub texture_key: String,
     pub variant_suggestion: SkinVariant,
     pub normalized_data_url: String,
 }
@@ -30,7 +29,6 @@ pub struct SkinNormalizeResponse {
 pub fn normalize_upload(bytes: &[u8]) -> Result<SkinNormalizeResponse, SkinLibraryError> {
     let normalized = normalize_skin_png(bytes)?;
     Ok(SkinNormalizeResponse {
-        texture_key: crate::media::texture_key(&normalized.png_bytes),
         variant_suggestion: normalized.variant_suggestion,
         normalized_data_url: format!(
             "data:image/png;base64,{}",

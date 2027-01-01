@@ -87,7 +87,7 @@ fn slim_strip_remains_transparent_while_base_alpha_is_fixed() {
     assert_eq!(pixel(&decoded, 54, 20)[3], 0);
     assert_eq!(pixel(&decoded, 46, 52)[3], 0);
     assert_eq!(pixel(&decoded, 40, 8)[3], 50);
-    assert!(is_valid_normalized_skin_cache_png(&normalized.png_bytes));
+    assert_eq!(skin_pixels(&normalized.png_bytes).unwrap(), decoded);
 }
 
 #[test]

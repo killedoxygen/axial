@@ -3,9 +3,7 @@
 use std::sync::Arc;
 
 use crate::accounts::model::AccountId;
-use crate::media::{
-    SKIN_PNG_MAX_BYTES, SkinVariant, is_valid_normalized_skin_cache_png, texture_key,
-};
+use crate::media::{SKIN_PNG_MAX_BYTES, SkinVariant, skin_pixels, texture_key};
 use crate::storage::{MetadataStore, Migration, StorageError, rusqlite};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
@@ -134,6 +132,12 @@ impl SavedSkinStore {
         self.metadata.read(|connection| get(connection, key))
     }
 
+    /// The saved skin that shows the same picture.
+    pub fn find(&self, png: &[u8]) -> Result<Option<SavedSkinRecord>, SkinLibraryError> {
+        self.metadata
+            .read(|connection| get(connection, &saved_as(connection, png)?.0))
+    }
+
     pub fn read_png(&self, key: &str) -> Result<Option<Vec<u8>>, SkinLibraryError> {
         self.metadata.read(|connection| read_png(connection, key))
     }
@@ -145,12 +149,13 @@ impl SavedSkinStore {
         png: &[u8],
     ) -> Result<SavedSkinRecord, SkinLibraryError> {
         self.metadata.transaction(|transaction| {
-            let saved = get(transaction, &texture_key(png))?;
+            let (key, png) = saved_as(transaction, png)?;
+            let saved = get(transaction, &key)?;
             let cape = saved.as_ref().and_then(|saved| saved.cape_id.clone());
             skin.cape_id = skin.cape_id.or(cape);
             // Wearing a default skin saves it too, but that is not the player's own entry yet.
             let saved = saved.filter(|saved| saved.source != DEFAULT_SKIN_SOURCE);
-            save(transaction, skin.known_as(saved.as_ref()), png)
+            save(transaction, skin.known_as(saved.as_ref()), &key, &png)
         })
     }
 
@@ -162,8 +167,8 @@ impl SavedSkinStore {
         skin: NewSkin<'_>,
         png: &[u8],
     ) -> Result<SavedSkinRecord, SkinLibraryError> {
-        let key = texture_key(png);
         self.metadata.transaction(|transaction| {
+            let (key, png) = saved_as(transaction, png)?;
             let saved = get(transaction, &key)?;
             let waits: bool = transaction.query_row(
                 "SELECT EXISTS(SELECT 1 FROM chosen_skins WHERE texture_key = ?1)",
@@ -173,7 +178,7 @@ impl SavedSkinStore {
             if waits && let Some(saved) = saved {
                 return Ok(saved);
             }
-            save(transaction, skin.known_as(saved.as_ref()), png)?;
+            save(transaction, skin.known_as(saved.as_ref()), &key, &png)?;
             wear(transaction, account_id, &key)?;
             require_record(transaction, &key)
         })
@@ -222,16 +227,12 @@ impl SavedSkinStore {
         cape_id: Option<Option<String>>,
         png: &[u8],
     ) -> Result<Option<SavedSkinRecord>, SkinLibraryError> {
-        let new_key = texture_key(png);
-        validate_png(&new_key, png)?;
         self.metadata.transaction(|transaction| {
             let Some(old) = get(transaction, old_key)? else {
                 return Ok(None);
             };
+            let (new_key, png) = saved_as(transaction, png)?;
             let existing = get(transaction, &new_key)?;
-            if existing.is_some() {
-                require_identical_png(transaction, &new_key, png)?;
-            }
             let cape_id = cape_id.unwrap_or_else(|| old.cape_id.clone());
             let compatible_existing = existing
                 .as_ref()
@@ -250,7 +251,7 @@ impl SavedSkinStore {
                 applied_at: None,
                 byte_size: png.len(),
             };
-            write_record(transaction, &record, png)?;
+            write_record(transaction, &record, &png)?;
             if old_key != new_key {
                 // Whoever chose the old picture gets the new one.
                 transaction.execute(
@@ -442,42 +443,46 @@ fn read_png(connection: &Connection, key: &str) -> Result<Option<Vec<u8>>, SkinL
         [key],
         |row| row.get(0),
     )?;
-    validate_png(key, &png)?;
+    if texture_key(&png) != key {
+        return Err(SkinLibraryError::InvalidData);
+    }
     Ok(Some(png))
 }
 
-fn require_identical_png(
-    connection: &Connection,
-    key: &str,
-    png: &[u8],
-) -> Result<(), SkinLibraryError> {
-    if read_png(connection, key)?.as_deref() == Some(png) {
-        Ok(())
-    } else {
-        Err(SkinLibraryError::InvalidData)
+/// The key and bytes of a picture. One that is already saved keeps those it has:
+/// another version of Axial can write the same picture with other bytes.
+fn saved_as(connection: &Connection, png: &[u8]) -> Result<(String, Vec<u8>), SkinLibraryError> {
+    let key = texture_key(png);
+    if get(connection, &key)?.is_none() {
+        let pixels = skin_pixels(png)?;
+        let mut statement = connection.prepare("SELECT texture_key, png FROM saved_skins")?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let saved: Vec<u8> = row.get(1)?;
+            if skin_pixels(&saved).is_ok_and(|saved| saved == pixels) {
+                return Ok((row.get(0)?, saved));
+            }
+        }
     }
+    Ok((key, png.to_vec()))
 }
 
 fn save(
     transaction: &Transaction<'_>,
     skin: NewSkin<'_>,
+    key: &str,
     png: &[u8],
 ) -> Result<SavedSkinRecord, SkinLibraryError> {
-    let key = texture_key(png);
-    validate_png(&key, png)?;
-    let previous = get(transaction, &key)?;
-    if previous.is_some() {
-        require_identical_png(transaction, &key, png)?;
-    }
+    let previous = get(transaction, key)?;
     let looks_the_same = previous.as_ref().is_some_and(|previous| {
         previous.variant == skin.variant && previous.cape_id == skin.cape_id
     });
     if !looks_the_same {
-        worn_by_nobody(transaction, &key)?;
+        worn_by_nobody(transaction, key)?;
     }
     let now = crate::timestamp::now();
     let record = SavedSkinRecord {
-        texture_key: key.clone(),
+        texture_key: key.to_owned(),
         name: skin.name,
         variant: skin.variant,
         source: skin.source.to_owned(),
@@ -489,7 +494,7 @@ fn save(
     };
     write_record(transaction, &record, png)?;
     enforce_capacity(transaction)?;
-    require_record(transaction, &key)
+    require_record(transaction, key)
 }
 
 fn delete_record(transaction: &Transaction<'_>, key: &str) -> Result<(), SkinLibraryError> {
@@ -566,17 +571,6 @@ fn enforce_capacity(transaction: &Transaction<'_>) -> Result<(), SkinLibraryErro
     )?;
     if count > MAX_SAVED_SKINS as i64 || total > MAX_TOTAL_PNG_BYTES as i64 {
         return Err(SkinLibraryError::Capacity);
-    }
-    Ok(())
-}
-
-fn validate_png(key: &str, png: &[u8]) -> Result<(), SkinLibraryError> {
-    if png.is_empty()
-        || png.len() > SKIN_PNG_MAX_BYTES
-        || texture_key(png) != key
-        || !is_valid_normalized_skin_cache_png(png)
-    {
-        return Err(SkinLibraryError::InvalidData);
     }
     Ok(())
 }
@@ -720,6 +714,36 @@ mod tests {
         assert_eq!(records[0].name, "A retained skin");
         assert_eq!(records[0].applied_at, applied_at);
         assert_eq!(reopened.read_png(&key).unwrap().unwrap(), bytes);
+    }
+
+    #[test]
+    fn the_same_picture_in_other_bytes_is_the_same_skin() {
+        let (_, store) = store();
+        let ours = png(11);
+        let mut theirs = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut theirs, 64, 64);
+            encoder.set_color(png::ColorType::Rgb);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().unwrap();
+            writer
+                .write_image_data(&[11, 20, 30].repeat(64 * 64))
+                .unwrap();
+        }
+        let first = save(&store, &theirs, "First");
+        let key = &first.texture_key;
+        mark_worn(&store, &alice(), key);
+        assert_eq!(&save(&store, &ours, "Again").texture_key, key);
+        assert_eq!(&store.find(&ours).unwrap().unwrap().texture_key, key);
+        let replaced = store
+            .replace_texture(key, None, SkinVariant::Classic, None, &ours)
+            .unwrap()
+            .unwrap();
+        assert_eq!(&replaced.texture_key, key);
+        assert!(replaced.applied_at.is_some());
+        assert_eq!(store.list(None).unwrap().len(), 1);
+        assert_eq!(store.read_png(key).unwrap().unwrap(), theirs);
+        assert!(store.find(&png(22)).unwrap().is_none());
     }
 
     #[test]

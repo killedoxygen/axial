@@ -4,8 +4,7 @@ mod image;
 
 pub use image::{
     CAPE_PNG_MAX_BYTES, NormalizedSkinPng, SKIN_PNG_MAX_BYTES, SkinPngValidationError,
-    is_valid_normalized_skin_cache_png, normalize_cape_png, normalize_skin_png, texture_key,
-    validate_skin_png,
+    normalize_cape_png, normalize_skin_png, skin_pixels, texture_key, validate_skin_png,
 };
 
 use serde::{Deserialize, Serialize};

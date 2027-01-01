@@ -16,7 +16,7 @@ use crate::{
         session::{AuthError, AuthService},
     },
     library::GenerationPin,
-    media::{SkinVariant, texture_key},
+    media::SkinVariant,
     storage::MetadataStore,
     tasks::{SpawnError, TaskOwner},
 };
@@ -404,16 +404,15 @@ impl ProfileMedia {
             .skin(url)
             .await
             .map_err(|_| ProfileMediaError::PreservationFailed)?;
-        let key = texture_key(&bytes);
-        let saved = || {
-            if self.library.get(&key)?.is_none() {
-                self.library
-                    .save_from_profile(&bytes, profile_skin(profile))?;
-            }
-            Ok::<_, SkinLibraryError>(())
+        let saved = match self.library.store.find(&bytes) {
+            Ok(None) => self
+                .library
+                .save_from_profile(&bytes, profile_skin(profile))
+                .map(Some),
+            found => found,
         };
-        saved().map_err(|_| ProfileMediaError::PreservationFailed)?;
-        Ok(Some(key))
+        let saved = saved.map_err(|_| ProfileMediaError::PreservationFailed)?;
+        Ok(saved.map(|skin| skin.texture_key))
     }
 
     /// What the account wears after a change. Minecraft doesn't always say it.
