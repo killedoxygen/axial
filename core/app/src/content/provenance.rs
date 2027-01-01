@@ -368,7 +368,8 @@ impl RequiredRefusal {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ContentManifest {
     schema_version: u32,
     entries: Vec<ManifestEntry>,
@@ -385,23 +386,13 @@ impl Default for ContentManifest {
 
 impl ContentManifest {
     pub fn decode_managed(bytes: Option<&[u8]>) -> ContentResult<Self> {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Wire {
-            schema_version: u32,
-            entries: Vec<ManifestEntry>,
-        }
         let Some(bytes) = bytes else {
             return Ok(Self::default());
         };
         if bytes.len() > MAX_MANIFEST_BYTES {
             return Err(invalid("content manifest exceeds its byte bound"));
         }
-        let wire: Wire = serde_json::from_slice(bytes)?;
-        let manifest = Self {
-            schema_version: wire.schema_version,
-            entries: wire.entries,
-        };
+        let manifest: Self = serde_json::from_slice(bytes)?;
         manifest.validate()?;
         Ok(manifest)
     }
