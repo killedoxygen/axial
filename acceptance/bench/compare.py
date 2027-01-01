@@ -9,7 +9,7 @@ import statistics
 # A relative threshold alone would flag sub-millisecond noise. Floors are
 # milliseconds, MiB or CPU milliseconds per second.
 FLOORS = {
-    "instances": 1, "detail": 1, "install": 100,
+    "instances": 1, "detail": 1,
     "java_discovery": .5, "runtime": 1, "installation": 1, "natives": 1, "plan": 1,
     "request_to_spawn": 10, "play_to_spawn": 10,
     "idle_rss_mib": 8, "idle_cpu_ms_per_second": 2,
@@ -20,7 +20,6 @@ def read(path):
     identity = None
     samples = defaultdict(list)
     launched, settled, reported = set(), set(), set()
-    pending_install = None
     preparation = []
     requests, sessions = {}, {}
     booted, idle = set(), set()
@@ -64,18 +63,6 @@ def read(path):
                     raise ValueError("invalid preparation delay")
                 elapsed = measurement(kind, row["elapsed_ms"])
                 preparation.append(elapsed if body is None else None)
-            elif kind == "enqueue":
-                if pending_install:
-                    raise ValueError("overlapping installation")
-                accepted = body["started_install"]
-                pending_install = accepted["operation_id"], accepted["install_id"]
-            elif kind == "install":
-                if (pending_install != (body["operation_id"], body["install_id"])
-                    or body["view_model"]["phase_id"] != "done"
-                    or not body["view_model"]["terminal"] or body["view_model"]["failed"]):
-                    raise ValueError("unconfirmed installation")
-                pending_install = None
-                add(kind, row["elapsed_ms"])
             elif kind in ("instances", "detail"):
                 add(kind, row["elapsed_ms"])
             elif kind in ("launch_admission", "launch_reconciled"):
@@ -134,7 +121,7 @@ def read(path):
                     add(key, durations[key])
                 if "request_to_spawn" not in durations:
                     raise ValueError("missing process creation")
-    if requests.keys() != sessions.keys() or pending_install or not samples or launched != settled or settled != reported:
+    if requests.keys() != sessions.keys() or not samples or launched != settled or settled != reported:
         raise ValueError("incomplete run")
     return (identity, workload, bool(preparation)), samples, preparation
 

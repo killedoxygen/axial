@@ -14,7 +14,6 @@ parser.add_argument("--immediate", action="store_true", help="Run one ordinary P
 parser.add_argument("--settle-seconds", type=float, default=15)
 parser.add_argument("--profile", default="local", help="Stable physical machine and storage ID")
 parser.add_argument("--case", default="repeat", help="Workload and fixture ID, identical across builds")
-parser.add_argument("--install", metavar="VERSION", help="Enqueue one installation on this explicit test profile")
 parser.add_argument("--world", help="Quick Play an existing save in the specified instance")
 parser.add_argument("--launcher-pid", type=int, help="Local API process to sample after the observation delay, requires psutil")
 parser.add_argument("--idle-seconds", type=float, default=5, help="Launcher CPU sampling interval")
@@ -28,8 +27,8 @@ if args.launcher_pid is not None:
     launcher = psutil.Process(args.launcher_pid)
 if (args.launches or args.world) and not args.instance:
     parser.error("launches and worlds require --instance")
-if args.immediate and (args.launches != 1 or args.world or args.install):
-    parser.error("--immediate requires one ordinary launch with no install or world")
+if args.immediate and (args.launches != 1 or args.world):
+    parser.error("--immediate requires one ordinary launch without a world")
 if args.world and not args.launches:
     parser.error("a world requires at least one launch")
 if not 0 <= args.settle_seconds <= 600:
@@ -71,33 +70,6 @@ with args.output.open("a", buffering=1) as output:
             "elapsed_ms": elapsed, "response": body}
         output.write(json.dumps(value, separators=(",", ":")) + "\n")
         print(kind, index, code, round(elapsed, 3) if elapsed is not None else "untimed", flush=True)
-    if args.install:
-        started = time.monotonic()
-        # Keep the accepted ID: repeating a lost request could queue the install twice.
-        code, result, elapsed = request("POST", "/api/v1/install/queue",
-                                        {"kind": "vanilla", "version_id": args.install})
-        record("enqueue", 0, code, result, elapsed)
-        accepted = result.get("started_install")
-        if code != 200 or not accepted:
-            raise RuntimeError("installation was not admitted as the active operation")
-        install_id = str(uuid.UUID(accepted["install_id"]))
-        previous = None
-        while time.monotonic() - started < 3600:
-            code, status, _ = request("GET", f"/api/v1/install/queue/{install_id}/status")
-            if code != 200 or status["install_id"] != install_id or status["operation_id"] != accepted["operation_id"]:
-                raise RuntimeError("installation observation lost its original operation")
-            view = status["view_model"]
-            if view["phase_id"] != previous:
-                previous = view["phase_id"]
-                record("install_phase", 0, code, status, (time.monotonic() - started) * 1000)
-            if view["terminal"]:
-                if previous != "done" or view["failed"]:
-                    raise RuntimeError("installation did not succeed")
-                record("install", 0, code, status, (time.monotonic() - started) * 1000)
-                break
-            time.sleep(.1)
-        else:
-            raise RuntimeError("installation remains owned by the queue")
     if args.instance and not args.immediate:
         instance = urllib.parse.quote(args.instance, safe="")
         for attempt in range(2):
