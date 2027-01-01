@@ -147,7 +147,7 @@ mod tests {
         let task = service
             .duplicate(&source.id, DuplicateRequest::default())
             .unwrap();
-        assert!(task.cancel());
+        task.cancel();
         assert!(matches!(
             task.join().await.unwrap(),
             Err(InstanceError::Cancelled)

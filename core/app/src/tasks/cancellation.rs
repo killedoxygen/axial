@@ -1,29 +1,19 @@
-use std::{future::Future, sync::Arc};
+use std::future::Future;
 use tokio::sync::watch;
 
 /// Asks work to stop. How it ended is up to the work.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct CancellationToken {
-    requested: Arc<watch::Sender<bool>>,
+    requested: watch::Sender<bool>,
 }
 
 impl CancellationToken {
     pub fn new() -> Self {
-        Self {
-            requested: Arc::new(watch::channel(false).0),
-        }
+        Self::default()
     }
 
-    /// True only for the first call.
-    pub fn cancel(&self) -> bool {
-        self.requested.send_if_modified(|requested| {
-            if *requested {
-                false
-            } else {
-                *requested = true;
-                true
-            }
-        })
+    pub fn cancel(&self) {
+        self.requested.send_replace(true);
     }
 
     pub fn is_cancelled(&self) -> bool {
@@ -32,15 +22,9 @@ impl CancellationToken {
 
     /// Also returns if it was cancelled before.
     pub async fn cancelled(&self) {
-        let mut receiver = self.requested.subscribe();
-        loop {
-            if *receiver.borrow_and_update() {
-                return;
-            }
-            if receiver.changed().await.is_err() {
-                return;
-            }
-        }
+        let mut requested = self.requested.subscribe();
+        // The sender lives in `self`, so this only ends with the request.
+        let _ = requested.wait_for(|requested| *requested).await;
     }
 
     /// Does the work until somebody cancels.
@@ -50,11 +34,5 @@ impl CancellationToken {
             () = self.cancelled() => None,
             result = work => Some(result),
         }
-    }
-}
-
-impl Default for CancellationToken {
-    fn default() -> Self {
-        Self::new()
     }
 }
