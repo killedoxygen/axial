@@ -43,8 +43,7 @@ impl From<&str> for RuntimeId {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuntimeSourceFailureKind {
     Unavailable,
     MetadataInvalid,
