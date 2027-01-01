@@ -9,7 +9,7 @@ use super::model::{
 };
 use crate::tasks::{CancellationToken, TaskOwner};
 use axial_minecraft::fetch::FetchError;
-use axial_minecraft::runtime::{JavaAnswers, RuntimeSourceFailureKind};
+use axial_minecraft::runtime::{JavaAnswers, RuntimeSourceFailureKind, probe_java_with_options};
 use axial_minecraft::{
     DownloadError, JavaProbeReceipt, JavaVersion, ManagedRuntimeCache, ManagedRuntimeComponent,
     ManagedRuntimeLaunchReceipt,
@@ -31,8 +31,6 @@ pub struct RuntimeDiscovery {
     test_endpoints: Option<axial_minecraft::download::InstallTestEndpoints>,
     #[cfg(test)]
     pub(crate) probes: Arc<std::sync::atomic::AtomicUsize>,
-    #[cfg(test)]
-    probe_timeout: Option<std::time::Duration>,
 }
 
 /// The answers of one checked build.
@@ -69,8 +67,6 @@ impl RuntimeDiscovery {
             test_endpoints: None,
             #[cfg(test)]
             probes: Arc::default(),
-            #[cfg(test)]
-            probe_timeout: None,
         }
     }
 
@@ -85,27 +81,6 @@ impl RuntimeDiscovery {
     #[cfg(test)]
     pub(crate) fn cache(&self) -> &ManagedRuntimeCache {
         &self.cache
-    }
-
-    /// Test scripts wait for files, so their deadline must not depend on how
-    /// busy the computer is.
-    #[cfg(test)]
-    pub(crate) fn with_probe_timeout_for_test(mut self, timeout: std::time::Duration) -> Self {
-        self.probe_timeout = Some(timeout);
-        self
-    }
-
-    async fn run_probe(
-        &self,
-        path: &Path,
-        cancellation: impl std::future::Future<Output = ()>,
-    ) -> Result<JavaProbeReceipt, JavaProbeError> {
-        #[cfg(test)]
-        if let Some(timeout) = self.probe_timeout {
-            return axial_minecraft::runtime::probe_java_within(path, cancellation, timeout).await;
-        }
-        let options = self.probe_options.clone();
-        axial_minecraft::runtime::probe_java_with_options(path, options, cancellation).await
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -221,8 +196,9 @@ impl RuntimeDiscovery {
             #[cfg(test)]
             self.probes
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let options = self.probe_options.clone();
             SelectedRuntime {
-                probe: self.run_probe(path, cancellation.cancelled()).await?,
+                probe: probe_java_with_options(path, options, cancellation.cancelled()).await?,
                 managed: None,
             }
         };
@@ -246,7 +222,7 @@ impl RuntimeDiscovery {
             .clone();
         #[cfg(test)]
         let probes = self.probes.clone();
-        let discovery = self.clone();
+        let options = self.probe_options.clone();
         let task = self
             .tasks
             .try_spawn(admitted.clone(), move |cancel| async move {
@@ -286,8 +262,7 @@ impl RuntimeDiscovery {
                         None => {
                             #[cfg(test)]
                             probes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            let cancelled = cancel.cancelled();
-                            discovery.run_probe(&path, cancelled).await?
+                            probe_java_with_options(&path, options, cancel.cancelled()).await?
                         }
                     };
                     *proven = Some(ProvenProbe {
