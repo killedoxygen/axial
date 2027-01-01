@@ -31,6 +31,7 @@ use crate::{
     library::GenerationPin,
     public::Tone,
     tasks::{CancellationToken, TaskHandle},
+    timestamp::now_ms,
 };
 use axial_fs::FileTrouble;
 use axial_minecraft::{
@@ -1614,10 +1615,6 @@ pub struct InstanceSetupPlanResponse {
 pub struct InstanceSetupExecuteRequest {
     pub plan_id: String,
     pub create: CreateInstanceRequest,
-}
-
-fn now_ms() -> u64 {
-    (time::UtcDateTime::now().unix_timestamp_nanos().max(0) / 1_000_000) as u64
 }
 
 fn content_fingerprint(resolution: &ContentResolution) -> InstanceResult<String> {

@@ -12,6 +12,11 @@ pub(crate) fn now() -> String {
     rfc3339(UtcDateTime::now())
 }
 
+/// Milliseconds since 1970.
+pub(crate) fn now_ms() -> u64 {
+    (UtcDateTime::now().unix_timestamp_nanos().max(0) / 1_000_000) as u64
+}
+
 fn seconds(value: UtcDateTime) -> String {
     let (hour, minute, second) = value.as_hms();
     format!("{}T{hour:02}:{minute:02}:{second:02}", value.date())

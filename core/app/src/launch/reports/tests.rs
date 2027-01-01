@@ -144,7 +144,7 @@ fn spawn_timings_keep_invalid_clicks_out_of_the_monotonic_measurement() {
         assert_eq!(stages[0].stage, "request_to_spawn");
     }
     let mut stages = Vec::new();
-    LaunchClock::received(Some(epoch_ms() as i64 - 17)).record_spawn(&mut stages);
+    LaunchClock::received(Some(now_ms() as i64 - 17)).record_spawn(&mut stages);
     assert_eq!(stages[1].stage, "play_to_spawn");
     assert!(stages[1].duration_ms.unwrap() >= stages[0].duration_ms.unwrap() + 17);
     assert_eq!(stages[0].ended_at_ms, stages[1].ended_at_ms);

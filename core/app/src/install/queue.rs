@@ -28,6 +28,7 @@ use crate::{
     },
     tasks::{ArtifactKey, CancellationToken, ExclusionLease, Exclusions, TaskHandle, TaskOwner},
     telemetry::{Telemetry, TelemetryErrorKind, TelemetryEvent},
+    timestamp::now_ms,
 };
 use axial_fs::FileTrouble;
 #[cfg(feature = "test-support")]
@@ -48,7 +49,6 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::watch;
 
@@ -2231,13 +2231,7 @@ fn item_label(item: &InstallItem) -> String {
         format!("Minecraft {version}")
     }
 }
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis()
-        .min(u64::MAX as u128) as u64
-}
+
 /// Only unfinished work has a row. A setup that did not succeed waits for the player.
 fn end_row(
     storage: &MetadataStore,

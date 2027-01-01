@@ -26,6 +26,7 @@ use crate::{
     telemetry::{
         Telemetry, TelemetryErrorKind, TelemetryEvent, TelemetryLaunchOutcome, TelemetryLoader,
     },
+    timestamp::now_ms,
 };
 use axial_fs::FileTrouble;
 use axial_minecraft::process::{OwnedProcess, ProcessIdentity};
@@ -36,7 +37,6 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::watch;
 use ts_rs::TS;
@@ -1058,14 +1058,6 @@ fn evict_terminal_history(registry: &mut Registry) {
         terminal_count -= 1;
         false
     });
-}
-
-pub(super) fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis()
-        .min(u64::MAX as u128) as u64
 }
 
 #[cfg(test)]
