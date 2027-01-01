@@ -107,7 +107,7 @@ async fn launch_fixture() -> (tempfile::TempDir, LaunchCoordinator, InstanceId) 
 async fn assert_runtime_failure_keeps_safe_cause(missing: bool) {
     let (root, coordinator, id) = launch_fixture().await;
     let storage = Arc::new(MetadataStore::open(root.path().join("metadata.sqlite")).unwrap());
-    let reports = super::super::reports::LaunchReportStore::new(storage.clone()).unwrap();
+    super::super::reports::LaunchReportStore::new(storage.clone()).unwrap();
     let before = coordinator.instances.registry().get_live(&id).unwrap();
     let game = coordinator
         .instances
@@ -164,7 +164,6 @@ async fn assert_runtime_failure_keeps_safe_cause(missing: bool) {
         .unwrap();
     assert!(coordinator.tasks.is_idle());
     assert!(coordinator.sessions.snapshots().is_empty());
-    assert!(reports.list_recent(10).unwrap().is_empty());
     assert!(!root.path().join("game-started").exists());
     if missing {
         assert!(!root.path().join("probe-started").exists());
@@ -190,7 +189,7 @@ async fn assert_runtime_failure_keeps_safe_cause(missing: bool) {
     let pending: i64 = storage
         .read(|db| -> crate::storage::StorageResult<_> {
             Ok(db.query_row(
-                "SELECT (SELECT count(*) FROM content_batches) + (SELECT count(*) FROM running_games)",
+                "SELECT (SELECT count(*) FROM content_batches) + (SELECT count(*) FROM running_games) + (SELECT count(*) FROM launch_reports)",
                 [],
                 |row| row.get(0),
             )?)

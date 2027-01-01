@@ -14,7 +14,6 @@ use crate::storage::{
 use std::sync::Arc;
 
 pub const MAX_REPORT_BYTES: usize = 256 * 1024;
-pub const MAX_RECENT_REPORTS: usize = 25;
 
 pub const REPORT_MIGRATION: Migration = Migration {
     id: "launch_reports.v1",
@@ -360,25 +359,6 @@ impl LaunchReportStore {
             return Err(ReportError::Invalid);
         }
         stored_report(connection, session_id)
-    }
-
-    pub fn list_recent(&self, limit: usize) -> Result<Vec<LaunchProofRecord>, ReportError> {
-        self.metadata.read(|connection| -> Result<_, ReportError> {
-            let mut statement = connection.prepare(
-                "SELECT session_id, payload FROM launch_reports ORDER BY recorded_at DESC, session_id DESC LIMIT ?1",
-            )?;
-            let rows = statement.query_map([limit.min(MAX_RECENT_REPORTS)], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
-            })?;
-            let mut reports = Vec::new();
-            for row in rows {
-                let (id, bytes) = row?;
-                let report = decode_report(&bytes)?;
-                if report.session_id != id { return Err(ReportError::Invalid); }
-                reports.push(report);
-            }
-            Ok(reports)
-        })
     }
 }
 
