@@ -99,16 +99,12 @@ export function useSavedSkinEditWorkflow() {
     clearEditReplacement();
     setEditKey(skin.texture_key);
     setEditName(skin.name);
-    setEditVariant(skin.variant === 'slim' ? 'slim' : 'classic');
+    setEditVariant(skin.variant);
     setEditCapeId(skin.cape_id ?? null);
     setEditDetectBusyKey(null);
     setEditDetectError(null);
     setWardrobeNotice(null);
     return true;
-  };
-
-  const cancelEdit = (): void => {
-    resetSkinEditState();
   };
 
   const detectSavedSkinModel = async (skin: SavedSkinRecord): Promise<void> => {
@@ -198,18 +194,15 @@ export function useSavedSkinEditWorkflow() {
           if (!skins.some((known) => known.texture_key === savedTextureKey)) keepDoor(textureKey, savedTextureKey);
           if (isWardrobeContextCurrent(capture)) selectSavedSkin(saved.texture_key);
         } else {
-          const payload: { name: string; variant: SkinVariant; cape_id?: string | null } = {
+          const updated = await updateSavedSkin(textureKey, {
             name: trimmedEditName,
             variant: editVariant,
-          };
-          if (skin && editCapeId !== (skin.cape_id ?? null)) {
-            payload.cape_id = editCapeId;
-          }
-          const updated = await updateSavedSkin(textureKey, payload);
+            ...(skin && editCapeId !== previousCapeId && { cape_id: editCapeId }),
+          });
           savedTextureKey = updated.texture_key;
         }
         if (!isWardrobeContextCurrent(capture)) return;
-        cancelEdit();
+        resetSkinEditState();
         if (shouldApplyEditedSkin) {
           await wearSavedSkin(savedTextureKey, capture);
         } else {
@@ -244,7 +237,7 @@ export function useSavedSkinEditWorkflow() {
     clearEditReplacement,
     closeSkinEditBeforeChanging,
     startEdit,
-    cancelEdit,
+    cancelEdit: resetSkinEditState,
     detectSavedSkinModel,
     stageEditReplacementFile,
     openEditTexturePicker,
