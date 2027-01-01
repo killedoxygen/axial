@@ -3,7 +3,7 @@ import { cachedView, listViews } from '../create/catalog';
 import type { PresetOption } from '../generated/PresetOption';
 
 /** `refused`: Launch would not start with it, and `detail` says why. */
-export type OfferedPreset = PresetOption & { refused: boolean };
+type OfferedPreset = PresetOption & { refused: boolean };
 
 /**
  * The presets that suit a Minecraft version, or every version when none is named. A saved one that doesn't suit it

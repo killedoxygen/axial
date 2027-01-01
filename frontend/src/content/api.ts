@@ -91,7 +91,7 @@ export function contentCompatibility(selections: ResolutionSelection[]): Promise
 }
 
 /** Narrows the default pack version when no exact version is chosen. */
-export interface ModpackFilter {
+interface ModpackFilter {
   gameVersion?: string;
   loader?: string;
 }

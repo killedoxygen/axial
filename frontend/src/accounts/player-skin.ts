@@ -37,7 +37,7 @@ export function hasSelectedSkinForAccount(accountKey: string): boolean {
   );
 }
 
-export function selectedSkinTextureSrc(value: string): string | null {
+function selectedSkinTextureSrc(value: string): string | null {
   if (value.startsWith('default:')) {
     const id = value.slice('default:'.length);
     return DEFAULT_SKINS.find((skin) => skin.id === id)?.src ?? null;

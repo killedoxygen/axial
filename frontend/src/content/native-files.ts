@@ -10,12 +10,12 @@ import type { ContentFile, PickedFile } from '../platform/transport';
 
 export type NativeContentKind = 'mod' | 'modpack';
 
-export interface NativeContentSelection {
+interface NativeContentSelection {
   kind: NativeContentKind;
   files: PickedFile[];
 }
 
-export interface NativeContentDragPayload {
+interface NativeContentDragPayload {
   type: NativeDragDropType;
   /** The kind the dragged files would add, or null when they are not addable. */
   kind: NativeContentKind | null;

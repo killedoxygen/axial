@@ -207,21 +207,10 @@ export async function removeManagedMod(inst: EnrichedInstance, entry: InstalledE
     const message = `Remove "${entry.title ?? entry.filename}" from this instance. This deletes the file.`;
     const removing = await ask(() => confirmRemoval(inst, [entry], 1, message));
     if (!removing) return;
-    await queueManagedModRemovals(inst, removing, true);
+    const ids = removing.map((mod) => mod.canonical_id);
+    showInstallNotice(await uninstallContents(inst.id, ids));
     toast(removing.length === 1 ? 'Removing mod' : `Removing ${removing.length} mods`, 'info');
   });
-}
-
-async function queueManagedModRemovals(
-  inst: EnrichedInstance,
-  entries: InstalledEntry[],
-  showNotice: boolean,
-): Promise<void> {
-  const accepted = await uninstallContents(
-    inst.id,
-    entries.map((entry) => entry.canonical_id),
-  );
-  if (showNotice) showInstallNotice(accepted);
 }
 
 /** False if the person keeps it enabled. */
@@ -325,23 +314,38 @@ export async function deleteMods(
     const managed = await ask(() => confirmRemoval(inst, chosen, mods.length, message));
     if (!managed) return;
     const unmanaged = removals.flatMap(({ mod, entry }) => (entry ? [] : [mod]));
-    let started = 0;
-    try {
-      if (managed.length > 0) {
-        await queueManagedModRemovals(inst, managed, false);
-        started += managed.length;
-      }
-      for (const mod of unmanaged) {
-        await deleteMod(inst.id, mod.name);
-        started += 1;
-      }
-      toast(started === 1 ? 'Removing mod' : `Removing ${started} mods`, 'info');
-    } catch (err) {
-      onFailure?.();
-      throw new Error(partialFailureMessage('Removal request', started, managed.length + unmanaged.length, err));
-    }
+    await requestRemovals(inst, 'mod', managed, unmanaged, (mod) => deleteMod(inst.id, mod.name), onFailure);
     onDone();
   });
+}
+
+/** Managed files go through the content queue, the player's own are deleted directly. */
+export async function requestRemovals<T>(
+  inst: EnrichedInstance,
+  noun: string,
+  managed: InstalledEntry[],
+  local: T[],
+  deleteLocal: (file: T) => Promise<unknown>,
+  onFailure?: () => void,
+): Promise<void> {
+  let started = 0;
+  try {
+    if (managed.length > 0) {
+      await uninstallContents(
+        inst.id,
+        managed.map((entry) => entry.canonical_id),
+      );
+      started += managed.length;
+    }
+    for (const file of local) {
+      await deleteLocal(file);
+      started += 1;
+    }
+    toast(started === 1 ? `Removing ${noun}` : `Removing ${started} ${noun}s`, 'info');
+  } catch (err) {
+    onFailure?.();
+    throw new Error(partialFailureMessage('Removal request', started, managed.length + local.length, err));
+  }
 }
 
 export function modMenuItems(
@@ -353,7 +357,7 @@ export function modMenuItems(
 ): ContextMenuItem[] {
   const entry = provenance?.entry;
   const update = provenance?.update;
-  const items: ContextMenuItem[] = [selectionItem, { divider: true, label: '', onSelect: () => undefined }];
+  const items: ContextMenuItem[] = [selectionItem, { divider: true }];
   if (update) {
     items.push({
       icon: 'arrow-up',
@@ -382,7 +386,7 @@ export function modMenuItems(
         onRefresh();
       },
     },
-    { divider: true, label: '', onSelect: () => undefined },
+    { divider: true },
     entry
       ? { icon: 'trash', label: 'Remove', onSelect: () => void removeManagedMod(inst, entry), danger: true }
       : {

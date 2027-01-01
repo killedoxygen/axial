@@ -4,7 +4,7 @@ import type { AddOutcome } from './actions';
 
 type InstallActions = Pick<typeof import('./actions'), 'addToInstance' | 'commitInstall'>;
 
-export interface InstallWorkflowSnapshot {
+interface InstallWorkflowSnapshot {
   /** A decision is on its way. */
   busy: boolean;
   plan: ResolutionPlan | null;

@@ -12,7 +12,7 @@ import type { AccountView } from '../generated/AccountView';
 import { accountsSnapshot, type AccountsSnapshot } from './snapshot';
 export { accountsSnapshot, activeAccount, type AccountsSnapshot } from './snapshot';
 
-export type AccountsOpKind = 'select' | 'create-offline' | 'rename-offline' | 'remove' | 'refresh' | 'sync' | 'sign-in';
+type AccountsOpKind = 'select' | 'create-offline' | 'rename-offline' | 'remove' | 'refresh' | 'sync' | 'sign-in';
 
 export const accountsOp = signal<AccountsOpKind | null>(null);
 export const accountsNotice = signal<string | null>(null);

@@ -27,7 +27,7 @@ const FIT = { top: 0.15, bottom: 0.14, side: 0.08 };
 
 export type SkinStageModel =
   | { kind: 'loading' }
-  | { kind: 'lookup'; profile: UsernameProfile; variant: SkinVariant }
+  | { kind: 'lookup'; profile: UsernameProfile }
   | { kind: 'default'; skin: DefaultSkin; capeSrc?: string; worn: boolean }
   | { kind: 'profile' }
   | {
@@ -57,7 +57,7 @@ function figureOf(model: SkinStageModel, account: AccountView | null): Figure | 
       return {
         name: model.profile.username,
         src: lookupSkinFileUrl(model.profile),
-        variant: model.variant,
+        variant: model.profile.variant,
         capeSrc: lookupCapeFileUrl(model.profile),
       };
     case 'default':

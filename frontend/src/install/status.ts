@@ -3,11 +3,10 @@ import { isSameInstallItem } from './item';
 import type { InstallItem } from '../generated/InstallItem';
 import type { EnrichedInstance } from '../generated/EnrichedInstance';
 
-export type InstanceInstallCandidate = Pick<EnrichedInstance, 'version_id' | 'install_target'>;
+type InstanceInstallCandidate = Pick<EnrichedInstance, 'version_id' | 'install_target'>;
 
 export type InstanceInstallStatus = {
   item: InstallItem | null;
-  target: string;
   state: 'idle' | 'active' | 'queued' | 'failed';
   installing: boolean;
   /** Nothing is installing any more, but the instance has not been re-read since: its readiness is from before. */
@@ -31,7 +30,6 @@ export function instanceInstallStatus(inst: InstanceInstallCandidate): InstanceI
 
   return {
     item,
-    target: item?.version_id ?? '',
     state,
     installing: state === 'active' || state === 'queued',
     settling: state === 'idle' && installedStateSettling.value,

@@ -81,11 +81,7 @@ export function InstancesView(): JSX.Element {
   );
 
   const openMenu = (e: MouseEvent, inst: EnrichedInstance): void => {
-    openContextMenu(e, [
-      selectionMenuItem(selection, inst.id),
-      { divider: true, label: '', onSelect: () => undefined },
-      ...instanceMenuItems(inst),
-    ]);
+    openContextMenu(e, [selectionMenuItem(selection, inst.id), { divider: true }, ...instanceMenuItems(inst)]);
   };
 
   return (

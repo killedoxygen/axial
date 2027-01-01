@@ -57,11 +57,7 @@ export function WorldsPane({
       menu={(key, selectionItem) =>
         worlds?.find((world) => world.name === key)?.note
           ? [{ icon: 'folder', label: 'Open saves folder', onSelect: openSaves }]
-          : [
-              selectionItem,
-              { divider: true, label: '', onSelect: () => undefined },
-              ...worldMenuItems(inst, key, refresh),
-            ]
+          : [selectionItem, { divider: true }, ...worldMenuItems(inst, key, refresh)]
       }
       actions={(selected, clear) => [
         {

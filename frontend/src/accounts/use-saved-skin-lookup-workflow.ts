@@ -8,23 +8,21 @@ import {
   runWardrobeOp,
   selectSavedSkin,
   setWardrobeNotice,
+  wardrobeAction,
   wardrobeData,
   wardrobeOp,
   wearSavedSkin,
 } from './wardrobe-state';
 import { clampPlayerNameInput, validateUsername } from './player-name';
-import { toast } from '../app/toast';
 import { lookupMinecraftSkin, lookupSkinFileUrl, saveLookupSkin, skinActionErrorMessage } from './api';
 import { fetchTextureBlob } from './skin-textures';
 import type { UsernameProfile } from '../generated/UsernameProfile';
-import type { SkinVariant } from '../generated/SkinVariant';
 
 export function useSavedSkinLookupWorkflow() {
   const [lookupUsername, setLookupUsername] = useState('');
   const [lookupProfile, setLookupProfile] = useState<UsernameProfile | null>(null);
   const [lookupState, setLookupState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
   const [lookupError, setLookupError] = useState<string | null>(null);
-  const [lookupVariant, setLookupVariant] = useState<SkinVariant>('classic');
   const lookupRequest = useRef(0);
 
   useEffect(
@@ -65,7 +63,6 @@ export function useSavedSkinLookupWorkflow() {
         if (requestId !== lookupRequest.current || !isWardrobeContextCurrent(capture)) return;
         setLookupProfile(profile);
         setLookupState('ready');
-        setLookupVariant(profile.variant);
         previewLookupSkin();
       } catch (err) {
         if (requestId !== lookupRequest.current || !isWardrobeContextCurrent(capture)) return;
@@ -81,7 +78,6 @@ export function useSavedSkinLookupWorkflow() {
     setLookupState('idle');
     setLookupError(null);
     setLookupUsername('');
-    setLookupVariant('classic');
   };
 
   const saveUsernameSkin = async (applyAfterSave: boolean): Promise<void> => {
@@ -90,34 +86,24 @@ export function useSavedSkinLookupWorkflow() {
       return;
     }
 
-    await runWardrobeOp({ kind: 'lookup' }, async () => {
+    await wardrobeAction({ kind: 'lookup' }, 'Could not save player skin.', async () => {
       const capture = captureWardrobeContext();
-      setWardrobeNotice(null);
-      try {
-        const { username } = lookupProfile;
-        const { skins } = wardrobeData.value;
-        const saved = await saveLookupSkin(username, lookupVariant);
-        if (!isWardrobeContextCurrent(capture)) return;
-        if (!skins.some((skin) => skin.texture_key === saved.texture_key)) keepDoor('lookup', saved.texture_key);
-        resetLookupForm();
-        endLookupPreview();
-        selectSavedSkin(saved.texture_key);
-        if (applyAfterSave) {
-          await wearSavedSkin(saved.texture_key, capture);
-        } else {
-          toast(`${username}'s skin added to your library`);
-        }
-      } catch (err) {
-        if (isWardrobeContextCurrent(capture))
-          setWardrobeNotice(skinActionErrorMessage(err, 'Could not save player skin.'));
-      }
+      const { username, variant } = lookupProfile;
+      const { skins } = wardrobeData.value;
+      const saved = await saveLookupSkin(username, variant);
+      if (!isWardrobeContextCurrent(capture)) return;
+      if (!skins.some((skin) => skin.texture_key === saved.texture_key)) keepDoor('lookup', saved.texture_key);
+      resetLookupForm();
+      endLookupPreview();
+      selectSavedSkin(saved.texture_key);
+      if (!applyAfterSave) return `${username}'s skin added to your library`;
+      await wearSavedSkin(saved.texture_key, capture);
     });
   };
 
   const handleLookupUsernameChange = (value: string): void => {
     lookupRequest.current += 1;
     setLookupUsername(clampPlayerNameInput(value));
-    setLookupVariant('classic');
     setLookupProfile(null);
     setLookupState('idle');
     setLookupError(null);
@@ -130,7 +116,6 @@ export function useSavedSkinLookupWorkflow() {
     lookupProfile,
     lookupState,
     lookupError,
-    lookupVariant,
     lookupBusy,
     lookupSkin,
     saveUsernameSkin,

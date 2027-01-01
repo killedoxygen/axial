@@ -130,8 +130,6 @@ interface MockSeed {
   summary: string;
   downloads: number;
   categories: string[];
-  loaders?: string[];
-  games?: string[];
   updatedDays: number;
   body: string;
   versions: MockVersionSeed[];
@@ -383,7 +381,7 @@ const mockArtUrl = (path: string | undefined): string | undefined =>
 
 function seedContent(seed: MockSeed): SearchItem {
   const projectId = seed.id.replace('modrinth:', '');
-  const loaders = seed.loaders ?? (seed.kind === 'mod' || seed.kind === 'modpack' ? ['fabric'] : []);
+  const loaders = seed.kind === 'mod' || seed.kind === 'modpack' ? ['fabric'] : [];
   return {
     canonical_id: seed.id,
     kind: seed.kind,
@@ -398,7 +396,7 @@ function seedContent(seed: MockSeed): SearchItem {
     downloads: seed.downloads,
     follows: Math.round(seed.downloads / 90),
     categories: seed.categories,
-    game_versions: seed.games ?? MOCK_GAME_VERSIONS,
+    game_versions: MOCK_GAME_VERSIONS,
     loaders,
     updated: daysAgo(seed.updatedDays),
   };
@@ -456,7 +454,7 @@ function mockEntry(
 
 const mockInstanceContent: Record<string, InstalledEntry[]> = {
   'mock-fabric-lab': [
-    { ...mockEntry('modrinth:P7dR8mSH', 'Fabric API', 'mod', '0.129.0', 'fabric-api-0.129.0+1.21.5.jar') },
+    mockEntry('modrinth:P7dR8mSH', 'Fabric API', 'mod', '0.129.0', 'fabric-api-0.129.0+1.21.5.jar'),
     mockEntry('modrinth:AANobbMI', 'Sodium', 'mod', '0.7.2', 'sodium-fabric-0.7.2+mc1.21.5.jar'),
     mockEntry('modrinth:gvQqBUqZ', 'Lithium', 'mod', '0.17.2', 'lithium-fabric-0.17.2+mc1.21.5.jar'),
     mockEntry('modrinth:YL57xq9U', 'Iris Shaders', 'mod', '1.9.1', 'iris-fabric-1.9.1+mc1.21.5.jar'),
@@ -942,10 +940,6 @@ function mockInstanceContentList(instanceId: string): InstalledContent {
   return { entries: mockInstanceContent[instanceId] ?? [], packs: mockInstancePacks[instanceId] ?? [] };
 }
 
-function mockContentUninstall(instanceId: string, canonicalId: string): InstallAccepted {
-  return mockContentUninstalls(instanceId, [canonicalId]);
-}
-
 function mockContentUninstalls(instanceId: string, canonicalIds: string[]): InstallAccepted {
   const selected = new Set(canonicalIds);
   const current = mockInstanceContent[instanceId] ?? [];
@@ -1284,7 +1278,7 @@ const handlers: Record<string, Handler> = {
   'POST /content/modpack/file': (body) => mockModpackFile(body),
   'POST /instances/{id}/mods/import': (body, path, request) =>
     mockImportMod(instanceIdFromSubPath(path), request?.searchParams.get('name') ?? '', body),
-  'GET /instances/{id}/content': (_body, path) => mockInstanceContentList(instanceIdFromContentPath(path)),
+  'GET /instances/{id}/content': (_body, path) => mockInstanceContentList(instanceIdFromSubPath(path)),
   'GET /instances/{id}/content/art': (_body, path) => mockContentArt(instanceIdFromSubPath(path)),
   'GET /instances/{id}/content/updates': (_body, path) => mockContentUpdates(instanceIdFromSubPath(path)),
   'GET /instances/{id}/resources': (_body, path) => mockInstanceResources(instanceIdFromSubPath(path)),
@@ -1298,11 +1292,11 @@ const handlers: Record<string, Handler> = {
     mockDeletePack(instanceIdFromSubPath(path), 'shaderpacks', lastPathSegment(path)),
   'DELETE /install/queue/failures/{id}': (_body, path) => mockDismissFailure(lastPathSegment(path)),
   'PUT /instances/{id}/mods/{name}': (body, path) =>
-    mockSetModEnabled(instanceIdFromSubPath(path), modNameFromPath(path), body),
+    mockSetModEnabled(instanceIdFromSubPath(path), lastPathSegment(path), body),
   'DELETE /instances/{id}/mods/{name}': (_body, path) =>
-    mockDeleteMod(instanceIdFromSubPath(path), modNameFromPath(path)),
+    mockDeleteMod(instanceIdFromSubPath(path), lastPathSegment(path)),
   'DELETE /instances/{id}/content': (_body, path, request) =>
-    mockContentUninstall(instanceIdFromContentPath(path), request?.searchParams.get('id') ?? ''),
+    mockContentUninstalls(instanceIdFromSubPath(path), [request?.searchParams.get('id') ?? '']),
   'POST /instances/{id}/content/uninstall': (body, path) => {
     if (!isRecord(body) || !Array.isArray(body.canonical_ids)) {
       throw apiError(400, 'Bad Request', { error: 'invalid uninstall request' });
@@ -1494,40 +1488,30 @@ export async function mockApi(method: string, path: string, body?: unknown): Pro
   return reply;
 }
 
+/** The handler whose template fits the path, and of several the one that names most of it. */
 function handlerKey(method: string, path: string): string {
   const exact = `${method} ${path}`;
-  if (Object.prototype.hasOwnProperty.call(handlers, exact)) return exact;
-  if (/^\/launch\/[^/]+\/destinations$/.test(path)) return `${method} /launch/{id}/destinations`;
-  if (/^\/launch\/prepare\/[^/]+$/.test(path)) return `${method} /launch/prepare/{id}`;
-  if (method === 'PUT' && path.startsWith('/flags/')) return 'PUT /flags/{key}';
-  if (/^\/accounts\/[^/]+\/select$/.test(path)) return `${method} /accounts/{id}/select`;
-  if (/^\/instances\/[^/]+\/content$/.test(path)) return `${method} /instances/{id}/content`;
-  if (/^\/instances\/[^/]+\/content\/uninstall$/.test(path)) return `${method} /instances/{id}/content/uninstall`;
-  if (/^\/instances\/[^/]+\/content\/art$/.test(path)) return `${method} /instances/{id}/content/art`;
-  if (/^\/instances\/[^/]+\/content\/updates$/.test(path)) return `${method} /instances/{id}/content/updates`;
-  if (/^\/instances\/[^/]+\/resources$/.test(path)) return `${method} /instances/{id}/resources`;
-  if (/^\/instances\/[^/]+\/worlds$/.test(path)) return `${method} /instances/{id}/worlds`;
-  if (/^\/instances\/[^/]+\/mods\/metadata$/.test(path)) return `${method} /instances/{id}/mods/metadata`;
-  if (/^\/instances\/[^/]+\/mods\/import$/.test(path)) return `${method} /instances/{id}/mods/import`;
-  if (/^\/instances\/[^/]+\/mods\/[^/]+$/.test(path)) return `${method} /instances/{id}/mods/{name}`;
-  if (/^\/instances\/[^/]+\/(resourcepacks|shaderpacks)$/.test(path)) {
-    return `${method} /instances/{id}/${path.split('/')[3]}`;
-  }
-  if (/^\/instances\/[^/]+\/(resourcepacks|shaderpacks)\/[^/]+$/.test(path)) {
-    return `${method} /instances/{id}/${path.split('/')[3]}/{name}`;
-  }
-  if (/^\/install\/queue\/failures\/[^/]+$/.test(path)) return `${method} /install/queue/failures/{id}`;
-  if (/^\/instances\/[^/]+$/.test(path) && path !== '/instances/create-view') return `${method} /instances/{id}`;
-  return `${method} ${path}`;
+  const parts = path.split('/');
+  const wildcards = (key: string): number => key.split('{').length;
+  const fits = (key: string): boolean => {
+    const [verb, template = ''] = key.split(' ');
+    const names = template.split('/');
+    return (
+      verb === method &&
+      names.length === parts.length &&
+      names.every((name, at) => name === parts[at] || (name.startsWith('{') && parts[at] !== ''))
+    );
+  };
+  if (exact in handlers || path === '/instances/create-view') return exact;
+  return (
+    Object.keys(handlers)
+      .filter(fits)
+      .sort((a, b) => wildcards(a) - wildcards(b))[0] ?? exact
+  );
 }
 
 function instanceIdFromPath(path: string | undefined): string {
   return decodeURIComponent((path ?? '').slice('/instances/'.length));
-}
-
-function instanceIdFromContentPath(path: string | undefined): string {
-  const match = /^\/instances\/([^/]+)\/content$/.exec(path ?? '');
-  return match ? decodeURIComponent(match[1]) : '';
 }
 
 function instanceIdFromSubPath(path: string | undefined): string {
@@ -1537,11 +1521,6 @@ function instanceIdFromSubPath(path: string | undefined): string {
 
 function lastPathSegment(path: string | undefined): string {
   return decodeURIComponent((path ?? '').split('/').pop() ?? '');
-}
-
-function modNameFromPath(path: string | undefined): string {
-  const match = /^\/instances\/[^/]+\/mods\/([^/]+)$/.exec(path ?? '');
-  return match ? decodeURIComponent(match[1]) : '';
 }
 
 function publicInstance(instance: InstanceFixture): EnrichedInstance {
@@ -1758,10 +1737,8 @@ function createPresetOptions(): PresetOption[] {
 function createSelection(selectionId: string): {
   versionId: string;
   versionDisplay: EnrichedInstance['version_display'];
-  supportsMods: boolean;
 } {
-  const [kind, rawComponentId, value] = selectionId.split('|');
-  const componentId = rawComponentId === 'fabric' ? FABRIC_COMPONENT_ID : rawComponentId;
+  const [kind, componentId, value] = selectionId.split('|');
   if (kind === 'vanilla') {
     const versionId = componentId ?? '';
     if (!MOCK_VANILLA_VERSIONS.includes(versionId))
@@ -1769,7 +1746,6 @@ function createSelection(selectionId: string): {
     return {
       versionId,
       versionDisplay: versionDisplay('vanilla', 'Vanilla', versionId, '', 'Vanilla', false),
-      supportsMods: false,
     };
   }
   if (
@@ -1789,7 +1765,6 @@ function createSelection(selectionId: string): {
         `Fabric - ${MOCK_FABRIC_LOADER_VERSION}`,
         true,
       ),
-      supportsMods: true,
     };
   }
   throw apiError(400, 'Bad Request', { error: 'unknown version selection' });

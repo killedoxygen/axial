@@ -61,7 +61,7 @@ export function hasNativeDesktopRuntime(): boolean {
 type DesktopPlatform = 'browser' | 'linux' | 'macos' | 'unknown' | 'windows';
 type DesktopChromeMode = 'browser' | 'custom-frameless' | 'mac-overlay' | 'native-decorated';
 
-export interface NativeDesktopChrome {
+interface NativeDesktopChrome {
   platform: DesktopPlatform;
   chrome_mode: DesktopChromeMode;
 }

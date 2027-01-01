@@ -3,7 +3,7 @@ import { showChoice } from '../../ui/Dialog';
 import { toast, errMessage } from '../../app/toast';
 import { signal } from '@preact/signals';
 
-export type ResourceMutationState =
+type ResourceMutationState =
   { status: 'idle' } | { status: 'asking' } | { status: 'pending'; label: string } | { status: 'error'; error: string };
 
 /** Nothing runs until the question is answered. */

@@ -1,5 +1,5 @@
 import type { JSX } from 'preact';
-import type { CreateDraftItem } from '../app/route';
+import type { TrayItem } from '../discover/state';
 import { KIND_ICON } from '../discover/shared';
 import { Art } from '../ui/Art';
 import { Chip } from '../ui/Atoms';
@@ -13,14 +13,8 @@ export function LeftOut({ picks }: { picks: ReadonlyArray<{ title: string }> }):
 }
 
 /** What was picked in Discover and goes into the new instance. */
-export function StagedPicks({
-  draft,
-  dropped,
-}: {
-  draft: CreateDraftItem[];
-  dropped: ReadonlySet<string>;
-}): JSX.Element {
-  const fits = (item: CreateDraftItem): boolean => !dropped.has(item.canonical_id);
+export function StagedPicks({ draft, dropped }: { draft: TrayItem[]; dropped: ReadonlySet<string> }): JSX.Element {
+  const fits = (item: TrayItem): boolean => !dropped.has(item.canonical_id);
   return (
     <span class="cp-facts">
       {draft.filter(fits).map((item) => (

@@ -6,7 +6,8 @@ import { settleWidth } from '../../../ui/motion';
 import { clearLaunchNotice } from '../../../launch/state';
 import type { LaunchAction } from '../../../launch/action';
 import type { LaunchState } from '../../../launch/state';
-import { installProgress, type DownloadFailure } from '../../../install/queue';
+import { installProgress } from '../../../install/queue';
+import type { InstanceInstallStatus } from '../../../install/status';
 import type { SessionNotice } from '../../../generated/SessionNotice';
 import type { EnrichedInstance } from '../../../generated/EnrichedInstance';
 import { launchActionPresentation } from '../../../launch/presenters';
@@ -60,38 +61,21 @@ export function LaunchButton({
   );
 }
 
-export function InstallBarrierPane({
-  installTarget,
-  installLabel,
-  installQueued,
-  installFailure,
-}: {
-  installTarget: string;
-  installLabel: string;
-  installQueued: boolean;
-  installFailure: DownloadFailure | null;
-}): JSX.Element {
-  if (installFailure) {
+export function InstallBarrierPane({ install }: { install: InstanceInstallStatus }): JSX.Element {
+  if (install.state === 'failed' && install.failure) {
     return (
       <div class="cp-install">
-        <DownloadFailureNotice failure={installFailure} />
+        <DownloadFailureNotice failure={install.failure} />
       </div>
     );
   }
 
-  const progress = installQueued ? null : installProgress.value;
-  const targetLabel = installLabel || installTarget;
-  const heading = installQueued ? installLabel : progress?.label || 'Installing required files';
-  const body = progress
-    ? ''
-    : installQueued
-      ? 'Waiting to install'
-      : `Axial is preparing the required version files for ${targetLabel}.`;
-
+  const queued = install.state === 'queued';
+  const progress = queued ? null : installProgress.value;
   return (
-    <Section class="cp-install" title={heading} aria-live="polite">
-      {body && <p>{body}</p>}
-      <Meter value={progress?.pct ?? 0} height={6} ariaLabel={`Install progress for ${targetLabel}`} />
+    <Section class="cp-install" title={progress?.label || install.label} aria-live="polite">
+      {queued && <p>Waiting to install</p>}
+      <Meter value={progress?.pct ?? 0} height={6} ariaLabel={`Install progress for ${install.label}`} />
     </Section>
   );
 }

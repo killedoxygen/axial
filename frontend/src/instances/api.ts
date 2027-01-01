@@ -116,7 +116,7 @@ export function logTail(id: string, name: string): Promise<InstanceLogTailRespon
 }
 
 /** The folders whose files carry their own art. */
-export type ArtFolder = 'mods' | 'resourcepacks' | 'worlds';
+type ArtFolder = 'mods' | 'resourcepacks' | 'worlds';
 
 /** The revision is in the address, so each one is fetched once. */
 export function fileArtUrl(id: string, folder: ArtFolder, name: string, revision: string): string {

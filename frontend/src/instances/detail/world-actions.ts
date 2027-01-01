@@ -102,7 +102,7 @@ export function worldMenuItems(inst: EnrichedInstance, worldName: string, onDone
       : []),
     { icon: 'edit', label: 'Rename', onSelect: () => void renameWorld(inst, worldName, onDone) },
     { icon: 'archive', label: 'Back up', onSelect: () => void backupWorld(inst, worldName, onDone) },
-    { divider: true, label: '', onSelect: () => undefined },
+    { divider: true },
     { icon: 'trash', label: 'Delete', onSelect: () => void deleteWorld(inst, worldName, onDone), danger: true },
   ];
 }

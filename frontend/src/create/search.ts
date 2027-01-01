@@ -1,7 +1,7 @@
 import type { Channel, LoaderKey } from './defaults';
 import { CHANNEL_ORDER, type VersionRowModel } from './versions';
 
-export interface VersionQuery {
+interface VersionQuery {
   /** The loader the text names; null when it names none. */
   loader: LoaderKey | null;
   version: string;

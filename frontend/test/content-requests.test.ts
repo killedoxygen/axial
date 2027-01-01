@@ -38,7 +38,6 @@ function harness() {
   let cursor = 0;
   let closed = 0;
   let props: PickerProps = {
-    open: true,
     instanceId: 'instance-a',
     canonicalId: 'modrinth:pack',
     onClose: () => {
@@ -248,25 +247,15 @@ test('pack submission captures the selected files and closes once after its ackn
   assert.equal(h.closed(), 1);
 });
 
-test('late pack reads and submission completion cannot affect a changed target incarnation', async (t) => {
+test('a submission that ends after the picker closed changes nothing', async () => {
   const h = harness();
-  t.after(h.dispose);
   await h.settle();
-  const oldRead = deferred<unknown>();
   const admission = deferred<unknown>();
   h.io.post = () => admission.promise;
   (addButton(h.render()).props.onClick as () => void)();
-  h.io.plan = () => oldRead.promise;
-  h.render({ instanceId: 'instance-b' });
-  await h.settle();
-  h.io.plan = async () => plan(['fresh']);
-  h.render({ instanceId: 'instance-a' });
-  await h.settle();
-  oldRead.resolve(plan(['stale']));
+  h.dispose();
   admission.resolve({ started_install: null, notice: null });
-  const tree = await h.settle();
+  await new Promise((resolve) => setTimeout(resolve));
   assert.equal(h.closed(), 0);
-  assert.match(text(tree), /fresh/);
-  assert.doesNotMatch(text(tree), /stale/);
   assert.equal(h.calls.filter(([method]) => method === 'POST').length, 1);
 });

@@ -10,10 +10,6 @@ import { updateInstance } from '../../api';
 import { updateInstanceInList } from '../../state';
 
 export function SettingsPane({ inst }: { inst: EnrichedInstance }): JSX.Element {
-  return <InstanceSettings key={inst.id} inst={inst} />;
-}
-
-function InstanceSettings({ inst }: { inst: EnrichedInstance }): JSX.Element {
   const flushArgs = useRef<() => void>(() => {});
   const { commit } = useAutoSave({
     send: async (patch: InstancePatch) => updateInstanceInList(await saveInOrder(() => updateInstance(inst.id, patch))),

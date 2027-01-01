@@ -4,6 +4,7 @@ import { apiModule, launchActions, loadSource, pageParts, requireDependency, sho
 import { enrichedInstance } from './wire';
 import * as installItems from '../src/install/item';
 import * as launchPresenters from '../src/launch/presenters';
+import type { InstanceInstallStatus } from '../src/install/status';
 import type { EnrichedInstance } from '../src/generated/EnrichedInstance';
 import type { SessionSnapshot } from '../src/generated/SessionSnapshot';
 import type { LaunchState } from '../src/launch/state';
@@ -134,7 +135,6 @@ test('an instance without a target cannot become a vanilla install or inherit a 
   assert.equal(parsed.install_target, null);
   const status = h.instanceInstallStatus(parsed);
   assert.equal(status.item, null);
-  assert.equal(status.target, '');
   assert.equal(status.failure, null);
   assert.equal(status.state, 'idle');
 });
@@ -357,10 +357,8 @@ test('the real instance header follows installation and backend readiness instea
     failedPage.find((node) => node.type === 'RetryInstall')?.props.failure,
     h.downloads.downloadFailures.value[0],
   );
-  assert.equal(
-    failedPage.find((node) => node.type === 'InstallBarrierPane')?.props.installFailure,
-    h.downloads.downloadFailures.value[0],
-  );
+  const barrier = failedPage.find((node) => node.type === 'InstallBarrierPane');
+  assert.equal((barrier?.props.install as InstanceInstallStatus).failure, h.downloads.downloadFailures.value[0]);
   store.instances.value = [
     {
       ...inst,

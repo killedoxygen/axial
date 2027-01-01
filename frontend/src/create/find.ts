@@ -11,7 +11,7 @@ import {
   type VersionRowModel,
 } from './versions';
 
-export interface SearchScope {
+interface SearchScope {
   /** Where text that names no loader looks. */
   source: CreateSourceId;
   /** Versions the surface rules out, such as ones its staged picks cannot run on. */
@@ -21,7 +21,7 @@ export interface SearchScope {
   limit: number;
 }
 
-export interface VersionMatches {
+interface VersionMatches {
   /** Closest first. */
   rows: VersionRowModel[];
   /** The loader the text named, when its versions answered. */

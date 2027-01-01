@@ -13,45 +13,29 @@ import { errMessage } from '../app/toast';
 import type { ModpackFilesPlan } from '../generated/ModpackFilesPlan';
 import { KIND_ICON, tagLabel } from './shared';
 
-type PickerContext = { open: boolean; instanceId: string; canonicalId: string; versionId?: string };
-
+/** Mounted only while it is open, and anew for another target. */
 export function ModpackPicker({
-  open,
   instanceId,
   canonicalId,
   versionId,
   onClose,
 }: {
-  open: boolean;
   instanceId: string;
   canonicalId: string;
   versionId?: string;
   onClose: () => void;
-}): JSX.Element | null {
-  const context = useRef<PickerContext>({ open, instanceId, canonicalId, versionId });
-  if (
-    context.current.open !== open ||
-    context.current.instanceId !== instanceId ||
-    context.current.canonicalId !== canonicalId ||
-    context.current.versionId !== versionId
-  ) {
-    context.current = { open, instanceId, canonicalId, versionId };
-  }
-  const currentContext = context.current;
+}): JSX.Element {
   const revision = contentRevision.value;
   const refresh = useRef(0);
   const generation = refresh.current;
   const [loadedPlan, setPlan] = useState<{
-    context: PickerContext;
     revision: number;
     generation: number;
     plan: ModpackFilesPlan;
   } | null>(null);
-  const plan =
-    loadedPlan?.context === currentContext && loadedPlan.revision === revision && loadedPlan.generation === generation
-      ? loadedPlan.plan
-      : null;
-  const selectedContext = useRef<PickerContext | null>(null);
+  const plan = loadedPlan?.revision === revision && loadedPlan.generation === generation ? loadedPlan.plan : null;
+  /** Once the files were read, a later read keeps what is chosen. */
+  const wasRead = useRef(false);
   const pending = useRef<object | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [submitError, setError] = useState('');
@@ -66,26 +50,16 @@ export function ModpackPicker({
     [],
   );
   useEffect(() => {
-    if (!currentContext.open) return;
     let cancelled = false;
-    const initial = selectedContext.current !== currentContext;
     setPlan(null);
     setPlanError('');
-    if (initial) {
-      setError('');
-      setSelected(new Set());
-      setBusy(false);
-      pending.current = null;
-    }
-    const current = (): boolean =>
-      !cancelled &&
-      context.current === currentContext &&
-      contentRevision.value === revision &&
-      refresh.current === generation;
-    void getModpackFiles(currentContext.instanceId, currentContext.canonicalId, currentContext.versionId)
+    const current = (): boolean => !cancelled && contentRevision.value === revision && refresh.current === generation;
+    void getModpackFiles(instanceId, canonicalId, versionId)
       .then((next) => {
         if (!current()) return;
-        setPlan({ context: currentContext, revision, generation, plan: next });
+        setPlan({ revision, generation, plan: next });
+        const isFirst = !wasRead.current;
+        wasRead.current = true;
         setSelected(
           (previous) =>
             new Set(
@@ -96,12 +70,11 @@ export function ModpackPicker({
                     !file.installed &&
                     // Only replaces another installed version if the player chooses
                     // it.
-                    (initial ? !file.installed_version_id : previous.has(file.selection_id)),
+                    (isFirst ? !file.installed_version_id : previous.has(file.selection_id)),
                 )
                 .map((file) => file.selection_id),
             ),
         );
-        selectedContext.current = currentContext;
       })
       .catch((reason: unknown) => {
         if (current()) setPlanError(errMessage(reason));
@@ -109,7 +82,7 @@ export function ModpackPicker({
     return () => {
       cancelled = true;
     };
-  }, [currentContext, revision, generation]);
+  }, [revision, generation]);
 
   const files = useMemo(() => plan?.files.filter((file) => file.compatible && !file.installed) ?? [], [plan]);
   const selectedBytes = files.reduce(
@@ -122,21 +95,19 @@ export function ModpackPicker({
     : undefined;
   const selectedUpdates = files.filter((file) => file.installed_version_id && selected.has(file.selection_id)).length;
 
-  if (!open) return null;
   const submit = async (): Promise<void> => {
     if (
       !plan ||
       selected.size === 0 ||
       busy ||
       pending.current ||
-      context.current !== currentContext ||
       contentRevision.value !== revision ||
       refresh.current !== generation
     )
       return;
     const submission = {};
     pending.current = submission;
-    const current = (): boolean => context.current === currentContext && pending.current === submission;
+    const current = (): boolean => pending.current === submission;
     setBusy(true);
     setError('');
     try {

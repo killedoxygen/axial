@@ -15,7 +15,7 @@ export interface ShortcutBinding {
   meta?: boolean;
 }
 
-export interface OverlayPosition {
+interface OverlayPosition {
   x: number;
   y: number;
   scaleX?: number;

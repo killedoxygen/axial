@@ -9,7 +9,7 @@ import type { ClassifiedLogLine, LogFilter } from '../logs';
 const LINE = /^\[(\d{1,2}:\d{2}:\d{2}(?:\.\d+)?)\] \[([^\]]+)\]:? ?(.*)$/;
 
 /** One line of a log. A tail read again repeats nearly every line; only the ones that differ are drawn again. */
-export const LogLine = memo(
+const LogLine = memo(
   function LogLine({ line }: { line: ClassifiedLogLine }): JSX.Element {
     const [, time = '', source = '', message = line.text] = LINE.exec(line.text) ?? [];
     return (
