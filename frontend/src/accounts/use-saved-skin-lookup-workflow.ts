@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import {
-  applySavedSkin,
   captureWardrobeContext,
   endLookupPreview,
   isWardrobeContextCurrent,
@@ -11,16 +10,11 @@ import {
   setWardrobeNotice,
   wardrobeData,
   wardrobeOp,
+  wearSavedSkin,
 } from './wardrobe-state';
 import { clampPlayerNameInput, validateUsername } from './player-name';
 import { toast } from '../app/toast';
-import {
-  lookupMinecraftSkin,
-  lookupSkinFileUrl,
-  savedSkinApplyErrorMessage,
-  saveLookupSkin,
-  skinActionErrorMessage,
-} from './api';
+import { lookupMinecraftSkin, lookupSkinFileUrl, saveLookupSkin, skinActionErrorMessage } from './api';
 import { fetchTextureBlob } from './skin-textures';
 import type { UsernameProfile } from '../generated/UsernameProfile';
 import type { SkinVariant } from '../generated/SkinVariant';
@@ -109,11 +103,7 @@ export function useSavedSkinLookupWorkflow() {
         endLookupPreview();
         selectSavedSkin(saved.texture_key);
         if (applyAfterSave) {
-          try {
-            await applySavedSkin(saved.texture_key, { capture });
-          } catch (err) {
-            if (isWardrobeContextCurrent(capture)) setWardrobeNotice(savedSkinApplyErrorMessage(err));
-          }
+          await wearSavedSkin(saved.texture_key, capture);
         } else {
           toast(`${username}'s skin added to your library`);
         }
