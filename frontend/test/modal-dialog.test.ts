@@ -20,7 +20,6 @@ type Event = {
 type Listener = (event: Event) => void;
 
 const emptyResources: InstanceResourcesResponse = {
-  worlds: [],
   mods: [],
   screenshots: [],
   logs: [],

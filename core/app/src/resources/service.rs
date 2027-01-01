@@ -59,7 +59,6 @@ pub struct InstanceLogTailResponse {
 
 #[derive(Debug, Serialize, TS)]
 pub struct InstanceResourcesResponse {
-    pub worlds: Vec<worlds::InstanceWorldInfo>,
     pub mods: Vec<mods::InstanceModInfo>,
     /// Why the mods could not be listed. The other lists don't depend on them.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -123,7 +122,6 @@ impl ResourceService {
 
     pub fn resources(&self, id: &InstanceId) -> Result<InstanceResourcesResponse, ResourceError> {
         self.read(id, |game| {
-            let worlds = worlds::list_worlds(game)?;
             let (mods, mods_error) = match mods::list_mods(game) {
                 Ok(mods) => (mods, None),
                 Err(error) => (Vec::new(), Some(error.to_string())),
@@ -131,7 +129,6 @@ impl ResourceService {
             let screenshots = screenshots::list_screenshots(game)?;
             let logs = list_logs(game)?;
             Ok(InstanceResourcesResponse {
-                worlds,
                 mods,
                 mods_error,
                 screenshots,
@@ -993,7 +990,7 @@ pub(super) mod tests {
         let resources = service.resources(&id).unwrap();
         assert_eq!(
             (
-                resources.worlds.len(),
+                service.worlds(&id).unwrap().len(),
                 resources.mods.len(),
                 resources.screenshots.len(),
                 resources.logs.len()
@@ -1052,8 +1049,8 @@ pub(super) mod tests {
         symlink(elsewhere.path(), game.join("logs/linked.log")).unwrap();
         symlink(elsewhere.path(), game.join("mods/linked.jar")).unwrap();
         let resources = service.resources(&id).unwrap();
-        let worlds = resources
-            .worlds
+        let worlds = service.worlds(&id).unwrap();
+        let worlds = worlds
             .iter()
             .map(|world| (world.name.as_str(), world.size, world.note.is_some()))
             .collect::<Vec<_>>();

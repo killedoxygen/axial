@@ -5,11 +5,13 @@ import { cachedModProvenance, fetchModProvenance, type ModProvenance } from './m
 import { lastListing, readListing } from './listing-cache';
 import type { LoadState } from './resources';
 
-/** A listing, read again when the instance's content changes or `refresh` is called. The last answer stays meanwhile. */
+/** A listing, read again when the instance's content or `of` changes or `refresh` is called. The last answer stays
+ * meanwhile. */
 export function useListing<T>(
   instanceId: string,
   name: string,
   load: () => Promise<T>,
+  of?: string,
 ): LoadState<T> & { refresh: () => void } {
   const [stamp, setStamp] = useState(0);
   const [state, setState] = useState<LoadState<T>>(() => ({ status: 'loading', data: lastListing(instanceId, name) }));
@@ -29,7 +31,7 @@ export function useListing<T>(
     return () => {
       alive = false;
     };
-  }, [instanceId, name, stamp, contentRevision.value]);
+  }, [instanceId, name, of, stamp, contentRevision.value]);
   return { ...state, refresh: () => setStamp((value) => value + 1) };
 }
 
