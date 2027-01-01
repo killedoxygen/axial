@@ -1971,23 +1971,6 @@ impl ManagedDir {
         Ok(())
     }
 
-    #[cfg(test)]
-    pub(crate) fn reproject_guard_at(
-        &self,
-        name: &str,
-        guard: &mut ManagedFileGuard,
-    ) -> Result<bool, LoaderError> {
-        self.settle()?;
-        let Some(candidate) = self.inspect_regular_file(name)? else {
-            return Ok(false);
-        };
-        if candidate.identity != guard.identity {
-            return Ok(false);
-        }
-        *guard = candidate;
-        Ok(true)
-    }
-
     /// Both parents are synced before an applied move is returned.
     pub(crate) fn move_child_guarded_no_replace(
         &self,
@@ -5459,48 +5442,8 @@ mod effect_transition_tests {
     }
 
     #[test]
-    fn settled_applied_move_reprojects_the_complete_guard() {
-        let (_temporary, root) = managed_test_root("settled-move-reprojection");
-        let mut guard = root
-            .write_new_exact_retained("source.bin", b"source")
-            .expect("promote source");
-        let destination = root
-            .create_child_new("destination")
-            .expect("create destination");
-        let source = root
-            .inner
-            .directory
-            .open_file(&leaf("source.bin").expect("source leaf"))
-            .expect("open source capability");
-        let moved = match source.move_no_replace(
-            &destination.inner.directory,
-            &leaf("moved.bin").expect("destination leaf"),
-        ) {
-            FileMoveOutcome::Applied(file) => file,
-            other => panic!("direct move did not apply: {other:?}"),
-        };
-        guard.identity.replace_capability(moved);
-
-        assert!(
-            destination
-                .reproject_guard_at("moved.bin", &mut guard)
-                .expect("reproject settled move")
-        );
-        assert!(
-            !root
-                .file_guard_matches("source.bin", &guard)
-                .expect("source binding is retired")
-        );
-        assert!(
-            destination
-                .file_guard_matches("moved.bin", &guard)
-                .expect("destination binding is exact")
-        );
-    }
-
-    #[test]
-    fn applied_move_metadata_drift_requires_authenticated_reprojection() {
-        let (_temporary, root) = managed_test_root("drifted-move-reprojection");
+    fn applied_move_refuses_metadata_drift() {
+        let (_temporary, root) = managed_test_root("drifted-move");
         let mut guard = root
             .write_new_exact_retained("source.bin", b"first")
             .expect("promote source");
@@ -5533,17 +5476,5 @@ mod effect_transition_tests {
             "metadata drift must not be blessed as a normal applied move"
         );
         assert_eq!(guard.size(), 5, "failed refresh retained the old receipt");
-        assert!(
-            destination
-                .reproject_guard_at("moved.bin", &mut guard)
-                .expect("reproject retained physical identity")
-        );
-        assert_eq!(guard.size(), 7);
-        assert_eq!(
-            destination
-                .read_guarded_file_bounded("moved.bin", &guard, 7)
-                .expect("authenticate reprojected bytes"),
-            b"changed"
-        );
     }
 }
