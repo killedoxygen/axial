@@ -410,7 +410,6 @@ impl PublicError for UpdateError {
             Self::NotReady => "update_not_ready",
             Self::Failed(_) => "update_failed",
         };
-        let message = self.to_string().chars().take(500).collect();
-        update_failure(self.status(), code, message)
+        update_failure(self.status(), code, self.to_string())
     }
 }

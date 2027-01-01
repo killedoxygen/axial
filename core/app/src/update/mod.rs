@@ -68,7 +68,7 @@ pub enum UpdateError {
     #[error("A verified update must be downloaded before installation.")]
     NotReady,
     #[error("{0}")]
-    Failed(String),
+    Failed(&'static str),
 }
 
 pub type UpdateFuture<T> = Pin<Box<dyn Future<Output = Result<T, UpdateError>> + Send + 'static>>;

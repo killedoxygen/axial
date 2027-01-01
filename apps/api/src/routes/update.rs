@@ -66,7 +66,7 @@ fn invalid_request(status: StatusCode) -> ApiError {
 mod tests {
     use super::*;
     use axial_app::update::{NativeUpdateAdapter, UpdateFuture, UpdatePhase};
-    use axum::{body::Body, http::Request};
+    use axum::{body::Body, http::Request, response::IntoResponse};
     use http_body_util::BodyExt;
     use serde_json::{Value, json};
     use std::sync::Arc;
@@ -74,16 +74,11 @@ mod tests {
 
     struct FixtureAdapter {
         complete_apply: bool,
-        check_error: Option<UpdateError>,
     }
 
     impl NativeUpdateAdapter for FixtureAdapter {
         fn check(&self, service: UpdateService) -> UpdateFuture<UpdateInfo> {
-            let error = self.check_error.clone();
             Box::pin(async move {
-                if let Some(error) = error {
-                    return Err(error);
-                }
                 let attempt = service.begin_check()?;
                 service.checked(
                     attempt,
@@ -118,10 +113,7 @@ mod tests {
     fn fixture(complete_apply: bool) -> UpdateService {
         let updates = UpdateService::new("1.0.0");
         updates
-            .attach_adapter(Arc::new(FixtureAdapter {
-                complete_apply,
-                check_error: None,
-            }))
+            .attach_adapter(Arc::new(FixtureAdapter { complete_apply }))
             .unwrap();
         updates
     }
@@ -251,18 +243,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn native_failures_have_a_bounded_error_envelope() {
-        let updates = UpdateService::new("1.0.0");
-        updates
-            .attach_adapter(Arc::new(FixtureAdapter {
-                complete_apply: false,
-                check_error: Some(UpdateError::Failed("x".repeat(800))),
-            }))
-            .unwrap();
-        let (status, error) = request(&updates, "GET", "/api/v1/update", None).await;
-        assert_eq!(status, StatusCode::BAD_GATEWAY);
-        assert_eq!(error["code"], "update_failed");
-        assert_eq!(error["error"].as_str().unwrap().len(), 500);
+    async fn a_failed_update_says_why() {
+        let response = ApiError::from(UpdateError::Failed("No answer.")).into_response();
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            body,
+            json!({ "code": "update_failed", "error": "No answer." })
+        );
     }
 
     #[tokio::test]
