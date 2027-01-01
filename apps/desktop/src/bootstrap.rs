@@ -33,33 +33,16 @@ pub struct DesktopBootstrap {
 }
 
 impl DesktopBootstrap {
-    pub fn new(transport: ApiTransportBootstrap, dev_origin: Option<&str>) -> Result<Self, String> {
-        let dev_origin = dev_origin.map(admit_development_origin).transpose()?;
-        Ok(Self {
+    pub fn new(transport: ApiTransportBootstrap, dev_origin: Option<String>) -> Self {
+        Self {
             transport,
             dev_origin,
-        })
+        }
     }
 
     pub fn allows_main_url(&self, url: &Url) -> bool {
         main_navigation_allowed(url, self.dev_origin.as_deref())
     }
-}
-
-fn admit_development_origin(origin: &str) -> Result<String, String> {
-    let url = Url::parse(origin).map_err(|_| "Invalid desktop development origin.")?;
-    let loopback = matches!(url.host_str(), Some("127.0.0.1" | "[::1]" | "localhost"));
-    if url.scheme() != "http"
-        || !loopback
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.path() != "/"
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err("Desktop development origin must be an exact loopback HTTP origin.".into());
-    }
-    Ok(url.origin().ascii_serialization())
 }
 
 pub fn main_navigation_allowed(url: &Url, dev_origin: Option<&str>) -> bool {
@@ -142,10 +125,10 @@ mod tests {
 
     #[test]
     fn development_navigation_requires_one_exact_origin() {
-        let origin = admit_development_origin("http://127.0.0.1:5173").unwrap();
+        let origin = "http://127.0.0.1:5173";
         assert!(main_navigation_allowed(
             &Url::parse("http://127.0.0.1:5173/page").unwrap(),
-            Some(&origin)
+            Some(origin)
         ));
         for url in [
             "http://127.0.0.1:5174/",
@@ -154,16 +137,8 @@ mod tests {
         ] {
             assert!(!main_navigation_allowed(
                 &Url::parse(url).unwrap(),
-                Some(&origin)
+                Some(origin)
             ));
-        }
-        for origin in [
-            "https://example.com",
-            "http://0.0.0.0:5173",
-            "http://localhost:5173/page",
-            "http://user@localhost:5173",
-        ] {
-            assert!(admit_development_origin(origin).is_err(), "{origin}");
         }
     }
 }

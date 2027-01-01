@@ -137,12 +137,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     {
         return give_up(&services, &error).await;
     }
-    let bootstrap = match DesktopBootstrap::new(transport, dev_origin.as_deref()) {
-        Ok(bootstrap) => bootstrap,
-        Err(error) => {
-            return give_up(&services, &error).await;
-        }
-    };
+    let bootstrap = DesktopBootstrap::new(transport, dev_origin);
     let webview_directory = services.profile_root.join("webview");
     if let Err(error) = tokio::fs::create_dir_all(&webview_directory).await {
         return give_up(&services, &error).await;
