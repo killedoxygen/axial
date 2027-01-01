@@ -1,4 +1,4 @@
-import type { CSSProperties, JSX } from 'preact';
+import type { JSX } from 'preact';
 import {
   Activity,
   Archive,
@@ -138,15 +138,11 @@ export interface IconProps {
   name: IconName;
   size?: number;
   stroke?: number;
-  color?: string;
-  style?: CSSProperties;
 }
 
-export function Icon({ name, size = 18, stroke = 2, color = 'currentColor', style }: IconProps): JSX.Element {
+export function Icon({ name, size = 18, stroke = 2 }: IconProps): JSX.Element {
   const Component = REGISTRY[name];
-  return (
-    <Component size={size} strokeWidth={stroke} color={color} aria-hidden={true} focusable="false" style={style} />
-  );
+  return <Component size={size} strokeWidth={stroke} aria-hidden={true} focusable="false" />;
 }
 
 /** What is printed on a key, by the key's name; a Mac prints its modifiers too. Drawn solid on a grid of 12 pixels:

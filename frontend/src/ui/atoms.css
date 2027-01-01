@@ -550,12 +550,6 @@
   transform-origin: left;
   transition: transform var(--t-move) var(--ease-out);
 }
-.cp-meter--warn > span {
-  background: var(--warn);
-}
-.cp-meter--err > span {
-  background: var(--err);
-}
 
 /* ── Tabs ── */
 .cp-tabs {

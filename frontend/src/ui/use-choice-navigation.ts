@@ -6,10 +6,9 @@ export function useChoiceNavigation<T extends string>(
   options: Array<{ value: T; disabled?: boolean }>,
   value: T,
   onChange: (value: T) => void,
-  disabled = false,
 ) {
   const buttons = useRef<Array<HTMLButtonElement | null>>([]);
-  const blocked = (index: number): boolean => disabled || Boolean(options[index]?.disabled);
+  const blocked = (index: number): boolean => Boolean(options[index]?.disabled);
   const active = options.findIndex((option) => option.value === value);
   const tabStop = active >= 0 && !blocked(active) ? active : options.findIndex((_, i) => !blocked(i));
 
