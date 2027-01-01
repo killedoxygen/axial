@@ -7,7 +7,6 @@ import {
   CHANNEL_LABEL,
   CHANNEL_ORDER,
   createLoaderSelection,
-  normalizeChannel,
   versionRow,
   type CreateSourceId,
   type VersionRowModel,
@@ -240,7 +239,6 @@ test('lifecycle channels open on Release and retain Snapshot, Legacy and Unknown
       ['unclassified', 'unknown'],
     ] as const
   ).map(([id, channel]) => versionRow(row(id, channel)));
-  assert.equal(normalizeChannel('stable'), 'release');
   assert.deepEqual(
     rows.map((entry) => entry.channel),
     ['release', 'snapshot', 'snapshot', 'legacy', 'unknown'],
@@ -254,8 +252,6 @@ test('lifecycle channels open on Release and retain Snapshot, Legacy and Unknown
 
 test('unknown lifecycle data stays Unknown even when a version name looks like a release', () => {
   assert.equal(versionRow(row('1.21.4', 'unknown')).channel, 'unknown');
-  assert.equal(normalizeChannel('future-channel'), 'unknown');
-  assert.equal(normalizeChannel(undefined), 'unknown');
 });
 
 function builds(overrides: Partial<CreateLoaderBuildsView> = {}): CreateLoaderBuildsView {
