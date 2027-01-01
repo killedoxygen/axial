@@ -24,7 +24,7 @@ export interface SkinSnapshotInput {
   capeIdentity?: string;
 }
 
-export type SnapshotState = { status: 'idle' | 'queued' | 'loading' | 'error' } | { status: 'ready'; url: string };
+type SnapshotState = { status: 'idle' | 'queued' | 'loading' | 'error' } | { status: 'ready'; url: string };
 
 interface SnapshotRig {
   renderer: import('three').WebGLRenderer;

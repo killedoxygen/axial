@@ -1,6 +1,7 @@
 import { signal } from '@preact/signals';
 import type { VersionRowModel } from '../create/versions';
-import type { ContentKind } from '../generated/ContentKind';
+import type { TrayItem } from '../discover/state';
+import type { ModpackTarget } from '../generated/ModpackTarget';
 import type { ResolutionSelection } from '../generated/ResolutionSelection';
 import { Sound } from './sound';
 import { local, saveLocalState, type InterfaceRoute } from './local-state';
@@ -14,7 +15,7 @@ function sameRoute(a: InterfaceRoute, b: InterfaceRoute): boolean {
   return routeScrollKey(a) === routeScrollKey(b);
 }
 
-export const VIEW_SCROLL_RESTORE_TIMEOUT_MS = 5_000;
+const VIEW_SCROLL_RESTORE_TIMEOUT_MS = 5_000;
 
 export function routeScrollKey(r: InterfaceRoute): string {
   switch (r.name) {
@@ -195,29 +196,13 @@ export const createOpen = signal(false);
 /** Open while set, with the reason when it was not opened by the player. */
 export const accountSwitcher = signal<{ reason?: string } | null>(null);
 
-export interface CreateDraftItem {
-  canonical_id: string;
-  kind: ContentKind;
-  title: string;
-  icon_url?: string;
-  version_id?: string;
-  version_label?: string;
-}
+export const createDraft = signal<TrayItem[] | null>(null);
 
-export const createDraft = signal<CreateDraftItem[] | null>(null);
-
-interface CreateModpackDraft {
-  canonical_id: string;
-  version_id: string;
-  name: string;
-  minecraft: string;
-  loader?: string;
-  loader_label: string;
-  selection_id: string;
+type CreateModpackDraft = ModpackTarget & {
   icon_url?: string;
   /** The pick it was opened from, which leaves the picks once its instance is made. */
   pick?: ResolutionSelection;
-}
+};
 
 export const createModpack = signal<CreateModpackDraft | null>(null);
 /** A version found elsewhere, such as in the command palette, that the dialog starts with. */
@@ -242,7 +227,7 @@ export function quickCreate(version: VersionRowModel): void {
   createQuick.value = version;
 }
 
-export function openCreateDraft(draft: CreateDraftItem[]): void {
+export function openCreateDraft(draft: TrayItem[]): void {
   createIntent = Symbol();
   createDraft.value = draft.length > 0 ? draft : null;
   createModpack.value = null;
@@ -250,7 +235,7 @@ export function openCreateDraft(draft: CreateDraftItem[]): void {
 }
 
 /** `extras` install into the pack's instance once the pack has. */
-export function openCreateModpack(pack: CreateModpackDraft, extras: CreateDraftItem[] = []): void {
+export function openCreateModpack(pack: CreateModpackDraft, extras: TrayItem[] = []): void {
   createIntent = Symbol();
   createDraft.value = extras.length > 0 ? extras : null;
   createModpack.value = pack;

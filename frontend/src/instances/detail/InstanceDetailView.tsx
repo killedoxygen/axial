@@ -38,7 +38,6 @@ import { PackFacts } from './components/pack-origin';
 import { cachedModProvenance } from './mod-provenance-cache';
 
 type Tab = 'mods' | 'resourcepacks' | 'shaderpacks' | 'worlds' | 'screenshots' | 'logs' | 'settings';
-type TabSelection = { instanceId: string; tab: Tab } | null;
 
 const TABS: TabItem<Tab>[] = [
   { id: 'mods', icon: 'puzzle', label: 'Mods' },
@@ -60,8 +59,7 @@ export function InstanceDetailView({ id }: { id: string }): JSX.Element {
 
 function InstanceDetailContent({ id }: { id: string }): JSX.Element {
   const inst = instances.value.find((i) => i.id === id);
-  const [selectedTab, setSelectedTab] = useState<TabSelection>(null);
-  const selectedTabForCurrentInstance = selectedTab?.instanceId === id ? selectedTab.tab : null;
+  const [selectedTab, setSelectedTab] = useState<Tab | null>(null);
   const [resources, setResources] = useState<ResourceLoadState>(() => ({
     status: 'loading',
     data: lastListing(id, 'resources'),
@@ -80,7 +78,7 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
   const launch = launchState.value;
   const preparing = inst && launch.status === 'preparing' && launch.instanceId === inst.id ? launch : null;
   const selectTab = (next: Tab): void => {
-    setSelectedTab({ instanceId: id, tab: next });
+    setSelectedTab(next);
     resetViewScroll();
   };
 
@@ -123,7 +121,7 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
     };
   }, [inst?.id, processLive, inst?.launch_action.state_id]);
 
-  const currentTab = selectedTabForCurrentInstance ?? defaultTabFor(inst);
+  const currentTab = selectedTab ?? defaultTabFor(inst);
   useEffect(() => {
     if (!processLive) return;
     if (currentTab === 'worlds') {
@@ -168,14 +166,12 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
   const visibleTabs = showModsTab ? TABS : TABS.filter((t) => !modTabs.includes(t.id));
   const launchAction = launchActionOf(inst);
   const installStatus = instanceInstallStatus(inst);
-  const installTarget = installStatus.target;
   // After an install the instance has to be read again. Until then the button keeps working,
   // because what it knows is old.
   const installing =
     installStatus.state === 'active' || (installStatus.settling && launchAction.primary_action === 'install');
   const installQueued = installStatus.state === 'queued';
   const matchingInstallFailure = installStatus.state === 'failed' ? installStatus.failure : null;
-  const installLabel = installStatus.label;
   const installLocked =
     launchAction.primary_action === 'install' && (installStatus.installing || Boolean(matchingInstallFailure));
   const recovery =
@@ -259,7 +255,7 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
               { icon: 'folder', label: 'Open folder', onSelect: () => void openInstanceFolder(inst.id) },
               { icon: 'copy', label: 'Duplicate', onSelect: () => void duplicateInstance(inst) },
               { icon: 'edit', label: 'Rename', onSelect: () => void renameInstance(inst) },
-              { label: '', onSelect: () => {}, divider: true },
+              { divider: true },
               {
                 icon: 'trash',
                 label: 'Delete',
@@ -286,12 +282,7 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
       )}
 
       {installLocked ? (
-        <InstallBarrierPane
-          installTarget={installTarget}
-          installLabel={installLabel}
-          installQueued={installQueued}
-          installFailure={matchingInstallFailure}
-        />
+        <InstallBarrierPane install={installStatus} />
       ) : activeTab === 'mods' ? (
         <ModsPane inst={inst} resources={resources} onRefresh={reloadResources} />
       ) : activeTab === 'resourcepacks' || activeTab === 'shaderpacks' ? (

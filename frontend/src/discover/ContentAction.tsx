@@ -10,9 +10,9 @@ import type { InstallFlow } from './install-flow';
 import { createFromPack } from './make';
 import { ModpackPicker } from './ModpackPicker';
 import { gameLabel, tagLabel } from './shared';
-import { isStaged, stageContent, stagedItem, unstage } from './state';
+import { stageContent, stagedItem, unstage } from './state';
 
-export interface Actionable extends Runnable {
+interface Actionable extends Runnable {
   canonical_id: string;
   title: string;
   icon_url?: string;
@@ -28,7 +28,7 @@ function withLoader(instance: EnrichedInstance, item: Runnable): string {
 /** What Enter does to this item, for the list's key legend. */
 export function actionVerb(item: Actionable, instance: EnrichedInstance | null): string | null {
   if (standing(instance, item)) return null;
-  if (!instance) return isStaged(item.canonical_id) ? 'remove pick' : 'pick';
+  if (!instance) return stagedItem(item.canonical_id) ? 'remove pick' : 'pick';
   if (item.kind === 'modpack') return 'choose files';
   return fits(instance, item) ? `install${withLoader(instance, item)}` : null;
 }
@@ -99,7 +99,7 @@ export function ContentAction({
 
   if (!instance) {
     const stagedEntry = stagedItem(item.canonical_id);
-    const staged = version ? stagedEntry?.version_id === version.id : isStaged(item.canonical_id);
+    const staged = version ? stagedEntry?.version_id === version.id : stagedEntry !== undefined;
     return (
       <Button
         {...look}
@@ -129,13 +129,15 @@ export function ContentAction({
         <Button {...look} icon="plus" title={`Choose files for ${instance.name}`} onClick={() => setPicking(true)}>
           Choose files
         </Button>
-        <ModpackPicker
-          open={picking}
-          instanceId={instance.id}
-          canonicalId={item.canonical_id}
-          versionId={version?.id}
-          onClose={() => setPicking(false)}
-        />
+        {picking && (
+          <ModpackPicker
+            key={`${instance.id}\n${item.canonical_id}\n${version?.id ?? ''}`}
+            instanceId={instance.id}
+            canonicalId={item.canonical_id}
+            versionId={version?.id}
+            onClose={() => setPicking(false)}
+          />
+        )}
       </>
     );
   }

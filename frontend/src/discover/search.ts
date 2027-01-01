@@ -2,7 +2,7 @@ import type { ContentSearchInput } from '../content/api';
 import type { ContentPage } from '../content/api';
 import type { SearchItem } from '../generated/SearchItem';
 
-export const DISCOVER_SEARCH_FRESH_FOR_MS = 2 * 60 * 1_000;
+const DISCOVER_SEARCH_FRESH_FOR_MS = 2 * 60 * 1_000;
 
 export interface DiscoverSearchSnapshot {
   loadedSearchKey: string;
@@ -17,12 +17,12 @@ export interface DiscoverSearchSnapshot {
   searchError: string | null;
 }
 
-export interface DiscoverSearchState {
+interface DiscoverSearchState {
   read: () => DiscoverSearchSnapshot;
   update: (patch: Partial<DiscoverSearchSnapshot>) => void;
 }
 
-export interface SearchScheduler {
+interface SearchScheduler {
   set: (callback: () => void, delayMs: number) => number;
   clear: (handle: number) => void;
 }

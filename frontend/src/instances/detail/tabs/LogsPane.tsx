@@ -30,11 +30,7 @@ type LogsPaneProps = {
   onRefresh: () => void;
 };
 
-export function LogsPane(props: LogsPaneProps): JSX.Element {
-  return <InstanceLogsPane key={props.inst.id} {...props} />;
-}
-
-function InstanceLogsPane({ inst, resources, processLive, onRefresh }: LogsPaneProps): JSX.Element {
+export function LogsPane({ inst, resources, processLive, onRefresh }: LogsPaneProps): JSX.Element {
   const logs = resources.data?.logs ?? [];
   const sessionId = launchSessions.value[inst.id]?.session_id;
   const sessionLog = sessionId ? `session:${sessionId}` : '';

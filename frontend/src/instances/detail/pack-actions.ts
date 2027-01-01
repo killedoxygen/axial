@@ -1,4 +1,3 @@
-import { uninstallContents } from '../../content/api';
 import { toast } from '../../app/toast';
 import { navigate } from '../../app/route';
 import type { ContextMenuItem } from '../../ui/ContextMenu';
@@ -7,8 +6,8 @@ import type { InstalledEntry } from '../../generated/InstalledEntry';
 import type { EnrichedInstance } from '../../generated/EnrichedInstance';
 import type { InstancePackInfo } from '../../generated/InstancePackInfo';
 import { forgetUpdateCheck } from './mod-provenance-cache';
-import { confirmDeleteItems, partialFailureMessage, runResourceMutation } from './bulk-actions';
-import { applyModUpdates, updateMenuLabel } from './mod-actions';
+import { confirmDeleteItems, runResourceMutation } from './bulk-actions';
+import { applyModUpdates, requestRemovals, updateMenuLabel } from './mod-actions';
 import { deletePack, type PackFolder } from '../api';
 
 export interface PackRow {
@@ -22,7 +21,7 @@ export const PACK_NOUN: Record<PackFolder, string> = {
   shaderpacks: 'shader pack',
 };
 
-/** Managed packs go through the content queue, others are deleted directly. Folders stay. */
+/** Folders stay. */
 export async function removePacks(
   inst: EnrichedInstance,
   folder: PackFolder,
@@ -50,24 +49,7 @@ export async function removePacks(
     if (!confirmed) return;
     const managed = removable.flatMap((row) => (row.entry ? [row.entry] : []));
     const local = removable.filter((row) => !row.entry);
-    let started = 0;
-    try {
-      if (managed.length > 0) {
-        await uninstallContents(
-          inst.id,
-          managed.map((entry) => entry.canonical_id),
-        );
-        started += managed.length;
-      }
-      for (const row of local) {
-        await deletePack(inst.id, folder, row.pack.name);
-        started += 1;
-      }
-      toast(started === 1 ? `Removing ${noun}` : `Removing ${started} ${noun}s`, 'info');
-    } catch (err) {
-      onFailure?.();
-      throw new Error(partialFailureMessage('Removal request', started, removable.length, err));
-    }
+    await requestRemovals(inst, noun, managed, local, (row) => deletePack(inst.id, folder, row.pack.name), onFailure);
     onDone();
   });
 }
@@ -79,7 +61,7 @@ export function packMenuItems(
   onRefresh: () => void,
   selectionItem: ContextMenuItem,
 ): ContextMenuItem[] {
-  const items: ContextMenuItem[] = [selectionItem, { divider: true, label: '', onSelect: () => undefined }];
+  const items: ContextMenuItem[] = [selectionItem, { divider: true }];
   const { entry, update } = row;
   if (update) {
     items.push({
@@ -105,7 +87,7 @@ export function packMenuItems(
   });
   if (entry || !row.pack.directory) {
     items.push(
-      { divider: true, label: '', onSelect: () => undefined },
+      { divider: true },
       {
         icon: 'trash',
         label: 'Remove',

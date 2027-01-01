@@ -36,10 +36,7 @@ export function savedSkinMenuItems({
   if (!editing && !busy) items.push({ icon: 'edit', label: 'Edit', onSelect: onEdit });
   items.push({ icon: 'download', label: 'Download PNG', onSelect: onDownload });
   if (!worn) {
-    items.push(
-      { label: '', onSelect: () => {}, divider: true },
-      { icon: 'trash', label: 'Delete', onSelect: onDelete, danger: true },
-    );
+    items.push({ divider: true }, { icon: 'trash', label: 'Delete', onSelect: onDelete, danger: true });
   }
   return items;
 }

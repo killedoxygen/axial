@@ -36,7 +36,7 @@ import type { SkinVariant } from '../generated/SkinVariant';
 import { saveNativeSkinPng } from '../platform/native';
 import { refreshAccountsData } from './state';
 
-export type WardrobeSelection =
+type WardrobeSelection =
   | { kind: 'saved'; key: string }
   | { kind: 'default'; id: string }
   | { kind: 'profile' }
@@ -50,18 +50,18 @@ export interface WardrobeContext {
   account: AccountView | null;
 }
 
-export interface WardrobeCapture {
+interface WardrobeCapture {
   context: WardrobeContext;
   revision: number;
 }
 
-export interface WardrobeData {
+interface WardrobeData {
   state: 'loading' | 'ready';
   skins: SavedSkinRecord[];
   pendingApply: PendingSkinStatus | null;
 }
 
-export type WardrobeOpKind =
+type WardrobeOpKind =
   | 'apply'
   | 'flush'
   | 'cancel-pending'
@@ -75,7 +75,7 @@ export type WardrobeOpKind =
   | 'lookup'
   | 'edit';
 
-export interface WardrobeOp {
+interface WardrobeOp {
   kind: WardrobeOpKind;
   key?: string;
 }
@@ -216,7 +216,7 @@ function invalidateProfileSeed(): void {
   profileSavedKey.value = null;
 }
 
-export function reconcileWardrobeSelection(): void {
+function reconcileWardrobeSelection(): void {
   const { accountKey, skinActionsEnabled, account } = wardrobeContext.value;
   const data = wardrobeData.value;
   const current = wardrobeSelection.value;
@@ -490,7 +490,7 @@ export async function applyDefaultSkin(skin: DefaultSkin): Promise<void> {
   if (isWardrobeContextCurrent(capture)) selectDefaultSkin(skin.id);
 }
 
-export function seedProfileSkin(): void {
+function seedProfileSkin(): void {
   const seed = currentProfileSeedCandidate();
   if (!seed) {
     invalidateProfileSeed();

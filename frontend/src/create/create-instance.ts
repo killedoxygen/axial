@@ -7,7 +7,7 @@ import { createFromModpack, createInstance as createInstanceCommand, executeSetu
 import type { CreateInstanceRequest } from '../generated/CreateInstanceRequest';
 import type { CreateInstanceResponse } from '../generated/CreateInstanceResponse';
 
-export type InitialInstanceSettings = Pick<
+type InitialInstanceSettings = Pick<
   CreateInstanceRequest,
   'tone' | 'max_memory_mb' | 'window_width' | 'window_height' | 'jvm_preset_id' | 'performance_mode' | 'auto_optimize'
 >;
@@ -21,7 +21,7 @@ export interface CreateInstanceArgs {
   openIfCurrent?: () => boolean;
 }
 
-export type CreateInstanceResult = { ok: true; id: string } | { ok: false; error: string };
+type CreateInstanceResult = { ok: true; id: string } | { ok: false; error: string };
 
 export async function createInstance(args: CreateInstanceArgs): Promise<CreateInstanceResult> {
   const body: CreateInstanceRequest = {

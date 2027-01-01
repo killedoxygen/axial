@@ -135,10 +135,12 @@ test('the world menu forwards only an explicitly supported destination', () => {
   });
   const world = 'My World';
   const unavailable = actions.worldMenuItems(instance, world, () => {});
-  assert.ok(!unavailable.some((item) => item.label === 'Play world'));
+  assert.ok(!unavailable.some((item) => !item.divider && item.label === 'Play world'));
   const ready = { ...instance, launch_action: { ...instance.launch_action, quick_play: true } };
-  const button = actions.worldMenuItems(ready, world, () => {}).find((item) => item.label === 'Play world');
-  assert.ok(button);
+  const button = actions
+    .worldMenuItems(ready, world, () => {})
+    .find((item) => !item.divider && item.label === 'Play world');
+  assert.ok(button && !button.divider);
   button.onSelect();
   assert.deepEqual(calls, [[ready, { kind: 'world', name: world }]]);
 });

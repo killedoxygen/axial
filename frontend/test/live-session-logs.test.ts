@@ -118,8 +118,7 @@ function harness() {
     do {
       assert.ok(++renders < 20, 'render effects must settle');
       hooks.begin();
-      const wrapper = pane.LogsPane(props);
-      tree = (wrapper.type as (value: PaneProps) => Node)(props);
+      tree = pane.LogsPane(props) as unknown as Node;
     } while (hooks.flush());
     return tree;
   }

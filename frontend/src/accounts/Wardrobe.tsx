@@ -145,7 +145,7 @@ export function Wardrobe({
 
   const editing = savedInHand !== null && edit.editKey === savedInHand.texture_key;
   const stage: SkinStageModel = lookedUp
-    ? { kind: 'lookup', profile: lookedUp, variant: lookup.lookupVariant }
+    ? { kind: 'lookup', profile: lookedUp }
     : inHandDefault
       ? {
           kind: 'default',
@@ -249,7 +249,7 @@ export function Wardrobe({
       art: {
         cacheKey: src,
         src,
-        variant: lookup.lookupVariant,
+        variant: lookedUp.variant,
         capeSrc: lookupCapeFileUrl(lookedUp),
         textureIdentity: src,
       },

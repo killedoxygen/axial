@@ -17,7 +17,7 @@ interface FaceRegions {
   nz: Region;
 }
 
-export interface SkinModelParts {
+interface SkinModelParts {
   head: import('three').Group;
   rightArm: import('three').Group;
   leftArm: import('three').Group;
@@ -27,7 +27,7 @@ export interface SkinModelParts {
   cape: import('three').Group | null;
 }
 
-export interface SkinModelBounds {
+interface SkinModelBounds {
   centerY: number;
   halfWidth: number;
   halfHeight: number;

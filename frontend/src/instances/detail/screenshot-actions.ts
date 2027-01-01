@@ -91,10 +91,10 @@ export function screenshotMenuItems({
 }): ContextMenuItem[] {
   return [
     selectionItem,
-    { divider: true, label: '', onSelect: () => undefined },
+    { divider: true },
     { icon: 'image', label: 'View', onSelect: onView },
     { icon: 'edit', label: 'Rename', onSelect: () => void renameScreenshot(inst, shot.name, onRefresh) },
-    { divider: true, label: '', onSelect: () => undefined },
+    { divider: true },
     {
       icon: 'trash',
       label: 'Delete',

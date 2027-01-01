@@ -18,7 +18,7 @@ import { RowMenu } from '../ui/Item';
 import { AccountHead, AccountKindChip } from './account-face';
 import type { AccountView } from '../generated/AccountView';
 
-export const SIGN_IN_UNAVAILABLE = 'Microsoft sign-in is available in the desktop app.';
+const SIGN_IN_UNAVAILABLE = 'Microsoft sign-in is available in the desktop app.';
 export const ACCOUNTS_UNAVAILABLE = 'Accounts are unavailable. Restart Axial and try again.';
 
 /** Everything that can be done to an account besides switching to it. */
@@ -39,7 +39,7 @@ export function accountMenuItems(account: AccountView): ContextMenuItem[] {
   if (microsoftSignInAvailable()) {
     items.push({ icon: 'globe', label: 'Sign in again', onSelect: () => void signInWithMicrosoftAccount() });
   }
-  if (items.length > 0) items.push({ label: '', onSelect: () => {}, divider: true });
+  if (items.length > 0) items.push({ divider: true });
   items.push({
     icon: 'x',
     label: account.active ? 'Sign out' : 'Remove account',

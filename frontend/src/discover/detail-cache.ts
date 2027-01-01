@@ -13,14 +13,14 @@ interface CacheEntry<T> {
   loadedAt: number;
 }
 
-export interface DetailCacheOptions {
+interface DetailCacheOptions {
   maxEntries?: number;
   freshForMs?: number;
   maxAgeMs?: number;
   now?: () => number;
 }
 
-export interface DetailCache<T> {
+interface DetailCache<T> {
   setIdle: (idle: boolean) => void;
   cached: (key: string) => T | undefined;
   load: (key: string) => Promise<T>;

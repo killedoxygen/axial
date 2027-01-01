@@ -13,7 +13,7 @@ export function packMembership(packs: InstalledPack[]): Map<string, string> {
   return members;
 }
 
-export function packLabel(pack: InstalledPack): string {
+function packLabel(pack: InstalledPack): string {
   const title = pack.title ?? 'a modpack';
   return pack.version_number ? `${title} ${pack.version_number}` : title;
 }

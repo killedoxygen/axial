@@ -1,13 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { instances, tones } from '../instances/state';
-import {
-  beginCreateIntent,
-  closeCreate,
-  createDraft,
-  createModpack,
-  createQuick,
-  type CreateDraftItem,
-} from '../app/route';
+import { beginCreateIntent, closeCreate, createDraft, createModpack, createQuick } from '../app/route';
 import { firstTime, habit, noteHabit } from '../app/habits';
 import { loaderBuilds as fetchLoaderBuilds, prepareDownloads } from './api';
 import { contentCompatibility, planInstanceSetup } from '../content/api';
@@ -87,15 +80,7 @@ export function useCreateForm() {
 
   const [draftCandidates, setDraftCandidates] = useState<CompatCandidate[] | null>(null);
   const [draftError, setDraftError] = useState<string | null>(null);
-  const draftSelections = useMemo<ResolutionSelection[]>(
-    () =>
-      (draft ?? []).map((item: CreateDraftItem) => ({
-        canonical_id: item.canonical_id,
-        kind: item.kind,
-        version_id: item.version_id ?? null,
-      })),
-    [draft],
-  );
+  const draftSelections = useMemo<ResolutionSelection[]>(() => (draft ?? []).map(selectionOf), [draft]);
 
   useEffect(() => {
     if (!openDraft) return;

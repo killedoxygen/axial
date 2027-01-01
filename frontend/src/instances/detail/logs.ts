@@ -3,9 +3,9 @@ import { sessionLogs } from '../../launch/api';
 import type { InstanceResourcesResponse } from '../../generated/InstanceResourcesResponse';
 import type { InstanceLogTailResponse } from '../../generated/InstanceLogTailResponse';
 
-export type InstanceLogEntry = InstanceResourcesResponse['logs'][number];
+type InstanceLogEntry = InstanceResourcesResponse['logs'][number];
 export type LogFilter = 'all' | 'important' | 'errors' | 'warnings' | 'system-info';
-export type LogLineKind = 'error' | 'warning' | 'system' | 'info';
+type LogLineKind = 'error' | 'warning' | 'system' | 'info';
 
 export interface ClassifiedLogLine {
   index: number;
@@ -24,7 +24,7 @@ export const LOG_FILTER_LABELS: Record<LogFilter, string> = {
 export const LOG_TAIL_POLL_MS = 2500;
 export const LOG_RESOURCE_POLL_MS = 10000;
 
-export function currentLogRank(name: string): number {
+function currentLogRank(name: string): number {
   const lower = name.toLowerCase();
   if (lower === 'latest.log') return 0;
   if (lower === 'current.log') return 1;
@@ -51,7 +51,7 @@ export function sortLogs(logs: InstanceLogEntry[]): InstanceLogEntry[] {
   return next;
 }
 
-export function classifyLogLine(text: string): LogLineKind {
+function classifyLogLine(text: string): LogLineKind {
   const lower = text.toLowerCase();
   if (/\b(errors?|fatal|exceptions?|crashes?|crashed)\b/.test(lower)) return 'error';
   if (/\bwarn(?:ing|ings|ed)?\b/.test(lower)) return 'warning';

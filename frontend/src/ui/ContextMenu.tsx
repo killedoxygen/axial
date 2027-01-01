@@ -3,14 +3,16 @@ import { signal } from '@preact/signals';
 import { Icon, type IconName } from './Icons';
 import { Popover } from './Popover';
 
-export interface ContextMenuItem {
-  icon?: IconName;
-  label: string;
-  onSelect: () => void;
-  danger?: boolean;
-  disabled?: boolean;
-  divider?: boolean;
-}
+export type ContextMenuItem =
+  | { divider: true }
+  | {
+      divider?: undefined;
+      icon?: IconName;
+      label: string;
+      onSelect: () => void;
+      danger?: boolean;
+      disabled?: boolean;
+    };
 
 interface MenuSpec {
   at: DOMRect;
