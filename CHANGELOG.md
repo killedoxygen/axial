@@ -21,6 +21,7 @@ bullets. `## [Unreleased]` collects work that has not shipped yet.
 - On Windows, Axial says once why Windows will ask about Java when you open Multiplayer, and what to choose. The note comes while your first game downloads
 - On a Mac, the questions about your home network and your microphone say what Minecraft needs them for
 - On a Mac, voice chat mods can use your microphone. Before, macOS refused it without asking you
+- The axolotl in the top bar says again what it tells while a game is in front. Its words stayed invisible until you came back to Axial
 
 ## [0.4.0-rc.9] - 2027-01-01
 

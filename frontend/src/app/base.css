@@ -347,7 +347,7 @@ textarea:focus-visible {
     .cp-mark-left,
     .cp-mark-right,
     .cp-rail-tile .cp-loader,
-    .cp-status-island *
+    .cp-status-wave
   ) {
   animation-play-state: paused !important;
 }
