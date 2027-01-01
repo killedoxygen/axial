@@ -16,30 +16,14 @@ pub(super) struct Archive {
     pub sha256: &'static str,
 }
 
-/// The archive for this computer.
-pub(super) fn archive() -> Option<Archive> {
-    let package = package(std::env::consts::OS, std::env::consts::ARCH)?;
-    Some(Archive {
-        url: format!("{RELEASE}{}", package.file),
-        size: package.size,
-        sha256: package.sha256,
-    })
-}
-
-/// One build of [`RELEASE`] with its exact size and hash, so that no service decides which
-/// Java a player gets.
-#[derive(Clone, Copy)]
-struct Package {
-    file: &'static str,
-    size: u64,
-    sha256: &'static str,
-}
-
+/// Each build has its exact size and hash here, so that no service decides which Java a
+/// player gets.
 const RELEASE: &str = "https://cdn.azul.com/zulu/bin/zulu8.98.0.201-ca-jre8.0.514-";
 
-/// Windows on Arm translates the x64 build; Azul has no Java 8 for it.
-fn package(os: &str, arch: &str) -> Option<Package> {
-    let (file, size, sha256) = match (os, arch) {
+/// The archive for this computer. Windows on Arm translates the x64 build; Azul has no
+/// Java 8 for it.
+pub(super) fn archive() -> Option<Archive> {
+    let (file, size, sha256) = match (std::env::consts::OS, std::env::consts::ARCH) {
         ("macos", "aarch64") => (
             "macosx_aarch64.tar.gz",
             40_179_331,
@@ -72,7 +56,11 @@ fn package(os: &str, arch: &str) -> Option<Package> {
         ),
         _ => return None,
     };
-    Some(Package { file, size, sha256 })
+    Some(Archive {
+        url: format!("{RELEASE}{file}"),
+        size,
+        sha256,
+    })
 }
 
 impl Archive {
