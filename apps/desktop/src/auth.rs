@@ -65,19 +65,15 @@ enum LoginEvent {
 }
 
 /// Closes the window when it is dropped.
-struct LoginWindow<R: tauri::Runtime>(WebviewWindow<R>);
-impl<R: tauri::Runtime> Drop for LoginWindow<R> {
+struct LoginWindow(WebviewWindow);
+impl Drop for LoginWindow {
     fn drop(&mut self) {
         let _ = self.0.destroy();
     }
 }
 
 impl NativeSignIn {
-    async fn run<R: tauri::Runtime>(
-        self,
-        app: AppHandle<R>,
-        cancel: CancellationToken,
-    ) -> Result<bool, String> {
+    async fn run(self, app: AppHandle, cancel: CancellationToken) -> Result<bool, String> {
         let flow = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Ok(false),
