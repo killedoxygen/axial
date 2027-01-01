@@ -5,7 +5,6 @@ import java.lang.reflect.*;
 import java.nio.file.*;
 import java.security.*;
 import java.util.*;
-import java.util.concurrent.*;
 
 /** Runs only in the target JVM. Stream a length-delimited transcript to a digest. */
 public final class Registry {
@@ -190,65 +189,11 @@ public final class Registry {
             StandardOpenOption.CREATE_NEW);
     }
 
-    private static void observe(Thread owner, Object client) throws Exception {
-        Executor game = (Executor) client;
-        try {
-            Class<?> title = type("TitleScreen");
-            Field screen = type("Minecraft").getField(names.getProperty("Minecraft.screen"));
-            Method overlay = method("Minecraft.getOverlay");
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(90);
-            while (owner.isAlive() && System.nanoTime() < deadline) {
-                var ready = new FutureTask<>(() -> {
-                    if (overlay.invoke(client) != null) return false;
-                    if (Boolean.getBoolean("world")) {
-                        if (screen.get(client) != null || field("Minecraft.player").get(client) == null) return false;
-                    } else if (!title.isInstance(screen.get(client))) return false;
-                    new Registry().record();
-                    return true;
-                });
-                game.execute(ready);
-                if (ready.get(30, TimeUnit.SECONDS)) return;
-                Thread.sleep(50);
-            }
-            throw new IllegalStateException("Title screen timeout");
-        } finally {
-            game.execute(() -> {
-                try { method("Minecraft.stop").invoke(client); }
-                catch (Exception failure) { failure.printStackTrace(); }
-            });
-        }
-    }
-
     public static void main(String[] args) throws Exception {
         try (Reader reader = Files.newBufferedReader(Path.of("names.properties"))) { names.load(reader); }
-        Thread owner = Thread.currentThread();
-        loader = owner.getContextClassLoader();
-        if (System.getProperty("game.main") == null) {
-            method("SharedConstants.tryDetectVersion").invoke(null);
-            method("Bootstrap.bootStrap").invoke(null);
-            new Registry().record();
-            return;
-        }
-
-        // FML installs its registries during bootstrap. Observe only on the game's own thread.
-        Thread probe = new Thread(() -> {
-            try {
-                while (owner.isAlive()) {
-                    for (var frame : owner.getStackTrace()) {
-                        if (frame.getClassName().equals(names.getProperty("Minecraft"))
-                                && frame.getMethodName().equals(names.getProperty("Minecraft.run"))) {
-                            loader = owner.getContextClassLoader();
-                            Object client = method("Minecraft.getInstance").invoke(null);
-                            observe(owner, client);
-                            return;
-                        }
-                    }
-                    Thread.sleep(20);
-                }
-            } catch (Throwable failure) { failure.printStackTrace(); }
-        });
-        probe.setDaemon(true);
-        probe.start();
-        Class.forName(System.getProperty("game.main")).getMethod("main", String[].class).invoke(null, (Object)args);
+        loader = Thread.currentThread().getContextClassLoader();
+        method("SharedConstants.tryDetectVersion").invoke(null);
+        method("Bootstrap.bootStrap").invoke(null);
+        new Registry().record();
     }
 }
