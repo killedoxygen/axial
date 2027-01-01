@@ -37,7 +37,7 @@ webkit2gtk = { version = "2.0.2", features = ["v2_20"] }
 
 [target.'cfg(windows)'.dependencies]
 tempfile.workspace = true
-webview2-com = "0.38.2"
+webview2-com = "0.39.1"
 
 [build-dependencies]
 tauri-build.workspace = true
