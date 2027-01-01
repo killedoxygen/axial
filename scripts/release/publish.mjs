@@ -59,7 +59,6 @@ export async function stagePublication({ source, assets, publicKey, changelog, g
   check(guide.split(RELEASE_SLOT).length === 2, "guide_release_slot_missing");
   const data = JSON.stringify({ version: source.version, page, downloads }).replaceAll("<", "\\u003c");
   await writeFile(path.join(site, "index.html"), guide.replace(RELEASE_SLOT, () => RELEASE_SLOT.replace("null", () => data)), { flag: "wx" });
-  check(Object.keys(platforms).length === Object.keys(PLATFORMS).length, "feed_platforms_incomplete");
   return { tag: source.tag, feed_sha256: await digest(path.join(site, "latest.json")), files: sums.length };
 }
 

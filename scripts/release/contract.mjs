@@ -7,11 +7,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { pathToFileURL } from "node:url";
-import { APPLICATION_ID, PLATFORMS, payloads, releaseIdentity } from "./matrix.mjs";
+import { APPLICATION_ID, payloads, releaseIdentity } from "./matrix.mjs";
 
 const exec = promisify(execFile);
-export const SHA = /^[a-f0-9]{64}$/;
-export const COMMIT = /^[a-f0-9]{40}$/;
+const SHA = /^[a-f0-9]{64}$/;
+const COMMIT = /^[a-f0-9]{40}$/;
 
 export function check(condition, message) {
   if (!condition) throw new Error(message);
@@ -160,7 +160,7 @@ export async function verifyUpdaterSignature(directory, manifest, publicKeyFile)
           version === `version:${releaseIdentity(manifest.tag).version}` && !extra.length, "signed_updater_identity_mismatch");
       }
     }
-    return { publisher_key_sha256: createHash("sha256").update(key).digest("hex"), artifact_sha256: updater.sha256 };
+    return { artifact_sha256: updater.sha256 };
   } finally {
     await rm(work, { recursive: true, force: true });
   }
@@ -198,6 +198,5 @@ main(import.meta.url, async () => {
     const o = options(args, ["source", "assets", "platform"]);
     return verifyArtifacts(o.assets, await jsonFile(o.source), o.platform);
   }
-  if (command === "matrix") return PLATFORMS;
   throw new Error("unknown_release_command");
 });
