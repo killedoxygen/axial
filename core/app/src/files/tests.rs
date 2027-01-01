@@ -1,9 +1,5 @@
 use super::*;
-use crate::library::LibraryLifecycle;
-
-fn temporary() -> tempfile::TempDir {
-    tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap()
-}
+use crate::{library::LibraryLifecycle, testing::temp_dir};
 
 fn fixture(path: &std::path::Path) -> LibraryLifecycle {
     LibraryLifecycle::open(path).unwrap()
@@ -11,7 +7,7 @@ fn fixture(path: &std::path::Path) -> LibraryLifecycle {
 
 #[test]
 fn scoped_projection_follows_exact_directory_identity() {
-    let temp = temporary();
+    let temp = temp_dir();
     std::fs::create_dir(temp.path().join("instance")).unwrap();
     let owner = fixture(temp.path());
     let root = owner.admit().unwrap().files().unwrap();
@@ -30,8 +26,8 @@ fn scoped_projection_follows_exact_directory_identity() {
 
 #[test]
 fn unrelated_directory_cannot_be_paired_with_a_library_pin() {
-    let first = temporary();
-    let second = temporary();
+    let first = temp_dir();
+    let second = temp_dir();
     let first_owner = fixture(first.path());
     let second_owner = fixture(second.path());
     let first_pin = first_owner.admit().unwrap();

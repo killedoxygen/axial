@@ -358,11 +358,7 @@ mod tests {
     #[tokio::test]
     async fn launcher_flags_are_admitted_only_where_the_exact_vm_applies_them() {
         use ConfigPerformanceMode::{Custom, Managed, Vanilla};
-        let roots: Vec<_> = (0..4)
-            .map(|_| {
-                tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap()
-            })
-            .collect();
+        let roots: Vec<_> = (0..4).map(|_| crate::testing::temp_dir()).collect();
         let modern = vm(roots[0].path(), "25.0.1", "hotspot25-g1.txt").await;
         let legacy = vm(roots[1].path(), "1.8.0_512", "temurin8-g1.txt").await;
         let openj9 = vm(roots[2].path(), "1.8.0_472", "openj9-no-table.txt").await;

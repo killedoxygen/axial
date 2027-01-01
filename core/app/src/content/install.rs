@@ -4150,7 +4150,7 @@ pub(crate) mod tests {
             (6, "ended"),
         ];
         for (stop, how) in steps.chain(special) {
-            let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+            let root = crate::testing::temp_dir();
             let library_id = crate::library::LibraryId::new();
             let child = serde_json::json!([root.path(), library_id.to_string(), stop]);
             let output = std::process::Command::new(std::env::current_exe().unwrap())

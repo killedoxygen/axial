@@ -252,14 +252,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn temporary() -> tempfile::TempDir {
-        tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap()
-    }
+    use crate::testing::temp_dir;
 
     #[test]
     fn a_start_removes_what_an_exit_left_unfinished_or_leaving() {
-        let profile = temporary();
+        let profile = temp_dir();
         let parents = [
             "runtime",
             "compiled",
@@ -285,7 +282,7 @@ mod tests {
 
     #[test]
     fn the_folder_is_free_for_the_next_axial_once_nothing_here_uses_it() {
-        let profile = temporary();
+        let profile = temp_dir();
         let first = LibraryLifecycle::open(profile.path()).unwrap();
         let cache = first.runtime_cache().unwrap();
         drop(first);

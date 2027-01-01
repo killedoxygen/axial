@@ -403,8 +403,7 @@ mod proof_tests {
         TaskOwner,
         RuntimeDiscovery,
     ) {
-        let scratch =
-            tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+        let scratch = crate::testing::temp_dir();
         let cache = ManagedRuntimeCache::isolated_for_test().unwrap();
         let tasks = TaskOwner::new(8);
         let discovery = RuntimeDiscovery::new(cache.clone(), tasks.clone());

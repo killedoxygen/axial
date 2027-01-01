@@ -28,7 +28,7 @@ struct Home(tempfile::TempDir);
 
 impl Home {
     fn new() -> Self {
-        Self(tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap())
+        Self(crate::testing::temp_dir())
     }
 
     fn with_every_launcher() -> Self {

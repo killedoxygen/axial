@@ -560,8 +560,7 @@ pub(crate) mod tests {
     use std::time::{Duration, Instant};
 
     fn fixture() -> (tempfile::TempDir, LibraryLifecycle, ActivatedVersion) {
-        let temporary =
-            tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+        let temporary = crate::testing::temp_dir();
         let mut files = Vec::new();
         for (path, bytes) in [
             (

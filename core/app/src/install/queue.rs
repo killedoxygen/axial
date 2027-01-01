@@ -2463,8 +2463,7 @@ pub(crate) mod tests {
         TaskOwner,
         InstallQueue,
     ) {
-        let root =
-            tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+        let root = crate::testing::temp_dir();
         let library = LibraryLifecycle::open(root.path()).unwrap();
         let storage = Arc::new(MetadataStore::in_memory().unwrap());
         storage.migrate(&[MIGRATION]).unwrap();

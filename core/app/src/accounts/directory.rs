@@ -350,8 +350,7 @@ mod tests {
 
     #[test]
     fn a_renamed_player_is_another_one_and_survives_a_restart() {
-        let root =
-            tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+        let root = crate::testing::temp_dir();
         let path = root.path().join("accounts.sqlite");
         let open = || AccountDirectory::new(Arc::new(MetadataStore::open(&path).unwrap())).unwrap();
         let expected = {

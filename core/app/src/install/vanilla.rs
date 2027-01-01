@@ -1344,8 +1344,7 @@ mod tests {
 
     impl NativeFixture {
         fn new() -> Self {
-            let root =
-                tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+            let root = crate::testing::temp_dir();
             let library = crate::library::LibraryLifecycle::open(root.path()).unwrap();
             let authority = library.admit().unwrap().managed_library().unwrap();
             Self {
@@ -1894,8 +1893,7 @@ mod tests {
 
     #[tokio::test]
     async fn changed_native_source_settles_the_published_extraction_before_error() {
-        let root = tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap())
-            .expect("isolated library");
+        let root = crate::testing::temp_dir();
         let authority = ManagedLibraryTestAuthority::open(root.path()).unwrap();
         std::fs::create_dir(root.path().join("libraries")).unwrap();
         std::fs::write(

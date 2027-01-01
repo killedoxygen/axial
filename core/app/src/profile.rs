@@ -161,10 +161,7 @@ fn existing_marker(root: &Path) -> Result<Option<Vec<u8>>, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn temporary() -> tempfile::TempDir {
-        tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap()
-    }
+    use crate::testing::temp_dir;
 
     fn open(profile: &Profile) -> LibraryLifecycle {
         let id = crate::library::LibraryId::parse(&profile.id().to_string()).unwrap();
@@ -173,7 +170,7 @@ mod tests {
 
     #[test]
     fn identity_persists_and_unknown_or_installed_paths_are_refused_without_effects() {
-        let temporary = temporary();
+        let temporary = temp_dir();
         let isolated = temporary.path().join("replacement");
         let first = Profile::admit(&isolated).unwrap();
         let library = open(&first);
@@ -211,7 +208,7 @@ mod tests {
 
     #[test]
     fn a_marker_changed_after_admission_is_not_bound() {
-        let temporary = temporary();
+        let temporary = temp_dir();
         let root = temporary.path().join("replacement");
         let first = Profile::admit(&root).unwrap();
         let library = open(&first);

@@ -13,9 +13,7 @@ fn loader_list(service: &mut Arc<SetupService>) -> &mut LoaderCatalogFixture {
 }
 
 pub(crate) fn fixture() -> (tempfile::TempDir, SetupService, Arc<AccountDirectory>) {
-    let root = tempfile::Builder::new()
-        .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
-        .unwrap();
+    let root = crate::testing::temp_dir();
     let (service, accounts) = open_fixture(root.path(), crate::library::LibraryId::new());
     seed_catalog(&service);
     (root, service, accounts)
@@ -285,7 +283,7 @@ async fn automatic_resolution_keeps_the_freshly_selected_provider_build() {
     use futures_util::FutureExt;
     use std::time::Duration;
 
-    let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let root = crate::testing::temp_dir();
     let (mut service, _) = open_fixture(root.path(), crate::library::LibraryId::new());
     let library = service.instances.directories().library().clone();
     let owner = service.instances.tasks.clone();
@@ -758,7 +756,7 @@ async fn detached_setup_ready_resume(refuse_acknowledgement: bool) {
         panic!("accepted setup did not reach its Content Ready boundary: {result:?}");
     }
 
-    let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let root = crate::testing::temp_dir();
     let library_id = LibraryId::new();
     let selector = "instances::setup::readiness_tests::detached_setup_resumes_after_ready_content_rollback_or_retains_refused_intent";
     let mut child = Command::new(std::env::current_exe().unwrap())
