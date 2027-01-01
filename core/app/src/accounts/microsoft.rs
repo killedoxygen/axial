@@ -281,12 +281,15 @@ impl ProfileClient {
 
 /// A string prefix would also accept similar paths.
 pub fn is_redirect_url(url: &url::Url) -> bool {
+    is_microsoft_page(url) && url.path() == "/oauth20_desktop.srf"
+}
+
+fn is_microsoft_page(url: &url::Url) -> bool {
     url.scheme() == "https"
         && url.host_str() == Some("login.live.com")
         && url.port().is_none()
         && url.username().is_empty()
         && url.password().is_none()
-        && url.path() == "/oauth20_desktop.srf"
         && url.fragment().is_none()
 }
 
@@ -339,13 +342,7 @@ fn validate_authorization_url(raw: &str) -> Result<(), MicrosoftAuthError> {
         )
     };
     let url = url::Url::parse(raw).map_err(|_| invalid())?;
-    if url.scheme() != "https"
-        || url.host_str() != Some("login.live.com")
-        || url.port().is_some()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.fragment().is_some()
-    {
+    if !is_microsoft_page(&url) {
         return Err(invalid());
     }
     Ok(())
