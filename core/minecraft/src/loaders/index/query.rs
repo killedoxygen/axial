@@ -147,43 +147,6 @@ fn build_index_cache_name(component_id: LoaderComponentId, minecraft_version: &s
     format!("component-{component}-builds-{minecraft_version}.json")
 }
 
-#[cfg(feature = "test-support")]
-pub fn keep_builds_for_test(
-    library: &Path,
-    minecraft_version: &str,
-    index: &LoaderVersionIndex,
-    fetched_at_ms: i64,
-) -> std::io::Result<()> {
-    let name = build_index_cache_name(index.component_id, minecraft_version);
-    keep_for_test(library, &name, index, fetched_at_ms)
-}
-
-#[cfg(feature = "test-support")]
-pub fn keep_supported_versions_for_test(
-    library: &Path,
-    component_id: LoaderComponentId,
-    versions: &[LoaderGameVersion],
-    fetched_at_ms: i64,
-) -> std::io::Result<()> {
-    let name = supported_versions_cache_name(component_id);
-    keep_for_test(library, &name, versions, fetched_at_ms)
-}
-
-#[cfg(feature = "test-support")]
-fn keep_for_test(
-    library: &Path,
-    name: &str,
-    value: impl serde::Serialize,
-    fetched_at_ms: i64,
-) -> std::io::Result<()> {
-    let kept = crate::loaders::types::CachedCatalog {
-        schema_version: crate::loaders::types::LOADER_CATALOG_SCHEMA_VERSION,
-        fetched_at_ms,
-        value,
-    };
-    super::cache::write(library, name, &kept)
-}
-
 /// The version becomes part of an address and of a file name.
 fn require_plain(minecraft_version: &str) -> Result<(), LoaderError> {
     let is_plain = |ch: char| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-' | ' ');

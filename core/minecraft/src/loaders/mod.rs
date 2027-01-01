@@ -16,8 +16,8 @@ pub use api::{
 pub use index::{fetch_builds, fetch_components, fetch_supported_versions, resolve_build};
 #[cfg(feature = "test-support")]
 pub use index::{
-    fetch_fabric_builds_for_test, fetch_fabric_game_versions_for_test, keep_builds_for_test,
-    keep_supported_versions_for_test, resolve_fabric_build_for_test,
+    fetch_fabric_builds_for_test, fetch_fabric_game_versions_for_test,
+    resolve_fabric_build_for_test,
 };
 pub use install::LoaderInstall;
 pub use types::{
