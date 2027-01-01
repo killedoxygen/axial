@@ -1801,25 +1801,17 @@ pub(crate) mod tests {
     use super::*;
     use crate::content::{
         model::{CanonicalId, ContentKind, FileRef, ProviderId},
+        provenance::{ContentManifest, MANIFEST_FILE, ManifestEntry},
         resolve::{ResolutionReason, ResolvedContentItem},
     };
 
     fn loader_instance(component: LoaderComponentId) -> Instance {
         Instance {
-            id: InstanceId::new(),
-            name: component.display_name().into(),
             version_id: loaders::installed_version_id_for(component, "1.21.4", "exact-build.7")
                 .unwrap(),
-            created_at: "2026-09-27T09:00:00Z".into(),
-            last_played_at: String::new(),
-            art_seed: 42,
-            tone: None,
-            settings: crate::settings::InstanceSettings::default(),
-            java_selection: None,
-            icon: String::new(),
             loader_key: component.short_key().into(),
             minecraft_version: "1.21.4".into(),
-            revision: 0,
+            ..super::super::directory::tests::instance(component.display_name())
         }
     }
 
@@ -1944,9 +1936,33 @@ pub(crate) mod tests {
         }
     }
 
+    /// Writes the content of `pending_content_work`. The manifest is the caller's to store.
+    pub(super) fn write_content(directory: &Path, files: &[PlannedFile]) -> ContentManifest {
+        let mut manifest = ContentManifest::default();
+        for file in files {
+            let entry = ManifestEntry::managed(
+                file.canonical_id.clone(),
+                file.provider,
+                file.project_id.clone(),
+                file.version_id.clone(),
+                file.kind,
+                &file.file,
+                file.dependencies.clone(),
+                file.title.clone(),
+            )
+            .unwrap();
+            manifest.try_upsert(entry).unwrap();
+            std::fs::write(
+                directory.join("resourcepacks").join(&file.file.filename),
+                b"fixture",
+            )
+            .unwrap();
+        }
+        manifest
+    }
+
     #[tokio::test]
     async fn settled_content_completes_setup_offline_but_never_accepts_changed_evidence() {
-        use crate::content::provenance::{ContentManifest, MANIFEST_FILE, ManifestEntry};
         for drift in ["none", "file", "missing", "manifest", "witness"] {
             let (root, instances) = super::super::create::tests::fixture();
             let instances = Arc::new(instances);
@@ -1965,26 +1981,7 @@ pub(crate) mod tests {
                 unreachable!()
             };
             let files = &mut stored.artifacts;
-            let mut manifest = ContentManifest::default();
-            for file in files.iter() {
-                let entry = ManifestEntry::managed(
-                    file.canonical_id.clone(),
-                    file.provider,
-                    file.project_id.clone(),
-                    file.version_id.clone(),
-                    file.kind,
-                    &file.file,
-                    file.dependencies.clone(),
-                    file.title.clone(),
-                )
-                .unwrap();
-                manifest.try_upsert(entry).unwrap();
-                std::fs::write(
-                    directory.join("resourcepacks").join(&file.file.filename),
-                    b"fixture",
-                )
-                .unwrap();
-            }
+            let manifest = write_content(&directory, files);
             let payload = directory
                 .join("resourcepacks")
                 .join(&files[0].file.filename);
