@@ -112,6 +112,17 @@ pub struct LoaderGameFilter {
     pub game_version: Option<String>,
 }
 
+impl LoaderGameFilter {
+    /// A value that is missing or empty allows everything.
+    pub fn matches(&self, version: &ContentVersion) -> bool {
+        let allows = |wanted: &Option<String>, listed: &[String]| {
+            let wanted = wanted.as_ref().filter(|wanted| !wanted.is_empty());
+            wanted.is_none_or(|wanted| listed.contains(wanted))
+        };
+        allows(&self.loader, &version.loaders) && allows(&self.game_version, &version.game_versions)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct Page<T> {
     pub items: Vec<T>,

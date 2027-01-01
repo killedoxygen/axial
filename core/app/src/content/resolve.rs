@@ -747,7 +747,7 @@ async fn resolve_pass(
                 .collect(),
             (None, None) => Vec::new(),
         };
-        let Some(version) = pick_compatible_version(&versions, &wanted, target, kind) else {
+        let Some(version) = pick_compatible_version(&versions, &wanted) else {
             conflicts.push(unavailable_conflict(&canonical_id));
             continue;
         };
@@ -1195,7 +1195,7 @@ pub fn pick_filtered_version<'a>(
 ) -> Option<&'a ContentVersion> {
     versions
         .iter()
-        .filter(|version| version_matches_filter(version, filter))
+        .filter(|version| filter.matches(version))
         .filter(|version| version.primary_file().is_some())
         .max_by(|left, right| compare_version_rank(left, right))
 }
@@ -1204,12 +1204,8 @@ pub fn pick_filtered_version<'a>(
 fn pick_compatible_version<'a>(
     versions: &'a [ContentVersion],
     wanted: &[&str],
-    target: &ResolutionTarget,
-    kind: ContentKind,
 ) -> Option<&'a ContentVersion> {
-    let versions = versions
-        .iter()
-        .filter(|version| version_matches_target(version, target, kind));
+    let versions = versions.iter();
     if wanted.is_empty() {
         return versions
             .filter(|version| version.primary_file().is_some())
@@ -1218,26 +1214,6 @@ fn pick_compatible_version<'a>(
     versions
         .filter(|version| wanted.contains(&version.id.as_str()))
         .max_by(|left, right| compare_version_age(left, right))
-}
-
-pub fn version_matches_filter(version: &ContentVersion, filter: &LoaderGameFilter) -> bool {
-    filter.game_version.as_ref().is_none_or(|game_version| {
-        version
-            .game_versions
-            .iter()
-            .any(|candidate| candidate == game_version)
-    }) && filter
-        .loader
-        .as_ref()
-        .is_none_or(|loader| version.loaders.iter().any(|candidate| candidate == loader))
-}
-
-fn version_matches_target(
-    version: &ContentVersion,
-    target: &ResolutionTarget,
-    kind: ContentKind,
-) -> bool {
-    version_matches_filter(version, &target.filter_for(kind))
 }
 
 /// Stable releases outrank prereleases, then the newer version wins.
@@ -2673,7 +2649,7 @@ mod tests {
     }
 
     #[test]
-    fn local_target_validation_rejects_provider_filter_drift() {
+    fn the_filter_of_a_target_refuses_other_games_and_loaders() {
         let target = target(true);
         let mut wrong_game = version(
             "wrong-game",
@@ -2689,7 +2665,7 @@ mod tests {
         wrong_loader.loaders = vec!["forge".to_string()];
 
         for version in [wrong_game, wrong_loader] {
-            assert!(pick_compatible_version(&[version], &[], &target, ContentKind::Mod).is_none());
+            assert!(!target.filter_for(ContentKind::Mod).matches(&version));
         }
     }
 

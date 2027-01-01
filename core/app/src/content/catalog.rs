@@ -162,18 +162,7 @@ impl ContentService {
         let versions = map_project_versions(&project, versions)?;
         Ok(versions
             .into_iter()
-            .filter(|version| {
-                filter
-                    .loader
-                    .as_ref()
-                    .filter(|value| !value.is_empty())
-                    .is_none_or(|loader| version.loaders.contains(loader))
-                    && filter
-                        .game_version
-                        .as_ref()
-                        .filter(|value| !value.is_empty())
-                        .is_none_or(|game| version.game_versions.contains(game))
-            })
+            .filter(|version| filter.matches(version))
             .collect())
     }
 
