@@ -304,10 +304,6 @@ impl StagedFile {
     }
 
     pub fn seal_with_sync(self, sync: SyncMode<'_>) -> Result<SealedStagedFile, StageSealFailure> {
-        self.seal_inner(Some(sync))
-    }
-
-    fn seal_inner(self, sync: Option<SyncMode<'_>>) -> Result<SealedStagedFile, StageSealFailure> {
         let authority = match self.file.parent.authority() {
             Ok(authority) => authority,
             Err(error) => return Err(StageSealFailure::new(error, self)),
@@ -329,13 +325,9 @@ impl StagedFile {
             size,
             stamp,
         };
-        let published = if let Some(sync) = sync {
-            match admit_publication_bytes(&self.file, sync) {
-                Ok(handle) => Some(handle),
-                Err(error) => return Err(StageSealFailure::new(error, self)),
-            }
-        } else {
-            None
+        let published = match admit_publication_bytes(&self.file, sync) {
+            Ok(handle) => handle,
+            Err(error) => return Err(StageSealFailure::new(error, self)),
         };
         if let Err(error) = self.file.validate_revision_in(&operation, &revision) {
             return Err(StageSealFailure::new(error, self));
@@ -407,9 +399,8 @@ pub struct SealedStagedFile {
     pub(crate) file: FileCapability,
     pub(crate) token: StageToken,
     pub(crate) revision: FileRevision,
-    /// Becomes the handle of the promoted file. Missing until the bytes are
-    /// safe on the disk.
-    pub(crate) published: Option<File>,
+    /// Becomes the handle of the promoted file.
+    pub(crate) published: File,
 }
 
 impl_redacted_debug!(SealedStagedFile);
@@ -485,14 +476,6 @@ impl SealedStagedFile {
         };
         if let Err(error) = self.file.validate_bound_to(source_parent, &operation) {
             return FilePromotionOutcome::NoEffect { error, item: self };
-        }
-        if self.published.is_none() {
-            match admit_publication_bytes(&self.file, SyncMode::Full) {
-                Ok(handle) => self.published = Some(handle),
-                Err(error) => {
-                    return FilePromotionOutcome::NoEffect { error, item: self };
-                }
-            }
         }
         if let Err(error) = self.file.validate_revision_in(&operation, &self.revision) {
             return FilePromotionOutcome::NoEffect { error, item: self };
@@ -605,12 +588,7 @@ impl SealedStagedFile {
                         },
                     ));
                 }
-                match self
-                    .published
-                    .as_ref()
-                    .ok_or_else(|| identity_changed("promoted file lost its read capability"))
-                    .and_then(File::try_clone)
-                {
+                match self.published.try_clone() {
                     Ok(handle)
                         if platform::file_identity(&handle).ok() == Some(self.file.identity) =>
                     {
