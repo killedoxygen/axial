@@ -7,7 +7,6 @@ import { enrichedInstance } from './wire';
 /** @typedef {typeof import('../src/instances/detail/resources') & typeof import('../src/instances/detail/bulk-actions') & typeof import('../src/instances/detail/world-actions') & typeof import('../src/instances/detail/screenshot-actions') & typeof import('../src/instances/detail/mod-actions') & typeof import('../src/instances/detail/mod-provenance-cache')} ResourceActions */
 /** @typedef {[method: string, path: string, body?: unknown]} ApiCall */
 /** @typedef {import('../src/generated/ResolutionSelection').ResolutionSelection} ContentSelection */
-/** @typedef {import('../src/instances/detail/mod-provenance-cache').ModProvenance} ModProvenance */
 /**
  * @typedef {object} ResourceIo
  * @property {Parameters<typeof import('../src/app/toast').toast>[]} notices
@@ -486,10 +485,9 @@ test('failed update check retains listed mod details and an explicit failure', a
       throw new Error('Offline');
     },
   });
-  /** @type {ModProvenance[]} */
-  const states = [];
-  await actions.fetchModProvenance(instance.id, (state) => states.push(state));
-  const latest = states[states.length - 1];
+  await actions.fetchModProvenance(instance.id);
+  const latest = actions.cachedModProvenance(instance.id);
+  assert.ok(latest);
   assert.equal(latest.entries.get('a.jar')?.canonical_id, 'modrinth:a');
   assert.equal(latest.updates.size, 0);
   assert.ok(latest.updateError);
@@ -513,10 +511,10 @@ test('a project is asked for its picture once, and an unanswered request is aske
     assert.ok(provenance);
     return ['a.jar', 'b.jar'].map((file) => actions.artFor(provenance, provenance.entries.get(file), undefined));
   };
-  await actions.fetchModProvenance(instance.id, () => {});
+  await actions.fetchModProvenance(instance.id);
   assert.deepEqual(pictures(), [undefined, undefined]);
-  await actions.fetchModProvenance(instance.id, () => {});
-  await actions.fetchModProvenance(instance.id, () => {});
+  await actions.fetchModProvenance(instance.id);
+  await actions.fetchModProvenance(instance.id);
   assert.deepEqual(pictures(), ['https://cdn.example/a.png', undefined]);
   assert.equal(asked, 2);
 });
@@ -525,18 +523,15 @@ test('late provenance update failure cannot replace newer instance details', asy
   const oldUpdates = deferred();
   let checks = 0;
   const { actions } = setup({ updates: async () => (++checks === 1 ? oldUpdates.promise : { updates: [] }) });
-  /** @type {ModProvenance[]} */
-  const states = [];
-  const first = actions.fetchModProvenance(instance.id, (state) => states.push(state));
+  const first = actions.fetchModProvenance(instance.id);
   await Promise.resolve();
-  await actions.fetchModProvenance(instance.id, (state) => states.push(state));
-  const before = states.length;
+  await actions.fetchModProvenance(instance.id);
+  const newest = actions.cachedModProvenance(instance.id);
+  assert.ok(newest);
   oldUpdates.reject(new Error('Stale error'));
   await first;
-  assert.equal(states.length, before);
-  const cached = actions.cachedModProvenance(instance.id);
-  assert.ok(cached);
-  assert.equal(cached.updateError, undefined);
+  assert.equal(actions.cachedModProvenance(instance.id), newest);
+  assert.equal(newest.updateError, undefined);
 });
 
 test('screenshot media remains scoped to independently encoded instance and file names', () => {
