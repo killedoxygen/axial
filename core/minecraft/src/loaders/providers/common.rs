@@ -9,7 +9,7 @@ use crate::loaders::types::{
     LoaderSelectionSource, LoaderTerm, LoaderTermEvidence, LoaderTermSource,
 };
 use crate::types::VersionSubjectKind;
-use crate::version_meta::MinecraftVersionMeta;
+use crate::version_meta::{MinecraftVersionMeta, compare_numeric_series};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
@@ -310,17 +310,8 @@ pub fn parse_version_triplet(version: &str) -> Option<Vec<u32>> {
 }
 
 pub fn minecraft_version_at_least(version: &str, target: &[u32]) -> bool {
-    let Some(parts) = parse_version_triplet(version) else {
-        return false;
-    };
-    for index in 0..target.len().max(parts.len()) {
-        let left = *parts.get(index).unwrap_or(&0);
-        let right = *target.get(index).unwrap_or(&0);
-        if left != right {
-            return left > right;
-        }
-    }
-    true
+    parse_version_triplet(version)
+        .is_some_and(|parts| compare_numeric_series(&parts, target).is_ge())
 }
 
 pub fn is_prerelease_loader_version(version: &str) -> bool {

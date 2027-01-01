@@ -582,7 +582,7 @@ fn compare_tokenized_like(left: &str, right: &str) -> Ordering {
     Ordering::Equal
 }
 
-fn compare_numeric_series(left: &[u32], right: &[u32]) -> Ordering {
+pub(crate) fn compare_numeric_series(left: &[u32], right: &[u32]) -> Ordering {
     let len = left.len().max(right.len());
     for index in 0..len {
         let left_value = left.get(index).copied().unwrap_or(0);
