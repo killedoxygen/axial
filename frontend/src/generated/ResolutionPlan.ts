@@ -3,7 +3,7 @@ import type { Game } from "./Game";
 import type { PlanConflict } from "./PlanConflict";
 import type { PlanItem } from "./PlanItem";
 
-export type ResolutionPlan = { instance_id?: string, loader: string, game_version: string, 
+export type ResolutionPlan = { 
 /**
  * The game that the instance gets with this, when its own can't run it.
  */

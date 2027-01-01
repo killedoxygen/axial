@@ -443,13 +443,8 @@ pub struct ModpackFileOption {
 
 #[derive(Clone, Debug, Serialize, TS)]
 pub struct ModpackFilesPlan {
-    pub canonical_id: CanonicalId,
     pub version_id: String,
     pub name: String,
-    pub minecraft: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub loader: Option<String>,
     /// The game that a plain instance gets with the mods of this pack.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -519,16 +514,9 @@ pub struct PackFilePreview {
 
 impl PackFilePreview {
     pub fn snapshot(&self) -> ModpackFilesPlan {
-        let index = self.pack.archive.index();
         ModpackFilesPlan {
-            canonical_id: self.pack.canonical_id.clone(),
             version_id: self.pack.version_id.clone(),
-            name: index.name.clone(),
-            minecraft: index.minecraft.clone(),
-            loader: index
-                .loader
-                .as_ref()
-                .map(|l| l.component_id.short_key().to_string()),
+            name: self.pack.archive.index().name.clone(),
             new_game: self.new_game.clone(),
             files: (0..self.files.len())
                 .map(|index| ModpackFileOption {

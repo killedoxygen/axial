@@ -34,16 +34,9 @@ pub struct PlanItem {
     pub canonical_id: CanonicalId,
     pub title: String,
     pub kind: ContentKind,
-    pub project_id: String,
     pub version_id: String,
     pub version_number: String,
     pub filename: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub sha1: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub sha512: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub size: Option<u64>,
@@ -86,11 +79,6 @@ pub struct PlanConflict {
 
 #[derive(Clone, Debug, Serialize, TS)]
 pub struct ResolutionPlan {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub instance_id: Option<String>,
-    pub loader: String,
-    pub game_version: String,
     /// The game that the instance gets with this, when its own can't run it.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -100,15 +88,8 @@ pub struct ResolutionPlan {
     pub total_download_bytes: u64,
 }
 
-pub fn into_plan(
-    resolution: &ContentResolution,
-    instance_id: Option<String>,
-    target: &ResolutionTarget,
-) -> ResolutionPlan {
+pub fn into_plan(resolution: &ContentResolution) -> ResolutionPlan {
     ResolutionPlan {
-        instance_id,
-        loader: target.loader.clone(),
-        game_version: target.game_version.clone(),
         new_game: None,
         total_download_bytes: resolution
             .items
@@ -123,12 +104,9 @@ pub fn into_plan(
                 canonical_id: item.canonical_id.clone(),
                 title: item.title.clone(),
                 kind: item.kind,
-                project_id: item.project_id.clone(),
                 version_id: item.version_id.clone(),
                 version_number: item.version_number.clone(),
                 filename: item.file.filename.clone(),
-                sha1: item.file.sha1.clone(),
-                sha512: item.file.sha512.clone(),
                 size: item.file.size,
                 dependencies: item.dependencies.clone(),
                 reason: item.reason,
@@ -160,12 +138,8 @@ pub fn into_plan(
 
 /// Also names the files of the player at the destinations. One with the same
 /// bytes is kept, and another one needs the player's choice.
-pub fn into_instance_plan(
-    plan: &TargetedPlan,
-    instance_id: String,
-    new_game: Option<Game>,
-) -> ResolutionPlan {
-    let mut view = into_plan(plan.resolution(), Some(instance_id), plan.state().target());
+pub fn into_instance_plan(plan: &TargetedPlan, new_game: Option<Game>) -> ResolutionPlan {
+    let mut view = into_plan(plan.resolution());
     view.new_game = new_game;
     for existing in plan.existing_files() {
         let Some(item) = view
@@ -273,8 +247,6 @@ pub struct InstalledContent {
 pub struct InstalledEntry {
     pub canonical_id: CanonicalId,
     pub kind: ContentKind,
-    pub provider: ProviderId,
-    pub project_id: String,
     pub version_id: String,
     pub filename: String,
     pub enabled: bool,
@@ -291,8 +263,6 @@ pub struct InstalledEntry {
 pub struct InstalledPack {
     pub canonical_id: CanonicalId,
     pub provider: ProviderId,
-    pub project_id: String,
-    pub version_id: String,
     pub paths: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -312,8 +282,6 @@ pub fn installed(manifest: &ContentManifest, live: &LiveManagedContent) -> Insta
             Some(InstalledEntry {
                 canonical_id: entry.canonical_id().clone(),
                 kind: entry.kind(),
-                provider: entry.provider(),
-                project_id: entry.project_id().into(),
                 version_id: entry.version_id().into(),
                 filename: entry.managed_filename()?.as_str().into(),
                 enabled: entry.enabled(),
@@ -333,8 +301,6 @@ pub fn installed(manifest: &ContentManifest, live: &LiveManagedContent) -> Insta
         .map(|entry| InstalledPack {
             canonical_id: entry.canonical_id().clone(),
             provider: entry.provider(),
-            project_id: entry.project_id().into(),
-            version_id: entry.version_id().into(),
             paths: entry.pack_paths().map(Into::into).collect(),
             title: entry.title().map(Into::into),
             version_number: entry.version_number().map(Into::into),

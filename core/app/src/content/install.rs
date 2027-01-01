@@ -3325,7 +3325,7 @@ pub(crate) mod tests {
         let directory = root.path().join("instances").join(id.as_str());
         std::fs::write(directory.join("resourcepacks/known.zip"), b"known").unwrap();
         let plan = known_pack_plan(&owner, &id).await;
-        let view = super::super::view::into_instance_plan(&plan, id.to_string(), None);
+        let view = super::super::view::into_instance_plan(&plan, None);
         assert!(view.conflicts.is_empty());
         assert_eq!(view.total_download_bytes, 0);
         assert_eq!(
@@ -3372,12 +3372,8 @@ pub(crate) mod tests {
         let directory = root.path().join("instances").join(id.as_str());
         std::fs::write(directory.join("resourcepacks/known.zip"), b"mine!").unwrap();
         let plan = known_pack_plan(&owner, &id).await;
-        let view = serde_json::to_value(super::super::view::into_instance_plan(
-            &plan,
-            id.to_string(),
-            None,
-        ))
-        .unwrap();
+        let view =
+            serde_json::to_value(super::super::view::into_instance_plan(&plan, None)).unwrap();
         assert_eq!(view["items"][0]["existing_file"], "different");
         assert_eq!(
             view["conflicts"],

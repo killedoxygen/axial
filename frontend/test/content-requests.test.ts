@@ -23,10 +23,8 @@ function deferred<T>() {
 
 function plan(files = ['a', 'b'], installed: string[] = []): ModpackFilesPlan {
   return {
-    canonical_id: 'modrinth:pack',
     version_id: 'pack-version',
     name: 'Example pack',
-    minecraft: '1.21.1',
     files: files.map((name) => ({
       selection_id: name,
       filename: `${name}.jar`,

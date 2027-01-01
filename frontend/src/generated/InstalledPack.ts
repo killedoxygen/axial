@@ -5,4 +5,4 @@ import type { ProviderId } from "./ProviderId";
 /**
  * Only its name and paths are known here. The files belong to other entries.
  */
-export type InstalledPack = { canonical_id: CanonicalId, provider: ProviderId, project_id: string, version_id: string, paths: Array<string>, title?: string, version_number?: string, };
+export type InstalledPack = { canonical_id: CanonicalId, provider: ProviderId, paths: Array<string>, title?: string, version_number?: string, };
