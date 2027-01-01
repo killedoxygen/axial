@@ -231,17 +231,23 @@ struct Entry {
 
 impl Entry {
     fn view(&self, id: &str) -> InstallStatusResponse {
-        self.status.view(id, &self.request)
+        let phase = &self.status.phase;
+        InstallStatusResponse {
+            install_id: id.into(),
+            operation_id: self.status.operation_id.clone(),
+            done: phase.is_finished(),
+            outcome: match phase {
+                Phase::Finished(outcome) => Some(*outcome),
+                _ => None,
+            },
+            view_model: phase.view(),
+        }
     }
 }
 
-#[derive(Clone)]
 struct Status {
-    revision: u64,
     operation_id: OperationId,
     phase: Phase,
-    /// Latest event per download phase.
-    progress: Vec<DownloadProgress>,
 }
 
 #[derive(Clone, Debug)]
@@ -250,11 +256,7 @@ enum Phase {
     Starting,
     Running(DownloadProgress),
     SettlementRequired,
-    Finished {
-        outcome: InstallOutcome,
-        error: Option<InstallError>,
-        detail: Option<String>,
-    },
+    Finished(InstallOutcome),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -276,7 +278,7 @@ impl Waiting {
 
 impl Phase {
     fn is_finished(&self) -> bool {
-        matches!(self, Self::Finished { .. })
+        matches!(self, Self::Finished(_))
     }
 
     fn is_settlement(&self) -> bool {
@@ -331,7 +333,7 @@ impl Phase {
                     ..plain(&event.phase, label)
                 }
             }
-            Self::Finished { outcome, .. } => {
+            Self::Finished(outcome) => {
                 let (phase_id, label) = match outcome {
                     InstallOutcome::Succeeded => ("done", "Installation complete"),
                     InstallOutcome::Failed => ("error", "Installation failed"),
@@ -356,65 +358,8 @@ impl Phase {
 impl Status {
     fn new(phase: Phase) -> Self {
         Self {
-            revision: 1,
             operation_id: OperationId::new(),
             phase,
-            progress: Vec::new(),
-        }
-    }
-
-    fn bump(&mut self) {
-        self.revision = self.revision.saturating_add(1);
-    }
-
-    fn finish(
-        &mut self,
-        outcome: InstallOutcome,
-        error: Option<InstallError>,
-        detail: Option<String>,
-    ) {
-        self.bump();
-        self.phase = Phase::Finished {
-            outcome,
-            error,
-            detail,
-        };
-    }
-
-    fn view(&self, id: &str, request: &InstallQueueRequest) -> InstallStatusResponse {
-        let allowed_actions = match self.phase {
-            Phase::Queued(_) => vec![InstallActionViewModel::enabled(
-                "remove_from_queue",
-                "Remove from queue",
-            )],
-            Phase::Starting if !matches!(request, InstallQueueRequest::Content { .. }) => {
-                vec![InstallActionViewModel::enabled("cancel", "Cancel install")]
-            }
-            _ => Vec::new(),
-        };
-        let (outcome, failure_view_model) = match &self.phase {
-            Phase::Finished {
-                outcome,
-                error,
-                detail,
-            } => (
-                Some(*outcome),
-                error.map(|error| failure_view(error, detail.clone())),
-            ),
-            _ => (None, None),
-        };
-        InstallStatusResponse {
-            revision: self.revision,
-            queue_id: id.into(),
-            outcome,
-            allowed_actions,
-            install_id: id.into(),
-            operation_id: self.operation_id.clone(),
-            done: self.phase.is_finished(),
-            progress: self.progress.clone(),
-            view_model: self.phase.view(),
-            failure_view_model,
-            failure_point: None,
         }
     }
 }
@@ -1175,10 +1120,8 @@ impl InstallQueue {
             .position(|queued| queued == id)
             .ok_or(InstallError::NotFound)?;
         let entry = state.entries.get_mut(id).ok_or(InstallError::NotFound)?;
-        let mut status = entry.status.clone();
-        status.finish(InstallOutcome::Removed, None, None);
         end_row(&self.inner.storage, id, entry.setup.as_ref())?;
-        entry.status = status;
+        entry.status.phase = Phase::Finished(InstallOutcome::Removed);
         entry.pin = None;
         entry.setup = None;
         state.queued.remove(position);
@@ -1827,7 +1770,6 @@ impl InstallQueue {
                 return Err(InstallError::Busy);
             }
             entry.status.phase = Phase::Starting;
-            entry.status.bump();
             if entry.setup.is_some() {
                 state.registry_revision = state.registry_revision.saturating_add(1);
             }
@@ -1946,22 +1888,11 @@ impl InstallQueue {
         };
         if matches!(
             entry.status.phase,
-            Phase::Finished { .. } | Phase::SettlementRequired
+            Phase::Finished(_) | Phase::SettlementRequired
         ) {
             return;
         }
-        entry.status.phase = Phase::Running(event.clone());
-        if let Some(previous) = entry
-            .status
-            .progress
-            .iter_mut()
-            .find(|previous| previous.phase == event.phase)
-        {
-            *previous = event;
-        } else if entry.status.progress.len() < 32 {
-            entry.status.progress.push(event);
-        }
-        entry.status.bump();
+        entry.status.phase = Phase::Running(event);
         publish(&self.inner, &mut state);
     }
 
@@ -1979,7 +1910,7 @@ impl InstallQueue {
         if entry.status.phase.is_finished() {
             return;
         }
-        entry.status.finish(outcome, error, detail.clone());
+        entry.status.phase = Phase::Finished(outcome);
         let stopped = entry
             .setup
             .as_ref()
@@ -2028,7 +1959,6 @@ impl InstallQueue {
         if let Some(entry) = state.entries.get_mut(id) {
             setup_changed = entry.setup.is_some() && !entry.status.phase.is_settlement();
             entry.status.phase = Phase::SettlementRequired;
-            entry.status.bump();
         }
         if setup_changed {
             state.registry_revision = state.registry_revision.saturating_add(1);
@@ -3214,10 +3144,7 @@ pub(crate) mod tests {
                 )
                 .unwrap();
             let queue = queue.with_content(content.clone(), mutations.clone());
-            let accepted = queue
-                .enqueue_setup(work.clone(), false)
-                .await
-                .unwrap();
+            let accepted = queue.enqueue_setup(work.clone(), false).await.unwrap();
             let content_id = accepted.started_install.unwrap().install_id;
             let runtime_id = accepted
                 .items

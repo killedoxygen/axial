@@ -3,7 +3,7 @@ use crate::{
     instances::game::Game,
     public::{OperationId, Tone},
 };
-use axial_minecraft::{DownloadProgress, LoaderComponentId};
+use axial_minecraft::LoaderComponentId;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -35,21 +35,13 @@ pub struct InstallProgressViewModel {
     pub active_step: Option<InstallProgressStepViewModel>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct InstallStatusResponse {
-    pub revision: u64,
-    pub queue_id: String,
-    pub outcome: Option<InstallOutcome>,
-    pub allowed_actions: Vec<InstallActionViewModel>,
     pub install_id: String,
     pub operation_id: OperationId,
     pub done: bool,
-    pub progress: Vec<DownloadProgress>,
+    pub outcome: Option<InstallOutcome>,
     pub view_model: InstallProgressViewModel,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub failure_view_model: Option<InstallFailureViewModel>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub failure_point: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, TS)]
@@ -269,7 +261,7 @@ impl From<&InstallQueueRequest> for InstallKind {
 }
 
 /// Reported once the files and the records are stored.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InstallOutcome {
     Succeeded,
