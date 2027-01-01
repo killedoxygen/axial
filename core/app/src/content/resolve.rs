@@ -1,7 +1,7 @@
 //! Finds the versions that fit together for what the player chose, with
 //! everything they need.
 
-use super::catalog::{ContentError, ContentService};
+use super::catalog::{ContentError, ContentService, MAX_BULK_IDS};
 use super::install::{PlannedFile, validate_planned_artifact};
 use super::model::{
     CanonicalId, ContentDependency, ContentKind, ContentVersion, DependencyKind, FileRef,
@@ -13,6 +13,7 @@ use ts_rs::TS;
 
 /// An exact version that turns up late starts the search again with it.
 const MAX_PASSES: usize = 34;
+use futures_util::{StreamExt, TryStreamExt, future::join_all, stream};
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
@@ -1039,17 +1040,48 @@ pub async fn available_updates(
         .filter(|entry| live.contains(entry))
         .cloned()
         .collect();
+    let files = installed.iter();
+    let files: Vec<_> = files
+        .filter(|entry| entry.kind() != ContentKind::Modpack)
+        .collect();
     let mut complete = true;
+    let mut known = HashMap::new();
+    let chunks = files.chunks(MAX_BULK_IDS);
+    let answers = join_all(
+        chunks
+            .clone()
+            .map(|files| newer_together(service, target, files)),
+    )
+    .await;
+    for (files, answer) in chunks.zip(answers) {
+        match answer {
+            Ok(newer) => known.extend(newer),
+            Err(error) if error.is_transient() => {
+                complete = false;
+                known.extend(files.iter().map(|entry| (entry.canonical_id(), None)));
+            }
+            Err(ContentError::Provider(_) | ContentError::ProviderMetadataInvalid(_)) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let alone = files
+        .iter()
+        .filter(|entry| !known.contains_key(entry.canonical_id()));
+    let lists: Vec<_> = alone
+        .map(|entry| async {
+            let filter = target.filter_for(entry.kind());
+            service.versions(entry.canonical_id(), &filter).await
+        })
+        .collect();
+    let mut lists = stream::iter(lists).buffered(8);
     let mut candidates = Vec::new();
-    for entry in &installed {
-        if entry.kind() == ContentKind::Modpack {
+    for entry in files {
+        if let Some(newer) = known.remove(entry.canonical_id()) {
+            candidates.extend(newer.map(|version| (entry, version)));
             continue;
         }
-        let versions = match service
-            .versions(entry.canonical_id(), &target.filter_for(entry.kind()))
-            .await
-        {
-            Ok(versions) => versions,
+        let versions = match lists.try_next().await {
+            Ok(versions) => versions.unwrap_or_default(),
             Err(error @ (ContentError::Provider(_) | ContentError::ProviderMetadataInvalid(_))) => {
                 complete &= !error.is_transient();
                 continue;
@@ -1105,6 +1137,56 @@ pub async fn available_updates(
         }
     }
     Ok(super::view::UpdatesResponse { updates, complete })
+}
+
+/// What [`newer_version`] finds for these files, without reading all versions of their projects.
+/// An entry is missing if that can't tell: the provider no longer lists its version for this
+/// game, or the newest version has no single file to install.
+async fn newer_together<'a>(
+    service: &ContentService,
+    target: &ResolutionTarget,
+    entries: &[&'a ManifestEntry],
+) -> Result<HashMap<&'a CanonicalId, Option<ContentVersion>>, ContentError> {
+    use ReleaseChannel::{Alpha, Beta, Release};
+    let hashes: Vec<_> = entries.iter().filter_map(|entry| entry.sha512()).collect();
+    let own = service.versions_of_files(&hashes, None).await?;
+    let mut groups: HashMap<_, Vec<_>> = HashMap::new();
+    for entry in entries {
+        let Some((hash, (project, current))) =
+            entry.sha512().and_then(|hash| own.get_key_value(hash))
+        else {
+            continue;
+        };
+        if project == entry.canonical_id()
+            && current.id == entry.version_id()
+            && target.filter_for(entry.kind()).matches(current)
+        {
+            let group = groups.entry((entry.kind(), current.channel)).or_default();
+            group.push((entry.canonical_id(), hash.as_str(), current));
+        }
+    }
+    let mut newer = HashMap::new();
+    for ((kind, channel), group) in groups {
+        let channels: &[_] = match channel {
+            Release => &[Release],
+            Beta => &[Release, Beta],
+            Alpha => &[Release, Beta, Alpha],
+        };
+        let filter = target.filter_for(kind);
+        let hashes: Vec<_> = group.iter().map(|(_, hash, _)| *hash).collect();
+        let newest = Some((&filter, channels));
+        let mut newest = service.versions_of_files(&hashes, newest).await?;
+        for (id, hash, current) in group {
+            let Some((project, version)) = newest.remove(hash) else {
+                continue;
+            };
+            if &project == id && filter.matches(&version) && version.primary_file().is_some() {
+                let is_newer = compare_version_age(&version, current) == Ordering::Greater;
+                newer.insert(id, is_newer.then_some(version));
+            }
+        }
+    }
+    Ok(newer)
 }
 
 /// The version to update to: the newest one that is at least as stable as the
@@ -1812,7 +1894,90 @@ mod tests {
             .await,
             Err(ContentError::Cancelled)
         ));
-        assert!(fixture.requests.lock().unwrap().is_empty());
+        // Neither the invalid version nor anything after the end was sent.
+        assert_eq!(*fixture.requests.lock().unwrap(), ["/v2/version_files"]);
+    }
+
+    #[tokio::test]
+    async fn available_updates_ask_for_all_files_together_and_alone_only_for_the_rest() {
+        use crate::testing::{Reply, Server};
+        use sha2::{Digest, Sha512};
+        let hash = |project: &str| hex::encode(Sha512::digest(project));
+        let projects = ["behind", "newest", "unlisted"];
+        let mut manifest = ContentManifest::default();
+        for project in projects {
+            let file = FileRef {
+                sha512: Some(hash(project)),
+                ..file(&format!("{project}.jar"), Some(1))
+            };
+            let entry = ManifestEntry::managed(
+                CanonicalId::for_project(ProviderId::Modrinth, project),
+                ProviderId::Modrinth,
+                project.into(),
+                format!("{project}-v1"),
+                ContentKind::Mod,
+                &file,
+                Vec::new(),
+                None,
+            );
+            manifest.try_upsert(entry.unwrap()).unwrap();
+        }
+        let live = LiveManagedContent::from_entries(manifest.entries());
+        let version = |project: &str, number: u8| {
+            let id = format!("{project}-v{number}");
+            let mut version = provider_version(&id, project, Vec::new());
+            version["date_published"] = json!(format!("2026-0{number}-01T00:00:00Z"));
+            version
+        };
+        let mut unlisted = version("unlisted", 1);
+        unlisted["game_versions"] = json!(["1.20.1"]);
+
+        let server = Server::start(vec![
+            Reply::json(json!({
+                hash("behind"): version("behind", 1),
+                hash("newest"): version("newest", 1),
+                hash("unlisted"): unlisted,
+            })),
+            Reply::json(json!({
+                hash("behind"): version("behind", 2),
+                hash("newest"): version("newest", 1),
+            })),
+            Reply::json(json!([version("unlisted", 2)])),
+        ]);
+        let service = ContentService::at(&server.url("/v2/"));
+        let answer = available_updates(&service, &resolver_target(), &manifest, &live)
+            .await
+            .unwrap();
+        let found: Vec<_> = answer
+            .updates
+            .iter()
+            .map(|it| &it.latest_version_id)
+            .collect();
+        assert_eq!(found, ["behind-v2", "unlisted-v2"]);
+        assert!(answer.complete);
+        let requests = server.finish().requests;
+        assert!(
+            requests[1]
+                .line
+                .starts_with("POST /v2/version_files/update ")
+        );
+        let body: Value = serde_json::from_slice(&requests[1].body).unwrap();
+        assert_eq!(body["loaders"], json!(["fabric"]));
+        assert_eq!(body["game_versions"], json!(["1.21.11"]));
+        assert_eq!(body["version_types"], json!(["release"]));
+        assert!(
+            requests[2]
+                .line
+                .starts_with("GET /v2/project/unlisted/version?")
+        );
+
+        let server = Server::start(vec![Reply::status(503, "")]);
+        let service = ContentService::at(&server.url("/v2/"));
+        let answer = available_updates(&service, &resolver_target(), &manifest, &live)
+            .await
+            .unwrap();
+        assert!(answer.updates.is_empty() && !answer.complete);
+        server.finish();
     }
 
     #[tokio::test]
