@@ -4,7 +4,7 @@ use super::common::{
     FABRIC_META_BASE, build_record, fetch_json, infer_loader_build_metadata, profile_install_source,
 };
 use crate::loaders::types::{
-    LoaderBuildRecord, LoaderComponentId, LoaderError, LoaderInstallStrategy, LoaderVersionIndex,
+    LoaderBuildRecord, LoaderComponentId, LoaderError, LoaderVersionIndex,
 };
 use serde::Deserialize;
 
@@ -74,12 +74,7 @@ pub(crate) async fn fetch_builds_from(
             continue;
         }
         let meta = infer_loader_build_metadata(&loader.version, Some(loader.stable));
-        let install = profile_install_source(
-            FABRIC_META_BASE,
-            LoaderInstallStrategy::FabricProfile,
-            minecraft_version,
-            &loader.version,
-        )?;
+        let install = profile_install_source(FABRIC_META_BASE, minecraft_version, &loader.version)?;
         let version = loader.version;
         let component = LoaderComponentId::Fabric;
         records.push(build_record(

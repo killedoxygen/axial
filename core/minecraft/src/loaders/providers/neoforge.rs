@@ -62,9 +62,7 @@ pub fn parse_builds_from_maven_metadata(
 mod tests {
     use super::{parse_builds_from_maven_metadata, parse_game_versions_from_maven_metadata};
     use crate::loaders::api::parse_build_id;
-    use crate::loaders::types::{
-        LoaderArtifactKind, LoaderComponentId, LoaderInstallSource, LoaderInstallStrategy,
-    };
+    use crate::loaders::types::{LoaderComponentId, LoaderInstallSource};
 
     #[test]
     fn game_versions_are_unstable_when_only_beta_builds_exist() {
@@ -107,8 +105,6 @@ mod tests {
         assert_eq!(builds, vec!["21.5.74-beta", "21.5.73"]);
         for build in &index.builds {
             assert_eq!(build.minecraft_version, "1.21.5");
-            assert_eq!(build.strategy, LoaderInstallStrategy::NeoForgeModern);
-            assert_eq!(build.artifact_kind, LoaderArtifactKind::InstallerJar);
             let version = &build.loader_version;
             assert_eq!(
                 build.install_source,

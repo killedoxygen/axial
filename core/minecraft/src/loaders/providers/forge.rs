@@ -75,7 +75,7 @@ pub async fn fetch_builds(
 mod tests {
     use super::parse_game_versions_from_maven_metadata;
     use crate::loaders::providers::common::forge_install_source;
-    use crate::loaders::types::{LoaderArtifactKind, LoaderInstallSource, LoaderInstallStrategy};
+    use crate::loaders::types::LoaderInstallSource::{InstallerJar, LegacyArchive};
 
     #[test]
     fn game_versions_are_unstable_when_only_prerelease_forge_builds_exist() {
@@ -111,103 +111,35 @@ mod tests {
 
     #[test]
     fn classifies_forge_install_sources_by_era() {
-        use LoaderArtifactKind::{InstallerJar, LegacyArchive};
-        use LoaderInstallStrategy::{ForgeEarliestLegacy, ForgeLegacyInstaller, ForgeModern};
-        for (minecraft, forge, expected_strategy, expected_kind, suffix) in [
-            (
-                "1.1",
-                "1.3.4.29",
-                ForgeEarliestLegacy,
-                LegacyArchive,
-                "client.zip",
-            ),
-            (
-                "1.2.4",
-                "2.0.0.68",
-                ForgeEarliestLegacy,
-                LegacyArchive,
-                "client.zip",
-            ),
-            (
-                "1.3.2",
-                "4.3.5.318",
-                ForgeEarliestLegacy,
-                LegacyArchive,
-                "universal.zip",
-            ),
-            (
-                "1.4.7",
-                "6.6.2.534",
-                ForgeEarliestLegacy,
-                LegacyArchive,
-                "universal.zip",
-            ),
-            (
-                "1.5.1",
-                "7.7.2.682",
-                ForgeEarliestLegacy,
-                LegacyArchive,
-                "universal.zip",
-            ),
-            (
-                "1.5.2",
-                "7.8.1.738",
-                ForgeLegacyInstaller,
-                InstallerJar,
-                "installer.jar",
-            ),
-            (
-                "1.6.4",
-                "9.11.1.1345",
-                ForgeLegacyInstaller,
-                InstallerJar,
-                "installer.jar",
-            ),
+        for (minecraft, forge, has_installer, suffix) in [
+            ("1.1", "1.3.4.29", false, "client.zip"),
+            ("1.2.4", "2.0.0.68", false, "client.zip"),
+            ("1.3.2", "4.3.5.318", false, "universal.zip"),
+            ("1.4.7", "6.6.2.534", false, "universal.zip"),
+            ("1.5.1", "7.7.2.682", false, "universal.zip"),
+            ("1.5.2", "7.8.1.738", true, "installer.jar"),
+            ("1.6.4", "9.11.1.1345", true, "installer.jar"),
             (
                 "1.7.10_pre4",
                 "10.12.2.1149-prerelease",
-                ForgeLegacyInstaller,
-                InstallerJar,
+                true,
                 "installer.jar",
             ),
-            (
-                "1.12.2",
-                "14.23.5.2859",
-                ForgeLegacyInstaller,
-                InstallerJar,
-                "installer.jar",
-            ),
-            ("1.13", "25.0.0", ForgeModern, InstallerJar, "installer.jar"),
-            (
-                "1.21.11",
-                "61.1.5",
-                ForgeModern,
-                InstallerJar,
-                "installer.jar",
-            ),
-            (
-                "26.2-rc-1",
-                "65.0.0",
-                ForgeModern,
-                InstallerJar,
-                "installer.jar",
-            ),
+            ("1.12.2", "14.23.5.2859", true, "installer.jar"),
+            ("1.13", "25.0.0", true, "installer.jar"),
+            ("1.21.11", "61.1.5", true, "installer.jar"),
+            ("26.2-rc-1", "65.0.0", true, "installer.jar"),
         ] {
-            let (strategy, artifact_kind, install_source) =
-                forge_install_source(minecraft, forge).expect("source");
-            assert_eq!(strategy, expected_strategy, "{minecraft}");
-            assert_eq!(artifact_kind, expected_kind, "{minecraft}");
-            let url = match (expected_kind, install_source) {
-                (LegacyArchive, LoaderInstallSource::LegacyArchive { url })
-                | (InstallerJar, LoaderInstallSource::InstallerJar { url }) => url,
-                (_, other) => panic!("{minecraft}: unexpected install source: {other:?}"),
-            };
-            assert_eq!(
-                url,
-                format!(
-                    "https://maven.minecraftforge.net/net/minecraftforge/forge/{minecraft}-{forge}/forge-{minecraft}-{forge}-{suffix}"
-                )
+            let url = format!(
+                "https://maven.minecraftforge.net/net/minecraftforge/forge/{minecraft}-{forge}/forge-{minecraft}-{forge}-{suffix}"
             );
+            let expected = if has_installer {
+                InstallerJar { url }
+            } else {
+                LegacyArchive { url }
+            };
+            let source = forge_install_source(minecraft, forge).expect("source");
+            assert_eq!(source, expected, "{minecraft}");
         }
     }
 }

@@ -100,9 +100,9 @@ fn profile_build(
     loader: &str,
     reason: LoaderSelectionReason,
 ) -> LoaderBuildRecord {
-    let (strategy, base) = match component {
-        LoaderComponentId::Fabric => ("fabric_profile", "https://meta.fabricmc.net/v2/versions"),
-        LoaderComponentId::Quilt => ("quilt_profile", "https://meta.quiltmc.org/v3/versions"),
+    let base = match component {
+        LoaderComponentId::Fabric => "https://meta.fabricmc.net/v2/versions",
+        LoaderComponentId::Quilt => "https://meta.quiltmc.org/v3/versions",
         _ => panic!("profile fixture requires Fabric or Quilt"),
     };
     serde_json::from_value(serde_json::json!({
@@ -111,7 +111,7 @@ fn profile_build(
         "minecraft_version":minecraft, "loader_version":loader,
         "version_id":loaders::installed_version_id_for(component, minecraft, loader).unwrap(),
         "build_meta":{"selection":{"reason":reason}},
-        "strategy":strategy, "artifact_kind":"profile_json", "installability":"installable",
+        "installability":"installable",
         "install_source":{"kind":"profile_json", "url":format!("{base}/loader/{minecraft}/{loader}/profile/json")}
     }))
     .unwrap()
