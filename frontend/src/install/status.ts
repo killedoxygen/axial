@@ -31,7 +31,7 @@ export function instanceInstallStatus(inst: InstanceInstallCandidate): InstanceI
   const matches = (candidate: InstallItem): boolean => !!expectedItem && isSameInstallItem(candidate, expectedItem);
   const active = activeDownload.value;
   const activeInstall = active && matches(active.item) ? active : null;
-  const queuedItem = downloadQueue.value.items.find((candidate) => matches(candidate.install_item));
+  const queuedItem = downloadQueue.value.find((candidate) => matches(candidate.install_item));
   const failure = downloadFailures.value.find((candidate) => matches(candidate.item)) ?? null;
   const item =
     activeInstall?.item ?? (queuedItem ? queuedItem.install_item : undefined) ?? failure?.item ?? expectedItem;

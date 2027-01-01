@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { apiModule, loadSource, pageParts, requireDependency } from './source';
-import { queueSnapshot } from './wire';
 import type { ActiveDownload } from '../src/install/queue';
+import type { InstallQueuedItemViewModel } from '../src/generated/InstallQueuedItemViewModel';
 import type { SessionSnapshot } from '../src/generated/SessionSnapshot';
 import type { UpdateFlow } from '../src/generated/UpdateFlow';
 import type { UpdateInfo } from '../src/generated/UpdateInfo';
@@ -50,7 +50,7 @@ function harness() {
     launchState: signal<LaunchState>({ status: 'idle' }),
     launchSessions: signal<Record<string, SessionSnapshot>>({}),
     activeDownload: signal<ActiveDownload | null>(null),
-    downloadQueue: signal(queueSnapshot()),
+    downloadQueue: signal<InstallQueuedItemViewModel[]>([]),
   };
   const updater = loadSource<typeof import('../src/update/updater')>('update/updater.ts', {
     'app/local-state': { local: { dismissedUpdateVersion: '' }, saveLocalState() {} },
@@ -184,8 +184,7 @@ const busy: Record<string, (h: ReturnType<typeof harness>, active: boolean) => v
     store.activeDownload.value = active ? ({} as ActiveDownload) : null;
   },
   queue: ({ store }, active) => {
-    const { view_model } = queueSnapshot();
-    store.downloadQueue.value = queueSnapshot({ view_model: { ...view_model, queued_count: active ? 1 : 0 } });
+    store.downloadQueue.value = active ? [{} as InstallQueuedItemViewModel] : [];
   },
   launch: ({ store }, active) => {
     store.launchState.value = active ? { status: 'preparing', instanceId: 'a', label: '' } : { status: 'idle' };

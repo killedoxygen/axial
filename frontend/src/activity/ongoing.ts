@@ -191,13 +191,13 @@ export function ongoing(): Ongoing[] {
       open: openDownloads,
     });
   }
-  const queue = downloadQueue.value;
-  if (queue.items.length > 0) {
+  const queued = downloadQueue.value.length;
+  if (queued > 0) {
     busy.push({
       key: 'queue',
       state: 'waiting',
-      label: queue.view_model.queued_count_label,
-      title: queue.view_model.queued_count_label,
+      label: `${queued} queued`,
+      title: `${queued} queued`,
       line: '',
       tone: 'mute',
       open: openDownloads,

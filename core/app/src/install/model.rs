@@ -192,14 +192,6 @@ pub struct InstallQueueActiveViewModel {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, TS)]
-pub struct InstallQueueViewModel {
-    pub queued_count: usize,
-    pub queued_count_label: String,
-    pub section_title: String,
-    pub empty_title: String,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, TS)]
 pub struct InstallQueueNoticeViewModel {
     pub state_id: String,
     pub tone: Tone,
@@ -222,7 +214,6 @@ pub struct InstallQueueStateResponse {
     #[ts(optional)]
     pub active: Option<InstallQueueActiveViewModel>,
     pub items: Vec<InstallQueuedItemViewModel>,
-    pub view_model: InstallQueueViewModel,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub notice: Option<InstallQueueNoticeViewModel>,

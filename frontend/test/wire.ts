@@ -52,12 +52,6 @@ export function queueSnapshot(overrides: Partial<InstallQueueStateResponse> = {}
     revision: 1,
     registry_revision: 0,
     items: [],
-    view_model: {
-      queued_count: 0,
-      queued_count_label: 'No queued downloads',
-      section_title: 'Queue',
-      empty_title: 'Nothing downloading',
-    },
     ...overrides,
   };
 }
