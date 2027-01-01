@@ -37,6 +37,8 @@ pub struct ContentRoutes {
 
 type Content = State<Arc<ContentRoutes>>;
 
+pub(super) const MAX_CHANGE_BYTES: usize = 256 * 1024;
+
 pub fn router(state: Arc<ContentRoutes>) -> Router {
     Router::new()
         .route("/api/v1/content/search", get(search))
@@ -51,7 +53,7 @@ pub fn router(state: Arc<ContentRoutes>) -> Router {
         .route("/api/v1/instances/{id}/content/art", get(art))
         .route("/api/v1/instances/{id}/content/updates", get(updates))
         .route("/api/v1/instances/{id}/content/uninstall", post(uninstall))
-        .layer(DefaultBodyLimit::max(256 * 1024))
+        .layer(DefaultBodyLimit::max(MAX_CHANGE_BYTES))
         // The handler limits the size.
         .route("/api/v1/content/modpack/file", post(modpack_file))
         .with_state(state)
@@ -924,6 +926,33 @@ mod tests {
         fixture.gate.add_permits(1);
         assert_eq!(fixture.terminal(&id).await, InstallOutcome::Failed);
         assert!(!fixture.game.join("resourcepacks/blocked.zip").exists());
+        fixture.close().await;
+    }
+
+    #[tokio::test]
+    async fn the_largest_change_that_was_accepted_can_be_retried() {
+        let fixture = Fixture::new().await;
+        let change = |length: usize| {
+            let selections: Vec<_> = (0..2048)
+                .map(|n| json!({"canonical_id":format!("modrinth:{n:0length$}"), "kind":"mod"}))
+                .collect();
+            json!({"instance_id":fixture.id, "selections":selections})
+        };
+        let spare = super::MAX_CHANGE_BYTES - change(4).to_string().len();
+        let (status, accepted) = fixture
+            .post("/api/v1/content/install", change(4 + spare / 2048))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{accepted}");
+        let content = fixture.queue().snapshot().active.unwrap().install_item;
+        let content = content.content.unwrap();
+        let retry = json!({
+            "kind":"content", "instance_id":content.instance_id, "label":content.label,
+            "action":content.action
+        });
+        assert!(retry.to_string().len() > super::MAX_CHANGE_BYTES);
+        let (status, accepted) = fixture.post("/api/v1/install/queue/retry", retry).await;
+        assert_eq!(status, StatusCode::OK, "{accepted}");
+        fixture.gate.add_permits(1);
         fixture.close().await;
     }
 
