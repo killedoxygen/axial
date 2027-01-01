@@ -269,16 +269,17 @@ async fn modpack_install(
         ));
     }
     let instance = id(&request.instance_id)?;
-    let (content, version) = axial_app::content::packs::resolve_pack_version(
+    let canonical_id = CanonicalId(request.canonical_id);
+    let (_, version) = axial_app::content::packs::resolve_pack_version(
         &state.service,
-        &CanonicalId(request.canonical_id),
+        &canonical_id,
         PackVersion::Exact(&request.version_id),
     )
     .await
     .map_err(MutationError::from)?;
     let queued = ContentMutations::pack_files_request(
         &instance,
-        content.canonical_id,
+        canonical_id,
         version.id,
         request.selected_file_ids,
         request.include_overrides,

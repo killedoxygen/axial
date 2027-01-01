@@ -3462,9 +3462,9 @@ pub(crate) mod tests {
         });
         let (service, provider) = metadata_provider(vec![
             serde_json::json!({hash.clone(): version.clone()}).to_string(),
-            serde_json::json!({"id":"fixture-pack", "title":"Fixture pack", "project_type":"modpack"})
+            serde_json::json!([{"id":"fixture-pack", "title":"Fixture pack", "project_type":"modpack"}])
                 .to_string(),
-            serde_json::json!([version]).to_string(),
+            version.to_string(),
         ])
         .await;
         let target =

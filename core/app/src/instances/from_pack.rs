@@ -91,7 +91,7 @@ pub async fn modpack_file_target(
         .remove(&hash);
     if let Some(identity) = published {
         let canonical_id = CanonicalId::for_project(identity.provider, &identity.project_id);
-        let (content, version) = resolve_pack_version(
+        let (title, version) = resolve_pack_version(
             service,
             &canonical_id,
             PackVersion::Exact(&identity.version_id),
@@ -103,9 +103,9 @@ pub async fn modpack_file_target(
             == Some(hash.as_str())
         {
             return Ok(target_from_pack_index(
-                content.canonical_id,
+                canonical_id,
                 version.id,
-                content.title,
+                title,
                 archive.index(),
             ));
         }
