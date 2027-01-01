@@ -28,6 +28,7 @@ import {
   beginModProvenanceRefresh,
   cacheModProvenance,
   cachedModProvenance,
+  forgetUpdateCheck,
   isCurrentModProvenanceRefresh,
   type ModProvenance,
 } from './mod-provenance-cache';
@@ -37,11 +38,14 @@ type ModFile = Pick<InstanceModInfo, 'name' | 'enabled'>;
 
 export { cachedModProvenance, type ModProvenance } from './mod-provenance-cache';
 
+/** How long the provider's answer about updates counts for the same versions of the same content. */
+const UPDATES_LAST_MS = 15 * 60_000;
+
 /**
  * Names come with the list. Pictures and updates follow when they arrive. What was last found
  * stays until then.
  */
-export async function fetchModProvenance(instanceId: string): Promise<void> {
+export async function fetchModProvenance(instanceId: string, gameVersionId: string): Promise<void> {
   const generation = beginModProvenanceRefresh(instanceId);
   const publish = (provenance: ModProvenance | null): void => {
     if (!provenance || !isCurrentModProvenanceRefresh(instanceId, generation)) return;
@@ -61,6 +65,7 @@ export async function fetchModProvenance(instanceId: string): Promise<void> {
     managed,
     packs: content.packs ?? [],
     updates: known?.updates ?? new Map(),
+    checked: known?.checked,
     art,
   });
 
@@ -70,11 +75,22 @@ export async function fetchModProvenance(instanceId: string): Promise<void> {
     change({ art: new Map(managed.map(({ canonical_id: id }) => [id, found.get(id) ?? null])) });
   };
   const findUpdates = async (): Promise<void> => {
+    const versions = managed.map((entry) => [entry.canonical_id, entry.version_id]);
+    const about = JSON.stringify([gameVersionId, versions, content.packs]);
+    const checked = known?.checked;
+    if (checked?.about === about && Date.now() - checked.at < UPDATES_LAST_MS) return;
     try {
-      const { updates } = await checkContentUpdates(instanceId);
-      change({ updates: new Map(updates.map((update) => [update.canonical_id, update])) });
+      const { updates, complete } = await checkContentUpdates(instanceId);
+      change({
+        updates: new Map(updates.map((update) => [update.canonical_id, update])),
+        checked: complete ? { about, at: Date.now() } : undefined,
+      });
     } catch (err) {
-      change({ updates: new Map(), updateError: `Could not check mod updates: ${errMessage(err)}` });
+      change({
+        updates: new Map(),
+        updateError: `Could not check mod updates: ${errMessage(err)}`,
+        checked: undefined,
+      });
     }
   };
   // Without an answer about pictures, rows keep the glyph of their kind.
@@ -358,7 +374,14 @@ export function modMenuItems(
     });
   }
   items.push(
-    { icon: 'refresh', label: 'Refresh', onSelect: onRefresh },
+    {
+      icon: 'refresh',
+      label: 'Refresh',
+      onSelect: () => {
+        forgetUpdateCheck(inst.id);
+        onRefresh();
+      },
+    },
     { divider: true, label: '', onSelect: () => undefined },
     entry
       ? { icon: 'trash', label: 'Remove', onSelect: () => void removeManagedMod(inst, entry), danger: true }

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { contentRevision } from '../../content/activity';
 import { errMessage } from '../../app/toast';
+import type { EnrichedInstance } from '../../generated/EnrichedInstance';
 import { cachedModProvenance, fetchModProvenance, type ModProvenance } from './mod-actions';
 import { lastListing, readListing } from './listing-cache';
 import type { LoadState } from './resources';
@@ -34,19 +35,19 @@ export function useListing<T>(
 }
 
 export function useModProvenance(
-  instanceId: string,
+  { id, version_id }: EnrichedInstance,
   stamp: number,
 ): { provenance: ModProvenance | null; error: string } {
   const [error, setError] = useState('');
   useEffect(() => {
     let alive = true;
     setError('');
-    void fetchModProvenance(instanceId).catch(() => {
+    void fetchModProvenance(id, version_id).catch(() => {
       if (alive) setError('Could not load mod details. Try again.');
     });
     return () => {
       alive = false;
     };
-  }, [instanceId, stamp, contentRevision.value]);
-  return { provenance: cachedModProvenance(instanceId), error };
+  }, [id, version_id, stamp, contentRevision.value]);
+  return { provenance: cachedModProvenance(id), error };
 }

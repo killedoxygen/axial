@@ -6,6 +6,7 @@ import type { AvailableUpdate } from '../../generated/AvailableUpdate';
 import type { InstalledEntry } from '../../generated/InstalledEntry';
 import type { EnrichedInstance } from '../../generated/EnrichedInstance';
 import type { InstancePackInfo } from '../../generated/InstancePackInfo';
+import { forgetUpdateCheck } from './mod-provenance-cache';
 import { confirmDeleteItems, partialFailureMessage, runResourceMutation } from './bulk-actions';
 import { applyModUpdates, updateMenuLabel } from './mod-actions';
 import { deletePack, type PackFolder } from '../api';
@@ -94,7 +95,14 @@ export function packMenuItems(
       onSelect: () => navigate({ name: 'content', id: entry.canonical_id, target: inst.id }),
     });
   }
-  items.push({ icon: 'refresh', label: 'Refresh', onSelect: onRefresh });
+  items.push({
+    icon: 'refresh',
+    label: 'Refresh',
+    onSelect: () => {
+      forgetUpdateCheck(inst.id);
+      onRefresh();
+    },
+  });
   if (entry || !row.pack.directory) {
     items.push(
       { divider: true, label: '', onSelect: () => undefined },

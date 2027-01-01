@@ -12,6 +12,8 @@ export interface ModProvenance {
   /** Of every kind, by canonical id. */
   updates: Map<string, AvailableUpdate>;
   updateError?: string;
+  /** What the updates were last asked about, and when. Not there until every project has answered. */
+  checked?: { about: string; at: number };
   /** The provider's picture of each managed project, by canonical id; null where it has none. */
   art: Map<string, string | null>;
 }
@@ -37,4 +39,10 @@ export function isCurrentModProvenanceRefresh(instanceId: string, generation: nu
 
 export function cacheModProvenance(instanceId: string, provenance: ModProvenance): void {
   provenanceCache.value = new Map(provenanceCache.value).set(instanceId, provenance);
+}
+
+/** The next look asks the provider for updates, whatever it said before. */
+export function forgetUpdateCheck(instanceId: string): void {
+  const last = cachedModProvenance(instanceId);
+  if (last) cacheModProvenance(instanceId, { ...last, checked: undefined });
 }

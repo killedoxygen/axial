@@ -10,6 +10,7 @@ import { SelectionActionTray, type SelectionAction } from '../../../ui/Selection
 import { selectionMenuItem, useSelection } from '../../../ui/selection';
 import { settleChildren } from '../../../ui/motion';
 import { resourceMutationState } from '../bulk-actions';
+import { forgetUpdateCheck } from '../mod-provenance-cache';
 import type { LoadState } from '../resources';
 import { versionText, type VersionLabel } from '../version-label';
 import { Pane, PaneBar } from './pane';
@@ -206,6 +207,11 @@ export function EntryPane({
     [],
   );
 
+  const refresh = (): void => {
+    forgetUpdateCheck(instanceId);
+    onRefresh();
+  };
+
   const settled = state.status === 'ready' || state.data !== null;
   const none = rows.length === 0;
   const waiting = none && !settled && state.status === 'loading';
@@ -220,7 +226,7 @@ export function EntryPane({
         !(waiting && expected === 0) && (
           <PaneBar
             instanceId={instanceId}
-            onRefresh={onRefresh}
+            onRefresh={refresh}
             onOpenFolder={onOpenFolder}
             folderTip={folderTip}
             tools={tools}
@@ -244,7 +250,7 @@ export function EntryPane({
       }
       state={(expected !== 0 || state.status === 'error') && state}
       noun={`${noun}s`}
-      onRetry={onRefresh}
+      onRetry={refresh}
       note={note}
     >
       {children}

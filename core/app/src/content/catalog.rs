@@ -29,6 +29,11 @@ impl ContentError {
     pub fn is_not_found(&self) -> bool {
         matches!(self, Self::Provider(error) if error.status() == Some(404))
     }
+
+    /// Whether the same question can get an answer another time.
+    pub fn is_transient(&self) -> bool {
+        matches!(self, Self::Provider(error) if error.is_transient())
+    }
 }
 
 pub type ContentResult<T> = Result<T, ContentError>;

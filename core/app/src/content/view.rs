@@ -353,4 +353,6 @@ pub struct CompatibilityResponse {
 #[derive(Clone, Debug, Serialize, TS)]
 pub struct UpdatesResponse {
     pub updates: Vec<resolve::AvailableUpdate>,
+    /// False if a project was left out that could answer another time.
+    pub complete: bool,
 }

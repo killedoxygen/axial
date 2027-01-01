@@ -381,10 +381,10 @@ async fn art(State(state): Content, Path(raw): Path<String>) -> ApiResult<ArtRes
 
 async fn updates(State(state): Content, Path(raw): Path<String>) -> ApiResult<UpdatesResponse> {
     let (target, manifest, live) = state.mutations.instance_context(&id(&raw)?)?;
-    let updates = resolve::available_updates(&state.service, &target, &manifest, &live)
+    resolve::available_updates(&state.service, &target, &manifest, &live)
         .await
-        .map_err(|_| unavailable())?;
-    Ok(Json(UpdatesResponse { updates }))
+        .map(Json)
+        .map_err(|_| unavailable())
 }
 
 #[derive(Deserialize)]
@@ -805,7 +805,10 @@ mod tests {
             json!([{"canonical_id":"modrinth:pack","provider":"modrinth","paths":[]}])
         );
         let (status, updates) = fixture.get(&format!("{endpoint}/updates")).await;
-        assert_eq!((status, updates), (StatusCode::OK, json!({"updates":[]})));
+        assert_eq!(
+            (status, updates),
+            (StatusCode::OK, json!({"updates":[],"complete":true}))
+        );
         assert_eq!(
             *fixture.paths.lock().unwrap(),
             ["/v2/project/owned/version"]
@@ -883,7 +886,7 @@ mod tests {
                     "current_version_id":"v1", "latest_version_id":"updateable-v2",
                     "latest_version_number":"2.0", "latest_channel":"release",
                     "title":"Installed updateable"
-                }]})
+                }],"complete":other != "unavailable"})
             );
             let mut paths = fixture.paths.lock().unwrap().clone();
             paths.sort();
