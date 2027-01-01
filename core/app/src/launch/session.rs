@@ -157,7 +157,6 @@ pub struct SessionLogsResponse {
 pub struct SessionSnapshot {
     pub session_id: String,
     pub instance_id: InstanceId,
-    pub revision: u64,
     pub phase: SessionPhase,
     pub launched_at: String,
     pub started_at_ms: Option<u64>,
@@ -187,7 +186,6 @@ impl SessionSnapshot {
         let mut snapshot = Self {
             session_id: game.session_id.clone(),
             instance_id: game.instance_id.clone(),
-            revision: 1,
             launched_at: game.launched_at.clone(),
             phase: SessionPhase::Starting,
             started_at_ms: None,
@@ -545,11 +543,6 @@ impl SessionEntry {
             state.snapshot.report_unavailable();
         }
         if state.snapshot != before {
-            state.snapshot.revision = state
-                .snapshot
-                .revision
-                .checked_add(1)
-                .expect("session revision exhausted");
             self.changes
                 .send_modify(|revision| *revision = revision.saturating_add(1));
         }
