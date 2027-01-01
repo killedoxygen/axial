@@ -124,6 +124,25 @@ fn a_report_survives_reopen_and_its_session_cannot_get_another_one() {
 }
 
 #[test]
+fn only_the_newest_reports_stay() {
+    let store = LaunchReportStore::new(Arc::new(MetadataStore::in_memory().unwrap())).unwrap();
+    let redactor = Redactor::new(vec![]);
+    let reports = (0..MAX_REPORTS + 2)
+        .map(|_| session_report())
+        .collect::<Vec<_>>();
+    for report in &reports {
+        store.record(report.clone(), &redactor).unwrap();
+    }
+    let kept = reports
+        .iter()
+        .map(|report| store.get(&report.session_id).unwrap().is_some());
+    assert_eq!(
+        kept.collect::<Vec<_>>(),
+        (0..reports.len()).map(|at| at >= 2).collect::<Vec<_>>()
+    );
+}
+
+#[test]
 fn unreadable_older_reports_do_not_refuse_a_new_one() {
     let metadata = Arc::new(MetadataStore::in_memory().unwrap());
     let store = LaunchReportStore::new(metadata.clone()).unwrap();

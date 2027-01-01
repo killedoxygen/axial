@@ -15,6 +15,8 @@ use crate::timestamp::now_ms;
 use std::sync::Arc;
 
 pub const MAX_REPORT_BYTES: usize = 256 * 1024;
+/// Only the newest are kept, of all instances together.
+const MAX_REPORTS: usize = 50;
 
 pub const REPORT_MIGRATION: Migration = Migration {
     id: "launch_reports.v1",
@@ -255,6 +257,12 @@ fn insert_report(
     tx.execute(
         "INSERT INTO launch_reports(session_id, instance_id, recorded_at, payload) VALUES (?1, ?2, ?3, ?4)",
         params![report.session_id, report.instance_id, report.recorded_at, payload],
+    )?;
+    // By the order they came in, as the clock may have been set back.
+    tx.execute(
+        "DELETE FROM launch_reports WHERE rowid NOT IN
+         (SELECT rowid FROM launch_reports ORDER BY rowid DESC LIMIT ?1)",
+        [MAX_REPORTS],
     )?;
     Ok(())
 }
