@@ -80,11 +80,7 @@ fn read<T: DeserializeOwned>(library: &Path, name: &str) -> Option<CachedCatalog
     (kept.schema_version == LOADER_CATALOG_SCHEMA_VERSION).then_some(kept)
 }
 
-pub(super) fn write<T: Serialize>(
-    library: &Path,
-    name: &str,
-    kept: &CachedCatalog<T>,
-) -> io::Result<()> {
+fn write<T: Serialize>(library: &Path, name: &str, kept: &CachedCatalog<T>) -> io::Result<()> {
     let folder = folder(library);
     std::fs::create_dir_all(&folder)?;
     axial_fs::write(&folder.join(name), &serde_json::to_vec(kept)?)
