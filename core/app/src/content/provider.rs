@@ -3,6 +3,7 @@
 use super::catalog::{ContentError, ContentResult};
 use super::compatibility::usual_first;
 use super::model::*;
+use super::provenance::valid_sha512;
 use serde_json::value::RawValue;
 use std::collections::HashSet;
 
@@ -737,10 +738,6 @@ pub(super) fn valid_provider_identity(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-}
-
-pub(super) fn valid_sha512(value: &str) -> bool {
-    valid_hash(value, 128)
 }
 
 fn valid_hash(value: &str, length: usize) -> bool {

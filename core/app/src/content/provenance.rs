@@ -645,7 +645,7 @@ impl LiveManagedContent {
     }
 }
 
-pub(crate) fn valid_sha512(value: &str) -> bool {
+pub(super) fn valid_sha512(value: &str) -> bool {
     value.len() == 128
         && value
             .bytes()
