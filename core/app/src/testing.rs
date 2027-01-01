@@ -11,6 +11,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use tokio::sync::{mpsc, oneshot};
+
 use crate::{
     content::{
         model::{CanonicalId, ContentDependency, ContentKind, FileRef, ProviderId},
@@ -178,6 +180,7 @@ pub(crate) struct Reply {
     status: u16,
     headers: String,
     body: Vec<u8>,
+    gate: Option<oneshot::Receiver<()>>,
 }
 
 impl Reply {
@@ -194,11 +197,18 @@ impl Reply {
             status,
             headers: String::new(),
             body: body.into(),
+            gate: None,
         }
     }
 
     pub(crate) fn header(mut self, name: &str, value: &str) -> Self {
         self.headers.push_str(&format!("{name}: {value}\r\n"));
+        self
+    }
+
+    /// Sends the reply only once the test opens the gate.
+    pub(crate) fn held_until(mut self, gate: oneshot::Receiver<()>) -> Self {
+        self.gate = Some(gate);
         self
     }
 }
@@ -219,7 +229,8 @@ impl Request {
 /// that a paused test can't stop it. Keeps every request.
 pub(crate) struct Server {
     pub origin: String,
-    thread: JoinHandle<Served>,
+    requests: mpsc::UnboundedReceiver<Request>,
+    thread: JoinHandle<()>,
 }
 
 pub(crate) struct Served {
@@ -231,28 +242,39 @@ impl Server {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
+        let (received, requests) = mpsc::unbounded_channel();
         let thread = std::thread::spawn(move || {
-            let mut requests = Vec::new();
             for reply in replies {
                 let mut stream = accept(&listener);
-                requests.push(read_request(&mut stream));
+                let _ = received.send(read_request(&mut stream));
                 respond(&mut stream, reply);
             }
-            Served { requests }
         });
-        Self { origin, thread }
+        Self {
+            origin,
+            requests,
+            thread,
+        }
     }
 
     pub(crate) fn url(&self, path: &str) -> String {
         format!("{}{path}", self.origin)
     }
 
-    /// Waits until every reply was used. It blocks, so call it after the client
-    /// is done.
-    pub(crate) fn finish(self) -> Served {
+    /// The next request, as soon as it is here and before it is answered.
+    pub(crate) async fn request(&mut self) -> Request {
+        self.requests.recv().await.unwrap()
+    }
+
+    /// Waits until every reply was used and returns the requests that were not
+    /// taken before. It blocks, so call it after the client is done.
+    pub(crate) fn finish(mut self) -> Served {
         self.thread
             .join()
-            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        Served {
+            requests: std::iter::from_fn(|| self.requests.try_recv().ok()).collect(),
+        }
     }
 }
 
@@ -308,6 +330,9 @@ fn read_request(stream: &mut TcpStream) -> Request {
 }
 
 fn respond(stream: &mut TcpStream, reply: Reply) {
+    if let Some(gate) = reply.gate {
+        gate.blocking_recv().unwrap();
+    }
     let head = format!(
         "HTTP/1.1 {} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n{}\r\n",
         reply.status,

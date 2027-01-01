@@ -572,7 +572,7 @@ mod tests {
         library::{DEFAULT_SKIN_SOURCE, LOCAL_UPLOAD_SOURCE},
         pending::PendingSkinPhase,
         store::MIGRATION,
-        tests::{Reply, png, server},
+        tests::png,
     };
     use crate::{
         accounts::{
@@ -580,6 +580,7 @@ mod tests {
             sign_in::Seal,
         },
         library::LibraryLifecycle,
+        testing::{Reply, Server},
     };
     use tokio::sync::oneshot;
 
@@ -714,20 +715,17 @@ mod tests {
         )
     }
 
-    fn refused(status: u16) -> Reply {
-        Reply {
-            status,
-            body: Vec::new(),
-            resume: None,
-        }
+    /// Minecraft's answer with the profile.
+    fn wearing(url: Option<&str>, cape: bool) -> Reply {
+        Reply::json(serde_json::to_value(profile(url, cape)).unwrap())
     }
 
-    async fn sent(mut requests: tokio::sync::mpsc::UnboundedReceiver<String>) -> Vec<String> {
-        let mut sent = Vec::new();
-        while let Some(request) = requests.recv().await {
-            sent.push(request.trim_end_matches(" HTTP/1.1").to_owned());
-        }
-        sent
+    /// What Minecraft was asked and the test did not take before.
+    fn sent(server: Server) -> Vec<String> {
+        let requests = server.finish().requests.into_iter();
+        requests
+            .map(|request| request.line.trim_end_matches(" HTTP/1.1").to_owned())
+            .collect()
     }
 
     #[tokio::test]
@@ -824,19 +822,19 @@ mod tests {
 
     #[tokio::test]
     async fn a_queued_skin_survives_the_renewal_of_the_sign_in() {
-        let (base, _requests, server) = server(vec![
-            Reply::json(profile(None, false)),
-            Reply::json(profile(Some(FIRST_URL), false)),
-            Reply::json(profile(Some(FIRST_URL), false)),
-        ])
-        .await;
-        let (_directory, service, account, first, _) = fixture(&base, profile(None, false)).await;
+        let server = Server::start(vec![
+            wearing(None, false),
+            wearing(Some(FIRST_URL), false),
+            wearing(Some(FIRST_URL), false),
+        ]);
+        let (_directory, service, account, first, _) =
+            fixture(&server.origin, profile(None, false)).await;
         choose(&service, &first);
         service.auth.renewal_fixture(&account).await.unwrap();
         service.flush_account(&account).await.unwrap();
         assert_eq!(selected_texture(&service).as_deref(), Some(FIRST_URL));
         close(&service).await;
-        server.await.unwrap();
+        server.finish();
     }
 
     #[tokio::test]
@@ -859,13 +857,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_chosen_skin_is_sent_once_and_worn_by_its_account() {
-        let (base, requests, server) = server(vec![
-            Reply::json(profile(None, false)),
-            Reply::json(profile(Some(FIRST_URL), false)),
-            Reply::json(profile(Some(FIRST_URL), false)),
-        ])
-        .await;
-        let (_directory, service, account, first, _) = fixture(&base, profile(None, false)).await;
+        let server = Server::start(vec![
+            wearing(None, false),
+            wearing(Some(FIRST_URL), false),
+            wearing(Some(FIRST_URL), false),
+        ]);
+        let (_directory, service, account, first, _) =
+            fixture(&server.origin, profile(None, false)).await;
         choose(&service, &first);
         let waiting = service.list().unwrap().pending.unwrap();
         assert_eq!(waiting.phase, PendingSkinPhase::Queued);
@@ -877,23 +875,22 @@ mod tests {
         assert_eq!(marked(&service, &account), Some(first));
         assert_eq!(selected_texture(&service).as_deref(), Some(FIRST_URL));
         close(&service).await;
-        server.await.unwrap();
         assert_eq!(
-            sent(requests).await,
+            sent(server),
             ["GET /profile", "POST /skins", "GET /profile"]
         );
     }
 
     #[tokio::test]
     async fn a_skin_without_its_cape_is_told_and_not_sent_again() {
-        let (base, requests, server) = server(vec![
-            Reply::json(profile(None, true)),
-            Reply::json(profile(Some(FIRST_URL), true)),
-            refused(503),
-            Reply::json(profile(Some(FIRST_URL), true)),
-        ])
-        .await;
-        let (_directory, service, account, first, _) = fixture(&base, profile(None, true)).await;
+        let server = Server::start(vec![
+            wearing(None, true),
+            wearing(Some(FIRST_URL), true),
+            Reply::status(503, ""),
+            wearing(Some(FIRST_URL), true),
+        ]);
+        let (_directory, service, account, first, _) =
+            fixture(&server.origin, profile(None, true)).await;
         choose(&service, &first);
         assert_eq!(
             service.flush_account(&account).await,
@@ -906,9 +903,8 @@ mod tests {
         assert!(failed.error.is_some());
         assert!(service.library.store.waiting().unwrap().is_empty());
         close(&service).await;
-        server.await.unwrap();
         assert_eq!(
-            sent(requests).await,
+            sent(server),
             [
                 "GET /profile",
                 "POST /skins",
@@ -920,14 +916,14 @@ mod tests {
 
     #[tokio::test]
     async fn an_unreachable_minecraft_keeps_the_choice() {
-        let (base, _requests, server) = server(vec![
-            refused(503),
-            Reply::json(profile(None, false)),
-            Reply::json(profile(Some(FIRST_URL), false)),
-            Reply::json(profile(Some(FIRST_URL), false)),
-        ])
-        .await;
-        let (_directory, service, account, first, _) = fixture(&base, profile(None, false)).await;
+        let server = Server::start(vec![
+            Reply::status(503, ""),
+            wearing(None, false),
+            wearing(Some(FIRST_URL), false),
+            wearing(Some(FIRST_URL), false),
+        ]);
+        let (_directory, service, account, first, _) =
+            fixture(&server.origin, profile(None, false)).await;
         choose(&service, &first);
         assert_eq!(
             service.flush(&first, &account).await,
@@ -939,18 +935,17 @@ mod tests {
         service.flush(&first, &account).await.unwrap();
         assert_eq!(marked(&service, &account), Some(first));
         close(&service).await;
-        server.await.unwrap();
+        server.finish();
     }
 
     #[tokio::test]
     async fn after_a_restart_only_an_older_choice_gives_way() {
-        let bare = || profile(None, false);
-        let other = || Reply::json(profile(Some(SECOND_URL), false));
-        let arrived = || Reply::json(profile(Some(FIRST_URL), false));
+        let other = || wearing(Some(SECOND_URL), false);
+        let arrived = || wearing(Some(FIRST_URL), false);
         // What Minecraft answers after the restart, what Axial sends, and what is worn then.
         let cases = [
             (
-                vec![Reply::json(bare()), arrived(), arrived()],
+                vec![wearing(None, false), arrived(), arrived()],
                 vec!["GET /profile", "POST /skins", "GET /profile"],
                 Some(FIRST_URL),
             ),
@@ -964,10 +959,11 @@ mod tests {
             (vec![other()], vec!["GET /profile"], Some(SECOND_URL)),
         ];
         for (answers, requests, texture) in cases {
-            let (base, sending, server) = server(answers).await;
-            let (_directory, service, account, first, _) = fixture(&base, bare()).await;
+            let server = Server::start(answers);
+            let (_directory, service, account, first, _) =
+                fixture(&server.origin, profile(None, false)).await;
             choose(&service, &first);
-            let service = restarted(service, &base).await;
+            let service = restarted(service, &server.origin).await;
             let waiting = service.list().unwrap().pending.unwrap();
             assert_eq!(waiting.phase, PendingSkinPhase::Queued);
             assert_eq!(waiting.texture_key.as_ref(), Some(&first));
@@ -978,51 +974,47 @@ mod tests {
             assert_eq!(selected_texture(&service).as_deref(), texture);
             assert!(service.list().unwrap().pending.is_none());
             close(&service).await;
-            server.await.unwrap();
-            assert_eq!(sent(sending).await, requests);
+            assert_eq!(sent(server), requests);
         }
     }
 
     #[tokio::test]
     async fn after_a_restart_a_skin_that_arrived_still_gets_its_cape() {
-        let (base, requests, server) = server(vec![
-            Reply::json(profile(Some(FIRST_URL), true)),
-            Reply::json(profile(Some(FIRST_URL), false)),
-        ])
-        .await;
-        let (_directory, service, account, first, _) = fixture(&base, profile(None, true)).await;
+        let server = Server::start(vec![
+            wearing(Some(FIRST_URL), true),
+            wearing(Some(FIRST_URL), false),
+        ]);
+        let (_directory, service, account, first, _) =
+            fixture(&server.origin, profile(None, true)).await;
         choose(&service, &first);
-        let service = restarted(service, &base).await;
+        let service = restarted(service, &server.origin).await;
         service.flush_account(&account).await.unwrap();
         assert_eq!(marked(&service, &account), Some(first));
         close(&service).await;
-        server.await.unwrap();
-        assert_eq!(sent(requests).await, ["GET /profile", "DELETE /cape"]);
+        assert_eq!(sent(server), ["GET /profile", "DELETE /cape"]);
     }
 
     #[tokio::test]
     async fn a_choice_can_be_cancelled_until_minecraft_is_asked_to_change() {
         let (resume_first, paused) = oneshot::channel();
-        let mut looked = Reply::json(profile(None, false));
-        looked.resume = Some(paused);
+        let looked = wearing(None, false).held_until(paused);
         let (resume_second, paused) = oneshot::channel();
-        let mut upload = Reply::json(profile(Some(FIRST_URL), false));
-        upload.resume = Some(paused);
-        let (base, mut requests, server) = server(vec![
+        let upload = wearing(Some(FIRST_URL), false).held_until(paused);
+        let mut server = Server::start(vec![
             looked,
-            Reply::json(profile(None, false)),
+            wearing(None, false),
             upload,
-            Reply::json(profile(Some(FIRST_URL), false)),
-        ])
-        .await;
-        let (_directory, service, account, first, _) = fixture(&base, profile(None, false)).await;
+            wearing(Some(FIRST_URL), false),
+        ]);
+        let (_directory, service, account, first, _) =
+            fixture(&server.origin, profile(None, false)).await;
         let flush = |service: &Arc<ProfileMedia>| {
             let (service, account) = (service.clone(), account.clone());
             tokio::spawn(async move { service.flush_account(&account).await })
         };
         choose(&service, &first);
         let cancelled = flush(&service);
-        assert!(requests.recv().await.unwrap().starts_with("GET"));
+        assert!(server.request().await.line.starts_with("GET"));
         service.cancel(&first, &account).unwrap();
         resume_first.send(()).unwrap();
         assert!(cancelled.await.unwrap().is_err());
@@ -1030,8 +1022,8 @@ mod tests {
 
         choose(&service, &first);
         let sending = flush(&service);
-        assert!(requests.recv().await.unwrap().starts_with("GET"));
-        assert!(requests.recv().await.unwrap().starts_with("POST"));
+        assert!(server.request().await.line.starts_with("GET"));
+        assert!(server.request().await.line.starts_with("POST"));
         assert_eq!(
             service.cancel(&first, &account),
             Err(ProfileMediaError::Busy.into())
@@ -1040,53 +1032,49 @@ mod tests {
         sending.await.unwrap().unwrap();
         assert_eq!(marked(&service, &account), Some(first));
         close(&service).await;
-        server.await.unwrap();
+        server.finish();
     }
 
     #[tokio::test]
     async fn removal_while_provider_write_finishes_cannot_restore_profile_or_applied_marker() {
         let (resume, paused) = oneshot::channel();
-        let mut upload = Reply::json(profile(Some(FIRST_URL), false));
-        upload.resume = Some(paused);
-        let (base, mut requests, server) = server(vec![
-            Reply::json(profile(None, false)),
+        let upload = wearing(Some(FIRST_URL), false).held_until(paused);
+        let mut server = Server::start(vec![
+            wearing(None, false),
             upload,
-            Reply::json(profile(Some(FIRST_URL), false)),
-        ])
-        .await;
-        let (_directory, service, account, first, _) = fixture(&base, profile(None, false)).await;
+            wearing(Some(FIRST_URL), false),
+        ]);
+        let (_directory, service, account, first, _) =
+            fixture(&server.origin, profile(None, false)).await;
         choose(&service, &first);
         let waiter = tokio::spawn({
             let (service, account) = (service.clone(), account.clone());
             async move { service.flush_account(&account).await }
         });
-        assert!(requests.recv().await.unwrap().starts_with("GET"));
-        assert!(requests.recv().await.unwrap().starts_with("POST"));
+        assert!(server.request().await.line.starts_with("GET"));
+        assert!(server.request().await.line.starts_with("POST"));
         service.auth.remove(account.clone()).await.unwrap();
         resume.send(()).unwrap();
         assert!(waiter.await.unwrap().is_err());
         assert!(service.accounts.get(&account).is_err());
         assert_eq!(marked(&service, &account), None);
         assert!(service.library.store.waiting().unwrap().is_empty());
-        server.await.unwrap();
         close(&service).await;
+        server.finish();
     }
 
     #[tokio::test]
     async fn an_uncertain_change_can_be_applied_again() {
-        let (base, _, server) = server(vec![
-            Reply::json(profile(None, false)),
-            Reply {
-                body: b"not a profile".to_vec(),
-                ..refused(200)
-            },
-            refused(503),
-            Reply::json(profile(None, false)),
-            Reply::json(profile(Some(FIRST_URL), false)),
-            Reply::json(profile(Some(FIRST_URL), false)),
-        ])
-        .await;
-        let (_directory, service, account, first, _) = fixture(&base, profile(None, false)).await;
+        let server = Server::start(vec![
+            wearing(None, false),
+            Reply::ok("not a profile"),
+            Reply::status(503, ""),
+            wearing(None, false),
+            wearing(Some(FIRST_URL), false),
+            wearing(Some(FIRST_URL), false),
+        ]);
+        let (_directory, service, account, first, _) =
+            fixture(&server.origin, profile(None, false)).await;
         choose(&service, &first);
         assert_eq!(
             service.flush_account(&account).await,
@@ -1100,7 +1088,7 @@ mod tests {
             service.delete_saved(&first).await,
             Err(SkinError::Profile(ProfileMediaError::ShuttingDown))
         ));
-        server.await.unwrap();
+        server.finish();
     }
 
     #[tokio::test]
@@ -1142,37 +1130,36 @@ mod tests {
 
     #[tokio::test]
     async fn a_waiting_skin_change_ends_with_the_app() {
-        let (base, _requests, server) = server(Vec::new()).await;
-        let (_directory, service, _, first, _) = fixture(&base, profile(None, false)).await;
+        let server = Server::start(Vec::new());
+        let (_directory, service, _, first, _) =
+            fixture(&server.origin, profile(None, false)).await;
         choose(&service, &first);
         let patience = Duration::from_secs(1);
         service.tasks.shutdown(patience).await.unwrap();
-        server.await.unwrap();
+        server.finish();
     }
 
     #[tokio::test]
     async fn a_newer_choice_survives_the_end_of_the_older_one() {
         let (resume, paused) = oneshot::channel();
-        let mut upload = Reply::json(profile(Some(FIRST_URL), false));
-        upload.resume = Some(paused);
-        let (base, mut requests, server) = server(vec![
-            Reply::json(profile(None, false)),
+        let upload = wearing(Some(FIRST_URL), false).held_until(paused);
+        let mut server = Server::start(vec![
+            wearing(None, false),
             upload,
-            Reply::json(profile(Some(FIRST_URL), false)),
-            Reply::json(profile(Some(FIRST_URL), false)),
-            Reply::json(profile(Some(SECOND_URL), false)),
-            Reply::json(profile(Some(SECOND_URL), false)),
-        ])
-        .await;
+            wearing(Some(FIRST_URL), false),
+            wearing(Some(FIRST_URL), false),
+            wearing(Some(SECOND_URL), false),
+            wearing(Some(SECOND_URL), false),
+        ]);
         let (_directory, service, account, first, second) =
-            fixture(&base, profile(None, false)).await;
+            fixture(&server.origin, profile(None, false)).await;
         choose(&service, &first);
         let waiter = tokio::spawn({
             let service = service.clone();
             async move { service.flush_pending().await }
         });
-        assert!(requests.recv().await.unwrap().starts_with("GET"));
-        assert!(requests.recv().await.unwrap().starts_with("POST"));
+        assert!(server.request().await.line.starts_with("GET"));
+        assert!(server.request().await.line.starts_with("POST"));
         waiter.abort();
         choose(&service, &second);
         resume.send(()).unwrap();
@@ -1180,6 +1167,6 @@ mod tests {
         assert_eq!(marked(&service, &account), Some(second));
         assert_eq!(selected_texture(&service).as_deref(), Some(SECOND_URL));
         close(&service).await;
-        server.await.unwrap();
+        server.finish();
     }
 }
