@@ -282,7 +282,7 @@ async fn modpack_install(
         request.include_overrides,
         request.new_game,
     );
-    Ok(Json(state.queue.enqueue(queued).await?.into()))
+    Ok(Json(state.queue.enqueue(queued).await?))
 }
 
 #[derive(Deserialize)]
@@ -363,7 +363,7 @@ async fn install(
         request.label.as_deref(),
         request.new_game,
     );
-    Ok(Json(state.queue.enqueue(queued).await?.into()))
+    Ok(Json(state.queue.enqueue(queued).await?))
 }
 
 async fn installed(State(state): Content, Path(raw): Path<String>) -> ApiResult<InstalledContent> {
@@ -403,7 +403,7 @@ async fn uninstall(
         .mutations
         .uninstall_request(&instance, request.canonical_ids)
         .map_err(|refusal| ApiError::body(StatusCode::CONFLICT, refusal))?;
-    Ok(Json(state.queue.enqueue(queued).await?.into()))
+    Ok(Json(state.queue.enqueue(queued).await?))
 }
 
 #[cfg(test)]

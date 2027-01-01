@@ -192,15 +192,6 @@ pub struct InstallQueueStateResponse {
     #[ts(optional)]
     pub active: Option<InstallQueueActiveViewModel>,
     pub items: Vec<InstallQueuedItemViewModel>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub notice: Option<InstallQueueNoticeViewModel>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub started_install: Option<InstallStartResponse>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub removed_instance_id: Option<String>,
 }
 
 /// The stream tells what a command starts or changes.
@@ -208,15 +199,6 @@ pub struct InstallQueueStateResponse {
 pub struct InstallAccepted {
     pub started_install: Option<InstallStartResponse>,
     pub notice: Option<InstallQueueNoticeViewModel>,
-}
-
-impl From<InstallQueueStateResponse> for InstallAccepted {
-    fn from(queue: InstallQueueStateResponse) -> Self {
-        Self {
-            started_install: queue.started_install,
-            notice: queue.notice,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, TS)]
