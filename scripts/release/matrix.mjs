@@ -1,10 +1,10 @@
 export const APPLICATION_ID = "com.killedoxygen.axial";
 
 export const PLATFORMS = Object.freeze({
-  "linux-amd64": { os: "linux", arch: "x64", target: "x86_64-unknown-linux-gnu", updater: "linux-x86_64", bundles: "appimage" },
-  "windows-amd64": { os: "win32", arch: "x64", target: "x86_64-pc-windows-msvc", updater: "windows-x86_64", bundles: "nsis" },
-  "macos-amd64": { os: "darwin", arch: "x64", target: "x86_64-apple-darwin", updater: "darwin-x86_64", bundles: "app,dmg" },
-  "macos-arm64": { os: "darwin", arch: "arm64", target: "aarch64-apple-darwin", updater: "darwin-aarch64", bundles: "app,dmg" },
+  "linux-amd64": { os: "linux", arch: "x64", updater: "linux-x86_64" },
+  "windows-amd64": { os: "win32", arch: "x64", updater: "windows-x86_64" },
+  "macos-amd64": { os: "darwin", arch: "x64", updater: "darwin-x86_64" },
+  "macos-arm64": { os: "darwin", arch: "arm64", updater: "darwin-aarch64" },
 });
 
 const VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(dev|alpha|beta|rc)\.([1-9]\d*))?$/;
