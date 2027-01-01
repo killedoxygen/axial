@@ -629,7 +629,6 @@ test('failed admission does not project installation success', async () => {
   const { actions, shown, notices } = await actionHarness(undefined, new Error('Target is busy.'));
   const outcome = await actions.addToInstance('instance-a', [selection], 'Example');
   assert.equal(outcome.status, 'failed');
-  assert.equal(outcome.error, 'Target is busy.');
   assert.equal(shown.length, 0);
   assert.deepEqual(notices, [['Target is busy.', 'err']]);
 });

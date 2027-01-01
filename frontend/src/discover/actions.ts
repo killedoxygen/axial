@@ -8,7 +8,6 @@ import type { ResolutionPlan } from '../generated/ResolutionPlan';
 export interface AddOutcome {
   status: 'queued' | 'needs-confirmation' | 'failed' | 'superseded';
   plan?: ResolutionPlan;
-  error?: string;
 }
 
 /** `loader` is the one that the player was told comes along. */
@@ -22,9 +21,8 @@ export async function addToInstance(
   try {
     plan = await planContent({ kind: 'instance', instance_id: instanceId }, selections);
   } catch (error) {
-    const message = errMessage(error);
-    toast(message, 'err');
-    return { status: 'failed', error: message };
+    toast(errMessage(error), 'err');
+    return { status: 'failed' };
   }
 
   if (plan.conflicts.length > 0 || (plan.new_game && plan.new_game.loader_key !== loader)) {
@@ -52,9 +50,8 @@ export async function commitInstall(
     const newGame = plan?.new_game?.version_id;
     showInstallNotice(await installContent(instanceId, selections, allowIncompatible, replaceFiles, label, newGame));
   } catch (error) {
-    const message = errMessage(error);
-    toast(message, 'err');
-    return { status: 'failed', error: message };
+    toast(errMessage(error), 'err');
+    return { status: 'failed' };
   }
 
   return { status: 'queued', plan };
