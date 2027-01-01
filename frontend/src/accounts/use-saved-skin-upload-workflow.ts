@@ -12,7 +12,7 @@ import { isPngFile, skinActionErrorMessage, stagedSkinVariant, uploadSkinName } 
 import { useLift } from '../ui/use-lift';
 import { usePngDrop } from './use-png-drop';
 import { useStagedSkinPng } from './use-staged-skin-png';
-import { NO_CAPE_VALUE, type UploadSkinVariant } from './types';
+import { type UploadSkinVariant } from './types';
 import { type SkinVariant } from '../generated/SkinVariant';
 
 export function useSavedSkinUploadWorkflow() {
@@ -20,7 +20,7 @@ export function useSavedSkinUploadWorkflow() {
   const stagedUpload = png.staged;
   const [skinName, setSkinName] = useState('');
   const [uploadVariant, setUploadVariant] = useState<UploadSkinVariant>('auto');
-  const [stagedCapeId, setStagedCapeId] = useState<string>(NO_CAPE_VALUE);
+  const [stagedCapeId, setStagedCapeId] = useState<string | null>(null);
   const [uploadDragActive, setUploadDragActive] = useState(false);
   useLift(uploadDragActive);
 
@@ -33,10 +33,15 @@ export function useSavedSkinUploadWorkflow() {
 
   const clearStagedUpload = (): void => {
     png.clear();
-    setStagedCapeId(NO_CAPE_VALUE);
+    setStagedCapeId(null);
   };
 
-  const upload = async (file: File, applyAfterSave: boolean, variant: SkinVariant, capeId: string): Promise<void> => {
+  const upload = async (
+    file: File,
+    applyAfterSave: boolean,
+    variant: SkinVariant,
+    capeId: string | null,
+  ): Promise<void> => {
     const name = trimmedName || uploadSkinName(file);
     if (!name) {
       setWardrobeNotice('Name the skin before adding it.');
@@ -50,7 +55,7 @@ export function useSavedSkinUploadWorkflow() {
         await uploadSkinPng(file, {
           name,
           variant,
-          capeId: capeId === NO_CAPE_VALUE ? undefined : capeId,
+          capeId,
           applyAfterSave,
           capture,
         });
@@ -74,7 +79,7 @@ export function useSavedSkinUploadWorkflow() {
       png.refuse('Wait for the current skin action to finish.');
       return;
     }
-    setStagedCapeId(NO_CAPE_VALUE);
+    setStagedCapeId(null);
     png.stage(file);
   };
 

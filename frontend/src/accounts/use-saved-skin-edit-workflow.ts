@@ -25,7 +25,6 @@ import {
 import { useLift } from '../ui/use-lift';
 import { usePngDrop } from './use-png-drop';
 import { useStagedSkinPng } from './use-staged-skin-png';
-import { NO_CAPE_VALUE } from './types';
 import { type SavedSkinRecord } from '../generated/SavedSkinRecord';
 import { type SkinVariant } from '../generated/SkinVariant';
 
@@ -38,7 +37,7 @@ export function useSavedSkinEditWorkflow() {
   const [editVariant, setEditVariant] = useState<SkinVariant>('classic');
   const replacement = useStagedSkinPng({ onDetected: setEditVariant });
   const editReplacement = replacement.staged;
-  const [editCapeId, setEditCapeId] = useState<string>(NO_CAPE_VALUE);
+  const [editCapeId, setEditCapeId] = useState<string | null>(null);
   const [editDetectBusyKey, setEditDetectBusyKey] = useState<string | null>(null);
   const [editDetectError, setEditDetectError] = useState<string | null>(null);
 
@@ -53,12 +52,11 @@ export function useSavedSkinEditWorkflow() {
   };
 
   const savedSkinEditHasChanges = (skin: SavedSkinRecord): boolean => {
-    const nextCapeId = editCapeId === NO_CAPE_VALUE ? null : editCapeId;
     return (
       Boolean(editReplacement) ||
       trimmedEditName !== skin.name ||
       editVariant !== skin.variant ||
-      nextCapeId !== (skin.cape_id ?? null)
+      editCapeId !== (skin.cape_id ?? null)
     );
   };
 
@@ -73,7 +71,7 @@ export function useSavedSkinEditWorkflow() {
     setEditKey(null);
     setEditName('');
     setEditVariant('classic');
-    setEditCapeId(NO_CAPE_VALUE);
+    setEditCapeId(null);
     setEditDetectBusyKey(null);
     setEditDetectError(null);
   };
@@ -102,7 +100,7 @@ export function useSavedSkinEditWorkflow() {
     setEditKey(skin.texture_key);
     setEditName(skin.name);
     setEditVariant(skin.variant === 'slim' ? 'slim' : 'classic');
-    setEditCapeId(skin.cape_id ?? NO_CAPE_VALUE);
+    setEditCapeId(skin.cape_id ?? null);
     setEditDetectBusyKey(null);
     setEditDetectError(null);
     setWardrobeNotice(null);
@@ -180,9 +178,8 @@ export function useSavedSkinEditWorkflow() {
       try {
         const skinActionsEnabled = wardrobeContext.value.skinActionsEnabled;
         const previousCapeId = skin?.cape_id ?? null;
-        const nextCapeId = editCapeId === NO_CAPE_VALUE ? null : editCapeId;
         const profileRelevantEdit = Boolean(
-          editReplacement || (skin && editVariant !== skin.variant) || nextCapeId !== previousCapeId,
+          editReplacement || (skin && editVariant !== skin.variant) || editCapeId !== previousCapeId,
         );
         const shouldReapplyEditedSkin = Boolean(skin?.applied_at && profileRelevantEdit);
         const shouldApplyEditedSkin = Boolean(
@@ -194,7 +191,7 @@ export function useSavedSkinEditWorkflow() {
           const saved = await replaceSavedSkinTexture(textureKey, editReplacement.file, {
             name: trimmedEditName,
             variant: editVariant,
-            capeId: nextCapeId === previousCapeId ? undefined : nextCapeId,
+            capeId: editCapeId === previousCapeId ? undefined : editCapeId,
           });
           savedTextureKey = saved.texture_key;
           moveSavedSkin(textureKey, savedTextureKey);
@@ -205,8 +202,8 @@ export function useSavedSkinEditWorkflow() {
             name: trimmedEditName,
             variant: editVariant,
           };
-          if (skin && editCapeId !== (skin.cape_id ?? NO_CAPE_VALUE)) {
-            payload.cape_id = editCapeId === NO_CAPE_VALUE ? null : editCapeId;
+          if (skin && editCapeId !== (skin.cape_id ?? null)) {
+            payload.cape_id = editCapeId;
           }
           const updated = await updateSavedSkin(textureKey, payload);
           savedTextureKey = updated.texture_key;

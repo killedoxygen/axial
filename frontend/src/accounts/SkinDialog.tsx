@@ -31,8 +31,8 @@ export function SkinDialog({
   busy: boolean;
   preview: { src: string; name: string; variant: SkinVariant; capeSrc?: string };
   capes: MinecraftCape[];
-  capeId: string;
-  onCapeChange: (value: string) => void;
+  capeId: string | null;
+  onCapeChange: (value: string | null) => void;
   canSave: boolean;
   extraAction?: ComponentChildren;
   /** The saved skin a PNG dropped on this dialog replaces; the native drop finds the dialog by it. */

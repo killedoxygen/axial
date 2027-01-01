@@ -4,7 +4,6 @@ import { Fact } from '../ui/Atoms';
 import { Icon } from '../ui/Icons';
 import { Popover } from '../ui/Popover';
 import { capeFileUrl } from './api';
-import { NO_CAPE_VALUE } from './types';
 import { type MinecraftCape } from '../generated/MinecraftCape';
 
 const isActive = (cape: MinecraftCape): boolean => cape.state.toLowerCase() === 'active';
@@ -19,13 +18,13 @@ export function CapePicker({
   onChange,
 }: {
   capes: MinecraftCape[];
-  value: string;
+  value: string | null;
   busy?: boolean;
   /** Why the cape cannot be changed right now. */
   locked?: string;
   /** How many are shown at once; the rest go behind "+N". The chosen one always has a place. */
   most?: number;
-  onChange: (value: string) => void;
+  onChange: (value: string | null) => void;
 }): JSX.Element {
   const [open, setOpen] = useState(false);
   const more = useRef<HTMLDivElement>(null);
@@ -37,9 +36,9 @@ export function CapePicker({
   if (chosen && sorted.indexOf(chosen) >= places) places -= 1;
   const shown = sorted.filter((cape, index) => index < places || cape === chosen);
 
-  const cloth = (id: string, name: string, picture: ComponentChildren): JSX.Element => (
+  const cloth = (id: string | null, name: string, picture: ComponentChildren): JSX.Element => (
     <button
-      key={id}
+      key={id ?? 'none'}
       type="button"
       class="cp-cape"
       data-sound="choose"
@@ -77,8 +76,8 @@ export function CapePicker({
           )}
         </div>
       )}
-      {cloth(NO_CAPE_VALUE, 'No cape', <Icon name="x" size={14} />)}
-      {value !== NO_CAPE_VALUE && !chosen && <Fact>The saved cape is not on this profile</Fact>}
+      {cloth(null, 'No cape', <Icon name="x" size={14} />)}
+      {value !== null && !chosen && <Fact>The saved cape is not on this profile</Fact>}
     </div>
   );
 }

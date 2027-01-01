@@ -5,7 +5,7 @@ import { Segmented } from '../ui/Segmented';
 import { stagedSkinPreviewSrc } from './api';
 import { Field } from '../ui/Field';
 import { SkinDialog } from './SkinDialog';
-import { NO_CAPE_VALUE, type UploadSkinVariant } from './types';
+import { type UploadSkinVariant } from './types';
 import { type MinecraftCape } from '../generated/MinecraftCape';
 import type { useSavedSkinUploadWorkflow } from './use-saved-skin-upload-workflow';
 
@@ -35,7 +35,7 @@ export function SkinUploadDialog({
         src: stagedSkinPreviewSrc(staged),
         name: upload.stagedName,
         variant: upload.stagedVariant,
-        capeSrc: capeSrc(upload.stagedCapeId === NO_CAPE_VALUE ? null : upload.stagedCapeId),
+        capeSrc: capeSrc(upload.stagedCapeId),
       }}
       capes={capes}
       capeId={upload.stagedCapeId}
