@@ -117,7 +117,7 @@ fn a_report_survives_reopen_and_its_session_cannot_get_another_one() {
         store.get(&second.session_id).unwrap().as_ref(),
         Some(&second)
     );
-    assert_eq!(store.list_recent(25).unwrap(), [second, first]);
+    assert_eq!(store.get(&first.session_id).unwrap(), Some(first));
 }
 
 #[test]

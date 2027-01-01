@@ -106,16 +106,8 @@ async fn logs(
 
 pub fn reports_router(reports: LaunchReportStore) -> Router {
     Router::new()
-        .route("/api/v1/launch/reports", get(reports_list))
         .route("/api/v1/launch/reports/{id}", get(report))
         .with_state(reports)
-}
-
-async fn reports_list(State(reports): State<LaunchReportStore>) -> ApiResult<serde_json::Value> {
-    let reports = reports
-        .list_recent(64)
-        .map_err(|_| LaunchError::PreparationFailed)?;
-    Ok(Json(serde_json::json!({ "reports": reports })))
 }
 
 async fn report(

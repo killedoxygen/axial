@@ -1283,8 +1283,8 @@ async fn a_running_game_is_taken_back_by_the_next_axial() {
     let session = left["session_id"].as_str().unwrap();
     let processes = running_game(&api, session).await;
     stop_game(&api, session, &processes).await;
-    let reports = api.get("/api/v1/launch/reports").await;
-    assert_eq!(reports["reports"][0]["session_id"], session);
+    let report = api.get(&format!("/api/v1/launch/reports/{session}")).await;
+    assert_eq!(report["session_id"], session);
     row(&api, &instance, "launch").await;
     close(services).await;
 
