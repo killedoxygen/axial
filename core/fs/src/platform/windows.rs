@@ -227,30 +227,12 @@ pub(crate) fn open_absolute_directory_guard(path: &Path) -> io::Result<AbsoluteD
     Ok(guard)
 }
 
-pub(crate) fn absolute_directory_handle(guard: &AbsoluteDirectoryGuard) -> &DirectoryHandle {
-    &guard.handle
-}
-
 pub(crate) fn absolute_directory_identity(guard: &AbsoluteDirectoryGuard) -> Identity {
     guard.identity
 }
 
-pub(crate) fn absolute_directory_has_ancestor(
-    guard: &AbsoluteDirectoryGuard,
-    ancestor: Identity,
-) -> bool {
-    guard.identity == ancestor
-        || guard
-            .bindings
-            .iter()
-            .any(|binding| binding.identity == ancestor)
-}
-
-pub(crate) fn validate_absolute_directory_guard(
-    guard: &AbsoluteDirectoryGuard,
-) -> io::Result<Identity> {
-    let identity = directory_identity(&guard.handle)?;
-    if identity != guard.identity {
+fn validate_absolute_directory_guard(guard: &AbsoluteDirectoryGuard) -> io::Result<()> {
+    if directory_identity(&guard.handle)? != guard.identity {
         return Err(binding_changed("external directory changed identity"));
     }
     for binding in &guard.bindings {
@@ -265,7 +247,7 @@ pub(crate) fn validate_absolute_directory_guard(
             ));
         }
     }
-    Ok(identity)
+    Ok(())
 }
 
 fn windows_absolute_components(path: &Path) -> io::Result<(PathBuf, Vec<OsString>)> {

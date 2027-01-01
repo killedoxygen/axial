@@ -170,31 +170,6 @@ fn absolute_projection_refuses_case_alias_introduced_during_proof() {
 }
 
 #[test]
-fn admitted_absolute_directory_supports_staged_file_effects() {
-    let temporary = crate::test_tempdir().expect("temporary parent");
-    let app_root = temporary.path().join("app");
-    let library = temporary.path().join("library");
-    std::fs::create_dir(&app_root).expect("create app root");
-    std::fs::create_dir(&library).expect("create library root");
-    let session = acquire_test_root(&app_root);
-    let admitted = session
-        .admit_absolute_directory(&library)
-        .expect("admit library");
-
-    let staged = test_sealed_stage(&admitted, b"managed payload");
-    let name = LeafName::new("published.bin").expect("published leaf");
-    let published = require_test_promotion(staged.promote_no_replace(&admitted, &admitted, &name));
-
-    drop(published);
-    assert_eq!(
-        std::fs::read(library.join("published.bin")).expect("published payload"),
-        b"managed payload"
-    );
-    drop(admitted);
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
-}
-
-#[test]
 fn sealed_stage_promotes_across_directories() {
     let temporary = crate::test_tempdir().expect("temporary root");
     std::fs::create_dir(temporary.path().join("source")).expect("source directory");
@@ -456,34 +431,6 @@ fn unsettled_file_move_blocks_hardlink_alias_park_ownership() {
     assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
 
     drop((source, authority, root));
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
-}
-
-#[test]
-fn absolute_descendant_admission_cannot_bypass_directory_park_reservation() {
-    let temporary = crate::test_tempdir().expect("temporary root");
-    std::fs::create_dir(temporary.path().join("tree")).expect("test tree");
-    std::fs::create_dir(temporary.path().join("tree/child")).expect("test child");
-    let session = acquire_test_root(temporary.path());
-    let root = session.root().expect("root capability");
-    let parked = park_test_directory(&root, "tree", "tree.park");
-    let admitted = session
-        .admit_absolute_directory(&temporary.path().join("tree.park/child"))
-        .expect("absolute parked descendant");
-    let authority = admitted.authority().expect("descendant authority");
-    let operation = authority.enter().expect("descendant operation");
-    let stage_name = LeafName::new("nested-stage.bin").expect("nested stage leaf");
-    let error = authority
-        .reserve_stage_create(&operation, &admitted, &stage_name)
-        .expect_err("absolute admission bypassed directory park reservation");
-    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
-    drop((operation, authority, admitted));
-
-    assert!(matches!(
-        parked.remove_tree(),
-        DirectoryTreeRemovalOutcome::Removed
-    ));
-    drop(root);
     assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
 }
 
@@ -780,14 +727,19 @@ fn identity_pending_directory_create_blocks_nested_reservations() {
     let name = LeafName::new("created").expect("created leaf");
     let operation = authority.enter().expect("directory create operation");
     let (mut token, created) = create_before_attachment(&operation, &root, &name);
-    let admitted = session
-        .admit_absolute_directory(&temporary.path().join("created"))
-        .expect("admit identity-pending directory");
+    let (handle, identity) = platform::open_directory(root.inner.handle(), name.as_os_str())
+        .expect("open identity-pending directory");
+    let unattached = Directory::from_handle(
+        handle,
+        authority.identity(identity),
+        Arc::downgrade(&authority),
+        None,
+    );
     let nested_operation = authority.enter().expect("nested reservation operation");
     let nested_name = LeafName::new("nested-stage").expect("nested stage leaf");
     assert_eq!(
         authority
-            .reserve_stage_create(&nested_operation, &admitted, &nested_name)
+            .reserve_stage_create(&nested_operation, &unattached, &nested_name)
             .expect_err("identity-pending create must block nested stage")
             .kind(),
         io::ErrorKind::AlreadyExists,
@@ -797,11 +749,11 @@ fn identity_pending_directory_create_blocks_nested_reservations() {
             &authority,
             &nested_operation,
             NamespaceLeaf {
-                parent: admitted.clone(),
+                parent: unattached.clone(),
                 name: LeafName::new("move-source").expect("move source"),
             },
             NamespaceLeaf {
-                parent: admitted.clone(),
+                parent: unattached.clone(),
                 name: LeafName::new("move-destination").expect("move destination"),
             },
             None,
@@ -826,7 +778,7 @@ fn identity_pending_directory_create_blocks_nested_reservations() {
         .expect("nested stage checkout");
     guard.disarm(&mut stage, &operation);
 
-    drop((operation, directory, admitted, authority, root));
+    drop((operation, directory, unattached, authority, root));
     assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
 }
 
@@ -1394,28 +1346,6 @@ fn windows_committed_publication_receipt_rejects_cross_mutation() {
         .expect("release publication tracking after restoration");
     assert!(matches!(staged.discard(), StageDiscardOutcome::Discarded));
     drop((other_parent, root));
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
-}
-
-#[cfg(windows)]
-#[test]
-fn admitted_absolute_directory_accepts_the_volume_root() {
-    let temporary = crate::test_tempdir().expect("temporary parent");
-    let app_root = temporary.path().join("app");
-    std::fs::create_dir(&app_root).expect("create app root");
-    let volume_root = temporary
-        .path()
-        .ancestors()
-        .last()
-        .expect("temporary path volume root");
-    assert!(volume_root.is_absolute());
-    let session = acquire_test_root(&app_root);
-
-    let root = session
-        .admit_absolute_directory(volume_root)
-        .expect("admit volume root");
-
-    drop(root);
     assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
 }
 
@@ -3210,20 +3140,10 @@ fn root_lease_is_reserved_only_at_the_physical_root() {
     std::fs::write(nested_path.join(ROOT_LEASE_NAME), b"user-owned").expect("nested user file");
     let session = acquire_test_root(temporary.path());
     let root = session.root().expect("root capability");
-    let alternate = session
-        .admit_absolute_directory(temporary.path())
-        .expect("alternate root capability");
     let control = LeafName::new(ROOT_LEASE_NAME).expect("control leaf");
     assert_eq!(
         root.open_file(&control)
             .expect_err("root control must not become a file capability")
-            .kind(),
-        io::ErrorKind::PermissionDenied
-    );
-    assert_eq!(
-        alternate
-            .open_file(&control)
-            .expect_err("alternate root handle must not bypass control ownership")
             .kind(),
         io::ErrorKind::PermissionDenied
     );
@@ -3233,7 +3153,7 @@ fn root_lease_is_reserved_only_at_the_physical_root() {
     nested
         .open_file(&control)
         .expect("same spelling below root remains user-owned");
-    drop((nested, alternate, root));
+    drop((nested, root));
     assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
 }
 
@@ -3784,46 +3704,25 @@ fn paused_file_observation(
     (ready, release, observing)
 }
 
-fn observation_fixture(
-    external: bool,
-) -> (
-    tempfile::TempDir,
-    RootSession,
-    Directory,
-    std::path::PathBuf,
-) {
+fn observation_fixture() -> (tempfile::TempDir, RootSession, Directory) {
     let temporary = crate::test_tempdir().unwrap();
     let app = temporary.path().join("app");
     std::fs::create_dir(&app).unwrap();
+    std::fs::write(app.join("sample.bin"), b"sample").unwrap();
     let session = acquire_test_root(&app);
-    let (directory, path) = if external {
-        let library = temporary.path().join("outer/library");
-        std::fs::create_dir_all(&library).unwrap();
-        (session.admit_absolute_directory(&library).unwrap(), library)
-    } else {
-        (session.root().unwrap(), app)
-    };
-    std::fs::write(path.join("sample.bin"), b"sample").unwrap();
-    (temporary, session, directory, path)
+    let root = session.root().unwrap();
+    (temporary, session, root)
 }
 
 #[cfg(unix)]
 #[test]
 fn file_revision_observation_refuses_displaced_bindings_after_open() {
-    for (external, binding, windowed) in [
-        (false, "file"),
-        (false, "lease"),
-        (false, "root"),
-        (true, "file"),
-        (true, "lease"),
-        (true, "root"),
-        (true, "library"),
-        (true, "ancestor"),
-    ]
-    .into_iter()
-    .flat_map(|(external, binding)| [false, true].map(|windowed| (external, binding, windowed)))
+    for (binding, windowed) in ["file", "lease", "root"]
+        .into_iter()
+        .flat_map(|binding| [false, true].map(|windowed| (binding, windowed)))
     {
-        let (temporary, session, root, root_path) = observation_fixture(external);
+        let (temporary, session, root) = observation_fixture();
+        let app = temporary.path().join("app");
         let name = LeafName::new("sample.bin").unwrap();
         let file = root.open_file(&name).unwrap();
         let expected = file.revision().unwrap();
@@ -3831,11 +3730,9 @@ fn file_revision_observation_refuses_displaced_bindings_after_open() {
             paused_file_observation(&root, &name, &expected, windowed);
         let opened = ready.recv_timeout(std::time::Duration::from_secs(5));
         let path = match binding {
-            "file" => root_path.join("sample.bin"),
-            "lease" => temporary.path().join("app").join(ROOT_LEASE_NAME),
-            "root" => temporary.path().join("app"),
-            "library" => root_path.clone(),
-            "ancestor" => root_path.parent().unwrap().to_path_buf(),
+            "file" => app.join("sample.bin"),
+            "lease" => app.join(ROOT_LEASE_NAME),
+            "root" => app.clone(),
             _ => unreachable!(),
         };
         let displaced = temporary.path().join("displaced");
@@ -3866,7 +3763,7 @@ fn file_revision_observation_refuses_displaced_bindings_after_open() {
             }
             std::fs::rename(&displaced, &path).unwrap();
         }
-        let preserved = std::fs::read(root_path.join("sample.bin"));
+        let preserved = std::fs::read(app.join("sample.bin"));
         drop((file, expected, root));
         assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
         mutation.unwrap();
@@ -3877,18 +3774,15 @@ fn file_revision_observation_refuses_displaced_bindings_after_open() {
 
 #[test]
 fn file_revision_observation_refuses_original_proof_after_file_changes() {
-    for (external, change) in [false, true].into_iter().flat_map(|external| {
-        [
-            "replacement",
-            "missing",
-            "hardlink",
-            "directory",
-            "restored bytes",
-        ]
-        .map(|change| (external, change))
-    }) {
-        let (temporary, session, root, root_path) = observation_fixture(external);
-        let path = root_path.join("sample.bin");
+    for change in [
+        "replacement",
+        "missing",
+        "hardlink",
+        "directory",
+        "restored bytes",
+    ] {
+        let (temporary, session, root) = observation_fixture();
+        let path = temporary.path().join("app/sample.bin");
         let name = LeafName::new("sample.bin").unwrap();
         let file = root.open_file(&name).unwrap();
         let expected = file.revision().unwrap();
@@ -3930,32 +3824,30 @@ fn file_revision_observation_refuses_original_proof_after_file_changes() {
 
 #[test]
 fn file_revision_observation_holds_admission_until_joined() {
-    for external in [false, true] {
-        let (_temporary, session, root, root_path) = observation_fixture(external);
-        let name = LeafName::new("sample.bin").unwrap();
-        let expected = root.open_file(&name).unwrap().revision().unwrap();
-        let (ready, release, observing) = paused_file_observation(&root, &name, &expected, false);
-        let opened = ready.recv_timeout(std::time::Duration::from_secs(5));
-        let outcome = session.revoke();
-        let _ = release.try_send(());
-        let observed = observing.join();
-        let refusal = match outcome {
-            RootRevokeOutcome::Refused(refusal) => refusal,
-            other => panic!("live observation did not retain revocation: {other:?}"),
-        };
-        let kind = refusal.error().kind();
-        let retired = root.clone();
-        drop(root);
-        assert!(matches!(refusal.retry(), RootRevokeOutcome::Revoked));
-        opened.unwrap();
-        observed.unwrap().unwrap();
-        assert_eq!(kind, io::ErrorKind::WouldBlock);
-        assert!(retired.validate_file_revision(&name, &expected).is_err());
-        assert_eq!(
-            std::fs::read(root_path.join("sample.bin")).unwrap(),
-            b"sample"
-        );
-    }
+    let (temporary, session, root) = observation_fixture();
+    let name = LeafName::new("sample.bin").unwrap();
+    let expected = root.open_file(&name).unwrap().revision().unwrap();
+    let (ready, release, observing) = paused_file_observation(&root, &name, &expected, false);
+    let opened = ready.recv_timeout(std::time::Duration::from_secs(5));
+    let outcome = session.revoke();
+    let _ = release.try_send(());
+    let observed = observing.join();
+    let refusal = match outcome {
+        RootRevokeOutcome::Refused(refusal) => refusal,
+        other => panic!("live observation did not retain revocation: {other:?}"),
+    };
+    let kind = refusal.error().kind();
+    let retired = root.clone();
+    drop(root);
+    assert!(matches!(refusal.retry(), RootRevokeOutcome::Revoked));
+    opened.unwrap();
+    observed.unwrap().unwrap();
+    assert_eq!(kind, io::ErrorKind::WouldBlock);
+    assert!(retired.validate_file_revision(&name, &expected).is_err());
+    assert_eq!(
+        std::fs::read(temporary.path().join("app/sample.bin")).unwrap(),
+        b"sample"
+    );
 }
 
 #[test]
