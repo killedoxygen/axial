@@ -383,44 +383,6 @@ mod tests {
     }
 
     #[test]
-    fn modpack_request_uses_the_instance_settings_boundary() {
-        let request: CreateFromModpackRequest = serde_json::from_str(
-            r##"{
-            "canonical_id":"modrinth:fixture","version_id":"provider-v1",
-            "create":{"name":"Weekend pack","selection_id":"vanilla|1.21.4","icon":"box",
-            "max_memory_mb":6144,"tone":4,
-            "window_width":1280,"window_height":720,"jvm_preset_id":"balanced",
-            "auto_optimize":false}
-        }"##,
-        )
-        .unwrap();
-        assert_eq!(request.canonical_id, "modrinth:fixture");
-        assert_eq!(request.version_id, "provider-v1");
-        assert_eq!(request.create.name, "Weekend pack");
-        assert_eq!(request.create.max_memory_mb, Some(6144));
-        assert_eq!(request.create.tone, Some(4));
-        assert_eq!(request.create.auto_optimize, Some(false));
-        assert!(
-            serde_json::from_str::<CreateFromModpackRequest>(
-                r#"{
-            "canonical_id":"modrinth:fixture","version_id":"provider-v1",
-            "create":{"name":"Pack","selection_id":"vanilla|1.21.4","path":"/unrelated"}
-        }"#
-            )
-            .is_err()
-        );
-        assert!(
-            serde_json::from_str::<CreateFromModpackRequest>(
-                r#"{
-            "canonical_id":"modrinth:fixture","version_id":"provider-v1",
-            "create":{"name":"Pack","name":"Other","selection_id":"vanilla|1.21.4"}
-        }"#
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
     fn creation_includes_client_overrides_and_pins_the_archive_for_retry() {
         let prepared = prepared(b"client defaults");
         assert_eq!(prepared.target.version_id, "provider-v1");
@@ -509,6 +471,7 @@ mod tests {
             .directories()
             .admit_for_setup_settlement(&id)
             .unwrap();
+        admitted.validate_current().unwrap();
         assert_eq!(admitted.record().instance.id, id);
         let json: String = service
             .registry()

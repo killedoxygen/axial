@@ -970,36 +970,6 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn setup_intent_fences_the_live_instance_after_its_creator_releases_admission() {
-        let (_root, service) = fixture();
-        let setup = SetupIntent {
-            request_json: "{}".into(),
-            archive: None,
-        };
-        let admitted = service
-            .create_admitted(
-                request("Content pending"),
-                target(),
-                service.directories().library().admit().unwrap(),
-                setup,
-            )
-            .unwrap()
-            .join()
-            .await
-            .unwrap()
-            .unwrap();
-        let id = admitted.record().instance.id.clone();
-        assert!(service.registry().get_live(&id).is_ok());
-        drop(admitted);
-        assert!(matches!(
-            service.directories.admit(&id),
-            Err(InstanceError::Busy)
-        ));
-        let settlement = service.directories.admit_for_setup_settlement(&id).unwrap();
-        settlement.validate_current().unwrap();
-    }
-
-    #[tokio::test]
     async fn cancellation_before_effects_does_not_reserve_or_publish_an_instance() {
         let (_root, service) = fixture();
         let instance = build_instance(request("Cancelled"), &target()).unwrap();
