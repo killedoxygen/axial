@@ -2115,34 +2115,9 @@ impl ManagedDir {
             let file = self
                 .open_matching_file(name, guard)?
                 .ok_or_else(|| refused("managed file removal source changed".to_string()))?;
-            if guard.size > MAX_MANAGED_GUARDED_REMOVAL_BYTES {
-                return Err(refused(
-                    "managed file removal source exceeds its bound".to_string(),
-                ));
-            }
-            let mut reader = file.reader(MAX_MANAGED_GUARDED_REMOVAL_BYTES)?;
-            let mut observed = 0_u64;
-            let mut hasher = Sha256::new();
-            let mut chunk = [0_u8; 64 * 1024];
-            loop {
-                let read = reader.read(&mut chunk)?;
-                if read == 0 {
-                    break;
-                }
-                observed = observed
-                    .checked_add(read as u64)
-                    .ok_or_else(|| refused("managed file removal size overflowed".to_string()))?;
-                hasher.update(&chunk[..read]);
-            }
-            reader.finish()?;
-            file.validate_revision(&guard.revision)?;
-            if observed != guard.size {
-                return Err(refused(
-                    "managed file removal source changed size".to_string(),
-                ));
-            }
-            let expected =
-                ExpectedFileContent::new(guard.revision.retained(), hasher.finalize().into());
+            let digest =
+                sha256_file_revision(&file, &guard.revision, MAX_MANAGED_GUARDED_REMOVAL_BYTES)?;
+            let expected = ExpectedFileContent::new(guard.revision.retained(), digest);
             Ok((file, expected))
         })()
         .map_err(NoEffect)?;
@@ -2430,7 +2405,6 @@ fn sha256_file_revision(
     if revision.size() > max_size {
         return Err(refused("managed file hash exceeds its bound".to_string()));
     }
-    file.validate_revision(revision)?;
     let mut reader = file.reader(max_size)?;
     let mut observed = 0_u64;
     let mut hasher = Sha256::new();
