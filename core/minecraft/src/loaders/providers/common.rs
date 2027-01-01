@@ -327,96 +327,33 @@ fn contains_release_candidate_marker(version: &str) -> bool {
 
 pub fn infer_loader_build_metadata(
     loader_version: &str,
-    recommended: bool,
-    latest: bool,
     stable_hint: Option<bool>,
 ) -> LoaderBuildMetadata {
-    LoaderBuildMetadata {
-        selection: infer_loader_selection(
-            recommended,
-            latest,
-            is_prerelease_loader_version(loader_version),
-            stable_hint,
-        ),
-    }
+    offered_as(match stable_hint {
+        Some(true) => LoaderSelectionReason::Stable,
+        None if !is_prerelease_loader_version(loader_version) => LoaderSelectionReason::Unlabeled,
+        _ => LoaderSelectionReason::Unstable,
+    })
 }
 
-pub fn apply_forge_promotion_selection(
-    build_meta: &mut LoaderBuildMetadata,
+pub fn forge_build_metadata(
     loader_version: &str,
-    has_recommended: bool,
     is_recommended: bool,
     is_latest: bool,
-) {
-    build_meta.selection = if is_prerelease_loader_version(loader_version) {
-        if is_latest {
-            LoaderSelectionMeta {
-                default_rank: 650,
-                reason: LoaderSelectionReason::LatestUnstable,
-            }
-        } else {
-            LoaderSelectionMeta {
-                default_rank: 600,
-                reason: LoaderSelectionReason::Unstable,
-            }
-        }
-    } else if has_recommended {
-        if is_recommended {
-            LoaderSelectionMeta {
-                default_rank: 1_000,
-                reason: LoaderSelectionReason::Recommended,
-            }
-        } else if is_latest {
-            LoaderSelectionMeta {
-                default_rank: 900,
-                reason: LoaderSelectionReason::LatestStable,
-            }
-        } else {
-            LoaderSelectionMeta {
-                default_rank: 800,
-                reason: LoaderSelectionReason::Stable,
-            }
-        }
-    } else if is_latest {
-        LoaderSelectionMeta {
-            default_rank: 900,
-            reason: LoaderSelectionReason::LatestStable,
-        }
-    } else {
-        LoaderSelectionMeta {
-            default_rank: 800,
-            reason: LoaderSelectionReason::Stable,
-        }
-    };
+) -> LoaderBuildMetadata {
+    let is_prerelease = is_prerelease_loader_version(loader_version);
+    offered_as(match (is_prerelease, is_latest) {
+        (true, true) => LoaderSelectionReason::LatestUnstable,
+        (true, false) => LoaderSelectionReason::Unstable,
+        (false, _) if is_recommended => LoaderSelectionReason::Recommended,
+        (false, true) => LoaderSelectionReason::LatestStable,
+        (false, false) => LoaderSelectionReason::Stable,
+    })
 }
 
-fn infer_loader_selection(
-    recommended: bool,
-    latest: bool,
-    is_prerelease: bool,
-    stable_hint: Option<bool>,
-) -> LoaderSelectionMeta {
-    let (default_rank, reason) = if recommended {
-        (1_000, LoaderSelectionReason::Recommended)
-    } else if stable_hint == Some(true) && latest {
-        (900, LoaderSelectionReason::LatestStable)
-    } else if stable_hint == Some(true) {
-        (800, LoaderSelectionReason::Stable)
-    } else if is_prerelease || stable_hint == Some(false) {
-        if latest {
-            (650, LoaderSelectionReason::LatestUnstable)
-        } else {
-            (600, LoaderSelectionReason::Unstable)
-        }
-    } else if latest {
-        (750, LoaderSelectionReason::Latest)
-    } else {
-        (700, LoaderSelectionReason::Unlabeled)
-    };
-
-    LoaderSelectionMeta {
-        default_rank,
-        reason,
+fn offered_as(reason: LoaderSelectionReason) -> LoaderBuildMetadata {
+    LoaderBuildMetadata {
+        selection: LoaderSelectionMeta { reason },
     }
 }
 
@@ -462,7 +399,7 @@ pub fn neoforge_to_minecraft_version(version: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_forge_promotion_selection, infer_loader_build_metadata, is_prerelease_loader_version,
+        forge_build_metadata, infer_loader_build_metadata, is_prerelease_loader_version,
         neoforge_to_minecraft_version, parse_maven_versions, provider_installed_version_id,
         split_forge_coordinate,
     };
@@ -509,30 +446,6 @@ mod tests {
     }
 
     #[test]
-    fn a_recommended_loader_is_selected_as_such() {
-        let metadata = infer_loader_build_metadata("61.1.0", true, false, Some(true));
-        assert_eq!(
-            metadata.selection.reason,
-            LoaderSelectionReason::Recommended
-        );
-    }
-
-    #[test]
-    fn the_latest_beta_loader_is_unstable() {
-        let metadata = infer_loader_build_metadata("26.1.2.12-beta", false, true, Some(false));
-        assert_eq!(
-            metadata.selection.reason,
-            LoaderSelectionReason::LatestUnstable
-        );
-    }
-
-    #[test]
-    fn the_provider_can_call_an_unlabeled_loader_unstable() {
-        let metadata = infer_loader_build_metadata("0.16.11", false, false, Some(false));
-        assert_eq!(metadata.selection.reason, LoaderSelectionReason::Unstable);
-    }
-
-    #[test]
     fn maps_legacy_neoforge_versions_to_one_prefixed_minecraft_versions() {
         assert_eq!(
             neoforge_to_minecraft_version("21.0.167"),
@@ -571,25 +484,27 @@ mod tests {
     }
 
     #[test]
-    fn forge_promotion_override_keeps_latest_without_recommended_stable() {
-        let mut metadata = infer_loader_build_metadata("64.0.4", false, true, None);
-        apply_forge_promotion_selection(&mut metadata, "64.0.4", false, false, true);
-
-        assert_eq!(
-            metadata.selection.reason,
-            LoaderSelectionReason::LatestStable
-        );
-    }
-
-    #[test]
-    fn forge_promotion_override_keeps_explicit_beta_unstable() {
-        let mut metadata = infer_loader_build_metadata("64.0.4-beta", false, true, None);
-        apply_forge_promotion_selection(&mut metadata, "64.0.4-beta", true, false, true);
-
-        assert_eq!(
-            metadata.selection.reason,
-            LoaderSelectionReason::LatestUnstable
-        );
+    fn a_build_is_offered_for_what_its_version_and_its_provider_say() {
+        use LoaderSelectionReason::*;
+        for (version, stable, reason) in [
+            ("0.16.14", Some(true), Stable),
+            ("0.16.11", Some(false), Unstable),
+            ("0.29.1", None, Unlabeled),
+            ("0.29.1-beta.1", None, Unstable),
+        ] {
+            let metadata = infer_loader_build_metadata(version, stable);
+            assert_eq!(metadata.selection.reason, reason, "{version}");
+        }
+        for (version, is_recommended, is_latest, reason) in [
+            ("61.1.0", true, true, Recommended),
+            ("64.0.4", false, true, LatestStable),
+            ("64.0.3", false, false, Stable),
+            ("64.0.4-beta", false, true, LatestUnstable),
+            ("64.0.3-beta", false, false, Unstable),
+        ] {
+            let metadata = forge_build_metadata(version, is_recommended, is_latest);
+            assert_eq!(metadata.selection.reason, reason, "{version}");
+        }
     }
 
     #[test]

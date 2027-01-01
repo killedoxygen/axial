@@ -73,7 +73,7 @@ pub(crate) async fn fetch_builds_from(
         {
             continue;
         }
-        let meta = infer_loader_build_metadata(&loader.version, false, false, Some(loader.stable));
+        let meta = infer_loader_build_metadata(&loader.version, Some(loader.stable));
         let install = profile_install_source(
             FABRIC_META_BASE,
             LoaderInstallStrategy::FabricProfile,

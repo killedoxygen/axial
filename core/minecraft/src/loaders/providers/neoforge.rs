@@ -41,7 +41,7 @@ pub fn parse_builds_from_maven_metadata(
         }
         let prerelease = is_prerelease_loader_version(&entry);
         let install = neoforge_install_source(&entry)?;
-        let build_meta = infer_loader_build_metadata(&entry, false, false, Some(!prerelease));
+        let build_meta = infer_loader_build_metadata(&entry, Some(!prerelease));
         builds.push(build_record(
             component_id,
             minecraft_version,

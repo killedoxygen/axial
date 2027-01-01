@@ -64,7 +64,10 @@ pub struct LoaderComponentRecord {
     pub name: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
+/// Why a build is offered, the best reason first.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Default, TS,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum LoaderSelectionReason {
     Recommended,
@@ -81,11 +84,10 @@ pub enum LoaderSelectionReason {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 pub struct LoaderSelectionMeta {
     #[serde(default)]
-    pub default_rank: i32,
-    #[serde(default)]
     pub reason: LoaderSelectionReason,
 }
 
+/// The kept lists of released versions have this shape.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 pub struct LoaderBuildMetadata {
     #[serde(default)]
