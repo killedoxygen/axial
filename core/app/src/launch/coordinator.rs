@@ -255,6 +255,13 @@ impl LaunchCoordinator {
                     memory,
                 )
                 .await;
+            if prepared.is_err() {
+                let natives = native_retention
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .clone();
+                super::prepare::settle_natives(natives).await;
+            }
             then(coordinator, request, prepared).await
         });
         task.map_err(|error| match error {
@@ -306,39 +313,10 @@ impl LaunchCoordinator {
 
     /// Prepares one launch. The account is read beside the files, the Java and
     /// the native libraries. All of these end before any result is used, so
-    /// nothing goes on after a refusal, and its native libraries are removed.
+    /// nothing goes on after a refusal. Whoever holds `native_retention` then
+    /// removes the native libraries.
     #[allow(clippy::too_many_arguments)]
     async fn prepare(
-        &self,
-        admitted: RegisteredInstance,
-        request: &LaunchRequest,
-        cancellation: &CancellationToken,
-        native_retention: &Mutex<Option<Arc<crate::install::vanilla::PreparedNatives>>>,
-        telemetry: Arc<super::session::LaunchAttemptTelemetry>,
-        memory: Option<Memory>,
-    ) -> Result<PreparedSession, LaunchError> {
-        let result = self
-            .prepare_admitted(
-                admitted,
-                request,
-                cancellation,
-                native_retention,
-                telemetry,
-                memory,
-            )
-            .await;
-        if result.is_err() {
-            let natives = native_retention
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .clone();
-            super::prepare::settle_natives(natives).await;
-        }
-        result
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn prepare_admitted(
         &self,
         admitted: RegisteredInstance,
         request: &LaunchRequest,

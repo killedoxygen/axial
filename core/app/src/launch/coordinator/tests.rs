@@ -587,14 +587,9 @@ fn account_change_during_install_readiness_rejects_the_captured_launch() {
             Poll::Pending => preparation.await,
             Poll::Ready(result) => result,
         };
-        let result = match result {
-            Ok(prepared) => {
-                super::super::prepare::settle_natives(prepared.natives()).await;
-                drop(prepared);
-                Ok(())
-            }
-            Err(error) => Err(error),
-        };
+        let result = result.map(drop);
+        let natives = native_retention.lock().unwrap().clone();
+        super::super::prepare::settle_natives(natives).await;
         let tasks = coordinator.tasks.shutdown(Duration::from_secs(3)).await;
 
         assert!(
