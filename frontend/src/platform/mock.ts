@@ -926,7 +926,6 @@ function mockContentUninstalls(instanceId: string, canonicalIds: string[]): Inst
 
 function mockInstallQueue(): InstallQueueStateResponse {
   return {
-    revision: 0,
     registry_revision: mockRegistryRevision,
     failures: onboarding ? [] : mockQueueFailures,
     items: [],
