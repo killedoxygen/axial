@@ -403,7 +403,7 @@ async fn automatic_resolution_keeps_the_freshly_selected_provider_build() {
                 .instances
                 .directories()
                 .admit(&record.instance.id)
-                .is_ok_and(|admitted| admitted.revalidate().is_ok())
+                .is_ok_and(|admitted| admitted.validate_current().is_ok())
         });
         let queue_after = service.installs.snapshot();
         move || {
