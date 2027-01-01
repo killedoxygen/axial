@@ -47,7 +47,10 @@ use crate::{
         directory::{InstanceDirectories, RegisteredInstance},
         model::InstanceError,
     },
-    runtime::{discovery::RuntimeDiscovery, model::JavaDiscoveryError},
+    runtime::{
+        discovery::RuntimeDiscovery,
+        model::{JavaDiscoveryError, JavaProbeError},
+    },
     settings::{EffectiveLaunchSettings, SettingsStore},
     tasks::{CancellationToken, TaskHandle, TaskOwner},
 };

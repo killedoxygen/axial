@@ -1,4 +1,5 @@
 use super::{installation::adopt, *};
+use crate::runtime::model::JavaRequirementRefusal;
 
 #[test]
 fn managed_vanilla_uses_the_same_metadata_threshold_with_either_optimization_setting() {
@@ -306,7 +307,9 @@ async fn early_java_search_never_provisions_and_keeps_cancellation() {
         .await;
     assert!(matches!(
         result,
-        Err(LaunchError::RuntimeFailure(JavaDiscoveryError::Cancelled))
+        Err(LaunchError::RuntimeFailure(JavaDiscoveryError::Probe(
+            JavaProbeError::Cancelled
+        )))
     ));
     coordinator
         .tasks
@@ -325,10 +328,10 @@ async fn early_java_search_never_provisions_and_keeps_cancellation() {
 
 #[test]
 fn a_runtime_failure_keeps_the_public_code() {
-    let cause = JavaDiscoveryError::IncompatibleVersion {
+    let cause = JavaDiscoveryError::from(JavaRequirementRefusal::IncompatibleVersion {
         required: 17,
         actual: 21,
-    };
+    });
     let response = LaunchErrorResponse::from(LaunchError::RuntimeFailure(cause.clone()));
     assert_eq!(response.error, cause.to_string());
     assert_eq!(

@@ -1,6 +1,7 @@
 use crate::launch::JavaVersion;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use thiserror::Error;
 use ts_rs::TS;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,15 +60,18 @@ pub struct JavaRequirement {
     pub translates_x86_64: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The player reads these.
+#[derive(Clone, Copy, Debug, Error, PartialEq, Eq)]
 pub enum JavaRequirementRefusal {
+    #[error("Java did not report a valid version.")]
     InvalidVersion,
-    IncompatibleVersion {
-        required: u32,
-        actual: u32,
-    },
+    #[error("Java {required} is required; the selected executable provides Java {actual}.")]
+    IncompatibleVersion { required: u32, actual: u32 },
+    #[error("Java 8 update 312 or newer is required.")]
     OutdatedJava8,
+    #[error("Java did not report a recognized architecture.")]
     UnknownArchitecture,
+    #[error("The selected Java is made for another processor than this version needs here.")]
     IncompatibleArchitecture {
         required: super::probe::JavaArchitecture,
         actual: super::probe::JavaArchitecture,
