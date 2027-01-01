@@ -266,27 +266,18 @@ impl ProfileMedia {
     ) -> Result<SavedSkinRecord, SkinError> {
         let username = username.to_owned();
         self.mutate(move |service| async move {
-            service.save_username_inner(&username, name, variant).await
+            let profile = service.delivery.lookup.lookup(&username).await?;
+            let bytes = service.delivery.skin(&profile.texture_url).await?;
+            Ok(service.library.save_from_username(
+                &bytes,
+                SaveSkinOptions {
+                    name: name.unwrap_or_else(|| default_username_skin_name(&profile.username)),
+                    variant: variant.or(Some(profile.variant)),
+                    cape_id: None,
+                },
+            )?)
         })
         .await
-    }
-
-    async fn save_username_inner(
-        &self,
-        username: &str,
-        name: Option<String>,
-        variant: Option<SkinVariant>,
-    ) -> Result<SavedSkinRecord, SkinError> {
-        let profile = self.delivery.lookup.lookup(username).await?;
-        let bytes = self.delivery.skin(&profile.texture_url).await?;
-        Ok(self.library.save_from_username(
-            &bytes,
-            SaveSkinOptions {
-                name: name.unwrap_or_else(|| default_username_skin_name(&profile.username)),
-                variant: variant.or(Some(profile.variant)),
-                cape_id: None,
-            },
-        )?)
     }
 
     pub async fn delete_saved(
