@@ -368,7 +368,7 @@ export function Wardrobe({
         hidden
         onChange={(event) => {
           const file = event.currentTarget.files?.[0];
-          if (file) upload.handleUploadInputFile(file);
+          if (file) upload.stageUploadFile(file);
         }}
       />
 

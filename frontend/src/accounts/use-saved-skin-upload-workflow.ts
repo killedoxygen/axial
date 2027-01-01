@@ -29,21 +29,14 @@ export function useSavedSkinUploadWorkflow() {
   const canUpload = !wardrobeBusy();
   const stagedVariant = stagedUpload ? stagedSkinVariant(stagedUpload, uploadVariant) : null;
   const stagedName = stagedUpload ? trimmedName || uploadSkinName(stagedUpload.file) || 'Your skin' : '';
-  const stagedVariantReady = Boolean(stagedUpload && (uploadVariant !== 'auto' || !stagedUpload.detectingVariant));
-  const stagedValidated = stagedUpload?.normalizeStatus === 'ready';
-  const stagedCanSave = Boolean(stagedUpload && canUpload && stagedVariantReady && stagedValidated);
+  const stagedCanSave = canUpload && stagedUpload?.normalizeStatus === 'ready';
 
   const clearStagedUpload = (): void => {
     png.clear();
     setStagedCapeId(NO_CAPE_VALUE);
   };
 
-  const upload = async (
-    file: File,
-    applyAfterSave = false,
-    variantOverride?: SkinVariant,
-    capeIdOverride = NO_CAPE_VALUE,
-  ): Promise<void> => {
+  const upload = async (file: File, applyAfterSave: boolean, variant: SkinVariant, capeId: string): Promise<void> => {
     const name = trimmedName || uploadSkinName(file);
     if (!name) {
       setWardrobeNotice('Name the skin before adding it.');
@@ -54,12 +47,10 @@ export function useSavedSkinUploadWorkflow() {
       const capture = captureWardrobeContext();
       setWardrobeNotice(null);
       try {
-        const resolvedVariant = variantOverride ?? (uploadVariant === 'auto' ? undefined : uploadVariant);
-        if (!isWardrobeContextCurrent(capture)) return;
         await uploadSkinPng(file, {
           name,
-          variant: resolvedVariant,
-          capeId: capeIdOverride === NO_CAPE_VALUE ? undefined : capeIdOverride,
+          variant,
+          capeId: capeId === NO_CAPE_VALUE ? undefined : capeId,
           applyAfterSave,
           capture,
         });
@@ -100,10 +91,6 @@ export function useSavedSkinUploadWorkflow() {
     void upload(stagedUpload.file, applyAfterSave, stagedVariant, stagedCapeId);
   };
 
-  const handleUploadInputFile = (file: File): void => {
-    stageUploadFile(file);
-  };
-
   const openUploadPicker = (): void => {
     png.openPicker(stageUploadFile);
   };
@@ -129,6 +116,5 @@ export function useSavedSkinUploadWorkflow() {
     stageUploadFile,
     openUploadPicker,
     saveStagedUpload,
-    handleUploadInputFile,
   };
 }
