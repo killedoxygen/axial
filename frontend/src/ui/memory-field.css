@@ -9,11 +9,9 @@
 }
 .cp-memfield > strong {
   min-width: 48px;
-  margin-left: calc(-1 * var(--s4));
   color: var(--text);
   font: var(--type-control);
   font-variant-numeric: tabular-nums;
-  text-align: right;
   white-space: nowrap;
 }
 .cp-memfield > em {
