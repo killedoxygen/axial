@@ -57,10 +57,7 @@ use tokio::{
 use transport::{ApiTransportBootstrap, LocalApiAuthority};
 
 #[cfg(test)]
-use {
-    std::{fs, path::Path},
-    tokio::task::JoinHandle,
-};
+use {std::path::Path, tokio::task::JoinHandle};
 
 /// How long closing waits for running work, and then for the last answers.
 const PATIENCE: Duration = Duration::from_secs(3);
@@ -245,22 +242,6 @@ async fn start_profile_for_test(
     .await
 }
 
-#[cfg(test)]
-async fn start_profile_with_test_endpoints(
-    profile_root: PathBuf,
-    endpoints: axial_minecraft::download::InstallTestEndpoints,
-) -> Result<DesktopServices, NotStarted> {
-    let endpoints = Some(endpoints);
-    start_profile_for_test(
-        profile_root,
-        TestInputs {
-            endpoints,
-            ..TestInputs::default()
-        },
-    )
-    .await
-}
-
 fn open_library(profile: &Profile) -> Result<LibraryLifecycle, NotStarted> {
     let id = LibraryId::parse(&profile.id().to_string())
         .map_err(|_| "The profile identity is invalid.")?;
@@ -289,7 +270,6 @@ async fn start_profile_inner(
     let TestInputs {
         endpoints: test_endpoints,
         content: content_base_url,
-        ..
     } = inputs;
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .await

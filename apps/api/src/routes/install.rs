@@ -74,29 +74,20 @@ async fn dismiss_failure(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{TestInputs, fixture::Profile};
     use axial_app::{
         instances::model::{Instance, InstanceError, InstanceId},
         settings::InstanceSettings,
         storage::rusqlite::params,
     };
     use axum::http::StatusCode;
-    use serde_json::{Value, json};
+    use reqwest::Method;
+    use serde_json::json;
     use std::time::Duration;
     use tokio::{net::TcpListener, sync::Semaphore};
 
-    async fn post(
-        services: &crate::DesktopServices,
-        path: &str,
-        request: Value,
-    ) -> (StatusCode, Value) {
-        crate::fixture::Api::new(services)
-            .response(reqwest::Method::POST, path, Some(request))
-            .await
-    }
-
     #[tokio::test]
     async fn composed_retry_route_prioritizes_an_ordinary_intent() {
-        let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let requested = Arc::new(Semaphore::new(0));
@@ -121,18 +112,18 @@ mod tests {
                 .unwrap();
             }
         });
-        let services = crate::start_profile_with_test_endpoints(
-            root.path().join("profile"),
-            axial_minecraft::download::InstallTestEndpoints::from_loopback_base_url(&base),
-        )
-        .await
-        .unwrap();
+        let endpoints =
+            axial_minecraft::download::InstallTestEndpoints::from_loopback_base_url(&base);
+        let profile = Profile::start_with(TestInputs {
+            endpoints: Some(endpoints),
+            ..TestInputs::default()
+        })
+        .await;
+        let services = &profile.services;
+        let post = |path, body| profile.api.response(Method::POST, path, Some(body));
         let (status, response) = post(
-            &services,
             "/api/v1/install/queue",
-            json!({
-                "kind":"vanilla", "version_id":"blocked"
-            }),
+            json!({ "kind":"vanilla", "version_id":"blocked" }),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{response}");
@@ -142,20 +133,14 @@ mod tests {
             .unwrap()
             .forget();
         let (status, response) = post(
-            &services,
             "/api/v1/install/queue",
-            json!({
-                "kind":"vanilla", "version_id":"pending"
-            }),
+            json!({ "kind":"vanilla", "version_id":"pending" }),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{response}");
         let (status, response) = post(
-            &services,
             "/api/v1/install/queue/retry",
-            json!({
-                "kind":"vanilla", "version_id":"retry"
-            }),
+            json!({ "kind":"vanilla", "version_id":"retry" }),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{response}");
@@ -169,16 +154,14 @@ mod tests {
             services.installs.remove(&item.queue_id).await.unwrap();
         }
         gate.add_permits(32);
-        services.server.shutdown().await.unwrap();
+        profile.close().await;
         provider.abort();
     }
 
     #[tokio::test]
     async fn composed_retry_route_rejects_a_changed_pending_setup_before_queue_admission() {
-        let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
-        let services = crate::start_in_profile(root.path().join("profile"), None)
-            .await
-            .unwrap();
+        let profile = Profile::start().await;
+        let services = &profile.services;
         let id = InstanceId::new();
         let registry = services.instances.registry();
         let stored = json!({
@@ -199,17 +182,19 @@ mod tests {
             Ok::<_, InstanceError>(())
         }).unwrap();
         let before = services.installs.snapshot();
-        let (status, response) = post(
-            &services,
-            "/api/v1/install/queue/retry",
-            json!({
-                "kind":"content", "instance_id":id, "label":"Setting up Pending fixture",
-                "action":{"kind":"install", "selections":[{
-                    "canonical_id":"modrinth:changed", "kind":"resource_pack", "version_id":"v2"
-                }], "allow_incompatible":false}
-            }),
-        )
-        .await;
+        let (status, response) = profile
+            .api
+            .response(
+                Method::POST,
+                "/api/v1/install/queue/retry",
+                Some(json!({
+                    "kind":"content", "instance_id":id, "label":"Setting up Pending fixture",
+                    "action":{"kind":"install", "selections":[{
+                        "canonical_id":"modrinth:changed", "kind":"resource_pack", "version_id":"v2"
+                    }], "allow_incompatible":false}
+                })),
+            )
+            .await;
         assert_eq!(status, StatusCode::CONFLICT, "{response}");
         assert_eq!(
             response,
@@ -223,6 +208,6 @@ mod tests {
                 .join(id.as_str())
                 .exists()
         );
-        services.server.shutdown().await.unwrap();
+        profile.close().await;
     }
 }
