@@ -291,7 +291,6 @@ dependencies = [
  "futures-util",
  "hex",
  "libc",
- "libz-sys",
  "lzma-rs",
  "md5",
  "ntapi",
@@ -2544,18 +2543,6 @@ dependencies = [
  "cc",
  "pkg-config",
  "sqlite-wasm-rs",
- "vcpkg",
-]
-
-[[package]]
-name = "libz-sys"
-version = "1.1.33"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fee3f59f4321dab0c78d828942e7aa09d0bd8ad6e78a501977e6bf3d02938045"
-dependencies = [
- "cc",
- "libc",
- "pkg-config",
  "vcpkg",
 ]
 
