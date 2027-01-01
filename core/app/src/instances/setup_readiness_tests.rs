@@ -7,6 +7,11 @@ pub(super) struct LoaderCatalogFixture {
     pub fresh: bool,
 }
 
+fn loader_list(service: &mut Arc<SetupService>) -> &mut LoaderCatalogFixture {
+    let service = Arc::get_mut(service).unwrap();
+    service.loader_catalog_fixture.as_mut().unwrap()
+}
+
 pub(crate) fn fixture() -> (tempfile::TempDir, SetupService, Arc<AccountDirectory>) {
     let root = tempfile::Builder::new()
         .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
@@ -167,12 +172,7 @@ async fn loader_picker_retains_beta_labels_without_treating_unknown_as_an_unstab
         assert_eq!(option.recommended, index == 0);
         assert!(option.enabled);
     }
-    Arc::get_mut(&mut service)
-        .unwrap()
-        .loader_catalog_fixture
-        .as_mut()
-        .unwrap()
-        .builds = vec![unknown];
+    loader_list(&mut service).builds = vec![unknown];
     let unknown_only = service
         .loader_builds(LoaderComponentId::Fabric.as_str(), "1.21.4")
         .await
@@ -218,12 +218,7 @@ async fn incompatible_quilt_build_is_disabled_and_rejected_even_when_installed()
     );
     let mut service = Arc::new(service);
     for fresh in [true, false] {
-        Arc::get_mut(&mut service)
-            .unwrap()
-            .loader_catalog_fixture
-            .as_mut()
-            .unwrap()
-            .fresh = fresh;
+        loader_list(&mut service).fresh = fresh;
         let view = service
             .loader_builds(component.as_str(), minecraft)
             .await
@@ -257,12 +252,7 @@ async fn incompatible_quilt_build_is_disabled_and_rejected_even_when_installed()
             .version_id(),
         compatible.version_id
     );
-    Arc::get_mut(&mut service)
-        .unwrap()
-        .loader_catalog_fixture
-        .as_mut()
-        .unwrap()
-        .builds = vec![incompatible.clone()];
+    loader_list(&mut service).builds = vec![incompatible.clone()];
     let unavailable = service
         .loader_builds(component.as_str(), minecraft)
         .await
@@ -1024,12 +1014,7 @@ async fn offline_loader_creation_reuses_only_the_exact_preferred_verified_build(
     newer.build_id = loaders::build_id_for(newer.component_id, "1.21.4", "0.16.15");
     newer.version_id =
         loaders::installed_version_id_for(newer.component_id, "1.21.4", "0.16.15").unwrap();
-    Arc::get_mut(&mut service)
-        .unwrap()
-        .loader_catalog_fixture
-        .as_mut()
-        .unwrap()
-        .builds = vec![newer, installed.clone()];
+    loader_list(&mut service).builds = vec![newer, installed.clone()];
     assert!(
         matches!(
             service.resolve(selection).await,
@@ -1050,24 +1035,13 @@ async fn offline_loader_creation_reuses_only_the_exact_preferred_verified_build(
         installed.version_id,
         "the older explicit installed choice remains usable"
     );
-    Arc::get_mut(&mut service)
-        .unwrap()
-        .loader_catalog_fixture
-        .as_mut()
-        .unwrap()
-        .fresh = true;
+    loader_list(&mut service).fresh = true;
     let fresh = service
         .loader_builds(LoaderComponentId::Fabric.as_str(), "1.21.4")
         .await
         .unwrap();
     assert!(fresh.auto.enabled && fresh.builds[0].enabled);
-    Arc::get_mut(&mut service)
-        .unwrap()
-        .loader_catalog_fixture
-        .as_mut()
-        .unwrap()
-        .builds
-        .clear();
+    loader_list(&mut service).builds.clear();
     let empty = service
         .loader_builds(LoaderComponentId::Fabric.as_str(), "1.21.4")
         .await
