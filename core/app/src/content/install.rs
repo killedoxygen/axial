@@ -25,6 +25,7 @@ use crate::{
         game::{Game, GameChange},
         model::{InstanceId, InstanceRecord},
     },
+    launch::tool::several,
     resources::ResourceError,
     storage::{
         MetadataStore, Migration, StorageError,
@@ -34,6 +35,7 @@ use crate::{
 };
 use axial_fs::{FileTrouble, Stamp};
 use axial_minecraft::{Progress, portable_path::managed_content_name_key};
+use axial_resource::process_physical_work;
 use futures_util::{StreamExt, TryStreamExt, stream};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha512};
@@ -1773,33 +1775,45 @@ fn observe(
 fn observe_beside(
     game: &Path,
     moving: &[Change],
-    prove: impl Fn(&Path, &str) -> Result<Option<Proof>, MutationError>,
+    prove: impl Fn(&Path, &str) -> Result<Option<Proof>, MutationError> + Sync,
 ) -> Result<(ContentManifest, LiveManagedContent, Option<Vec<u8>>), MutationError> {
     let raw = read_path(game, MANIFEST_FILE)?;
     let mut manifest = ContentManifest::decode_managed(raw.as_deref())?;
-    let mut verified = HashSet::new();
-    for entry in manifest.entries().to_vec() {
+    let entries = manifest.entries().to_vec();
+    // Whether a file is enabled, if it is there as it was recorded.
+    let look = |entry: &ManifestEntry| -> Result<Option<bool>, MutationError> {
         if entry.kind() == ContentKind::Modpack {
-            continue;
+            return Ok(None);
         }
-        let path = entry_path(&entry)?;
-        let alternate = alternate_path(&path);
-        let proof = Proof::entry(&entry)?;
+        let path = entry_path(entry)?;
+        let proof = Some(Proof::entry(entry)?);
         let is_moving = |change: &Change| {
-            change.path == path && [&change.before, &change.after].contains(&&Some(proof.clone()))
+            change.path == path && [&change.before, &change.after].contains(&&proof)
         };
         if moving.iter().any(is_moving) {
-            verified.insert(entry.canonical_id().clone());
-            continue;
+            return Ok(Some(entry.enabled()));
         }
-        let current = prove(game, &path)?;
-        let other = prove(game, &alternate)?;
-        if current.as_ref() == Some(&proof) && other.is_none() {
-            verified.insert(entry.canonical_id().clone());
-        } else if current.is_none() && other.as_ref() == Some(&proof) {
-            manifest.try_set_enabled(entry.canonical_id(), !entry.enabled())?;
-            verified.insert(entry.canonical_id().clone());
+        Ok(
+            match (prove(game, &path)?, prove(game, &alternate_path(&path))?) {
+                (current, None) if current == proof => Some(entry.enabled()),
+                (None, other) if other == proof => Some(!entry.enabled()),
+                _ => None,
+            },
+        )
+    };
+    // A running game keeps the other cores.
+    let seen = if process_physical_work().has_running_activity() {
+        entries.iter().map(look).collect()
+    } else {
+        several(entries.iter().collect(), look)
+    };
+    let mut verified = HashSet::new();
+    for (entry, enabled) in entries.iter().zip(seen) {
+        let Some(enabled) = enabled? else { continue };
+        if enabled != entry.enabled() {
+            manifest.try_set_enabled(entry.canonical_id(), enabled)?;
         }
+        verified.insert(entry.canonical_id());
     }
     let live = LiveManagedContent::from_entries(
         manifest
