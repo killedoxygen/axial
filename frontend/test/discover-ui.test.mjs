@@ -286,9 +286,6 @@ const candidate = (loader, game, drops = []) => ({
   loader_label: loader || 'Vanilla',
   game_version: game,
   selection_id: `${loader}|${game}`,
-  summary: '',
-  supported_count: 1,
-  total_count: 1 + drops.length,
   complete: drops.length === 0,
   drops: drops.map((id) => ({ canonical_id: `modrinth:${id}`, title: id })),
 });
