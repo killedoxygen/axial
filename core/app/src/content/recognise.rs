@@ -6,7 +6,6 @@ use super::{
     model::{CanonicalId, ContentKind, FileRef, ProjectMetadata, VersionIdentity},
     packs::PackError,
     provenance::{ContentManifest, ManifestEntry},
-    provider::MAX_PROVIDER_BATCH_ITEMS,
 };
 use crate::tasks::CancellationToken;
 use std::{
@@ -23,17 +22,13 @@ pub(crate) async fn identities(
     let service = service.with_cancellation(cancel.clone());
     let hashes = hashes.collect::<BTreeSet<_>>();
     let hashes = hashes.into_iter().map(str::to_owned).collect::<Vec<_>>();
-    let mut identities = HashMap::new();
-    for hashes in hashes.chunks(MAX_PROVIDER_BATCH_ITEMS) {
-        identities.extend(service.identify(hashes).await.map_err(|_| {
-            if cancel.is_cancelled() {
-                MutationError::Cancelled
-            } else {
-                MutationError::Pack(PackError::Provider)
-            }
-        })?);
-    }
-    Ok(identities)
+    service.identify(&hashes).await.map_err(|_| {
+        if cancel.is_cancelled() {
+            MutationError::Cancelled
+        } else {
+            MutationError::Pack(PackError::Provider)
+        }
+    })
 }
 
 /// The names and pictures of projects. One that can't be read is left out.
@@ -45,11 +40,7 @@ async fn projects(
     let service = service.with_cancellation(cancel.clone());
     let mut ids = ids.into_iter().collect::<Vec<_>>();
     ids.sort_by(|left, right| left.as_str().cmp(right.as_str()));
-    let mut projects = HashMap::new();
-    for ids in ids.chunks(MAX_PROVIDER_BATCH_ITEMS) {
-        projects.extend(service.metadata(ids).await.unwrap_or_default());
-    }
-    projects
+    service.metadata(&ids).await.unwrap_or_default()
 }
 
 /// A file in one of an instance's content folders, not yet matched.

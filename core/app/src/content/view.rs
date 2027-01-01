@@ -1,5 +1,5 @@
 use super::{
-    catalog::{ContentResult, ContentService, MAX_BULK_IDS},
+    catalog::{ContentResult, ContentService},
     install::ContentMutations,
     model::{
         CanonicalContent, CanonicalId, ContentDependency, ContentKind, ContentQuery, Page,
@@ -332,17 +332,15 @@ pub async fn installed_art(
         .filter(|entry| live.contains(entry))
         .map(|entry| entry.canonical_id().clone())
         .collect::<Vec<_>>();
-    let mut art = Vec::new();
-    for ids in ids.chunks(MAX_BULK_IDS) {
-        art.extend(service.metadata(ids).await?.into_iter().filter_map(
-            |(canonical_id, project)| {
-                Some(ProjectArt {
-                    canonical_id,
-                    url: project.icon_url?,
-                })
-            },
-        ));
-    }
+    let projects = service.metadata(&ids).await?.into_iter();
+    let mut art = projects
+        .filter_map(|(canonical_id, project)| {
+            Some(ProjectArt {
+                canonical_id,
+                url: project.icon_url?,
+            })
+        })
+        .collect::<Vec<_>>();
     art.sort_by(|left, right| left.canonical_id.as_str().cmp(right.canonical_id.as_str()));
     Ok(ArtResponse { art })
 }
