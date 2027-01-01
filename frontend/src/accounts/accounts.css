@@ -96,8 +96,7 @@
   min-height: 36px;
   padding: 0 38px 0 var(--s2);
 }
-.cp-account-item:hover .cp-menu-item,
-.cp-account-list .cp-menu-item[aria-selected='true'] {
+.cp-account-item:hover .cp-menu-item {
   --chip-bg: var(--fill-3);
   background: var(--fill-3);
 }
@@ -107,6 +106,7 @@
   right: 4px;
 }
 .cp-account-list .cp-menu-item[aria-selected='true'] {
+  --chip-bg: var(--fill-3);
   background: var(--fill-2);
 }
 .cp-account-list strong {
@@ -135,10 +135,6 @@
 .cp-account-adders .cp-menu-item:hover:not(:disabled) {
   color: var(--text);
 }
-.cp-account-adders .cp-menu-item:disabled {
-  opacity: var(--off);
-  cursor: not-allowed;
-}
 /* The switcher hangs beside the rail's account button, never as a centred dialog. */
 .cp-modal.cp-account-switcher {
   inset: auto auto 12px 82px;
@@ -157,8 +153,6 @@
 /* ── The way to any player's skin ── */
 .cp-skin-finder {
   width: clamp(290px, 34vw, 560px);
-}
-.cp-skin-finder {
   --chip-bg: var(--fill-3);
 }
 .cp-skin-problem {

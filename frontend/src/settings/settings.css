@@ -42,10 +42,8 @@
   display: flex;
   align-items: center;
   gap: var(--s3);
-  min-height: 30px;
-}
-button.cp-shortcut-keys {
   justify-self: start;
+  min-height: 30px;
   margin: 0 calc(-1 * var(--s2));
   padding: 0 var(--s2);
   border: 0;
@@ -54,8 +52,7 @@ button.cp-shortcut-keys {
   cursor: pointer;
   transition: background var(--t-quick) var(--ease-out);
 }
-button.cp-shortcut-keys:hover,
-button.cp-shortcut-keys[data-recording] {
+.cp-shortcut-keys:is(:hover, [data-recording]) {
   background: var(--fill);
 }
 .cp-shortcut-name {
