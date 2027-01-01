@@ -6,7 +6,6 @@ import { Face, type FaceTone } from './Face';
 import { glideThumb } from './motion';
 import { Icon, isKeyMark, KeyMark, type IconName } from './Icons';
 
-type ChipTone = Tone | 'neutral' | 'accent';
 /** The main thing to do, a normal one, a quiet one, a dangerous one. */
 export type BtnVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
 const BTN_SOUND: Record<BtnVariant, SoundKind> = {
@@ -127,19 +126,17 @@ export function Fact({
 /** What is unusual about something: a state, a kind, a problem. */
 export function Chip({
   children,
-  tone = 'neutral',
+  tone,
   icon,
   title,
 }: {
   children?: ComponentChildren;
-  tone?: ChipTone;
+  tone?: 'accent' | 'warn' | 'err';
   icon?: IconName;
   title?: string;
 }): JSX.Element {
-  const look = tone === 'mute' ? 'neutral' : tone;
-  const cls = `cp-chip${look !== 'neutral' ? ` cp-chip--${look}` : ''}`;
   return (
-    <span class={cls} title={title}>
+    <span class={tone ? `cp-chip cp-chip--${tone}` : 'cp-chip'} title={title}>
       {icon && <Icon name={icon} size={11} stroke={2} />}
       {children}
     </span>
