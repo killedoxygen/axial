@@ -7,15 +7,12 @@ use crate::{
         model::{AccountId, AccountKind},
     },
     instances::directory::RegisteredInstance,
-    instances::model::InstanceId,
     settings::SettingsStore,
 };
 use std::sync::Arc;
 
 use super::{coordinator::LaunchError, model::ValidatedLaunchCommand};
 use crate::tasks::TaskHandle;
-
-pub(super) type PrepareError = LaunchError;
 
 /// Prepares the game once more after its first start crashed, without anything that Axial
 /// had made for it. A Play has one of these.
@@ -32,74 +29,25 @@ pub(super) struct Memory {
 }
 
 pub(super) struct PreparedSession {
-    instance_id: InstanceId,
-    version_id: String,
-    command: ValidatedLaunchCommand,
-    accounts: Arc<AccountDirectory>,
-    account: AccountId,
-    settings: Arc<SettingsStore>,
-    settings_revision: u64,
-    secrets: Vec<String>,
-    instance: RegisteredInstance,
-    scenario: super::reports::LaunchProofScenario,
-    credential_expires_at: Option<u64>,
-    telemetry: Arc<super::session::LaunchAttemptTelemetry>,
-    stages: Vec<super::reports::LaunchProofStage>,
-    memory: Memory,
+    pub(super) command: ValidatedLaunchCommand,
+    pub(super) accounts: Arc<AccountDirectory>,
+    pub(super) account: AccountId,
+    pub(super) settings: Arc<SettingsStore>,
+    pub(super) settings_revision: u64,
+    pub(super) secrets: Vec<String>,
+    pub(super) instance: RegisteredInstance,
+    pub(super) scenario: super::reports::LaunchProofScenario,
+    pub(super) credential_expires_at: Option<u64>,
+    pub(super) telemetry: Arc<super::session::LaunchAttemptTelemetry>,
+    pub(super) stages: Vec<super::reports::LaunchProofStage>,
+    pub(super) memory: Memory,
 }
 
 impl PreparedSession {
-    /// Called once the account, the Java and the files are ready.
-    pub(super) fn new(
-        instance_id: InstanceId,
-        version_id: String,
-        command: ValidatedLaunchCommand,
-        accounts: Arc<AccountDirectory>,
-        account: AccountId,
-        settings: Arc<SettingsStore>,
-        settings_revision: u64,
-        secrets: Vec<String>,
-        instance: RegisteredInstance,
-        scenario: super::reports::LaunchProofScenario,
-        credential_expires_at: Option<u64>,
-        telemetry: Arc<super::session::LaunchAttemptTelemetry>,
-        stages: Vec<super::reports::LaunchProofStage>,
-        memory: Memory,
-    ) -> Result<Self, PrepareError> {
-        let prepared = Self {
-            instance_id,
-            version_id,
-            command,
-            accounts,
-            account,
-            settings,
-            settings_revision,
-            secrets,
-            instance,
-            scenario,
-            credential_expires_at,
-            telemetry,
-            stages,
-            memory,
-        };
-        // The files of the command are checked right before the start.
-        prepared.validate_context()?;
-        Ok(prepared)
-    }
-
-    pub(super) fn instance_id(&self) -> &InstanceId {
-        &self.instance_id
-    }
-
-    pub(super) fn instance(&self) -> &RegisteredInstance {
-        &self.instance
-    }
-
-    pub(super) fn version_id(&self) -> &str {
-        &self.version_id
-    }
-    pub(super) fn scenario(&self) -> &super::reports::LaunchProofScenario {
-        &self.scenario
+    /// The files of the command are checked right before the start.
+    pub(super) fn checked(self) -> Result<Self, LaunchError> {
+        self.validate_context()?;
+        Ok(self)
     }
 
     /// A Microsoft account that plays without a sign-in.
@@ -107,33 +55,8 @@ impl PreparedSession {
         self.account.kind() == AccountKind::Microsoft && self.credential_expires_at.is_none()
     }
 
-    pub(super) fn memory(&self) -> &Memory {
-        &self.memory
-    }
-
-    pub(super) fn validated_command(&self) -> &ValidatedLaunchCommand {
-        &self.command
-    }
-
     pub(super) fn natives(&self) -> Option<Arc<crate::install::vanilla::PreparedNatives>> {
         self.command.prepared_natives.clone()
-    }
-
-    #[cfg(all(test, unix))]
-    pub(super) fn reserved_heap_mib(&self) -> u64 {
-        self.memory.activity.reserved_mib()
-    }
-
-    pub(super) fn stages(&self) -> &[super::reports::LaunchProofStage] {
-        &self.stages
-    }
-
-    pub(super) fn record(&mut self, stage: super::reports::LaunchProofStage) {
-        self.stages.push(stage);
-    }
-
-    pub(super) fn telemetry(&self) -> Arc<super::session::LaunchAttemptTelemetry> {
-        self.telemetry.clone()
     }
 
     pub(super) fn take_secrets(&mut self) -> Vec<String> {
@@ -145,7 +68,7 @@ impl PreparedSession {
     pub(super) fn validate_before_spawn(
         &self,
         workers: &axial_resource::PhysicalWorkParallelism,
-    ) -> Result<(), PrepareError> {
+    ) -> Result<(), LaunchError> {
         self.validate_context()?;
         self.command.revalidate(workers).map_err(|error| {
             tracing::warn!(
@@ -157,7 +80,7 @@ impl PreparedSession {
         })
     }
 
-    fn validate_context(&self) -> Result<(), PrepareError> {
+    fn validate_context(&self) -> Result<(), LaunchError> {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(|_| LaunchError::OnlineAccountUnavailable)?
@@ -213,7 +136,7 @@ impl std::fmt::Debug for PreparedSession {
     fn fmt(&self, output: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         output
             .debug_struct("PreparedSession")
-            .field("instance_id", &self.instance_id)
+            .field("instance_id", &self.instance.record().instance.id)
             .field("command", &"[redacted]")
             .field("account", &"[captured]")
             .finish_non_exhaustive()
@@ -232,7 +155,7 @@ pub(super) mod tests {
 
     pub(in crate::launch) async fn validate_before_spawn(
         prepared: &PreparedSession,
-    ) -> Result<(), PrepareError> {
+    ) -> Result<(), LaunchError> {
         axial_resource::process_physical_work()
             .admit(super::super::model::REVALIDATION)
             .await
@@ -243,7 +166,7 @@ pub(super) mod tests {
     pub(in crate::launch) async fn revalidate_command(
         prepared: &PreparedSession,
     ) -> Result<(), super::super::model::LaunchPlanError> {
-        let command = prepared.validated_command();
+        let command = &prepared.command;
         axial_resource::process_physical_work()
             .admit(super::super::model::REVALIDATION)
             .await
@@ -413,8 +336,6 @@ pub(super) mod tests {
             Err(error) => return (root, Err(error)),
         };
         let prepared = PreparedSession {
-            instance_id: instance.record().instance.id.clone(),
-            version_id: version_id.into(),
             command,
             account: AccountId::offline("Player"),
             accounts,
@@ -435,25 +356,6 @@ pub(super) mod tests {
             },
         };
         (root, Ok(prepared))
-    }
-
-    fn construct(prepared: PreparedSession) -> Result<PreparedSession, PrepareError> {
-        PreparedSession::new(
-            prepared.instance_id,
-            prepared.version_id,
-            prepared.command,
-            prepared.accounts,
-            prepared.account,
-            prepared.settings,
-            prepared.settings_revision,
-            prepared.secrets,
-            prepared.instance,
-            prepared.scenario,
-            prepared.credential_expires_at,
-            prepared.telemetry,
-            prepared.stages,
-            prepared.memory,
-        )
     }
 
     #[tokio::test]
@@ -527,7 +429,7 @@ pub(super) mod tests {
     #[tokio::test]
     async fn changed_installation_is_rejected_at_the_actual_pre_spawn_boundary() {
         let (root, prepared) = fixture().await;
-        let prepared = construct(prepared).unwrap();
+        let prepared = prepared.checked().unwrap();
         validate_before_spawn(&prepared).await.unwrap();
         std::fs::write(
             root.path().join("versions/1.20.1/1.20.1.jar"),
@@ -546,7 +448,7 @@ pub(super) mod tests {
         let (_staging, _authority, natives) = super::super::session::tests::native_fixture().await;
         let path = natives.path().join("fixture-native.bin");
         prepared.command.prepared_natives = Some(natives);
-        let prepared = construct(prepared).unwrap();
+        let prepared = prepared.checked().unwrap();
         validate_before_spawn(&prepared).await.unwrap();
 
         let mut bytes = std::fs::read(&path).unwrap();
@@ -562,7 +464,7 @@ pub(super) mod tests {
     async fn a_prepared_game_starts_only_for_its_player_and_settings() {
         for change_account in [true, false] {
             let (_root, prepared) = fixture().await;
-            let prepared = construct(prepared).unwrap();
+            let prepared = prepared.checked().unwrap();
             validate_before_spawn(&prepared).await.unwrap();
             let expected = if change_account {
                 prepared.accounts.add_offline("Elsewhere").unwrap();
@@ -577,7 +479,7 @@ pub(super) mod tests {
                 validate_before_spawn(&prepared).await.unwrap_err(),
                 expected
             );
-            assert_eq!(construct(prepared).unwrap_err(), expected);
+            assert_eq!(prepared.checked().unwrap_err(), expected);
         }
     }
 }

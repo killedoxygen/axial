@@ -491,11 +491,11 @@ mod tests {
         super::super::prepare::tests::validate_before_spawn(&prepared)
             .await
             .unwrap();
-        let command = prepared.validated_command();
+        let command = &prepared.command;
         assert!(command.installed.version().is_legacy_version());
         assert_eq!(command.runtime.info().major, 8);
         let game = prepared
-            .instance()
+            .instance
             .game_directory()
             .read_projection()
             .unwrap();

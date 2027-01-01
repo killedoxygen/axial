@@ -437,7 +437,7 @@ async fn a_prepared_launch_ignores_what_others_put_into_the_versions_folder() {
             .await
             .unwrap();
         let selection = prepared
-            .stages()
+            .stages
             .iter()
             .find(|stage| stage.stage == "runtime_selection")
             .unwrap();
@@ -445,7 +445,7 @@ async fn a_prepared_launch_ignores_what_others_put_into_the_versions_folder() {
         // The player's own Java is looked at once, after the checked version says what it
         // needs.
         let stages = prepared
-            .stages()
+            .stages
             .iter()
             .map(|stage| stage.stage.as_str())
             .collect::<Vec<_>>();
@@ -468,7 +468,7 @@ async fn a_prepared_launch_ignores_what_others_put_into_the_versions_folder() {
                 .load(std::sync::atomic::Ordering::Relaxed),
             1
         );
-        let command = prepared.validated_command();
+        let command = &prepared.command;
         assert!(command.delivery.is_none());
         assert!(command.natives.is_empty());
         assert!(!command.args().iter().any(|arg| {
@@ -483,7 +483,7 @@ async fn a_prepared_launch_ignores_what_others_put_into_the_versions_folder() {
         }));
         // The heap on the command is the one that is reserved.
         let xmx = prepared
-            .validated_command()
+            .command
             .args()
             .iter()
             .find_map(|arg| {
@@ -493,8 +493,8 @@ async fn a_prepared_launch_ignores_what_others_put_into_the_versions_folder() {
                     .ok()
             })
             .unwrap();
-        assert_eq!(prepared.scenario().requested_memory_mb, Some(xmx));
-        assert_eq!(prepared.reserved_heap_mib(), xmx as u64);
+        assert_eq!(prepared.scenario.requested_memory_mb, Some(xmx));
+        assert_eq!(prepared.memory.activity.reserved_mib(), xmx as u64);
         let foreign = root.path().join("versions/foreign");
         std::fs::create_dir(&foreign).unwrap();
         std::fs::write(foreign.join("foreign.json"), b"{not valid").unwrap();
