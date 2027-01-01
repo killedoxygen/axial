@@ -18,8 +18,10 @@ import {
   activeDownload,
   downloadFailures,
   downloadQueue,
+  installProgress,
   removeQueuedInstall,
   dismissInstallFailure,
+  type ActiveDownload,
   type DownloadFailure,
 } from './queue';
 
@@ -85,14 +87,34 @@ function FailureRow({ failure }: { failure: DownloadFailure }): JSX.Element {
   );
 }
 
+function Now({ active }: { active: ActiveDownload }): JSX.Element {
+  const now = useNowTicker(true);
+  const { pct, label } = installProgress.value ?? { pct: 0, label: '' };
+  const title = active.displayName || active.item.version_id;
+  return (
+    <section class="cp-dl-now" aria-label="Installing now" aria-live="polite">
+      <Item
+        art={<Lead item={active.item} />}
+        title={title}
+        line={
+          <span class="cp-dl-step">
+            <b>{pct}%</b>
+            <span>{label}</span>
+            {active.startedAt !== null && <span>{formatElapsedTime(active.startedAt, now)}</span>}
+          </span>
+        }
+      >
+        <Target item={active.item} title={title} />
+      </Item>
+      <Meter value={pct} height={6} ariaLabel={`Estimated install progress for ${title}`} />
+    </section>
+  );
+}
+
 export function DownloadsView(): JSX.Element {
   const active = activeDownload.value;
   const queue = downloadQueue.value;
   const failures = downloadFailures.value;
-  const now = useNowTicker(Boolean(active));
-
-  const title = active ? active.displayName || active.item.version_id : '';
-  const pct = active?.pct ?? 0;
 
   if (!active && failures.length === 0 && queue.length === 0) {
     return (
@@ -116,24 +138,7 @@ export function DownloadsView(): JSX.Element {
 
   return (
     <Page>
-      {active && (
-        <section class="cp-dl-now" aria-label="Installing now" aria-live="polite">
-          <Item
-            art={<Lead item={active.item} />}
-            title={title}
-            line={
-              <span class="cp-dl-step">
-                <b>{pct}%</b>
-                <span>{active.label}</span>
-                {active.startedAt !== null && <span>{formatElapsedTime(active.startedAt, now)}</span>}
-              </span>
-            }
-          >
-            <Target item={active.item} title={title} />
-          </Item>
-          <Meter value={pct} height={6} ariaLabel={`Estimated install progress for ${title}`} />
-        </section>
-      )}
+      {active && <Now active={active} />}
 
       {failures.length > 0 && (
         <Section title="Needs attention">

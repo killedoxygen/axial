@@ -1,4 +1,4 @@
-import { batch, computed, signal } from '@preact/signals';
+import { batch, computed, signal, type ReadonlySignal } from '@preact/signals';
 import { Sound } from '../app/sound';
 import { firstTime } from '../app/habits';
 import { errMessage, showError, toast } from '../app/toast';
@@ -11,7 +11,6 @@ import { installQueueNoticePresentation } from './presenters';
 import type { InstallAccepted } from '../generated/InstallAccepted';
 import type { InstallFailureViewModel } from '../generated/InstallFailureViewModel';
 import type { InstallItem } from '../generated/InstallItem';
-import type { InstallQueueActiveViewModel } from '../generated/InstallQueueActiveViewModel';
 import type { InstallQueueStateResponse } from '../generated/InstallQueueStateResponse';
 import type { InstallQueuedItemViewModel } from '../generated/InstallQueuedItemViewModel';
 
@@ -19,9 +18,6 @@ export type ActiveDownload = {
   kind: 'vanilla' | 'loader' | 'content';
   item: InstallItem;
   displayName: string;
-  /** Estimated install progress. */
-  pct: number;
-  label: string;
   startedAt: number | null;
 };
 
@@ -38,7 +34,7 @@ const queueSnapshot = signal<InstallQueueStateResponse | null>(null);
 export function receiveInstalls(next: InstallQueueStateResponse): void {
   const previous = queueSnapshot.value;
   batch(() => {
-    updateOverallProgress(next);
+    updateProgress(next);
     queueSnapshot.value = next;
     // Finished work may have changed the files of any instance.
     if (previous && previous.registry_revision !== next.registry_revision) markContentChanged();
@@ -60,9 +56,26 @@ function explainFirewall(): void {
   });
 }
 
-export const activeDownload = computed<ActiveDownload | null>(() => {
+/** Stays the same object until it says something else, so that progress alone draws no list or page again. */
+function steady<T>(read: () => T): ReadonlySignal<T> {
+  let last!: T;
+  return computed(() => {
+    const next = read();
+    if (JSON.stringify(next) !== JSON.stringify(last)) last = next;
+    return last;
+  });
+}
+
+export const activeDownload = steady<ActiveDownload | null>(() => {
   const active = queueSnapshot.value?.active;
-  return active ? activeDownloadFromQueue(active) : null;
+  return active
+    ? {
+        kind: active.kind,
+        item: active.install_item,
+        displayName: active.label,
+        startedAt: active.install_started_at_ms ?? null,
+      }
+    : null;
 });
 
 /**
@@ -74,10 +87,10 @@ export const installedStateSettling = computed<boolean>(() => {
   return snapshot !== null && snapshot.registry_revision !== checkedInstalls.value;
 });
 
-export const downloadQueue = computed<InstallQueuedItemViewModel[]>(() => queueSnapshot.value?.items ?? []);
+export const downloadQueue = steady<InstallQueuedItemViewModel[]>(() => queueSnapshot.value?.items ?? []);
 
 /** Newest first. */
-export const downloadFailures = computed<DownloadFailure[]>(() =>
+export const downloadFailures = steady<DownloadFailure[]>(() =>
   (queueSnapshot.value?.failures ?? []).map((failure) => ({
     operationId: failure.operation_id,
     item: failure.install_item,
@@ -102,33 +115,23 @@ const STEP_SHARES: Record<string, [from: number, to: number]> = {
   content_commit: [92, 99],
 };
 
-const overall = signal<{ identity: string; pct: number } | null>(null);
+/** How far the active download is, estimated. Changes many times a second: only what shows it reads it. */
+export const installProgress = signal<{ identity: string; pct: number; label: string } | null>(null);
 
-function updateOverallProgress(snapshot: InstallQueueStateResponse): void {
+function updateProgress(snapshot: InstallQueueStateResponse): void {
   const active = snapshot.active;
   if (!active) {
-    overall.value = null;
+    installProgress.value = null;
     return;
   }
   const identity = active.operation_id;
-  const { phase_id: phase, progress_pct: step } = active.progress;
-  const previous = overall.peek();
+  const { phase_id: phase, progress_pct: step, label } = active.progress;
+  const previous = installProgress.peek();
   let pct = previous?.identity === identity && phase !== 'queued' && phase !== 'starting' ? previous.pct : 0;
   const share = STEP_SHARES[phase];
   if (share)
     pct = Math.max(pct, Math.round(share[0] + ((share[1] - share[0]) * Math.max(0, Math.min(100, step))) / 100));
-  overall.value = { identity, pct };
-}
-
-function activeDownloadFromQueue(active: InstallQueueActiveViewModel): ActiveDownload {
-  return {
-    kind: active.kind,
-    item: active.install_item,
-    displayName: active.label,
-    pct: overall.value?.pct ?? 0,
-    label: active.progress.label,
-    startedAt: active.install_started_at_ms ?? null,
-  };
+  installProgress.value = { identity, pct, label };
 }
 
 export function showInstallNotice(accepted: InstallAccepted): void {

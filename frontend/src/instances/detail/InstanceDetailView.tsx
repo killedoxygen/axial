@@ -171,9 +171,8 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
   const installTarget = installStatus.target;
   // After an install the instance has to be read again. Until then the button keeps working,
   // because what it knows is old.
-  const installProgress =
-    installStatus.progress ??
-    (installStatus.settling && launchAction.primary_action === 'install' ? { pct: 0, label: 'Finishing up' } : null);
+  const installing =
+    installStatus.state === 'active' || (installStatus.settling && launchAction.primary_action === 'install');
   const installQueued = installStatus.state === 'queued';
   const matchingInstallFailure = installStatus.state === 'failed' ? installStatus.failure : null;
   const installLabel = installStatus.label;
@@ -243,7 +242,7 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
                 quiet={fault?.state.kind === 'dangerous'}
                 launchAction={launchAction}
                 installQueued={installQueued}
-                installing={installProgress !== null}
+                installing={installing}
                 onLaunch={() => void launchGame(inst.id)}
                 onInstall={() => installInstance(inst)}
                 preparing={preparing}
@@ -291,7 +290,6 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
           installTarget={installTarget}
           installLabel={installLabel}
           installQueued={installQueued}
-          installProgress={installProgress}
           installFailure={matchingInstallFailure}
         />
       ) : activeTab === 'mods' ? (

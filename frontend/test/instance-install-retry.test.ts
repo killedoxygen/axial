@@ -185,6 +185,7 @@ function detailHarness(inst: EnrichedInstance) {
       'ui/Atoms': { Button: 'Button', Meter: 'Meter', Notice: 'Notice' },
       'ui/Page': pageParts,
       'ui/motion': { settleWidth: () => {} },
+      'install/queue': h.downloads,
       'install/DownloadFailureNotice': { DownloadFailureNotice: 'DownloadFailureNotice' },
       'ui/ContextMenu': {},
       'app/route': {},
@@ -339,8 +340,6 @@ test('the real instance header follows installation and backend readiness instea
     kind: 'loader',
     item: installTarget,
     displayName: 'Minecraft',
-    pct: 0,
-    label: 'Preparing Minecraft',
     startedAt: 1,
   };
   assert.equal(status(), undefined);

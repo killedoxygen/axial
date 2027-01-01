@@ -15,7 +15,7 @@ import { bootstrapState, devMode } from '../app/store';
 import { config, systemInfo } from '../settings/state';
 import { launchState, launchSessions } from '../launch/state';
 import { updateInfo } from '../update/updater';
-import { activeDownload, downloadQueue } from '../install/queue';
+import { activeDownload, downloadQueue, installProgress } from '../install/queue';
 import { applyTheme, resetThemeToDefault } from '../app/theme';
 import { toast } from '../app/toast';
 import type { FlagViewModel } from '../generated/FlagViewModel';
@@ -109,6 +109,7 @@ function InspectorPanel(): JSX.Element {
     { key: 'config', title: 'config', value: config.value },
     { key: 'systemInfo', title: 'systemInfo', value: systemInfo.value },
     { key: 'activeDownload', title: 'activeDownload', value: activeDownload.value },
+    { key: 'installProgress', title: 'installProgress', value: installProgress.value },
     { key: 'downloadQueue', title: 'downloadQueue', value: downloadQueue.value },
     { key: 'launchState', title: 'launchState', value: launchState.value },
     { key: 'launchSessions', title: 'launchSessions', value: launchSessions.value },

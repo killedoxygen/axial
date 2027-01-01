@@ -6,8 +6,7 @@ import { settleWidth } from '../../../ui/motion';
 import { clearLaunchNotice } from '../../../launch/state';
 import type { LaunchAction } from '../../../launch/action';
 import type { LaunchState } from '../../../launch/state';
-import type { DownloadFailure } from '../../../install/queue';
-import type { InstanceInstallProgress } from '../../../install/status';
+import { installProgress, type DownloadFailure } from '../../../install/queue';
 import type { SessionNotice } from '../../../generated/SessionNotice';
 import type { EnrichedInstance } from '../../../generated/EnrichedInstance';
 import { launchActionPresentation } from '../../../launch/presenters';
@@ -65,13 +64,11 @@ export function InstallBarrierPane({
   installTarget,
   installLabel,
   installQueued,
-  installProgress,
   installFailure,
 }: {
   installTarget: string;
   installLabel: string;
   installQueued: boolean;
-  installProgress: InstanceInstallProgress | null;
   installFailure: DownloadFailure | null;
 }): JSX.Element {
   if (installFailure) {
@@ -82,10 +79,10 @@ export function InstallBarrierPane({
     );
   }
 
-  const pct = installProgress ? Math.max(0, Math.min(100, Math.round(installProgress.pct))) : 0;
+  const progress = installQueued ? null : installProgress.value;
   const targetLabel = installLabel || installTarget;
-  const heading = installQueued ? installLabel : installProgress?.label || 'Installing required files';
-  const body = installProgress
+  const heading = installQueued ? installLabel : progress?.label || 'Installing required files';
+  const body = progress
     ? ''
     : installQueued
       ? 'Waiting to install'
@@ -94,7 +91,7 @@ export function InstallBarrierPane({
   return (
     <Section class="cp-install" title={heading} aria-live="polite">
       {body && <p>{body}</p>}
-      <Meter value={pct} height={6} ariaLabel={`Install progress for ${targetLabel}`} />
+      <Meter value={progress?.pct ?? 0} height={6} ariaLabel={`Install progress for ${targetLabel}`} />
     </Section>
   );
 }

@@ -146,7 +146,7 @@ test('the meter of an install never goes back, and the next one begins again', (
   const h = harness();
   const pct = (next: InstallQueueActiveViewModel) => {
     h.receiveInstalls(queueSnapshot({ active: next }));
-    return h.activeDownload.value!.pct;
+    return h.installProgress.value!.pct;
   };
   const half = pct(active('assets', 50));
   assert.ok(half > 35);
