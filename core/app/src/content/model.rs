@@ -245,16 +245,11 @@ pub struct ContentVersion {
 }
 
 impl ContentVersion {
-    /// The file to install for this version. Several primary files, or several
-    /// files without one, are ambiguous and give nothing.
+    /// The file to install for this version. Modrinth says that the first one
+    /// counts if none is marked.
     pub fn primary_file(&self) -> Option<&FileRef> {
-        let mut primaries = self.files.iter().filter(|file| file.primary);
-        let first_primary = primaries.next();
-        match (first_primary, primaries.next(), self.files.as_slice()) {
-            (Some(file), None, _) => Some(file),
-            (None, None, [file]) => Some(file),
-            _ => None,
-        }
+        let marked = self.files.iter().find(|file| file.primary);
+        marked.or(self.files.first())
     }
 }
 
