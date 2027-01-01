@@ -133,7 +133,7 @@ export function useSavedSkinEditWorkflow() {
       replacement.refuse('Choose a PNG skin file.');
       return;
     }
-    if (editBusyKey) {
+    if (editBusyKey || editDetectBusyKey) {
       replacement.refuse('Wait for the current skin edit to finish.');
       return;
     }

@@ -6,8 +6,6 @@ import { nativeDragPositionHitsElement, nativeDragTargetElement } from '../conte
 export function useSavedSkinNativeDragDrop({
   dropSurfaceRef,
   editKey,
-  uploadBusy,
-  editBusy,
   setUploadDragActive,
   setEditReplacementDragActive,
   notifyError,
@@ -16,26 +14,15 @@ export function useSavedSkinNativeDragDrop({
 }: {
   dropSurfaceRef: RefObject<HTMLElement | null>;
   editKey: string | null;
-  uploadBusy: boolean;
-  editBusy: boolean;
   setUploadDragActive: (active: boolean) => void;
   setEditReplacementDragActive: (active: boolean) => void;
   notifyError: (text: string) => void;
   stageUploadFile: (file: File) => void;
   stageEditReplacementFile: (file: File) => void;
 }): void {
-  const editKeyRef = useRef<string | null>(editKey);
-  const uploadBusyRef = useRef(uploadBusy);
-  const editBusyRef = useRef(editBusy);
-  const stageUploadFileRef = useRef(stageUploadFile);
-  const stageEditReplacementFileRef = useRef(stageEditReplacementFile);
-
+  const latest = useRef({ editKey, stageUploadFile, stageEditReplacementFile });
   useEffect(() => {
-    editKeyRef.current = editKey;
-    uploadBusyRef.current = uploadBusy;
-    editBusyRef.current = editBusy;
-    stageUploadFileRef.current = stageUploadFile;
-    stageEditReplacementFileRef.current = stageEditReplacementFile;
+    latest.current = { editKey, stageUploadFile, stageEditReplacementFile };
   });
 
   useEffect(() => {
@@ -45,7 +32,7 @@ export function useSavedSkinNativeDragDrop({
     const editDropTextureKeyForPayload = (payload: NativeDragDropPayload): string | null => {
       const target = nativeDragTargetElement<HTMLElement>(payload.position, '[data-saved-skin-edit-drop-surface]');
       const textureKey = target?.getAttribute('data-saved-skin-edit-drop-surface') ?? null;
-      return textureKey && textureKey === editKeyRef.current ? textureKey : null;
+      return textureKey && textureKey === latest.current.editKey ? textureKey : null;
     };
 
     const handleNativeDragDrop = (payload: NativeDragDropPayload): void => {
@@ -75,18 +62,10 @@ export function useSavedSkinNativeDragDrop({
       }
       if (!payload.file) return;
       if (overEditDropSurface) {
-        if (editBusyRef.current) {
-          notifyError('Wait for the current skin edit to finish.');
-          return;
-        }
-        stageEditReplacementFileRef.current(payload.file);
-        return;
+        latest.current.stageEditReplacementFile(payload.file);
+      } else {
+        latest.current.stageUploadFile(payload.file);
       }
-      if (uploadBusyRef.current) {
-        notifyError('Wait for the current skin action to finish.');
-        return;
-      }
-      stageUploadFileRef.current(payload.file);
     };
 
     void onNativeDragDrop(handleNativeDragDrop).then((nextSubscription) => {

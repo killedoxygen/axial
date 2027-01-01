@@ -179,8 +179,6 @@ export function Wardrobe({
   useSavedSkinNativeDragDrop({
     dropSurfaceRef: bodyRef,
     editKey: edit.editKey,
-    uploadBusy: op !== null,
-    editBusy: Boolean(edit.editBusyKey || edit.editDetectBusyKey),
     setUploadDragActive: upload.setUploadDragActive,
     setEditReplacementDragActive: edit.setEditReplacementDragActive,
     notifyError: setWardrobeNotice,
