@@ -36,7 +36,7 @@ const JARS: &[(&str, &str, i64)] = &[
     (TWEAKS, "432c24dddbcaffadb739e73c6fdd586eb90d925d", 2436),
     (LWJGL_2, "697517568c68e78ae0b4544145af031c81082dfe", 1047168),
     (LWJGL_2_UTIL, "d51a7c040a721d13efdfbd34f8b257b2df882ad0", 173887),
-    (LWJGL_2_NATIVES, "a937f24eb54b7d87d62a349c4cc5f2ac9fb21864", 86582),
+    (LWJGL_2_NATIVES, "1488bd73fb5642bef7e9fa652b29c3e219ab9bbd", 86578),
     (LWJGL_MEMBERS, "ee80724a79f7b7d39242396932f3a18ff5cd4fa4", 37794),
     (GLFW_ICONS, "aee88a4e36c29f0c29719ca8df7228e5eaeae01a", 845),
     (OBJC_BRIDGE, "28078091f4f4986f547c622a1db5fbfb1dc1eea4", 71292),
@@ -74,7 +74,7 @@ const BUNDLED: &[(&str, &[u8])] = &[
 ];
 
 /// A library that comes with the launcher instead of a download.
-pub(crate) fn bundled(url: &str) -> Option<&'static [u8]> {
+pub fn bundled(url: &str) -> Option<&'static [u8]> {
     let name = url.strip_prefix(BUNDLED_SCHEME)?;
     BUNDLED
         .iter()

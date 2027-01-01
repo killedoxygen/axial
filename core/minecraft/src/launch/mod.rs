@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 mod replacements;
-pub(crate) use replacements::{bundled as bundled_library, replace_libraries};
+pub use replacements::bundled as bundled_library;
+pub(crate) use replacements::replace_libraries;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VersionJson {

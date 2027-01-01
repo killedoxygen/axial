@@ -143,20 +143,23 @@ index aeca29f8..2fc26b5f 100644
  		printfDebugJava(env, "Found OpenCL at '%s'", path_str);
  	} else {
 diff --git a/src/native/macosx/org_lwjgl_opengl_Display.m b/src/native/macosx/org_lwjgl_opengl_Display.m
-index 35d0afd6..b7ca62b0 100644
+index 35d0afd6..91b09b32 100644
 --- a/src/native/macosx/org_lwjgl_opengl_Display.m
 +++ b/src/native/macosx/org_lwjgl_opengl_Display.m
-@@ -78,8 +78,7 @@ + (void) createWindow {
+@@ -77,10 +77,8 @@ + (void) createWindow {
+     // Inform the view of its parent window info;
  	[window_info->view setParent:window_info];
  	
- 	if (window_info->enableHighDPI) {
+-	if (window_info->enableHighDPI) {
 -		// call method using runtime selector as its a 10.7+ api and allows compiling on older SDK's
 -		[window_info->view performSelector:NSSelectorFromString(@"setWantsBestResolutionOpenGLSurface:") withObject:YES];
-+		[window_info->view setWantsBestResolutionOpenGLSurface:YES];
- 	}
+-	}
++	// without an answer AppKit chooses by the age of the Java that runs this
++	[window_info->view setWantsBestResolutionOpenGLSurface:window_info->enableHighDPI];
  	
  	// set nsapp delegate for catching app quit events
-@@ -593,8 +592,10 @@ JNIEXPORT jboolean JNICALL Java_org_lwjgl_opengl_MacOSXDisplay_nIsFocused(JNIEnv
+ 	[NSApp setDelegate:window_info->view];
+@@ -593,8 +591,10 @@ JNIEXPORT jboolean JNICALL Java_org_lwjgl_opengl_MacOSXDisplay_nIsFocused(JNIEnv
  JNIEXPORT void JNICALL Java_org_lwjgl_opengl_MacOSXDisplay_nResizeWindow(JNIEnv *env, jobject this, jobject window_handle, jint x, jint y, jint width, jint height) {
  	MacOSXWindowInfo *window_info = (MacOSXWindowInfo *)(*env)->GetDirectBufferAddress(env, window_handle);
  	window_info->display_rect = NSMakeRect(x, y, width, height);
@@ -169,7 +172,7 @@ index 35d0afd6..b7ca62b0 100644
  }
  
  JNIEXPORT jboolean JNICALL Java_org_lwjgl_opengl_MacOSXDisplay_nWasResized(JNIEnv *env, jobject this, jobject window_handle) {
-@@ -618,6 +619,7 @@ JNIEXPORT jint JNICALL Java_org_lwjgl_opengl_MacOSXDisplay_nGetHeight(JNIEnv *en
+@@ -618,6 +618,7 @@ JNIEXPORT jint JNICALL Java_org_lwjgl_opengl_MacOSXDisplay_nGetHeight(JNIEnv *en
  
  JNIEXPORT void JNICALL Java_org_lwjgl_opengl_MacOSXDisplay_nSetResizable(JNIEnv *env, jobject this, jobject window_handle, jboolean resizable) {
  	MacOSXWindowInfo *window_info = (MacOSXWindowInfo *)(*env)->GetDirectBufferAddress(env, window_handle);
@@ -177,7 +180,7 @@ index 35d0afd6..b7ca62b0 100644
  	NSUInteger style_mask = [window_info->window styleMask];
  	if (resizable == true) {
  		style_mask |= NSResizableWindowMask;
-@@ -643,6 +645,7 @@ JNIEXPORT void JNICALL Java_org_lwjgl_opengl_MacOSXDisplay_nSetResizable(JNIEnv
+@@ -643,6 +644,7 @@ JNIEXPORT void JNICALL Java_org_lwjgl_opengl_MacOSXDisplay_nSetResizable(JNIEnv
  			[window_info->window setCollectionBehavior:NSWindowCollectionBehaviorDefault];
  		}
  	}
