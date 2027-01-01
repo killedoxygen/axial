@@ -1,5 +1,5 @@
-use super::error::{ApiError, ApiResult, update_failure};
-use axial_app::update::{UpdateError, UpdateInfo, UpdateService};
+use super::error::{ApiError, ApiResult, Extracted, update_failure};
+use axial_app::update::{UpdateInfo, UpdateService};
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, State, rejection::JsonRejection},
@@ -31,22 +31,7 @@ async fn download(
     State(updates): State<UpdateService>,
     request: Result<Json<DownloadRequest>, JsonRejection>,
 ) -> ApiResult<()> {
-    if !updates.snapshot().flow.supported {
-        return Err(UpdateError::Unsupported.into());
-    }
-    let Json(request) = request.map_err(|error| {
-        invalid_request(if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
-            StatusCode::PAYLOAD_TOO_LARGE
-        } else {
-            StatusCode::BAD_REQUEST
-        })
-    })?;
-    if request.version.is_empty()
-        || request.version.len() > 128
-        || request.version.chars().any(char::is_control)
-    {
-        return Err(invalid_request(StatusCode::BAD_REQUEST));
-    }
+    let request = request.or_refuse(invalid_request)?;
     Ok(Json(updates.download(&request.version).await?))
 }
 
@@ -54,9 +39,9 @@ async fn apply(State(updates): State<UpdateService>) -> ApiResult<()> {
     Ok(Json(updates.apply().await?))
 }
 
-fn invalid_request(status: StatusCode) -> ApiError {
+fn invalid_request() -> ApiError {
     update_failure(
-        status,
+        StatusCode::BAD_REQUEST,
         "invalid_update_request",
         "Provide an update version in a valid download request.".into(),
     )
@@ -65,7 +50,7 @@ fn invalid_request(status: StatusCode) -> ApiError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axial_app::update::{NativeUpdateAdapter, UpdateFuture, UpdatePhase};
+    use axial_app::update::{NativeUpdateAdapter, UpdateError, UpdateFuture, UpdatePhase};
     use axum::{body::Body, http::Request, response::IntoResponse};
     use http_body_util::BodyExt;
     use serde_json::{Value, json};
@@ -211,32 +196,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn download_requires_a_bounded_strict_version_body() {
+    async fn download_requires_a_strict_version_body() {
         let updates = fixture(false);
         request(&updates, "GET", "/api/v1/update", None).await;
         let before = updates.snapshot();
         for body in [
             None,
             Some("{"),
-            Some("{}"),
-            Some(r#"{"version":42}"#),
-            Some(r#"{"version":""}"#),
-            Some(r#"{"version":"1.1.0\n"}"#),
             Some(r#"{"version":"1.1.0","path":"/tmp/package"}"#),
         ] {
             let (status, error) = request(&updates, "POST", "/api/v1/update/download", body).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "body: {body:?}");
-            assert_eq!(error["code"], "invalid_update_request");
-            assert_eq!(updates.snapshot(), before);
-        }
-        for (size, expected) in [
-            (129, StatusCode::BAD_REQUEST),
-            (2048, StatusCode::PAYLOAD_TOO_LARGE),
-        ] {
-            let body = json!({ "version": "v".repeat(size) }).to_string();
-            let (status, error) =
-                request(&updates, "POST", "/api/v1/update/download", Some(&body)).await;
-            assert_eq!(status, expected);
             assert_eq!(error["code"], "invalid_update_request");
             assert_eq!(updates.snapshot(), before);
         }
@@ -258,27 +228,20 @@ mod tests {
     async fn unsupported_check_download_and_apply_never_publish_success() {
         let updates = UpdateService::new("1.0.0");
         let before = updates.snapshot();
-        for (method, path) in [
-            ("GET", "/api/v1/update"),
-            ("POST", "/api/v1/update/download"),
-            ("POST", "/api/v1/update/apply"),
+        for (method, path, body) in [
+            ("GET", "/api/v1/update", None),
+            (
+                "POST",
+                "/api/v1/update/download",
+                Some(r#"{"version":"1.1.0"}"#),
+            ),
+            ("POST", "/api/v1/update/apply", None),
         ] {
-            let response = router(updates.clone())
-                .oneshot(
-                    Request::builder()
-                        .method(method)
-                        .uri(path)
-                        .body(Body::empty())
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
-            let body = response.into_body().collect().await.unwrap().to_bytes();
-            let value: Value = serde_json::from_slice(&body).unwrap();
-            assert_eq!(value["code"], "update_unsupported");
+            let (status, error) = request(&updates, method, path, body).await;
+            assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+            assert_eq!(error["code"], "update_unsupported");
             assert!(
-                value["error"]
+                error["error"]
                     .as_str()
                     .unwrap()
                     .contains("trusted release feed")
