@@ -6,7 +6,7 @@ use crate::loaders::types::{
     LoaderArtifactKind, LoaderBuildMetadata, LoaderBuildRecord, LoaderBuildSubjectKind,
     LoaderComponentId, LoaderError, LoaderGameVersion, LoaderInstallSource, LoaderInstallStrategy,
     LoaderInstallability, LoaderProviderFailureKind, LoaderSelectionMeta, LoaderSelectionReason,
-    LoaderSelectionSource, LoaderTerm, LoaderTermEvidence, LoaderTermSource,
+    LoaderTerm,
 };
 use crate::types::VersionSubjectKind;
 use crate::version_meta::{MinecraftVersionMeta, compare_numeric_series};
@@ -333,82 +333,37 @@ fn contains_release_candidate_marker(version: &str) -> bool {
 
 pub fn infer_loader_build_metadata(
     loader_version: &str,
-    provider_evidence: &[LoaderTermEvidence],
     recommended: bool,
     latest: bool,
     stable_hint: Option<bool>,
 ) -> LoaderBuildMetadata {
-    let mut evidence = provider_evidence.to_vec();
-    let mut terms = provider_evidence
-        .iter()
-        .map(|entry| entry.term)
-        .collect::<Vec<_>>();
-
+    let mut terms = Vec::new();
     if recommended {
         terms.push(LoaderTerm::Recommended);
-        evidence.push(LoaderTermEvidence {
-            term: LoaderTerm::Recommended,
-            source: LoaderTermSource::PromotionMarker,
-        });
     }
     if latest {
         terms.push(LoaderTerm::Latest);
-        evidence.push(LoaderTermEvidence {
-            term: LoaderTerm::Latest,
-            source: LoaderTermSource::PromotionMarker,
-        });
     }
 
     let lower = loader_version.to_ascii_lowercase();
     if lower.contains("nightly") {
         terms.push(LoaderTerm::Nightly);
-        evidence.push(LoaderTermEvidence {
-            term: LoaderTerm::Nightly,
-            source: LoaderTermSource::ExplicitVersionLabel,
-        });
     } else if lower.contains("dev") {
         terms.push(LoaderTerm::Dev);
-        evidence.push(LoaderTermEvidence {
-            term: LoaderTerm::Dev,
-            source: LoaderTermSource::ExplicitVersionLabel,
-        });
     } else if lower.contains("alpha") {
         terms.push(LoaderTerm::Alpha);
-        evidence.push(LoaderTermEvidence {
-            term: LoaderTerm::Alpha,
-            source: LoaderTermSource::ExplicitVersionLabel,
-        });
     } else if lower.contains("beta") {
         terms.push(LoaderTerm::Beta);
-        evidence.push(LoaderTermEvidence {
-            term: LoaderTerm::Beta,
-            source: LoaderTermSource::ExplicitVersionLabel,
-        });
     } else if contains_release_candidate_marker(&lower) {
         terms.push(LoaderTerm::ReleaseCandidate);
-        evidence.push(LoaderTermEvidence {
-            term: LoaderTerm::ReleaseCandidate,
-            source: LoaderTermSource::ExplicitVersionLabel,
-        });
     } else if lower.contains("pre") {
         terms.push(LoaderTerm::PreRelease);
-        evidence.push(LoaderTermEvidence {
-            term: LoaderTerm::PreRelease,
-            source: LoaderTermSource::ExplicitVersionLabel,
-        });
     } else if lower.contains("snapshot") {
         terms.push(LoaderTerm::Snapshot);
-        evidence.push(LoaderTermEvidence {
-            term: LoaderTerm::Snapshot,
-            source: LoaderTermSource::ExplicitVersionLabel,
-        });
     }
 
     terms.sort();
     terms.dedup();
-
-    evidence.sort();
-    evidence.dedup();
 
     let explicit_unstable_term = terms.iter().any(|term| {
         matches!(
@@ -432,7 +387,6 @@ pub fn infer_loader_build_metadata(
     LoaderBuildMetadata {
         display_tags: loader_display_tags(&terms),
         terms,
-        evidence,
         selection,
     }
 }
@@ -449,13 +403,11 @@ pub fn apply_forge_promotion_selection(
             LoaderSelectionMeta {
                 default_rank: 650,
                 reason: LoaderSelectionReason::LatestUnstable,
-                source: LoaderSelectionSource::ExplicitVersionLabel,
             }
         } else {
             LoaderSelectionMeta {
                 default_rank: 600,
                 reason: LoaderSelectionReason::Unstable,
-                source: LoaderSelectionSource::ExplicitVersionLabel,
             }
         }
     } else if has_recommended {
@@ -463,32 +415,27 @@ pub fn apply_forge_promotion_selection(
             LoaderSelectionMeta {
                 default_rank: 1_000,
                 reason: LoaderSelectionReason::Recommended,
-                source: LoaderSelectionSource::PromotionMarker,
             }
         } else if is_latest {
             LoaderSelectionMeta {
                 default_rank: 900,
                 reason: LoaderSelectionReason::LatestStable,
-                source: LoaderSelectionSource::PromotionMarker,
             }
         } else {
             LoaderSelectionMeta {
                 default_rank: 800,
                 reason: LoaderSelectionReason::Stable,
-                source: LoaderSelectionSource::PromotionMarker,
             }
         }
     } else if is_latest {
         LoaderSelectionMeta {
             default_rank: 900,
             reason: LoaderSelectionReason::LatestStable,
-            source: LoaderSelectionSource::PromotionMarker,
         }
     } else {
         LoaderSelectionMeta {
             default_rank: 800,
             reason: LoaderSelectionReason::Stable,
-            source: LoaderSelectionSource::None,
         }
     };
 }
@@ -514,66 +461,27 @@ fn infer_loader_selection(
     explicit_unstable_term: bool,
     stable_hint: Option<bool>,
 ) -> LoaderSelectionMeta {
-    let (default_rank, reason, source) = if recommended {
-        (
-            1_000,
-            LoaderSelectionReason::Recommended,
-            LoaderSelectionSource::PromotionMarker,
-        )
+    let (default_rank, reason) = if recommended {
+        (1_000, LoaderSelectionReason::Recommended)
     } else if stable_hint == Some(true) && latest {
-        (
-            900,
-            LoaderSelectionReason::LatestStable,
-            LoaderSelectionSource::ExplicitApiFlag,
-        )
+        (900, LoaderSelectionReason::LatestStable)
     } else if stable_hint == Some(true) {
-        (
-            800,
-            LoaderSelectionReason::Stable,
-            LoaderSelectionSource::ExplicitApiFlag,
-        )
-    } else if latest && explicit_unstable_term {
-        (
-            650,
-            LoaderSelectionReason::LatestUnstable,
-            LoaderSelectionSource::ExplicitVersionLabel,
-        )
-    } else if latest && stable_hint == Some(false) {
-        (
-            650,
-            LoaderSelectionReason::LatestUnstable,
-            LoaderSelectionSource::ExplicitApiFlag,
-        )
+        (800, LoaderSelectionReason::Stable)
+    } else if explicit_unstable_term || stable_hint == Some(false) {
+        if latest {
+            (650, LoaderSelectionReason::LatestUnstable)
+        } else {
+            (600, LoaderSelectionReason::Unstable)
+        }
     } else if latest {
-        (
-            750,
-            LoaderSelectionReason::Latest,
-            LoaderSelectionSource::PromotionMarker,
-        )
-    } else if explicit_unstable_term {
-        (
-            600,
-            LoaderSelectionReason::Unstable,
-            LoaderSelectionSource::ExplicitVersionLabel,
-        )
-    } else if stable_hint == Some(false) {
-        (
-            600,
-            LoaderSelectionReason::Unstable,
-            LoaderSelectionSource::ExplicitApiFlag,
-        )
+        (750, LoaderSelectionReason::Latest)
     } else {
-        (
-            700,
-            LoaderSelectionReason::Unlabeled,
-            LoaderSelectionSource::None,
-        )
+        (700, LoaderSelectionReason::Unlabeled)
     };
 
     LoaderSelectionMeta {
         default_rank,
         reason,
-        source,
     }
 }
 
@@ -653,7 +561,7 @@ mod tests {
     };
     use crate::loaders::types::{
         LoaderComponentId, LoaderError, LoaderProviderFailureKind, LoaderSelectionReason,
-        LoaderSelectionSource, LoaderTerm, LoaderTermEvidence, LoaderTermSource,
+        LoaderTerm,
     };
 
     #[test]
@@ -696,31 +604,18 @@ mod tests {
 
     #[test]
     fn maps_recommended_loader_to_explicit_term_and_stable_selection() {
-        let metadata = infer_loader_build_metadata("61.1.0", &[], true, false, Some(true));
+        let metadata = infer_loader_build_metadata("61.1.0", true, false, Some(true));
         assert!(metadata.terms.contains(&LoaderTerm::Recommended));
         assert_eq!(
             metadata.selection.reason,
             LoaderSelectionReason::Recommended
-        );
-        assert_eq!(
-            metadata.selection.source,
-            LoaderSelectionSource::PromotionMarker
         );
         assert_eq!(metadata.display_tags, vec!["recommended".to_string()]);
     }
 
     #[test]
     fn maps_beta_loader_to_explicit_terms_and_unstable_selection() {
-        let metadata = infer_loader_build_metadata(
-            "26.1.2.12-beta",
-            &[LoaderTermEvidence {
-                term: LoaderTerm::Beta,
-                source: LoaderTermSource::ExplicitVersionLabel,
-            }],
-            false,
-            true,
-            Some(false),
-        );
+        let metadata = infer_loader_build_metadata("26.1.2.12-beta", false, true, Some(false));
         assert!(metadata.terms.contains(&LoaderTerm::Beta));
         assert!(metadata.terms.contains(&LoaderTerm::Latest));
         assert_eq!(
@@ -735,16 +630,16 @@ mod tests {
 
     #[test]
     fn only_maps_release_candidate_for_delimited_rc_markers() {
-        let metadata = infer_loader_build_metadata("1.0.0+source", &[], false, false, None);
+        let metadata = infer_loader_build_metadata("1.0.0+source", false, false, None);
         assert!(!metadata.terms.contains(&LoaderTerm::ReleaseCandidate));
 
-        let metadata = infer_loader_build_metadata("1.0.0-rc1", &[], false, false, None);
+        let metadata = infer_loader_build_metadata("1.0.0-rc1", false, false, None);
         assert!(metadata.terms.contains(&LoaderTerm::ReleaseCandidate));
     }
 
     #[test]
     fn keeps_unlabeled_unstable_loader_without_inventing_terms() {
-        let metadata = infer_loader_build_metadata("0.16.11", &[], false, false, Some(false));
+        let metadata = infer_loader_build_metadata("0.16.11", false, false, Some(false));
         assert!(metadata.terms.is_empty());
         assert_eq!(metadata.selection.reason, LoaderSelectionReason::Unstable);
         assert!(metadata.display_tags.is_empty());
@@ -790,32 +685,24 @@ mod tests {
 
     #[test]
     fn forge_promotion_override_keeps_latest_without_recommended_stable() {
-        let mut metadata = infer_loader_build_metadata("64.0.4", &[], false, true, None);
+        let mut metadata = infer_loader_build_metadata("64.0.4", false, true, None);
         apply_forge_promotion_selection(&mut metadata, false, false, true);
 
         assert_eq!(
             metadata.selection.reason,
             LoaderSelectionReason::LatestStable
         );
-        assert_eq!(
-            metadata.selection.source,
-            LoaderSelectionSource::PromotionMarker
-        );
     }
 
     #[test]
     fn forge_promotion_override_keeps_explicit_beta_unstable() {
-        let mut metadata = infer_loader_build_metadata("64.0.4-beta", &[], false, true, None);
+        let mut metadata = infer_loader_build_metadata("64.0.4-beta", false, true, None);
         apply_forge_promotion_selection(&mut metadata, true, false, true);
 
         assert!(metadata.terms.contains(&LoaderTerm::Beta));
         assert_eq!(
             metadata.selection.reason,
             LoaderSelectionReason::LatestUnstable
-        );
-        assert_eq!(
-            metadata.selection.source,
-            LoaderSelectionSource::ExplicitVersionLabel
         );
     }
 

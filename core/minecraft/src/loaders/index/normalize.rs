@@ -55,8 +55,8 @@ mod tests {
     use crate::loaders::types::{
         LoaderArtifactKind, LoaderBuildMetadata, LoaderBuildRecord, LoaderBuildSubjectKind,
         LoaderComponentId, LoaderGameVersion, LoaderInstallSource, LoaderInstallStrategy,
-        LoaderInstallability, LoaderSelectionMeta, LoaderSelectionReason, LoaderSelectionSource,
-        LoaderTerm, LoaderTermEvidence, LoaderTermSource, LoaderVersionIndex,
+        LoaderInstallability, LoaderSelectionMeta, LoaderSelectionReason, LoaderTerm,
+        LoaderVersionIndex,
     };
     use crate::types::VersionSubjectKind;
     use crate::version_meta::MinecraftVersionMeta;
@@ -169,24 +169,6 @@ mod tests {
                 } else {
                     vec![LoaderTerm::Beta]
                 },
-                evidence: if default_rank >= 1_000 {
-                    vec![LoaderTermEvidence {
-                        term: LoaderTerm::Recommended,
-                        source: LoaderTermSource::PromotionMarker,
-                    }]
-                } else if default_rank >= 900 {
-                    vec![LoaderTermEvidence {
-                        term: LoaderTerm::Latest,
-                        source: LoaderTermSource::PromotionMarker,
-                    }]
-                } else if default_rank >= 800 {
-                    Vec::new()
-                } else {
-                    vec![LoaderTermEvidence {
-                        term: LoaderTerm::Beta,
-                        source: LoaderTermSource::ExplicitVersionLabel,
-                    }]
-                },
                 selection: LoaderSelectionMeta {
                     default_rank,
                     reason: if default_rank >= 1_000 {
@@ -197,13 +179,6 @@ mod tests {
                         LoaderSelectionReason::Stable
                     } else {
                         LoaderSelectionReason::Unstable
-                    },
-                    source: if default_rank >= 900 {
-                        LoaderSelectionSource::PromotionMarker
-                    } else if default_rank >= 800 {
-                        LoaderSelectionSource::ExplicitApiFlag
-                    } else {
-                        LoaderSelectionSource::ExplicitVersionLabel
                     },
                 },
                 display_tags: if default_rank >= 1_000 {

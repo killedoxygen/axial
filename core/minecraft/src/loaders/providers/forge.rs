@@ -55,7 +55,7 @@ pub async fn fetch_builds(
         let is_latest = latest.is_some_and(|value| value == loader_version);
         let install = forge_install_source(minecraft_version, loader_version)?;
         let mut build_meta =
-            infer_loader_build_metadata(loader_version, &[], is_recommended, is_latest, None);
+            infer_loader_build_metadata(loader_version, is_recommended, is_latest, None);
         apply_forge_promotion_selection(
             &mut build_meta,
             recommended.is_some(),
