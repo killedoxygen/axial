@@ -26,42 +26,33 @@ export function reportRenderError(error: unknown): void {
 }
 
 function reportBrowserError(kind: FrontendErrorKind, error: unknown): void {
-  let dedupeKey: string | undefined;
-  try {
-    if (
-      config.peek()?.telemetry_enabled !== true ||
-      reportingInFlight ||
-      consecutiveReportingFailures >= 3 ||
-      reportsSent >= MAX_REPORTS_PER_SESSION
-    )
-      return;
+  if (
+    config.peek()?.telemetry_enabled !== true ||
+    reportingInFlight ||
+    consecutiveReportingFailures >= 3 ||
+    reportsSent >= MAX_REPORTS_PER_SESSION
+  )
+    return;
 
-    const payload = errorPayload(kind, error);
-    dedupeKey = `${payload.kind}:${payload.name}:${payload.message}`;
-    if (reportedKeys.has(dedupeKey)) return;
+  const payload = errorPayload(kind, error);
+  const key = `${payload.kind}:${payload.name}`;
+  if (reportedKeys.has(key)) return;
 
-    reportedKeys.add(dedupeKey);
-    reportsSent += 1;
-    reportingInFlight = true;
+  reportedKeys.add(key);
+  reportsSent += 1;
+  reportingInFlight = true;
 
-    void request('POST', '/telemetry/frontend-error', payload)
-      .then(() => {
-        consecutiveReportingFailures = 0;
-      })
-      .catch(() => {
-        consecutiveReportingFailures += 1;
-        if (dedupeKey !== undefined) reportedKeys.delete(dedupeKey);
-      })
-      .finally(() => {
-        reportingInFlight = false;
-      });
-  } catch {
-    consecutiveReportingFailures += 1;
-    if (dedupeKey !== undefined) reportedKeys.delete(dedupeKey);
-    if (reportingInFlight) {
+  void request('POST', '/telemetry/frontend-error', payload)
+    .then(() => {
+      consecutiveReportingFailures = 0;
+    })
+    .catch(() => {
+      consecutiveReportingFailures += 1;
+      reportedKeys.delete(key);
+    })
+    .finally(() => {
       reportingInFlight = false;
-    }
-  }
+    });
 }
 
 function errorPayload(
