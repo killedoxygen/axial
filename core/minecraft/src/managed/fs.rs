@@ -1187,9 +1187,7 @@ impl ManagedDir {
     ) -> Result<Option<ManagedFileGuard>, LoaderError> {
         self.observe(|| {
             self.revalidate()?;
-            Ok(self
-                .inspect_file(name, |_, _| Ok(()))?
-                .map(|(guard, ())| guard))
+            self.inspect_file(name)
         })
     }
 
@@ -1200,11 +1198,7 @@ impl ManagedDir {
         })
     }
 
-    fn inspect_file<T>(
-        &self,
-        name: &str,
-        inspect: impl FnOnce(&FileCapability, &axial_fs::FileRevision) -> Result<T, LoaderError>,
-    ) -> Result<Option<(ManagedFileGuard, T)>, LoaderError> {
+    fn inspect_file(&self, name: &str) -> Result<Option<ManagedFileGuard>, LoaderError> {
         verify_operation_admission(&self.inner.operation_pin)?;
         let name_leaf = leaf(name)?;
         let file = match self.inner.directory.open_file(&name_leaf) {
@@ -1216,7 +1210,6 @@ impl ManagedDir {
             Err(error) => return Err(error.into()),
         };
         let revision = file.revision()?;
-        let observed = inspect(&file, &revision)?;
         let guard = self.guard_from_revision(name_leaf, file, revision);
         if !guard
             .identity
@@ -1224,7 +1217,7 @@ impl ManagedDir {
         {
             return Err(refused("managed file changed during admission".to_string()));
         }
-        Ok(Some((guard, observed)))
+        Ok(Some(guard))
     }
 
     pub(crate) fn file_guard_matches(
@@ -2861,35 +2854,31 @@ impl FileBatchParent {
         Ok(())
     }
 
-    fn finish_observation<'a>(
+    fn finish_observation(
         &mut self,
         revision: &DirectoryRevision,
-        checks: impl IntoIterator<Item = (&'a str, FileCheck<'a>)>,
+        name: &str,
+        check: FileCheck,
     ) -> io::Result<()> {
         self.revalidate()?;
-        for (name, check) in checks {
-            match check {
-                FileCheck::Guard(guard) => {
-                    if !self
-                        .directory
-                        .file_guard_matches_after_revalidation(name, guard)
-                        .map_err(loader_io)?
-                    {
-                        return Err(io::Error::other(
-                            "managed batch file changed during observation",
-                        ));
-                    }
+        match check {
+            FileCheck::Guard(guard) => {
+                if !self
+                    .directory
+                    .file_guard_matches_after_revalidation(name, guard)
+                    .map_err(loader_io)?
+                {
+                    return Err(io::Error::other(
+                        "managed batch file changed during observation",
+                    ));
                 }
-                FileCheck::Revision(expected) => self
-                    .directory
-                    .inner
-                    .directory
-                    .validate_file_revision_observation(
-                        &leaf(name).map_err(loader_io)?,
-                        expected,
-                    )?,
-                FileCheck::Missing => {}
             }
+            FileCheck::Revision(expected) => self
+                .directory
+                .inner
+                .directory
+                .validate_file_revision_observation(&leaf(name).map_err(loader_io)?, expected)?,
+            FileCheck::Missing => {}
         }
         // The folder of the file is checked for this read only, for missing
         // files and for names that are the same on some disk.
@@ -3002,64 +2991,34 @@ impl ManagedLibraryFileBatch {
         relative: &PortableRelativePath,
         expected: &axial_fs::FileRevisionObservation,
     ) -> io::Result<()> {
-        self.validate_revisions(std::iter::once((relative, expected)))
-    }
-
-    /// Files in the same folder share the checks of their parents. Each file is
-    /// still compared with its own revision.
-    pub(crate) fn validate_revisions<'a>(
-        &mut self,
-        files: impl Iterator<
-            Item = (
-                &'a PortableRelativePath,
-                &'a axial_fs::FileRevisionObservation,
-            ),
-        >,
-    ) -> io::Result<()> {
-        let mut files = files
-            .map(|(path, revision)| {
-                let path = path.as_str();
-                let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
-                (parent, name, revision)
-            })
-            .peekable();
-        let result = (|| {
-            while let Some(&(parent_path, _, _)) = files.peek() {
-                if !self.prepare_parent(parent_path)? {
-                    return Err(io::Error::from(io::ErrorKind::NotFound));
-                }
-                let parent = self.parent.as_mut().expect("observed parent chain");
-                let revision = parent.directory.inner.directory.revision()?;
-                let siblings = std::iter::from_fn(|| {
-                    files
-                        .next_if(|(path, _, _)| *path == parent_path)
-                        .map(|(_, name, expected)| (name, FileCheck::Revision(expected)))
-                });
-                parent.finish_observation(&revision, siblings)?;
-                self.operation.revalidate()?;
-            }
-            Ok(())
-        })();
+        let result = self.check_revision(relative, expected);
         if result.is_err() {
             self.parent = None;
         }
         result
     }
 
+    fn check_revision(
+        &mut self,
+        relative: &PortableRelativePath,
+        expected: &axial_fs::FileRevisionObservation,
+    ) -> io::Result<()> {
+        let path = relative.as_str();
+        let (parent_path, name) = path.rsplit_once('/').unwrap_or(("", path));
+        if !self.prepare_parent(parent_path)? {
+            return Err(io::Error::from(io::ErrorKind::NotFound));
+        }
+        let parent = self.parent.as_mut().expect("observed parent chain");
+        let revision = parent.directory.inner.directory.revision()?;
+        parent.finish_observation(&revision, name, FileCheck::Revision(expected))?;
+        self.operation.revalidate()
+    }
+
     pub fn observe_file(
         &mut self,
         relative: &PortableRelativePath,
     ) -> io::Result<Option<ManagedLibraryFile>> {
-        self.observe_file_sha1(relative, None).map(|(file, _)| file)
-    }
-
-    /// Hashes the open file, but only if it has the expected size.
-    pub(crate) fn observe_file_sha1(
-        &mut self,
-        relative: &PortableRelativePath,
-        hash_size: Option<u64>,
-    ) -> io::Result<(Option<ManagedLibraryFile>, Option<[u8; 20]>)> {
-        let result = self.observe(relative, hash_size);
+        let result = self.observe(relative);
         if result.is_err() {
             self.parent = None;
         }
@@ -3069,43 +3028,27 @@ impl ManagedLibraryFileBatch {
     fn observe(
         &mut self,
         relative: &PortableRelativePath,
-        hash_size: Option<u64>,
-    ) -> io::Result<(Option<ManagedLibraryFile>, Option<[u8; 20]>)> {
+    ) -> io::Result<Option<ManagedLibraryFile>> {
         let (parent_path, name) = relative
             .as_str()
             .rsplit_once('/')
             .unwrap_or(("", relative.as_str()));
         if !self.prepare_parent(parent_path)? {
-            return Ok((None, None));
+            return Ok(None);
         }
         let parent = self.parent.as_mut().expect("observed parent chain");
         parent.revalidate()?;
         let revision = parent.directory.inner.directory.revision()?;
-        let observed = parent
-            .directory
-            .inspect_file(name, |file, revision| {
-                if hash_size != Some(revision.size()) {
-                    return Ok(None);
-                }
-                let check = || self.operation.revalidate().map_err(LoaderError::Io);
-                hash_file(file, revision, check).map(Some)
-            })
-            .map_err(loader_io)?;
-        let check = observed
-            .as_ref()
-            .map_or(FileCheck::Missing, |(guard, _)| FileCheck::Guard(guard));
-        parent.finish_observation(&revision, [(name, check)])?;
+        let guard = parent.directory.inspect_file(name).map_err(loader_io)?;
+        let check = guard.as_ref().map_or(FileCheck::Missing, FileCheck::Guard);
+        parent.finish_observation(&revision, name, check)?;
         self.operation.revalidate()?;
-        let Some((guard, digest)) = observed else {
-            return Ok((None, None));
-        };
-        let file = ManagedLibraryFile {
+        Ok(guard.map(|guard| ManagedLibraryFile {
             operation: self.operation.clone(),
             directory: parent.directory.clone(),
             name: name.to_owned(),
             guard,
-        };
-        Ok((Some(file), digest))
+        }))
     }
 
     /// Whether the folder exists.
@@ -4177,12 +4120,10 @@ mod library_lifecycle_tests {
         batch.observe_file(&batch_path("first")).unwrap().unwrap();
         comparisons.store(0, Ordering::Relaxed);
         validations.store(0, Ordering::Relaxed);
-        let mut siblings = Vec::new();
         for index in 0..32 {
             let path = batch_path(&format!("observed-{index}"));
             let file = batch.observe_file(&path).unwrap().unwrap();
             assert_eq!(file.size(), 5);
-            siblings.push((path, file.revision_observation()));
         }
         assert_eq!(
             comparisons.swap(0, Ordering::Relaxed),
@@ -4217,17 +4158,6 @@ mod library_lifecycle_tests {
             revalidations <= 32 * 5,
             "Repeated parent checks: {revalidations}"
         );
-
-        let revisions = || siblings.iter().map(|(path, revision)| (path, revision));
-        validations.store(0, Ordering::Relaxed);
-        batch.validate_revisions(revisions()).unwrap();
-        let grouped = validations.load(Ordering::Relaxed);
-        assert!(
-            grouped <= 5,
-            "Repeated parent checks for siblings: {grouped}"
-        );
-        std::fs::write(temporary.path().join(siblings[31].0.as_str()), b"changed").unwrap();
-        assert!(batch.validate_revisions(revisions()).is_err());
 
         let (path, expected) = &retained[0];
         let reopened = batch.observe_file(path).unwrap().unwrap();
@@ -4405,7 +4335,7 @@ mod library_lifecycle_tests {
         std::fs::remove_file(journal).unwrap();
 
         parent
-            .finish_observation(&revision, [("second", FileCheck::Guard(&guard))])
+            .finish_observation(&revision, "second", FileCheck::Guard(&guard))
             .unwrap();
         assert!(
             parent
@@ -4461,10 +4391,8 @@ mod library_lifecycle_tests {
                 parent
                     .finish_observation(
                         &revision,
-                        [(
-                            name,
-                            guard.as_ref().map_or(FileCheck::Missing, FileCheck::Guard)
-                        )],
+                        name,
+                        guard.as_ref().map_or(FileCheck::Missing, FileCheck::Guard),
                     )
                     .is_err(),
                 "accepted {change} during file observation"
@@ -4474,7 +4402,8 @@ mod library_lifecycle_tests {
                     parent
                         .finish_observation(
                             &revision,
-                            [(name, FileCheck::Revision(&guard.revision.observation()))],
+                            name,
+                            FileCheck::Revision(&guard.revision.observation()),
                         )
                         .is_err(),
                     "accepted {change} during revision validation"
@@ -4553,28 +4482,6 @@ mod library_lifecycle_tests {
         let changed = batch.observe_file(&batch_path("first")).unwrap().unwrap();
         assert_ne!(changed.revision_observation(), revision);
         assert_eq!(changed.read_bounded(32).unwrap(), b"other payload");
-    }
-
-    #[test]
-    fn batch_hashes_require_exact_size_revision_and_live_root() {
-        let (temporary, root, operation) = file_batch_fixture();
-        let path = batch_path("first");
-        let inspect = |batch: &mut ManagedLibraryFileBatch, size| {
-            let (observed, digest) = batch.observe_file_sha1(&path, Some(size)).unwrap();
-            (observed.unwrap().revision_observation(), digest)
-        };
-        let mut batch = operation.file_batch();
-        assert!([12, 14].map(|size| inspect(&mut batch, size).1) == [None, None]);
-        let (revision, digest) = inspect(&mut batch, 13);
-        assert_eq!(digest, Some(Sha1::digest(b"first payload").into()));
-
-        let source = temporary.path().join(path.as_str());
-        std::fs::rename(&source, temporary.path().join("original")).unwrap();
-        std::fs::write(&source, b"other payload").unwrap();
-        assert!(batch.validate_revision(&path, &revision).is_err());
-        let (_, changed) = inspect(&mut batch, 13);
-        assert_eq!(changed, Some(Sha1::digest(b"other payload").into()));
-        drop((batch, operation, root));
     }
 
     #[test]
