@@ -45,12 +45,13 @@ use axum::{Extension, Router};
 use picked::PickedFiles;
 use std::{
     io,
+    net::SocketAddr,
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
 use tokio::{
-    net::TcpListener,
+    net::{TcpListener, TcpStream},
     sync::{Mutex, watch},
     task::JoinSet,
 };
@@ -563,14 +564,8 @@ async fn start_profile_inner(
     let mut workers = JoinSet::new();
     let (serves, serving) = watch::channel(());
     workers.spawn(telemetry.clone().run(receiver.clone()));
-    let serving_telemetry = telemetry.clone();
     workers.spawn(async move {
-        if let Err(error) = serve(listener, router, receiver).await {
-            tracing::error!(%error, "The local API stopped.");
-            if serving_telemetry.report_startup_failure() {
-                serving_telemetry.flush_once().await;
-            }
-        }
+        serve(listener, router, receiver).await;
         drop(serves);
     });
     let server = Arc::new(ServerHandle {
@@ -604,11 +599,18 @@ async fn start_profile_inner(
     })
 }
 
-async fn serve(
-    listener: TcpListener,
-    router: Router,
-    mut shutdown: watch::Receiver<bool>,
-) -> io::Result<()> {
+/// The next connection. An error, such as too many open files, passes: it must not end the listening.
+pub(crate) async fn accept(listener: &TcpListener) -> (TcpStream, SocketAddr) {
+    loop {
+        match listener.accept().await {
+            Ok(accepted) => return accepted,
+            Err(error) => tracing::warn!(%error, "A local connection could not be accepted."),
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+async fn serve(listener: TcpListener, router: Router, mut shutdown: watch::Receiver<bool>) {
     use hyper_util::{
         rt::{TokioExecutor, TokioIo},
         server::conn::auto::Builder,
@@ -632,8 +634,7 @@ async fn serve(
                     );
                 }
             },
-            accepted = listener.accept() => {
-                let (stream, peer) = accepted?;
+            (stream, peer) = accept(&listener) => {
                 if !peer.ip().is_loopback() { continue; }
                 if connections.len() >= 128 {
                     tracing::debug!(
@@ -679,7 +680,6 @@ async fn serve(
     }
     drop(listener);
     while connections.join_next().await.is_some() {}
-    Ok(())
 }
 
 #[cfg(test)]
@@ -848,7 +848,6 @@ mod tests {
         tokio::time::timeout(PATIENCE + Duration::from_secs(2), serving)
             .await
             .unwrap()
-            .unwrap()
             .unwrap();
     }
 
@@ -856,7 +855,7 @@ mod tests {
         String,
         tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
         watch::Sender<bool>,
-        JoinHandle<io::Result<()>>,
+        JoinHandle<()>,
     ) {
         use axum::{Json, extract::State, http::StatusCode, routing::post};
         async fn collect(
@@ -924,7 +923,7 @@ mod tests {
         reopened.server.shutdown().await.unwrap();
         let reopened_batches: Vec<_> = std::iter::from_fn(|| received.try_recv().ok()).collect();
         stop.send_replace(true);
-        collecting.await.unwrap().unwrap();
+        collecting.await.unwrap();
         for batches in [&first_batches, &reopened_batches] {
             let failures: Vec<_> = batches
                 .iter()
