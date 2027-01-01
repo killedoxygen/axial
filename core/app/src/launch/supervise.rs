@@ -10,10 +10,13 @@ use super::{
     outcome::{FailureClass, LaunchEvidence, SessionExitFacts, SessionExitReason, SessionOutcome},
     output::Output,
     prepare::{Again, PreparedSession},
-    session::{SessionEntry, SessionPhase, SettledProcess, now_ms},
+    session::{SessionEntry, SessionPhase, SettledProcess},
     tool::blocking,
 };
-use crate::{storage::MetadataStore, tasks::CancellationToken, telemetry::TelemetryErrorKind};
+use crate::{
+    storage::MetadataStore, tasks::CancellationToken, telemetry::TelemetryErrorKind,
+    timestamp::now_ms,
+};
 use axial_minecraft::process::{OwnedProcess, SpawnError, java};
 use std::{
     process::ExitStatus,

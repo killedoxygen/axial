@@ -11,6 +11,7 @@ use crate::storage::{
     MetadataStore, Migration, StorageError,
     rusqlite::{self, OptionalExtension, Transaction, params},
 };
+use crate::timestamp::now_ms;
 use std::sync::Arc;
 
 pub const MAX_REPORT_BYTES: usize = 256 * 1024;
@@ -68,7 +69,7 @@ impl StageTimings {
         label: &'static str,
         work: impl std::future::Future<Output = Result<T, E>>,
     ) -> Result<T, E> {
-        let started_at_ms = epoch_ms();
+        let started_at_ms = now_ms();
         let started = std::time::Instant::now();
         let result = work.await;
         let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -121,7 +122,7 @@ impl LaunchClock {
     pub fn received(click_ms: Option<i64>) -> Self {
         let received = std::time::Instant::now();
         let frontend_ms = click_ms
-            .and_then(|click| epoch_ms().checked_sub(u64::try_from(click).ok()?))
+            .and_then(|click| now_ms().checked_sub(u64::try_from(click).ok()?))
             .filter(|&elapsed| elapsed <= 300_000);
         Self {
             received,
@@ -136,7 +137,7 @@ impl LaunchClock {
 
     pub fn record_spawn(&self, stages: &mut Vec<LaunchProofStage>) {
         let elapsed = self.received.elapsed().as_millis() as u64;
-        let end = epoch_ms();
+        let end = now_ms();
         stages.push(observed(
             "request_to_spawn",
             "Launch request to Java",
@@ -157,7 +158,7 @@ impl LaunchClock {
 /// Ends now.
 pub(super) fn since(stage: &str, label: &str, started: std::time::Instant) -> LaunchProofStage {
     let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    observed(stage, label, epoch_ms(), elapsed)
+    observed(stage, label, now_ms(), elapsed)
 }
 
 pub(super) fn observed(stage: &str, label: &str, end: u64, elapsed: u64) -> LaunchProofStage {
@@ -170,14 +171,6 @@ pub(super) fn observed(stage: &str, label: &str, end: u64, elapsed: u64) -> Laun
         result: Some("observed".into()),
         fallback_reason: None,
     }
-}
-
-fn epoch_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| {
-            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
-        })
 }
 
 /// Includes the log without its private parts.
