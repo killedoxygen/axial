@@ -61,8 +61,8 @@ function FlagRow({ flag }: { flag: FlagViewModel }): JSX.Element {
         <div class="cp-dev-flag-head">
           <span class="cp-dev-flag-title">{flag.title}</span>
           <code class="cp-dev-flag-key">{flag.key}</code>
-          <Chip tone={flag.stage === 'beta' ? 'info' : 'warn'}>{flag.stage}</Chip>
-          {flag.dev_only && <Chip>dev only</Chip>}
+          <Chip tone="warn">experimental</Chip>
+          <Chip>dev only</Chip>
           {custom && <Reset what={flag.key} onReset={() => void setFlagOverride(flag.key, null)} />}
         </div>
         <div class="cp-dev-flag-description">{flag.description}</div>

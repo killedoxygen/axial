@@ -74,9 +74,6 @@ interface FlagDefinition {
   key: string;
   title: string;
   description: string;
-  stage: 'experimental' | 'beta';
-  dev_only: boolean;
-  default_enabled: boolean;
 }
 
 console.info('Axial mock API active: data is fake, no backend running');
@@ -1096,9 +1093,6 @@ const flagRegistry: FlagDefinition[] = [
     key: 'dev.state-inspector',
     title: 'State inspector',
     description: 'Show the live state inspector tab in the Dev Lab.',
-    stage: 'experimental',
-    dev_only: true,
-    default_enabled: false,
   },
 ];
 
@@ -1876,7 +1870,7 @@ function flagsResponse(): FlagsResponse {
       const override = flagOverrides.get(flag.key);
       return {
         ...flag,
-        enabled: override ?? flag.default_enabled,
+        enabled: override ?? false,
         source: override === undefined ? 'default' : 'override',
       };
     }),

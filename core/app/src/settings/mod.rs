@@ -5,7 +5,7 @@ mod model;
 mod service;
 
 pub use flags::{
-    FlagOverridePatch, FlagSource, FlagStage, FlagViewModel, FlagsResponse, STATE_INSPECTOR_FLAG,
+    FlagOverridePatch, FlagSource, FlagViewModel, FlagsResponse, STATE_INSPECTOR_FLAG,
 };
 pub use model::{
     AUTOMATIC_HEAP_MB, ConfigJvmPreset, ConfigPatch, ConfigPerformanceMode, ConfigView,
