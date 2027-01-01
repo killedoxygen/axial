@@ -992,7 +992,7 @@ pub(crate) fn validate_pack_path(value: &str) -> PackResult<PortableRelativePath
 }
 
 /// Files in subfolders belong to the pack and are never managed as mods.
-fn content_kind(path: &str) -> Option<ContentKind> {
+pub(super) fn content_kind(path: &str) -> Option<ContentKind> {
     match path.rsplit_once('/')?.0 {
         "mods" => Some(ContentKind::Mod),
         "resourcepacks" => Some(ContentKind::ResourcePack),
