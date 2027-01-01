@@ -1,4 +1,5 @@
 import { signal } from '@preact/signals';
+import { useEffect, useState } from 'preact/hooks';
 import { desktopChromeMode, desktopPlatform, isRecord, loadDesktopChrome, nativeCommands } from '../../platform/native';
 
 /**
@@ -11,6 +12,26 @@ import { desktopChromeMode, desktopPlatform, isRecord, loadDesktopChrome, native
  */
 
 export const windowMaximized = signal(false);
+
+/** Whether the player is busy with another window. */
+export function useWindowCalm(): boolean {
+  const [calm, setCalm] = useState(false);
+  useEffect(() => {
+    const update = (): void => {
+      setCalm(document.hidden || !document.hasFocus());
+    };
+    update();
+    window.addEventListener('focus', update);
+    window.addEventListener('blur', update);
+    document.addEventListener('visibilitychange', update);
+    return () => {
+      window.removeEventListener('focus', update);
+      window.removeEventListener('blur', update);
+      document.removeEventListener('visibilitychange', update);
+    };
+  }, []);
+  return calm;
+}
 
 export function drawsWindowControls(): boolean {
   return desktopChromeMode() === 'custom-frameless';
@@ -45,8 +66,8 @@ async function readWindowShape(): Promise<void> {
 }
 
 // WKWebView and WebKitGTK ignore CSS app-region, so a listener moves the window. `.cp-drag` drags
-// across its whole area, controls excepted; an overlay's backdrop (`[data-window-drag-strip]`)
-// drags only within the chrome's height, so the rest of it still dismisses the overlay.
+// across its whole area, controls excepted; the rail and an overlay's backdrop
+// (`[data-window-drag-strip]`) drag only within the chrome's height.
 const NOT_A_HANDLE = '.cp-nodrag, button, input, select, textarea, a, [role="button"]';
 
 function chromeHeight(): number {

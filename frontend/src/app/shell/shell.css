@@ -239,7 +239,7 @@
   flex-shrink: 0;
   height: var(--chrome-h);
   /* The arrows start on the page's left edge, clear of the traffic lights on macOS. */
-  padding: 0 var(--s3) 0 var(--s4);
+  padding: 0 calc(var(--s3) + var(--cp-winctrls-w, 0px)) 0 var(--s4);
 }
 .cp-topbar-nav {
   display: flex;
@@ -270,17 +270,17 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.cp-topbar-crumb:disabled {
+.cp-topbar-crumb[aria-current] {
   color: var(--text);
   font: var(--type-action);
 }
-.cp-topbar-crumb:enabled {
+button.cp-topbar-crumb {
   /* A long path gives up the way before the name of the page. */
   flex-shrink: 99999;
   min-width: 20px;
   cursor: pointer;
 }
-.cp-topbar-crumb:enabled:hover {
+button.cp-topbar-crumb:hover {
   color: var(--text);
 }
 /* In a small window the longest path keeps its last two parts. */

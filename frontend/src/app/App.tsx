@@ -7,6 +7,7 @@ import type { ComponentChildren, ComponentType, JSX } from 'preact';
 import { useEffect, useErrorBoundary, useLayoutEffect, useState } from 'preact/hooks';
 import { AppFrame } from './shell/AppFrame';
 import { BootSplash } from './shell/BootSplash';
+import { WindowControls } from './shell/WindowControls';
 import { HomeView } from '../home/HomeView';
 import { Button, Empty, Status } from '../ui/Atoms';
 import { Page } from '../ui/Page';
@@ -214,7 +215,7 @@ function AppErrorBoundary({ children }: { children: ComponentChildren }): JSX.El
 
   if (error) {
     return (
-      <div class="cp-crash">
+      <div class="cp-crash cp-drag">
         <Empty
           tone="err"
           title="Something in Axial broke"
@@ -261,8 +262,11 @@ function AppContent(): JSX.Element {
 
 export function App(): JSX.Element {
   return (
-    <AppErrorBoundary>
-      <AppContent />
-    </AppErrorBoundary>
+    <>
+      <AppErrorBoundary>
+        <AppContent />
+      </AppErrorBoundary>
+      <WindowControls />
+    </>
   );
 }

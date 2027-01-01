@@ -37,7 +37,7 @@ export function enterHome(overlay: HTMLElement | null): void {
         part?.animate([{ transform, opacity: 0 }, {}], { ...timing, delay: note * STRUM * 1000 });
       frame.animate([{ backgroundColor: getComputedStyle(frame).getPropertyValue('--bg') }, {}], timing);
       enter(frame.querySelector('.cp-rail'), 0, 'translateX(-16px)');
-      for (const part of frame.querySelectorAll('.cp-topbar > :not(.cp-winctrls)')) enter(part, 1, 'translateY(-12px)');
+      for (const part of frame.querySelectorAll('.cp-topbar > *')) enter(part, 1, 'translateY(-12px)');
       const sections = frame.querySelectorAll('.cp-page > :not(.cp-empty), .cp-page > .cp-empty > *');
       sections.forEach((part, i) => enter(part, Math.min(i + 2, cadence.length - 1), 'translateY(12px)'));
     } finally {

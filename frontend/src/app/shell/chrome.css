@@ -17,13 +17,18 @@ html[data-desktop-chrome='mac-overlay'] .cp-rail {
   padding-top: var(--chrome-h);
 }
 
-/* A surface over the whole frame keeps a strip to drag the window by, with the window's buttons at its end. */
+/* A drag over the page must not mark the words around it. */
+.cp-rail,
+.cp-topbar {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* A surface over the whole frame keeps a strip to drag the window by. */
 .cp-window-strip {
   position: absolute;
   inset: 0 0 auto;
   z-index: 1;
-  display: flex;
-  justify-content: flex-end;
   height: var(--chrome-h);
 }
 
@@ -31,13 +36,15 @@ html[data-desktop-chrome='mac-overlay'] .cp-rail {
 html[data-desktop-chrome='custom-frameless'] {
   --cp-winctrls-w: 104px;
 }
-/* They lie in one tray, as far from the top of the window as from its side. Each can be pressed up to the edge. */
+/* They lie in one tray, as far from the top of the window as from its side. Each can be pressed up to the edge, also
+   while a dialog is open. */
 .cp-winctrls {
-  position: relative;
-  isolation: isolate;
+  position: fixed;
+  top: 0;
+  right: 0;
+  z-index: var(--z-top);
   display: flex;
-  flex: none;
-  align-self: stretch;
+  height: var(--chrome-h);
 }
 .cp-winctrls::before {
   content: '';
@@ -46,9 +53,6 @@ html[data-desktop-chrome='custom-frameless'] {
   z-index: -1;
   border-radius: var(--rad-ctl);
   background: var(--tile);
-}
-.cp-topbar > .cp-winctrls {
-  margin-right: calc(-1 * var(--s3));
 }
 .cp-winctrl {
   --disc: transparent;
@@ -104,7 +108,7 @@ html[data-desktop-chrome='custom-frameless'] {
 .cp-winctrl:focus-visible::before {
   outline: 1.5px solid var(--accent);
 }
-.cp-topbar[data-calm='true'] .cp-winctrl:not(:hover) {
+.cp-winctrls[data-calm='true'] .cp-winctrl:not(:hover) {
   color: var(--text-mute);
 }
 

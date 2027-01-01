@@ -6,6 +6,7 @@ import {
   minimizeWindow,
   ownsWindowFrame,
   toggleWindowMaximized,
+  useWindowCalm,
   windowMaximized,
 } from './window';
 
@@ -42,12 +43,13 @@ function Control({
   );
 }
 
-/** The launcher draws them on Windows and Linux. */
+/** The launcher draws them on Windows and Linux, above everything else. */
 export function WindowControls(): JSX.Element | null {
+  const calm = useWindowCalm();
   if (!drawsWindowControls()) return null;
   const maximized = windowMaximized.value;
   return (
-    <div class="cp-winctrls cp-nodrag">
+    <div class="cp-winctrls cp-nodrag" data-calm={calm}>
       <Control glyph="minimize" label="Minimize" act={minimizeWindow} />
       <Control
         glyph={maximized ? 'restore' : 'maximize'}
@@ -59,15 +61,7 @@ export function WindowControls(): JSX.Element | null {
   );
 }
 
-/**
- * The strip along the top of a surface that covers the whole frame (the boot splash, onboarding).
- * The window is dragged by it, and it holds the buttons where the launcher draws them.
- */
+/** What a surface over the whole frame is dragged by. */
 export function WindowStrip(): JSX.Element | null {
-  if (!ownsWindowFrame()) return null;
-  return (
-    <div class="cp-window-strip cp-drag">
-      <WindowControls />
-    </div>
-  );
+  return ownsWindowFrame() ? <div class="cp-window-strip cp-drag" /> : null;
 }

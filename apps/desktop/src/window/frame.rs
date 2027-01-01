@@ -65,6 +65,7 @@ pub fn config(config: &WindowConfig) -> WindowConfig {
 pub fn draw(window: &WebviewWindow) -> tauri::Result<()> {
     use gtk::prelude::*;
 
+    pull_page(window)?;
     let window = window.gtk_window()?;
     window.set_widget_name("axial");
     let style = gtk::CssProvider::new();
@@ -148,4 +149,61 @@ pub fn is_round(window: &WebviewWindow) -> bool {
         && window
             .window()
             .is_some_and(|window| !window.state().intersects(filled))
+}
+
+/// Where the left button went down, and whether the page says that this moves the window.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy)]
+struct Press {
+    at: (f64, f64),
+    moves: bool,
+}
+
+#[cfg(target_os = "linux")]
+thread_local! {
+    static PRESS: std::cell::Cell<Option<Press>> = const { std::cell::Cell::new(None) };
+}
+
+/// Moves the window once the mouse has gone a little way with the button down, as GTK's own title
+/// bars do. Once a desktop moves a window the page hears no more of the mouse, so a double click
+/// must not start that, and a button that is up again would leave the window stuck to the mouse.
+#[cfg(target_os = "linux")]
+fn pull_page(window: &WebviewWindow) -> tauri::Result<()> {
+    use gtk::{glib::Propagation, prelude::*};
+
+    /// How far GTK lets a click slip.
+    const SLIP: f64 = 5.0;
+
+    window.with_webview(|page| {
+        let page = page.inner();
+        page.connect_button_press_event(|_, press| {
+            let at = press.root();
+            PRESS.set((press.button() == 1).then_some(Press { at, moves: false }));
+            Propagation::Proceed
+        });
+        page.connect_button_release_event(|_, _| {
+            PRESS.set(None);
+            Propagation::Proceed
+        });
+        page.connect_motion_notify_event(|page, motion| {
+            let (x, y) = motion.root();
+            if let Some(Press { at, moves: true }) = PRESS.get()
+                && (x - at.0).hypot(y - at.1) >= SLIP
+                && let Some(frame) = page.toplevel().and_downcast::<gtk::Window>()
+            {
+                PRESS.set(None);
+                frame.begin_move_drag(1, at.0 as i32, at.1 as i32, motion.time());
+            }
+            Propagation::Proceed
+        });
+    })
+}
+
+/// The page says that the press it just heard is on something the window is moved by.
+#[cfg(target_os = "linux")]
+pub fn hold() {
+    PRESS.set(PRESS.get().map(|press| Press {
+        moves: true,
+        ..press
+    }));
 }

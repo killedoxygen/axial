@@ -324,7 +324,7 @@ function UserTrigger(): JSX.Element {
 
 export function Sidebar(): JSX.Element {
   return (
-    <aside class="cp-rail">
+    <aside class="cp-rail" data-window-drag-strip>
       <div class="cp-rail-brand" aria-hidden="true">
         <Logo className="cp-logo" size={34} />
       </div>
