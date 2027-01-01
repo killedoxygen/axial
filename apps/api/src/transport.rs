@@ -28,6 +28,8 @@ struct AuthorityInner {
     base_url: String,
     capability: String,
     allowed_origins: Vec<String>,
+    /// A browser has to ask for the capability. The desktop app hands it over itself.
+    is_for_browser: bool,
     tickets: Mutex<HashMap<String, Ticket>>,
 }
 
@@ -62,7 +64,11 @@ pub struct TicketResponse {
 }
 
 impl LocalApiAuthority {
-    pub fn new(addr: SocketAddr, extra_origin: Option<&str>) -> Result<Self, String> {
+    pub fn new(
+        addr: SocketAddr,
+        extra_origin: Option<&str>,
+        is_for_browser: bool,
+    ) -> Result<Self, String> {
         if !addr.ip().is_loopback() {
             return Err("local API address must be loopback".to_string());
         }
@@ -79,6 +85,7 @@ impl LocalApiAuthority {
                 base_url: format!("http://{addr}"),
                 capability: fresh_capability(),
                 allowed_origins,
+                is_for_browser,
                 tickets: Mutex::new(HashMap::new()),
             }),
         })
@@ -192,7 +199,8 @@ pub async fn authenticate_request(
         }
         return transport_error(StatusCode::FORBIDDEN, "request origin is required");
     }
-    if request.method() == Method::POST
+    if authority.inner.is_for_browser
+        && request.method() == Method::POST
         && request.uri().path() == "/api/v1/transport/bootstrap"
         && request.headers().contains_key(header::ORIGIN)
     {
@@ -417,7 +425,7 @@ mod tests {
     use tower::ServiceExt;
 
     fn authority() -> LocalApiAuthority {
-        LocalApiAuthority::new("127.0.0.1:43430".parse().unwrap(), None).unwrap()
+        LocalApiAuthority::new("127.0.0.1:43430".parse().unwrap(), None, true).unwrap()
     }
 
     #[tokio::test]
@@ -649,11 +657,12 @@ mod tests {
 
     #[test]
     fn non_loopback_and_non_origin_configuration_is_rejected() {
-        assert!(LocalApiAuthority::new("0.0.0.0:43430".parse().unwrap(), None).is_err());
+        assert!(LocalApiAuthority::new("0.0.0.0:43430".parse().unwrap(), None, true).is_err());
         assert!(
             LocalApiAuthority::new(
                 "127.0.0.1:43430".parse().unwrap(),
                 Some("https://example.test/path"),
+                true
             )
             .is_err()
         );
@@ -661,6 +670,7 @@ mod tests {
             LocalApiAuthority::new(
                 "127.0.0.1:43430".parse().unwrap(),
                 Some("https://localhost:3000"),
+                true
             )
             .is_err()
         );
@@ -668,6 +678,7 @@ mod tests {
             LocalApiAuthority::new(
                 "127.0.0.1:43430".parse().unwrap(),
                 Some("http://public.example"),
+                true
             )
             .is_err()
         );
@@ -676,6 +687,6 @@ mod tests {
         assert!(authority.allows_origin(&HeaderValue::from_static("http://127.0.0.1:43430")));
         assert!(!authority.allows_origin(&HeaderValue::from_static("http://127.0.0.1:43431")));
         assert!(!authority.allows_origin(&HeaderValue::from_static("http://localhost:43430")));
-        assert!(LocalApiAuthority::new("[::1]:0".parse().unwrap(), None).is_ok());
+        assert!(LocalApiAuthority::new("[::1]:0".parse().unwrap(), None, true).is_ok());
     }
 }

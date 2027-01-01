@@ -47,7 +47,8 @@ mod tests {
 
     #[tokio::test]
     async fn static_mime_and_spa_fallback_do_not_change_the_api_authority_boundary() {
-        let authority = LocalApiAuthority::new("127.0.0.1:43430".parse().unwrap(), None).unwrap();
+        let authority =
+            LocalApiAuthority::new("127.0.0.1:43430".parse().unwrap(), None, true).unwrap();
         let app = router(protected_router(
             Router::new().route("/api/v1/example", get(|| async { "real API handler" })),
             authority.clone(),
@@ -189,6 +190,14 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        // Any program can send this header.
+        let response = reqwest::Client::new()
+            .post(format!("{}/api/v1/transport/bootstrap", bootstrap.base_url))
+            .header(header::ORIGIN, &bootstrap.base_url)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         services.server.shutdown().await.unwrap();
     }
 }
