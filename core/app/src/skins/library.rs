@@ -45,7 +45,6 @@ pub struct SavedSkinRecord {
     pub created_at: String,
     pub updated_at: String,
     pub applied_at: Option<String>,
-    pub byte_size: usize,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

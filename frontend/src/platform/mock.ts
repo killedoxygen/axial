@@ -1104,7 +1104,6 @@ const savedSkinFixtures: SavedSkinRecord[] = [
     created_at: daysAgo(3),
     updated_at: daysAgo(3),
     applied_at: daysAgo(1),
-    byte_size: 1200,
   },
 ];
 
