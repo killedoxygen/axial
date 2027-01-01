@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { deferred } from './source';
 import type { ContentPage } from '../src/content/api';
 import type { SearchItem } from '../src/generated/SearchItem';
 import {
@@ -43,14 +44,6 @@ function page(ids: string[], total = ids.length): ContentPage {
 
 function resultIds(state: TestState): string[] {
   return state.results.map((item) => item.canonical_id);
-}
-
-function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
 }
 
 function fakeScheduler(): {

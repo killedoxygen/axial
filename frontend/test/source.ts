@@ -78,6 +78,16 @@ function sourceKey(file: string): string {
     .replace(/\.(tsx?|mjs|js)$/, '');
 }
 
+export function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((onResolve, onReject) => {
+    resolve = onResolve;
+    reject = onReject;
+  });
+  return { promise, resolve, reject };
+}
+
 /** A request that the test answers. */
 export type Call = (method: string, path: string, body?: unknown) => Promise<unknown>;
 

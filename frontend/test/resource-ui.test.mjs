@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { basename, dirname, relative, resolve, sep } from 'node:path';
 import { before, test } from 'node:test';
+import { deferred } from './source';
 import { enrichedInstance } from './wire';
 
 /** @typedef {typeof import('../src/instances/detail/resources') & typeof import('../src/instances/detail/bulk-actions') & typeof import('../src/instances/detail/world-actions') & typeof import('../src/instances/detail/screenshot-actions') & typeof import('../src/instances/detail/mod-actions') & typeof import('../src/instances/detail/mod-provenance-cache')} ResourceActions */
@@ -111,23 +112,6 @@ function setup(overrides = {}) {
   assert.ok(bundleText, 'Resource actions were bundled by the setup hook');
   new Function('module', 'exports', 'require', 'io', bundleText)(module, module.exports, require, io);
   return { actions: /** @type {ResourceActions} */ (module.exports), io };
-}
-
-/** @template T @returns {{ promise: Promise<T>, resolve: (value: T) => void, reject: (reason: unknown) => void }} */
-function deferred() {
-  /** @type {((value: T) => void) | undefined} */
-  // The executor has run before this helper returns.
-  let resolve;
-  /** @type {((reason: unknown) => void) | undefined} */
-  let reject;
-  /** @type {Promise<T>} */
-  const promise = new Promise((yes, no) => {
-    resolve = yes;
-    reject = no;
-  });
-  assert.ok(resolve);
-  assert.ok(reject);
-  return { promise, resolve, reject };
 }
 
 /** @type {import('../src/generated/EnrichedInstance').EnrichedInstance} */

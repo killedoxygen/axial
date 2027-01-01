@@ -1,17 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { apiModule, loadSource, pageParts, shown } from './source';
+import { apiModule, deferred, loadSource, pageParts, shown } from './source';
 import type { PendingSkinStatus } from '../src/generated/PendingSkinStatus';
 import type { SavedSkinsResponse } from '../src/generated/SavedSkinsResponse';
 import type { WardrobeContext } from '../src/accounts/wardrobe-state';
-
-function deferred<T>() {
-  let resolveValue!: (value: T) => void;
-  const promise = new Promise<T>((done) => {
-    resolveValue = done;
-  });
-  return { promise, resolve: resolveValue };
-}
 
 const settle = (): Promise<void> => new Promise((done) => setImmediate(done));
 const accountA = '94d4ec3a-4a90-4d70-9e97-a5774f1c0a8a';

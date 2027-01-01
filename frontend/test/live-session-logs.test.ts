@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { apiModule, loadSource as source, requireDependency, shown } from './source';
+import { apiModule, deferred, loadSource as source, requireDependency, shown } from './source';
 import { enrichedInstance } from './wire';
 import type { EnrichedInstance } from '../src/generated/EnrichedInstance';
 
@@ -19,16 +19,6 @@ function instance(): EnrichedInstance {
 
 function history(text: string, sequence = 1, truncated = false) {
   return { entries: [{ sequence, source: 'stdout', text, truncated }] };
-}
-
-function deferred<T>() {
-  let resolveValue!: (value: T) => void;
-  let reject!: (error: Error) => void;
-  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
-    resolveValue = resolvePromise;
-    reject = rejectPromise;
-  });
-  return { promise, resolve: resolveValue, reject };
 }
 
 function nodes(value: unknown): Node[] {
