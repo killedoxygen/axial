@@ -1,7 +1,7 @@
 import { showOnboardingOverlay } from '../app/route';
 import { BAR, cadence, STRUM } from '../music/composition';
 import { Music } from '../music/music';
-import { glideTiming } from '../ui/motion';
+import { glideTiming, reduced } from '../ui/motion';
 import { playCue } from './feedback';
 import { playCadence } from './score';
 
@@ -19,7 +19,7 @@ function arrive(frame: HTMLElement | null): void {
 export function enterHome(overlay: HTMLElement | null): void {
   playCue('home');
   const frame = document.querySelector<HTMLElement>('.cp-frame');
-  if (!overlay?.isConnected || !frame?.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+  if (!overlay?.isConnected || !frame?.animate || reduced()) {
     playCadence(0);
     arrive(frame);
     return;
