@@ -226,12 +226,6 @@ pub struct ManagedLibraryTestAuthority {
     _root: ManagedLibraryRoot,
 }
 
-#[derive(Clone)]
-pub struct ManagedLibraryWitness {
-    authority: Weak<ManagedLibraryAuthority>,
-    retained: Option<Arc<dyn Send + Sync>>,
-}
-
 impl std::fmt::Debug for ManagedLibraryRoot {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -244,14 +238,6 @@ impl std::fmt::Debug for ManagedLibraryOperation {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("ManagedLibraryOperation")
-            .finish_non_exhaustive()
-    }
-}
-
-impl std::fmt::Debug for ManagedLibraryWitness {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("ManagedLibraryWitness")
             .finish_non_exhaustive()
     }
 }
@@ -2605,13 +2591,6 @@ impl ManagedLibraryRoot {
         self.authority.try_acquire()
     }
 
-    pub fn witness(&self) -> ManagedLibraryWitness {
-        ManagedLibraryWitness {
-            authority: Arc::downgrade(&self.authority),
-            retained: None,
-        }
-    }
-
     pub fn settle(&self) -> io::Result<()> {
         self.authority.root.settle().map_err(loader_io)
     }
@@ -2680,20 +2659,6 @@ impl ManagedLibraryAuthority {
 impl ManagedLibraryAdmissionVerifier {
     fn verify(&self) -> io::Result<()> {
         self.current.revalidate(self.root_identity)
-    }
-}
-
-impl ManagedLibraryWitness {
-    pub fn try_acquire(&self) -> io::Result<ManagedLibraryOperation> {
-        let mut operation = self
-            .authority
-            .upgrade()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "managed library expired"))?
-            .try_acquire()?;
-        Arc::get_mut(&mut operation.pin)
-            .expect("new operation pin is exclusive")
-            ._retained = self.retained.clone();
-        Ok(operation)
     }
 }
 
@@ -3032,13 +2997,6 @@ impl ManagedLibraryOperation {
             io::ErrorKind::InvalidInput,
             "file path is empty",
         ))
-    }
-
-    pub fn witness(&self) -> ManagedLibraryWitness {
-        ManagedLibraryWitness {
-            authority: Arc::downgrade(&self.authority),
-            retained: self.pin._retained.clone(),
-        }
     }
 
     pub fn revalidate(&self) -> io::Result<()> {
@@ -5241,11 +5199,9 @@ mod library_lifecycle_tests {
             }
             root.revalidate().unwrap();
             assert_eq!(file.sha1_bounded(8).unwrap(), digest);
-            let witness = root.witness();
             drop((file, operation));
             root.settle().unwrap();
             drop(root);
-            assert!(witness.try_acquire().is_err());
             assert_eq!(
                 std::fs::read(path.join("artifact.bin")).unwrap(),
                 b"original"
@@ -5261,14 +5217,6 @@ mod library_lifecycle_tests {
     }
 
     #[test]
-    fn owner_drop_rejects_new_operations_and_witnesses() {
-        let (_temporary, root) = managed_library("drop");
-        let witness = root.witness();
-        drop(root);
-        assert!(witness.try_acquire().is_err());
-    }
-
-    #[test]
     fn test_admission_refuses_root_replacement_without_touching_either_tree() {
         let temporary = tempfile::Builder::new()
             .prefix("axial-test-admission-replacement-")
@@ -5281,7 +5229,6 @@ mod library_lifecycle_tests {
         std::fs::write(path.join("artifact.bin"), b"original").unwrap();
         let root = ManagedLibraryRoot::open_for_test(&path).unwrap();
         let operation = root.try_acquire().unwrap();
-        let witness = root.witness();
         let file = operation
             .observe_file(&PortableRelativePath::new_exact("artifact.bin").unwrap())
             .unwrap()
@@ -5290,7 +5237,7 @@ mod library_lifecycle_tests {
 
         if std::fs::rename(&path, &displaced).is_err() {
             assert!(!displaced.exists());
-            witness.try_acquire().unwrap();
+            root.try_acquire().unwrap();
             assert_eq!(file.sha1_bounded(8).unwrap(), digest);
             drop((file, operation, root));
             std::fs::rename(&path, &displaced).unwrap();
@@ -5300,7 +5247,6 @@ mod library_lifecycle_tests {
         std::fs::write(path.join("artifact.bin"), b"replacement").unwrap();
         assert!(root.revalidate().is_err());
         assert!(root.try_acquire().is_err());
-        assert!(witness.try_acquire().is_err());
         assert!(operation.revalidate().is_err());
         assert!(file.sha1_bounded(8).is_err());
         assert_eq!(
