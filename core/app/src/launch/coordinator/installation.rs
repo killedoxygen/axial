@@ -162,7 +162,7 @@ impl LaunchCoordinator {
                 .map_err(LaunchError::RuntimeFailure)?;
             let launcher_args = crate::launch::jvm::proven_launcher_args(
                 options.performance_mode,
-                &options.jvm_preset,
+                options.jvm_preset,
                 crate::launch::resources::room(settings),
                 &runtime.probe,
                 cancellation.cancelled(),

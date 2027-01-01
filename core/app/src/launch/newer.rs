@@ -11,8 +11,11 @@ use super::{
     tool::{self, Stop, blocking},
 };
 use crate::{
-    install::artifacts::InstalledVersionReceipt, instances::model::Instance,
-    runtime::discovery::SelectedRuntime, settings::ConfigPerformanceMode, tasks::CancellationToken,
+    install::artifacts::InstalledVersionReceipt,
+    instances::model::Instance,
+    runtime::discovery::SelectedRuntime,
+    settings::{ConfigJvmPreset, ConfigPerformanceMode},
+    tasks::CancellationToken,
 };
 use axial_minecraft::{JavaRequirement, JavaVersion, VersionJson, launch::JAVA_RUNTIME_GAMMA};
 use sha2::Digest;
@@ -101,7 +104,7 @@ impl NewerJava {
         let modded = instance.loader_key != "vanilla";
         if !supports(version, &instance.minecraft_version, &instance.loader_key)
             || options.performance_mode != ConfigPerformanceMode::Managed
-            || !options.jvm_preset.is_empty()
+            || options.jvm_preset != ConfigJvmPreset::Automatic
             || !options.extra_jvm_args.is_empty()
             || modded && mods.is_none()
         {
