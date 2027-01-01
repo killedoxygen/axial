@@ -48,6 +48,12 @@ impl InstanceDirectories {
         &self.exclusions
     }
 
+    pub(crate) fn admit_library(&self) -> InstanceResult<GenerationPin> {
+        self.library
+            .admit()
+            .map_err(|_| InstanceError::LibraryUnavailable)
+    }
+
     pub fn admit(&self, id: &InstanceId) -> InstanceResult<RegisteredInstance> {
         self.admit_checked(id, true, true)
     }
@@ -67,10 +73,7 @@ impl InstanceDirectories {
 
     /// Where the folders of all instances lie, also those that a removal kept.
     pub(crate) fn parent(&self) -> InstanceResult<PathBuf> {
-        let pin = self
-            .library
-            .admit()
-            .map_err(|_| InstanceError::LibraryUnavailable)?;
+        let pin = self.admit_library()?;
         instances_folder(&pin)
     }
 
@@ -84,10 +87,7 @@ impl InstanceDirectories {
     }
 
     fn open_read(&self, id: &InstanceId, beside_changes: bool) -> InstanceResult<ReadInstance> {
-        let pin = self
-            .library
-            .admit()
-            .map_err(|_| InstanceError::LibraryUnavailable)?;
+        let pin = self.admit_library()?;
         let record = self.registry.get_live(id)?;
         let admitted = ReadInstance {
             registry: self.registry.clone(),
@@ -118,10 +118,7 @@ impl InstanceDirectories {
 
     /// A game shares the library with other games, but its instance with nobody.
     pub(crate) fn admit_to_play(&self, id: &InstanceId) -> InstanceResult<RegisteredInstance> {
-        let pin = self
-            .library
-            .admit()
-            .map_err(|_| InstanceError::LibraryUnavailable)?;
+        let pin = self.admit_library()?;
         let library = crate::tasks::ArtifactKey(pin.library_id());
         let exclusion = self
             .exclusions
@@ -151,10 +148,7 @@ impl InstanceDirectories {
         check_content: bool,
         check_setup: bool,
     ) -> InstanceResult<RegisteredInstance> {
-        let pin = self
-            .library
-            .admit()
-            .map_err(|_| InstanceError::LibraryUnavailable)?;
+        let pin = self.admit_library()?;
         let exclusion = self
             .exclusions
             .try_acquire([id.as_str()], [])
