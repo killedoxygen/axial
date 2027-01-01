@@ -1079,18 +1079,6 @@ impl ContentMutations {
         }
     }
 
-    pub fn install(
-        &self,
-        plan: TargetedPlan,
-        allow_incompatible: bool,
-    ) -> Result<TaskHandle<Result<(), MutationError>>, MutationError> {
-        let instance = self
-            .directories
-            .admit(plan.state().instance_id())
-            .map_err(|_| MutationError::Unavailable)?;
-        self.install_admitted(instance, plan, allow_incompatible, Vec::new())
-    }
-
     /// `replace` names untracked destination files the person chose to
     /// replace. Untracked files with the planned bytes are adopted either way.
     pub fn install_admitted(
@@ -2924,7 +2912,9 @@ pub(crate) mod tests {
                 .await
                 .unwrap();
             provider.await.unwrap();
-            let result = owner.install(plan, false).unwrap().join().await.unwrap();
+            let instance = owner.directories.admit(&id).unwrap();
+            let task = owner.install_admitted(instance, plan, false, Vec::new());
+            let result = task.unwrap().join().await.unwrap();
             match refused.get(index) {
                 Some((_, reason)) => {
                     assert!(
