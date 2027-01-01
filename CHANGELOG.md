@@ -15,6 +15,14 @@ bullets. `## [Unreleased]` collects work that has not shipped yet.
 ### Fixes
 - Installing or updating many mods at once works on slow connections too. When looking up their versions took longer than five minutes, it failed each time. They are also looked up several at a time now
 - The list of mods opens again when a mod is in the folder twice, once switched on and once switched off. It shows the one that Minecraft loads, with a small mark that tells of the other
+- When a mod or pack can't be changed yet, for example because another program holds one of its files, other downloads go on. Axial tries again by itself, without a restart
+- When the download of a newer Java breaks off, the one that is installed still works
+- A link in the mods folder no longer hides all mods. Axial lists the others and names the files that it can't change
+- One mod with an incomplete entry on Modrinth no longer keeps Axial from recognising the others
+- The files of a modpack can be previewed when the instance has files with unusual names
+- Links in descriptions that start with http:// open. When a link can't be opened, Axial says so
+- Axial keeps the reports of the newest 50 launches instead of all, so its database stays small
+- A short problem with a connection inside your computer no longer stops Axial's pages until a restart
 
 ## [0.4.0-rc.10] - 2027-01-01
 
