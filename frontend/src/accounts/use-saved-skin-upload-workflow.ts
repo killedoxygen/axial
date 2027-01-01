@@ -33,6 +33,8 @@ export function useSavedSkinUploadWorkflow() {
 
   const clearStagedUpload = (): void => {
     png.clear();
+    setSkinName('');
+    setUploadVariant('auto');
     setStagedCapeId(null);
   };
 
@@ -60,7 +62,6 @@ export function useSavedSkinUploadWorkflow() {
           capture,
         });
         if (!isWardrobeContextCurrent(capture)) return;
-        setSkinName('');
         clearStagedUpload();
       } catch (err) {
         if (isWardrobeContextCurrent(capture)) setWardrobeNotice(skinActionErrorMessage(err, 'Could not save skin.'));
