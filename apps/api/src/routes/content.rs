@@ -756,9 +756,9 @@ mod tests {
         assert_eq!(provider_page["items"][0]["canonical_id"], "modrinth:owned");
         assert_eq!(provider_page["items"][0]["title"], "Fixture resource pack");
         assert_eq!(provider_page["total"], 1);
-        assert!(provider_page["items"][0].get("install_state").is_none());
+        assert_eq!(provider_page["items"][0]["installed"], false);
         assert_eq!(installed_status, StatusCode::OK, "{installed_page}");
-        assert_eq!(installed_page["items"][0]["install_state"], "installed");
+        assert_eq!(installed_page["items"][0]["installed"], true);
         assert_eq!(read_status, StatusCode::BAD_REQUEST, "{read_response}");
         assert_eq!(plan_status, StatusCode::BAD_REQUEST, "{plan_response}");
         assert_eq!(invalid_status, StatusCode::BAD_REQUEST);

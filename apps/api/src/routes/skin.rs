@@ -2,7 +2,6 @@ use super::{
     error::{ApiError, ApiResult, Extracted},
     media,
 };
-use axial_app::public::StatusResponse;
 use axial_app::{
     accounts::model::AccountId,
     media::SKIN_PNG_MAX_BYTES,
@@ -242,12 +241,9 @@ async fn save_username(State(service): State<SkinState>, body: Body) -> ApiResul
     Ok(Json(record))
 }
 
-async fn remove(
-    State(service): State<SkinState>,
-    Path(key): Path<String>,
-) -> ApiResult<StatusResponse> {
+async fn remove(State(service): State<SkinState>, Path(key): Path<String>) -> ApiResult<()> {
     match service.delete_saved(&key).await? {
-        SavedSkinDeleteResult::Deleted(_) => Ok(Json(StatusResponse::new("deleted"))),
+        SavedSkinDeleteResult::Deleted(_) => Ok(Json(())),
         SavedSkinDeleteResult::Missing => Err(ProfileMediaError::SavedSkinMissing.into()),
         SavedSkinDeleteResult::Applied => Err(ApiError::new(
             StatusCode::CONFLICT,
@@ -309,45 +305,45 @@ async fn choose(
     State(service): State<SkinState>,
     Path(key): Path<String>,
     parameters: Result<Query<AccountQuery>, QueryRejection>,
-) -> ApiResult<StatusResponse> {
+) -> ApiResult<()> {
     service.choose(&key, &query(parameters)?.account_id)?;
-    Ok(Json(StatusResponse::new("queued")))
+    Ok(Json(()))
 }
 
 async fn flush(
     State(service): State<SkinState>,
     parameters: Result<Query<ChoiceQuery>, QueryRejection>,
-) -> ApiResult<StatusResponse> {
+) -> ApiResult<()> {
     let choice = query(parameters)?;
     service
         .flush(&choice.texture_key, &choice.account_id)
         .await?;
-    Ok(Json(StatusResponse::new("applied")))
+    Ok(Json(()))
 }
 
 async fn cancel(
     State(service): State<SkinState>,
     parameters: Result<Query<ChoiceQuery>, QueryRejection>,
-) -> ApiResult<StatusResponse> {
+) -> ApiResult<()> {
     let choice = query(parameters)?;
     service.cancel(&choice.texture_key, &choice.account_id)?;
-    Ok(Json(StatusResponse::new("cancelled")))
+    Ok(Json(()))
 }
 
 async fn reset_skin(
     State(service): State<SkinState>,
     parameters: Result<Query<AccountQuery>, QueryRejection>,
-) -> ApiResult<StatusResponse> {
+) -> ApiResult<()> {
     service.reset(true, &query(parameters)?.account_id).await?;
-    Ok(Json(StatusResponse::new("reset")))
+    Ok(Json(()))
 }
 
 async fn reset_cape(
     State(service): State<SkinState>,
     parameters: Result<Query<AccountQuery>, QueryRejection>,
-) -> ApiResult<StatusResponse> {
+) -> ApiResult<()> {
     service.reset(false, &query(parameters)?.account_id).await?;
-    Ok(Json(StatusResponse::new("reset")))
+    Ok(Json(()))
 }
 
 #[cfg(test)]

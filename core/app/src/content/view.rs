@@ -190,19 +190,11 @@ pub async fn preview_draft(
     .await
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum InstallState {
-    Installed,
-}
-
 #[derive(Clone, Debug, Serialize, TS)]
 pub struct SearchItem {
     #[serde(flatten)]
     pub content: CanonicalContent,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub install_state: Option<InstallState>,
+    pub installed: bool,
 }
 
 /// Marks the results that the instance has. If the instance can't be read, only
@@ -227,7 +219,7 @@ pub async fn search(
             .items
             .into_iter()
             .map(|content| SearchItem {
-                install_state: installed(&content).then_some(InstallState::Installed),
+                installed: installed(&content),
                 content,
             })
             .collect(),

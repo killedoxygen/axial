@@ -6,7 +6,6 @@ import type { ContentKind } from '../generated/ContentKind';
 import type { ContentVersion } from '../generated/ContentVersion';
 import type { EnrichedInstance } from '../generated/EnrichedInstance';
 import type { InstallItem } from '../generated/InstallItem';
-import type { InstallState } from '../generated/InstallState';
 import { activeDownload, downloadQueue } from '../install/queue';
 import { usesLoaderFilter } from './shared';
 import { targetInstance } from './state';
@@ -35,7 +34,7 @@ effect(() => {
 /** How far a project is on its way into the instance, or null when nothing brings it there. */
 export function standing(
   instance: EnrichedInstance | null,
-  item: { canonical_id: string; install_state?: InstallState },
+  item: { canonical_id: string; installed?: boolean },
   versionId?: string,
 ): 'installed' | 'installing' | 'queued' | null {
   if (!instance) return null;
@@ -49,7 +48,7 @@ export function standing(
   if (downloadQueue.value.some((queued) => brings(queued.install_item))) return 'queued';
   const versions = held.value?.instanceId === instance.id ? held.value.versions : null;
   if (versionId) return versions?.get(item.canonical_id) === versionId ? 'installed' : null;
-  return (versions ? versions.has(item.canonical_id) : item.install_state === 'installed') ? 'installed' : null;
+  return (versions ? versions.has(item.canonical_id) : item.installed) ? 'installed' : null;
 }
 
 /** The loader that mods run on in an instance: the one that it has, or the one on its way into it. */

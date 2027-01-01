@@ -70,30 +70,21 @@ pub struct InstanceResourcesResponse {
     pub logs: Vec<InstanceFileInfo>,
 }
 
-#[derive(Debug, Serialize, TS)]
+#[derive(Debug, Default, Serialize, TS)]
 pub struct ResourceCommand {
-    pub status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub enabled: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub backup: Option<String>,
+    /// Where the backup of a world is, in the folder of the instance.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub location: Option<String>,
 }
 
 impl ResourceCommand {
-    fn ok(name: Option<String>) -> Self {
+    fn named(name: &PortableName) -> Self {
         Self {
-            status: "ok",
-            name,
-            enabled: None,
-            backup: None,
+            name: Some(name.as_str().into()),
             location: None,
         }
     }
@@ -222,15 +213,11 @@ impl ResourceService {
                 return Err(ResourceError::Managed);
             }
             axial_fs::remove_file(&at(game, folder.directory(), name.as_str())?)?;
-            Ok(ResourceCommand::ok(None))
+            Ok(ResourceCommand::default())
         })
     }
 
-    pub fn world_icon(
-        &self,
-        id: &InstanceId,
-        name: &str,
-    ) -> Result<worlds::WorldIcon, ResourceError> {
+    pub fn world_icon(&self, id: &InstanceId, name: &str) -> Result<Vec<u8>, ResourceError> {
         self.read(id, |game| worlds::world_icon(game, name))
     }
 
@@ -263,7 +250,7 @@ impl ResourceService {
         let (from, to) = screenshots::validate_rename(from, to)?;
         self.change(id, move |instance, _| {
             rename(instance.folder(), screenshots::FOLDER, &from, &to)?;
-            Ok(ResourceCommand::ok(Some(to.as_str().into())))
+            Ok(ResourceCommand::named(&to))
         })
     }
 
@@ -272,7 +259,7 @@ impl ResourceService {
         self.change(id, move |instance, _| {
             let file = at(instance.folder(), screenshots::FOLDER, name.as_str())?;
             axial_fs::remove_file(&file)?;
-            Ok(ResourceCommand::ok(None))
+            Ok(ResourceCommand::default())
         })
     }
 
@@ -313,16 +300,17 @@ impl ResourceService {
                 filename.as_str()
             } else {
                 filename.disabled().as_str()
-            }
-            .to_owned();
+            };
+            let name = Some(name.to_owned());
             return self
                 .tasks
                 .try_spawn((), move |_cancel| async move {
                     let done = work.join().await.map_err(|_| ResourceError::Pending)?;
                     done.map_err(mutation_error)?;
-                    let mut result = ResourceCommand::ok(Some(name));
-                    result.enabled = Some(enabled);
-                    Ok(result)
+                    Ok(ResourceCommand {
+                        name,
+                        location: None,
+                    })
                 })
                 .map_err(|_| ResourceError::Busy);
         }
@@ -401,12 +389,7 @@ impl ResourceService {
                 Some(to) => rename(game, MODS, &from, to)?,
                 None => axial_fs::remove_file(&at(game, MODS, from.as_str())?)?,
             }
-            let enabled = to
-                .as_ref()
-                .map(|to| !to.key().as_str().ends_with(".disabled"));
-            let mut result = ResourceCommand::ok(to.map(|to| to.as_str().into()));
-            result.enabled = enabled;
-            Ok(result)
+            Ok(to.as_ref().map(ResourceCommand::named).unwrap_or_default())
         })
     }
 
@@ -439,7 +422,7 @@ impl ResourceService {
         let (from, to) = (worlds::world_name(from)?, worlds::world_name(to)?);
         self.change(id, move |instance, _| {
             worlds::rename(instance.folder(), &from, &to)?;
-            Ok(ResourceCommand::ok(Some(to.as_str().into())))
+            Ok(ResourceCommand::named(&to))
         })
     }
 
@@ -454,7 +437,7 @@ impl ResourceService {
                     moved => moved?,
                 }
             }
-            Ok(ResourceCommand::ok(None))
+            Ok(ResourceCommand::default())
         })
     }
 
@@ -462,7 +445,7 @@ impl ResourceService {
         let name = worlds::world_name(name)?;
         self.change(id, move |instance, _| {
             worlds::delete(instance.folder(), &name)?;
-            Ok(ResourceCommand::ok(None))
+            Ok(ResourceCommand::default())
         })
     }
 
@@ -470,10 +453,10 @@ impl ResourceService {
         let name = worlds::world_name(name)?;
         self.change(id, move |instance, cancel| {
             let backup = worlds::back_up(instance.folder(), &name, cancel)?;
-            let mut result = ResourceCommand::ok(None);
-            result.location = Some(format!("{}/{backup}", worlds::BACKUPS));
-            result.backup = Some(backup);
-            Ok(result)
+            Ok(ResourceCommand {
+                name: None,
+                location: Some(format!("{}/{backup}", worlds::BACKUPS)),
+            })
         })
     }
 }
@@ -640,7 +623,6 @@ pub(super) mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(result.name.as_deref(), Some(to));
-            assert_eq!(result.enabled, Some(!enabled));
             assert!(!game.join("mods").join(from).exists());
             assert_eq!(
                 std::fs::read(game.join("mods").join(to)).unwrap(),
@@ -968,7 +950,7 @@ pub(super) mod tests {
                 .unwrap();
             assert_eq!(
                 serde_json::to_value(result).unwrap(),
-                serde_json::json!({"status":"ok", "name": expected_name, "enabled": enabled})
+                serde_json::json!({ "name": expected_name })
             );
             let manifest = ContentManifest::decode_managed(Some(
                 &std::fs::read(game.join(MANIFEST_FILE)).unwrap(),
@@ -1017,7 +999,7 @@ pub(super) mod tests {
             (1, 1, 1, 1)
         );
         assert_eq!(service.screenshot(&id, "shot.png").unwrap().bytes, image);
-        assert_eq!(service.world_icon(&id, "Playing").unwrap().bytes, image);
+        assert_eq!(service.world_icon(&id, "Playing").unwrap(), image);
         assert_eq!(
             service.log(&id, "previous.log").unwrap().text,
             "retained log"

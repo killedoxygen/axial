@@ -35,6 +35,7 @@ function hit(id: string): SearchItem {
     categories: [],
     game_versions: [],
     loaders: [],
+    installed: false,
   };
 }
 

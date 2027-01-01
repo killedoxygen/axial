@@ -399,6 +399,7 @@ function seedContent(seed: MockSeed): SearchItem {
     game_versions: MOCK_GAME_VERSIONS,
     loaders,
     updated: daysAgo(seed.updatedDays),
+    installed: false,
   };
 }
 
@@ -699,7 +700,7 @@ function mockContentSearch(request: MockRequest | undefined): ContentPage {
     .filter((item) => !query || item.title.toLowerCase().includes(query) || item.summary.toLowerCase().includes(query))
     .filter((item) => !categoryFilter || item.categories.includes(categoryFilter))
     .filter((item) => !game || mockBuiltFor(item.canonical_id, game))
-    .map((item) => (installed.has(item.canonical_id) ? { ...item, install_state: 'installed' as const } : item));
+    .map((item) => ({ ...item, installed: installed.has(item.canonical_id) }));
   return { items, offset: 0, limit: items.length, total: items.length };
 }
 
