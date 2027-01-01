@@ -1349,12 +1349,13 @@ impl ContentMutations {
         )))
     }
 
-    /// Add untracked jars beside managed content. Names must be free in both
-    /// enabled and disabled spellings and bytes must not repeat an installed mod.
-    pub(crate) fn import_local_mods(
+    /// Adds an untracked jar beside managed content. Its name must be free in both
+    /// enabled and disabled spellings and its bytes must not repeat an installed mod.
+    pub(crate) fn import_local_mod(
         &self,
         id: &InstanceId,
-        files: Vec<(PortableName, Vec<u8>)>,
+        name: PortableName,
+        bytes: Vec<u8>,
     ) -> Result<TaskHandle<Result<(), MutationError>>, MutationError> {
         let instance = self
             .directories
@@ -1363,7 +1364,7 @@ impl ContentMutations {
         let owner = self.clone();
         self.tasks
             .try_spawn(instance.clone(), move |cancel| async move {
-                let (receipt, payloads) = owner.prepare_import(&instance, files)?;
+                let (receipt, payloads) = owner.prepare_import(&instance, &name, bytes)?;
                 owner
                     .accept(instance, receipt, payloads, None, None, &cancel)
                     .await
@@ -1374,7 +1375,8 @@ impl ContentMutations {
     fn prepare_import(
         &self,
         instance: &RegisteredInstance,
-        files: Vec<(PortableName, Vec<u8>)>,
+        name: &PortableName,
+        bytes: Vec<u8>,
     ) -> Result<(Receipt, HashMap<String, Vec<u8>>), MutationError> {
         let game = instance.folder();
         let raw = read_path(game, MANIFEST_FILE)?;
@@ -1384,52 +1386,34 @@ impl ContentMutations {
             ResourceError::Files(trouble) => MutationError::Files(trouble),
             _ => MutationError::Files(FileTrouble::Unknown),
         })?;
-        let mut taken = present
-            .iter()
-            .map(|listed| {
-                Ok(managed_content_name_key(&portable(&listed.name)?)
-                    .as_str()
-                    .to_owned())
-            })
-            .collect::<Result<HashSet<_>, MutationError>>()?;
-        taken.extend(
-            before
-                .entries()
-                .iter()
-                .filter_map(|entry| entry.managed_filename())
-                .map(|name| name.key().as_str().to_owned()),
-        );
-        let mut changes = Vec::new();
-        let mut payloads = HashMap::new();
-        for (name, bytes) in files {
-            let proof = Proof::bytes(&bytes);
-            let repeats_installed = before.entries().iter().any(|entry| {
-                entry.kind() == ContentKind::Mod && entry.sha512() == Some(proof.sha512.as_str())
-            });
-            let mut repeats_present = false;
-            for listed in present.iter().filter(|listed| listed.size == proof.size) {
-                if observe_path(game, &format!("mods/{}", listed.name))?.as_ref() == Some(&proof) {
-                    repeats_present = true;
-                    break;
-                }
-            }
-            if taken.contains(managed_content_name_key(&name).as_str())
-                || repeats_installed
-                || repeats_present
-            {
-                return Err(MutationError::Duplicate(name.as_str().into()));
-            }
-            let path = format!("mods/{}", name.as_str());
-            payloads.insert(path.clone(), bytes);
-            changes.push(Change {
-                path,
-                before: None,
-                after: Some(proof),
-                source: None,
-            });
+        let key = managed_content_name_key(name);
+        let proof = Proof::bytes(&bytes);
+        let duplicate = || MutationError::Duplicate(name.as_str().into());
+        if before.entries().iter().any(|entry| {
+            let has_name = entry.managed_filename().is_some_and(|it| it.key() == key);
+            let has_bytes = entry.sha512() == Some(proof.sha512.as_str());
+            has_name || entry.kind() == ContentKind::Mod && has_bytes
+        }) {
+            return Err(duplicate());
         }
+        for listed in present {
+            let file = format!("mods/{}", listed.name);
+            if managed_content_name_key(&portable(&listed.name)?) == key
+                || listed.size == proof.size && observe_path(game, &file)?.as_ref() == Some(&proof)
+            {
+                return Err(duplicate());
+            }
+        }
+        let path = format!("mods/{}", name.as_str());
+        let payloads = HashMap::from([(path.clone(), bytes)]);
+        let change = Change {
+            path,
+            before: None,
+            after: Some(proof),
+            source: None,
+        };
         let after = raw.clone().map_or_else(|| before.encode_managed(), Ok)?;
-        let receipt = Receipt::new(instance, raw, after, changes, Vec::new());
+        let receipt = Receipt::new(instance, raw, after, vec![change], Vec::new());
         Ok((receipt, payloads))
     }
 

@@ -247,7 +247,7 @@ async fn import_mod(
             _ => ModImportError::Unreadable(name),
         }
     })?;
-    let work = state.import_mods(&id, vec![(query.name, bytes)])?;
+    let work = state.import_mod(&id, &query.name, bytes)?;
     Ok(Json(
         work.join().await.map_err(|_| ModImportError::Pending)??,
     ))
