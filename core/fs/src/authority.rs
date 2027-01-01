@@ -1818,37 +1818,12 @@ impl CapabilityAuthority {
         park_name: LeafName,
         cleanup: platform::FileCleanupHandle,
     ) -> io::Result<FileParkRegistryToken> {
-        self.register_file_park(
-            operation,
-            &request.file.parent,
-            request.file.name.clone(),
-            park_name,
-            request.file.identity,
-            request.expected.revision.size,
-            request.expected.revision.stamp,
-            cleanup,
-            FileParkRegistryPhase::Reserved,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn register_file_park(
-        self: &Arc<Self>,
-        operation: &CapabilityOperation,
-        parent: &Directory,
-        original_name: LeafName,
-        park_name: LeafName,
-        identity: platform::Identity,
-        size: u64,
-        stamp: platform::FileStamp,
-        cleanup: platform::FileCleanupHandle,
-        phase: FileParkRegistryPhase,
-    ) -> io::Result<FileParkRegistryToken> {
+        let parent = &request.file.parent;
         let (mut state, id) = self.reserve_park_registration(
             operation,
             FootprintQuery {
-                leaves: &[(parent, &original_name), (parent, &park_name)],
-                file: Some(identity),
+                leaves: &[(parent, &request.file.name), (parent, &park_name)],
+                file: Some(request.file.identity),
                 ..FootprintQuery::default()
             },
             "file park name is reserved by an unsettled filesystem effect",
@@ -1860,13 +1835,13 @@ impl CapabilityAuthority {
                     id,
                     FileParkRegistryRecord {
                         parent: parent.clone(),
-                        original_name,
+                        original_name: request.file.name.clone(),
                         name: park_name,
-                        identity,
-                        size,
-                        stamp,
+                        identity: request.file.identity,
+                        size: request.expected.revision.size,
+                        stamp: request.expected.revision.stamp,
                         cleanup: Some(cleanup),
-                        phase,
+                        phase: FileParkRegistryPhase::Reserved,
                     },
                 )
                 .is_none()
@@ -1927,28 +1902,7 @@ impl CapabilityAuthority {
         park_name: LeafName,
         cleanup: platform::DirectoryCleanupHandle,
     ) -> io::Result<DirectoryParkRegistryToken> {
-        self.register_directory_park(
-            operation,
-            parent,
-            original_name,
-            park_name,
-            directory.inner.identity.physical,
-            cleanup,
-            DirectoryParkRegistryPhase::Reserved,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn register_directory_park(
-        self: &Arc<Self>,
-        operation: &CapabilityOperation,
-        parent: &Directory,
-        original_name: LeafName,
-        park_name: LeafName,
-        identity: platform::Identity,
-        cleanup: platform::DirectoryCleanupHandle,
-        phase: DirectoryParkRegistryPhase,
-    ) -> io::Result<DirectoryParkRegistryToken> {
+        let identity = directory.inner.identity.physical;
         let (mut state, id) = self.reserve_park_registration(
             operation,
             FootprintQuery {
@@ -1969,7 +1923,7 @@ impl CapabilityAuthority {
                         name: park_name,
                         identity,
                         cleanup: Some(cleanup),
-                        phase,
+                        phase: DirectoryParkRegistryPhase::Reserved,
                     },
                 )
                 .is_none()
@@ -2967,20 +2921,12 @@ impl OperationState {
     }
 
     pub(crate) fn reserve_effect(&mut self) -> io::Result<()> {
-        self.reserve_effects(1)
-    }
-
-    pub(crate) fn reserve_effects(&mut self, count: usize) -> io::Result<()> {
-        let outstanding_effects = self
-            .outstanding_effects
-            .checked_add(count)
-            .ok_or_else(|| io::Error::other("filesystem effect registry capacity overflowed"))?;
-        if outstanding_effects > MAX_OUTSTANDING_EFFECTS {
+        if self.outstanding_effects >= MAX_OUTSTANDING_EFFECTS {
             return Err(io::Error::other(
                 "filesystem effect registry capacity is exhausted",
             ));
         }
-        self.outstanding_effects = outstanding_effects;
+        self.outstanding_effects += 1;
         Ok(())
     }
 
