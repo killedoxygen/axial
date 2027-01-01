@@ -1,9 +1,11 @@
 import { batch, computed, signal } from '@preact/signals';
 import { Sound } from '../app/sound';
+import { firstTime } from '../app/habits';
 import { errMessage, showError, toast } from '../app/toast';
 import { dismissFailure, enqueueInstall, removeQueued } from './api';
 import { checkedInstalls } from '../instances/state';
 import { markContentChanged } from '../content/activity';
+import { desktopPlatform } from '../platform/native';
 import { installQueueRequest } from './item';
 import { installQueueNoticePresentation } from './presenters';
 import type { InstallAccepted } from '../generated/InstallAccepted';
@@ -71,10 +73,21 @@ export function receiveInstalls(next: InstallQueueStateResponse): void {
     // Finished work may have changed the files of any instance.
     if (previous && previous.registry_revision !== next.registry_revision) markContentChanged();
   });
+  if (next.active && next.active.kind !== 'content') explainFirewall();
   const ran = previous?.active?.operation_id;
   if (!ran || next.active?.operation_id === ran) return;
   if (next.failures?.some((failure) => failure.operation_id === ran)) Sound.ui('wrong');
   else if (!next.active && next.items.length === 0) Sound.ui('done');
+}
+
+/** Comes with the first game, because Windows asks over the running game, where Axial can't say anything. */
+function explainFirewall(): void {
+  if (desktopPlatform() !== 'windows' || !firstTime('tip.windows-firewall')) return;
+  toast('Windows will ask about Java', 'info', {
+    detail:
+      'When you open Multiplayer, Windows asks about “OpenJDK” or “Zulu”, the Java that runs Minecraft. Choose Allow to play with people on your home network.',
+    duration: Infinity,
+  });
 }
 
 export const activeDownload = computed<ActiveDownload | null>(() => {

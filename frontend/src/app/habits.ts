@@ -4,7 +4,7 @@ import { local, saveLocalState } from './local-state';
  * Counts what the user has done, so that a tip only comes to those it helps. A new key needs no
  * registration; name it `area.what`.
  */
-export type Habit = 'create.by-hand' | 'create.quick' | 'tip.quick-create';
+export type Habit = 'create.by-hand' | 'create.quick' | 'tip.quick-create' | 'tip.windows-firewall';
 
 export function habit(key: Habit): number {
   return local.habits[key] ?? 0;

@@ -11,6 +11,7 @@ bullets. `## [Unreleased]` collects work that has not shipped yet.
 ### Fixes
 - On a Mac, a running game is called Minecraft and has Minecraft's icon in the Dock, the app switcher and the menu bar. Before, it was "java" or had Java's icon
 - On Linux desktops such as Ubuntu's, a running game has Minecraft's icon in the dock instead of a blank one
+- On Windows, Axial says once why Windows will ask about Java when you open Multiplayer, and what to choose. The note comes while your first game downloads
 
 ## [0.4.0-rc.10] - 2027-01-01
 

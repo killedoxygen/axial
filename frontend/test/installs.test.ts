@@ -48,7 +48,9 @@ function harness() {
   const errors: string[] = [];
   const instances = requireDependency('@preact/signals').signal([]);
   const queue = loadSource<typeof import('../src/install/queue')>('install/queue.ts', {
+    'app/habits': {},
     'app/sound': { Sound: { ui() {} } },
+    'platform/native': { desktopPlatform: () => 'browser' },
     'app/toast': { errMessage: String, showError: (message: string) => errors.push(message), toast: assert.fail },
     'install/api': apiModule('install/api.ts', async (...call) => {
       calls.push(structuredClone(call.filter((part) => part !== undefined)));
