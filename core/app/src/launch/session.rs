@@ -42,7 +42,6 @@ use tokio::sync::watch;
 use ts_rs::TS;
 
 const RETAINED_TERMINAL_SESSIONS: usize = 64;
-const MAX_SESSION_IDENTITIES: usize = 4096;
 
 /// One launch, from its preparation until the game has loaded or ended. What happens
 /// later isn't counted again.
@@ -267,8 +266,6 @@ impl SessionSnapshot {
 pub enum SessionError {
     #[error("A game session already owns this instance.")]
     Busy,
-    #[error("The game session is not available.")]
-    NotFound,
     #[error("New game sessions are unavailable while the application closes.")]
     Closing,
     #[error("The application cannot accept another game session right now.")]
@@ -648,7 +645,7 @@ impl SessionEntry {
         self.snapshot.borrow().clone()
     }
 
-    fn stop(&self) -> SessionSnapshot {
+    fn stop(&self) {
         // A late stop must not end a newer session.
         if self.current().phase != SessionPhase::Exited {
             self.stop.send_replace(true);
@@ -661,14 +658,12 @@ impl SessionEntry {
                 }
             });
         }
-        self.current()
     }
 }
 
 struct Registry {
     current: BTreeMap<InstanceId, String>,
     sessions: BTreeMap<String, Arc<SessionEntry>>,
-    retired: BTreeMap<String, SessionSnapshot>,
     order: VecDeque<String>,
 }
 
@@ -687,7 +682,6 @@ impl SessionManager {
             registry: Arc::new(Mutex::new(Registry {
                 current: BTreeMap::new(),
                 sessions: BTreeMap::new(),
-                retired: BTreeMap::new(),
                 order: VecDeque::new(),
             })),
             changes: watch::channel(0).0,
@@ -835,9 +829,6 @@ impl SessionManager {
     {
         let snapshot = entry.current();
         let mut registry = self.registry();
-        if registry.sessions.len() + registry.retired.len() >= MAX_SESSION_IDENTITIES {
-            return Err(SessionError::AtCapacity);
-        }
         if registry
             .current
             .get(&snapshot.instance_id)
@@ -901,12 +892,8 @@ impl SessionManager {
     }
 
     pub fn snapshot_by_session_id(&self, session_id: &str) -> Option<SessionSnapshot> {
-        let registry = self.registry();
-        registry
-            .sessions
-            .get(session_id)
+        self.entry_by_session_id(session_id)
             .map(|entry| entry.current())
-            .or_else(|| registry.retired.get(session_id).cloned())
     }
 
     pub fn snapshots(&self) -> Vec<SessionSnapshot> {
@@ -957,11 +944,11 @@ impl SessionManager {
             })
     }
 
-    pub fn stop_by_session_id(&self, session_id: &str) -> Result<SessionSnapshot, SessionError> {
+    /// Whether this session is known.
+    pub fn stop_by_session_id(&self, session_id: &str) -> bool {
         self.entry_by_session_id(session_id)
             .map(|entry| entry.stop())
-            .or_else(|| self.snapshot_by_session_id(session_id))
-            .ok_or(SessionError::NotFound)
+            .is_some()
     }
 
     #[cfg(all(test, unix))]
@@ -1029,7 +1016,6 @@ fn evict_terminal_history(registry: &mut Registry) {
             registry.current.remove(&snapshot.instance_id);
         }
         registry.sessions.remove(id);
-        registry.retired.insert(id.clone(), snapshot);
         terminal_count -= 1;
         false
     });
@@ -1580,6 +1566,19 @@ pub(super) mod tests {
         let instance = fixture.create_instance("Launch recency").await;
         let admitted = fixture.directories.admit(&instance.id).unwrap();
         (fixture, admitted)
+    }
+
+    #[tokio::test]
+    async fn ended_games_never_keep_the_next_one_from_starting() {
+        let storage = Arc::new(MetadataStore::in_memory().unwrap());
+        storage.migrate(crate::storage::SCHEMA).unwrap();
+        let manager = SessionManager::new(TaskOwner::new(8192), storage.clone()).unwrap();
+        for _ in 0..=4096 {
+            let entry = entry_for_instance(storage.clone(), None, InstanceId::new(), None);
+            manager.own(&entry, (), async |_, _| ()).unwrap();
+            entry.publish(|snapshot| snapshot.phase = SessionPhase::Exited);
+        }
+        assert_eq!(manager.snapshots().len(), RETAINED_TERMINAL_SESSIONS + 1);
     }
 
     async fn start_recency_fixture(
