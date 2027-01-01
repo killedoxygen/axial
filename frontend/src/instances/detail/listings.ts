@@ -41,7 +41,7 @@ export function useModProvenance(
   useEffect(() => {
     let alive = true;
     setError('');
-    void fetchModProvenance(instanceId, () => {}).catch(() => {
+    void fetchModProvenance(instanceId).catch(() => {
       if (alive) setError('Could not load mod details. Try again.');
     });
     return () => {

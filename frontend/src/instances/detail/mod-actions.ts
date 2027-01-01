@@ -41,15 +41,11 @@ export { cachedModProvenance, type ModProvenance } from './mod-provenance-cache'
  * Names come with the list. Pictures and updates follow when they arrive. What was last found
  * stays until then.
  */
-export async function fetchModProvenance(
-  instanceId: string,
-  onData: (provenance: ModProvenance) => void,
-): Promise<void> {
+export async function fetchModProvenance(instanceId: string): Promise<void> {
   const generation = beginModProvenanceRefresh(instanceId);
   const publish = (provenance: ModProvenance | null): void => {
     if (!provenance || !isCurrentModProvenanceRefresh(instanceId, generation)) return;
     cacheModProvenance(instanceId, provenance);
-    onData(provenance);
   };
   const change = (part: Partial<ModProvenance>): void => {
     const last = cachedModProvenance(instanceId);
