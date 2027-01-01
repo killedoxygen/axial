@@ -5,15 +5,8 @@
 //! option. Vanilla only sets the heap.
 
 use super::{model::LaunchPlanError, resources::Room};
-use crate::settings::ConfigPerformanceMode;
+use crate::settings::{ConfigJvmPreset, ConfigPerformanceMode};
 use axial_minecraft::{JavaProbeReceipt, JavaRuntimeInfo};
-
-pub const PRESET_SMOOTH: &str = "smooth";
-pub const PRESET_PERFORMANCE: &str = "performance";
-pub const PRESET_ULTRA_LOW_LATENCY: &str = "ultra_low_latency";
-pub const PRESET_LEGACY: &str = "legacy";
-pub const PRESET_LEGACY_PVP: &str = "legacy_pvp";
-pub const PRESET_LEGACY_HEAVY: &str = "legacy_heavy";
 
 /// One set for each Java. MetaspaceSize raises the size of the class data at
 /// which the first collection runs. It takes no memory and is no limit.
@@ -66,13 +59,12 @@ fn patience(major: u32) -> Vec<String> {
 
 pub(crate) async fn proven_launcher_args(
     mode: ConfigPerformanceMode,
-    preset: &str,
+    preset: ConfigJvmPreset,
     room: Room,
     probe: &JavaProbeReceipt,
     cancellation: impl std::future::Future<Output = ()>,
 ) -> Result<Vec<String>, LaunchPlanError> {
-    let preset = preset.trim();
-    let explicit = !preset.is_empty();
+    let explicit = preset != ConfigJvmPreset::Automatic;
     let args = match (mode, explicit) {
         (ConfigPerformanceMode::Vanilla, _) | (ConfigPerformanceMode::Custom, false) => {
             return Ok(Vec::new());
@@ -108,7 +100,7 @@ pub(crate) async fn proven_launcher_args(
 }
 
 pub(super) fn append_launcher_args(args: &mut Vec<String>, settings: &super::model::LaunchOptions) {
-    if !settings.jvm_preset.trim().is_empty() {
+    if settings.jvm_preset != ConfigJvmPreset::Automatic {
         args.extend_from_slice(&settings.launcher_args);
         return;
     }
@@ -144,13 +136,13 @@ fn overrides_automatic(arg: &str) -> bool {
         || (name.starts_with("Use") && name.ends_with("GC"))
 }
 
-fn preset_args(preset: &str, info: &JavaRuntimeInfo) -> Vec<String> {
+fn preset_args(preset: ConfigJvmPreset, info: &JavaRuntimeInfo) -> Vec<String> {
     let mut args = match preset {
-        PRESET_SMOOTH => vec![
+        ConfigJvmPreset::Smooth => vec![
             "-XX:+UseShenandoahGC".to_string(),
             "-XX:ShenandoahGCHeuristics=compact".to_string(),
         ],
-        PRESET_ULTRA_LOW_LATENCY => {
+        ConfigJvmPreset::UltraLowLatency => {
             let mut args = vec!["-XX:+UseZGC".to_string()];
             // Since Java 24 ZGC is always generational (JEP 490) and this
             // option is obsolete.
@@ -159,11 +151,11 @@ fn preset_args(preset: &str, info: &JavaRuntimeInfo) -> Vec<String> {
             }
             args
         }
-        PRESET_LEGACY => g1_args(200),
-        PRESET_LEGACY_PVP => g1_args(15),
-        PRESET_LEGACY_HEAVY => g1_args(100),
-        PRESET_PERFORMANCE => g1_args(37),
-        _ => return Vec::new(),
+        ConfigJvmPreset::Legacy => g1_args(200),
+        ConfigJvmPreset::LegacyPvp => g1_args(15),
+        ConfigJvmPreset::LegacyHeavy => g1_args(100),
+        ConfigJvmPreset::Performance => g1_args(37),
+        ConfigJvmPreset::Automatic => return Vec::new(),
     };
     if args[0] == "-XX:+UseG1GC" {
         args.extend(patience(info.major));
@@ -186,63 +178,54 @@ fn g1_args(pause_millis: i32) -> Vec<String> {
 /// Whether a preset is meant for games on this Java: the legacy presets for Java
 /// 8, the concurrent collectors, which Java 8 doesn't have, for later ones. The
 /// runtime itself is asked whether it can run it.
-pub(crate) fn preset_targets(preset: &str, java_major: u32) -> bool {
+pub(crate) fn preset_targets(preset: ConfigJvmPreset, java_major: u32) -> bool {
     match preset {
-        "" | PRESET_PERFORMANCE => true,
-        PRESET_LEGACY | PRESET_LEGACY_PVP | PRESET_LEGACY_HEAVY => java_major == 8,
-        PRESET_SMOOTH | PRESET_ULTRA_LOW_LATENCY => java_major > 8,
-        _ => false,
+        ConfigJvmPreset::Automatic | ConfigJvmPreset::Performance => true,
+        ConfigJvmPreset::Legacy | ConfigJvmPreset::LegacyPvp | ConfigJvmPreset::LegacyHeavy => {
+            java_major == 8
+        }
+        ConfigJvmPreset::Smooth | ConfigJvmPreset::UltraLowLatency => java_major > 8,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ConfigJvmPreset::*;
 
     #[test]
     fn explicit_presets_target_the_java_of_their_games() {
         for (preset, version, targeted) in [
-            (PRESET_LEGACY_PVP, "1.8.9", true),
-            (PRESET_LEGACY, "b1.7.3", true),
-            (PRESET_LEGACY, "1.16.5", true),
-            (PRESET_LEGACY, "1.20.4", false),
-            (PRESET_SMOOTH, "1.16.5", false),
-            (PRESET_SMOOTH, "1.17", true),
-            (PRESET_ULTRA_LOW_LATENCY, "1.13", false),
-            (PRESET_ULTRA_LOW_LATENCY, "1.21.1", true),
-            (PRESET_PERFORMANCE, "1.8.9", true),
-            ("", "1.21.1", true),
-            ("unknown", "1.21.1", false),
+            (LegacyPvp, "1.8.9", true),
+            (Legacy, "b1.7.3", true),
+            (Legacy, "1.16.5", true),
+            (Legacy, "1.20.4", false),
+            (Smooth, "1.16.5", false),
+            (Smooth, "1.17", true),
+            (UltraLowLatency, "1.13", false),
+            (UltraLowLatency, "1.21.1", true),
+            (Performance, "1.8.9", true),
+            (Automatic, "1.21.1", true),
         ] {
             let java = axial_minecraft::launch::expected_java(version).major_version;
             assert_eq!(
                 preset_targets(preset, java as u32),
                 targeted,
-                "{preset} on {version}"
+                "{preset:?} on {version}"
             );
         }
-        for preset in [
-            PRESET_SMOOTH,
-            PRESET_PERFORMANCE,
-            PRESET_ULTRA_LOW_LATENCY,
-            PRESET_LEGACY,
-        ] {
+        for preset in [Smooth, Performance, UltraLowLatency, Legacy] {
             let args = preset_args(preset, &info(21));
             assert!(
                 !args.iter().any(|arg| arg.starts_with("-XX:CICompilerCount")
                     || arg.starts_with("-XX:ParallelGCThreads")
                     || arg.starts_with("-XX:ConcGCThreads")
                     || arg == "-XX:+AlwaysPreTouch"),
-                "{preset}: {args:?}"
+                "{preset:?}: {args:?}"
             );
         }
-        assert!(
-            preset_args(PRESET_ULTRA_LOW_LATENCY, &info(21)).contains(&"-XX:+ZGenerational".into())
-        );
-        assert!(
-            !preset_args(PRESET_ULTRA_LOW_LATENCY, &info(24))
-                .contains(&"-XX:+ZGenerational".into())
-        );
+        assert!(preset_args(UltraLowLatency, &info(21)).contains(&"-XX:+ZGenerational".into()));
+        assert!(!preset_args(UltraLowLatency, &info(24)).contains(&"-XX:+ZGenerational".into()));
     }
 
     #[test]
@@ -389,14 +372,14 @@ mod tests {
         };
 
         assert_eq!(
-            proven(Managed, "", &automatic).await,
+            proven(Managed, Automatic, &automatic).await,
             Ok(automatic_args(25, Room::Enough))
         );
         // It does not know the ones for little memory and keeps the others.
         assert_eq!(
             proven_launcher_args(
                 Managed,
-                "",
+                Automatic,
                 Room::Careful,
                 &automatic,
                 std::future::pending()
@@ -404,28 +387,25 @@ mod tests {
             .await,
             Ok(vec!["-XX:MetaspaceSize=128M".to_string()])
         );
-        assert_eq!(proven(Managed, "", &modern).await, Ok(Vec::new()));
+        assert_eq!(proven(Managed, Automatic, &modern).await, Ok(Vec::new()));
         assert_eq!(
-            proven(Managed, "", &legacy).await,
+            proven(Managed, Automatic, &legacy).await,
             Ok(automatic_args(8, Room::Enough))
         );
-        let legacy_args = proven(Managed, PRESET_LEGACY, &legacy).await.unwrap();
+        let legacy_args = proven(Managed, Legacy, &legacy).await.unwrap();
         assert!(patience(8).iter().all(|arg| legacy_args.contains(arg)));
         assert!(legacy_args.contains(&"-XX:MaxGCPauseMillis=200".to_string()));
         assert!(legacy_args.contains(&"-XX:G1ReservePercent=20".to_string()));
         // Automatic adds nothing when the Java doesn't report G1, and refuses
         // nothing.
-        assert_eq!(proven(Managed, "", &openj9).await, Ok(Vec::new()));
-        assert_eq!(
-            proven(Vanilla, PRESET_PERFORMANCE, &openj9).await,
-            Ok(Vec::new())
-        );
-        assert_eq!(proven(Custom, "", &openj9).await, Ok(Vec::new()));
+        assert_eq!(proven(Managed, Automatic, &openj9).await, Ok(Vec::new()));
+        assert_eq!(proven(Vanilla, Performance, &openj9).await, Ok(Vec::new()));
+        assert_eq!(proven(Custom, Automatic, &openj9).await, Ok(Vec::new()));
 
-        let performance = proven(Custom, PRESET_PERFORMANCE, &modern).await.unwrap();
+        let performance = proven(Custom, Performance, &modern).await.unwrap();
         assert!(performance.contains(&"-XX:MaxGCPauseMillis=37".to_string()));
         assert_eq!(
-            proven(Managed, PRESET_ULTRA_LOW_LATENCY, &modern).await,
+            proven(Managed, UltraLowLatency, &modern).await,
             Ok(vec![
                 "-XX:+UseZGC".to_string(),
                 "-XX:+DisableExplicitGC".to_string()
@@ -433,19 +413,15 @@ mod tests {
         );
         // A preset that the Java refuses or ignores is refused and not replaced.
         for (preset, probe) in [
-            (PRESET_LEGACY, &modern),
-            (PRESET_PERFORMANCE, &openj9),
-            (PRESET_LEGACY_PVP, &openj9),
+            (Legacy, &modern),
+            (Performance, &openj9),
+            (LegacyPvp, &openj9),
         ] {
             assert_eq!(
                 proven(Custom, preset, probe).await,
                 Err(LaunchPlanError::IncompatiblePreset),
-                "{preset}"
+                "{preset:?}"
             );
         }
-        assert_eq!(
-            proven(Custom, "unknown", &modern).await,
-            Err(LaunchPlanError::IncompatiblePreset)
-        );
     }
 }

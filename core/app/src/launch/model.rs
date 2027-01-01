@@ -60,8 +60,7 @@ pub(crate) struct LaunchOptions {
     pub max_memory_mb: Option<i32>,
     pub resolution: Option<(u32, u32)>,
     pub extra_jvm_args: Vec<String>,
-    /// An explicit preset, or empty for Automatic.
-    pub jvm_preset: String,
+    pub jvm_preset: crate::settings::ConfigJvmPreset,
     /// The flags of the mode and the preset that this Java applies.
     pub launcher_args: Vec<String>,
     pub defer_metadata_gc: bool,
@@ -76,7 +75,7 @@ impl Default for LaunchOptions {
             max_memory_mb: None,
             resolution: None,
             extra_jvm_args: Vec::new(),
-            jvm_preset: String::new(),
+            jvm_preset: crate::settings::ConfigJvmPreset::Automatic,
             launcher_args: Vec::new(),
             defer_metadata_gc: false,
             performance_mode: crate::settings::ConfigPerformanceMode::Managed,

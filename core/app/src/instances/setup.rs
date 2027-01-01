@@ -30,6 +30,7 @@ use crate::{
     launch::jvm::preset_targets,
     library::GenerationPin,
     public::Tone,
+    settings::ConfigJvmPreset,
     tasks::{CancellationToken, TaskHandle},
     timestamp::now_ms,
 };
@@ -1451,37 +1452,34 @@ pub struct CreateLoaderBuildsView {
 }
 
 fn preset_options() -> Vec<PresetOption> {
+    use ConfigJvmPreset::*;
     [
         (
-            "",
+            Automatic,
             "Automatic",
             "Axial's settings in Managed mode; none in Custom or Vanilla.",
         ),
-        ("smooth", "Smooth", "Favor consistent frame pacing."),
-        ("performance", "Performance", "Favor throughput."),
+        (Smooth, "Smooth", "Favor consistent frame pacing."),
+        (Performance, "Performance", "Favor throughput."),
         (
-            "ultra_low_latency",
+            UltraLowLatency,
             "Ultra low latency",
             "Favor low pause times on supported Java runtimes.",
         ),
-        ("legacy", "Legacy", "Settings for older Minecraft versions."),
+        (Legacy, "Legacy", "Settings for older Minecraft versions."),
+        (LegacyPvp, "Legacy PvP", "Settings for legacy PvP versions."),
         (
-            "legacy_pvp",
-            "Legacy PvP",
-            "Settings for legacy PvP versions.",
-        ),
-        (
-            "legacy_heavy",
+            LegacyHeavy,
             "Legacy heavy",
             "Settings for larger legacy modpacks.",
         ),
     ]
     .into_iter()
-    .map(|(id, label, detail)| {
+    .map(|(preset, label, detail)| {
         let every: BTreeSet<_> = JAVA_RUNTIMES.iter().map(|&(_, java)| java as u32).collect();
-        let suits = |java: &u32| preset_targets(id, *java);
+        let suits = |java: &u32| preset_targets(preset, *java);
         PresetOption {
-            id,
+            id: preset.as_str(),
             label,
             detail,
             java: (!every.iter().all(suits)).then(|| every.into_iter().filter(suits).collect()),

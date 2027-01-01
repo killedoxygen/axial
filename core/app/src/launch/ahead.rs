@@ -403,7 +403,7 @@ impl LaunchCoordinator {
         }
         options.launcher_args = super::jvm::proven_launcher_args(
             options.performance_mode,
-            &options.jvm_preset,
+            options.jvm_preset,
             resources::room(&settings),
             &runtime.probe,
             cancel.cancelled(),

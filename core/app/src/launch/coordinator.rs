@@ -594,7 +594,7 @@ pub(super) fn launch_options(
         resolution,
         extra_jvm_args: super::plan::split_extra_args(&effective.extra_jvm_args)
             .map_err(|_| LaunchError::PlanRejected)?,
-        jvm_preset: effective.jvm_preset.as_str().into(),
+        jvm_preset: effective.jvm_preset,
         performance_mode: effective.performance_mode,
         ..Default::default()
     })
