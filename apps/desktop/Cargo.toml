@@ -48,4 +48,3 @@ tauri-build.workspace = true
 axial-app = { workspace = true, features = ["test-support"] }
 tauri = { workspace = true, features = ["test"] }
 tempfile.workspace = true
-png.workspace = true
