@@ -8,4 +8,4 @@ export type InstanceResourcesResponse = { worlds: Array<InstanceWorldInfo>, mods
 /**
  * Why the mods could not be listed. The other lists don't depend on them.
  */
-mods_error?: string, screenshots: Array<InstanceScreenshotInfo>, logs: Array<InstanceLogInfo>, worlds_count: number, mods_count: number, screenshots_count: number, logs_count: number, };
+mods_error?: string, screenshots: Array<InstanceScreenshotInfo>, logs: Array<InstanceLogInfo>, };

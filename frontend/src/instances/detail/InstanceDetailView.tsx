@@ -194,12 +194,12 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
   ) : null;
 
   const counts: Partial<Record<Tab, number>> = {
-    mods: resources.data?.mods_count,
+    mods: resources.data?.mods.length,
     resourcepacks: resourcePacks.data?.length,
     shaderpacks: shaderPacks.data?.length,
-    worlds: resources.data?.worlds_count,
-    screenshots: resources.data?.screenshots_count,
-    logs: resources.data?.logs_count,
+    worlds: resources.data?.worlds.length,
+    screenshots: resources.data?.screenshots.length,
+    logs: resources.data?.logs.length,
   };
 
   const loader = inst.version_display;
