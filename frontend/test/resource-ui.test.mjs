@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-import { basename, dirname, relative, resolve, sep } from 'node:path';
+import { dirname, relative, resolve, sep } from 'node:path';
 import { before, test } from 'node:test';
-import { deferred } from './source';
+import { deferred, frontend, requireDependency } from './source';
 import { enrichedInstance } from './wire';
 
 /** @typedef {typeof import('../src/instances/detail/resources') & typeof import('../src/instances/detail/bulk-actions') & typeof import('../src/instances/detail/world-actions') & typeof import('../src/instances/detail/screenshot-actions') & typeof import('../src/instances/detail/mod-actions') & typeof import('../src/instances/detail/mod-provenance-cache')} ResourceActions */
@@ -27,10 +26,8 @@ import { enrichedInstance } from './wire';
  * @property {typeof import('../src/launch/controller').quickPlay} launch
  */
 
-const frontend = basename(process.cwd()) === 'frontend' ? process.cwd() : resolve(process.cwd(), 'frontend');
-const require = createRequire(resolve(frontend, 'package.json'));
-const esbuildPath = require.resolve('esbuild');
-const { build } = /** @type {typeof import('esbuild')} */ (require(esbuildPath));
+const esbuildPath = requireDependency.resolve('esbuild');
+const { build } = /** @type {typeof import('esbuild')} */ (requireDependency(esbuildPath));
 const dependencyRoot = resolve(dirname(esbuildPath), '../../');
 /** @type {Record<string, string>} */
 const boundaries = {
@@ -110,7 +107,7 @@ function setup(overrides = {}) {
   };
   const module = { exports: {} };
   assert.ok(bundleText, 'Resource actions were bundled by the setup hook');
-  new Function('module', 'exports', 'require', 'io', bundleText)(module, module.exports, require, io);
+  new Function('module', 'exports', 'require', 'io', bundleText)(module, module.exports, requireDependency, io);
   return { actions: /** @type {ResourceActions} */ (module.exports), io };
 }
 

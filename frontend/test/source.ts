@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { basename, dirname, extname, posix, relative, resolve } from 'node:path';
+import { dirname, extname, posix, relative, resolve } from 'node:path';
 import vm from 'node:vm';
 
-export const frontend = basename(process.cwd()) === 'frontend' ? process.cwd() : resolve(process.cwd(), 'frontend');
+export const frontend = process.cwd();
 export const requireDependency = createRequire(resolve(frontend, 'package.json'));
 const { transformSync }: typeof import('esbuild') = requireDependency('esbuild');
 const sourceRoot = resolve(frontend, 'src');
