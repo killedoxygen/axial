@@ -1,8 +1,9 @@
 import { batch, effect, signal } from '@preact/signals';
 import { local, saveLocalState } from '../app/local-state';
 import { applyUpdate, checkForUpdate, downloadUpdate } from './api';
+import { openLink } from '../app/open-link';
 import { toast, errMessage } from '../app/toast';
-import { hasNativeDesktopRuntime, openExternalURL, requestNativeAppRestart } from '../platform/native';
+import { hasNativeDesktopRuntime, requestNativeAppRestart } from '../platform/native';
 import { appVersion } from '../app/store';
 import { launchSessions, launchState } from '../launch/state';
 import { activeDownload, downloadQueue } from '../install/queue';
@@ -81,15 +82,6 @@ export function dismissAvailableUpdate(): void {
   saveLocalState();
   button.value = 'none';
   toast(`Hidden update ${displayVersion(info.latest_version)} for now`);
-}
-
-export async function openLink(url: string | undefined, what: string): Promise<void> {
-  if (!url) return;
-  try {
-    await openExternalURL(url);
-  } catch (err: unknown) {
-    toast(`Could not open ${what}: ${errMessage(err)}`, 'err');
-  }
 }
 
 export function openUpdateAction(): Promise<void> {

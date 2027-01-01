@@ -54,10 +54,10 @@ function harness() {
       if (body) bodies.push(structuredClone(body));
       return h.answer();
     }),
+    'app/open-link': { openLink: async () => {} },
     'app/toast': { toast: (message: string) => notices.push(message), errMessage: (error: Error) => error.message },
     'platform/native': {
       hasNativeDesktopRuntime: () => true,
-      openExternalURL: async () => {},
       requestNativeAppRestart: async () => {
         h.restarts++;
         return true;
@@ -102,7 +102,8 @@ function renderControls(h: ReturnType<typeof harness>, surface: 'widget' | 'abou
     'ui/Page': pageParts,
     'ui/Icons': { Icon: 'Icon' },
     'ui/format': { formatBytes: String },
-    'platform/native': { hasNativeDesktopRuntime: () => true, openExternalURL: async () => {} },
+    'platform/native': { hasNativeDesktopRuntime: () => true },
+    'app/open-link': { openLink: async () => {} },
     'app/toast': { toast() {}, errMessage: String },
   };
   const controls = {
