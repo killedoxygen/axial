@@ -68,7 +68,7 @@ impl FileParkObligation {
 
 impl_error_accessor!(FileParkObligation);
 
-#[must_use = "a parked file must be removed, acknowledged as preserved, or retained as an obligation"]
+#[must_use = "a parked file must be removed or retained as an obligation"]
 pub struct ParkedFile {
     pub(crate) parent: Directory,
     pub(crate) original_name: LeafName,
@@ -82,16 +82,6 @@ pub struct ParkedFile {
 }
 
 impl_redacted_debug!(ParkedFile);
-
-#[must_use = "failed preservation acknowledgement retains the parked file authority"]
-pub struct FileParkPreservationError {
-    pub(crate) error: io::Error,
-    pub(crate) parked: ParkedFile,
-}
-
-impl_redacted_debug!(FileParkPreservationError);
-
-impl_error_accessor!(FileParkPreservationError);
 
 pub type FileRemovalOutcome = Outcome<(), ParkedFile, FileRemovalObligation>;
 
@@ -162,45 +152,6 @@ impl FileRemovalObligation {
 impl_error_accessor!(FileRemovalObligation);
 
 impl ParkedFile {
-    pub fn validate_current(&self) -> io::Result<()> {
-        let (operation, guard) = self.checkout_current()?;
-        drop(guard);
-        drop(operation);
-        Ok(())
-    }
-
-    pub fn acknowledge_preserved(mut self) -> Result<(), FileParkPreservationError> {
-        let (operation, guard) = match self.checkout_current() {
-            Ok(current) => current,
-            Err(error) => {
-                return Err(FileParkPreservationError {
-                    error,
-                    parked: self,
-                });
-            }
-        };
-        guard.disarm(&mut self.token, &operation);
-        Ok(())
-    }
-
-    pub(crate) fn checkout_current(
-        &self,
-    ) -> io::Result<(CapabilityOperation, FileParkRecordGuard)> {
-        if !self.verified {
-            return Err(identity_changed(
-                "unverified parked file has no exact receipt",
-            ));
-        }
-        let authority = self.authority()?;
-        let operation = authority.enter_file_park(&self.token)?;
-        let guard = authority.take_file_park(&operation, &self.token)?;
-        if let Err(error) = self.validate_checked_out(&operation, guard.record()) {
-            drop(guard);
-            return Err(error);
-        }
-        Ok((operation, guard))
-    }
-
     pub fn remove(self) -> FileRemovalOutcome {
         if !self.verified {
             return FileRemovalOutcome::NoEffect {
@@ -310,32 +261,6 @@ impl ParkedFile {
             return Err(identity_changed("parked file capability changed"));
         }
         Ok(())
-    }
-
-    pub(crate) fn validate_checked_out(
-        &self,
-        operation: &CapabilityOperation,
-        record: &FileParkSettlementRecord,
-    ) -> io::Result<()> {
-        self.parent.validate(operation)?;
-        if self.authority.as_ptr() != Arc::as_ptr(&operation.authority)
-            || self.token.authority.as_ptr() != Arc::as_ptr(&operation.authority)
-            || record.phase != FileParkRegistryPhase::Live
-            || record.identity != self.identity
-            || record.size != self.size
-            || record.stamp != self.stamp
-            || record.name != self.park_name
-            || record.original_name != self.original_name
-            || platform::parked_file_receipt_fields(&record.cleanup)? != (self.size, self.stamp)
-            || platform::file_binding_state(
-                self.parent.inner.handle(),
-                self.park_name.as_os_str(),
-                self.identity,
-            )? != platform::BindingState::Exact
-        {
-            return Err(identity_changed("parked file capability changed"));
-        }
-        self.parent.validate(operation)
     }
 }
 
