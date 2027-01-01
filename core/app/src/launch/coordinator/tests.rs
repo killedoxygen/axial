@@ -91,8 +91,7 @@ async fn launch_fixture() -> (tempfile::TempDir, LaunchCoordinator, InstanceId) 
         accounts,
         settings,
         installs,
-        RuntimeDiscovery::new(cache, tasks.clone())
-            .with_probe_timeout_for_test(std::time::Duration::from_secs(60)),
+        RuntimeDiscovery::new(cache, tasks.clone()),
         auth,
         skins,
         SessionManager::new(tasks.clone(), storage).unwrap(),

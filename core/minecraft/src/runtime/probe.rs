@@ -278,17 +278,6 @@ pub async fn probe_java(
     probe_with_timeout(path, cancellation, PROBE_TIMEOUT, Vec::new()).await
 }
 
-/// `probe_java` with its own time limit, for tests whose Java is a script that
-/// waits for files.
-#[cfg(any(test, feature = "test-support"))]
-pub async fn probe_java_within(
-    path: &Path,
-    cancellation: impl Future<Output = ()>,
-    timeout: Duration,
-) -> Result<JavaProbeReceipt, JavaProbeError> {
-    probe_with_timeout(path, cancellation, timeout, Vec::new()).await
-}
-
 /// Tries the suggested flags in the same probe. A Java that refuses them is
 /// asked again without.
 pub async fn probe_java_with_options(

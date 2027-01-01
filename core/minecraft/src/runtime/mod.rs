@@ -15,8 +15,6 @@ pub use model::{
     JAVA_8_MINIMUM_UPDATE, JavaRequirement, JavaRequirementRefusal, JavaRuntimeInfo,
     JavaRuntimeResult, RuntimeOverride, RuntimeSourceFailureKind,
 };
-#[cfg(any(test, feature = "test-support"))]
-pub use probe::probe_java_within;
 pub use probe::{
     JavaAnswers, JavaArchitecture, JavaProbeError, JavaProbeReceipt, probe_java,
     probe_java_with_options,
