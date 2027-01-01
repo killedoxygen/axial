@@ -8,7 +8,7 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::FileExt;
 use std::path::{Component, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::RwLock;
 #[cfg(test)]
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
@@ -33,8 +33,6 @@ struct RootBinding {
     parent: DirectoryHandle,
     name: OsString,
     identity: Identity,
-    exact_name: bool,
-    exact_revision: Arc<RwLock<Option<DirectoryStamp>>>,
 }
 
 pub(crate) struct ProcessImageAncestry {
@@ -48,20 +46,6 @@ struct ProcessImageBinding {
     name: OsString,
     identity: Identity,
     kind: EntryKind,
-}
-
-pub(crate) struct AbsoluteDirectoryGuard {
-    handle: DirectoryHandle,
-    identity: Identity,
-    bindings: Vec<AbsoluteDirectoryBinding>,
-}
-
-struct AbsoluteDirectoryBinding {
-    parent: DirectoryHandle,
-    name: OsString,
-    identity: Identity,
-    exact_name: bool,
-    exact_revision: Arc<RwLock<Option<DirectoryStamp>>>,
 }
 
 pub(crate) struct LeaseHandle {
@@ -304,7 +288,9 @@ fn process_image_identity(image: &OwnedFd) -> io::Result<Identity> {
     Ok(identity_from_stat(stat))
 }
 
-pub(crate) fn open_absolute_directory_guard(path: &Path) -> io::Result<AbsoluteDirectoryGuard> {
+/// The identity of the directory at this path. Every name on the way must be
+/// spelled exactly as it is on the disk.
+pub(crate) fn absolute_directory_identity(path: &Path) -> io::Result<Identity> {
     if !path.is_absolute() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -313,55 +299,28 @@ pub(crate) fn open_absolute_directory_guard(path: &Path) -> io::Result<AbsoluteD
     }
     let names = absolute_normal_components(path)?;
     let mut current = rfs::open("/", directory_flags(), Mode::empty())?;
+    let mut identity = directory_identity(&current)?;
     let mut bindings = Vec::new();
     for name in names {
         let child = rfs::openat(&current, &name, directory_flags(), Mode::empty())?;
-        let identity = directory_identity(&child)?;
-        bindings.push(AbsoluteDirectoryBinding {
+        identity = directory_identity(&child)?;
+        bindings.push(RootBinding {
             parent: current,
             name,
             identity,
-            exact_name: true,
-            exact_revision: Arc::new(RwLock::new(None)),
         });
         current = child;
     }
-    let identity = directory_identity(&current)?;
-    let guard = AbsoluteDirectoryGuard {
-        handle: current,
-        identity,
-        bindings,
-    };
-    validate_absolute_directory_guard(&guard)?;
-    Ok(guard)
-}
-
-pub(crate) fn absolute_directory_identity(guard: &AbsoluteDirectoryGuard) -> Identity {
-    guard.identity
-}
-
-fn validate_absolute_directory_guard(guard: &AbsoluteDirectoryGuard) -> io::Result<()> {
-    if directory_identity(&guard.handle)? != guard.identity {
-        return Err(binding_changed("external directory changed identity"));
-    }
-    for binding in &guard.bindings {
-        let state = if binding.exact_name {
-            exact_directory_binding_state(
-                &binding.parent,
-                &binding.name,
-                binding.identity,
-                &binding.exact_revision,
-            )?
-        } else {
-            directory_binding_state(&binding.parent, &binding.name, binding.identity)?
-        };
-        if state != BindingState::Exact {
+    for binding in &bindings {
+        if exact_directory_binding_state(&binding.parent, &binding.name, binding.identity)?
+            != BindingState::Exact
+        {
             return Err(binding_changed(
                 "external directory ancestry changed binding",
             ));
         }
     }
-    Ok(())
+    Ok(identity)
 }
 
 fn absolute_normal_components(path: &Path) -> io::Result<Vec<OsString>> {
@@ -402,8 +361,6 @@ pub(crate) fn open_or_create_root(path: &Path) -> io::Result<RootGuard> {
             parent: current,
             name,
             identity,
-            exact_name: false,
-            exact_revision: Arc::new(RwLock::new(None)),
         });
         current = child;
     }
@@ -520,8 +477,6 @@ fn retain_root_proof(root: &RootGuard) -> io::Result<RootGuard> {
                 parent: clone_directory_handle(&binding.parent)?,
                 name: binding.name.clone(),
                 identity: binding.identity,
-                exact_name: binding.exact_name,
-                exact_revision: Arc::clone(&binding.exact_revision),
             })
         })
         .collect::<io::Result<Vec<_>>>()?;
@@ -537,17 +492,9 @@ fn retain_root_proof(root: &RootGuard) -> io::Result<RootGuard> {
 pub(crate) fn validate_root(root: &RootGuard) -> io::Result<()> {
     validate_root_handle(root)?;
     for binding in &root.bindings {
-        let state = if binding.exact_name {
-            exact_directory_binding_state(
-                &binding.parent,
-                &binding.name,
-                binding.identity,
-                &binding.exact_revision,
-            )?
-        } else {
-            directory_binding_state(&binding.parent, &binding.name, binding.identity)?
-        };
-        if state != BindingState::Exact {
+        if directory_binding_state(&binding.parent, &binding.name, binding.identity)?
+            != BindingState::Exact
+        {
             return Err(binding_changed("application root ancestry changed binding"));
         }
     }
@@ -918,34 +865,13 @@ fn exact_directory_binding_state(
     parent: &DirectoryHandle,
     name: &OsStr,
     expected: Identity,
-    cached_revision: &RwLock<Option<DirectoryStamp>>,
 ) -> io::Result<BindingState> {
-    let state = directory_binding_state(parent, name, expected)?;
-    if state != BindingState::Exact {
-        return Ok(state);
-    }
-    let observed_revision = directory_revision(parent)?;
-    if cached_revision
-        .read()
-        .map_err(|_| io::Error::other("exact directory binding proof lock is poisoned"))?
-        .as_ref()
-        == Some(&observed_revision)
-    {
-        return Ok(BindingState::Exact);
-    }
-    let mut cached_revision = cached_revision
-        .write()
-        .map_err(|_| io::Error::other("exact directory binding proof lock is poisoned"))?;
     for attempt in 0..EXACT_DIRECTORY_BINDING_VALIDATION_ATTEMPTS {
         let state = directory_binding_state(parent, name, expected)?;
         if state != BindingState::Exact {
             return Ok(state);
         }
         let revision = directory_revision(parent)?;
-        if cached_revision.as_ref() == Some(&revision) {
-            return Ok(BindingState::Exact);
-        }
-        *cached_revision = None;
         let exact_state = exact_directory_name_observation(parent, name, expected)?;
         #[cfg(test)]
         run_exact_directory_binding_test_hook(name);
@@ -956,7 +882,6 @@ fn exact_directory_binding_state(
         let final_revision = directory_revision(parent)?;
         if exact_state == BindingState::Exact {
             if final_revision == revision {
-                *cached_revision = Some(revision);
                 return Ok(BindingState::Exact);
             }
             let confirmed = exact_directory_name_observation(parent, name, expected)?;
