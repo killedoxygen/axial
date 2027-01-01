@@ -1,3 +1,4 @@
+import { useComputed } from '@preact/signals';
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { Chip, Fact } from '../ui/Atoms';
@@ -10,6 +11,8 @@ import { ContentAction } from './ContentAction';
 import { scheduleDetailPrefetch } from './detail-cache';
 import type { InstallFlow } from './install-flow';
 import { ContentStats, KIND_ICON, KIND_NOUN, tagLabel } from './shared';
+import { resultInHand } from './state';
+import { inHandResult } from './use-result-keys';
 
 const PREFETCH_HOVER_MS = 150;
 const PREFETCH_FOCUS_MS = 250;
@@ -33,8 +36,6 @@ export function ResultRow({
   covers,
   instance,
   flow,
-  inHand,
-  onHold,
   onOpen,
 }: {
   item: SearchItem;
@@ -43,10 +44,10 @@ export function ResultRow({
   covers: boolean;
   instance: EnrichedInstance | null;
   flow: InstallFlow;
-  inHand: boolean;
-  onHold: () => void;
   onOpen: () => void;
 }): JSX.Element {
+  // Asked here, so that another row in hand draws only the two rows it is about.
+  const inHand = useComputed(() => inHandResult.value === item.canonical_id).value;
   const cancelPrefetch = useRef<(() => void) | null>(null);
   const prefetch = (delayMs: number): void => {
     cancelPrefetch.current?.();
@@ -69,7 +70,13 @@ export function ResultRow({
       data-press="true"
       data-result={item.canonical_id}
       data-active={inHand}
-      onMouseMove={inHand ? undefined : onHold}
+      onMouseMove={
+        inHand
+          ? undefined
+          : () => {
+              resultInHand.value = item.canonical_id;
+            }
+      }
       onClick={(event) => {
         if (!(event.target as Element).closest('button, a')) onOpen();
       }}

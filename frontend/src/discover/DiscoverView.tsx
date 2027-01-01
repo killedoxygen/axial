@@ -10,6 +10,7 @@ import { searchContent, type ContentSearchInput } from '../content/api';
 import { cachedView, listViews } from '../create/catalog';
 import { instances } from '../instances/state';
 import type { ContentKind } from '../generated/ContentKind';
+import type { EnrichedInstance } from '../generated/EnrichedInstance';
 import { navigate } from '../app/route';
 import { errMessage } from '../app/toast';
 import { actionVerb } from './ContentAction';
@@ -32,7 +33,6 @@ import {
   query,
   requestDiscoverSearch,
   requestMoreDiscoverResults,
-  resultInHand,
   results,
   searchError,
   sort,
@@ -57,6 +57,21 @@ function commonCategories(): string[] {
     .sort((a, b) => b.count - a.count)
     .slice(0, QUICK_CATEGORIES)
     .map((one) => one.slug);
+}
+
+function ResultLegend({ instance }: { instance: EnrichedInstance | null }): JSX.Element {
+  const held = listed.value.find((item) => item.canonical_id === inHandResult.value);
+  const verb = held && actionVerb(held, instance);
+  return (
+    <KeyLegend
+      keys={[
+        [['ArrowUp', 'ArrowDown'], 'move'],
+        ...(verb ? ([[['Enter'], verb]] as const) : []),
+        [['ArrowRight'], 'details'],
+        [['/'], 'search'],
+      ]}
+    />
+  );
 }
 
 export function DiscoverView(): JSX.Element {
@@ -144,7 +159,6 @@ export function DiscoverView(): JSX.Element {
   const found = total.value - (results.value.length - items.length);
   const isLoading = loading.value;
   const error = searchError.value;
-  const inHand = inHandResult();
   const kindLabel = KIND_TABS.find((tab) => tab.id === currentKind)!.label.toLowerCase();
   const fitsLabel = instance
     ? ` for ${gameLabel(instance)}`
@@ -164,9 +178,6 @@ export function DiscoverView(): JSX.Element {
     settle.current?.();
     settle.current = null;
   }, [filtersOpen]);
-
-  const held = items.find((item) => item.canonical_id === inHand);
-  const verb = held ? actionVerb(held, instance) : null;
 
   return (
     <Page>
@@ -363,10 +374,6 @@ export function DiscoverView(): JSX.Element {
                 covers={covers}
                 instance={instance}
                 flow={flow}
-                inHand={item.canonical_id === inHand}
-                onHold={() => {
-                  resultInHand.value = item.canonical_id;
-                }}
                 onOpen={() => open(item.canonical_id)}
               />
             ))}
@@ -387,14 +394,7 @@ export function DiscoverView(): JSX.Element {
               Load more
             </Button>
           )}
-          <KeyLegend
-            keys={[
-              [['ArrowUp', 'ArrowDown'], 'move'],
-              ...(verb ? ([[['Enter'], verb]] as const) : []),
-              [['ArrowRight'], 'details'],
-              [['/'], 'search'],
-            ]}
-          />
+          <ResultLegend instance={instance} />
         </>
       )}
 
