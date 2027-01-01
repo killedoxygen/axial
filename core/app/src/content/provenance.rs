@@ -67,7 +67,7 @@ pub struct ManifestEntry {
     sha512: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     size: Option<u64>,
-    #[serde(default, deserialize_with = "strict_dependencies")]
+    #[serde(default)]
     dependencies: Vec<ContentDependency>,
     enabled: bool,
     installed_at: String,
@@ -113,30 +113,6 @@ impl PackInstallation {
         super::packs::validate_destinations(self.files.iter().map(|file| file.path.as_str()))
             .map_err(|_| invalid("invalid pack installation destinations"))
     }
-}
-
-fn strict_dependencies<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Vec<ContentDependency>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Wire {
-        #[serde(default)]
-        project_id: Option<String>,
-        #[serde(default)]
-        version_id: Option<String>,
-        kind: super::model::DependencyKind,
-    }
-    Vec::<Wire>::deserialize(deserializer).map(|values| {
-        values
-            .into_iter()
-            .map(|value| ContentDependency {
-                project_id: value.project_id,
-                version_id: value.version_id,
-                kind: value.kind,
-            })
-            .collect()
-    })
 }
 
 impl ManifestEntry {

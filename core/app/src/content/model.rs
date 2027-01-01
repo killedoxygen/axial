@@ -173,6 +173,7 @@ pub enum DependencyKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
 pub struct ContentDependency {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
