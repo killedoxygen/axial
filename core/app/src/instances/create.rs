@@ -283,16 +283,6 @@ impl InstanceService {
             .map_err(|_| InstanceError::Closed)
     }
 
-    pub fn update(
-        &self,
-        id: &InstanceId,
-        patch: super::model::InstancePatch,
-    ) -> InstanceResult<Instance> {
-        let _admitted = self.directories.admit(id)?;
-        let record = self.registry().update(id, patch)?;
-        Ok(public_instance(record.instance))
-    }
-
     /// A running game may lend its hold on the instance, which is enough for
     /// the settings of the next launch. Returns the stored record before
     /// anything is hidden from the page.
@@ -602,16 +592,17 @@ pub(crate) mod tests {
             ),
         ] {
             let response = service
-                .update(
+                .update_record_with_sessions(
                     &instance.id,
                     super::super::model::InstancePatch {
                         java_path: Some(java_path.clone()),
                         extra_jvm_args: Some(args.to_string()),
                         ..Default::default()
                     },
+                    &sessions,
                 )
                 .unwrap();
-            let initial_public = serde_json::to_value(&response).unwrap();
+            let initial_public = serde_json::to_value(public_instance(response.instance)).unwrap();
             let response = public_instance(
                 service
                     .update_record_with_sessions(
@@ -825,10 +816,6 @@ pub(crate) mod tests {
         let (_root, service) = fixture();
         let instance = create(&service, "Running").await;
         let retained = service.directories.admit(&instance.id).unwrap();
-        assert!(matches!(
-            service.update(&instance.id, Default::default()),
-            Err(InstanceError::Busy)
-        ));
         let sessions = service.sessions_for_tests();
         assert!(matches!(
             service.update_record_with_sessions(&instance.id, Default::default(), &sessions),
@@ -836,7 +823,11 @@ pub(crate) mod tests {
         ));
         assert!(service.delete(&instance.id, false).is_err());
         drop(retained);
-        assert!(service.update(&instance.id, Default::default()).is_ok());
+        assert!(
+            service
+                .update_record_with_sessions(&instance.id, Default::default(), &sessions)
+                .is_ok()
+        );
     }
 
     #[tokio::test]
