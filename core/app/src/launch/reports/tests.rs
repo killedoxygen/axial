@@ -1,26 +1,31 @@
 use super::*;
 
-fn session_report() -> LaunchProofRecord {
-    let outcome = SessionOutcome {
-        kind: SessionOutcomeKind::Clean,
-        reason: super::super::outcome::SessionExitReason::CleanExit,
-        failure_class: None,
-    };
-    let mut report = LaunchProofRecord::from_session(SessionReportInput {
+pub(in crate::launch) fn session_report() -> LaunchProofRecord {
+    LaunchProofRecord {
+        schema: SCHEMA.into(),
+        schema_version: SCHEMA_VERSION,
         session_id: uuid::Uuid::new_v4().to_string(),
         instance_id: crate::instances::model::InstanceId::new().to_string(),
         version_id: "1.21.1".into(),
         launched_at: "2026-01-01T00:00:00.000Z".into(),
-        ended_at: "2026-01-01T00:00:02.000Z".into(),
-        outcome,
-        entries: Vec::new(),
+        recorded_at: "2026-01-01T00:00:02.000Z".into(),
+        outcome: "exited".into(),
+        session_outcome: SessionOutcome {
+            kind: SessionOutcomeKind::Clean,
+            reason: super::super::outcome::SessionExitReason::CleanExit,
+            failure_class: None,
+        },
+        scenario: LaunchProofScenario {
+            performance_mode: "vanilla".into(),
+            requested_memory_mb: None,
+            version_id: Some("1.21.1".into()),
+        },
         exit_code: Some(0),
         boot_duration_ms: Some(1000),
+        stages: Vec::new(),
+        logs: Vec::new(),
         logs_dropped: 0,
-    });
-    report.scenario.performance_mode = "vanilla".into();
-    report.scenario.version_id = Some("1.21.1".into());
-    report
+    }
 }
 
 #[test]

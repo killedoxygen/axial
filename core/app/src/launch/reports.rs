@@ -1,7 +1,7 @@
 //! The reports of launches and where they are stored.
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use serde::{Deserialize, Serialize};
 
@@ -194,43 +194,10 @@ pub struct LaunchProofRecord {
     pub logs_dropped: u64,
 }
 
-/// What is known at the end of a session. `record` can add more.
-pub struct SessionReportInput {
-    pub session_id: String,
-    pub instance_id: String,
-    pub version_id: String,
-    pub launched_at: String,
-    pub ended_at: String,
-    pub outcome: SessionOutcome,
-    pub entries: Vec<LogEntry>,
-    pub exit_code: Option<i32>,
-    pub boot_duration_ms: Option<u64>,
-    pub logs_dropped: u64,
-}
+pub(super) const SCHEMA: &str = "axial.launch.proof";
+pub(super) const SCHEMA_VERSION: u32 = 4;
 
-impl LaunchProofRecord {
-    pub fn from_session(input: SessionReportInput) -> Self {
-        Self {
-            schema: "axial.launch.proof".to_owned(),
-            schema_version: 4,
-            session_id: input.session_id,
-            instance_id: input.instance_id,
-            version_id: input.version_id,
-            launched_at: input.launched_at,
-            recorded_at: input.ended_at,
-            outcome: outcome_name(&input.outcome).to_owned(),
-            session_outcome: input.outcome,
-            scenario: LaunchProofScenario::default(),
-            exit_code: input.exit_code,
-            boot_duration_ms: input.boot_duration_ms,
-            stages: Vec::new(),
-            logs: input.entries,
-            logs_dropped: input.logs_dropped,
-        }
-    }
-}
-
-fn outcome_name(outcome: &SessionOutcome) -> &'static str {
+pub(super) fn outcome_name(outcome: &SessionOutcome) -> &'static str {
     match outcome.kind {
         SessionOutcomeKind::Clean => "exited",
         SessionOutcomeKind::Stopped => "stopped",
@@ -397,8 +364,8 @@ fn canonical_time(value: &str) -> Result<String, ReportError> {
 }
 
 fn sanitize_report(report: &mut LaunchProofRecord, redactor: &Redactor) -> Result<(), ReportError> {
-    if report.schema != "axial.launch.proof"
-        || report.schema_version != 4
+    if report.schema != SCHEMA
+        || report.schema_version != SCHEMA_VERSION
         || !valid_report_id(&report.session_id)
         || !valid_report_id(&report.instance_id)
         || redactor.contains_secret(&report.session_id)
