@@ -25,12 +25,9 @@ function active(phase: string, pct: number, overrides: Partial<InstallQueueActiv
   const progress: InstallProgressViewModel = { phase_id: phase, label: phase, progress_pct: pct };
   return {
     queue_id: 'active-queue',
-    install_id: 'first',
     operation_id: 'first',
     kind: 'loader' as const,
-    title: label,
     label,
-    summary: '',
     install_item: loader,
     progress,
     ...overrides,
@@ -102,14 +99,8 @@ test('Downloads shows names instead of identities, and removes exactly the chose
       items: [
         {
           queue_id: 'queued/id',
-          state_id: 'queued',
           kind: 'loader',
-          title: label,
           label,
-          summary: 'Waiting to install',
-          detail: '',
-          position: 1,
-          total: 1,
           install_item: loader,
         },
       ],
@@ -127,17 +118,14 @@ test('a failure stays until the queue drops it, and can be tried again or dismis
   const h = harness();
   const failure = {
     failed_at_ms: 1,
-    queue_id: 'failed-queue',
     install_id: 'failed-install',
     operation_id: 'failed-operation',
     label: 'Minecraft',
     install_item: { version_id: '1.20.1' },
     failure_view_model: {
-      state_id: 'failed',
       title: 'Install failed',
       tone: 'err' as const,
       summary: 'Download failed',
-      details: [],
     },
   };
   h.receiveInstalls(queueSnapshot({ failures: [failure] }));
@@ -163,5 +151,5 @@ test('the meter of an install never goes back, and the next one begins again', (
   const half = pct(active('assets', 50));
   assert.ok(half > 35);
   assert.equal(pct(active('java_runtime', 10)), half);
-  assert.equal(pct(active('client_jar', 0, { install_id: 'second' })), 3);
+  assert.equal(pct(active('client_jar', 0, { operation_id: 'second' })), 3);
 });

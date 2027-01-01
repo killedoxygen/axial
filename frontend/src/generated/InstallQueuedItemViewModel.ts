@@ -2,4 +2,4 @@
 import type { InstallItem } from "./InstallItem";
 import type { InstallKind } from "./InstallKind";
 
-export type InstallQueuedItemViewModel = { queue_id: string, state_id: string, kind: InstallKind, title: string, label: string, summary: string, detail: string, position: number, total: number, install_item: InstallItem, };
+export type InstallQueuedItemViewModel = { queue_id: string, kind: InstallKind, label: string, install_item: InstallItem, };

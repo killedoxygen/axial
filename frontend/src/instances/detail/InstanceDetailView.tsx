@@ -173,7 +173,6 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
     installStatus.progress ??
     (installStatus.settling && launchAction.primary_action === 'install' ? { pct: 0, label: 'Finishing up' } : null);
   const installQueued = installStatus.state === 'queued';
-  const installQueuedView = installStatus.queuedItem;
   const matchingInstallFailure = installStatus.state === 'failed' ? installStatus.failure : null;
   const installLabel = installStatus.label;
   const installLocked =
@@ -290,7 +289,6 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
           installTarget={installTarget}
           installLabel={installLabel}
           installQueued={installQueued}
-          installQueuedView={installQueuedView}
           installProgress={installProgress}
           installFailure={matchingInstallFailure}
         />

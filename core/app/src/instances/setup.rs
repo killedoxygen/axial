@@ -1947,10 +1947,9 @@ pub(crate) mod tests {
         });
         let mut queue: InstallQueueStateResponse = serde_json::from_value(serde_json::json!({
             "revision":1, "registry_revision":0,
-            "active": {"queue_id":"runtime", "kind":"loader", "title":"Runtime", "label":"Runtime", "summary":"Installing",
+            "active": {"queue_id":"runtime", "operation_id":crate::public::OperationId::new(), "kind":"loader", "label":"Runtime",
                 "install_item":runtime, "progress":{"phase_id":"libraries", "label":"Libraries", "progress_pct":30}},
-            "items":[{"queue_id":"content", "state_id":"queued", "kind":"content", "title":"Content", "label":"Content",
-                "summary":"Waiting", "detail":"", "position":1, "total":1, "install_item":content}]
+            "items":[{"queue_id":"content", "kind":"content", "label":"Content", "install_item":content}]
         })).unwrap();
         assert_eq!(setup_queue_target(&queue, &instance), Some(runtime));
         queue.active.as_mut().unwrap().install_item = queue.items.remove(0).install_item;

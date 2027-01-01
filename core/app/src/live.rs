@@ -165,9 +165,6 @@ fn work(queue: &InstallQueueStateResponse) -> impl PartialEq + use<> {
         .iter()
         .map(|item| item.queue_id.clone())
         .collect();
-    let active = queue
-        .active
-        .as_ref()
-        .map(|active| active.install_id.clone());
+    let active = queue.active.as_ref().map(|active| active.queue_id.clone());
     (queue.registry_revision, active, waiting)
 }

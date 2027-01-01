@@ -950,7 +950,7 @@ mod tests {
         let (status, second) = install("second").await;
         assert_eq!(status, StatusCode::OK, "{second}");
         let queue = fixture.queue().snapshot();
-        assert_eq!(queue.active.unwrap().install_id, Some(started(&first)));
+        assert_eq!(queue.active.unwrap().queue_id, started(&first));
         assert_eq!(queue.items.len(), 1);
 
         fixture.gate.add_permits(1);

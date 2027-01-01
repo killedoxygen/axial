@@ -4,8 +4,8 @@ import type { InstallKind } from "./InstallKind";
 import type { InstallProgressViewModel } from "./InstallProgressViewModel";
 import type { OperationId } from "./OperationId";
 
-export type InstallQueueActiveViewModel = { queue_id: string, install_id?: string, operation_id?: OperationId, 
+export type InstallQueueActiveViewModel = { queue_id: string, operation_id: OperationId, 
 /**
  * Unix milliseconds. Missing until the installation runs.
  */
-install_started_at_ms?: number, kind: InstallKind, title: string, label: string, summary: string, install_item: InstallItem, progress: InstallProgressViewModel, };
+install_started_at_ms?: number, kind: InstallKind, label: string, install_item: InstallItem, progress: InstallProgressViewModel, };

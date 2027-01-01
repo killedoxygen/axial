@@ -3,4 +3,4 @@ import type { InstallFailureViewModel } from "./InstallFailureViewModel";
 import type { InstallItem } from "./InstallItem";
 import type { OperationId } from "./OperationId";
 
-export type InstallQueueFailureViewModel = { failed_at_ms: number, queue_id: string, install_id: string, operation_id: OperationId, label: string, install_item: InstallItem, failure_view_model: InstallFailureViewModel, };
+export type InstallQueueFailureViewModel = { failed_at_ms: number, install_id: string, operation_id: OperationId, label: string, install_item: InstallItem, failure_view_model: InstallFailureViewModel, };

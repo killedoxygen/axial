@@ -67,7 +67,7 @@ function Target({ item, title }: { item: InstallItem; title: string }): JSX.Elem
 
 function FailureRow({ failure }: { failure: DownloadFailure }): JSX.Element {
   const view = failure.viewModel;
-  const reasons = [view.summary || 'Install failed.', view.detail, ...view.details.slice(1)].filter(Boolean);
+  const reasons = [view.summary || 'Install failed.', view.detail].filter(Boolean);
   const title = failure.displayName || view.title || 'Install failed';
   return (
     <div class="cp-row">

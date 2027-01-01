@@ -103,14 +103,13 @@ test('launch session presentation tells a live process from a playing game', () 
 test('install queue notices render backend copy and backend action tone for every current notice state', () => {
   for (const tone of ['info', 'ok', 'warn', 'err', 'mute'] as const) {
     const notice: InstallQueueNoticeViewModel = {
-      state_id: 'queued',
       tone,
       message: ' Queued ',
       detail: ' Waiting for files. ',
     };
     assert.deepEqual(installQueueNoticePresentation(notice), { message: 'Queued', tone, detail: 'Waiting for files.' });
   }
-  assert.equal(installQueueNoticePresentation({ state_id: 'idle', tone: 'info', message: '   ' }), null);
+  assert.equal(installQueueNoticePresentation({ tone: 'info', message: '   ' }), null);
 });
 
 test('create surfaces preserve backend display copy', () => {
