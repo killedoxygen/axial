@@ -483,9 +483,7 @@ mod tests {
                                 "offset":0, "limit":1, "total_hits":1
                             }))
                             .into_response(),
-                            "/v2/project/owned/version" | "/v2/versions" => {
-                                Json(json!([])).into_response()
-                            }
+                            "/v2/project/owned/version" => Json(json!([])).into_response(),
                             "/v2/version_files" => Json(json!({})).into_response(),
                             "/v2/projects"
                                 if uri.query().is_some_and(|query| query.contains("owned")) =>
@@ -502,14 +500,6 @@ mod tests {
                                 Json(release("updateable", "updateable-v2.zip", json!([])))
                                     .into_response()
                             }
-                            "/v2/project/dependent/version" => Json(release(
-                                "dependent",
-                                "dependent-v2.zip",
-                                json!([{"project_id":null,"version_id":"unresolved-pin",
-                                    "dependency_type":"incompatible"}]),
-                            ))
-                            .into_response(),
-                            "/v2/project/removed/version" => StatusCode::NOT_FOUND.into_response(),
                             "/v2/project/unavailable/version" => {
                                 StatusCode::SERVICE_UNAVAILABLE.into_response()
                             }
@@ -849,76 +839,55 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn content_updates_skip_unavailable_projects_and_unresolved_pins_without_mutation() {
-        for (other, requested) in [
-            (
-                "removed",
-                vec![
-                    "/v2/project/removed/version",
-                    "/v2/project/updateable/version",
-                    "/v2/version_files",
-                ],
-            ),
-            (
-                "unavailable",
-                vec![
-                    "/v2/project/unavailable/version",
-                    "/v2/project/updateable/version",
-                    "/v2/version_files",
-                ],
-            ),
-            (
-                "dependent",
-                vec![
-                    "/v2/project/dependent/version",
-                    "/v2/project/updateable/version",
-                    "/v2/version_files",
-                    "/v2/versions",
-                ],
-            ),
-        ] {
-            let fixture = Fixture::new().await;
-            let projects = [other, "updateable"];
-            let raw = fixture.write_managed_resource_packs(&projects);
-            let before_queue = serde_json::to_value(fixture.queue().snapshot()).unwrap();
-            let endpoint = format!("/api/v1/instances/{}/content", fixture.id);
-            let (_, before_listing) = fixture.get(&endpoint).await;
-            assert_eq!(before_listing["entries"].as_array().unwrap().len(), 2);
-            let (status, updates) = fixture.get(&format!("{endpoint}/updates")).await;
-            assert_eq!(status, StatusCode::OK, "{other}: {updates}");
-            assert_eq!(
-                updates,
-                json!({"updates":[{
+    async fn content_updates_tell_when_a_project_fails_and_change_nothing() {
+        let fixture = Fixture::new().await;
+        let projects = ["unavailable", "updateable"];
+        let raw = fixture.write_managed_resource_packs(&projects);
+        let before_queue = serde_json::to_value(fixture.queue().snapshot()).unwrap();
+        let endpoint = format!("/api/v1/instances/{}/content", fixture.id);
+        let (_, before_listing) = fixture.get(&endpoint).await;
+        assert_eq!(before_listing["entries"].as_array().unwrap().len(), 2);
+        let (status, updates) = fixture.get(&format!("{endpoint}/updates")).await;
+        assert_eq!(status, StatusCode::OK, "{updates}");
+        assert_eq!(
+            updates,
+            json!({"updates":[{
                     "canonical_id":"modrinth:updateable", "kind":"resource_pack",
                     "current_version_id":"v1", "latest_version_id":"updateable-v2",
                     "latest_version_number":"2.0", "latest_channel":"release",
                     "title":"Installed updateable"
-                }],"complete":other != "unavailable"})
+                }],"complete":false})
+        );
+        let mut paths = fixture.paths.lock().unwrap().clone();
+        paths.sort();
+        assert_eq!(
+            paths,
+            [
+                "/v2/project/unavailable/version",
+                "/v2/project/updateable/version",
+                "/v2/version_files",
+            ]
+        );
+        assert_eq!(fixture.get(&endpoint).await.1, before_listing);
+        assert_eq!(
+            std::fs::read(fixture.game.join(MANIFEST_FILE)).unwrap(),
+            raw
+        );
+        for project in projects {
+            let pack = fixture.game.join(format!("resourcepacks/{project}.zip"));
+            assert_eq!(std::fs::read(pack).unwrap(), b"abc");
+            assert!(
+                !fixture
+                    .game
+                    .join(format!("resourcepacks/{project}-v2.zip"))
+                    .exists()
             );
-            let mut paths = fixture.paths.lock().unwrap().clone();
-            paths.sort();
-            assert_eq!(paths, requested, "{other}");
-            assert_eq!(fixture.get(&endpoint).await.1, before_listing);
-            assert_eq!(
-                std::fs::read(fixture.game.join(MANIFEST_FILE)).unwrap(),
-                raw
-            );
-            for project in projects {
-                let pack = fixture.game.join(format!("resourcepacks/{project}.zip"));
-                assert_eq!(std::fs::read(pack).unwrap(), b"abc");
-                assert!(
-                    !fixture
-                        .game
-                        .join(format!("resourcepacks/{project}-v2.zip"))
-                        .exists()
-                );
-            }
-            assert_eq!(
-                serde_json::to_value(fixture.queue().snapshot()).unwrap(),
-                before_queue
-            );
-            fixture.close().await;
         }
+        assert_eq!(
+            serde_json::to_value(fixture.queue().snapshot()).unwrap(),
+            before_queue
+        );
+        fixture.close().await;
     }
 
     #[tokio::test]

@@ -550,7 +550,7 @@ pub(super) mod tests {
                 vec![],
             ))
             .unwrap();
-        manifest.try_set_enabled(&id, enabled).unwrap();
+        manifest.set_enabled(&id, enabled);
         let mut raw = b" \n".to_vec();
         raw.extend(manifest.encode_managed().unwrap());
         raw.extend_from_slice(b"\n ");

@@ -139,7 +139,7 @@ pub(crate) async fn recognise(
     let mut manifest = ContentManifest::default();
     manifest.try_upsert_batch(entries)?;
     for id in disabled {
-        manifest.try_set_enabled(&id, false)?;
+        manifest.set_enabled(&id, false);
     }
     Ok(manifest)
 }

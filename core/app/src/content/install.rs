@@ -1131,7 +1131,7 @@ impl ContentMutations {
         after.try_upsert_batch(entries(&files)?)?;
         for file in &files {
             if let Some(old) = before.find(&file.canonical_id) {
-                after.try_set_enabled(&file.canonical_id, old.enabled())?;
+                after.set_enabled(&file.canonical_id, old.enabled());
             }
         }
         self.prepare_files(instance, before, raw, after, files, replace)
@@ -1161,7 +1161,7 @@ impl ContentMutations {
                 && observe_path(game, &path)?.is_none()
                 && observe_path(game, &disabled)? == Some(Proof::entry(entry)?)
             {
-                after.try_set_enabled(&file.canonical_id, false)?;
+                after.set_enabled(&file.canonical_id, false);
             }
         }
         let sources = files
@@ -1258,7 +1258,7 @@ impl ContentMutations {
                     if old.enabled() == enabled {
                         continue;
                     }
-                    after.try_set_enabled(old.canonical_id(), enabled)?;
+                    after.set_enabled(old.canonical_id(), enabled);
                     let new = after
                         .find(old.canonical_id())
                         .ok_or(MutationError::NotFound)?;
@@ -1787,7 +1787,7 @@ fn observe_beside(
         if current.as_ref() == Some(&proof) && other.is_none() {
             verified.insert(entry.canonical_id().clone());
         } else if current.is_none() && other.as_ref() == Some(&proof) {
-            manifest.try_set_enabled(entry.canonical_id(), !entry.enabled())?;
+            manifest.set_enabled(entry.canonical_id(), !entry.enabled());
             verified.insert(entry.canonical_id().clone());
         }
     }
@@ -3147,7 +3147,7 @@ pub(crate) mod tests {
                 vec![],
             ))
             .unwrap();
-        before.try_set_enabled(&member_id, false).unwrap();
+        before.set_enabled(&member_id, false);
         std::fs::write(
             directory.join(MANIFEST_FILE),
             before.encode_managed().unwrap(),
