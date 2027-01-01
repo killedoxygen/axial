@@ -59,11 +59,8 @@ pub(super) struct Need {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Kind {
     Needs,
-    /// Java itself crashed.
-    Native,
     Memory,
     OldJava,
-    Error,
 }
 
 /// Native code that crashed and that neither the game nor a mod brought along.
@@ -496,7 +493,6 @@ impl Reader<'_> {
         if !both.contains(FATAL) {
             return false;
         }
-        self.out.kind = Some(Kind::Native);
         let text = if report.contains(FATAL) { report } else { both };
         let place = NATIVE_FRAME.captures(text);
         let place = place.map_or(String::new(), |m| m[1].trim().to_owned());
@@ -622,10 +618,8 @@ impl Reader<'_> {
             Some(Kind::Memory)
         } else if part.contains("UnsupportedClassVersionError") {
             Some(Kind::OldJava)
-        } else if part.trim().is_empty() && self.out.points.is_empty() {
-            None
         } else {
-            Some(Kind::Error)
+            None
         };
         let head = cause.map_or_else(
             || part.trim().lines().next().unwrap_or_default(),
