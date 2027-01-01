@@ -3,15 +3,8 @@ import test from 'node:test';
 
 import { createResultToastMessage } from '../src/create/presenters';
 import { installQueueNoticePresentation } from '../src/install/presenters';
-import {
-  launchActionPresentation,
-  launchSessionActivityLabel,
-  launchSessionCanStop,
-  launchSessionHasLiveProcess,
-  launchSessionIsPlaying,
-} from '../src/launch/presenters';
+import { launchActionPresentation } from '../src/launch/presenters';
 import type { InstallQueueNoticeViewModel } from '../src/generated/InstallQueueNoticeViewModel';
-import type { SessionSnapshot } from '../src/generated/SessionSnapshot';
 
 test('launch action presentation follows backend launch, install, queued, and progress states', () => {
   const base = { installQueued: false, installing: false, preparing: null };
@@ -77,27 +70,6 @@ test('launch action presentation follows backend launch, install, queued, and pr
   });
   assert.equal(progress.label, 'Backend launch preparation');
   assert.equal(progress.disabled, true);
-});
-
-test('launch session presentation tells a live process from a playing game', () => {
-  const session = (label: string, playing: boolean, live: boolean): SessionSnapshot =>
-    ({
-      process_alive: live,
-      stop_allowed: live,
-      view_model: { label, terminal: false, playing },
-    }) as SessionSnapshot;
-
-  for (const [label, playing, live] of [
-    ['Finishing session', false, false],
-    ['Starting Minecraft', false, true],
-    ['Playing', true, true],
-  ] as const) {
-    const current = session(label, playing, live);
-    assert.equal(launchSessionIsPlaying(current), playing, label);
-    assert.equal(launchSessionCanStop(current), live, label);
-    assert.equal(launchSessionHasLiveProcess(current), live, label);
-    assert.equal(launchSessionActivityLabel(current), label);
-  }
 });
 
 test('install queue notices render backend copy and backend action tone for every current notice state', () => {

@@ -1,6 +1,5 @@
 import type { JSX } from 'preact';
 import { pendingInstall } from '../instances/action';
-import { launchSessionActivityLabel, launchSessionIsPlaying } from '../launch/presenters';
 import { launchSessions } from '../launch/state';
 import type { EnrichedInstance } from '../generated/EnrichedInstance';
 import type { SessionSnapshot } from '../generated/SessionSnapshot';
@@ -28,8 +27,8 @@ export function InstanceFacts({ inst }: { inst: Pick<EnrichedInstance, 'version_
 /** What a launched instance is doing right now. */
 export function SessionChip({ session }: { session: SessionSnapshot }): JSX.Element {
   return (
-    <Chip tone="accent" icon={launchSessionIsPlaying(session) ? 'play' : 'clock'}>
-      {launchSessionActivityLabel(session)}
+    <Chip tone="accent" icon={session.view_model.playing ? 'play' : 'clock'}>
+      {session.view_model.label}
     </Chip>
   );
 }

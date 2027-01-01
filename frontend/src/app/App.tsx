@@ -1,6 +1,5 @@
 import { h } from 'preact';
 import { computed } from '@preact/signals';
-import { launchSessionHasLiveProcess } from '../launch/presenters';
 import { launchSessions, launchState } from '../launch/state';
 import { restDuringGameplay } from '../ui/use-now';
 import type { ComponentChildren, ComponentType, JSX } from 'preact';
@@ -234,7 +233,7 @@ function AppErrorBoundary({ children }: { children: ComponentChildren }): JSX.El
   return <>{children}</>;
 }
 
-const gameRuns = computed(() => Object.values(launchSessions.value).some(launchSessionHasLiveProcess));
+const gameRuns = computed(() => Object.values(launchSessions.value).some((session) => session.process_alive));
 
 function AppContent(): JSX.Element {
   useShortcuts();

@@ -2,7 +2,6 @@ import { handleInstallClick } from '../install/queue';
 import { instanceInstallStatus } from '../install/status';
 import { launchActionOf } from '../launch/action';
 import { killGame, launchGame } from '../launch/controller';
-import { launchSessionCanStop } from '../launch/presenters';
 import { launchSessions, launchState } from '../launch/state';
 import type { IconName } from '../ui/Icons';
 import type { EnrichedInstance } from '../generated/EnrichedInstance';
@@ -43,7 +42,7 @@ export interface InstanceAction {
 export function instanceActionOf(inst: EnrichedInstance): InstanceAction {
   const session = launchSessions.value[inst.id];
   if (session) {
-    const disabled = !launchSessionCanStop(session) || session.phase === 'stopping';
+    const disabled = !session.stop_allowed || session.phase === 'stopping';
     return { kind: 'stop', label: 'Stop', icon: 'stop', disabled, run: () => void killGame(inst.id) };
   }
   const pending = pendingInstall(inst);

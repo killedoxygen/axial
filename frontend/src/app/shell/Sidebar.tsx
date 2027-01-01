@@ -21,7 +21,6 @@ import { setButtonSounds } from '../sound';
 import { openInstanceContextMenu } from '../../instances/detail/instance-menu';
 import type { EnrichedInstance } from '../../generated/EnrichedInstance';
 import { shortcutKeys } from '../shortcuts';
-import { launchSessionActivityLabel, launchSessionIsPlaying } from '../../launch/presenters';
 import { settleChildren } from '../../ui/motion';
 import { useScrollEdges } from '../../ui/scroll-edges';
 
@@ -127,15 +126,13 @@ function RailTray(): JSX.Element {
           {list.map((inst) => {
             const active = current.name === 'instance' && current.id === inst.id;
             const session = launchSessions.value[inst.id];
-            const playing = launchSessionIsPlaying(session);
-            const sessionLabel = launchSessionActivityLabel(session);
             const install = instanceInstallStatus(inst);
             const installing = install.installing;
             const installLabel = install.state === 'queued' ? 'Queued' : 'Installing';
             const label = installing
               ? `${inst.name}: ${installLabel}`
               : session
-                ? `${inst.name}: ${sessionLabel}`
+                ? `${inst.name}: ${session.view_model.label}`
                 : inst.name;
             return (
               <button
@@ -143,7 +140,7 @@ function RailTray(): JSX.Element {
                 class="cp-rail-tile"
                 data-sound="tile"
                 data-active={active}
-                data-running={playing}
+                data-running={session?.view_model.playing ?? false}
                 data-session-active={Boolean(session)}
                 data-installing={installing}
                 onClick={() => {
