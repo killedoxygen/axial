@@ -1,7 +1,6 @@
 package axial;
 
 import java.io.*;
-import java.nio.charset.StandardCharsets;
 import java.util.*;
 import org.objectweb.asm.*;
 import org.objectweb.asm.commons.*;

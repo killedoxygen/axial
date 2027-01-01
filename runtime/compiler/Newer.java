@@ -2,8 +2,6 @@ package axial;
 
 import java.io.*;
 import java.net.URI;
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.nio.file.*;
 import java.util.*;
 import java.util.zip.*;
