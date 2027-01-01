@@ -74,7 +74,6 @@ function queued(installTarget: InstallItem): InstallQueuedItemViewModel {
     position: 1,
     total: 1,
     install_item: installTarget,
-    remove_action: { action: 'remove_from_queue', label: 'Remove', enabled: true },
   };
 }
 
@@ -90,8 +89,6 @@ function failed(installTarget: InstallItem): DownloadFailure {
       tone: 'err',
       summary: 'Try again',
       details: [],
-      retry_action: { action: 'retry', label: 'Retry', enabled: true },
-      dismiss_action: { action: 'dismiss', label: 'Dismiss', enabled: true },
     },
   };
 }

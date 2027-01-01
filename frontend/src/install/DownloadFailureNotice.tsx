@@ -7,14 +7,10 @@ export function formatFailureTime(timestamp: number): string {
 }
 
 export function RetryInstall({ failure }: { failure: DownloadFailure }): JSX.Element {
-  const retry = failure.viewModel.retry_action;
+  const refusal = failure.viewModel.retry_refusal;
   return (
-    <Button
-      disabled={retry?.enabled !== true}
-      title={retry?.disabled_reason || undefined}
-      onClick={() => retryFailedInstall(failure)}
-    >
-      {retry?.label || 'Try again'}
+    <Button disabled={refusal !== undefined} title={refusal} onClick={() => retryFailedInstall(failure)}>
+      Try again
     </Button>
   );
 }

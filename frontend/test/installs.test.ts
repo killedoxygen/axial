@@ -111,7 +111,6 @@ test('Downloads shows names instead of identities, and removes exactly the chose
           position: 1,
           total: 1,
           install_item: loader,
-          remove_action: { action: 'remove_from_queue', label: 'Remove from queue', enabled: true },
         },
       ],
     }),
@@ -139,8 +138,6 @@ test('a failure stays until the queue drops it, and can be tried again or dismis
       tone: 'err' as const,
       summary: 'Download failed',
       details: [],
-      retry_action: { action: 'retry' as const, label: 'Try again', enabled: true },
-      dismiss_action: { action: 'dismiss' as const, label: 'Dismiss', enabled: true },
     },
   };
   h.receiveInstalls(queueSnapshot({ failures: [failure] }));

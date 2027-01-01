@@ -31,16 +31,6 @@ pub struct InstallStatusResponse {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, TS)]
-pub struct InstallActionViewModel {
-    pub action: String,
-    pub label: String,
-    pub enabled: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub disabled_reason: Option<String>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, TS)]
 pub struct InstallFailureViewModel {
     pub state_id: String,
     pub title: String,
@@ -51,8 +41,9 @@ pub struct InstallFailureViewModel {
     pub detail: Option<String>,
     #[serde(default)]
     pub details: Vec<String>,
-    pub retry_action: InstallActionViewModel,
-    pub dismiss_action: InstallActionViewModel,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub retry_refusal: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, TS)]
@@ -145,7 +136,6 @@ pub struct InstallQueuedItemViewModel {
     pub position: usize,
     pub total: usize,
     pub install_item: InstallItem,
-    pub remove_action: InstallActionViewModel,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, TS)]
@@ -238,15 +228,4 @@ pub struct InstallQueueFailureViewModel {
     pub label: String,
     pub install_item: InstallItem,
     pub failure_view_model: InstallFailureViewModel,
-}
-
-impl InstallActionViewModel {
-    pub fn enabled(action: &str, label: &str) -> Self {
-        Self {
-            action: action.into(),
-            label: label.into(),
-            enabled: true,
-            disabled_reason: None,
-        }
-    }
 }
