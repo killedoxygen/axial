@@ -25,7 +25,6 @@ pub struct RootSessionAcquireObligation {
     pub(crate) error: RootSessionError,
     pub(crate) construction: Option<platform::RootConstruction>,
     pub(crate) lease: Option<platform::LeaseAcquisitionObligation>,
-    pub(crate) admission: Option<Arc<AdmittedAbsoluteDirectoryInner>>,
 }
 
 impl_redacted_debug!(RootSessionAcquireObligation);
@@ -36,21 +35,6 @@ impl RootSessionAcquireObligation {
     }
 
     pub fn reconcile(mut self) -> RootSessionAcquireOutcome {
-        let admission = self.admission.take();
-        match self.reconcile_construction() {
-            RootSessionAcquireOutcome::Acquired(mut session) => {
-                session.admission = admission;
-                RootSessionAcquireOutcome::Acquired(session)
-            }
-            RootSessionAcquireOutcome::AppliedUnverified(mut obligation) => {
-                obligation.admission = admission;
-                RootSessionAcquireOutcome::AppliedUnverified(obligation)
-            }
-            outcome @ RootSessionAcquireOutcome::NoEffect(_) => outcome,
-        }
-    }
-
-    pub(crate) fn reconcile_construction(mut self) -> RootSessionAcquireOutcome {
         let construction = self
             .construction
             .take()
@@ -183,9 +167,6 @@ impl Drop for RootSessionAcquireObligation {
 pub struct RootSession {
     pub(crate) root_identity: DirectoryIdentity,
     pub(crate) authority: Arc<CapabilityAuthority>,
-    /// The absolute directory that this root was opened through. It is validated
-    /// with the root.
-    pub(crate) admission: Option<Arc<AdmittedAbsoluteDirectoryInner>>,
 }
 
 pub(crate) struct SessionDrainRecoveryState {
@@ -218,7 +199,6 @@ impl RootSession {
                             error: RootSessionError::Create(error),
                             construction: Some(construction),
                             lease: None,
-                            admission: None,
                         })
                     }
                     None => RootSessionAcquireOutcome::NoEffect(RootSessionError::Open(error)),
@@ -232,7 +212,6 @@ impl RootSession {
     }
 
     pub fn root(&self) -> io::Result<Directory> {
-        self.validate_admission()?;
         let operation = self.authority.enter()?;
         let root = Directory::from_handle(
             platform::clone_root(&self.authority.root)?,
@@ -241,23 +220,7 @@ impl RootSession {
             None,
         );
         root.validate(&operation)?;
-        self.validate_admission()?;
         Ok(root)
-    }
-
-    pub(crate) fn validate_admission(&self) -> io::Result<()> {
-        let Some(admission) = &self.admission else {
-            return Ok(());
-        };
-        let admitted = &admission.directory.inner.identity;
-        if platform::directory_identity(admission.directory.inner.handle())? != admitted.physical
-            || admitted.filesystem_identity() != self.root_identity.filesystem_identity()
-        {
-            return Err(identity_changed(
-                "admitted root session changed physical identity",
-            ));
-        }
-        Ok(())
     }
 
     pub fn admit_absolute_directory(&self, path: &Path) -> io::Result<Directory> {
@@ -271,13 +234,11 @@ impl RootSession {
                 "external directory is not absolute",
             ));
         }
-        self.validate_admission()?;
         let operation = self.authority.enter()?;
         let ancestry: platform::AbsoluteDirectoryGuard =
             platform::open_absolute_directory_guard(path)?;
         let directory = Directory::from_absolute_guard(ancestry, &self.authority);
         directory.validate(&operation)?;
-        self.validate_admission()?;
         Ok(directory)
     }
 
@@ -319,7 +280,6 @@ pub(crate) fn try_acquire_lease_and_finish_root(
                     error: RootSessionError::Create(error),
                     construction: Some(construction),
                     lease: None,
-                    admission: None,
                 })
             } else {
                 RootSessionAcquireOutcome::NoEffect(RootSessionError::Open(error))
@@ -333,7 +293,6 @@ pub(crate) fn try_acquire_lease_and_finish_root(
                 error: RootSessionError::Create(error),
                 construction: Some(construction),
                 lease: None,
-                admission: None,
             });
         }
     };
@@ -348,7 +307,6 @@ pub(crate) fn try_acquire_lease_and_finish_root(
                     error: RootSessionError::Busy,
                     construction: Some(construction),
                     lease: None,
-                    admission: None,
                 })
             } else {
                 RootSessionAcquireOutcome::NoEffect(RootSessionError::Busy)
@@ -360,7 +318,6 @@ pub(crate) fn try_acquire_lease_and_finish_root(
                     error: RootSessionError::Lease(error),
                     construction: Some(construction),
                     lease: None,
-                    admission: None,
                 })
             } else {
                 RootSessionAcquireOutcome::NoEffect(RootSessionError::Lease(error))
@@ -373,7 +330,6 @@ pub(crate) fn try_acquire_lease_and_finish_root(
                 error,
                 construction: Some(construction),
                 lease: Some(lease),
-                admission: None,
             });
         }
     };
@@ -388,7 +344,6 @@ pub(crate) fn finish_root_session(
     let root = platform::finish_root_construction(construction);
     let session_nonce = nonce();
     RootSessionAcquireOutcome::Acquired(RootSession {
-        admission: None,
         root_identity: DirectoryIdentity {
             session: session_nonce,
             physical: identity,
