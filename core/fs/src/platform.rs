@@ -309,6 +309,60 @@ pub(crate) enum ParkDirectoryError {
     AppliedUnverified(io::Error),
 }
 
+pub(crate) const MAX_TREE_CLEAR_DEPTH: usize = 128;
+const MAX_TREE_CLEAR_ENTRIES: usize = 1_000_000;
+
+/// Removes everything inside a directory. Links are removed, never followed.
+fn clear_directory_children(root: &DirectoryHandle) -> io::Result<()> {
+    let mut remaining = MAX_TREE_CLEAR_ENTRIES;
+    clear_directory(root, 0, &mut remaining)
+}
+
+fn clear_directory(
+    directory: &DirectoryHandle,
+    depth: usize,
+    remaining: &mut usize,
+) -> io::Result<()> {
+    let listing = entries(directory, *remaining)?;
+    if !listing.complete {
+        return Err(io::Error::other(
+            "directory tree entry count exceeds bounded capacity",
+        ));
+    }
+    *remaining -= listing.entries.len();
+    for (name, kind) in listing.entries {
+        let (observed_kind, identity) = entry_observation(directory, &name)?
+            .ok_or_else(|| binding_changed("directory tree entry disappeared before admission"))?;
+        if observed_kind != kind {
+            return Err(binding_changed(
+                "directory tree entry changed classification",
+            ));
+        }
+        if kind != EntryKind::Directory {
+            remove_tree_leaf(directory, &name, kind, identity)?;
+            continue;
+        }
+        if depth == MAX_TREE_CLEAR_DEPTH {
+            return Err(io::Error::other(
+                "directory tree depth exceeds bounded capacity",
+            ));
+        }
+        let (child, child_identity) = open_directory(directory, &name)?;
+        if child_identity != identity {
+            return Err(binding_changed(
+                "directory tree child changed before admission",
+            ));
+        }
+        clear_directory(&child, depth + 1, remaining)?;
+        remove_tree_directory(directory, &name, &child, identity)?;
+    }
+    Ok(())
+}
+
+fn binding_changed(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
 /// Whether two names are the same name on some disk.
 pub(crate) fn leaf_names_equal(first: &OsStr, second: &OsStr) -> bool {
     if first == second {
