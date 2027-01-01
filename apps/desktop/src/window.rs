@@ -1,3 +1,5 @@
+#[cfg(any(target_os = "linux", windows))]
+mod frame;
 #[cfg(target_os = "macos")]
 mod front;
 #[cfg(target_os = "macos")]
@@ -17,6 +19,19 @@ use tauri::webview::{NewWindowResponse, PageLoadEvent};
 use tauri::{AppHandle, Manager, State, Webview, WebviewWindow, WebviewWindowBuilder};
 
 pub const MAIN_WINDOW: &str = "main";
+
+/// They lie over the page and take no room from it. WebView2 wants the same in every window that
+/// shares its data.
+#[cfg(windows)]
+pub const SCROLL_BARS: tauri::webview::ScrollBarStyle =
+    tauri::webview::ScrollBarStyle::FluentOverlay;
+
+/// `round`: the page rounds its own corners.
+#[derive(Debug, Serialize)]
+pub struct WindowShape {
+    maximized: bool,
+    round: bool,
+}
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct NativeDesktopChrome {
@@ -52,6 +67,8 @@ pub fn build_main_window(
     webview_directory: PathBuf,
     bootstrap: DesktopBootstrap,
 ) -> tauri::Result<WebviewWindow> {
+    #[cfg(target_os = "linux")]
+    let config = &frame::config(config);
     let builder = WebviewWindowBuilder::from_config(app, config)?
         .data_directory(webview_directory)
         // WKWebView ignores data_directory. The profile keeps the preferences.
@@ -70,11 +87,18 @@ pub fn build_main_window(
     let builder = builder
         .title_bar_style(tauri::TitleBarStyle::Overlay)
         .hidden_title(true);
+    #[cfg(windows)]
+    let builder = builder
+        .theme(Some(tauri::Theme::Dark))
+        .scroll_bar_style(SCROLL_BARS);
     let window = builder.build()?;
     #[cfg(target_os = "macos")]
     lights::centre_lights(&window)?;
     #[cfg(any(target_os = "linux", windows))]
-    page::watch(&window)?;
+    {
+        frame::draw(&window)?;
+        page::watch(&window)?;
+    }
     #[cfg(windows)]
     page::rest_while_minimised(&window);
     Ok(window)
@@ -150,29 +174,34 @@ pub fn window_minimize(
 pub fn window_toggle_maximize(
     window: WebviewWindow,
     bootstrap: State<'_, DesktopBootstrap>,
-) -> Result<bool, String> {
+) -> Result<(), String> {
     require_main_window(&window, &bootstrap)?;
-    let maximized = window
+    if window
         .is_maximized()
-        .map_err(|_| "Could not read the window state.")?;
-    if maximized {
+        .map_err(|_| "Could not read the window state.")?
+    {
         window.unmaximize()
     } else {
         window.maximize()
     }
-    .map_err(|_| "Could not change the window state.")?;
-    Ok(!maximized)
+    .map_err(|_| "Could not change the window state.".into())
 }
 
 #[tauri::command]
-pub fn window_is_maximized(
+pub fn window_shape(
     window: WebviewWindow,
     bootstrap: State<'_, DesktopBootstrap>,
-) -> Result<bool, String> {
+) -> Result<WindowShape, String> {
     require_main_window(&window, &bootstrap)?;
-    window
-        .is_maximized()
-        .map_err(|_| "Could not read the window state.".into())
+    Ok(WindowShape {
+        maximized: window
+            .is_maximized()
+            .map_err(|_| "Could not read the window state.")?,
+        #[cfg(target_os = "linux")]
+        round: frame::is_round(&window),
+        #[cfg(not(target_os = "linux"))]
+        round: false,
+    })
 }
 
 #[tauri::command]

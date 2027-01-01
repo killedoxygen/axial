@@ -5,7 +5,7 @@ fn main() {
         "open_link",
         "window_minimize",
         "window_toggle_maximize",
-        "window_is_maximized",
+        "window_shape",
         "window_start_dragging",
         "window_close",
         "app_restart",

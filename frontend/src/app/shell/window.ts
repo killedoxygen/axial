@@ -1,12 +1,16 @@
-import { desktopChromeMode, desktopPlatform, loadDesktopChrome, nativeCommands } from '../../platform/native';
+import { signal } from '@preact/signals';
+import { desktopChromeMode, desktopPlatform, isRecord, loadDesktopChrome, nativeCommands } from '../../platform/native';
 
 /**
  * The window's chrome. The desktop shell says which it is:
  * - `mac-overlay`: the system's traffic lights float over the top of the rail.
  * - `custom-frameless` (Windows, Linux): no system frame, so `WindowControls` draws the buttons.
  * - `native-decorated` and `browser`: the system frames the window and nothing is drawn here.
- * `html[data-desktop-chrome]` and `html[data-desktop-platform]` carry this to `chrome.css`.
+ * `html[data-desktop-chrome]` and `html[data-desktop-platform]` carry this to `chrome.css`, and
+ * `html[data-window-round]` is there while the page has to round the window's corners (Linux).
  */
+
+export const windowMaximized = signal(false);
 
 export function drawsWindowControls(): boolean {
   return desktopChromeMode() === 'custom-frameless';
@@ -29,13 +33,15 @@ export async function closeWindow(): Promise<void> {
   await command('window_close');
 }
 
-export async function isWindowMaximized(): Promise<boolean> {
-  return (await command('window_is_maximized')) === true;
+export async function toggleWindowMaximized(): Promise<void> {
+  await command('window_toggle_maximize');
 }
 
-/** Maximises or restores, and says which it now is. */
-export async function toggleWindowMaximized(): Promise<boolean> {
-  return (await command('window_toggle_maximize')) === true;
+async function readWindowShape(): Promise<void> {
+  const shape = await command('window_shape').catch(() => null);
+  if (!isRecord(shape)) return;
+  windowMaximized.value = shape.maximized === true;
+  document.documentElement.toggleAttribute('data-window-round', shape.round === true);
 }
 
 // WKWebView and WebKitGTK ignore CSS app-region, so a listener moves the window. `.cp-drag` drags
@@ -78,4 +84,7 @@ export async function installWindowChrome(): Promise<void> {
   root.dataset.desktopPlatform = desktopPlatform();
   root.dataset.desktopChrome = desktopChromeMode();
   if (ownsWindowFrame()) installWindowDrag();
+  if (!drawsWindowControls()) return;
+  window.addEventListener('resize', () => void readWindowShape());
+  await readWindowShape();
 }

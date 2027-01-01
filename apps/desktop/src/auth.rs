@@ -94,7 +94,7 @@ impl NativeSignIn {
         let (events, mut receiver) = mpsc::channel(1);
         let navigation_events = events.clone();
         let sign_in = url.clone();
-        let window = WebviewWindowBuilder::new(&app, LOGIN_WINDOW, WebviewUrl::External(url))
+        let builder = WebviewWindowBuilder::new(&app, LOGIN_WINDOW, WebviewUrl::External(url))
             .title("Sign in with Microsoft")
             .inner_size(520.0, 720.0)
             .resizable(true)
@@ -116,7 +116,10 @@ impl NativeSignIn {
                     let _ = window.navigate(sign_in.clone());
                 }
             })
-            .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+            .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
+        #[cfg(windows)]
+        let builder = builder.scroll_bar_style(crate::window::SCROLL_BARS);
+        let window = builder
             .build()
             .map_err(|_| "Could not open the Microsoft sign-in window.")?;
         window.on_window_event(move |event| {

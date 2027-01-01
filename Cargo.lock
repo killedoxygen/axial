@@ -236,6 +236,7 @@ dependencies = [
  "base64 0.22.1",
  "block2",
  "core-foundation",
+ "gtk",
  "minisign-verify",
  "objc2",
  "objc2-app-kit",
@@ -257,6 +258,7 @@ dependencies = [
  "uuid",
  "webkit2gtk",
  "webview2-com",
+ "windows",
 ]
 
 [[package]]
