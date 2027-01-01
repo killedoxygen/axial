@@ -619,11 +619,7 @@ async fn installed_exact_requirements(
         .collect::<HashSet<_>>()
         .into_iter()
         .collect();
-    let version_identities = if unresolved_version_ids.is_empty() {
-        HashMap::new()
-    } else {
-        service.version_identities(&unresolved_version_ids).await?
-    };
+    let version_identities = service.version_identities(&unresolved_version_ids).await?;
 
     let mut requirements = Vec::new();
     for entry in live_entries {
@@ -761,13 +757,11 @@ async fn resolve_pass(
             .filter_map(|dependency| dependency.version_id.clone())
             .filter(|version_id| dependency_versions_requested.insert(version_id.clone()))
             .collect();
-        if !missing_dependency_versions.is_empty() {
-            dependency_versions.extend(
-                service
-                    .version_identities(&missing_dependency_versions)
-                    .await?,
-            );
-        }
+        dependency_versions.extend(
+            service
+                .version_identities(&missing_dependency_versions)
+                .await?,
+        );
         let mut dependencies =
             canonicalize_version_only_dependencies(&version.dependencies, &dependency_versions);
         dependencies.sort_by(compare_dependencies);
