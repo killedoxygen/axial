@@ -1113,7 +1113,7 @@ pub fn newer_version<'a>(
         .iter()
         .find(|version| version.id == current_version_id)
     else {
-        return pick_version(versions, None);
+        return newest(versions.iter());
     };
     versions
         .iter()
@@ -1167,31 +1167,18 @@ pub fn version_conflicts_with_installed(
     })
 }
 
-pub fn pick_version<'a>(
-    versions: &'a [ContentVersion],
-    forced: Option<&str>,
-) -> Option<&'a ContentVersion> {
-    if let Some(forced) = forced {
-        return versions
-            .iter()
-            .find(|version| version.id == forced && version.primary_file().is_some());
-    }
+/// The best version with a file to install.
+fn newest<'a>(versions: impl Iterator<Item = &'a ContentVersion>) -> Option<&'a ContentVersion> {
     versions
-        .iter()
         .filter(|version| version.primary_file().is_some())
         .max_by(|left, right| compare_version_rank(left, right))
 }
 
-/// The version `pick_version` would choose among those matching `filter`.
 pub fn pick_filtered_version<'a>(
     versions: &'a [ContentVersion],
     filter: &LoaderGameFilter,
 ) -> Option<&'a ContentVersion> {
-    versions
-        .iter()
-        .filter(|version| filter.matches(version))
-        .filter(|version| version.primary_file().is_some())
-        .max_by(|left, right| compare_version_rank(left, right))
+    newest(versions.iter().filter(|version| filter.matches(version)))
 }
 
 /// The newest of the `wanted` versions, or the best one if nothing is wanted.
@@ -1201,9 +1188,7 @@ fn pick_compatible_version<'a>(
 ) -> Option<&'a ContentVersion> {
     let versions = versions.iter();
     if wanted.is_empty() {
-        return versions
-            .filter(|version| version.primary_file().is_some())
-            .max_by(|left, right| compare_version_rank(left, right));
+        return newest(versions);
     }
     versions
         .filter(|version| wanted.contains(&version.id.as_str()))
@@ -2563,17 +2548,15 @@ mod tests {
     fn picks_prefer_the_newest_release_with_a_file_in_any_provider_order() {
         use ReleaseChannel::{Beta, Release};
         let mixed = versions(&[("beta-1", Beta, true), ("rel-1", Release, true)]);
-        assert_eq!(pick_version(&mixed, None).unwrap().id, "rel-1");
-        assert_eq!(pick_version(&mixed, Some("beta-1")).unwrap().id, "beta-1");
-        assert!(pick_version(&mixed, Some("missing")).is_none());
+        assert_eq!(newest(mixed.iter()).unwrap().id, "rel-1");
         let fileless = versions(&[("rel-1", Release, false), ("beta-1", Beta, true)]);
-        assert_eq!(pick_version(&fileless, None).unwrap().id, "beta-1");
+        assert_eq!(newest(fileless.iter()).unwrap().id, "beta-1");
         let mut dated = versions(&[("release-a", Release, true), ("release-b", Release, true)]);
         dated[0].published = Some("2026-01-01T00:00:00Z".to_string());
         dated[1].published = Some("2026-02-01T00:00:00Z".to_string());
-        assert_eq!(pick_version(&dated, None).unwrap().id, "release-b");
+        assert_eq!(newest(dated.iter()).unwrap().id, "release-b");
         dated.reverse();
-        assert_eq!(pick_version(&dated, None).unwrap().id, "release-b");
+        assert_eq!(newest(dated.iter()).unwrap().id, "release-b");
 
         let releases = versions(&[("rel-2", Release, true), ("rel-1", Release, true)]);
         assert_eq!(newer_version(&releases, "rel-1").unwrap().id, "rel-2");
