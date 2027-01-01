@@ -299,16 +299,6 @@ impl ResourceService {
                     .managed_filename()
                     .is_some_and(|filename| filename.key() == key)
         }) {
-            if !enabled && !with_dependents {
-                let dependents =
-                    manifest.dependents(&live, std::slice::from_ref(entry.canonical_id()));
-                if !dependents.is_empty() {
-                    return Err(ResourceError::Required(RequiredRefusal::new(
-                        &[entry],
-                        &dependents,
-                    )));
-                }
-            }
             let work = self
                 .content
                 .set_enabled(id, entry.canonical_id(), enabled, with_dependents)
@@ -505,9 +495,8 @@ fn mutation_error(error: MutationError) -> ResourceError {
         MutationError::Pending => ResourceError::Pending,
         MutationError::NotFound => ResourceError::NotFound,
         MutationError::Capacity => ResourceError::Limit,
-        MutationError::Changed | MutationError::Conflict | MutationError::Required => {
-            ResourceError::Conflict
-        }
+        MutationError::Required(refusal) => ResourceError::Required(refusal),
+        MutationError::Changed | MutationError::Conflict => ResourceError::Conflict,
         MutationError::Files(trouble) => ResourceError::Files(trouble),
         _ => ResourceError::Files(FileTrouble::Unknown),
     }
@@ -923,11 +912,10 @@ pub(super) mod tests {
                 .join()
                 .await
                 .unwrap(),
-            Err(MutationError::Required)
+            Err(MutationError::Required(_))
         ));
-        let Err(ResourceError::Required(refusal)) =
-            service.set_mod_enabled(&id, "recorded.jar", false, false)
-        else {
+        let disabled = service.set_mod_enabled(&id, "recorded.jar", false, false);
+        let Err(ResourceError::Required(refusal)) = disabled.unwrap().join().await.unwrap() else {
             panic!("disabling required content must name its dependents");
         };
         assert_eq!(refusal.required_by.len(), 1);

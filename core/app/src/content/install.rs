@@ -11,6 +11,7 @@ use super::{
     provenance::{
         ContentManifest, LiveManagedContent, MANIFEST_FILE, MAX_MANIFEST_BYTES,
         ManagedContentFileName, ManifestEntry, PackInstallation, PackInstalledFile,
+        RequiredRefusal,
     },
     recognise::{LocalFile, identities, recognise},
     resolve::{
@@ -175,7 +176,7 @@ pub enum MutationError {
     #[error("This is larger than Axial can install.")]
     Capacity,
     #[error("Other installed content still needs this. Remove it too, or keep this installed.")]
-    Required,
+    Required(RequiredRefusal),
     #[error("{0} is already in this instance.")]
     Duplicate(String),
     #[error("This would stop the game from loading. {}", reasons(.0))]
@@ -1209,6 +1210,7 @@ impl ContentMutations {
             .try_spawn(instance.clone(), move |cancel| async move {
                 let (before, live, raw) = owner.observe_to_plan(instance.folder())?;
                 let mut after = before.clone();
+                let mut targets = Vec::with_capacity(ids.len());
                 for id in &ids {
                     let entry = before.find(id).ok_or(MutationError::NotFound)?;
                     if entry.kind() != ContentKind::Modpack
@@ -1218,9 +1220,12 @@ impl ContentMutations {
                         return Err(MutationError::Changed);
                     }
                     after.remove(id);
+                    targets.push(entry);
                 }
-                if !before.dependents(&live, &ids).is_empty() {
-                    return Err(MutationError::Required);
+                let dependents = before.dependents(&live, &ids);
+                if !dependents.is_empty() {
+                    let refusal = RequiredRefusal::new(&targets, &dependents);
+                    return Err(MutationError::Required(refusal));
                 }
                 owner
                     .begin(instance, before, raw, after, HashMap::new(), &cancel)
@@ -1258,7 +1263,8 @@ impl ContentMutations {
                 if !enabled {
                     let dependents = before.dependents(&live, std::slice::from_ref(&content));
                     if !dependents.is_empty() && !with_dependents {
-                        return Err(MutationError::Required);
+                        let refusal = RequiredRefusal::new(&targets, &dependents);
+                        return Err(MutationError::Required(refusal));
                     }
                     targets.extend(dependents);
                 }
@@ -2632,7 +2638,7 @@ pub(crate) mod tests {
         let (_, observed, live) = owner.instance_context(&id).unwrap();
         let dependents = observed.dependents(&live, std::slice::from_ref(needed.canonical_id()));
         assert_eq!(dependents, [&dependent]);
-        let refusal = super::super::provenance::RequiredRefusal::new(&[&needed], &dependents);
+        let refusal = RequiredRefusal::new(&[&needed], &dependents);
         assert_eq!(refusal.error, "Dependent needs pack.zip.");
         assert_eq!(
             serde_json::to_value(&refusal).unwrap(),
@@ -2647,7 +2653,7 @@ pub(crate) mod tests {
                 .join()
                 .await
                 .unwrap(),
-            Err(MutationError::Required)
+            Err(MutationError::Required(_))
         ));
         assert!(matches!(
             owner
@@ -2659,7 +2665,7 @@ pub(crate) mod tests {
                 .join()
                 .await
                 .unwrap(),
-            Err(MutationError::Required)
+            Err(MutationError::Required(_))
         ));
         assert!(game.join("resourcepacks/pack.zip").exists());
         owner
