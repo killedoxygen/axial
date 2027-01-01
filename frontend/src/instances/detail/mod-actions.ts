@@ -212,19 +212,10 @@ async function queueManagedModRemovals(
   if (showNotice) showInstallNotice(accepted);
 }
 
-async function updateModEnabled(
-  inst: EnrichedInstance,
-  modName: string,
-  enabled: boolean,
-  withDependents = false,
-): Promise<void> {
-  await setModEnabledCommand(inst.id, modName, enabled, withDependents);
-}
-
 /** False if the person keeps it enabled. */
 async function disableMod(inst: EnrichedInstance, mod: ModFile, title: string, ask: Ask): Promise<boolean> {
   try {
-    await updateModEnabled(inst, mod.name, false);
+    await setModEnabledCommand(inst.id, mod.name, false, false);
     return true;
   } catch (err) {
     const refusal = requiredRefusal(err);
@@ -241,13 +232,9 @@ async function disableMod(inst: EnrichedInstance, mod: ModFile, title: string, a
       ),
     );
     if (choice !== 'all') return false;
-    await updateModEnabled(inst, mod.name, false, true);
+    await setModEnabledCommand(inst.id, mod.name, false, true);
     return true;
   }
-}
-
-async function removeMod(inst: EnrichedInstance, modName: string): Promise<void> {
-  await deleteMod(inst.id, modName);
 }
 
 export async function setModEnabled(
@@ -260,7 +247,7 @@ export async function setModEnabled(
     if (mod.enabled) {
       if (!(await disableMod(inst, mod, title, ask))) return;
     } else {
-      await updateModEnabled(inst, mod.name, true);
+      await setModEnabledCommand(inst.id, mod.name, true, false);
     }
     toast(!mod.enabled ? 'Mod enabled' : 'Mod disabled');
     onDone();
@@ -296,7 +283,7 @@ export async function setModsEnabled(
   await runResourceMutation(inst.id, enabled ? 'Enable mods' : 'Disable mods', () =>
     runBulkMutation({
       items: ordered,
-      action: (mod) => updateModEnabled(inst, mod.name, enabled),
+      action: (mod) => setModEnabledCommand(inst.id, mod.name, enabled, false),
       success: (count) => `${count === 1 ? 'Mod' : `${count} mods`} ${enabled ? 'enabled' : 'disabled'}`,
       partial: (done, total, err) => partialFailureMessage('Update', done, total, err),
       onDone,
@@ -333,7 +320,7 @@ export async function deleteMods(
         started += managed.length;
       }
       for (const mod of unmanaged) {
-        await removeMod(inst, mod.name);
+        await deleteMod(inst.id, mod.name);
         started += 1;
       }
       toast(started === 1 ? 'Removing mod' : `Removing ${started} mods`, 'info');

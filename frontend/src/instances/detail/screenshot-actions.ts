@@ -20,10 +20,6 @@ function screenshotNameError(value: string, currentName: string): string | null 
   return kind && kind !== screenshotKind(currentName) ? 'Keep the same screenshot file type.' : null;
 }
 
-async function removeScreenshot(inst: EnrichedInstance, screenshotName: string): Promise<void> {
-  await deleteScreenshot(inst.id, screenshotName);
-}
-
 export function screenshotFileUrl(inst: EnrichedInstance, name: string): string {
   return screenshotUrl(inst.id, name);
 }
@@ -71,7 +67,7 @@ export async function deleteScreenshots(
     if (!confirmed) return;
     await runBulkMutation({
       items: shots,
-      action: (shot) => removeScreenshot(inst, shot.name),
+      action: (shot) => deleteScreenshot(inst.id, shot.name),
       success: (count) => (count === 1 ? 'Screenshot deleted' : `${count} screenshots deleted`),
       partial: (done, total, err) => partialFailureMessage('Deletion', done, total, err),
       onDone,
