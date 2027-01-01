@@ -1,7 +1,13 @@
-import type { RefObject } from 'preact';
+import type { JSX, RefObject } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { Sound } from '../app/sound';
-import { nativeDragPositionHitsElement, onNativeContentDragDrop, type NativeContentKind } from './native-files';
+import {
+  nativeDragPositionHitsElement,
+  onNativeContentDragDrop,
+  pickNativeContentFiles,
+  type NativeContentKind,
+} from './native-files';
+import { errMessage } from '../app/toast';
 import { useLift } from '../ui/use-lift';
 import type { ContentFile } from '../platform/transport';
 
@@ -11,7 +17,7 @@ const WRONG_FILES: Record<NativeContentKind, string> = {
   modpack: 'Drop one .mrpack modpack file here.',
 };
 
-export function contentFilesOfKind(files: File[], kind: NativeContentKind): File[] | string {
+function contentFilesOfKind(files: File[], kind: NativeContentKind): File[] | string {
   const matching = files.filter((file) => file.name.toLowerCase().endsWith(EXTENSION[kind]));
   if (matching.length === 0 || matching.length !== files.length) return WRONG_FILES[kind];
   if (kind === 'modpack' && matching.length !== 1) return WRONG_FILES[kind];
@@ -112,4 +118,46 @@ export function useContentFileDrop({
       },
     },
   };
+}
+
+/** The system's file dialog, or the file input where there is none. */
+export function useContentFilePicker({
+  kind,
+  onFiles,
+  onError,
+}: {
+  kind: NativeContentKind;
+  onFiles: (files: ContentFile[]) => void;
+  onError: (message: string) => void;
+}): { pick: () => void; input: JSX.Element } {
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  const pick = (): void => {
+    void pickNativeContentFiles(kind)
+      .then((files) => {
+        if (files === undefined) inputRef.current?.click();
+        else if (files) onFiles(files);
+      })
+      .catch((error: unknown) => onError(errMessage(error)));
+  };
+
+  const input = (
+    <input
+      ref={inputRef}
+      type="file"
+      accept={EXTENSION[kind]}
+      multiple={kind === 'mod'}
+      hidden
+      onChange={(event) => {
+        const chosen = Array.from(event.currentTarget.files ?? []);
+        event.currentTarget.value = '';
+        if (chosen.length === 0) return;
+        const files = contentFilesOfKind(chosen, kind);
+        if (typeof files === 'string') onError(files);
+        else onFiles(files);
+      }}
+    />
+  );
+
+  return { pick, input };
 }
