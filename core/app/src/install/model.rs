@@ -118,6 +118,8 @@ pub struct InstallQueuedItemViewModel {
     pub kind: InstallKind,
     pub label: String,
     pub install_item: InstallItem,
+    /// It has begun, but some of its files can't be changed yet. Axial tries again by itself.
+    pub is_unsettled: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, TS)]

@@ -49,10 +49,13 @@ use std::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
 use tokio::sync::watch;
 
 const RETAINED_FAILURES: usize = 8;
+/// Until an unsettled change is tried again.
+const SETTLING_PAUSE: Duration = Duration::from_secs(30);
 /// More mods than any instance has, and few enough for one request.
 const MAX_CHANGED_CONTENT: usize = 2048;
 const INSPECTION: PhysicalWorkRequest = PhysicalWorkRequest::foreground(PhysicalIoClass::Read, 0);
@@ -137,7 +140,7 @@ pub enum InstallError {
         "Axial was closed before this was done. Nothing was changed, so you can just try again."
     )]
     ContentInterrupted,
-    #[error("An earlier installation isn't finished. Restart Axial to finish it.")]
+    #[error("An earlier change of this instance isn't finished. Axial tries again by itself.")]
     SettlementRequired,
     #[error("Installations are unavailable while the application is shutting down.")]
     Closed,
@@ -236,8 +239,22 @@ struct State {
     registry_revision: u64,
     queued: VecDeque<String>,
     active: Option<String>,
+    /// Content changes that can neither finish nor be undone yet, for example while another
+    /// program holds a file. They hold up only their own instance.
+    unsettled: Vec<String>,
     entries: BTreeMap<String, Entry>,
     failures: VecDeque<InstallQueueFailureViewModel>,
+}
+impl State {
+    /// An earlier change of the content of this entry's instance is not settled yet.
+    fn is_held_up(&self, id: &str) -> bool {
+        let instance = |id: &String| match &self.entries.get(id)?.request {
+            InstallQueueRequest::Content { instance_id, .. } => Some(instance_id),
+            _ => None,
+        };
+        let own = instance(&id.to_owned());
+        own.is_some() && self.unsettled.iter().any(|other| instance(other) == own)
+    }
 }
 struct Entry {
     request: InstallQueueRequest,
@@ -297,6 +314,11 @@ impl Waiting {
 impl Phase {
     fn is_finished(&self) -> bool {
         matches!(self, Self::Finished(_))
+    }
+
+    /// Runs or waits to. An unsettled change does neither until it is tried again.
+    fn is_work(&self) -> bool {
+        !self.is_finished() && !self.is_settlement()
     }
 
     fn is_settlement(&self) -> bool {
@@ -369,6 +391,7 @@ impl InstallQueue {
             registry_revision: 0,
             queued: VecDeque::new(),
             active: None,
+            unsettled: Vec::new(),
             entries: BTreeMap::new(),
             failures: VecDeque::new(),
         };
@@ -407,7 +430,7 @@ impl InstallQueue {
             let settles = matches!(&request, InstallQueueRequest::Content { instance_id, .. }
                 if is_started && settles_first(&storage, instance_id));
             let status = if settles {
-                state.active = Some(id.clone());
+                state.unsettled.push(id.clone());
                 Status::new(Phase::SettlementRequired)
             } else {
                 state.queued.push_back(id.clone());
@@ -603,6 +626,7 @@ impl InstallQueue {
         let mut state = self.inner.state();
         state.queued.clear();
         state.active = None;
+        state.unsettled.clear();
         state.entries.clear();
     }
 
@@ -623,7 +647,8 @@ impl InstallQueue {
     /// The game that something in the queue gives this instance.
     pub(crate) fn coming_game(&self, id: &InstanceId) -> Option<Game> {
         let state = self.inner.state();
-        let entries = (state.active.iter().chain(&state.queued))
+        let entries = (state.active.iter().chain(&state.unsettled))
+            .chain(&state.queued)
             .filter_map(|entry| state.entries.get(entry))
             .filter(|entry| !entry.status.phase.is_finished());
         entries.into_iter().find_map(|entry| match &entry.request {
@@ -640,7 +665,7 @@ impl InstallQueue {
         state
             .entries
             .iter()
-            .filter(|(id, entry)| !entry.status.phase.is_finished() && !state.queued.contains(id))
+            .filter(|(id, entry)| entry.status.phase.is_work() && !state.queued.contains(id))
             .count()
     }
     /// Nothing installs and nothing waits to.
@@ -649,7 +674,7 @@ impl InstallQueue {
         state
             .entries
             .values()
-            .all(|entry| entry.status.phase.is_finished())
+            .all(|entry| !entry.status.phase.is_work())
     }
     pub(crate) fn invalidate_registry(&self) {
         let mut state = self.inner.state();
@@ -809,7 +834,8 @@ impl InstallQueue {
                 return;
             }
             // Its setup comes first. What the player added since waits behind it.
-            let mut entries = (state.active.iter().chain(&state.queued))
+            let mut entries = (state.active.iter().chain(&state.unsettled))
+                .chain(&state.queued)
                 .filter_map(|entry| Some((entry, state.entries.get(entry)?)));
             entries
                 .find(|(_, entry)| {
@@ -995,7 +1021,8 @@ impl InstallQueue {
             }
             return Ok(existing_id);
         }
-        if state.queued.len() + usize::from(state.active.is_some()) >= 128 {
+        let waiting = state.queued.len() + state.unsettled.len();
+        if waiting + usize::from(state.active.is_some()) >= 128 {
             return Err(InstallError::AtCapacity);
         }
         let request_json = serde_json::to_string(&request).map_err(|_| InstallError::Storage)?;
@@ -1037,6 +1064,9 @@ impl InstallQueue {
             let state = self.inner.state();
             if state.active.as_deref() == Some(id) {
                 return Err(InstallError::Busy);
+            }
+            if state.unsettled.iter().any(|unsettled| unsettled == id) {
+                return Err(InstallError::SettlementRequired);
             }
             if !state.queued.iter().any(|queued| queued == id) {
                 return Err(InstallError::NotFound);
@@ -1094,13 +1124,14 @@ impl InstallQueue {
         Ok(())
     }
 
-    /// After a restart: settle the content change that was interrupted.
+    /// After a restart: settle the content changes that were interrupted.
     pub async fn recover_interrupted(&self) -> Result<(), InstallError> {
-        let id = self.inner.state().active.clone();
-        match id {
-            Some(id) => self.recover_content(&id).await,
-            None => Ok(()),
+        let ids = self.inner.state().unsettled.clone();
+        let mut result = Ok(());
+        for id in ids {
+            result = self.recover_content(&id).await.and(result);
         }
+        result
     }
 
     /// Starts the entries that had not begun before the exit.
@@ -1322,7 +1353,8 @@ impl InstallQueue {
         if state.active.is_some() || self.inner.owner.is_closing() {
             return;
         }
-        let Some(id) = state.queued.front().cloned() else {
+        let mut ready = state.queued.iter().filter(|id| !state.is_held_up(id));
+        let Some(id) = ready.next().cloned() else {
             return;
         };
         let entry = state.entries.get_mut(&id).expect("queued install exists");
@@ -1368,7 +1400,7 @@ impl InstallQueue {
         entry.status.phase = Phase::Starting;
         entry.started_at = Some(now_ms());
         state.active = Some(id.clone());
-        state.queued.pop_front();
+        state.queued.retain(|queued| queued != &id);
         let queue = self.clone();
         let worker_id = id.clone();
         // A change of the content guards the instance itself, and has released it by the time
@@ -1892,6 +1924,7 @@ impl InstallQueue {
         if state.active.as_deref() == Some(id) {
             state.active = None;
         }
+        state.unsettled.retain(|unsettled| unsettled != id);
         state.queued.retain(|queued| queued != id);
         state.registry_revision = state.registry_revision.saturating_add(1);
         publish(&self.inner, &state);
@@ -1905,7 +1938,8 @@ impl InstallQueue {
         }
     }
 
-    /// The content journal still has to finish or undo this change.
+    /// The content journal still has to finish or undo this change. The others go on, and this one
+    /// is tried again after a pause.
     fn require_settlement(&self, id: &str) {
         tracing::warn!("A content change still has to be settled.");
         let mut state = self.inner.state();
@@ -1917,7 +1951,20 @@ impl InstallQueue {
         if setup_changed {
             state.registry_revision = state.registry_revision.saturating_add(1);
         }
+        if state.active.as_deref() == Some(id) {
+            state.active = None;
+        }
+        if !state.unsettled.iter().any(|unsettled| unsettled == id) {
+            state.unsettled.push(id.to_owned());
+        }
         publish(&self.inner, &state);
+        drop(state);
+        let (queue, id) = (self.clone(), id.to_owned());
+        tokio::spawn(async move {
+            tokio::time::sleep(SETTLING_PAUSE).await;
+            // Somebody else may have settled it, or is about to.
+            let _ = queue.recover_content(&id).await;
+        });
     }
 }
 
@@ -2257,21 +2304,19 @@ fn project(state: &State) -> InstallQueueStateResponse {
             progress: entry.status.phase.view(),
         })
     });
-    let items: Vec<_> = state
-        .queued
-        .iter()
-        .filter_map(|id| {
-            state
-                .entries
-                .get(id)
-                .map(|entry| InstallQueuedItemViewModel {
-                    queue_id: id.clone(),
-                    kind: (&entry.request).into(),
-                    label: item_label(&entry.item),
-                    install_item: entry.item.clone(),
-                })
+    let waiting = |id: &String, is_unsettled| {
+        let entry = state.entries.get(id)?;
+        Some(InstallQueuedItemViewModel {
+            queue_id: id.clone(),
+            kind: (&entry.request).into(),
+            label: item_label(&entry.item),
+            install_item: entry.item.clone(),
+            is_unsettled,
         })
-        .collect();
+    };
+    let unsettled = state.unsettled.iter().filter_map(|id| waiting(id, true));
+    let queued = state.queued.iter().filter_map(|id| waiting(id, false));
+    let items: Vec<_> = unsettled.chain(queued).collect();
     // The failure comes back if its retry is removed from the queue, but both are never
     // offered at once.
     let failures = state
@@ -2556,12 +2601,91 @@ pub(crate) mod tests {
             open_queue(storage, library.clone(), exclusions, owner.clone(), runtime).unwrap();
         let snapshot = restored.snapshot();
         let waiting: Vec<_> = snapshot.items.iter().map(|item| &item.queue_id).collect();
-        assert_eq!(waiting, [&ids[1], &ids[2]]);
-        assert_eq!(snapshot.active.unwrap().queue_id, ids[3]);
+        assert_eq!(waiting, [&ids[3], &ids[1], &ids[2]]);
+        assert!(snapshot.items[0].is_unsettled && !snapshot.items[1].is_unsettled);
+        assert!(snapshot.active.is_none());
         let status = restored.status(&ids[3]).unwrap();
         assert!(!status.done);
         assert_eq!(status.view_model.phase_id, "settlement_required");
-        assert_eq!(restored.active_count(), 1);
+        assert_eq!(restored.active_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn an_unsettled_change_holds_up_only_its_own_instance() {
+        use crate::instances::{
+            create::{InstanceService, tests::create},
+            directory::{InstanceDirectories, Registry},
+        };
+        let (_root, storage, library, exclusions, owner, queue) = fixture();
+        storage
+            .migrate(&[
+                crate::instances::directory::MIGRATION,
+                crate::instances::create::MIGRATION,
+                crate::content::install::MIGRATION,
+            ])
+            .unwrap();
+        let registry = Registry::new(storage.clone());
+        let directories = InstanceDirectories::new(registry, library.clone(), exclusions.clone());
+        let instances = InstanceService::new(directories.clone(), owner.clone());
+        let instance = create(&instances, "Held up").await.id;
+        install_ready_fixture(&queue, "ready-fixture").await;
+        let runtime = queue.inner.runtime.clone();
+        let blocker = hold_library(&exclusions, &library.admit().unwrap());
+        let with_content = |queue: InstallQueue| {
+            let changes = ContentMutations::new(directories.clone(), owner.clone());
+            queue.with_content(ContentService::default(), changes)
+        };
+        let queue = with_content(queue);
+        let content = |index: usize| InstallQueueRequest::Content {
+            instance_id: instance.to_string(),
+            label: format!("Remove fixture {index}"),
+            action: InstallQueueContentActionRequest::Uninstall {
+                canonical_ids: vec![format!("modrinth:fixture{index}")],
+            },
+            new_game: None,
+        };
+        let vanilla = InstallQueueRequest::Vanilla {
+            version_id: "ready-fixture".into(),
+        };
+        let mut ids = Vec::new();
+        for request in [content(0), content(1), vanilla] {
+            let item = queue.resolve_target(&request).await.unwrap();
+            let mut state = queue.inner.state();
+            let pin = library.admit().unwrap();
+            let id = queue.admit_locked(&mut state, request, item, pin, None, false);
+            ids.push(id.unwrap());
+        }
+        mark_running(&storage, &ids[0]);
+        let change = "INSERT INTO content_batches VALUES(?1,'{}')";
+        storage.execute(change, [instance.as_str()]).unwrap();
+        queue.end();
+        drop(blocker);
+
+        let restarted = open_queue(storage, library, exclusions, owner.clone(), runtime).unwrap();
+        let restarted = with_content(restarted);
+        let ended = async |id: &String| {
+            let mut changes = restarted.changes();
+            let ended = async {
+                while !restarted.status(id).unwrap().done {
+                    changes.changed().await.unwrap();
+                }
+            };
+            let patience = Duration::from_secs(5);
+            tokio::time::timeout(patience, ended).await.unwrap();
+        };
+        restarted.resume_queued();
+        ended(&ids[2]).await;
+        let waiting = restarted.snapshot().items;
+        let waiting = waiting.iter().map(|item| &item.queue_id);
+        assert_eq!(waiting.collect::<Vec<_>>(), [&ids[0], &ids[1]]);
+        let removed = restarted.remove(&ids[0]).await.map(drop);
+        assert_eq!(removed, Err(InstallError::SettlementRequired));
+
+        // Once it is settled, the next change of the instance runs.
+        let _ = restarted.recover_interrupted().await;
+        ended(&ids[0]).await;
+        ended(&ids[1]).await;
+        assert!(restarted.snapshot().items.is_empty());
     }
 
     #[tokio::test]

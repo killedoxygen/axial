@@ -69,6 +69,7 @@ function queued(installTarget: InstallItem): InstallQueuedItemViewModel {
     kind: 'loader',
     label: 'Loader',
     install_item: installTarget,
+    is_unsettled: false,
   };
 }
 

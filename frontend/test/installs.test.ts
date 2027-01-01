@@ -102,6 +102,7 @@ test('Downloads shows names instead of identities, and removes exactly the chose
           kind: 'loader',
           label,
           install_item: loader,
+          is_unsettled: false,
         },
       ],
     }),

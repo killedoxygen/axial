@@ -14,6 +14,7 @@ import { KIND_ICON } from '../discover/shared';
 import { loaderKeyFromComponentId } from '../create/defaults';
 import { LoaderLogo } from '../create/loader-logos';
 import type { InstallItem } from '../generated/InstallItem';
+import type { InstallQueuedItemViewModel } from '../generated/InstallQueuedItemViewModel';
 import {
   activeDownload,
   downloadFailures,
@@ -87,6 +88,21 @@ function FailureRow({ failure }: { failure: DownloadFailure }): JSX.Element {
   );
 }
 
+function UnsettledRow({ item }: { item: InstallQueuedItemViewModel }): JSX.Element {
+  return (
+    <div class="cp-row">
+      <Item
+        art={<Face tone="warn" size={36} />}
+        title={item.label}
+        line="Files of this instance can't be changed right now. Axial tries again by itself."
+        wrap
+      >
+        <Target item={item.install_item} title={item.label} />
+      </Item>
+    </div>
+  );
+}
+
 function Now({ active }: { active: ActiveDownload }): JSX.Element {
   const now = useNowTicker(true);
   const { pct, label } = installProgress.value ?? { pct: 0, label: '' };
@@ -113,10 +129,11 @@ function Now({ active }: { active: ActiveDownload }): JSX.Element {
 
 export function DownloadsView(): JSX.Element {
   const active = activeDownload.value;
-  const queue = downloadQueue.value;
+  const unsettled = downloadQueue.value.filter((item) => item.is_unsettled);
+  const queue = downloadQueue.value.filter((item) => !item.is_unsettled);
   const failures = downloadFailures.value;
 
-  if (!active && failures.length === 0 && queue.length === 0) {
+  if (!active && failures.length === 0 && downloadQueue.value.length === 0) {
     return (
       <Page>
         <Empty
@@ -140,9 +157,12 @@ export function DownloadsView(): JSX.Element {
     <Page>
       {active && <Now active={active} />}
 
-      {failures.length > 0 && (
+      {unsettled.length + failures.length > 0 && (
         <Section title="Needs attention">
           <div class="cp-rows">
+            {unsettled.map((item) => (
+              <UnsettledRow key={item.queue_id} item={item} />
+            ))}
             {failures.map((failure) => (
               <FailureRow key={failure.operationId} failure={failure} />
             ))}
