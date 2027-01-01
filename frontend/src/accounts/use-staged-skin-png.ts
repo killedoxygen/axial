@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { Sound } from '../app/sound';
 import { setWardrobeNotice } from './wardrobe-state';
 import { pickNativeSkinFile } from '../platform/native';
-import { boundedMessage, normalizeSkinUpload } from './api';
+import { normalizeSkinUpload, skinActionErrorMessage } from './api';
 import { type StagedSkinUpload } from './types';
 import { type SkinVariant } from '../generated/SkinVariant';
 
@@ -71,10 +71,7 @@ export function useStagedSkinPng({ onDetected }: { onDetected?: (variant: SkinVa
             ? {
                 ...current,
                 normalizeStatus: 'error',
-                normalizeError: boundedMessage(
-                  err instanceof Error ? err.message : undefined,
-                  'Skin validation failed.',
-                ),
+                normalizeError: skinActionErrorMessage(err, 'Skin validation failed.'),
               }
             : current,
         );
@@ -94,7 +91,7 @@ export function useStagedSkinPng({ onDetected }: { onDetected?: (variant: SkinVa
         if (nativeFile === null) return;
         inputRef.current?.click();
       } catch (err) {
-        setWardrobeNotice(boundedMessage(err instanceof Error ? err.message : undefined, 'Could not open skin file.'));
+        setWardrobeNotice(skinActionErrorMessage(err, 'Could not open skin file.'));
       }
     })();
   };

@@ -15,7 +15,6 @@ import { moveSavedSkin } from './player-skin';
 import { toast } from '../app/toast';
 import { showConfirm } from '../ui/Dialog';
 import {
-  boundedMessage,
   suggestedSavedSkinVariant,
   isPngFile,
   replaceSavedSkinTexture,
@@ -119,9 +118,7 @@ export function useSavedSkinEditWorkflow() {
       setEditVariant(detectedVariant);
     } catch (err) {
       if (token !== editDetectTokenRef.current) return;
-      setEditDetectError(
-        boundedMessage(err instanceof Error ? err.message : undefined, 'Could not detect skin model.'),
-      );
+      setEditDetectError(skinActionErrorMessage(err, 'Could not detect skin model.'));
     } finally {
       if (token === editDetectTokenRef.current) setEditDetectBusyKey(null);
     }
