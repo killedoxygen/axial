@@ -24,7 +24,7 @@ import {
   wardrobeOp,
   wardrobeSelection,
 } from './wardrobe-state';
-import { profileCape as accountProfileCape } from './player-skin';
+import { profileCape as accountProfileCape, profileSkinTextureSrc } from './player-skin';
 import { Notice, Status } from '../ui/Atoms';
 import { PageTop } from '../ui/Page';
 import { AccountPicker } from './AccountPicker';
@@ -38,7 +38,6 @@ import {
   savedSkinFileUrl,
   sortSavedSkins,
   stagedSkinPreviewSrc,
-  profileSkinFileUrl,
 } from './api';
 import { CapePicker } from './CapePicker';
 import { SkinDoors, type SkinDoor } from './SkinDoors';
@@ -225,7 +224,8 @@ export function Wardrobe({
   });
   const doors = ownSkins.map(savedDoor);
   // The profile's own skin has a door while no saved skin is known to be it.
-  if (account && profileSkin && !profileSavedKey) {
+  const profileSrc = account && profileSkinTextureSrc(account);
+  if (profileSkin && profileSrc && !profileSavedKey) {
     doors.unshift({
       key: `profile:${account.account_id}`,
       name: 'Current skin',
@@ -234,7 +234,7 @@ export function Wardrobe({
       onOpen: previewProfileSkin,
       art: {
         cacheKey: `profile:${account.account_id}:${profileSkin.id}:${profileSkin.url}:${profileSkin.variant}:${profileCape?.id ?? ''}`,
-        src: profileSkinFileUrl(),
+        src: profileSrc,
         variant: profileSkin.variant,
         capeSrc: profileCape ? capeFileUrl(profileCape) : undefined,
         textureIdentity: `profile:${account.account_id}:${profileSkin.id}:${profileSkin.url}`,

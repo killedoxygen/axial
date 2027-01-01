@@ -199,9 +199,8 @@ export function savedSkinFileUrl(saved: Pick<SavedSkinRecord, 'texture_key'>): s
   return apiResourceUrl(`${skin(saved.texture_key)}/file`);
 }
 
-/** The selected account's current profile skin, optionally pinned to a revision for caching. */
-export function profileSkinFileUrl(params?: URLSearchParams): string {
-  return apiResourceUrl(params ? `/skin/profile/file?${params}` : '/skin/profile/file');
+export function profileSkinFileUrl(identity: URLSearchParams): string {
+  return apiResourceUrl(`/skin/profile/file?${identity}`);
 }
 
 export async function defaultSkinFile(skin: DefaultSkin): Promise<File> {
