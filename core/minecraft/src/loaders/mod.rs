@@ -9,8 +9,7 @@ pub(crate) mod providers;
 pub mod types;
 
 pub use api::{
-    build_id_for, installed_version_id_for, is_canonical_installed_loader_id, loader_components,
-    parse_build_id,
+    build_id_for, installed_version_id_for, is_canonical_installed_loader_id, parse_build_id,
 };
 pub use index::{fetch_builds, fetch_components, fetch_supported_versions, resolve_build};
 #[cfg(feature = "test-support")]
@@ -18,13 +17,8 @@ pub use index::{
     fetch_fabric_builds_for_test, fetch_fabric_game_versions_for_test,
     resolve_fabric_build_for_test,
 };
-pub use install::LoaderInstall;
 pub use types::{
-    LOADER_CATALOG_SCHEMA_VERSION, LoaderArtifactKind, LoaderBuildId, LoaderBuildMetadata,
-    LoaderBuildRecord, LoaderBuildSubjectKind, LoaderComponentId, LoaderComponentRecord,
-    LoaderError, LoaderGameVersion, LoaderInstallSource, LoaderInstallStrategy,
-    LoaderInstallability, LoaderPreOperationFailureKind, LoaderProviderFailureKind,
-    LoaderSelectionMeta, LoaderSelectionReason, LoaderTerm, LoaderVersionIndex,
+    LoaderBuildRecord, LoaderComponentId, LoaderError, LoaderGameVersion, LoaderSelectionReason,
 };
 
 pub(crate) const MAX_VERSION_ID_BYTES: usize =

@@ -20,9 +20,8 @@ pub mod managed_path {
     #[cfg(feature = "test-support")]
     pub use crate::managed::fs::ManagedLibraryTestAuthority;
     pub use crate::managed::fs::{
-        ManagedInputRevision, ManagedLibraryFile, ManagedLibraryFileBatch, ManagedLibraryOperation,
-        ManagedLibraryRoot, ManagedNativeDirectory, ManagedNativePublicationFailure,
-        ManagedWorkspace, PublishedUse,
+        ManagedInputRevision, ManagedLibraryFile, ManagedLibraryOperation, ManagedLibraryRoot,
+        ManagedNativeDirectory, ManagedWorkspace, PublishedUse,
     };
 }
 pub mod manifest;
@@ -32,26 +31,19 @@ pub mod runtime;
 pub mod types;
 pub mod version_meta;
 
-pub use asset_index::{
-    LegacyAssetFile, LegacyAssetLayout, LegacyAssets, asset_object, legacy_assets,
-};
+pub use asset_index::{LegacyAssetLayout, asset_object, legacy_assets};
 pub use download::{DownloadError, DownloadProgress, Downloader, InstalledFiles, Progress};
 pub use launch::{
     JavaVersion, LaunchVars, ResolvedLibrary, VersionJson, build_classpath,
-    effective_java_version_for, java_component_for_major, java_major_for_component, offline_uuid,
-    resolve_arguments, resolve_libraries,
+    effective_java_version_for, offline_uuid, resolve_arguments, resolve_libraries,
 };
 pub use lifecycle::LifecycleChannel;
 pub use loaders::{
-    LOADER_CATALOG_SCHEMA_VERSION, LoaderArtifactKind, LoaderBuildId, LoaderBuildMetadata,
-    LoaderBuildRecord, LoaderBuildSubjectKind, LoaderComponentId, LoaderComponentRecord,
-    LoaderError, LoaderGameVersion, LoaderInstall, LoaderInstallStrategy, LoaderInstallability,
-    LoaderPreOperationFailureKind, LoaderProviderFailureKind, LoaderSelectionMeta,
-    LoaderSelectionReason, LoaderTerm, LoaderVersionIndex, build_id_for, fetch_components,
-    installed_version_id_for, is_canonical_installed_loader_id, loader_components, parse_build_id,
+    LoaderBuildRecord, LoaderComponentId, LoaderError, LoaderGameVersion, LoaderSelectionReason,
+    build_id_for, fetch_components, installed_version_id_for, is_canonical_installed_loader_id,
+    parse_build_id,
 };
 pub use manifest::{ManifestEntry, VersionManifest};
-pub use paths::libraries_dir;
 pub use rules::default_environment;
 pub use runtime::{
     JavaArchitecture, JavaProbeError, JavaProbeReceipt, JavaRequirement, JavaRequirementRefusal,
@@ -59,9 +51,7 @@ pub use runtime::{
     ManagedRuntimeLaunchReceipt, RuntimeOverride, RuntimeSourceFailureKind,
     is_known_runtime_component, parse_runtime_override, preferred_runtime_component, probe_java,
 };
-pub use types::VersionSubjectKind;
 pub use version_meta::{
-    AnalyzedMinecraftVersion, MinecraftVersionMeta, ReleaseReference, analyze_minecraft_version,
-    compare_version_like, enrich_loader_game_versions, manifest_release_entries,
-    manifest_release_references,
+    AnalyzedMinecraftVersion, analyze_minecraft_version, compare_version_like,
+    enrich_loader_game_versions, manifest_release_entries, manifest_release_references,
 };
