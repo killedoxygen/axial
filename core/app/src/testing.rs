@@ -16,7 +16,7 @@ use crate::{
         directory::{InstanceDirectories, Registry},
     },
     library::{LibraryId, LibraryLifecycle},
-    storage::{MetadataStore, Migration, SCHEMA, StorageLimits},
+    storage::{MetadataStore, SCHEMA},
     tasks::{Exclusions, TaskOwner},
 };
 
@@ -30,9 +30,7 @@ pub(crate) struct Fixture {
 }
 
 pub(crate) struct Builder {
-    schema: &'static [Migration],
     memory: bool,
-    limits: StorageLimits,
     prefix: &'static str,
 }
 
@@ -43,9 +41,7 @@ impl Fixture {
 
     pub(crate) fn builder() -> Builder {
         Builder {
-            schema: SCHEMA,
             memory: false,
-            limits: StorageLimits::default(),
             prefix: ".tmp",
         }
     }
@@ -121,12 +117,12 @@ impl Builder {
     ) {
         let library = LibraryLifecycle::open_with_id(root, id).unwrap();
         let storage = if self.memory {
-            MetadataStore::in_memory_with_limits(self.limits)
+            MetadataStore::in_memory()
         } else {
-            MetadataStore::open_with_limits(root.join("metadata.sqlite"), self.limits)
+            MetadataStore::open(root.join("metadata.sqlite"))
         };
         let storage = Arc::new(storage.unwrap());
-        storage.migrate(self.schema).unwrap();
+        storage.migrate(SCHEMA).unwrap();
         let directories = InstanceDirectories::new(
             Registry::new(storage.clone()),
             library.clone(),
