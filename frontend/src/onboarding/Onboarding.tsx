@@ -1,12 +1,13 @@
 import type { ComponentChildren, JSX } from 'preact';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { WindowStrip } from '../app/shell/WindowControls';
+import { offers } from '../app/store';
 import { useModpackFileImport } from '../create/modpack-file';
 import { BEAT } from '../music/composition';
 import { AccentField } from '../settings/AccentEditor';
 import { config } from '../settings/state';
 import { errMessage } from '../app/toast';
-import { Button } from '../ui/Atoms';
+import { Button, Toggle } from '../ui/Atoms';
 import { Logo } from '../ui/Logo';
 import { leaveBehind } from '../ui/motion';
 import { enterHome } from './arrival';
@@ -16,7 +17,6 @@ import { GameStep, loadPictures } from './Game';
 import { Identity } from './Identity';
 import { useIdentity, type Choice } from './use-identity';
 import { Back, Next } from './Step';
-import { Privacy } from './Privacy';
 import { playAccent, playCue } from './feedback';
 import { useScore } from './score';
 
@@ -56,7 +56,6 @@ export function Onboarding(): JSX.Element {
   const [step, setStep] = useState<Step>('welcome');
   const [preferences, setPreferences] = useState<Preferences>(() => ({
     music: config.value?.music_enabled !== false,
-    discord: config.value?.discord_rpc_enabled !== false,
     telemetry: config.value?.telemetry_enabled === true,
   }));
   const [saveState, setSaveState] = useState<'idle' | 'pending' | 'slow'>('idle');
@@ -154,7 +153,16 @@ export function Onboarding(): JSX.Element {
         <div class="cp-ob-layout">
           {step === 'welcome' ? (
             <Welcome hold={hold}>
-              <Privacy preferences={preferences} onChange={setPreferences} />
+              {offers.value.telemetry && (
+                <label class="cp-ob-stats">
+                  <Toggle
+                    on={preferences.telemetry}
+                    ariaLabel="Anonymous usage stats"
+                    onChange={() => setPreferences({ ...preferences, telemetry: !preferences.telemetry })}
+                  />
+                  Anonymous usage stats
+                </label>
+              )}
             </Welcome>
           ) : step === 'identity' ? (
             <Identity identity={identity} onBack={() => setStep('welcome')} />

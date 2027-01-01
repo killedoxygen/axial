@@ -105,7 +105,6 @@ let configFixture: ConfigView = {
   onboarding_done: !onboarding,
   telemetry_enabled: false,
   discord_rpc_enabled: true,
-  discord_rpc_onboarding_seen: !onboarding,
   music_enabled: false,
   music_volume: 35,
   music_track: 0,
@@ -1189,7 +1188,6 @@ const handlers: Record<string, Handler> = {
   'GET /status': (): ApplicationStatus => ({
     version: 'mock-dev',
     dev_mode: true,
-    discord: true,
     telemetry: true,
     warnings: [],
   }),

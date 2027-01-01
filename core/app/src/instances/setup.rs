@@ -1005,14 +1005,7 @@ impl SetupService {
             } else {
                 ("install", "Install", Install, Some(item))
             };
-        let loader_label = match instance.loader_key.as_str() {
-            "fabric" => "Fabric",
-            "quilt" => "Quilt",
-            "forge" => "Forge",
-            "neoforge" => "NeoForge",
-            _ => "Vanilla",
-        }
-        .to_owned();
+        let loader_label = instance.loader_label().to_owned();
         let minecraft_label = instance.minecraft_version.clone();
         let supports_mods = instance.loader_key != "vanilla";
         Ok(EnrichedInstance {

@@ -6,4 +6,4 @@ import type { ConfigPerformanceMode } from "./ConfigPerformanceMode";
  * The settings that the page gets. The ID for stats and the flags are not
  * among them.
  */
-export type ConfigView = { revision: number, max_memory_mb: number, min_memory_mb: number, java_path_override: string, window_width: number, window_height: number, onboarding_done: boolean, jvm_preset: ConfigJvmPreset, performance_mode: ConfigPerformanceMode, telemetry_enabled: boolean, discord_rpc_enabled: boolean, discord_rpc_onboarding_seen: boolean, music_enabled: boolean | null, music_volume: number | null, music_track: number, };
+export type ConfigView = { revision: number, max_memory_mb: number, min_memory_mb: number, java_path_override: string, window_width: number, window_height: number, onboarding_done: boolean, jvm_preset: ConfigJvmPreset, performance_mode: ConfigPerformanceMode, telemetry_enabled: boolean, discord_rpc_enabled: boolean, music_enabled: boolean | null, music_volume: number | null, music_track: number, };

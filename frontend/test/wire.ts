@@ -82,7 +82,6 @@ export function configView(overrides: Partial<ConfigView> = {}): ConfigView {
     performance_mode: 'managed',
     telemetry_enabled: false,
     discord_rpc_enabled: false,
-    discord_rpc_onboarding_seen: true,
     music_enabled: null,
     music_volume: null,
     music_track: 0,

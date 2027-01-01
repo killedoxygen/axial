@@ -9,4 +9,4 @@ export const bootCleared = signal(false);
 export const bootstrapError = signal<{ connected: boolean; message: string } | null>(null);
 export const appVersion = signal('');
 /** What this build can do. A switch for anything else isn't shown. */
-export const offers = signal<Pick<ApplicationStatus, 'discord' | 'telemetry'>>({ discord: false, telemetry: false });
+export const offers = signal<Pick<ApplicationStatus, 'telemetry'>>({ telemetry: false });

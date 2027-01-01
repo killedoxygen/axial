@@ -653,13 +653,13 @@ test('onboarding keeps an existing offline look until the player explicitly choo
     },
     'accounts/api': {},
     'app/local-state': { flushLocalState: async () => {} },
-    'app/store': { offers: { value: { discord: true, telemetry: true } } },
+    'app/store': { offers: { value: { telemetry: true } } },
     'settings/autosave': { saveConfigPatch: async () => {} },
     'settings/state': { config: { value: null } },
     'music/music': { Music: { applyConfig() {} } },
   });
   const look = { id: 'alex', name: 'Alex', src: 'skins/alex.png' };
-  const preferences = { music: false, discord: true, telemetry: false };
+  const preferences = { music: false, telemetry: false };
   const choice = { kind: 'offline', name: account.display_name, look } as const;
   await finishOnboarding({ ...choice, lookChosen: false }, preferences);
   assert.equal(changes.length, 0);
@@ -687,7 +687,7 @@ for (const missingTarget of [false, true]) {
       'onboarding/finish.ts',
       {
         'app/local-state': { flushLocalState: () => savedPreferences.promise },
-        'app/store': { offers: { value: { discord: true, telemetry: true } } },
+        'app/store': { offers: { value: { telemetry: true } } },
         'accounts/default-skins': { DEFAULT_SKINS: [{ id: 'steve' }] },
         'settings/autosave': {
           saveConfigPatch: (patch: unknown) => {
@@ -703,7 +703,7 @@ for (const missingTarget of [false, true]) {
       },
       { console: { warn() {} } },
     );
-    const finished = finishOnboarding({ kind: 'microsoft' }, { music: false, discord: false, telemetry: false });
+    const finished = finishOnboarding({ kind: 'microsoft' }, { music: false, telemetry: false });
     assert.equal(patches.length, 0);
     savedPreferences.resolve();
     await settle();
@@ -727,8 +727,6 @@ for (const missingTarget of [false, true]) {
         music_enabled: false,
         music_volume: 5,
         telemetry_enabled: false,
-        discord_rpc_enabled: false,
-        discord_rpc_onboarding_seen: true,
       },
     ]);
   });

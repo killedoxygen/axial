@@ -4,6 +4,8 @@ use serde_json::{Value, json};
 use std::{fmt, future::Future, path::PathBuf, time::Duration};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
+pub(super) const APPLICATION_ID: &str = "1515476847465336954";
+
 pub(super) const OP_HANDSHAKE: u32 = 0;
 pub(super) const OP_FRAME: u32 = 1;
 pub(super) const OP_CLOSE: u32 = 2;
@@ -57,7 +59,7 @@ pub struct Client {
 }
 
 impl Client {
-    pub async fn connect(client_id: &str, paths: &[PathBuf]) -> Result<Self, Error> {
+    pub async fn connect(paths: &[PathBuf]) -> Result<Self, Error> {
         bounded(async {
             let mut client = Self {
                 stream: open(paths).await?,
@@ -66,7 +68,7 @@ impl Client {
             write_frame(
                 &mut client.stream,
                 OP_HANDSHAKE,
-                &json!({ "v": 1, "client_id": client_id }),
+                &json!({ "v": 1, "client_id": APPLICATION_ID }),
             )
             .await?;
             match client.next_frame(|_| true).await?["evt"] == "READY" {
@@ -258,10 +260,7 @@ mod tests {
             let (opcode, payload) = read_frame(&mut server).await.unwrap();
             assert_eq!(opcode, OP_FRAME);
             assert_eq!(payload["cmd"], "SET_ACTIVITY");
-            assert_eq!(
-                payload["args"]["activity"]["details"],
-                "Minecraft is running"
-            );
+            assert_eq!(payload["args"]["activity"]["details"], "Playing Minecraft");
             write_frame(&mut server, OP_PING, &json!({ "ping": 1 }))
                 .await
                 .unwrap();
@@ -283,7 +282,7 @@ mod tests {
             assert_eq!(read_frame(&mut server).await.unwrap().0, OP_CLOSE);
         });
         client
-            .set_activity(&json!({ "details": "Minecraft is running" }))
+            .set_activity(&json!({ "details": "Playing Minecraft" }))
             .await
             .unwrap();
         client.clear_and_close().await;

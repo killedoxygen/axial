@@ -39,7 +39,6 @@ function configSnapshot(patch = {}) {
     onboarding_done: false,
     telemetry_enabled: false,
     discord_rpc_enabled: true,
-    discord_rpc_onboarding_seen: false,
     music_enabled: null,
     music_volume: null,
     music_track: 0,
