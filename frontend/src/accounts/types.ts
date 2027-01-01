@@ -1,7 +1,6 @@
 import type { SkinVariant } from '../generated/SkinVariant';
 
 export type UploadSkinVariant = SkinVariant | 'auto';
-export type SavedSkinSort = 'recent' | 'name' | 'equipped' | 'source';
 
 export const NO_CAPE_VALUE = '__none';
 
