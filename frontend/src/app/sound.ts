@@ -1,4 +1,5 @@
 import { launchSessions } from '../launch/state';
+import { local, saveLocalState } from './local-state';
 import { CAP, FELT, foley, KEY, keycap, largeCap, RATE, type Make } from './foley';
 
 interface Sounding {
@@ -195,6 +196,11 @@ export const Sound = {
     });
   },
 };
+
+export function setButtonSounds(on: boolean): void {
+  local.sounds = Sound.enabled = on;
+  saveLocalState();
+}
 
 /** Every part that is pressed and every field that is typed in. `data-sound="none"` keeps all inside it silent. */
 export function bindSounds(): void {

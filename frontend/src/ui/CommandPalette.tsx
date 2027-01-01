@@ -7,8 +7,8 @@ import { useScrollEdges } from './scroll-edges';
 import { Music } from '../music/music';
 import { reloadApplication } from '../settings/autosave';
 import { shortcutById, shortcutKeys, shortcutMatches } from '../app/shortcuts';
-import { Sound } from '../app/sound';
-import { local, saveLocalState } from '../app/local-state';
+import { Sound, setButtonSounds } from '../app/sound';
+import { local } from '../app/local-state';
 import { instances } from '../instances/state';
 import { launchSessions } from '../launch/state';
 import { instanceActionOf } from '../instances/action';
@@ -159,9 +159,7 @@ function buildCommands(): Command[] {
       icon: 'headphones',
       label: local.sounds ? 'Turn button sounds off' : 'Turn button sounds on',
       perform: () => {
-        local.sounds = !local.sounds;
-        Sound.enabled = local.sounds;
-        saveLocalState();
+        setButtonSounds(!local.sounds);
         close();
       },
     },

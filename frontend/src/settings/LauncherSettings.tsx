@@ -1,6 +1,6 @@
 import type { JSX } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
-import { local, saveLocalState } from '../app/local-state';
+import { local } from '../app/local-state';
 import {
   SHORTCUTS,
   captureCombo,
@@ -13,7 +13,7 @@ import {
   shortcutsVersion,
   type ShortcutId,
 } from '../app/shortcuts';
-import { Sound } from '../app/sound';
+import { setButtonSounds } from '../app/sound';
 import { offers } from '../app/store';
 import { toast } from '../app/toast';
 import { Music, musicStateVersion } from '../music/music';
@@ -33,9 +33,8 @@ function Sounds(): JSX.Element {
         name="Button sounds"
         on={on}
         onChange={() => {
-          local.sounds = Sound.enabled = !on;
+          setButtonSounds(!on);
           setOn(!on);
-          saveLocalState();
         }}
       />
       <div class="cp-music">
