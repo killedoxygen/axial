@@ -26,14 +26,6 @@ export const LOADER_COMPONENT_IDS: Record<Exclude<LoaderKey, 'vanilla'>, LoaderC
   neoforge: 'net.neoforged',
 };
 
-const LOADER_DEFAULT_ICON: Record<LoaderKey, string> = {
-  vanilla: 'stack',
-  fabric: 'compass',
-  quilt: 'palette',
-  forge: 'terminal',
-  neoforge: 'rectangle',
-};
-
 export function loaderKeyFromComponentId(componentId: LoaderComponentId | null | undefined): LoaderKey {
   const keys = Object.keys(LOADER_COMPONENT_IDS) as (keyof typeof LOADER_COMPONENT_IDS)[];
   return keys.find((key) => LOADER_COMPONENT_IDS[key] === componentId) ?? 'vanilla';
@@ -57,8 +49,4 @@ export function freeName(name: string, taken: readonly string[]): string {
   let free = name;
   for (let index = 2; taken.includes(free); index++) free = `${name} ${index}`;
   return free;
-}
-
-export function defaultIconFor(loader: LoaderKey): string {
-  return LOADER_DEFAULT_ICON[loader] ?? 'stack';
 }

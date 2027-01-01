@@ -4,7 +4,6 @@ import { getModpackTarget } from '../content/api';
 import { createInstance } from '../create/create-instance';
 import type { ModpackTarget } from '../generated/ModpackTarget';
 import { navigate, openCreateDraft, openCreateModpack } from '../app/route';
-import { defaultIconFor, type LoaderKey } from '../create/defaults';
 import { commitInstall, tellQueued } from './actions';
 import type { Fit } from './fit';
 import { selectionOf, unstageAll, type TrayItem } from './state';
@@ -66,7 +65,6 @@ export async function createEach(packs: StagedPack[], extras: TrayItem[]): Promi
     const result = await createInstance({
       name: target.name,
       selectionId: target.selection_id,
-      icon: defaultIconFor((target.loader ?? 'vanilla') as LoaderKey),
       modpack: { canonicalId: target.canonical_id, versionId: target.version_id },
     });
     if (!result.ok) continue;
