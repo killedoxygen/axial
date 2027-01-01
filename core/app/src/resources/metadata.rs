@@ -488,7 +488,7 @@ fn entry_exists<R: Read + Seek>(archive: &mut zip::ZipArchive<R>, path: &str) ->
     archive.index_for_name(path).is_some()
 }
 
-fn entry_bytes<R: Read + Seek>(
+pub(crate) fn entry_bytes<R: Read + Seek>(
     archive: &mut zip::ZipArchive<R>,
     path: &str,
     max: u64,
