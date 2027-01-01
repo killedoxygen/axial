@@ -57,8 +57,6 @@ struct ManagedRoot {
     effect_transition: Mutex<()>,
     continuations: Mutex<ManagedEffectContinuations>,
     file_identities: Mutex<ManagedFileIdentities>,
-    /// SHA-1 digests that this process computed, by revision of the file.
-    verified_sha1: Mutex<HashMap<axial_fs::FileRevisionObservation, [u8; 20]>>,
     #[cfg(test)]
     file_identity_comparisons: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
@@ -90,9 +88,6 @@ struct ManagedEffectTransition<'a> {
 struct ManagedFileProof {
     capability: Mutex<Option<FileCapability>>,
 }
-
-/// Clearing them only means that files are hashed again.
-const MAX_VERIFIED_SHA1_REVISIONS: usize = 1 << 16;
 
 /// Proofs by file identity. Dead ones are removed now and then.
 #[derive(Default)]
@@ -373,7 +368,6 @@ impl ManagedRoot {
                 receipts: BTreeMap::new(),
             }),
             file_identities: Mutex::default(),
-            verified_sha1: Mutex::default(),
             #[cfg(test)]
             file_identity_comparisons: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
@@ -495,38 +489,6 @@ impl ManagedRoot {
         let final_truth = self.require_settled_locked(transition);
         final_settlement.map_err(LoaderError::Io)?;
         final_truth
-    }
-
-    fn verified_sha1(&self, revision: &axial_fs::FileRevision) -> Option<[u8; 20]> {
-        self.verified_sha1
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&revision.observation())
-            .copied()
-    }
-
-    fn hash_revision(
-        &self,
-        file: &FileCapability,
-        revision: &axial_fs::FileRevision,
-        reverify: bool,
-        check: impl FnMut() -> Result<(), LoaderError>,
-    ) -> Result<([u8; 20], bool), LoaderError> {
-        if reverify && let Some(digest) = self.verified_sha1(revision) {
-            return Ok((digest, true));
-        }
-        hash_file(file, revision, check).map(|digest| (digest, false))
-    }
-
-    fn record_verified_sha1(&self, revision: &axial_fs::FileRevision, digest: [u8; 20]) {
-        let mut verified = self
-            .verified_sha1
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if verified.len() >= MAX_VERIFIED_SHA1_REVISIONS {
-            verified.clear();
-        }
-        verified.insert(revision.observation(), digest);
     }
 
     fn intern_file(
@@ -1379,17 +1341,6 @@ impl ManagedDir {
         name: &str,
         guard: &ManagedFileGuard,
         max_size: u64,
-        check: impl FnMut() -> Result<(), LoaderError>,
-    ) -> Result<[u8; 20], LoaderError> {
-        self.guarded_sha1(name, guard, max_size, false, check)
-    }
-
-    fn guarded_sha1(
-        &self,
-        name: &str,
-        guard: &ManagedFileGuard,
-        max_size: u64,
-        reuse_verified: bool,
         mut check: impl FnMut() -> Result<(), LoaderError>,
     ) -> Result<[u8; 20], LoaderError> {
         self.observe(|| {
@@ -1405,23 +1356,13 @@ impl ManagedDir {
             })?;
             // Callbacks can take the root transition lock, whose holders also take
             // the locks of file proofs. So no lock is held during this read.
-            let (digest, cached) = self.inner.root.hash_revision(
-                &file,
-                &guard.revision,
-                reuse_verified,
-                &mut check,
-            )?;
+            let digest = hash_file(&file, &guard.revision, &mut check)?;
             check()?;
             self.revalidate()?;
             if !guard.identity.matches(&file)? || file.validate_revision(&guard.revision).is_err() {
                 return Err(refused(
                     "managed guarded hash source changed during hashing".to_string(),
                 ));
-            }
-            if !cached {
-                self.inner
-                    .root
-                    .record_verified_sha1(&guard.revision, digest);
             }
             Ok(digest)
         })
