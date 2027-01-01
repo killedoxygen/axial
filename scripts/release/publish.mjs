@@ -51,7 +51,7 @@ export async function stagePublication({ source, assets, publicKey, changelog, g
     };
   }
   await writeFile(path.join(release, "SHA256SUMS"), `${sums.sort((a, b) => a.slice(66).localeCompare(b.slice(66))).join("\n")}\n`, { flag: "wx" });
-  const { notes } = changelogRelease(changelog, source.version);
+  const notes = changelogRelease(changelog, source.version);
   await writeFile(path.join(output, "notes.md"), `${NOTICE}\n\n${notes}\n`, { flag: "wx" });
   const page = `${REPOSITORY}/releases/tag/${source.tag}`;
   const feed = { version: source.version, notes: page, notes_url: page, pub_date: now.toISOString(), platforms };
@@ -59,7 +59,7 @@ export async function stagePublication({ source, assets, publicKey, changelog, g
   check(guide.split(RELEASE_SLOT).length === 2, "guide_release_slot_missing");
   const data = JSON.stringify({ version: source.version, page, downloads }).replaceAll("<", "\\u003c");
   await writeFile(path.join(site, "index.html"), guide.replace(RELEASE_SLOT, () => RELEASE_SLOT.replace("null", () => data)), { flag: "wx" });
-  return { tag: source.tag, feed_sha256: await digest(path.join(site, "latest.json")), files: sums.length };
+  return { tag: source.tag };
 }
 
 main(import.meta.url, async () => {

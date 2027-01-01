@@ -57,7 +57,7 @@ export function changelogRelease(text, version) {
   check(current?.[1].startsWith(`[${version}] - `), "release_not_latest_changelog_section");
   const notes = text.slice(current.index + current[0].length, headings[2]?.index ?? text.length).trim();
   check(notes.length > 0 && Buffer.byteLength(notes) <= 120 * 1024, "invalid_release_notes");
-  return { date: current[1].slice(-10), notes };
+  return notes;
 }
 
 export async function verifySource({ root = process.cwd(), tag, sourceSha, metadata }) {
@@ -87,8 +87,8 @@ export async function verifySource({ root = process.cwd(), tag, sourceSha, metad
   check(await git("status", "--porcelain", "--untracked-files=normal") === "", "source_tree_not_clean");
   const changelog = path.join(root, "CHANGELOG.md");
   await regularFile(changelog, 4 * 1024 ** 2);
-  return { schema: "axial.source.v1", app_id: APPLICATION_ID, ...identity, source_sha: sourceSha,
-    ...changelogRelease(await readFile(changelog, "utf8"), identity.version), changelog_sha256: await digest(changelog) };
+  changelogRelease(await readFile(changelog, "utf8"), identity.version);
+  return { schema: "axial.source.v1", app_id: APPLICATION_ID, ...identity, source_sha: sourceSha };
 }
 
 export async function verifyArtifacts(directory, source, platform) {
@@ -103,7 +103,7 @@ export async function verifyArtifacts(directory, source, platform) {
   if (manifest.files.some((entry) => entry.role === "updater-signature")) expected.push({ name: `${updater.name}.sig`, role: "updater-signature" });
   check(manifest.files.length === expected.length, "artifact_count_mismatch");
   const entries = await readdir(directory);
-  const required = ["artifacts.json", ...expected.flatMap(({ name }) => [name, `${name}.sha256`])];
+  const required = ["artifacts.json", ...expected.map(({ name }) => name)];
   if (entries.includes("artifacts.json.sig")) {
     await regularFile(path.join(directory, "artifacts.json.sig"), 8192);
     required.push("artifacts.json.sig");
@@ -115,11 +115,7 @@ export async function verifyArtifacts(directory, source, platform) {
     check(recorded.length === 1 && recorded[0].role === item.role && SHA.test(recorded[0].sha256), "invalid_artifact_record");
     const file = path.join(directory, item.name);
     const info = await regularFile(file, item.role === "updater" ? 512 * 1024 ** 2 : undefined);
-    const sha256 = await digest(file);
-    check(recorded[0].bytes === info.size && recorded[0].sha256 === sha256, "artifact_digest_mismatch");
-    const checksum = path.join(directory, `${item.name}.sha256`);
-    await regularFile(checksum, 1024);
-    check(await readFile(checksum, "utf8") === `${sha256}  ${item.name}\n`, "artifact_checksum_mismatch");
+    check(recorded[0].bytes === info.size && recorded[0].sha256 === await digest(file), "artifact_digest_mismatch");
   }
   return manifest;
 }
@@ -133,8 +129,7 @@ function minisignText(text, kind) {
 }
 
 // The caller must get the key from somewhere else than the release files.
-// Minisign checks the signature; that a checksum or .sig file exists says
-// nothing.
+// Minisign checks the signature; that a .sig file exists says nothing.
 export async function verifyUpdaterSignature(directory, manifest, publicKeyFile) {
   check(publicKeyFile, "publisher_key_unavailable");
   await regularFile(publicKeyFile, 8192);
@@ -160,7 +155,6 @@ export async function verifyUpdaterSignature(directory, manifest, publicKeyFile)
           version === `version:${releaseIdentity(manifest.tag).version}` && !extra.length, "signed_updater_identity_mismatch");
       }
     }
-    return { artifact_sha256: updater.sha256 };
   } finally {
     await rm(work, { recursive: true, force: true });
   }

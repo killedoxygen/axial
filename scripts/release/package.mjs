@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFile } from "node:child_process";
-import { chmod, copyFile, lstat, mkdir, mkdtemp, open, readdir, rm, writeFile } from "node:fs/promises";
+import { chmod, copyFile, lstat, mkdir, mkdtemp, open, readdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { APPLICATION_ID, hostPlatform, payloads, platformInfo } from "./matrix.mjs";
@@ -112,13 +112,10 @@ export async function packageArtifacts({ platform, source, binary, bundleRoot, o
     for (const item of artifacts) {
       const file = path.join(output, item.name);
       const info = await regularFile(file);
-      const sha256 = await digest(file);
-      await writeFile(`${file}.sha256`, `${sha256}  ${item.name}\n`, { flag: "wx" });
-      files.push({ ...item, bytes: info.size, sha256 });
+      files.push({ ...item, bytes: info.size, sha256: await digest(file) });
     }
     const manifest = { schema: "axial.artifacts.v1", app_id: APPLICATION_ID, platform,
-      tag: source.tag, source_sha: source.source_sha, files,
-      authenticity: "not-verified" };
+      tag: source.tag, source_sha: source.source_sha, files };
     await writeJson(path.join(output, "artifacts.json"), manifest);
     return manifest;
   } finally {
