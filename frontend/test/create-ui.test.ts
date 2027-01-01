@@ -169,9 +169,7 @@ test('staged setup commits the exact opaque plan and selection', async () => {
       '/instances/setup',
       {
         plan_id: 'setup-plan-8',
-        name: 'My instance',
-        selection_id: 'resolved|build+opaque',
-        icon: 'stack',
+        create: { name: 'My instance', selection_id: 'resolved|build+opaque', icon: 'stack' },
       },
     ],
   ]);
@@ -187,9 +185,7 @@ test('pack handoff keeps provider identity and exact version', async () => {
       {
         canonical_id: 'modrinth:opaque/pack',
         version_id: 'release+7',
-        name: 'My instance',
-        selection_id: 'minecraft|1.21.1',
-        icon: 'stack',
+        create: { name: 'My instance', selection_id: 'minecraft|1.21.1', icon: 'stack' },
       },
     ],
   ]);

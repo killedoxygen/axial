@@ -1641,47 +1641,11 @@ pub struct InstanceSetupPlanResponse {
     pub plan: ResolutionPlan,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct InstanceSetupExecuteRequest {
     pub plan_id: String,
     pub create: CreateInstanceRequest,
-}
-
-impl<'de> Deserialize<'de> for InstanceSetupExecuteRequest {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct FlatRequest;
-        impl<'de> serde::de::Visitor<'de> for FlatRequest {
-            type Value = InstanceSetupExecuteRequest;
-
-            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                formatter.write_str("a setup plan id and flat instance creation fields")
-            }
-
-            fn visit_map<M: serde::de::MapAccess<'de>>(
-                self,
-                mut map: M,
-            ) -> Result<Self::Value, M::Error> {
-                use serde::de::Error;
-                let mut fields = serde_json::Map::new();
-                while let Some((key, value)) = map.next_entry::<String, serde_json::Value>()? {
-                    if fields.insert(key, value).is_some() {
-                        return Err(M::Error::custom("duplicate setup field"));
-                    }
-                }
-                let plan_id = serde_json::from_value(
-                    fields
-                        .remove("plan_id")
-                        .ok_or_else(|| M::Error::missing_field("plan_id"))?,
-                )
-                .map_err(M::Error::custom)?;
-                // Serde's flatten would ignore deny_unknown_fields, so the rest
-                // is read by its own type.
-                let create = serde_json::from_value(serde_json::Value::Object(fields))
-                    .map_err(M::Error::custom)?;
-                Ok(InstanceSetupExecuteRequest { plan_id, create })
-            }
-        }
-        deserializer.deserialize_map(FlatRequest)
-    }
 }
 
 fn now_ms() -> u64 {
@@ -2070,26 +2034,26 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn retained_flat_setup_request_deserializes_without_accepting_paths() {
+    fn setup_request_refuses_unknown_and_repeated_fields() {
         let request: InstanceSetupExecuteRequest = serde_json::from_value(serde_json::json!({
-            "plan_id": "847aa4f8-e4e1-456e-9b8f-2532bd3287bb", "name": "With content",
-            "selection_id": "vanilla|1.21.4", "icon": "", "max_memory_mb": 4096
+            "plan_id": "847aa4f8-e4e1-456e-9b8f-2532bd3287bb", "create": {"name": "With content",
+            "selection_id": "vanilla|1.21.4", "icon": "", "max_memory_mb": 4096}
         }))
         .unwrap();
         assert_eq!(request.create.name, "With content");
         assert_eq!(request.create.max_memory_mb, Some(4096));
         assert!(
             serde_json::from_value::<InstanceSetupExecuteRequest>(serde_json::json!({
-                "plan_id": "847aa4f8-e4e1-456e-9b8f-2532bd3287bb", "name": "With content",
-                "selection_id": "vanilla|1.21.4", "path": "/unrelated"
+                "plan_id": "847aa4f8-e4e1-456e-9b8f-2532bd3287bb", "create": {"name": "With content",
+                "selection_id": "vanilla|1.21.4", "path": "/unrelated"}
             }))
             .is_err()
         );
         assert!(serde_json::from_str::<InstanceSetupExecuteRequest>(
-            r#"{"plan_id":"first","plan_id":"second","name":"Name","selection_id":"vanilla|1.21.4"}"#,
+            r#"{"plan_id":"first","plan_id":"second","create":{"name":"Name","selection_id":"vanilla|1.21.4"}}"#,
         ).is_err());
         assert!(serde_json::from_str::<InstanceSetupExecuteRequest>(
-            r#"{"plan_id":"first","name":"Name","name":"Other","selection_id":"vanilla|1.21.4"}"#,
+            r#"{"plan_id":"first","create":{"name":"Name","name":"Other","selection_id":"vanilla|1.21.4"}}"#,
         ).is_err());
     }
 

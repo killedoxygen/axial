@@ -1199,7 +1199,7 @@ const handlers: Record<string, Handler> = {
   'GET /instances/create-view/loader-builds': (_body, _path, request): CreateLoaderBuildsView =>
     createLoaderBuildsView(request),
   'POST /instances': (body): CreateInstanceResponse => createInstance(body),
-  'POST /instances/modpack': (body): CreateInstanceResponse => createInstance(body),
+  'POST /instances/modpack': (body): CreateInstanceResponse => createInstance(isRecord(body) ? body.create : undefined),
   'POST /instances/setup/plan': (body) => {
     if (
       !isRecord(body) ||
@@ -1227,7 +1227,7 @@ const handlers: Record<string, Handler> = {
     const selections = mockSetupPlans.get(body.plan_id);
     if (!selections) throw apiError(409, 'Conflict', { error: 'Setup plan is missing or expired.' });
     mockSetupPlans.delete(body.plan_id);
-    const created = createInstance(body);
+    const created = createInstance(body.create);
     mockContentInstall({ instance_id: created.id, selections, allow_incompatible: false });
     return created;
   },

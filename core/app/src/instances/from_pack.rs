@@ -170,58 +170,12 @@ impl PreparedPackCreation {
 }
 
 /// The instance checks its settings when it is created.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CreateFromModpackRequest {
     pub canonical_id: String,
     pub version_id: String,
     pub create: CreateInstanceRequest,
-}
-
-impl<'de> Deserialize<'de> for CreateFromModpackRequest {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct FlatRequest;
-        impl<'de> serde::de::Visitor<'de> for FlatRequest {
-            type Value = CreateFromModpackRequest;
-
-            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                formatter.write_str("a modpack identity and flat instance creation fields")
-            }
-
-            fn visit_map<M: serde::de::MapAccess<'de>>(
-                self,
-                mut map: M,
-            ) -> Result<Self::Value, M::Error> {
-                use serde::de::Error;
-                let mut fields = serde_json::Map::new();
-                while let Some((key, value)) = map.next_entry::<String, serde_json::Value>()? {
-                    if fields.insert(key, value).is_some() {
-                        return Err(M::Error::custom("duplicate modpack creation field"));
-                    }
-                }
-                let canonical_id = serde_json::from_value(
-                    fields
-                        .remove("canonical_id")
-                        .ok_or_else(|| M::Error::missing_field("canonical_id"))?,
-                )
-                .map_err(M::Error::custom)?;
-                let version_id = serde_json::from_value(
-                    fields
-                        .remove("version_id")
-                        .ok_or_else(|| M::Error::missing_field("version_id"))?,
-                )
-                .map_err(M::Error::custom)?;
-                // The settings refuse unknown fields themselves.
-                let create = serde_json::from_value(serde_json::Value::Object(fields))
-                    .map_err(M::Error::custom)?;
-                Ok(CreateFromModpackRequest {
-                    canonical_id,
-                    version_id,
-                    create,
-                })
-            }
-        }
-        deserializer.deserialize_map(FlatRequest)
-    }
 }
 
 /// The pack that an accepted setup installs.
@@ -444,14 +398,14 @@ mod tests {
     }
 
     #[test]
-    fn flat_frontend_request_uses_the_instance_settings_boundary() {
+    fn modpack_request_uses_the_instance_settings_boundary() {
         let request: CreateFromModpackRequest = serde_json::from_str(
             r##"{
             "canonical_id":"modrinth:fixture","version_id":"provider-v1",
-            "name":"Weekend pack","selection_id":"vanilla|1.21.4","icon":"box",
+            "create":{"name":"Weekend pack","selection_id":"vanilla|1.21.4","icon":"box",
             "max_memory_mb":6144,"tone":4,
             "window_width":1280,"window_height":720,"jvm_preset_id":"balanced",
-            "auto_optimize":false
+            "auto_optimize":false}
         }"##,
         )
         .unwrap();
@@ -465,7 +419,7 @@ mod tests {
             serde_json::from_str::<CreateFromModpackRequest>(
                 r#"{
             "canonical_id":"modrinth:fixture","version_id":"provider-v1",
-            "name":"Pack","selection_id":"vanilla|1.21.4","path":"/unrelated"
+            "create":{"name":"Pack","selection_id":"vanilla|1.21.4","path":"/unrelated"}
         }"#
             )
             .is_err()
@@ -474,7 +428,7 @@ mod tests {
             serde_json::from_str::<CreateFromModpackRequest>(
                 r#"{
             "canonical_id":"modrinth:fixture","version_id":"provider-v1",
-            "name":"Pack","name":"Other","selection_id":"vanilla|1.21.4"
+            "create":{"name":"Pack","name":"Other","selection_id":"vanilla|1.21.4"}
         }"#
             )
             .is_err()
