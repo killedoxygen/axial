@@ -36,6 +36,7 @@ uuid.workspace = true
 zip.workspace = true
 
 [dev-dependencies]
+axial-fs = { workspace = true, features = ["test-support"] }
 axial-resource = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(unix)'.dependencies]
