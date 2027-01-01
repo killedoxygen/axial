@@ -234,13 +234,9 @@ impl PublicError for ResourceError {
 impl PublicError for ModImportError {
     fn status(&self) -> StatusCode {
         match self {
-            Self::Count | Self::NotJar | Self::InvalidArchive(_) | Self::Unreadable(_) => {
-                StatusCode::BAD_REQUEST
-            }
+            Self::NotJar | Self::InvalidArchive(_) | Self::Unreadable(_) => StatusCode::BAD_REQUEST,
             Self::TooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
-            Self::Repeated(_) | Self::Duplicate(_) | Self::Busy | Self::Pending | Self::Changed => {
-                StatusCode::CONFLICT
-            }
+            Self::Duplicate(_) | Self::Busy | Self::Pending | Self::Changed => StatusCode::CONFLICT,
             Self::Files(trouble) => files_status(*trouble),
         }
     }

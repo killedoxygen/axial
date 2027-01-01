@@ -16,7 +16,6 @@ use crate::{
 use axial_fs::FileTrouble;
 use axial_minecraft::portable_path::managed_content_name_key;
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 use std::{
     io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
@@ -363,38 +362,22 @@ impl ResourceService {
         self.change_mod(id, from, Some(to))
     }
 
-    /// Adds the player's own jars through the content journal.
-    pub fn import_mods(
+    /// Adds a jar of the player through the content journal.
+    pub fn import_mod(
         &self,
         id: &InstanceId,
-        files: Vec<(String, Vec<u8>)>,
+        name: &str,
+        bytes: Vec<u8>,
     ) -> Result<
         TaskHandle<Result<mods::ModImportResponse, mods::ModImportError>>,
         mods::ModImportError,
     > {
         use mods::ModImportError;
-        if files.is_empty() || files.len() > mods::MOD_IMPORT_MAX_FILES {
-            return Err(ModImportError::Count);
-        }
-        let mut admitted = Vec::with_capacity(files.len());
-        let mut keys = std::collections::HashSet::new();
-        let mut digests = std::collections::HashSet::new();
-        for (name, bytes) in files {
-            let name = mods::validate_import(&name, &bytes)?;
-            if !keys.insert(managed_content_name_key(&name))
-                || !digests.insert(Sha256::digest(&bytes))
-            {
-                return Err(ModImportError::Repeated(name.as_str().into()));
-            }
-            admitted.push((name, bytes));
-        }
-        let imported = admitted
-            .iter()
-            .map(|(name, _)| name.as_str().to_string())
-            .collect::<Vec<_>>();
+        let name = mods::validate_import(name, &bytes)?;
+        let imported = vec![name.as_str().to_string()];
         let work = self
             .content
-            .import_local_mods(id, admitted)
+            .import_local_mod(id, name, bytes)
             .map_err(|_| ModImportError::Busy)?;
         self.tasks
             .try_spawn((), move |_cancel| async move {
@@ -602,7 +585,9 @@ pub(super) mod tests {
                     "v1".into(),
                     ContentKind::Mod,
                     ManagedContentFileName::new_exact("recorded.jar").unwrap(),
-                    Some(hex::encode(sha2::Sha512::digest(b"managed"))),
+                    Some(hex::encode(<sha2::Sha512 as sha2::Digest>::digest(
+                        b"managed",
+                    ))),
                     Some(7),
                     vec![],
                     None,
@@ -737,42 +722,18 @@ pub(super) mod tests {
         let game = root.path().join("instances").join(id.as_str());
         let raw = recorded_mod(&game, true);
         std::fs::write(game.join("mods/present.jar"), jar(b"present")).unwrap();
-        let refused = |files: Vec<(&str, Vec<u8>)>| {
-            service
-                .import_mods(
-                    &id,
-                    files
-                        .into_iter()
-                        .map(|(name, bytes)| (name.to_string(), bytes))
-                        .collect(),
-                )
-                .err()
-        };
-        assert_eq!(refused(vec![]), Some(ModImportError::Count));
-        assert_eq!(
-            refused(vec![("notes.txt", jar(b"a"))]),
-            Some(ModImportError::NotJar)
-        );
-        assert_eq!(
-            refused(vec![("off.jar.disabled", jar(b"a"))]),
-            Some(ModImportError::NotJar)
-        );
-        assert_eq!(
-            refused(vec![("../escape.jar", jar(b"a"))]),
-            Some(ModImportError::NotJar)
-        );
-        assert_eq!(
-            refused(vec![("broken.jar", b"not a zip".to_vec())]),
-            Some(ModImportError::InvalidArchive("broken.jar".into()))
-        );
-        assert_eq!(
-            refused(vec![("a.jar", jar(b"a")), ("A.JAR", jar(b"b"))]),
-            Some(ModImportError::Repeated("A.JAR".into()))
-        );
-        assert_eq!(
-            refused(vec![("a.jar", jar(b"a")), ("b.jar", jar(b"a"))]),
-            Some(ModImportError::Repeated("b.jar".into()))
-        );
+        for (name, bytes, error) in [
+            ("notes.txt", jar(b"a"), ModImportError::NotJar),
+            ("off.jar.disabled", jar(b"a"), ModImportError::NotJar),
+            ("../escape.jar", jar(b"a"), ModImportError::NotJar),
+            (
+                "broken.jar",
+                b"not a zip".to_vec(),
+                ModImportError::InvalidArchive("broken.jar".into()),
+            ),
+        ] {
+            assert_eq!(service.import_mod(&id, name, bytes).err(), Some(error));
+        }
         for (name, bytes) in [
             ("PRESENT.JAR", jar(b"other")),
             ("copy.jar", jar(b"present")),
@@ -780,7 +741,7 @@ pub(super) mod tests {
         ] {
             assert_eq!(
                 service
-                    .import_mods(&id, vec![(name.into(), bytes)])
+                    .import_mod(&id, name, bytes)
                     .unwrap()
                     .join()
                     .await
@@ -789,13 +750,7 @@ pub(super) mod tests {
             );
         }
         let imported = service
-            .import_mods(
-                &id,
-                vec![
-                    ("new.jar".into(), jar(b"new")),
-                    ("other.jar".into(), jar(b"other")),
-                ],
-            )
+            .import_mod(&id, "new.jar", jar(b"new"))
             .unwrap()
             .join()
             .await
@@ -803,7 +758,7 @@ pub(super) mod tests {
             .unwrap();
         assert_eq!(
             serde_json::to_value(&imported).unwrap(),
-            serde_json::json!({"imported":["new.jar","other.jar"]})
+            serde_json::json!({"imported":["new.jar"]})
         );
         assert_eq!(
             std::fs::read(game.join("mods/new.jar")).unwrap(),
@@ -817,7 +772,7 @@ pub(super) mod tests {
         assert!(
             listed
                 .iter()
-                .any(|entry| entry.name == "other.jar" && entry.enabled)
+                .any(|entry| entry.name == "new.jar" && entry.enabled)
         );
         service
             .delete_mod(&id, "new.jar")
@@ -838,9 +793,10 @@ pub(super) mod tests {
         std::fs::remove_dir(game.join("mods")).unwrap();
         let result = service
             .content
-            .import_local_mods(
+            .import_local_mod(
                 &id,
-                vec![(PortableName::new_exact("first.jar").unwrap(), jar(b"first"))],
+                PortableName::new_exact("first.jar").unwrap(),
+                jar(b"first"),
             )
             .unwrap()
             .join()
@@ -902,7 +858,9 @@ pub(super) mod tests {
                     "v1".into(),
                     ContentKind::ResourcePack,
                     ManagedContentFileName::new_exact("recorded.zip").unwrap(),
-                    Some(hex::encode(sha2::Sha512::digest(b"managed"))),
+                    Some(hex::encode(<sha2::Sha512 as sha2::Digest>::digest(
+                        b"managed",
+                    ))),
                     Some(7),
                     vec![],
                     None,
@@ -991,7 +949,9 @@ pub(super) mod tests {
             "v1".into(),
             ContentKind::Mod,
             ManagedContentFileName::new_exact("dependent.jar").unwrap(),
-            Some(hex::encode(sha2::Sha512::digest(b"dependent"))),
+            Some(hex::encode(<sha2::Sha512 as sha2::Digest>::digest(
+                b"dependent",
+            ))),
             Some(9),
             vec![ContentDependency {
                 project_id: Some("recorded".into()),

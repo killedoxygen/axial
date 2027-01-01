@@ -11,8 +11,6 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, io, path::Path};
 use ts_rs::TS;
 
-pub const MOD_IMPORT_MAX_FILES: usize = 64;
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct InstanceModInfo {
     pub name: String,
@@ -44,8 +42,6 @@ pub struct ModImportResponse {
 /// Names the player's own file, without its path.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ModImportError {
-    #[error("Choose between 1 and {MOD_IMPORT_MAX_FILES} mod files.")]
-    Count,
     #[error("Only .jar files can be added as mods.")]
     NotJar,
     #[error("{0} is not a readable mod archive.")]
@@ -54,8 +50,6 @@ pub enum ModImportError {
     TooLarge(String),
     #[error("{0} couldn't be read. Choose it again.")]
     Unreadable(String),
-    #[error("{0} was chosen more than once.")]
-    Repeated(String),
     #[error("{0} is already in this instance.")]
     Duplicate(String),
     #[error("The instance is in use. Wait for the game or the current change to finish.")]
