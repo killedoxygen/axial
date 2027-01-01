@@ -2486,11 +2486,6 @@ fn project(state: &State) -> InstallQueueStateResponse {
                 })
         })
         .collect();
-    let (state_id, status_label) = match (active.is_some(), total) {
-        (true, _) => ("active", "Installing"),
-        (_, 0) => ("empty", "Install queue"),
-        _ => ("queued", "Install queue"),
-    };
     // The failure comes back if its retry is removed from the queue, but both are never
     // offered at once.
     let failures = state
@@ -2510,18 +2505,10 @@ fn project(state: &State) -> InstallQueueStateResponse {
         active,
         items,
         view_model: InstallQueueViewModel {
-            state_id: state_id.into(),
-            status_label: status_label.into(),
-            title: "Install queue".into(),
-            summary: String::new(),
             queued_count: total,
             queued_count_label: format!("{total} queued"),
-            queued_item_label: "Queued installs".into(),
-            next_label: None,
-            active_queued_count_label: None,
             section_title: "Up next".into(),
             empty_title: "No queued installs".into(),
-            empty_summary: "Installations will appear here.".into(),
         },
         notice: None,
         started_install: None,
