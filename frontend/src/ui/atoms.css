@@ -211,9 +211,6 @@
 .cp-field:has(> .cp-face:first-child) {
   padding-left: var(--s2);
 }
-.cp-field:has(> .cp-unit:last-child) {
-  padding-right: var(--s2);
-}
 .cp-field > svg:first-child:not(.cp-face) {
   flex: none;
   width: 15px;
@@ -226,10 +223,6 @@
 }
 .cp-field:focus-within > svg:first-child:not(.cp-face) {
   color: var(--accent);
-}
-.cp-field:hover > .cp-unit {
-  background: var(--fill-3);
-  color: var(--text);
 }
 .cp-field input {
   flex: 1;
@@ -259,18 +252,6 @@
 }
 .cp-field:has(input:disabled) {
   opacity: var(--off);
-}
-.cp-unit {
-  flex: none;
-  display: inline-grid;
-  place-items: center;
-  min-width: 20px;
-  height: 20px;
-  padding: 0 var(--s2);
-  border-radius: var(--rad-chip);
-  background: var(--fill-2);
-  color: var(--text-dim);
-  font: var(--type-label);
 }
 
 .cp-chip {
