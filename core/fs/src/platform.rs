@@ -5,7 +5,7 @@ use std::io;
 use std::ops::ControlFlow;
 use std::path::Path;
 use unicode_casefold::UnicodeCaseFold;
-use unicode_normalization::char::{canonical_combining_class, decompose_canonical};
+use unicode_normalization::UnicodeNormalization;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum BindingState {
@@ -309,78 +309,17 @@ pub(crate) enum ParkDirectoryError {
     AppliedUnverified(io::Error),
 }
 
-/// Appends the key under which portable names are compared: case folding, then
-/// canonical decomposition. Names with the same key are the same name on some disk.
-/// With `bounded` it fails instead of allocating more than was reserved.
-pub(crate) fn write_portable_key(
-    name: &str,
-    key: &mut Vec<u8>,
-    normalization: &mut Vec<(u8, char)>,
-    bounded: bool,
-) -> io::Result<()> {
-    normalization.clear();
-    let mut exhausted = false;
-    'folded: for character in name.case_fold() {
-        decompose_canonical(character, |decomposed| {
-            if bounded && normalization.len() == normalization.capacity() {
-                exhausted = true;
-                return;
-            }
-            let class = canonical_combining_class(decomposed);
-            normalization.push((class, decomposed));
-            if class == 0 {
-                return;
-            }
-            let mut index = normalization.len() - 1;
-            while index > 0 && normalization[index - 1].0 > class {
-                normalization.swap(index - 1, index);
-                index -= 1;
-            }
-        });
-        if exhausted {
-            break 'folded;
-        }
-    }
-    if exhausted {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    for (_, character) in normalization.iter().copied() {
-        let mut encoded = [0_u8; 4];
-        let bytes = character.encode_utf8(&mut encoded).as_bytes();
-        if bounded {
-            extend_preallocated_key(key, bytes)?;
-        } else {
-            key.extend_from_slice(bytes);
-        }
-    }
-    Ok(())
-}
-
-pub(crate) fn portable_key(name: &str) -> Vec<u8> {
-    let mut key = Vec::new();
-    write_portable_key(name, &mut key, &mut Vec::new(), false)
-        .expect("unbounded portable key cannot exhaust its capacity");
-    key
-}
-
+/// Whether two names are the same name on some disk.
 pub(crate) fn leaf_names_equal(first: &OsStr, second: &OsStr) -> bool {
     if first == second {
         return true;
     }
     if let (Some(first), Some(second)) = (first.to_str(), second.to_str())
-        && portable_key(first) == portable_key(second)
+        && first.case_fold().nfd().eq(second.case_fold().nfd())
     {
         return true;
     }
     native::leaf_names_equal_native(first, second)
-}
-
-fn extend_preallocated_key(key: &mut Vec<u8>, bytes: &[u8]) -> io::Result<()> {
-    if key.capacity().saturating_sub(key.len()) < bytes.len() {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    key.extend_from_slice(bytes);
-    Ok(())
 }
 
 #[cfg(unix)]
