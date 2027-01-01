@@ -225,12 +225,12 @@ impl Guard {
     /// look at them as well. Nobody asks about them again until they change.
     async fn published(&self, game: PathBuf, files: Vec<(PathBuf, String)>) -> HashSet<String> {
         let read = blocking(move || {
-            let hash = |(file, revision): (PathBuf, String)| {
-                let hash = Sha512::digest(fs::read(&file)?);
-                Ok((hex::encode(hash), (file, revision)))
-            };
-            let hashes = files.into_iter().map(hash);
-            let hashes = hashes.collect::<io::Result<HashMap<_, _>>>()?;
+            // One mod can be there more than once.
+            let mut hashes = HashMap::<_, Vec<_>>::new();
+            for (file, revision) in files {
+                let hash = hex::encode(Sha512::digest(fs::read(&file)?));
+                hashes.entry(hash).or_default().push((file, revision));
+            }
             Ok((hashes, recorded(&game).unwrap_or_default()))
         });
         let Ok((mut hashes, record)) = read.await else {
@@ -248,15 +248,21 @@ impl Guard {
                 entry.sha512().into_iter().chain(pack)
             })
             .filter_map(|hash| hashes.remove(hash))
+            .flatten()
             .collect();
         let asked: Vec<_> = hashes.keys().cloned().collect();
         if !asked.is_empty()
             && let Ok(Ok(known)) = tokio::time::timeout(ASKS, self.content.identify(&asked)).await
         {
-            files.extend(known.keys().filter_map(|hash| hashes.remove(hash)));
+            files.extend(
+                known
+                    .keys()
+                    .filter_map(|hash| hashes.remove(hash))
+                    .flatten(),
+            );
         }
         files.extend(
-            hashes.into_values().filter(|(file, _)| {
+            hashes.into_values().flatten().filter(|(file, _)| {
                 site_of(file).is_some_and(|site| site.ends_with(".forgecdn.net"))
             }),
         );
@@ -354,6 +360,7 @@ pub(crate) mod tests {
         let id = InstanceId::new();
         let mods = || ModSet::observe(&game).unwrap();
         let file = bad(b"");
+        fs::write(home.join("mods/copy.jar"), &file).unwrap();
         for (provider, is_known) in [(ProviderId::Modrinth, true), (ProviderId::Local, false)] {
             fs::write(home.join("mods/bad.jar"), &file).unwrap();
             let pack = CanonicalId::for_project(provider, "pack");
