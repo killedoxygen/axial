@@ -377,20 +377,10 @@ fn suggest_skin_variant(rgba: &[u8]) -> SkinVariant {
 }
 
 fn encode_skin_png(rgba: &[u8]) -> Result<Vec<u8>, MediaError> {
-    encode_rgba_png(
-        rgba,
-        SKIN_WIDTH,
-        SKIN_HEIGHT,
-        "failed to normalize skin image",
-    )
+    encode_rgba_png(rgba, SKIN_WIDTH, SKIN_HEIGHT)
 }
 
-fn encode_rgba_png(
-    rgba: &[u8],
-    width: u32,
-    height: u32,
-    _error_message: &'static str,
-) -> Result<Vec<u8>, MediaError> {
+fn encode_rgba_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, MediaError> {
     let mut bytes = Vec::new();
     {
         let mut encoder = png::Encoder::new(&mut bytes, width, height);
@@ -458,5 +448,5 @@ pub fn normalize_cape_png(bytes: &[u8]) -> Result<Vec<u8>, MediaError> {
         frame.bit_depth,
     )?;
     reader.finish().map_err(|_| MediaError::InvalidPng)?;
-    encode_rgba_png(&rgba, frame.width, frame.height, "failed to normalize cape")
+    encode_rgba_png(&rgba, frame.width, frame.height)
 }
