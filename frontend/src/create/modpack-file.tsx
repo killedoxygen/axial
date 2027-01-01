@@ -1,8 +1,7 @@
 import type { JSX, RefObject } from 'preact';
 import { useRef, useState } from 'preact/hooks';
 import { identifyModpackFile } from './api';
-import { contentFilesOfKind, useContentFileDrop } from '../content/use-file-drop';
-import { pickNativeContentFiles } from '../content/native-files';
+import { useContentFileDrop, useContentFilePicker } from '../content/use-file-drop';
 import type { ContentFile } from '../platform/transport';
 import { beginCreateIntent, openCreateModpack } from '../app/route';
 import { errMessage } from '../app/toast';
@@ -22,7 +21,6 @@ export function useModpackFileImport(
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const busyRef = useRef(false);
-  const inputRef = useRef<HTMLInputElement | null>(null);
 
   const open = (files: ContentFile[]): void => {
     const [file] = files;
@@ -51,32 +49,10 @@ export function useModpackFileImport(
     onError: setError,
   });
 
+  const picker = useContentFilePicker({ kind: 'modpack', onFiles: open, onError: setError });
   const pick = (): void => {
-    if (busyRef.current) return;
-    void pickNativeContentFiles('modpack')
-      .then((files) => {
-        if (files === undefined) inputRef.current?.click();
-        else if (files) open(files);
-      })
-      .catch((reason: unknown) => setError(errMessage(reason)));
+    if (!busyRef.current) picker.pick();
   };
 
-  const input = (
-    <input
-      ref={inputRef}
-      type="file"
-      accept=".mrpack"
-      hidden
-      onChange={(event) => {
-        const chosen = Array.from(event.currentTarget.files ?? []);
-        event.currentTarget.value = '';
-        if (chosen.length === 0) return;
-        const files = contentFilesOfKind(chosen, 'modpack');
-        if (typeof files === 'string') setError(files);
-        else open(files);
-      }}
-    />
-  );
-
-  return { busy, error, dropActive: drop.active, dropHandlers: drop.handlers, pick, input };
+  return { busy, error, dropActive: drop.active, dropHandlers: drop.handlers, pick, input: picker.input };
 }
