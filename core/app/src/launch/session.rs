@@ -1657,7 +1657,6 @@ pub(super) mod tests {
         let (fixture, admitted) = recency_fixture().await;
         let before = admitted.record().clone();
         let registry = Registry::new(fixture.storage.clone());
-        assert!(registry.last_instance_id().unwrap().is_none());
         let (entry, manager, worker) = start_recency_fixture(
             admitted,
             fixture.storage.clone(),
@@ -1686,10 +1685,6 @@ pub(super) mod tests {
         let registry = Registry::new(fixture.storage.clone());
         let stored = registry.get_live(&before.instance.id).unwrap();
         assert_eq!(stored.instance.last_played_at, launched_at);
-        assert_eq!(
-            registry.last_instance_id().unwrap(),
-            Some(before.instance.id.clone())
-        );
         assert_eq!(stored.instance.revision, before.instance.revision + 1);
         assert_eq!(stored.instance.settings, before.instance.settings);
     }
@@ -1716,7 +1711,6 @@ pub(super) mod tests {
         let fixture = crate::testing::Fixture::builder().reopen(fixture);
         let registry = Registry::new(fixture.storage.clone());
         assert_eq!(registry.get_live(&before.instance.id).unwrap(), before);
-        assert!(registry.last_instance_id().unwrap().is_none());
     }
 
     #[tokio::test]
@@ -1728,7 +1722,7 @@ pub(super) mod tests {
         storage
             .transaction(|tx| -> Result<(), StorageError> {
                 tx.execute_batch(
-                    "CREATE TRIGGER reject_launch_recency BEFORE UPDATE ON instance_selection
+                    "CREATE TRIGGER reject_launch_recency BEFORE UPDATE ON instances
                      BEGIN SELECT RAISE(ABORT, 'fixture write failure'); END;",
                 )?;
                 Ok(())
@@ -1768,7 +1762,6 @@ pub(super) mod tests {
         worker.await.unwrap();
         let registry = Registry::new(storage);
         assert_eq!(registry.get_live(&before.instance.id).unwrap(), before);
-        assert!(registry.last_instance_id().unwrap().is_none());
         assert_eq!(entry.current().phase, SessionPhase::Exited);
     }
 

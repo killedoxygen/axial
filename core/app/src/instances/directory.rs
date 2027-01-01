@@ -370,6 +370,7 @@ fn instances_parent(pin: &GenerationPin) -> InstanceResult<ScopedDirectory> {
     Ok(root.open_directory(&PortableName::new_exact("instances").expect("fixed portable name"))?)
 }
 
+/// Nothing uses `instance_selection`, but a released text never changes.
 pub const MIGRATION: Migration = Migration {
     id: "instances.v1",
     sql: "CREATE TABLE instances (
@@ -435,29 +436,6 @@ impl Registry {
         self.storage.read(|connection| get_in(connection, id))
     }
 
-    pub fn last_instance_id(&self) -> InstanceResult<Option<InstanceId>> {
-        self.storage.read(|connection| {
-            let raw: Option<String> = connection.query_row(
-                "SELECT instance_id FROM instance_selection WHERE singleton = 1",
-                [],
-                |row| row.get(0),
-            )?;
-            raw.map(|id| id.parse()).transpose()
-        })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn select(&self, id: &InstanceId) -> InstanceResult<()> {
-        self.storage.transaction(|tx| {
-            get_in(tx, id)?;
-            tx.execute(
-                "UPDATE instance_selection SET instance_id = ?1 WHERE singleton = 1",
-                [id.as_str()],
-            )?;
-            Ok(())
-        })
-    }
-
     fn record_successful_launch(
         &self,
         expected: &InstanceRecord,
@@ -468,15 +446,7 @@ impl Registry {
             require_exact(&record, expected)?;
             record.instance.last_played_at = launched_at.to_owned();
             advance(&mut record)?;
-            write(tx, &record)?;
-            let selected = tx.execute(
-                "UPDATE instance_selection SET instance_id = ?1 WHERE singleton = 1",
-                [record.instance.id.as_str()],
-            )?;
-            if selected != 1 {
-                return Err(InstanceError::Conflict);
-            }
-            Ok(())
+            write(tx, &record)
         })
     }
 
@@ -535,10 +505,6 @@ impl Registry {
         require_exact(&record, expected)?;
         tx.execute(
             "DELETE FROM instances WHERE id = ?1",
-            [record.instance.id.as_str()],
-        )?;
-        tx.execute(
-            "UPDATE instance_selection SET instance_id = NULL WHERE instance_id = ?1",
             [record.instance.id.as_str()],
         )?;
         Ok(())
@@ -689,7 +655,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn restart_preserves_identity_settings_and_selection() {
+    fn restart_preserves_identity_and_settings() {
         let temp = tempfile::Builder::new()
             .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
             .unwrap();
@@ -699,7 +665,6 @@ pub(crate) mod tests {
             storage.migrate(&[MIGRATION]).unwrap();
             let registry = Registry::new(storage);
             let created = publish(&registry, "Weekend / friends");
-            registry.select(&created.instance.id).unwrap();
             registry
                 .update(
                     &created.instance.id,
@@ -715,45 +680,11 @@ pub(crate) mod tests {
         let storage = Arc::new(MetadataStore::open(&path).unwrap());
         storage.migrate(&[MIGRATION]).unwrap();
         let registry = Registry::new(storage);
-        assert_eq!(registry.list().unwrap(), vec![expected.clone()]);
-        assert_eq!(
-            registry.last_instance_id().unwrap(),
-            Some(expected.instance.id.clone())
-        );
+        assert_eq!(registry.list().unwrap(), vec![expected]);
     }
 
     #[test]
-    fn launch_recency_rolls_back_both_fields_when_selection_write_fails() {
-        let registry = memory();
-        let previous = publish(&registry, "Previous");
-        registry
-            .record_successful_launch(&previous, "2026-09-26T10:00:00.000Z")
-            .unwrap();
-        let current = publish(&registry, "Current");
-        registry
-            .storage()
-            .transaction(|tx| -> InstanceResult<()> {
-                tx.execute_batch(
-                    "CREATE TRIGGER reject_launch_selection BEFORE UPDATE ON instance_selection
-                     BEGIN SELECT RAISE(ABORT, 'fixture write failure'); END;",
-                )?;
-                Ok(())
-            })
-            .unwrap();
-        assert!(
-            registry
-                .record_successful_launch(&current, "2026-09-27T10:00:00.000Z")
-                .is_err()
-        );
-        assert_eq!(registry.get_live(&current.instance.id).unwrap(), current);
-        assert_eq!(
-            registry.last_instance_id().unwrap(),
-            Some(previous.instance.id)
-        );
-    }
-
-    #[test]
-    fn stale_launch_cannot_overwrite_instance_settings_or_selection() {
+    fn stale_launch_cannot_overwrite_instance_settings() {
         let registry = memory();
         let captured = publish(&registry, "Current");
         let edited = registry
@@ -770,7 +701,6 @@ pub(crate) mod tests {
             Err(InstanceError::Conflict)
         ));
         assert_eq!(registry.get_live(&captured.instance.id).unwrap(), edited);
-        assert!(registry.last_instance_id().unwrap().is_none());
     }
 
     #[test]
