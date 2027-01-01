@@ -105,11 +105,12 @@ impl SetupWork {
     }
 
     /// Removes the instance too, unless the player has changed it already.
-    pub(crate) async fn remove(&self) -> InstanceResult<Option<InstanceId>> {
+    pub(crate) async fn remove(&self) -> InstanceResult<()> {
         let removed = self.instances.delete_untouched(self.admitted.clone())?;
         let removed = removed.join().await;
-        let removed = removed.unwrap_or(Err(InstanceError::SettlementRequired))?;
-        Ok(removed.then(|| self.admitted.record().instance.id.clone()))
+        removed
+            .unwrap_or(Err(InstanceError::SettlementRequired))
+            .map(drop)
     }
 
     /// The queue has checked the version before. The content keeps its own

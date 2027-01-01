@@ -597,7 +597,7 @@ impl InstallQueue {
         project(&self.inner.state.lock().expect("install queue lock"))
     }
     /// Dismissed for every window. A failure that is gone counts as dismissed.
-    pub fn dismiss_failure(&self, operation_id: &OperationId) -> InstallQueueStateResponse {
+    pub fn dismiss_failure(&self, operation_id: &OperationId) {
         let mut state = self.inner.state.lock().expect("install queue lock");
         let before = state.failures.len();
         state
@@ -606,7 +606,6 @@ impl InstallQueue {
         if state.failures.len() != before {
             publish(&self.inner, &mut state);
         }
-        project(&state)
     }
     /// The game that something in the queue gives this instance.
     pub(crate) fn coming_game(&self, id: &InstanceId) -> Option<Game> {
@@ -753,35 +752,34 @@ impl InstallQueue {
     pub async fn enqueue(
         &self,
         request: InstallQueueRequest,
-    ) -> Result<InstallQueueStateResponse, InstallError> {
+    ) -> Result<InstallAccepted, InstallError> {
         self.enqueue_with_placement(request, false).await
     }
 
     pub async fn retry(
         &self,
         request: InstallQueueRequest,
-    ) -> Result<InstallQueueStateResponse, InstallError> {
-        let response = self.enqueue_with_placement(request, true).await?;
-        self.settle_started(response).await
+    ) -> Result<InstallAccepted, InstallError> {
+        let accepted = self.enqueue_with_placement(request, true).await?;
+        self.settle_started(accepted).await
     }
 
     /// Asking again for an interrupted content change settles that change.
     async fn settle_started(
         &self,
-        response: InstallQueueStateResponse,
-    ) -> Result<InstallQueueStateResponse, InstallError> {
-        let Some(id) = response
+        mut accepted: InstallAccepted,
+    ) -> Result<InstallAccepted, InstallError> {
+        let Some(id) = accepted
             .started_install
             .as_ref()
             .filter(|started| started.view_model.phase_id == "settlement_required")
             .map(|started| started.install_id.clone())
         else {
-            return Ok(response);
+            return Ok(accepted);
         };
         self.recover_content(&id).await?;
-        let mut settled = self.snapshot();
-        settled.started_install = self.status(&id).ok().as_ref().map(start_response);
-        Ok(settled)
+        accepted.started_install = self.status(&id).ok().map(start_response);
+        Ok(accepted)
     }
 
     pub(crate) fn has_setup_work(&self, id: &InstanceId) -> bool {
@@ -837,7 +835,7 @@ impl InstallQueue {
         &self,
         id: &InstanceId,
         front: bool,
-    ) -> Result<Option<InstallQueueStateResponse>, InstallError> {
+    ) -> Result<Option<InstallAccepted>, InstallError> {
         let work = self
             .inner
             .state
@@ -859,7 +857,7 @@ impl InstallQueue {
         &self,
         work: SetupWork,
         front: bool,
-    ) -> Result<InstallQueueStateResponse, InstallError> {
+    ) -> Result<InstallAccepted, InstallError> {
         let pin = work.instance().generation().clone();
         let version_id = &work.instance().record().instance.version_id;
         let first = self
@@ -867,9 +865,9 @@ impl InstallQueue {
             .await?;
         let request = work.request();
         let item = self.resolve_target(&request).await?;
-        let response = self.enqueue_resolved(first, request, item, pin, Some(work), front);
+        let accepted = self.enqueue_resolved(first, request, item, pin, Some(work), front);
         self.resume_queued();
-        self.settle_started(response?).await
+        self.settle_started(accepted?).await
     }
 
     /// What installs this version first, if it isn't ready.
@@ -890,7 +888,7 @@ impl InstallQueue {
         &self,
         request: InstallQueueRequest,
         front: bool,
-    ) -> Result<InstallQueueStateResponse, InstallError> {
+    ) -> Result<InstallAccepted, InstallError> {
         let item = self.resolve_target(&request).await?;
         let pin = self.inner.library.admit();
         let pin = pin.map_err(|_| InstallError::LibraryUnavailable)?;
@@ -918,7 +916,7 @@ impl InstallQueue {
         pin: GenerationPin,
         setup: Option<SetupWork>,
         front: bool,
-    ) -> Result<InstallQueueStateResponse, InstallError> {
+    ) -> Result<InstallAccepted, InstallError> {
         let mut state = self.inner.state.lock().expect("install queue lock");
         let is_queued = (state.entries.values())
             .any(|entry| !entry.status.phase.is_finished() && entry.request == request);
@@ -938,14 +936,9 @@ impl InstallQueue {
             first.and_then(|()| self.admit_locked(&mut state, request, item, pin, setup, false))
         };
         publish(&self.inner, &mut state);
-        result.map(|id| {
-            project_with_started(
-                &state,
-                state
-                    .entries
-                    .get(&id)
-                    .map(|entry| start_response(&entry.view(&id))),
-            )
+        result.map(|id| InstallAccepted {
+            started_install: (state.entries.get(&id)).map(|entry| start_response(entry.view(&id))),
+            notice: None,
         })
     }
 
@@ -1039,7 +1032,7 @@ impl InstallQueue {
         Ok(id)
     }
 
-    pub async fn remove(&self, id: &str) -> Result<InstallQueueStateResponse, InstallError> {
+    pub async fn remove(&self, id: &str) -> Result<InstallAccepted, InstallError> {
         let setup = {
             let state = self.inner.state.lock().expect("install queue lock");
             if state.active.as_deref() == Some(id) {
@@ -1051,7 +1044,8 @@ impl InstallQueue {
             state.entries.get(id).and_then(|entry| entry.setup.clone())
         };
         let Some(work) = setup else {
-            return self.remove_queued(id);
+            self.remove_queued(id)?;
+            return Ok(InstallAccepted::default());
         };
         let queue = self.clone();
         let id = id.to_owned();
@@ -1063,19 +1057,16 @@ impl InstallQueue {
                 let mut state = queue.inner.state.lock().expect("install queue lock");
                 state.registry_revision = state.registry_revision.saturating_add(1);
                 publish(&queue.inner, &mut state);
-                let mut response = project(&state);
-                match result {
-                    Ok(removed) => response.removed_instance_id = removed.map(|id| id.to_string()),
-                    Err(error) => {
-                        response.notice = Some(InstallQueueNoticeViewModel {
-                            state_id: "instance_stays".into(),
-                            tone: Tone::Warn,
-                            message: "Removed from queue. Its instance is still there.".into(),
-                            detail: Some(error.to_string()),
-                        })
-                    }
-                }
-                Ok(response)
+                let notice = result.err().map(|error| InstallQueueNoticeViewModel {
+                    state_id: "instance_stays".into(),
+                    tone: Tone::Warn,
+                    message: "Removed from queue. Its instance is still there.".into(),
+                    detail: Some(error.to_string()),
+                });
+                Ok(InstallAccepted {
+                    notice,
+                    ..InstallAccepted::default()
+                })
             })
             .map_err(|_| InstallError::Busy)?
             .join()
@@ -1083,7 +1074,7 @@ impl InstallQueue {
             .map_err(|_| InstallError::SettlementRequired)?
     }
 
-    fn remove_queued(&self, id: &str) -> Result<InstallQueueStateResponse, InstallError> {
+    fn remove_queued(&self, id: &str) -> Result<(), InstallError> {
         let mut state = self.inner.state.lock().expect("install queue lock");
         if state.active.as_deref() == Some(id) {
             return Err(InstallError::Busy);
@@ -1101,7 +1092,7 @@ impl InstallQueue {
         state.queued.remove(position);
         state.registry_revision = state.registry_revision.saturating_add(1);
         publish(&self.inner, &mut state);
-        Ok(project(&state))
+        Ok(())
     }
 
     /// After a restart: settle the content change that was interrupted.
@@ -2158,11 +2149,11 @@ fn settles_first(storage: &MetadataStore, instance_id: &str) -> bool {
     })
 }
 
-fn start_response(status: &InstallStatusResponse) -> InstallStartResponse {
+fn start_response(status: InstallStatusResponse) -> InstallStartResponse {
     InstallStartResponse {
-        install_id: status.install_id.clone(),
-        operation_id: status.operation_id.clone(),
-        view_model: status.view_model.clone(),
+        install_id: status.install_id,
+        operation_id: status.operation_id,
+        view_model: status.view_model,
     }
 }
 /// What stopped the content of a new instance.
@@ -2271,14 +2262,6 @@ fn publish(inner: &Inner, state: &mut State) {
     state.revision = state.revision.saturating_add(1);
     inner.latest.send_replace(project(state));
 }
-fn project_with_started(
-    state: &State,
-    started_install: Option<InstallStartResponse>,
-) -> InstallQueueStateResponse {
-    let mut snapshot = project(state);
-    snapshot.started_install = started_install;
-    snapshot
-}
 fn project(state: &State) -> InstallQueueStateResponse {
     let active = state.active.as_ref().and_then(|id| {
         let entry = state.entries.get(id)?;
@@ -2340,9 +2323,6 @@ fn project(state: &State) -> InstallQueueStateResponse {
         failures,
         active,
         items,
-        notice: None,
-        started_install: None,
-        removed_instance_id: None,
     }
 }
 #[cfg(test)]
@@ -2682,18 +2662,12 @@ pub(crate) mod tests {
 
         let failure = queue.snapshot().failures.remove(0);
         let revision = queue.snapshot().revision;
-        assert!(
-            queue
-                .dismiss_failure(&failure.operation_id)
-                .failures
-                .is_empty()
-        );
+        queue.dismiss_failure(&failure.operation_id);
         let dismissed = queue.snapshot();
+        assert!(dismissed.failures.is_empty());
         assert!(dismissed.revision > revision);
-        assert_eq!(
-            queue.dismiss_failure(&failure.operation_id).revision,
-            dismissed.revision
-        );
+        queue.dismiss_failure(&failure.operation_id);
+        assert_eq!(queue.snapshot().revision, dismissed.revision);
     }
 
     #[tokio::test]
@@ -2972,7 +2946,7 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!(retried.started_install.unwrap().install_id, original_ids[1]);
-        let new_retry = queue
+        queue
             .retry(InstallQueueRequest::Vanilla {
                 version_id: "new-retry".into(),
             })
@@ -2980,7 +2954,8 @@ pub(crate) mod tests {
             .unwrap();
         let expected = ["new-retry", "second", "first", "third"];
         assert_eq!(
-            new_retry
+            queue
+                .snapshot()
                 .items
                 .iter()
                 .map(|item| item.install_item.version_id.as_str())
@@ -3094,7 +3069,8 @@ pub(crate) mod tests {
             let queue = queue.with_content(content.clone(), mutations.clone());
             let accepted = queue.enqueue_setup(work.clone(), false).await.unwrap();
             let content_id = accepted.started_install.unwrap().install_id;
-            let runtime_id = accepted
+            let runtime_id = queue
+                .snapshot()
                 .items
                 .iter()
                 .find(|item| item.kind == InstallKind::Vanilla)
@@ -3120,6 +3096,7 @@ pub(crate) mod tests {
                 .unwrap();
             let resumed = restarted.enqueue_setup(work.clone(), true).await.unwrap();
             assert_eq!(resumed.started_install.unwrap().install_id, content_id);
+            let resumed = restarted.snapshot();
             assert_eq!(
                 resumed
                     .items
@@ -3134,15 +3111,13 @@ pub(crate) mod tests {
             );
             assert_eq!(resumed.items[0].install_item.version_id, "1.21.4");
             assert_eq!(resumed.items[2].install_item.version_id, "unrelated");
-            let revision = restarted.snapshot().registry_revision;
-            let removed = restarted.remove(&content_id).await.unwrap();
-            assert!(removed.registry_revision > revision);
+            restarted.remove(&content_id).await.unwrap();
+            assert!(restarted.snapshot().registry_revision > resumed.registry_revision);
             assert_eq!(
                 restarted.status(&content_id).unwrap().outcome,
                 Some(InstallOutcome::Removed)
             );
             if user_edit {
-                assert!(removed.removed_instance_id.is_none());
                 assert!(instances.registry().get_live(&instance_id).is_ok());
                 assert!(crate::instances::setup::has_pending(&storage, &instance_id).unwrap());
                 assert_eq!(
@@ -3150,10 +3125,6 @@ pub(crate) mod tests {
                     b"Keep these notes"
                 );
             } else {
-                assert_eq!(
-                    removed.removed_instance_id.as_deref(),
-                    Some(instance_id.as_str())
-                );
                 assert!(instances.registry().get_live(&instance_id).is_err());
                 assert!(!crate::instances::setup::has_pending(&storage, &instance_id).unwrap());
                 assert!(!directory.exists());
@@ -3251,13 +3222,13 @@ pub(crate) mod tests {
                 Err(InstallError::InvalidRequest)
             ));
             assert!(telemetry.queued_events_for_test().is_empty());
-            let accepted = queue
+            queue
                 .enqueue(InstallQueueRequest::Vanilla {
                     version_id: "settled-failure-fixture".into(),
                 })
                 .await
                 .unwrap();
-            let id = accepted.items[0].queue_id.clone();
+            let id = queue.snapshot().items[0].queue_id.clone();
             {
                 let mut state = queue.inner.state.lock().unwrap();
                 assert_eq!(state.queued.pop_front().as_deref(), Some(id.as_str()));
@@ -3299,13 +3270,13 @@ pub(crate) mod tests {
                     Some(InstallOutcome::Failed)
                 );
             }
-            let cancelled = queue
+            queue
                 .enqueue(InstallQueueRequest::Vanilla {
                     version_id: "cancelled-fixture".into(),
                 })
                 .await
                 .unwrap();
-            let cancelled_id = cancelled.items[0].queue_id.clone();
+            let cancelled_id = queue.snapshot().items[0].queue_id.clone();
             {
                 let mut state = queue.inner.state.lock().unwrap();
                 assert_eq!(
@@ -3491,17 +3462,19 @@ pub(crate) mod tests {
         let pin = library.admit().unwrap();
         let blocker = hold_library(&exclusions, &pin);
         let before = std::fs::read_dir(root.path()).unwrap().count();
-        let queued = queue
+        queue
             .enqueue(InstallQueueRequest::Vanilla {
                 version_id: "queued-fixture".into(),
             })
             .await
             .unwrap();
+        let queued = queue.snapshot();
         assert!(queued.active.is_none());
         assert_eq!(queued.items.len(), 1);
         let id = queued.items[0].queue_id.clone();
         assert_eq!(queued.items[0].remove_action.action, "remove_from_queue");
-        assert!(queue.remove(&id).await.unwrap().items.is_empty());
+        queue.remove(&id).await.unwrap();
+        assert!(queue.snapshot().items.is_empty());
         assert_eq!(
             queue.status(&id).unwrap().outcome,
             Some(InstallOutcome::Removed)

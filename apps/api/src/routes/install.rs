@@ -45,7 +45,7 @@ async fn enqueue(
     request: Result<Json<InstallQueueRequest>, JsonRejection>,
 ) -> ApiResult<InstallAccepted> {
     let request = request.or_refuse(|| InstallError::InvalidRequest)?;
-    Ok(Json(queue.enqueue(request).await?.into()))
+    Ok(Json(queue.enqueue(request).await?))
 }
 async fn retry(
     State((queue, setup)): State<(Arc<InstallQueue>, Arc<SetupService>)>,
@@ -55,13 +55,13 @@ async fn retry(
     if setup.retry_queued_setup(&request).await? {
         return Ok(Json(InstallAccepted::default()));
     }
-    Ok(Json(queue.retry(request).await?.into()))
+    Ok(Json(queue.retry(request).await?))
 }
 async fn remove(
     State(queue): State<Arc<InstallQueue>>,
     Path(id): Path<String>,
 ) -> ApiResult<InstallAccepted> {
-    Ok(Json(queue.remove(&id).await?.into()))
+    Ok(Json(queue.remove(&id).await?))
 }
 async fn dismiss_failure(
     State(queue): State<Arc<InstallQueue>>,
@@ -69,7 +69,8 @@ async fn dismiss_failure(
 ) -> ApiResult<InstallAccepted> {
     let operation_id = axial_app::public::OperationId::parse(&operation_id)
         .map_err(|_| InstallError::InvalidRequest)?;
-    Ok(Json(queue.dismiss_failure(&operation_id).into()))
+    queue.dismiss_failure(&operation_id);
+    Ok(Json(InstallAccepted::default()))
 }
 #[cfg(test)]
 mod tests {
