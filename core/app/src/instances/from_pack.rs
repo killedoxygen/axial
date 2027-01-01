@@ -278,7 +278,9 @@ impl SetupService {
                 service.queue_setup(admitted, Some(prepared), false).await
             })
             .map_err(|_| InstanceError::Closed)?;
-        self.finish_setup(work).await
+        work.join()
+            .await
+            .map_err(|_| InstanceError::SettlementRequired)?
     }
 }
 

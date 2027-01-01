@@ -31,7 +31,7 @@ use crate::{
     library::GenerationPin,
     public::Tone,
     settings::ConfigJvmPreset,
-    tasks::{CancellationToken, TaskHandle},
+    tasks::CancellationToken,
     timestamp::now_ms,
 };
 use axial_fs::FileTrouble;
@@ -321,7 +321,9 @@ impl SetupService {
                 service.queue_setup(admitted, None, false).await
             })
             .map_err(|_| InstanceError::Closed)?;
-        self.finish_setup(work).await
+        work.join()
+            .await
+            .map_err(|_| InstanceError::SettlementRequired)?
     }
 
     pub async fn resume_setup(
@@ -486,29 +488,7 @@ impl SetupService {
                     .insert(id.clone(), rejected);
                 InstanceError::Closed
             })?;
-        self.finish_setup(work).await
-    }
-
-    pub(super) async fn finish_setup(
-        &self,
-        work: TaskHandle<InstanceResult<CreateInstanceResponse>>,
-    ) -> InstanceResult<CreateInstanceResponse> {
-        let installs = self.installs.clone();
-        let (sender, receiver) = tokio::sync::oneshot::channel();
-        // The work goes on without the caller. This only updates the views once
-        // it has ended.
-        tokio::spawn(async move {
-            let result = match work.join().await {
-                Ok(result) => {
-                    installs.invalidate_registry();
-                    result
-                }
-                Err(_) => Err(InstanceError::SettlementRequired),
-            };
-            drop(installs);
-            let _ = sender.send(result);
-        });
-        receiver
+        work.join()
             .await
             .map_err(|_| InstanceError::SettlementRequired)?
     }
@@ -551,6 +531,7 @@ impl SetupService {
                 .insert(id.clone(), admitted);
             setup_result(false)
         };
+        self.installs.invalidate_registry();
         Ok(CreateInstanceResponse { id, view_model })
     }
 
