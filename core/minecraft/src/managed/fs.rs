@@ -2740,11 +2740,8 @@ impl ManagedLibraryOperation {
         limit: usize,
         listed: impl Fn(&[u8]) -> Option<Vec<(String, u64, [u8; 20])>>,
     ) -> io::Result<Vec<ManagedNativeDirectory>> {
-        const MANIFEST: &str = ".axial-native-manifest.json";
         const MAX_MANIFEST_BYTES: u64 = 4 << 20;
         const MAX_BATCH_MANIFEST_BYTES: u64 = 16 << 20;
-        const MAX_BATCH_FILES: usize = 4096;
-        const MAX_BATCH_PAYLOAD_BYTES: u64 = 512 << 20;
         self.revalidate()?;
         let managed = self.managed_directory().map_err(loader_io)?;
         let Some(natives) = managed
@@ -2778,7 +2775,7 @@ impl ManagedLibraryOperation {
                 let Some(directory) = natives.open_child_if_exists(&name)? else {
                     return Ok(None);
                 };
-                let Some(manifest_guard) = directory.inspect_regular_file(MANIFEST)? else {
+                let Some(manifest_guard) = directory.inspect_regular_file(NATIVE_MANIFEST)? else {
                     return Ok(None);
                 };
                 if manifest_guard.size > MAX_MANIFEST_BYTES {
@@ -2792,21 +2789,22 @@ impl ManagedLibraryOperation {
                 }
                 manifest_bytes = total;
                 let manifest = directory.read_guarded_file_bounded(
-                    MANIFEST,
+                    NATIVE_MANIFEST,
                     &manifest_guard,
                     MAX_MANIFEST_BYTES,
                 )?;
-                let Some(files) = listed(&manifest).filter(|files| files.len() < 4096) else {
+                let Some(files) = listed(&manifest).filter(|files| files.len() < MAX_NATIVE_FILES)
+                else {
                     return Ok(None);
                 };
                 let Some(count) = file_count.checked_add(files.len() + 1) else {
                     return Ok(None);
                 };
-                if count > MAX_BATCH_FILES {
+                if count > MAX_NATIVE_FILES {
                     return Ok(None);
                 }
                 file_count = count;
-                let manifest_name = PortableFileName::new_exact(MANIFEST)
+                let manifest_name = PortableFileName::new_exact(NATIVE_MANIFEST)
                     .map_err(|_| refused("native manifest name"))?;
                 let mut names = std::collections::HashSet::from([manifest_name.key()]);
                 let mut portable_files = Vec::with_capacity(files.len());
@@ -2815,7 +2813,7 @@ impl ManagedLibraryOperation {
                     let Ok(portable) = PortableFileName::new_exact(file) else {
                         return Ok(None);
                     };
-                    if !names.insert(portable.key()) || *size > (128 << 20) {
+                    if !names.insert(portable.key()) || *size > MAX_NATIVE_FILE_BYTES {
                         return Ok(None);
                     }
                     let Some(total) = bytes.checked_add(*size) else {
@@ -2827,7 +2825,7 @@ impl ManagedLibraryOperation {
                 let Some(total) = payload_bytes.checked_add(bytes) else {
                     return Ok(None);
                 };
-                if total > MAX_BATCH_PAYLOAD_BYTES {
+                if total > MAX_NATIVE_BYTES {
                     return Ok(None);
                 }
                 payload_bytes = total;
@@ -2889,8 +2887,7 @@ impl ManagedLibraryOperation {
         &self,
         mut files: Vec<(PortableFileName, Vec<u8>)>,
     ) -> Result<ManagedNativeDirectory, ManagedNativePublicationFailure> {
-        const MANIFEST: &str = ".axial-native-manifest.json";
-        if files.is_empty() || files.len() > 4096 {
+        if files.is_empty() || files.len() > MAX_NATIVE_FILES {
             return Err(
                 io::Error::new(io::ErrorKind::InvalidInput, "invalid native file count").into(),
             );
@@ -2902,14 +2899,17 @@ impl ManagedLibraryOperation {
             total = total
                 .checked_add(bytes.len() as u64)
                 .ok_or_else(|| io::Error::other("native payload size overflow"))?;
-            if !names.insert(name.key()) || bytes.len() > (128 << 20) || total > (512 << 20) {
+            if !names.insert(name.key())
+                || bytes.len() as u64 > MAX_NATIVE_FILE_BYTES
+                || total > MAX_NATIVE_BYTES
+            {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "native payload exceeds bounds or repeats a name",
                 )
                 .into());
             }
-            manifest_count += usize::from(name.as_str() == MANIFEST);
+            manifest_count += usize::from(name.as_str() == NATIVE_MANIFEST);
         }
         if manifest_count != 1 {
             return Err(
@@ -2917,8 +2917,8 @@ impl ManagedLibraryOperation {
             );
         }
         files.sort_by(|(left, _), (right, _)| {
-            (left.as_str() == MANIFEST, left.as_str())
-                .cmp(&(right.as_str() == MANIFEST, right.as_str()))
+            (left.as_str() == NATIVE_MANIFEST, left.as_str())
+                .cmp(&(right.as_str() == NATIVE_MANIFEST, right.as_str()))
         });
         self.revalidate()?;
         let parent = self
@@ -3485,6 +3485,12 @@ impl ManagedLibraryFileBatch {
         Ok(true)
     }
 }
+
+// What is published must also be accepted when it is found again.
+const NATIVE_MANIFEST: &str = ".axial-native-manifest.json";
+const MAX_NATIVE_FILES: usize = 4096;
+const MAX_NATIVE_FILE_BYTES: u64 = 128 << 20;
+const MAX_NATIVE_BYTES: u64 = 512 << 20;
 
 /// The native libraries of one launch, once all files and the manifest are written.
 pub struct ManagedNativeDirectory {
