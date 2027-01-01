@@ -190,38 +190,19 @@ impl fmt::Debug for ValidatedLaunchCommand {
     }
 }
 
-/// The player reads these, so they hold no paths, arguments, provider errors or
-/// tokens.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LaunchPlanError {
-    #[error("The library changed meanwhile. Try again.")]
     LibraryChanged,
-    #[error("Game files changed during preparation. Try launching again.")]
     ArtifactChanged,
-    #[error("Native libraries have not been prepared. Finish installation before launching.")]
     NativesUnavailable,
-    #[error("The selected Java runtime changed or is unavailable. Select a runtime again.")]
     RuntimeChanged,
-    #[error("The selected Java runtime is incompatible with this version.")]
     RuntimeIncompatible,
-    #[error("The selected account is not ready to launch.")]
     InvalidAccount,
-    #[error("The launch memory settings are invalid.")]
     InvalidMemory,
-    #[error("The game window dimensions are invalid.")]
     InvalidResolution,
-    #[error("The custom JVM arguments are invalid. Check their quoting and values.")]
     InvalidJvmArguments,
-    #[error(
-        "Custom JVM arguments override launcher-managed memory, paths, agents, or entrypoints. Remove those arguments before launching."
-    )]
     ReservedJvmArgument,
-    #[error(
-        "Experimental JVM options require UnlockExperimentalVMOptions before dependent arguments."
-    )]
     JvmOptionOrdering,
-    #[error("The selected JVM preset is incompatible with this Java runtime or game version.")]
     IncompatiblePreset,
-    #[error("The installed launch command is invalid or contains unresolved variables.")]
     InvalidCommand,
 }
