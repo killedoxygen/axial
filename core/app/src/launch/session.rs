@@ -944,25 +944,6 @@ impl SessionManager {
         self.changes.subscribe()
     }
 
-    pub fn subscribe(&self, instance_id: &InstanceId) -> Option<watch::Receiver<SessionSnapshot>> {
-        self.entry(instance_id)
-            .map(|entry| entry.snapshot.subscribe())
-    }
-
-    pub fn subscribe_by_session_id(
-        &self,
-        session_id: &str,
-    ) -> Option<watch::Receiver<SessionSnapshot>> {
-        self.entry_by_session_id(session_id)
-            .map(|entry| entry.snapshot.subscribe())
-    }
-
-    pub fn logs(&self, instance_id: &InstanceId) -> Vec<LogEntry> {
-        self.entry(instance_id)
-            .map(|entry| entry.lock().logs.entries())
-            .unwrap_or_default()
-    }
-
     pub fn logs_by_session_id(&self, session_id: &str) -> Option<Vec<LogEntry>> {
         self.entry_by_session_id(session_id)
             .map(|entry| entry.lock().logs.entries())
@@ -974,12 +955,6 @@ impl SessionManager {
                     .flatten()
                     .map(|report| report.logs)
             })
-    }
-
-    pub fn stop(&self, instance_id: &InstanceId) -> Result<SessionSnapshot, SessionError> {
-        self.entry(instance_id)
-            .map(|entry| entry.stop())
-            .ok_or(SessionError::NotFound)
     }
 
     pub fn stop_by_session_id(&self, session_id: &str) -> Result<SessionSnapshot, SessionError> {
@@ -1856,7 +1831,7 @@ pub(super) mod tests {
             assert!(fixture.directories.admit(&game.instance_id).is_err());
             // What it printed before and after is one log.
             tokio::time::timeout(Duration::from_secs(5), async {
-                while !printed(&sessions.logs(&game.instance_id)) {
+                while !printed(&sessions.logs_by_session_id(&game.session_id).unwrap()) {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
             })
