@@ -13,7 +13,7 @@ fn root_session_creates_a_missing_nested_root() {
     let session = acquire_test_root(&root_path);
 
     assert!(root_path.is_dir());
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[cfg(windows)]
@@ -60,7 +60,7 @@ fn cloned_root_capabilities_serialize_multipage_enumeration() {
 
     assert_eq!(first, second);
     assert!(expected.is_subset(&first));
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[cfg(unix)]
@@ -91,7 +91,7 @@ fn absolute_projection_tolerates_one_harmless_sibling_change() {
     assert_eq!(mutations.get(), 1);
     drop(hook);
     drop(root);
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[cfg(unix)]
@@ -129,7 +129,7 @@ fn absolute_projection_tolerates_sustained_sibling_churn() {
     root.validate_absolute_projection(&root_path)
         .expect("unchanged target remains valid after churn");
     drop(root);
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[cfg(unix)]
@@ -166,7 +166,7 @@ fn absolute_projection_refuses_case_alias_introduced_during_proof() {
     root.validate_absolute_projection(&root_path)
         .expect("restored exact target remains valid");
     drop(root);
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[test]
@@ -192,7 +192,7 @@ fn sealed_stage_promotes_across_directories() {
         b"managed payload"
     );
     drop((root, source, destination, published));
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[test]
@@ -219,7 +219,7 @@ fn sealed_stage_collision_is_no_effect() {
     );
     assert!(matches!(staged.discard(), StageDiscardOutcome::Discarded));
     drop(root);
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[test]
@@ -247,7 +247,7 @@ fn sealed_stage_refuses_content_revision_drift() {
     assert!(!temporary.path().join("published.bin").exists());
     assert!(matches!(staged.discard(), StageDiscardOutcome::Discarded));
     drop(root);
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[test]
@@ -280,7 +280,7 @@ fn sealed_stage_refuses_live_park_original_reservation() {
     assert!(matches!(parked.remove(), FileRemovalOutcome::Applied(())));
 
     drop(root);
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[cfg(unix)]
@@ -334,7 +334,7 @@ fn hardlink_aliases_cannot_hold_independent_file_parks() {
     assert!(matches!(first.remove(), FileRemovalOutcome::Applied(())));
 
     drop(root);
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[cfg(unix)]
@@ -431,7 +431,7 @@ fn unsettled_file_move_blocks_hardlink_alias_park_ownership() {
     assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
 
     drop((source, authority, root));
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[test]
@@ -588,7 +588,7 @@ fn directory_subtree_reservations_reject_nested_owners_in_both_orders() {
     ));
 
     drop(root);
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 fn create_before_attachment(
@@ -637,7 +637,7 @@ fn directory_open_refuses_live_create_before_identity_attachment() {
     let directory = finish_directory_create(&authority, &operation, &mut token)
         .expect("finish directory creation");
     drop((directory, operation, authority, root));
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[test]
@@ -684,7 +684,7 @@ fn directory_open_rechecks_create_reservation_after_native_open() {
     let directory = finish_directory_create(&authority, &operation, &mut token)
         .expect("finish directory creation");
     drop((directory, operation, authority, root));
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[test]
@@ -714,7 +714,7 @@ fn concurrent_creations_in_separate_parents_do_not_reserve_each_other() {
         workers.map(|worker| worker.join().unwrap())
     });
     drop(root);
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
     assert_eq!(results, [true; 2]);
 }
 
@@ -779,7 +779,7 @@ fn identity_pending_directory_create_blocks_nested_reservations() {
     guard.disarm(&mut stage, &operation);
 
     drop((operation, directory, unattached, authority, root));
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[cfg(unix)]
@@ -827,7 +827,7 @@ fn unix_observed_publication_runs_real_parent_barriers() {
     assert!(!attempt.is_attempted());
 
     drop((staged_file, root, destination));
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[cfg(unix)]
@@ -898,7 +898,7 @@ fn unix_publication_destination_barrier_failure_is_permanently_poisoned() {
     }
 
     drop((staged_file, root));
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[cfg(unix)]
@@ -976,7 +976,7 @@ fn unix_publication_source_barrier_failure_is_permanently_poisoned() {
     }
 
     drop((staged_file, destination, root));
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[cfg(unix)]
@@ -1106,7 +1106,7 @@ fn publication_receipt_rejects_reuse_for_another_mutation() {
     );
 
     drop((staged_file, other_file, other_parent, root));
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[cfg(windows)]
@@ -1154,7 +1154,7 @@ fn windows_publication_requires_reported_write_through_receipt() {
     ));
 
     drop((published, root));
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[cfg(windows)]
@@ -1346,7 +1346,7 @@ fn windows_committed_publication_receipt_rejects_cross_mutation() {
         .expect("release publication tracking after restoration");
     assert!(matches!(staged.discard(), StageDiscardOutcome::Discarded));
     drop((other_parent, root));
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 fn park_test_file(root: &Directory, name: &str, park_name: &str, payload: &[u8]) -> ParkedFile {
@@ -1464,7 +1464,7 @@ fn restored_park_refreshes_its_request_revision() {
     file.validate_revision(&expected.revision)
         .expect("restored request carries the refreshed revision");
     drop((file, root));
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[cfg(unix)]
@@ -1498,7 +1498,7 @@ fn restored_park_preserves_stable_digest_drift_without_delete_authority() {
     );
     drop(file);
     drop(root);
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[cfg(unix)]
@@ -1547,7 +1547,7 @@ fn restored_park_retains_racing_content_until_a_stable_preservation_proof() {
     };
     drop(file);
     drop(root);
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[cfg(windows)]
@@ -1581,7 +1581,7 @@ fn restored_park_retains_share_locked_content_until_settlement() {
         b"original payload",
     );
     drop(root);
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 fn park_test_directory(root: &Directory, name: &str, park_name: &str) -> ParkedDirectory {
@@ -1725,7 +1725,7 @@ fn effect_owner_rejects_sibling_anchor_and_returns_the_move_carrier() {
     assert!(second_owner.require_settled().is_ok());
 
     drop((file, first_owner, second_owner, first, second, root));
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[test]
@@ -1776,7 +1776,7 @@ fn dropped_move_receipts_remain_owned_until_explicit_settlement() {
     assert!(owner.require_settled().is_ok());
 
     drop((owner, domain, root));
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[test]
@@ -1912,7 +1912,7 @@ fn settlement_extraction_preserves_barriers_capacity_and_receipt_abandonment() {
     assert!(owner.require_settled().is_ok());
 
     drop((authority, owner, domain, root));
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[test]
@@ -1943,11 +1943,8 @@ fn live_pending_or_terminal_move_receipt_blocks_drain_until_claimed() {
         }
         drop((owner, domain, root));
 
-        let refusal = match session.revoke() {
-            RootRevokeOutcome::Refused(failure) => failure,
-            outcome => panic!("live {case} receipt did not block revocation: {outcome:?}"),
-        };
-        assert_eq!(refusal.error().kind(), io::ErrorKind::WouldBlock, "{case}");
+        let (error, session) = session.revoke().expect_err(case);
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock, "{case}");
         let file = claim_no_effect(receipt);
         assert_eq!(
             file.read_bounded(16).expect("source bytes"),
@@ -1955,10 +1952,7 @@ fn live_pending_or_terminal_move_receipt_blocks_drain_until_claimed() {
             "{case}"
         );
         drop(file);
-        assert!(
-            matches!(refusal.retry(), RootRevokeOutcome::Revoked),
-            "{case}"
-        );
+        session.revoke().expect(case);
     }
 }
 
@@ -1989,7 +1983,7 @@ fn dropped_terminal_move_receipt_is_reclaimed_during_drain() {
     assert!(owner.require_settled().is_err());
     drop((owner, domain, root));
 
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[test]
@@ -2005,13 +1999,12 @@ fn live_empty_effect_owner_blocks_terminal_drain_until_dropped() {
     assert!(owner.require_settled().is_ok());
     drop((domain, root));
 
-    let refusal = match session.revoke() {
-        RootRevokeOutcome::Refused(failure) => failure,
-        outcome => panic!("live empty owner did not block revocation: {outcome:?}"),
-    };
-    assert_eq!(refusal.error().kind(), io::ErrorKind::WouldBlock);
+    let (error, session) = session
+        .revoke()
+        .expect_err("live empty owner did not block revocation");
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
     drop(owner);
-    assert!(matches!(refusal.retry(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[test]
@@ -2025,29 +2018,24 @@ fn raw_file_and_directory_parks_refuse_drain_until_settled() {
     let parked_directory = park_test_directory(&root, "folder", "folder.parked");
     drop(root);
 
-    let file_refusal = match session.revoke() {
-        RootRevokeOutcome::Refused(failure) => failure,
-        outcome => panic!("raw file park did not refuse revocation: {outcome:?}"),
-    };
-    assert_eq!(file_refusal.error().kind(), io::ErrorKind::WouldBlock);
+    let (error, session) = session
+        .revoke()
+        .expect_err("raw file park did not refuse revocation");
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
     assert!(matches!(
         parked_file.remove(),
         FileRemovalOutcome::Applied(())
     ));
 
-    let directory_refusal = match file_refusal.retry() {
-        RootRevokeOutcome::Refused(failure) => failure,
-        outcome => panic!("raw directory park did not refuse revocation: {outcome:?}"),
-    };
-    assert_eq!(directory_refusal.error().kind(), io::ErrorKind::WouldBlock);
+    let (error, session) = session
+        .revoke()
+        .expect_err("raw directory park did not refuse revocation");
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
     assert!(matches!(
         parked_directory.remove_empty(),
         DirectoryRemovalOutcome::Applied(())
     ));
-    assert!(matches!(
-        directory_refusal.retry(),
-        RootRevokeOutcome::Revoked
-    ));
+    session.revoke().unwrap();
 }
 
 #[test]
@@ -2102,7 +2090,7 @@ fn effect_owner_removes_a_nonempty_parked_directory_tree() {
     assert!(!temporary.path().join("domain/uncertain.deleted").exists());
 
     drop((owner, domain, root));
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[test]
@@ -2129,7 +2117,7 @@ fn parked_tree_removal_preserves_the_recreated_canonical_binding() {
     assert!(!temporary.path().join("victim.deleted").exists());
 
     drop(root);
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[test]
@@ -2159,7 +2147,7 @@ fn tree_removal_obligation_finishes_a_partially_cleared_root() {
     assert!(!temporary.path().join("victim.deleted").exists());
 
     drop(root);
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[cfg(windows)]
@@ -2201,7 +2189,7 @@ fn parked_tree_destination_case_equivalent_collision_is_no_effect() {
         .expect("source directory remains admitted");
 
     drop((directory, root));
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[cfg(unix)]
@@ -2232,7 +2220,7 @@ fn parked_tree_removal_unlinks_links_without_following_them() {
     );
 
     drop(root);
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[test]
@@ -2255,7 +2243,7 @@ fn parked_tree_removal_leaves_the_other_names_of_its_files() {
     assert_eq!(std::fs::read(&other).expect("other name"), b"shared");
 
     drop(root);
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[cfg(unix)]
@@ -2311,7 +2299,7 @@ fn parked_tree_removal_preserves_a_replacement_root_binding() {
         DirectoryTreeRemovalResolution::Removed
     ));
     drop(root);
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[cfg(unix)]
@@ -2338,10 +2326,9 @@ fn bounded_tree_removal_can_be_retained_and_retried() {
         .expect("retain bounded tree obligation");
 
     drop((owner, root));
-    let refusal = match session.revoke() {
-        RootRevokeOutcome::Refused(failure) => failure,
-        outcome => panic!("unresolved tree removal did not refuse drain: {outcome:?}"),
-    };
+    let (_, session) = session
+        .revoke()
+        .expect_err("unresolved tree removal did not refuse drain");
     assert!(temporary.path().join("victim.deleted").exists());
 
     let deepest = (0..=platform::MAX_TREE_CLEAR_DEPTH)
@@ -2349,7 +2336,7 @@ fn bounded_tree_removal_can_be_retained_and_retried() {
             path.join("d")
         });
     std::fs::remove_dir(&deepest).expect("trim over-depth tree");
-    assert!(matches!(refusal.retry(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
     assert!(!temporary.path().join("victim.deleted").exists());
 }
 
@@ -2369,11 +2356,10 @@ fn raw_applied_directory_create_refuses_drain_until_reconciled() {
     };
     drop((operation, root));
 
-    let refusal = match session.revoke() {
-        RootRevokeOutcome::Refused(failure) => failure,
-        outcome => panic!("raw directory create did not refuse revocation: {outcome:?}"),
-    };
-    assert_eq!(refusal.error().kind(), io::ErrorKind::WouldBlock);
+    let (error, session) = session
+        .revoke()
+        .expect_err("raw directory create did not refuse revocation");
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
     let directory = match obligation.reconcile() {
         DirectoryCreateResolution::Created(directory) => directory,
         DirectoryCreateResolution::Indeterminate(_) => {
@@ -2381,7 +2367,7 @@ fn raw_applied_directory_create_refuses_drain_until_reconciled() {
         }
     };
     drop((directory, authority));
-    assert!(matches!(refusal.retry(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[test]
@@ -2399,13 +2385,40 @@ fn raw_live_stage_refuses_drain_and_remains_discardable() {
     staged.write_all(b"pending").expect("stage bytes");
     drop(root);
 
-    let refusal = match session.revoke() {
-        RootRevokeOutcome::Refused(failure) => failure,
-        outcome => panic!("raw live stage did not refuse revocation: {outcome:?}"),
-    };
-    assert_eq!(refusal.error().kind(), io::ErrorKind::WouldBlock);
+    let (error, session) = session
+        .revoke()
+        .expect_err("raw live stage did not refuse revocation");
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
     assert!(matches!(staged.discard(), StageDiscardOutcome::Discarded));
-    assert!(matches!(refusal.retry(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unfinished_drain_holds_the_folder_until_it_is_revoked_again() {
+    let temporary = crate::test_tempdir().unwrap();
+    let session = acquire_test_root(temporary.path());
+    let root = session.root().unwrap();
+    let FileCreateOutcome::Created(staged) = root.create_stage() else {
+        panic!("stage creation failed")
+    };
+    let stage = temporary.path().join(staged.file.name.as_os_str());
+    let (error, session) = {
+        let _fault = platform::install_publication_directory_sync_test_outcomes(
+            [Err(io::ErrorKind::Other); 2],
+        );
+        drop((staged, root));
+        session.revoke().unwrap_err()
+    };
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    assert_eq!(session.authority.state().unwrap().phase, AUTHORITY_DRAINING);
+    assert!(matches!(
+        RootSession::acquire(temporary.path()),
+        Err(RootSessionError::Busy)
+    ));
+    session.revoke().unwrap();
+    assert!(!stage.exists());
+    acquire_test_root(temporary.path()).revoke().unwrap();
 }
 
 #[test]
@@ -2426,7 +2439,7 @@ fn dropped_owner_preserves_unclassified_directory_create_at_drain() {
         .expect("retain directory preservation");
     drop((operation, authority, owner, root));
 
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
     assert!(temporary.path().join("preserved-directory").is_dir());
 }
 
@@ -2500,7 +2513,7 @@ fn effect_owner_settlement_is_fifo_and_stops_at_first_unresolved_move() {
     assert!(owner.require_settled().is_ok());
 
     drop((first_file, second_file, owner, domain, root));
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[test]
@@ -2527,7 +2540,7 @@ fn effect_owner_counts_are_bounded_and_dead_handles_release_capacity() {
     );
 
     drop((owners, domain, root));
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[test]
@@ -2604,7 +2617,7 @@ fn effect_and_terminal_result_counts_share_one_bounded_capacity() {
     assert_eq!(error_kind, io::ErrorKind::WouldBlock);
 
     drop((owner, domain, root));
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[test]
@@ -2658,7 +2671,7 @@ fn file_capabilities_compare_private_physical_identity() {
     assert!(first.same_file(&first_again).is_err());
     assert!(first.same_file(&second).is_err());
     drop((root, first, first_again, second));
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[test]
@@ -2736,7 +2749,7 @@ fn unsettled_move_is_valid_pending_state_and_settlement_restores_drainability() 
         assert_eq!(state.outstanding_effects, 0);
         assert!(state.moves.is_empty());
     }
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[test]
@@ -2797,7 +2810,7 @@ fn file_move_is_no_replace_and_collision_is_no_effect() {
         b"destination"
     );
     drop((root, source, destination, moved));
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[cfg(unix)]
@@ -2860,7 +2873,7 @@ fn file_move_parent_barrier_failures_retain_receipt_until_reconciled() {
         assert!(!temporary.path().join("source/payload.bin").exists());
         assert!(owner.require_settled().is_ok());
         drop((moved, owner, source, destination, root));
-        assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+        session.revoke().unwrap();
     }
 }
 
@@ -2894,7 +2907,7 @@ fn ordered_parking_still_requires_the_removal_flush() {
     owner.settle().unwrap();
     assert!(matches!(root.open_file(&name), Err(error) if error.kind() == io::ErrorKind::NotFound));
     drop((owner, root));
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[cfg(unix)]
@@ -2932,7 +2945,7 @@ fn directory_move_retains_a_failed_parent_sync_until_reconciled() {
     };
     assert_eq!(moved.identity().unwrap(), identity);
     drop((moved, bucket, owner, root));
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[test]
@@ -2992,7 +3005,7 @@ fn directory_move_is_no_replace_and_collision_is_no_effect() {
     }
     assert!(temporary.path().join("destination/collision").is_dir());
     drop((root, source, destination, moved));
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[cfg(unix)]
@@ -3020,7 +3033,7 @@ fn retained_root_lease_rejects_a_new_hardlink_before_identity_read() {
     std::fs::remove_file(alias).expect("remove disposable hardlink");
     assert_eq!(root.identity().expect("restored lease read"), identity);
     drop(root);
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[cfg(unix)]
@@ -3039,12 +3052,9 @@ fn root_lease_is_a_retained_single_link_file_and_serializes_sessions() {
         Err(RootSessionError::Busy)
     ));
 
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
     assert!(lease.is_file(), "lease file should remain reusable");
-    assert!(matches!(
-        acquire_test_root(temporary.path()).revoke(),
-        RootRevokeOutcome::Revoked
-    ));
+    acquire_test_root(temporary.path()).revoke().unwrap();
 }
 
 #[cfg(unix)]
@@ -3068,10 +3078,7 @@ fn root_lease_rejects_a_noncanonical_portable_alias_before_acquisition() {
 fn windows_root_lease_accepts_exact_and_rejects_noncanonical_spelling() {
     let exact = crate::test_tempdir().expect("exact temporary root");
     File::create(exact.path().join(ROOT_LEASE_NAME)).expect("create exact lease");
-    assert!(matches!(
-        acquire_test_root(exact.path()).revoke(),
-        RootRevokeOutcome::Revoked
-    ));
+    acquire_test_root(exact.path()).revoke().unwrap();
 
     let noncanonical = crate::test_tempdir().expect("noncanonical temporary root");
     let alias = noncanonical.path().join(".AXIAL-ROOT.LEASE");
@@ -3094,7 +3101,7 @@ fn retained_root_lease_rejects_a_new_portable_alias() {
 
     assert!(platform::validate_lease(&session.authority.lease).is_err());
     std::fs::remove_file(alias).expect("remove portable lease alias");
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[cfg(windows)]
@@ -3112,7 +3119,7 @@ fn windows_exclusive_lease_prevents_root_displacement() {
     assert!(root.is_dir());
     assert!(!displaced.exists());
     platform::validate_lease(&session.authority.lease).expect("the lease stays bound");
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[cfg(windows)]
@@ -3129,7 +3136,7 @@ fn windows_exclusive_lease_prevents_binding_substitution() {
 
     platform::validate_lease(&session.authority.lease).expect("the lease stays bound");
     assert!(!displaced.exists());
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[test]
@@ -3154,7 +3161,7 @@ fn root_lease_is_reserved_only_at_the_physical_root() {
         .open_file(&control)
         .expect("same spelling below root remains user-owned");
     drop((nested, root));
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[cfg(unix)]
@@ -3191,7 +3198,7 @@ fn revoked_capabilities_refuse_operations() {
     let temporary = crate::test_tempdir().expect("temporary root");
     let session = acquire_test_root(temporary.path());
     let root = session.root().expect("root capability");
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
     assert_eq!(
         root.entries(1)
             .expect_err("revoked capability must refuse")
@@ -3260,7 +3267,7 @@ fn named_parks_reject_the_same_native_binding_without_registry_effects() {
     drop(state);
     assert_eq!(directory_error.kind(), io::ErrorKind::InvalidInput);
     assert_eq!(file_error.kind(), io::ErrorKind::InvalidInput);
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[test]
@@ -3284,7 +3291,7 @@ fn parent_revision_sampling_preserves_membership_and_revocation() {
             .is_err()
     );
     drop(reopened);
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
     assert!(root.parent_revisions_to(&child, 1).is_err());
 }
 
@@ -3310,13 +3317,10 @@ fn parent_revision_sampling_retains_admission_until_joined() {
     let outcome = session.revoke();
     let _ = release.try_send(());
     let observed = observing.join();
-    let refusal = match outcome {
-        RootRevokeOutcome::Refused(refusal) => refusal,
-        other => panic!("live sampling did not retain revocation: {other:?}"),
-    };
-    let kind = refusal.error().kind();
+    let (error, session) = outcome.expect_err("live sampling did not retain revocation");
+    let kind = error.kind();
     drop(root);
-    assert!(matches!(refusal.retry(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
     reached.unwrap();
     assert_eq!(observed.unwrap().unwrap().unwrap().len(), 1);
     assert_eq!(kind, io::ErrorKind::WouldBlock);
@@ -3380,7 +3384,7 @@ fn parent_revision_sampling_refuses_bindings_displaced_after_sampling() {
             std::fs::rename(&displaced, &target).unwrap();
         }
         drop(root);
-        assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+        session.revoke().unwrap();
         mutation.unwrap();
         assert!(observed.unwrap().is_err(), "accepted displaced {binding}");
     }
@@ -3399,7 +3403,7 @@ fn parent_revision_sampling_refuses_beyond_its_budget() {
         .unwrap();
     let result = root.parent_revisions_to(&descendant, 1);
     drop((descendant, root));
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
     assert!(result.unwrap().is_none());
 }
 
@@ -3433,7 +3437,7 @@ fn observation_window_refuses_ancestry_displaced_after_cached_observation() {
         cached = Some(bucket.identity().is_ok());
     });
     drop((bucket, root));
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
     assert_eq!(
         cached,
         Some(true),
@@ -3461,11 +3465,8 @@ fn nested_observation_windows_validate_each_authority_on_close() {
         })
     });
     drop((first_bucket, first_root, second_bucket, second_root));
-    assert!(matches!(first_session.revoke(), RootRevokeOutcome::Revoked));
-    assert!(matches!(
-        second_session.revoke(),
-        RootRevokeOutcome::Revoked
-    ));
+    first_session.revoke().unwrap();
+    second_session.revoke().unwrap();
     assert_eq!(cached, Some(true), "Nested authority shares its own window");
     assert!(
         outer.unwrap().is_err(),
@@ -3493,7 +3494,7 @@ fn effect_entry_confirms_cached_observations_before_mutating() {
     assert!(closed.is_err());
     assert!(matches!(created, Some(DirectoryCreateOutcome::NoEffect(_))));
     assert!(!temporary.path().join("other/created").exists());
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }
 
 #[cfg(unix)]
@@ -3514,7 +3515,7 @@ fn batch_window_reports_ancestry_displaced_after_file_effects() {
         ));
     });
     drop((bucket, root));
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
     assert_eq!(
         published,
         Some(true),
@@ -3555,7 +3556,7 @@ fn observation_window_survives_file_effects_and_directory_rebinding() {
         published.revision().unwrap();
     });
     drop((bucket, other, root));
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
     result.unwrap();
     assert!(temporary.path().join("assets/objects/aa/moved").is_dir());
 }
@@ -3576,7 +3577,7 @@ fn observation_window_refuses_file_rebound_after_remembered_observation() {
         cached = Some(file.revision().is_ok());
     });
     drop((file, bucket, root));
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
     assert_eq!(
         cached,
         Some(true),
@@ -3604,7 +3605,7 @@ fn observation_window_remembers_reopened_file_once() {
         })
         .unwrap();
     drop((bucket, root, authority));
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
     assert_eq!(remembered, Some(1));
 }
 
@@ -3623,7 +3624,7 @@ fn observation_window_refuses_file_linked_after_remembered_observation() {
     });
     let unwindowed = file.same_file(&file);
     drop((file, bucket, root));
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
     assert_eq!(
         cached,
         Some(true),
@@ -3663,7 +3664,7 @@ fn effects_forget_remembered_file_bindings() {
         result.unwrap();
     }
     drop((bucket, root));
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
     assert!(temporary.path().join("assets/objects/aa/file").is_file());
 }
 
@@ -3765,7 +3766,7 @@ fn file_revision_observation_refuses_displaced_bindings_after_open() {
         }
         let preserved = std::fs::read(app.join("sample.bin"));
         drop((file, expected, root));
-        assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+        session.revoke().unwrap();
         mutation.unwrap();
         assert!(observed.unwrap().is_err(), "accepted displaced {binding}");
         assert_eq!(preserved.unwrap(), b"sample");
@@ -3817,7 +3818,7 @@ fn file_revision_observation_refuses_original_proof_after_file_changes() {
         }
         let observed = root.validate_file_revision(&name, &expected);
         drop((file, expected, root));
-        assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+        session.revoke().unwrap();
         assert!(observed.is_err(), "accepted original proof after {change}");
     }
 }
@@ -3832,14 +3833,11 @@ fn file_revision_observation_holds_admission_until_joined() {
     let outcome = session.revoke();
     let _ = release.try_send(());
     let observed = observing.join();
-    let refusal = match outcome {
-        RootRevokeOutcome::Refused(refusal) => refusal,
-        other => panic!("live observation did not retain revocation: {other:?}"),
-    };
-    let kind = refusal.error().kind();
+    let (error, session) = outcome.expect_err("live observation did not retain revocation");
+    let kind = error.kind();
     let retired = root.clone();
     drop(root);
-    assert!(matches!(refusal.retry(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
     opened.unwrap();
     observed.unwrap().unwrap();
     assert_eq!(kind, io::ErrorKind::WouldBlock);
@@ -4006,5 +4004,5 @@ fn stable_headers_reserve_checked_out_creates_and_directory_parks() {
     ));
 
     drop((authority, root));
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    session.revoke().unwrap();
 }

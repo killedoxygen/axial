@@ -4466,10 +4466,7 @@ mod library_lifecycle_tests {
                 std::fs::read(path.join("artifact.bin")).unwrap(),
                 b"original"
             );
-            assert!(matches!(
-                session.revoke(),
-                axial_fs::RootRevokeOutcome::Revoked
-            ));
+            session.revoke().unwrap();
             if !moved {
                 std::fs::rename(binding, displaced).unwrap();
             }

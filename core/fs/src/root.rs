@@ -85,21 +85,18 @@ impl RootSession {
     /// Gives the folder back. What cannot be settled now, such as a file that
     /// cannot be deleted, is left to the end of this process.
     pub fn release(self) {
-        let outcome = self.revoke();
-        if !matches!(outcome, RootRevokeOutcome::Revoked) {
-            std::mem::forget(outcome);
+        if let Err(unsettled) = self.revoke() {
+            std::mem::forget(unsettled);
         }
     }
 
-    pub fn revoke(self) -> RootRevokeOutcome {
-        let start = self.authority.begin_terminal_drain();
-        match start {
-            Ok(()) => RootRevokeDrain {
-                session: Some(self),
-            }
-            .try_settle(),
-            Err(error) => RootRevokeOutcome::Refused(RootRevokeStartFailure::new(self, error)),
-        }
+    /// Ends the session. If something cannot be settled, the session comes back
+    /// and still holds the folder; revoking it again goes on from there.
+    pub fn revoke(self) -> Result<(), (io::Error, Self)> {
+        self.authority
+            .begin_terminal_drain()
+            .and_then(|()| self.authority.finish_drain())
+            .map_err(|error| (error, self))
     }
 }
 
@@ -132,90 +129,3 @@ impl Drop for RootSession {
         }
     }
 }
-
-#[must_use = "revocation outcome retains linear session authority until it is terminal"]
-#[derive(Debug)]
-pub enum RootRevokeOutcome {
-    Revoked,
-    Pending(RootRevokeDrain),
-    Refused(RootRevokeStartFailure),
-    Failed(RootRevokeDrainFailure),
-}
-
-#[must_use = "revocation drain must be settled"]
-pub struct RootRevokeDrain {
-    pub(crate) session: Option<RootSession>,
-}
-
-impl_redacted_debug!(RootRevokeDrain);
-
-impl RootRevokeDrain {
-    pub(crate) fn try_settle(mut self) -> RootRevokeOutcome {
-        let session = self.session.take().expect("revoke drain retains session");
-        let authority = session.authority.clone();
-        let settlement = authority.try_finish_drain();
-        match settlement {
-            Ok(SessionDrainSettlement::Ready) => RootRevokeOutcome::Revoked,
-            Ok(SessionDrainSettlement::Pending) => {
-                self.session = Some(session);
-                RootRevokeOutcome::Pending(self)
-            }
-            Err(error) => {
-                self.session = Some(session);
-                RootRevokeOutcome::Failed(RootRevokeDrainFailure::new(self, error))
-            }
-        }
-    }
-}
-
-#[must_use = "revocation start refusal retains the live session and must be retried"]
-pub struct RootRevokeStartFailure {
-    pub(crate) error: io::Error,
-    pub(crate) session: Option<RootSession>,
-}
-
-impl_redacted_debug!(RootRevokeStartFailure);
-
-impl RootRevokeStartFailure {
-    pub(crate) fn new(session: RootSession, error: io::Error) -> Self {
-        Self {
-            error,
-            session: Some(session),
-        }
-    }
-
-    pub fn retry(mut self) -> RootRevokeOutcome {
-        self.session
-            .take()
-            .expect("revocation start refusal retains session")
-            .revoke()
-    }
-}
-
-impl_error_accessor!(RootRevokeStartFailure);
-
-#[must_use = "revocation drain failure retains the draining authority and must be retried"]
-pub struct RootRevokeDrainFailure {
-    pub(crate) error: io::Error,
-    pub(crate) drain: Option<RootRevokeDrain>,
-}
-
-impl_redacted_debug!(RootRevokeDrainFailure);
-
-impl RootRevokeDrainFailure {
-    pub(crate) fn new(drain: RootRevokeDrain, error: io::Error) -> Self {
-        Self {
-            error,
-            drain: Some(drain),
-        }
-    }
-
-    pub fn retry(mut self) -> RootRevokeOutcome {
-        self.drain
-            .take()
-            .expect("revocation failure retains drain")
-            .try_settle()
-    }
-}
-
-impl_error_accessor!(RootRevokeDrainFailure);
