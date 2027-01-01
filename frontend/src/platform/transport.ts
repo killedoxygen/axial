@@ -66,16 +66,10 @@ function apiUrl(path: string): string {
   return `${API}${path.startsWith('/') ? path : `/${path}`}`;
 }
 
+/** The address of a picture or sound for the page, which can't send a header with it and so carries the ticket. */
 export function apiResourceUrl(path: string): string {
-  const trimmed = path.trim();
-  if (isAbsoluteLikeUrl(trimmed)) {
-    const apiPath = apiOwnedResourcePath(trimmed);
-    if (apiPath !== null) return withMediaTicket(apiPath ? apiUrl(apiPath) : API);
-    return 'about:blank';
-  }
-  if (trimmed === API_PATH) return withMediaTicket(API);
-  if (trimmed.startsWith(`${API_PATH}/`)) return withMediaTicket(apiUrl(trimmed.slice(API_PATH.length)));
-  return withMediaTicket(apiUrl(trimmed));
+  if (__AXIAL_MOCK_API__) return apiUrl(path);
+  return mediaTicket ? appendTicket(apiUrl(path), mediaTicket) : 'about:blank';
 }
 
 export async function apiEventSourceUrl(path: string): Promise<string> {
@@ -269,17 +263,6 @@ function requireApiCapability(): string {
   return apiCapability;
 }
 
-function withMediaTicket(url: string): string {
-  if (__AXIAL_MOCK_API__) return url;
-  if (!mediaTicket) return 'about:blank';
-  const target = parseUrl(url);
-  const base = parseUrl(API);
-  if (!target || !base || target.origin !== base.origin || !target.pathname.startsWith(`${API_PATH}/`)) {
-    return 'about:blank';
-  }
-  return appendTicket(url, mediaTicket);
-}
-
 function appendTicket(value: string, ticket: string): string {
   const url = new URL(value, browserBaseUrl());
   url.searchParams.set('axial_ticket', ticket);
@@ -314,30 +297,6 @@ function normalizeApiBaseUrl(baseUrl: string): string {
     throw new Error('API base URL must be a loopback HTTP origin.');
   }
   return parsed.origin;
-}
-
-function isAbsoluteLikeUrl(value: string): boolean {
-  return /^[a-z][a-z\d+\-.]*:/i.test(value) || value.startsWith('//');
-}
-
-function apiOwnedResourcePath(value: string): string | null {
-  const currentApiUrl = parseUrl(API);
-  const resourceUrl = parseUrl(value);
-  if (!currentApiUrl || !resourceUrl) return null;
-  if (resourceUrl.protocol !== currentApiUrl.protocol || resourceUrl.host !== currentApiUrl.host) return null;
-
-  const apiPath = currentApiUrl.pathname.replace(/\/+$/, '');
-  if (resourceUrl.pathname === apiPath) return '';
-  if (!resourceUrl.pathname.startsWith(`${apiPath}/`)) return null;
-  return `${resourceUrl.pathname.slice(apiPath.length)}${resourceUrl.search}${resourceUrl.hash}`;
-}
-
-function parseUrl(value: string): URL | null {
-  try {
-    return new URL(value, browserBaseUrl());
-  } catch {
-    return null;
-  }
 }
 
 function browserBaseUrl(): string {
