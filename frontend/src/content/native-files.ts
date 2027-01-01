@@ -1,12 +1,12 @@
-import { isRecord, type NativeDragDropPayload, type NativeDragDropType } from '../platform/native';
+import {
+  isRecord,
+  nativeCommands,
+  onNativeEvent,
+  rethrowNativeCommandError,
+  type NativeDragDropPayload,
+  type NativeDragDropType,
+} from '../platform/native';
 import type { ContentFile, PickedFile } from '../platform/transport';
-
-// Only exists in the desktop app.
-const tauri = (): Window['__TAURI__'] | null => (typeof window === 'undefined' ? null : (window.__TAURI__ ?? null));
-
-function nativeError(reason: unknown, fallback: string): never {
-  throw new Error(typeof reason === 'string' && reason.trim() ? reason : fallback);
-}
 
 export type NativeContentKind = 'mod' | 'modpack';
 
@@ -42,24 +42,21 @@ function nativeContentSelection(value: unknown): NativeContentSelection | null {
 
 /** `undefined` outside the desktop app, `null` when the picker was dismissed. */
 export async function pickNativeContentFiles(kind: NativeContentKind): Promise<ContentFile[] | null | undefined> {
-  const core = tauri()?.core;
+  const core = nativeCommands();
   if (!core) return undefined;
   const payload = await core
     .invoke('pick_content_files', { kind })
-    .catch((reason: unknown) => nativeError(reason, 'Could not read the selected files.'));
+    .catch((reason: unknown) => rethrowNativeCommandError(reason, 'Could not read the selected files.'));
   if (payload === null) return null;
   const selection = nativeContentSelection(payload);
   if (!selection) throw new Error('The file picker returned an invalid selection.');
   return selection.files;
 }
 
-export async function onNativeContentDragDrop(
+export function onNativeContentDragDrop(
   callback: (payload: NativeContentDragPayload) => void,
 ): Promise<{ close(): void } | null> {
-  const events = tauri()?.event;
-  if (!events) return null;
-  const unsubscribe = await events.listen('axial:desktop:content-drag', (event) => {
-    const record = event.payload;
+  return onNativeEvent('axial:desktop:content-drag', (record) => {
     if (!isRecord(record)) return;
     const type = record.type;
     if (type !== 'enter' && type !== 'over' && type !== 'drop' && type !== 'leave') return;
@@ -75,11 +72,6 @@ export async function onNativeContentDragDrop(
       error: typeof record.error === 'string' && record.error ? record.error : null,
     });
   });
-  return {
-    close(): void {
-      unsubscribe();
-    },
-  };
 }
 
 // Native drag positions are physical pixels on high-density displays; the skin

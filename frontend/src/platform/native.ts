@@ -231,7 +231,7 @@ function nativeSkinFileFromPayload(payload: unknown): File {
   return new File([bytes], name, { type: 'image/png' });
 }
 
-function rethrowNativeCommandError(reason: unknown, fallback: string): never {
+export function rethrowNativeCommandError(reason: unknown, fallback: string): never {
   throw new Error(typeof reason === 'string' && reason.trim() ? reason : fallback);
 }
 
