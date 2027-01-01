@@ -10,9 +10,7 @@ const PUBLISHED_ROLES = new Set(["installer", "portable-archive", "updater", "up
 const SITE = "https://updates.axial.run";
 const NOTICE = `**New to Axial?** Go to **${SITE}**. It picks the right download for your computer and shows exactly what to click when your system asks whether to open it.
 
-Axial isn't signed with a paid certificate, so macOS and Windows warn once. The guide walks you through it in about a minute; after that Axial updates itself.
-
-This is a pre-release.`;
+Axial isn't signed with a paid certificate, so macOS and Windows warn once. The guide walks you through it in about a minute; after that Axial updates itself.`;
 // The file each platform's download button offers.
 const DOWNLOAD_ROLE = { linux: "updater", win32: "updater", darwin: "installer" };
 const RELEASE_SLOT = '<script id="release" type="application/json">null</script>';
