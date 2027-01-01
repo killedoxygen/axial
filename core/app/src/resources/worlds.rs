@@ -28,21 +28,21 @@ pub const WORLD_SCAN_MAX_ENTRIES: usize = 50_000;
 pub const WORLD_ICON_MAX_BYTES: u64 = 1024 * 1024;
 pub(super) const BACKUP_NAME_ATTEMPTS: usize = 100;
 
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, TS)]
 pub struct InstanceWorldInfo {
     pub name: String,
     /// Absent where Axial could not count the whole world.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub size: Option<u64>,
     pub modified_at: String,
     /// Why Axial only shows this world and leaves it alone.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub note: Option<String>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
 pub struct RenameWorldRequest {
     pub name: String,
 }

@@ -62,7 +62,7 @@ impl ProviderId {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SortOrder {
     #[default]
@@ -73,20 +73,14 @@ pub enum SortOrder {
     Updated,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContentQuery {
     pub kind: ContentKind,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loader: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub game_version: Option<String>,
-    #[serde(default)]
     pub categories: Vec<String>,
-    #[serde(default)]
     pub sort: SortOrder,
-    #[serde(default)]
     pub offset: u32,
     pub limit: u32,
 }
@@ -123,7 +117,7 @@ impl LoaderGameFilter {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 pub struct Page<T> {
     pub items: Vec<T>,
     pub offset: u32,
@@ -224,7 +218,7 @@ impl ContentDependency {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum ReleaseChannel {
     Release,
@@ -232,22 +226,18 @@ pub enum ReleaseChannel {
     Alpha,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 pub struct ContentVersion {
     pub id: String,
     pub name: String,
     pub version_number: String,
-    #[serde(default)]
     pub game_versions: Vec<String>,
-    #[serde(default)]
     pub loaders: Vec<String>,
     pub channel: ReleaseChannel,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub published: Option<String>,
-    #[serde(default)]
     pub downloads: u64,
-    #[serde(default)]
     pub files: Vec<FileRef>,
     /// Not for the page: a large modpack names hundreds in each of its versions.
     #[serde(skip)]
@@ -268,39 +258,32 @@ impl ContentVersion {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 pub struct CanonicalContent {
     pub canonical_id: CanonicalId,
     pub kind: ContentKind,
     pub provider: ProviderId,
     pub project_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub slug: Option<String>,
     pub title: String,
-    #[serde(default)]
     pub author: String,
-    #[serde(default)]
     pub summary: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub icon_url: Option<String>,
     /// The screenshot its author chose to represent it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub cover_url: Option<String>,
-    #[serde(default)]
     pub downloads: u64,
-    #[serde(default)]
     pub follows: u64,
-    #[serde(default)]
     pub categories: Vec<String>,
-    #[serde(default)]
     pub game_versions: Vec<String>,
     /// The one that Axial chooses first leads.
-    #[serde(default)]
     pub loaders: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub updated: Option<String>,
 }
@@ -312,42 +295,34 @@ pub struct ProjectMetadata {
     pub icon_url: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 pub struct GalleryImage {
     pub url: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub title: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 pub struct ContentDetail {
     #[serde(flatten)]
     pub content: CanonicalContent,
-    #[serde(default)]
     pub body: String,
-    #[serde(default)]
     pub gallery: Vec<GalleryImage>,
-    #[serde(default)]
     pub versions: Vec<ContentVersion>,
 }
 
 /// The project and version that published a file. The caller supplies the kind
 /// of content, because the lookup by hash doesn't report one.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VersionIdentity {
     pub provider: ProviderId,
     pub project_id: String,
     pub version_id: String,
-    #[serde(default)]
     pub game_versions: Vec<String>,
-    #[serde(default)]
     pub loaders: Vec<String>,
-    #[serde(default)]
     pub dependencies: Vec<ContentDependency>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     /// The size of the file that this was looked up for.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<u64>,
 }

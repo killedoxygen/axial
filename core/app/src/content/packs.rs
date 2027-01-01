@@ -1100,7 +1100,7 @@ mod dto {
 
 #[cfg(test)]
 mod tests {
-    use super::super::model::ProviderId;
+    use super::super::model::ContentDependency;
     use super::*;
     use std::io::Write;
 
@@ -1252,13 +1252,22 @@ mod tests {
                 sha512: None,
                 size: Some(1),
             },
-            identity: serde_json::from_value(serde_json::json!({
-                "provider":"modrinth", "project_id":name, "version_id":format!("{name}-1"),
-                "dependencies": needs.iter().map(|need| serde_json::json!({
-                    "project_id":need, "version_id":"another", "kind":"required",
-                })).collect::<Vec<_>>(),
-            }))
-            .unwrap(),
+            identity: Some(VersionIdentity {
+                provider: ProviderId::Modrinth,
+                project_id: name.into(),
+                version_id: format!("{name}-1"),
+                game_versions: Vec::new(),
+                loaders: Vec::new(),
+                dependencies: (needs.iter())
+                    .map(|need| ContentDependency {
+                        project_id: Some(need.to_string()),
+                        version_id: Some("another".into()),
+                        kind: DependencyKind::Required,
+                    })
+                    .collect(),
+                title: None,
+                size: None,
+            }),
         };
         let mut present = file("present", &[]);
         present.option.installed_version_id = Some("present-0".into());
