@@ -3926,7 +3926,7 @@ fn effects_forget_remembered_file_bindings() {
 fn paused_file_observation(
     root: &Directory,
     name: &LeafName,
-    expected: &FileRevisionObservation,
+    expected: &FileRevision,
     windowed: bool,
 ) -> (
     std::sync::mpsc::Receiver<()>,
@@ -3950,7 +3950,7 @@ fn paused_file_observation(
     let name = name.clone();
     let expected = expected.clone();
     let observing = std::thread::spawn(move || {
-        let observe = || root.validate_file_revision_observation(&name, &expected);
+        let observe = || root.validate_file_revision(&name, &expected);
         if windowed {
             root.observe_validated(observe)?
         } else {
@@ -4002,7 +4002,7 @@ fn file_revision_observation_refuses_displaced_bindings_after_open() {
         let (temporary, session, root, root_path) = observation_fixture(external);
         let name = LeafName::new("sample.bin").unwrap();
         let file = root.open_file(&name).unwrap();
-        let expected = file.revision().unwrap().observation();
+        let expected = file.revision().unwrap();
         let (ready, release, observing) =
             paused_file_observation(&root, &name, &expected, windowed);
         let opened = ready.recv_timeout(std::time::Duration::from_secs(5));
@@ -4067,7 +4067,7 @@ fn file_revision_observation_refuses_original_proof_after_file_changes() {
         let path = root_path.join("sample.bin");
         let name = LeafName::new("sample.bin").unwrap();
         let file = root.open_file(&name).unwrap();
-        let expected = file.revision().unwrap().observation();
+        let expected = file.revision().unwrap();
         match change {
             "replacement" => {
                 std::fs::rename(&path, temporary.path().join("previous")).unwrap();
@@ -4083,7 +4083,7 @@ fn file_revision_observation_refuses_original_proof_after_file_changes() {
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
                 loop {
                     std::fs::write(&path, b"change").unwrap();
-                    if file.revision().unwrap().observation() != expected {
+                    if file.revision().unwrap() != expected {
                         break;
                     }
                     assert!(
@@ -4093,11 +4093,11 @@ fn file_revision_observation_refuses_original_proof_after_file_changes() {
                     std::thread::sleep(std::time::Duration::from_millis(10));
                 }
                 std::fs::write(&path, b"sample").unwrap();
-                assert!(file.revision().unwrap().observation() != expected);
+                assert!(file.revision().unwrap() != expected);
             }
             _ => unreachable!(),
         }
-        let observed = root.validate_file_revision_observation(&name, &expected);
+        let observed = root.validate_file_revision(&name, &expected);
         drop((file, expected, root));
         assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
         assert!(observed.is_err(), "accepted original proof after {change}");
@@ -4109,12 +4109,7 @@ fn file_revision_observation_holds_admission_until_joined() {
     for external in [false, true] {
         let (_temporary, session, root, root_path) = observation_fixture(external);
         let name = LeafName::new("sample.bin").unwrap();
-        let expected = root
-            .open_file(&name)
-            .unwrap()
-            .revision()
-            .unwrap()
-            .observation();
+        let expected = root.open_file(&name).unwrap().revision().unwrap();
         let (ready, release, observing) = paused_file_observation(&root, &name, &expected, false);
         let opened = ready.recv_timeout(std::time::Duration::from_secs(5));
         let outcome = session.revoke();
@@ -4131,11 +4126,7 @@ fn file_revision_observation_holds_admission_until_joined() {
         opened.unwrap();
         observed.unwrap().unwrap();
         assert_eq!(kind, io::ErrorKind::WouldBlock);
-        assert!(
-            retired
-                .validate_file_revision_observation(&name, &expected)
-                .is_err()
-        );
+        assert!(retired.validate_file_revision(&name, &expected).is_err());
         assert_eq!(
             std::fs::read(root_path.join("sample.bin")).unwrap(),
             b"sample"

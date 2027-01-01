@@ -1644,7 +1644,7 @@ impl ManagedDir {
             .ok_or_else(|| refused("managed file removal source changed"))?;
         let digest =
             sha256_file_revision(&file, &guard.revision, MAX_MANAGED_GUARDED_REMOVAL_BYTES)?;
-        let expected = ExpectedFileContent::new(guard.revision.retained(), digest);
+        let expected = ExpectedFileContent::new(guard.revision.clone(), digest);
         self.remove_file_with_content_locked(&transition, file, expected)
     }
 
@@ -2477,7 +2477,7 @@ struct FileBatchParent {
 
 enum FileCheck<'a> {
     Guard(&'a ManagedFileGuard),
-    Revision(&'a axial_fs::FileRevisionObservation),
+    Revision(&'a axial_fs::FileRevision),
     Missing,
 }
 
@@ -2556,7 +2556,7 @@ impl FileBatchParent {
                 .directory
                 .inner
                 .directory
-                .validate_file_revision_observation(&leaf(name).map_err(loader_io)?, expected)?,
+                .validate_file_revision(&leaf(name).map_err(loader_io)?, expected)?,
             FileCheck::Missing => {}
         }
         // The folder of the file is checked for this read only, for missing
@@ -2604,7 +2604,7 @@ fn revalidate_batch_child(
 /// What a launch saw of a file. It doesn't keep the file or the library open.
 pub struct ManagedInputRevision {
     path: PortableRelativePath,
-    revision: axial_fs::FileRevisionObservation,
+    revision: axial_fs::FileRevision,
     parents: Option<(Directory, Vec<DirectoryRevision>)>,
 }
 
@@ -2629,7 +2629,7 @@ impl ManagedLibraryFileBatch {
                         .collect(),
                 )
             });
-        let revision = file.revision_observation();
+        let revision = file.revision().clone();
         Ok((
             file,
             ManagedInputRevision {
@@ -2651,10 +2651,8 @@ impl ManagedLibraryFileBatch {
             if unchanged()? {
                 let name = input.path.as_str().rsplit('/').next().expect("file name");
                 let namespace = directory.revision()?;
-                directory.validate_file_revision_observation(
-                    &leaf(name).map_err(loader_io)?,
-                    &input.revision,
-                )?;
+                directory
+                    .validate_file_revision(&leaf(name).map_err(loader_io)?, &input.revision)?;
                 directory.validate_revision(&namespace)?;
                 if unchanged()? {
                     return self.operation.revalidate();
@@ -2668,7 +2666,7 @@ impl ManagedLibraryFileBatch {
     pub fn validate_revision(
         &mut self,
         relative: &PortableRelativePath,
-        expected: &axial_fs::FileRevisionObservation,
+        expected: &axial_fs::FileRevision,
     ) -> io::Result<()> {
         let result = self.check_revision(relative, expected);
         if result.is_err() {
@@ -2680,7 +2678,7 @@ impl ManagedLibraryFileBatch {
     fn check_revision(
         &mut self,
         relative: &PortableRelativePath,
-        expected: &axial_fs::FileRevisionObservation,
+        expected: &axial_fs::FileRevision,
     ) -> io::Result<()> {
         let path = relative.as_str();
         let (parent_path, name) = path.rsplit_once('/').unwrap_or(("", path));
@@ -2900,7 +2898,7 @@ impl NativeFile {
                 return Err(error.into());
             };
             file.validate_content(&ExpectedFileContent::immutable(
-                self.guard.revision.retained(),
+                self.guard.revision.clone(),
                 sha256,
             ))?;
         }
@@ -2920,7 +2918,7 @@ impl NativeFile {
         directory.remove_file_with_content_locked(
             &transition,
             file,
-            ExpectedFileContent::immutable(self.guard.revision.retained(), sha256),
+            ExpectedFileContent::immutable(self.guard.revision.clone(), sha256),
         )
     }
 }
@@ -3113,8 +3111,8 @@ impl ManagedNativeDirectory {
 }
 
 impl ManagedLibraryFile {
-    pub fn revision_observation(&self) -> axial_fs::FileRevisionObservation {
-        self.guard.revision.observation()
+    pub fn revision(&self) -> &axial_fs::FileRevision {
+        &self.guard.revision
     }
 
     pub fn size(&self) -> u64 {
@@ -3407,7 +3405,7 @@ mod library_lifecycle_tests {
                     let files = paths
                         .each_ref()
                         .map(|path| operation.observe_file(path).unwrap().unwrap());
-                    let expected = files.each_ref().map(|file| file.revision_observation());
+                    let expected = files.each_ref().map(|file| file.revision().clone());
                     let files = hold_files.then_some(files);
                     let mut same = operation.file_batch();
                     let mut sibling = operation.file_batch();
@@ -3499,7 +3497,7 @@ mod library_lifecycle_tests {
                             same.observe_file(&paths[1])
                                 .ok()
                                 .flatten()
-                                .is_some_and(|file| file.revision_observation() == expected[1]),
+                                .is_some_and(|file| file.revision() == &expected[1]),
                         ));
                         checks.push((
                             "sibling observation unchanged",
@@ -3507,7 +3505,7 @@ mod library_lifecycle_tests {
                                 .observe_file(&paths[2])
                                 .ok()
                                 .flatten()
-                                .is_some_and(|file| file.revision_observation() == expected[2]),
+                                .is_some_and(|file| file.revision() == &expected[2]),
                         ));
                         checks.push((
                             "same-parent revision unchanged",
@@ -3637,7 +3635,7 @@ mod library_lifecycle_tests {
                 .observe_file(&batch_path("first"))
                 .unwrap()
                 .unwrap();
-            let mut expected = first.revision_observation();
+            let mut expected = first.revision().clone();
             let second = operation
                 .observe_file(&batch_path("second"))
                 .unwrap()
@@ -3665,7 +3663,7 @@ mod library_lifecycle_tests {
                             .observe_file(&batch_path("first"))
                             .unwrap()
                             .unwrap();
-                        if changed.revision_observation() != expected {
+                        if changed.revision() != &expected {
                             break;
                         }
                         assert!(
@@ -3689,7 +3687,8 @@ mod library_lifecycle_tests {
                         .observe_file(&batch_path("first"))
                         .unwrap()
                         .unwrap()
-                        .revision_observation();
+                        .revision()
+                        .clone();
                 }
                 _ => unreachable!(),
             }
@@ -3700,7 +3699,7 @@ mod library_lifecycle_tests {
                 "accepted {change}"
             );
             batch
-                .validate_revision(&batch_path("second"), &second.revision_observation())
+                .validate_revision(&batch_path("second"), second.revision())
                 .unwrap();
             assert_eq!(second.read_bounded(32).unwrap(), b"second payload");
         }
@@ -3723,9 +3722,7 @@ mod library_lifecycle_tests {
         let relative = PortableRelativePath::new_exact("objects/first").unwrap();
         let mut batch = operation.file_batch();
         let file = batch.observe_file(&relative).unwrap().unwrap();
-        batch
-            .validate_revision(&relative, &file.revision_observation())
-            .unwrap();
+        batch.validate_revision(&relative, file.revision()).unwrap();
         assert_eq!(file.read_bounded(5).unwrap(), b"asset");
     }
 
@@ -3779,7 +3776,8 @@ mod library_lifecycle_tests {
             .observe_file(&path)
             .unwrap()
             .unwrap()
-            .revision_observation();
+            .revision()
+            .clone();
         batch.validate_revision(&path, &expected).unwrap();
         comparisons.store(0, Ordering::Relaxed);
         validations.store(0, Ordering::Relaxed);
@@ -3897,7 +3895,7 @@ mod library_lifecycle_tests {
         let (temporary, _root, operation) = file_batch_fixture();
         let mut batch = operation.file_batch();
         let first = batch.observe_file(&batch_path("first")).unwrap().unwrap();
-        let original_revision = first.revision_observation();
+        let original_revision = first.revision();
         let journal = temporary.path().join("metadata.sqlite-journal");
         std::fs::write(&journal, b"unrelated metadata transaction").unwrap();
         std::fs::remove_file(journal).unwrap();
@@ -3916,7 +3914,7 @@ mod library_lifecycle_tests {
         assert!(first.read_bounded(32).is_err());
         assert!(first.sha1_bounded(32).is_err());
         let replacement = batch.observe_file(&batch_path("first")).unwrap().unwrap();
-        assert_ne!(replacement.revision_observation(), original_revision);
+        assert_ne!(replacement.revision(), original_revision);
         assert_eq!(replacement.read_bounded(32).unwrap(), b"first payload");
         assert_eq!(
             std::fs::read(temporary.path().join("assets/objects/aa/previous")).unwrap(),
@@ -4038,11 +4036,7 @@ mod library_lifecycle_tests {
             if let Some(guard) = guard {
                 assert!(
                     parent
-                        .finish_observation(
-                            &revision,
-                            name,
-                            FileCheck::Revision(&guard.revision.observation()),
-                        )
+                        .finish_observation(&revision, name, FileCheck::Revision(&guard.revision))
                         .is_err(),
                     "accepted {change} during revision validation"
                 );
@@ -4109,7 +4103,7 @@ mod library_lifecycle_tests {
         let (temporary, _root, operation) = file_batch_fixture();
         let mut batch = operation.file_batch();
         let first = batch.observe_file(&batch_path("first")).unwrap().unwrap();
-        let revision = first.revision_observation();
+        let revision = first.revision();
         std::fs::write(
             temporary.path().join("assets/objects/aa/first"),
             b"other payload",
@@ -4118,7 +4112,7 @@ mod library_lifecycle_tests {
         assert!(first.read_bounded(32).is_err());
         assert!(first.sha1_bounded(32).is_err());
         let changed = batch.observe_file(&batch_path("first")).unwrap().unwrap();
-        assert_ne!(changed.revision_observation(), revision);
+        assert_ne!(changed.revision(), revision);
         assert_eq!(changed.read_bounded(32).unwrap(), b"other payload");
     }
 

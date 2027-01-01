@@ -1347,10 +1347,10 @@ impl Directory {
     }
 
     /// Checks the file against its earlier revision without keeping it open.
-    pub fn validate_file_revision_observation(
+    pub fn validate_file_revision(
         &self,
         name: &LeafName,
-        expected: &FileRevisionObservation,
+        expected: &FileRevision,
     ) -> io::Result<()> {
         let authority = self.authority()?;
         let operation = authority.enter_observation()?;
@@ -1362,7 +1362,9 @@ impl Directory {
         if operation.remembers_files {
             file.remember_binding(&authority)?;
         }
-        file.validate_revision_observation_in(&operation, expected)
+        file.validate(&operation)?;
+        file.validate_revision_in(&operation, expected)?;
+        file.validate(&operation)
     }
 
     /// Reserves a file in a private directory. The caller must clean up the whole

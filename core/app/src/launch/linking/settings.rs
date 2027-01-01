@@ -192,7 +192,7 @@ fn observe(
     match parent.open_file(&name) {
         Ok(_) if seen == Seen::Presence => Ok(Some((State::Present, None))),
         Ok(file) => {
-            let revision = file.revision()?.observation().witness().ok();
+            let revision = file.revision()?.witness().ok();
             let revision = revision.map(hex::encode);
             if known.is_some() && known == revision.as_deref() {
                 return Ok(None);
@@ -350,7 +350,7 @@ impl Copy {
         folder: &ScopedDirectory,
         name: &PortableName,
     ) -> io::Result<()> {
-        let revision = folder.open_file(name)?.revision()?.observation().witness();
+        let revision = folder.open_file(name)?.revision()?.witness();
         let target = self.folder.join(&path);
         fs::create_dir_all(target.parent().ok_or_else(refused)?)?;
         fs::copy(source.join(&path), target)?;

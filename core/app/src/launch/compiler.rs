@@ -141,5 +141,5 @@ pub(super) fn open(
 
 /// Names this exact file. Equal bytes in another file have another name.
 pub(super) fn revision(file: &ManagedLibraryFile) -> io::Result<String> {
-    file.revision_observation().witness().map(hex::encode)
+    file.revision().witness().map(hex::encode)
 }

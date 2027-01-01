@@ -47,7 +47,7 @@ impl ModSet {
         let mut files = BTreeMap::new();
         Self::walk(game, &mut |path, dir, name| {
             let revision = dir.open_file(name)?.revision()?;
-            files.insert(path.into(), hex::encode(revision.observation().witness()?));
+            files.insert(path.into(), hex::encode(revision.witness()?));
             Ok(())
         })?;
         Ok(Self {

@@ -8,6 +8,7 @@ pub struct FileCapability {
     pub(crate) authority: Weak<CapabilityAuthority>,
 }
 
+#[derive(Clone)]
 pub struct FileRevision {
     pub(crate) authority: Weak<CapabilityAuthority>,
     pub(crate) identity: platform::Identity,
@@ -15,15 +16,7 @@ pub struct FileRevision {
     pub(crate) stamp: platform::FileStamp,
 }
 
-#[derive(Clone)]
-pub struct FileRevisionObservation {
-    pub(crate) authority: Weak<CapabilityAuthority>,
-    pub(crate) identity: platform::Identity,
-    pub(crate) size: u64,
-    pub(crate) stamp: platform::FileStamp,
-}
-
-impl PartialEq for FileRevisionObservation {
+impl PartialEq for FileRevision {
     fn eq(&self, other: &Self) -> bool {
         Weak::ptr_eq(&self.authority, &other.authority)
             && self.identity == other.identity
@@ -32,15 +25,7 @@ impl PartialEq for FileRevisionObservation {
     }
 }
 
-impl Eq for FileRevisionObservation {}
-
-impl FileRevisionObservation {
-    /// Identifies this revision and can be stored. Matches
-    /// `FileCapability::revision_witness` for the same revision.
-    pub fn witness(&self) -> io::Result<[u8; 32]> {
-        revision_witness(self.identity, self.size, self.stamp)
-    }
-}
+impl Eq for FileRevision {}
 
 pub(crate) fn revision_witness(
     identity: platform::Identity,
@@ -70,35 +55,12 @@ pub fn revision(path: &Path) -> io::Result<[u8; 32]> {
     revision_witness(platform::file_identity(&file)?, size, stamp)
 }
 
-impl std::hash::Hash for FileRevisionObservation {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.authority.as_ptr().hash(state);
-        self.identity.hash(state);
-        self.size.hash(state);
-    }
-}
-
 impl_redacted_debug!(FileRevision);
 
-impl_redacted_debug!(FileRevisionObservation);
-
 impl FileRevision {
-    pub fn retained(&self) -> Self {
-        Self {
-            authority: self.authority.clone(),
-            identity: self.identity,
-            size: self.size,
-            stamp: self.stamp,
-        }
-    }
-
-    pub fn observation(&self) -> FileRevisionObservation {
-        FileRevisionObservation {
-            authority: self.authority.clone(),
-            identity: self.identity,
-            size: self.size,
-            stamp: self.stamp,
-        }
+    /// Identifies this revision and can be stored. `revision` returns the same for a path.
+    pub fn witness(&self) -> io::Result<[u8; 32]> {
+        revision_witness(self.identity, self.size, self.stamp)
     }
 
     pub fn size(&self) -> u64 {
@@ -391,25 +353,6 @@ impl FileCapability {
             ));
         }
         self.validate_content_revision_in(operation, &expected.revision)?;
-        self.validate(operation)
-    }
-
-    pub(crate) fn validate_revision_observation_in(
-        &self,
-        operation: &CapabilityOperation,
-        expected: &FileRevisionObservation,
-    ) -> io::Result<()> {
-        self.validate(operation)?;
-        if self.authority.as_ptr() != Arc::as_ptr(&operation.authority) {
-            return Err(stale_capability());
-        }
-        let receipt = platform::file_receipt_fields(&self.handle)?;
-        if expected.authority.as_ptr() != Arc::as_ptr(&operation.authority)
-            || expected.identity != self.identity
-            || receipt != (expected.size, expected.stamp)
-        {
-            return Err(identity_changed("file revision observation changed"));
-        }
         self.validate(operation)
     }
 
