@@ -5,7 +5,6 @@
 
 use axial_fs::FileTrouble;
 use std::{
-    collections::HashSet,
     path::Path,
     sync::{
         Mutex, MutexGuard,
@@ -332,21 +331,6 @@ impl MetadataStore {
 
     /// Applies all of these or none, and skips those that were applied before.
     pub fn migrate(&self, migrations: &[Migration]) -> StorageResult<()> {
-        let mut ids = HashSet::new();
-        for migration in migrations {
-            if migration.id.is_empty()
-                || migration.id.len() > 128
-                || !migration
-                    .id
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-                || migration.sql.is_empty()
-                || migration.sql.len() > 1_048_576
-                || !ids.insert(migration.id)
-            {
-                return Err(StorageError::InvalidMigration(migration.id.to_owned()));
-            }
-        }
         self.transaction(|transaction| Self::migrate_in(transaction, migrations))
     }
 
