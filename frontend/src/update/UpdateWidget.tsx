@@ -6,8 +6,10 @@ import { Face } from '../ui/Face';
 import { Icon } from '../ui/Icons';
 import {
   updateInfo,
+  bareVersion,
   canInstallUpdateInApp,
   dismissAvailableUpdate,
+  displayVersion,
   openUpdateAction,
   openUpdateNotes,
   restartDesktopApp,
@@ -19,11 +21,6 @@ import {
 } from './updater';
 import type { UpdateFlow } from '../generated/UpdateFlow';
 import { formatBytes } from '../ui/format';
-
-function displayVersion(version: string): string {
-  if (!version) return '';
-  return version.startsWith('v') || version.startsWith('V') ? version : `v${version}`;
-}
 
 function triggerText(flow: UpdateFlow): string {
   if (updateRestartRequested.value) return 'Restarting';
@@ -59,11 +56,6 @@ function triggerLabel(flow: UpdateFlow, latest: string): string {
     default:
       return `Update ${latest} available`;
   }
-}
-
-/** Without the `v`, which only the top bar's label keeps. */
-function bareVersion(version: string): string {
-  return version.replace(/^v/i, '');
 }
 
 function UpdateCard({ latest, onClose }: { latest: string; onClose: () => void }): JSX.Element {

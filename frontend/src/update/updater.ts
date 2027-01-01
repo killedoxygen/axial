@@ -39,8 +39,14 @@ const button = signal<'none' | 'offer' | 'retry'>('none');
 let autoCheckFailures = 0;
 let pendingCheck: Promise<UpdateInfo | null> | null = null;
 
-function displayVersion(version: string): string {
-  return version.startsWith('v') ? version : `v${version}`;
+export function displayVersion(version: string): string {
+  if (!version) return '';
+  return /^v/i.test(version) ? version : `v${version}`;
+}
+
+/** Without the `v`. */
+export function bareVersion(version: string): string {
+  return version.replace(/^v/i, '');
 }
 
 function updaterSurfaceAvailable(): boolean {
