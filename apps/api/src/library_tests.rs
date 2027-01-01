@@ -10,10 +10,6 @@ use axial_app::{
 use serde_json::{Value, json};
 use std::io::Write;
 
-fn temporary() -> tempfile::TempDir {
-    tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap()
-}
-
 async fn get(services: &DesktopServices, route: &str) -> reqwest::Response {
     let bootstrap = services.server.bootstrap();
     reqwest::Client::new()
@@ -60,7 +56,7 @@ fn override_pack() -> ResolvedPack {
 #[tokio::test]
 async fn startup_ends_a_content_change_that_an_exit_interrupted() {
     for queued in [false, true] {
-        let temporary = temporary();
+        let temporary = crate::fixture::temporary();
         let root = new_profile(&temporary.path().join("replacement"));
         let child = tokio::process::Command::new(std::env::current_exe().unwrap())
             .args([

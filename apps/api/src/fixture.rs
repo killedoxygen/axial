@@ -9,6 +9,10 @@ use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Weak, time::Duration};
 
+pub(crate) fn temporary() -> tempfile::TempDir {
+    tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap()
+}
+
 pub(crate) struct Profile {
     pub(crate) services: DesktopServices,
     pub(crate) api: Api,
@@ -21,7 +25,7 @@ impl Profile {
     }
 
     pub(crate) async fn start_with(inputs: TestInputs) -> Self {
-        let temporary = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let temporary = temporary();
         let services = start_profile_for_test(temporary.path().join("profile"), inputs)
             .await
             .unwrap();

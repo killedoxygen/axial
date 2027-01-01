@@ -1,6 +1,10 @@
 //! Installs and starts small games from a loopback server with a fake Java.
 
-use super::{DesktopServices, TestInputs, fixture::Api, start_in_profile, start_profile_for_test};
+use super::{
+    DesktopServices, TestInputs,
+    fixture::{Api, temporary},
+    start_in_profile, start_profile_for_test,
+};
 use axial_minecraft::download::InstallTestEndpoints;
 use axum::{
     Router,
@@ -500,10 +504,6 @@ impl Drop for Provider {
     }
 }
 
-fn temporary_profile() -> tempfile::TempDir {
-    tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap()
-}
-
 /// Axial with an own profile, beside a server that offers one small game.
 struct Journey {
     services: DesktopServices,
@@ -516,7 +516,7 @@ struct Journey {
 impl Journey {
     async fn start(provider: Provider) -> Self {
         let alone = PROCESS_WORK.lock().await;
-        let temporary = temporary_profile();
+        let temporary = temporary();
         let services = provider
             .open_profile(&temporary.path().join("profile"))
             .await;
