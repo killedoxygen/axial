@@ -2,11 +2,10 @@
   "view_box": [0, 0, 500, 500],
   "background": {
     "x": -30,
-    "y": -34,
+    "y": -52,
     "width": 560,
     "height": 560,
-    "radius": 126,
-    "fill": "#0B0F0A"
+    "radius": 126
   },
   "color": "#87D576",
   "paths": {
