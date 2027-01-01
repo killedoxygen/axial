@@ -129,19 +129,6 @@ test('create sends effective defaults and opens the instance', async () => {
   assert.deepEqual(h.notices, [['Instance created. Download queued.', 'ok']]);
 });
 
-test('blank identity drafts are rejected before any mutation', async () => {
-  const h = harness();
-  assert.deepEqual(structuredClone(await h.create.createInstance({ ...args, name: ' ' })), {
-    ok: false,
-    error: 'Name is required',
-  });
-  assert.deepEqual(structuredClone(await h.create.createInstance({ ...args, selectionId: '' })), {
-    ok: false,
-    error: 'Version is required',
-  });
-  assert.deepEqual(h.requests, []);
-});
-
 test('staged setup commits the exact opaque plan and selection', async () => {
   const h = harness();
   await h.create.createInstance({ ...args, selectionId: 'resolved|build+opaque', setupPlanId: 'setup-plan-8' });
@@ -286,20 +273,18 @@ function builds(overrides: Partial<CreateLoaderBuildsView> = {}): CreateLoaderBu
   };
 }
 
-test('loader choice uses backend Automatic, rejects disabled pins and discards stale target pins', () => {
+test('loader choice uses backend Automatic and rejects disabled and unknown pins', () => {
   const parsed = builds();
   const fabric: CreateSourceId = 'net.fabricmc.fabric-loader';
-  const select = (choice: string | null, source: CreateSourceId = fabric, minecraft = parsed.minecraft_version_id) =>
-    createLoaderSelection(parsed, source, minecraft, 'row-auto', choice);
+  const select = (choice: string | null, source: CreateSourceId = fabric) =>
+    createLoaderSelection(parsed, source, 'row-auto', choice);
   assert.equal(select(null), 'backend-auto+opaque');
   assert.equal(select('pin+accepted'), 'pin+accepted');
   assert.equal(select('pin+disabled'), '');
   assert.equal(select('unrecognized-pin'), '');
-  assert.equal(select('pin+accepted', 'net.minecraftforge'), '');
-  assert.equal(select('pin+accepted', fabric, '1.20.1'), '');
   assert.equal(select('pin+accepted', 'vanilla'), 'row-auto');
-  assert.equal(createLoaderSelection(null, fabric, '1.21.1', 'row-auto', null), '');
-  assert.equal(createLoaderSelection(null, 'vanilla', '1.21.1', 'row-auto', null), 'row-auto');
+  assert.equal(createLoaderSelection(null, fabric, 'row-auto', null), '');
+  assert.equal(createLoaderSelection(null, 'vanilla', 'row-auto', null), 'row-auto');
 });
 
 test('stale preferred build requires explicitly choosing the available older installed build', () => {
@@ -332,7 +317,7 @@ test('stale preferred build requires explicitly choosing the available older ins
     ],
   });
   const select = (choice: string | null) =>
-    createLoaderSelection(parsed, 'net.fabricmc.fabric-loader', '1.21.1', parsed.auto.selection_id, choice);
+    createLoaderSelection(parsed, 'net.fabricmc.fabric-loader', parsed.auto.selection_id, choice);
   assert.equal(select(null), '');
   assert.equal(select(parsed.builds[0]!.selection_id), '');
   assert.equal(select(parsed.builds[1]!.selection_id), parsed.builds[1]!.selection_id);

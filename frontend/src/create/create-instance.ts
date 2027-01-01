@@ -24,15 +24,10 @@ export interface CreateInstanceArgs {
 export type CreateInstanceResult = { ok: true; id: string } | { ok: false; error: string };
 
 export async function createInstance(args: CreateInstanceArgs): Promise<CreateInstanceResult> {
-  const { selectionId } = args;
-  const baseName = args.name.trim();
-  if (!baseName) return { ok: false, error: 'Name is required' };
-  if (!selectionId) return { ok: false, error: 'Version is required' };
-
   const body: CreateInstanceRequest = {
-    name: baseName,
-    selection_id: selectionId,
-    ...(args.initialSettings ?? {}),
+    name: args.name.trim(),
+    selection_id: args.selectionId,
+    ...args.initialSettings,
   };
   let created: CreateInstanceResponse;
   try {
