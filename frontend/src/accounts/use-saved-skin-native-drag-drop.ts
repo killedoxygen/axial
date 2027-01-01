@@ -60,13 +60,7 @@ export function useSavedSkinNativeDragDrop({
       const overDropSurface = nativeDragPositionHitsElement(payload.position, dropSurfaceRef.current);
       const overEditDropSurface = Boolean(editDropTextureKey);
 
-      if (payload.type === 'enter') {
-        setEditReplacementDragActive(payload.eligible && overEditDropSurface);
-        setUploadDragActive(payload.eligible && !overEditDropSurface && overDropSurface);
-        return;
-      }
-
-      if (payload.type === 'over') {
+      if (payload.type === 'enter' || payload.type === 'over') {
         setEditReplacementDragActive(payload.eligible && overEditDropSurface);
         setUploadDragActive(payload.eligible && !overEditDropSurface && overDropSurface);
         return;
