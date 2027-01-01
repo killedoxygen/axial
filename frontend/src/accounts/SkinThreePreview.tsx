@@ -1,4 +1,5 @@
 import type { JSX } from 'preact';
+import { reduced } from '../ui/motion';
 import { onGameplayIdle, presentationPaused } from '../ui/use-now';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { FIGURE_YAW, figureScene, modelBounds, stand, type SkinLook } from './skin-model';
@@ -146,7 +147,7 @@ async function setupScene(
     draw();
   }
 
-  const instant = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const instant = reduced();
   function draw(time = performance.now()): void {
     const { parts } = worn;
     const { turned = false, resting = false } = props();
