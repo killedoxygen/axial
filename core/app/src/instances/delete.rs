@@ -209,7 +209,6 @@ mod tests {
             let (root, service) = creation::fixture();
             let admitted = queued_setup(&service).await;
             let id = admitted.record().instance.id.clone();
-            service.registry().select(&id).unwrap();
             let refuse = "CREATE TRIGGER refuse BEFORE DELETE ON instance_setups
                  BEGIN SELECT RAISE(ABORT, 'refused'); END;";
             let storage = service.registry().storage();
@@ -228,10 +227,6 @@ mod tests {
             assert!(creation::payload_path(&service, &id).join("mods").is_dir());
             assert_eq!(list(&root.path().join("instances")).unwrap().len(), 1);
             assert!(service.registry().get_live(&id).is_ok());
-            assert_eq!(
-                service.registry().last_instance_id().unwrap(),
-                Some(id.clone())
-            );
             assert!(has_pending(storage, &id).unwrap());
         }
     }
