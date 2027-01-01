@@ -28,19 +28,10 @@ pub async fn resolve_cached<T: Serialize + DeserializeOwned>(
             let _ = write(library, name, &new);
             Ok((new.value, true))
         }
-        Err(error) => {
-            let Some(failure_kind) = error.availability_failure_kind() else {
-                return Err(error);
-            };
-            let Some(kept) = kept else {
-                return Err(LoaderError::CatalogUnavailable {
-                    message: failure_kind.as_str().to_owned(),
-                    provider_failure_kind: error.provider_failure_kind(),
-                    provider_status: error.provider_status(),
-                });
-            };
-            Ok((kept.value, false))
-        }
+        Err(
+            error @ (LoaderError::ProviderUnavailable(_) | LoaderError::ProviderDataInvalid(_)),
+        ) => kept.map(|kept| (kept.value, false)).ok_or(error),
+        Err(error) => Err(error),
     }
 }
 
@@ -91,10 +82,9 @@ mod tests {
     }
 
     fn no_answer() -> Result<&'static str, LoaderError> {
-        Err(LoaderError::ProviderUnavailable {
-            kind: LoaderProviderFailureKind::HttpServer,
-            status: Some(503),
-        })
+        Err(LoaderError::ProviderUnavailable(
+            LoaderProviderFailureKind::HttpServer,
+        ))
     }
 
     #[tokio::test]
@@ -122,10 +112,7 @@ mod tests {
         let library = tempfile::tempdir().unwrap();
         assert!(matches!(
             ask(library.path(), no_answer()).await,
-            Err(LoaderError::CatalogUnavailable {
-                provider_status: Some(503),
-                ..
-            })
+            Err(LoaderError::ProviderUnavailable(_))
         ));
         let old = kept_at(1, LOADER_CATALOG_SCHEMA_VERSION);
         write(library.path(), NAME, &old).unwrap();

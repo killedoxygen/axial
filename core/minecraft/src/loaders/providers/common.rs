@@ -120,31 +120,26 @@ const MAX_ANSWER: u64 = 8 << 20;
 
 /// One request of the lists that a person is waiting to see.
 async fn fetch_list(url: &str) -> Result<Vec<u8>, LoaderError> {
-    let unavailable = |kind, status| LoaderError::ProviderUnavailable { kind, status };
     fetch::fetch(&Want::new(url, MAX_ANSWER))
         .await
         .map_err(|error| {
             use LoaderProviderFailureKind as Kind;
-            match (&error, error.status()) {
-                (FetchError::TooLarge { .. }, _) => LoaderError::ProviderDataInvalid {
-                    kind: Kind::ResponseTooLarge,
-                    status: None,
-                },
-                (_, Some(404)) => unavailable(Kind::HttpNotFound, Some(404)),
-                (_, Some(429)) => unavailable(Kind::HttpRateLimited, Some(429)),
-                (_, Some(status @ 500..)) => unavailable(Kind::HttpServer, Some(status)),
-                (_, Some(status)) => unavailable(Kind::HttpStatus, Some(status)),
-                _ if error.is_timeout() => unavailable(Kind::Timeout, None),
-                _ => unavailable(Kind::Network, None),
+            if let FetchError::TooLarge { .. } = error {
+                return LoaderError::ProviderDataInvalid(Kind::ResponseTooLarge);
             }
+            LoaderError::ProviderUnavailable(match error.status() {
+                Some(404) => Kind::HttpNotFound,
+                Some(429) => Kind::HttpRateLimited,
+                Some(500..) => Kind::HttpServer,
+                Some(_) => Kind::HttpStatus,
+                None if error.is_timeout() => Kind::Timeout,
+                None => Kind::Network,
+            })
         })
 }
 
 fn unreadable() -> LoaderError {
-    LoaderError::ProviderDataInvalid {
-        kind: LoaderProviderFailureKind::SchemaInvalid,
-        status: None,
-    }
+    LoaderError::ProviderDataInvalid(LoaderProviderFailureKind::SchemaInvalid)
 }
 
 pub(super) async fn fetch_json<T: DeserializeOwned>(url: &str) -> Result<T, LoaderError> {
@@ -604,10 +599,7 @@ mod tests {
 
         assert!(matches!(
             error,
-            LoaderError::ProviderDataInvalid {
-                kind: LoaderProviderFailureKind::SchemaInvalid,
-                status: None,
-            }
+            LoaderError::ProviderDataInvalid(LoaderProviderFailureKind::SchemaInvalid)
         ));
     }
 
