@@ -154,7 +154,7 @@ pub struct LoaderGameVersion {
     #[serde(default)]
     pub minecraft_meta: MinecraftVersionMeta,
     #[serde(default)]
-    pub lifecycle: crate::lifecycle::LifecycleMeta,
+    pub channel: crate::lifecycle::LifecycleChannel,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stable_hint: Option<bool>,
 }

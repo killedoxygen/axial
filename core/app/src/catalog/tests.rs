@@ -73,10 +73,7 @@ fn all_retained_families_and_variants_have_backend_authored_labels() {
     for (row, expected) in rows.iter().zip(cases) {
         assert_eq!(row.id, expected.0, "catalog retains provider order");
         assert_eq!(row.meta.minecraft_meta.family, expected.2);
-        assert_eq!(
-            serde_json::to_value(row.meta.lifecycle.channel).unwrap(),
-            expected.3
-        );
+        assert_eq!(serde_json::to_value(row.meta.channel).unwrap(), expected.3);
         assert!(!row.meta.minecraft_meta.display_name.is_empty());
     }
     let variants = decode_manifest(&manifest(&[
