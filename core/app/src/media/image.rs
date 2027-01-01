@@ -11,6 +11,7 @@ const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 pub const SKIN_PNG_MAX_BYTES: usize = 256 * 1024;
 pub const CAPE_PNG_MAX_BYTES: usize = 256 * 1024;
 const SKIN_PNG_DECODER_BUDGET_BYTES: usize = SKIN_PNG_MAX_BYTES * 2;
+const CAPE_PNG_DECODER_BUDGET_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NormalizedSkinPng {
@@ -50,7 +51,8 @@ fn normalize_skin_rgba(height: u32, rgba: Vec<u8>) -> (Vec<u8>, SkinVariant) {
     (rgba, variant)
 }
 
-struct DecodedSkinPng {
+struct DecodedPng {
+    width: u32,
     height: u32,
     rgba: Vec<u8>,
 }
@@ -64,18 +66,40 @@ pub fn validate_skin_png_with_budget(
     bytes: &[u8],
     decoder_budget_bytes: usize,
 ) -> Result<(), MediaError> {
-    decode_skin_png_with_budget(bytes, decoder_budget_bytes).map(|_| ())
+    decode_png(
+        bytes,
+        SKIN_PNG_MAX_BYTES,
+        decoder_budget_bytes,
+        is_skin_size,
+    )
+    .map(|_| ())
 }
 
-fn decode_skin_png(bytes: &[u8]) -> Result<DecodedSkinPng, MediaError> {
-    decode_skin_png_with_budget(bytes, SKIN_PNG_DECODER_BUDGET_BYTES)
+fn decode_skin_png(bytes: &[u8]) -> Result<DecodedPng, MediaError> {
+    decode_png(
+        bytes,
+        SKIN_PNG_MAX_BYTES,
+        SKIN_PNG_DECODER_BUDGET_BYTES,
+        is_skin_size,
+    )
 }
 
-fn decode_skin_png_with_budget(
+fn is_skin_size(width: u32, height: u32) -> bool {
+    width == SKIN_WIDTH && matches!(height, LEGACY_SKIN_HEIGHT | SKIN_HEIGHT)
+}
+
+fn is_cape_size(width: u32, height: u32) -> bool {
+    (1..=CAPE_TEXTURE_MAX_DIMENSION).contains(&width)
+        && (1..=CAPE_TEXTURE_MAX_DIMENSION).contains(&height)
+}
+
+fn decode_png(
     bytes: &[u8],
+    max_bytes: usize,
     decoder_budget_bytes: usize,
-) -> Result<DecodedSkinPng, MediaError> {
-    if bytes.len() > SKIN_PNG_MAX_BYTES {
+    is_allowed_size: fn(u32, u32) -> bool,
+) -> Result<DecodedPng, MediaError> {
+    if bytes.len() > max_bytes {
         return Err(MediaError::TooLarge);
     }
     if !png_ends_exactly_at_iend(bytes) {
@@ -94,7 +118,7 @@ fn decode_skin_png_with_budget(
     );
     let mut reader = decoder.read_info().map_err(|_| MediaError::InvalidPng)?;
     let info = reader.info();
-    if info.width != SKIN_WIDTH || !matches!(info.height, LEGACY_SKIN_HEIGHT | SKIN_HEIGHT) {
+    if !is_allowed_size(info.width, info.height) {
         return Err(MediaError::InvalidDimensions);
     }
     if info.animation_control.is_some() {
@@ -106,17 +130,15 @@ fn decode_skin_png_with_budget(
     let frame = reader
         .next_frame(&mut buffer)
         .map_err(|_| MediaError::InvalidPng)?;
-    if frame.width != SKIN_WIDTH || !matches!(frame.height, LEGACY_SKIN_HEIGHT | SKIN_HEIGHT) {
+    if !is_allowed_size(frame.width, frame.height) {
         return Err(MediaError::InvalidDimensions);
     }
-    let rgba = png_frame_to_rgba(
-        &buffer[..frame.buffer_size()],
-        frame.color_type,
-        frame.bit_depth,
-    )?;
+    buffer.truncate(frame.buffer_size());
+    let rgba = png_frame_to_rgba(buffer, frame.color_type, frame.bit_depth)?;
     reader.finish().map_err(|_| MediaError::InvalidPng)?;
 
-    Ok(DecodedSkinPng {
+    Ok(DecodedPng {
+        width: frame.width,
         height: frame.height,
         rgba,
     })
@@ -153,7 +175,7 @@ fn png_ends_exactly_at_iend(bytes: &[u8]) -> bool {
 }
 
 fn png_frame_to_rgba(
-    data: &[u8],
+    data: Vec<u8>,
     color_type: png::ColorType,
     bit_depth: png::BitDepth,
 ) -> Result<Vec<u8>, MediaError> {
@@ -162,7 +184,7 @@ fn png_frame_to_rgba(
     }
 
     match color_type {
-        png::ColorType::Rgba => Ok(data.to_vec()),
+        png::ColorType::Rgba => Ok(data),
         png::ColorType::Rgb => {
             let mut rgba = Vec::with_capacity(data.len() / 3 * 4);
             for pixel in data.chunks_exact(3) {
@@ -180,7 +202,7 @@ fn png_frame_to_rgba(
         png::ColorType::Grayscale => {
             let mut rgba = Vec::with_capacity(data.len() * 4);
             for value in data {
-                rgba.extend_from_slice(&[*value, *value, *value, 255]);
+                rgba.extend_from_slice(&[value, value, value, 255]);
             }
             Ok(rgba)
         }
@@ -369,45 +391,11 @@ pub fn texture_key(bytes: &[u8]) -> String {
 }
 
 pub fn normalize_cape_png(bytes: &[u8]) -> Result<Vec<u8>, MediaError> {
-    if bytes.len() > CAPE_PNG_MAX_BYTES {
-        return Err(MediaError::TooLarge);
-    }
-    if !png_ends_exactly_at_iend(bytes) {
-        return Err(MediaError::InvalidPng);
-    }
-    let mut decoder = png::Decoder::new_with_limits(
-        Cursor::new(bytes),
-        png::Limits {
-            bytes: 2 * 1024 * 1024,
-        },
-    );
-    decoder.set_ignore_text_chunk(true);
-    decoder.set_ignore_iccp_chunk(true);
-    decoder.set_transformations(
-        png::Transformations::EXPAND | png::Transformations::ALPHA | png::Transformations::STRIP_16,
-    );
-    let mut reader = decoder.read_info().map_err(|_| MediaError::InvalidPng)?;
-    let info = reader.info();
-    if info.width == 0
-        || info.height == 0
-        || info.width > CAPE_TEXTURE_MAX_DIMENSION
-        || info.height > CAPE_TEXTURE_MAX_DIMENSION
-    {
-        return Err(MediaError::InvalidDimensions);
-    }
-    if info.animation_control.is_some() {
-        return Err(MediaError::InvalidPng);
-    }
-    let size = reader.output_buffer_size().ok_or(MediaError::InvalidPng)?;
-    let mut buffer = vec![0; size];
-    let frame = reader
-        .next_frame(&mut buffer)
-        .map_err(|_| MediaError::InvalidPng)?;
-    let rgba = png_frame_to_rgba(
-        &buffer[..frame.buffer_size()],
-        frame.color_type,
-        frame.bit_depth,
+    let decoded = decode_png(
+        bytes,
+        CAPE_PNG_MAX_BYTES,
+        CAPE_PNG_DECODER_BUDGET_BYTES,
+        is_cape_size,
     )?;
-    reader.finish().map_err(|_| MediaError::InvalidPng)?;
-    encode_rgba_png(&rgba, frame.width, frame.height)
+    encode_rgba_png(&decoded.rgba, decoded.width, decoded.height)
 }
