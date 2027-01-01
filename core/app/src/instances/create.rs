@@ -468,7 +468,6 @@ fn build_instance(
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::super::duplicate::DuplicateRequest;
     use super::*;
     use crate::tasks::Exclusions;
 
@@ -685,7 +684,7 @@ pub(crate) mod tests {
         );
         assert_eq!(telemetry.queued_events_for_test().len(), 1);
         service
-            .duplicate(&instance.id, DuplicateRequest::default())
+            .duplicate(&instance.id)
             .unwrap()
             .join()
             .await
@@ -735,7 +734,7 @@ pub(crate) mod tests {
         std::fs::write(source_path.join("logs/latest.log"), b"old log").unwrap();
         std::fs::write(source_path.join("screenshots/old.png"), b"old picture").unwrap();
         let copied = service
-            .duplicate(&source.id, DuplicateRequest::default())
+            .duplicate(&source.id)
             .unwrap()
             .join()
             .await
@@ -771,12 +770,7 @@ pub(crate) mod tests {
         let source = create(&service, "Source with link").await;
         let source_path = payload_path(&service, &source.id);
         std::os::unix::fs::symlink("/unrelated", source_path.join("config/link")).unwrap();
-        let refused = service
-            .duplicate(&source.id, DuplicateRequest::default())
-            .unwrap()
-            .join()
-            .await
-            .unwrap();
+        let refused = service.duplicate(&source.id).unwrap().join().await.unwrap();
         assert!(matches!(refused, Err(InstanceError::NotCopyable(path)) if path == "config/link"));
         assert_eq!(service.registry().list().unwrap().len(), 1);
         assert_eq!(list(&root.path().join("instances")).unwrap().len(), 1);

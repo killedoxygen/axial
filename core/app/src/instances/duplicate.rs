@@ -1,7 +1,7 @@
 //! Duplicates an instance. The copy shows up once all its files are there, and
 //! the original stays as it is.
 
-use std::{collections::HashSet, path::Path};
+use std::path::Path;
 
 use super::{
     copy::{Copier, Everything, made_again, unfinished},
@@ -9,26 +9,18 @@ use super::{
     model::{Instance, InstanceError, InstanceId, InstanceResult},
 };
 use crate::tasks::{CancellationToken, TaskHandle};
-use serde::{Deserialize, Serialize};
 
 impl InstanceService {
     pub fn duplicate(
         &self,
         id: &InstanceId,
-        request: DuplicateRequest,
     ) -> InstanceResult<TaskHandle<InstanceResult<Instance>>> {
         let source = self.directories.admit(id)?;
         let pin = source.generation().clone();
-        let names = self
-            .registry()
-            .list()?
-            .into_iter()
-            .map(|record| record.instance.name)
-            .collect::<Vec<_>>();
         let mut instance = source.record().instance.clone();
         instance.id = InstanceId::new();
         instance.tone = None;
-        instance.name = choose_duplicate_name(&instance.name, &names, request.name.as_deref())?;
+        instance.name.push_str(" copy");
         let lease = self.lease(&instance.id)?;
         let service = self.clone();
         self.tasks
@@ -53,41 +45,12 @@ pub(super) fn copy_game(
     Copier::new(cancel, &mut rest).folder(source, target)
 }
 
-/// Without a name the copy gets that of the original with a number.
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DuplicateRequest {
-    pub name: Option<String>,
-}
-
-fn choose_duplicate_name(
-    source_name: &str,
-    occupied: &[String],
-    requested: Option<&str>,
-) -> InstanceResult<String> {
-    let occupied: HashSet<&str> = occupied.iter().map(String::as_str).collect();
-    if let Some(name) = requested.map(str::trim).filter(|name| !name.is_empty()) {
-        return if occupied.contains(name) {
-            Err(InstanceError::NameConflict)
-        } else {
-            Ok(name.to_owned())
-        };
-    }
-    Ok(numbered(&format!("{source_name} copy"), &occupied))
-}
-
 /// `name`, or the first of `name 2`, `name 3`, ... that nothing uses.
 pub(crate) fn free_name(name: &str, occupied: &[String]) -> String {
-    numbered(name, &occupied.iter().map(String::as_str).collect())
-}
-
-fn numbered(base: &str, occupied: &HashSet<&str>) -> String {
-    if !occupied.contains(base) {
-        return base.to_owned();
-    }
-    (2_u64..)
-        .map(|index| format!("{base} {index}"))
-        .find(|name| !occupied.contains(name.as_str()))
+    let numbered = (2_u64..).map(|number| format!("{name} {number}"));
+    std::iter::once(name.to_owned())
+        .chain(numbered)
+        .find(|name| !occupied.contains(name))
         .expect("finitely many names are occupied")
 }
 
@@ -127,9 +90,7 @@ mod tests {
         let source_path = payload_path(&service, &source.id);
         std::fs::write(source_path.join("mods/mod.jar"), b"mod").unwrap();
         let before = tree_bytes(&source_path);
-        let task = service
-            .duplicate(&source.id, DuplicateRequest::default())
-            .unwrap();
+        let task = service.duplicate(&source.id).unwrap();
         task.cancel();
         assert!(matches!(
             task.join().await.unwrap(),
@@ -146,34 +107,10 @@ mod tests {
     }
 
     #[test]
-    fn names_fill_copy_suffix_holes_and_refuse_explicit_conflicts() {
-        let occupied = vec!["Pack".into(), "Pack copy".into(), "Pack copy 3".into()];
-        for (source, requested, expected) in [
-            ("Pack", None, Some("Pack copy 2")),
-            ("Pack", Some(" \t "), Some("Pack copy 2")),
-            ("Other", None, Some("Other copy")),
-            ("Pack", Some(" Pack copy "), None),
-            ("Pack", Some(" My copy \n"), Some("My copy")),
-            ("Pack", Some("pack"), Some("pack")),
-        ] {
-            assert_eq!(
-                choose_duplicate_name(source, &occupied, requested).ok(),
-                expected.map(String::from),
-                "{source} {requested:?}"
-            );
+    fn a_free_name_stays_and_a_taken_one_gets_the_first_free_number() {
+        let occupied = ["Pack", "Pack copy", "Pack copy 3"].map(String::from);
+        for (name, free) in [("Pack copy", "Pack copy 2"), ("pack", "pack")] {
+            assert_eq!(free_name(name, &occupied), free);
         }
-    }
-
-    #[test]
-    fn missing_name_uses_defaults_and_input_cannot_supply_destination_authority() {
-        assert_eq!(
-            serde_json::from_str::<DuplicateRequest>("{}").unwrap(),
-            DuplicateRequest::default()
-        );
-        assert!(
-            serde_json::from_str::<DuplicateRequest>(r#"{"name":"Copy","path":"/elsewhere"}"#)
-                .is_err()
-        );
-        assert!(serde_json::from_str::<DuplicateRequest>(r#"{"name":42}"#).is_err());
     }
 }
