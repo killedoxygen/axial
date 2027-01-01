@@ -14,7 +14,6 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt};
-use ts_rs::TS;
 
 const MAX_EXECUTABLE_BYTES: u64 = 64 << 20;
 const MAX_OUTPUT_BYTES: usize = 64 << 10;
@@ -25,7 +24,7 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
 /// The launcher has fewer presets than this.
 const MAX_REMEMBERED_OPTION_SETS: usize = 16;
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum JavaArchitecture {
     X86,

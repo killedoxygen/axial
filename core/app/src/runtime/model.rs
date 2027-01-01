@@ -15,8 +15,7 @@ pub struct JavaRuntimesResponse {
 }
 
 /// The player reads these, so they hold no paths, output or system errors.
-#[derive(Clone, Debug, Error, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub enum JavaDiscoveryError {
     #[error("The selected Java executable is missing.")]
     Missing,
@@ -55,10 +54,6 @@ pub enum JavaDiscoveryError {
     ManagedSource(axial_minecraft::runtime::RuntimeSourceFailureKind),
     #[error("The managed Java runtime is unavailable for this platform.")]
     ManagedUnsupportedPlatform,
-    #[error("The Java runtime library is unavailable.")]
-    LibraryUnavailable,
-    #[error("The Java probe process has not finished shutting down.")]
-    SettlementRequired,
 }
 
 impl From<JavaRequirementRefusal> for JavaDiscoveryError {
