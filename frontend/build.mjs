@@ -37,7 +37,7 @@ if (import.meta.main) {
     target: 'es2020',
     splitting: true,
     chunkNames: 'chunks/[hash]',
-    external: ['fonts/*', 'worlds-empty-*.svg'],
+    external: ['fonts/*'],
     logLevel: /** @type {const} */ ('info'),
   };
   if (serving) {
