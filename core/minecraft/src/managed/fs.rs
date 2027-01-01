@@ -62,8 +62,6 @@ struct ManagedRoot {
     #[cfg(test)]
     directory_revalidations: std::sync::atomic::AtomicUsize,
     _session: Option<RootSession>,
-    // Outlives everything that was opened from it.
-    _retained: Option<Arc<dyn Send + Sync>>,
 }
 
 struct ManagedEffectContinuations {
@@ -276,8 +274,6 @@ fn verify_operation_admission(pin: &Option<Arc<ManagedOperationPin>>) -> io::Res
 }
 
 pub(crate) struct ManagedFileGuard {
-    directory: Directory,
-    name: LeafName,
     identity: ManagedFileIdentity,
     revision: axial_fs::FileRevision,
     size: u64,
@@ -306,8 +302,6 @@ pub(crate) enum ManagedCreateOnlyWriteFailure {
         final_guard: Option<ManagedFileGuard>,
     },
 }
-
-impl ManagedCreateOnlyWriteFailure {}
 
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum ManagedDirectoryMoveFailure {
@@ -355,7 +349,6 @@ impl ManagedRoot {
             directory_revalidations: std::sync::atomic::AtomicUsize::new(0),
             // The session must be dropped last.
             _session: session,
-            _retained: None,
         })
     }
 
@@ -681,12 +674,7 @@ fn replace_file_proof_capability(proof: &ManagedFileProof, file: FileCapability)
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(file);
 }
 
-fn refresh_moved_file_guard(
-    guard: &mut ManagedFileGuard,
-    destination: &ManagedDir,
-    destination_name: LeafName,
-    file: FileCapability,
-) -> Result<(), ()> {
+fn refresh_moved_file_guard(guard: &mut ManagedFileGuard, file: FileCapability) -> Result<(), ()> {
     let revision = match file.revision() {
         Ok(revision) => revision,
         Err(_) => {
@@ -699,8 +687,6 @@ fn refresh_moved_file_guard(
         return Err(());
     }
     guard.identity.replace_capability(file);
-    guard.directory = destination.inner.directory.clone();
-    guard.name = destination_name;
     guard.revision = revision;
     Ok(())
 }
@@ -1191,7 +1177,7 @@ impl ManagedDir {
             Err(error) => return Err(error.into()),
         };
         let revision = file.revision()?;
-        let guard = self.guard_from_revision(name_leaf, file, revision);
+        let guard = self.guard_from_revision(file, revision);
         if !guard
             .identity
             .with_capability(|file| Ok(file.validate_revision(&guard.revision).is_ok()))?
@@ -1438,18 +1424,13 @@ impl ManagedDir {
         }
     }
 
-    fn guard_from_file(
-        &self,
-        name: LeafName,
-        file: FileCapability,
-    ) -> Result<ManagedFileGuard, LoaderError> {
+    fn guard_from_file(&self, file: FileCapability) -> Result<ManagedFileGuard, LoaderError> {
         let revision = file.revision()?;
-        Ok(self.guard_from_revision(name, file, revision))
+        Ok(self.guard_from_revision(file, revision))
     }
 
     fn guard_from_revision(
         &self,
-        name: LeafName,
         file: FileCapability,
         revision: axial_fs::FileRevision,
     ) -> ManagedFileGuard {
@@ -1459,8 +1440,6 @@ impl ManagedDir {
             .root
             .intern_file(file, self.inner.operation_pin.clone());
         ManagedFileGuard {
-            directory: self.inner.directory.clone(),
-            name,
             identity,
             revision,
             size,
@@ -1479,7 +1458,7 @@ impl ManagedDir {
             .map_err(|_| ManagedCreateOnlyWriteFailure::PromotionAttempted { final_guard: None })?;
         let directory = &self.inner.directory;
         match sealed.promote_no_replace(directory, directory, &name) {
-            FilePromotionOutcome::Applied(file) => self.guard_from_file(name, file).map_err(|_| {
+            FilePromotionOutcome::Applied(file) => self.guard_from_file(file).map_err(|_| {
                 ManagedCreateOnlyWriteFailure::PromotionAttempted { final_guard: None }
             }),
             FilePromotionOutcome::NoEffect {
@@ -1507,7 +1486,7 @@ impl ManagedDir {
                 let _settlement = root.effects.settle();
                 match receipt.claim() {
                     FilePromotionReceiptOutcome::Applied(file) => {
-                        let guard = self.guard_from_file(name, file).map_err(|_| {
+                        let guard = self.guard_from_file(file).map_err(|_| {
                             ManagedCreateOnlyWriteFailure::PromotionAttempted { final_guard: None }
                         })?;
                         if root.settle_locked(&transition).is_err() {
@@ -1663,7 +1642,7 @@ impl ManagedDir {
         };
         match outcome {
             FileMoveOutcome::Applied(file) => {
-                refresh_moved_file_guard(guard, destination, destination_name.clone(), file)
+                refresh_moved_file_guard(guard, file)
                     .map_err(|()| ManagedGuardedFileMoveFailure::AppliedUnsettled)?;
             }
             FileMoveOutcome::NoEffect { error, item: file } => {
@@ -1681,13 +1660,8 @@ impl ManagedDir {
                 let _settlement = root.effects.settle();
                 match receipt.claim() {
                     FileMoveReceiptOutcome::Applied(file) => {
-                        refresh_moved_file_guard(
-                            guard,
-                            destination,
-                            destination_name.clone(),
-                            file,
-                        )
-                        .map_err(|()| ManagedGuardedFileMoveFailure::AppliedUnsettled)?;
+                        refresh_moved_file_guard(guard, file)
+                            .map_err(|()| ManagedGuardedFileMoveFailure::AppliedUnsettled)?;
                         root.settle_locked(&transition)
                             .map_err(|_| ManagedGuardedFileMoveFailure::Indeterminate)?;
                     }
@@ -2130,8 +2104,6 @@ impl ManagedDir {
         }
     }
 }
-
-impl ManagedDir {}
 
 fn sha256_file_revision(
     file: &FileCapability,
@@ -5108,13 +5080,7 @@ mod effect_transition_tests {
             .expect("mutate applied destination");
 
         assert!(
-            refresh_moved_file_guard(
-                &mut guard,
-                &destination,
-                leaf("moved.bin").expect("destination leaf"),
-                moved,
-            )
-            .is_err(),
+            refresh_moved_file_guard(&mut guard, moved).is_err(),
             "metadata drift must not be blessed as a normal applied move"
         );
         assert_eq!(guard.size(), 5, "failed refresh retained the old receipt");
