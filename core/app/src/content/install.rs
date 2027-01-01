@@ -300,7 +300,7 @@ pub(super) struct JarScreen {
 struct Arriving {
     canonical_id: CanonicalId,
     title: String,
-    replaces: Option<Vec<u8>>,
+    replaces: Option<super::requirements::Jar>,
 }
 
 impl JarScreen {
@@ -332,7 +332,8 @@ impl JarScreen {
                         .into(),
                     replaces: old
                         .filter(|path| path.ends_with(".jar"))
-                        .and_then(|path| read_path(folder, &path).ok()?),
+                        .and_then(|path| read_path(folder, &path).ok()?)
+                        .map(|bytes| Jar::read(&target, &bytes)),
                 };
                 Some((change.path.clone(), arriving))
             })
@@ -403,7 +404,7 @@ impl JarScreen {
             for index in out.into_iter().rev() {
                 candidates.remove(index);
                 if let Some(old) = &coming.remove(index).replaces {
-                    installed.add(Jar::read(&self.target, old));
+                    installed.add(old.clone());
                 }
             }
         }
