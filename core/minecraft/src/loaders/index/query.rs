@@ -1,20 +1,15 @@
 use super::cache::resolve_cached;
 use super::normalize::normalize_build_index;
-use crate::loaders::api::{loader_components, parse_build_id};
+use crate::loaders::api::parse_build_id;
 use crate::loaders::providers;
 use crate::loaders::types::{
-    LoaderBuildRecord, LoaderComponentId, LoaderComponentRecord, LoaderError, LoaderGameVersion,
-    LoaderVersionIndex,
+    LoaderBuildRecord, LoaderComponentId, LoaderError, LoaderGameVersion, LoaderVersionIndex,
 };
 use std::path::Path;
 use std::time::Duration;
 
 const SUPPORTED_VERSIONS_TTL: Duration = Duration::from_secs(60 * 60);
 const BUILD_INDEX_TTL: Duration = Duration::from_secs(30 * 60);
-
-pub fn fetch_components() -> Vec<LoaderComponentRecord> {
-    loader_components()
-}
 
 pub async fn fetch_supported_versions(
     library: &Path,

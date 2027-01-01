@@ -11,7 +11,7 @@ pub mod types;
 pub use api::{
     build_id_for, installed_version_id_for, is_canonical_installed_loader_id, parse_build_id,
 };
-pub use index::{fetch_builds, fetch_components, fetch_supported_versions, resolve_build};
+pub use index::{fetch_builds, fetch_supported_versions, resolve_build};
 #[cfg(feature = "test-support")]
 pub use index::{
     fetch_fabric_builds_for_test, fetch_fabric_game_versions_for_test,

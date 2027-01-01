@@ -1109,11 +1109,11 @@ impl SetupService {
             label: "Vanilla".into(),
         }];
         sources.extend(
-            loaders::fetch_components()
+            LoaderComponentId::ALL
                 .into_iter()
                 .map(|component| CreateOption {
-                    id: component.id.as_str().into(),
-                    label: component.name,
+                    id: component.as_str().into(),
+                    label: component.display_name().into(),
                 }),
         );
         Ok(CreateView {
@@ -1684,12 +1684,7 @@ pub(crate) mod tests {
             let storage = Arc::new(MetadataStore::open(&path).unwrap());
             storage.migrate(&migrations).unwrap();
             let registry = Registry::new(storage);
-            for component in [
-                LoaderComponentId::Fabric,
-                LoaderComponentId::Quilt,
-                LoaderComponentId::Forge,
-                LoaderComponentId::NeoForge,
-            ] {
+            for component in LoaderComponentId::ALL {
                 registry
                     .storage()
                     .transaction(|tx| registry.insert(tx, loader_instance(component)))
