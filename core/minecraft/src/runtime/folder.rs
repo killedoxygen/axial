@@ -88,10 +88,8 @@ impl ManagedRuntimeCache {
             .filter_map(|&(component, major)| Some((self.component(component)?, major)))
             .filter(|(component, _)| component.is_installed())
             .map(|(installed, major)| JavaRuntimeResult {
-                path: installed.java_executable_path().to_string_lossy().into(),
                 component: installed.component,
                 major,
-                source: "managed".into(),
             })
             .collect()
     }

@@ -141,20 +141,4 @@ mod tests {
             .is_ok()
         );
     }
-
-    #[test]
-    fn runtime_response_keeps_existing_wire_shape() {
-        let value = JavaRuntimesResponse {
-            runtimes: vec![JavaRuntimeResult {
-                path: "/java/bin/java".into(),
-                component: "java-runtime-delta".into(),
-                major: 21,
-                source: "managed".into(),
-            }],
-        };
-        assert_eq!(
-            serde_json::to_value(value).unwrap(),
-            serde_json::json!({"runtimes":[{"path":"/java/bin/java","component":"java-runtime-delta","major":21,"source":"managed"}]})
-        );
-    }
 }

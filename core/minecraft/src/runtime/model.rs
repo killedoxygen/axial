@@ -16,10 +16,8 @@ pub struct JavaRuntimeInfo {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct JavaRuntimeResult {
-    pub path: String,
     pub component: String,
     pub major: i32,
-    pub source: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
