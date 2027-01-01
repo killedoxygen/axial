@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { apiModule, loadSource, requireDependency } from './source';
+import { apiModule, fakeHooks, loadSource, requireDependency } from './source';
 import { enrichedInstance } from './wire';
 import type { EnrichedInstance } from '../src/generated/EnrichedInstance';
 
@@ -27,64 +27,6 @@ function nodes(value: unknown): Node[] {
 
 function source<T>(path: string, stubs: Record<string, unknown>, globals: Record<string, unknown>): T {
   return loadSource<T>(path, { '@preact/signals': signals, 'preact/jsx-runtime': jsx, ...stubs }, globals);
-}
-
-function hooks() {
-  let cursor = 0;
-  const values: unknown[] = [];
-  const effects = new Map<number, { dependencies: unknown[]; cleanup?: () => void }>();
-  let pending: Array<() => void> = [];
-  return {
-    begin() {
-      cursor = 0;
-    },
-    flush() {
-      const callbacks = pending;
-      pending = [];
-      for (const callback of callbacks) callback();
-    },
-    useRef<T>(initial: T) {
-      const index = cursor++;
-      values[index] ??= { current: initial };
-      return values[index] as { current: T };
-    },
-    useState<T>(initial: T | (() => T)): [T, (next: T | ((previous: T) => T)) => void] {
-      const index = cursor++;
-      if (!(index in values)) values[index] = typeof initial === 'function' ? (initial as () => T)() : initial;
-      return [
-        values[index] as T,
-        (next) => {
-          values[index] = typeof next === 'function' ? (next as (previous: T) => T)(values[index] as T) : next;
-        },
-      ];
-    },
-    useMemo<T>(compute: () => T) {
-      return compute();
-    },
-    useCallback<T>(callback: T) {
-      return callback;
-    },
-    unmount() {
-      for (const effect of effects.values()) effect.cleanup?.();
-      effects.clear();
-      values.length = 0;
-      pending = [];
-    },
-    useEffect(run: () => void | (() => void), dependencies: unknown[]) {
-      const index = cursor++;
-      const previous = effects.get(index);
-      if (
-        previous &&
-        dependencies.length === previous.dependencies.length &&
-        dependencies.every((value, offset) => Object.is(value, previous.dependencies[offset]))
-      )
-        return;
-      pending.push(() => {
-        previous?.cleanup?.();
-        effects.set(index, { dependencies, cleanup: run() || undefined });
-      });
-    },
-  };
 }
 
 class Element {
@@ -207,7 +149,7 @@ function harness(
     globals,
   );
   const sound = { Sound: { ui() {} } };
-  const dialogHooks = hooks();
+  const dialogHooks = fakeHooks();
   const dialogs = source<typeof import('../src/ui/Dialog')>(
     'ui/Dialog.tsx',
     {
@@ -221,7 +163,7 @@ function harness(
     globals,
   );
   let closed = 0;
-  const modalHooks = hooks();
+  const modalHooks = fakeHooks();
   const modal = source<typeof import('../src/ui/Modal')>(
     'ui/Modal.tsx',
     {
@@ -282,7 +224,7 @@ function harness(
     },
     globals,
   );
-  const lightboxHooks = hooks();
+  const lightboxHooks = fakeHooks();
   const viewer = source<typeof import('../src/ui/Viewer')>(
     'ui/Viewer.tsx',
     {
@@ -316,7 +258,7 @@ function harness(
     },
     globals,
   );
-  const paneHooks = hooks();
+  const paneHooks = fakeHooks();
   const pane = source<typeof import('../src/instances/detail/tabs/ScreenshotsPane')>(
     'instances/detail/tabs/ScreenshotsPane.tsx',
     {
