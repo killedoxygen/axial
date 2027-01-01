@@ -17,9 +17,6 @@ updates:
       # Unpacks every download, now through two very young crates.
       - dependency-name: flate2
         versions: ["1.2.0"]
-      # Writes other bytes for the same picture, and saved skins are known by their bytes.
-      - dependency-name: png
-        versions: [">=0.18"]
     schedule:
       interval: weekly
       day: monday

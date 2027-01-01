@@ -114,7 +114,8 @@ fn decode_skin_png_with_budget(
         return Err(SkinPngValidationError::InvalidPng);
     }
 
-    let mut buffer = vec![0; reader.output_buffer_size()];
+    let size = reader.output_buffer_size().ok_or(MediaError::InvalidPng)?;
+    let mut buffer = vec![0; size];
     let frame = reader
         .next_frame(&mut buffer)
         .map_err(|_| SkinPngValidationError::InvalidPng)?;
@@ -446,7 +447,8 @@ pub fn normalize_cape_png(bytes: &[u8]) -> Result<Vec<u8>, MediaError> {
     if info.animation_control.is_some() {
         return Err(MediaError::InvalidPng);
     }
-    let mut buffer = vec![0; reader.output_buffer_size()];
+    let size = reader.output_buffer_size().ok_or(MediaError::InvalidPng)?;
+    let mut buffer = vec![0; size];
     let frame = reader
         .next_frame(&mut buffer)
         .map_err(|_| MediaError::InvalidPng)?;

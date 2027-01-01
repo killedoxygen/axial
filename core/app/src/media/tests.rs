@@ -18,7 +18,7 @@ pub(super) fn png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
 
 fn rgba(bytes: &[u8]) -> Vec<u8> {
     let mut reader = png::Decoder::new(Cursor::new(bytes)).read_info().unwrap();
-    let mut rgba = vec![0; reader.output_buffer_size()];
+    let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
     let frame = reader.next_frame(&mut rgba).unwrap();
     rgba.truncate(frame.buffer_size());
     rgba
