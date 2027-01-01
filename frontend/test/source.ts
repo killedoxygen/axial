@@ -88,6 +88,71 @@ export function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+/** Enough of Preact's hooks to render one component by hand: `begin`, call it, `flush` its effects. */
+export function fakeHooks() {
+  let cursor = 0;
+  let changed = false;
+  const values: unknown[] = [];
+  const effects = new Map<number, { dependencies: unknown[]; cleanup?: () => void }>();
+  let pending: Array<() => void> = [];
+  return {
+    begin() {
+      cursor = 0;
+      changed = false;
+    },
+    /** Whether the state changed since `begin`. */
+    flush(): boolean {
+      const callbacks = pending;
+      pending = [];
+      for (const callback of callbacks) callback();
+      return changed;
+    },
+    useRef<T>(initial: T) {
+      const index = cursor++;
+      values[index] ??= { current: initial };
+      return values[index] as { current: T };
+    },
+    useState<T>(initial: T | (() => T)): [T, (next: T | ((previous: T) => T)) => void] {
+      const index = cursor++;
+      if (!(index in values)) values[index] = typeof initial === 'function' ? (initial as () => T)() : initial;
+      return [
+        values[index] as T,
+        (next) => {
+          const value = typeof next === 'function' ? (next as (previous: T) => T)(values[index] as T) : next;
+          changed ||= !Object.is(values[index], value);
+          values[index] = value;
+        },
+      ];
+    },
+    useMemo<T>(compute: () => T) {
+      return compute();
+    },
+    useCallback<T>(callback: T) {
+      return callback;
+    },
+    unmount() {
+      for (const effect of effects.values()) effect.cleanup?.();
+      effects.clear();
+      values.length = 0;
+      pending = [];
+    },
+    useEffect(run: () => void | (() => void), dependencies: unknown[]) {
+      const index = cursor++;
+      const previous = effects.get(index);
+      if (
+        previous &&
+        dependencies.length === previous.dependencies.length &&
+        dependencies.every((value, offset) => Object.is(value, previous.dependencies[offset]))
+      )
+        return;
+      pending.push(() => {
+        previous?.cleanup?.();
+        effects.set(index, { dependencies, cleanup: run() || undefined });
+      });
+    },
+  };
+}
+
 /** A request that the test answers. */
 export type Call = (method: string, path: string, body?: unknown) => Promise<unknown>;
 

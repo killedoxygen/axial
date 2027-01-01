@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { apiModule, deferred, loadSource as source, requireDependency, shown } from './source';
+import { apiModule, deferred, fakeHooks, loadSource as source, requireDependency, shown } from './source';
 import { enrichedInstance } from './wire';
 import type { EnrichedInstance } from '../src/generated/EnrichedInstance';
 
@@ -46,45 +46,7 @@ function text(value: unknown): string {
 const flush = (): Promise<void> => new Promise((done) => setImmediate(done));
 
 function harness() {
-  let cursor = 0;
-  let dirty = false;
-  const states = new Map<number, unknown>();
-  const effects = new Map<number, { dependencies: unknown[]; cleanup?: () => void }>();
-  const pendingEffects: Array<() => void> = [];
-  const hooks = {
-    useState<T>(initial: T): [T, (next: T | ((previous: T) => T)) => void] {
-      const index = cursor++;
-      if (!states.has(index)) states.set(index, initial);
-      return [
-        states.get(index) as T,
-        (next) => {
-          const value = typeof next === 'function' ? (next as (previous: T) => T)(states.get(index) as T) : next;
-          if (!Object.is(states.get(index), value)) {
-            states.set(index, value);
-            dirty = true;
-          }
-        },
-      ];
-    },
-    useMemo<T>(calculate: () => T): T {
-      cursor++;
-      return calculate();
-    },
-    useEffect(effect: () => void | (() => void), dependencies: unknown[]): void {
-      const index = cursor++;
-      const previous = effects.get(index);
-      if (
-        previous &&
-        dependencies.length === previous.dependencies.length &&
-        dependencies.every((value, offset) => Object.is(value, previous.dependencies[offset]))
-      )
-        return;
-      pendingEffects.push(() => {
-        previous?.cleanup?.();
-        effects.set(index, { dependencies, cleanup: effect() || undefined });
-      });
-    },
-  };
+  const hooks = fakeHooks();
   let nextTimer = 0;
   const intervals = new Map<number, { callback: () => void; delay: number }>();
   const clock = {
@@ -155,16 +117,11 @@ function harness() {
     let renders = 0;
     do {
       assert.ok(++renders < 20, 'render effects must settle');
-      dirty = false;
-      cursor = 0;
+      hooks.begin();
       const wrapper = pane.LogsPane(props);
       tree = (wrapper.type as (value: PaneProps) => Node)(props);
-      for (const effect of pendingEffects.splice(0)) effect();
-    } while (dirty);
+    } while (hooks.flush());
     return tree;
-  }
-  function unmount(): void {
-    for (const effect of effects.values()) effect.cleanup?.();
   }
   return {
     props,
@@ -175,7 +132,7 @@ function harness() {
     intervals,
     visibility,
     render,
-    unmount,
+    unmount: hooks.unmount,
     read(next: typeof read): void {
       read = next;
     },
