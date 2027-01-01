@@ -277,7 +277,7 @@ export function useCreateForm() {
     loaderBuilds?.source_id === sourceId && loaderBuilds.minecraft_version_id === mcVersionId ? loaderBuilds : null;
   const createSelectionId = pack
     ? pack.selection_id
-    : createLoaderSelection(currentLoaderBuilds, sourceId, mcVersionId, selectionId, loaderChoice);
+    : createLoaderSelection(currentLoaderBuilds, sourceId, selectionId, loaderChoice);
   const canCreate = versionReady && Boolean(createSelectionId) && name.trim().length > 0 && !submitting;
 
   useEffect(() => {
@@ -327,8 +327,6 @@ export function useCreateForm() {
 
   const submit = async (quickly = false): Promise<void> => {
     if (submittingRef.current || !canCreate) return;
-    const trimmed = name.trim();
-    if (!trimmed || !createSelectionId) return;
     dismissCreateOffer();
     const isCurrent = beginCreateIntent();
     submittingRef.current = true;
@@ -365,7 +363,7 @@ export function useCreateForm() {
       if (!isCurrent()) return;
       const result = await createInstance({
         openIfCurrent: isCurrent,
-        name: trimmed,
+        name,
         selectionId: setupSelectionId ?? createSelectionId,
         setupPlanId,
         ...(pack ? { modpack: { canonicalId: pack.canonical_id, versionId: pack.version_id } } : {}),

@@ -73,14 +73,11 @@ export function versionRow(row: CreateVersionRow): VersionRowModel {
 export function createLoaderSelection(
   builds: CreateLoaderBuildsView | null,
   sourceId: CreateSourceId,
-  minecraftVersionId: string | null,
   automaticSelection: string,
   pinnedSelection: string | null,
 ): string {
   if (sourceId === 'vanilla') return automaticSelection;
-  if (!builds || builds.source_id !== sourceId || builds.minecraft_version_id !== minecraftVersionId) {
-    return '';
-  }
+  if (!builds) return '';
   if (!pinnedSelection) return builds.auto.enabled ? builds.auto.selection_id : '';
   return builds.builds.find((build) => build.selection_id === pinnedSelection && build.enabled)?.selection_id ?? '';
 }
