@@ -9,9 +9,8 @@ pub(crate) mod providers;
 pub mod types;
 
 pub use api::{
-    MaterializedLoaderProfile, build_id_for, installed_version_id_for,
-    is_canonical_installed_loader_id, loader_components, parse_build_id,
-    validate_materialized_loader_profile,
+    build_id_for, installed_version_id_for, is_canonical_installed_loader_id, loader_components,
+    parse_build_id,
 };
 pub use index::{fetch_builds, fetch_components, fetch_supported_versions, resolve_build};
 #[cfg(feature = "test-support")]
