@@ -417,6 +417,7 @@ mod tests {
     use crate::content::install::MutationError;
     use crate::content::model::ProviderId;
     use crate::content::packs::{PackLoader, parse_pack_index};
+    use crate::instances::create::tests::target;
     use axial_minecraft::loaders::{LoaderComponentId, parse_build_id};
     use std::io::{Cursor, Write};
 
@@ -440,15 +441,6 @@ mod tests {
             archive(config),
         )
         .unwrap()
-    }
-
-    fn target() -> CreateTarget {
-        CreateTarget {
-            selection_id: "vanilla|1.21.4".into(),
-            version_id: "1.21.4".into(),
-            minecraft_version: "1.21.4".into(),
-            loader_key: "vanilla".into(),
-        }
     }
 
     #[test]

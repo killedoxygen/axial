@@ -557,7 +557,7 @@ async fn second_instance_reuses_exact_verified_install_without_requeueing() {
 
 #[cfg(unix)]
 async fn accepted_setup_fixture() -> (tempfile::TempDir, SetupService, SetupWork) {
-    use crate::content::provenance::{ContentManifest, MANIFEST_FILE, ManifestEntry};
+    use crate::content::provenance::MANIFEST_FILE;
 
     let (root, mut service, accounts) = fixture();
     crate::install::queue::tests::install_ready_fixture(&service.installs, "1.21.4").await;
@@ -577,29 +577,7 @@ async fn accepted_setup_fixture() -> (tempfile::TempDir, SetupService, SetupWork
     let StoredSetupIntent::Content(stored) = &work.stored else {
         unreachable!()
     };
-    let mut manifest = ContentManifest::default();
-    for file in &stored.artifacts {
-        manifest
-            .try_upsert(
-                ManifestEntry::managed(
-                    file.canonical_id.clone(),
-                    file.provider,
-                    file.project_id.clone(),
-                    file.version_id.clone(),
-                    file.kind,
-                    &file.file,
-                    file.dependencies.clone(),
-                    file.title.clone(),
-                )
-                .unwrap(),
-            )
-            .unwrap();
-        std::fs::write(
-            directory.join("resourcepacks").join(&file.file.filename),
-            b"fixture",
-        )
-        .unwrap();
-    }
+    let manifest = super::tests::write_content(&directory, &stored.artifacts);
     std::fs::write(
         directory.join(MANIFEST_FILE),
         manifest.encode_managed().unwrap(),
@@ -754,12 +732,7 @@ async fn detached_setup_ready_resume(refuse_acknowledgement: bool) {
                     selection_id: "vanilla|1.21.4".into(),
                     ..Default::default()
                 },
-                CreateTarget {
-                    selection_id: "vanilla|1.21.4".into(),
-                    version_id: "1.21.4".into(),
-                    minecraft_version: "1.21.4".into(),
-                    loader_key: "vanilla".into(),
-                },
+                super::super::create::tests::target(),
                 service.instances.directories().library().admit().unwrap(),
                 SetupIntent {
                     request_json: serde_json::to_string(&stored).unwrap(),

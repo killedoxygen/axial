@@ -630,11 +630,11 @@ pub(crate) fn new_art_seed(id: &InstanceId) -> u32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::settings::InstanceSettings;
 
-    fn instance(name: &str) -> Instance {
+    pub(crate) fn instance(name: &str) -> Instance {
         Instance {
             id: InstanceId::new(),
             name: name.to_owned(),
