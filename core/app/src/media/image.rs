@@ -246,10 +246,6 @@ fn copy_legacy_limb_region(
 }
 
 fn is_padded_legacy_skin_rgba(rgba: &[u8]) -> bool {
-    if rgba.len() < (SKIN_WIDTH * SKIN_HEIGHT * 4) as usize {
-        return false;
-    }
-
     for y in LEGACY_SKIN_HEIGHT..SKIN_HEIGHT {
         for x in 0..SKIN_WIDTH {
             let alpha_index = ((y * SKIN_WIDTH + x) * 4 + 3) as usize;
@@ -262,10 +258,6 @@ fn is_padded_legacy_skin_rgba(rgba: &[u8]) -> bool {
 }
 
 fn legacy_head_overlay_is_fully_opaque(rgba: &[u8]) -> bool {
-    if rgba.len() < (SKIN_WIDTH * SKIN_HEIGHT * 4) as usize {
-        return false;
-    }
-
     for y in 0..16 {
         for x in 32..64 {
             let alpha_index = ((y * SKIN_WIDTH + x) * 4 + 3) as usize;
@@ -293,10 +285,6 @@ fn skin_regions_match(
     width: u32,
     height: u32,
 ) -> bool {
-    if rgba.len() < (SKIN_WIDTH * SKIN_HEIGHT * 4) as usize {
-        return false;
-    }
-
     for y in 0..height {
         for x in 0..width {
             let source_index = (((source_y + y) * SKIN_WIDTH + source_x + x) * 4) as usize;
@@ -313,9 +301,7 @@ fn clear_skin_region(rgba: &mut [u8], start_x: u32, start_y: u32, width: u32, he
     for y in start_y..start_y + height {
         for x in start_x..start_x + width {
             let index = ((y * SKIN_WIDTH + x) * 4) as usize;
-            if let Some(pixel) = rgba.get_mut(index..index + 4) {
-                pixel.copy_from_slice(&[0, 0, 0, 0]);
-            }
+            rgba[index..index + 4].fill(0);
         }
     }
 }
@@ -340,9 +326,7 @@ fn set_skin_base_region_alpha(
                 continue;
             }
             let alpha_index = ((y * SKIN_WIDTH + x) * 4 + 3) as usize;
-            if let Some(alpha) = rgba.get_mut(alpha_index) {
-                *alpha = 255;
-            }
+            rgba[alpha_index] = 255;
         }
     }
 }
@@ -358,7 +342,7 @@ fn suggest_skin_variant(rgba: &[u8]) -> SkinVariant {
     for y in 20..32 {
         for x in 54..56 {
             let alpha_index = ((y * SKIN_WIDTH + x) * 4 + 3) as usize;
-            if rgba.get(alpha_index).copied().unwrap_or(255) != 0 {
+            if rgba[alpha_index] != 0 {
                 return SkinVariant::Classic;
             }
         }
