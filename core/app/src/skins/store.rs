@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use crate::accounts::model::AccountId;
-use crate::media::{SKIN_PNG_MAX_BYTES, SkinVariant, skin_pixels, texture_key};
+use crate::media::{SkinVariant, skin_pixels, texture_key};
 use crate::storage::{MetadataStore, Migration, StorageError, rusqlite};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
@@ -106,25 +106,17 @@ impl SavedSkinStore {
                 "SELECT s.texture_key, s.name, s.variant, s.source, s.cape_id,
                  s.created_at, s.updated_at,
                  (SELECT applied_at FROM worn_skins w
-                  WHERE w.texture_key = s.texture_key AND w.account_id = ?1),
-                 s.byte_size
-                 FROM saved_skins s ORDER BY s.updated_at DESC, s.name, s.texture_key LIMIT 32769",
+                  WHERE w.texture_key = s.texture_key AND w.account_id = ?1)
+                 FROM saved_skins s ORDER BY s.updated_at DESC, s.name, s.texture_key",
             )?;
-            let rows = statement.query_map([account_id.map(AccountId::as_str)], read_record)?;
-            let mut records = Vec::new();
-            let mut total = 0_u64;
-            for row in rows {
-                let record = row?;
-                validate_record(&record)?;
-                total = total
-                    .checked_add(record.byte_size as u64)
-                    .ok_or(SkinLibraryError::InvalidData)?;
-                if records.len() == MAX_SAVED_SKINS || total > MAX_TOTAL_PNG_BYTES {
-                    return Err(SkinLibraryError::InvalidData);
-                }
-                records.push(record);
-            }
-            Ok(records)
+            statement
+                .query_map([account_id.map(AccountId::as_str)], read_record)?
+                .map(|record| {
+                    let record = record?;
+                    validate_record(&record)?;
+                    Ok(record)
+                })
+                .collect()
         })
     }
 
@@ -249,7 +241,6 @@ impl SavedSkinStore {
                 created_at: old.created_at,
                 updated_at: crate::timestamp::now(),
                 applied_at: None,
-                byte_size: png.len(),
             };
             write_record(transaction, &record, &png)?;
             if old_key != new_key {
@@ -382,8 +373,7 @@ fn get(connection: &Connection, key: &str) -> Result<Option<SavedSkinRecord>, Sk
     let record = connection
         .query_row(
             "SELECT s.texture_key, s.name, s.variant, s.source, s.cape_id, s.created_at, s.updated_at,
-             (SELECT MAX(applied_at) FROM worn_skins w WHERE w.texture_key = s.texture_key),
-             s.byte_size
+             (SELECT MAX(applied_at) FROM worn_skins w WHERE w.texture_key = s.texture_key)
              FROM saved_skins s WHERE texture_key = ?1",
             [key],
             read_record,
@@ -400,10 +390,6 @@ fn require_record(connection: &Connection, key: &str) -> Result<SavedSkinRecord,
 }
 
 fn read_record(row: &Row<'_>) -> rusqlite::Result<SavedSkinRecord> {
-    let size: i64 = row.get(8)?;
-    if size <= 0 || size > SKIN_PNG_MAX_BYTES as i64 {
-        return Err(rusqlite::Error::InvalidQuery);
-    }
     Ok(SavedSkinRecord {
         texture_key: row.get(0)?,
         name: row.get(1)?,
@@ -413,7 +399,6 @@ fn read_record(row: &Row<'_>) -> rusqlite::Result<SavedSkinRecord> {
         created_at: row.get(5)?,
         updated_at: row.get(6)?,
         applied_at: row.get(7)?,
-        byte_size: size as usize,
     })
 }
 
@@ -426,27 +411,17 @@ fn read_variant(row: &Row<'_>, column: usize) -> rusqlite::Result<SkinVariant> {
 }
 
 fn read_png(connection: &Connection, key: &str) -> Result<Option<Vec<u8>>, SkinLibraryError> {
-    let Some(record) = get(connection, key)? else {
-        return Ok(None);
-    };
-    // Check the size before reading the picture.
-    let length: i64 = connection.query_row(
-        "SELECT length(png) FROM saved_skins WHERE texture_key=?1",
-        [key],
-        |row| row.get(0),
-    )?;
-    if length != record.byte_size as i64 || length > SKIN_PNG_MAX_BYTES as i64 {
+    let png: Option<Vec<u8>> = connection
+        .query_row(
+            "SELECT png FROM saved_skins WHERE texture_key=?1",
+            [key],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if png.as_ref().is_some_and(|png| texture_key(png) != key) {
         return Err(SkinLibraryError::InvalidData);
     }
-    let png: Vec<u8> = connection.query_row(
-        "SELECT png FROM saved_skins WHERE texture_key=?1",
-        [key],
-        |row| row.get(0),
-    )?;
-    if texture_key(&png) != key {
-        return Err(SkinLibraryError::InvalidData);
-    }
-    Ok(Some(png))
+    Ok(png)
 }
 
 /// The key and bytes of a picture. One that is already saved keeps those it has:
@@ -490,7 +465,6 @@ fn save(
         created_at: previous.map_or_else(|| now.clone(), |previous| previous.created_at),
         updated_at: now,
         applied_at: None,
-        byte_size: png.len(),
     };
     write_record(transaction, &record, png)?;
     enforce_capacity(transaction)?;
@@ -516,7 +490,7 @@ fn write_record(
          updated_at=excluded.updated_at,
          byte_size=excluded.byte_size,png=excluded.png",
         params![record.texture_key,record.name,record.variant.as_str(),record.source,record.cape_id,
-            record.created_at,record.updated_at,record.byte_size as i64,png],
+            record.created_at,record.updated_at,png.len() as i64,png],
     )?;
     Ok(())
 }
@@ -585,9 +559,7 @@ fn validate_record(record: &SavedSkinRecord) -> Result<(), SkinLibraryError> {
         && record
             .cape_id
             .as_ref()
-            .is_none_or(|id| validate_cape_id(id).is_ok_and(|value| value == *id))
-        && record.byte_size > 0
-        && record.byte_size <= SKIN_PNG_MAX_BYTES;
+            .is_none_or(|id| validate_cape_id(id).is_ok_and(|value| value == *id));
     if !valid {
         return Err(SkinLibraryError::InvalidData);
     }

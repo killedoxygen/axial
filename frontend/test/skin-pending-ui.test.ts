@@ -18,7 +18,6 @@ const skin = {
   created_at: '2026-09-08T12:00:00Z',
   updated_at: '2026-09-08T12:00:00Z',
   applied_at: null,
-  byte_size: 180,
 };
 
 function pending(overrides: Partial<PendingSkinStatus> = {}): PendingSkinStatus {
