@@ -17,6 +17,9 @@ updates:
       # Unpacks every download, now through two very young crates.
       - dependency-name: flate2
         versions: ["1.2.0"]
+      # Writes other bytes for the same picture, and saved skins are known by their bytes.
+      - dependency-name: png
+        versions: [">=0.18"]
     schedule:
       interval: weekly
       day: monday
@@ -24,11 +27,8 @@ updates:
     cooldown:
       default-days: 7
     groups:
-      # Dependabot counts 0.8 to 0.9 as minor, so patches get their own group.
-      cargo-patch:
-        update-types: [patch]
-      cargo-minor:
-        update-types: [minor]
+      cargo:
+        update-types: [minor, patch]
     commit-message:
       prefix: chore(deps)
 
