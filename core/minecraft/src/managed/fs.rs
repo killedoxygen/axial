@@ -361,25 +361,6 @@ pub(crate) enum ManagedGuardedFileMoveFailure {
     Indeterminate,
 }
 
-/// Directories changed by moves that didn't sync their parents. Each is synced once
-/// before the batch counts as safe.
-#[derive(Default)]
-pub(crate) struct ManagedDeferredDirectorySyncs {
-    directories: Vec<ManagedDir>,
-}
-
-impl ManagedDeferredDirectorySyncs {
-    fn record(&mut self, directory: &ManagedDir) {
-        if !self
-            .directories
-            .iter()
-            .any(|retained| retained.inner.path == directory.inner.path)
-        {
-            self.directories.push(directory.clone());
-        }
-    }
-}
-
 #[derive(Debug)]
 pub(crate) enum FileRemovalFailure {
     NoEffect(LoaderError),
@@ -1839,19 +1820,18 @@ impl ManagedDir {
         destination: &ManagedDir,
         destination_name: &str,
     ) -> Result<(), ManagedGuardedFileMoveFailure> {
-        self.rename_guarded_file(name, guard, destination, destination_name, None)
+        self.rename_guarded_file(name, guard, destination, destination_name, true)
     }
 
-    /// The move only survives a power cut once `syncs` is synced.
+    /// A power cut can undo the move, because its folders aren't synced.
     pub(crate) fn rename_guarded_file_no_replace_deferring_sync(
         &self,
         name: &str,
         guard: &mut ManagedFileGuard,
         destination: &ManagedDir,
         destination_name: &str,
-        syncs: &mut ManagedDeferredDirectorySyncs,
     ) -> Result<(), ManagedGuardedFileMoveFailure> {
-        self.rename_guarded_file(name, guard, destination, destination_name, Some(syncs))
+        self.rename_guarded_file(name, guard, destination, destination_name, false)
     }
 
     fn rename_guarded_file(
@@ -1860,7 +1840,7 @@ impl ManagedDir {
         guard: &mut ManagedFileGuard,
         destination: &ManagedDir,
         destination_name: &str,
-        mut deferred: Option<&mut ManagedDeferredDirectorySyncs>,
+        sync_folders: bool,
     ) -> Result<(), ManagedGuardedFileMoveFailure> {
         let source_name = leaf(name).map_err(|_| ManagedGuardedFileMoveFailure::NoEffect)?;
         let destination_name =
@@ -1892,20 +1872,16 @@ impl ManagedDir {
         {
             return Err(ManagedGuardedFileMoveFailure::NoEffect);
         }
-        let outcome = if deferred.is_some() {
+        let outcome = if sync_folders {
+            file.move_no_replace(&destination.inner.directory, &destination_name)
+        } else {
             file.move_no_replace_deferring_parent_sync(
                 &destination.inner.directory,
                 &destination_name,
             )
-        } else {
-            file.move_no_replace(&destination.inner.directory, &destination_name)
         };
         match outcome {
             FileMoveOutcome::Applied(file) => {
-                if let Some(syncs) = deferred.as_deref_mut() {
-                    syncs.record(self);
-                    syncs.record(destination);
-                }
                 refresh_moved_file_guard(guard, destination, destination_name.clone(), file)
                     .map_err(|()| ManagedGuardedFileMoveFailure::AppliedUnsettled)?;
             }
