@@ -18,7 +18,7 @@ authors = ["killedoxygen"]
 [workspace.dependencies]
 async-stream = "0.3.6"
 axum = { version = "0.8.6", features = ["macros"] }
-base64 = "0.22.1"
+base64 = "0.23.1"
 block2 = "=0.6.2"
 dirs = "=6.0.0"
 flate2 = "1.1.5"
