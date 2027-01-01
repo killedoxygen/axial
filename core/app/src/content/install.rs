@@ -1719,8 +1719,6 @@ impl Receipt {
     }
 }
 
-/// A file that the provider knows by its hash is managed on its own. Nested
-/// files, overrides and unknown members belong to the pack.
 fn entries(files: &[PlannedFile]) -> ContentResult<Vec<ManifestEntry>> {
     files.iter().map(PlannedFile::entry).collect()
 }
@@ -1780,7 +1778,8 @@ fn obstacles(
     obstacles
 }
 
-/// The files of the pack that a provider published, as content of the instance.
+/// The files of the pack that a provider published, as content of the instance. Nested
+/// files, overrides and unknown members belong to the pack.
 async fn identify_pack_members(
     service: &ContentService,
     plan: &PackPlan,
@@ -1829,10 +1828,7 @@ fn observe_beside(
             continue;
         }
         let path = entry_path(&entry)?;
-        let alternate = path
-            .strip_suffix(".disabled")
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("{path}.disabled"));
+        let alternate = alternate_path(&path);
         let proof = Proof::entry(&entry)?;
         let is_moving = |change: &Change| {
             change.path == path && [&change.before, &change.after].contains(&&Some(proof.clone()))
@@ -1997,10 +1993,7 @@ fn pack_stale_paths(
             continue;
         }
         let path = entry_path(old)?;
-        let alternate = path
-            .strip_suffix(".disabled")
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("{path}.disabled"));
+        let alternate = alternate_path(&path);
         for path in [path, alternate] {
             let key = ScopedPath::new_exact(&path)
                 .map_err(|_| MutationError::Changed)?
