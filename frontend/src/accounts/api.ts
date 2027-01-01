@@ -195,10 +195,6 @@ export function skinActionErrorMessage(error: unknown, fallback: string): string
   return fallback;
 }
 
-export function savedSkinApplyErrorMessage(error: unknown): string {
-  return skinActionErrorMessage(error, 'Minecraft profile apply failed.');
-}
-
 export function savedSkinFileUrl(saved: Pick<SavedSkinRecord, 'texture_key'>): string {
   return apiResourceUrl(`${skin(saved.texture_key)}/file`);
 }

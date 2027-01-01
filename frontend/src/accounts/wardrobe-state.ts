@@ -23,7 +23,6 @@ import {
   resetProfileCapeCommand,
   resetProfileSkinCommand,
   saveProfileSkin,
-  savedSkinApplyErrorMessage,
   savedSkinDownloadFilename,
   skinActionErrorMessage,
   updateSavedSkin,
@@ -326,6 +325,17 @@ export async function applySavedSkin(
   toast('Skin queued.', 'info');
 }
 
+/** The skin is saved already, so an apply that fails only leaves a notice. */
+export async function wearSavedSkin(textureKey: string, capture: WardrobeCapture, select = true): Promise<void> {
+  try {
+    await applySavedSkin(textureKey, { select, capture });
+  } catch (err: unknown) {
+    if (isWardrobeContextCurrent(capture)) {
+      wardrobeNotice.value = skinActionErrorMessage(err, 'Minecraft profile apply failed.');
+    }
+  }
+}
+
 export async function applySkin(textureKey: string): Promise<void> {
   const skin = wardrobeData.value.skins.find((saved) => saved.texture_key === textureKey);
   if (skin?.applied_at) return;
@@ -395,11 +405,7 @@ export async function uploadSkinPng(
   if (!isWardrobeContextCurrent(capture)) return;
   if (options.select !== false) selectSavedSkin(saved.texture_key);
   if (options.applyAfterSave) {
-    try {
-      await applySavedSkin(saved.texture_key, { select: options.select !== false, capture });
-    } catch (err: unknown) {
-      if (isWardrobeContextCurrent(capture)) wardrobeNotice.value = savedSkinApplyErrorMessage(err);
-    }
+    await wearSavedSkin(saved.texture_key, capture, options.select);
   } else if (options.source !== DEFAULT_SKIN_SOURCE) {
     toast('Skin added to your library');
   }

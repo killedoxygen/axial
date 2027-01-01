@@ -1,6 +1,5 @@
 import { useRef, useState } from 'preact/hooks';
 import {
-  applySavedSkin,
   captureWardrobeContext,
   isWardrobeContextCurrent,
   keepDoor,
@@ -10,6 +9,7 @@ import {
   wardrobeContext,
   wardrobeData,
   wardrobeOp,
+  wearSavedSkin,
 } from './wardrobe-state';
 import { moveSavedSkin } from './player-skin';
 import { toast } from '../app/toast';
@@ -214,12 +214,7 @@ export function useSavedSkinEditWorkflow() {
         if (!isWardrobeContextCurrent(capture)) return;
         cancelEdit();
         if (shouldApplyEditedSkin) {
-          try {
-            await applySavedSkin(savedTextureKey, { capture });
-          } catch (err) {
-            if (isWardrobeContextCurrent(capture))
-              setWardrobeNotice(skinActionErrorMessage(err, 'Minecraft profile apply failed.'));
-          }
+          await wearSavedSkin(savedTextureKey, capture);
         } else {
           toast(savedMessage);
         }
