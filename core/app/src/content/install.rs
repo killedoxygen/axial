@@ -95,17 +95,7 @@ impl PlannedFile {
         title: Option<String>,
     ) -> ContentResult<Self> {
         validate_planned_artifact(kind, &file)?;
-        ManifestEntry::managed(
-            canonical_id.clone(),
-            provider,
-            project_id.clone(),
-            version_id.clone(),
-            kind,
-            &file,
-            dependencies.clone(),
-            title.clone(),
-        )?;
-        Ok(Self {
+        let planned = Self {
             canonical_id,
             provider,
             project_id,
@@ -114,7 +104,9 @@ impl PlannedFile {
             file,
             dependencies,
             title,
-        })
+        };
+        planned.entry()?;
+        Ok(planned)
     }
 
     fn entry(&self) -> ContentResult<ManifestEntry> {
@@ -131,10 +123,7 @@ impl PlannedFile {
     }
 }
 
-pub fn validate_planned_artifact(
-    kind: ContentKind,
-    file: &FileRef,
-) -> ContentResult<(u64, ManagedContentFileName)> {
+pub fn validate_planned_artifact(kind: ContentKind, file: &FileRef) -> ContentResult<()> {
     let invalid = || {
         ContentError::ProviderMetadataInvalid(
             "content artifact has invalid path, size, or integrity metadata".into(),
@@ -147,10 +136,12 @@ pub fn validate_planned_artifact(
     if kind == ContentKind::Mod && !name.key().as_str().ends_with(".jar") {
         return Err(invalid());
     }
-    let size = file
+    if !file
         .size
-        .filter(|size| (1..=MAX_CONTENT_FILE_BYTES).contains(size))
-        .ok_or_else(invalid)?;
+        .is_some_and(|size| (1..=MAX_CONTENT_FILE_BYTES).contains(&size))
+    {
+        return Err(invalid());
+    }
     if !file
         .sha512
         .as_deref()
@@ -168,7 +159,7 @@ pub fn validate_planned_artifact(
     if !admitted_url {
         return Err(invalid());
     }
-    Ok((size, name))
+    Ok(())
 }
 
 #[derive(Debug, thiserror::Error)]
