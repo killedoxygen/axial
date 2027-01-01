@@ -33,6 +33,16 @@ function argumentsOf(mode: string, preset: string): string {
   if (mode === PLAIN || (mode === 'custom' && !preset)) return PLAIN;
   return preset || TUNED;
 }
+/** What a game goes by: a value of its own, else the one in Settings, else the default. */
+function inForce(game: Game, base: ConfigView | null) {
+  const preset = game.jvm_preset || base?.jvm_preset || '';
+  return {
+    width: game.window_width || base?.window_width || 854,
+    height: game.window_height || base?.window_height || 480,
+    preset,
+    choice: argumentsOf(game.performance_mode || base?.performance_mode || TUNED, preset),
+  };
+}
 function argumentsPatch(choice: string): Pick<InstancePatch, 'performance_mode' | 'jvm_preset'> {
   if (choice === TUNED || choice === PLAIN) return { performance_mode: choice, jvm_preset: '' };
   return { performance_mode: 'custom', jvm_preset: choice };
@@ -98,9 +108,7 @@ function JavaArguments({
   commit: Commit;
 }): JSX.Element {
   const base = config.value;
-  const mode = game.performance_mode || base?.performance_mode || TUNED;
-  const preset = game.jvm_preset || base?.jvm_preset || '';
-  const value = argumentsOf(mode, preset);
+  const { preset, choice: value } = inForce(game, base);
   const inherited = argumentsOf(base?.performance_mode ?? TUNED, base?.jvm_preset ?? '');
   const presets = useJvmPresets({ version, saved: preset });
   return (
@@ -156,15 +164,12 @@ export function FastStart({
 
 export function useGameSummary(game: Game, version?: string): string[] {
   const base = config.value;
-  const width = game.window_width || base?.window_width || 854;
-  const height = game.window_height || base?.window_height || 480;
-  const preset = game.jvm_preset || base?.jvm_preset || '';
-  const value = argumentsOf(game.performance_mode || base?.performance_mode || TUNED, preset);
+  const { width, height, preset, choice } = inForce(game, base);
   const presets = useJvmPresets({ version, saved: preset });
   return [
     fmtMem((game.max_memory_mb || heapGuidance(systemInfo.value, base).initialMb) / 1024),
     buildWindowPresets().find((size) => size.w === width && size.h === height)?.label ?? `${width} × ${height}`,
-    value === TUNED ? 'Tuned by Axial' : (presets.find((option) => option.id === value)?.label ?? PLAIN_LABEL),
+    choice === TUNED ? 'Tuned by Axial' : (presets.find((option) => option.id === choice)?.label ?? PLAIN_LABEL),
   ];
 }
 
@@ -189,7 +194,7 @@ export function GameFields({
   java?: ComponentChildren;
   children?: ComponentChildren;
 }): JSX.Element {
-  const base: Partial<ConfigView> = config.value ?? {};
+  const { width, height } = inForce(game, config.value);
   const resets = own && !lines;
   return (
     <div class={lines ? 'cp-lines' : 'cp-settings'}>
@@ -204,8 +209,8 @@ export function GameFields({
           }
         >
           <WindowField
-            width={game.window_width || base.window_width || 854}
-            height={game.window_height || base.window_height || 480}
+            width={width}
+            height={height}
             onCommit={(w, h) => commit({ window_width: w, window_height: h }, { label: 'window size' })}
           />
         </Field>
