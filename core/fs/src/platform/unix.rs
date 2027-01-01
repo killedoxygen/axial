@@ -8,7 +8,6 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::FileExt;
 use std::path::{Component, PathBuf};
-use std::sync::RwLock;
 #[cfg(test)]
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
@@ -24,7 +23,7 @@ pub(crate) struct FileCleanupHandle(File);
 pub(crate) struct DirectoryCleanupHandle(DirectoryHandle);
 
 pub(crate) struct RootGuard {
-    handle: DirectoryHandle,
+    pub(super) handle: DirectoryHandle,
     pub(crate) identity: Identity,
     bindings: Vec<RootBinding>,
 }
@@ -108,8 +107,8 @@ fn directory_flags() -> OFlags {
 fn process_image_flags() -> OFlags {
     OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC
 }
+
 const EXACT_DIRECTORY_BINDING_VALIDATION_ATTEMPTS: usize = 4;
-const LEASE_NAME_CLASS_VALIDATION_ATTEMPTS: usize = 4;
 
 #[cfg(test)]
 type ExactDirectoryBindingTestHook = Box<dyn FnMut(&OsStr)>;
@@ -1503,7 +1502,7 @@ pub(crate) fn settle_removed_directory(
 
 pub(crate) fn try_acquire_lease(root: &RootGuard, name: &OsStr) -> io::Result<LeaseHandle> {
     validate_root(root)?;
-    let name_class_revision = RwLock::new(validate_lease_name_class(root, name, false)?);
+    let name_class_revision = RwLock::new(validate_lease_name_class(root, name)?);
     let (handle, created) = match rfs::openat(
         &root.handle,
         name,
@@ -1560,135 +1559,6 @@ fn lock_lease(handle: &File) -> io::Result<()> {
     }
 }
 
-fn validate_lease_binding(
-    root: &RootGuard,
-    name: &OsStr,
-    handle: &File,
-    expected: Identity,
-    name_class_revision: &RwLock<Option<DirectoryStamp>>,
-) -> io::Result<()> {
-    validate_root(root)?;
-    let identity = file_identity(handle)?;
-    if identity != expected
-        || file_binding_state(&root.handle, name, expected)? != BindingState::Exact
-    {
-        return Err(binding_changed("application root lease binding changed"));
-    }
-    validate_cached_lease_name_class(root, name, expected, name_class_revision)
-}
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum LeaseNameClassState {
-    Absent,
-    Exact,
-    Invalid,
-}
-
-fn observe_lease_name_class(root: &RootGuard, name: &OsStr) -> io::Result<LeaseNameClassState> {
-    let mut matching = 0_usize;
-    let mut exact = false;
-    let completion = visit_entries(
-        &root.handle,
-        crate::MAX_DIRECTORY_LIST_ENTRIES,
-        |candidate, kind| {
-            if leaf_names_equal(candidate, name) {
-                matching += 1;
-                exact = matching == 1 && candidate == name && kind == EntryKind::File;
-            }
-            Ok(ControlFlow::Continue(()))
-        },
-    )?;
-    if completion != VisitCompletion::Complete {
-        return Err(binding_changed(
-            "application root lease enumeration exceeded its bound",
-        ));
-    }
-    Ok(match matching {
-        0 => LeaseNameClassState::Absent,
-        1 if exact => LeaseNameClassState::Exact,
-        _ => LeaseNameClassState::Invalid,
-    })
-}
-
-fn validate_lease_name_class(
-    root: &RootGuard,
-    name: &OsStr,
-    require_exact: bool,
-) -> io::Result<Option<DirectoryStamp>> {
-    for attempt in 0..LEASE_NAME_CLASS_VALIDATION_ATTEMPTS {
-        let revision = directory_revision(&root.handle)?;
-        let state = observe_lease_name_class(root, name)?;
-        if directory_revision(&root.handle)? != revision {
-            if attempt + 1 == LEASE_NAME_CLASS_VALIDATION_ATTEMPTS {
-                return Err(io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    "application root lease name remained unstable during root churn",
-                ));
-            }
-            continue;
-        }
-        return match state {
-            LeaseNameClassState::Exact => Ok(Some(revision)),
-            LeaseNameClassState::Absent if !require_exact => Ok(None),
-            LeaseNameClassState::Absent | LeaseNameClassState::Invalid => Err(binding_changed(
-                "application root lease has an aliased or noncanonical name",
-            )),
-        };
-    }
-    unreachable!("lease name-class retry loop has a non-zero bound")
-}
-
-fn validate_cached_lease_name_class(
-    root: &RootGuard,
-    name: &OsStr,
-    expected: Identity,
-    cached_revision: &RwLock<Option<DirectoryStamp>>,
-) -> io::Result<()> {
-    let observed_revision = directory_revision(&root.handle)?;
-    if cached_revision
-        .read()
-        .map_err(|_| io::Error::other("lease name-class proof lock is poisoned"))?
-        .as_ref()
-        == Some(&observed_revision)
-    {
-        return Ok(());
-    }
-    let mut cached_revision = cached_revision
-        .write()
-        .map_err(|_| io::Error::other("lease name-class proof lock is poisoned"))?;
-    for attempt in 0..LEASE_NAME_CLASS_VALIDATION_ATTEMPTS {
-        if file_binding_state(&root.handle, name, expected)? != BindingState::Exact {
-            return Err(binding_changed("application root lease binding changed"));
-        }
-        let revision = directory_revision(&root.handle)?;
-        if cached_revision.as_ref() == Some(&revision) {
-            return Ok(());
-        }
-        *cached_revision = None;
-        let state = observe_lease_name_class(root, name)?;
-        if file_binding_state(&root.handle, name, expected)? != BindingState::Exact {
-            return Err(binding_changed("application root lease binding changed"));
-        }
-        if directory_revision(&root.handle)? != revision {
-            if attempt + 1 == LEASE_NAME_CLASS_VALIDATION_ATTEMPTS {
-                return Err(io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    "application root lease name remained unstable during root churn",
-                ));
-            }
-            continue;
-        }
-        if state != LeaseNameClassState::Exact {
-            return Err(binding_changed(
-                "application root lease has an aliased or noncanonical name",
-            ));
-        }
-        *cached_revision = Some(revision);
-        return Ok(());
-    }
-    unreachable!("lease name-class retry loop has a non-zero bound")
-}
-
 pub(crate) fn validate_lease(lease: &LeaseHandle) -> io::Result<()> {
     validate_lease_binding(
         &lease.root,
@@ -1697,6 +1567,20 @@ pub(crate) fn validate_lease(lease: &LeaseHandle) -> io::Result<()> {
         lease.identity,
         &lease.name_class_revision,
     )
+}
+
+pub(super) fn validate_lease_file(
+    root: &RootGuard,
+    name: &OsStr,
+    handle: &File,
+    expected: Identity,
+) -> io::Result<()> {
+    if file_identity(handle)? != expected
+        || file_binding_state(&root.handle, name, expected)? != BindingState::Exact
+    {
+        return Err(binding_changed("application root lease binding changed"));
+    }
+    Ok(())
 }
 
 fn require_regular_file(handle: &impl std::os::fd::AsFd) -> io::Result<rfs::Stat> {

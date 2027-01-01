@@ -4,6 +4,7 @@ use std::fs::File;
 use std::io;
 use std::ops::ControlFlow;
 use std::path::Path;
+use std::sync::RwLock;
 use unicode_casefold::UnicodeCaseFold;
 use unicode_normalization::UnicodeNormalization;
 
@@ -392,6 +393,125 @@ fn clear_directory(
         remove_tree_directory(directory, &name, &child, identity)?;
     }
     Ok(())
+}
+
+const LEASE_NAME_CLASS_VALIDATION_ATTEMPTS: usize = 4;
+
+fn validate_lease_binding(
+    root: &RootGuard,
+    name: &OsStr,
+    handle: &File,
+    expected: Identity,
+    name_class_revision: &RwLock<Option<DirectoryStamp>>,
+) -> io::Result<()> {
+    validate_root(root)?;
+    validate_lease_file(root, name, handle, expected)?;
+    validate_cached_lease_name_class(root, name, handle, expected, name_class_revision)
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum LeaseNameClassState {
+    Absent,
+    Exact,
+    Invalid,
+}
+
+fn observe_lease_name_class(root: &RootGuard, name: &OsStr) -> io::Result<LeaseNameClassState> {
+    let mut matching = 0_usize;
+    let mut exact = false;
+    let completion = visit_entries(
+        &root.handle,
+        crate::MAX_DIRECTORY_LIST_ENTRIES,
+        |candidate, kind| {
+            if leaf_names_equal(candidate, name) {
+                matching += 1;
+                exact = matching == 1 && candidate == name && kind == EntryKind::File;
+            }
+            Ok(ControlFlow::Continue(()))
+        },
+    )?;
+    if completion != VisitCompletion::Complete {
+        return Err(binding_changed(
+            "application root lease enumeration exceeded its bound",
+        ));
+    }
+    Ok(match matching {
+        0 => LeaseNameClassState::Absent,
+        1 if exact => LeaseNameClassState::Exact,
+        _ => LeaseNameClassState::Invalid,
+    })
+}
+
+fn validate_lease_name_class(root: &RootGuard, name: &OsStr) -> io::Result<Option<DirectoryStamp>> {
+    for attempt in 0..LEASE_NAME_CLASS_VALIDATION_ATTEMPTS {
+        let revision = directory_revision(&root.handle)?;
+        let state = observe_lease_name_class(root, name)?;
+        if directory_revision(&root.handle)? != revision {
+            if attempt + 1 == LEASE_NAME_CLASS_VALIDATION_ATTEMPTS {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "application root lease name remained unstable during root churn",
+                ));
+            }
+            continue;
+        }
+        return match state {
+            LeaseNameClassState::Exact => Ok(Some(revision)),
+            LeaseNameClassState::Absent => Ok(None),
+            LeaseNameClassState::Invalid => Err(binding_changed(
+                "application root lease has an aliased or noncanonical name",
+            )),
+        };
+    }
+    unreachable!("lease name-class retry loop has a non-zero bound")
+}
+
+fn validate_cached_lease_name_class(
+    root: &RootGuard,
+    name: &OsStr,
+    handle: &File,
+    expected: Identity,
+    cached_revision: &RwLock<Option<DirectoryStamp>>,
+) -> io::Result<()> {
+    let observed_revision = directory_revision(&root.handle)?;
+    if cached_revision
+        .read()
+        .map_err(|_| io::Error::other("lease name-class proof lock is poisoned"))?
+        .as_ref()
+        == Some(&observed_revision)
+    {
+        return Ok(());
+    }
+    let mut cached_revision = cached_revision
+        .write()
+        .map_err(|_| io::Error::other("lease name-class proof lock is poisoned"))?;
+    for attempt in 0..LEASE_NAME_CLASS_VALIDATION_ATTEMPTS {
+        validate_lease_file(root, name, handle, expected)?;
+        let revision = directory_revision(&root.handle)?;
+        if cached_revision.as_ref() == Some(&revision) {
+            return Ok(());
+        }
+        *cached_revision = None;
+        let state = observe_lease_name_class(root, name)?;
+        validate_lease_file(root, name, handle, expected)?;
+        if directory_revision(&root.handle)? != revision {
+            if attempt + 1 == LEASE_NAME_CLASS_VALIDATION_ATTEMPTS {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "application root lease name remained unstable during root churn",
+                ));
+            }
+            continue;
+        }
+        if state != LeaseNameClassState::Exact {
+            return Err(binding_changed(
+                "application root lease has an aliased or noncanonical name",
+            ));
+        }
+        *cached_revision = Some(revision);
+        return Ok(());
+    }
+    unreachable!("lease name-class retry loop has a non-zero bound")
 }
 
 fn binding_changed(message: &'static str) -> io::Error {
