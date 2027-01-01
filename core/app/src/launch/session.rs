@@ -617,7 +617,7 @@ impl SessionEntry {
         match bytes {
             Some(bytes) => state.logs.push(stream, bytes),
             None => state.logs.finish_stream(stream),
-        };
+        }
         let evidence = state.logs.evidence();
         let (boot, has_loaded) = (evidence.boot_observed, evidence.has_loaded);
         if boot && state.boot_duration_ms.is_none() {
