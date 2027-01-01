@@ -1,6 +1,10 @@
 //! Java 17 for releases that were made for Java 8 or 16. It starts from a class
 //! image and compiles better code. The release, its loader and every mod have
 //! to be known to run on it; everything else keeps the Java of its release.
+//!
+//! TODO(optimization): nothing here runs for now, because `has_prepared_start` only admits releases
+//! for Java 21 and later. Bring prepared starts back for 1.13 to 1.17.1 once each release is shown
+//! to play on Windows as smoothly as its original start.
 
 use super::{
     compiler::{self, java_home, java_path},
