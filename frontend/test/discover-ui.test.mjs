@@ -15,13 +15,10 @@ import { deferred } from './source';
  * 'discover/fit.ts': typeof import('../src/discover/fit'),
  * 'discover/install-workflow.ts': typeof import('../src/discover/install-workflow'),
  * 'discover/make.ts': typeof import('../src/discover/make'),
- * 'discover/state.ts': typeof import('../src/discover/state'),
- * 'discover/search.ts': typeof import('../src/discover/search')
+ * 'discover/state.ts': typeof import('../src/discover/state')
  * }} SourceModules
  * @typedef {[method: string, path: string, body?: unknown]} ApiCall
  * @typedef {import('../src/discover/actions').AddOutcome} AddOutcome
- * @typedef {import('../src/content/api').ContentPage} ContentPage
- * @typedef {import('../src/discover/search').DiscoverSearchRequest} SearchRequest
  * @typedef {Parameters<typeof import('../src/discover/actions').commitInstall>} InstallCall
  */
 
@@ -766,111 +763,4 @@ test('accepted work finishing after target change cannot clear the current tray 
   workflow.setTarget('instance-b');
   admission.resolve({ status: 'queued' });
   assert.equal((await first).status, 'superseded');
-});
-
-async function searchHarness() {
-  const { createDiscoverSearchLifecycle } = await loadSource('discover/search.ts');
-  /** @type {Map<number, () => void>} */
-  const callbacks = new Map();
-  let next = 0;
-  /** @type {import('../src/discover/search').DiscoverSearchSnapshot} */
-  const state = {
-    loadedSearchKey: '',
-    loadedContextKey: '',
-    loadedAt: null,
-    results: [],
-    isOverview: true,
-    total: 0,
-    loading: false,
-    loadingMore: false,
-    searchError: null,
-  };
-  const lifecycle = createDiscoverSearchLifecycle(
-    { read: () => state, update: (patch) => Object.assign(state, patch) },
-    {
-      set: (callback) => {
-        callbacks.set(++next, callback);
-        return next;
-      },
-      clear: (id) => callbacks.delete(id),
-    },
-    () => 1000,
-  );
-  const run = () => {
-    const nextCallback = callbacks.entries().next().value;
-    assert.ok(nextCallback, 'Expected a scheduled search');
-    const [id, callback] = nextCallback;
-    callbacks.delete(id);
-    callback();
-  };
-  /** @param {string} key @param {string} contextKey @param {SearchRequest['search']} search @returns {SearchRequest} */
-  const request = (key, contextKey, search) => ({
-    key,
-    contextKey,
-    input: { kind: 'mod' },
-    search,
-    errorMessage: (error) => (error instanceof Error ? error.message : String(error)),
-  });
-  return { state, lifecycle, run, request, callbacks };
-}
-
-/** @param {string} canonicalId @param {number} total @returns {ContentPage} */
-function searchPage(canonicalId, total) {
-  return {
-    items: [
-      {
-        canonical_id: canonicalId,
-        kind: 'mod',
-        provider: 'modrinth',
-        project_id: canonicalId,
-        title: canonicalId,
-        author: 'Example',
-        summary: '',
-        downloads: 0,
-        follows: 0,
-        categories: [],
-        game_versions: [],
-        loaders: [],
-      },
-    ],
-    total,
-    offset: 0,
-    limit: 40,
-  };
-}
-
-test('search context changes hide stale actionable results and ignore old pagination', async () => {
-  const { state, lifecycle, run, request } = await searchHarness();
-  lifecycle.search(request('a', 'instance-a', async () => searchPage('first-a', 2)));
-  run();
-  await settle();
-  /** @type {ReturnType<typeof deferred<ContentPage>>} */
-  const page = deferred();
-  lifecycle.loadMore({ key: 'a', input: { kind: 'mod', offset: 1 }, search: () => page.promise });
-  lifecycle.search(request('b', 'instance-b', async () => searchPage('first-b', 1)));
-  assert.deepEqual(plain(state.results), []);
-  run();
-  await settle();
-  page.resolve(searchPage('stale-a', 2));
-  await settle();
-  assert.deepEqual(plain(state.results), searchPage('first-b', 1).items);
-  assert.equal(state.loadingMore, false);
-});
-
-test('search remount shares a pending request and a forced retry wins over an old response', async () => {
-  const { state, lifecycle, run, request, callbacks } = await searchHarness();
-  /** @type {ReturnType<typeof deferred<ContentPage>>} */
-  const first = deferred();
-  const initial = request('a', 'target', () => first.promise);
-  lifecycle.search(initial);
-  run();
-  lifecycle.search(initial);
-  assert.equal(callbacks.size, 0);
-  lifecycle.search({ ...initial, force: true, search: async () => searchPage('fresh', 1) });
-  run();
-  await settle();
-  first.resolve(searchPage('stale', 1));
-  await settle();
-  assert.deepEqual(plain(state.results), searchPage('fresh', 1).items);
-  assert.equal(state.loading, false);
 });

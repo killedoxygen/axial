@@ -224,11 +224,13 @@ test('query transitions keep old results and exclude stale responses', async () 
   );
 });
 
-test('context transitions hide stale actionable results immediately', async () => {
+test('context transitions hide stale actionable results immediately and ignore old pagination', async () => {
   const { state, timers, lifecycle } = harness();
-  lifecycle.search(searchRequest('target-a', async () => page(['installed-for-a']), 0, 'instance-a'));
+  lifecycle.search(searchRequest('target-a', async () => page(['installed-for-a'], 2), 0, 'instance-a'));
   timers.runNext();
   await settle();
+  const more = deferred<ContentPage>();
+  lifecycle.loadMore({ key: 'target-a', input: { kind: 'mod', offset: 1 }, search: () => more.promise });
 
   lifecycle.search(searchRequest('target-b', async () => page(['compatible-with-b']), 220, 'instance-b'));
 
@@ -239,6 +241,9 @@ test('context transitions hide stale actionable results immediately', async () =
 
   timers.runNext();
   await settle();
+  more.resolve(page(['stale-a'], 2));
+  await settle();
+  assert.equal(state.loadingMore, false);
   assert.equal(state.loadedContextKey, 'instance-b');
   assert.deepEqual(resultIds(state), ['compatible-with-b']);
 });
