@@ -385,11 +385,8 @@ pub(crate) fn finish_root_session(
     identity: platform::Identity,
     lease: platform::LeaseHandle,
 ) -> RootSessionAcquireOutcome {
-    use rand::RngCore;
-
     let root = platform::finish_root_construction(construction);
-    let mut session_nonce = [0_u8; 16];
-    rand::rngs::OsRng.fill_bytes(&mut session_nonce);
+    let session_nonce = nonce();
     RootSessionAcquireOutcome::Acquired(RootSession {
         admission: None,
         root_identity: DirectoryIdentity {

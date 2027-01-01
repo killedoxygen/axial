@@ -265,11 +265,14 @@ fn sync_rename_parents(
     Ok(())
 }
 
-pub(crate) fn random_leaf(prefix: &str) -> LeafName {
-    use rand::RngCore;
+/// 16 random bytes from the system.
+pub(crate) fn nonce() -> [u8; 16] {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes).expect("the system gives random bytes");
+    bytes
+}
 
-    let mut nonce = [0_u8; 16];
-    rand::rngs::OsRng.fill_bytes(&mut nonce);
-    LeafName::new(format!("{prefix}{}", hex::encode(nonce)))
+pub(crate) fn random_leaf(prefix: &str) -> LeafName {
+    LeafName::new(format!("{prefix}{}", hex::encode(nonce())))
         .expect("generated filesystem leaf is valid")
 }

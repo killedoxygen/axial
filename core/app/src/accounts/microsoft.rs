@@ -2,8 +2,10 @@ use base64::{
     Engine,
     engine::general_purpose::{STANDARD as BASE64_STANDARD, URL_SAFE_NO_PAD},
 };
-use p256::ecdsa::{Signature, SigningKey, VerifyingKey, signature::Signer};
-use rand::{RngCore, rngs::OsRng};
+use p256::{
+    ecdsa::{Signature, SigningKey, VerifyingKey, signature::Signer},
+    elliptic_curve::Generate,
+};
 use reqwest::{Client, StatusCode, header::HeaderMap};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
@@ -11,6 +13,8 @@ use sha2::{Digest, Sha256};
 use std::{fmt, sync::OnceLock, time::Duration};
 use time::{OffsetDateTime, UtcDateTime, format_description::well_known::Rfc2822};
 use uuid::Uuid;
+
+use super::sign_in::random;
 
 const MICROSOFT_CLIENT_ID: &str = "00000000402b5328";
 pub const MICROSOFT_AUTH_REDIRECT_URL: &str = "https://login.live.com/oauth20_desktop.srf";
@@ -417,14 +421,7 @@ struct DeviceProofKey {
 
 impl DeviceProofKey {
     fn new() -> Result<Self, MicrosoftAuthError> {
-        // Rejection-samples a nonzero scalar below the curve order from OS randomness.
-        let signing_key = loop {
-            let mut secret = zeroize::Zeroizing::new([0_u8; 32]);
-            OsRng.fill_bytes(secret.as_mut());
-            if let Ok(key) = SigningKey::from_slice(secret.as_ref()) {
-                break key;
-            }
-        };
+        let signing_key = SigningKey::generate();
         let public_key = VerifyingKey::from(&signing_key);
         let encoded_point = public_key.to_sec1_point(false);
         let (Some(x), Some(y)) = (encoded_point.x(), encoded_point.y()) else {
@@ -958,9 +955,7 @@ fn get_date_header(headers: &HeaderMap) -> UtcDateTime {
 }
 
 fn generate_oauth_challenge() -> String {
-    let mut bytes = [0_u8; 64];
-    OsRng.fill_bytes(&mut bytes);
-    hex::encode(bytes)
+    hex::encode(random::<64>())
 }
 
 fn error_kind_for_status(status: StatusCode) -> MicrosoftAuthErrorKind {

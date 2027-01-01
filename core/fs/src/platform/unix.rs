@@ -583,15 +583,10 @@ fn create_and_publish_root_directory(
     parent: &DirectoryHandle,
     target_name: &OsStr,
 ) -> Result<(DirectoryHandle, RootCreatedBinding), RootDirectoryCreationError> {
-    use rand::RngCore as _;
-
     for _ in 0..32 {
-        let mut nonce = [0_u8; 16];
-        rand::rngs::OsRng.fill_bytes(&mut nonce);
-        let name = OsString::from(format!(".axial-root-create-{}", hex::encode(nonce)));
         let mut reservation = RootCreationReservation {
             parent: clone_directory_handle(parent).map_err(RootDirectoryCreationError::NoEffect)?,
-            name,
+            name: crate::random_leaf(".axial-root-create-").0,
             child: None,
             published: false,
         };

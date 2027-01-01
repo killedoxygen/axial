@@ -1407,14 +1407,8 @@ impl Directory {
         &self,
         mut create: impl FnMut(&LeafName) -> FileCreateOutcome,
     ) -> FileCreateOutcome {
-        use rand::RngCore;
-
         for _ in 0..MAX_STAGE_ATTEMPTS {
-            let mut nonce = [0_u8; 16];
-            rand::rngs::OsRng.fill_bytes(&mut nonce);
-            let name = format!(".axial-stage-{}", hex::encode(nonce));
-            let name = LeafName::new(name).expect("generated stage leaf is valid");
-            match create(&name) {
+            match create(&random_leaf(".axial-stage-")) {
                 FileCreateOutcome::NoEffect(error)
                     if error.kind() == io::ErrorKind::AlreadyExists => {}
                 outcome => return outcome,

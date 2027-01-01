@@ -48,7 +48,7 @@ impl InstalledImage {
         let parent = root.parent().ok_or(io::ErrorKind::InvalidInput)?;
         let binding = |image: &Self| image.live.bindings.len() - depth - 1;
         let old = &self.live.bindings[binding(self)];
-        let scratch = OsString::from(format!(".axial-update-{:032x}", rand::random::<u128>()));
+        let scratch = crate::random_leaf(".axial-update-").0;
         rfs::mkdirat(&old.parent, &scratch, Mode::from_bits_truncate(0o700))?;
         let (stage, identity) = open_directory(&old.parent, &scratch)?;
         let directory = parent.join(&scratch);
