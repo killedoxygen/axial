@@ -75,10 +75,6 @@ pub struct InstanceResourcesResponse {
     pub mods_error: Option<String>,
     pub screenshots: Vec<screenshots::InstanceScreenshotInfo>,
     pub logs: Vec<InstanceLogInfo>,
-    pub worlds_count: usize,
-    pub mods_count: usize,
-    pub screenshots_count: usize,
-    pub logs_count: usize,
 }
 
 #[derive(Debug, Serialize, TS)]
@@ -143,10 +139,6 @@ impl ResourceService {
             let screenshots = screenshots::list_screenshots(game)?;
             let logs = list_logs(game)?;
             Ok(InstanceResourcesResponse {
-                worlds_count: worlds.len(),
-                mods_count: mods.len(),
-                screenshots_count: screenshots.len(),
-                logs_count: logs.len(),
                 worlds,
                 mods,
                 mods_error,
@@ -1156,10 +1148,10 @@ pub(super) mod tests {
         let resources = service.resources(&id).unwrap();
         assert_eq!(
             (
-                resources.worlds_count,
-                resources.mods_count,
-                resources.screenshots_count,
-                resources.logs_count
+                resources.worlds.len(),
+                resources.mods.len(),
+                resources.screenshots.len(),
+                resources.logs.len()
             ),
             (1, 1, 1, 1)
         );

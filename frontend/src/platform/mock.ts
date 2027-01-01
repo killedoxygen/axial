@@ -1052,10 +1052,6 @@ function mockInstanceResources(instanceId: string): InstanceResourcesResponse {
     mods,
     screenshots: [],
     logs: [],
-    worlds_count: 0,
-    mods_count: mods.length,
-    screenshots_count: 0,
-    logs_count: 0,
   };
 }
 

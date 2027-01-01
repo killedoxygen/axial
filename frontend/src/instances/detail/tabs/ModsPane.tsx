@@ -130,7 +130,7 @@ export function ModsPane({
       noun="mod"
       rows={rows}
       state={listing.status === 'ready' && !named ? WAITING : listing}
-      expected={resources.data?.mods_count}
+      expected={resources.data?.mods.length}
       onRefresh={refreshAll}
       onOpenFolder={openFolder}
       filter={

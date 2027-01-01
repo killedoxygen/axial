@@ -299,10 +299,6 @@ test('settlement returns to file logs and keeps compressed archives selectable w
         { name: 'latest.log', size: 15, modified_at: '2026-09-27T09:00:00Z' },
         { name: 'archive.log.gz', size: 20, modified_at: '2026-09-26T09:00:00Z' },
       ],
-      worlds_count: 0,
-      mods_count: 0,
-      screenshots_count: 0,
-      logs_count: 2,
     },
   };
   h.read(async () => ({ name: 'latest.log', text: 'File output', size: 15, truncated: false }));

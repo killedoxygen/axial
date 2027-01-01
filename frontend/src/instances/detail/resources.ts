@@ -16,10 +16,6 @@ export function emptyResources(): InstanceResourcesResponse {
     mods: [],
     screenshots: [],
     logs: [],
-    worlds_count: 0,
-    mods_count: 0,
-    screenshots_count: 0,
-    logs_count: 0,
   };
 }
 
