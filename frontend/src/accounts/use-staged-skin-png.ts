@@ -46,7 +46,7 @@ export function useStagedSkinPng({ onDetected }: { onDetected?: (variant: SkinVa
     const token = tokenRef.current;
     urlRef.current = objectUrl;
     setWardrobeNotice(null);
-    setStaged({ file, objectUrl, detectedVariant: 'classic', detectingVariant: true, normalizeStatus: 'checking' });
+    setStaged({ file, objectUrl, detectedVariant: 'classic', normalizeStatus: 'checking' });
 
     void normalizeSkinUpload(file)
       .then((metadata) => {
@@ -57,7 +57,6 @@ export function useStagedSkinPng({ onDetected }: { onDetected?: (variant: SkinVa
             ? {
                 ...current,
                 detectedVariant: metadata.variant_suggestion,
-                detectingVariant: false,
                 normalizeStatus: 'ready',
                 normalizeError: undefined,
                 normalizedDataUrl: metadata.normalized_data_url,
@@ -71,7 +70,6 @@ export function useStagedSkinPng({ onDetected }: { onDetected?: (variant: SkinVa
           current?.objectUrl === objectUrl
             ? {
                 ...current,
-                detectingVariant: false,
                 normalizeStatus: 'error',
                 normalizeError: boundedMessage(
                   err instanceof Error ? err.message : undefined,

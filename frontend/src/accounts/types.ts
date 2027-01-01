@@ -9,7 +9,6 @@ export interface StagedSkinUpload {
   objectUrl: string;
   normalizedDataUrl?: string;
   detectedVariant: SkinVariant;
-  detectingVariant: boolean;
   normalizeStatus: 'checking' | 'ready' | 'error';
   normalizeError?: string;
 }

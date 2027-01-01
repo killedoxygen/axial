@@ -379,22 +379,20 @@ export async function uploadSkinPng(
   file: File,
   options: {
     name: string;
-    /** Left out, the backend picks the model the texture suggests. */
-    variant?: SkinVariant;
+    variant: SkinVariant;
     capeId?: string | null;
     source?: string;
     applyAfterSave: boolean;
     select?: boolean;
     capture?: WardrobeCapture;
   },
-): Promise<SavedSkinRecord | null> {
+): Promise<void> {
   const capture = options.capture ?? captureWardrobeContext();
-  const params = new URLSearchParams({ name: options.name });
-  if (options.variant) params.set('variant', options.variant);
+  const params = new URLSearchParams({ name: options.name, variant: options.variant });
   if (options.capeId) params.set('cape_id', options.capeId);
   if (options.source) params.set('source', options.source);
   const saved = await uploadSavedSkin(file, params);
-  if (!isWardrobeContextCurrent(capture)) return saved;
+  if (!isWardrobeContextCurrent(capture)) return;
   if (options.select !== false) selectSavedSkin(saved.texture_key);
   if (options.applyAfterSave) {
     try {
@@ -405,7 +403,6 @@ export async function uploadSkinPng(
   } else if (options.source !== DEFAULT_SKIN_SOURCE) {
     toast('Skin added to your library');
   }
-  return saved;
 }
 
 export async function saveProfileSkinLocally(): Promise<void> {
