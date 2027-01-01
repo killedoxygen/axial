@@ -171,7 +171,6 @@ async fn loader_picker_retains_beta_labels_without_treating_unknown_as_an_unstab
         .unwrap();
     assert!(view.auto.enabled);
     for (index, (option, (_, beta))) in view.builds.iter().zip(cases).enumerate() {
-        assert_eq!(option.channel_id, if beta { "beta" } else { "stable" });
         assert_eq!(option.channel_label, if beta { "Beta" } else { "Stable" });
         assert_eq!(option.recommended, index == 0);
         assert!(option.enabled);
@@ -188,7 +187,7 @@ async fn loader_picker_retains_beta_labels_without_treating_unknown_as_an_unstab
         .unwrap();
     assert!(!unknown_only.auto.enabled);
     assert!(!unknown_only.builds[0].recommended);
-    assert_eq!(unknown_only.builds[0].channel_id, "stable");
+    assert_eq!(unknown_only.builds[0].channel_label, "Stable");
     assert!(unknown_only.builds[0].enabled);
 }
 

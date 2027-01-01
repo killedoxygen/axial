@@ -148,14 +148,13 @@ test('search sends the exact filter, target, sort and pagination values and deco
   });
 });
 
-test('setup planning preserves backend plan identity, expiry, conflicts and exact selections', async () => {
-  const response = { plan_id: 'setup-plan-1', expires_at_ms: 123456, selection_id: 'selection-7', plan: conflictPlan };
+test('setup planning preserves backend plan identity, conflicts and exact selections', async () => {
+  const response = { plan_id: 'setup-plan-1', selection_id: 'selection-7', plan: conflictPlan };
   const { client, calls } = await clientHarness(() => response);
   /** @type {import('../src/generated/TargetRef').TargetRef} */
   const target = { kind: 'draft', loader: 'fabric', game_version: '1.21.1' };
   const result = await client.planInstanceSetup('selection-7', target, [selection]);
   assert.equal(result.plan_id, 'setup-plan-1');
-  assert.equal(result.expires_at_ms, 123456);
   assert.deepEqual(plain(result.plan.conflicts), conflictPlan.conflicts);
   assert.deepEqual(calls[0], [
     'POST',

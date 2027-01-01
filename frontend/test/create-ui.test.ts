@@ -284,16 +284,13 @@ function builds(overrides: Partial<CreateLoaderBuildsView> = {}): CreateLoaderBu
     auto: {
       selection_id: 'backend-auto+opaque',
       label: 'Automatic',
-      detail: 'Backend automatic detail',
       enabled: true,
       disabled_reason: null,
     },
     builds: [
       {
         selection_id: 'pin+accepted',
-        build_id: 'opaque/build',
         label: 'Backend stable label',
-        channel_id: 'stable',
         channel_label: 'Stable',
         recommended: true,
         installed: false,
@@ -302,9 +299,7 @@ function builds(overrides: Partial<CreateLoaderBuildsView> = {}): CreateLoaderBu
       },
       {
         selection_id: 'pin+disabled',
-        build_id: 'opaque/disabled',
         label: 'Backend disabled label',
-        channel_id: 'beta',
         channel_label: 'Beta',
         recommended: false,
         installed: true,
@@ -337,16 +332,13 @@ test('stale preferred build requires explicitly choosing the available older ins
     auto: {
       selection_id: 'loader_auto|net.fabricmc.fabric-loader|1.21.1',
       label: 'Automatic',
-      detail: 'Use the preferred compatible loader build.',
       enabled: false,
       disabled_reason: 'Refresh the loader catalog before installing the automatic build.',
     },
     builds: [
       {
         selection_id: 'loader_build|net.fabricmc.fabric-loader|preferred-build',
-        build_id: 'preferred-build',
         label: '0.16.10',
-        channel_id: 'stable',
         channel_label: 'Stable',
         recommended: true,
         installed: false,
@@ -355,9 +347,7 @@ test('stale preferred build requires explicitly choosing the available older ins
       },
       {
         selection_id: 'loader_build|net.fabricmc.fabric-loader|older-build',
-        build_id: 'older-build',
         label: '0.16.9',
-        channel_id: 'stable',
         channel_label: 'Stable',
         recommended: false,
         installed: true,
