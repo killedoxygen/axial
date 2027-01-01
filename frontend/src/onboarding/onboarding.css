@@ -55,11 +55,11 @@
 }
 
 .cp-ob h1 {
-  margin: 0;
-  font-size: clamp(36px, 4.25vw, 52px);
+  margin: var(--s4) 0 0;
+  font-size: clamp(36px, 5vw, 62px);
   font-weight: 600;
   line-height: 1.14;
-  letter-spacing: -0.035em;
+  letter-spacing: -0.045em;
 }
 
 .cp-ob-lead {
@@ -134,12 +134,6 @@
   inset: var(--top) 24px 0;
   padding-bottom: 44px;
   justify-content: center;
-}
-
-.cp-ob-welcome h1 {
-  margin-top: var(--s4);
-  font-size: clamp(36px, 5vw, 62px);
-  letter-spacing: -0.045em;
 }
 
 .cp-ob-welcome .cp-ob-lead {
@@ -227,9 +221,6 @@
   animation: cp-enter var(--t-move) var(--ease-out) backwards;
 }
 .cp-ob-pane h1 {
-  font-size: clamp(36px, 5vw, 62px);
-  letter-spacing: -0.045em;
-  margin-top: var(--s4);
   max-width: 100%;
   overflow-wrap: anywhere;
 }
@@ -338,9 +329,7 @@
 }
 .cp-ob-field input {
   text-align: left;
-  padding: 0;
   font: var(--type-title);
-  flex: 1;
   caret-color: var(--accent);
 }
 .cp-ob-field input::placeholder {
@@ -395,13 +384,11 @@
 .cp-ob-play {
   width: 100%;
   min-height: 0;
-  grid-template-columns: minmax(0, 1fr);
 }
 .cp-ob-play .cp-ob-slot {
   width: 56px;
   height: 56px;
 }
-.cp-ob-play h1,
 .cp-ob-pane.cp-ob-play h1 {
   margin-top: var(--s3);
   font-size: clamp(32px, 3.4vw, 60px);
@@ -535,7 +522,6 @@
 }
 .cp-ob-words:has(> .cp-launcher) {
   align-items: center;
-  gap: var(--s3);
 }
 .cp-ob-words > .cp-launcher {
   width: clamp(16px, 1.6cqw, 22px);
