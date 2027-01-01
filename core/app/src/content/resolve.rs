@@ -747,7 +747,7 @@ async fn resolve_pass(
             conflicts.push(unavailable_conflict(&canonical_id));
             continue;
         };
-        let file = unambiguous_install_artifact(version)?.clone();
+        let file = install_artifact(version)?.clone();
         validate_planned_artifact(kind, &file)?;
 
         let missing_dependency_versions: Vec<String> = version
@@ -1224,10 +1224,10 @@ fn release_channel_rank(channel: ReleaseChannel) -> u8 {
     }
 }
 
-fn unambiguous_install_artifact(version: &ContentVersion) -> Result<&FileRef, ResolutionError> {
+fn install_artifact(version: &ContentVersion) -> Result<&FileRef, ResolutionError> {
     version.primary_file().ok_or_else(|| {
         ResolutionError::Provider(ContentError::ProviderMetadataInvalid(
-            "content version does not identify one unambiguous artifact".to_string(),
+            "content version has no file".to_string(),
         ))
     })
 }
@@ -2664,28 +2664,21 @@ mod tests {
     }
 
     #[test]
-    fn artifact_selection_requires_one_unambiguous_file() {
+    fn a_version_installs_its_marked_file_or_else_the_first() {
+        let installs = |marked: [bool; 2]| {
+            let files = ["first.jar", "second.jar"].into_iter().zip(marked);
+            let files = files.map(|(name, primary)| FileRef {
+                primary,
+                ..file(name, Some(1))
+            });
+            let version = version("v1", ReleaseChannel::Release, files.collect());
+            install_artifact(&version).unwrap().filename.clone()
+        };
+        assert_eq!(installs([false, true]), "second.jar");
+        assert_eq!(installs([false, false]), "first.jar");
+
         let none = version("none", ReleaseChannel::Release, Vec::new());
-        assert!(unambiguous_install_artifact(&none).is_err());
-
-        let mut first = file("first.jar", Some(1));
-        first.primary = false;
-        let mut second = file("second.jar", Some(1));
-        second.primary = false;
-        let ambiguous = version("ambiguous", ReleaseChannel::Release, vec![first, second]);
-        assert!(unambiguous_install_artifact(&ambiguous).is_err());
-
-        let single = version(
-            "single",
-            ReleaseChannel::Release,
-            vec![file("single.jar", Some(1))],
-        );
-        assert_eq!(
-            unambiguous_install_artifact(&single)
-                .expect("single primary")
-                .filename,
-            "single.jar"
-        );
+        assert!(install_artifact(&none).is_err());
     }
 
     #[test]

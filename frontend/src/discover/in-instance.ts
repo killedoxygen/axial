@@ -108,14 +108,10 @@ export function installCandidate(
   instance: EnrichedInstance,
 ): ContentVersion | undefined {
   const along = loaderAlong(instance, { kind, loaders, versions });
-  const installable = (version: ContentVersion): boolean => {
-    const primaries = version.files.filter((file) => file.primary).length;
-    return primaries === 1 || (primaries === 0 && version.files.length === 1);
-  };
   return versions
     .filter(
       (version) =>
-        installable(version) && versionFits(version, kind, instance) && (!along || version.loaders.includes(along)),
+        version.files.length > 0 && versionFits(version, kind, instance) && (!along || version.loaders.includes(along)),
     )
     .reduce<ContentVersion | undefined>((best, version) => {
       if (!best) return version;
