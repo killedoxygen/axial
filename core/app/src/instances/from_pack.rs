@@ -300,12 +300,13 @@ impl StoredPackSetup {
         admitted.validate_current()?;
         // An exit can come after the files are in place and before the setup
         // knows it. They are checked, so nothing is downloaded again.
-        if !mutations.installed_pack_admitted(
+        let installed = mutations.installed_pack_admitted(
             admitted,
             &self.canonical_id,
             &self.version_id,
             &self.archive_fingerprint,
-        )? {
+        )?;
+        if installed.is_none() {
             let prepared = match prepared {
                 Some(prepared) => prepared,
                 None => {
