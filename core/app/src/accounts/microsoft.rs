@@ -1015,6 +1015,7 @@ pub fn validate_profile(profile: &MinecraftProfile) -> Result<(), MicrosoftAuthE
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{Reply, Server};
 
     #[test]
     fn provider_http_date_preserves_epoch_seconds() {
@@ -1168,42 +1169,16 @@ mod tests {
 
     #[tokio::test]
     async fn login_and_refresh_profile_admission_requires_positive_entitlements() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let client = ProfileClient::fixture(&format!("http://{}", listener.local_addr().unwrap()));
-        let response = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut request = Vec::new();
-            loop {
-                let mut bytes = [0; 1024];
-                let read = stream.read(&mut bytes).await.unwrap();
-                assert!(read > 0 && request.len() + read <= 8192);
-                request.extend_from_slice(&bytes[..read]);
-                if request.windows(4).any(|end| end == b"\r\n\r\n") {
-                    break;
-                }
-            }
-            assert!(request.starts_with(b"GET /entitlements?"));
-            let body = br#"{"items":[]}"#;
-            stream
-                .write_all(
-                    format!(
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        body.len()
-                    )
-                    .as_bytes(),
-                )
-                .await
-                .unwrap();
-            stream.write_all(body).await.unwrap();
-        });
+        let server = Server::start(vec![Reply::json(json!({"items": []}))]);
+        let client = ProfileClient::fixture(&server.origin);
         let error = client
             .owned_profile("synthetic-minecraft")
             .await
             .unwrap_err();
         assert_eq!(error.kind(), MicrosoftAuthErrorKind::OwnershipMissing);
         assert_eq!(error.step(), MicrosoftAuthStep::MinecraftEntitlements);
-        response.await.unwrap();
+        let asked = &server.finish().requests[0];
+        assert!(asked.line.starts_with("GET /entitlements?"));
     }
 
     #[test]
