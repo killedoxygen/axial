@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useRef } from 'preact/hooks';
 import { setConfig } from './state';
 import { getConfig, updateConfig } from './api';
 import { flushLocalState } from '../app/local-state';
@@ -75,11 +75,9 @@ export function useAutoSave<Patch extends object>({
   flushPending?: () => void;
 }): {
   commit: (patch: Patch, opts?: { revert?: () => void; label?: string }) => void;
-  saving: boolean;
 } {
   const latest = useRef(new Map<string, symbol>());
   const mounted = useRef(true);
-  const [pending, setPending] = useState(0);
   const draft = useRef(flushPending);
   draft.current = flushPending;
 
@@ -98,7 +96,6 @@ export function useAutoSave<Patch extends object>({
     const edit = Symbol();
     const fields = Object.keys(patch);
     for (const field of fields) latest.current.set(field, edit);
-    setPending((count) => count + 1);
     void (async () => {
       try {
         await send(patch);
@@ -107,11 +104,9 @@ export function useAutoSave<Patch extends object>({
         // A newer edit of the same field already shows something else.
         if (mounted.current && fields.every((field) => latest.current.get(field) === edit)) opts?.revert?.();
         toast(`Could not save ${opts?.label ?? errorLabel}: ${errMessage(error)}`, 'err');
-      } finally {
-        if (mounted.current) setPending((count) => count - 1);
       }
     })();
   };
 
-  return { commit, saving: pending > 0 };
+  return { commit };
 }
