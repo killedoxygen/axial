@@ -49,13 +49,9 @@ function session(phase: SessionSnapshot['phase'], overrides: Partial<SessionSnap
     notice: null,
     outcome: null,
     view_model: {
-      state_id: phase,
       label: phase,
-      progress_pct: 100,
       terminal,
       playing,
-      process_live: playing,
-      can_stop: playing,
     },
     ...overrides,
   };

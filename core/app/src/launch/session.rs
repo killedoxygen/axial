@@ -138,13 +138,9 @@ pub enum SessionPhase {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 pub struct SessionViewModel {
-    pub state_id: String,
     pub label: String,
-    pub progress_pct: u8,
     pub terminal: bool,
     pub playing: bool,
-    pub process_live: bool,
-    pub can_stop: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
@@ -206,13 +202,9 @@ impl SessionSnapshot {
             outcome: None,
             notice: None,
             view_model: SessionViewModel {
-                state_id: String::new(),
                 label: String::new(),
-                progress_pct: 0,
                 terminal: false,
                 playing: false,
-                process_live: false,
-                can_stop: true,
             },
             is_second_start: false,
             is_signed_out: false,
@@ -255,23 +247,18 @@ impl SessionSnapshot {
         } else {
             "Starting Minecraft"
         };
-        let (state, label, progress) = match self.phase {
-            SessionPhase::Starting if self.process_alive => ("starting", starting, 65),
-            SessionPhase::Starting => ("starting", starting, 25),
-            SessionPhase::Running => ("running", "Playing", 100),
-            SessionPhase::Stopping => ("stopping", "Stopping Minecraft", 100),
-            SessionPhase::Settling => ("stopping", "Finishing session", 100),
-            SessionPhase::Unresolved => ("unresolved", "Session cleanup needs attention", 100),
-            SessionPhase::Exited => ("exited", "Session ended", 100),
+        let label = match self.phase {
+            SessionPhase::Starting => starting,
+            SessionPhase::Running => "Playing",
+            SessionPhase::Stopping => "Stopping Minecraft",
+            SessionPhase::Settling => "Finishing session",
+            SessionPhase::Unresolved => "Session cleanup needs attention",
+            SessionPhase::Exited => "Session ended",
         };
         self.view_model = SessionViewModel {
-            state_id: state.to_owned(),
             label: label.to_owned(),
-            progress_pct: progress,
             terminal: self.phase == SessionPhase::Exited,
             playing: self.phase == SessionPhase::Running && self.process_alive,
-            process_live: self.process_alive,
-            can_stop: self.stop_allowed,
         };
     }
 }
@@ -1505,13 +1492,12 @@ pub(super) mod tests {
         tokio::time::pause();
         tokio::time::advance(Duration::from_secs(29)).await;
         come_round().await;
-        assert_eq!(entry.current().view_model.state_id, "starting");
+        assert_eq!(entry.current().phase, SessionPhase::Starting);
         assert!(!entry.current().view_model.playing);
         tokio::time::advance(Duration::from_secs(2)).await;
         come_round().await;
         let snapshot = entry.current();
         assert_eq!(snapshot.phase, SessionPhase::Running);
-        assert_eq!(snapshot.view_model.state_id, "running");
         assert_eq!(snapshot.view_model.label, "Playing");
         assert!(snapshot.view_model.playing);
         assert!(!snapshot.boot_observed);
