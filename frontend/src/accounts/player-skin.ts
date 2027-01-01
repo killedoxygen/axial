@@ -25,9 +25,8 @@ export function launcherSkinAccountKey(accountId: string): string {
   return `account:${normalized || 'unknown'}`;
 }
 
-export function selectedSkinForAccount(accountKey?: string): string {
+export function selectedSkinForAccount(accountKey: string): string {
   skinChoices.value;
-  if (!accountKey) return validSelectedSkin(local.selectedSkin);
   return validSelectedSkin(local.selectedSkinsByAccount[accountKey] ?? local.selectedSkin);
 }
 
@@ -38,7 +37,7 @@ export function hasSelectedSkinForAccount(accountKey: string): boolean {
   );
 }
 
-export function selectedSkinTextureSrc(value = selectedSkinForAccount()): string | null {
+export function selectedSkinTextureSrc(value: string): string | null {
   if (value.startsWith('default:')) {
     const id = value.slice('default:'.length);
     return DEFAULT_SKINS.find((skin) => skin.id === id)?.src ?? null;
@@ -64,23 +63,16 @@ export function profileCape(account: AccountView | null | undefined): MinecraftC
   return account?.minecraft_profile?.capes.find((cape) => cape.id === account.profile_cape_id) ?? null;
 }
 
-export function setSelectedSkin(value: string, accountKey?: string): void {
+export function setSelectedSkin(value: string, accountKey: string): void {
   const next = validSelectedSkin(value);
-  if (accountKey) {
-    if (local.selectedSkinsByAccount[accountKey] !== next) {
-      local.selectedSkinsByAccount = {
-        ...local.selectedSkinsByAccount,
-        [accountKey]: next,
-      };
-    }
-  } else {
-    local.selectedSkin = next;
+  if (local.selectedSkinsByAccount[accountKey] !== next) {
+    local.selectedSkinsByAccount = { ...local.selectedSkinsByAccount, [accountKey]: next };
   }
   saveLocalState();
   skinChoices.value += 1;
 }
 
-export function resetSelectedSkin(accountKey?: string): void {
+export function resetSelectedSkin(accountKey: string): void {
   setSelectedSkin(DEFAULT_SELECTED_SKIN, accountKey);
 }
 
