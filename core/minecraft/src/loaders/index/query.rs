@@ -3,8 +3,8 @@ use super::normalize::{normalize_build_index, normalize_supported_versions};
 use crate::loaders::api::{loader_components, parse_build_id};
 use crate::loaders::providers;
 use crate::loaders::types::{
-    LoaderBuildRecord, LoaderCatalogState, LoaderComponentId, LoaderComponentRecord, LoaderError,
-    LoaderGameVersion, LoaderVersionIndex,
+    LoaderBuildRecord, LoaderComponentId, LoaderComponentRecord, LoaderError, LoaderGameVersion,
+    LoaderVersionIndex,
 };
 use crate::manifest::{MANIFEST_URL, load};
 use crate::version_meta::{enrich_loader_game_versions, manifest_release_entries};
@@ -22,7 +22,7 @@ pub fn fetch_components() -> Vec<LoaderComponentRecord> {
 pub async fn fetch_supported_versions(
     library: &Path,
     component_id: LoaderComponentId,
-) -> Result<(Vec<LoaderGameVersion>, LoaderCatalogState), LoaderError> {
+) -> Result<(Vec<LoaderGameVersion>, bool), LoaderError> {
     let live = providers::fetch_supported_versions(component_id);
     supported_versions(library, component_id, live, MANIFEST_URL).await
 }
@@ -32,7 +32,7 @@ pub async fn fetch_fabric_game_versions_for_test(
     library: &Path,
     url: &str,
     manifest_url: Option<&str>,
-) -> Result<(Vec<LoaderGameVersion>, LoaderCatalogState), LoaderError> {
+) -> Result<(Vec<LoaderGameVersion>, bool), LoaderError> {
     let live = providers::common::fetch_game_versions(url);
     let manifest_url = manifest_url.unwrap_or(MANIFEST_URL);
     supported_versions(library, LoaderComponentId::Fabric, live, manifest_url).await
@@ -43,26 +43,26 @@ async fn supported_versions(
     component_id: LoaderComponentId,
     live: impl Future<Output = Result<Vec<LoaderGameVersion>, LoaderError>>,
     manifest_url: &str,
-) -> Result<(Vec<LoaderGameVersion>, LoaderCatalogState), LoaderError> {
+) -> Result<(Vec<LoaderGameVersion>, bool), LoaderError> {
     let name = supported_versions_cache_name(component_id);
     let (supported, manifest) = tokio::join!(
         resolve_cached(library, &name, SUPPORTED_VERSIONS_TTL, live),
         load(library, manifest_url),
     );
-    let (mut versions, catalog) = supported?;
+    let (mut versions, fresh) = supported?;
     let entries = manifest.map(|manifest| manifest.versions);
     let known = entries.as_deref().unwrap_or_default();
     enrich_loader_game_versions(&mut versions, known, &manifest_release_entries(known));
     let order = entries.as_deref().ok().map(catalog_version_order);
     let versions = normalize_supported_versions(versions, order.as_ref());
-    Ok((versions, catalog))
+    Ok((versions, fresh))
 }
 
 pub async fn fetch_builds(
     library: &Path,
     component_id: LoaderComponentId,
     minecraft_version: &str,
-) -> Result<(Vec<LoaderBuildRecord>, LoaderCatalogState), LoaderError> {
+) -> Result<(Vec<LoaderBuildRecord>, bool), LoaderError> {
     let live = providers::fetch_build_index(component_id, minecraft_version);
     builds(library, component_id, minecraft_version, live).await
 }
@@ -72,7 +72,7 @@ pub async fn fetch_fabric_builds_for_test(
     library: &Path,
     minecraft_version: &str,
     url: &str,
-) -> Result<(Vec<LoaderBuildRecord>, LoaderCatalogState), LoaderError> {
+) -> Result<(Vec<LoaderBuildRecord>, bool), LoaderError> {
     let live = providers::fetch_fabric_builds_from(url, minecraft_version);
     builds(library, LoaderComponentId::Fabric, minecraft_version, live).await
 }
@@ -82,11 +82,11 @@ async fn builds(
     component_id: LoaderComponentId,
     minecraft_version: &str,
     live: impl Future<Output = Result<LoaderVersionIndex, LoaderError>>,
-) -> Result<(Vec<LoaderBuildRecord>, LoaderCatalogState), LoaderError> {
+) -> Result<(Vec<LoaderBuildRecord>, bool), LoaderError> {
     require_plain(minecraft_version)?;
     let name = build_index_cache_name(component_id, minecraft_version);
-    let (index, catalog) = resolve_cached(library, &name, BUILD_INDEX_TTL, live).await?;
-    Ok((normalize_build_index(index).builds, catalog))
+    let (index, fresh) = resolve_cached(library, &name, BUILD_INDEX_TTL, live).await?;
+    Ok((normalize_build_index(index).builds, fresh))
 }
 
 /// An installation asks the server, because a kept list can name a build that is gone.

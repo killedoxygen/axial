@@ -661,7 +661,7 @@ impl SetupService {
             ["loader_auto", component, minecraft] => {
                 let component_id =
                     LoaderComponentId::parse(component).ok_or(InstanceError::InvalidInput)?;
-                let (builds, state) = self
+                let (builds, fresh) = self
                     .loader_build_catalog(&library, component_id, minecraft, &cancel)
                     .await?;
                 let build = preferred_build(builds).ok_or(InstanceError::VersionUnavailable)?;
@@ -674,7 +674,7 @@ impl SetupService {
                     .has_ready_version(&pin, &target.version_id)
                     .await
                     .map_err(|_| InstanceError::Busy)?
-                    && (!state.availability.fresh || state.availability.stale)
+                    && !fresh
                 {
                     return Err(InstanceError::VersionUnavailable);
                 }
@@ -841,24 +841,23 @@ impl SetupService {
         let listed = self
             .loader_build_catalog(library, component, minecraft, cancel)
             .await;
-        let (build, state) = match listed {
-            Ok((mut builds, state)) => {
+        let (build, fresh) = match listed {
+            Ok((mut builds, fresh)) => {
                 builds.retain(is_wanted);
-                (preferred_build(builds), state)
+                (preferred_build(builds), fresh)
             }
             // Fabric and Quilt answer with an error for a Minecraft version that they don't have.
             Err(error) => {
-                let (versions, state) = self
+                let (versions, fresh) = self
                     .loader_version_catalog(library, component, cancel)
                     .await?;
                 if versions.iter().any(|version| version.id == minecraft) {
                     return Err(error);
                 }
-                (None, state)
+                (None, fresh)
             }
         };
-        let is_current = state.availability.fresh && !state.availability.stale;
-        if build.is_none() && !is_current {
+        if build.is_none() && !fresh {
             return Err(InstanceError::VersionUnavailable);
         }
         Ok(build)
@@ -897,7 +896,7 @@ impl SetupService {
         component: LoaderComponentId,
         minecraft: &str,
         cancel: &CancellationToken,
-    ) -> InstanceResult<(Vec<LoaderBuildRecord>, loaders::LoaderCatalogState)> {
+    ) -> InstanceResult<(Vec<LoaderBuildRecord>, bool)> {
         #[cfg(test)]
         if let Some(url) = &self.loader_build_url {
             assert_eq!(component, LoaderComponentId::Fabric);
@@ -906,7 +905,7 @@ impl SetupService {
         }
         #[cfg(test)]
         if let Some(fixture) = &self.loader_catalog_fixture {
-            return Ok((fixture.builds.clone(), fixture.state.clone()));
+            return Ok((fixture.builds.clone(), fixture.fresh));
         }
         let builds = loaders::fetch_builds(library, component, minecraft);
         listed(cancel.run(builds).await)
@@ -917,10 +916,7 @@ impl SetupService {
         library: &Path,
         component: LoaderComponentId,
         cancel: &CancellationToken,
-    ) -> InstanceResult<(
-        Vec<axial_minecraft::LoaderGameVersion>,
-        loaders::LoaderCatalogState,
-    )> {
+    ) -> InstanceResult<(Vec<axial_minecraft::LoaderGameVersion>, bool)> {
         #[cfg(test)]
         if let Some(url) = &self.loader_game_url {
             assert_eq!(component, LoaderComponentId::Fabric);
@@ -931,7 +927,7 @@ impl SetupService {
         }
         #[cfg(test)]
         if let Some(fixture) = &self.loader_catalog_fixture {
-            return Ok((fixture.versions.clone(), fixture.state.clone()));
+            return Ok((fixture.versions.clone(), fixture.fresh));
         }
         let versions = loaders::fetch_supported_versions(library, component);
         listed(cancel.run(versions).await)
@@ -1065,7 +1061,7 @@ impl SetupService {
         let ready = self.ready_versions()?;
         let mut notices = Vec::new();
         let versions = if let Some(component) = component {
-            let (mut versions, state) = self
+            let (mut versions, fresh) = self
                 .loader_version_catalog(&library, component, &cancel)
                 .await?;
             let metadata = self
@@ -1075,7 +1071,6 @@ impl SetupService {
             if metadata.failure == Some(crate::catalog::CatalogFailure::Cancelled) {
                 return Err(InstanceError::Cancelled);
             }
-            let fresh = state.availability.fresh && !state.availability.stale;
             if !fresh {
                 notices.push(CreateNotice::catalog_unavailable());
             }
@@ -1216,11 +1211,10 @@ impl SetupService {
         let library = pin
             .read_projection()
             .map_err(|_| InstanceError::LibraryUnavailable)?;
-        let (builds, catalog) = self
+        let (builds, fresh) = self
             .loader_build_catalog(&library, component, minecraft, &cancel)
             .await?;
         let ready = self.ready_versions()?;
-        let fresh = catalog.availability.fresh && !catalog.availability.stale;
         let preferred = preferred_build(builds.clone());
         let auto_enabled = preferred
             .as_ref()
