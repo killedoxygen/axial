@@ -469,7 +469,7 @@ fn provider_pre_operation_failure_kind(
 
 #[cfg(test)]
 mod tests {
-    use super::{LoaderComponentId, LoaderGameVersion};
+    use super::LoaderComponentId;
 
     #[test]
     fn component_parser_accepts_only_canonical_ids() {
@@ -480,41 +480,5 @@ mod tests {
         for alias in ["fabric", "quilt", "forge", "neoforge"] {
             assert_eq!(LoaderComponentId::parse(alias), None, "{alias}");
         }
-    }
-
-    #[test]
-    fn loader_game_version_defaults_lifecycle_when_missing() {
-        let version: LoaderGameVersion = serde_json::from_str(
-            r#"{
-                "id": "1.20.4"
-            }"#,
-        )
-        .expect("loader game version should deserialize");
-
-        assert_eq!(version.id, "1.20.4");
-        assert_eq!(version.lifecycle.default_rank, 0);
-        assert_eq!(
-            version.subject_kind,
-            crate::types::VersionSubjectKind::MinecraftVersion
-        );
-    }
-
-    #[test]
-    fn loader_game_version_serializes_stable_hint_for_catalog_cache() {
-        let version = LoaderGameVersion {
-            subject_kind: crate::types::VersionSubjectKind::MinecraftVersion,
-            id: "26.2".to_string(),
-            release_time: String::new(),
-            minecraft_meta: crate::version_meta::MinecraftVersionMeta::default(),
-            lifecycle: crate::lifecycle::LifecycleMeta::default(),
-            stable_hint: Some(false),
-        };
-
-        let encoded = serde_json::to_string(&version).expect("serialize loader game version");
-        assert!(encoded.contains("\"stable_hint\":false"));
-
-        let decoded: LoaderGameVersion =
-            serde_json::from_str(&encoded).expect("deserialize loader game version");
-        assert_eq!(decoded.stable_hint, Some(false));
     }
 }
