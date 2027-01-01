@@ -20,7 +20,7 @@ export function updateInstance(id: string, patch: InstancePatch): Promise<Enrich
 }
 
 export function duplicateInstance(id: string): Promise<unknown> {
-  return request('POST', `${instance(id)}/duplicate`, {});
+  return request('POST', `${instance(id)}/duplicate`);
 }
 
 export function resumeSetup(id: string): Promise<CreateInstanceResponse> {

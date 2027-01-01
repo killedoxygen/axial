@@ -1,7 +1,6 @@
 use super::error::{ApiError, ApiResult, Extracted};
 use axial_app::instances::{
     create::{CreateInstanceRequest, InstanceService},
-    duplicate::DuplicateRequest,
     from_pack::CreateFromModpackRequest,
     model::{EnrichedInstance, Instance, InstanceError, InstanceId, InstancePatch},
     setup::{
@@ -91,13 +90,8 @@ async fn update(
 async fn duplicate(
     State(services): State<Services>,
     Path(id): Path<String>,
-    body: Result<Option<Json<DuplicateRequest>>, JsonRejection>,
 ) -> ApiResult<Instance> {
-    let request = body
-        .map_err(|_| InstanceError::InvalidInput)?
-        .map(|Json(request)| request)
-        .unwrap_or_default();
-    let work = services.instances.duplicate(&identity(&id)?, request)?;
+    let work = services.instances.duplicate(&identity(&id)?)?;
     let instance = work
         .join()
         .await
