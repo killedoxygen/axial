@@ -1,6 +1,6 @@
 # Moving in from other launchers
 
-Axial copies instances out of other launchers. It never writes to, moves or deletes anything there, and it never opens a file that holds sign-ins. Everything read from a foreign folder is untrusted.
+Axial copies instances out of other launchers. It only reads there, and never the sign-ins. What it reads is untrusted.
 
 The formats below were checked in December 2026 against the sources named in each section.
 
