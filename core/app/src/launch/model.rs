@@ -16,9 +16,6 @@ pub(crate) struct LaunchAuthContext {
     pub player_name: String,
     pub uuid: String,
     pub access_token: String,
-    pub client_id: String,
-    pub xuid: String,
-    pub user_type: String,
 }
 
 /// Stands where the game expects a token, for a player without a sign-in.
@@ -31,9 +28,6 @@ impl LaunchAuthContext {
             uuid: axial_minecraft::offline_uuid(&player_name),
             player_name,
             access_token: NO_TOKEN.into(),
-            client_id: String::new(),
-            xuid: String::new(),
-            user_type: "msa".into(),
         }
     }
 
@@ -47,8 +41,6 @@ impl LaunchAuthContext {
 
     pub(super) fn is_offline(&self) -> bool {
         self.access_token == NO_TOKEN
-            && self.client_id.is_empty()
-            && self.xuid.is_empty()
             && self.uuid == axial_minecraft::offline_uuid(&self.player_name)
     }
 }
@@ -74,8 +66,6 @@ pub(crate) struct LaunchOptions {
     pub launcher_args: Vec<String>,
     pub defer_metadata_gc: bool,
     pub performance_mode: crate::settings::ConfigPerformanceMode,
-    pub launcher_name: String,
-    pub launcher_version: String,
 }
 
 impl Default for LaunchOptions {
@@ -90,8 +80,6 @@ impl Default for LaunchOptions {
             launcher_args: Vec::new(),
             defer_metadata_gc: false,
             performance_mode: crate::settings::ConfigPerformanceMode::Managed,
-            launcher_name: "Axial".into(),
-            launcher_version: env!("CARGO_PKG_VERSION").into(),
         }
     }
 }
