@@ -13,7 +13,7 @@ use crate::{
     instances::model::InstanceId,
     launch::{
         bench::{Bench, Contents, Failed, NoStart, Stage, slots},
-        mods::ModSet,
+        mods::ModListing,
         tool::blocking,
     },
     tasks::CancellationToken,
@@ -33,7 +33,7 @@ pub(super) struct Runner {
     pub(super) finder: Finder,
     pub(super) id: InstanceId,
     pub(super) case: Case,
-    pub(super) mods: ModSet,
+    pub(super) mods: ModListing,
     /// The world to open, and how long to stay there.
     pub(super) world: Option<(String, Duration)>,
     /// About how long a whole start takes here.
