@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
-import { dirname, resolve } from 'node:path';
 import test from 'node:test';
-import vm from 'node:vm';
-import { commonJs, deferred, frontend, requireDependency } from './source';
+import { deferred, requireDependency, sourceGraph } from './source';
 import type { ResolutionSelection } from '../src/generated/ResolutionSelection';
 import type { ModpackFilesPlan } from '../src/generated/ModpackFilesPlan';
 import type { EnrichedInstance } from '../src/generated/EnrichedInstance';
@@ -109,23 +107,7 @@ function harness() {
     'ui/SelectionActionTray': { SelectionCheckbox: 'SelectionCheckbox' },
     'discover/shared': { KIND_ICON: {} },
   };
-  const modules = new Map<string, { exports: object }>();
-  const sourceRoot = resolve(frontend, 'src');
-  const context = vm.createContext({ Error, URLSearchParams, structuredClone, setTimeout, clearTimeout });
-  function load<T extends object>(path: string): T {
-    if (mocks[path]) return mocks[path] as T;
-    const existing = modules.get(path);
-    if (existing) return existing.exports as T;
-    const filename = resolve(sourceRoot, path + (path.endsWith('ModpackPicker') ? '.tsx' : '.ts'));
-    const module = { exports: {} };
-    modules.set(path, module);
-    vm.runInContext(`(function(require, module, exports) {${commonJs(filename)}\n})`, context, { filename })(
-      (id: string): unknown => mocks[id] ?? load(resolve(dirname(filename), id).slice(sourceRoot.length + 1)),
-      module,
-      module.exports,
-    );
-    return module.exports as T;
-  }
+  const load = sourceGraph(mocks);
   const activity = load<typeof import('../src/content/activity')>('content/activity');
   const { ModpackPicker } = load<typeof import('../src/discover/ModpackPicker')>('discover/ModpackPicker');
   function render(next: Partial<PickerProps> = {}): unknown {

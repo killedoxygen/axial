@@ -25,7 +25,6 @@ if (!process.exitCode) {
       sourcemap: 'inline',
     });
     process.exitCode = node(
-      '--experimental-vm-modules',
       '--test',
       '--test-timeout=30000',
       ...globSync('**/*.test.mjs', { cwd: out }).map((file) => path.join(out, file)),
