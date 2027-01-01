@@ -17,7 +17,7 @@
     "allow-open-link",
     "allow-window-minimize",
     "allow-window-toggle-maximize",
-    "allow-window-is-maximized",
+    "allow-window-shape",
     "allow-window-start-dragging",
     "allow-window-close",
     "allow-app-restart",

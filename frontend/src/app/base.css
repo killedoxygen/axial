@@ -242,20 +242,21 @@ textarea:focus-visible {
   outline: none;
 }
 
-::-webkit-scrollbar {
+/* On Windows and Linux the scrollbars of the system lie over the page and take no room from it. */
+html:not([data-desktop-chrome='custom-frameless']) ::-webkit-scrollbar {
   width: 10px;
   height: 10px;
 }
-::-webkit-scrollbar-track {
+html:not([data-desktop-chrome='custom-frameless']) ::-webkit-scrollbar-track {
   background: transparent;
 }
-::-webkit-scrollbar-thumb {
+html:not([data-desktop-chrome='custom-frameless']) ::-webkit-scrollbar-thumb {
   background: oklch(0.5 0 0 / 0.28);
   border-radius: var(--rad-ctl);
   border: 2px solid transparent;
   background-clip: padding-box;
 }
-::-webkit-scrollbar-thumb:hover {
+html:not([data-desktop-chrome='custom-frameless']) ::-webkit-scrollbar-thumb:hover {
   background: oklch(0.5 0 0 / 0.48);
   background-clip: padding-box;
 }

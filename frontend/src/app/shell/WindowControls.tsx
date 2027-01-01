@@ -1,80 +1,60 @@
 import type { JSX } from 'preact';
-import { useEffect, useState } from 'preact/hooks';
 import { toast, errMessage } from '../toast';
 import {
   closeWindow,
   drawsWindowControls,
-  isWindowMaximized,
   minimizeWindow,
   ownsWindowFrame,
   toggleWindowMaximized,
+  windowMaximized,
 } from './window';
 
 const GLYPHS = {
-  minimize: 'M0.5 5.5h9',
-  maximize: 'M1 1h8v8H1z',
-  restore: 'M3 3V1h6v6H7M1 3h6v6H1z',
-  close: 'M1 1l8 8M9 1L1 9',
+  minimize: 'M1 5h8',
+  maximize: 'M2.5 1h5A1.5 1.5 0 0 1 9 2.5v5A1.5 1.5 0 0 1 7.5 9h-5A1.5 1.5 0 0 1 1 7.5v-5A1.5 1.5 0 0 1 2.5 1z',
+  restore:
+    'M2.1 3.4h3.2a1.3 1.3 0 0 1 1.3 1.3v3.2a1.3 1.3 0 0 1-1.3 1.3H2.1A1.3 1.3 0 0 1 .8 7.9V4.7a1.3 1.3 0 0 1 1.3-1.3zM3.6.8h3.8a1.8 1.8 0 0 1 1.8 1.8v3.8',
+  close: 'M1.2 1.2l7.6 7.6M8.8 1.2L1.2 8.8',
 };
 
-function Glyph({ name }: { name: keyof typeof GLYPHS }): JSX.Element {
+function Control({
+  glyph,
+  label,
+  act,
+}: {
+  glyph: keyof typeof GLYPHS;
+  label: string;
+  act: () => Promise<void>;
+}): JSX.Element {
   return (
-    <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" aria-hidden="true">
-      <path d={GLYPHS[name]} />
-    </svg>
+    <button
+      type="button"
+      class="cp-winctrl"
+      data-sound="quiet"
+      data-close={glyph === 'close' || undefined}
+      aria-label={label}
+      onClick={() => void act().catch((error: unknown) => void toast(errMessage(error), 'warn'))}
+    >
+      <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+        <path d={GLYPHS[glyph]} />
+      </svg>
+    </button>
   );
 }
 
 /** The launcher draws them on Windows and Linux. */
 export function WindowControls(): JSX.Element | null {
-  const drawn = drawsWindowControls();
-  const [maximized, setMaximized] = useState(false);
-
-  useEffect(() => {
-    if (!drawn) return undefined;
-    const sync = (): void => {
-      void isWindowMaximized()
-        .then(setMaximized)
-        .catch(() => undefined);
-    };
-    sync();
-    window.addEventListener('resize', sync);
-    return () => window.removeEventListener('resize', sync);
-  }, [drawn]);
-
-  if (!drawn) return null;
-  const report = (error: unknown): void => void toast(errMessage(error), 'err');
-
+  if (!drawsWindowControls()) return null;
+  const maximized = windowMaximized.value;
   return (
     <div class="cp-winctrls cp-nodrag">
-      <button
-        type="button"
-        class="cp-winctrl"
-        data-sound="quiet"
-        aria-label="Minimize"
-        onClick={() => void minimizeWindow().catch(report)}
-      >
-        <Glyph name="minimize" />
-      </button>
-      <button
-        type="button"
-        class="cp-winctrl"
-        data-sound="quiet"
-        aria-label={maximized ? 'Restore' : 'Maximize'}
-        onClick={() => void toggleWindowMaximized().then(setMaximized).catch(report)}
-      >
-        <Glyph name={maximized ? 'restore' : 'maximize'} />
-      </button>
-      <button
-        type="button"
-        class="cp-winctrl"
-        data-sound="quiet"
-        data-close="true"
-        aria-label="Close"
-        onClick={() => void closeWindow().catch((error: unknown) => void toast(errMessage(error), 'warn'))}
-      >
-        <Glyph name="close" />
-      </button>
+      <Control glyph="minimize" label="Minimize" act={minimizeWindow} />
+      <Control
+        glyph={maximized ? 'restore' : 'maximize'}
+        label={maximized ? 'Restore' : 'Maximize'}
+        act={toggleWindowMaximized}
+      />
+      <Control glyph="close" label="Close" act={closeWindow} />
     </div>
   );
 }
