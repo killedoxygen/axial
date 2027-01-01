@@ -105,7 +105,6 @@ export function Popover({
       element.dataset.side = flip ? 'left' : 'right';
     }
     return passive ? undefined : registerInParent?.(element);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useLayoutEffect(() => {
@@ -114,7 +113,6 @@ export function Popover({
       if (!passive) Sound.ui('close');
       leaveBehind(ref.current);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -149,7 +147,6 @@ export function Popover({
       window.removeEventListener('resize', onDismiss);
       window.removeEventListener('blur', onDismiss);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Inside a dialog it must be part of the dialog, because of its focus trap.
