@@ -9,7 +9,7 @@ axial-api = { path = "../api", default-features = false }
 axial-app.workspace = true
 axial-fs.workspace = true
 base64.workspace = true
-minisign-verify = "0.2.5"
+minisign-verify = "0.3.2"
 semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
