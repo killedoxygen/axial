@@ -74,9 +74,8 @@ export function apiResourceUrl(path: string): string {
 
 export async function apiEventSourceUrl(path: string): Promise<string> {
   await initializeApiBase();
-  const target = apiPath(path);
-  const grant = await mintTicket('stream', target);
-  return appendTicket(`${apiBaseUrl}${target}`, grant.ticket);
+  const { ticket } = await mintTicket('stream');
+  return appendTicket(`${apiBaseUrl}${apiPath(path)}`, ticket);
 }
 
 export interface ApiError extends Error {
@@ -216,7 +215,7 @@ async function refreshMediaTicketNow(): Promise<void> {
   }
 }
 
-async function mintTicket(audience: 'media' | 'stream', target?: string): Promise<TicketGrant> {
+async function mintTicket(audience: 'media' | 'stream'): Promise<TicketGrant> {
   const ask = (): Promise<Response> =>
     fetch(apiUrl('/transport/tickets'), {
       method: 'POST',
@@ -225,7 +224,7 @@ async function mintTicket(audience: 'media' | 'stream', target?: string): Promis
         'Content-Type': 'application/json',
         'X-Axial-Capability': requireApiCapability(),
       },
-      body: JSON.stringify({ audience, target }),
+      body: JSON.stringify({ audience }),
     });
   let response = await ask();
   if (response.status === 401 && (await recoverBrowserTransport())) response = await ask();
