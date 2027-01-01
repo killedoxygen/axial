@@ -9,4 +9,4 @@ loader: string, loader_label: string, game_version: string,
 /**
  * What to POST to `/instances` to create this instance.
  */
-selection_id: string, summary: string, supported_count: number, total_count: number, complete: boolean, drops: Array<CompatDrop>, };
+selection_id: string, complete: boolean, drops: Array<CompatDrop>, };

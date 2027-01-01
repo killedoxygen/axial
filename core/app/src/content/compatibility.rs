@@ -155,9 +155,6 @@ pub struct CompatCandidate {
     pub game_version: String,
     /// What to POST to `/instances` to create this instance.
     pub selection_id: String,
-    pub summary: String,
-    pub supported_count: usize,
-    pub total_count: usize,
     pub complete: bool,
     pub drops: Vec<CompatDrop>,
 }
@@ -184,23 +181,16 @@ fn rank_among(items: &[CompatItem], game_versions: Vec<String>) -> Vec<CompatCan
                     title: item.title.clone(),
                 })
                 .collect();
-            let supported_count = items.len() - drops.len();
-            if supported_count == 0 {
-                continue;
+            if drops.len() < items.len() {
+                candidates.push(build_candidate(loader, game_version.clone(), drops));
             }
-            candidates.push(build_candidate(
-                loader,
-                game_version.clone(),
-                supported_count,
-                items.len(),
-                drops,
-            ));
         }
     }
 
     candidates.sort_by(|a, b| {
-        b.supported_count
-            .cmp(&a.supported_count)
+        a.drops
+            .len()
+            .cmp(&b.drops.len())
             .then_with(|| version_key(&b.game_version).cmp(&version_key(&a.game_version)))
             .then_with(|| loader_rank(&a.loader).cmp(&loader_rank(&b.loader)))
     });
@@ -210,18 +200,8 @@ fn rank_among(items: &[CompatItem], game_versions: Vec<String>) -> Vec<CompatCan
 fn build_candidate(
     loader: Option<LoaderComponentId>,
     game_version: String,
-    supported_count: usize,
-    total_count: usize,
     drops: Vec<CompatDrop>,
 ) -> CompatCandidate {
-    let complete = supported_count == total_count;
-    let summary = if complete && total_count == 1 {
-        "Works here".to_string()
-    } else if complete {
-        format!("All {total_count} work here")
-    } else {
-        format!("{supported_count} of {total_count} work here")
-    };
     CompatCandidate {
         loader: loader
             .map(|id| id.short_key().to_string())
@@ -234,10 +214,7 @@ fn build_candidate(
             None => format!("vanilla|{game_version}"),
         },
         game_version,
-        summary,
-        supported_count,
-        total_count,
-        complete,
+        complete: drops.is_empty(),
         drops,
     }
 }
@@ -388,8 +365,6 @@ mod tests {
         assert_eq!(top.game_version, "1.21.4");
         assert_eq!(top.loader, "fabric");
         assert!(top.complete);
-        assert_eq!(top.supported_count, 3);
-        assert_eq!(top.summary, "All 3 work here");
         assert_eq!(
             top.selection_id,
             "loader_version|net.fabricmc.fabric-loader|1.21.4"
@@ -409,7 +384,6 @@ mod tests {
         assert!(ranked.iter().all(|candidate| !candidate.complete));
         let newest = &ranked[0];
         assert_eq!(newest.game_version, "1.21.6");
-        assert_eq!(newest.summary, "1 of 2 work here");
         assert_eq!(newest.drops.len(), 1);
         assert_eq!(newest.drops[0].title, "iris");
     }
@@ -467,10 +441,7 @@ mod tests {
             assert_eq!((top.selection_id.as_str(), top.complete), (selection, true));
         }
         let vanilla = &rank_candidates(&[pack()])[0];
-        assert_eq!(
-            (vanilla.loader_label.as_str(), vanilla.summary.as_str()),
-            ("Vanilla", "Works here")
-        );
+        assert_eq!(vanilla.loader_label, "Vanilla");
     }
 
     #[test]
@@ -533,11 +504,7 @@ mod tests {
         let ranked = rank_candidates(&items);
 
         assert!(!ranked.is_empty());
-        assert!(
-            ranked
-                .iter()
-                .all(|candidate| candidate.supported_count == 1)
-        );
+        assert!(ranked.iter().all(|candidate| candidate.drops.len() == 1));
         assert_eq!(ranked[0].loader, "fabric", "fabric outranks forge on a tie");
     }
 }

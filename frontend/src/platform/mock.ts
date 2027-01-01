@@ -821,7 +821,6 @@ function mockModpackFile(body: unknown): ModpackTarget {
 }
 
 function mockContentCompatibility(selections: ResolutionSelection[]): CompatibilityResponse {
-  const total = selections.length;
   const candidates = [MOCK_FABRIC_MC_VERSION, MOCK_FABRIC_MC_ALT]
     .map((game) => {
       const drops = selections
@@ -830,27 +829,18 @@ function mockContentCompatibility(selections: ResolutionSelection[]): Compatibil
           canonical_id: selection.canonical_id,
           title: mockCatalogItem(selection.canonical_id)?.title ?? 'an item',
         }));
-      const supported = total - drops.length;
       return {
         loader: 'fabric',
         loader_label: 'Fabric',
         game_version: game,
         selection_id: `loader_version|${FABRIC_COMPONENT_ID}|${game}`,
-        summary:
-          drops.length > 0
-            ? `${supported} of ${total} work here`
-            : total === 1
-              ? 'Works here'
-              : `All ${total} work here`,
-        supported_count: supported,
-        total_count: total,
         complete: drops.length === 0,
         drops,
       };
     })
-    .filter((candidate) => candidate.supported_count > 0);
+    .filter((candidate) => candidate.drops.length < selections.length);
   // Stable, so the newer version leads a tie.
-  return { candidates: candidates.sort((a, b) => b.supported_count - a.supported_count) };
+  return { candidates: candidates.sort((a, b) => a.drops.length - b.drops.length) };
 }
 
 function mockModpackTarget(canonicalId: string): ModpackTarget {
