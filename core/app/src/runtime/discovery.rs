@@ -9,11 +9,11 @@ use axial_minecraft::fetch::FetchError;
 use axial_minecraft::runtime::{JavaAnswers, RuntimeSourceFailureKind};
 use axial_minecraft::{
     DownloadError, JavaProbeReceipt, JavaVersion, ManagedRuntimeCache, ManagedRuntimeComponent,
-    ManagedRuntimeLaunchReceipt, probe_java,
+    ManagedRuntimeLaunchReceipt,
 };
 use axial_resource::{PhysicalIoClass, PhysicalWorkRequest, process_physical_work};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -126,17 +126,6 @@ impl RuntimeDiscovery {
         JavaRuntimesResponse {
             runtimes: self.cache.list(),
         }
-    }
-
-    /// The check goes on when its request is gone.
-    pub async fn probe(&self, path: PathBuf) -> Result<JavaProbeReceipt, JavaDiscoveryError> {
-        let task = self
-            .tasks
-            .try_spawn((), move |cancel| async move {
-                Ok(probe_java(&path, None, cancel.cancelled()).await?)
-            })
-            .map_err(|_| JavaDiscoveryError::Failed)?;
-        task.join().await.map_err(|_| JavaDiscoveryError::Failed)?
     }
 
     pub(crate) async fn prepare_for_launch(
