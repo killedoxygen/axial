@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, extname, posix, relative, resolve } from 'node:path';
 import vm from 'node:vm';
@@ -59,6 +59,28 @@ export function loadSource<T>(
     { filename },
   );
   return module.exports as T;
+}
+
+/** Runs source modules with what they import. Only what `stubs` names is replaced, keyed as in `loadSource`. */
+export function sourceGraph(stubs: Record<string, unknown>): <T>(path: string) => T {
+  const modules = new Map<string, { exports: unknown }>();
+  const context = vm.createContext({ Error, URLSearchParams, structuredClone, setTimeout, clearTimeout });
+  return function load<T>(path: string): T {
+    if (path in stubs) return stubs[path] as T;
+    const existing = modules.get(path);
+    if (existing) return existing.exports as T;
+    const file = resolve(sourceRoot, path);
+    const filename = existsSync(`${file}.ts`) ? `${file}.ts` : `${file}.tsx`;
+    const module = { exports: {} };
+    modules.set(path, module);
+    const require = (id: string): unknown => load(id.startsWith('.') ? sourceKey(resolve(dirname(filename), id)) : id);
+    vm.runInContext(`(function(require, module, exports) {${commonJs(filename)}\n})`, context, { filename })(
+      require,
+      module,
+      module.exports,
+    );
+    return module.exports as T;
+  };
 }
 
 export const pageParts = loadSource<typeof import('../src/ui/Page')>('ui/Page.tsx', {

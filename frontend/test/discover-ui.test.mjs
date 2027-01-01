@@ -1,62 +1,17 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import { stripTypeScriptTypes } from 'node:module';
-import { resolve, dirname, basename } from 'node:path';
-import { createContext, SourceTextModule, SyntheticModule } from 'node:vm';
 import test from 'node:test';
 import * as signals from '@preact/signals';
 import * as ui from '../src/app/route';
-import { deferred } from './source';
+import { deferred, sourceGraph } from './source';
 
 /**
- * @typedef {{
- * 'content/api.ts': typeof import('../src/content/api'),
- * 'discover/actions.ts': typeof import('../src/discover/actions'),
- * 'discover/fit.ts': typeof import('../src/discover/fit'),
- * 'discover/install-workflow.ts': typeof import('../src/discover/install-workflow'),
- * 'discover/make.ts': typeof import('../src/discover/make'),
- * 'discover/state.ts': typeof import('../src/discover/state')
- * }} SourceModules
  * @typedef {[method: string, path: string, body?: unknown]} ApiCall
  * @typedef {import('../src/discover/actions').AddOutcome} AddOutcome
  * @typedef {Parameters<typeof import('../src/discover/actions').commitInstall>} InstallCall
  */
 
-const frontend = basename(process.cwd()) === 'frontend' ? process.cwd() : resolve(process.cwd(), 'frontend');
-const sourceRoot = resolve(frontend, 'src');
 /** @template T @param {T} value @returns {T} */
 const plain = (value) => JSON.parse(JSON.stringify(value));
-
-// Runs the real clients, decoders and workflows. Only what they talk to is
-// replaced.
-/** @template {keyof SourceModules} K @param {K} entry @param {Record<string, Record<string, unknown>>} [stubs] @returns {Promise<SourceModules[K]>} */
-async function loadSource(entry, stubs = {}) {
-  const context = createContext({ URLSearchParams, setTimeout, clearTimeout });
-  /** @type {Map<string, import('node:vm').Module>} */
-  const modules = new Map();
-  const replacements = new Map(Object.entries(stubs).map(([path, exports]) => [resolve(sourceRoot, path), exports]));
-  /** @param {string} path @returns {Promise<import('node:vm').Module>} */
-  async function moduleAt(path) {
-    const existing = modules.get(path);
-    if (existing) return existing;
-    const replacement = replacements.get(path);
-    const module = replacement
-      ? new SyntheticModule(
-          Object.keys(replacement),
-          function () {
-            for (const [name, value] of Object.entries(replacement)) this.setExport(name, value);
-          },
-          { context, identifier: path },
-        )
-      : new SourceTextModule(stripTypeScriptTypes(await readFile(path, 'utf8')), { context, identifier: path });
-    modules.set(path, module);
-    return module;
-  }
-  const module = await moduleAt(resolve(sourceRoot, entry));
-  await module.link((specifier, parent) => moduleAt(resolve(dirname(parent.identifier), `${specifier}.ts`)));
-  await module.evaluate();
-  return /** @type {SourceModules[K]} */ (module.namespace);
-}
 
 async function settle() {
   for (let index = 0; index < 8; index += 1) await Promise.resolve();
@@ -75,24 +30,25 @@ const conflictPlan = {
 const accepted = { started_install: null, notice: null };
 
 /** @param {(...args: ApiCall) => unknown} respond */
-async function clientHarness(respond) {
+function clientHarness(respond) {
   /** @type {ApiCall[]} */
   const calls = [];
-  const client = await loadSource('content/api.ts', {
-    'platform/transport.ts': {
+  /** @type {typeof import('../src/content/api')} */
+  const client = sourceGraph({
+    'platform/transport': {
       isApiError: () => false,
       request: async (/** @type {ApiCall} */ ...args) => {
         calls.push(plain(args));
         return respond(...args);
       },
     },
-  });
+  })('content/api');
   return { client, calls };
 }
 
 test('search sends the exact filter, target, sort and pagination values and decodes the page', async () => {
   const page = { items: [], offset: 40, limit: 40, total: 89 };
-  const { client, calls } = await clientHarness(() => page);
+  const { client, calls } = clientHarness(() => page);
   assert.deepEqual(
     plain(
       await client.searchContent({
@@ -127,7 +83,7 @@ test('search sends the exact filter, target, sort and pagination values and deco
 
 test('setup planning preserves backend plan identity, conflicts and exact selections', async () => {
   const response = { plan_id: 'setup-plan-1', selection_id: 'selection-7', plan: conflictPlan };
-  const { client, calls } = await clientHarness(() => response);
+  const { client, calls } = clientHarness(() => response);
   /** @type {import('../src/generated/TargetRef').TargetRef} */
   const target = { kind: 'draft', loader: 'fabric', game_version: '1.21.1' };
   const result = await client.planInstanceSetup('selection-7', target, [selection]);
@@ -145,7 +101,7 @@ test('setup planning preserves backend plan identity, conflicts and exact select
 });
 
 test('modpack picker sends only selected file IDs and explicit override intent', async () => {
-  const { client, calls } = await clientHarness(() => accepted);
+  const { client, calls } = clientHarness(() => accepted);
   await client.installModpack('instance-a', 'modrinth:pack', 'pack-version', {
     selectedFileIds: ['mpf1-file-a', 'mpf1-file-b'],
     includeOverrides: false,
@@ -172,9 +128,7 @@ test('modpack picker sends only selected file IDs and explicit override intent',
 });
 
 test('update and uninstall clients retain instance identity and pinned version selection', async () => {
-  const { client, calls } = await clientHarness((_method, path) =>
-    path.endsWith('/updates') ? { updates: [] } : accepted,
-  );
+  const { client, calls } = clientHarness((_method, path) => (path.endsWith('/updates') ? { updates: [] } : accepted));
   await client.checkContentUpdates('instance/a');
   await client.installContent('instance/a', [selection], true);
   await client.uninstallContents('instance/a', ['modrinth:project']);
@@ -186,15 +140,16 @@ test('update and uninstall clients retain instance identity and pinned version s
 });
 
 /** @param {import('../src/generated/ResolutionPlan').ResolutionPlan} [planResponse] @param {import('../src/generated/InstallAccepted').InstallAccepted | Error} [installResponse] */
-async function actionHarness(planResponse = { ...conflictPlan, conflicts: [] }, installResponse = accepted) {
+function actionHarness(planResponse = { ...conflictPlan, conflicts: [] }, installResponse = accepted) {
   /** @type {{ method: string, path: string, body?: unknown }[]} */
   const requests = [];
   /** @type {unknown[]} */
   const shown = [];
   /** @type {Parameters<typeof import('../src/app/toast').toast>[]} */
   const notices = [];
-  const actions = await loadSource('discover/actions.ts', {
-    'platform/transport.ts': {
+  /** @type {typeof import('../src/discover/actions')} */
+  const actions = sourceGraph({
+    'platform/transport': {
       isApiError: () => false,
       request: async (/** @type {ApiCall} */ ...[method, path, body]) => {
         requests.push(plain({ method, path, body }));
@@ -206,20 +161,20 @@ async function actionHarness(planResponse = { ...conflictPlan, conflicts: [] }, 
         throw new Error(`Unexpected request: ${path}`);
       },
     },
-    'install/queue.ts': {
+    'install/queue': {
       showInstallNotice: (/** @type {unknown} */ answer) => shown.push(answer),
     },
-    'app/toast.ts': {
+    'app/toast': {
       toast: (/** @type {Parameters<typeof import('../src/app/toast').toast>} */ ...args) => notices.push(args),
       errMessage: (/** @type {unknown} */ error) => (error instanceof Error ? error.message : String(error)),
       showError() {},
     },
-  });
+  })('discover/actions');
   return { actions, requests, shown, notices };
 }
 
 /** Only the provider, the notices and the tray's module are replaced. */
-async function picksHarness() {
+function picksHarness() {
   /** @type {Array<{ args: ApiCall, response: ReturnType<typeof deferred<unknown>> }>} */
   const requests = [];
   /** @type {Parameters<typeof import('../src/app/toast').toast>[]} */
@@ -238,9 +193,10 @@ async function picksHarness() {
       tray.value = tray.value.filter((item) => item.canonical_id !== id);
     },
   };
-  const { staging, recheck } = await loadSource('discover/fit.ts', {
-    'discover/@preact/signals.ts': signals,
-    'platform/transport.ts': {
+  /** @type {typeof import('../src/discover/fit')} */
+  const { staging, recheck } = sourceGraph({
+    '@preact/signals': signals,
+    'platform/transport': {
       isApiError: () => false,
       request: (/** @type {ApiCall} */ ...args) => {
         const response = deferred();
@@ -248,13 +204,13 @@ async function picksHarness() {
         return response.promise;
       },
     },
-    'app/toast.ts': {
+    'app/toast': {
       toast: (/** @type {Parameters<typeof import('../src/app/toast').toast>} */ ...args) => notices.push(args),
       errMessage: (/** @type {unknown} */ error) => (error instanceof Error ? error.message : String(error)),
       showError() {},
     },
-    'discover/state.ts': state,
-  });
+    'discover/state': state,
+  })('discover/fit');
   /** @param {number} count */
   const asked = async (count) => {
     for (let waited = 0; waited < 200 && requests.length < count; waited += 1)
@@ -294,7 +250,7 @@ const candidate = (loader, game, drops = []) => ({
 });
 
 test('a staged pack is read with the active Discover filters and decides which picks its instance takes', async () => {
-  const { staging, state, requests, asked } = await picksHarness();
+  const { staging, state, requests, asked } = picksHarness();
   state.gameVersion.value = '1.20.1';
   state.loader.value = 'forge';
   state.tray.value = [
@@ -350,7 +306,7 @@ test('a staged pack is read with the active Discover filters and decides which p
 });
 
 test('picks alone take the pair that keeps the most, and an answer for picks since changed is not shown', async () => {
-  const { staging, state, requests, asked } = await picksHarness();
+  const { staging, state, requests, asked } = picksHarness();
   state.tray.value = [pick('one', 'mod')];
   await asked(1);
   state.tray.value = [pick('one', 'mod'), pick('two', 'resource_pack')];
@@ -390,7 +346,7 @@ test('picks alone take the pair that keeps the most, and an answer for picks sin
 });
 
 test('a fit check that failed is not a fit, and asking again replaces it', async () => {
-  const { staging, recheck, state, requests, asked } = await picksHarness();
+  const { staging, recheck, state, requests, asked } = picksHarness();
   state.tray.value = [pick('pack', 'modpack'), pick('shader', 'shader_pack')];
   requests[0].response.resolve(packTarget('pack'));
   await asked(2);
@@ -428,7 +384,7 @@ test('a fit check that failed is not a fit, and asking again replaces it', async
 });
 
 test('a pack that cannot be read is dropped from the picks once, silently if it already left them', async () => {
-  const { staging, state, requests, notices } = await picksHarness();
+  const { staging, state, requests, notices } = picksHarness();
   state.tray.value = [pick('gone', 'modpack'), pick('broken', 'modpack')];
   assert.equal(requests.length, 2);
   state.tray.value = [pick('broken', 'modpack')];
@@ -460,27 +416,29 @@ test('a pack opens with the picks it takes, and picks alone or a plain create le
  * @param {{ unmade?: string[], refusing?: string[], whileQueueing?: (state: typeof import('../src/discover/state')) => void }} [given]
  * packs that are not created, instances that refuse a queue entry, and what the person does while one is asked for
  */
-async function makeHarness({ unmade = [], refusing = [], whileQueueing } = {}) {
+function makeHarness({ unmade = [], refusing = [], whileQueueing } = {}) {
   /** @type {{ instance: string, picks: string[] }[]} */
   const installs = [];
   /** @type {unknown[]} */
   const navigations = [];
   const shared = {
-    'discover/@preact/signals.ts': signals,
-    'settings/state.ts': { config: signals.signal(null) },
-    'instances/state.ts': { instances: signals.signal([]) },
-    'app/route.ts': {
+    '@preact/signals': signals,
+    'settings/state': { config: signals.signal(null) },
+    'instances/state': { instances: signals.signal([]) },
+    'app/route': {
       route: signals.signal({ name: 'discover' }),
       navigate: (/** @type {unknown} */ to) => navigations.push(to),
       openCreateDraft: () => {},
       openCreateModpack: () => {},
     },
   };
-  const state = await loadSource('discover/state.ts', shared);
-  const make = await loadSource('discover/make.ts', {
+  /** @type {typeof import('../src/discover/state')} */
+  const state = sourceGraph(shared)('discover/state');
+  /** @type {typeof import('../src/discover/make')} */
+  const make = sourceGraph({
     ...shared,
-    'discover/state.ts': { ...state },
-    'platform/transport.ts': {
+    'discover/state': { ...state },
+    'platform/transport': {
       isApiError: () => false,
       request: async (/** @type {ApiCall} */ ...[, path, body]) => {
         assert.equal(path, '/content/install');
@@ -492,19 +450,19 @@ async function makeHarness({ unmade = [], refusing = [], whileQueueing } = {}) {
         return accepted;
       },
     },
-    'create/create-instance.ts': {
+    'create/create-instance': {
       createInstance: async (/** @type {import('../src/create/create-instance').CreateInstanceArgs} */ { modpack }) =>
         modpack && !unmade.includes(modpack.canonicalId)
           ? { ok: true, id: `instance of ${modpack.canonicalId}` }
           : { ok: false, error: 'Not created.' },
     },
-    'install/queue.ts': { showInstallNotice() {} },
-    'app/toast.ts': {
+    'install/queue': { showInstallNotice() {} },
+    'app/toast': {
       toast: () => {},
       errMessage: (/** @type {unknown} */ error) => (error instanceof Error ? error.message : String(error)),
       showError() {},
     },
-  });
+  })('discover/make');
   const picked = () => state.tray.value.map((item) => item.canonical_id);
   return { make, state, installs, navigations, picked };
 }
@@ -522,7 +480,7 @@ const stagedPack = (id, drops = []) => ({
 });
 
 test('picks a made pack could not queue are handed back, and picks it leaves out are neither asked for nor held', async () => {
-  const { make, installs } = await makeHarness({ refusing: ['refuses'] });
+  const { make, installs } = makeHarness({ refusing: ['refuses'] });
   const extras = [pick('shader', 'shader_pack'), pick('mod', 'mod')];
   const drops = new Set(['modrinth:mod']);
   assert.deepEqual(plain(await make.addPicksTo('takes', extras, drops)), []);
@@ -539,7 +497,7 @@ test('several packs each take the picks that fit, and only what every instance t
   const extras = [pick('shader', 'shader_pack'), pick('mod', 'mod')];
   const staged = [...packs.map((pack) => pack.item), ...extras];
 
-  const taken = await makeHarness();
+  const taken = makeHarness();
   taken.state.tray.value = staged;
   await taken.make.createEach(packs, extras);
   assert.deepEqual(taken.installs, [
@@ -548,12 +506,12 @@ test('several packs each take the picks that fit, and only what every instance t
   ]);
   assert.deepEqual([taken.picked(), plain(taken.navigations)], [[], [{ name: 'instances' }]]);
 
-  const refused = await makeHarness({ refusing: ['instance of modrinth:b'] });
+  const refused = makeHarness({ refusing: ['instance of modrinth:b'] });
   refused.state.tray.value = staged;
   await refused.make.createEach(packs, extras);
   assert.deepEqual([refused.picked(), refused.navigations], [['modrinth:shader'], []]);
 
-  const switched = await makeHarness({
+  const switched = makeHarness({
     whileQueueing: (state) => state.stageContent(extras[0], { id: 'newer', version_number: '2.0' }),
   });
   switched.state.tray.value = staged;
@@ -563,7 +521,7 @@ test('several packs each take the picks that fit, and only what every instance t
     [[{ ...extras[0], version_id: 'newer', version_label: '2.0' }], 1],
   );
 
-  const unmade = await makeHarness({ unmade: ['modrinth:b'] });
+  const unmade = makeHarness({ unmade: ['modrinth:b'] });
   unmade.state.tray.value = staged;
   await unmade.make.createEach(packs, extras);
   assert.deepEqual(
@@ -572,7 +530,7 @@ test('several packs each take the picks that fit, and only what every instance t
   );
   assert.deepEqual([unmade.picked(), unmade.navigations], [['modrinth:b', 'modrinth:shader', 'modrinth:mod'], []]);
 
-  const unchecked = await makeHarness();
+  const unchecked = makeHarness();
   unchecked.state.tray.value = staged;
   const unknown = { loader: 'fabric', loaderLabel: 'Fabric', gameVersion: '1.21.1', drops: null };
   await unchecked.make.createEach([packs[0], { ...packs[1], fit: unknown }], extras);
@@ -587,7 +545,7 @@ test('several packs each take the picks that fit, and only what every instance t
 });
 
 test('an incompatible plan requests confirmation without submitting an installation', async () => {
-  const { actions, requests, shown } = await actionHarness(conflictPlan);
+  const { actions, requests, shown } = actionHarness(conflictPlan);
   const outcome = await actions.addToInstance('instance-a', [selection], 'Example');
   assert.equal(outcome.status, 'needs-confirmation');
   assert.equal(requests.length, 1);
@@ -598,7 +556,7 @@ test('an incompatible plan requests confirmation without submitting an installat
 test('a loader that the player was not told about asks first, and the install then brings it', async () => {
   const new_game = { version_id: 'loader-version', loader_key: 'fabric', minecraft_version: '1.21.1' };
   const plan = { ...conflictPlan, conflicts: [], new_game };
-  const { actions, requests } = await actionHarness(plan);
+  const { actions, requests } = actionHarness(plan);
   const add = actions.addToInstance;
   assert.equal((await add('instance-a', [selection], 'Example')).status, 'needs-confirmation');
   assert.equal((await add('instance-a', [selection], 'Example', 'forge')).status, 'needs-confirmation');
@@ -611,7 +569,7 @@ test('a loader that the player was not told about asks first, and the install th
 });
 
 test('queue admission is reported as queued and delegated to the shared downloads owner', async () => {
-  const { actions, requests, shown, notices } = await actionHarness();
+  const { actions, requests, shown, notices } = actionHarness();
   const outcome = await actions.addToInstance('instance-a', [selection], 'Example');
   assert.equal(outcome.status, 'queued');
   assert.deepEqual(
@@ -623,7 +581,7 @@ test('queue admission is reported as queued and delegated to the shared download
 });
 
 test('failed admission does not project installation success', async () => {
-  const { actions, shown, notices } = await actionHarness(undefined, new Error('Target is busy.'));
+  const { actions, shown, notices } = actionHarness(undefined, new Error('Target is busy.'));
   const outcome = await actions.addToInstance('instance-a', [selection], 'Example');
   assert.equal(outcome.status, 'failed');
   assert.equal(shown.length, 0);
@@ -631,8 +589,9 @@ test('failed admission does not project installation success', async () => {
 });
 
 /** @param {Parameters<typeof import('../src/discover/install-workflow').createInstallWorkflow>[0]} actions */
-async function workflowHarness(actions) {
-  const { createInstallWorkflow } = await loadSource('discover/install-workflow.ts');
+function workflowHarness(actions) {
+  /** @type {typeof import('../src/discover/install-workflow')} */
+  const { createInstallWorkflow } = sourceGraph({})('discover/install-workflow');
   const workflow = createInstallWorkflow(actions, () => {});
   workflow.setTarget('instance-a');
   return workflow;
@@ -641,7 +600,7 @@ async function workflowHarness(actions) {
 test('target changes discard pending conflict confirmation and do not install into the new target', async () => {
   /** @type {InstallCall[]} */
   const commits = [];
-  const workflow = await workflowHarness({
+  const workflow = workflowHarness({
     addToInstance: async () => ({ status: 'needs-confirmation', plan: conflictPlan }),
     commitInstall: async (...args) => {
       commits.push(args);
@@ -659,7 +618,7 @@ test('target changes discard pending conflict confirmation and do not install in
 test('late plan responses cannot restore confirmation after changing away and back to a target', async () => {
   /** @type {ReturnType<typeof deferred<AddOutcome>>} */
   const response = deferred();
-  const workflow = await workflowHarness({
+  const workflow = workflowHarness({
     addToInstance: () => response.promise,
     commitInstall: async () => ({ status: 'queued' }),
   });
@@ -701,7 +660,7 @@ test('install the rest re-plans without unavailable selections and what needs th
   };
   /** @type {unknown[]} */
   const planned = [];
-  const workflow = await workflowHarness({
+  const workflow = workflowHarness({
     addToInstance: async (_target, selections) => {
       planned.push(plain(selections));
       return planned.length === 1 ? { status: 'needs-confirmation', plan: partialPlan } : { status: 'queued' };
@@ -725,7 +684,7 @@ test('same-turn duplicate adds and confirms submit once and preserve captured se
   /** @type {InstallCall[]} */
   const commits = [];
   let plans = 0;
-  const workflow = await workflowHarness({
+  const workflow = workflowHarness({
     addToInstance: () => {
       plans += 1;
       return planning.promise;
@@ -755,7 +714,7 @@ test('same-turn duplicate adds and confirms submit once and preserve captured se
 test('accepted work finishing after target change cannot clear the current tray through a queued callback', async () => {
   /** @type {ReturnType<typeof deferred<AddOutcome>>} */
   const admission = deferred();
-  const workflow = await workflowHarness({
+  const workflow = workflowHarness({
     addToInstance: () => admission.promise,
     commitInstall: async () => ({ status: 'queued' }),
   });
