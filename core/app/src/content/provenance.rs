@@ -6,7 +6,6 @@ use axial_minecraft::portable_path::{
     PortableFileName, PortablePathError, PortablePathKey, managed_content_name_is_reserved,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
-use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
 pub const MANIFEST_FILE: &str = "axial.content.json";
@@ -443,20 +442,11 @@ impl ContentManifest {
         Ok(bytes)
     }
 
-    pub fn fingerprint(&self) -> ContentResult<String> {
-        Ok(hex::encode(Sha256::digest(self.encode_managed()?)))
-    }
-    pub fn schema_version(&self) -> u32 {
-        self.schema_version
-    }
     pub fn entries(&self) -> &[ManifestEntry] {
         &self.entries
     }
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
-    }
-    pub fn len(&self) -> usize {
-        self.entries.len()
     }
     pub fn find(&self, id: &CanonicalId) -> Option<&ManifestEntry> {
         self.entries.iter().find(|entry| &entry.canonical_id == id)
