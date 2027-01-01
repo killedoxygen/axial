@@ -653,7 +653,7 @@ async fn an_instance_comes_along_complete_and_its_mods_are_recognised() {
         panic!("{skyblock:?}")
     };
     let instance = instances.directories.admit(instance_id).unwrap();
-    let record = &instance.record().instance;
+    let record = instance.record();
     assert_eq!(record.name, "Skyblock 2");
     assert_eq!(record.version_id, "1.21.4");
     assert_eq!(record.last_played_at, "2025-11-24T16:00:00+00:00");
@@ -736,7 +736,7 @@ async fn one_bad_instance_does_not_stop_the_others_and_leaves_nothing() {
     };
     // Nobody asked for the other launcher's Java arguments.
     let copy = instances.directories.admit(instance_id).unwrap();
-    assert_eq!(copy.record().instance.settings.extra_jvm_args, "");
+    assert_eq!(copy.record().settings.extra_jvm_args, "");
     assert!(
         skyblock
             .notes

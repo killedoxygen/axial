@@ -80,10 +80,11 @@ async fn update(
     body: Result<Json<InstancePatch>, JsonRejection>,
 ) -> ApiResult<EnrichedInstance> {
     let patch = body.or_refuse(|| InstanceError::InvalidInput)?;
-    let instance = services
-        .instances
-        .update_record_with_sessions(&identity(&id)?, patch, &services.sessions)?
-        .instance;
+    let instance = services.instances.update_record_with_sessions(
+        &identity(&id)?,
+        patch,
+        &services.sessions,
+    )?;
     Ok(Json(services.setup.view(instance)?))
 }
 

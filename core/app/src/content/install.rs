@@ -24,7 +24,7 @@ use crate::{
     instances::{
         directory::{InstanceDirectories, ReadInstance, RegisteredInstance, instances_folder},
         game::{Game, GameChange},
-        model::{InstanceId, InstanceRecord},
+        model::{Instance, InstanceId},
     },
     resources::ResourceError,
     storage::{
@@ -463,8 +463,8 @@ impl ContentMutations {
         self
     }
 
-    fn game_of(&self, record: &InstanceRecord) -> Game {
-        let own = || Game::of(&record.instance);
+    fn game_of(&self, record: &Instance) -> Game {
+        let own = || Game::of(record);
         self.game.clone().unwrap_or_else(own)
     }
 
@@ -578,7 +578,7 @@ impl ContentMutations {
         plan: PackPlan,
         cancel: &CancellationToken,
     ) -> Result<(), MutationError> {
-        let target = &instance.record().instance;
+        let target = instance.record();
         if cancel.is_cancelled() {
             return Err(MutationError::Cancelled);
         }
@@ -716,7 +716,7 @@ impl ContentMutations {
             super::packs::PackVersion::Exact(id)
         });
         let pack = self.resolve_pack(service, canonical_id, version).await?;
-        let own = Game::of(&record.instance);
+        let own = Game::of(&record);
         let game = match (&self.game, &pack.archive.index().loader) {
             (Some(game), _) => game.clone(),
             // The pack brings its loader, in its own version.
@@ -765,7 +765,7 @@ impl ContentMutations {
         version_id: &str,
         selection_ids: &[String],
     ) -> Result<TaskHandle<Result<(), MutationError>>, MutationError> {
-        let id = &instance.record().instance.id;
+        let id = &instance.record().id;
         let files = self
             .pack_preview(service, id, canonical_id, Some(version_id))
             .await?
@@ -982,7 +982,7 @@ impl ContentMutations {
         instance
             .validate_current()
             .map_err(|_| MutationError::Changed)?;
-        let id = &instance.record().instance.id;
+        let id = &instance.record().id;
         self.plan_beside(service, id, selections, &HashSet::new())
             .await
     }
@@ -1046,12 +1046,7 @@ impl ContentMutations {
         let mut refused = Vec::new();
         loop {
             let plan = self
-                .plan_beside(
-                    service,
-                    &instance.record().instance.id,
-                    &selections,
-                    &staying,
-                )
+                .plan_beside(service, &instance.record().id, &selections, &staying)
                 .await?;
             let checks_mods = plan.state().target().checks_mods();
             let resolution = plan.resolution().clone();
@@ -1525,7 +1520,7 @@ impl ContentMutations {
             .validate_current()
             .map_err(|_| MutationError::Changed)?;
         let game = self.game.as_ref();
-        receipt.game = game.and_then(|game| GameChange::of(&instance.record().instance, game));
+        receipt.game = game.and_then(|game| GameChange::of(instance.record(), game));
         #[cfg(test)]
         let receipt = receipt.with_fixture(self.transfer_fixture.as_ref());
         self.persist_receipt(&receipt)?;
@@ -1628,7 +1623,7 @@ impl ContentMutations {
         let owner = self.clone();
         self.tasks
             .try_spawn(instance.clone(), move |_cancel| async move {
-                let id = instance.record().instance.id.clone();
+                let id = instance.record().id.clone();
                 let raw = owner.receipt_json(&id)?.ok_or(MutationError::NotFound)?;
                 let receipt = serde_json::from_str::<Receipt>(&raw);
                 let known = receipt.ok();
@@ -2321,7 +2316,7 @@ pub(crate) mod tests {
     async fn content_read_target_identity_must_remain_current() {
         let (_root, owner, id) = fixture().await;
         let registry = owner.directories.registry();
-        let original = serde_json::to_value(registry.get_live(&id).unwrap().instance).unwrap();
+        let original = serde_json::to_value(registry.get_live(&id).unwrap()).unwrap();
         for (field, replacement) in [
             ("version_id", "1.21.5"),
             ("loader_key", "fabric"),
@@ -4215,10 +4210,7 @@ pub(crate) mod tests {
                     Ok::<_, StorageError>(())
                 })
                 .unwrap();
-            let id = owner.directories.registry().list().unwrap()[0]
-                .instance
-                .id
-                .clone();
+            let id = owner.directories.registry().list().unwrap()[0].id.clone();
             let game = root.path().join("instances").join(id.as_str());
             if how == "edited" {
                 std::fs::write(game.join("resourcepacks/replaced.zip"), b"mine").unwrap();
@@ -4263,7 +4255,7 @@ pub(crate) mod tests {
             assert_eq!(completed, stop >= 5 && how.is_empty(), "step {stop} {how}");
             // The loader is there exactly when its content is.
             let record = owner.directories.registry().get_live(&id).unwrap();
-            let is_new = Game::of(&record.instance) == with_fabric();
+            let is_new = Game::of(&record) == with_fabric();
             assert_eq!(is_new, completed, "step {stop} {how}");
             // Play, delete and further changes are open again.
             let gone = if stop >= 5 { "added" } else { "removed" };

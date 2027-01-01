@@ -96,7 +96,7 @@ impl SetupWork {
     }
 
     pub(crate) fn request(&self) -> InstallQueueRequest {
-        self.stored.queue_request(&self.admitted.record().instance)
+        self.stored.queue_request(self.admitted.record())
     }
 
     pub(crate) fn prerequisite(&self) -> InstallQueueRequest {
@@ -157,7 +157,7 @@ impl SetupWork {
                     .await?;
             }
         }
-        let id = &self.admitted.record().instance.id;
+        let id = &self.admitted.record().id;
         self.instances.registry().storage().transaction(|tx| {
             tx.execute(
                 "DELETE FROM instance_setups WHERE instance_id=?1",
@@ -419,7 +419,7 @@ impl SetupService {
     ) -> InstanceResult<CreateInstanceResponse> {
         let stored = self.stored_setup(id)?;
         if let Some(expected) = expected {
-            let instance = self.instances.registry().get_live(id)?.instance;
+            let instance = self.instances.registry().get_live(id)?;
             if stored
                 .as_ref()
                 .map(|stored| stored.queue_request(&instance))
@@ -439,7 +439,7 @@ impl SetupService {
         }
         if stored.is_none() {
             return Ok(CreateInstanceResponse {
-                id: self.instances.registry().get_live(id)?.instance.id,
+                id: self.instances.registry().get_live(id)?.id,
                 view_model: setup_result(true),
             });
         }
@@ -508,7 +508,7 @@ impl SetupService {
             .as_ref()
             .ok_or(InstanceError::SetupUnavailable)?;
         let stored = self
-            .stored_setup(&admitted.record().instance.id)?
+            .stored_setup(&admitted.record().id)?
             .ok_or(InstanceError::SettlementRequired)?;
         let work = SetupWork {
             instances: self.instances.clone(),
@@ -519,7 +519,7 @@ impl SetupService {
             prepared_pack,
         };
         let result = self.installs.enqueue_setup(work, retry).await;
-        let id = admitted.record().instance.id.clone();
+        let id = admitted.record().id.clone();
         let view_model = if result.is_ok() {
             drop(admitted);
             setup_queued_result()
@@ -893,12 +893,12 @@ impl SetupService {
         let records = self.instances.registry().list()?;
         let pending = self.pending_setups()?;
         Ok(LibraryView {
-            tones: super::tone::upcoming(records.iter().filter_map(|record| record.instance.tone)),
+            tones: super::tone::upcoming(records.iter().filter_map(|record| record.tone)),
             instances: records
                 .into_iter()
                 .map(|record| {
-                    let is_pending = pending.contains(record.instance.id.as_str());
-                    self.view_with(record.instance, &ready, is_pending)
+                    let is_pending = pending.contains(record.id.as_str());
+                    self.view_with(record, &ready, is_pending)
                 })
                 .collect(),
             registry_revision,
@@ -1699,12 +1699,12 @@ pub(crate) mod tests {
         for record in records {
             // An instance without content has no stored setup. A retry has to
             // work from its record alone.
-            assert!(!has_pending(registry.storage(), &record.instance.id).unwrap());
-            let target = Game::of(&record.instance).install_item();
-            assert_eq!(target.version_id, record.instance.version_id);
+            assert!(!has_pending(registry.storage(), &record.id).unwrap());
+            let target = Game::of(&record).install_item();
+            assert_eq!(target.version_id, record.version_id);
             assert!(target.content.is_none());
             let loader = target.loader.unwrap();
-            assert_eq!(loader.component_id.short_key(), record.instance.loader_key);
+            assert_eq!(loader.component_id.short_key(), record.loader_key);
             assert_eq!(loader.minecraft_version, "1.21.4");
             assert_eq!(loader.loader_version, "exact-build.7");
             assert_eq!(
@@ -1827,7 +1827,7 @@ pub(crate) mod tests {
                 instances.tasks.clone(),
             ));
             let mut work = pending_content_work(instances.clone(), content, mutations).await;
-            let id = work.instance().record().instance.id.clone();
+            let id = work.instance().record().id.clone();
             let directory = root.path().join("instances").join(id.as_str());
             let StoredSetupIntent::Content(stored) = &mut work.stored else {
                 unreachable!()

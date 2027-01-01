@@ -294,13 +294,12 @@ pub enum PlanValidationError {
 
 impl ContentPlanState {
     pub fn from_instance(
-        record: &crate::instances::model::InstanceRecord,
+        instance: &crate::instances::model::Instance,
         game: &crate::instances::game::Game,
         manifest: &ContentManifest,
         live: &LiveManagedContent,
     ) -> Result<Self, PlanValidationError> {
         use sha2::{Digest, Sha256};
-        let instance = &record.instance;
         let target = validated_target(&game.loader_key, &game.minecraft_version)?;
         let live_entries: Vec<bool> = manifest
             .entries()

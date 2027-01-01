@@ -129,13 +129,13 @@ impl GameChange {
     /// The caller holds the instance, and its transaction ends the change of the files.
     pub(crate) fn carry_out(&self, tx: &Transaction<'_>, id: &InstanceId) -> InstanceResult<()> {
         let mut record = directory::get_in(tx, id)?;
-        if record.instance.version_id != self.from {
+        if record.version_id != self.from {
             return Err(InstanceError::Conflict);
         }
         let game = Game::named(&self.to);
-        record.instance.version_id = game.version_id;
-        record.instance.loader_key = game.loader_key;
-        record.instance.minecraft_version = game.minecraft_version;
+        record.version_id = game.version_id;
+        record.loader_key = game.loader_key;
+        record.minecraft_version = game.minecraft_version;
         directory::advance(&mut record)?;
         directory::write(tx, &record)
     }
@@ -187,7 +187,7 @@ impl SetupService {
         let (content, _) = self.content.as_ref().ok_or(MutationError::Unavailable)?;
         let record = self.instances.registry().get_live(id);
         let record = record.map_err(|_| MutationError::Unavailable)?;
-        let minecraft = &record.instance.minecraft_version;
+        let minecraft = &record.minecraft_version;
         let loaders = compatibility::loaders_for(content, selections, minecraft).await?;
         let pin = self.instances.directories().library().admit();
         let pin = pin.map_err(|_| MutationError::Unavailable)?;

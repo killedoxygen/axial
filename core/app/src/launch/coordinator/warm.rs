@@ -12,13 +12,13 @@ impl LaunchCoordinator {
             tokio::task::spawn_blocking(move || {
                 let admitted = instances.admit_read(&id).ok()?;
                 let record = admitted.record();
-                if record.instance.version_id != version {
+                if record.version_id != version {
                     return None;
                 }
                 let mut targets = sessions.recent_targets(&id, &version).ok()?;
                 targets.retain(|target| target.prepare(admitted.game_directory()).is_ok());
                 let current = admitted.validate_current().ok()?;
-                (current.instance.revision == record.instance.revision).then_some(targets)
+                (current.revision == record.revision).then_some(targets)
             })
             .await
             .ok()
@@ -61,7 +61,7 @@ impl LaunchCoordinator {
             ) else {
                 return;
             };
-            let instance = &admitted.record().instance;
+            let instance = admitted.record();
             let Ok(global) = coordinator.settings.current() else {
                 return;
             };

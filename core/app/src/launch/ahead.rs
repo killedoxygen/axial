@@ -100,8 +100,7 @@ impl LaunchCoordinator {
             return;
         };
         records.sort_by(|a, b| {
-            let time = |record: &crate::instances::model::InstanceRecord| {
-                let instance = &record.instance;
+            let time = |instance: &crate::instances::model::Instance| {
                 instance
                     .last_played_at
                     .clone()
@@ -110,7 +109,7 @@ impl LaunchCoordinator {
             time(b).cmp(&time(a))
         });
         for record in records.into_iter().take(RECENT) {
-            self.ahead.want(record.instance.id, false);
+            self.ahead.want(record.id, false);
         }
     }
 
@@ -120,7 +119,7 @@ impl LaunchCoordinator {
             return;
         };
         for id in linking::instances(&self.storage) {
-            if records.iter().all(|record| record.instance.id != id) {
+            if records.iter().all(|record| record.id != id) {
                 self.ahead.want(id, false);
             }
         }
@@ -311,7 +310,7 @@ impl LaunchCoordinator {
         cancel: &CancellationToken,
     ) -> Option<Copy> {
         let admitted = self.instances.admit_read(id).ok()?;
-        let instance = &admitted.record().instance;
+        let instance = admitted.record();
         let game = admitted.game_directory();
         let pin = game.pin();
         let _library = self

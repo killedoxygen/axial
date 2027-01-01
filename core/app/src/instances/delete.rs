@@ -6,7 +6,7 @@
 use super::{
     create::{INITIAL_DIRECTORIES, InstanceService},
     directory::{CREATED_REVISION, RegisteredInstance, instances_folder, into_place},
-    model::{InstanceError, InstanceId, InstanceRecord, InstanceResult},
+    model::{Instance, InstanceError, InstanceId, InstanceResult},
 };
 use crate::{library::GenerationPin, tasks::TaskHandle};
 use axial_fs::{EntryKind, REMOVED, flush, list, move_new, remove_tree};
@@ -27,7 +27,7 @@ impl InstanceService {
         let service = self.clone();
         self.tasks
             .try_spawn_blocking((pin.clone(), lease), move |cancel| {
-                into_place(&instances_folder(&pin)?, &record.instance.id)?;
+                into_place(&instances_folder(&pin)?, &record.id)?;
                 if cancel.is_cancelled() {
                     Err(InstanceError::Cancelled)
                 } else if keep_files {
@@ -51,9 +51,9 @@ impl InstanceService {
         let service = self.clone();
         self.tasks
             .try_spawn_blocking(guards, move |_| {
-                let id = &record.instance.id;
+                let id = &record.id;
                 // Its creation is the only change of the record so far.
-                if record.instance.revision != CREATED_REVISION
+                if record.revision != CREATED_REVISION
                     || !super::setup::has_pending(service.registry().storage(), id)?
                     || crate::content::install::has_pending(service.registry().storage(), id)?
                 {
@@ -69,12 +69,12 @@ impl InstanceService {
 
     fn remove(
         &self,
-        record: &InstanceRecord,
+        record: &Instance,
         pin: &GenerationPin,
         check: impl FnOnce(&Path) -> InstanceResult<()>,
     ) -> InstanceResult<()> {
         let instances = instances_folder(pin)?;
-        let id = &record.instance.id;
+        let id = &record.id;
         let game = instances.join(id.as_str());
         let leaving = instances.join(format!("{REMOVED}{id}"));
         match move_new(&game, &leaving) {
@@ -97,12 +97,12 @@ impl InstanceService {
         Ok(())
     }
 
-    pub(super) fn forget(&self, record: &InstanceRecord) -> InstanceResult<()> {
+    pub(super) fn forget(&self, record: &Instance) -> InstanceResult<()> {
         self.registry().storage().transaction(|tx| {
             self.registry().remove(tx, record)?;
             tx.execute(
                 "DELETE FROM instance_setups WHERE instance_id=?1",
-                [record.instance.id.as_str()],
+                [record.id.as_str()],
             )?;
             Ok(())
         })
@@ -209,7 +209,7 @@ mod tests {
         for keep_files in [None, Some(true), Some(false)] {
             let (root, service) = creation::fixture();
             let admitted = queued_setup(&service).await;
-            let id = admitted.record().instance.id.clone();
+            let id = admitted.record().id.clone();
             let refuse = "CREATE TRIGGER refuse BEFORE DELETE ON instance_setups
                  BEGIN SELECT RAISE(ABORT, 'refused'); END;";
             let storage = service.registry().storage();
@@ -235,7 +235,7 @@ mod tests {
     #[tokio::test]
     async fn an_unfinished_change_of_the_content_comes_first() {
         let (_root, service) = creation::fixture();
-        let id = queued_setup(&service).await.record().instance.id.clone();
+        let id = queued_setup(&service).await.record().id.clone();
         let change = "INSERT INTO content_batches VALUES(?1,'unfinished')";
         let storage = service.registry().storage();
         storage.execute(change, [id.as_str()]).unwrap();
@@ -252,7 +252,7 @@ mod tests {
         for change in ["none", "file", "world", "folder", "missing", "name"] {
             let (_root, service) = creation::fixture();
             let mut admitted = queued_setup(&service).await;
-            let id = admitted.record().instance.id.clone();
+            let id = admitted.record().id.clone();
             let game = creation::payload_path(&service, &id);
             match change {
                 "file" => fs::write(game.join("options.txt"), b"settings").unwrap(),

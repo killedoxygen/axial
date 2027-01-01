@@ -324,7 +324,7 @@ impl StoredPackSetup {
                     PreparedPackCreation::new(pack.canonical_id, pack.version_id, pack.archive)?
                 }
             };
-            self.check_prepared(&prepared, &admitted.record().instance.version_id)?;
+            self.check_prepared(&prepared, &admitted.record().version_id)?;
             mutations
                 .install_pack_admitted(
                     content,
@@ -462,8 +462,8 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        let id = admitted.record().instance.id.clone();
-        assert_eq!(admitted.record().instance.settings.max_memory_mb, 4096);
+        let id = admitted.record().id.clone();
+        assert_eq!(admitted.record().settings.max_memory_mb, 4096);
         drop(admitted);
         assert!(super::super::setup::has_pending(service.registry().storage(), &id).unwrap());
         assert!(matches!(
@@ -475,7 +475,7 @@ mod tests {
             .admit_for_setup_settlement(&id)
             .unwrap();
         admitted.validate_current().unwrap();
-        assert_eq!(admitted.record().instance.id, id);
+        assert_eq!(admitted.record().id, id);
         let json: String = service
             .registry()
             .storage()
@@ -555,7 +555,6 @@ mod tests {
             .unwrap()
             .unwrap()
             .record()
-            .instance
             .id
             .clone();
         let game = super::super::create::tests::payload_path(&service, &id);

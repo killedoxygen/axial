@@ -349,8 +349,7 @@ mod tests {
     }
 
     fn instances(records: &Records) -> Vec<Instance> {
-        let list = Registry::new(records.metadata.clone()).list().unwrap();
-        list.into_iter().map(|record| record.instance).collect()
+        Registry::new(records.metadata.clone()).list().unwrap()
     }
 
     #[test]

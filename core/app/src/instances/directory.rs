@@ -2,8 +2,7 @@
 //! commands in their own transaction and don't write the table.
 
 use super::model::{
-    Instance, InstanceError, InstanceId, InstancePatch, InstanceRecord, InstanceResult,
-    validate_name,
+    Instance, InstanceError, InstanceId, InstancePatch, InstanceResult, validate_name,
 };
 use crate::storage::{
     MetadataStore, Migration,
@@ -91,8 +90,8 @@ impl InstanceDirectories {
         let record = self.registry.get_live(id)?;
         let admitted = ReadInstance {
             registry: self.registry.clone(),
-            directory: open_folder(&pin, record.instance.id.as_str())?,
-            folder: instances_folder(&pin)?.join(record.instance.id.as_str()),
+            directory: open_folder(&pin, record.id.as_str())?,
+            folder: instances_folder(&pin)?.join(record.id.as_str()),
             record,
             beside_changes,
         };
@@ -106,14 +105,14 @@ impl InstanceDirectories {
         &self,
         admitted: &RegisteredInstance,
         patch: InstancePatch,
-    ) -> InstanceResult<InstanceRecord> {
+    ) -> InstanceResult<Instance> {
         if !Arc::ptr_eq(&self.registry.storage, &admitted.registry.storage)
             || !admitted.exclusion.belongs_to(&self.exclusions)
         {
             return Err(InstanceError::Conflict);
         }
         let current = validate_live_binding(&self.registry, &admitted.record, &admitted.directory)?;
-        self.registry.update(&current.instance.id, patch)
+        self.registry.update(&current.id, patch)
     }
 
     /// A game shares the library with other games, but its instance with nobody.
@@ -176,16 +175,16 @@ impl InstanceDirectories {
 
     pub(crate) fn admit_record(
         registry: Registry,
-        record: InstanceRecord,
+        record: Instance,
         pin: GenerationPin,
         exclusion: ExclusionLease,
     ) -> InstanceResult<RegisteredInstance> {
         let instances = instances_folder(&pin)?;
-        into_place(&instances, &record.instance.id)?;
+        into_place(&instances, &record.id)?;
         Ok(RegisteredInstance {
             registry,
-            directory: open_folder(&pin, record.instance.id.as_str())?,
-            folder: instances.join(record.instance.id.as_str()),
+            directory: open_folder(&pin, record.id.as_str())?,
+            folder: instances.join(record.id.as_str()),
             record,
             pin,
             exclusion,
@@ -203,14 +202,14 @@ pub(super) fn open_folder(pin: &GenerationPin, name: &str) -> InstanceResult<Sco
 /// handing out what was read.
 pub(crate) struct ReadInstance {
     registry: Registry,
-    record: InstanceRecord,
+    record: Instance,
     directory: ScopedDirectory,
     folder: PathBuf,
     beside_changes: bool,
 }
 
 impl ReadInstance {
-    pub(crate) fn record(&self) -> &InstanceRecord {
+    pub(crate) fn record(&self) -> &Instance {
         &self.record
     }
 
@@ -222,7 +221,7 @@ impl ReadInstance {
         &self.folder
     }
 
-    pub(crate) fn validate_current(&self) -> InstanceResult<InstanceRecord> {
+    pub(crate) fn validate_current(&self) -> InstanceResult<Instance> {
         if self.beside_changes {
             return validate_binding(&self.registry, &self.record, &self.directory);
         }
@@ -232,11 +231,11 @@ impl ReadInstance {
 
 fn validate_live_binding(
     registry: &Registry,
-    captured: &InstanceRecord,
+    captured: &Instance,
     directory: &ScopedDirectory,
-) -> InstanceResult<InstanceRecord> {
+) -> InstanceResult<Instance> {
     let current = validate_binding(registry, captured, directory)?;
-    let id = &captured.instance.id;
+    let id = &captured.id;
     if crate::content::install::has_pending(registry.storage(), id)?
         || super::setup::has_pending(registry.storage(), id)?
     {
@@ -247,19 +246,19 @@ fn validate_live_binding(
 
 fn validate_binding(
     registry: &Registry,
-    captured: &InstanceRecord,
+    captured: &Instance,
     directory: &ScopedDirectory,
-) -> InstanceResult<InstanceRecord> {
+) -> InstanceResult<Instance> {
     directory
         .pin()
         .revalidate()
         .map_err(|_| InstanceError::LibraryUnavailable)?;
     directory.revalidate()?;
-    let id = &captured.instance.id;
+    let id = &captured.id;
     let current = registry.get_live(id)?;
-    if current.instance.version_id != captured.instance.version_id
-        || current.instance.loader_key != captured.instance.loader_key
-        || current.instance.minecraft_version != captured.instance.minecraft_version
+    if current.version_id != captured.version_id
+        || current.loader_key != captured.loader_key
+        || current.minecraft_version != captured.minecraft_version
     {
         return Err(InstanceError::Conflict);
     }
@@ -274,7 +273,7 @@ pub(super) const CREATED_REVISION: u64 = 1;
 #[derive(Clone)]
 pub struct RegisteredInstance {
     registry: Registry,
-    record: InstanceRecord,
+    record: Instance,
     directory: ScopedDirectory,
     folder: PathBuf,
     pin: GenerationPin,
@@ -282,7 +281,7 @@ pub struct RegisteredInstance {
 }
 
 impl RegisteredInstance {
-    pub fn record(&self) -> &InstanceRecord {
+    pub fn record(&self) -> &Instance {
         &self.record
     }
     pub(crate) fn game_directory(&self) -> &ScopedDirectory {
@@ -304,7 +303,7 @@ impl RegisteredInstance {
             .revalidate()
             .map_err(|_| InstanceError::LibraryUnavailable)?;
         self.directory.revalidate()?;
-        let current = self.registry.get_live(&self.record.instance.id)?;
+        let current = self.registry.get_live(&self.record.id)?;
         if current != self.record {
             return Err(InstanceError::Conflict);
         }
@@ -313,7 +312,7 @@ impl RegisteredInstance {
 
     /// The same admission, with the record as it is now.
     pub(crate) fn with_current_record(self) -> InstanceResult<Self> {
-        let record = self.registry.get_live(&self.record.instance.id)?;
+        let record = self.registry.get_live(&self.record.id)?;
         Ok(Self { record, ..self })
     }
 
@@ -384,7 +383,7 @@ impl Registry {
         self.storage.clone()
     }
 
-    pub fn list(&self) -> InstanceResult<Vec<InstanceRecord>> {
+    pub fn list(&self) -> InstanceResult<Vec<Instance>> {
         self.storage.read(|connection| {
             let mut statement =
                 connection.prepare("SELECT record_json FROM instances ORDER BY rowid")?;
@@ -407,30 +406,30 @@ impl Registry {
         Ok(())
     }
 
-    pub fn get_live(&self, id: &InstanceId) -> InstanceResult<InstanceRecord> {
+    pub fn get_live(&self, id: &InstanceId) -> InstanceResult<Instance> {
         self.storage.read(|connection| get_in(connection, id))
     }
 
     fn record_successful_launch(
         &self,
-        expected: &InstanceRecord,
+        expected: &Instance,
         launched_at: &str,
     ) -> InstanceResult<()> {
         self.storage.transaction(|tx| {
-            let mut record = get_in(tx, &expected.instance.id)?;
+            let mut record = get_in(tx, &expected.id)?;
             require_exact(&record, expected)?;
-            record.instance.last_played_at = launched_at.to_owned();
+            record.last_played_at = launched_at.to_owned();
             advance(&mut record)?;
             write(tx, &record)
         })
     }
 
     /// The caller holds this instance.
-    pub fn update(&self, id: &InstanceId, patch: InstancePatch) -> InstanceResult<InstanceRecord> {
+    pub fn update(&self, id: &InstanceId, patch: InstancePatch) -> InstanceResult<Instance> {
         self.storage.transaction(|tx| {
             let mut record = get_in(tx, id)?;
-            patch.apply(&mut record.instance)?;
-            if name_taken(tx, &record.instance.name, Some(id))? {
+            patch.apply(&mut record)?;
+            if name_taken(tx, &record.name, Some(id))? {
                 return Err(InstanceError::NameConflict);
             }
             advance(&mut record)?;
@@ -440,11 +439,7 @@ impl Registry {
     }
 
     /// Knows the instance from now on. Its files are all on the disk already.
-    pub fn insert(
-        &self,
-        tx: &Transaction<'_>,
-        mut instance: Instance,
-    ) -> InstanceResult<InstanceRecord> {
+    pub fn insert(&self, tx: &Transaction<'_>, mut instance: Instance) -> InstanceResult<Instance> {
         instance.name = validate_name(&instance.name)?;
         instance
             .settings
@@ -457,12 +452,11 @@ impl Registry {
             instance.tone = tones(tx)?.first().copied();
         }
         instance.revision = CREATED_REVISION;
-        let record = InstanceRecord { instance };
         tx.execute(
             "INSERT INTO instances(id,name,record_json) VALUES(?1,?2,?3)",
-            record_params(&record)?,
+            record_params(&instance)?,
         )?;
-        Ok(record)
+        Ok(instance)
     }
 
     /// `name`, or the first of `name 2`, `name 3`, ... that no instance has.
@@ -474,13 +468,10 @@ impl Registry {
         Ok(super::duplicate::free_name(name, &names))
     }
 
-    pub fn remove(&self, tx: &Transaction<'_>, expected: &InstanceRecord) -> InstanceResult<()> {
-        let record = get_in(tx, &expected.instance.id)?;
+    pub fn remove(&self, tx: &Transaction<'_>, expected: &Instance) -> InstanceResult<()> {
+        let record = get_in(tx, &expected.id)?;
         require_exact(&record, expected)?;
-        tx.execute(
-            "DELETE FROM instances WHERE id = ?1",
-            [record.instance.id.as_str()],
-        )?;
+        tx.execute("DELETE FROM instances WHERE id = ?1", [record.id.as_str()])?;
         Ok(())
     }
 }
@@ -488,7 +479,7 @@ impl Registry {
 pub(crate) fn get_in(
     connection: &rusqlite::Connection,
     id: &InstanceId,
-) -> InstanceResult<InstanceRecord> {
+) -> InstanceResult<Instance> {
     let raw: Option<String> = connection
         .query_row(
             "SELECT record_json FROM instances WHERE id = ?1",
@@ -497,20 +488,20 @@ pub(crate) fn get_in(
         )
         .optional()?;
     let record = decode(&raw.ok_or(InstanceError::NotFound)?)?;
-    if record.instance.id != *id {
+    if record.id != *id {
         return Err(InstanceError::InvalidInput);
     }
     Ok(record)
 }
 
-pub(super) fn decode(raw: &str) -> InstanceResult<InstanceRecord> {
+pub(super) fn decode(raw: &str) -> InstanceResult<Instance> {
     let instance: Instance = serde_json::from_str(raw).map_err(|_| InstanceError::InvalidInput)?;
     validate_name(&instance.name)?;
     instance
         .settings
         .validate()
         .map_err(|_| InstanceError::InvalidSettings)?;
-    Ok(InstanceRecord { instance })
+    Ok(instance)
 }
 
 fn name_taken(
@@ -525,13 +516,12 @@ fn name_taken(
     )?)
 }
 
-fn record_params(record: &InstanceRecord) -> InstanceResult<[String; 3]> {
-    let instance = &record.instance;
+fn record_params(instance: &Instance) -> InstanceResult<[String; 3]> {
     let json = serde_json::to_string(instance).map_err(|_| InstanceError::InvalidInput)?;
     Ok([instance.id.to_string(), instance.name.clone(), json])
 }
 
-pub(super) fn write(tx: &Transaction<'_>, record: &InstanceRecord) -> InstanceResult<()> {
+pub(super) fn write(tx: &Transaction<'_>, record: &Instance) -> InstanceResult<()> {
     let affected = tx.execute(
         "UPDATE instances SET name=?2,record_json=?3 WHERE id=?1",
         record_params(record)?,
@@ -542,16 +532,16 @@ pub(super) fn write(tx: &Transaction<'_>, record: &InstanceRecord) -> InstanceRe
     Ok(())
 }
 
-fn require_exact(record: &InstanceRecord, expected: &InstanceRecord) -> InstanceResult<()> {
+fn require_exact(record: &Instance, expected: &Instance) -> InstanceResult<()> {
     if record != expected {
         return Err(InstanceError::Conflict);
     }
     Ok(())
 }
 
-pub(super) fn advance(record: &mut InstanceRecord) -> InstanceResult<()> {
-    let revision = record.instance.revision.checked_add(1);
-    record.instance.revision = revision.ok_or(InstanceError::Conflict)?;
+pub(super) fn advance(record: &mut Instance) -> InstanceResult<()> {
+    let revision = record.revision.checked_add(1);
+    record.revision = revision.ok_or(InstanceError::Conflict)?;
     Ok(())
 }
 
@@ -596,7 +586,7 @@ pub(crate) mod tests {
         Registry::new(storage)
     }
 
-    fn publish(registry: &Registry, name: &str) -> InstanceRecord {
+    fn publish(registry: &Registry, name: &str) -> Instance {
         registry
             .storage()
             .transaction(|tx| registry.insert(tx, instance(name)))
@@ -609,7 +599,7 @@ pub(crate) mod tests {
     #[test]
     fn a_released_record_stays_as_it_is() {
         let record = decode(RELEASED).unwrap();
-        assert_eq!(record.instance.settings.java_path, " jre-legacy ");
+        assert_eq!(record.settings.java_path, " jre-legacy ");
         assert_eq!(record_params(&record).unwrap()[2], RELEASED);
     }
 
@@ -626,7 +616,7 @@ pub(crate) mod tests {
             let created = publish(&registry, "Weekend / friends");
             registry
                 .update(
-                    &created.instance.id,
+                    &created.id,
                     InstancePatch {
                         name: Some("Renamed / display label".to_owned()),
                         max_memory_mb: Some(4096),
@@ -648,7 +638,7 @@ pub(crate) mod tests {
         let captured = publish(&registry, "Current");
         let edited = registry
             .update(
-                &captured.instance.id,
+                &captured.id,
                 InstancePatch {
                     max_memory_mb: Some(4096),
                     ..Default::default()
@@ -659,20 +649,20 @@ pub(crate) mod tests {
             registry.record_successful_launch(&captured, "2026-09-27T10:00:00.000Z"),
             Err(InstanceError::Conflict)
         ));
-        assert_eq!(registry.get_live(&captured.instance.id).unwrap(), edited);
+        assert_eq!(registry.get_live(&captured.id).unwrap(), edited);
     }
 
     #[test]
     fn a_removal_takes_its_transaction_along_and_needs_the_newest_record() {
         let registry = memory();
         let current = publish(&registry, "Survival");
-        let remove = |record: &InstanceRecord, end: InstanceResult<()>| {
+        let remove = |record: &Instance, end: InstanceResult<()>| {
             let storage = registry.storage();
             storage.transaction(|tx| registry.remove(tx, record).and(end))
         };
         assert!(remove(&current, Err(InstanceError::Closed)).is_err());
-        assert_eq!(registry.get_live(&current.instance.id).unwrap(), current);
-        let changed = registry.update(&current.instance.id, InstancePatch::default());
+        assert_eq!(registry.get_live(&current.id).unwrap(), current);
+        let changed = registry.update(&current.id, InstancePatch::default());
         assert!(matches!(
             remove(&current, Ok(())),
             Err(InstanceError::Conflict)
