@@ -1,7 +1,7 @@
 mod parse;
 mod tokenize;
 
-use crate::lifecycle::{LifecycleChannel, LifecycleLabel, LifecycleMeta};
+use crate::lifecycle::LifecycleChannel;
 use crate::loaders::types::LoaderGameVersion;
 use crate::{ManifestEntry, manifest::VersionManifest};
 use parse::{ParsedVersionId, VersionShape, parse_version_id};
@@ -36,7 +36,7 @@ pub struct MinecraftVersionMeta {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AnalyzedMinecraftVersion {
-    pub lifecycle: LifecycleMeta,
+    pub channel: LifecycleChannel,
     pub minecraft_meta: MinecraftVersionMeta,
 }
 
@@ -69,10 +69,10 @@ pub fn analyze_minecraft_version(
     let effective_version = effective_version_for(&parsed, family, release_time, releases);
     let display_name = display_name_for(&parsed);
     let display_hint = display_hint_for(&parsed, family, &effective_version);
-    let lifecycle = classify_lifecycle(&parsed, raw_kind, stable_hint);
+    let channel = classify_lifecycle(&parsed, raw_kind, stable_hint);
 
     AnalyzedMinecraftVersion {
-        lifecycle,
+        channel,
         minecraft_meta: MinecraftVersionMeta {
             family: family.to_string(),
             base_id: parsed.base_id.clone(),
@@ -110,7 +110,7 @@ pub fn enrich_loader_game_versions(
         if let Some(entry) = manifest_entry {
             version.release_time = entry.release_time.clone();
         }
-        version.lifecycle = metadata.lifecycle;
+        version.channel = metadata.channel;
         version.minecraft_meta = metadata.minecraft_meta;
     }
 }
@@ -128,146 +128,24 @@ fn classify_lifecycle(
     parsed: &ParsedVersionId,
     raw_kind: &str,
     stable_hint: Option<bool>,
-) -> LifecycleMeta {
+) -> LifecycleChannel {
     match parsed.shape {
-        VersionShape::OldBeta { .. } => LifecycleMeta::new(
-            LifecycleChannel::Legacy,
-            vec![LifecycleLabel::OldBeta],
-            200,
-            "BETA",
-            vec!["old_beta".to_string()],
-        ),
-        VersionShape::OldAlpha { .. } => LifecycleMeta::new(
-            LifecycleChannel::Legacy,
-            vec![LifecycleLabel::OldAlpha],
-            100,
-            "ALPH",
-            vec!["old_alpha".to_string()],
-        ),
-        VersionShape::ReleaseSnapshot { .. } => LifecycleMeta::new(
-            LifecycleChannel::Preview,
-            vec![LifecycleLabel::Snapshot],
-            400,
-            "SNAP",
-            vec!["snapshot".to_string()],
-        ),
-        VersionShape::PreRelease { .. } => LifecycleMeta::new(
-            LifecycleChannel::Preview,
-            vec![LifecycleLabel::PreRelease],
-            430,
-            "PRE",
-            vec!["pre_release".to_string()],
-        ),
-        VersionShape::ReleaseCandidate { .. } => LifecycleMeta::new(
-            LifecycleChannel::Preview,
-            vec![LifecycleLabel::ReleaseCandidate],
-            440,
-            "RC",
-            vec!["release_candidate".to_string()],
-        ),
+        VersionShape::OldBeta { .. } | VersionShape::OldAlpha { .. } => LifecycleChannel::Legacy,
+        VersionShape::ReleaseSnapshot { .. }
+        | VersionShape::PreRelease { .. }
+        | VersionShape::ReleaseCandidate { .. }
+        | VersionShape::WeeklySnapshot { .. } => LifecycleChannel::Preview,
         VersionShape::CombatTest { .. }
         | VersionShape::ExperimentalSnapshot { .. }
-        | VersionShape::DeepDarkExperimentalSnapshot { .. } => LifecycleMeta::new(
-            LifecycleChannel::Experimental,
-            vec![LifecycleLabel::Snapshot],
-            320,
-            "EXP",
-            vec!["experimental".to_string()],
-        ),
-        VersionShape::WeeklySnapshot { .. } => LifecycleMeta::new(
-            LifecycleChannel::Preview,
-            vec![LifecycleLabel::Snapshot],
-            400,
-            "SNAP",
-            vec!["snapshot".to_string()],
-        ),
-        VersionShape::Release { .. } if stable_hint == Some(false) => LifecycleMeta::new(
-            LifecycleChannel::Preview,
-            vec![LifecycleLabel::Beta],
-            450,
-            "BETA",
-            vec!["loader_beta".to_string()],
-        ),
-        VersionShape::Release { .. } => LifecycleMeta::new(
-            LifecycleChannel::Stable,
-            vec![LifecycleLabel::Release],
-            500,
-            "REL",
-            vec!["release".to_string()],
-        ),
-        VersionShape::Unknown => {
-            if raw_kind == "old_beta" {
-                LifecycleMeta::new(
-                    LifecycleChannel::Legacy,
-                    vec![LifecycleLabel::OldBeta],
-                    200,
-                    "BETA",
-                    vec![raw_kind.to_string()],
-                )
-            } else if raw_kind == "old_alpha" {
-                LifecycleMeta::new(
-                    LifecycleChannel::Legacy,
-                    vec![LifecycleLabel::OldAlpha],
-                    100,
-                    "ALPH",
-                    vec![raw_kind.to_string()],
-                )
-            } else if raw_kind == "snapshot" {
-                LifecycleMeta::new(
-                    LifecycleChannel::Preview,
-                    vec![LifecycleLabel::Snapshot],
-                    400,
-                    "SNAP",
-                    vec![raw_kind.to_string()],
-                )
-            } else if stable_hint == Some(false) {
-                LifecycleMeta::new(
-                    LifecycleChannel::Preview,
-                    vec![LifecycleLabel::Beta],
-                    450,
-                    "BETA",
-                    vec!["loader_beta".to_string()],
-                )
-            } else if raw_kind == "release" {
-                LifecycleMeta::new(
-                    LifecycleChannel::Stable,
-                    vec![LifecycleLabel::Release],
-                    500,
-                    "REL",
-                    vec![raw_kind.to_string()],
-                )
-            } else if let Some(stable) = stable_hint {
-                if stable {
-                    LifecycleMeta::new(
-                        LifecycleChannel::Stable,
-                        vec![LifecycleLabel::Release],
-                        500,
-                        "REL",
-                        Vec::new(),
-                    )
-                } else {
-                    LifecycleMeta::new(
-                        LifecycleChannel::Preview,
-                        vec![LifecycleLabel::Unknown],
-                        250,
-                        "PRE",
-                        Vec::new(),
-                    )
-                }
-            } else {
-                LifecycleMeta::new(
-                    LifecycleChannel::Unknown,
-                    vec![LifecycleLabel::Unknown],
-                    0,
-                    "?",
-                    if raw_kind.trim().is_empty() {
-                        Vec::new()
-                    } else {
-                        vec![raw_kind.to_string()]
-                    },
-                )
-            }
-        }
+        | VersionShape::DeepDarkExperimentalSnapshot { .. } => LifecycleChannel::Experimental,
+        VersionShape::Release { .. } if stable_hint == Some(false) => LifecycleChannel::Preview,
+        VersionShape::Release { .. } => LifecycleChannel::Stable,
+        VersionShape::Unknown => match (raw_kind, stable_hint) {
+            ("old_beta" | "old_alpha", _) => LifecycleChannel::Legacy,
+            ("snapshot", _) | (_, Some(false)) => LifecycleChannel::Preview,
+            ("release", _) | (_, Some(true)) => LifecycleChannel::Stable,
+            _ => LifecycleChannel::Unknown,
+        },
     }
 }
 
@@ -615,13 +493,12 @@ pub(crate) fn parse_release_components(value: &str) -> Option<Vec<u32>> {
 #[cfg(test)]
 mod tests {
     use super::{ReleaseReference, analyze_minecraft_version, compare_version_like};
-    use crate::lifecycle::{LifecycleChannel, LifecycleLabel};
+    use crate::lifecycle::LifecycleChannel;
 
     #[test]
     fn classifies_unobfuscated_release_as_release_with_variant_hint() {
         let analysis = analyze_minecraft_version("1.21.11_unobfuscated", "release", "", None, &[]);
-        assert_eq!(analysis.lifecycle.channel, LifecycleChannel::Stable);
-        assert_eq!(analysis.lifecycle.labels, vec![LifecycleLabel::Release]);
+        assert_eq!(analysis.channel, LifecycleChannel::Stable);
         assert_eq!(analysis.minecraft_meta.variant_kind, "unobfuscated");
         assert_eq!(analysis.minecraft_meta.variant_of, "1.21.11");
         assert_eq!(analysis.minecraft_meta.display_name, "1.21.11");
@@ -640,8 +517,7 @@ mod tests {
                 release_time: "2026-01-02T00:00:00+00:00".to_string(),
             }],
         );
-        assert_eq!(analysis.lifecycle.channel, LifecycleChannel::Preview);
-        assert_eq!(analysis.lifecycle.labels, vec![LifecycleLabel::Snapshot]);
+        assert_eq!(analysis.channel, LifecycleChannel::Preview);
         assert_eq!(analysis.minecraft_meta.family, "weekly_snapshot");
         assert_eq!(analysis.minecraft_meta.effective_version, "1.21.11");
         assert_eq!(analysis.minecraft_meta.display_name, "25w46a");
@@ -726,8 +602,7 @@ mod tests {
             &releases,
         );
 
-        assert_eq!(analysis.lifecycle.channel, LifecycleChannel::Preview);
-        assert_eq!(analysis.lifecycle.labels, vec![LifecycleLabel::Snapshot]);
+        assert_eq!(analysis.channel, LifecycleChannel::Preview);
         assert_eq!(analysis.minecraft_meta.family, "release_snapshot");
         assert_eq!(analysis.minecraft_meta.base_id, "26.1-snapshot-9");
         assert_eq!(analysis.minecraft_meta.effective_version, "26.1.1");
@@ -755,7 +630,7 @@ mod tests {
     #[test]
     fn humanizes_experimental_snapshot_names() {
         let analysis = analyze_minecraft_version("1.18_experimentaI-snapshot-6", "", "", None, &[]);
-        assert_eq!(analysis.lifecycle.channel, LifecycleChannel::Experimental);
+        assert_eq!(analysis.channel, LifecycleChannel::Experimental);
         assert_eq!(analysis.minecraft_meta.family, "experimental_snapshot");
         assert_eq!(analysis.minecraft_meta.effective_version, "1.18");
         assert_eq!(
@@ -767,7 +642,7 @@ mod tests {
     #[test]
     fn humanizes_combat_test_names() {
         let analysis = analyze_minecraft_version("1.16_combat-3", "", "", None, &[]);
-        assert_eq!(analysis.lifecycle.channel, LifecycleChannel::Experimental);
+        assert_eq!(analysis.channel, LifecycleChannel::Experimental);
         assert_eq!(analysis.minecraft_meta.family, "combat_test");
         assert_eq!(analysis.minecraft_meta.effective_version, "1.16");
         assert_eq!(analysis.minecraft_meta.display_name, "1.16 Combat Test 3");
@@ -777,8 +652,7 @@ mod tests {
     fn classifies_underscore_pre_release_ids_as_preview() {
         let analysis = analyze_minecraft_version("1.7.10_pre4", "", "", Some(false), &[]);
 
-        assert_eq!(analysis.lifecycle.channel, LifecycleChannel::Preview);
-        assert_eq!(analysis.lifecycle.labels, vec![LifecycleLabel::PreRelease]);
+        assert_eq!(analysis.channel, LifecycleChannel::Preview);
         assert_eq!(analysis.minecraft_meta.family, "pre_release");
         assert_eq!(analysis.minecraft_meta.display_name, "1.7.10");
         assert_eq!(analysis.minecraft_meta.display_hint, "Pre-release 4");
@@ -788,13 +662,7 @@ mod tests {
     fn unstable_loader_hint_downgrades_release_rows_to_preview() {
         let analysis = analyze_minecraft_version("26.2", "release", "", Some(false), &[]);
 
-        assert_eq!(analysis.lifecycle.channel, LifecycleChannel::Preview);
-        assert_eq!(analysis.lifecycle.labels, vec![LifecycleLabel::Beta]);
-        assert_eq!(analysis.lifecycle.badge_text, "BETA");
-        assert_eq!(
-            analysis.lifecycle.provider_terms,
-            vec!["loader_beta".to_string()]
-        );
+        assert_eq!(analysis.channel, LifecycleChannel::Preview);
         assert_eq!(analysis.minecraft_meta.family, "release");
         assert_eq!(analysis.minecraft_meta.display_name, "26.2");
     }
@@ -823,13 +691,11 @@ mod tests {
     #[test]
     fn raw_old_alpha_beta_kind_classifies_unknown_ids_as_legacy_families() {
         let beta = analyze_minecraft_version("classic-server-test", "old_beta", "", None, &[]);
-        assert_eq!(beta.lifecycle.channel, LifecycleChannel::Legacy);
-        assert_eq!(beta.lifecycle.labels, vec![LifecycleLabel::OldBeta]);
+        assert_eq!(beta.channel, LifecycleChannel::Legacy);
         assert_eq!(beta.minecraft_meta.family, "old_beta");
 
         let alpha = analyze_minecraft_version("classic-client-test", "old_alpha", "", None, &[]);
-        assert_eq!(alpha.lifecycle.channel, LifecycleChannel::Legacy);
-        assert_eq!(alpha.lifecycle.labels, vec![LifecycleLabel::OldAlpha]);
+        assert_eq!(alpha.channel, LifecycleChannel::Legacy);
         assert_eq!(alpha.minecraft_meta.family, "old_alpha");
     }
 }

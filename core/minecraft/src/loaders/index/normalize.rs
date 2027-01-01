@@ -50,7 +50,7 @@ fn compare_supported_versions(
 #[cfg(test)]
 mod tests {
     use super::{normalize_build_index, normalize_supported_versions};
-    use crate::lifecycle::LifecycleMeta;
+    use crate::lifecycle::LifecycleChannel;
     use crate::loaders::installed_version_id_for;
     use crate::loaders::types::{
         LoaderArtifactKind, LoaderBuildMetadata, LoaderBuildRecord, LoaderBuildSubjectKind,
@@ -231,7 +231,7 @@ mod tests {
             id: version.to_string(),
             release_time: String::new(),
             minecraft_meta: MinecraftVersionMeta::default(),
-            lifecycle: LifecycleMeta::default(),
+            channel: LifecycleChannel::default(),
             stable_hint: Some(stable),
         }
     }

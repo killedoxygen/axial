@@ -1107,7 +1107,7 @@ impl SetupService {
                         java: expected_java(&entry.id).major_version,
                         display_name: display_name(&entry.id, &entry.minecraft_meta.display_name),
                         hint: nonempty(entry.minecraft_meta.display_hint),
-                        channel: entry.lifecycle.channel,
+                        channel: entry.channel,
                         download_state: download_state(ready.contains_key(&entry.id), full).into(),
                         create_enabled: fresh || full,
                         disabled_reason: (!(fresh || full))
@@ -1146,7 +1146,7 @@ impl SetupService {
                             &entry.meta.minecraft_meta.display_name,
                         ),
                         hint: nonempty(entry.meta.minecraft_meta.display_hint),
-                        channel: entry.meta.lifecycle.channel,
+                        channel: entry.meta.channel,
                         download_state: download_state(present, present).into(),
                         create_enabled: fresh || present,
                         disabled_reason: (!(fresh || present))

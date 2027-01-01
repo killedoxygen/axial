@@ -1,5 +1,5 @@
 use crate::fetch::{self, FetchError, Want};
-use crate::lifecycle::LifecycleMeta;
+use crate::lifecycle::LifecycleChannel;
 use crate::loaders::api::build_id_for;
 use crate::loaders::installed_version_id_for;
 use crate::loaders::types::{
@@ -177,7 +177,7 @@ fn game_version(id: String, is_stable: bool) -> LoaderGameVersion {
         id,
         release_time: String::new(),
         minecraft_meta: MinecraftVersionMeta::default(),
-        lifecycle: LifecycleMeta::default(),
+        channel: LifecycleChannel::default(),
         stable_hint: Some(is_stable),
     }
 }
