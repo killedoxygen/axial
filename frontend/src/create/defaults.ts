@@ -35,12 +35,8 @@ const LOADER_DEFAULT_ICON: Record<LoaderKey, string> = {
 };
 
 export function loaderKeyFromComponentId(componentId: LoaderComponentId | null | undefined): LoaderKey {
-  if (!componentId) return 'vanilla';
-  if (componentId === 'net.fabricmc.fabric-loader') return 'fabric';
-  if (componentId === 'org.quiltmc.quilt-loader') return 'quilt';
-  if (componentId === 'net.neoforged') return 'neoforge';
-  if (componentId === 'net.minecraftforge') return 'forge';
-  return 'vanilla';
+  const keys = Object.keys(LOADER_COMPONENT_IDS) as (keyof typeof LOADER_COMPONENT_IDS)[];
+  return keys.find((key) => LOADER_COMPONENT_IDS[key] === componentId) ?? 'vanilla';
 }
 
 export function loaderKeyFromWire(value: string | null | undefined): LoaderKey {
