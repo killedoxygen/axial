@@ -1,9 +1,5 @@
 use super::*;
-
-fn physical_temporary_directory() -> tempfile::TempDir {
-    let parent = std::fs::canonicalize(std::env::temp_dir()).unwrap();
-    tempfile::tempdir_in(parent).unwrap()
-}
+use crate::testing::temp_dir;
 
 const FIXTURE: Migration = Migration {
     id: "storage.test.v1",
@@ -12,7 +8,7 @@ const FIXTURE: Migration = Migration {
 
 #[test]
 fn metadata_persists_and_preserves_foreign_key_constraints() {
-    let directory = physical_temporary_directory();
+    let directory = temp_dir();
     let path = directory.path().join("metadata.sqlite3");
     {
         let store = MetadataStore::open(&path).unwrap();
@@ -132,7 +128,7 @@ fn reads_cannot_mutate_metadata() {
 
 #[test]
 fn invalid_database_bytes_are_preserved() {
-    let directory = physical_temporary_directory();
+    let directory = temp_dir();
     let path = directory.path().join("metadata.sqlite3");
     let original = b"not a sqlite database: user data must remain unchanged";
     std::fs::write(&path, original).unwrap();
@@ -145,7 +141,7 @@ fn invalid_database_bytes_are_preserved() {
 
 #[test]
 fn another_application_database_is_preserved() {
-    let directory = physical_temporary_directory();
+    let directory = temp_dir();
     let path = directory.path().join("metadata.sqlite3");
     {
         let connection = Connection::open(&path).unwrap();
@@ -168,7 +164,7 @@ fn another_application_database_is_preserved() {
 
 #[test]
 fn unmarked_nonempty_database_is_not_adopted() {
-    let directory = physical_temporary_directory();
+    let directory = temp_dir();
     let path = directory.path().join("unmarked.sqlite3");
     {
         let connection = Connection::open(&path).unwrap();
@@ -228,7 +224,7 @@ fn a_full_disk_refuses_one_change_and_not_those_after_it() {
 
 #[test]
 fn independent_connection_lock_wait_is_bounded() {
-    let directory = physical_temporary_directory();
+    let directory = temp_dir();
     let path = directory.path().join("metadata.sqlite3");
     let store = MetadataStore::open_with_limits(
         &path,
@@ -274,7 +270,7 @@ fn interrupted_callback_rolls_back_and_poison_closes_owner() {
 #[cfg(unix)]
 #[test]
 fn metadata_file_symbolic_link_is_not_followed() {
-    let directory = physical_temporary_directory();
+    let directory = temp_dir();
     let original = directory.path().join("original.sqlite3");
     drop(MetadataStore::open(&original).unwrap());
     let bytes = std::fs::read(&original).unwrap();
@@ -288,7 +284,7 @@ fn metadata_file_symbolic_link_is_not_followed() {
 fn process_crash_recovery_distinguishes_committed_and_uncommitted_rows() {
     use std::process::{Command, Stdio};
     for committed in [false, true] {
-        let directory = physical_temporary_directory();
+        let directory = temp_dir();
         let path = directory.path().join("metadata.sqlite3");
         let ready = directory.path().join("child-ready");
         let store = MetadataStore::open(&path).unwrap();

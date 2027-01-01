@@ -8,7 +8,7 @@ fn store() -> (Arc<MetadataStore>, SettingsStore) {
 }
 
 fn disk_database() -> impl Fn() -> Arc<MetadataStore> {
-    let directory = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let directory = crate::testing::temp_dir();
     move || Arc::new(MetadataStore::open(directory.path().join("settings.sqlite")).unwrap())
 }
 

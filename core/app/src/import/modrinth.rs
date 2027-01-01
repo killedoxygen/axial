@@ -291,7 +291,7 @@ pub(super) mod tests {
     fn sample(newer: bool) -> (Fixture, tempfile::TempDir, Connection, GenerationPin) {
         let fixture = Fixture::new();
         let root = fixture.library.admit().unwrap();
-        let home = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let home = crate::testing::temp_dir();
         for folder in ["profiles/Cozy", "caches/icons"] {
             std::fs::create_dir_all(home.path().join(folder)).unwrap();
         }

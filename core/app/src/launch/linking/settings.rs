@@ -500,8 +500,8 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
-    use super::{super::tests::temporary, *};
-    use crate::library::LibraryLifecycle;
+    use super::*;
+    use crate::{library::LibraryLifecycle, testing::temp_dir};
 
     /// A game folder, its copy after a loader ran there, and what that loader looked at.
     /// Java names a file in `COPY` in its own spelling.
@@ -511,7 +511,7 @@ mod tests {
         looks: &[&str],
         test: impl FnOnce(&Path, &ScopedDirectory, io::Result<Settings>),
     ) {
-        let temp = temporary();
+        let temp = temp_dir();
         let folder = temp.path().join("game");
         for (path, text) in [
             ("config/read.toml", "read"),

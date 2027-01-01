@@ -6,13 +6,10 @@ use super::{
 use crate::{
     launch::{compiler::Output, start},
     library::LibraryLifecycle,
+    testing::temp_dir,
 };
 use axial_minecraft::{launch::PATH_SEPARATOR, managed_path::ManagedLibraryTestAuthority};
 use std::{fs, path::Path};
-
-pub(super) fn temporary() -> tempfile::TempDir {
-    tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap()
-}
 
 fn strings(args: &[&str]) -> Vec<String> {
     args.iter().map(|arg| (*arg).to_owned()).collect()
@@ -53,7 +50,7 @@ fn never() -> Stop {
 
 #[test]
 fn the_launches_played_last_keep_their_files() {
-    let temp = temporary();
+    let temp = temp_dir();
     let op = ManagedLibraryTestAuthority::open(temp.path()).unwrap();
     let compiled = temp.path().join("compiled");
     fs::create_dir(&compiled).unwrap();
@@ -125,7 +122,7 @@ fn a_failed_launch_keeps_its_record_until_another_one_is_linked() {
 
 #[test]
 fn a_deleted_instance_leaves_nothing_that_it_alone_used() {
-    let temp = temporary();
+    let temp = temp_dir();
     let op = ManagedLibraryTestAuthority::open(temp.path()).unwrap();
     let compiled = temp.path().join("compiled");
     fs::create_dir(&compiled).unwrap();
@@ -163,7 +160,7 @@ fn launch(folder: &Path, args: &[&str]) -> Launch {
 
 #[test]
 fn an_image_is_made_with_the_module_options_of_its_launch() {
-    let temp = temporary();
+    let temp = temp_dir();
     let options = [
         "--add-exports",
         "java.base/jdk.internal.misc=ALL-UNNAMED",
@@ -183,7 +180,7 @@ fn an_image_is_made_with_the_module_options_of_its_launch() {
 
 #[test]
 fn an_image_leaves_out_modules_that_its_java_cannot_find() {
-    let temp = temporary();
+    let temp = temp_dir();
     let kept = |java: u32, folder: &str| {
         // Forge names its first modules on the class path as well.
         let loader = format!("/{folder}/loader.jar");
@@ -222,7 +219,7 @@ fn an_image_leaves_out_modules_that_its_java_cannot_find() {
 
 #[test]
 fn an_image_of_java_17_takes_the_class_path_from_a_folder_with_a_space() {
-    let temp = temporary();
+    let temp = temp_dir();
     let has_origins = |java: u32, folder: &str| {
         let library = temp.path().join(folder);
         let launch = Launch {
@@ -247,7 +244,7 @@ fn an_image_of_java_17_takes_the_class_path_from_a_folder_with_a_space() {
 
 #[test]
 fn an_image_serves_only_the_archives_that_it_was_made_with() {
-    let temp = temporary();
+    let temp = temp_dir();
     let jar = temp.path().join("game.jar");
     fs::write(&jar, b"game").unwrap();
     let launch = launch(temp.path(), &["-cp", &java_path(&jar).unwrap(), "Main"]);
@@ -267,13 +264,13 @@ fn an_image_serves_only_the_archives_that_it_was_made_with() {
 
 #[test]
 fn anything_that_changed_leaves_the_command_as_it_was() {
-    let temp = temporary();
+    let temp = temp_dir();
     let op = ManagedLibraryTestAuthority::open(temp.path()).unwrap();
     let (sha, file) = op.publish_compiled(b"patched", "jar").unwrap();
     let jar = temp.path().join("compiled").join(hex::encode(sha) + ".jar");
     let ordinary = "-XX:MetaspaceSize=64M";
     let stock = strings(&[ordinary, "-Xmx4G", "-cp", "loader.jar", "Main"]);
-    let home = temporary();
+    let home = temp_dir();
     let mods = home.path().join("mods");
     fs::create_dir(&mods).unwrap();
     fs::write(mods.join("mod.jar"), "mod").unwrap();

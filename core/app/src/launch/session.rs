@@ -1233,8 +1233,7 @@ pub(super) mod tests {
     ) {
         use sha1::{Digest, Sha1};
         use std::io::Write;
-        let root =
-            tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+        let root = crate::testing::temp_dir();
         let authority =
             axial_minecraft::managed_path::ManagedLibraryTestAuthority::open(root.path()).unwrap();
         let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));

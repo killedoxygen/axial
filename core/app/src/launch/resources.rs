@@ -243,7 +243,7 @@ mod tests {
 
     #[test]
     fn automatic_memory_uses_inherited_limits_without_changing_host_observations() {
-        let dir = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let dir = crate::testing::temp_dir();
         let root = dir.path();
         let group = root.join("parent/child");
         std::fs::create_dir_all(&group).unwrap();

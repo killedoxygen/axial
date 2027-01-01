@@ -54,6 +54,11 @@ pub(crate) fn recorded(
     .unwrap()
 }
 
+/// Axial refuses a path with a link in it, and on a Mac the usual temporary folder has one.
+pub(crate) fn temp_dir() -> tempfile::TempDir {
+    tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap()
+}
+
 /// The services over one temporary folder.
 pub(crate) struct Fixture {
     pub root: tempfile::TempDir,
