@@ -1613,21 +1613,17 @@ fn setup_queue_target(
             .content
             .as_ref()
             .is_some_and(|content| content.instance_id == instance.id.as_str());
-        if same_content && active.progress.phase_id == "settlement_required" {
-            return None;
-        }
         if same_content || (target.content.is_none() && target.version_id == instance.version_id) {
             return Some(target.clone());
         }
     }
-    queue.items.iter().find_map(|entry| {
-        entry
-            .install_item
-            .content
-            .as_ref()
-            .filter(|content| content.instance_id == instance.id.as_str())
-            .map(|_| entry.install_item.clone())
-    })
+    let own = queue.items.iter().find(|entry| {
+        let content = entry.install_item.content.as_ref();
+        content.is_some_and(|content| content.instance_id == instance.id.as_str())
+    });
+    // The player can also ask to go on with one that isn't settled.
+    own.filter(|entry| !entry.is_unsettled)
+        .map(|entry| entry.install_item.clone())
 }
 
 #[cfg(test)]
@@ -1869,9 +1865,13 @@ pub(crate) mod tests {
             "revision":1, "registry_revision":0,
             "active": {"queue_id":"runtime", "operation_id":crate::public::OperationId::new(), "kind":"loader", "label":"Runtime",
                 "install_item":runtime, "progress":{"phase_id":"libraries", "label":"Libraries", "progress_pct":30}},
-            "items":[{"queue_id":"content", "kind":"content", "label":"Content", "install_item":content}]
+            "items":[{"queue_id":"content", "kind":"content", "label":"Content", "install_item":content, "is_unsettled":false}]
         })).unwrap();
         assert_eq!(setup_queue_target(&queue, &instance), Some(runtime));
+        let active = queue.active.take();
+        queue.items[0].is_unsettled = true;
+        assert!(setup_queue_target(&queue, &instance).is_none());
+        queue.active = active;
         queue.active.as_mut().unwrap().install_item = queue.items.remove(0).install_item;
         assert!(
             setup_queue_target(&queue, &instance)
@@ -1879,9 +1879,6 @@ pub(crate) mod tests {
                 .content
                 .is_some()
         );
-        queue.active.as_mut().unwrap().progress.phase_id = "settlement_required".into();
-        assert!(setup_queue_target(&queue, &instance).is_none());
-        queue.active.as_mut().unwrap().progress.phase_id = "content_commit".into();
         queue
             .active
             .as_mut()

@@ -2,4 +2,8 @@
 import type { InstallItem } from "./InstallItem";
 import type { InstallKind } from "./InstallKind";
 
-export type InstallQueuedItemViewModel = { queue_id: string, kind: InstallKind, label: string, install_item: InstallItem, };
+export type InstallQueuedItemViewModel = { queue_id: string, kind: InstallKind, label: string, install_item: InstallItem, 
+/**
+ * It has begun, but some of its files can't be changed yet. Axial tries again by itself.
+ */
+is_unsettled: boolean, };
