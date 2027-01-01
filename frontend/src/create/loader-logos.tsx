@@ -9,26 +9,13 @@ const LOADER_LOGO_SRC: Record<LoaderKey, string> = {
   quilt: 'quilt_icon.svg',
 };
 
-export function loaderLogoSrc(loader: LoaderKey): string {
-  return LOADER_LOGO_SRC[loader];
-}
-
-export function LoaderLogo({
-  loader,
-  size,
-  class: className,
-}: {
-  loader: LoaderKey;
-  size?: number;
-  class?: string;
-}): JSX.Element {
-  const src = loaderLogoSrc(loader);
+export function LoaderLogo({ loader, size }: { loader: LoaderKey; size?: number }): JSX.Element {
   return (
     <span
       aria-hidden="true"
-      class={className ? `cp-loader ${className}` : 'cp-loader'}
+      class="cp-loader"
       style={{
-        ['--cp-loader-src' as any]: `url("${src}")`,
+        ['--cp-loader-src' as any]: `url("${LOADER_LOGO_SRC[loader]}")`,
         ...(size && { width: `${size}px`, height: `${size}px` }),
       }}
     />
