@@ -88,9 +88,9 @@ pub fn repair(context: tauri::Context<tauri::Wry>) -> ! {
 }
 
 async fn install_newer(app: &AppHandle) -> Result<(), UpdateError> {
-    let program = Program::installed(app).map_err(|error| UpdateError::Failed(error.into()))?;
+    let program = Program::installed(app).map_err(UpdateError::Failed)?;
     let newer = tokio::time::timeout(REPAIR_CHECK_TIMEOUT, program.newer()).await;
-    let Some(update) = newer.map_err(|_| UpdateError::Failed(CHECK_FAILED.into()))?? else {
+    let Some(update) = newer.map_err(|_| UpdateError::Failed(CHECK_FAILED))?? else {
         return Ok(());
     };
     tell_about_repair(app);
@@ -238,7 +238,7 @@ impl Program {
             .updater
             .check()
             .await
-            .map_err(|_| UpdateError::Failed(CHECK_FAILED.into()))?;
+            .map_err(|_| UpdateError::Failed(CHECK_FAILED))?;
         if let Some(update) = &release {
             validate_release(update, &self.target)?;
         }
@@ -265,8 +265,8 @@ impl Program {
         })
         .await;
         match result {
-            Ok(result) => result.map_err(|_| UpdateError::Failed(INSTALL_FAILED.into())),
-            Err(_) => Err(UpdateError::Failed(INTERRUPTED.into())),
+            Ok(result) => result.map_err(|_| UpdateError::Failed(INSTALL_FAILED)),
+            Err(_) => Err(UpdateError::Failed(INTERRUPTED)),
         }
     }
 }
@@ -314,7 +314,7 @@ impl NativeUpdateAdapter for NativeUpdates {
                 }).await;
                 let result = tokio::select! {
                     result = native.program.newer() => result,
-                    _ = cancel.cancelled() => Err(UpdateError::Failed("Update check cancelled during shutdown.".into())),
+                    _ = cancel.cancelled() => Err(UpdateError::Failed("Update check cancelled during shutdown.")),
                 };
                 let result = result.and_then(|release| {
                     let mut state = native.state.lock().expect("native update state poisoned");
@@ -332,7 +332,7 @@ impl NativeUpdateAdapter for NativeUpdates {
                 Ok(work) => work
                     .join()
                     .await
-                    .map_err(|_| UpdateError::Failed(INTERRUPTED.into()))?,
+                    .map_err(|_| UpdateError::Failed(INTERRUPTED))?,
                 Err(_) => {
                     service.failed(attempt, "Axial is closing, so it can't look for updates.");
                     Err(UpdateError::Busy)
@@ -366,7 +366,7 @@ impl NativeUpdateAdapter for NativeUpdates {
                         work_service.postponed(attempt);
                         Ok(())
                     }
-                    _ = cancel.cancelled() => Err(UpdateError::Failed("Update download cancelled during shutdown.".into())),
+                    _ = cancel.cancelled() => Err(UpdateError::Failed("Update download cancelled during shutdown.")),
                 };
                 guard.finish(&result);
             });
@@ -408,9 +408,7 @@ impl NativeUpdateAdapter for NativeUpdates {
                 guard.finish(&result);
                 result
             });
-            worker
-                .await
-                .map_err(|_| UpdateError::Failed(INTERRUPTED.into()))?
+            worker.await.map_err(|_| UpdateError::Failed(INTERRUPTED))?
         })
     }
 }
@@ -489,8 +487,7 @@ fn validate_release(update: &Update, target: &str) -> Result<(), UpdateError> {
         })
     {
         return Err(UpdateError::Failed(
-            "The release does not contain a signed update for this application and platform."
-                .into(),
+            "The release does not contain a signed update for this application and platform.",
         ));
     }
     Ok(())
@@ -541,13 +538,13 @@ async fn download_verified(
     );
     let result = tokio::select! {
         biased;
-        _ = exceeded.recv() => Err(UpdateError::Failed("The update package exceeds the supported size.".into())),
-        result = download => result.map_err(|_| UpdateError::Failed(DOWNLOAD_FAILED.into())),
+        _ = exceeded.recv() => Err(UpdateError::Failed("The update package exceeds the supported size.")),
+        result = download => result.map_err(|_| UpdateError::Failed(DOWNLOAD_FAILED)),
     };
     let bytes = result?;
     if exceeded.try_recv().is_ok() || bytes.len() as u64 > MAX_PACKAGE_BYTES {
         return Err(UpdateError::Failed(
-            "The update package exceeds the supported size.".into(),
+            "The update package exceeds the supported size.",
         ));
     }
     // Tauri has checked this comment and its version. It also names the system
@@ -561,14 +558,14 @@ async fn download_verified(
         "axial-darwin-x86_64" => format!("axial-macos-amd64-{version}.app.tar.gz"),
         "axial-linux-x86_64" => format!("axial-linux-amd64-{version}.AppImage"),
         "axial-windows-x86_64" => format!("axial-windows-amd64-{version}-setup.exe"),
-        _ => return Err(UpdateError::Failed(CONFIG_REQUIRED.into())),
+        _ => return Err(UpdateError::Failed(CONFIG_REQUIRED)),
     };
     if !signature.is_some_and(|sig| {
         sig.trusted_comment()
             .split_once('\t')
             .is_some_and(|(_, fields)| fields == format!("file:{name}\tversion:{version}"))
     }) {
-        return Err(UpdateError::Failed(DOWNLOAD_FAILED.into()));
+        return Err(UpdateError::Failed(DOWNLOAD_FAILED));
     }
     Ok(VerifiedPackage { bytes })
 }
