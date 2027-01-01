@@ -238,30 +238,15 @@ pub enum DirectoryCreateResolution {
 }
 
 pub(crate) struct DirectoryInner {
-    pub(crate) storage: DirectoryStorage,
+    pub(crate) handle: platform::DirectoryHandle,
     pub(crate) identity: DirectoryIdentity,
     pub(crate) authority: Weak<CapabilityAuthority>,
     pub(crate) parent: Option<DirectoryParent>,
 }
 
-pub(crate) enum DirectoryStorage {
-    Owned(platform::DirectoryHandle),
-    Absolute(platform::AbsoluteDirectoryGuard),
-}
-
 impl DirectoryInner {
     pub(crate) fn handle(&self) -> &platform::DirectoryHandle {
-        match &self.storage {
-            DirectoryStorage::Owned(handle) => handle,
-            DirectoryStorage::Absolute(guard) => platform::absolute_directory_handle(guard),
-        }
-    }
-
-    pub(crate) fn absolute_ancestry(&self) -> Option<&platform::AbsoluteDirectoryGuard> {
-        match &self.storage {
-            DirectoryStorage::Owned(_) => None,
-            DirectoryStorage::Absolute(guard) => Some(guard),
-        }
+        &self.handle
     }
 }
 
@@ -273,10 +258,6 @@ pub(crate) struct DirectoryParent {
 #[derive(Clone)]
 pub struct Directory {
     pub(crate) inner: Arc<DirectoryInner>,
-}
-
-pub(crate) struct AdmittedAbsoluteDirectoryInner {
-    pub(crate) directory: Directory,
 }
 
 impl_redacted_debug!(Directory);
@@ -1474,25 +1455,10 @@ impl Directory {
     ) -> Self {
         Self {
             inner: Arc::new(DirectoryInner {
-                storage: DirectoryStorage::Owned(handle),
+                handle,
                 identity,
                 authority,
                 parent,
-            }),
-        }
-    }
-
-    pub(crate) fn from_absolute_guard(
-        guard: platform::AbsoluteDirectoryGuard,
-        authority: &Arc<CapabilityAuthority>,
-    ) -> Self {
-        let identity = authority.identity(platform::absolute_directory_identity(&guard));
-        Self {
-            inner: Arc::new(DirectoryInner {
-                storage: DirectoryStorage::Absolute(guard),
-                identity,
-                authority: Arc::downgrade(authority),
-                parent: None,
             }),
         }
     }

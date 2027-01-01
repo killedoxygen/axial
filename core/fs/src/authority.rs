@@ -278,11 +278,7 @@ pub(crate) fn validate_directory_level(
     if directory.authority.as_ptr() != Arc::as_ptr(authority) {
         return Err(stale_capability());
     }
-    let identity = match &directory.storage {
-        DirectoryStorage::Owned(handle) => platform::directory_identity(handle)?,
-        DirectoryStorage::Absolute(guard) => platform::validate_absolute_directory_guard(guard)?,
-    };
-    if identity != directory.identity.physical {
+    if platform::directory_identity(&directory.handle)? != directory.identity.physical {
         return Err(identity_changed("directory capability changed identity"));
     }
     if let Some(binding) = &directory.parent
@@ -515,13 +511,6 @@ pub(crate) fn directory_has_physical_ancestor(
     let mut current = directory;
     loop {
         if current.inner.identity.physical == ancestor {
-            return true;
-        }
-        if current
-            .inner
-            .absolute_ancestry()
-            .is_some_and(|guard| platform::absolute_directory_has_ancestor(guard, ancestor))
-        {
             return true;
         }
         let Some(parent) = current.inner.parent.as_ref() else {

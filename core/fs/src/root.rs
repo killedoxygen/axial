@@ -90,25 +90,6 @@ impl RootSession {
         Ok(root)
     }
 
-    pub fn admit_absolute_directory(&self, path: &Path) -> io::Result<Directory> {
-        self.admit_absolute_directory_capability(path)
-    }
-
-    pub(crate) fn admit_absolute_directory_capability(&self, path: &Path) -> io::Result<Directory> {
-        if !path.is_absolute() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "external directory is not absolute",
-            ));
-        }
-        let operation = self.authority.enter()?;
-        let ancestry: platform::AbsoluteDirectoryGuard =
-            platform::open_absolute_directory_guard(path)?;
-        let directory = Directory::from_absolute_guard(ancestry, &self.authority);
-        directory.validate(&operation)?;
-        Ok(directory)
-    }
-
     /// Whether the folder is still the one that was opened.
     pub fn validate(&self) -> io::Result<()> {
         platform::validate_lease(&self.authority.lease)?;
