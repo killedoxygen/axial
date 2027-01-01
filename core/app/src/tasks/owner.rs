@@ -177,8 +177,8 @@ impl<T> TaskHandle<T> {
         self.id
     }
 
-    pub fn cancel(&self) -> bool {
-        self.cancellation.cancel()
+    pub fn cancel(&self) {
+        self.cancellation.cancel();
     }
 
     pub async fn join(self) -> Result<T, TaskCrashed> {
