@@ -11,7 +11,7 @@ use super::{
     outcome::{FailureClass, LaunchEvidence, SessionExitFacts, SessionExitReason, SessionOutcome},
     output::Output,
     prepare::{Again, PreparedSession},
-    session::{STARTUP_OBSERVATION_TIMEOUT, SessionEntry, SessionPhase, SettledProcess, now_ms},
+    session::{SessionEntry, SessionPhase, SettledProcess, now_ms},
     tool::blocking,
 };
 use crate::{storage::MetadataStore, tasks::CancellationToken, telemetry::TelemetryErrorKind};
@@ -26,6 +26,8 @@ use std::{
 pub(super) const SETTLEMENT_DEADLINE: Duration = Duration::from_secs(5);
 const SETTLE_RETRY_FIRST: Duration = Duration::from_millis(10);
 const SETTLE_RETRY_LONGEST: Duration = Duration::from_secs(1);
+/// A game that printed something and is still there after this long counts as started.
+const STARTUP_OBSERVATION_TIMEOUT: Duration = Duration::from_secs(30);
 /// How often a starting and a running game are asked for new output.
 const STARTING_POLL: Duration = Duration::from_millis(10);
 const RUNNING_POLL: Duration = Duration::from_millis(250);
@@ -86,7 +88,7 @@ pub(super) async fn run(
         let ended = supervise(process, output, &entry, natives, &cancellation, is_prepared).await;
         activity.set_running(false);
         let Some(end) = ended else {
-            return;
+            return entry.telemetry.leave();
         };
         let refused = refuse(&prepared, entry.storage(), delivered, linked, end.blame);
         if refused.await.is_err() {
@@ -433,11 +435,9 @@ pub(super) async fn supervise(
             match entry.startup_evidence() {
                 // Without a log nobody knows better than that the game still runs.
                 Some((boot, printed))
-                    if entry.telemetry.observe_startup(
-                        boot,
-                        printed || output.is_lost(),
-                        began.elapsed(),
-                    ) =>
+                    if boot
+                        || (printed || output.is_lost())
+                            && began.elapsed() >= STARTUP_OBSERVATION_TIMEOUT =>
                 {
                     startup_observed = true;
                     record_recency(entry).await;
@@ -553,11 +553,7 @@ async fn settle(
         .map_or(0, |started| now_ms().saturating_sub(started));
     if !startup_observed && !ending.stop_requested {
         // The boot marker may have come with the last output.
-        let (boot, has_output) = entry.startup_evidence().unwrap_or_default();
-        startup_observed = boot
-            && entry
-                .telemetry
-                .observe_startup(boot, has_output, settling_since.elapsed());
+        startup_observed = entry.startup_evidence().is_some_and(|(boot, _)| boot);
     }
     settle_natives(entry, natives).await;
     let status = process.status();

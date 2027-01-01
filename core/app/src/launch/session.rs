@@ -44,10 +44,9 @@ use ts_rs::TS;
 
 const RETAINED_TERMINAL_SESSIONS: usize = 64;
 const MAX_SESSION_IDENTITIES: usize = 4096;
-pub(super) const STARTUP_OBSERVATION_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// One accepted attempt spans preparation and its eventual process. Completion
-/// measures startup, not game exit; later stops/crashes cannot duplicate it.
+/// One accepted attempt spans preparation and its eventual process. It is complete once
+/// the game has loaded or ended before; later stops/crashes cannot duplicate it.
 pub(super) struct LaunchAttemptTelemetry {
     clock: super::reports::LaunchClock,
     telemetry: Option<Arc<Telemetry>>,
@@ -110,12 +109,13 @@ impl LaunchAttemptTelemetry {
         self.complete(TelemetryLaunchOutcome::Stopped, None);
     }
 
-    pub(super) fn observe_startup(&self, boot: bool, has_output: bool, elapsed: Duration) -> bool {
-        if boot || has_output && elapsed >= STARTUP_OBSERVATION_TIMEOUT {
-            self.complete(TelemetryLaunchOutcome::Success, None);
-            return true;
-        }
-        false
+    fn success(&self) {
+        self.complete(TelemetryLaunchOutcome::Success, None);
+    }
+
+    /// Axial closes while the game still loads, so it never learns how that ends.
+    pub(super) fn leave(&self) {
+        self.completed.store(true, Ordering::Release);
     }
 }
 
@@ -444,15 +444,14 @@ impl SessionEntry {
     /// Ends the session: keeps its report and releases the instance.
     pub(super) async fn finish(self: &Arc<Self>, process: SettledProcess) {
         let outcome = self.outcome(&process);
-        match process {
-            SettledProcess::NoChild { stopped: false } => self.telemetry.failure(None),
-            SettledProcess::ChildExited {
-                facts,
-                startup_stalled,
-            } if startup_stalled || !facts.stop_requested => self
+        match (&process, outcome.kind) {
+            (_, SessionOutcomeKind::Stopped) => self.telemetry.stopped(),
+            // Some versions never tell that they have loaded.
+            (_, SessionOutcomeKind::Clean) if !self.evidence().gave_up => self.telemetry.success(),
+            (SettledProcess::NoChild { .. }, _) => self.telemetry.failure(None),
+            _ => self
                 .telemetry
                 .failure(Some(TelemetryErrorKind::LaunchStartupFailed)),
-            _ => self.telemetry.stopped(),
         }
         let (entry, result) = (Arc::clone(self), outcome.clone());
         let is_kept = blocking(move || Ok(entry.keep(&result))).await;
@@ -620,7 +619,8 @@ impl SessionEntry {
             Some(bytes) => state.logs.push(stream, bytes),
             None => state.logs.finish_stream(stream),
         };
-        let boot = state.logs.evidence().boot_observed;
+        let evidence = state.logs.evidence();
+        let (boot, has_loaded) = (evidence.boot_observed, evidence.has_loaded);
         if boot && state.boot_duration_ms.is_none() {
             state.boot_duration_ms = state
                 .process_started
@@ -628,6 +628,9 @@ impl SessionEntry {
         }
         let drained = state.logs.outputs_drained();
         drop(state);
+        if has_loaded {
+            self.telemetry.success();
+        }
         self.publish(|snapshot| {
             snapshot.boot_observed = boot;
             snapshot.output_drained = drained;
@@ -1908,16 +1911,13 @@ pub(super) mod tests {
             .await
             .publish(true, Some("4d8fa83c-5815-4ea2-aac1-ddcc336c405e"));
         let attempt = LaunchAttemptTelemetry::started(Some(telemetry.clone()), "fabric");
-        attempt.observe_startup(false, false, Duration::from_secs(60));
-        attempt.observe_startup(false, true, Duration::from_secs(29));
         assert_eq!(
             telemetry.queued_events_for_test(),
             vec![TelemetryEvent::LaunchStarted {
                 loader: Some(TelemetryLoader::Fabric)
             }]
         );
-        attempt.observe_startup(false, true, Duration::from_secs(30));
-        attempt.observe_startup(true, true, Duration::from_secs(31));
+        attempt.success();
         attempt.failure(Some(TelemetryErrorKind::LaunchStartupFailed));
         assert_eq!(
             telemetry.queued_events_for_test(),
@@ -1934,14 +1934,14 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn preboot_exit_emits_one_startup_failure_but_user_stop_has_no_error_event() {
+    async fn a_crash_while_loading_is_a_failure_but_a_stop_has_no_error_event() {
         let telemetry = Telemetry::configured_for_test();
         telemetry
             .consent_change()
             .await
             .publish(true, Some("4d8fa83c-5815-4ea2-aac1-ddcc336c405e"));
         let failed = entry(Some(telemetry.clone()));
-        let script = "printf 'early failure\\n' >&2; exit 1";
+        let script = "printf '[Render thread/INFO]: Setting user: Alex\\n'; exit 1";
         let ended = play(&failed, script, None, None).await;
         assert_eq!(ended.await.unwrap(), Blame::Everything);
         let stopped = entry(Some(telemetry.clone()));
