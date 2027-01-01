@@ -15,7 +15,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tauri::{AppHandle, Manager, Runtime};
+use tauri::{AppHandle, Manager};
 #[cfg(not(target_os = "macos"))]
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_updater::{RemoteRelease, Update, Updater, UpdaterExt};
@@ -151,10 +151,7 @@ fn updater_target() -> Option<String> {
     tauri_plugin_updater::target().map(|target| format!("axial-{target}"))
 }
 
-fn build_updater<R: Runtime>(
-    app: &AppHandle<R>,
-    target: &str,
-) -> tauri_plugin_updater::Result<Updater> {
+fn build_updater(app: &AppHandle, target: &str) -> tauri_plugin_updater::Result<Updater> {
     app.updater_builder()
         .target(target)
         .timeout(CHECK_TIMEOUT)
