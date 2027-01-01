@@ -506,18 +506,14 @@ impl ContentManifest {
         }
     }
 
-    pub fn try_upsert(&mut self, entry: ManifestEntry) -> ContentResult<Option<ManifestEntry>> {
-        Ok(self.try_upsert_batch(vec![entry])?.into_iter().next())
+    pub fn try_upsert(&mut self, entry: ManifestEntry) -> ContentResult<()> {
+        self.try_upsert_batch(vec![entry])
     }
 
     /// Checks all entries before it changes the first.
-    pub fn try_upsert_batch(
-        &mut self,
-        additions: Vec<ManifestEntry>,
-    ) -> ContentResult<Vec<ManifestEntry>> {
+    pub fn try_upsert_batch(&mut self, additions: Vec<ManifestEntry>) -> ContentResult<()> {
         let mut ids = HashSet::new();
         let mut candidate = self.clone();
-        let mut displaced = Vec::new();
         for entry in additions {
             if !ids.insert(entry.canonical_id.clone()) {
                 return Err(invalid("duplicate content identity"));
@@ -527,19 +523,14 @@ impl ContentManifest {
                 .iter()
                 .position(|old| old.canonical_id == entry.canonical_id)
             {
-                let old = std::mem::replace(&mut candidate.entries[index], entry);
-                if old.filename != candidate.entries[index].filename
-                    || old.kind != candidate.entries[index].kind
-                {
-                    displaced.push(old);
-                }
+                candidate.entries[index] = entry;
             } else {
                 candidate.entries.push(entry);
             }
         }
         candidate.encode_managed()?;
         *self = candidate;
-        Ok(displaced)
+        Ok(())
     }
 
     pub fn remove(&mut self, id: &CanonicalId) -> Option<ManifestEntry> {
@@ -549,26 +540,23 @@ impl ContentManifest {
             .map(|index| self.entries.remove(index))
     }
 
-    pub fn try_set_enabled(
-        &mut self,
-        id: &CanonicalId,
-        enabled: bool,
-    ) -> ContentResult<Option<bool>> {
+    /// Without an entry of this ID there is nothing to change.
+    pub fn try_set_enabled(&mut self, id: &CanonicalId, enabled: bool) -> ContentResult<()> {
         let Some(index) = self
             .entries
             .iter()
             .position(|entry| &entry.canonical_id == id)
         else {
-            return Ok(None);
+            return Ok(());
         };
         if self.entries[index].enabled == enabled {
-            return Ok(Some(false));
+            return Ok(());
         }
         let mut candidate = self.clone();
         candidate.entries[index].enabled = enabled;
         candidate.encode_managed()?;
         *self = candidate;
-        Ok(Some(true))
+        Ok(())
     }
 
     fn validate(&self) -> ContentResult<()> {
