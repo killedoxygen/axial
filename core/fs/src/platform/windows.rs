@@ -27,8 +27,6 @@ const ERROR_SHARING_VIOLATION: i32 = 32;
 const ERROR_DELETE_PENDING: i32 = 303;
 const STATUS_DELETE_PENDING: i32 = 0xC000_0056_u32 as i32;
 const OBJ_CASE_INSENSITIVE: u32 = 0x40;
-pub(crate) const MAX_TREE_CLEAR_DEPTH: usize = 128;
-const MAX_TREE_CLEAR_ENTRIES: usize = 1_000_000;
 const LEASE_NAME_CLASS_VALIDATION_ATTEMPTS: usize = 4;
 
 struct NtOpenResult {
@@ -1054,109 +1052,30 @@ pub(crate) fn validate_root_handle(root: &RootGuard) -> io::Result<()> {
     }
 }
 
-fn clear_directory_children(root: &DirectoryHandle) -> io::Result<()> {
-    struct ClearFrame {
-        directory: DirectoryHandle,
-        entries: Vec<(OsString, EntryKind)>,
-        depth: usize,
-        remove: Option<(OsString, Identity)>,
-    }
+pub(super) fn remove_tree_directory(
+    parent: &DirectoryHandle,
+    name: &OsStr,
+    retained: &DirectoryHandle,
+    expected: Identity,
+) -> io::Result<()> {
+    remove_tree_entry(parent, name, retained, expected)
+}
 
-    let root_listing = entries(root, MAX_TREE_CLEAR_ENTRIES + 1)?;
-    if !root_listing.complete {
-        return Err(io::Error::other(
-            "directory tree entry count exceeds bounded capacity",
-        ));
-    }
-    let mut total_entries = root_listing.entries.len();
-    if total_entries > MAX_TREE_CLEAR_ENTRIES {
-        return Err(io::Error::other(
-            "directory tree entry count exceeds bounded capacity",
-        ));
-    }
-    let mut stack = vec![ClearFrame {
-        directory: clone_directory_handle(root)?,
-        entries: root_listing.entries,
-        depth: 0,
-        remove: None,
-    }];
-    while let Some(frame) = stack.last_mut() {
-        if let Some((name, kind)) = frame.entries.pop() {
-            let (observed_kind, observed_identity) = entry_observation(&frame.directory, &name)?
-                .ok_or_else(|| {
-                    binding_changed("directory tree entry disappeared before admission")
-                })?;
-            if observed_kind != kind {
-                return Err(binding_changed(
-                    "directory tree entry changed classification",
-                ));
-            }
-            if observed_kind == EntryKind::Directory {
-                let child_depth = frame
-                    .depth
-                    .checked_add(1)
-                    .ok_or_else(|| io::Error::other("directory tree depth overflowed"))?;
-                if child_depth > MAX_TREE_CLEAR_DEPTH {
-                    return Err(io::Error::other(
-                        "directory tree depth exceeds bounded capacity",
-                    ));
-                }
-                let (child, identity) = open_directory(&frame.directory, &name)?;
-                if identity != observed_identity {
-                    return Err(binding_changed(
-                        "directory tree child changed before admission",
-                    ));
-                }
-                let listing = entries(&child, MAX_TREE_CLEAR_ENTRIES + 1)?;
-                if !listing.complete {
-                    return Err(io::Error::other(
-                        "directory tree entry count exceeds bounded capacity",
-                    ));
-                }
-                total_entries = total_entries
-                    .checked_add(listing.entries.len())
-                    .ok_or_else(|| io::Error::other("directory tree entry count overflowed"))?;
-                if total_entries > MAX_TREE_CLEAR_ENTRIES {
-                    return Err(io::Error::other(
-                        "directory tree entry count exceeds bounded capacity",
-                    ));
-                }
-                stack.push(ClearFrame {
-                    directory: child,
-                    entries: listing.entries,
-                    depth: child_depth,
-                    remove: Some((name, identity)),
-                });
-            } else {
-                let retained = nt_open_relative(
-                    &frame.directory,
-                    &name,
-                    FILE_READ_ATTRIBUTES | SYNCHRONIZE_ACCESS,
-                    ntapi::ntioapi::FILE_OPEN,
-                    ntapi::ntioapi::FILE_OPEN_REPARSE_POINT
-                        | ntapi::ntioapi::FILE_SYNCHRONOUS_IO_NONALERT,
-                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                )?;
-                if object_identity(&retained)? != observed_identity {
-                    return Err(binding_changed(
-                        "directory tree entry changed before admission",
-                    ));
-                }
-                remove_tree_entry(&frame.directory, &name, &retained, observed_identity)?;
-            }
-            continue;
-        }
-        let completed = stack.pop().expect("tree clear frame remains present");
-        let Some((name, identity)) = completed.remove else {
-            break;
-        };
-        let parent = &stack
-            .last()
-            .expect("non-root tree clear frame retains its parent")
-            .directory;
-        remove_tree_entry(parent, &name, &completed.directory, identity)?;
-    }
-    Ok(())
+pub(super) fn remove_tree_leaf(
+    parent: &DirectoryHandle,
+    name: &OsStr,
+    _expected_kind: EntryKind,
+    expected: Identity,
+) -> io::Result<()> {
+    let retained = nt_open_relative(
+        parent,
+        name,
+        FILE_READ_ATTRIBUTES | SYNCHRONIZE_ACCESS,
+        ntapi::ntioapi::FILE_OPEN,
+        ntapi::ntioapi::FILE_OPEN_REPARSE_POINT | ntapi::ntioapi::FILE_SYNCHRONOUS_IO_NONALERT,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+    )?;
+    remove_tree_entry(parent, name, &retained, expected)
 }
 
 fn remove_tree_entry(
@@ -1571,7 +1490,7 @@ pub(crate) fn write_at(file: &File, bytes: &[u8], offset: u64) -> io::Result<usi
     file.seek_write(bytes, offset)
 }
 
-fn entry_observation(
+pub(super) fn entry_observation(
     parent: &DirectoryHandle,
     name: &OsStr,
 ) -> io::Result<Option<(EntryKind, Identity)>> {
@@ -3418,8 +3337,4 @@ fn malformed_directory() -> io::Error {
 
 fn name_too_long() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, "leaf name is too long")
-}
-
-fn binding_changed(message: &'static str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message)
 }

@@ -182,9 +182,6 @@ fn directory_flags() -> OFlags {
 fn process_image_flags() -> OFlags {
     OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC
 }
-
-pub(crate) const MAX_TREE_CLEAR_DEPTH: usize = 128;
-const MAX_TREE_CLEAR_ENTRIES: usize = 1_000_000;
 const EXACT_DIRECTORY_BINDING_VALIDATION_ATTEMPTS: usize = 4;
 const LEASE_NAME_CLASS_VALIDATION_ATTEMPTS: usize = 4;
 
@@ -1114,106 +1111,25 @@ pub(crate) fn validate_root_handle(root: &RootGuard) -> io::Result<()> {
     }
 }
 
-fn clear_directory_children(root: &DirectoryHandle) -> io::Result<()> {
-    struct ClearFrame {
-        directory: DirectoryHandle,
-        entries: Vec<(OsString, EntryKind)>,
-        depth: usize,
-        remove: Option<(OsString, Identity)>,
-    }
-
-    let root_listing = entries(root, MAX_TREE_CLEAR_ENTRIES + 1)?;
-    if !root_listing.complete {
-        return Err(io::Error::other(
-            "directory tree entry count exceeds bounded capacity",
+pub(super) fn remove_tree_directory(
+    parent: &DirectoryHandle,
+    name: &OsStr,
+    retained: &DirectoryHandle,
+    expected: Identity,
+) -> io::Result<()> {
+    if directory_binding_state(parent, name, expected)? != BindingState::Exact {
+        return Err(binding_changed(
+            "directory tree child changed before removal",
         ));
     }
-    let mut total_entries = root_listing.entries.len();
-    if total_entries > MAX_TREE_CLEAR_ENTRIES {
-        return Err(io::Error::other(
-            "directory tree entry count exceeds bounded capacity",
-        ));
-    }
-    let mut stack = vec![ClearFrame {
-        directory: clone_directory_handle(root)?,
-        entries: root_listing.entries,
-        depth: 0,
-        remove: None,
-    }];
-    while let Some(frame) = stack.last_mut() {
-        if let Some((name, kind)) = frame.entries.pop() {
-            let (observed_kind, observed_identity) = entry_observation(&frame.directory, &name)?
-                .ok_or_else(|| {
-                    binding_changed("directory tree entry disappeared before admission")
-                })?;
-            if observed_kind != kind {
-                return Err(binding_changed(
-                    "directory tree entry changed classification",
-                ));
-            }
-            if observed_kind == EntryKind::Directory {
-                let child_depth = frame
-                    .depth
-                    .checked_add(1)
-                    .ok_or_else(|| io::Error::other("directory tree depth overflowed"))?;
-                if child_depth > MAX_TREE_CLEAR_DEPTH {
-                    return Err(io::Error::other(
-                        "directory tree depth exceeds bounded capacity",
-                    ));
-                }
-                let (child, identity) = open_directory(&frame.directory, &name)?;
-                if identity != observed_identity {
-                    return Err(binding_changed(
-                        "directory tree child changed before admission",
-                    ));
-                }
-                let listing = entries(&child, MAX_TREE_CLEAR_ENTRIES + 1)?;
-                if !listing.complete {
-                    return Err(io::Error::other(
-                        "directory tree entry count exceeds bounded capacity",
-                    ));
-                }
-                total_entries = total_entries
-                    .checked_add(listing.entries.len())
-                    .ok_or_else(|| io::Error::other("directory tree entry count overflowed"))?;
-                if total_entries > MAX_TREE_CLEAR_ENTRIES {
-                    return Err(io::Error::other(
-                        "directory tree entry count exceeds bounded capacity",
-                    ));
-                }
-                stack.push(ClearFrame {
-                    directory: child,
-                    entries: listing.entries,
-                    depth: child_depth,
-                    remove: Some((name, identity)),
-                });
-            } else {
-                remove_tree_leaf(&frame.directory, &name, observed_kind, observed_identity)?;
-            }
-            continue;
-        }
-        let completed = stack.pop().expect("tree clear frame remains present");
-        let Some((name, identity)) = completed.remove else {
-            break;
-        };
-        let parent = &stack
-            .last()
-            .expect("non-root tree clear frame retains its parent")
-            .directory;
-        if directory_binding_state(parent, &name, identity)? != BindingState::Exact {
-            return Err(binding_changed(
-                "directory tree child changed before removal",
-            ));
-        }
-        rfs::unlinkat(parent, &name, AtFlags::REMOVEDIR)?;
-        if !retained_directory_is_removed(&completed.directory, identity)? {
-            return Err(binding_changed("directory tree removal was not exact"));
-        }
+    rfs::unlinkat(parent, name, AtFlags::REMOVEDIR)?;
+    if !retained_directory_is_removed(retained, expected)? {
+        return Err(binding_changed("directory tree removal was not exact"));
     }
     Ok(())
 }
 
-fn remove_tree_leaf(
+pub(super) fn remove_tree_leaf(
     parent: &DirectoryHandle,
     name: &OsStr,
     expected_kind: EntryKind,
@@ -1444,7 +1360,7 @@ pub(crate) fn write_at(file: &File, bytes: &[u8], offset: u64) -> io::Result<usi
     file.write_at(bytes, offset)
 }
 
-fn entry_observation(
+pub(super) fn entry_observation(
     parent: &DirectoryHandle,
     name: &OsStr,
 ) -> io::Result<Option<(EntryKind, Identity)>> {
@@ -2766,8 +2682,4 @@ fn retained_file_identity(handle: &impl std::os::fd::AsFd) -> io::Result<(Identi
 
 fn normalize_link_count<T: Into<u64>>(links: T) -> u64 {
     links.into()
-}
-
-fn binding_changed(message: &'static str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message)
 }
