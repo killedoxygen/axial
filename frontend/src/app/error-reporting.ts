@@ -5,22 +5,14 @@ type FrontendErrorKind = 'error' | 'unhandledrejection' | 'render';
 
 const MAX_REPORTS_PER_SESSION = 5;
 
-let initialized = false;
 let reportsSent = 0;
 let reportingInFlight = false;
 let consecutiveReportingFailures = 0;
 const reportedKeys = new Set<string>();
 
 export function initErrorReporting(): void {
-  if (initialized || typeof window === 'undefined') return;
-  initialized = true;
-
-  const previousOnError = window.onerror;
-  window.onerror = (message, _source, _lineno, _colno, error): boolean | void => {
+  window.onerror = (_message, _source, _lineno, _colno, error) => {
     reportBrowserError('error', error);
-    if (typeof previousOnError === 'function') {
-      return previousOnError(message, _source, _lineno, _colno, error);
-    }
     return false;
   };
 
