@@ -25,7 +25,7 @@ import {
   launchSessionIsPlaying,
 } from '../../launch/presenters';
 import type { EnrichedInstance } from '../../generated/EnrichedInstance';
-import { packs, resources as fetchInstanceResources } from '../api';
+import { packs, resources as fetchInstanceResources, worlds as listWorlds } from '../api';
 import { type ResourceLoadState } from './resources';
 import { lastListing, readListing } from './listing-cache';
 import { useListing } from './listings';
@@ -80,6 +80,10 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
   const sessionActive = Boolean(session);
   const playing = launchSessionIsPlaying(session);
   const processLive = launchSessionHasLiveProcess(session);
+  // Not with the other resources: measuring large worlds takes a while, and only their own list needs it.
+  const worlds = useListing(id, 'worlds', () => listWorlds(id), `${processLive} ${inst?.launch_action.state_id}`);
+  const lastWorlds = useRef(worlds);
+  lastWorlds.current = worlds;
   const canStop = launchSessionCanStop(session);
   const sessionLabel = launchSessionActivityLabel(session);
   const launch = launchState.value;
@@ -130,8 +134,15 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
 
   const currentTab = selectedTabForCurrentInstance ?? defaultTabFor(inst);
   useEffect(() => {
-    if (!processLive || (currentTab !== 'logs' && currentTab !== 'screenshots' && currentTab !== 'worlds')) return;
-    return whileVisible(() => reloadResources(true), LOG_RESOURCE_POLL_MS);
+    if (!processLive) return;
+    if (currentTab === 'worlds') {
+      const reload = (): void => {
+        if (lastWorlds.current.status !== 'loading') lastWorlds.current.refresh();
+      };
+      return whileVisible(reload, LOG_RESOURCE_POLL_MS);
+    }
+    if (currentTab === 'logs' || currentTab === 'screenshots')
+      return whileVisible(() => reloadResources(true), LOG_RESOURCE_POLL_MS);
   }, [inst?.id, processLive, currentTab]);
 
   const revision = contentRevision.value;
@@ -196,7 +207,7 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
     mods: resources.data?.mods.length,
     resourcepacks: resourcePacks.data?.length,
     shaderpacks: shaderPacks.data?.length,
-    worlds: resources.data?.worlds.length,
+    worlds: worlds.data?.length,
     screenshots: resources.data?.screenshots.length,
     logs: resources.data?.logs.length,
   };
@@ -302,7 +313,7 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
           listing={activeTab === 'resourcepacks' ? resourcePacks : shaderPacks}
         />
       ) : activeTab === 'worlds' ? (
-        <WorldsPane inst={inst} resources={resources} onRefresh={reloadResources} />
+        <WorldsPane inst={inst} listing={worlds} />
       ) : activeTab === 'screenshots' ? (
         <ScreenshotsPane inst={inst} resources={resources} onRefresh={reloadResources} />
       ) : activeTab === 'logs' ? (

@@ -5,7 +5,8 @@ import { Button } from '../../../ui/Atoms';
 import { formatBytes, fmtRelative } from '../../../ui/format';
 import type { EnrichedInstance } from '../../../generated/EnrichedInstance';
 import { fileArtUrl } from '../../api';
-import { type ResourceLoadState } from '../resources';
+import type { InstanceWorldInfo } from '../../../generated/InstanceWorldInfo';
+import { type useListing } from '../listings';
 import { openInstanceFolder } from '../instance-actions';
 import { EntryPane, type EntryView } from '../components/entries';
 import { deleteWorlds, worldMenuItems } from '../world-actions';
@@ -13,15 +14,13 @@ import { resourceMutationState } from '../bulk-actions';
 
 export function WorldsPane({
   inst,
-  resources,
-  onRefresh,
+  listing,
 }: {
   inst: EnrichedInstance;
-  resources: ResourceLoadState;
-  onRefresh: () => void;
+  listing: ReturnType<typeof useListing<InstanceWorldInfo[]>>;
 }): JSX.Element {
   const busy = resourceMutationState(inst.id).status === 'pending';
-  const worlds = resources.data?.worlds;
+  const { data: worlds, refresh } = listing;
   const rows = useMemo(
     () =>
       (worlds ?? []).map((world): EntryView => ({
@@ -41,9 +40,9 @@ export function WorldsPane({
       instanceId={inst.id}
       noun="world"
       rows={rows}
-      state={resources}
-      expected={resources.data?.worlds.length}
-      onRefresh={onRefresh}
+      state={listing}
+      expected={worlds?.length}
+      onRefresh={refresh}
       onOpenFolder={openSaves}
       folderTip="Open saves"
       empty={{
@@ -61,7 +60,7 @@ export function WorldsPane({
           : [
               selectionItem,
               { divider: true, label: '', onSelect: () => undefined },
-              ...worldMenuItems(inst, key, onRefresh),
+              ...worldMenuItems(inst, key, refresh),
             ]
       }
       actions={(selected, clear) => [
@@ -76,9 +75,9 @@ export function WorldsPane({
               selected.map((view) => view.key),
               () => {
                 clear();
-                onRefresh();
+                refresh();
               },
-              onRefresh,
+              refresh,
             ),
         },
       ]}

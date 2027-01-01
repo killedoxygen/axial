@@ -1014,7 +1014,6 @@ function mockInstanceResources(instanceId: string): InstanceResourcesResponse {
     a.name.toLowerCase().localeCompare(b.name.toLowerCase()),
   );
   return {
-    worlds: [],
     mods,
     screenshots: [],
     logs: [],
@@ -1260,6 +1259,7 @@ const handlers: Record<string, Handler> = {
   'GET /instances/{id}/content/art': (_body, path) => mockContentArt(instanceIdFromSubPath(path)),
   'GET /instances/{id}/content/updates': (_body, path) => mockContentUpdates(instanceIdFromSubPath(path)),
   'GET /instances/{id}/resources': (_body, path) => mockInstanceResources(instanceIdFromSubPath(path)),
+  'GET /instances/{id}/worlds': () => [],
   'GET /instances/{id}/mods/metadata': (_body, path) => mockModMetadataList(instanceIdFromSubPath(path)),
   'GET /instances/{id}/resourcepacks': (_body, path) => mockPacks(instanceIdFromSubPath(path), 'resourcepacks'),
   'GET /instances/{id}/shaderpacks': (_body, path) => mockPacks(instanceIdFromSubPath(path), 'shaderpacks'),
@@ -1477,6 +1477,7 @@ function handlerKey(method: string, path: string): string {
   if (/^\/instances\/[^/]+\/content\/art$/.test(path)) return `${method} /instances/{id}/content/art`;
   if (/^\/instances\/[^/]+\/content\/updates$/.test(path)) return `${method} /instances/{id}/content/updates`;
   if (/^\/instances\/[^/]+\/resources$/.test(path)) return `${method} /instances/{id}/resources`;
+  if (/^\/instances\/[^/]+\/worlds$/.test(path)) return `${method} /instances/{id}/worlds`;
   if (/^\/instances\/[^/]+\/mods\/metadata$/.test(path)) return `${method} /instances/{id}/mods/metadata`;
   if (/^\/instances\/[^/]+\/mods\/import$/.test(path)) return `${method} /instances/{id}/mods/import`;
   if (/^\/instances\/[^/]+\/mods\/[^/]+$/.test(path)) return `${method} /instances/{id}/mods/{name}`;

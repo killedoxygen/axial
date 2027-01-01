@@ -33,6 +33,7 @@ use axial_app::{
         InstanceLogTailResponse, InstanceResourcesResponse, ResourceCommand,
         mods::{InstanceModMetadata, ModImportResponse},
         packs::InstancePackInfo,
+        worlds::InstanceWorldInfo,
     },
     runtime::model::JavaRuntimesResponse,
     settings::{ConfigPatch, ConfigView, FlagsResponse},
@@ -98,7 +99,7 @@ fn export(destination: &Path) -> Result<(), Box<dyn std::error::Error>> {
         CreateInstanceResponse, InstanceSetupPlanResponse,
         // Resources
         InstanceResourcesResponse, InstanceLogTailResponse, InstanceModMetadata, InstancePackInfo,
-        ModImportResponse, ResourceCommand,
+        InstanceWorldInfo, ModImportResponse, ResourceCommand,
         // Content
         Page<SearchItem>, ContentDetail, ResolutionPlan, TargetRef, CompatibilityResponse,
         InstalledContent, ArtResponse, UpdatesResponse, ModpackTarget, ModpackFilesPlan, RequiredRefusal,

@@ -5,6 +5,7 @@ import type { InstanceModMetadata } from '../generated/InstanceModMetadata';
 import type { InstancePackInfo } from '../generated/InstancePackInfo';
 import type { InstancePatch } from '../generated/InstancePatch';
 import type { InstanceResourcesResponse } from '../generated/InstanceResourcesResponse';
+import type { InstanceWorldInfo } from '../generated/InstanceWorldInfo';
 import type { JavaRuntimesResponse } from '../generated/JavaRuntimesResponse';
 import type { ModImportResponse } from '../generated/ModImportResponse';
 import type { CreateInstanceResponse } from '../generated/CreateInstanceResponse';
@@ -47,6 +48,10 @@ export function listJavaRuntimes(): Promise<JavaRuntimesResponse> {
 
 export function resources(id: string): Promise<InstanceResourcesResponse> {
   return request('GET', `${instance(id)}/resources`);
+}
+
+export function worlds(id: string): Promise<InstanceWorldInfo[]> {
+  return request('GET', `${instance(id)}/worlds`);
 }
 
 export function modMetadata(id: string): Promise<InstanceModMetadata[]> {

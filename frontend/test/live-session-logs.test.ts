@@ -249,7 +249,6 @@ test('settlement returns to file logs and keeps compressed archives selectable w
   h.props.resources = {
     status: 'ready',
     data: {
-      worlds: [],
       mods: [],
       screenshots: [],
       logs: [
