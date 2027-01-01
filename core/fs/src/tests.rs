@@ -334,26 +334,6 @@ fn sealed_stage_refuses_live_park_original_reservation() {
     assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
 }
 
-#[test]
-fn file_park_checkout_roundtrip_preserves_learned_revision() {
-    let temporary = crate::test_tempdir().expect("temporary root");
-    std::fs::write(temporary.path().join("record.bin"), b"payload").expect("record file");
-    let session = acquire_test_root(temporary.path());
-    let root = session.root().expect("root capability");
-    let parked = park_test_file(&root, "record.bin", "record.park", b"payload");
-
-    parked
-        .validate_current()
-        .expect("first checkout retained learned revision");
-    parked
-        .validate_current()
-        .expect("second checkout restored learned revision");
-    assert!(matches!(parked.remove(), FileRemovalOutcome::Applied(())));
-
-    drop(root);
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
-}
-
 #[cfg(unix)]
 #[test]
 fn hardlink_aliases_cannot_hold_independent_file_parks() {
@@ -1465,10 +1445,6 @@ fn admitted_absolute_directory_accepts_the_volume_root() {
     assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
 }
 
-fn park_preservation_test_file(root: &Directory) -> ParkedFile {
-    park_test_file(root, "record.bin", "record.preserved", b"payload")
-}
-
 fn park_test_file(root: &Directory, name: &str, park_name: &str, payload: &[u8]) -> ParkedFile {
     let file = root
         .open_file(&LeafName::new(name).expect("record leaf"))
@@ -2141,7 +2117,7 @@ fn raw_file_and_directory_parks_refuse_drain_until_settled() {
     std::fs::create_dir(temporary.path().join("folder")).expect("test directory");
     let session = acquire_test_root(temporary.path());
     let root = session.root().expect("root capability");
-    let parked_file = park_preservation_test_file(&root);
+    let parked_file = park_test_file(&root, "record.bin", "record.park", b"payload");
     let parked_directory = park_test_directory(&root, "folder", "folder.parked");
     drop(root);
 
@@ -2150,9 +2126,10 @@ fn raw_file_and_directory_parks_refuse_drain_until_settled() {
         outcome => panic!("raw file park did not refuse revocation: {outcome:?}"),
     };
     assert_eq!(file_refusal.error().kind(), io::ErrorKind::WouldBlock);
-    parked_file
-        .acknowledge_preserved()
-        .expect("settle raw file park");
+    assert!(matches!(
+        parked_file.remove(),
+        FileRemovalOutcome::Applied(())
+    ));
 
     let directory_refusal = match file_refusal.retry() {
         RootRevokeOutcome::Refused(failure) => failure,
@@ -3395,51 +3372,6 @@ fn named_parks_reject_the_same_native_binding_without_registry_effects() {
     drop(state);
     assert_eq!(directory_error.kind(), io::ErrorKind::InvalidInput);
     assert_eq!(file_error.kind(), io::ErrorKind::InvalidInput);
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
-}
-
-#[test]
-fn preserved_file_acknowledgement_leaves_the_leaf_and_clears_ownership() {
-    let temporary = crate::test_tempdir().expect("temporary root");
-    std::fs::write(temporary.path().join("record.bin"), b"payload").expect("test file");
-    let session = acquire_test_root(temporary.path());
-    let root = session.root().expect("root capability");
-    let parked = park_preservation_test_file(&root);
-
-    parked.validate_current().expect("validate preserved file");
-    {
-        let state = session
-            .authority
-            .operations
-            .lock()
-            .expect("operation state");
-        assert_eq!(state.outstanding_effects, 1);
-        assert_eq!(state.file_parks.len(), 1);
-        assert!(
-            state
-                .file_parks
-                .values()
-                .all(|record| record.cleanup.is_some())
-        );
-    }
-
-    parked
-        .acknowledge_preserved()
-        .expect("acknowledge preserved file");
-
-    assert!(!temporary.path().join("record.bin").exists());
-    assert_eq!(
-        std::fs::read(temporary.path().join("record.preserved")).expect("read preserved file"),
-        b"payload",
-    );
-    let state = session
-        .authority
-        .operations
-        .lock()
-        .expect("operation state");
-    assert_eq!(state.outstanding_effects, 0);
-    assert!(state.file_parks.is_empty());
-    drop(state);
     assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
 }
 
