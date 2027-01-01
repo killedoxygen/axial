@@ -56,8 +56,8 @@ impl fmt::Debug for LaunchAuthContext {
 #[derive(Clone)]
 pub(crate) struct LaunchOptions {
     pub delivery: Option<Arc<super::delivery::Prepared>>,
-    pub min_memory_mb: Option<i32>,
-    pub max_memory_mb: Option<i32>,
+    pub min_memory_mb: i32,
+    pub max_memory_mb: i32,
     pub resolution: Option<(u32, u32)>,
     pub extra_jvm_args: Vec<String>,
     pub jvm_preset: crate::settings::ConfigJvmPreset,
@@ -71,8 +71,8 @@ impl Default for LaunchOptions {
     fn default() -> Self {
         Self {
             delivery: None,
-            min_memory_mb: None,
-            max_memory_mb: None,
+            min_memory_mb: 512,
+            max_memory_mb: 4096,
             resolution: None,
             extra_jvm_args: Vec::new(),
             jvm_preset: crate::settings::ConfigJvmPreset::Automatic,
