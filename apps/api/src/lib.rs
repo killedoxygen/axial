@@ -92,7 +92,7 @@ pub struct DesktopServices {
     pub sessions: SessionManager,
     pub skins: Arc<ProfileMedia>,
     pub reports: LaunchReportStore,
-    pub content_mutations: Arc<ContentMutations>,
+    pub content_mutations: ContentMutations,
     pub import: ImportService,
     pub picked: PickedFiles,
 }
@@ -389,14 +389,12 @@ async fn start_profile_inner(
             let content = ContentService::default();
             #[cfg(test)]
             let content = content_base_url.map_or(content, |url| ContentService::at(&url));
-            let content = Arc::new(content);
-            let content_mutations =
-                Arc::new(ContentMutations::new(directories.clone(), tasks.clone()));
+            let content_mutations = ContentMutations::new(directories.clone(), tasks.clone());
             let installs =
                 Arc::new(installs.with_content(content.clone(), content_mutations.clone()));
             let resources = Arc::new(ResourceService::new(
                 directories.clone(),
-                content_mutations.as_ref().clone(),
+                content_mutations.clone(),
                 tasks.clone(),
             ));
             let music = Arc::new(MusicService::new(music_folder, tasks.clone()));
@@ -409,39 +407,40 @@ async fn start_profile_inner(
                 root_pin,
             )
             .map_err(|error| error.to_string())?;
-            let guard = Guard::new(metadata.clone(), content.as_ref().clone());
-            let launch = Arc::new(
-                LaunchCoordinator::new(
-                    directories.clone(),
-                    accounts.clone(),
-                    settings.clone(),
-                    installs.as_ref().clone(),
-                    runtimes.clone(),
-                    auth.clone(),
-                    skins.clone(),
-                    sessions.clone(),
-                    tasks.clone(),
-                )
-                .with_guard(guard.clone())
-                .with_telemetry(telemetry.clone()),
-            );
+            let guard = Guard::new(metadata.clone(), content.clone());
+            let launch = LaunchCoordinator::new(
+                directories.clone(),
+                accounts.clone(),
+                settings.clone(),
+                installs.as_ref().clone(),
+                runtimes.clone(),
+                auth.clone(),
+                skins.clone(),
+                sessions.clone(),
+                tasks.clone(),
+            )
+            .with_guard(guard.clone())
+            .with_telemetry(telemetry.clone());
             let finder = Finder::new(
                 directories,
-                launch.as_ref().clone(),
+                launch.clone(),
                 installs.as_ref().clone(),
-                content.as_ref().clone(),
-                content_mutations.as_ref().clone(),
+                content.clone(),
+                content_mutations.clone(),
                 sessions.clone(),
                 metadata,
                 tasks,
             );
-            let setup = Arc::new(
-                SetupService::new(instances.clone(), catalog, installs.clone())
-                    .with_content(content.clone(), content_mutations.clone()),
-            );
+            let setup = Arc::new(SetupService::new(
+                instances.clone(),
+                catalog,
+                installs.clone(),
+                content.clone(),
+                content_mutations.clone(),
+            ));
             let content_routes = Arc::new(routes::content::ContentRoutes {
-                service: content.as_ref().clone(),
-                mutations: content_mutations.as_ref().clone(),
+                service: content.clone(),
+                mutations: content_mutations.clone(),
                 queue: installs.clone(),
                 setup: setup.clone(),
             });
@@ -539,10 +538,7 @@ async fn start_profile_inner(
         .merge(routes::install::router(installs.clone(), setup.clone()))
         .merge(routes::import::router(import.clone()))
         .merge(routes::java::router(runtimes))
-        .merge(routes::launch::router(
-            launch.as_ref().clone(),
-            sessions.clone(),
-        ))
+        .merge(routes::launch::router(launch.clone(), sessions.clone()))
         .merge(routes::launch::reports_router(reports.clone()))
         .merge(routes::faults::router(finder.clone(), resources.clone()))
         .merge(routes::skin::router(skins.clone()))

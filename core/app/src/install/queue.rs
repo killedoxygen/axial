@@ -191,7 +191,7 @@ pub struct InstallQueue {
     inner: Arc<Inner>,
     work: PhysicalWorkOwner,
     telemetry: Option<Arc<Telemetry>>,
-    content: Option<(Arc<ContentService>, Arc<ContentMutations>)>,
+    content: Option<(ContentService, ContentMutations)>,
     #[cfg(feature = "test-support")]
     test_endpoints: Option<InstallTestEndpoints>,
     #[cfg(test)]
@@ -458,11 +458,7 @@ impl InstallQueue {
         self
     }
 
-    pub fn with_content(
-        mut self,
-        content: Arc<ContentService>,
-        mutations: Arc<ContentMutations>,
-    ) -> Self {
+    pub fn with_content(mut self, content: ContentService, mutations: ContentMutations) -> Self {
         self.content = Some((content, mutations));
         self
     }
@@ -1532,7 +1528,6 @@ impl InstallQueue {
             .get_live(&instance_id)
             .map_err(|_| WorkFailure::Failed(InstallError::NotFound))?;
         let mut mutations = mutations
-            .as_ref()
             .clone()
             .with_progress(self.progress_of(id))
             .with_completion(self.completion(id));
@@ -1737,10 +1732,7 @@ impl InstallQueue {
             }
             publish(&self.inner, &state);
         }
-        let mut mutations = mutations
-            .as_ref()
-            .clone()
-            .with_progress(self.progress_of(id));
+        let mut mutations = mutations.clone().with_progress(self.progress_of(id));
         let queue = self.clone();
         let worker_id = id.to_owned();
         let joined = (|| -> Result<_, InstallError> {
@@ -2517,8 +2509,8 @@ pub(crate) mod tests {
         let first = create(&instances, "First census target").await;
         let second = create(&instances, "Second census target").await;
         let queue = queue.with_content(
-            Arc::new(ContentService::default()),
-            Arc::new(ContentMutations::new(directories, owner.clone())),
+            ContentService::default(),
+            ContentMutations::new(directories, owner.clone()),
         );
         let mut ids = Vec::new();
         for (index, instance) in [&first, &first, &first, &second].into_iter().enumerate() {
@@ -3027,8 +3019,8 @@ pub(crate) mod tests {
                 exclusions.clone(),
             );
             let instances = Arc::new(InstanceService::new(directories.clone(), owner.clone()));
-            let content = Arc::new(ContentService::default());
-            let mutations = Arc::new(ContentMutations::new(directories, owner.clone()));
+            let content = ContentService::default();
+            let mutations = ContentMutations::new(directories, owner.clone());
             let work = crate::instances::setup::tests::pending_content_work(
                 instances.clone(),
                 content.clone(),

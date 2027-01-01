@@ -8,7 +8,7 @@ const BUILD_ID_PREFIX: &str = "loader-build-v1-";
 const BUILD_ID_DOMAIN: &[u8] = b"axial-loader-build";
 
 pub fn is_canonical_installed_loader_id(version_id: &str) -> bool {
-    decode_installed_version_id(version_id).is_ok()
+    decode_installed_version_id(version_id).is_some()
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -123,71 +123,33 @@ pub fn installed_version_id_for(
     Ok(version_id)
 }
 
-/// Reads the loader and its versions from the ID. The build is still looked up
-/// when it is installed.
-pub fn decode_installed_version_id(
-    version_id: &str,
-) -> Result<InstalledLoaderIdentity, LoaderError> {
-    if version_id.len() > MAX_VERSION_ID_BYTES {
-        return Err(invalid_identity("encoded loader version id is too long"));
-    }
-    let encoded = version_id
-        .strip_prefix(INSTALLED_VERSION_ID_PREFIX)
-        .ok_or_else(|| invalid_identity("installed loader version id has an invalid prefix"))?;
-    let payload = URL_SAFE_NO_PAD
-        .decode(encoded)
-        .map_err(|_| invalid_identity("installed loader version id payload is invalid"))?;
-    let mut remaining = payload.as_slice();
-
-    if take_payload_bytes(&mut remaining, INSTALLED_VERSION_ID_DOMAIN.len())
-        != Some(INSTALLED_VERSION_ID_DOMAIN)
-        || take_payload_bytes(&mut remaining, 1) != Some(&[0])
-    {
-        return Err(invalid_identity(
-            "installed loader version id domain is invalid",
-        ));
-    }
-
-    let component_id = take_payload_bytes(&mut remaining, 1)
-        .and_then(|tag| component_from_tag(tag[0]))
-        .ok_or_else(|| invalid_identity("installed loader version id component is invalid"))?;
-    let minecraft_version = take_identity_coordinate(&mut remaining, "Minecraft version")?;
-    let loader_version = take_identity_coordinate(&mut remaining, "loader version")?;
-    if !remaining.is_empty() {
-        return Err(invalid_identity(
-            "installed loader version id has trailing data",
-        ));
-    }
-
+/// Reads the loader and its versions from an ID that [`installed_version_id_for`] gives. The build is
+/// still looked up when it is installed.
+pub fn decode_installed_version_id(version_id: &str) -> Option<InstalledLoaderIdentity> {
+    let encoded = version_id.strip_prefix(INSTALLED_VERSION_ID_PREFIX)?;
+    let payload = URL_SAFE_NO_PAD.decode(encoded).ok()?;
+    let mut remaining = payload
+        .strip_prefix(INSTALLED_VERSION_ID_DOMAIN)?
+        .strip_prefix(&[0])?;
+    let tag = take_payload_bytes(&mut remaining, 1)?[0];
     let identity = InstalledLoaderIdentity {
-        component_id,
-        minecraft_version,
-        loader_version,
+        component_id: component_from_tag(tag)?,
+        minecraft_version: take_text(&mut remaining)?,
+        loader_version: take_text(&mut remaining)?,
     };
-    let canonical = installed_version_id_for(
+    // Whatever else is wrong with it gives another ID, or none.
+    let again = installed_version_id_for(
         identity.component_id,
         &identity.minecraft_version,
         &identity.loader_version,
-    )?;
-    if canonical != version_id {
-        return Err(invalid_identity(
-            "installed loader version id is not canonical",
-        ));
-    }
-    Ok(identity)
+    );
+    (again.ok()? == version_id).then_some(identity)
 }
 
-fn take_identity_coordinate(remaining: &mut &[u8], name: &str) -> Result<String, LoaderError> {
-    let length = take_payload_bytes(remaining, size_of::<u16>())
-        .map(|bytes| u16::from_be_bytes([bytes[0], bytes[1]]) as usize)
-        .ok_or_else(|| invalid_identity(&format!("{name} length is missing")))?;
-    let bytes = take_payload_bytes(remaining, length)
-        .ok_or_else(|| invalid_identity(&format!("{name} length is invalid")))?;
-    let value = std::str::from_utf8(bytes)
-        .map_err(|_| invalid_identity(&format!("{name} is not UTF-8")))?
-        .to_string();
-    validate_identity_coordinate(&value, name)?;
-    Ok(value)
+fn take_text(remaining: &mut &[u8]) -> Option<String> {
+    let length = take_payload_bytes(remaining, size_of::<u16>())?;
+    let length = u16::from_be_bytes([length[0], length[1]]) as usize;
+    String::from_utf8(take_payload_bytes(remaining, length)?.to_vec()).ok()
 }
 
 fn take_payload_bytes<'a>(remaining: &mut &'a [u8], length: usize) -> Option<&'a [u8]> {
@@ -291,6 +253,26 @@ mod tests {
         .expect_err("oversized encoded id");
 
         assert!(error.to_string().contains("too long"));
+    }
+
+    #[test]
+    fn an_id_that_would_not_be_written_so_is_refused() {
+        let id = installed_version_id_for(LoaderComponentId::Fabric, "1.21.1", "0.16.10").unwrap();
+        let encoded = id.strip_prefix(INSTALLED_VERSION_ID_PREFIX).unwrap();
+        let mut trailing = URL_SAFE_NO_PAD.decode(encoded).unwrap();
+        trailing.push(0);
+        for wrong in [
+            format!("loader-v1-{encoded}"),
+            format!(
+                "{INSTALLED_VERSION_ID_PREFIX}{}",
+                URL_SAFE_NO_PAD.encode(trailing)
+            ),
+            format!("{id}{}", "A".repeat(MAX_VERSION_ID_BYTES)),
+            id[..id.len() - 4].to_string(),
+            INSTALLED_VERSION_ID_PREFIX.to_string(),
+        ] {
+            assert_eq!(decode_installed_version_id(&wrong), None, "{wrong}");
+        }
     }
 
     #[test]

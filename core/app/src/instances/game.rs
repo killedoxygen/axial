@@ -40,7 +40,7 @@ impl Game {
 
     /// The id of an installed version says everything about it.
     pub fn named(version_id: &str) -> Self {
-        let found = loaders::api::decode_installed_version_id(version_id).ok();
+        let found = loaders::api::decode_installed_version_id(version_id);
         Self {
             version_id: version_id.to_owned(),
             loader_key: found
@@ -77,9 +77,8 @@ impl Game {
 
     /// What installs this game.
     pub(crate) fn install_item(&self) -> InstallItem {
-        let loader = loaders::api::decode_installed_version_id(&self.version_id)
-            .ok()
-            .map(|found| InstallLoaderItem {
+        let loader = loaders::api::decode_installed_version_id(&self.version_id).map(|found| {
+            InstallLoaderItem {
                 component_id: found.component_id(),
                 build_id: loaders::build_id_for(
                     found.component_id(),
@@ -88,7 +87,8 @@ impl Game {
                 ),
                 minecraft_version: found.minecraft_version().to_owned(),
                 loader_version: found.loader_version().to_owned(),
-            });
+            }
+        });
         InstallItem {
             version_id: self.version_id.clone(),
             loader,
@@ -149,7 +149,7 @@ impl SetupService {
         id: &InstanceId,
         selections: &[ResolutionSelection],
     ) -> Result<(TargetedPlan, Option<Game>), MutationError> {
-        let (content, mutations) = self.content.as_ref().ok_or(MutationError::Unavailable)?;
+        let (content, mutations) = (&self.content, &self.mutations);
         match mutations.plan(content, id, selections).await {
             Err(MutationError::NeedsLoader(_)) => {}
             planned => return Ok((planned?, None)),
@@ -159,7 +159,7 @@ impl SetupService {
             Some(game) => game,
             None => self.loader_for(id, selections).await?,
         };
-        let mutations = mutations.as_ref().clone().with_game(game.clone());
+        let mutations = mutations.clone().with_game(game.clone());
         Ok((mutations.plan(content, id, selections).await?, Some(game)))
     }
 
@@ -169,12 +169,13 @@ impl SetupService {
         pack: &CanonicalId,
         version_id: Option<&str>,
     ) -> Result<ModpackFilesPlan, MutationError> {
-        let (content, mutations) = self.content.as_ref().ok_or(MutationError::Unavailable)?;
-        let mut mutations = mutations.as_ref().clone();
+        let mut mutations = self.mutations.clone();
         if let Some(game) = self.installs.coming_game(id) {
             mutations = mutations.with_game(game);
         }
-        mutations.pack_files(content, id, pack, version_id).await
+        mutations
+            .pack_files(&self.content, id, pack, version_id)
+            .await
     }
 
     /// The loader for content in a plain instance: the one with which most of it works, and
@@ -184,11 +185,10 @@ impl SetupService {
         id: &InstanceId,
         selections: &[ResolutionSelection],
     ) -> Result<Game, MutationError> {
-        let (content, _) = self.content.as_ref().ok_or(MutationError::Unavailable)?;
         let record = self.instances.registry().get_live(id);
         let record = record.map_err(|_| MutationError::Unavailable)?;
         let minecraft = &record.minecraft_version;
-        let loaders = compatibility::loaders_for(content, selections, minecraft).await?;
+        let loaders = compatibility::loaders_for(&self.content, selections, minecraft).await?;
         let pin = self.instances.directories().library().admit();
         let pin = pin.map_err(|_| MutationError::Unavailable)?;
         let library = pin
