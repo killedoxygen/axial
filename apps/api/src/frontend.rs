@@ -16,14 +16,6 @@ pub(crate) fn router(api: Router) -> Router {
 }
 
 async fn serve_embedded_frontend(uri: Uri) -> Response {
-    // An unknown API path must not answer with the page.
-    if uri.path() == "/api" || uri.path().starts_with("/api/") {
-        return crate::routes::error::ApiError::new(
-            StatusCode::NOT_FOUND,
-            "API route was not found",
-        )
-        .into_response();
-    }
     let path = uri.path().trim_start_matches('/');
     let file = EMBEDDED_FRONTEND
         .get_file(path)
