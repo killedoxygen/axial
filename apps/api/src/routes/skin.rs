@@ -60,9 +60,9 @@ struct LookupQuery {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProfileFileQuery {
-    texture: Option<String>,
-    profile: Option<String>,
-    skin: Option<String>,
+    texture: String,
+    profile: String,
+    skin: String,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -140,15 +140,11 @@ async fn profile_file(
     State(service): State<SkinState>,
     parameters: Result<Query<ProfileFileQuery>, QueryRejection>,
 ) -> Media {
-    let parameters = query(parameters)?;
+    let skin = query(parameters)?;
     let png = service
-        .profile_file_for_identity(
-            parameters.texture.as_deref(),
-            parameters.profile.as_deref(),
-            parameters.skin.as_deref(),
-        )
+        .profile_file(&skin.texture, &skin.profile, &skin.skin)
         .await?;
-    Ok(image(png, parameters.texture.is_some()))
+    Ok(image(png, true))
 }
 
 async fn cape_file(

@@ -149,34 +149,19 @@ impl ProfileMedia {
         })
     }
 
-    pub async fn profile_file(&self, texture: Option<&str>) -> Result<Vec<u8>, ProfileMediaError> {
-        if let Some(texture) = texture {
-            return self.delivery.skin(texture).await;
-        }
-        let account = self.selected_online()?;
-        self.delivery
-            .skin(profile_texture(profile(&account)?)?)
-            .await
-    }
-
-    pub async fn profile_file_for_identity(
+    /// A skin that this profile has.
+    pub async fn profile_file(
         &self,
-        texture: Option<&str>,
-        profile_id: Option<&str>,
-        skin_id: Option<&str>,
+        texture: &str,
+        profile_id: &str,
+        skin_id: &str,
     ) -> Result<Vec<u8>, ProfileMediaError> {
-        if profile_id.is_none() && skin_id.is_none() {
-            return self.profile_file(texture).await;
-        }
-        let (Some(texture), Some(profile_id)) = (texture, profile_id) else {
-            return Err(ProfileMediaError::InvalidTexture);
-        };
         let account_id =
             AccountId::microsoft(profile_id).map_err(|_| ProfileMediaError::InvalidTexture)?;
         let account = self.accounts.get(&account_id).map_err(account_error)?;
         let requested = self.delivery.lookup.texture_url(texture)?;
         if !profile(&account)?.skins.iter().any(|skin| {
-            skin_id.is_none_or(|id| skin.id == id)
+            skin.id == skin_id
                 && self
                     .delivery
                     .lookup
@@ -1119,44 +1104,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn profile_texture_queries_validate_the_complete_identity_tuple() {
+    async fn a_profile_picture_needs_the_profile_and_the_texture_to_match() {
         let (_directory, service, _, _, _) =
             fixture("http://127.0.0.1:1", profile(Some(FIRST_URL), false)).await;
-        assert!(
-            service
-                .profile_file_for_identity(Some(FIRST_URL), Some(PROFILE_ID), Some("skin"))
-                .await
-                .is_ok()
-        );
-        assert_eq!(
-            service
-                .profile_file_for_identity(Some(SECOND_URL), Some(PROFILE_ID), Some("skin"))
-                .await,
-            Err(ProfileMediaError::StaleIdentity)
-        );
-        assert_eq!(
-            service
-                .profile_file_for_identity(
-                    Some(FIRST_URL),
-                    Some("22345678123442348234123456789abc"),
-                    Some("skin")
-                )
-                .await,
-            Err(ProfileMediaError::StaleIdentity)
-        );
-        assert_eq!(
-            service
-                .profile_file_for_identity(Some(FIRST_URL), None, Some("skin"))
-                .await,
-            Err(ProfileMediaError::InvalidTexture)
-        );
+        // Another account can be the chosen one by now.
         service.accounts.add_offline("Steve").unwrap();
         assert!(
             service
-                .profile_file_for_identity(Some(FIRST_URL), Some(PROFILE_ID), None)
+                .profile_file(FIRST_URL, PROFILE_ID, "skin")
                 .await
                 .is_ok()
         );
+        for (texture, profile_id) in [
+            (SECOND_URL, PROFILE_ID),
+            (FIRST_URL, "22345678123442348234123456789abc"),
+        ] {
+            assert_eq!(
+                service.profile_file(texture, profile_id, "skin").await,
+                Err(ProfileMediaError::StaleIdentity)
+            );
+        }
         close(&service).await;
         assert!(matches!(
             service
