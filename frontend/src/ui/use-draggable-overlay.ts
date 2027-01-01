@@ -4,6 +4,8 @@ import { local, saveLocalState } from '../app/local-state';
 import { Sound } from '../app/sound';
 import type { OverlayPosition } from '../app/local-state';
 
+/** How far an overlay stays from the edge of the window. */
+const CLAMP_MARGIN = 16;
 const DRAG_IGNORE_SELECTOR = 'input, textarea, select, button, a, [data-drag-ignore="true"]';
 
 interface OverlaySize {
@@ -21,7 +23,6 @@ interface DragState {
 export interface DraggableOverlayOptions {
   id: string;
   enabled: boolean;
-  clampMargin?: number;
 }
 
 export interface DraggableOverlayResult<T extends HTMLElement> {
@@ -29,7 +30,6 @@ export interface DraggableOverlayResult<T extends HTMLElement> {
   dragHandleProps: {
     onPointerDown: (event: TargetedPointerEvent<HTMLElement>) => void;
   };
-  isDragging: boolean;
   isPositioned: boolean;
   style: CSSProperties | undefined;
 }
@@ -50,22 +50,22 @@ interface AxisBounds {
   max: number;
 }
 
-function axisBounds(viewportSize: number, surfaceSize: number, margin: number): AxisBounds {
+function axisBounds(viewportSize: number, surfaceSize: number): AxisBounds {
   const widestVisibleOrigin = Math.max(0, viewportSize - surfaceSize);
-  const min = Math.min(margin, widestVisibleOrigin);
-  const max = Math.max(min, viewportSize - surfaceSize - margin);
+  const min = Math.min(CLAMP_MARGIN, widestVisibleOrigin);
+  const max = Math.max(min, viewportSize - surfaceSize - CLAMP_MARGIN);
   return { min, max };
 }
 
-function clampAxis(value: number, viewportSize: number, surfaceSize: number, margin: number): number {
-  const { min, max } = axisBounds(viewportSize, surfaceSize, margin);
+function clampAxis(value: number, viewportSize: number, surfaceSize: number): number {
+  const { min, max } = axisBounds(viewportSize, surfaceSize);
   return Math.min(Math.max(value, min), max);
 }
 
-function clampPosition(point: OverlayPosition, size: OverlaySize, margin: number): OverlayPosition {
+function clampPosition(point: OverlayPosition, size: OverlaySize): OverlayPosition {
   return {
-    x: clampAxis(point.x, window.innerWidth, size.width, margin),
-    y: clampAxis(point.y, window.innerHeight, size.height, margin),
+    x: clampAxis(point.x, window.innerWidth, size.width),
+    y: clampAxis(point.y, window.innerHeight, size.height),
   };
 }
 
@@ -74,55 +74,37 @@ function clampScale(value: number | undefined): number | null {
   return Math.min(Math.max(value, 0), 1);
 }
 
-function axisScale(
-  value: number,
-  viewportSize: number,
-  surfaceSize: number,
-  margin: number,
-  fallback?: number,
-): number {
-  const { min, max } = axisBounds(viewportSize, surfaceSize, margin);
+function axisScale(value: number, viewportSize: number, surfaceSize: number, fallback?: number): number {
+  const { min, max } = axisBounds(viewportSize, surfaceSize);
   if (max === min) return clampScale(fallback) ?? 0.5;
   return Math.min(Math.max((value - min) / (max - min), 0), 1);
 }
 
-function axisFromScale(
-  scale: number | undefined,
-  fallback: number,
-  viewportSize: number,
-  surfaceSize: number,
-  margin: number,
-): number {
+function axisFromScale(scale: number | undefined, fallback: number, viewportSize: number, surfaceSize: number): number {
   const ratio = clampScale(scale);
   if (ratio === null) return fallback;
-  const { min, max } = axisBounds(viewportSize, surfaceSize, margin);
+  const { min, max } = axisBounds(viewportSize, surfaceSize);
   return min + (max - min) * ratio;
 }
 
-function withScales(
-  point: OverlayPosition,
-  size: OverlaySize,
-  margin: number,
-  fallback?: OverlayPosition,
-): OverlayPosition {
+function withScales(point: OverlayPosition, size: OverlaySize, fallback?: OverlayPosition): OverlayPosition {
   // Store viewport-relative scales so overlays survive window resizes.
-  const clamped = clampPosition(point, size, margin);
+  const clamped = clampPosition(point, size);
   return {
     x: clamped.x,
     y: clamped.y,
-    scaleX: axisScale(clamped.x, window.innerWidth, size.width, margin, fallback?.scaleX),
-    scaleY: axisScale(clamped.y, window.innerHeight, size.height, margin, fallback?.scaleY),
+    scaleX: axisScale(clamped.x, window.innerWidth, size.width, fallback?.scaleX),
+    scaleY: axisScale(clamped.y, window.innerHeight, size.height, fallback?.scaleY),
   };
 }
 
-function resolvePosition(point: OverlayPosition, size: OverlaySize, margin: number): OverlayPosition {
+function resolvePosition(point: OverlayPosition, size: OverlaySize): OverlayPosition {
   return withScales(
     {
-      x: axisFromScale(point.scaleX, point.x, window.innerWidth, size.width, margin),
-      y: axisFromScale(point.scaleY, point.y, window.innerHeight, size.height, margin),
+      x: axisFromScale(point.scaleX, point.x, window.innerWidth, size.width),
+      y: axisFromScale(point.scaleY, point.y, window.innerHeight, size.height),
     },
     size,
-    margin,
     point,
   );
 }
@@ -158,14 +140,12 @@ function persistPosition(id: string, point: OverlayPosition): void {
 export function useDraggableOverlay<T extends HTMLElement>({
   id,
   enabled,
-  clampMargin = 16,
 }: DraggableOverlayOptions): DraggableOverlayResult<T> {
   const surfaceRef = useRef<T>(null);
   const dragRef = useRef<DragState | null>(null);
   const cleanupDragRef = useRef<(() => void) | null>(null);
   const frameRef = useRef<number | null>(null);
   const [position, setPosition] = useState<OverlayPosition | null>(() => storedPosition(id));
-  const [isDragging, setIsDragging] = useState(false);
   const positionRef = useRef<OverlayPosition | null>(position);
 
   useEffect(() => {
@@ -206,7 +186,6 @@ export function useDraggableOverlay<T extends HTMLElement>({
       cleanupDragRef.current = null;
       dragRef.current = null;
       cancelQueuedPosition();
-      setIsDragging(false);
       return;
     }
 
@@ -220,7 +199,7 @@ export function useDraggableOverlay<T extends HTMLElement>({
       const el = surfaceRef.current;
       if (!el) return;
       const rect = el.getBoundingClientRect();
-      const next = resolvePosition(saved, { width: rect.width, height: rect.height }, clampMargin);
+      const next = resolvePosition(saved, { width: rect.width, height: rect.height });
       positionRef.current = next;
       setPosition(next);
       applyPosition(next);
@@ -228,7 +207,7 @@ export function useDraggableOverlay<T extends HTMLElement>({
     });
 
     return () => window.cancelAnimationFrame(frame);
-  }, [applyPosition, cancelQueuedPosition, clampMargin, enabled, id]);
+  }, [applyPosition, cancelQueuedPosition, enabled, id]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -238,7 +217,7 @@ export function useDraggableOverlay<T extends HTMLElement>({
       const el = surfaceRef.current;
       if (!current || !el) return;
       const rect = el.getBoundingClientRect();
-      const next = resolvePosition(current, { width: rect.width, height: rect.height }, clampMargin);
+      const next = resolvePosition(current, { width: rect.width, height: rect.height });
       positionRef.current = next;
       setPosition(next);
       applyPosition(next);
@@ -253,7 +232,7 @@ export function useDraggableOverlay<T extends HTMLElement>({
       window.removeEventListener('resize', handleResize);
       resizeObserver?.disconnect();
     };
-  }, [applyPosition, clampMargin, enabled, id]);
+  }, [applyPosition, enabled, id]);
 
   useEffect(() => {
     return () => {
@@ -277,7 +256,7 @@ export function useDraggableOverlay<T extends HTMLElement>({
 
       const rect = el.getBoundingClientRect();
       const size = { width: rect.width, height: rect.height };
-      const origin = withScales({ x: rect.left, y: rect.top }, size, clampMargin);
+      const origin = withScales({ x: rect.left, y: rect.top }, size);
       dragRef.current = {
         startClientX: event.clientX,
         startClientY: event.clientY,
@@ -287,7 +266,6 @@ export function useDraggableOverlay<T extends HTMLElement>({
       positionRef.current = origin;
       setPosition(origin);
       applyPosition(origin);
-      setIsDragging(true);
 
       const previousUserSelect = document.body.style.userSelect;
       const previousCursor = document.body.style.cursor;
@@ -309,7 +287,6 @@ export function useDraggableOverlay<T extends HTMLElement>({
         cleanup();
         if (moved) Sound.ui('drop');
         dragRef.current = null;
-        setIsDragging(false);
         const current = positionRef.current;
         if (current) {
           applyPosition(current);
@@ -329,7 +306,6 @@ export function useDraggableOverlay<T extends HTMLElement>({
             y: drag.origin.y + moveEvent.clientY - drag.startClientY,
           },
           drag.size,
-          clampMargin,
           drag.origin,
         );
         queuePosition(next);
@@ -344,7 +320,7 @@ export function useDraggableOverlay<T extends HTMLElement>({
       window.addEventListener('pointercancel', onPointerCancel);
       event.preventDefault();
     },
-    [applyPosition, cancelQueuedPosition, clampMargin, enabled, id, queuePosition],
+    [applyPosition, cancelQueuedPosition, enabled, id, queuePosition],
   );
 
   const style = useMemo<CSSProperties | undefined>(() => {
@@ -359,7 +335,6 @@ export function useDraggableOverlay<T extends HTMLElement>({
   return {
     surfaceRef,
     dragHandleProps: { onPointerDown: startDrag },
-    isDragging,
     isPositioned: !!position,
     style,
   };
