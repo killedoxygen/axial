@@ -83,18 +83,7 @@ pub(super) async fn server(
 }
 
 pub(super) fn png(red: u8) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    {
-        let mut encoder = png::Encoder::new(&mut bytes, 64, 64);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        encoder
-            .write_header()
-            .unwrap()
-            .write_image_data(&[red, 20, 30, 255].repeat(64 * 64))
-            .unwrap();
-    }
-    bytes
+    crate::media::tests::png(64, 64, &[red, 20, 30, 255].repeat(64 * 64))
 }
 
 #[tokio::test]

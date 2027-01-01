@@ -663,16 +663,7 @@ mod tests {
     }
 
     fn png(red: u8) -> Vec<u8> {
-        let mut bytes = Vec::new();
-        {
-            let mut encoder = png::Encoder::new(&mut bytes, 64, 64);
-            encoder.set_color(png::ColorType::Rgba);
-            encoder.set_depth(png::BitDepth::Eight);
-            let mut writer = encoder.write_header().unwrap();
-            writer
-                .write_image_data(&[red, 20, 30, 255].repeat(64 * 64))
-                .unwrap();
-        }
+        let bytes = crate::skins::tests::png(red);
         crate::media::normalize_skin_png(&bytes).unwrap().png_bytes
     }
 
