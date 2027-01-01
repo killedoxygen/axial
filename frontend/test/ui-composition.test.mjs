@@ -1,10 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { apiModule, isApiError, loadSource as load, requireDependency } from './source';
-
-/**
- * @typedef {import('../src/generated/ConfigView').ConfigView} Config
- */
+import { configView } from './wire';
 
 const signals = /** @type {typeof import('@preact/signals')} */ (requireDependency('@preact/signals'));
 const jsxRuntime = /** @type {typeof import('preact/jsx-runtime')} */ (requireDependency('preact/jsx-runtime'));
@@ -23,27 +20,6 @@ function loadSource(path, stubs = {}, globals = {}) {
     { '@preact/signals': signals, 'preact/jsx-runtime': jsxRuntime, ...stubs },
     { Date, console: { error() {}, warn() {} }, ...globals },
   );
-}
-
-/** @param {Partial<Config>} [patch] @returns {Config} */
-function configSnapshot(patch = {}) {
-  return {
-    revision: 7,
-    max_memory_mb: 4096,
-    min_memory_mb: 512,
-    java_path_override: '',
-    window_width: 0,
-    window_height: 0,
-    jvm_preset: '',
-    performance_mode: 'managed',
-    onboarding_done: false,
-    telemetry_enabled: false,
-    discord_rpc_enabled: true,
-    music_enabled: null,
-    music_volume: null,
-    music_track: 0,
-    ...patch,
-  };
 }
 
 /** @param {{ lostReply?: boolean, nativeInvoke?: (command: string) => Promise<unknown> }} [options] */
@@ -235,7 +211,7 @@ test('the launcher opens with its state, says when it cannot and opens on anothe
   const call = async (/** @type {string} */ method, /** @type {string} */ path) => {
     assert.equal(method, 'GET');
     reads++;
-    if (path === '/config') return configSnapshot({ onboarding_done: true });
+    if (path === '/config') return configView();
     if (path === '/status') return { version: '0.4.0-rc.2', dev_mode: true, warnings: [] };
     throw new Error('Unavailable');
   };
