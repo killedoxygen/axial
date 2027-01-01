@@ -20,7 +20,7 @@ use crate::{
             mark as mark_setup,
         },
     },
-    library::{GenerationPin, LibraryLifecycle},
+    library::{GenerationPin, LibraryId, LibraryLifecycle},
     public::{OperationId, Tone},
     storage::{
         MetadataStore, Migration, StorageError,
@@ -1326,7 +1326,7 @@ impl InstallQueue {
             .library
             .admit()
             .map_err(|_| InstallError::LibraryUnavailable)?;
-        let library = library_artifact(&pin.library_id().to_string());
+        let library = ArtifactKey(pin.library_id());
         let Ok(_nobody_plays) = self
             .inner
             .exclusions
@@ -1486,10 +1486,11 @@ impl InstallQueue {
         let Some(pin) = entry.pin.clone() else {
             return;
         };
-        let Ok(lease) = self.inner.exclusions.try_acquire(
-            target,
-            install_artifacts(&entry.request, &pin.library_id().to_string()),
-        ) else {
+        let Ok(lease) = self
+            .inner
+            .exclusions
+            .try_acquire(target, install_artifacts(&entry.request, pin.library_id()))
+        else {
             return;
         };
         let request = entry.request.clone();
@@ -2156,14 +2157,8 @@ fn item_for_loader(record: &LoaderBuildRecord) -> InstallItem {
         }),
     }
 }
-pub fn library_artifact(library_id: &str) -> ArtifactKey {
-    ArtifactKey::new(library_id, "managed-game-artifacts")
-}
-fn install_artifacts(request: &InstallQueueRequest, library_id: &str) -> Vec<ArtifactKey> {
-    match request {
-        InstallQueueRequest::Content { .. } => Vec::new(),
-        _ => vec![library_artifact(library_id)],
-    }
+fn install_artifacts(request: &InstallQueueRequest, library: LibraryId) -> Option<ArtifactKey> {
+    (!matches!(request, InstallQueueRequest::Content { .. })).then_some(ArtifactKey(library))
 }
 fn validate_content_request(
     label: &str,
@@ -2940,7 +2935,7 @@ pub(crate) mod tests {
             .exclusions
             .try_acquire(
                 std::iter::empty::<String>(),
-                [library_artifact(&pin.library_id().to_string())],
+                [ArtifactKey(pin.library_id())],
             )
             .unwrap();
         let accepted = queue
@@ -3046,9 +3041,9 @@ pub(crate) mod tests {
     async fn terminal_worker_release_publishes_new_registry_revision() {
         let (_root, _storage, library, exclusions, owner, queue) = fixture();
         let pin = library.admit().unwrap();
-        let artifact = library_artifact(&pin.library_id().to_string());
+        let artifact = ArtifactKey(pin.library_id());
         let lease = exclusions
-            .try_acquire(["setup-target"], [artifact.clone()])
+            .try_acquire(["setup-target"], [artifact])
             .unwrap();
         let request = InstallQueueRequest::Vanilla {
             version_id: "1.21.4".into(),
@@ -3084,7 +3079,7 @@ pub(crate) mod tests {
         assert!(terminal.active.is_none());
         assert!(
             exclusions
-                .try_acquire(["setup-target"], [artifact.clone()])
+                .try_acquire(["setup-target"], [artifact])
                 .is_err()
         );
         release.add_permits(1);
@@ -3108,7 +3103,7 @@ pub(crate) mod tests {
         let blocker = exclusions
             .try_acquire(
                 std::iter::empty::<String>(),
-                [library_artifact(&pin.library_id().to_string())],
+                [ArtifactKey(pin.library_id())],
             )
             .unwrap();
         let mut original_ids = Vec::new();
@@ -3177,7 +3172,7 @@ pub(crate) mod tests {
         let _blocker = exclusions
             .try_acquire(
                 std::iter::empty::<String>(),
-                [library_artifact(&pin.library_id().to_string())],
+                [ArtifactKey(pin.library_id())],
             )
             .unwrap();
         let mut ids = Vec::new();
@@ -3254,9 +3249,7 @@ pub(crate) mod tests {
             let blocker = exclusions
                 .try_acquire(
                     std::iter::empty::<String>(),
-                    [library_artifact(
-                        &work.instance().generation().library_id().to_string(),
-                    )],
+                    [ArtifactKey(work.instance().generation().library_id())],
                 )
                 .unwrap();
             let queue = queue.with_content(content.clone(), mutations.clone());
@@ -3356,7 +3349,7 @@ pub(crate) mod tests {
         let blocker = exclusions
             .try_acquire(
                 std::iter::empty::<String>(),
-                [library_artifact(&pin.library_id().to_string())],
+                [ArtifactKey(pin.library_id())],
             )
             .unwrap();
         let accepted = queue
@@ -3415,7 +3408,7 @@ pub(crate) mod tests {
             let _blocker = exclusions
                 .try_acquire(
                     std::iter::empty::<String>(),
-                    [library_artifact(&pin.library_id().to_string())],
+                    [ArtifactKey(pin.library_id())],
                 )
                 .unwrap();
             let telemetry = Telemetry::configured_for_test();
@@ -3676,7 +3669,7 @@ pub(crate) mod tests {
         let blocker = exclusions
             .try_acquire(
                 std::iter::empty::<String>(),
-                [library_artifact(&pin.library_id().to_string())],
+                [ArtifactKey(pin.library_id())],
             )
             .unwrap();
         let before = std::fs::read_dir(root.path()).unwrap().count();
@@ -3715,7 +3708,7 @@ pub(crate) mod tests {
         let writer = exclusions
             .try_acquire(
                 std::iter::empty::<String>(),
-                [library_artifact(&pin.library_id().to_string())],
+                [ArtifactKey(pin.library_id())],
             )
             .unwrap();
         for version_id in ["interrupted", "waiting"] {

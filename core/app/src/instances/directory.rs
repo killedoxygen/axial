@@ -122,7 +122,7 @@ impl InstanceDirectories {
             .library
             .admit()
             .map_err(|_| InstanceError::LibraryUnavailable)?;
-        let library = crate::install::queue::library_artifact(&pin.library_id().to_string());
+        let library = crate::tasks::ArtifactKey(pin.library_id());
         let exclusion = self
             .exclusions
             .try_acquire_read_artifacts([id.as_str()], [library])

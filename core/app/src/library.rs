@@ -16,7 +16,7 @@ use uuid::Uuid;
 use crate::{files::ScopedDirectory, resources::worlds::BACKUPS};
 
 /// Tells profiles apart.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct LibraryId(Uuid);
 
 impl LibraryId {
