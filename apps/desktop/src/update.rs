@@ -16,6 +16,7 @@ use std::{
     time::Duration,
 };
 use tauri::{AppHandle, Manager, Runtime};
+#[cfg(not(target_os = "macos"))]
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_updater::{RemoteRelease, Update, Updater, UpdaterExt};
 
@@ -92,16 +93,32 @@ async fn install_newer(app: &AppHandle) -> Result<(), UpdateError> {
     let Some(update) = newer.map_err(|_| UpdateError::Failed(CHECK_FAILED.into()))?? else {
         return Ok(());
     };
-    app.dialog()
-        .message("Axial didn't open the last times. It's getting a newer version now and opens by itself when that's done.")
-        .title("Updating Axial")
-        .show(|_| {});
+    tell_about_repair(app);
     // Nobody watches the progress of this one.
     let service = UpdateService::new("", "", "");
     service.configure(None);
     let attempt = service.begin_check()?;
     let package = download_verified(update, &service, attempt).await?;
     program.install(package).await
+}
+
+/// Its window goes with this process, so it never stands in front of the repaired Axial.
+fn tell_about_repair(app: &AppHandle) {
+    const TITLE: &str = "Updating Axial";
+    const MESSAGE: &str = "Axial didn't open the last times. It's getting a newer version now and opens by itself when that's done.";
+    #[cfg(not(target_os = "macos"))]
+    app.dialog().message(MESSAGE).title(TITLE).show(|_| {});
+    // The system would keep the plugin's window there.
+    #[cfg(target_os = "macos")]
+    let _ = app.run_on_main_thread(|| {
+        let Some(main_thread) = objc2::MainThreadMarker::new() else {
+            return;
+        };
+        let alert = objc2_app_kit::NSAlert::new(main_thread);
+        alert.setMessageText(&objc2_foundation::NSString::from_str(TITLE));
+        alert.setInformativeText(&objc2_foundation::NSString::from_str(MESSAGE));
+        alert.runModal();
+    });
 }
 
 fn validate_config(config: &tauri_plugin_updater::Config) -> Result<(), &'static str> {
