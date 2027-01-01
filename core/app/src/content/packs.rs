@@ -10,7 +10,7 @@ use super::model::{
     LoaderGameFilter, ProviderId, VersionIdentity,
 };
 use super::provenance::ManagedContentFileName;
-use super::resolve::{ResolutionTarget, pick_filtered_version, pick_version};
+use super::resolve::{ResolutionTarget, pick_filtered_version};
 use crate::{instances::game::Game, tasks::CancellationToken};
 use axial_minecraft::fetch::{self, FetchError, Hash, Want};
 use axial_minecraft::loaders::LoaderComponentId;
@@ -360,7 +360,10 @@ pub async fn resolve_pack_version(
     // detail() has checked the IDs of the project and its versions.
     let version = match version {
         PackVersion::Exact(id) => {
-            pick_version(&detail.versions, Some(id)).ok_or(PackError::SelectionChanged)?
+            let named = detail.versions.iter().find(|version| version.id == id);
+            named
+                .filter(|version| version.primary_file().is_some())
+                .ok_or(PackError::SelectionChanged)?
         }
         PackVersion::Newest(filter) => {
             pick_filtered_version(&detail.versions, filter).ok_or(PackError::NoMatchingVersion)?
