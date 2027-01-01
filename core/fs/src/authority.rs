@@ -494,7 +494,6 @@ pub(crate) struct StagePromotionRecord {
     pub(crate) destination: NamespaceLeaf,
     pub(crate) attempt_id: u64,
     pub(crate) receipt: platform::PublicationReceipt,
-    pub(crate) displaced_park: Option<u64>,
 }
 
 pub(crate) struct NamespaceLeaf {
@@ -830,12 +829,6 @@ pub(crate) struct FileParkRegistryRecord {
     pub(crate) expected_digest: Option<[u8; 32]>,
     pub(crate) cleanup: Option<platform::FileCleanupHandle>,
     pub(crate) phase: FileParkRegistryPhase,
-    pub(crate) linked_effect: Option<FileParkLink>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum FileParkLink {
-    Stage(u64),
 }
 
 pub(crate) struct FileParkSettlementRecord {
@@ -942,7 +935,6 @@ impl FileParkRecordGuard {
             .remove(&self.id)
             .expect("checked-out file park header remains registered");
         assert!(removed.cleanup.is_none());
-        assert!(removed.linked_effect.is_none());
         state.release_effect(operation);
         token.armed = false;
     }
@@ -1919,7 +1911,6 @@ impl CapabilityAuthority {
                         expected_digest,
                         cleanup: Some(cleanup),
                         phase,
-                        linked_effect: None,
                     },
                 )
                 .is_none()
@@ -1947,12 +1938,6 @@ impl CapabilityAuthority {
             .file_parks
             .get_mut(&token.id)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "file park record is absent"))?;
-        if header.linked_effect.is_some() {
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "file park is linked to an unsettled replacement",
-            ));
-        }
         let cleanup = header.cleanup.take().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::WouldBlock,
@@ -2110,24 +2095,6 @@ impl CapabilityAuthority {
 
     pub(crate) fn update_stage(&self, id: u64, phase: StageRegistryPhase) -> io::Result<()> {
         let mut state = self.state()?;
-        let displaced_park = state
-            .stages
-            .get(&id)
-            .and_then(|record| record.promotion.as_ref())
-            .and_then(|promotion| promotion.displaced_park);
-        if matches!(
-            phase,
-            StageRegistryPhase::Writing | StageRegistryPhase::Sealed
-        ) && let Some(park_id) = displaced_park
-        {
-            let park = state.file_parks.get_mut(&park_id).ok_or_else(|| {
-                io::Error::other("replacement park link lost its registry header")
-            })?;
-            if park.linked_effect != Some(FileParkLink::Stage(id)) {
-                return Err(io::Error::other("replacement park link is inconsistent"));
-            }
-            park.linked_effect = None;
-        }
         let record = state.stages.get_mut(&id).ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotFound, "stage registry entry is absent")
         })?;
@@ -2148,7 +2115,6 @@ impl CapabilityAuthority {
         name: LeafName,
         attempt_id: u64,
         receipt: platform::PublicationReceipt,
-        displaced_park: Option<&FileParkRegistryToken>,
     ) -> io::Result<()> {
         let mut state = self.state()?;
         if !(matches!(state.phase, AUTHORITY_LIVE | AUTHORITY_DRAINING)
@@ -2162,20 +2128,7 @@ impl CapabilityAuthority {
                 "publication receipt does not match the allocated stage attempt",
             ));
         }
-        let displaced_park_id = state.file_park_handoff_id(
-            displaced_park,
-            self,
-            &NamespaceLeaf {
-                parent: destination.clone(),
-                name: name.clone(),
-            },
-            None,
-        )?;
-        if state.namespace_footprint_is_reserved(FootprintQuery {
-            leaves: &[(&destination, &name)],
-            excluded_file_park_original: displaced_park_id,
-            ..FootprintQuery::default()
-        }) {
+        if state.namespace_leaf_is_reserved(&destination, &name) {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 "promotion destination is reserved by an unsettled filesystem effect",
@@ -2201,17 +2154,8 @@ impl CapabilityAuthority {
             },
             attempt_id,
             receipt,
-            displaced_park: displaced_park_id,
         });
         record.phase = StageRegistryPhase::PromotionAttempted;
-        if let Some(park_id) = displaced_park_id {
-            let park = state
-                .file_parks
-                .get_mut(&park_id)
-                .expect("prevalidated replacement park remains registered");
-            assert!(park.linked_effect.is_none());
-            park.linked_effect = Some(FileParkLink::Stage(id));
-        }
         Ok(())
     }
 
@@ -2292,29 +2236,10 @@ impl CapabilityAuthority {
                 "stage settlement is already in progress",
             ));
         }
-        let displaced_park = record
-            .promotion
-            .as_ref()
-            .and_then(|promotion| promotion.displaced_park);
-        if let Some(park_id) = displaced_park {
-            let park = state.file_parks.get(&park_id).ok_or_else(|| {
-                io::Error::other("replacement park link lost its registry header")
-            })?;
-            if park.linked_effect != Some(FileParkLink::Stage(id)) {
-                return Err(io::Error::other("replacement park link is inconsistent"));
-            }
-        }
         state
             .stages
             .remove(&id)
             .expect("prevalidated stage remains registered");
-        if let Some(park_id) = displaced_park {
-            let park = state
-                .file_parks
-                .get_mut(&park_id)
-                .expect("prevalidated replacement park remains registered");
-            park.linked_effect = None;
-        }
         state.release_effect(operation);
         Ok(())
     }
@@ -2358,7 +2283,6 @@ impl CapabilityAuthority {
                         },
                         attempt_id: promotion.attempt_id,
                         receipt: promotion.receipt.clone(),
-                        displaced_park: promotion.displaced_park,
                     }),
             };
             (record, operation)
@@ -2495,18 +2419,6 @@ impl CapabilityAuthority {
                 .remove(&id)
                 .expect("settled stage header remains registered");
             assert!(removed.cleanup.is_none());
-            if let Some(park_id) = removed
-                .promotion
-                .as_ref()
-                .and_then(|promotion| promotion.displaced_park)
-            {
-                let park = state
-                    .file_parks
-                    .get_mut(&park_id)
-                    .expect("linked replacement park remains registered");
-                assert_eq!(park.linked_effect, Some(FileParkLink::Stage(id)));
-                park.linked_effect = None;
-            }
             state.release_effect(&operation);
         }
         Ok(())
@@ -3048,7 +2960,6 @@ pub(crate) struct FootprintQuery<'a> {
     pub(crate) leaves: &'a [(&'a Directory, &'a LeafName)],
     pub(crate) subtree: Option<(platform::Identity, &'a Directory)>,
     pub(crate) file: Option<platform::Identity>,
-    pub(crate) excluded_file_park_original: Option<u64>,
     pub(crate) excluded_stage_create: Option<u64>,
 }
 
@@ -3116,52 +3027,11 @@ impl OperationState {
             .expect("admitted directory create reservation remains registered")
     }
 
-    pub(crate) fn file_park_handoff_id(
-        &self,
-        token: Option<&FileParkRegistryToken>,
-        authority: *const CapabilityAuthority,
-        destination: &NamespaceLeaf,
-        moved_file: Option<(platform::Identity, &NamespaceLeaf)>,
-    ) -> io::Result<Option<u64>> {
-        let Some(token) = token else {
-            return Ok(None);
-        };
-        if !token.armed || token.authority.as_ptr() != authority {
-            return Err(stale_capability());
-        }
-        let park = self
-            .file_parks
-            .get(&token.id)
-            .ok_or_else(stale_capability)?;
-        let source_conflicts = moved_file.is_some_and(|(identity, source)| {
-            identity == park.identity
-                || source.parent.inner.identity == park.parent.inner.identity
-                    && (leaf_names_equivalent(
-                        source.name.as_os_str(),
-                        park.original_name.as_os_str(),
-                    ) || leaf_names_equivalent(source.name.as_os_str(), park.name.as_os_str()))
-        });
-        if park.phase != FileParkRegistryPhase::Live
-            || park.linked_effect.is_some()
-            || park.cleanup.is_none()
-            || park.parent.inner.identity != destination.parent.inner.identity
-            || !leaf_names_equivalent(park.original_name.as_os_str(), destination.name.as_os_str())
-            || source_conflicts
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "replacement park cannot hand off its original leaf",
-            ));
-        }
-        Ok(Some(token.id))
-    }
-
     pub(crate) fn namespace_footprint_is_reserved(&self, query: FootprintQuery<'_>) -> bool {
         let FootprintQuery {
             leaves: candidate_leaves,
             subtree: candidate_subtree,
             file: candidate_file,
-            excluded_file_park_original,
             excluded_stage_create,
         } = query;
         if candidate_leaves.iter().any(|(directory, name)| {
@@ -3225,13 +3095,9 @@ impl OperationState {
             Some(*id) != excluded_stage_create
                 && (candidate_file.is_some() && candidate_file == record.identity
                     || candidate_conflicts_with_name(&record.parent, record.name.as_os_str()))
-        }) || self.file_parks.iter().any(|(id, record)| {
+        }) || self.file_parks.values().any(|record| {
             candidate_file == Some(record.identity)
-                || (*id != excluded_file_park_original.unwrap_or(u64::MAX)
-                    && candidate_conflicts_with_name(
-                        &record.parent,
-                        record.original_name.as_os_str(),
-                    ))
+                || candidate_conflicts_with_name(&record.parent, record.original_name.as_os_str())
                 || candidate_conflicts_with_name(&record.parent, record.name.as_os_str())
         }) || self.directory_parks.values().any(|record| {
             candidate_conflicts_with_name(&record.parent, record.original_name.as_os_str())
@@ -3357,7 +3223,6 @@ impl StageToken {
         name: &LeafName,
         attempt_id: u64,
         receipt: platform::PublicationReceipt,
-        displaced_park: Option<&FileParkRegistryToken>,
     ) -> io::Result<()> {
         self.authority
             .upgrade()
@@ -3368,7 +3233,6 @@ impl StageToken {
                 name.clone(),
                 attempt_id,
                 receipt,
-                displaced_park,
             )
     }
 

@@ -536,100 +536,6 @@ fn unsettled_file_move_blocks_hardlink_alias_park_ownership() {
     assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
 }
 
-#[cfg(unix)]
-#[test]
-fn replacement_handoff_link_survives_indeterminate_cleanup_until_no_effect() {
-    let temporary = crate::test_tempdir().expect("temporary root");
-    std::fs::write(temporary.path().join("target.bin"), b"old payload").expect("target file");
-    let session = acquire_test_root(temporary.path());
-    let root = session.root().expect("root capability");
-    let parked = park_test_file(&root, "target.bin", "target.park", b"old payload");
-    let mut staged = test_sealed_stage(&root, b"new payload");
-    let source_name = staged.file.name.clone();
-    let destination_name = LeafName::new("target.bin").expect("target leaf");
-    let attempt_id = staged
-        .token
-        .allocate_publication_attempt()
-        .expect("publication attempt identity");
-    let attempt = platform::prepare_publication(
-        attempt_id,
-        &staged.file.handle,
-        staged.revision.size,
-        staged.revision.stamp,
-        root.inner.handle(),
-        source_name.as_os_str(),
-        root.inner.handle(),
-        destination_name.as_os_str(),
-    )
-    .expect("prepare replacement publication");
-    staged
-        .token
-        .prepare_promotion(
-            &root,
-            &destination_name,
-            attempt_id,
-            attempt,
-            Some(&parked.token),
-        )
-        .expect("link replacement handoff");
-
-    assert_eq!(
-        parked
-            .validate_current()
-            .expect_err("linked park checkout")
-            .kind(),
-        io::ErrorKind::WouldBlock,
-    );
-    staged
-        .token
-        .update(StageRegistryPhase::Unresolved)
-        .expect("mark indeterminate publication");
-    assert_eq!(
-        parked
-            .validate_current()
-            .expect_err("indeterminate link checkout")
-            .kind(),
-        io::ErrorKind::WouldBlock,
-    );
-
-    let staged_path = temporary.path().join(source_name.as_os_str());
-    let displaced_stage_path = temporary.path().join("displaced-stage.bin");
-    std::fs::rename(&staged_path, &displaced_stage_path).expect("displace stage binding");
-    staged
-        .token
-        .discard()
-        .expect_err("indeterminate cleanup must fail closed");
-    assert_eq!(
-        parked
-            .validate_current()
-            .expect_err("failed cleanup link checkout")
-            .kind(),
-        io::ErrorKind::WouldBlock,
-    );
-
-    std::fs::rename(&displaced_stage_path, &staged_path).expect("restore stage binding");
-    staged
-        .token
-        .update(StageRegistryPhase::Sealed)
-        .expect("classify publication as no effect");
-    parked
-        .validate_current()
-        .expect("no-effect classification released park link");
-    assert!(matches!(staged.discard(), StageDiscardOutcome::Discarded));
-    let restored = match parked.restore() {
-        FileRestoreOutcome::Applied(file) => file,
-        FileRestoreOutcome::NoEffect { error, .. } => {
-            panic!("park restoration had no effect: {error}")
-        }
-        FileRestoreOutcome::AppliedUnverified(obligation) => {
-            panic!("park restoration was indeterminate: {}", obligation.error())
-        }
-    };
-
-    drop((restored, root));
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
-}
-
 #[test]
 fn absolute_descendant_admission_cannot_bypass_directory_park_reservation() {
     let temporary = crate::test_tempdir().expect("temporary root");
@@ -1443,7 +1349,7 @@ fn windows_committed_publication_receipt_rejects_cross_mutation() {
     .expect("prepare publication");
     staged
         .token
-        .prepare_promotion(&root, &destination_name, attempt_id, attempt.clone(), None)
+        .prepare_promotion(&root, &destination_name, attempt_id, attempt.clone())
         .expect("track publication attempt");
     platform::rename_no_replace(
         &mut attempt,

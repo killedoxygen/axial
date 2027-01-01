@@ -482,27 +482,10 @@ impl SealedStagedFile {
     }
 
     pub(crate) fn promote_no_replace_with_sync(
-        self,
-        source_parent: &Directory,
-        destination_parent: &Directory,
-        destination_name: &LeafName,
-        sync: SyncMode<'_>,
-    ) -> FilePromotionOutcome {
-        self.promote_no_replace_internal(
-            source_parent,
-            destination_parent,
-            destination_name,
-            None,
-            sync,
-        )
-    }
-
-    pub(crate) fn promote_no_replace_internal(
         mut self,
         source_parent: &Directory,
         destination_parent: &Directory,
         destination_name: &LeafName,
-        displaced: Option<&ParkedFile>,
         sync: SyncMode<'_>,
     ) -> FilePromotionOutcome {
         let authority = match source_parent.authority() {
@@ -569,7 +552,6 @@ impl SealedStagedFile {
             destination_name,
             attempt_id,
             attempt.clone(),
-            displaced.map(|parked| &parked.token),
         ) {
             return FilePromotionOutcome::NoEffect { error, item: self };
         }
