@@ -162,11 +162,6 @@ impl JavaProbeReceipt {
         }
     }
 
-    pub fn revalidate_cli_executable(&self) -> Result<PathBuf, JavaProbeError> {
-        self.revalidate()?;
-        Ok(self.identity.selected.clone())
-    }
-
     /// Whether this Java applies every `-XX:` option in `options`: it must
     /// start with them and list each in its final flags as set on the command
     /// line, switches with the wanted value. Some Javas ignore options they
@@ -761,11 +756,13 @@ mod tests {
             applied: std::sync::Arc::default(),
         };
         let windowed = receipt(fingerprint(&javaw).unwrap());
-        assert_eq!(windowed.revalidate_cli_executable(), Ok(javaw.clone()));
+        assert_eq!(windowed.revalidate(), Ok(()));
+        assert_eq!(windowed.identity.selected, javaw);
         fs::write(&java, b"raced console executable").unwrap();
         assert_eq!(windowed.revalidate(), Err(JavaProbeError::Replaced));
         let console = receipt(fingerprint(&javaw).unwrap());
-        assert_eq!(console.revalidate_cli_executable(), Ok(java.clone()));
+        assert_eq!(console.revalidate(), Ok(()));
+        assert_eq!(console.identity.selected, java);
         fs::write(&java, b"changed console executable").unwrap();
         assert_eq!(console.revalidate(), Err(JavaProbeError::Replaced));
     }
@@ -806,7 +803,7 @@ mod tests {
         assert_eq!(receipt.info().id, "custom");
         assert_eq!(receipt.info().distribution, "temurin");
         assert_eq!(receipt.architecture(), JavaArchitecture::Aarch64);
-        assert_eq!(receipt.revalidate_cli_executable(), Ok(path.clone()));
+        assert_eq!(receipt.revalidate(), Ok(()));
         fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
         assert_eq!(receipt.revalidate(), Err(JavaProbeError::Replaced));
     }
@@ -822,7 +819,7 @@ mod tests {
         let alias = first.path().join("java-alias");
         symlink(&path, &alias).unwrap();
         let receipt = probe(&alias).await.unwrap();
-        assert_eq!(receipt.revalidate_cli_executable(), Ok(alias.clone()));
+        assert_eq!(receipt.revalidate(), Ok(()));
         fs::remove_file(&alias).unwrap();
         symlink(&other, &alias).unwrap();
         assert_eq!(receipt.revalidate(), Err(JavaProbeError::Replaced));

@@ -30,7 +30,6 @@ pub(crate) struct Fixture {
 }
 
 pub(crate) struct Builder {
-    tasks: usize,
     schema: &'static [Migration],
     memory: bool,
     limits: StorageLimits,
@@ -44,7 +43,6 @@ impl Fixture {
 
     pub(crate) fn builder() -> Builder {
         Builder {
-            tasks: 16,
             schema: SCHEMA,
             memory: false,
             limits: StorageLimits::default(),
@@ -63,13 +61,6 @@ impl Fixture {
 }
 
 impl Builder {
-    /// Tests that fill the whole budget need one of their own.
-    #[cfg(windows)]
-    pub(crate) fn tasks(mut self, capacity: usize) -> Self {
-        self.tasks = capacity;
-        self
-    }
-
     /// Keeps metadata in memory instead of `metadata.sqlite` under the root.
     pub(crate) fn in_memory(mut self) -> Self {
         self.memory = true;
@@ -141,7 +132,7 @@ impl Builder {
             library.clone(),
             Exclusions::new(),
         );
-        (library, storage, directories, TaskOwner::new(self.tasks))
+        (library, storage, directories, TaskOwner::new(16))
     }
 }
 
