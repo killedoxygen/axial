@@ -1,22 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { deferred } from './source';
 import { createDetailCache } from '../src/discover/detail-cache';
-
-interface Deferred<T> {
-  promise: Promise<T>;
-  resolve: (value: T) => void;
-  reject: (error: unknown) => void;
-}
-
-function deferred<T>(): Deferred<T> {
-  let resolve!: (value: T) => void;
-  let reject!: (error: unknown) => void;
-  const promise = new Promise<T>((onResolve, onReject) => {
-    resolve = onResolve;
-    reject = onReject;
-  });
-  return { promise, resolve, reject };
-}
 
 async function settle(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 0));
@@ -75,7 +60,7 @@ test('deduplicates concurrent requests and retries failures', async () => {
 });
 
 test('bounds speculative requests and cancels queued work', async () => {
-  const requests = new Map<string, Deferred<string>>();
+  const requests = new Map<string, ReturnType<typeof deferred<string>>>();
   const started: string[] = [];
   const cache = createDetailCache(
     (key) => {

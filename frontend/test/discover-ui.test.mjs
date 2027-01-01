@@ -6,6 +6,7 @@ import { createContext, SourceTextModule, SyntheticModule } from 'node:vm';
 import test from 'node:test';
 import * as signals from '@preact/signals';
 import * as ui from '../src/app/route';
+import { deferred } from './source';
 
 /**
  * @typedef {{
@@ -58,24 +59,6 @@ async function loadSource(entry, stubs = {}) {
   await module.link((specifier, parent) => moduleAt(resolve(dirname(parent.identifier), `${specifier}.ts`)));
   await module.evaluate();
   return /** @type {SourceModules[K]} */ (module.namespace);
-}
-
-/** @template T @returns {{ promise: Promise<T>, resolve: (value: T | PromiseLike<T>) => void, reject: (reason?: unknown) => void }} */
-function deferred() {
-  /** @type {(value: T | PromiseLike<T>) => void} */
-  let resolve = () => {
-    throw new Error('Deferred promise was not initialized');
-  };
-  /** @type {(reason?: unknown) => void} */
-  let reject = () => {
-    throw new Error('Deferred promise was not initialized');
-  };
-  /** @type {Promise<T>} */
-  const promise = new Promise((done, fail) => {
-    resolve = done;
-    reject = fail;
-  });
-  return { promise, resolve, reject };
 }
 
 async function settle() {

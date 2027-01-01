@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { dirname, resolve } from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
-import { commonJs, frontend, requireDependency } from './source';
+import { commonJs, deferred, frontend, requireDependency } from './source';
 import type { ResolutionSelection } from '../src/generated/ResolutionSelection';
 import type { ModpackFilesPlan } from '../src/generated/ModpackFilesPlan';
 import type { EnrichedInstance } from '../src/generated/EnrichedInstance';
@@ -10,16 +10,6 @@ import type { EnrichedInstance } from '../src/generated/EnrichedInstance';
 type ApiCall = [method: string, path: string, body?: unknown];
 type PickerProps = Parameters<typeof import('../src/discover/ModpackPicker').ModpackPicker>[0];
 type ViewNode = { type: unknown; props: Record<string, unknown> };
-
-function deferred<T>() {
-  let resolveValue!: (value: T) => void;
-  let reject!: (error: Error) => void;
-  const promise = new Promise<T>((yes, no) => {
-    resolveValue = yes;
-    reject = no;
-  });
-  return { promise, resolve: resolveValue, reject };
-}
 
 function plan(files = ['a', 'b'], installed: string[] = []): ModpackFilesPlan {
   return {
