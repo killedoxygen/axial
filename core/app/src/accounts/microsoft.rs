@@ -438,6 +438,17 @@ impl DeviceProofKey {
             y: URL_SAFE_NO_PAD.encode(y),
         })
     }
+
+    fn to_json(&self) -> serde_json::Value {
+        json!({
+            "kty": "EC",
+            "x": self.x,
+            "y": self.y,
+            "crv": "P-256",
+            "alg": "ES256",
+            "use": "sig"
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -502,14 +513,7 @@ async fn device_token(
                 "Id": format!("{{{}}}", key.id.to_string().to_uppercase()),
                 "DeviceType": "Win32",
                 "Version": "10.16.0",
-                "ProofKey": {
-                    "kty": "EC",
-                    "x": key.x,
-                    "y": key.y,
-                    "crv": "P-256",
-                    "alg": "ES256",
-                    "use": "sig"
-                }
+                "ProofKey": key.to_json()
             },
             "RelyingParty": "http://auth.xboxlive.com",
             "TokenType": "JWT"
@@ -697,14 +701,7 @@ async fn sisu_authorize(
             "AccessToken": format!("t={access_token}"),
             "AppId": MICROSOFT_CLIENT_ID,
             "DeviceToken": pair.token.token,
-            "ProofKey": {
-                "kty": "EC",
-                "x": pair.key.x,
-                "y": pair.key.y,
-                "crv": "P-256",
-                "alg": "ES256",
-                "use": "sig"
-            },
+            "ProofKey": pair.key.to_json(),
             "Sandbox": "RETAIL",
             "SessionId": session_id,
             "SiteName": "user.auth.xboxlive.com",
