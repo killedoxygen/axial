@@ -154,8 +154,8 @@ impl LaunchCoordinator {
     }
 
     async fn look_ahead(self, cancel: CancellationToken) {
-        let (state, mut installs) = self.installs.subscribe();
-        let mut revision = state.registry_revision;
+        let mut lineup = self.installs.lineup();
+        let mut revision = lineup.borrow_and_update().registry_revision;
         let mut released = self.instances.exclusions().released();
         self.anticipate_recent();
         self.anticipate_deleted();
@@ -177,11 +177,11 @@ impl LaunchCoordinator {
             tokio::select! {
                 biased;
                 () = cancel.cancelled() => return,
-                changed = installs.changed() => {
+                changed = lineup.changed() => {
                     if changed.is_err() {
                         return;
                     }
-                    let current = installs.borrow_and_update().registry_revision;
+                    let current = lineup.borrow_and_update().registry_revision;
                     if current != revision {
                         revision = current;
                         self.anticipate_recent();

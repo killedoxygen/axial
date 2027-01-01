@@ -1092,18 +1092,22 @@ async fn a_plain_instance_gets_a_mod_with_its_loader_or_stays_as_it_is() {
         })
     };
     let settled = |journey: &Journey, accepted: Value| {
-        let (api, mut changes) = (
-            journey.services.installs.clone(),
-            journey.services.installs.subscribe().1,
-        );
+        let installs = journey.services.installs.clone();
         async move {
-            let is_done = |queue: &axial_app::install::model::InstallQueueStateResponse| {
-                queue.active.is_none() && queue.items.is_empty()
+            let mut changes = installs.changes();
+            let is_busy = || {
+                let queue = installs.snapshot();
+                queue.active.is_some() || !queue.items.is_empty()
             };
-            let waited = tokio::time::timeout(Duration::from_secs(30), changes.wait_for(is_done));
-            waited.await.unwrap().unwrap();
+            tokio::time::timeout(Duration::from_secs(30), async {
+                while is_busy() {
+                    changes.changed().await.unwrap();
+                }
+            })
+            .await
+            .unwrap();
             let id = accepted["started_install"]["install_id"].as_str().unwrap();
-            serde_json::to_value(api.status(id).unwrap()).unwrap()
+            serde_json::to_value(installs.status(id).unwrap()).unwrap()
         }
     };
 

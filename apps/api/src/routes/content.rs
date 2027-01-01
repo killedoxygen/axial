@@ -614,7 +614,7 @@ mod tests {
         }
 
         async fn terminal(&self, id: &str) -> InstallOutcome {
-            let (_, mut changed) = self.queue().subscribe();
+            let mut changed = self.queue().changes();
             tokio::time::timeout(PATIENCE, async {
                 loop {
                     let status = self.queue().status(id).unwrap();
