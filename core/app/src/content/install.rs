@@ -532,29 +532,29 @@ impl ContentMutations {
         self.local_packs.retain(pack);
     }
 
-    /// Whether a creation has finished, without downloading the archive again.
+    /// What a finished creation installed, without downloading the archive again.
     pub(crate) fn installed_pack_admitted(
         &self,
         instance: &RegisteredInstance,
         canonical_id: &CanonicalId,
         version_id: &str,
         fingerprint: &str,
-    ) -> Result<bool, MutationError> {
+    ) -> Result<Option<PackInstallation>, MutationError> {
         instance
             .validate_current()
             .map_err(|_| MutationError::Changed)?;
-        let (manifest, _, _) = observe(instance.folder())?;
+        let manifest = recorded(instance.folder())?;
         let Some(entry) = manifest.find(canonical_id) else {
-            return Ok(false);
+            return Ok(None);
         };
         let Some(proof) = entry.pack_installation() else {
-            return Ok(false);
+            return Ok(None);
         };
         if entry.kind() != ContentKind::Modpack
             || entry.version_id() != version_id
             || proof.fingerprint != fingerprint
         {
-            return Ok(false);
+            return Ok(None);
         }
         for file in &proof.files {
             if observe_path(instance.folder(), &file.path)?
@@ -566,7 +566,7 @@ impl ContentMutations {
                 return Err(MutationError::Changed);
             }
         }
-        Ok(true)
+        Ok(Some(proof.clone()))
     }
 
     /// The caller holds the instance. New destinations must be free, and only
@@ -586,18 +586,13 @@ impl ContentMutations {
         }
         let has_game = self.game_of(instance.record()) == Game::of(target);
         if has_game
-            && self.installed_pack_admitted(
+            && let Some(installed) = self.installed_pack_admitted(
                 &instance,
                 &canonical_id,
                 &version_id,
                 plan.fingerprint(),
             )?
         {
-            let (manifest, _, _) = observe(instance.folder())?;
-            let installed = manifest
-                .find(&canonical_id)
-                .and_then(ManifestEntry::pack_installation)
-                .ok_or(MutationError::Changed)?;
             let destinations = plan.destinations().into_iter().collect::<HashSet<_>>();
             if installed
                 .files
