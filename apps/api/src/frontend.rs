@@ -102,7 +102,7 @@ mod tests {
             for authenticated in [false, true] {
                 let mut request = Request::builder().uri(path);
                 if authenticated {
-                    request = request.header(CAPABILITY_HEADER, authority.capability_for_test());
+                    request = request.header(CAPABILITY_HEADER, authority.bootstrap().capability);
                 }
                 let response = app
                     .clone()
