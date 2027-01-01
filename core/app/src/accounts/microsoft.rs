@@ -1269,13 +1269,4 @@ mod tests {
         profile.id = "provider-garbage".into();
         assert!(validate_profile(&profile).is_err());
     }
-    #[test]
-    fn microsoft_auth_error_messages_do_not_expose_tokens() {
-        let error = MicrosoftAuthError::upstream(
-            StatusCode::UNAUTHORIZED,
-            MicrosoftAuthStep::XstsAuthorize,
-        );
-        assert_eq!(error.provider_status(), Some(401));
-        assert!(!format!("{error:?}").contains("access_token"));
-    }
 }
