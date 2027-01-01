@@ -76,7 +76,6 @@ pub struct ParkedFile {
     pub(crate) identity: platform::Identity,
     pub(crate) size: u64,
     pub(crate) stamp: platform::FileStamp,
-    pub(crate) verified: bool,
     pub(crate) token: FileParkRegistryToken,
     pub(crate) authority: Weak<CapabilityAuthority>,
 }
@@ -153,12 +152,6 @@ impl_error_accessor!(FileRemovalObligation);
 
 impl ParkedFile {
     pub fn remove(self) -> FileRemovalOutcome {
-        if !self.verified {
-            return FileRemovalOutcome::NoEffect {
-                error: identity_changed("unverified parked file can't be removed"),
-                item: self,
-            };
-        }
         let authority = match self.authority() {
             Ok(authority) => authority,
             Err(error) => {
@@ -179,12 +172,6 @@ impl ParkedFile {
         authority: Arc<CapabilityAuthority>,
         operation: CapabilityOperation,
     ) -> FileRemovalOutcome {
-        if !self.verified {
-            return FileRemovalOutcome::NoEffect {
-                error: identity_changed("unverified parked file can't be removed"),
-                item: self,
-            };
-        }
         if let Err(error) = self.validate(&operation) {
             return FileRemovalOutcome::NoEffect { error, item: self };
         }
@@ -802,7 +789,6 @@ pub(crate) fn finish_new_file_park(
             let record = guard.record_mut();
             record.size = size;
             record.stamp = stamp;
-            record.expected_digest = None;
             if parent.validate(operation).is_ok() {
                 record.phase = FileParkRegistryPhase::Live;
                 drop(guard);
@@ -813,7 +799,6 @@ pub(crate) fn finish_new_file_park(
                     identity,
                     size,
                     stamp,
-                    verified: true,
                     token,
                     authority: request.file.authority.clone(),
                 })
@@ -1049,7 +1034,6 @@ pub(crate) fn settle_file_park(mut obligation: FileParkObligation) -> FileParkRe
                 let record = guard.record_mut();
                 record.size = size;
                 record.stamp = stamp;
-                record.expected_digest = None;
             }
             let request = obligation.request.take().expect("park request");
             let record = guard.record();
@@ -1082,7 +1066,6 @@ pub(crate) fn settle_file_park(mut obligation: FileParkObligation) -> FileParkRe
                 identity: request.file.identity,
                 size,
                 stamp,
-                verified: true,
                 token: obligation.token,
                 authority: request.file.authority.clone(),
             })

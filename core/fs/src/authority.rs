@@ -640,7 +640,6 @@ pub(crate) enum DirectoryCreateEffectPhase {
     CleanupAttempted,
     CreatedUnclassified,
     UnclassifiedAbandoned,
-    UnclassifiedRecovery,
 }
 
 pub(crate) struct DirectoryCreateEffectRecord {
@@ -826,7 +825,6 @@ pub(crate) struct FileParkRegistryRecord {
     pub(crate) identity: platform::Identity,
     pub(crate) size: u64,
     pub(crate) stamp: platform::FileStamp,
-    pub(crate) expected_digest: Option<[u8; 32]>,
     pub(crate) cleanup: Option<platform::FileCleanupHandle>,
     pub(crate) phase: FileParkRegistryPhase,
 }
@@ -838,7 +836,6 @@ pub(crate) struct FileParkSettlementRecord {
     pub(crate) identity: platform::Identity,
     pub(crate) size: u64,
     pub(crate) stamp: platform::FileStamp,
-    pub(crate) expected_digest: Option<[u8; 32]>,
     pub(crate) cleanup: platform::FileCleanupHandle,
     pub(crate) phase: FileParkRegistryPhase,
 }
@@ -879,20 +876,6 @@ pub(crate) struct DirectoryParkRegistryToken {
     pub(crate) authority: Weak<CapabilityAuthority>,
     pub(crate) armed: bool,
 }
-
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(crate) enum DrainRecoveryParkId {
-    File(u64),
-    Directory(u64),
-    DirectoryCreate(u64),
-}
-
-pub(crate) struct DrainRecoveryPermit {
-    pub(crate) authority: Arc<CapabilityAuthority>,
-    pub(crate) park_token_id: DrainRecoveryParkId,
-}
-
-impl_redacted_debug!(DrainRecoveryPermit);
 
 impl_redacted_debug!(FileParkRegistryToken);
 
@@ -957,7 +940,6 @@ impl Drop for FileParkRecordGuard {
         assert!(header.cleanup.is_none());
         header.size = record.size;
         header.stamp = record.stamp;
-        header.expected_digest = record.expected_digest;
         header.cleanup = Some(record.cleanup);
         header.phase = record.phase;
     }
@@ -972,10 +954,6 @@ pub(crate) struct DirectoryParkRecordGuard {
 pub(crate) enum SessionDrainSettlement {
     Ready,
     Pending,
-    Recovery {
-        recovery: SessionDrainRecoveryState,
-        permits: Vec<DrainRecoveryPermit>,
-    },
 }
 
 impl DirectoryParkRecordGuard {
@@ -1726,11 +1704,7 @@ impl CapabilityAuthority {
         token: &mut DirectoryCreateEffectToken,
     ) -> io::Result<()> {
         let guard = self.take_directory_create(operation, token)?;
-        if !matches!(
-            guard.record().phase,
-            DirectoryCreateEffectPhase::CreatedUnclassified
-                | DirectoryCreateEffectPhase::UnclassifiedRecovery
-        ) {
+        if guard.record().phase != DirectoryCreateEffectPhase::CreatedUnclassified {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "directory creation is not an unclassified preservation",
@@ -1788,18 +1762,14 @@ impl CapabilityAuthority {
             .unwrap_or_else(|error| error.into_inner());
         if let Some(record) = state.directory_creations.get_mut(&id) {
             record.phase = match record.phase {
-                DirectoryCreateEffectPhase::CreatedUnclassified
-                | DirectoryCreateEffectPhase::UnclassifiedRecovery => {
+                DirectoryCreateEffectPhase::CreatedUnclassified => {
                     DirectoryCreateEffectPhase::UnclassifiedAbandoned
+                }
+                DirectoryCreateEffectPhase::Reserved | DirectoryCreateEffectPhase::Applied => {
+                    DirectoryCreateEffectPhase::Abandoned
                 }
                 phase => phase,
             };
-            if matches!(
-                record.phase,
-                DirectoryCreateEffectPhase::Reserved | DirectoryCreateEffectPhase::Applied
-            ) {
-                record.phase = DirectoryCreateEffectPhase::Abandoned;
-            }
         }
     }
 
@@ -1867,7 +1837,6 @@ impl CapabilityAuthority {
             request.file.identity,
             request.expected.revision.size,
             request.expected.revision.stamp,
-            Some(request.expected.sha256),
             cleanup,
             FileParkRegistryPhase::Reserved,
         )
@@ -1883,7 +1852,6 @@ impl CapabilityAuthority {
         identity: platform::Identity,
         size: u64,
         stamp: platform::FileStamp,
-        expected_digest: Option<[u8; 32]>,
         cleanup: platform::FileCleanupHandle,
         phase: FileParkRegistryPhase,
     ) -> io::Result<FileParkRegistryToken> {
@@ -1908,7 +1876,6 @@ impl CapabilityAuthority {
                         identity,
                         size,
                         stamp,
-                        expected_digest,
                         cleanup: Some(cleanup),
                         phase,
                     },
@@ -1951,7 +1918,6 @@ impl CapabilityAuthority {
             identity: header.identity,
             size: header.size,
             stamp: header.stamp,
-            expected_digest: header.expected_digest,
             cleanup,
             phase: header.phase,
         };
@@ -2823,123 +2789,10 @@ impl CapabilityAuthority {
         }
         let mut state = self.state()?;
         if state.active != 0
+            || state.outstanding_effects != 0
             || !state.moves.is_empty()
             || !state.stages.is_empty()
             || !state.stage_creations.is_empty()
-            || state
-                .directory_creations
-                .values()
-                .any(|record| record.phase != DirectoryCreateEffectPhase::UnclassifiedAbandoned)
-        {
-            return Ok(SessionDrainSettlement::Pending);
-        }
-        let abandoned_count = state
-            .file_parks
-            .values()
-            .filter(|record| record.phase == FileParkRegistryPhase::Abandoned)
-            .count()
-            .checked_add(
-                state
-                    .directory_parks
-                    .values()
-                    .filter(|record| record.phase == DirectoryParkRegistryPhase::Abandoned)
-                    .count(),
-            )
-            .and_then(|count| {
-                count.checked_add(
-                    state
-                        .directory_creations
-                        .values()
-                        .filter(|record| {
-                            record.phase == DirectoryCreateEffectPhase::UnclassifiedAbandoned
-                        })
-                        .count(),
-                )
-            })
-            .ok_or_else(|| io::Error::other("abandoned effect recovery count overflowed"))?;
-        debug_assert!(abandoned_count <= MAX_OUTSTANDING_EFFECTS);
-        if abandoned_count != 0 {
-            let mut files = Vec::new();
-            let mut directories = Vec::new();
-            let mut directory_create_preservations = Vec::new();
-            let mut permits = Vec::with_capacity(abandoned_count);
-            for (id, record) in &mut state.file_parks {
-                if record.phase != FileParkRegistryPhase::Abandoned {
-                    continue;
-                }
-                record.phase = FileParkRegistryPhase::Live;
-                files.push(ParkedFile {
-                    parent: record.parent.clone(),
-                    original_name: record.original_name.clone(),
-                    park_name: record.name.clone(),
-                    identity: record.identity,
-                    size: record.size,
-                    stamp: record.stamp,
-                    verified: record.expected_digest.is_none(),
-                    token: FileParkRegistryToken {
-                        id: *id,
-                        authority: Arc::downgrade(self),
-                        armed: true,
-                    },
-                    authority: Arc::downgrade(self),
-                });
-                permits.push(DrainRecoveryPermit {
-                    authority: self.clone(),
-                    park_token_id: DrainRecoveryParkId::File(*id),
-                });
-            }
-            for (id, record) in &mut state.directory_parks {
-                if record.phase != DirectoryParkRegistryPhase::Abandoned {
-                    continue;
-                }
-                record.phase = DirectoryParkRegistryPhase::Live;
-                directories.push(ParkedDirectory {
-                    parent: record.parent.clone(),
-                    original_name: record.original_name.clone(),
-                    park_name: record.name.clone(),
-                    identity: DirectoryIdentity {
-                        session: self.session_nonce,
-                        physical: record.identity,
-                    },
-                    token: DirectoryParkRegistryToken {
-                        id: *id,
-                        authority: Arc::downgrade(self),
-                        armed: true,
-                    },
-                    authority: Arc::downgrade(self),
-                });
-                permits.push(DrainRecoveryPermit {
-                    authority: self.clone(),
-                    park_token_id: DrainRecoveryParkId::Directory(*id),
-                });
-            }
-            for (id, record) in &mut state.directory_creations {
-                if record.phase != DirectoryCreateEffectPhase::UnclassifiedAbandoned {
-                    continue;
-                }
-                record.phase = DirectoryCreateEffectPhase::UnclassifiedRecovery;
-                directory_create_preservations.push(DirectoryCreatePreservation {
-                    token: DirectoryCreateEffectToken {
-                        id: *id,
-                        authority: Arc::downgrade(self),
-                        armed: true,
-                    },
-                });
-                permits.push(DrainRecoveryPermit {
-                    authority: self.clone(),
-                    park_token_id: DrainRecoveryParkId::DirectoryCreate(*id),
-                });
-            }
-            return Ok(SessionDrainSettlement::Recovery {
-                recovery: SessionDrainRecoveryState {
-                    files,
-                    directories,
-                    directory_create_preservations,
-                },
-                permits,
-            });
-        }
-        if state.outstanding_effects != 0
             || !state.directory_creations.is_empty()
             || !state.file_parks.is_empty()
             || !state.directory_parks.is_empty()
