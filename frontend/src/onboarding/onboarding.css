@@ -105,7 +105,7 @@
 .cp-ob-colors {
   --on: 3;
 }
-.cp-ob-welcome > :is(.cp-btn, .cp-ob-prefs) {
+.cp-ob-welcome > :is(.cp-btn, .cp-ob-stats) {
   --on: 4;
 }
 
@@ -188,26 +188,21 @@
   min-width: 154px;
 }
 
-.cp-ob-prefs {
+.cp-ob-stats {
   display: flex;
   align-items: center;
-  gap: clamp(var(--s4), 3vw, var(--s8));
+  gap: var(--s3);
   position: absolute;
   bottom: clamp(16px, 3.5vh, 36px);
   left: 50%;
   translate: -50% 0;
   white-space: nowrap;
-}
-.cp-ob-prefs label {
-  display: flex;
-  align-items: center;
-  gap: var(--s3);
   height: var(--h-lg);
   color: var(--text-dim);
   font: var(--type-control);
   cursor: pointer;
 }
-.cp-ob-prefs label:is(:hover, :focus-within) {
+.cp-ob-stats:is(:hover, :focus-within) {
   color: var(--text);
 }
 @media (max-height: 630px) {

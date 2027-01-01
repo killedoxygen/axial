@@ -54,20 +54,17 @@ function Sounds(): JSX.Element {
 function Sharing(): JSX.Element {
   const cfg = config.value;
   const { commit } = useAutoSave({ send: saveConfigPatch, errorLabel: 'this setting' });
-  const { discord, telemetry } = offers.value;
   const isOnDiscord = cfg?.discord_rpc_enabled !== false;
   const sendsStats = cfg?.telemetry_enabled === true;
   return (
     <>
-      {discord && (
-        <Switch
-          name="Discord activity"
-          note="Friends see which version and loader you play"
-          on={isOnDiscord}
-          onChange={() => commit({ discord_rpc_enabled: !isOnDiscord, discord_rpc_onboarding_seen: true })}
-        />
-      )}
-      {telemetry && (
+      <Switch
+        name="Discord activity"
+        note="Friends see which version and loader you play"
+        on={isOnDiscord}
+        onChange={() => commit({ discord_rpc_enabled: !isOnDiscord })}
+      />
+      {offers.value.telemetry && (
         <Switch
           name="Anonymous usage stats"
           note="Never names, files or personal data"

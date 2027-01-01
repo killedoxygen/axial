@@ -2,4 +2,4 @@
 import type { ConfigJvmPreset } from "./ConfigJvmPreset";
 import type { ConfigPerformanceMode } from "./ConfigPerformanceMode";
 
-export type ConfigPatch = { max_memory_mb?: number, min_memory_mb?: number, java_path_override?: string, window_width?: number, window_height?: number, onboarding_done?: boolean, jvm_preset?: ConfigJvmPreset, performance_mode?: ConfigPerformanceMode, telemetry_enabled?: boolean, discord_rpc_enabled?: boolean, discord_rpc_onboarding_seen?: boolean, music_enabled?: boolean, music_volume?: number, music_track?: number, };
+export type ConfigPatch = { max_memory_mb?: number, min_memory_mb?: number, java_path_override?: string, window_width?: number, window_height?: number, onboarding_done?: boolean, jvm_preset?: ConfigJvmPreset, performance_mode?: ConfigPerformanceMode, telemetry_enabled?: boolean, discord_rpc_enabled?: boolean, music_enabled?: boolean, music_volume?: number, music_track?: number, };

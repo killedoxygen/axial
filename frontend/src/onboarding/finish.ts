@@ -17,7 +17,6 @@ import type { Choice, Look } from './use-identity';
 
 export interface Preferences {
   music: boolean;
-  discord: boolean;
   telemetry: boolean;
 }
 
@@ -64,7 +63,6 @@ export async function finishOnboarding(choice: Choice, preferences: Preferences)
     music_enabled: preferences.music,
     music_volume: MUSIC_VOLUME,
     ...(offers.value.telemetry && { telemetry_enabled: preferences.telemetry }),
-    ...(offers.value.discord && { discord_rpc_enabled: preferences.discord, discord_rpc_onboarding_seen: true }),
   };
   try {
     await saveConfigPatch(patch);

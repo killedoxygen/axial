@@ -1,10 +1,9 @@
-//! Native Discord Rich Presence. It consumes public settings and session
-//! projections, never feeds Discord results back into launch behaviour, and
-//! publishing a projection never waits for Discord.
+//! Shows the running games on Discord. A game never waits for Discord, and
+//! nothing that Discord answers reaches it.
 mod activity;
 mod ipc;
 
-use activity::{Loader, Performance, Phase, Session, Snapshot};
+use activity::{Game, activity};
 use axial_app::{
     instances::create::InstanceService,
     launch::session::{SessionManager, SessionPhase},
@@ -12,294 +11,187 @@ use axial_app::{
 };
 use serde_json::Value;
 use std::{path::PathBuf, sync::Arc, time::Duration};
-use tokio::{sync::watch, time::Instant};
+use tokio::sync::watch;
 
-const INITIAL_BACKOFF: Duration = Duration::from_secs(2);
-const MAX_BACKOFF: Duration = Duration::from_secs(60);
-const REFRESH_INTERVAL: Duration = Duration::from_secs(15 * 60);
+/// How soon a Discord that opens or restarts during a game shows it.
+const LOOK_AGAIN: Duration = Duration::from_secs(30);
 
 /// Discord clears the activity itself when Axial ends.
-pub fn start(
-    client_id: String,
-    settings: &SettingsStore,
-    instances: Arc<InstanceService>,
-    sessions: SessionManager,
-) {
+pub fn start(settings: &SettingsStore, instances: Arc<InstanceService>, sessions: SessionManager) {
     let mut settings_changes = settings.subscribe();
     let mut session_changes = sessions.subscribe_changes();
-    let initial = project(&settings_changes.borrow_and_update(), &instances, &sessions);
-    let (publish, snapshots) = watch::channel(initial);
+    let (publish, shown) = watch::channel(None);
     tokio::spawn(async move {
         loop {
+            let next = current(&settings_changes.borrow_and_update(), &instances, &sessions);
+            publish.send_if_modified(|shown| {
+                let changed = *shown != next;
+                *shown = next;
+                changed
+            });
             tokio::select! {
                 changed = settings_changes.changed() => if changed.is_err() { break },
                 changed = session_changes.changed() => if changed.is_err() { break },
             }
-            let next = project(&settings_changes.borrow_and_update(), &instances, &sessions);
-            publish.send_if_modified(|current| {
-                let changed = *current != next;
-                *current = next;
-                changed
-            });
         }
     });
-    tokio::spawn(run(
-        client_id,
-        ipc::candidates(),
-        INITIAL_BACKOFF,
-        snapshots,
-    ));
+    tokio::spawn(run(ipc::candidates(), LOOK_AGAIN, shown));
 }
 
-/// Only a build that was given Discord's number can show activity there.
-pub fn configured_client_id() -> Option<String> {
-    let value = sanitize_client_id(option_env!("AXIAL_DISCORD_APPLICATION_ID")?);
-    if value.is_none() {
-        tracing::warn!("Discord application ID is invalid; presence is inactive");
-    }
-    value
-}
-
-fn sanitize_client_id(raw: &str) -> Option<String> {
-    let value = raw.trim();
-    ((6..=32).contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_digit()))
-        .then(|| value.to_string())
-}
-
-fn project(
+fn current(
     settings: &ConfigView,
     instances: &InstanceService,
     sessions: &SessionManager,
-) -> Snapshot {
-    let active = sessions
+) -> Option<Value> {
+    if !settings.discord_rpc_enabled {
+        return None;
+    }
+    let games: Vec<_> = sessions
         .snapshots()
         .into_iter()
         .filter(|session| session.phase == SessionPhase::Starting || session.process_alive)
-        .map(|session| {
-            let instance = instances.registry().get_live(&session.instance_id).ok();
-            let instance = instance.as_ref().map(|record| &record.instance);
-            Session {
-                phase: if session.process_alive {
-                    Phase::Playing
-                } else {
-                    Phase::Launching
-                },
-                loader: match instance.map(|instance| instance.loader_key.as_str()) {
-                    Some("vanilla" | "") => Loader::Vanilla,
-                    Some("fabric") => Loader::Fabric,
-                    Some("quilt") => Loader::Quilt,
-                    Some("forge") => Loader::Forge,
-                    Some("neoforge") => Loader::NeoForge,
-                    _ => Loader::Modded,
-                },
-                minecraft_version: instance.map(|instance| instance.minecraft_version.clone()),
-                performance: match instance
-                    .and_then(|instance| instance.settings.effective(settings).ok())
-                    .as_ref()
-                    .map(|effective| effective.performance_mode.as_str())
-                {
-                    Some("managed") => Performance::Managed,
-                    Some("vanilla") => Performance::Vanilla,
-                    Some("custom") => Performance::Custom,
-                    _ => Performance::Unknown,
-                },
+        .filter_map(|session| {
+            let record = instances.registry().get_live(&session.instance_id).ok()?;
+            Some(Game {
+                running: session.process_alive,
+                loader: record.instance.loader_label(),
+                minecraft: record.instance.minecraft_version,
                 started_at_ms: session.started_at_ms,
-            }
+            })
         })
-        .collect::<Vec<_>>();
-    Snapshot::from_sessions(settings.discord_rpc_enabled, &active)
+        .collect();
+    activity(&games)
 }
 
-/// Publishes the latest snapshot until its publisher closes, then clears the
-/// activity. A closed publisher wins over any snapshot it left behind.
-async fn run(
-    client_id: String,
-    paths: Vec<PathBuf>,
-    initial_backoff: Duration,
-    mut snapshots: watch::Receiver<Snapshot>,
-) {
-    let mut client: Option<ipc::Client> = None;
-    let mut sent: Option<Value> = None;
-    let mut next_attempt = Instant::now();
-    let mut backoff = initial_backoff;
-    while snapshots.has_changed().is_ok() {
-        let snapshot = snapshots.borrow_and_update().clone();
-        if !snapshot.enabled {
-            if let Some(connected) = client.take() {
-                connected.clear_and_close().await;
-            }
-            sent = None;
-            next_attempt = Instant::now();
-            backoff = initial_backoff;
-            if snapshots.changed().await.is_err() {
-                break;
-            }
-            continue;
+/// Is connected to Discord only while there is something to show.
+async fn run(paths: Vec<PathBuf>, look_again: Duration, mut shown: watch::Receiver<Option<Value>>) {
+    while shown.has_changed().is_ok() && shown.wait_for(Option::is_some).await.is_ok() {
+        if let Err(error) = show(&paths, look_again, &mut shown).await {
+            tracing::debug!(%error, "Discord shows no activity");
+            tokio::time::sleep(look_again).await;
         }
-        if client.is_none() && Instant::now() >= next_attempt {
-            match ipc::Client::connect(&client_id, &paths).await {
-                Ok(connected) => {
-                    client = Some(connected);
-                    // A disable or shutdown accepted while connecting must win
-                    // before a new activity can be sent.
-                    if snapshots.has_changed().unwrap_or(true) {
-                        continue;
-                    }
-                }
-                Err(error) => {
-                    tracing::debug!(%error, "Discord connection unavailable; retry scheduled");
-                    next_attempt = Instant::now() + backoff;
-                    backoff = (backoff * 2).min(MAX_BACKOFF);
-                }
-            }
-        }
-        let activity = snapshot.activity();
-        if let Some(connected) = client.as_mut()
-            && (sent.as_ref() != Some(&activity) || Instant::now() >= next_attempt)
-        {
-            match connected.set_activity(&activity).await {
-                Ok(()) => {
-                    sent = Some(activity);
-                    backoff = initial_backoff;
-                    next_attempt = Instant::now() + REFRESH_INTERVAL;
-                }
-                Err(error) => {
-                    tracing::debug!(%error, "Discord presence update failed; retry scheduled");
-                    // A partial frame read cannot be resumed. Dropping the old
-                    // connection clears its association; retry uses fresh IPC.
-                    client = None;
-                    sent = None;
-                    next_attempt = Instant::now() + backoff;
-                    backoff = (backoff * 2).min(MAX_BACKOFF);
-                }
-            }
-        }
+    }
+}
+
+/// Keeps Discord up to date until nothing is left to show. An activity is sent
+/// again after a while, because only an answer tells that Discord is still there.
+async fn show(
+    paths: &[PathBuf],
+    look_again: Duration,
+    shown: &mut watch::Receiver<Option<Value>>,
+) -> Result<(), ipc::Error> {
+    let mut client = ipc::Client::connect(paths).await?;
+    loop {
+        let Some(activity) = shown.borrow_and_update().clone() else {
+            break;
+        };
+        client.set_activity(&activity).await?;
         tokio::select! {
-            changed = snapshots.changed() => if changed.is_err() { break },
-            _ = tokio::time::sleep_until(next_attempt) => {}
+            changed = shown.changed() => if changed.is_err() { break },
+            () = tokio::time::sleep(look_again) => {}
         }
     }
-    if let Some(connected) = client {
-        connected.clear_and_close().await;
-    }
+    client.clear_and_close().await;
+    Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use ipc::{APPLICATION_ID, OP_FRAME, OP_HANDSHAKE, read_frame, write_frame};
+    use serde_json::json;
+    use tokio::sync::mpsc;
 
-    #[test]
-    fn only_bounded_numeric_application_ids_enable_integration() {
-        assert_eq!(
-            sanitize_client_id(" 123456789012345678 ").as_deref(),
-            Some("123456789012345678")
-        );
-        for invalid in ["", "12345", "abc123", "12345678901234567890123456789012345"] {
-            assert_eq!(sanitize_client_id(invalid), None);
+    #[derive(Debug, PartialEq)]
+    enum Seen {
+        Connected,
+        Activity(Value),
+        Closed,
+    }
+
+    /// A real local Discord peer that records what each connection changes.
+    /// The first `failures` connections drop their first command unanswered.
+    fn listen(path: &std::path::Path, mut failures: usize) -> mpsc::UnboundedReceiver<Seen> {
+        let listener = tokio::net::UnixListener::bind(path).unwrap();
+        let (seen, events) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let (opcode, handshake) = read_frame(&mut stream).await.unwrap();
+                assert_eq!(opcode, OP_HANDSHAKE);
+                assert_eq!(handshake, json!({ "v": 1, "client_id": APPLICATION_ID }));
+                write_frame(&mut stream, OP_FRAME, &json!({ "evt": "READY" }))
+                    .await
+                    .unwrap();
+                let _ = seen.send(Seen::Connected);
+                let mut last = None;
+                while let Ok((OP_FRAME, command)) = read_frame(&mut stream).await {
+                    let activity = Some(command["args"]["activity"].clone());
+                    if activity != last {
+                        let _ = seen.send(Seen::Activity(command["args"]["activity"].clone()));
+                        last = activity;
+                    }
+                    if failures > 0 {
+                        failures -= 1;
+                        break;
+                    }
+                    let reply = json!({ "nonce": command["nonce"] });
+                    write_frame(&mut stream, OP_FRAME, &reply).await.unwrap();
+                }
+                let _ = seen.send(Seen::Closed);
+            }
+        });
+        events
+    }
+
+    async fn expect(events: &mut mpsc::UnboundedReceiver<Seen>, expected: &[Seen]) {
+        for expected in expected {
+            let seen = tokio::time::timeout(Duration::from_secs(5), events.recv()).await;
+            assert_eq!(seen.unwrap().as_ref(), Some(expected));
         }
     }
 
-    #[cfg(unix)]
-    mod discord {
-        use super::super::*;
-        use ipc::{OP_FRAME, OP_HANDSHAKE, read_frame, write_frame};
-        use serde_json::json;
-        use tokio::sync::mpsc;
+    fn socket() -> (tempfile::TempDir, PathBuf) {
+        let directory =
+            tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+        let path = directory.path().join("discord-ipc-0");
+        (directory, path)
+    }
 
-        #[derive(Debug, PartialEq)]
-        enum Seen {
-            Connected,
-            Activity(Value),
-            Closed,
-        }
+    fn playing() -> Value {
+        json!({ "details": "Playing Minecraft" })
+    }
 
-        /// A real local Discord peer that records each connection's commands.
-        /// The first `failures` connections drop their first command unanswered.
-        fn listen(path: &std::path::Path, mut failures: usize) -> mpsc::UnboundedReceiver<Seen> {
-            let listener = tokio::net::UnixListener::bind(path).unwrap();
-            let (seen, events) = mpsc::unbounded_channel();
-            tokio::spawn(async move {
-                while let Ok((mut stream, _)) = listener.accept().await {
-                    let (opcode, handshake) = read_frame(&mut stream).await.unwrap();
-                    assert_eq!(opcode, OP_HANDSHAKE);
-                    assert_eq!(handshake, json!({ "v": 1, "client_id": "123456" }));
-                    write_frame(&mut stream, OP_FRAME, &json!({ "evt": "READY" }))
-                        .await
-                        .unwrap();
-                    let _ = seen.send(Seen::Connected);
-                    while let Ok((OP_FRAME, command)) = read_frame(&mut stream).await {
-                        let _ = seen.send(Seen::Activity(command["args"]["activity"].clone()));
-                        if failures > 0 {
-                            failures -= 1;
-                            break;
-                        }
-                        let reply = json!({ "nonce": command["nonce"] });
-                        write_frame(&mut stream, OP_FRAME, &reply).await.unwrap();
-                    }
-                    let _ = seen.send(Seen::Closed);
-                }
-            });
-            events
-        }
+    #[tokio::test]
+    async fn absent_or_failed_discord_is_retried_and_shutdown_clears_the_activity() {
+        let (_directory, path) = socket();
+        let (publish, shown) = watch::channel(Some(playing()));
+        let worker = tokio::spawn(run(vec![path.clone()], Duration::from_millis(5), shown));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let mut events = listen(&path, 1);
+        let published = [Seen::Connected, Seen::Activity(playing())];
+        expect(&mut events, &published).await;
+        expect(&mut events, &[Seen::Closed]).await;
+        expect(&mut events, &published).await;
+        drop(publish);
+        worker.await.unwrap();
+        expect(&mut events, &[Seen::Activity(Value::Null), Seen::Closed]).await;
+    }
 
-        async fn expect(events: &mut mpsc::UnboundedReceiver<Seen>, expected: &[Seen]) {
-            for expected in expected {
-                let seen = tokio::time::timeout(Duration::from_secs(5), events.recv()).await;
-                assert_eq!(seen.unwrap().as_ref(), Some(expected));
-            }
-        }
-
-        fn socket() -> (tempfile::TempDir, PathBuf) {
-            let directory =
-                tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
-            let path = directory.path().join("discord-ipc-0");
-            (directory, path)
-        }
-
-        #[tokio::test]
-        async fn absent_or_failed_discord_is_retried_and_shutdown_clears_the_activity() {
-            let (_directory, path) = socket();
-            let idle = Snapshot::from_sessions(true, &[]);
-            let (publish, snapshots) = watch::channel(idle.clone());
-            let worker = tokio::spawn(run(
-                "123456".into(),
-                vec![path.clone()],
-                Duration::from_millis(5),
-                snapshots,
-            ));
-            tokio::time::sleep(Duration::from_millis(20)).await;
-            let mut events = listen(&path, 1);
-            let published = [Seen::Connected, Seen::Activity(idle.activity())];
-            expect(&mut events, &published).await;
-            expect(&mut events, &[Seen::Closed]).await;
-            expect(&mut events, &published).await;
-            drop(publish);
-            worker.await.unwrap();
+    #[tokio::test]
+    async fn discord_is_connected_only_while_there_is_something_to_show() {
+        let (_directory, path) = socket();
+        let mut events = listen(&path, 0);
+        let (publish, shown) = watch::channel(None);
+        let worker = tokio::spawn(run(vec![path], Duration::from_millis(5), shown));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(events.try_recv().is_err());
+        for _ in 0..2 {
+            publish.send_replace(Some(playing()));
+            expect(&mut events, &[Seen::Connected, Seen::Activity(playing())]).await;
+            publish.send_replace(None);
             expect(&mut events, &[Seen::Activity(Value::Null), Seen::Closed]).await;
         }
-
-        #[tokio::test]
-        async fn disabling_clears_and_reenabling_reconnects() {
-            let (_directory, path) = socket();
-            let mut events = listen(&path, 0);
-            let idle = Snapshot::from_sessions(true, &[]);
-            let (publish, snapshots) = watch::channel(idle.clone());
-            let worker = tokio::spawn(run(
-                "123456".into(),
-                vec![path],
-                Duration::from_millis(5),
-                snapshots,
-            ));
-            let published = [Seen::Connected, Seen::Activity(idle.activity())];
-            let cleared = [Seen::Activity(Value::Null), Seen::Closed];
-            expect(&mut events, &published).await;
-            publish.send_replace(Snapshot::from_sessions(false, &[]));
-            expect(&mut events, &cleared).await;
-            publish.send_replace(idle.clone());
-            expect(&mut events, &published).await;
-            drop(publish);
-            worker.await.unwrap();
-            expect(&mut events, &cleared).await;
-        }
+        drop(publish);
+        worker.await.unwrap();
     }
 }

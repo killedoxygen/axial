@@ -60,8 +60,7 @@ fn preferences_survive_real_database_reopen_without_reinitializing() {
             .update(patch(json!({
             "min_memory_mb":1024,"max_memory_mb":6144,"window_width":1280,"window_height":720,
             "onboarding_done":true,"jvm_preset":"smooth","performance_mode":"vanilla","music_enabled":true,
-            "music_volume":31,"music_track":7,"discord_rpc_enabled":false,
-            "discord_rpc_onboarding_seen":true})))
+            "music_volume":31,"music_track":7,"discord_rpc_enabled":false})))
             .unwrap();
         settings
             .update_flag(
@@ -89,7 +88,6 @@ fn preferences_survive_real_database_reopen_without_reinitializing() {
         music_volume: Some(31),
         music_track: 7,
         discord_rpc_enabled: false,
-        discord_rpc_onboarding_seen: true,
         ..ConfigView::default()
     };
     assert_eq!(saved, expected);

@@ -85,6 +85,18 @@ pub struct Instance {
     pub revision: u64,
 }
 
+impl Instance {
+    pub fn loader_label(&self) -> &'static str {
+        match self.loader_key.as_str() {
+            "fabric" => "Fabric",
+            "quilt" => "Quilt",
+            "forge" => "Forge",
+            "neoforge" => "NeoForge",
+            _ => "Vanilla",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum JavaSelection {

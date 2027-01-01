@@ -8,6 +8,9 @@ bullets. `## [Unreleased]` collects work that has not shipped yet.
 
 ## [Unreleased]
 
+### Discord
+- Discord shows your friends that you play Minecraft, with which version and mod loader and for how long. Names of instances, accounts and servers are never sent. You can switch it off in Settings
+
 ## [0.4.0-rc.9] - 2027-01-01
 
 ### Updates

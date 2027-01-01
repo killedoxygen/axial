@@ -52,6 +52,9 @@ pub struct ConfigView {
     pub performance_mode: ConfigPerformanceMode,
     pub telemetry_enabled: bool,
     pub discord_rpc_enabled: bool,
+    /// Nothing reads this. Axial up to 0.4.0-rc.9 refuses settings without it.
+    #[serde(default)]
+    #[ts(skip)]
     pub discord_rpc_onboarding_seen: bool,
     pub music_enabled: Option<bool>,
     pub music_volume: Option<i32>,
@@ -109,8 +112,6 @@ pub struct ConfigPatch {
     #[serde(default, deserialize_with = "present")]
     pub discord_rpc_enabled: Option<bool>,
     #[serde(default, deserialize_with = "present")]
-    pub discord_rpc_onboarding_seen: Option<bool>,
-    #[serde(default, deserialize_with = "present")]
     pub music_enabled: Option<bool>,
     #[serde(default, deserialize_with = "present")]
     pub music_volume: Option<i32>,
@@ -134,7 +135,6 @@ impl ConfigPatch {
             performance_mode,
             telemetry_enabled,
             discord_rpc_enabled,
-            discord_rpc_onboarding_seen,
             music_track
         );
         config.music_enabled = self.music_enabled.or(config.music_enabled);

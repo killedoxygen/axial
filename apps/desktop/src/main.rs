@@ -113,27 +113,22 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     if starts.need_repair() && update::supported_package() {
         update::repair(context);
     }
-    let discord = presence::configured_client_id();
-    let services =
-        match axial_api::start_desktop(profile, dev_origin.as_deref(), discord.is_some()).await {
-            Ok(services) => services,
-            Err(NotStarted::Shown) => {
-                starts.take_back();
-                std::process::exit(0)
-            }
-            Err(NotStarted::Failed(error)) => {
-                startup::report(context, error);
-                std::process::exit(1);
-            }
-        };
-    if let Some(client_id) = discord {
-        presence::start(
-            client_id,
-            &services.settings,
-            services.instances.clone(),
-            services.sessions.clone(),
-        );
-    }
+    let services = match axial_api::start_desktop(profile, dev_origin.as_deref()).await {
+        Ok(services) => services,
+        Err(NotStarted::Shown) => {
+            starts.take_back();
+            std::process::exit(0)
+        }
+        Err(NotStarted::Failed(error)) => {
+            startup::report(context, error);
+            std::process::exit(1);
+        }
+    };
+    presence::start(
+        &services.settings,
+        services.instances.clone(),
+        services.sessions.clone(),
+    );
     let skin_files = native_skin::NativeSkinFiles::default();
     let content_files = native_content::NativeContentFiles::new(services.picked.clone());
     let lifecycle = DesktopLifecycle::new(&services);

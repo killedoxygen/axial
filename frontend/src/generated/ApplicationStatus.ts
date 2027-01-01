@@ -5,10 +5,6 @@
  */
 export type ApplicationStatus = { version: string, dev_mode: boolean, 
 /**
- * Whether this build can show Discord activity.
- */
-discord: boolean, 
-/**
  * Whether this build can send usage stats.
  */
 telemetry: boolean, warnings: Array<string>, };

@@ -142,20 +142,17 @@ impl ServerHandle {
     }
 }
 
-/// `discord` says whether the shell can show Discord activity.
 pub async fn start_desktop(
     profile: PathBuf,
     extra_origin: Option<&str>,
-    discord: bool,
 ) -> Result<DesktopServices, NotStarted> {
-    start_profile(profile, extra_origin, true, discord, configured_telemetry()).await
+    start_profile(profile, extra_origin, true, configured_telemetry()).await
 }
 
 pub async fn start_browser(extra_origin: Option<&str>) -> Result<DesktopServices, NotStarted> {
     start_profile(
         configured_profile("api")?,
         extra_origin,
-        false,
         false,
         configured_telemetry(),
     )
@@ -205,14 +202,13 @@ pub async fn start_in_profile(
     profile_root: PathBuf,
     extra_origin: Option<&str>,
 ) -> Result<DesktopServices, NotStarted> {
-    start_profile(profile_root, extra_origin, false, false, None).await
+    start_profile(profile_root, extra_origin, false, None).await
 }
 
 async fn start_profile(
     profile_root: PathBuf,
     extra_origin: Option<&str>,
     native_login: bool,
-    discord: bool,
     collector: Option<CollectorConfig>,
 ) -> Result<DesktopServices, NotStarted> {
     let telemetry = Arc::new(Telemetry::new(collector));
@@ -220,7 +216,6 @@ async fn start_profile(
         profile_root,
         extra_origin,
         native_login,
-        discord,
         telemetry.clone(),
         #[cfg(test)]
         TestInputs::default(),
@@ -248,7 +243,6 @@ async fn start_profile_for_test(
     start_profile_inner(
         profile_root,
         None,
-        false,
         false,
         Arc::new(Telemetry::new(None)),
         inputs,
@@ -293,7 +287,6 @@ async fn start_profile_inner(
     profile_root: PathBuf,
     extra_origin: Option<&str>,
     native_login: bool,
-    discord: bool,
     telemetry: Arc<Telemetry>,
     #[cfg(test)] inputs: TestInputs,
 ) -> Result<DesktopServices, NotStarted> {
@@ -559,7 +552,6 @@ async fn start_profile_inner(
         .merge(routes::status_router(ApplicationStatus {
             version: env!("CARGO_PKG_VERSION"),
             dev_mode: cfg!(debug_assertions),
-            discord,
             telemetry: telemetry.export_configured(),
             warnings,
         }))
@@ -932,7 +924,7 @@ mod tests {
         };
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path().join("replacement");
-        let services = start_profile(root.clone(), None, false, false, collector())
+        let services = start_profile(root.clone(), None, false, collector())
             .await
             .unwrap();
         assert!(!services.telemetry.report_startup_failure());
@@ -954,9 +946,7 @@ mod tests {
         let first_batches: Vec<_> = std::iter::from_fn(|| received.try_recv().ok()).collect();
         // The initial launch occurred without consent. The reopened launch
         // must observe persisted consent before publishing its startup event.
-        let reopened = start_profile(root, None, false, false, collector())
-            .await
-            .unwrap();
+        let reopened = start_profile(root, None, false, collector()).await.unwrap();
         assert_eq!(
             reopened.settings.telemetry_identity().unwrap().as_deref(),
             Some(identity.as_str())
