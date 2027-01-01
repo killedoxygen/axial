@@ -224,26 +224,18 @@ async function refreshMediaTicketNow(): Promise<void> {
 }
 
 async function mintTicket(audience: 'media' | 'stream', target?: string): Promise<TicketGrant> {
-  let response = await fetch(apiUrl('/transport/tickets'), {
-    method: 'POST',
-    redirect: 'error',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Axial-Capability': requireApiCapability(),
-    },
-    body: JSON.stringify(target === undefined ? { audience } : { audience, target }),
-  });
-  if (response.status === 401 && (await recoverBrowserTransport())) {
-    response = await fetch(apiUrl('/transport/tickets'), {
+  const ask = (): Promise<Response> =>
+    fetch(apiUrl('/transport/tickets'), {
       method: 'POST',
       redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
         'X-Axial-Capability': requireApiCapability(),
       },
-      body: JSON.stringify(target === undefined ? { audience } : { audience, target }),
+      body: JSON.stringify({ audience, target }),
     });
-  }
+  let response = await ask();
+  if (response.status === 401 && (await recoverBrowserTransport())) response = await ask();
   return decode<TicketGrant>(response);
 }
 
