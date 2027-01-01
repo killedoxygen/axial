@@ -42,24 +42,15 @@ impl ManagedRuntimeCache {
         }
         let list = match source {
             Source::List(list) => {
-                let wanted = list.wanted();
-                let total = wanted.len();
                 // An older build stays usable until the whole new one is here.
-                let is_update = component.is_installed();
-                if is_update {
-                    let report = |ready| done(ready, total);
-                    folder.prepare(wanted.clone(), report).await?;
-                }
+                let wanted = list.wanted();
+                let report = |ready| done(ready, wanted.len());
+                folder.prepare(wanted.clone(), report).await?;
                 let kept = list.clone();
                 let begun = component.clone();
                 let begin = move |_: &GameFolder| begun.begin().and_then(|()| begun.sweep(&kept));
                 folder.run(begin).await?;
-                let report = |ready| {
-                    if !is_update {
-                        done(ready, total);
-                    }
-                };
-                folder.bring(wanted, report).await?;
+                folder.bring(wanted, |_| ()).await?;
                 list
             }
             Source::Archive(archive) => {
