@@ -169,6 +169,7 @@ fn failed_sql_commit_does_not_publish_a_revision_or_replace_preferences() {
     let error = settings
         .update(patch(json!({"music_track":1})))
         .unwrap_err();
+    assert!(matches!(error, SettingsError::Storage(_)));
     assert!(!error.to_string().contains("private-path"));
     assert_eq!(settings.current().unwrap(), ConfigView::default());
     assert!(!changes.has_changed().unwrap());

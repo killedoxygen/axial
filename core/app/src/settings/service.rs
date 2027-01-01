@@ -182,10 +182,6 @@ mod tests {
         }
     }
 
-    fn unconfigured() -> Fixture {
-        fixture(Arc::new(Telemetry::new(None)))
-    }
-
     fn patch(value: serde_json::Value) -> ConfigPatch {
         serde_json::from_value(value).unwrap()
     }
@@ -195,20 +191,6 @@ mod tests {
             transaction.execute_batch("CREATE TRIGGER reject_settings BEFORE UPDATE ON settings_config BEGIN SELECT RAISE(ABORT,'private-path'); END;")?;
             Ok(())
         }).unwrap();
-    }
-
-    #[tokio::test]
-    async fn a_failed_commit_keeps_the_settings_and_names_no_path() {
-        let f = unconfigured();
-        reject_settings_writes(&f.metadata);
-        let error = f
-            .settings
-            .commit(patch(json!({"music_track":2})))
-            .await
-            .unwrap_err();
-        assert!(matches!(error, SettingsError::Storage(_)));
-        assert!(!error.to_string().contains("private-path"));
-        assert_eq!(f.settings.store.current().unwrap().revision, 0);
     }
 
     #[tokio::test]
