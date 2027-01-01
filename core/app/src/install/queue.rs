@@ -922,20 +922,6 @@ impl InstallQueue {
     pub(crate) async fn resume_attached_setup(
         &self,
         id: &InstanceId,
-    ) -> Result<Option<InstallQueueStateResponse>, InstallError> {
-        self.resume_attached_setup_with_placement(id, false).await
-    }
-
-    pub(crate) async fn retry_attached_setup(
-        &self,
-        id: &InstanceId,
-    ) -> Result<Option<InstallQueueStateResponse>, InstallError> {
-        self.resume_attached_setup_with_placement(id, true).await
-    }
-
-    async fn resume_attached_setup_with_placement(
-        &self,
-        id: &InstanceId,
         front: bool,
     ) -> Result<Option<InstallQueueStateResponse>, InstallError> {
         let work = self
@@ -950,47 +936,22 @@ impl InstallQueue {
             .find(|work| &work.instance().record().instance.id == id)
             .cloned();
         match work {
-            Some(work) => self
-                .enqueue_setup_with_placement(work.request(), work.prerequisite(), work, front)
-                .await
-                .map(Some),
+            Some(work) => self.enqueue_setup(work, front).await.map(Some),
             None => Ok(None),
         }
     }
 
-    pub(crate) async fn enqueue_setup_content(
+    pub(crate) async fn enqueue_setup(
         &self,
-        request: InstallQueueRequest,
-        prerequisite: InstallQueueRequest,
-        work: SetupWork,
-    ) -> Result<InstallQueueStateResponse, InstallError> {
-        self.enqueue_setup_with_placement(request, prerequisite, work, false)
-            .await
-    }
-
-    pub(crate) async fn retry_setup_content(
-        &self,
-        request: InstallQueueRequest,
-        prerequisite: InstallQueueRequest,
-        work: SetupWork,
-    ) -> Result<InstallQueueStateResponse, InstallError> {
-        self.enqueue_setup_with_placement(request, prerequisite, work, true)
-            .await
-    }
-
-    async fn enqueue_setup_with_placement(
-        &self,
-        request: InstallQueueRequest,
-        prerequisite: InstallQueueRequest,
         work: SetupWork,
         front: bool,
     ) -> Result<InstallQueueStateResponse, InstallError> {
-        if request != work.request() || prerequisite != work.prerequisite() {
-            return Err(InstallError::InvalidRequest);
-        }
         let pin = work.instance().generation().clone();
         let version_id = &work.instance().record().instance.version_id;
-        let first = self.missing_version(&pin, version_id, prerequisite).await?;
+        let first = self
+            .missing_version(&pin, version_id, work.prerequisite())
+            .await?;
+        let request = work.request();
         let item = self.resolve_target(&request).await?;
         let response = self.enqueue_resolved(first, request, item, pin, Some(work), front);
         self.resume_queued();
@@ -3290,7 +3251,7 @@ pub(crate) mod tests {
                 .unwrap();
             let queue = queue.with_content(content.clone(), mutations.clone());
             let accepted = queue
-                .enqueue_setup_content(work.request(), work.prerequisite(), work.clone())
+                .enqueue_setup(work.clone(), false)
                 .await
                 .unwrap();
             let content_id = accepted.started_install.unwrap().install_id;
@@ -3318,10 +3279,7 @@ pub(crate) mod tests {
                 })
                 .await
                 .unwrap();
-            let resumed = restarted
-                .retry_setup_content(work.request(), work.prerequisite(), work.clone())
-                .await
-                .unwrap();
+            let resumed = restarted.enqueue_setup(work.clone(), true).await.unwrap();
             assert_eq!(resumed.started_install.unwrap().install_id, content_id);
             assert_eq!(
                 resumed
