@@ -3,6 +3,7 @@ import { computed, signal } from '@preact/signals';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { Sound } from '../app/sound';
 import { useLeave } from './use-leave';
+import { useVeil } from './use-veil';
 import { Button, Input, Status, type BtnVariant } from './Atoms';
 import { DialogCard } from './DialogCard';
 import { Field } from './Field';
@@ -142,6 +143,8 @@ export function DialogHost(): JSX.Element | null {
     finishDialog(spec, spec.normalizeValue ? spec.normalizeValue(draft) : draft.trim());
   };
 
+  const veil = useVeil(() => resolveAs(false));
+
   useEffect(() => {
     if (showPromptError) Sound.ui('wrong');
   }, [showPromptError]);
@@ -199,14 +202,7 @@ export function DialogHost(): JSX.Element | null {
   if (!spec) return null;
 
   return (
-    <div
-      ref={leaving}
-      class="cp-veil cp-ask"
-      data-window-drag-strip
-      onClick={(e) => {
-        if (e.target === e.currentTarget) resolveAs(false);
-      }}
-    >
+    <div ref={leaving} class="cp-veil cp-ask" data-window-drag-strip {...veil}>
       <DialogCard
         cardRef={dialogRef}
         role="dialog"
