@@ -119,12 +119,28 @@ impl LaunchCoordinator {
         game: &ScopedDirectory,
     ) -> Result<Option<ModSet>, LaunchError> {
         let mods = ModSet::of(instance, game).await;
-        if let (Some(guard), Some(mods)) = (&self.guard, &mods)
-            && !Box::pin(guard.admits(&instance.id, mods)).await
-        {
-            return Err(LaunchError::DangerousMods);
+        let Some(guard) = &self.guard else {
+            return Ok(mods);
+        };
+        let (admitted, refusal) = match &mods {
+            Some(mods) => (
+                Box::pin(guard.admits(&instance.id, mods)).await,
+                LaunchError::DangerousMods,
+            ),
+            None if instance.loader_key == "vanilla" => return Ok(None),
+            None => (
+                guard.admits_unlisted(game).await,
+                LaunchError::UncheckedMods,
+            ),
+        };
+        match admitted {
+            Ok(true) => Ok(mods),
+            Ok(false) => Err(refusal),
+            Err(error) => {
+                tracing::warn!(kind = ?error.kind(), "The mods could not be looked at");
+                Err(LaunchError::UncheckedMods)
+            }
         }
-        Ok(mods)
     }
 
     pub fn with_telemetry(mut self, telemetry: Arc<crate::telemetry::Telemetry>) -> Self {

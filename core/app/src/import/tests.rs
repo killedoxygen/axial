@@ -853,7 +853,7 @@ async fn a_download_from_curseforge_is_known_until_it_changes() {
         };
         let instance = instances.directories.admit(instance_id).unwrap();
         let mods = ModSet::observe(instance.game_directory()).unwrap();
-        assert!(!guard.admits(instance_id, &mods).await);
+        assert!(!guard.admits(instance_id, &mods).await.unwrap());
         let asked = threats.try_recv().unwrap().files;
         assert_eq!(asked.keys().collect::<Vec<_>>(), ["changed.jar"], "{name}");
     }
