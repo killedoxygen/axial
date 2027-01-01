@@ -209,8 +209,8 @@ impl LaunchCoordinator {
     }
 
     fn again(&self, first: &PreparedSession, request: LaunchRequest) -> Again {
-        let (this, admitted) = (self.clone(), first.instance().clone());
-        let (telemetry, memory) = (first.telemetry(), first.memory().clone());
+        let (this, admitted) = (self.clone(), first.instance.clone());
+        let (telemetry, memory) = (first.telemetry.clone(), first.memory.clone());
         Box::new(move || {
             // The first start may have counted as played.
             let admitted = admitted.with_current_record().map_err(instance_error)?;
@@ -518,23 +518,24 @@ impl LaunchCoordinator {
             stage.result = None;
             stage.fallback_reason = Some(fallback.into());
         }
-        let mut prepared = PreparedSession::new(
-            instance.id,
-            instance.version_id,
+        let mut prepared = PreparedSession {
             command,
-            self.accounts.clone(),
-            account_id,
-            self.settings.clone(),
-            effective.global_config_revision,
+            accounts: self.accounts.clone(),
+            account: account_id,
+            settings: self.settings.clone(),
+            settings_revision: effective.global_config_revision,
             secrets,
-            admitted,
+            instance: admitted,
             scenario,
             credential_expires_at,
             telemetry,
             stages,
             memory,
-        )?;
-        prepared.record(super::reports::since("session", "Session checks", began));
+        }
+        .checked()?;
+        prepared
+            .stages
+            .push(super::reports::since("session", "Session checks", began));
         Ok(prepared)
     }
 

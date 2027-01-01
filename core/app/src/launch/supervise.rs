@@ -80,7 +80,7 @@ pub(super) async fn run(
             (true, true) => "composed_prelinked",
         };
         entry.process_started(&process, runtime).await;
-        let activity = &prepared.memory().activity;
+        let activity = &prepared.memory.activity;
         activity.set_running(true);
         let is_prepared = delivered || linked;
         let natives = prepared.natives();
@@ -194,7 +194,7 @@ async fn start(
         prepared
             .validate_before_spawn(workers)
             .map_err(NoSpawn::Refused)?;
-        let validated = prepared.validated_command();
+        let validated = &prepared.command;
         let super::delivery::Execution {
             is_delivered: delivered,
             args,
@@ -300,13 +300,13 @@ async fn refuse(
     if blame == Blame::Nothing {
         return Ok(());
     }
-    let newer = prepared.validated_command().newer.clone();
+    let newer = prepared.command.newer.clone();
     if let Some(newer) = newer.filter(|_| blame == Blame::Everything) {
         newer.refuse().await?;
     }
     let prepared = Arc::clone(prepared);
     blocking(move || {
-        let command = prepared.validated_command();
+        let command = &prepared.command;
         if let Some(delivery) = command.delivery.as_ref().filter(|_| delivered) {
             delivery.refuse()?;
         }

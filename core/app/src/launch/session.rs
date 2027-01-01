@@ -417,11 +417,11 @@ impl SessionEntry {
             let mut state = self.lock();
             let version = state.game.version_id.clone();
             state.logs = LogCollector::for_version(prepared.take_secrets(), &version);
-            state.stages = prepared.stages().to_vec();
+            state.stages = prepared.stages.clone();
             state.milestones.clear();
             state.process_started = None;
             state.boot_duration_ms = None;
-            state.instance = Some(prepared.instance().clone());
+            state.instance = Some(prepared.instance.clone());
             state.game.process = None;
             state.game.clone()
         };
@@ -718,12 +718,13 @@ impl SessionManager {
         quick_play: Option<QuickPlay>,
         again: Option<Again>,
     ) -> Result<SessionSnapshot, SessionError> {
+        let instance = &prepared.instance.record().instance;
         let game = Game {
             session_id: uuid::Uuid::new_v4().to_string(),
-            instance_id: prepared.instance_id().clone(),
-            version_id: prepared.version_id().to_owned(),
+            instance_id: instance.id.clone(),
+            version_id: instance.version_id.clone(),
             launched_at: crate::timestamp::millis(time::UtcDateTime::now()),
-            scenario: prepared.scenario().clone(),
+            scenario: prepared.scenario.clone(),
             quick_play,
             process: None,
         };
@@ -732,13 +733,15 @@ impl SessionManager {
         let began = std::time::Instant::now();
         let recorded = self.store.record(game.clone()).await;
         recorded.map_err(SessionError::Unrecorded)?;
-        prepared.record(super::reports::since("acceptance", "Launch record", began));
+        prepared
+            .stages
+            .push(super::reports::since("acceptance", "Launch record", began));
         let entry = SessionEntry::new(
             game,
             prepared.take_secrets(),
-            prepared.stages().to_vec(),
-            prepared.telemetry(),
-            Some(prepared.instance().clone()),
+            prepared.stages.clone(),
+            prepared.telemetry.clone(),
+            Some(prepared.instance.clone()),
             self.store.clone(),
             self.changes.clone(),
         );
