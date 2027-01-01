@@ -264,19 +264,7 @@ pub(super) fn build_record(
     })
 }
 
-pub fn extract_forge_minecraft_version(entry: &str) -> String {
-    split_forge_coordinate(entry)
-        .map(|(minecraft_version, _)| minecraft_version.to_string())
-        .unwrap_or_default()
-}
-
-pub fn extract_forge_loader_version(entry: &str) -> String {
-    split_forge_coordinate(entry)
-        .map(|(_, loader_version)| loader_version.to_string())
-        .unwrap_or_default()
-}
-
-fn split_forge_coordinate(entry: &str) -> Option<(&str, &str)> {
+pub(super) fn split_forge_coordinate(entry: &str) -> Option<(&str, &str)> {
     entry.match_indices('-').find_map(|(index, _)| {
         let minecraft_version = &entry[..index];
         let loader_version = &entry[index + 1..];
@@ -668,9 +656,9 @@ pub fn neoforge_to_minecraft_version(version: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_forge_promotion_selection, extract_forge_loader_version,
-        extract_forge_minecraft_version, infer_loader_build_metadata, is_prerelease_loader_version,
+        apply_forge_promotion_selection, infer_loader_build_metadata, is_prerelease_loader_version,
         neoforge_to_minecraft_version, parse_maven_versions, provider_installed_version_id,
+        split_forge_coordinate,
     };
     use crate::loaders::types::{
         LoaderComponentId, LoaderError, LoaderProviderFailureKind, LoaderSelectionReason,
@@ -708,8 +696,10 @@ mod tests {
                 "10.12.2.1149-prerelease",
             ),
         ] {
-            assert_eq!(extract_forge_minecraft_version(entry), minecraft_version);
-            assert_eq!(extract_forge_loader_version(entry), loader_version);
+            assert_eq!(
+                split_forge_coordinate(entry),
+                Some((minecraft_version, loader_version))
+            );
         }
     }
 

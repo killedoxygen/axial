@@ -1,7 +1,7 @@
 use super::common::{
     FORGE_MAVEN_META, FORGE_PROMOTIONS_URL, apply_forge_promotion_selection, build_record,
-    extract_forge_loader_version, extract_forge_minecraft_version, fetch_json, fetch_text,
-    forge_install_source, infer_loader_build_metadata, maven_game_versions, parse_maven_versions,
+    fetch_json, fetch_text, forge_install_source, infer_loader_build_metadata, maven_game_versions,
+    parse_maven_versions, split_forge_coordinate,
 };
 use crate::loaders::types::{LoaderComponentId, LoaderGameVersion, LoaderVersionIndex};
 use serde::Deserialize;
@@ -21,10 +21,8 @@ pub async fn fetch_game_versions()
 
 fn parse_game_versions_from_maven_metadata(xml: &str) -> Vec<LoaderGameVersion> {
     maven_game_versions(xml, |entry| {
-        let minecraft_version = extract_forge_minecraft_version(entry);
-        let loader_version = extract_forge_loader_version(entry);
-        (!minecraft_version.is_empty() && !loader_version.is_empty())
-            .then_some((minecraft_version, loader_version))
+        split_forge_coordinate(entry)
+            .map(|(minecraft, loader)| (minecraft.to_string(), loader.to_string()))
     })
 }
 
@@ -39,32 +37,25 @@ pub async fn fetch_builds(
     let promotions = promotions.ok().unwrap_or_default();
     let recommended = promotions
         .promos
-        .get(&format!("{minecraft_version}-recommended"))
-        .cloned();
+        .get(&format!("{minecraft_version}-recommended"));
     let latest = promotions
         .promos
-        .get(&format!("{minecraft_version}-latest"))
-        .cloned();
+        .get(&format!("{minecraft_version}-latest"));
     let component_id = LoaderComponentId::Forge;
     let mut builds = Vec::new();
 
     for entry in parse_maven_versions(&xml) {
-        if extract_forge_minecraft_version(&entry) != minecraft_version {
+        let Some((game, loader_version)) = split_forge_coordinate(&entry) else {
+            continue;
+        };
+        if game != minecraft_version {
             continue;
         }
-        let loader_version = extract_forge_loader_version(&entry);
-        if loader_version.is_empty() {
-            continue;
-        }
-        let is_recommended = recommended
-            .as_ref()
-            .is_some_and(|value| value == &loader_version);
-        let is_latest = latest
-            .as_ref()
-            .is_some_and(|value| value == &loader_version);
-        let install = forge_install_source(minecraft_version, &loader_version)?;
+        let is_recommended = recommended.is_some_and(|value| value == loader_version);
+        let is_latest = latest.is_some_and(|value| value == loader_version);
+        let install = forge_install_source(minecraft_version, loader_version)?;
         let mut build_meta =
-            infer_loader_build_metadata(&loader_version, &[], is_recommended, is_latest, None);
+            infer_loader_build_metadata(loader_version, &[], is_recommended, is_latest, None);
         apply_forge_promotion_selection(
             &mut build_meta,
             recommended.is_some(),
@@ -74,7 +65,7 @@ pub async fn fetch_builds(
         builds.push(build_record(
             component_id,
             minecraft_version,
-            loader_version,
+            loader_version.to_string(),
             build_meta,
             install,
         )?);
