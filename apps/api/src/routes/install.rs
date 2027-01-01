@@ -1,4 +1,7 @@
-use super::error::{ApiResult, Extracted};
+use super::{
+    content::MAX_CHANGE_BYTES,
+    error::{ApiResult, Extracted},
+};
 use axial_app::{
     install::{
         model::{InstallAccepted, InstallQueueRequest},
@@ -26,6 +29,8 @@ pub fn router(queue: Arc<InstallQueue>, setup: Arc<SetupService>) -> Router {
         .merge(
             Router::new()
                 .route("/api/v1/install/queue/retry", post(retry))
+                // A retry also spells out what the first request could leave out.
+                .layer(DefaultBodyLimit::max(2 * MAX_CHANGE_BYTES))
                 .with_state((queue, setup)),
         )
         .layer(DefaultBodyLimit::max(64 << 10))
