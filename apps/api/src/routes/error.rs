@@ -106,7 +106,6 @@ impl PublicError for SettingsError {
     fn status(&self) -> StatusCode {
         match self {
             Self::Validation(_) => StatusCode::BAD_REQUEST,
-            Self::Conflict => StatusCode::CONFLICT,
             Self::UnknownFlag => StatusCode::NOT_FOUND,
             Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
             Self::Corrupt | Self::Storage(_) => StatusCode::INTERNAL_SERVER_ERROR,

@@ -52,8 +52,6 @@ const MAX_REVISION: u64 = (1_u64 << 53) - 1;
 pub enum SettingsError {
     #[error("{0}")]
     Validation(&'static str),
-    #[error("The settings changed meanwhile. Try again.")]
-    Conflict,
     #[error("Unknown feature flag.")]
     UnknownFlag,
     #[error("Saved settings are unreadable. Existing data has been preserved.")]
@@ -142,13 +140,10 @@ impl SettingsStore {
                 }
                 None => {
                     let document = Document::default();
-                    let inserted = tx.execute(
+                    tx.execute(
                         "INSERT INTO settings_config(singleton, revision, document) VALUES(1, 0, ?1)",
                         [encode(&document)?],
                     )?;
-                    if inserted != 1 {
-                        return Err(SettingsError::Conflict);
-                    }
                     Ok(document.config)
                 }
             }
@@ -172,14 +167,6 @@ impl SettingsStore {
     pub fn current(&self) -> Result<ConfigView, SettingsError> {
         self.metadata
             .read(|connection| Ok(required_document(connection)?.config))
-    }
-
-    pub fn validate_revision(&self, revision: u64) -> Result<(), SettingsError> {
-        if self.current()?.revision == revision {
-            Ok(())
-        } else {
-            Err(SettingsError::Conflict)
-        }
     }
 
     /// Holds what was saved last.
@@ -318,16 +305,12 @@ fn write_updated_document(
     transaction: &rusqlite::Transaction<'_>,
     document: &mut Document,
 ) -> Result<(), SettingsError> {
-    let current = document.config.revision;
-    document.config.revision = next_revision(current)?;
+    document.config.revision = next_revision(document.config.revision)?;
     document.validate()?;
-    let changed = transaction.execute(
-        "UPDATE settings_config SET revision = ?1, document = ?2 WHERE singleton = 1 AND revision = ?3",
-        params![document.config.revision, encode(document)?, current],
+    transaction.execute(
+        "UPDATE settings_config SET revision = ?1, document = ?2 WHERE singleton = 1",
+        params![document.config.revision, encode(document)?],
     )?;
-    if changed != 1 {
-        return Err(SettingsError::Conflict);
-    }
     Ok(())
 }
 
