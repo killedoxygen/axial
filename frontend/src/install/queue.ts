@@ -49,17 +49,10 @@ export type DownloadQueue = {
 export const emptyDownloadQueue: DownloadQueue = {
   items: [],
   view_model: {
-    state_id: 'idle',
-    status_label: 'Idle',
-    title: 'Nothing downloading',
-    summary: 'Launch an instance that needs a download, or install a new Minecraft version, and it will show up here.',
     queued_count: 0,
     queued_count_label: 'No queued downloads',
-    queued_item_label: 'No items queued',
     section_title: 'Queue',
     empty_title: 'Nothing downloading',
-    empty_summary:
-      'Launch an instance that needs a download, or install a new Minecraft version, and it will show up here.',
   },
 };
 

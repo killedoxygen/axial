@@ -198,7 +198,7 @@ export function ongoing(): Ongoing[] {
       state: 'waiting',
       label: queue.view_model.queued_count_label,
       title: queue.view_model.queued_count_label,
-      line: queue.view_model.next_label ? `Next: ${queue.view_model.next_label}` : queue.view_model.summary,
+      line: '',
       tone: 'mute',
       open: openDownloads,
     });

@@ -193,22 +193,10 @@ pub struct InstallQueueActiveViewModel {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, TS)]
 pub struct InstallQueueViewModel {
-    pub state_id: String,
-    pub status_label: String,
-    pub title: String,
-    pub summary: String,
     pub queued_count: usize,
     pub queued_count_label: String,
-    pub queued_item_label: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub next_label: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub active_queued_count_label: Option<String>,
     pub section_title: String,
     pub empty_title: String,
-    pub empty_summary: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, TS)]

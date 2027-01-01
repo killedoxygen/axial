@@ -960,16 +960,10 @@ function mockInstallQueue(): InstallQueueStateResponse {
     failures: onboarding ? [] : mockQueueFailures,
     items: [],
     view_model: {
-      state_id: 'idle',
-      status_label: 'Idle',
-      title: 'Install queue',
-      summary: 'No installs are queued.',
       queued_count: 0,
       queued_count_label: '0 queued',
-      queued_item_label: 'No queued installs',
       section_title: 'Queue',
       empty_title: 'No installs queued',
-      empty_summary: 'Install requests will appear here.',
     },
   };
 }
