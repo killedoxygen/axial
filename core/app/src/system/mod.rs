@@ -121,16 +121,8 @@ pub fn system_resource_status() -> SystemResourceResponse {
 fn recommendations(host: HostResources) -> SystemResourceResponse {
     let capacity = host.capacity_mb.unwrap_or(0);
     let available = capacity.saturating_sub(2048);
-    let (recommended_min_mb, recommended_max_mb) = if available == 0 {
-        (0, 0)
-    } else {
-        let max = (capacity / 2).clamp(4096, 8192).min(available);
-        let mut min = (capacity / 4).clamp(2048, 4096).min(available).min(max);
-        if min < 1024 {
-            min = max.min(1024);
-        }
-        (min, max)
-    };
+    let recommended_max_mb = (capacity / 2).clamp(4096, 8192).min(available);
+    let recommended_min_mb = (capacity / 4).clamp(2048, 4096).min(recommended_max_mb);
     SystemResourceResponse {
         total_memory_mb: host.total_mb.unwrap_or(0),
         recommended_min_mb,
