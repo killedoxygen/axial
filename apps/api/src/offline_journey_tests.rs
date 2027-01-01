@@ -619,7 +619,7 @@ async fn close(services: DesktopServices) {
 }
 
 async fn finished_install(api: &Api, accepted: &Value) -> Value {
-    let id = accepted["started_install"]["install_id"].as_str().unwrap();
+    let id = accepted["started_install"].as_str().unwrap();
     let mut events = api.events().await;
     events
         .until("installs", |installs| installs["active"].is_null())
@@ -1047,7 +1047,10 @@ async fn a_failed_loader_is_installed_later_without_loading_the_game_again() {
     assert_eq!(failed["outcome"], "failed", "{failed}");
     assert!(!journey.is_installed(&loader).await);
     let installs = journey.api.state("installs").await;
-    assert_eq!(installs["failures"][0]["install_id"], failed["install_id"]);
+    assert_eq!(
+        installs["failures"][0]["install_id"],
+        accepted["started_install"]
+    );
     let requests = journey.requests();
 
     let journey = journey.reopen().await;
@@ -1106,7 +1109,7 @@ async fn a_plain_instance_gets_a_mod_with_its_loader_or_stays_as_it_is() {
             })
             .await
             .unwrap();
-            let id = accepted["started_install"]["install_id"].as_str().unwrap();
+            let id = accepted["started_install"].as_str().unwrap();
             serde_json::to_value(installs.status(id).unwrap()).unwrap()
         }
     };

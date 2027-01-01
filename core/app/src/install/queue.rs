@@ -251,11 +251,9 @@ struct Entry {
 }
 
 impl Entry {
-    fn view(&self, id: &str) -> InstallStatusResponse {
+    fn view(&self) -> InstallStatusResponse {
         let phase = &self.status.phase;
         InstallStatusResponse {
-            install_id: id.into(),
-            operation_id: self.status.operation_id.clone(),
             done: phase.is_finished(),
             outcome: match phase {
                 Phase::Finished(outcome) => Some(*outcome),
@@ -675,7 +673,7 @@ impl InstallQueue {
     pub fn status(&self, id: &str) -> Result<InstallStatusResponse, InstallError> {
         let state = self.inner.state();
         let entry = state.entries.get(id).ok_or(InstallError::NotFound)?;
-        Ok(entry.view(id))
+        Ok(entry.view())
     }
 
     async fn resolve_loader_record(
@@ -786,18 +784,15 @@ impl InstallQueue {
     /// Asking again for an interrupted content change settles that change.
     async fn settle_started(
         &self,
-        mut accepted: InstallAccepted,
+        accepted: InstallAccepted,
     ) -> Result<InstallAccepted, InstallError> {
-        let Some(id) = accepted
-            .started_install
-            .as_ref()
-            .filter(|started| started.view_model.phase_id == "settlement_required")
-            .map(|started| started.install_id.clone())
-        else {
-            return Ok(accepted);
-        };
-        self.recover_content(&id).await?;
-        accepted.started_install = self.status(&id).ok().map(start_response);
+        if let Some(id) = &accepted.started_install {
+            let is_interrupted = (self.inner.state().entries.get(id))
+                .is_some_and(|entry| entry.status.phase.is_settlement());
+            if is_interrupted {
+                self.recover_content(id).await?;
+            }
+        }
         Ok(accepted)
     }
 
@@ -948,7 +943,7 @@ impl InstallQueue {
         };
         publish(&self.inner, &mut state);
         result.map(|id| InstallAccepted {
-            started_install: (state.entries.get(&id)).map(|entry| start_response(entry.view(&id))),
+            started_install: Some(id),
             notice: None,
         })
     }
@@ -2153,13 +2148,6 @@ fn settles_first(storage: &MetadataStore, instance_id: &str) -> bool {
     })
 }
 
-fn start_response(status: InstallStatusResponse) -> InstallStartResponse {
-    InstallStartResponse {
-        install_id: status.install_id,
-        operation_id: status.operation_id,
-        view_model: status.view_model,
-    }
-}
 /// What stopped the content of a new instance.
 fn setup_failure(error: InstanceError) -> MutationError {
     match error {
@@ -2757,7 +2745,7 @@ pub(crate) mod tests {
             })
             .await
             .unwrap();
-        let id = accepted.started_install.unwrap().install_id;
+        let id = accepted.started_install.unwrap();
         {
             let mut state = queue.inner.state();
             assert_eq!(state.queued.pop_front().as_deref(), Some(id.as_str()));
@@ -2923,7 +2911,7 @@ pub(crate) mod tests {
                 })
                 .await
                 .unwrap();
-            original_ids.push(accepted.started_install.unwrap().install_id);
+            original_ids.push(accepted.started_install.unwrap());
         }
         let retried = queue
             .retry(InstallQueueRequest::Vanilla {
@@ -2931,7 +2919,7 @@ pub(crate) mod tests {
             })
             .await
             .unwrap();
-        assert_eq!(retried.started_install.unwrap().install_id, original_ids[1]);
+        assert_eq!(retried.started_install.unwrap(), original_ids[1]);
         queue
             .retry(InstallQueueRequest::Vanilla {
                 version_id: "new-retry".into(),
@@ -2988,7 +2976,7 @@ pub(crate) mod tests {
                 })
                 .await
                 .unwrap();
-            ids.push(accepted.started_install.unwrap().install_id);
+            ids.push(accepted.started_install.unwrap());
         }
         queue.end();
         storage
@@ -3054,7 +3042,7 @@ pub(crate) mod tests {
             let blocker = hold_library(&exclusions, work.instance().generation());
             let queue = queue.with_content(content.clone(), mutations.clone());
             let accepted = queue.enqueue_setup(work.clone(), false).await.unwrap();
-            let content_id = accepted.started_install.unwrap().install_id;
+            let content_id = accepted.started_install.unwrap();
             let runtime_id = queue
                 .snapshot()
                 .items
@@ -3081,7 +3069,7 @@ pub(crate) mod tests {
                 .await
                 .unwrap();
             let resumed = restarted.enqueue_setup(work.clone(), true).await.unwrap();
-            assert_eq!(resumed.started_install.unwrap().install_id, content_id);
+            assert_eq!(resumed.started_install.unwrap(), content_id);
             let resumed = restarted.snapshot();
             assert_eq!(
                 resumed
@@ -3143,7 +3131,7 @@ pub(crate) mod tests {
             })
             .await
             .unwrap();
-        let id = accepted.started_install.unwrap().install_id;
+        let id = accepted.started_install.unwrap();
         let action = InstallQueueContentActionRequest::Uninstall {
             canonical_ids: vec!["modrinth:fixture".into()],
         };
