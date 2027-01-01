@@ -1,16 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import { stripTypeScriptTypes } from 'node:module';
-import { basename, resolve } from 'node:path';
 import { test } from 'node:test';
-import vm from 'node:vm';
-
-const frontend = basename(process.cwd()) === 'frontend' ? process.cwd() : resolve(process.cwd(), 'frontend');
-const source = await readFile(resolve(frontend, 'src/app/error-reporting.ts'), 'utf8');
-const executable = stripTypeScriptTypes(source)
-  .replace("import { request } from '../platform/transport';", '')
-  .replace("import { config } from '../settings/state';", '')
-  .replace(/export function /g, 'function ');
+import { loadSource } from './source';
 
 /**
  * @typedef {[method: string, path: string, payload: { kind: 'error' | 'unhandledrejection' | 'render', name: string, message: string }]} ReportCall
@@ -26,25 +16,21 @@ function reporter(consent = true, send = async () => {}) {
   const settings = { value: consent === null ? null : { telemetry_enabled: consent } };
   /** @type {{ onerror: ErrorHandler | null, addEventListener: (name: string, callback: RejectionHandler) => void }} */
   const window = { onerror: null, addEventListener: (name, callback) => events.set(name, callback) };
-  const context = vm.createContext({
-    window,
-    config: { peek: () => settings.value },
-    /** @param {ReportCall} args */
-    request: (...args) => {
-      calls.push(args);
-      return send(...args);
-    },
-    Error,
-    TypeError,
-    ReferenceError,
-    RangeError,
-    SyntaxError,
-    URIError,
-    EvalError,
-  });
-  vm.runInContext(`${executable}\nglobalThis.reporter = { initErrorReporting, reportRenderError };`, context);
   /** @type {typeof import('../src/app/error-reporting')} */
-  const exported = context.reporter;
+  const exported = loadSource(
+    'app/error-reporting.ts',
+    {
+      'platform/transport': {
+        /** @param {ReportCall} args */
+        request: (...args) => {
+          calls.push(args);
+          return send(...args);
+        },
+      },
+      'settings/state': { config: { peek: () => settings.value } },
+    },
+    { window, ReferenceError, RangeError, SyntaxError, URIError, EvalError },
+  );
   return { ...exported, calls, events, window, settings };
 }
 
