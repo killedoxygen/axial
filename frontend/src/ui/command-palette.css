@@ -24,7 +24,12 @@
   --enter-scale: 0.96;
   animation: cp-enter var(--t-pop) var(--ease-spring) backwards;
 }
+/* Moved by hand: from edge to edge of the free room by its two shares, on whole pixels so that the text stays sharp. */
 .cp-cmd[data-positioned='true'] {
+  position: absolute;
+  top: round(16px + (100% - 32px) * var(--share-y), 1px);
+  left: round(16px + (100% - 32px) * var(--share-x), 1px);
+  translate: round(-100% * var(--share-x), 1px) round(-100% * var(--share-y), 1px);
   animation: none;
 }
 .cp-cmd-search {
