@@ -43,25 +43,23 @@ export function useSavedSkinEditWorkflow() {
   const skins = wardrobeData.value.skins;
   const editBusyKey = wardrobeOp.value?.kind === 'edit' ? (wardrobeOp.value.key ?? null) : null;
   const trimmedEditName = editName.trim();
-  const editReplacementReady = !editReplacement || editReplacement.normalizeStatus === 'ready';
+  const editedSkin = skins.find((skin) => skin.texture_key === editKey);
+  const hasChanges =
+    editedSkin !== undefined &&
+    (editReplacement !== null ||
+      trimmedEditName !== editedSkin.name ||
+      editVariant !== editedSkin.variant ||
+      editCapeId !== (editedSkin.cape_id ?? null));
+  const canSave =
+    hasChanges &&
+    !editBusyKey &&
+    !editDetectBusyKey &&
+    (!editReplacement || editReplacement.normalizeStatus === 'ready') &&
+    trimmedEditName.length > 0;
 
   const clearEditReplacement = (): void => {
     replacement.clear();
     setEditReplacementDragActive(false);
-  };
-
-  const savedSkinEditHasChanges = (skin: SavedSkinRecord): boolean => {
-    return (
-      Boolean(editReplacement) ||
-      trimmedEditName !== skin.name ||
-      editVariant !== skin.variant ||
-      editCapeId !== (skin.cape_id ?? null)
-    );
-  };
-
-  const hasUnsavedSkinEdit = (): boolean => {
-    const skin = skins.find((candidate) => candidate.texture_key === editKey);
-    return Boolean(skin && savedSkinEditHasChanges(skin));
   };
 
   const resetSkinEditState = (): void => {
@@ -77,7 +75,7 @@ export function useSavedSkinEditWorkflow() {
 
   const closeSkinEditBeforeChanging = async (): Promise<boolean> => {
     if (!editKey) return true;
-    if (hasUnsavedSkinEdit()) {
+    if (hasChanges) {
       const ok = await showConfirm('The skin stays as you last saved it.', {
         title: 'Discard changes',
         destructive: true,
@@ -94,14 +92,12 @@ export function useSavedSkinEditWorkflow() {
     const ok = await closeSkinEditBeforeChanging();
     if (!ok) return false;
 
-    editDetectTokenRef.current += 1;
+    // The file dialog may have answered after the last edit was closed.
     clearEditReplacement();
     setEditKey(skin.texture_key);
     setEditName(skin.name);
     setEditVariant(skin.variant);
     setEditCapeId(skin.cape_id ?? null);
-    setEditDetectBusyKey(null);
-    setEditDetectError(null);
     setWardrobeNotice(null);
     return true;
   };
@@ -150,33 +146,23 @@ export function useSavedSkinEditWorkflow() {
     replacement.openPicker(stageEditReplacementFile);
   };
 
-  const saveSkinMetadata = async (textureKey: string, applyAfterSave = false): Promise<void> => {
-    const skin = skins.find((candidate) => candidate.texture_key === textureKey);
-    if (skin && !savedSkinEditHasChanges(skin)) {
-      setWardrobeNotice('Make an edit to the skin before saving.');
-      return;
-    }
-    if (!trimmedEditName) {
-      setWardrobeNotice('Name the skin before saving.');
-      return;
-    }
-    if (editReplacement && editReplacement.normalizeStatus !== 'ready') {
-      setWardrobeNotice('Wait for the replacement PNG to validate before saving.');
-      return;
-    }
+  const saveSkinMetadata = async (applyAfterSave: boolean): Promise<void> => {
+    if (!canSave) return;
+    const skin = editedSkin;
+    const textureKey = skin.texture_key;
 
     await runWardrobeOp({ kind: 'edit', key: textureKey }, async () => {
       const capture = captureWardrobeContext();
       setWardrobeNotice(null);
       try {
         const skinActionsEnabled = wardrobeContext.value.skinActionsEnabled;
-        const previousCapeId = skin?.cape_id ?? null;
+        const previousCapeId = skin.cape_id ?? null;
         const profileRelevantEdit = Boolean(
-          editReplacement || (skin && editVariant !== skin.variant) || editCapeId !== previousCapeId,
+          editReplacement || editVariant !== skin.variant || editCapeId !== previousCapeId,
         );
-        const shouldReapplyEditedSkin = Boolean(skin?.applied_at && profileRelevantEdit);
+        const shouldReapplyEditedSkin = Boolean(skin.applied_at && profileRelevantEdit);
         const shouldApplyEditedSkin = Boolean(
-          skinActionsEnabled && ((applyAfterSave && !skin?.applied_at) || shouldReapplyEditedSkin),
+          skinActionsEnabled && ((applyAfterSave && !skin.applied_at) || shouldReapplyEditedSkin),
         );
         let savedTextureKey = textureKey;
         const savedMessage = editReplacement ? 'Skin texture replaced.' : 'Skin details updated.';
@@ -194,7 +180,7 @@ export function useSavedSkinEditWorkflow() {
           const updated = await updateSavedSkin(textureKey, {
             name: trimmedEditName,
             variant: editVariant,
-            ...(skin && editCapeId !== previousCapeId && { cape_id: editCapeId }),
+            ...(editCapeId !== previousCapeId && { cape_id: editCapeId }),
           });
           savedTextureKey = updated.texture_key;
         }
@@ -224,7 +210,7 @@ export function useSavedSkinEditWorkflow() {
     editDetectBusyKey,
     editDetectError,
     trimmedEditName,
-    editReplacementReady,
+    canSave,
     editReplacementDrop,
     setEditName,
     setEditVariant,
@@ -239,6 +225,5 @@ export function useSavedSkinEditWorkflow() {
     stageEditReplacementFile,
     openEditTexturePicker,
     saveSkinMetadata,
-    savedSkinEditHasChanges,
   };
 }
