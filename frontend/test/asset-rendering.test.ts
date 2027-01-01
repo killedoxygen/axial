@@ -1,29 +1,22 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
 
-import { loadSource } from './source';
+import { commonJs, loadSource } from './source';
 import { Sound } from '../src/app/sound';
 import { playAccent, playCue, playKey } from '../src/onboarding/feedback';
 import * as skinThree from '../src/accounts/three';
 
 test('concurrent skin renderer loads share one promise and a failed load permits retry', async () => {
   const filename = resolve('src/accounts/skin-three-loader.ts');
-  const ts: typeof import('typescript') = createRequire(resolve('package.json'))('typescript');
-  const output = ts.transpileModule(await readFile(filename, 'utf8'), {
-    fileName: filename,
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
-  });
-  const exports = {} as typeof import('../src/accounts/skin-three-loader');
+  const module = { exports: {} as typeof import('../src/accounts/skin-three-loader') };
   const failure = new Error('Skin renderer chunk unavailable');
   let attempts = 0;
   vm.runInNewContext(
-    output.outputText,
+    commonJs(filename),
     {
-      exports,
+      module,
       require(id: string) {
         assert.equal(id, './three');
         if (++attempts === 1) throw failure;
@@ -32,16 +25,17 @@ test('concurrent skin renderer loads share one promise and a failed load permits
     },
     { filename },
   );
-  const first = exports.loadThree();
-  assert.equal(exports.loadThree(), first);
+  const { loadThree } = module.exports;
+  const first = loadThree();
+  assert.equal(loadThree(), first);
   await assert.rejects(first, (error: unknown) => error === failure);
   assert.equal(attempts, 1);
 
-  const retry = exports.loadThree();
+  const retry = loadThree();
   assert.notEqual(retry, first);
-  assert.equal(exports.loadThree(), retry);
-  assert.equal(await retry, skinThree);
-  assert.equal(exports.loadThree(), retry);
+  assert.equal(loadThree(), retry);
+  assert.equal((await retry).Mesh, skinThree.Mesh);
+  assert.equal(loadThree(), retry);
   assert.equal(attempts, 2);
 });
 

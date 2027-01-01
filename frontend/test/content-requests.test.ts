@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import { basename, dirname, resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
+import { commonJs, frontend, requireDependency } from './source';
 import type { ResolutionSelection } from '../src/generated/ResolutionSelection';
 import type { ModpackFilesPlan } from '../src/generated/ModpackFilesPlan';
 import type { EnrichedInstance } from '../src/generated/EnrichedInstance';
@@ -11,9 +10,6 @@ import type { EnrichedInstance } from '../src/generated/EnrichedInstance';
 type ApiCall = [method: string, path: string, body?: unknown];
 type PickerProps = Parameters<typeof import('../src/discover/ModpackPicker').ModpackPicker>[0];
 type ViewNode = { type: unknown; props: Record<string, unknown> };
-const frontend = basename(process.cwd()) === 'frontend' ? process.cwd() : resolve(process.cwd(), 'frontend');
-const dependencies = createRequire(resolve(frontend, 'package.json'));
-const ts: typeof import('typescript') = dependencies('typescript');
 
 function deferred<T>() {
   let resolveValue!: (value: T) => void;
@@ -90,9 +86,9 @@ function harness() {
     },
   };
   const mocks: Record<string, unknown> = {
-    '@preact/signals': dependencies('@preact/signals'),
+    '@preact/signals': requireDependency('@preact/signals'),
     'preact/hooks': hooks,
-    'preact/jsx-runtime': dependencies('preact/jsx-runtime'),
+    'preact/jsx-runtime': requireDependency('preact/jsx-runtime'),
     'platform/transport': {
       isApiError: (error: unknown) => error instanceof Error && error.name === 'ApiError',
       request: async (...args: ApiCall): Promise<unknown> => {
@@ -135,16 +131,7 @@ function harness() {
     const filename = resolve(sourceRoot, path + (path.endsWith('ModpackPicker') ? '.tsx' : '.ts'));
     const module = { exports: {} };
     modules.set(path, module);
-    const output = ts.transpileModule(readFileSync(filename, 'utf8'), {
-      fileName: filename,
-      compilerOptions: {
-        module: ts.ModuleKind.CommonJS,
-        target: ts.ScriptTarget.ES2020,
-        jsx: ts.JsxEmit.ReactJSX,
-        jsxImportSource: 'preact',
-      },
-    });
-    vm.runInContext(`(function(require, module, exports) {${output.outputText}\n})`, context, { filename })(
+    vm.runInContext(`(function(require, module, exports) {${commonJs(filename)}\n})`, context, { filename })(
       (id: string): unknown => mocks[id] ?? load(resolve(dirname(filename), id).slice(sourceRoot.length + 1)),
       module,
       module.exports,

@@ -1,12 +1,24 @@
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { basename, dirname, posix, relative, resolve } from 'node:path';
+import { basename, dirname, extname, posix, relative, resolve } from 'node:path';
 import vm from 'node:vm';
 
 export const frontend = basename(process.cwd()) === 'frontend' ? process.cwd() : resolve(process.cwd(), 'frontend');
 export const requireDependency = createRequire(resolve(frontend, 'package.json'));
-const ts: typeof import('typescript') = requireDependency('typescript');
+const { transformSync }: typeof import('esbuild') = requireDependency('esbuild');
 const sourceRoot = resolve(frontend, 'src');
+
+/** One source file as CommonJS, for a test that runs it with its own `require`. */
+export function commonJs(filename: string): string {
+  return transformSync(readFileSync(filename, 'utf8'), {
+    loader: extname(filename).slice(1) as 'ts' | 'tsx',
+    format: 'cjs',
+    target: 'es2022',
+    supported: { 'dynamic-import': false },
+    jsx: 'automatic',
+    jsxImportSource: 'preact',
+  }).code;
+}
 
 /**
  * Runs one source module with its imports replaced. Relative imports are keyed by their path under `src`
@@ -20,17 +32,7 @@ export function loadSource<T>(
   globals: Record<string, unknown> = {},
 ): T {
   const filename = resolve(sourceRoot, path);
-  const { outputText } = ts.transpileModule(readFileSync(filename, 'utf8'), {
-    fileName: filename,
-    compilerOptions: {
-      module: ts.ModuleKind.CommonJS,
-      target: ts.ScriptTarget.ES2022,
-      jsx: ts.JsxEmit.ReactJSX,
-      jsxImportSource: 'preact',
-      esModuleInterop: true,
-    },
-  });
-  const exports: Record<string, unknown> = {};
+  const module = { exports: {} };
   const require = (id: string): unknown => {
     const key = id.startsWith('.') ? sourceKey(resolve(dirname(filename), id)) : id;
     if (Object.prototype.hasOwnProperty.call(stubs, key)) return stubs[key];
@@ -38,10 +40,9 @@ export function loadSource<T>(
     throw new Error(`Unreviewed dependency of ${path}: ${key}`);
   };
   vm.runInNewContext(
-    outputText,
+    commonJs(filename),
     {
-      exports,
-      module: { exports },
+      module,
       require,
       console,
       Error,
@@ -58,7 +59,7 @@ export function loadSource<T>(
     },
     { filename },
   );
-  return exports as T;
+  return module.exports as T;
 }
 
 /** The parts every page is made of, for real. */
