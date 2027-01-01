@@ -44,7 +44,7 @@ impl Translated {
         if let Some(folder) = folder(game)? {
             folder.walk(4096, &mut |path, folder, name| {
                 let revision = folder.open_file(name)?.revision()?;
-                files.insert(path.into(), hex::encode(revision.observation().witness()?));
+                files.insert(path.into(), hex::encode(revision.witness()?));
                 Ok(())
             })?;
         }
