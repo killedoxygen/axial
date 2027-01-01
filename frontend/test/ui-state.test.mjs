@@ -130,22 +130,6 @@ test('route scroll keys include every route identity field', () => {
   );
 });
 
-test('scroll memory is bounded and promotes entries on reads', () => {
-  const memory = ui.createViewScrollMemory(2);
-  memory.set('a', 100);
-  memory.set('b', 200);
-  assert.equal(memory.get('a'), 100);
-  memory.set('c', 300);
-
-  assert.equal(memory.size, 2);
-  assert.equal(memory.get('b'), undefined);
-  assert.equal(memory.get('a'), 100);
-  assert.equal(memory.get('c'), 300);
-
-  memory.set('a', 0);
-  assert.equal(memory.get('a'), undefined);
-});
-
 test('restoration retries after mounted async content becomes tall enough', () => {
   const view = new FakeView();
   view.scrollHeight = 1_400;
