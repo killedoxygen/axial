@@ -1,6 +1,6 @@
 import type { SessionSnapshot } from '../generated/SessionSnapshot';
 import type { JSX } from 'preact';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { useLeave } from './use-leave';
 import { useDraggableOverlay } from './use-draggable-overlay';
 import { useScrollEdges } from './scroll-edges';
@@ -307,12 +307,10 @@ export function CommandPalette(): JSX.Element {
   const versions = useVersionSearch(/\d/.test(query) ? query : '', { source: 'vanilla', limit: CREATE_LIMIT });
   const creatable = (versions?.rows ?? []).filter((version) => version.createEnabled);
   const commands = [...buildCommands(), ...creatable.map(createCommand)];
-  const sections = useMemo(() => {
-    const matched = matchSections(commands, query);
-    // Text that names a loader is asking for that instance, ahead of whatever else it happens to resemble.
-    const create = versions?.loader ? matched.findIndex((section) => section.items[0]?.group === 'create') : -1;
-    return create > 0 ? [matched[create]!, ...matched.filter((_, index) => index !== create)] : matched;
-  }, [commands, query, versions?.loader]);
+  const matched = matchSections(commands, query);
+  // Text that names a loader is asking for that instance, ahead of whatever else it happens to resemble.
+  const create = versions?.loader ? matched.findIndex((section) => section.items[0]?.group === 'create') : -1;
+  const sections = create > 0 ? [matched[create]!, ...matched.filter((_, index) => index !== create)] : matched;
   const flat = sections.flatMap((section) => section.items);
   const active = flat.find((command) => command.id === activeId) ?? flat[0] ?? null;
 
