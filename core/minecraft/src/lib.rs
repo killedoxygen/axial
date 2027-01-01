@@ -21,8 +21,8 @@ pub mod managed_path {
     pub use crate::managed::fs::ManagedLibraryTestAuthority;
     pub use crate::managed::fs::{
         ManagedInputRevision, ManagedLibraryFile, ManagedLibraryFileBatch, ManagedLibraryOperation,
-        ManagedLibraryRoot, ManagedLibraryWitness, ManagedNativeDirectory,
-        ManagedNativePublicationFailure, ManagedWorkspace, PublishedUse,
+        ManagedLibraryRoot, ManagedNativeDirectory, ManagedNativePublicationFailure,
+        ManagedWorkspace, PublishedUse,
     };
 }
 pub mod manifest;
