@@ -1,9 +1,5 @@
 //! Builds the command that starts a game.
 
-#[cfg(all(test, windows))]
-#[path = "classpath_fixture.rs"]
-mod classpath_fixture;
-
 use super::{
     coordinator::{LaunchError, physical_work_error},
     jvm,
