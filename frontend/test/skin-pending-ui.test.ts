@@ -453,19 +453,19 @@ test('an edit replacement adopts only its current detected model and a closed ed
   render().stageEditReplacementFile(f.png('second.png'));
   await f.answer('first.png', { variant: 'slim' });
   assert.equal(render().editVariant, 'classic');
-  assert.equal(render().editReplacementReady, false);
+  assert.equal(render().canSave, false);
 
   await f.answer('second.png', { variant: 'slim' });
   const ready = render();
   assert.equal(ready.editVariant, 'slim');
-  assert.equal(ready.editReplacementReady, true);
+  assert.equal(ready.canSave, true);
   assert.equal(ready.editReplacement?.normalizedDataUrl, 'data:image/png;base64,second.png');
   ready.setEditVariant('classic');
   assert.equal(render().editVariant, 'classic');
-  assert.equal(render().savedSkinEditHasChanges(skin), true);
+  assert.equal(render().canSave, true);
 
   render().clearEditReplacement();
-  assert.equal(render().savedSkinEditHasChanges(skin), false);
+  assert.equal(render().canSave, false);
 
   render().stageEditReplacementFile(f.png('third.png'));
   render().cancelEdit();

@@ -46,9 +46,7 @@ export function SkinEditDialog({
       capes={capes}
       capeId={edit.editCapeId}
       onCapeChange={edit.setEditCapeId}
-      canSave={Boolean(
-        !locked && edit.editReplacementReady && edit.savedSkinEditHasChanges(skin) && edit.trimmedEditName.length > 0,
-      )}
+      canSave={edit.canSave}
       extraAction={
         !skin.applied_at && (
           <Button variant="ghost" icon="trash" disabled={busy || deleting} onClick={() => void deleteSavedSkin(skin)}>
@@ -57,7 +55,7 @@ export function SkinEditDialog({
         )
       }
       onClose={edit.cancelEdit}
-      onSave={(wear) => void edit.saveSkinMetadata(skin.texture_key, wear)}
+      onSave={(wear) => void edit.saveSkinMetadata(wear)}
       dropKey={skin.texture_key}
       data-drop={edit.editReplacementDragActive}
       {...edit.editReplacementDrop}
