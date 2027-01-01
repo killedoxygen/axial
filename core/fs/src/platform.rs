@@ -541,4 +541,6 @@ mod windows;
 #[cfg(windows)]
 use windows as native;
 
+#[cfg(all(unix, any(test, feature = "test-support")))]
+pub use native::install_publication_directory_sync_test_outcomes;
 pub(crate) use native::*;

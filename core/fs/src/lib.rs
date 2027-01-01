@@ -46,6 +46,8 @@ pub use plain::{
     move_beside, move_new, open, read, read_ahead, remove_file, remove_tree, replace, write,
 };
 use platform::Flush;
+#[cfg(all(unix, any(test, feature = "test-support")))]
+pub use platform::install_publication_directory_sync_test_outcomes;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use platform::installation::InstalledImage;
 pub use root::*;
@@ -69,7 +71,7 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::ops::ControlFlow;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, Weak};
 
 pub const ROOT_LEASE_NAME: &str = ".axial-root.lease";
@@ -90,6 +92,24 @@ pub enum Outcome<A, N, O> {
     Applied(A),
     NoEffect { error: io::Error, item: N },
     AppliedUnverified(O),
+}
+
+impl<A, N, O> Outcome<A, N, O> {
+    /// Looks once more at a change that could not be verified. What stays open
+    /// belongs to an effect owner.
+    pub fn reconciled(self, reconcile: impl FnOnce(O) -> Resolution<A, N, O>) -> Self {
+        let Self::AppliedUnverified(obligation) = self else {
+            return self;
+        };
+        match reconcile(obligation) {
+            Resolution::Applied(applied) => Self::Applied(applied),
+            Resolution::NoEffect(item) => Self::NoEffect {
+                error: io::Error::other("filesystem change had no effect"),
+                item,
+            },
+            Resolution::Indeterminate(obligation) => Self::AppliedUnverified(obligation),
+        }
+    }
 }
 
 #[must_use = "filesystem effect resolutions must be handled"]

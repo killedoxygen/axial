@@ -1682,12 +1682,259 @@ fn test_file_move_obligation(
     }
 }
 
-fn claim_no_effect(receipt: FileMoveReceipt) -> FileCapability {
-    match receipt.claim() {
-        FileMoveReceiptOutcome::NoEffect(file) => file,
-        FileMoveReceiptOutcome::Applied(_) => panic!("test move unexpectedly applied"),
-        FileMoveReceiptOutcome::Pending(_) => panic!("test move remained pending"),
+fn test_directory_move_obligation(
+    directory: Directory,
+    destination: Directory,
+    destination_name: &str,
+    reported_success: bool,
+) -> DirectoryMoveObligation {
+    let authority = directory.authority().expect("move authority");
+    let destination_name = LeafName::new(destination_name).expect("destination leaf");
+    let source = directory.inner.parent.as_ref().expect("source binding");
+    let token = MoveEffectToken::reserve(
+        &authority,
+        &authority.enter().expect("move reservation operation"),
+        NamespaceLeaf {
+            parent: source.directory.clone(),
+            name: LeafName::new(source.name.clone()).expect("source leaf"),
+        },
+        NamespaceLeaf {
+            parent: destination.clone(),
+            name: destination_name.clone(),
+        },
+        Some(directory.inner.identity.physical),
+        None,
+    )
+    .expect("move effect reservation");
+    DirectoryMoveObligation {
+        error: io::Error::other("test move requires settlement"),
+        directory: Some(directory),
+        destination,
+        destination_name,
+        reported_success,
+        token,
     }
+}
+
+fn test_promotion_obligation(
+    staged: SealedStagedFile,
+    root: &Directory,
+    destination_name: &str,
+    rename: bool,
+) -> Box<FilePromotionObligation> {
+    let destination_name = LeafName::new(destination_name).expect("destination leaf");
+    let attempt_id = staged.token.allocate_publication_attempt().unwrap();
+    let mut receipt = platform::prepare_publication(
+        attempt_id,
+        &staged.file.handle,
+        staged.revision.size,
+        staged.revision.stamp,
+        root.inner.handle(),
+        staged.file.name.as_os_str(),
+        root.inner.handle(),
+        destination_name.as_os_str(),
+    )
+    .expect("prepare promotion");
+    staged
+        .token
+        .prepare_promotion(root, &destination_name, attempt_id, receipt.clone())
+        .expect("track promotion");
+    if rename {
+        platform::rename_no_replace(
+            &mut receipt,
+            attempt_id,
+            root.inner.handle(),
+            staged.file.name.as_os_str(),
+            &staged.file.handle,
+            root.inner.handle(),
+            destination_name.as_os_str(),
+        )
+        .expect("rename stage");
+        staged.token.record_publication(attempt_id, receipt.clone());
+    }
+    Box::new(FilePromotionObligation {
+        error: io::Error::other("test promotion requires settlement"),
+        retained: staged,
+        destination: root.clone(),
+        destination_name,
+        attempt_id,
+        receipt,
+    })
+}
+
+/// A settlement that changes nothing leaves the owner unsettled.
+fn require_open(owner: &EffectOwner) {
+    owner.settle().unwrap();
+    assert_eq!(
+        owner.require_settled().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
+fn an_unverified_file_move_ends_as_it_is_on_disk() {
+    let temporary = crate::test_tempdir().unwrap();
+    let disk = |name: &str| temporary.path().join(name);
+    let session = acquire_test_root(temporary.path());
+    let root = session.root().unwrap();
+    let owner = root.create_effect_owner().unwrap();
+    let unverified = |name: &str, reported_success| {
+        std::fs::write(disk(name), name).unwrap();
+        let file = root.open_file(&LeafName::new(name).unwrap()).unwrap();
+        test_file_move_obligation(
+            file,
+            root.clone(),
+            &format!("{name}.moved"),
+            reported_success,
+        )
+    };
+
+    let obligation = unverified("applied", true);
+    std::fs::rename(disk("applied"), disk("applied.moved")).unwrap();
+    let FileMoveOutcome::Applied(file) =
+        FileMoveOutcome::AppliedUnverified(obligation).reconciled(|move_| move_.reconcile())
+    else {
+        panic!("a finished move must be applied")
+    };
+    assert_eq!(file.read_bounded(7).unwrap(), b"applied");
+
+    let FileMoveOutcome::NoEffect { item: file, .. } =
+        FileMoveOutcome::AppliedUnverified(unverified("refused", false))
+            .reconciled(|move_| move_.reconcile())
+    else {
+        panic!("a refused move must have no effect")
+    };
+    assert_eq!(file.read_bounded(7).unwrap(), b"refused");
+
+    let FileMoveOutcome::AppliedUnverified(obligation) =
+        FileMoveOutcome::AppliedUnverified(unverified("open", true))
+            .reconciled(|move_| move_.reconcile())
+    else {
+        panic!("a move that reported success but did nothing must stay open")
+    };
+    owner.retain_file_move(obligation).unwrap();
+    require_open(&owner);
+    std::fs::rename(disk("open"), disk("open.moved")).unwrap();
+    owner.settle().unwrap();
+    owner.require_settled().unwrap();
+
+    drop((file, owner, root));
+    session.revoke().unwrap();
+}
+
+#[test]
+fn an_unverified_directory_move_ends_as_it_is_on_disk() {
+    let temporary = crate::test_tempdir().unwrap();
+    let disk = |name: &str| temporary.path().join(name);
+    let session = acquire_test_root(temporary.path());
+    let root = session.root().unwrap();
+    let owner = root.create_effect_owner().unwrap();
+    let unverified = |name: &str, reported_success| {
+        std::fs::create_dir(disk(name)).unwrap();
+        let directory = root.open_directory(&LeafName::new(name).unwrap()).unwrap();
+        let target = format!("{name}.moved");
+        test_directory_move_obligation(directory, root.clone(), &target, reported_success)
+    };
+
+    let obligation = unverified("applied", true);
+    std::fs::rename(disk("applied"), disk("applied.moved")).unwrap();
+    let DirectoryMoveOutcome::Applied(moved) =
+        DirectoryMoveOutcome::AppliedUnverified(obligation).reconciled(|move_| move_.reconcile())
+    else {
+        panic!("a finished move must be applied")
+    };
+    moved.identity().unwrap();
+
+    let DirectoryMoveOutcome::NoEffect { item: kept, .. } =
+        DirectoryMoveOutcome::AppliedUnverified(unverified("refused", false))
+            .reconciled(|move_| move_.reconcile())
+    else {
+        panic!("a refused move must have no effect")
+    };
+    kept.identity().unwrap();
+
+    let DirectoryMoveOutcome::AppliedUnverified(obligation) =
+        DirectoryMoveOutcome::AppliedUnverified(unverified("open", true))
+            .reconciled(|move_| move_.reconcile())
+    else {
+        panic!("a move that reported success but did nothing must stay open")
+    };
+    owner.retain_directory_move(obligation).unwrap();
+    require_open(&owner);
+    std::fs::rename(disk("open"), disk("open.moved")).unwrap();
+    owner.settle().unwrap();
+    owner.require_settled().unwrap();
+
+    drop((moved, kept, owner, root));
+    session.revoke().unwrap();
+}
+
+#[test]
+fn an_unverified_promotion_ends_as_it_is_on_disk() {
+    let temporary = crate::test_tempdir().unwrap();
+    let session = acquire_test_root(temporary.path());
+    let root = session.root().unwrap();
+    let owner = root.create_effect_owner().unwrap();
+    let unverified = |name: &str, rename| {
+        test_promotion_obligation(
+            test_sealed_stage(&root, name.as_bytes()),
+            &root,
+            name,
+            rename,
+        )
+    };
+
+    let FilePromotionOutcome::Applied(file) =
+        FilePromotionOutcome::AppliedUnverified(unverified("applied", true))
+            .reconciled(|promotion| promotion.reconcile())
+    else {
+        panic!("a finished promotion must be applied")
+    };
+    assert_eq!(file.read_bounded(7).unwrap(), b"applied");
+
+    let FilePromotionOutcome::NoEffect { item: staged, .. } =
+        FilePromotionOutcome::AppliedUnverified(unverified("refused", false))
+            .reconciled(|promotion| promotion.reconcile())
+    else {
+        panic!("a refused promotion must have no effect")
+    };
+    assert!(matches!(staged.discard(), StageDiscardOutcome::Discarded));
+
+    // Its owner discards the stage of a promotion without effect.
+    owner
+        .retain_file_promotion(unverified("late", false))
+        .unwrap();
+    owner.settle().unwrap();
+    owner.require_settled().unwrap();
+
+    let mut obligation = unverified("open", true);
+    obligation.attempt_id += 1;
+    let FilePromotionOutcome::AppliedUnverified(obligation) =
+        FilePromotionOutcome::AppliedUnverified(obligation)
+            .reconciled(|promotion| promotion.reconcile())
+    else {
+        panic!("a promotion without its own receipt must stay open")
+    };
+    owner.retain_file_promotion(obligation).unwrap();
+    require_open(&owner);
+    for effect in owner.state.effects.lock().unwrap().effects.values_mut() {
+        let OwnedEffect::FilePromotion(obligation) = effect else {
+            panic!("the promotion stays with its owner")
+        };
+        obligation.attempt_id -= 1;
+    }
+    owner.settle().unwrap();
+    owner.require_settled().unwrap();
+
+    let mut left = std::fs::read_dir(temporary.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect::<Vec<_>>();
+    left.sort();
+    assert_eq!(left, [ROOT_LEASE_NAME, "applied", "open"]);
+
+    drop((file, owner, root));
+    session.revoke().unwrap();
 }
 
 #[test]
@@ -1716,71 +1963,18 @@ fn effect_owner_rejects_sibling_anchor_and_returns_the_move_carrier() {
         .expect_err("sibling owner must reject the move");
     assert_eq!(failure.error().kind(), io::ErrorKind::PermissionDenied);
     let (_, obligation) = failure.into_parts();
-    let receipt = second_owner
+    second_owner
         .retain_file_move(obligation)
         .expect("correct owner retains returned carrier");
     second_owner.settle().expect("settle returned carrier");
-    let file = claim_no_effect(receipt);
-    assert_eq!(file.read_bounded(16).expect("source bytes"), b"source");
     assert!(second_owner.require_settled().is_ok());
 
-    drop((file, first_owner, second_owner, first, second, root));
+    drop((first_owner, second_owner, first, second, root));
     session.revoke().unwrap();
 }
 
 #[test]
-fn dropped_move_receipts_remain_owned_until_explicit_settlement() {
-    let temporary = crate::test_tempdir().expect("temporary root");
-    std::fs::create_dir(temporary.path().join("domain")).expect("domain anchor");
-    std::fs::write(temporary.path().join("domain/before.bin"), b"before").expect("before file");
-    std::fs::write(temporary.path().join("domain/after.bin"), b"after").expect("after file");
-    let session = acquire_test_root(temporary.path());
-    let root = session.root().expect("root capability");
-    let domain = root
-        .open_directory(&LeafName::new("domain").expect("domain leaf"))
-        .expect("domain capability");
-    let owner = domain.create_effect_owner().expect("effect owner");
-
-    let before = domain
-        .open_file(&LeafName::new("before.bin").expect("before leaf"))
-        .expect("before capability");
-    let before = owner
-        .retain_file_move(test_file_move_obligation(
-            before,
-            domain.clone(),
-            "before-target.bin",
-            false,
-        ))
-        .expect("retain before-terminal receipt");
-    drop(before);
-    assert!(owner.require_settled().is_err());
-    owner.settle().expect("settle abandoned pending receipt");
-    assert!(owner.require_settled().is_ok());
-
-    let after = domain
-        .open_file(&LeafName::new("after.bin").expect("after leaf"))
-        .expect("after capability");
-    let after = owner
-        .retain_file_move(test_file_move_obligation(
-            after,
-            domain.clone(),
-            "after-target.bin",
-            false,
-        ))
-        .expect("retain after-terminal receipt");
-    owner.settle().expect("produce terminal result");
-    assert!(owner.require_settled().is_err());
-    drop(after);
-    assert!(owner.require_settled().is_err());
-    owner.settle().expect("dispose abandoned terminal result");
-    assert!(owner.require_settled().is_ok());
-
-    drop((owner, domain, root));
-    session.revoke().unwrap();
-}
-
-#[test]
-fn settlement_extraction_preserves_barriers_capacity_and_receipt_abandonment() {
+fn settlement_extraction_preserves_barriers_and_capacity() {
     let temporary = crate::test_tempdir().expect("temporary root");
     std::fs::create_dir(temporary.path().join("domain")).expect("domain anchor");
     for index in 0..MAX_EFFECTS_PER_OWNER {
@@ -1807,7 +2001,7 @@ fn settlement_extraction_preserves_barriers_capacity_and_receipt_abandonment() {
     let first_file = domain
         .open_file(&LeafName::new("source-0.bin").expect("source leaf"))
         .expect("source capability");
-    let first = owner
+    owner
         .retain_file_move(test_file_move_obligation(
             first_file,
             domain.clone(),
@@ -1855,21 +2049,18 @@ fn settlement_extraction_preserves_barriers_capacity_and_receipt_abandonment() {
         );
     }
 
-    let mut queued = Vec::with_capacity(MAX_EFFECTS_PER_OWNER - 1);
     for index in 1..MAX_EFFECTS_PER_OWNER {
         let file = domain
             .open_file(&LeafName::new(format!("source-{index}.bin")).expect("source leaf"))
             .expect("source capability");
-        queued.push(
-            owner
-                .retain_file_move(test_file_move_obligation(
-                    file,
-                    domain.clone(),
-                    &format!("queued-target-{index}.bin"),
-                    false,
-                ))
-                .expect("in-flight capacity retains only the remaining permits"),
-        );
+        owner
+            .retain_file_move(test_file_move_obligation(
+                file,
+                domain.clone(),
+                &format!("queued-target-{index}.bin"),
+                false,
+            ))
+            .expect("in-flight capacity retains only the remaining permits");
     }
     let overflow_file = domain
         .open_file(&LeafName::new("overflow-source.bin").expect("source leaf"))
@@ -1892,10 +2083,6 @@ fn settlement_extraction_preserves_barriers_capacity_and_receipt_abandonment() {
         .expect("settle returned overflow token");
     drop((operation, overflow_file, overflow));
 
-    drop(first);
-    for receipt in queued {
-        drop(receipt);
-    }
     resume.wait();
     settlement
         .join()
@@ -1908,7 +2095,7 @@ fn settlement_extraction_preserves_barriers_capacity_and_receipt_abandonment() {
         assert_eq!(records.in_flight, 0);
         assert_eq!(records.effects.len(), MAX_EFFECTS_PER_OWNER - 1);
     }
-    owner.settle().expect("settle queued abandoned receipts");
+    owner.settle().expect("settle queued moves");
     assert!(owner.require_settled().is_ok());
 
     drop((authority, owner, domain, root));
@@ -1916,73 +2103,29 @@ fn settlement_extraction_preserves_barriers_capacity_and_receipt_abandonment() {
 }
 
 #[test]
-fn live_pending_or_terminal_move_receipt_blocks_drain_until_claimed() {
-    for (case, terminal) in [("pending", false), ("terminal", true)] {
-        let temporary = crate::test_tempdir().expect("temporary root");
-        std::fs::create_dir(temporary.path().join("domain")).expect("domain anchor");
-        std::fs::write(temporary.path().join("domain/source.bin"), b"source").expect("source file");
-        let session = acquire_test_root(temporary.path());
-        let root = session.root().expect("root capability");
-        let domain = root
-            .open_directory(&LeafName::new("domain").expect("domain leaf"))
-            .expect("domain capability");
-        let owner = domain.create_effect_owner().expect("effect owner");
-        let file = domain
-            .open_file(&LeafName::new("source.bin").expect("source leaf"))
-            .expect("source capability");
-        let receipt = owner
-            .retain_file_move(test_file_move_obligation(
-                file,
-                domain.clone(),
-                "target.bin",
-                false,
-            ))
-            .expect("retain move");
-        if terminal {
-            owner.settle().expect("produce terminal result");
-        }
-        drop((owner, domain, root));
-
-        let (error, session) = session.revoke().expect_err(case);
-        assert_eq!(error.kind(), io::ErrorKind::WouldBlock, "{case}");
-        let file = claim_no_effect(receipt);
-        assert_eq!(
-            file.read_bounded(16).expect("source bytes"),
-            b"source",
-            "{case}"
-        );
-        drop(file);
-        session.revoke().expect(case);
-    }
-}
-
-#[test]
-fn dropped_terminal_move_receipt_is_reclaimed_during_drain() {
-    let temporary = crate::test_tempdir().expect("temporary root");
-    std::fs::create_dir(temporary.path().join("domain")).expect("domain anchor");
-    std::fs::write(temporary.path().join("domain/source.bin"), b"source").expect("source file");
+fn an_open_move_refuses_the_drain_until_it_settles() {
+    let temporary = crate::test_tempdir().unwrap();
+    let source = temporary.path().join("source.bin");
+    std::fs::write(&source, b"source").unwrap();
     let session = acquire_test_root(temporary.path());
-    let root = session.root().expect("root capability");
-    let domain = root
-        .open_directory(&LeafName::new("domain").expect("domain leaf"))
-        .expect("domain capability");
-    let owner = domain.create_effect_owner().expect("effect owner");
-    let file = domain
-        .open_file(&LeafName::new("source.bin").expect("source leaf"))
-        .expect("source capability");
-    let receipt = owner
+    let root = session.root().unwrap();
+    let owner = root.create_effect_owner().unwrap();
+    let file = root
+        .open_file(&LeafName::new("source.bin").unwrap())
+        .unwrap();
+    owner
         .retain_file_move(test_file_move_obligation(
             file,
-            domain.clone(),
+            root.clone(),
             "target.bin",
-            false,
+            true,
         ))
-        .expect("retain move");
-    owner.settle().expect("produce terminal result");
-    drop(receipt);
-    assert!(owner.require_settled().is_err());
-    drop((owner, domain, root));
+        .unwrap();
+    drop((owner, root));
 
+    let (error, session) = session.revoke().unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    std::fs::rename(&source, temporary.path().join("target.bin")).unwrap();
     session.revoke().unwrap();
 }
 
@@ -2461,7 +2604,7 @@ fn effect_owner_settlement_is_fifo_and_stops_at_first_unresolved_move() {
     let second_file = domain
         .open_file(&LeafName::new("second.bin").expect("second leaf"))
         .expect("second capability");
-    let first = owner
+    owner
         .retain_file_move(test_file_move_obligation(
             first_file,
             domain.clone(),
@@ -2469,7 +2612,7 @@ fn effect_owner_settlement_is_fifo_and_stops_at_first_unresolved_move() {
             true,
         ))
         .expect("retain first move");
-    let second = owner
+    owner
         .retain_file_move(test_file_move_obligation(
             second_file,
             domain.clone(),
@@ -2479,40 +2622,16 @@ fn effect_owner_settlement_is_fifo_and_stops_at_first_unresolved_move() {
         .expect("retain second move");
 
     owner.settle().expect("first FIFO settlement");
-    {
-        let records = owner.state.effects.lock().expect("owner records");
-        assert!(matches!(
-            records.effects.get(&first.id),
-            Some(OwnedEffect::FileMove(OwnedReceipt {
-                state: Owned::Pending(_),
-                ..
-            }))
-        ));
-        assert!(matches!(
-            records.effects.get(&second.id),
-            Some(OwnedEffect::FileMove(OwnedReceipt {
-                state: Owned::Pending(_),
-                ..
-            }))
-        ));
-    }
-    {
-        let mut records = owner.state.effects.lock().expect("owner records");
-        let Some(OwnedEffect::FileMove(OwnedReceipt {
-            state: Owned::Pending(obligation),
-            ..
-        })) = records.effects.get_mut(&first.id)
-        else {
-            panic!("first move remains pending")
-        };
-        obligation.reported_success = false;
-    }
+    assert_eq!(owner.state.effects.lock().unwrap().effects.len(), 2);
+    std::fs::rename(
+        temporary.path().join("domain/first.bin"),
+        temporary.path().join("domain/first-target.bin"),
+    )
+    .expect("finish the first move");
     owner.settle().expect("second FIFO settlement");
-    let first_file = claim_no_effect(first);
-    let second_file = claim_no_effect(second);
     assert!(owner.require_settled().is_ok());
 
-    drop((first_file, second_file, owner, domain, root));
+    drop((owner, domain, root));
     session.revoke().unwrap();
 }
 
@@ -2540,83 +2659,6 @@ fn effect_owner_counts_are_bounded_and_dead_handles_release_capacity() {
     );
 
     drop((owners, domain, root));
-    session.revoke().unwrap();
-}
-
-#[test]
-fn effect_and_terminal_result_counts_share_one_bounded_capacity() {
-    let temporary = crate::test_tempdir().expect("temporary root");
-    std::fs::create_dir(temporary.path().join("domain")).expect("domain anchor");
-    for index in 0..MAX_EFFECTS_PER_OWNER {
-        std::fs::write(
-            temporary
-                .path()
-                .join("domain")
-                .join(format!("source-{index}.bin")),
-            b"source",
-        )
-        .expect("unique source file");
-    }
-    std::fs::write(
-        temporary.path().join("domain/overflow-source.bin"),
-        b"overflow source",
-    )
-    .expect("overflow source file");
-    let session = acquire_test_root(temporary.path());
-    let root = session.root().expect("root capability");
-    let domain = root
-        .open_directory(&LeafName::new("domain").expect("domain leaf"))
-        .expect("domain capability");
-    let owner = domain.create_effect_owner().expect("effect owner");
-    let mut receipts = Vec::with_capacity(MAX_EFFECTS_PER_OWNER);
-    for index in 0..MAX_EFFECTS_PER_OWNER {
-        let source_name = LeafName::new(format!("source-{index}.bin")).expect("unique source leaf");
-        let file = domain.open_file(&source_name).expect("source capability");
-        receipts.push(
-            owner
-                .retain_file_move(test_file_move_obligation(
-                    file,
-                    domain.clone(),
-                    &format!("target-{index}.bin"),
-                    false,
-                ))
-                .expect("bounded retained move"),
-        );
-    }
-    let overflow_file = domain
-        .open_file(&LeafName::new("overflow-source.bin").expect("overflow source leaf"))
-        .expect("overflow source capability");
-    let failure = owner
-        .retain_file_move(test_file_move_obligation(
-            overflow_file,
-            domain.clone(),
-            "overflow-target.bin",
-            false,
-        ))
-        .expect_err("effect capacity must apply backpressure");
-    let (error, mut overflow) = failure.into_parts();
-    let error_kind = error.kind();
-    let overflow_file = overflow.file.take().expect("returned overflow file");
-    let authority = overflow_file
-        .parent
-        .authority()
-        .expect("overflow authority");
-    let operation = authority.enter().expect("overflow settlement operation");
-    overflow
-        .token
-        .settle(&operation)
-        .expect("settle returned overflow token");
-    drop((operation, overflow_file, overflow));
-
-    owner.settle().expect("settle bounded effects");
-    assert!(owner.require_settled().is_err());
-    for receipt in receipts {
-        drop(claim_no_effect(receipt));
-    }
-    assert!(owner.require_settled().is_ok());
-    assert_eq!(error_kind, io::ErrorKind::WouldBlock);
-
-    drop((owner, domain, root));
     session.revoke().unwrap();
 }
 
@@ -2815,7 +2857,7 @@ fn file_move_is_no_replace_and_collision_is_no_effect() {
 
 #[cfg(unix)]
 #[test]
-fn file_move_parent_barrier_failures_retain_receipt_until_reconciled() {
+fn file_move_stays_open_until_its_parents_are_synced() {
     for fail_source in [false, true] {
         let temporary = crate::test_tempdir().expect("temporary root");
         std::fs::create_dir(temporary.path().join("source")).unwrap();
@@ -2852,22 +2894,15 @@ fn file_move_parent_barrier_failures_retain_receipt_until_reconciled() {
             std::fs::read(temporary.path().join("destination/published.bin")).unwrap(),
             b"payload"
         );
-        let receipt = owner.retain_file_move(obligation).unwrap();
+        owner.retain_file_move(obligation).unwrap();
         {
             let _fault = platform::install_publication_directory_sync_test_outcomes(failures);
-            owner.settle().unwrap();
+            require_open(&owner);
         }
-        let receipt = match receipt.claim() {
-            FileMoveReceiptOutcome::Pending(receipt) => receipt,
-            outcome => panic!("repeated parent barrier failure became terminal: {outcome:?}"),
-        };
-        assert!(owner.require_settled().is_err());
-
         owner.settle().unwrap();
-        let moved = match receipt.claim() {
-            FileMoveReceiptOutcome::Applied(file) => file,
-            outcome => panic!("successful parent barriers did not settle: {outcome:?}"),
-        };
+        let moved = destination
+            .open_file(&LeafName::new("published.bin").unwrap())
+            .unwrap();
         assert!(moved.identity == original_identity);
         assert_eq!(moved.read_bounded(7).unwrap(), b"payload");
         assert!(!temporary.path().join("source/payload.bin").exists());
@@ -2925,7 +2960,7 @@ fn directory_move_retains_a_failed_parent_sync_until_reconciled() {
         .open_directory(&LeafName::new("slot").unwrap())
         .unwrap();
     let identity = slot.identity().unwrap();
-    let receipt = {
+    {
         let _fault = platform::install_publication_directory_sync_test_outcomes([
             Err(io::ErrorKind::Interrupted),
             Ok(()),
@@ -2934,15 +2969,16 @@ fn directory_move_retains_a_failed_parent_sync_until_reconciled() {
         let name = LeafName::new("published").unwrap();
         match slot.move_no_replace(&root, &name) {
             DirectoryMoveOutcome::AppliedUnverified(obligation) => {
-                owner.retain_directory_move(obligation).unwrap()
+                owner.retain_directory_move(obligation).unwrap();
             }
             outcome => panic!("failed source sync became terminal: {outcome:?}"),
         }
-    };
+    }
     owner.settle().unwrap();
-    let DirectoryMoveReceiptOutcome::Applied(moved) = receipt.claim() else {
-        panic!("directory move did not settle");
-    };
+    owner.require_settled().unwrap();
+    let moved = root
+        .open_directory(&LeafName::new("published").unwrap())
+        .unwrap();
     assert_eq!(moved.identity().unwrap(), identity);
     drop((moved, bucket, owner, root));
     session.revoke().unwrap();

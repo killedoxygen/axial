@@ -78,13 +78,6 @@ pub(crate) struct EffectOwnerRecords {
     pub(crate) effects: BTreeMap<u64, OwnedEffect>,
 }
 
-pub(crate) type ReceiptLiveness = Arc<AtomicBool>;
-
-pub(crate) fn receipt_is_live(live: &ReceiptLiveness) -> bool {
-    // Dropping the receipt marks the change as abandoned even while it is being settled.
-    live.load(Ordering::Acquire)
-}
-
 pub(crate) enum OwnedEffect {
     StageCreateCleanup(FileCreateObligation),
     DirectoryCreateCompletion(DirectoryCreateObligation),
@@ -98,218 +91,9 @@ pub(crate) enum OwnedEffect {
     DirectoryRemoval(DirectoryRemovalObligation),
     ParkedDirectoryTreeRemoval(RetainedDirectoryTreeRemoval),
     DirectoryTreeRemoval(DirectoryTreeRemovalObligation),
-    FilePromotion(OwnedReceipt<Box<FilePromotionObligation>>),
-    FileMove(OwnedReceipt<FileMoveObligation>),
-    DirectoryMove(OwnedReceipt<DirectoryMoveObligation>),
-}
-
-/// A change that its owner reconciles until a receipt takes the result.
-pub(crate) trait ReceiptEffect: Sized {
-    type Applied;
-    type NoEffect;
-
-    fn reconcile_owned(self) -> Resolution<Self::Applied, Self::NoEffect, Self>;
-    fn wrap(owned: OwnedReceipt<Self>) -> OwnedEffect;
-    fn project(effect: OwnedEffect) -> Result<OwnedReceipt<Self>, OwnedEffect>;
-}
-
-macro_rules! impl_owned_receipt {
-    ($effect:ty, $outcome:ty) => {
-        impl Receipt<$effect> {
-            pub fn claim(self) -> $outcome {
-                claim_receipt(self)
-            }
-        }
-    };
-}
-
-impl ReceiptEffect for Box<FilePromotionObligation> {
-    type Applied = FileCapability;
-    type NoEffect = SealedStagedFile;
-
-    fn reconcile_owned(self) -> FilePromotionResolution {
-        (*self).reconcile()
-    }
-
-    fn wrap(owned: OwnedReceipt<Self>) -> OwnedEffect {
-        OwnedEffect::FilePromotion(owned)
-    }
-
-    fn project(effect: OwnedEffect) -> Result<OwnedReceipt<Self>, OwnedEffect> {
-        match effect {
-            OwnedEffect::FilePromotion(owned) => Ok(owned),
-            effect => Err(effect),
-        }
-    }
-}
-
-impl ReceiptEffect for FileMoveObligation {
-    type Applied = FileCapability;
-    type NoEffect = FileCapability;
-
-    fn reconcile_owned(self) -> FileMoveResolution {
-        self.reconcile()
-    }
-
-    fn wrap(owned: OwnedReceipt<Self>) -> OwnedEffect {
-        OwnedEffect::FileMove(owned)
-    }
-
-    fn project(effect: OwnedEffect) -> Result<OwnedReceipt<Self>, OwnedEffect> {
-        match effect {
-            OwnedEffect::FileMove(owned) => Ok(owned),
-            effect => Err(effect),
-        }
-    }
-}
-
-impl ReceiptEffect for DirectoryMoveObligation {
-    type Applied = Directory;
-    type NoEffect = Directory;
-
-    fn reconcile_owned(self) -> DirectoryMoveResolution {
-        self.reconcile()
-    }
-
-    fn wrap(owned: OwnedReceipt<Self>) -> OwnedEffect {
-        OwnedEffect::DirectoryMove(owned)
-    }
-
-    fn project(effect: OwnedEffect) -> Result<OwnedReceipt<Self>, OwnedEffect> {
-        match effect {
-            OwnedEffect::DirectoryMove(owned) => Ok(owned),
-            effect => Err(effect),
-        }
-    }
-}
-
-pub(crate) enum Owned<E: ReceiptEffect> {
-    Pending(E),
-    Applied(E::Applied),
-    NoEffect(E::NoEffect),
-}
-
-/// A change and whether its receipt still exists.
-pub(crate) struct OwnedReceipt<E: ReceiptEffect> {
-    pub(crate) state: Owned<E>,
-    pub(crate) live: ReceiptLiveness,
-}
-
-impl<E: ReceiptEffect> OwnedReceipt<E> {
-    pub(crate) fn is_pending(&self) -> bool {
-        matches!(self.state, Owned::Pending(_))
-    }
-
-    pub(crate) fn is_domain_pending(&self) -> bool {
-        self.is_pending() || receipt_is_live(&self.live)
-    }
-
-    /// Reconciles a pending change. A result whose receipt was dropped is given
-    /// up.
-    pub(crate) fn settle(self) -> Option<Self> {
-        let state = match self.state {
-            Owned::Pending(effect) => match effect.reconcile_owned() {
-                Resolution::Applied(applied) => Owned::Applied(applied),
-                Resolution::NoEffect(item) => Owned::NoEffect(item),
-                Resolution::Indeterminate(effect) => Owned::Pending(effect),
-            },
-            settled => settled,
-        };
-        let owned = Self {
-            state,
-            live: self.live,
-        };
-        (owned.is_pending() || receipt_is_live(&owned.live)).then_some(owned)
-    }
-}
-
-/// Takes the result of a settled change. Dropping the receipt gives the result
-/// up.
-#[must_use = "effect receipts must be claimed after explicit owner settlement"]
-pub struct Receipt<E> {
-    pub(crate) owner: Arc<EffectOwnerState>,
-    pub(crate) id: u64,
-    pub(crate) live: ReceiptLiveness,
-    pub(crate) effect: std::marker::PhantomData<fn() -> E>,
-}
-
-impl<E> fmt::Debug for Receipt<E> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.debug_struct("Receipt").finish_non_exhaustive()
-    }
-}
-
-impl<E> Drop for Receipt<E> {
-    fn drop(&mut self) {
-        self.live.store(false, Ordering::Release);
-    }
-}
-
-#[must_use = "receipt outcomes must be handled"]
-#[derive(Debug)]
-pub enum ReceiptOutcome<A, N, R> {
-    Pending(R),
-    Applied(A),
-    NoEffect(N),
-}
-
-pub type FilePromotionReceipt = Receipt<Box<FilePromotionObligation>>;
-
-pub type FileMoveReceipt = Receipt<FileMoveObligation>;
-
-pub type DirectoryMoveReceipt = Receipt<DirectoryMoveObligation>;
-
-pub type FilePromotionReceiptOutcome =
-    ReceiptOutcome<FileCapability, SealedStagedFile, FilePromotionReceipt>;
-
-pub type FileMoveReceiptOutcome = ReceiptOutcome<FileCapability, FileCapability, FileMoveReceipt>;
-
-pub type DirectoryMoveReceiptOutcome = ReceiptOutcome<Directory, Directory, DirectoryMoveReceipt>;
-
-impl_owned_receipt!(Box<FilePromotionObligation>, FilePromotionReceiptOutcome);
-
-impl_owned_receipt!(FileMoveObligation, FileMoveReceiptOutcome);
-
-impl_owned_receipt!(DirectoryMoveObligation, DirectoryMoveReceiptOutcome);
-
-pub(crate) fn claim_receipt<E: ReceiptEffect>(
-    receipt: Receipt<E>,
-) -> ReceiptOutcome<E::Applied, E::NoEffect, Receipt<E>> {
-    let mut records = receipt
-        .owner
-        .effects
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let Some(effect) = records.effects.remove(&receipt.id) else {
-        drop(records);
-        return ReceiptOutcome::Pending(receipt);
-    };
-    let owned = match E::project(effect) {
-        Ok(owned)
-            if Arc::ptr_eq(&owned.live, &receipt.live)
-                && receipt_is_live(&owned.live)
-                && !owned.is_pending() =>
-        {
-            owned
-        }
-        Ok(owned) => {
-            records.effects.insert(receipt.id, E::wrap(owned));
-            drop(records);
-            return ReceiptOutcome::Pending(receipt);
-        }
-        Err(effect) => {
-            records.effects.insert(receipt.id, effect);
-            drop(records);
-            return ReceiptOutcome::Pending(receipt);
-        }
-    };
-    drop(records);
-    deactivate_claimed_owner(&receipt.owner);
-    match owned.state {
-        Owned::Applied(applied) => ReceiptOutcome::Applied(applied),
-        Owned::NoEffect(item) => ReceiptOutcome::NoEffect(item),
-        Owned::Pending(_) => unreachable!("claimed receipt is settled"),
-    }
+    FilePromotion(Box<FilePromotionObligation>),
+    FileMove(FileMoveObligation),
+    DirectoryMove(DirectoryMoveObligation),
 }
 
 impl EffectOwner {
@@ -352,7 +136,6 @@ impl EffectOwner {
             },
             OwnedEffect::StageCreateCleanup,
         )
-        .map(|_| ())
     }
 
     pub fn retain_directory_create_completion(
@@ -366,7 +149,6 @@ impl EffectOwner {
             },
             OwnedEffect::DirectoryCreateCompletion,
         )
-        .map(|_| ())
     }
 
     pub fn retain_directory_create_preservation(
@@ -380,7 +162,6 @@ impl EffectOwner {
             },
             OwnedEffect::DirectoryCreatePreservation,
         )
-        .map(|_| ())
     }
 
     pub fn retain_stage_discard(
@@ -397,7 +178,6 @@ impl EffectOwner {
             },
             OwnedEffect::StageDiscard,
         )
-        .map(|_| ())
     }
 
     pub fn retain_file_park_removal(
@@ -409,7 +189,6 @@ impl EffectOwner {
             |_, anchor, obligation| file_park_obligation_is_within(obligation, anchor),
             OwnedEffect::FileParkRemoval,
         )
-        .map(|_| ())
     }
 
     pub fn retain_parked_file_removal(
@@ -421,7 +200,6 @@ impl EffectOwner {
             |_, anchor, parked| parked.parent.is_within(anchor),
             OwnedEffect::ParkedFileRemoval,
         )
-        .map(|_| ())
     }
 
     pub fn retain_file_removal(
@@ -438,7 +216,6 @@ impl EffectOwner {
             },
             OwnedEffect::FileRemoval,
         )
-        .map(|_| ())
     }
 
     pub fn retain_directory_park_removal(
@@ -456,7 +233,6 @@ impl EffectOwner {
             },
             OwnedEffect::DirectoryParkRemoval,
         )
-        .map(|_| ())
     }
 
     pub fn retain_parked_directory_removal(
@@ -468,7 +244,6 @@ impl EffectOwner {
             |_, anchor, parked| parked.parent.is_within(anchor),
             OwnedEffect::ParkedDirectoryRemoval,
         )
-        .map(|_| ())
     }
 
     pub fn retain_directory_removal(
@@ -485,7 +260,6 @@ impl EffectOwner {
             },
             OwnedEffect::DirectoryRemoval,
         )
-        .map(|_| ())
     }
 
     pub fn retain_parked_directory_tree_removal(
@@ -502,7 +276,6 @@ impl EffectOwner {
             },
             OwnedEffect::ParkedDirectoryTreeRemoval,
         )
-        .map(|_| ())
     }
 
     pub fn retain_directory_tree_removal(
@@ -519,68 +292,54 @@ impl EffectOwner {
             },
             OwnedEffect::DirectoryTreeRemoval,
         )
-        .map(|_| ())
     }
 
     pub fn retain_file_promotion(
         &self,
         obligation: Box<FilePromotionObligation>,
-    ) -> Result<FilePromotionReceipt, EffectOwnerRetentionError<Box<FilePromotionObligation>>> {
-        self.retain_receipt(obligation, |anchor, obligation| {
-            obligation.retained.file.parent.is_within(anchor)
-                && obligation.destination.is_within(anchor)
-        })
+    ) -> Result<(), EffectOwnerRetentionError<Box<FilePromotionObligation>>> {
+        self.retain(
+            obligation,
+            |_, anchor, obligation| {
+                obligation.retained.file.parent.is_within(anchor)
+                    && obligation.destination.is_within(anchor)
+            },
+            OwnedEffect::FilePromotion,
+        )
     }
 
     pub fn retain_file_move(
         &self,
         obligation: FileMoveObligation,
-    ) -> Result<FileMoveReceipt, EffectOwnerRetentionError<FileMoveObligation>> {
-        self.retain_receipt(obligation, |anchor, obligation| {
-            obligation
-                .file
-                .as_ref()
-                .is_some_and(|file| file.parent.is_within(anchor))
-                && obligation.destination.is_within(anchor)
-        })
+    ) -> Result<(), EffectOwnerRetentionError<FileMoveObligation>> {
+        self.retain(
+            obligation,
+            |_, anchor, obligation| {
+                obligation
+                    .file
+                    .as_ref()
+                    .is_some_and(|file| file.parent.is_within(anchor))
+                    && obligation.destination.is_within(anchor)
+            },
+            OwnedEffect::FileMove,
+        )
     }
 
     pub fn retain_directory_move(
         &self,
         obligation: DirectoryMoveObligation,
-    ) -> Result<DirectoryMoveReceipt, EffectOwnerRetentionError<DirectoryMoveObligation>> {
-        self.retain_receipt(obligation, |anchor, obligation| {
-            obligation
-                .directory
-                .as_ref()
-                .is_some_and(|directory| directory.is_within(anchor))
-                && obligation.destination.is_within(anchor)
-        })
-    }
-
-    pub(crate) fn retain_receipt<E: ReceiptEffect>(
-        &self,
-        effect: E,
-        within: impl FnOnce(&Directory, &E) -> bool,
-    ) -> Result<Receipt<E>, EffectOwnerRetentionError<E>> {
-        let live = Arc::new(AtomicBool::new(true));
-        let record_live = live.clone();
+    ) -> Result<(), EffectOwnerRetentionError<DirectoryMoveObligation>> {
         self.retain(
-            effect,
-            |_, anchor, effect| within(anchor, effect),
-            move |effect| {
-                E::wrap(OwnedReceipt {
-                    state: Owned::Pending(effect),
-                    live: record_live,
-                })
+            obligation,
+            |_, anchor, obligation| {
+                obligation
+                    .directory
+                    .as_ref()
+                    .is_some_and(|directory| directory.is_within(anchor))
+                    && obligation.destination.is_within(anchor)
             },
+            OwnedEffect::DirectoryMove,
         )
-        .map(|id| Receipt {
-            owner: self.state.clone(),
-            id,
-            live,
-            effect: std::marker::PhantomData,
-        })
     }
 
     pub(crate) fn retain<T>(
@@ -588,7 +347,7 @@ impl EffectOwner {
         carrier: T,
         validate: impl FnOnce(&Arc<CapabilityAuthority>, &Directory, &T) -> bool,
         wrap: impl FnOnce(T) -> OwnedEffect,
-    ) -> Result<u64, EffectOwnerRetentionError<T>> {
+    ) -> Result<(), EffectOwnerRetentionError<T>> {
         let Some(authority) = self.state.authority.upgrade() else {
             return Err(EffectOwnerRetentionError::new(stale_capability(), carrier));
         };
@@ -664,16 +423,14 @@ impl EffectOwnerState {
         };
         #[cfg(test)]
         self.pause_after_settlement_extraction();
-        let mut settled = BTreeMap::new();
+        let mut unresolved = BTreeMap::new();
         let mut blocked = false;
         for (id, effect) in pending {
             if blocked {
-                settled.insert(id, effect);
-                continue;
-            }
-            if let Some(effect) = effect.settle() {
-                blocked = effect.is_unresolved();
-                settled.insert(id, effect);
+                unresolved.insert(id, effect);
+            } else if let Some(effect) = effect.settle() {
+                blocked = true;
+                unresolved.insert(id, effect);
             }
         }
         {
@@ -683,7 +440,7 @@ impl EffectOwnerState {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             assert!(records.settling);
             assert_eq!(records.in_flight, in_flight);
-            for (id, effect) in settled {
+            for (id, effect) in unresolved {
                 assert!(records.effects.insert(id, effect).is_none());
             }
             records.in_flight = 0;
@@ -729,25 +486,16 @@ impl EffectOwnerState {
 
 impl OwnedEffect {
     pub(crate) fn is_domain_pending(&self) -> bool {
-        match self {
+        matches!(
+            self,
             Self::DirectoryCreateCompletion(_)
-            | Self::DirectoryCreatePreservation(_)
-            | Self::ParkedDirectoryTreeRemoval(_)
-            | Self::DirectoryTreeRemoval(_) => true,
-            Self::FilePromotion(owned) => owned.is_domain_pending(),
-            Self::FileMove(owned) => owned.is_domain_pending(),
-            Self::DirectoryMove(owned) => owned.is_domain_pending(),
-            _ => false,
-        }
-    }
-
-    pub(crate) fn is_unresolved(&self) -> bool {
-        match self {
-            Self::FilePromotion(owned) => owned.is_pending(),
-            Self::FileMove(owned) => owned.is_pending(),
-            Self::DirectoryMove(owned) => owned.is_pending(),
-            _ => true,
-        }
+                | Self::DirectoryCreatePreservation(_)
+                | Self::ParkedDirectoryTreeRemoval(_)
+                | Self::DirectoryTreeRemoval(_)
+                | Self::FilePromotion(_)
+                | Self::FileMove(_)
+                | Self::DirectoryMove(_)
+        )
     }
 
     pub(crate) fn settle(self) -> Option<Self> {
@@ -827,9 +575,33 @@ impl OwnedEffect {
                     Some(Self::DirectoryTreeRemoval(obligation))
                 }
             },
-            Self::FilePromotion(owned) => owned.settle().map(Self::FilePromotion),
-            Self::FileMove(owned) => owned.settle().map(Self::FileMove),
-            Self::DirectoryMove(owned) => owned.settle().map(Self::DirectoryMove),
+            Self::FilePromotion(obligation) => match obligation.reconcile() {
+                FilePromotionResolution::Applied(file) => {
+                    drop(file);
+                    None
+                }
+                FilePromotionResolution::NoEffect(staged) => owned_stage_discard(staged.discard()),
+                FilePromotionResolution::Indeterminate(obligation) => {
+                    Some(Self::FilePromotion(obligation))
+                }
+            },
+            Self::FileMove(obligation) => match obligation.reconcile() {
+                FileMoveResolution::Applied(file) | FileMoveResolution::NoEffect(file) => {
+                    drop(file);
+                    None
+                }
+                FileMoveResolution::Indeterminate(obligation) => Some(Self::FileMove(obligation)),
+            },
+            Self::DirectoryMove(obligation) => match obligation.reconcile() {
+                DirectoryMoveResolution::Applied(directory)
+                | DirectoryMoveResolution::NoEffect(directory) => {
+                    drop(directory);
+                    None
+                }
+                DirectoryMoveResolution::Indeterminate(obligation) => {
+                    Some(Self::DirectoryMove(obligation))
+                }
+            },
         }
     }
 }
@@ -878,11 +650,5 @@ pub(crate) fn owned_parked_directory_tree_removal(
         DirectoryTreeRemovalOutcome::Indeterminate(obligation) => {
             Some(OwnedEffect::DirectoryTreeRemoval(obligation))
         }
-    }
-}
-
-pub(crate) fn deactivate_claimed_owner(owner: &Arc<EffectOwnerState>) {
-    if let Some(authority) = owner.authority.upgrade() {
-        authority.deactivate_effect_owner_if_empty(owner);
     }
 }

@@ -1221,7 +1221,7 @@ impl CapabilityAuthority {
         operation: &CapabilityOperation,
         carrier: T,
         wrap: impl FnOnce(T) -> OwnedEffect,
-    ) -> Result<u64, EffectOwnerRetentionError<T>> {
+    ) -> Result<(), EffectOwnerRetentionError<T>> {
         if !Arc::ptr_eq(self, &operation.authority) || owner.authority.as_ptr() != Arc::as_ptr(self)
         {
             return Err(EffectOwnerRetentionError::new(stale_capability(), carrier));
@@ -1265,7 +1265,7 @@ impl CapabilityAuthority {
             .active_effect_owners
             .entry(owner.id)
             .or_insert_with(|| owner.clone());
-        Ok(id)
+        Ok(())
     }
 
     pub(crate) fn deactivate_effect_owner_if_empty(&self, owner: &Arc<EffectOwnerState>) {

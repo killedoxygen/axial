@@ -2,16 +2,15 @@ use crate::loaders::types::LoaderError;
 use crate::portable_path::{PortableFileName, PortablePathKey, PortableRelativePath};
 use axial_fs::{
     Directory, DirectoryCreateOutcome, DirectoryEntry, DirectoryIdentity, DirectoryListingState,
-    DirectoryMoveOutcome, DirectoryMoveReceipt, DirectoryMoveReceiptOutcome, DirectoryParkOutcome,
-    DirectoryRemovalOutcome, DirectoryRevision, DirectoryTreeRemovalOutcome, EffectOwner,
-    EntryKind, ExpectedFileContent, FileCapability, FileCreateOutcome, FileMoveOutcome,
-    FileMoveReceipt, FileMoveReceiptOutcome, FileParkOutcome, FilePromotionOutcome,
-    FilePromotionReceipt, FilePromotionReceiptOutcome, FileRemovalOutcome, LeafName, ParkedFile,
-    ROOT_LEASE_NAME, RootSession, SealedStagedFile, StageDiscardOutcome, StagedFile, SyncMode,
+    DirectoryMoveOutcome, DirectoryParkOutcome, DirectoryRemovalOutcome, DirectoryRevision,
+    DirectoryTreeRemovalOutcome, EffectOwner, EntryKind, ExpectedFileContent, FileCapability,
+    FileCreateOutcome, FileMoveOutcome, FileParkOutcome, FilePromotionOutcome, FileRemovalOutcome,
+    LeafName, ParkedFile, ROOT_LEASE_NAME, RootSession, SealedStagedFile, StageDiscardOutcome,
+    StagedFile, SyncMode,
 };
 use sha1::{Digest as _, Sha1};
 use sha2::Sha256;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::hash::Hasher;
 use std::io::{self, Read};
@@ -30,7 +29,6 @@ pub(crate) const MAX_MANAGED_DIRECTORY_ENTRIES: usize = 4096;
 const MAX_MANAGED_READ_BYTES: u64 = 512 << 20;
 const MAX_MANAGED_GUARDED_REMOVAL_BYTES: u64 = 1 << 30;
 const MAX_MANAGED_TREE_OPERATION_ENTRIES: usize = 100_000;
-const MAX_MANAGED_EFFECT_CONTINUATIONS: usize = 256;
 
 #[derive(Clone)]
 pub(crate) struct ManagedDir {
@@ -55,27 +53,12 @@ struct ManagedRoot {
     anchor: Directory,
     effects: EffectOwner,
     effect_transition: Mutex<()>,
-    continuations: Mutex<ManagedEffectContinuations>,
     file_identities: Mutex<ManagedFileIdentities>,
     #[cfg(test)]
     file_identity_comparisons: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     directory_revalidations: std::sync::atomic::AtomicUsize,
     _session: Option<RootSession>,
-}
-
-struct ManagedEffectContinuations {
-    next_id: u64,
-    receipts: BTreeMap<u64, ManagedEffectContinuation>,
-}
-
-enum ManagedEffectContinuation {
-    FilePromotion(FilePromotionReceipt),
-    FileMove {
-        receipt: FileMoveReceipt,
-        identity: Arc<ManagedFileProof>,
-    },
-    DirectoryMove(DirectoryMoveReceipt),
 }
 
 struct ManagedEffectTransition<'a> {
@@ -228,14 +211,6 @@ impl ManagedFileGuard {
     }
 }
 
-#[derive(Debug)]
-pub(crate) enum ManagedCreateOnlyWriteFailure {
-    BeforePromotion(LoaderError),
-    PromotionAttempted {
-        final_guard: Option<ManagedFileGuard>,
-    },
-}
-
 impl std::fmt::Debug for ManagedDir {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -251,10 +226,6 @@ impl ManagedRoot {
             anchor: directory.clone(),
             effects,
             effect_transition: Mutex::new(()),
-            continuations: Mutex::new(ManagedEffectContinuations {
-                next_id: 1,
-                receipts: BTreeMap::new(),
-            }),
             file_identities: Mutex::default(),
             #[cfg(test)]
             file_identity_comparisons: std::sync::atomic::AtomicUsize::new(0),
@@ -294,45 +265,7 @@ impl ManagedRoot {
         transition: &ManagedEffectTransition<'_>,
     ) -> Result<(), LoaderError> {
         self.require_transition(transition);
-        if !self
-            .continuations
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .receipts
-            .is_empty()
-        {
-            return Err(unsettled(
-                "managed filesystem terminal decision remains unclaimed",
-            ));
-        }
         self.effects.require_settled().map_err(LoaderError::Io)
-    }
-
-    fn retain_continuation_locked(
-        &self,
-        transition: &ManagedEffectTransition<'_>,
-        continuation: ManagedEffectContinuation,
-    ) {
-        self.require_transition(transition);
-        let mut continuations = self
-            .continuations
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if continuations.receipts.len() >= MAX_MANAGED_EFFECT_CONTINUATIONS {
-            drop(continuations);
-            fail_stop_linear(continuation);
-        }
-        let id = continuations.next_id;
-        let Some(next_id) = continuations.next_id.checked_add(1) else {
-            drop(continuations);
-            fail_stop_linear(continuation);
-        };
-        if continuations.receipts.contains_key(&id) {
-            drop(continuations);
-            fail_stop_linear(continuation);
-        }
-        continuations.next_id = next_id;
-        continuations.receipts.insert(id, continuation);
     }
 
     fn settle(self: &Arc<Self>) -> Result<(), LoaderError> {
@@ -340,42 +273,10 @@ impl ManagedRoot {
         self.settle_locked(&transition)
     }
 
-    fn settle_locked(
-        self: &Arc<Self>,
-        transition: &ManagedEffectTransition<'_>,
-    ) -> Result<(), LoaderError> {
+    fn settle_locked(&self, transition: &ManagedEffectTransition<'_>) -> Result<(), LoaderError> {
         self.require_transition(transition);
-        let _initial_settlement = self.effects.settle();
-        let pending = {
-            let mut continuations = self
-                .continuations
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            std::mem::take(&mut continuations.receipts)
-        };
-        let mut unresolved = BTreeMap::new();
-        for (id, continuation) in pending {
-            if let Some(continuation) = continuation.claim(transition) {
-                unresolved.insert(id, continuation);
-            }
-        }
-        {
-            let mut continuations = self
-                .continuations
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for (id, continuation) in unresolved {
-                if continuations.receipts.contains_key(&id) {
-                    drop(continuations);
-                    fail_stop_linear(continuation);
-                }
-                continuations.receipts.insert(id, continuation);
-            }
-        }
-        let final_settlement = self.effects.settle();
-        let final_truth = self.require_settled_locked(transition);
-        final_settlement.map_err(LoaderError::Io)?;
-        final_truth
+        self.effects.settle()?;
+        self.require_settled_locked(transition)
     }
 
     fn intern_file(
@@ -426,27 +327,24 @@ impl ManagedRoot {
         }
     }
 
-    fn retain_linear_locked<T, R>(
+    fn retain_linear_locked<T>(
         &self,
         transition: &ManagedEffectTransition<'_>,
         carrier: T,
-        retain: impl Fn(&EffectOwner, T) -> Result<R, axial_fs::EffectOwnerRetentionError<T>>,
-    ) -> R {
+        retain: impl Fn(&EffectOwner, T) -> Result<(), axial_fs::EffectOwnerRetentionError<T>>,
+    ) {
         self.require_transition(transition);
-        let (error, carrier) = match retain(&self.effects, carrier) {
-            Ok(retained) => return retained,
-            Err(failure) => failure.into_parts(),
+        let Err(failure) = retain(&self.effects, carrier) else {
+            return;
         };
+        let (error, carrier) = failure.into_parts();
         if error.kind() != io::ErrorKind::WouldBlock {
             fail_stop_linear(carrier);
         }
         let _ = self.effects.settle();
-        match retain(&self.effects, carrier) {
-            Ok(retained) => retained,
-            Err(failure) => {
-                let (_, carrier) = failure.into_parts();
-                fail_stop_linear(carrier)
-            }
+        if let Err(failure) = retain(&self.effects, carrier) {
+            let (_, carrier) = failure.into_parts();
+            fail_stop_linear(carrier)
         }
     }
 }
@@ -454,41 +352,6 @@ impl ManagedRoot {
 fn fail_stop_linear<T>(carrier: T) -> ! {
     let _carrier = carrier;
     std::process::abort()
-}
-
-impl ManagedEffectContinuation {
-    fn claim(self, transition: &ManagedEffectTransition<'_>) -> Option<Self> {
-        match self {
-            Self::FilePromotion(receipt) => match receipt.claim() {
-                FilePromotionReceiptOutcome::Pending(receipt) => Some(Self::FilePromotion(receipt)),
-                FilePromotionReceiptOutcome::Applied(file) => {
-                    drop(file);
-                    None
-                }
-                FilePromotionReceiptOutcome::NoEffect(staged) => {
-                    retain_stage_discard_locked(transition, staged.discard());
-                    None
-                }
-            },
-            Self::FileMove { receipt, identity } => match receipt.claim() {
-                FileMoveReceiptOutcome::Pending(receipt) => {
-                    Some(Self::FileMove { receipt, identity })
-                }
-                FileMoveReceiptOutcome::Applied(file) | FileMoveReceiptOutcome::NoEffect(file) => {
-                    replace_file_proof_capability(&identity, file);
-                    None
-                }
-            },
-            Self::DirectoryMove(receipt) => match receipt.claim() {
-                DirectoryMoveReceiptOutcome::Pending(receipt) => Some(Self::DirectoryMove(receipt)),
-                DirectoryMoveReceiptOutcome::Applied(directory)
-                | DirectoryMoveReceiptOutcome::NoEffect(directory) => {
-                    drop(directory);
-                    None
-                }
-            },
-        }
-    }
 }
 
 fn retain_stage_discard_locked(
@@ -526,19 +389,20 @@ fn retain_parked_file_removal_locked(transition: &ManagedEffectTransition<'_>, p
 
 impl ManagedFileIdentity {
     fn replace_capability(&self, file: FileCapability) {
-        replace_file_proof_capability(&self.proof, file);
+        self.set_capability(Some(file));
     }
 
-    fn pinless_proof(&self) -> Arc<ManagedFileProof> {
-        Arc::clone(&self.proof)
+    /// Nothing passes as this file any more, whatever becomes of its move.
+    fn revoke(&self) {
+        self.set_capability(None);
     }
 
-    fn mark_unsettled(&self) {
+    fn set_capability(&self, file: Option<FileCapability>) {
         *self
             .proof
             .capability
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = file;
     }
 
     fn matches(&self, file: &FileCapability) -> io::Result<bool> {
@@ -578,13 +442,6 @@ impl ManagedFileIdentity {
         verify_operation_admission(&self._operation_pin)?;
         Ok(value)
     }
-}
-
-fn replace_file_proof_capability(proof: &ManagedFileProof, file: FileCapability) {
-    *proof
-        .capability
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(file);
 }
 
 fn refresh_moved_file_guard(
@@ -1281,15 +1138,6 @@ impl ManagedDir {
         root.settle_locked(&transition)
     }
 
-    fn discard_sealed_stage_locked(
-        &self,
-        transition: &ManagedEffectTransition<'_>,
-        stage: SealedStagedFile,
-    ) -> Result<(), LoaderError> {
-        retain_stage_discard_locked(transition, stage.discard());
-        self.inner.root.settle_locked(transition)
-    }
-
     fn seal_stage(
         &self,
         stage: StagedFile,
@@ -1339,126 +1187,74 @@ impl ManagedDir {
         &self,
         name: LeafName,
         sealed: SealedStagedFile,
-    ) -> Result<ManagedFileGuard, ManagedCreateOnlyWriteFailure> {
+    ) -> Result<ManagedFileGuard, LoaderError> {
         let root = self.inner.root.clone();
         let transition = root.transition();
-        root.settle_locked(&transition)
-            .map_err(|_| ManagedCreateOnlyWriteFailure::PromotionAttempted { final_guard: None })?;
+        root.settle_locked(&transition)?;
         let directory = &self.inner.directory;
-        match sealed.promote_no_replace(directory, directory, &name) {
-            FilePromotionOutcome::Applied(file) => self.guard_from_file(file).map_err(|_| {
-                ManagedCreateOnlyWriteFailure::PromotionAttempted { final_guard: None }
-            }),
+        match sealed
+            .promote_no_replace(directory, directory, &name)
+            .reconciled(|obligation| obligation.reconcile())
+        {
+            FilePromotionOutcome::Applied(file) => self.guard_from_file(file),
             FilePromotionOutcome::NoEffect {
                 error,
                 item: staged,
             } => {
                 log_refusal("create", "none", &error);
-                if self
-                    .discard_sealed_stage_locked(&transition, staged)
-                    .is_err()
-                {
-                    return Err(ManagedCreateOnlyWriteFailure::PromotionAttempted {
-                        final_guard: None,
-                    });
-                }
-                Err(ManagedCreateOnlyWriteFailure::PromotionAttempted { final_guard: None })
+                retain_stage_discard_locked(&transition, staged.discard());
+                root.settle_locked(&transition)?;
+                Err(error.into())
             }
             FilePromotionOutcome::AppliedUnverified(obligation) => {
                 log_refusal("create", "unverified", obligation.error());
-                let receipt = root.retain_linear_locked(
+                root.retain_linear_locked(
                     &transition,
                     obligation,
                     EffectOwner::retain_file_promotion,
                 );
-                let _settlement = root.effects.settle();
-                match receipt.claim() {
-                    FilePromotionReceiptOutcome::Applied(file) => {
-                        let guard = self.guard_from_file(file).map_err(|_| {
-                            ManagedCreateOnlyWriteFailure::PromotionAttempted { final_guard: None }
-                        })?;
-                        if root.settle_locked(&transition).is_err() {
-                            return Err(ManagedCreateOnlyWriteFailure::PromotionAttempted {
-                                final_guard: Some(guard),
-                            });
-                        }
-                        Ok(guard)
-                    }
-                    FilePromotionReceiptOutcome::NoEffect(staged) => {
-                        if self
-                            .discard_sealed_stage_locked(&transition, staged)
-                            .is_err()
-                        {
-                            return Err(ManagedCreateOnlyWriteFailure::PromotionAttempted {
-                                final_guard: None,
-                            });
-                        }
-                        Err(ManagedCreateOnlyWriteFailure::PromotionAttempted { final_guard: None })
-                    }
-                    FilePromotionReceiptOutcome::Pending(receipt) => {
-                        root.retain_continuation_locked(
-                            &transition,
-                            ManagedEffectContinuation::FilePromotion(receipt),
-                        );
-                        Err(ManagedCreateOnlyWriteFailure::PromotionAttempted { final_guard: None })
-                    }
-                }
+                Err(unsettled("managed file creation remains unsettled"))
             }
         }
     }
 
+    /// A failure holds the file too if it is there all the same.
     pub(crate) fn write_new_exact_retained(
         &self,
         name: &str,
         bytes: &[u8],
-    ) -> Result<ManagedFileGuard, ManagedCreateOnlyWriteFailure> {
-        let name_leaf = leaf(name).map_err(ManagedCreateOnlyWriteFailure::BeforePromotion)?;
-        let size = u64::try_from(bytes.len()).map_err(|_| {
-            ManagedCreateOnlyWriteFailure::BeforePromotion(refused(
-                "managed create-only write size overflowed".to_string(),
-            ))
-        })?;
-        if size > MAX_MANAGED_READ_BYTES {
-            return Err(ManagedCreateOnlyWriteFailure::BeforePromotion(refused(
-                "managed create-only write exceeds its bound".to_string(),
-            )));
-        }
-        let mut staged = self
-            .create_stage()
-            .map_err(ManagedCreateOnlyWriteFailure::BeforePromotion)?;
-        if let Err(error) = staged.write_all(bytes) {
-            self.discard_stage(staged)
-                .map_err(ManagedCreateOnlyWriteFailure::BeforePromotion)?;
-            return Err(ManagedCreateOnlyWriteFailure::BeforePromotion(error.into()));
-        }
-        let sealed = self
-            .seal_stage(staged, self.before_sync())
-            .map_err(ManagedCreateOnlyWriteFailure::BeforePromotion)?;
-        let guard = self.promote_create_new(name_leaf, sealed)?;
+    ) -> Result<ManagedFileGuard, (LoaderError, Option<ManagedFileGuard>)> {
+        let size = bytes.len() as u64;
+        let guard = self
+            .write_new_exact_unread(name, bytes)
+            .map_err(|error| (error, None))?;
         let verified = self
             .read_guarded_file_bounded(name, &guard, size)
             .is_ok_and(|written| written == bytes);
         // The promotion has already synced this parent.
         if self.revalidate().is_err() || !verified {
-            return Err(ManagedCreateOnlyWriteFailure::PromotionAttempted {
-                final_guard: Some(guard),
-            });
+            let error = refused("managed file changed while it was written");
+            return Err((error, Some(guard)));
         }
         Ok(guard)
     }
 
-    pub(crate) fn write_new_exact_guarded(
+    fn write_new_exact_unread(
         &self,
         name: &str,
         bytes: &[u8],
     ) -> Result<ManagedFileGuard, LoaderError> {
-        match self.write_new_exact_retained(name, bytes) {
-            Ok(guard) => Ok(guard),
-            Err(ManagedCreateOnlyWriteFailure::BeforePromotion(error)) => Err(error),
-            Err(ManagedCreateOnlyWriteFailure::PromotionAttempted { .. }) => Err(unsettled(
-                "managed create-only publication could not be classified",
-            )),
+        let name = leaf(name)?;
+        if bytes.len() as u64 > MAX_MANAGED_READ_BYTES {
+            return Err(refused("managed create-only write exceeds its bound"));
         }
+        let mut staged = self.create_stage()?;
+        if let Err(error) = staged.write_all(bytes) {
+            self.discard_stage(staged)?;
+            return Err(error.into());
+        }
+        let sealed = self.seal_stage(staged, self.before_sync())?;
+        self.promote_create_new(name, sealed)
     }
 
     pub(crate) fn rename_guarded_file_no_replace(
@@ -1512,43 +1308,16 @@ impl ManagedDir {
                 &destination_leaf,
             )
         };
-        match outcome {
-            FileMoveOutcome::Applied(file) => {
-                refresh_moved_file_guard(guard, file)?;
-            }
+        match outcome.reconciled(|obligation| obligation.reconcile()) {
+            FileMoveOutcome::Applied(file) => refresh_moved_file_guard(guard, file)?,
             FileMoveOutcome::NoEffect { error, item: file } => {
                 guard.identity.replace_capability(file);
                 return Err(error.into());
             }
             FileMoveOutcome::AppliedUnverified(obligation) => {
-                guard.identity.mark_unsettled();
-                let receipt = root.retain_linear_locked(
-                    &transition,
-                    obligation,
-                    EffectOwner::retain_file_move,
-                );
-                let _settlement = root.effects.settle();
-                match receipt.claim() {
-                    FileMoveReceiptOutcome::Applied(file) => {
-                        refresh_moved_file_guard(guard, file)?;
-                        root.settle_locked(&transition)?;
-                    }
-                    FileMoveReceiptOutcome::NoEffect(file) => {
-                        guard.identity.replace_capability(file);
-                        root.settle_locked(&transition)?;
-                        return Err(refused("managed file move had no effect"));
-                    }
-                    FileMoveReceiptOutcome::Pending(receipt) => {
-                        root.retain_continuation_locked(
-                            &transition,
-                            ManagedEffectContinuation::FileMove {
-                                receipt,
-                                identity: guard.identity.pinless_proof(),
-                            },
-                        );
-                        return Err(unsettled("managed file move remains unsettled"));
-                    }
-                }
+                guard.identity.revoke();
+                root.retain_linear_locked(&transition, obligation, EffectOwner::retain_file_move);
+                return Err(unsettled("managed file move remains unsettled"));
             }
         }
         if !destination.file_guard_matches_locked(&transition, destination_name, guard)? {
@@ -1588,6 +1357,7 @@ impl ManagedDir {
             .directory
             .clone()
             .move_no_replace(&destination.inner.directory, &destination_leaf)
+            .reconciled(|obligation| obligation.reconcile())
         {
             DirectoryMoveOutcome::Applied(directory) => {
                 destination.child_from_directory_locked(&transition, destination_name, directory)
@@ -1598,34 +1368,12 @@ impl ManagedDir {
             }
             DirectoryMoveOutcome::AppliedUnverified(obligation) => {
                 log_refusal("move_directory", "unverified", obligation.error());
-                let receipt = root.retain_linear_locked(
+                root.retain_linear_locked(
                     &transition,
                     obligation,
                     EffectOwner::retain_directory_move,
                 );
-                let _settlement = root.effects.settle();
-                match receipt.claim() {
-                    DirectoryMoveReceiptOutcome::Applied(directory) => {
-                        root.settle_locked(&transition)?;
-                        destination.child_from_directory_locked(
-                            &transition,
-                            destination_name,
-                            directory,
-                        )
-                    }
-                    DirectoryMoveReceiptOutcome::NoEffect(directory) => {
-                        drop(directory);
-                        root.settle_locked(&transition)?;
-                        Err(refused("managed directory move had no effect"))
-                    }
-                    DirectoryMoveReceiptOutcome::Pending(receipt) => {
-                        root.retain_continuation_locked(
-                            &transition,
-                            ManagedEffectContinuation::DirectoryMove(receipt),
-                        );
-                        Err(unsettled("managed directory move remains unsettled"))
-                    }
-                }
+                Err(unsettled("managed directory move remains unsettled"))
             }
         }
     }
@@ -2345,8 +2093,8 @@ impl ManagedLibraryOperation {
             guard
         } else {
             directory
-                .write_new_exact_guarded(&name, bytes)
-                .map_err(loader_io)?
+                .write_new_exact_retained(&name, bytes)
+                .map_err(|(error, _)| loader_io(error))?
         };
         Ok((
             expected,
@@ -2905,28 +2653,18 @@ impl ManagedNativeDirectory {
             .map_err(|_| io::Error::other("native cleanup lock was poisoned"))?;
         for (name, bytes) in files {
             self.operation.revalidate()?;
-            let result = cleanup
+            let (guard, result) = match cleanup
                 .directory
-                .write_new_exact_retained(name.as_str(), &bytes);
-            let retain = |guard| {
-                cleanup
-                    .guards
-                    .push((name, NativeFile::published(guard, &bytes)))
+                .write_new_exact_retained(name.as_str(), &bytes)
+            {
+                Ok(guard) => (Some(guard), Ok(())),
+                Err((error, guard)) => (guard, Err(loader_io(error))),
             };
-            match result {
-                Ok(guard) => retain(guard),
-                Err(ManagedCreateOnlyWriteFailure::BeforePromotion(error)) => {
-                    return Err(loader_io(error));
-                }
-                Err(ManagedCreateOnlyWriteFailure::PromotionAttempted { final_guard }) => {
-                    if let Some(guard) = final_guard {
-                        retain(guard);
-                    }
-                    return Err(io::Error::other(
-                        "native file publication remains unsettled",
-                    ));
-                }
+            if let Some(guard) = guard {
+                let file = NativeFile::published(guard, &bytes);
+                cleanup.guards.push((name, file));
             }
+            result?;
         }
         cleanup.directory.sync().map_err(loader_io)?;
         cleanup.parent.sync().map_err(loader_io)
@@ -4477,6 +4215,8 @@ mod library_lifecycle_tests {
 #[cfg(test)]
 mod effect_transition_tests {
     use super::*;
+    #[cfg(unix)]
+    use axial_fs::install_publication_directory_sync_test_outcomes as next_folder_syncs;
     use std::sync::mpsc;
     use std::time::Duration;
 
@@ -4558,6 +4298,69 @@ mod effect_transition_tests {
                 .file_guard_matches("occupied.bin", &occupied)
                 .expect("destination guard remains exact")
         );
+    }
+
+    #[test]
+    fn a_refused_write_leaves_no_stage_behind() {
+        let (temporary, root) = managed_test_root("refused-write");
+        std::fs::write(temporary.path().join("taken.bin"), b"taken").unwrap();
+        let (_, guard) = root
+            .write_new_exact_retained("taken.bin", b"new")
+            .unwrap_err();
+        assert!(guard.is_none());
+        assert_eq!(root.entries_bounded(8).unwrap(), ["taken.bin"]);
+        root.settle().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_move_that_settles_at_the_second_look_keeps_its_guard() {
+        let (_temporary, root) = managed_test_root("second-look");
+        let target = root.create_child_new("target").unwrap();
+        let mut guard = root.write_new_exact_retained("file", b"bytes").unwrap();
+
+        let _syncs = next_folder_syncs([Err(io::ErrorKind::Other)]);
+        root.rename_guarded_file_no_replace("file", &mut guard, &target, "file")
+            .unwrap();
+        assert!(target.file_guard_matches("file", &guard).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_open_file_move_refuses_later_work_and_its_guard_for_good() {
+        let (_temporary, root) = managed_test_root("open-file-move");
+        let target = root.create_child_new("target").unwrap();
+        let mut guard = root.write_new_exact_retained("file", b"bytes").unwrap();
+
+        let syncs = next_folder_syncs([Err(io::ErrorKind::Other); 8]);
+        root.rename_guarded_file_no_replace("file", &mut guard, &target, "file")
+            .unwrap_err();
+        target.file_guard_matches("file", &guard).unwrap_err();
+        root.create_child_new("later").unwrap_err();
+        drop(syncs);
+
+        root.create_child_new("later").unwrap();
+        target.file_guard_matches("file", &guard).unwrap_err();
+        let fresh = target.inspect_regular_file("file").unwrap().unwrap();
+        assert!(target.file_guard_matches("file", &fresh).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_open_folder_move_refuses_later_work_until_it_settles() {
+        let (temporary, root) = managed_test_root("open-folder-move");
+        let target = root.create_child_new("target").unwrap();
+        let folder = root.create_child_new("folder").unwrap();
+
+        let syncs = next_folder_syncs([Err(io::ErrorKind::Other); 8]);
+        root.move_child_guarded_no_replace("folder", folder, &target, "folder")
+            .unwrap_err();
+        root.create_child_new("later").unwrap_err();
+        drop(syncs);
+
+        root.create_child_new("later").unwrap();
+        assert!(temporary.path().join("target/folder").is_dir());
+        assert!(!temporary.path().join("folder").exists());
     }
 
     #[test]

@@ -8,7 +8,7 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::FileExt;
 use std::path::{Component, PathBuf};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
 pub(crate) type DirectoryHandle = OwnedFd;
@@ -165,19 +165,19 @@ fn run_exact_directory_binding_test_hook(name: &OsStr) {
     });
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static PUBLICATION_DIRECTORY_SYNC_TEST_OUTCOMES:
         RefCell<Option<VecDeque<Result<(), io::ErrorKind>>>> = const { RefCell::new(None) };
 }
 
-#[cfg(test)]
-pub(crate) struct PublicationDirectorySyncTestGuard {
+#[cfg(any(test, feature = "test-support"))]
+pub struct PublicationDirectorySyncTestGuard {
     thread: std::thread::ThreadId,
     _not_send: std::marker::PhantomData<Rc<()>>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Drop for PublicationDirectorySyncTestGuard {
     fn drop(&mut self) {
         assert_eq!(
@@ -191,8 +191,9 @@ impl Drop for PublicationDirectorySyncTestGuard {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn install_publication_directory_sync_test_outcomes(
+/// The next syncs of folders on this thread end like this.
+#[cfg(any(test, feature = "test-support"))]
+pub fn install_publication_directory_sync_test_outcomes(
     outcomes: impl IntoIterator<Item = Result<(), io::ErrorKind>>,
 ) -> PublicationDirectorySyncTestGuard {
     PUBLICATION_DIRECTORY_SYNC_TEST_OUTCOMES.with(|slot| {
@@ -208,7 +209,7 @@ pub(crate) fn install_publication_directory_sync_test_outcomes(
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn publication_directory_sync_test_outcome() -> Option<Result<(), io::ErrorKind>> {
     PUBLICATION_DIRECTORY_SYNC_TEST_OUTCOMES
         .with(|slot| slot.borrow_mut().as_mut().and_then(VecDeque::pop_front))
@@ -1090,7 +1091,7 @@ pub(crate) fn sync_directory(directory: &DirectoryHandle) -> io::Result<()> {
 
 fn sync_directory_with(directory: &DirectoryHandle, flush: Flush) -> io::Result<()> {
     loop {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(outcome) = publication_directory_sync_test_outcome() {
             match outcome {
                 Ok(()) => return Ok(()),
