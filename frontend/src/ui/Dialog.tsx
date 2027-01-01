@@ -25,18 +25,12 @@ interface PromptOptions {
   normalizeValue?: (value: string) => string;
 }
 
-interface DialogSpec {
+interface DialogSpec extends Partial<PromptOptions> {
   kind: 'confirm' | 'prompt' | 'choice';
   title: string;
   message: string;
   initialValue?: string;
-  placeholder?: string;
-  confirmText?: string;
-  destructive?: boolean;
   choices?: DialogChoice[];
-  validate?: (value: string) => string | null;
-  normalizeInput?: (value: string) => string;
-  normalizeValue?: (value: string) => string;
   returnFocus: HTMLElement | null;
   resolve: (v: DialogResult) => void;
 }
@@ -86,30 +80,23 @@ function finishDialog(spec: DialogSpec, result: DialogResult): void {
   document.addEventListener('focusin', onFocus);
 }
 
-function cancelCurrent(): void {
-  const spec = current.value;
-  if (!spec) return;
-  spec.resolve(spec.kind === 'prompt' || spec.kind === 'choice' ? null : false);
-  current.value = null;
+/** Takes the place of a dialog that is still open, which counts as cancelled. */
+function open<T>(spec: Omit<DialogSpec, 'returnFocus' | 'resolve'>, read: (result: DialogResult) => T): Promise<T> {
+  return new Promise((resolve) => {
+    const returnFocus = captureReturnFocus();
+    current.value?.resolve(null);
+    current.value = { ...spec, returnFocus, resolve: (result) => resolve(read(result)) };
+  });
 }
 
 export function showConfirm(
   message: string,
   opts: { title: string; confirmText?: string; destructive?: boolean },
 ): Promise<boolean> {
-  return new Promise((resolve) => {
-    const returnFocus = captureReturnFocus();
-    cancelCurrent();
-    current.value = {
-      kind: 'confirm',
-      returnFocus,
-      title: opts.title,
-      message,
-      confirmText: opts.confirmText || 'Confirm',
-      destructive: opts.destructive,
-      resolve: (v) => resolve(v === true),
-    };
-  });
+  return open(
+    { kind: 'confirm', message, ...opts, confirmText: opts.confirmText || 'Confirm' },
+    (result) => result === true,
+  );
 }
 
 export function showChoice<T extends string>(
@@ -117,39 +104,16 @@ export function showChoice<T extends string>(
   choices: Array<DialogChoice<T>>,
   opts: { title: string },
 ): Promise<T | null> {
-  return new Promise((resolve) => {
-    const returnFocus = captureReturnFocus();
-    cancelCurrent();
-    current.value = {
-      kind: 'choice',
-      returnFocus,
-      title: opts.title,
-      message,
-      choices,
-      resolve: (v) => resolve(typeof v === 'string' ? (v as T) : null),
-    };
-  });
+  return open({ kind: 'choice', message, choices, ...opts }, (result) =>
+    typeof result === 'string' ? (result as T) : null,
+  );
 }
 
 export function prompt(message: string, initial: string, opts: PromptOptions): Promise<string | null> {
-  return new Promise((resolve) => {
-    const returnFocus = captureReturnFocus();
-    cancelCurrent();
-    current.value = {
-      kind: 'prompt',
-      returnFocus,
-      title: opts.title,
-      message,
-      initialValue: initial,
-      placeholder: opts.placeholder,
-      confirmText: opts.confirmText || 'Confirm',
-      destructive: opts.destructive,
-      validate: opts.validate,
-      normalizeInput: opts.normalizeInput,
-      normalizeValue: opts.normalizeValue,
-      resolve: (v) => resolve(typeof v === 'string' ? v : null),
-    };
-  });
+  return open(
+    { kind: 'prompt', message, initialValue: initial, ...opts, confirmText: opts.confirmText || 'Confirm' },
+    (result) => (typeof result === 'string' ? result : null),
+  );
 }
 
 export function DialogHost(): JSX.Element | null {
@@ -167,24 +131,15 @@ export function DialogHost(): JSX.Element | null {
 
   const resolveAs = (ok: boolean): void => {
     if (!spec) return;
-    let payload: DialogResult = ok;
-    if (spec.kind === 'prompt') {
-      if (!ok) {
-        payload = null;
-      } else {
-        if (promptError) {
-          setTouched(true);
-          return;
-        }
-        payload = spec.normalizeValue ? spec.normalizeValue(draft) : draft.trim();
-      }
+    if (!ok || spec.kind !== 'prompt') {
+      finishDialog(spec, ok);
+      return;
     }
-    finishDialog(spec, payload);
-  };
-
-  const resolveChoice = (value: string): void => {
-    if (!spec || spec.kind !== 'choice') return;
-    finishDialog(spec, value);
+    if (promptError) {
+      setTouched(true);
+      return;
+    }
+    finishDialog(spec, spec.normalizeValue ? spec.normalizeValue(draft) : draft.trim());
   };
 
   useEffect(() => {
@@ -272,7 +227,7 @@ export function DialogHost(): JSX.Element | null {
                 key={choice.value}
                 buttonRef={choice.variant === 'primary' ? choicePrimaryRef : undefined}
                 variant={choice.variant || 'secondary'}
-                onClick={() => resolveChoice(choice.value)}
+                onClick={() => finishDialog(spec, choice.value)}
               >
                 {choice.label}
               </Button>
