@@ -46,7 +46,7 @@ use axial_resource::{
 use std::{
     collections::{BTreeMap, VecDeque},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -208,6 +208,11 @@ struct Inner {
     scheduling: AtomicBool,
     natives: super::vanilla::NativeRetention,
     inventories: InventoryRetention,
+}
+impl Inner {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().expect("install queue lock")
+    }
 }
 struct State {
     /// Ends the download that runs while the player still chooses.
@@ -486,7 +491,7 @@ impl InstallQueue {
         let mut activity = self.work.subscribe_activity();
         let mut tasks = self.inner.owner.subscribe();
         let preparing = {
-            let mut state = self.inner.state.lock().expect("install queue lock");
+            let mut state = self.inner.state();
             if self.inner.owner.is_closing() || state.active.is_some() || !state.queued.is_empty() {
                 return Ok(());
             }
@@ -558,7 +563,7 @@ impl InstallQueue {
     /// Removes what downloads left that nobody goes on with.
     pub async fn clear_parts(&self) {
         let is_wanted = {
-            let state = self.inner.state.lock().expect("install queue lock");
+            let state = self.inner.state();
             self.inner.owner.is_closing() || state.active.is_some() || !state.queued.is_empty()
         };
         let Some(root) = (!is_wanted)
@@ -587,18 +592,18 @@ impl InstallQueue {
     /// What the end of the process does to a queue.
     #[cfg(test)]
     pub(crate) fn end(&self) {
-        let mut state = self.inner.state.lock().unwrap();
+        let mut state = self.inner.state();
         state.queued.clear();
         state.active = None;
         state.entries.clear();
     }
 
     pub fn snapshot(&self) -> InstallQueueStateResponse {
-        project(&self.inner.state.lock().expect("install queue lock"))
+        project(&self.inner.state())
     }
     /// Dismissed for every window. A failure that is gone counts as dismissed.
     pub fn dismiss_failure(&self, operation_id: &OperationId) {
-        let mut state = self.inner.state.lock().expect("install queue lock");
+        let mut state = self.inner.state();
         let before = state.failures.len();
         state
             .failures
@@ -609,7 +614,7 @@ impl InstallQueue {
     }
     /// The game that something in the queue gives this instance.
     pub(crate) fn coming_game(&self, id: &InstanceId) -> Option<Game> {
-        let state = self.inner.state.lock().expect("install queue lock");
+        let state = self.inner.state();
         let entries = (state.active.iter().chain(&state.queued))
             .filter_map(|entry| state.entries.get(entry))
             .filter(|entry| !entry.status.phase.is_finished());
@@ -623,7 +628,7 @@ impl InstallQueue {
         })
     }
     pub(crate) fn active_count(&self) -> usize {
-        let state = self.inner.state.lock().expect("install queue lock");
+        let state = self.inner.state();
         state
             .entries
             .iter()
@@ -632,14 +637,14 @@ impl InstallQueue {
     }
     /// Nothing installs and nothing waits to.
     pub(crate) fn is_idle(&self) -> bool {
-        let state = self.inner.state.lock().expect("install queue lock");
+        let state = self.inner.state();
         state
             .entries
             .values()
             .all(|entry| entry.status.phase.is_finished())
     }
     pub(crate) fn invalidate_registry(&self) {
-        let mut state = self.inner.state.lock().expect("install queue lock");
+        let mut state = self.inner.state();
         state.registry_revision = state.registry_revision.saturating_add(1);
         publish(&self.inner, &mut state);
     }
@@ -649,12 +654,12 @@ impl InstallQueue {
         InstallQueueStateResponse,
         watch::Receiver<InstallQueueStateResponse>,
     ) {
-        let state = self.inner.state.lock().expect("install queue lock");
+        let state = self.inner.state();
         (project(&state), self.inner.latest.subscribe())
     }
     /// Without the history and what a restart needs.
     pub fn status(&self, id: &str) -> Result<InstallStatusResponse, InstallError> {
-        let state = self.inner.state.lock().expect("install queue lock");
+        let state = self.inner.state();
         let entry = state.entries.get(id).ok_or(InstallError::NotFound)?;
         Ok(entry.view(id))
     }
@@ -783,26 +788,20 @@ impl InstallQueue {
     }
 
     pub(crate) fn has_setup_work(&self, id: &InstanceId) -> bool {
-        self.inner
-            .state
-            .lock()
-            .expect("install queue lock")
-            .entries
-            .values()
-            .any(|entry| {
-                !entry.status.phase.is_finished()
-                    && entry
-                        .setup
-                        .as_ref()
-                        .is_some_and(|work| &work.instance().record().instance.id == id)
-            })
+        self.inner.state().entries.values().any(|entry| {
+            !entry.status.phase.is_finished()
+                && entry
+                    .setup
+                    .as_ref()
+                    .is_some_and(|work| &work.instance().record().instance.id == id)
+        })
     }
 
     /// Ends the setup of this instance if it still waits without its work, so that it does not
     /// hold up the others.
     pub(crate) fn end_detached_setup(&self, id: &InstanceId) {
         let waiting = {
-            let state = self.inner.state.lock().expect("install queue lock");
+            let state = self.inner.state();
             if self.inner.owner.is_closing() {
                 return;
             }
@@ -838,9 +837,7 @@ impl InstallQueue {
     ) -> Result<Option<InstallAccepted>, InstallError> {
         let work = self
             .inner
-            .state
-            .lock()
-            .expect("install queue lock")
+            .state()
             .entries
             .values()
             .filter(|entry| !entry.status.phase.is_finished())
@@ -917,7 +914,7 @@ impl InstallQueue {
         setup: Option<SetupWork>,
         front: bool,
     ) -> Result<InstallAccepted, InstallError> {
-        let mut state = self.inner.state.lock().expect("install queue lock");
+        let mut state = self.inner.state();
         let is_queued = (state.entries.values())
             .any(|entry| !entry.status.phase.is_finished() && entry.request == request);
         let result = if front {
@@ -1034,7 +1031,7 @@ impl InstallQueue {
 
     pub async fn remove(&self, id: &str) -> Result<InstallAccepted, InstallError> {
         let setup = {
-            let state = self.inner.state.lock().expect("install queue lock");
+            let state = self.inner.state();
             if state.active.as_deref() == Some(id) {
                 return Err(InstallError::Busy);
             }
@@ -1054,7 +1051,7 @@ impl InstallQueue {
             .try_spawn(work.clone(), move |_| async move {
                 queue.remove_queued(&id)?;
                 let result = work.remove().await;
-                let mut state = queue.inner.state.lock().expect("install queue lock");
+                let mut state = queue.inner.state();
                 state.registry_revision = state.registry_revision.saturating_add(1);
                 publish(&queue.inner, &mut state);
                 let notice = result.err().map(|error| InstallQueueNoticeViewModel {
@@ -1075,7 +1072,7 @@ impl InstallQueue {
     }
 
     fn remove_queued(&self, id: &str) -> Result<(), InstallError> {
-        let mut state = self.inner.state.lock().expect("install queue lock");
+        let mut state = self.inner.state();
         if state.active.as_deref() == Some(id) {
             return Err(InstallError::Busy);
         }
@@ -1097,13 +1094,7 @@ impl InstallQueue {
 
     /// After a restart: settle the content change that was interrupted.
     pub async fn recover_interrupted(&self) -> Result<(), InstallError> {
-        let id = self
-            .inner
-            .state
-            .lock()
-            .expect("install queue lock")
-            .active
-            .clone();
+        let id = self.inner.state().active.clone();
         match id {
             Some(id) => self.recover_content(&id).await,
             None => Ok(()),
@@ -1116,7 +1107,7 @@ impl InstallQueue {
         let mut released = self.inner.exclusions.released();
         self.start_next();
         let needs_scheduler = {
-            let state = self.inner.state.lock().expect("install queue lock");
+            let state = self.inner.state();
             state.active.is_none() && !state.queued.is_empty()
         };
         if !needs_scheduler || self.inner.scheduling.swap(true, Ordering::AcqRel) {
@@ -1127,7 +1118,7 @@ impl InstallQueue {
         tokio::spawn(async move {
             loop {
                 {
-                    let state = queue.inner.state.lock().expect("install queue lock");
+                    let state = queue.inner.state();
                     if queue.inner.owner.is_closing()
                         || state.active.is_some()
                         || state.queued.is_empty()
@@ -1325,7 +1316,7 @@ impl InstallQueue {
     }
 
     fn start_next(&self) {
-        let mut state = self.inner.state.lock().expect("install queue lock");
+        let mut state = self.inner.state();
         if state.active.is_some() || self.inner.owner.is_closing() {
             return;
         }
@@ -1419,7 +1410,7 @@ impl InstallQueue {
 
     /// What a worker that broke down leaves: a content change may be half done.
     fn interrupted(&self, id: &str) -> Result<InstallOutcome, WorkFailure> {
-        let state = self.inner.state.lock().expect("install queue lock");
+        let state = self.inner.state();
         match state.entries.get(id).map(|entry| &entry.request) {
             Some(InstallQueueRequest::Content { .. }) => Err(WorkFailure::Unsettled),
             _ => Err(WorkFailure::Failed(InstallError::Failed)),
@@ -1439,7 +1430,7 @@ impl InstallQueue {
             return Ok(InstallOutcome::Cancelled);
         }
         let version_id = {
-            let state = self.inner.state.lock().expect("install queue lock");
+            let state = self.inner.state();
             let entry = state.entries.get(id).ok_or(InstallError::NotFound)?;
             entry.item.version_id.clone()
         };
@@ -1517,7 +1508,7 @@ impl InstallQueue {
             .parse()
             .map_err(|_| WorkFailure::Failed(InstallError::InvalidRequest))?;
         let (setup, new_game) = {
-            let state = self.inner.state.lock().expect("install queue lock");
+            let state = self.inner.state();
             let entry = state
                 .entries
                 .get(id)
@@ -1704,7 +1695,7 @@ impl InstallQueue {
 
     /// Closing Axial ended it. The next start goes on with it, as after a power cut.
     fn was_cut_off(&self, id: &str, result: &Result<InstallOutcome, WorkFailure>) -> bool {
-        let state = self.inner.state.lock().expect("install queue lock");
+        let state = self.inner.state();
         self.inner.owner.is_closing()
             && !matches!(result, Ok(InstallOutcome::Succeeded))
             && (state.entries.get(id)).is_some_and(|entry| !entry.cancel.is_cancelled())
@@ -1717,7 +1708,7 @@ impl InstallQueue {
             .as_ref()
             .ok_or(InstallError::ContentUnavailable)?;
         let (pin, setup, instance_id) = {
-            let state = self.inner.state.lock().expect("install queue lock");
+            let state = self.inner.state();
             let entry = state.entries.get(id).ok_or(InstallError::NotFound)?;
             let InstallQueueRequest::Content { instance_id, .. } = entry.request.clone() else {
                 return Err(InstallError::InvalidRequest);
@@ -1729,7 +1720,7 @@ impl InstallQueue {
             .parse()
             .map_err(|_| InstallError::InvalidRequest)?;
         {
-            let mut state = self.inner.state.lock().expect("install queue lock");
+            let mut state = self.inner.state();
             let entry = state.entries.get_mut(id).ok_or(InstallError::NotFound)?;
             if !entry.status.phase.is_settlement() {
                 return Err(InstallError::Busy);
@@ -1847,7 +1838,7 @@ impl InstallQueue {
     }
 
     fn progress(&self, id: &str, event: DownloadProgress) {
-        let mut state = self.inner.state.lock().expect("install queue lock");
+        let mut state = self.inner.state();
         let Some(entry) = state.entries.get_mut(id) else {
             return;
         };
@@ -1868,7 +1859,7 @@ impl InstallQueue {
         error: Option<InstallError>,
         detail: Option<String>,
     ) {
-        let mut state = self.inner.state.lock().expect("install queue lock");
+        let mut state = self.inner.state();
         let Some(entry) = state.entries.get_mut(id) else {
             return;
         };
@@ -1919,7 +1910,7 @@ impl InstallQueue {
     /// The content journal still has to finish or undo this change.
     fn require_settlement(&self, id: &str) {
         tracing::warn!("A content change still has to be settled.");
-        let mut state = self.inner.state.lock().expect("install queue lock");
+        let mut state = self.inner.state();
         let mut setup_changed = false;
         if let Some(entry) = state.entries.get_mut(id) {
             setup_changed = entry.setup.is_some() && !entry.status.phase.is_settlement();
@@ -2558,7 +2549,7 @@ pub(crate) mod tests {
             ids.push(
                 queue
                     .admit_locked(
-                        &mut queue.inner.state.lock().unwrap(),
+                        &mut queue.inner.state(),
                         request,
                         item,
                         library.admit().unwrap(),
@@ -2614,7 +2605,7 @@ pub(crate) mod tests {
         let run = |component: LoaderComponentId, outcome: InstallOutcome| {
             let item = item(component);
             let (id, queued, active) = {
-                let mut state = queue.inner.state.lock().unwrap();
+                let mut state = queue.inner.state();
                 let id = queue
                     .admit_locked(
                         &mut state,
@@ -2694,7 +2685,7 @@ pub(crate) mod tests {
             assert!(item.version_id.starts_with("loader-v2-"));
             let expected = format!("{name} 0.19.5 for Minecraft 1.20.1");
             let id = {
-                let mut state = queue.inner.state.lock().unwrap();
+                let mut state = queue.inner.state();
                 let id = queue
                     .admit_locked(
                         &mut state,
@@ -2774,7 +2765,7 @@ pub(crate) mod tests {
             .unwrap();
         let id = accepted.started_install.unwrap().install_id;
         {
-            let mut state = queue.inner.state.lock().unwrap();
+            let mut state = queue.inner.state();
             assert_eq!(state.queued.pop_front().as_deref(), Some(id.as_str()));
             state.active = Some(id.clone());
         }
@@ -2824,7 +2815,7 @@ pub(crate) mod tests {
         let request = work.request();
         let item = queue.resolve_target(&request).await.unwrap();
         let id = {
-            let mut state = queue.inner.state.lock().unwrap();
+            let mut state = queue.inner.state();
             let id = queue
                 .admit_locked(
                     &mut state,
@@ -2878,7 +2869,7 @@ pub(crate) mod tests {
         };
         let item = queue.resolve_target(&request).await.unwrap();
         let id = {
-            let mut state = queue.inner.state.lock().unwrap();
+            let mut state = queue.inner.state();
             let id = queue
                 .admit_locked(&mut state, request, item, pin.clone(), None, false)
                 .unwrap();
@@ -3230,7 +3221,7 @@ pub(crate) mod tests {
                 .unwrap();
             let id = queue.snapshot().items[0].queue_id.clone();
             {
-                let mut state = queue.inner.state.lock().unwrap();
+                let mut state = queue.inner.state();
                 assert_eq!(state.queued.pop_front().as_deref(), Some(id.as_str()));
                 state.active = Some(id.clone());
             }
@@ -3278,7 +3269,7 @@ pub(crate) mod tests {
                 .unwrap();
             let cancelled_id = queue.snapshot().items[0].queue_id.clone();
             {
-                let mut state = queue.inner.state.lock().unwrap();
+                let mut state = queue.inner.state();
                 assert_eq!(
                     state.queued.pop_front().as_deref(),
                     Some(cancelled_id.as_str())
