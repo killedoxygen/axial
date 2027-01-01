@@ -399,12 +399,10 @@
 .cp-status[data-late] {
   animation: cp-fade-in var(--t-pop) var(--ease-out) 400ms backwards;
 }
-:is(.cp-face, .cp-status, .cp-toast)[data-tone='ok'],
-.cp-chip--ok {
+:is(.cp-face, .cp-status, .cp-toast)[data-tone='ok'] {
   color: var(--ok);
 }
-:is(.cp-face, .cp-status, .cp-toast)[data-tone='info'],
-.cp-chip--info {
+:is(.cp-face, .cp-status, .cp-toast)[data-tone='info'] {
   color: var(--info);
 }
 :is(.cp-face, .cp-status, .cp-toast)[data-tone='err'] {
