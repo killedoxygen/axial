@@ -73,6 +73,7 @@ final class Families {
             Quads.FACES, Quads.AREAS, Quads.MODELS, Quads.MISSES, Reload.IMAGES)),
         edge(Models.PARENTS),
         edge(Palettes.PACK),
+        edge(Climate.CORNERS),
         edge(Climate.NOISES),
         edge(Climate.TURNS, "climate_noises")
     );

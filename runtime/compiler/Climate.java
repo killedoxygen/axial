@@ -100,6 +100,38 @@ final class Climate {
         private static FieldInsnNode read(Symbol known) { return new FieldInsnNode(GETFIELD, known.owner(), known.name(), known.descriptor()); }
     };
 
+    /** Every number of the formula that shifts the corners, wherever a release keeps its parts. */
+    private static final Set<Object> SHIFT = Set.of(6364136223846793005L, 1442695040888963407L, 1024L, 1024.0, 0.5, 0.9);
+
+    private static Set<Object> numbers(Program p, Symbol formula, Set<Symbol> seen) {
+        var found = new HashSet<Object>();
+        if (!seen.add(formula)) return found;
+        for (var node : p.method(formula).instructions) {
+            if (node instanceof LdcInsnNode number) found.add(number.cst);
+            else if (node.getOpcode() == SIPUSH) found.add((long) ((IntInsnNode) node).operand);
+            else if (node instanceof MethodInsnNode call && call.getOpcode() == INVOKESTATIC && p.contains(call.owner)) found.addAll(numbers(p, Symbol.of(call), seen));
+        }
+        return found;
+    }
+
+    /** Point: the entry of the method that says how far a corner of the grid of biomes is away. */
+    static final Pass CORNERS = new Pass() {
+        private static final String DISTANCE = "(JIIIDDD)D";
+        @Override public String id() { return "biome_corners"; }
+        @Override public Cardinality expects() { return ONE; }
+
+        @Override public List<Site> match(Program p) {
+            return p.facts().declared(DISTANCE).stream().filter(formula -> (p.method(formula).access & ACC_STATIC) != 0 && numbers(p, formula, new HashSet<>()).equals(SHIFT))
+                .map(formula -> new Program.Point(formula.owner(), p.method(formula), Flow.entry(p.method(formula))))
+                .map(point -> new Site(point.owner(), List.of(point), List.of())).toList();
+        }
+
+        @Override public void rewrite(Site site, Edit e) {
+            e.enter(site.points().get(0), new VarInsnNode(LLOAD, 0), new VarInsnNode(ILOAD, 2), new VarInsnNode(ILOAD, 3), new VarInsnNode(ILOAD, 4),
+                new VarInsnNode(DLOAD, 5), new VarInsnNode(DLOAD, 7), new VarInsnNode(DLOAD, 9), Edit.helper("Corner", "distance", DISTANCE), new InsnNode(DRETURN));
+        }
+    };
+
     /**
      * Point: where a loop hands out the searches for a ring of structures around the middle of the world. The game waits
      * for them only when it makes new land.

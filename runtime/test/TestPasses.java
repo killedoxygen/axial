@@ -185,6 +185,19 @@ final class TestPasses {
         public double elsewhere(int x) { return sum.at(() -> x); }
     }
 
+    public static class Zoom {
+        public static double at(long seed, int x, int y, int z, double right, double up, double back) {
+            long mixed = next(next(next(next(next(next(seed, x), y), z), x), y), z);
+            double first = shift(mixed);
+            mixed = next(mixed, seed);
+            double second = shift(mixed);
+            return square(back + shift(next(mixed, seed))) + square(up + second) + square(right + first);
+        }
+        private static long next(long seed, long with) { return seed * (seed * 6364136223846793005L + 1442695040888963407L) + with; }
+        private static double shift(long mixed) { return (Math.floorMod(mixed >> 24, 1024L) / 1024.0 - 0.5) * 0.9; }
+        private static double square(double value) { return value * value; }
+    }
+
     public static class Ring {
         public static CompletableFuture<List<Integer>> search(int count, Executor threads) {
             var found = new ArrayList<CompletableFuture<Integer>>();
@@ -338,7 +351,7 @@ final class TestPasses {
             game.put(Startup.MAIN, type(main, Startup.MAIN));
             for (var type : List.of(Mode.class, Screen.class, Kinds.class, Natives.class, Schemas.class,
                     Reports.class, Reserve.class, Registries.class, Game.class, Icon.class, Resources.class, Condition.class, Property.class, Selector.class, Reload.class,
-                    Spot.class, Formula.class, Sum.class, Noise.class, Place.class, Weather.class, Ring.class))
+                    Spot.class, Formula.class, Sum.class, Noise.class, Place.class, Weather.class, Zoom.class, Ring.class))
                 game.put("game/" + type.getSimpleName(), type(type, "game/" + type.getSimpleName()));
             game.put("game/Speaker", type(speaker, "game/Speaker"));
             game.put("game/Sound", type(sound, "game/Sound"));
@@ -475,6 +488,17 @@ final class TestPasses {
         assert (double) type.getMethod("elsewhere", int.class).invoke(weather, 1) == 4.5 && client.count("game.Noise", "asked") == 19;
     }
 
+    /** Near and far corners of several worlds, each more than once, so that they also meet in one place of the table. */
+    private static void corners(Client client) throws Exception {
+        assert client.refusal("biome_corners") == null;
+        var at = client.loadClass("game.Zoom").getMethod("at", long.class, int.class, int.class, int.class, double.class, double.class, double.class);
+        for (long seed : new long[] {0, 22, -7})
+            for (int i = 0; i < 4000; i++) {
+                int x = i % 40 * 16 - 300, y = i % 7 - 3, z = i % 3 * 7_500_000 - 7_500_000;
+                assert (double) at.invoke(null, seed, x, y, z, 0.25, -0.5, -1.0) == Zoom.at(seed, x, y, z, 0.25, -0.5, -1.0);
+            }
+    }
+
     /** Other work gets its turn between the searches, and a search that fails tells the game why. */
     private static void turns(Client client) throws Exception {
         assert client.refusal("search_turns") == null;
@@ -516,6 +540,7 @@ final class TestPasses {
         for (var main : List.of(Main.class, Early.class)) startup(new Client(root, main, Speaker.class, Sound.class), main == Main.class);
         files(client);
         climate(client);
+        corners(client);
         turns(client);
         devices(root, null);
         devices(root, "headphones");
