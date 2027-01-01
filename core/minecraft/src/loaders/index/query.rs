@@ -142,9 +142,7 @@ fn require_plain(minecraft_version: &str) -> Result<(), LoaderError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::loaders::types::{
-        LoaderBuildMetadata, LoaderBuildSubjectKind, LoaderInstallSource, LoaderInstallability,
-    };
+    use crate::loaders::types::{LoaderBuildMetadata, LoaderInstallSource};
     use crate::loaders::{build_id_for, installed_version_id_for};
 
     #[test]
@@ -183,16 +181,13 @@ mod tests {
 
     fn build_record(component_id: LoaderComponentId, build_id: &str) -> LoaderBuildRecord {
         LoaderBuildRecord {
-            subject_kind: LoaderBuildSubjectKind::LoaderBuild,
             component_id,
-            component_name: component_id.display_name().to_string(),
             build_id: build_id.to_string(),
             minecraft_version: "1.21.5".to_string(),
             loader_version: "0.16.14".to_string(),
             version_id: installed_version_id_for(component_id, "1.21.5", "0.16.14")
                 .expect("canonical installed version id"),
             build_meta: LoaderBuildMetadata::default(),
-            installability: LoaderInstallability::Installable,
             install_source: LoaderInstallSource::ProfileJson {
                 url: "https://example.invalid/profile.json".to_string(),
             },

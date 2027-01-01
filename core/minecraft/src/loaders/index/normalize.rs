@@ -37,11 +37,9 @@ mod tests {
     use crate::lifecycle::LifecycleChannel;
     use crate::loaders::installed_version_id_for;
     use crate::loaders::types::{
-        LoaderBuildMetadata, LoaderBuildRecord, LoaderBuildSubjectKind, LoaderComponentId,
-        LoaderGameVersion, LoaderInstallSource, LoaderInstallability, LoaderSelectionMeta,
-        LoaderSelectionReason, LoaderVersionIndex,
+        LoaderBuildMetadata, LoaderBuildRecord, LoaderComponentId, LoaderGameVersion,
+        LoaderInstallSource, LoaderSelectionMeta, LoaderSelectionReason, LoaderVersionIndex,
     };
-    use crate::types::VersionSubjectKind;
     use crate::version_meta::MinecraftVersionMeta;
     use std::collections::HashMap;
 
@@ -137,9 +135,7 @@ mod tests {
         reason: LoaderSelectionReason,
     ) -> LoaderBuildRecord {
         LoaderBuildRecord {
-            subject_kind: LoaderBuildSubjectKind::LoaderBuild,
             component_id,
-            component_name: component_id.display_name().to_string(),
             build_id: format!("{}:1.18.2:{loader_version}", component_id.short_key()),
             minecraft_version: "1.18.2".to_string(),
             loader_version: loader_version.to_string(),
@@ -148,7 +144,6 @@ mod tests {
             build_meta: LoaderBuildMetadata {
                 selection: LoaderSelectionMeta { reason },
             },
-            installability: LoaderInstallability::Installable,
             install_source: LoaderInstallSource::InstallerJar {
                 url: format!("https://example.invalid/{loader_version}.jar"),
             },
@@ -157,7 +152,6 @@ mod tests {
 
     fn game_version(version: &str, stable: bool) -> LoaderGameVersion {
         LoaderGameVersion {
-            subject_kind: VersionSubjectKind::MinecraftVersion,
             id: version.to_string(),
             release_time: String::new(),
             minecraft_meta: MinecraftVersionMeta::default(),

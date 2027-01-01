@@ -28,7 +28,6 @@ pub mod manifest;
 pub mod paths;
 pub mod rules;
 pub mod runtime;
-pub mod types;
 pub mod version_meta;
 
 pub use asset_index::{LegacyAssetLayout, asset_object, legacy_assets};

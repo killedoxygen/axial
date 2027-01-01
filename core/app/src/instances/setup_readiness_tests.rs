@@ -106,12 +106,11 @@ fn profile_build(
         _ => panic!("profile fixture requires Fabric or Quilt"),
     };
     serde_json::from_value(serde_json::json!({
-        "component_id":component, "component_name":component.display_name(),
+        "component_id":component,
         "build_id":loaders::build_id_for(component, minecraft, loader),
         "minecraft_version":minecraft, "loader_version":loader,
         "version_id":loaders::installed_version_id_for(component, minecraft, loader).unwrap(),
         "build_meta":{"selection":{"reason":reason}},
-        "installability":"installable",
         "install_source":{"kind":"profile_json", "url":format!("{base}/loader/{minecraft}/{loader}/profile/json")}
     }))
     .unwrap()

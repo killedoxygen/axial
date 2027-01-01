@@ -1,5 +1,4 @@
 use crate::download::DownloadError;
-use crate::types::VersionSubjectKind;
 use crate::version_meta::MinecraftVersionMeta;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -87,8 +86,6 @@ pub struct LoaderBuildMetadata {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoaderGameVersion {
-    #[serde(default = "minecraft_version_subject_kind")]
-    pub subject_kind: VersionSubjectKind,
     pub id: String,
     #[serde(default)]
     pub release_time: String,
@@ -100,10 +97,6 @@ pub struct LoaderGameVersion {
     pub stable_hint: Option<bool>,
 }
 
-fn minecraft_version_subject_kind() -> VersionSubjectKind {
-    VersionSubjectKind::MinecraftVersion
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LoaderInstallSource {
@@ -113,35 +106,15 @@ pub enum LoaderInstallSource {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LoaderInstallability {
-    Installable,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LoaderBuildSubjectKind {
-    LoaderBuild,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoaderBuildRecord {
-    #[serde(default = "loader_build_subject_kind")]
-    pub subject_kind: LoaderBuildSubjectKind,
     pub component_id: LoaderComponentId,
-    pub component_name: String,
     pub build_id: LoaderBuildId,
     pub minecraft_version: String,
     pub loader_version: String,
     pub version_id: String,
     #[serde(default)]
     pub build_meta: LoaderBuildMetadata,
-    pub installability: LoaderInstallability,
     pub install_source: LoaderInstallSource,
-}
-
-fn loader_build_subject_kind() -> LoaderBuildSubjectKind {
-    LoaderBuildSubjectKind::LoaderBuild
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

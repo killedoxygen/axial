@@ -3,11 +3,9 @@ use crate::lifecycle::LifecycleChannel;
 use crate::loaders::api::build_id_for;
 use crate::loaders::installed_version_id_for;
 use crate::loaders::types::{
-    LoaderBuildMetadata, LoaderBuildRecord, LoaderBuildSubjectKind, LoaderComponentId, LoaderError,
-    LoaderGameVersion, LoaderInstallSource, LoaderInstallability, LoaderProviderFailureKind,
-    LoaderSelectionMeta, LoaderSelectionReason,
+    LoaderBuildMetadata, LoaderBuildRecord, LoaderComponentId, LoaderError, LoaderGameVersion,
+    LoaderInstallSource, LoaderProviderFailureKind, LoaderSelectionMeta, LoaderSelectionReason,
 };
-use crate::types::VersionSubjectKind;
 use crate::version_meta::{MinecraftVersionMeta, compare_numeric_series};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -134,7 +132,6 @@ pub(crate) async fn fetch_game_versions(url: &str) -> Result<Vec<LoaderGameVersi
 
 fn game_version(id: String, is_stable: bool) -> LoaderGameVersion {
     LoaderGameVersion {
-        subject_kind: VersionSubjectKind::MinecraftVersion,
         id,
         release_time: String::new(),
         minecraft_meta: MinecraftVersionMeta::default(),
@@ -206,9 +203,7 @@ pub(super) fn build_record(
     install_source: LoaderInstallSource,
 ) -> Result<LoaderBuildRecord, LoaderError> {
     Ok(LoaderBuildRecord {
-        subject_kind: LoaderBuildSubjectKind::LoaderBuild,
         component_id,
-        component_name: component_id.display_name().to_string(),
         build_id: build_id_for(component_id, minecraft_version, &loader_version),
         minecraft_version: minecraft_version.to_string(),
         version_id: provider_installed_version_id(
@@ -218,7 +213,6 @@ pub(super) fn build_record(
         )?,
         loader_version,
         build_meta,
-        installability: LoaderInstallability::Installable,
         install_source,
     })
 }
