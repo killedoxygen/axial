@@ -16,24 +16,6 @@ export function snapToStep(value: number, min: number, max: number, step: number
 /** A slider has at most this many notches that are heard. */
 const NOTCHES = 16;
 
-type ZoneTone = 'low' | 'sweet' | 'high' | 'extreme';
-
-function zones(
-  recommended: [number, number],
-  min: number,
-  max: number,
-): { from: number; to: number; tone: ZoneTone }[] {
-  const low = clamp(recommended[0], min, max);
-  const high = clamp(recommended[1], low, max);
-  const extreme = clamp(max - (max - min) * 0.18, high, max);
-  return [
-    { from: min, to: low, tone: 'low' as const },
-    { from: low, to: high, tone: 'sweet' as const },
-    { from: high, to: extreme, tone: 'high' as const },
-    { from: extreme, to: max, tone: 'extreme' as const },
-  ].filter((zone) => zone.to > zone.from);
-}
-
 /**
  * The thumb follows the pointer and settles on the nearest step when let go; the reported value is
  * always a step. Its place is the ratio `--r`, for what the track draws. Keys go to a hidden native
@@ -46,7 +28,6 @@ export function Slider({
   step = 1,
   onChange,
   onCommit,
-  recommended,
   ariaLabel,
   class: className,
   track,
@@ -57,8 +38,6 @@ export function Slider({
   step?: number;
   onChange: (value: number) => void;
   onCommit?: (value: number) => void;
-  /** Tints the track around this span. */
-  recommended?: [number, number];
   ariaLabel?: string;
   class?: string;
   /** Drawn in place of the filled line. */
@@ -112,21 +91,7 @@ export function Slider({
       onPointerUp={release}
       onPointerCancel={release}
     >
-      <div class="cp-slider-track">
-        {recommended &&
-          zones(recommended, min, max).map((zone) => (
-            <div
-              key={zone.tone}
-              class="cp-slider-zone"
-              data-tone={zone.tone}
-              style={{
-                left: `${((zone.from - min) / range) * 100}%`,
-                width: `${((zone.to - zone.from) / range) * 100}%`,
-              }}
-            />
-          ))}
-        {track ?? <div class="cp-slider-fill" />}
-      </div>
+      <div class="cp-slider-track">{track ?? <div class="cp-slider-fill" />}</div>
       <input
         ref={input}
         type="range"

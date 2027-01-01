@@ -29,25 +29,6 @@
   transform-origin: left;
   transition: transform var(--settle);
 }
-.cp-slider-zone {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  z-index: 1;
-  pointer-events: none;
-}
-.cp-slider-zone[data-tone='low'] {
-  background: color-mix(in oklab, var(--text-mute) 18%, transparent);
-}
-.cp-slider-zone[data-tone='sweet'] {
-  background: color-mix(in oklab, var(--accent) 28%, transparent);
-}
-.cp-slider-zone[data-tone='high'] {
-  background: color-mix(in oklab, var(--warn) 24%, transparent);
-}
-.cp-slider-zone[data-tone='extreme'] {
-  background: color-mix(in oklab, var(--err) 26%, transparent);
-}
 .cp-slider-thumb {
   position: absolute;
   inset: 50% 50% auto -50%;
