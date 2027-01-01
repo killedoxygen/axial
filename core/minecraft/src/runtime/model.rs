@@ -98,43 +98,36 @@ pub enum JavaRequirementRefusal {
 }
 
 impl JavaRequirement {
-    pub fn for_current_host(major: u32) -> Self {
-        Self {
+    pub fn for_game(java: &JavaVersion) -> Result<Self, JavaRequirementRefusal> {
+        let major = java
+            .major_version
+            .try_into()
+            .map_err(|_| JavaRequirementRefusal::InvalidVersion)?;
+        Ok(Self {
             major,
             architecture: super::probe::JavaArchitecture::parse(std::env::consts::ARCH),
             translates_x86_64: cfg!(all(target_os = "windows", target_arch = "aarch64")),
-        }
+        })
     }
 
-    pub fn for_game(java: &JavaVersion) -> Result<Self, JavaRequirementRefusal> {
-        java.major_version
-            .try_into()
-            .map(Self::for_current_host)
-            .map_err(|_| JavaRequirementRefusal::InvalidVersion)
-    }
-
-    /// Checks the version alone, as the metadata states it before the download.
-    pub fn admits_version(&self, major: u32, update: u32) -> Result<(), JavaRequirementRefusal> {
-        if self.major == 0 || major == 0 {
-            return Err(JavaRequirementRefusal::InvalidVersion);
-        }
-        if major != self.major {
-            return Err(JavaRequirementRefusal::IncompatibleVersion {
-                required: self.major,
-                actual: major,
-            });
-        }
-        if major == 8 && update < JAVA_8_MINIMUM_UPDATE {
-            return Err(JavaRequirementRefusal::OutdatedJava8);
-        }
-        Ok(())
-    }
-
-    pub fn admits_architecture(
+    pub fn validate(
         &self,
+        info: &JavaRuntimeInfo,
         architecture: super::probe::JavaArchitecture,
     ) -> Result<(), JavaRequirementRefusal> {
         use super::probe::JavaArchitecture;
+        if self.major == 0 || info.major == 0 {
+            return Err(JavaRequirementRefusal::InvalidVersion);
+        }
+        if info.major != self.major {
+            return Err(JavaRequirementRefusal::IncompatibleVersion {
+                required: self.major,
+                actual: info.major,
+            });
+        }
+        if info.major == 8 && info.update < JAVA_8_MINIMUM_UPDATE {
+            return Err(JavaRequirementRefusal::OutdatedJava8);
+        }
         if architecture == JavaArchitecture::Unknown
             || self.architecture == JavaArchitecture::Unknown
         {
@@ -150,14 +143,5 @@ impl JavaRequirement {
             });
         }
         Ok(())
-    }
-
-    pub fn validate(
-        &self,
-        info: &JavaRuntimeInfo,
-        architecture: super::probe::JavaArchitecture,
-    ) -> Result<(), JavaRequirementRefusal> {
-        self.admits_version(info.major, info.update)?;
-        self.admits_architecture(architecture)
     }
 }
