@@ -3,25 +3,21 @@
 
 use super::{ValidatedLaunchCommand, folder, icon};
 use axial_minecraft::VersionJson;
-use std::{
-    fs, io,
-    path::{Path, PathBuf},
-};
+use std::{fs, io, path::PathBuf};
 use tokio::process::Command;
 
 const ENTRY: &str = "com.killedoxygen.axial.game";
 
 pub(super) fn introduce(game: &ValidatedLaunchCommand, command: &mut Command) -> io::Result<()> {
-    let version = game.installed.version();
-    let picture = picture(&game.library_dir, &version.asset_index.id)?;
+    // It opens nothing by itself, so GNOME must not offer another window of it.
     let entry = format!(
         "[Desktop Entry]\nType=Application\nName=Minecraft\nIcon={}\nStartupWMClass={}\n\
          NoDisplay=true\nSingleMainWindow=true\n",
-        picture.display(),
-        window_class(version),
+        picture(game)?.display(),
+        window_class(game.installed.version()),
     );
-    let entries = dirs::data_dir().ok_or(io::ErrorKind::NotFound)?;
-    let entries = entries.join("applications");
+    let data = dirs::data_dir().ok_or(io::ErrorKind::NotFound)?;
+    let entries = data.join("applications");
     let file = entries.join(format!("{ENTRY}.desktop"));
     if !fs::read(&file).is_ok_and(|current| current == entry.as_bytes()) {
         fs::create_dir_all(&entries)?;
@@ -50,12 +46,13 @@ fn window_class(version: &VersionJson) -> String {
     }
 }
 
-fn picture(library: &Path, index: &str) -> io::Result<PathBuf> {
-    let picture = folder(library, index).join("icon.png");
+fn picture(game: &ValidatedLaunchCommand) -> io::Result<PathBuf> {
+    let folder = folder(game);
+    let picture = folder.join("icon.png");
     if !picture.exists() {
-        let icon = fs::read(icon(library, index)?)?;
+        let icon = fs::read(icon(game)?)?;
         let png = png(&icon).ok_or(io::ErrorKind::InvalidData)?;
-        fs::create_dir_all(folder(library, index))?;
+        fs::create_dir_all(folder)?;
         axial_fs::write(&picture, png)?;
     }
     Ok(picture)

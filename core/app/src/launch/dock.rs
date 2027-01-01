@@ -4,10 +4,7 @@
 //! takes both from the window. A game that can't have them starts all the same.
 
 use super::model::ValidatedLaunchCommand;
-use std::{
-    fs, io,
-    path::{Path, PathBuf},
-};
+use std::{fs, io, path::PathBuf};
 use tokio::process::Command;
 
 #[cfg_attr(target_os = "linux", path = "dock/linux.rs")]
@@ -21,14 +18,16 @@ pub(super) fn introduce(game: &ValidatedLaunchCommand, command: &mut Command) {
     }
 }
 
-/// Where the icon for this asset index is prepared. Older versions have another one.
-fn folder(library: &Path, index: &str) -> PathBuf {
-    library.join("cache/dock").join(index)
+/// Where the icon of this Minecraft is prepared, once for each asset index.
+fn folder(game: &ValidatedLaunchCommand) -> PathBuf {
+    let index = &game.installed.version().asset_index.id;
+    game.library_dir.join("cache/dock").join(index)
 }
 
-/// Every version has its icon in the format of macOS, and only there in a good size.
-fn icon(library: &Path, index: &str) -> io::Result<PathBuf> {
-    let assets = library.join("assets");
+/// Mojang's icon for macOS. Every version has it, and old ones have no other large one.
+fn icon(game: &ValidatedLaunchCommand) -> io::Result<PathBuf> {
+    let assets = game.library_dir.join("assets");
+    let index = &game.installed.version().asset_index.id;
     let names = fs::read(assets.join(format!("indexes/{index}.json")))?;
     let icon = axial_minecraft::asset_object(&names, "icons/minecraft.icns");
     Ok(assets.join(icon.ok_or(io::ErrorKind::NotFound)?))

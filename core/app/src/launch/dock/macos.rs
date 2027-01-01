@@ -28,19 +28,18 @@ const INFO: &[u8] = br#"<?xml version="1.0" encoding="UTF-8"?>
 pub(super) fn introduce(game: &ValidatedLaunchCommand, command: &mut Command) -> io::Result<()> {
     // Java's own windows, up to 1.12.2, would use the name of the main class.
     command.arg("-Xdock:name=Minecraft");
-    let bundle = bundle(&game.library_dir, &game.installed.version().asset_index.id)?;
+    let bundle = bundle(game)?;
     // macOS looks for the bundle around this path instead of the program's own.
     command.env("CFProcessPath", bundle.join("Contents/MacOS/java"));
     Ok(())
 }
 
-fn bundle(library: &Path, index: &str) -> io::Result<PathBuf> {
-    let bundle = folder(library, index).join("Minecraft");
+fn bundle(game: &ValidatedLaunchCommand) -> io::Result<PathBuf> {
+    let bundle = folder(game).join("Minecraft");
     let info = bundle.join("Contents/Info.plist");
     if !info.exists() {
-        let icon = icon(library, index)?;
         fs::create_dir_all(bundle.join("Contents"))?;
-        set_icon(&bundle, &icon)?;
+        set_icon(&bundle, &icon(game)?)?;
         // Comes last, because it says that the rest is there.
         axial_fs::write(&info, INFO)?;
     }
