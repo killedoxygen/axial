@@ -2,7 +2,7 @@
 //! runtime is there when its list is, because the list is written last.
 
 use super::manifest::RuntimeList;
-use super::model::{JavaRuntimeResult, RuntimeId, RuntimeOverride};
+use super::model::{JavaRuntimeResult, RuntimeOverride};
 use super::probe::JavaAnswers;
 use crate::files::GameFile;
 use crate::launch::{JAVA_RUNTIMES, JavaVersion, java_component_for_major};
@@ -325,7 +325,7 @@ pub fn parse_runtime_override(value: &str) -> RuntimeOverride {
     if value.is_empty() {
         RuntimeOverride::None
     } else if is_known_runtime_component(value) {
-        RuntimeOverride::Component(RuntimeId(value.to_owned()))
+        RuntimeOverride::Component(value.to_owned())
     } else {
         RuntimeOverride::ExecutablePath(PathBuf::from(value))
     }

@@ -420,9 +420,7 @@ pub fn public_instance(mut instance: Instance) -> Instance {
         instance.java_selection =
             Some(match parse_runtime_override(&instance.settings.java_path) {
                 RuntimeOverride::None => JavaSelection::Inherited,
-                RuntimeOverride::Component(component) => JavaSelection::Component {
-                    component: component.as_str().to_string(),
-                },
+                RuntimeOverride::Component(component) => JavaSelection::Component { component },
                 RuntimeOverride::ExecutablePath(_) => JavaSelection::Custom,
             });
     }
