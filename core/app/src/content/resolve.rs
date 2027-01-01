@@ -273,7 +273,6 @@ impl ContentResolution {
 /// What is installed, as it was when the plan was made.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ContentPlanState {
-    instance_id: crate::instances::model::InstanceId,
     instance_revision: u64,
     target: ResolutionTarget,
     fingerprint: [u8; 32],
@@ -283,8 +282,6 @@ pub struct ContentPlanState {
 pub enum PlanValidationError {
     #[error("the instance content target is incomplete or unavailable")]
     InvalidTarget,
-    #[error("the content plan expired; review a fresh plan")]
-    Expired,
     #[error("the instance or its content changed; review a fresh plan")]
     TargetChanged,
     #[error("the content plan has unavailable dependencies")]
@@ -315,7 +312,6 @@ impl ContentPlanState {
                 ContentError::Invalid("content preconditions could not be represented".into())
             })?;
         Ok(Self {
-            instance_id: instance.id.clone(),
             instance_revision: instance.revision,
             target,
             fingerprint: Sha256::digest(encoded).into(),
@@ -324,9 +320,6 @@ impl ContentPlanState {
 
     pub fn target(&self) -> &ResolutionTarget {
         &self.target
-    }
-    pub fn instance_id(&self) -> &crate::instances::model::InstanceId {
-        &self.instance_id
     }
 }
 
@@ -346,7 +339,6 @@ pub struct ExistingFile {
 pub struct TargetedPlan {
     state: ContentPlanState,
     resolution: ContentResolution,
-    expires_at: std::time::Instant,
     existing_files: Vec<ExistingFile>,
 }
 
@@ -359,15 +351,12 @@ impl TargetedPlan {
         manifest: &ContentManifest,
         live: &LiveManagedContent,
     ) -> Result<Self, ResolutionError> {
-        // Counts from before the requests, so a slow provider can't extend it.
-        let expires_at = std::time::Instant::now() + std::time::Duration::from_secs(300);
         let target = state.target();
         let resolution =
             resolve_beside(service, target, selections, staying, manifest, live).await?;
         Ok(Self {
             state,
             resolution,
-            expires_at,
             existing_files: Vec::new(),
         })
     }
@@ -386,30 +375,14 @@ impl TargetedPlan {
     }
 
     /// `current` is read again right before the files are written.
-    pub fn validate_current(&self, current: &ContentPlanState) -> Result<(), PlanValidationError> {
-        self.validate_at(current, std::time::Instant::now())
-    }
-
-    fn validate_at(
-        &self,
-        current: &ContentPlanState,
-        now: std::time::Instant,
-    ) -> Result<(), PlanValidationError> {
-        if now >= self.expires_at {
-            return Err(PlanValidationError::Expired);
-        }
-        if &self.state != current {
-            return Err(PlanValidationError::TargetChanged);
-        }
-        Ok(())
-    }
-
     pub fn authorized_files(
         &self,
         current: &ContentPlanState,
         allow_incompatible: bool,
     ) -> Result<Vec<PlannedFile>, PlanValidationError> {
-        self.validate_current(current)?;
+        if &self.state != current {
+            return Err(PlanValidationError::TargetChanged);
+        }
         if self
             .resolution
             .conflicts
@@ -2626,7 +2599,6 @@ mod tests {
 
     fn plan_state() -> ContentPlanState {
         ContentPlanState {
-            instance_id: crate::instances::model::InstanceId::new(),
             instance_revision: 4,
             target: target(true),
             fingerprint: [7; 32],
@@ -2634,35 +2606,28 @@ mod tests {
     }
 
     #[test]
-    fn plan_freshness_rejects_each_changed_precondition_and_expiry() {
+    fn plan_freshness_rejects_each_changed_precondition() {
         let state = plan_state();
-        let now = std::time::Instant::now();
         let plan = TargetedPlan {
             state: state.clone(),
             resolution: ContentResolution {
                 items: Vec::new(),
                 conflicts: Vec::new(),
             },
-            expires_at: now + std::time::Duration::from_secs(60),
             existing_files: Vec::new(),
         };
-        assert!(plan.validate_at(&state, now).is_ok());
-        let mut replacements = vec![state.clone(); 5];
-        replacements[0].instance_id = crate::instances::model::InstanceId::new();
-        replacements[1].instance_revision += 1;
-        replacements[2].target.loader = "quilt".into();
-        replacements[3].target.game_version = "1.20.1".into();
-        replacements[4].fingerprint = [8; 32];
+        assert!(plan.authorized_files(&state, false).is_ok());
+        let mut replacements = vec![state.clone(); 4];
+        replacements[0].instance_revision += 1;
+        replacements[1].target.loader = "quilt".into();
+        replacements[2].target.game_version = "1.20.1".into();
+        replacements[3].fingerprint = [8; 32];
         for replacement in replacements {
             assert!(matches!(
-                plan.validate_at(&replacement, now),
+                plan.authorized_files(&replacement, false),
                 Err(PlanValidationError::TargetChanged)
             ));
         }
-        assert!(matches!(
-            plan.validate_at(&state, plan.expires_at),
-            Err(PlanValidationError::Expired)
-        ));
     }
 
     #[test]
@@ -2680,7 +2645,6 @@ mod tests {
                     },
                 }],
             },
-            expires_at: std::time::Instant::now() + std::time::Duration::from_secs(60),
             existing_files: Vec::new(),
         };
         assert!(matches!(

@@ -1090,9 +1090,6 @@ impl ContentMutations {
         allow_incompatible: bool,
         replace: Vec<String>,
     ) -> Result<TaskHandle<Result<(), MutationError>>, MutationError> {
-        if &instance.record().instance.id != plan.state().instance_id() {
-            return Err(MutationError::Changed);
-        }
         let owner = self.clone();
         self.tasks
             .try_spawn(instance.clone(), move |cancel| async move {
