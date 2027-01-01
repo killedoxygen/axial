@@ -522,7 +522,7 @@ impl Inner {
         if !created.install_ready {
             notes.push(Note::NotInstalled);
         }
-        Ok((created.instance.id, notes))
+        Ok((created.id, notes))
     }
 }
 

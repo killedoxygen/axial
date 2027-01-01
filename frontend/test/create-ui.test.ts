@@ -23,17 +23,7 @@ import type { EnrichedInstance } from '../src/generated/EnrichedInstance';
 
 function created(overrides: Partial<CreateInstanceResponse> = {}): CreateInstanceResponse {
   return {
-    ...enrichedInstance({
-      id: 'instance-7',
-      name: 'My instance',
-      version_id: '1.21.1',
-      launch_action: {
-        quick_play: false,
-        state_id: 'install',
-        label: 'Install',
-        primary_action: 'install',
-      },
-    }),
+    id: 'instance-7',
     view_model: {
       state_id: 'created',
       tone: 'ok',

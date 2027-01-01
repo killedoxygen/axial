@@ -2,7 +2,7 @@ use super::error::{ApiError, ApiResult, Extracted};
 use axial_app::instances::{
     create::{CreateInstanceRequest, InstanceService},
     from_pack::CreateFromModpackRequest,
-    model::{EnrichedInstance, Instance, InstanceError, InstanceId, InstancePatch},
+    model::{EnrichedInstance, InstanceError, InstanceId, InstancePatch},
     setup::{
         CreateInstanceResponse, CreateLoaderBuildsView, CreateView, InstanceSetupExecuteRequest,
         InstanceSetupPlanRequest, InstanceSetupPlanResponse, SetupService,
@@ -90,13 +90,12 @@ async fn update(
 async fn duplicate(
     State(services): State<Services>,
     Path(id): Path<String>,
-) -> ApiResult<Instance> {
+) -> Result<StatusCode, ApiError> {
     let work = services.instances.duplicate(&identity(&id)?)?;
-    let instance = work
-        .join()
+    work.join()
         .await
         .map_err(|_| InstanceError::SettlementRequired)??;
-    Ok(Json(instance))
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]

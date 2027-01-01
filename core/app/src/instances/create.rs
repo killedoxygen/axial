@@ -214,7 +214,7 @@ impl InstanceService {
         self.tasks
             .try_spawn_blocking(guards, move |cancel| {
                 let record = service.publish(instance, &pin, Contents::New, None, &cancel)?;
-                Ok(public_instance(record.instance))
+                Ok(record.instance)
             })
             .map_err(|_| InstanceError::Closed)
     }
@@ -243,7 +243,7 @@ impl InstanceService {
         let work = self.tasks.try_spawn_blocking(guards, move |_| {
             let contents = Contents::Import(import.payload);
             let record = service.publish(instance, &pin, contents, None, &cancel)?;
-            Ok(public_instance(record.instance))
+            Ok(record.instance)
         });
         let work = work.map_err(|_| InstanceError::Closed)?;
         work.join().await.unwrap_or(Err(InstanceError::Cancelled))
@@ -840,7 +840,7 @@ pub(crate) mod tests {
         assert_eq!(edited.instance.name, "Renamed");
         assert_eq!(edited.instance.last_played_at, "2026-09-27T10:00:00.000Z");
         assert_eq!(edited.instance.settings.max_memory_mb, 4096);
-        assert_eq!(public_instance(loan.record().instance.clone()), instance);
+        assert_eq!(loan.record().instance, instance);
         assert!(matches!(
             loan.validate_current(),
             Err(InstanceError::Conflict)

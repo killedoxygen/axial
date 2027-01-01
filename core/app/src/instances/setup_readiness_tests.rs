@@ -524,7 +524,7 @@ async fn second_instance_reuses_exact_verified_install_without_requeueing() {
         ))
         .await
         .unwrap();
-    assert_ne!(first.instance.id, second.instance.id);
+    assert_ne!(first.id, second.id);
     assert_eq!(second.view_model.summary, "Instance created.");
     assert_eq!(service.installs.snapshot(), before);
     assert_eq!(service.instances.registry().list().unwrap().len(), 2);
@@ -900,7 +900,7 @@ async fn detached_setup_ready_resume(refuse_acknowledgement: bool) {
     let response = response
         .expect("setup resume must finish within its bound")
         .expect("proven Content rollback must requeue the same accepted setup");
-    assert_eq!(response.instance.id, *id);
+    assert_eq!(response.id, *id);
     assert_eq!(response.view_model.state_id, "setup_queued");
     assert!(attached && queued.active.is_none());
     let mut others = queued.items.iter().filter(|item| item.queue_id != blocker);
@@ -1054,6 +1054,7 @@ async fn offline_loader_creation_reuses_only_the_exact_preferred_verified_build(
         })
         .await
         .unwrap();
+    let created = service.instances.registry().get_live(&created.id).unwrap();
     assert_eq!(created.instance.version_id, installed.version_id);
     assert_eq!(service.installs.snapshot(), before);
     std::fs::write(
