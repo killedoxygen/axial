@@ -10,15 +10,6 @@ export type LoadState<T> =
 
 export type ResourceLoadState = LoadState<InstanceResourcesResponse>;
 
-export function emptyResources(): InstanceResourcesResponse {
-  return {
-    worlds: [],
-    mods: [],
-    screenshots: [],
-    logs: [],
-  };
-}
-
 /** Display metadata read from each mod jar, keyed by filename. */
 export async function fetchModMetadata(id: string): Promise<Map<string, ContentFileMetadata>> {
   return new Map((await modMetadata(id)).map((entry) => [entry.name, entry.metadata]));
