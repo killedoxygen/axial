@@ -555,7 +555,7 @@ fn list_logs(game: &Path) -> Result<Vec<InstanceFileInfo>, ResourceError> {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use crate::content::provenance::ContentManifest;
+    use crate::{content::provenance::ContentManifest, testing::recorded};
 
     pub(in crate::resources) async fn fixture() -> (tempfile::TempDir, ResourceService, InstanceId)
     {
@@ -570,30 +570,18 @@ pub(super) mod tests {
     }
 
     fn recorded_mod(game: &std::path::Path, enabled: bool) -> Vec<u8> {
-        use crate::content::{
-            model::{CanonicalId, ContentKind, ProviderId},
-            provenance::{ManagedContentFileName, ManifestEntry},
-        };
+        use crate::content::model::{CanonicalId, ContentKind, ProviderId};
         let id = CanonicalId::for_project(ProviderId::Modrinth, "recorded");
         let mut manifest = ContentManifest::default();
         manifest
-            .try_upsert(
-                ManifestEntry::managed_file(
-                    id.clone(),
-                    ProviderId::Modrinth,
-                    "recorded".into(),
-                    "v1".into(),
-                    ContentKind::Mod,
-                    ManagedContentFileName::new_exact("recorded.jar").unwrap(),
-                    Some(hex::encode(<sha2::Sha512 as sha2::Digest>::digest(
-                        b"managed",
-                    ))),
-                    Some(7),
-                    vec![],
-                    None,
-                )
-                .unwrap(),
-            )
+            .try_upsert(recorded(
+                "recorded",
+                "v1",
+                ContentKind::Mod,
+                "recorded.jar",
+                b"managed",
+                vec![],
+            ))
             .unwrap();
         manifest.try_set_enabled(&id, enabled).unwrap();
         let mut raw = b" \n".to_vec();
@@ -838,10 +826,7 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn pack_deletion_removes_local_archives_and_refuses_recorded_packs() {
-        use crate::content::{
-            model::{CanonicalId, ContentKind, ProviderId},
-            provenance::{MANIFEST_FILE, ManagedContentFileName, ManifestEntry},
-        };
+        use crate::content::{model::ContentKind, provenance::MANIFEST_FILE};
         let (root, service, id) = fixture().await;
         let game = root.path().join("instances").join(id.as_str());
         let packs = game.join("resourcepacks");
@@ -850,23 +835,14 @@ pub(super) mod tests {
         std::fs::write(packs.join("local.zip"), b"local").unwrap();
         let mut manifest = ContentManifest::default();
         manifest
-            .try_upsert(
-                ManifestEntry::managed_file(
-                    CanonicalId::for_project(ProviderId::Modrinth, "recorded"),
-                    ProviderId::Modrinth,
-                    "recorded".into(),
-                    "v1".into(),
-                    ContentKind::ResourcePack,
-                    ManagedContentFileName::new_exact("recorded.zip").unwrap(),
-                    Some(hex::encode(<sha2::Sha512 as sha2::Digest>::digest(
-                        b"managed",
-                    ))),
-                    Some(7),
-                    vec![],
-                    None,
-                )
-                .unwrap(),
-            )
+            .try_upsert(recorded(
+                "recorded",
+                "v1",
+                ContentKind::ResourcePack,
+                "recorded.zip",
+                b"managed",
+                vec![],
+            ))
             .unwrap();
         let raw = manifest.encode_managed().unwrap();
         std::fs::write(game.join(MANIFEST_FILE), &raw).unwrap();
@@ -936,31 +912,24 @@ pub(super) mod tests {
     async fn required_managed_mod_disables_only_with_its_dependents() {
         use crate::content::{
             model::{CanonicalId, ContentDependency, ContentKind, DependencyKind, ProviderId},
-            provenance::{MANIFEST_FILE, ManagedContentFileName, ManifestEntry},
+            provenance::MANIFEST_FILE,
         };
         let (root, service, id) = fixture().await;
         let game = root.path().join("instances").join(id.as_str());
         let raw = recorded_mod(&game, true);
         let mut manifest = ContentManifest::decode_managed(Some(&raw)).unwrap();
-        let dependent = ManifestEntry::managed_file(
-            CanonicalId::for_project(ProviderId::Modrinth, "dependent"),
-            ProviderId::Modrinth,
-            "dependent".into(),
-            "v1".into(),
+        let dependent = recorded(
+            "dependent",
+            "v1",
             ContentKind::Mod,
-            ManagedContentFileName::new_exact("dependent.jar").unwrap(),
-            Some(hex::encode(<sha2::Sha512 as sha2::Digest>::digest(
-                b"dependent",
-            ))),
-            Some(9),
+            "dependent.jar",
+            b"dependent",
             vec![ContentDependency {
                 project_id: Some("recorded".into()),
                 version_id: None,
                 kind: DependencyKind::Required,
             }],
-            None,
-        )
-        .unwrap();
+        );
         manifest.try_upsert(dependent.clone()).unwrap();
         std::fs::write(game.join(MANIFEST_FILE), manifest.encode_managed().unwrap()).unwrap();
         std::fs::write(game.join("mods/recorded.jar"), b"managed").unwrap();

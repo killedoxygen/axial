@@ -1,6 +1,7 @@
 //! What the tests share: the real services in a temporary folder, and a
 //! loopback server.
 
+use sha2::{Digest, Sha512};
 use std::{
     io::{Read, Write},
     net::{TcpListener, TcpStream},
@@ -11,6 +12,10 @@ use std::{
 };
 
 use crate::{
+    content::{
+        model::{CanonicalId, ContentDependency, ContentKind, FileRef, ProviderId},
+        provenance::ManifestEntry,
+    },
     instances::{
         create::InstanceService,
         directory::{InstanceDirectories, Registry},
@@ -19,6 +24,35 @@ use crate::{
     storage::{MetadataStore, Migration, SCHEMA, StorageLimits},
     tasks::{Exclusions, TaskOwner},
 };
+
+/// The record of a file with these bytes that Axial installed.
+pub(crate) fn recorded(
+    project: &str,
+    version: &str,
+    kind: ContentKind,
+    filename: &str,
+    bytes: &[u8],
+    dependencies: Vec<ContentDependency>,
+) -> ManifestEntry {
+    ManifestEntry::managed(
+        CanonicalId::for_project(ProviderId::Modrinth, project),
+        ProviderId::Modrinth,
+        project.into(),
+        version.into(),
+        kind,
+        &FileRef {
+            url: format!("https://cdn.example.com/{filename}"),
+            filename: filename.into(),
+            sha1: None,
+            sha512: Some(hex::encode(Sha512::digest(bytes))),
+            size: Some(bytes.len() as u64),
+            primary: true,
+        },
+        dependencies,
+        None,
+    )
+    .unwrap()
+}
 
 /// The services over one temporary folder.
 pub(crate) struct Fixture {

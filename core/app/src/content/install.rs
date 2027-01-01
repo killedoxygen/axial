@@ -1962,6 +1962,7 @@ pub(crate) mod tests {
         },
         library::LibraryLifecycle,
         tasks::Exclusions,
+        testing::recorded,
     };
     use std::io::Write;
 
@@ -2156,24 +2157,14 @@ pub(crate) mod tests {
     }
 
     fn entry(bytes: &[u8]) -> ManifestEntry {
-        ManifestEntry::managed(
-            CanonicalId::for_project(ProviderId::Modrinth, "pack"),
-            ProviderId::Modrinth,
-            "pack".into(),
-            "v1".into(),
+        recorded(
+            "pack",
+            "v1",
             ContentKind::ResourcePack,
-            &FileRef {
-                url: "https://example.invalid/pack.zip".into(),
-                filename: "pack.zip".into(),
-                sha512: Some(Proof::bytes(bytes).sha512),
-                sha1: None,
-                size: Some(bytes.len() as u64),
-                primary: true,
-            },
-            Vec::new(),
-            None,
+            "pack.zip",
+            bytes,
+            vec![],
         )
-        .unwrap()
     }
 
     fn receipt(instance: &RegisteredInstance, bytes: &[u8]) -> Receipt {
@@ -2227,21 +2218,14 @@ pub(crate) mod tests {
         let game = instance.folder().to_owned();
         let mut manifest = ContentManifest::default();
         manifest
-            .try_upsert(
-                ManifestEntry::managed_file(
-                    CanonicalId::for_project(ProviderId::Modrinth, "recorded"),
-                    ProviderId::Modrinth,
-                    "recorded".into(),
-                    "v1".into(),
-                    ContentKind::Mod,
-                    ManagedContentFileName::new_exact("recorded.jar").unwrap(),
-                    Some(Proof::bytes(b"managed").sha512),
-                    Some(7),
-                    vec![],
-                    None,
-                )
-                .unwrap(),
-            )
+            .try_upsert(recorded(
+                "recorded",
+                "v1",
+                ContentKind::Mod,
+                "recorded.jar",
+                b"managed",
+                vec![],
+            ))
             .unwrap();
         let mut raw = b" \n".to_vec();
         raw.extend(manifest.encode_managed().unwrap());
@@ -3133,26 +3117,14 @@ pub(crate) mod tests {
         let member_id = CanonicalId("modrinth:known".into());
         let mut before = ContentManifest::default();
         before
-            .try_upsert(
-                ManifestEntry::managed(
-                    member_id.clone(),
-                    ProviderId::Modrinth,
-                    "known".into(),
-                    "known-v1".into(),
-                    ContentKind::ResourcePack,
-                    &FileRef {
-                        filename: "primary.zip".into(),
-                        url: "https://cdn.example.com/primary.zip".into(),
-                        size: Some(7),
-                        sha512: Some(Proof::bytes(b"primary").sha512),
-                        sha1: None,
-                        primary: true,
-                    },
-                    Vec::new(),
-                    None,
-                )
-                .unwrap(),
-            )
+            .try_upsert(recorded(
+                "known",
+                "known-v1",
+                ContentKind::ResourcePack,
+                "primary.zip",
+                b"primary",
+                vec![],
+            ))
             .unwrap();
         before.try_set_enabled(&member_id, false).unwrap();
         std::fs::write(
@@ -3388,26 +3360,14 @@ pub(crate) mod tests {
         let member_id = CanonicalId("modrinth:known".into());
         let mut before = ContentManifest::default();
         before
-            .try_upsert(
-                ManifestEntry::managed(
-                    member_id.clone(),
-                    ProviderId::Modrinth,
-                    "known".into(),
-                    "known-v0".into(),
-                    ContentKind::ResourcePack,
-                    &FileRef {
-                        filename: "known-old.zip".into(),
-                        url: "https://cdn.example.com/known-old.zip".into(),
-                        size: Some(3),
-                        sha512: Some(Proof::bytes(b"old").sha512),
-                        sha1: None,
-                        primary: true,
-                    },
-                    Vec::new(),
-                    None,
-                )
-                .unwrap(),
-            )
+            .try_upsert(recorded(
+                "known",
+                "known-v0",
+                ContentKind::ResourcePack,
+                "known-old.zip",
+                b"old",
+                vec![],
+            ))
             .unwrap();
         std::fs::write(
             directory.join(MANIFEST_FILE),
@@ -4444,24 +4404,14 @@ pub(crate) mod tests {
     }
 
     fn known_member(filename: &str, bytes: &[u8]) -> ManifestEntry {
-        ManifestEntry::managed(
-            CanonicalId::for_project(ProviderId::Modrinth, "known"),
-            ProviderId::Modrinth,
-            "known".into(),
-            "old-version".into(),
+        recorded(
+            "known",
+            "old-version",
             ContentKind::ResourcePack,
-            &FileRef {
-                filename: filename.into(),
-                url: "https://cdn.example.com/old.zip".into(),
-                size: Some(bytes.len() as u64),
-                sha512: Some(Proof::bytes(bytes).sha512),
-                sha1: None,
-                primary: true,
-            },
-            Vec::new(),
-            None,
+            filename,
+            bytes,
+            vec![],
         )
-        .unwrap()
     }
 
     #[tokio::test]
