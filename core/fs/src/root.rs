@@ -227,10 +227,6 @@ impl RootSession {
         }
     }
 
-    pub fn identity(&self) -> DirectoryIdentity {
-        self.root_identity
-    }
-
     pub fn root(&self) -> io::Result<Directory> {
         self.validate_admission()?;
         let operation = self.authority.enter()?;

@@ -1741,8 +1741,8 @@ fn restored_park_refreshes_its_request_revision() {
             )
         }
     };
-    let (file, revision, _) = request.into_parts();
-    file.validate_revision(&revision)
+    let FileParkRequest { file, expected } = request;
+    file.validate_revision(&expected.revision)
         .expect("restored request carries the refreshed revision");
     drop((file, root));
     assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
