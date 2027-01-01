@@ -3,6 +3,7 @@ use crate::{
     settings::InstanceSettings,
 };
 use axial_fs::FileTrouble;
+use axial_minecraft::runtime::{RuntimeOverride, parse_runtime_override};
 use serde::{Deserialize, Serialize};
 use std::{fmt, str::FromStr};
 use ts_rs::TS;
@@ -73,10 +74,6 @@ pub struct Instance {
     pub tone: Option<u8>,
     #[serde(flatten)]
     pub settings: InstanceSettings,
-    /// Only for the page, and not stored.
-    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub java_selection: Option<JavaSelection>,
     pub icon: String,
     pub loader_key: String,
     pub minecraft_version: String,
@@ -103,10 +100,22 @@ pub enum JavaSelection {
     Custom,
 }
 
+impl JavaSelection {
+    pub(super) fn of(java_path: &str) -> Self {
+        match parse_runtime_override(java_path) {
+            RuntimeOverride::None => Self::Inherited,
+            RuntimeOverride::Component(component) => Self::Component { component },
+            RuntimeOverride::ExecutablePath(_) => Self::Custom,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 pub struct EnrichedInstance {
+    /// Without the path of its Java.
     #[serde(flatten)]
     pub instance: Instance,
+    pub java_selection: JavaSelection,
     pub version_display: InstanceVersionDisplay,
     pub launch_action: InstanceLaunchAction,
     pub install_target: Option<crate::install::model::InstallItem>,

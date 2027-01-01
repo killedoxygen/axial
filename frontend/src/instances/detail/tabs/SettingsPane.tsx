@@ -2,15 +2,12 @@ import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { EnrichedInstance } from '../../../generated/EnrichedInstance';
 import type { InstancePatch } from '../../../generated/InstancePatch';
-import type { JavaSelection } from '../../../generated/JavaSelection';
 import { FastStart, GameFields } from '../../../launch/GameFields';
 import { JavaPathField, JvmArgsInput } from '../../../launch/RuntimeFields';
 import { saveInOrder, useAutoSave } from '../../../settings/autosave';
 import { config } from '../../../settings/state';
 import { updateInstance } from '../../api';
 import { updateInstanceInList } from '../../state';
-
-const INHERITED_JAVA: JavaSelection = { kind: 'inherited' };
 
 export function SettingsPane({ inst }: { inst: EnrichedInstance }): JSX.Element {
   return <InstanceSettings key={inst.id} inst={inst} />;
@@ -24,7 +21,7 @@ function InstanceSettings({ inst }: { inst: EnrichedInstance }): JSX.Element {
     flushPending: () => flushArgs.current(),
   });
 
-  const javaSelection = inst.java_selection ?? INHERITED_JAVA;
+  const javaSelection = inst.java_selection;
   const savedJava = javaSelection.kind === 'component' ? javaSelection.component : undefined;
   const [javaPath, setJavaPath] = useState('');
   useEffect(() => setJavaPath(''), [javaSelection.kind, savedJava]);

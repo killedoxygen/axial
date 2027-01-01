@@ -509,6 +509,41 @@ async fn automatic_resolution_keeps_the_freshly_selected_provider_build() {
 }
 
 #[tokio::test]
+async fn the_page_gets_the_kind_of_java_and_never_its_path() {
+    let (root, service, instances) = ready_fixture().await;
+    let request = super::super::create::tests::request("Java selection");
+    let id = service.create(request).await.unwrap().id;
+    let custom = root.path().join("private-java-canary/bin/java");
+    let args = "-Dprivate.arguments.canary=retained";
+    for (java_path, selection) in [
+        (
+            custom.to_str().unwrap(),
+            serde_json::json!({"kind": "custom"}),
+        ),
+        ("  ", serde_json::json!({"kind": "inherited"})),
+        (
+            " jre-legacy ",
+            serde_json::json!({"kind": "component", "component": "jre-legacy"}),
+        ),
+    ] {
+        let patch = super::super::model::InstancePatch {
+            java_path: Some(java_path.into()),
+            extra_jvm_args: Some(args.into()),
+            ..Default::default()
+        };
+        let stored = instances.registry().update(&id, patch).unwrap().instance;
+        assert_eq!(stored.settings.java_path, java_path);
+        let alone = service.view(stored).unwrap();
+        assert_eq!(service.library().unwrap().instances, [alone.clone()]);
+        let shown = serde_json::to_value(alone).unwrap();
+        assert_eq!(shown["java_selection"], selection);
+        assert_eq!(shown["java_path"], "");
+        assert_eq!(shown["extra_jvm_args"], args);
+        assert!(!shown.to_string().contains("private-java-canary"));
+    }
+}
+
+#[tokio::test]
 async fn second_instance_reuses_exact_verified_install_without_requeueing() {
     let (_root, service, _) = fixture();
     crate::install::queue::tests::install_ready_fixture(&service.installs, "1.21.4").await;

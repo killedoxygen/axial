@@ -4,7 +4,7 @@ use super::{
     create::{CreateInstanceRequest, CreateTarget, InstanceService, SetupIntent},
     model::{
         EnrichedInstance, Instance, InstanceError, InstanceLaunchAction, InstanceResult,
-        InstanceVersionDisplay, LaunchPrimaryAction,
+        InstanceVersionDisplay, JavaSelection, LaunchPrimaryAction,
     },
 };
 use super::{directory::RegisteredInstance, game::Game, model::InstanceId};
@@ -950,7 +950,7 @@ impl SetupService {
 
     fn view_with(
         &self,
-        instance: Instance,
+        mut instance: Instance,
         ready: &BTreeMap<String, bool>,
         is_pending: bool,
     ) -> EnrichedInstance {
@@ -981,6 +981,9 @@ impl SetupService {
         let loader_label = instance.loader_label().to_owned();
         let minecraft_label = instance.minecraft_version.clone();
         let supports_mods = instance.loader_key != "vanilla";
+        // The path can name the player, so the page only gets to know what kind it is.
+        let java_selection = JavaSelection::of(&instance.settings.java_path);
+        instance.settings.java_path.clear();
         EnrichedInstance {
             version_display: InstanceVersionDisplay {
                 loader_key: instance.loader_key.clone(),
@@ -1004,7 +1007,8 @@ impl SetupService {
                 primary_action,
             },
             install_target,
-            instance: super::create::public_instance(instance),
+            java_selection,
+            instance,
         }
     }
 

@@ -111,7 +111,6 @@ fn describe(id: &InstanceId, folder: &Path, root: &GenerationPin) -> Option<Inst
             auto_optimize: true,
             ..Default::default()
         },
-        java_selection: None,
         icon: String::new(),
         loader_key: loader_key.into(),
         minecraft_version: game.minecraft,
