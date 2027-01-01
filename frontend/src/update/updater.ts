@@ -36,6 +36,8 @@ export const updateRestartRequested = signal(false);
 const asked = signal(false);
 /** Updates install by themselves. After one that couldn't, the player gets a button for it. */
 const button = signal<'none' | 'offer' | 'retry'>('none');
+/** The version hidden since Axial started, which the preferences keep for the next start. */
+const dismissed = signal<string | null>(null);
 let autoCheckFailures = 0;
 let pendingCheck: Promise<UpdateInfo | null> | null = null;
 
@@ -55,7 +57,7 @@ function updaterSurfaceAvailable(): boolean {
 
 export function hasVisibleUpdate(): boolean {
   const info = updateInfo.value;
-  return !!(info?.available && local.dismissedUpdateVersion !== info.latest_version);
+  return !!info?.available && (dismissed.value ?? local.dismissedUpdateVersion) !== info.latest_version;
 }
 
 /** What the player sees of it. One that failed unasked is only an update to be had. */
@@ -75,7 +77,7 @@ export function canInstallUpdateInApp(): boolean {
 export function dismissAvailableUpdate(): void {
   const info = updateInfo.value;
   if (!info?.available) return;
-  local.dismissedUpdateVersion = info.latest_version;
+  dismissed.value = local.dismissedUpdateVersion = info.latest_version;
   saveLocalState();
   button.value = 'none';
   toast(`Hidden update ${displayVersion(info.latest_version)} for now`);
@@ -181,9 +183,8 @@ async function order(request: Promise<void>): Promise<void> {
   }
 }
 
-export async function updateAndRestart(): Promise<void> {
-  if (canInstallUpdateInApp()) asked.value = true;
-  else await openUpdateAction();
+export function updateAndRestart(): void {
+  asked.value = true;
 }
 
 export function checkForUpdates({ silent = false } = {}): Promise<UpdateInfo | null> {

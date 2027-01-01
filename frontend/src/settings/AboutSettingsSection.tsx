@@ -1,5 +1,4 @@
 import type { JSX } from 'preact';
-import { useState } from 'preact/hooks';
 import { Button } from '../ui/Atoms';
 import { Face } from '../ui/Face';
 import { Item } from '../ui/Item';
@@ -10,20 +9,18 @@ import {
   updateCheckState,
   updateInfo,
   bareVersion,
-  canInstallUpdateInApp,
   checkForUpdates,
   dismissAvailableUpdate,
   hasVisibleUpdate,
   openLink,
-  openUpdateAction,
   openUpdateNotes,
   restartDesktopApp,
-  updateAndRestart,
   updateFlow,
   updatePhase,
   updateRestartRequested,
   updateWaits,
 } from '../update/updater';
+import { UpdateButton } from '../update/UpdateButton';
 import { formatBytes } from '../ui/format';
 
 function displayReleaseChannel(version: string): string {
@@ -55,7 +52,6 @@ export function AboutSettingsSection(): JSX.Element {
   const info = updateInfo.value;
   const flowState = updateFlow.value;
   const checkState = updateCheckState.value;
-  const [, setDismissedAt] = useState(0);
   const checking = checkState === 'checking';
   const phase = updatePhase();
   const flowBusy = phase === 'downloading' || phase === 'applying';
@@ -98,18 +94,13 @@ export function AboutSettingsSection(): JSX.Element {
         ? 'Waiting for downloads and running games to finish.'
         : undefined;
 
-  const dismiss = (): void => {
-    dismissAvailableUpdate();
-    setDismissedAt(Date.now());
-  };
-
   return (
     <>
       <Item art={<Face size={48} />} title="Axial" line={`${bareVersion(appVersion.value)}, ${releaseChannel}`} />
       <Section title={status}>
         <p data-tone={failure ? 'err' : undefined}>{failure || progress || checkedLabel(info?.checked_at)}</p>
         <div class="cp-update-acts">
-          {flowStaged && phase !== 'ready' && (
+          {phase === 'restart-pending' && (
             <Button
               variant="primary"
               icon="refresh"
@@ -119,21 +110,7 @@ export function AboutSettingsSection(): JSX.Element {
               {restartRequested ? 'Restarting…' : 'Restart now'}
             </Button>
           )}
-          {visibleUpdate &&
-            (canInstallUpdateInApp() ? (
-              <Button
-                variant="primary"
-                icon="refresh"
-                disabled={!flowState.can_download}
-                onClick={() => void updateAndRestart()}
-              >
-                {phase === 'failed' ? 'Try again' : 'Update and restart'}
-              </Button>
-            ) : (
-              <Button variant="primary" icon="globe" onClick={() => void openUpdateAction()}>
-                Download update
-              </Button>
-            ))}
+          {visibleUpdate && <UpdateButton />}
           {(flowBusy || flowStaged || visibleUpdate) && (
             <Button variant="secondary" onClick={() => void openUpdateNotes()}>
               Release notes
@@ -150,7 +127,7 @@ export function AboutSettingsSection(): JSX.Element {
             </Button>
           )}
           {visibleUpdate && (
-            <Button variant="ghost" onClick={dismiss}>
+            <Button variant="ghost" onClick={dismissAvailableUpdate}>
               Dismiss
             </Button>
           )}

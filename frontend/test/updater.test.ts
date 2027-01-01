@@ -105,12 +105,16 @@ function renderControls(h: ReturnType<typeof harness>, surface: 'widget' | 'abou
     'platform/native': { hasNativeDesktopRuntime: () => true, openExternalURL: async () => {} },
     'app/toast': { toast() {}, errMessage: String },
   };
+  const controls = {
+    ...stubs,
+    'update/UpdateButton': loadSource('update/UpdateButton.tsx', stubs),
+  };
   return nodes(
     surface === 'widget'
-      ? loadSource<typeof import('../src/update/UpdateWidget')>('update/UpdateWidget.tsx', stubs).UpdateWidget()
+      ? loadSource<typeof import('../src/update/UpdateWidget')>('update/UpdateWidget.tsx', controls).UpdateWidget()
       : loadSource<typeof import('../src/settings/AboutSettingsSection')>(
           'settings/AboutSettingsSection.tsx',
-          stubs,
+          controls,
         ).AboutSettingsSection(),
   );
 }
@@ -118,7 +122,7 @@ function renderControls(h: ReturnType<typeof harness>, surface: 'widget' | 'abou
 for (const surface of ['widget', 'about'] as const) {
   test(`${surface} lets an update that was asked for and failed be tried again`, async () => {
     const h = harness();
-    await h.updater.updateAndRestart();
+    h.updater.updateAndRestart();
     h.receive(flow('downloading'));
     h.receive(flow('failed', 'Update failed.'));
     const primary = renderControls(h, surface).find(
@@ -154,7 +158,7 @@ test('an update that could not come by itself is offered without a word about it
   await settle();
   assert.deepEqual(h.calls, ['POST /update/download']);
   assert.deepEqual([h.updater.updateShows(), h.updater.updatePhase(), h.notices], [true, 'idle', []]);
-  await h.updater.updateAndRestart();
+  h.updater.updateAndRestart();
   h.receive(flow('downloading'));
   h.receive(flow('ready'));
   h.receive(flow('applying'));
@@ -225,7 +229,7 @@ test('a check says what it found, and a background check stays quiet', async () 
 test('a failure shows once: on the button, or in a notice while a game hides the button', async () => {
   for (const playing of [false, true]) {
     const h = harness();
-    await h.updater.updateAndRestart();
+    h.updater.updateAndRestart();
     busy.game(h, playing);
     h.receive(flow('applying'));
     h.receive(flow('failed', 'Installation failed.'));

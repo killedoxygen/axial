@@ -7,13 +7,10 @@ import { Icon } from '../ui/Icons';
 import {
   updateInfo,
   bareVersion,
-  canInstallUpdateInApp,
   dismissAvailableUpdate,
   displayVersion,
-  openUpdateAction,
   openUpdateNotes,
   restartDesktopApp,
-  updateAndRestart,
   updateFlow,
   updatePhase,
   updateRestartRequested,
@@ -21,6 +18,7 @@ import {
 } from './updater';
 import type { UpdateFlow } from '../generated/UpdateFlow';
 import { formatBytes } from '../ui/format';
+import { UpdateButton } from './UpdateButton';
 
 function triggerText(flow: UpdateFlow): string {
   if (updateRestartRequested.value) return 'Restarting';
@@ -62,7 +60,6 @@ function UpdateCard({ latest, onClose }: { latest: string; onClose: () => void }
   const info = updateInfo.value;
   const flow = updateFlow.value;
   const phase = updatePhase();
-  const inApp = canInstallUpdateInApp();
   const restartRequested = updateRestartRequested.value;
   const version = bareVersion(latest);
   const pct = flow.percent != null ? Math.round(Math.max(0, Math.min(100, flow.percent))) : null;
@@ -120,21 +117,7 @@ function UpdateCard({ latest, onClose }: { latest: string; onClose: () => void }
 
       {(phase === 'idle' || phase === 'failed') && (
         <>
-          {inApp ? (
-            <Button
-              variant="primary"
-              icon="refresh"
-              full
-              disabled={!flow.can_download}
-              onClick={() => void updateAndRestart()}
-            >
-              {phase === 'failed' ? 'Try again' : 'Update and restart'}
-            </Button>
-          ) : (
-            <Button variant="primary" icon="globe" full onClick={() => void openUpdateAction()}>
-              Download update
-            </Button>
-          )}
+          <UpdateButton full />
           <div class="cp-update-card-links">
             <Button variant="ghost" onClick={() => void openUpdateNotes()}>
               Release notes
