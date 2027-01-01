@@ -1,7 +1,7 @@
 use super::common::{
-    FORGE_MAVEN_META, FORGE_PROMOTIONS_URL, apply_forge_promotion_selection, build_record,
-    fetch_json, fetch_text, forge_install_source, infer_loader_build_metadata, maven_game_versions,
-    parse_maven_versions, split_forge_coordinate,
+    FORGE_MAVEN_META, FORGE_PROMOTIONS_URL, build_record, fetch_json, fetch_text,
+    forge_build_metadata, forge_install_source, maven_game_versions, parse_maven_versions,
+    split_forge_coordinate,
 };
 use crate::loaders::types::{LoaderComponentId, LoaderGameVersion, LoaderVersionIndex};
 use serde::Deserialize;
@@ -54,15 +54,7 @@ pub async fn fetch_builds(
         let is_recommended = recommended.is_some_and(|value| value == loader_version);
         let is_latest = latest.is_some_and(|value| value == loader_version);
         let install = forge_install_source(minecraft_version, loader_version)?;
-        let mut build_meta =
-            infer_loader_build_metadata(loader_version, is_recommended, is_latest, None);
-        apply_forge_promotion_selection(
-            &mut build_meta,
-            loader_version,
-            recommended.is_some(),
-            is_recommended,
-            is_latest,
-        );
+        let build_meta = forge_build_metadata(loader_version, is_recommended, is_latest);
         builds.push(build_record(
             component_id,
             minecraft_version,

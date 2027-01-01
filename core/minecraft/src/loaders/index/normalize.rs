@@ -22,11 +22,12 @@ pub fn normalize_build_index(mut index: LoaderVersionIndex) -> LoaderVersionInde
 }
 
 fn compare_build_records(left: &LoaderBuildRecord, right: &LoaderBuildRecord) -> Ordering {
-    right
-        .build_meta
-        .selection
-        .default_rank
-        .cmp(&left.build_meta.selection.default_rank)
+    let (left_reason, right_reason) = (
+        left.build_meta.selection.reason,
+        right.build_meta.selection.reason,
+    );
+    left_reason
+        .cmp(&right_reason)
         .then_with(|| compare_version_like(&right.loader_version, &left.loader_version))
 }
 
@@ -90,10 +91,10 @@ mod tests {
         let normalized = normalize_build_index(LoaderVersionIndex {
             component_id,
             builds: vec![
-                build_record(component_id, "40.1.0", 800),
-                build_record(component_id, "40.2.0", 900),
-                build_record(component_id, "40.3.0", 1_000),
-                build_record(component_id, "39.0.0", 600),
+                build_record(component_id, "40.1.0", LoaderSelectionReason::Stable),
+                build_record(component_id, "40.2.0", LoaderSelectionReason::LatestStable),
+                build_record(component_id, "40.3.0", LoaderSelectionReason::Recommended),
+                build_record(component_id, "39.0.0", LoaderSelectionReason::Unstable),
             ],
         });
 
@@ -112,8 +113,12 @@ mod tests {
         let normalized = normalize_build_index(LoaderVersionIndex {
             component_id,
             builds: vec![
-                build_record(component_id, "26.1.2.12-beta", 650),
-                build_record(component_id, "26.1.1.15", 800),
+                build_record(
+                    component_id,
+                    "26.1.2.12-beta",
+                    LoaderSelectionReason::LatestUnstable,
+                ),
+                build_record(component_id, "26.1.1.15", LoaderSelectionReason::Stable),
             ],
         });
 
@@ -129,7 +134,7 @@ mod tests {
     fn build_record(
         component_id: LoaderComponentId,
         loader_version: &str,
-        default_rank: i32,
+        reason: LoaderSelectionReason,
     ) -> LoaderBuildRecord {
         LoaderBuildRecord {
             subject_kind: LoaderBuildSubjectKind::LoaderBuild,
@@ -141,18 +146,7 @@ mod tests {
             version_id: installed_version_id_for(component_id, "1.18.2", loader_version)
                 .expect("canonical installed version id"),
             build_meta: LoaderBuildMetadata {
-                selection: LoaderSelectionMeta {
-                    default_rank,
-                    reason: if default_rank >= 1_000 {
-                        LoaderSelectionReason::Recommended
-                    } else if default_rank >= 900 {
-                        LoaderSelectionReason::LatestStable
-                    } else if default_rank >= 800 {
-                        LoaderSelectionReason::Stable
-                    } else {
-                        LoaderSelectionReason::Unstable
-                    },
-                },
+                selection: LoaderSelectionMeta { reason },
             },
             strategy: LoaderInstallStrategy::ForgeModern,
             artifact_kind: LoaderArtifactKind::InstallerJar,

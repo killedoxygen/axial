@@ -22,7 +22,7 @@ pub async fn fetch_builds(minecraft_version: &str) -> Result<LoaderVersionIndex,
     let url = format!("{QUILT_META_BASE}/loader/{minecraft_version}");
     let builds = fetch_json::<Vec<Build>>(&url).await?;
     let builds = builds.into_iter().map(|Build { loader }| {
-        let meta = infer_loader_build_metadata(&loader.version, false, false, None);
+        let meta = infer_loader_build_metadata(&loader.version, None);
         let install = profile_install_source(
             QUILT_META_BASE,
             LoaderInstallStrategy::QuiltProfile,
