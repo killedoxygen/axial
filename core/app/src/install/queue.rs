@@ -210,6 +210,8 @@ struct Inner {
     changed: watch::Sender<()>,
     lineup: watch::Sender<Lineup>,
     scheduling: AtomicBool,
+    /// A pause runs, after which the unsettled changes are tried again.
+    settling: AtomicBool,
     natives: super::vanilla::NativeRetention,
     inventories: InventoryRetention,
 }
@@ -246,14 +248,19 @@ struct State {
     failures: VecDeque<InstallQueueFailureViewModel>,
 }
 impl State {
-    /// An earlier change of the content of this entry's instance is not settled yet.
-    fn is_held_up(&self, id: &str) -> bool {
-        let instance = |id: &String| match &self.entries.get(id)?.request {
+    /// The instance whose content this entry changes.
+    fn instance_of(&self, id: &str) -> Option<&str> {
+        match &self.entries.get(id)?.request {
             InstallQueueRequest::Content { instance_id, .. } => Some(instance_id),
             _ => None,
-        };
-        let own = instance(&id.to_owned());
-        own.is_some() && self.unsettled.iter().any(|other| instance(other) == own)
+        }
+    }
+
+    /// An earlier change of the content of this entry's instance is not settled yet.
+    fn is_held_up(&self, id: &str) -> bool {
+        let own = self.instance_of(id);
+        let mut unsettled = self.unsettled.iter();
+        own.is_some() && unsettled.any(|other| self.instance_of(other) == own)
     }
 }
 struct Entry {
@@ -462,6 +469,7 @@ impl InstallQueue {
                 state: Mutex::new(state),
                 changed: watch::Sender::new(()),
                 scheduling: AtomicBool::new(false),
+                settling: AtomicBool::new(false),
                 natives: super::vanilla::NativeRetention::default(),
                 inventories: InventoryRetention::default(),
             }),
@@ -1124,7 +1132,7 @@ impl InstallQueue {
         Ok(())
     }
 
-    /// After a restart: settle the content changes that were interrupted.
+    /// Settles the content changes that were interrupted.
     pub async fn recover_interrupted(&self) -> Result<(), InstallError> {
         let ids = self.inner.state().unsettled.clone();
         let mut result = Ok(());
@@ -1959,11 +1967,15 @@ impl InstallQueue {
         }
         publish(&self.inner, &state);
         drop(state);
-        let (queue, id) = (self.clone(), id.to_owned());
+        if self.inner.settling.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let queue = self.clone();
         tokio::spawn(async move {
             tokio::time::sleep(SETTLING_PAUSE).await;
-            // Somebody else may have settled it, or is about to.
-            let _ = queue.recover_content(&id).await;
+            queue.inner.settling.store(false, Ordering::Release);
+            // What fails again comes back here.
+            let _ = queue.recover_interrupted().await;
         });
     }
 }
@@ -2681,8 +2693,11 @@ pub(crate) mod tests {
         let removed = restarted.remove(&ids[0]).await.map(drop);
         assert_eq!(removed, Err(InstallError::SettlementRequired));
 
-        // Once it is settled, the next change of the instance runs.
-        let _ = restarted.recover_interrupted().await;
+        // It is tried again by itself, and then the next change of the instance runs.
+        tokio::time::pause();
+        restarted.require_settlement(&ids[0]);
+        tokio::time::sleep(SETTLING_PAUSE).await;
+        tokio::time::resume();
         ended(&ids[0]).await;
         ended(&ids[1]).await;
         assert!(restarted.snapshot().items.is_empty());
