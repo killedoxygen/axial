@@ -140,20 +140,8 @@ impl ResourceService {
         })
     }
 
-    pub fn mods(&self, id: &InstanceId) -> Result<Vec<mods::InstanceModInfo>, ResourceError> {
-        self.read(id, mods::list_mods)
-    }
-
     pub fn worlds(&self, id: &InstanceId) -> Result<Vec<worlds::InstanceWorldInfo>, ResourceError> {
         self.read(id, worlds::list_worlds)
-    }
-
-    pub fn screenshots(&self, id: &InstanceId) -> Result<Vec<InstanceFileInfo>, ResourceError> {
-        self.read(id, screenshots::list_screenshots)
-    }
-
-    pub fn logs(&self, id: &InstanceId) -> Result<Vec<InstanceFileInfo>, ResourceError> {
-        self.read(id, list_logs)
     }
 
     /// Reads from the game folder, also while the game or a change of the content runs.
@@ -608,9 +596,6 @@ pub(super) mod tests {
     async fn linked_resource_folder_refuses_its_listing_without_following_or_blocking_others() {
         let (root, service, id) = fixture().await;
         let game = root.path().join("instances").join(id.as_str());
-        std::fs::create_dir_all(game.join("logs")).unwrap();
-        std::fs::write(game.join("mods/local.jar"), b"regular mod").unwrap();
-        std::fs::write(game.join("logs/latest.log"), b"fixture log\n").unwrap();
         let outside = root.path().join("outside-screenshots");
         std::fs::create_dir(&outside).unwrap();
         std::fs::write(outside.join("canary.png"), b"untouched").unwrap();
@@ -619,15 +604,10 @@ pub(super) mod tests {
         }
         std::os::unix::fs::symlink(&outside, game.join("screenshots")).unwrap();
         assert!(matches!(
-            service.screenshots(&id),
-            Err(ResourceError::Unsupported)
-        ));
-        assert!(matches!(
             service.resources(&id),
             Err(ResourceError::Unsupported)
         ));
-        assert_eq!(service.mods(&id).unwrap()[0].name, "local.jar");
-        assert_eq!(service.logs(&id).unwrap()[0].size, 12);
+        assert!(service.worlds(&id).unwrap().is_empty());
         assert_eq!(
             std::fs::read_link(game.join("screenshots")).unwrap(),
             outside
@@ -768,7 +748,7 @@ pub(super) mod tests {
             std::fs::read(game.join(crate::content::provenance::MANIFEST_FILE)).unwrap(),
             raw
         );
-        let listed = service.mods(&id).unwrap();
+        let listed = service.resources(&id).unwrap().mods;
         assert!(
             listed
                 .iter()
