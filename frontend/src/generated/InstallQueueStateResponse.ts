@@ -6,11 +6,7 @@ import type { InstallQueueViewModel } from "./InstallQueueViewModel";
 import type { InstallQueuedItemViewModel } from "./InstallQueuedItemViewModel";
 import type { InstallStartResponse } from "./InstallStartResponse";
 
-export type InstallQueueStateResponse = { 
-/**
- * Another one after each start, so that a client begins anew.
- */
-queue_epoch: string, revision: number, 
+export type InstallQueueStateResponse = { revision: number, 
 /**
  * Changes when a finished operation may have changed versions or instances.
  */
