@@ -8,13 +8,6 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, TS)]
-pub struct InstallStartResponse {
-    pub install_id: String,
-    pub operation_id: OperationId,
-    pub view_model: InstallProgressViewModel,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, TS)]
 pub struct InstallProgressViewModel {
     pub phase_id: String,
     pub label: String,
@@ -23,8 +16,6 @@ pub struct InstallProgressViewModel {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct InstallStatusResponse {
-    pub install_id: String,
-    pub operation_id: OperationId,
     pub done: bool,
     pub outcome: Option<InstallOutcome>,
     pub view_model: InstallProgressViewModel,
@@ -169,7 +160,7 @@ pub struct InstallQueueStateResponse {
 /// The stream tells what a command starts or changes.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
 pub struct InstallAccepted {
-    pub started_install: Option<InstallStartResponse>,
+    pub started_install: Option<String>,
     pub notice: Option<InstallQueueNoticeViewModel>,
 }
 

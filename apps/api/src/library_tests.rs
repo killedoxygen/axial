@@ -173,7 +173,7 @@ async fn interrupted_content_exit_helper() {
         .await
         .unwrap();
     let response: Value = response.error_for_status().unwrap().json().await.unwrap();
-    let id = response["started_install"]["install_id"].as_str().unwrap();
+    let id = response["started_install"].as_str().unwrap();
     let mut changes = services.installs.changes();
     tokio::time::timeout(Duration::from_secs(10), async {
         while services.installs.status(id).unwrap().view_model.phase_id != "settlement_required" {

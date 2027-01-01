@@ -697,7 +697,7 @@ mod tests {
     }
 
     fn started(accepted: &Value) -> String {
-        let install = &accepted["started_install"]["install_id"];
+        let install = &accepted["started_install"];
         install.as_str().unwrap().to_owned()
     }
 

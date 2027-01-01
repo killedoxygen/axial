@@ -867,8 +867,7 @@ async fn detached_setup_ready_resume(refuse_acknowledgement: bool) {
         .await
         .unwrap()
         .started_install
-        .unwrap()
-        .install_id;
+        .unwrap();
     let response = tokio::time::timeout(Duration::from_secs(5), service.resume_setup(id)).await;
     let private_removed = matches!(
         std::fs::symlink_metadata(&private),
