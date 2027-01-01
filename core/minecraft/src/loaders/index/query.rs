@@ -1,14 +1,11 @@
 use super::cache::resolve_cached;
-use super::normalize::{normalize_build_index, normalize_supported_versions};
+use super::normalize::normalize_build_index;
 use crate::loaders::api::{loader_components, parse_build_id};
 use crate::loaders::providers;
 use crate::loaders::types::{
     LoaderBuildRecord, LoaderComponentId, LoaderComponentRecord, LoaderError, LoaderGameVersion,
     LoaderVersionIndex,
 };
-use crate::manifest::{MANIFEST_URL, load};
-use crate::version_meta::{enrich_loader_game_versions, manifest_release_entries};
-use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -24,38 +21,25 @@ pub async fn fetch_supported_versions(
     component_id: LoaderComponentId,
 ) -> Result<(Vec<LoaderGameVersion>, bool), LoaderError> {
     let live = providers::fetch_supported_versions(component_id);
-    supported_versions(library, component_id, live, MANIFEST_URL).await
+    supported_versions(library, component_id, live).await
 }
 
 #[cfg(feature = "test-support")]
 pub async fn fetch_fabric_game_versions_for_test(
     library: &Path,
     url: &str,
-    manifest_url: Option<&str>,
 ) -> Result<(Vec<LoaderGameVersion>, bool), LoaderError> {
     let live = providers::common::fetch_game_versions(url);
-    let manifest_url = manifest_url.unwrap_or(MANIFEST_URL);
-    supported_versions(library, LoaderComponentId::Fabric, live, manifest_url).await
+    supported_versions(library, LoaderComponentId::Fabric, live).await
 }
 
 async fn supported_versions(
     library: &Path,
     component_id: LoaderComponentId,
     live: impl Future<Output = Result<Vec<LoaderGameVersion>, LoaderError>>,
-    manifest_url: &str,
 ) -> Result<(Vec<LoaderGameVersion>, bool), LoaderError> {
     let name = supported_versions_cache_name(component_id);
-    let (supported, manifest) = tokio::join!(
-        resolve_cached(library, &name, SUPPORTED_VERSIONS_TTL, live),
-        load(library, manifest_url),
-    );
-    let (mut versions, fresh) = supported?;
-    let entries = manifest.map(|manifest| manifest.versions);
-    let known = entries.as_deref().unwrap_or_default();
-    enrich_loader_game_versions(&mut versions, known, &manifest_release_entries(known));
-    let order = entries.as_deref().ok().map(catalog_version_order);
-    let versions = normalize_supported_versions(versions, order.as_ref());
-    Ok((versions, fresh))
+    resolve_cached(library, &name, SUPPORTED_VERSIONS_TTL, live).await
 }
 
 pub async fn fetch_builds(
@@ -158,14 +142,6 @@ fn require_plain(minecraft_version: &str) -> Result<(), LoaderError> {
         return Err(LoaderError::InvalidMinecraftVersion);
     }
     Ok(())
-}
-
-fn catalog_version_order(entries: &[crate::manifest::ManifestEntry]) -> HashMap<String, usize> {
-    entries
-        .iter()
-        .enumerate()
-        .map(|(index, entry)| (entry.id.clone(), index))
-        .collect()
 }
 
 #[cfg(test)]

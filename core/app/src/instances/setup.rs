@@ -67,8 +67,6 @@ pub struct SetupService {
     loader_build_url: Option<url::Url>,
     #[cfg(test)]
     loader_game_url: Option<url::Url>,
-    #[cfg(test)]
-    loader_manifest_url: Option<url::Url>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, TS)]
@@ -190,8 +188,6 @@ impl SetupService {
             loader_build_url: None,
             #[cfg(test)]
             loader_game_url: None,
-            #[cfg(test)]
-            loader_manifest_url: None,
         }
     }
 
@@ -912,9 +908,7 @@ impl SetupService {
         #[cfg(test)]
         if let Some(url) = &self.loader_game_url {
             assert_eq!(component, LoaderComponentId::Fabric);
-            let manifest = self.loader_manifest_url.as_ref().map(|url| url.as_str());
-            let versions =
-                loaders::fetch_fabric_game_versions_for_test(library, url.as_str(), manifest);
+            let versions = loaders::fetch_fabric_game_versions_for_test(library, url.as_str());
             return listed(cancel.run(versions).await);
         }
         #[cfg(test)]
