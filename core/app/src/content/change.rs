@@ -74,7 +74,7 @@ impl Receipt {
     ) -> Self {
         Self {
             operation_id: uuid::Uuid::new_v4(),
-            instance_id: instance.record().instance.id.clone(),
+            instance_id: instance.record().id.clone(),
             changes,
             game: None,
             before_manifest,

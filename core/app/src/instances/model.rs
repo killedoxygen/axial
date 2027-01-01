@@ -60,7 +60,8 @@ impl fmt::Display for InstanceId {
 }
 
 /// Its fields stay flat in JSON. An update must name the revision that it
-/// changes.
+/// changes. Its folder has the name of its ID: what else identifies a folder on a disk
+/// changes when a player copies it, restores a backup or only starts the computer again.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct Instance {
     pub id: InstanceId,
@@ -145,14 +146,6 @@ pub struct InstanceLaunchAction {
 pub enum LaunchPrimaryAction {
     Launch,
     Install,
-}
-
-/// The folder of an instance has the name of its ID. What else identifies a folder on a
-/// disk changes when a player copies it, restores a backup or only starts the computer
-/// again.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct InstanceRecord {
-    pub instance: Instance,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]

@@ -136,7 +136,7 @@ impl std::fmt::Debug for PreparedSession {
     fn fmt(&self, output: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         output
             .debug_struct("PreparedSession")
-            .field("instance_id", &self.instance.record().instance.id)
+            .field("instance_id", &self.instance.record().id)
             .field("command", &"[redacted]")
             .field("account", &"[captured]")
             .finish_non_exhaustive()

@@ -17,7 +17,7 @@ impl InstanceService {
     ) -> InstanceResult<TaskHandle<InstanceResult<Instance>>> {
         let source = self.directories.admit(id)?;
         let pin = source.generation().clone();
-        let mut instance = source.record().instance.clone();
+        let mut instance = source.record().clone();
         instance.id = InstanceId::new();
         instance.tone = None;
         instance.name.push_str(" copy");
@@ -26,8 +26,7 @@ impl InstanceService {
         self.tasks
             .try_spawn_blocking((pin.clone(), lease, source.clone()), move |cancel| {
                 let contents = Contents::Duplicate(source);
-                let record = service.publish(instance, &pin, contents, None, &cancel)?;
-                Ok(record.instance)
+                service.publish(instance, &pin, contents, None, &cancel)
             })
             .map_err(|_| InstanceError::Closed)
     }

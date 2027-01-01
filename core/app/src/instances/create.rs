@@ -5,10 +5,7 @@
 use super::{
     copy::check_cancel,
     directory::{InstanceDirectories, Registry, instances_folder, into_place, open_folder},
-    model::{
-        Instance, InstanceError, InstanceId, InstanceRecord, InstanceResult, validate_label,
-        validate_name,
-    },
+    model::{Instance, InstanceError, InstanceId, InstanceResult, validate_label, validate_name},
 };
 use crate::{
     library::GenerationPin,
@@ -189,7 +186,7 @@ impl InstanceService {
                 continue;
             }
             let ended = match id.parse().and_then(|id| self.registry().get_live(&id)) {
-                Ok(record) => into_place(&instances, &record.instance.id),
+                Ok(record) => into_place(&instances, &record.id),
                 Err(InstanceError::NotFound | InstanceError::InvalidId) => {
                     remove_tree(&instances.join(&name))
                 }
@@ -213,8 +210,7 @@ impl InstanceService {
         let service = self.clone();
         self.tasks
             .try_spawn_blocking(guards, move |cancel| {
-                let record = service.publish(instance, &pin, Contents::New, None, &cancel)?;
-                Ok(record.instance)
+                service.publish(instance, &pin, Contents::New, None, &cancel)
             })
             .map_err(|_| InstanceError::Closed)
     }
@@ -242,8 +238,7 @@ impl InstanceService {
         let service = self.clone();
         let work = self.tasks.try_spawn_blocking(guards, move |_| {
             let contents = Contents::Import(import.payload);
-            let record = service.publish(instance, &pin, contents, None, &cancel)?;
-            Ok(record.instance)
+            service.publish(instance, &pin, contents, None, &cancel)
         });
         let work = work.map_err(|_| InstanceError::Closed)?;
         work.join().await.unwrap_or(Err(InstanceError::Cancelled))
@@ -275,7 +270,7 @@ impl InstanceService {
         id: &InstanceId,
         patch: super::model::InstancePatch,
         sessions: &crate::launch::session::SessionManager,
-    ) -> InstanceResult<InstanceRecord> {
+    ) -> InstanceResult<Instance> {
         match self.directories.admit(id) {
             Ok(_admitted) => self.registry().update(id, patch),
             Err(InstanceError::Busy) => {
@@ -296,7 +291,7 @@ impl InstanceService {
         contents: Contents,
         setup: Option<SetupIntent>,
         cancel: &CancellationToken,
-    ) -> InstanceResult<InstanceRecord> {
+    ) -> InstanceResult<Instance> {
         check_cancel(cancel)?;
         let instances = instances_folder(pin)?;
         let id = instance.id.clone();
@@ -348,7 +343,7 @@ impl InstanceService {
         }
         if let Some(telemetry) = &self.telemetry {
             telemetry.emit(TelemetryEvent::InstanceCreated {
-                loader: TelemetryLoader::from_key(&record.instance.loader_key),
+                loader: TelemetryLoader::from_key(&record.loader_key),
             });
         }
         Ok(record)
@@ -360,7 +355,7 @@ impl InstanceService {
         mut instance: Instance,
         setup: Option<&SetupIntent>,
         takes_a_free_name: bool,
-    ) -> InstanceResult<InstanceRecord> {
+    ) -> InstanceResult<Instance> {
         let registry = self.registry();
         registry.storage().transaction(|tx| {
             if takes_a_free_name {
@@ -373,7 +368,7 @@ impl InstanceService {
                 }
                 tx.execute(
                     "INSERT INTO instance_setups(instance_id,request_json,is_stopped) VALUES(?1,?2,0)",
-                    params![record.instance.id.as_str(), setup.request_json],
+                    params![record.id.as_str(), setup.request_json],
                 )?;
             }
             Ok(record)
@@ -723,10 +718,10 @@ pub(crate) mod tests {
                 },
             )
             .unwrap();
-        assert_eq!(edited.instance.name, "Renamed");
-        assert_eq!(edited.instance.last_played_at, "2026-09-27T10:00:00.000Z");
-        assert_eq!(edited.instance.settings.max_memory_mb, 4096);
-        assert_eq!(loan.record().instance, instance);
+        assert_eq!(edited.name, "Renamed");
+        assert_eq!(edited.last_played_at, "2026-09-27T10:00:00.000Z");
+        assert_eq!(edited.settings.max_memory_mb, 4096);
+        assert_eq!(*loan.record(), instance);
         assert!(matches!(
             loan.validate_current(),
             Err(InstanceError::Conflict)
@@ -887,7 +882,7 @@ pub(crate) mod tests {
         for _ in 0..2 {
             service.recover().unwrap();
             let live = registry.list().unwrap();
-            let live = live.iter().map(|record| record.instance.id.clone());
+            let live = live.iter().map(|record| record.id.clone());
             assert_eq!(
                 live.collect::<Vec<_>>(),
                 [stays.clone(), returns.clone(), named.clone()]

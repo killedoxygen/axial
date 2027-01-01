@@ -84,7 +84,7 @@ async fn startup_ends_a_content_change_that_an_exit_interrupted() {
             .list()
             .unwrap()
             .remove(0);
-        let id = record.instance.id;
+        let id = record.id;
         assert!(axial_app::content::install::has_pending(&storage, &id).unwrap());
         drop(storage);
 

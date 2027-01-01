@@ -583,9 +583,7 @@ impl Journey {
     fn game_folder(&self, instance: &str) -> PathBuf {
         let registry = self.services.instances.registry();
         let record = registry.get_live(&instance.parse().unwrap()).unwrap();
-        self.library()
-            .join("instances")
-            .join(record.instance.id.as_str())
+        self.library().join("instances").join(record.id.as_str())
     }
 
     fn java(&self) -> PathBuf {
@@ -1076,7 +1074,7 @@ async fn a_plain_instance_gets_a_mod_with_its_loader_or_stays_as_it_is() {
     std::fs::create_dir_all(game.join("saves/World")).unwrap();
     std::fs::write(game.join("saves/World/level.dat"), CANARY).unwrap();
     let registry = journey.services.instances.registry();
-    let before = registry.get_live(&id.parse().unwrap()).unwrap().instance;
+    let before = registry.get_live(&id.parse().unwrap()).unwrap();
     let add = |project: &str| {
         json!({
             "instance_id":id,"label":"Fixture mod","new_game":loader,
@@ -1113,7 +1111,7 @@ async fn a_plain_instance_gets_a_mod_with_its_loader_or_stays_as_it_is() {
         assert_eq!(status["outcome"], "failed", "{project}: {status}");
         let is_installed = journey.is_installed(&loader).await;
         assert_eq!(is_installed, project == "missing");
-        let now = registry.get_live(&id.parse().unwrap()).unwrap().instance;
+        let now = registry.get_live(&id.parse().unwrap()).unwrap();
         assert_eq!(now, before);
         assert!(!game.join("mods/fixture-mod.jar").exists());
         let broken = &journey.provider.state.fabric_artifact_failure;
@@ -1126,7 +1124,7 @@ async fn a_plain_instance_gets_a_mod_with_its_loader_or_stays_as_it_is() {
         .await;
     let status = settled(&journey, accepted).await;
     assert_eq!(status["outcome"], "succeeded", "{status}");
-    let now = registry.get_live(&id.parse().unwrap()).unwrap().instance;
+    let now = registry.get_live(&id.parse().unwrap()).unwrap();
     assert_eq!(
         (now.version_id.as_str(), now.loader_key.as_str()),
         (&*loader, "fabric")

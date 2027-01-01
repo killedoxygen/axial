@@ -745,7 +745,7 @@ impl InstallQueue {
                     .registry()
                     .get_live(&id)
                     .map_err(|_| InstallError::NotFound)?;
-                let own = Game::of(&record.instance);
+                let own = Game::of(&record);
                 let game = new_game.as_deref().map_or_else(|| own.clone(), Game::named);
                 if !own.can_become(&game) {
                     return Err(InstallError::ContentConflict);
@@ -800,7 +800,7 @@ impl InstallQueue {
                 && entry
                     .setup
                     .as_ref()
-                    .is_some_and(|work| &work.instance().record().instance.id == id)
+                    .is_some_and(|work| &work.instance().record().id == id)
         })
     }
 
@@ -849,7 +849,7 @@ impl InstallQueue {
             .values()
             .filter(|entry| !entry.status.phase.is_finished())
             .filter_map(|entry| entry.setup.as_ref())
-            .find(|work| &work.instance().record().instance.id == id)
+            .find(|work| &work.instance().record().id == id)
             .cloned();
         match work {
             Some(work) => self.enqueue_setup(work, front).await.map(Some),
@@ -863,7 +863,7 @@ impl InstallQueue {
         front: bool,
     ) -> Result<InstallAccepted, InstallError> {
         let pin = work.instance().generation().clone();
-        let version_id = &work.instance().record().instance.version_id;
+        let version_id = &work.instance().record().version_id;
         let first = self
             .missing_version(&pin, version_id, work.prerequisite())
             .await?;
@@ -1011,7 +1011,7 @@ impl InstallQueue {
             db.execute("INSERT INTO install_queue(id,request_json,target_json,accepted_at,is_started) VALUES(?1,?2,?3,?4,0)",
                 params![id, request_json, item_json, accepted_at])?;
             if let Some(setup) = &setup {
-                mark_setup(db, setup.instance().record().instance.id.as_str(), false)?;
+                mark_setup(db, setup.instance().record().id.as_str(), false)?;
             }
             Ok::<_, InstallError>(())
         })?;
@@ -1536,7 +1536,7 @@ impl InstallQueue {
             .clone()
             .with_progress(self.progress_of(id))
             .with_completion(self.completion(id));
-        let own = Game::of(&record.instance);
+        let own = Game::of(&record);
         if let Some(game) = new_game.filter(|game| *game != own) {
             if !own.can_become(&game) {
                 return Err(WorkFailure::Failed(InstallError::ContentConflict));
@@ -1626,7 +1626,7 @@ impl InstallQueue {
         work: &SetupWork,
         cancel: &CancellationToken,
     ) -> Result<InstallOutcome, WorkFailure> {
-        let instance = &work.instance().record().instance;
+        let instance = &work.instance().record();
         self.ready_version(work.instance().generation(), &instance.version_id)
             .await
             .map_err(WorkFailure::Failed)?;
@@ -2133,7 +2133,7 @@ fn end_row(
     storage.transaction(|db| {
         db.execute("DELETE FROM install_queue WHERE id=?1", [id])?;
         if let Some(setup) = stopped {
-            mark_setup(db, setup.instance().record().instance.id.as_str(), true)?;
+            mark_setup(db, setup.instance().record().id.as_str(), true)?;
         }
         Ok(())
     })
@@ -2813,7 +2813,7 @@ pub(crate) mod tests {
             id
         };
         let broken = InstanceId::new().to_string();
-        let instance = work.instance().record().instance.id.as_str();
+        let instance = work.instance().record().id.as_str();
         queue
             .inner
             .storage
@@ -3035,7 +3035,7 @@ pub(crate) mod tests {
                 mutations.clone(),
             )
             .await;
-            let instance_id = work.instance().record().instance.id.clone();
+            let instance_id = work.instance().record().id.clone();
             let directory = work.instance().game_directory().read_projection().unwrap();
             if user_edit {
                 std::fs::write(directory.join("notes.txt"), b"Keep these notes").unwrap();

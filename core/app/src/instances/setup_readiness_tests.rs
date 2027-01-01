@@ -376,7 +376,7 @@ async fn automatic_resolution_keeps_the_freshly_selected_provider_build() {
             service
                 .instances
                 .directories()
-                .admit(&record.instance.id)
+                .admit(&record.id)
                 .is_ok_and(|admitted| admitted.validate_current().is_ok())
         });
         let queue_after = service.installs.snapshot();
@@ -492,9 +492,9 @@ async fn automatic_resolution_keeps_the_freshly_selected_provider_build() {
         assert_eq!(records.len(), 1);
         assert_eq!(records, records_after);
         assert!(registered);
-        assert_eq!(created["id"], records[0].instance.id.as_str());
-        assert_eq!(records[0].instance.name, "ProviderRefusal");
-        assert_eq!(records[0].instance.version_id, version_id);
+        assert_eq!(created["id"], records[0].id.as_str());
+        assert_eq!(records[0].name, "ProviderRefusal");
+        assert_eq!(records[0].version_id, version_id);
         assert_eq!(std::fs::read(&cache).unwrap(), cached_bytes);
     }));
     if let Err(panic) = verification {
@@ -529,7 +529,7 @@ async fn the_page_gets_the_kind_of_java_and_never_its_path() {
             extra_jvm_args: Some(args.into()),
             ..Default::default()
         };
-        let stored = instances.registry().update(&id, patch).unwrap().instance;
+        let stored = instances.registry().update(&id, patch).unwrap();
         assert_eq!(stored.settings.java_path, java_path);
         let alone = service.view(stored).unwrap();
         assert_eq!(service.library().unwrap().instances, [alone.clone()]);
@@ -606,7 +606,7 @@ async fn accepted_setup_fixture() -> (tempfile::TempDir, SetupService, SetupWork
 async fn interrupted_setups_go_on_by_themselves_and_one_that_cannot_holds_up_nobody() {
     use crate::install::model::InstallOutcome::{Failed, Succeeded};
     let (_root, mut service, work) = accepted_setup_fixture().await;
-    let instance = work.instance().record().instance.clone();
+    let instance = work.instance().record().clone();
     let (restored, broken, queue_id) =
         crate::install::queue::tests::interrupted_setup_fixture(&service.installs, &work).await;
     drop(work);
@@ -752,7 +752,7 @@ async fn detached_setup_ready_resume(refuse_acknowledgement: bool) {
             .await
             .unwrap()
             .unwrap();
-        let id = admitted.record().instance.id.clone();
+        let id = admitted.record().id.clone();
         let game = root.join("instances").join(id.as_str());
         std::fs::write(game.join(MANIFEST_FILE), ORIGINAL).unwrap();
         std::fs::write(game.join("config/user.txt"), b"unrelated").unwrap();
@@ -821,7 +821,7 @@ async fn detached_setup_ready_resume(refuse_acknowledgement: bool) {
     let records = service.instances.registry().list().unwrap();
     assert_eq!(records.len(), 1);
     let original = &records[0];
-    let id = &original.instance.id;
+    let id = &original.id;
     let game = root.path().join("instances").join(id.as_str());
     let accepted = intent(&service, id);
     assert!(!accepted.1);
@@ -848,7 +848,7 @@ async fn detached_setup_ready_resume(refuse_acknowledgement: bool) {
         }).unwrap();
     }
     let stored: StoredSetupIntent = serde_json::from_str(&accepted.0).unwrap();
-    let expected = stored.queue_request(&original.instance);
+    let expected = stored.queue_request(original);
     let writer = service
         .instances
         .directories()
@@ -1090,7 +1090,7 @@ async fn offline_loader_creation_reuses_only_the_exact_preferred_verified_build(
         .await
         .unwrap();
     let created = service.instances.registry().get_live(&created.id).unwrap();
-    assert_eq!(created.instance.version_id, installed.version_id);
+    assert_eq!(created.version_id, installed.version_id);
     assert_eq!(service.installs.snapshot(), before);
     std::fs::write(
         root.path()

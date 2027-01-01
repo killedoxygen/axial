@@ -501,7 +501,7 @@ async fn record_recency(entry: &SessionEntry) {
         return;
     };
     let launched_at = entry.current().launched_at;
-    if instance.record().instance.last_played_at == launched_at {
+    if instance.record().last_played_at == launched_at {
         return;
     }
     if !matches!(

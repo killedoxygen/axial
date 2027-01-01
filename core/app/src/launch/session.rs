@@ -690,7 +690,7 @@ impl SessionManager {
         quick_play: Option<QuickPlay>,
         again: Option<Again>,
     ) -> Result<SessionSnapshot, SessionError> {
-        let instance = &prepared.instance.record().instance;
+        let instance = prepared.instance.record();
         let game = Game {
             session_id: uuid::Uuid::new_v4().to_string(),
             instance_id: instance.id.clone(),
@@ -1578,7 +1578,7 @@ pub(super) mod tests {
         tokio::task::JoinHandle<Blame>,
     ) {
         let manager = SessionManager::new(TaskOwner::new(2), storage.clone()).unwrap();
-        let id = instance.record().instance.id.clone();
+        let id = instance.record().id.clone();
         let mut entry = entry_for_instance(storage, None, id, Some(instance));
         Arc::get_mut(&mut entry).unwrap().changes = manager.changes.clone();
         let snapshot = entry.current();
@@ -1606,13 +1606,7 @@ pub(super) mod tests {
         )
         .await;
         tokio::time::timeout(Duration::from_secs(5), async {
-            while registry
-                .get_live(&before.instance.id)
-                .unwrap()
-                .instance
-                .revision
-                == before.instance.revision
-            {
+            while registry.get_live(&before.id).unwrap().revision == before.revision {
                 tokio::task::yield_now().await;
             }
         })
@@ -1625,10 +1619,10 @@ pub(super) mod tests {
 
         let fixture = crate::testing::Fixture::builder().reopen(fixture);
         let registry = Registry::new(fixture.storage.clone());
-        let stored = registry.get_live(&before.instance.id).unwrap();
-        assert_eq!(stored.instance.last_played_at, launched_at);
-        assert_eq!(stored.instance.revision, before.instance.revision + 1);
-        assert_eq!(stored.instance.settings, before.instance.settings);
+        let stored = registry.get_live(&before.id).unwrap();
+        assert_eq!(stored.last_played_at, launched_at);
+        assert_eq!(stored.revision, before.revision + 1);
+        assert_eq!(stored.settings, before.settings);
     }
 
     #[tokio::test]
@@ -1652,7 +1646,7 @@ pub(super) mod tests {
 
         let fixture = crate::testing::Fixture::builder().reopen(fixture);
         let registry = Registry::new(fixture.storage.clone());
-        assert_eq!(registry.get_live(&before.instance.id).unwrap(), before);
+        assert_eq!(registry.get_live(&before.id).unwrap(), before);
     }
 
     #[tokio::test]
@@ -1703,14 +1697,14 @@ pub(super) mod tests {
         manager.stop_all().await;
         worker.await.unwrap();
         let registry = Registry::new(storage);
-        assert_eq!(registry.get_live(&before.instance.id).unwrap(), before);
+        assert_eq!(registry.get_live(&before.id).unwrap(), before);
         assert_eq!(entry.current().phase, SessionPhase::Exited);
     }
 
     #[tokio::test]
     async fn a_destination_is_remembered_once_a_game_came_up_there() {
         let (fixture, admitted) = recency_fixture().await;
-        let id = admitted.record().instance.id.clone();
+        let id = admitted.record().id.clone();
         let world = |name: &str| QuickPlay::World { name: name.into() };
         let server = QuickPlay::Server {
             address: "example.org".into(),

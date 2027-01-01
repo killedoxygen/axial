@@ -184,7 +184,7 @@ impl LaunchCoordinator {
         let telemetry = super::session::LaunchAttemptTelemetry::begin(
             clock,
             self.telemetry.clone(),
-            &admitted.record().instance.loader_key,
+            &admitted.record().loader_key,
         );
         let start = async move |this: Self, request: LaunchRequest, prepared| {
             let result = match prepared {
@@ -332,9 +332,9 @@ impl LaunchCoordinator {
         stages.record(telemetry.admission());
         let began = std::time::Instant::now();
         let host = super::resources::capture_host();
-        let (account, mut effective) = self.capture(&admitted.record().instance)?;
+        let (account, mut effective) = self.capture(admitted.record())?;
         let account_id = account.id.clone();
-        let instance = admitted.record().instance.clone();
+        let instance = admitted.record().clone();
         if request
             .version_id
             .as_ref()

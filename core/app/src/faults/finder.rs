@@ -279,7 +279,7 @@ impl Finder {
             }
         }
         if let Ok(admitted) = self.instances.admit_read(id) {
-            let version = &admitted.record().instance.version_id;
+            let version = &admitted.record().version_id;
             if let Ok(pin) = self.instances.library().admit() {
                 let _ = self.installs.ready_version(&pin, version).await;
             }
@@ -293,7 +293,7 @@ impl Finder {
         let (Ok(record), Ok(ready)) = (record, self.installs.ready_versions()) else {
             return true;
         };
-        ready.contains_key(&record.instance.version_id)
+        ready.contains_key(&record.version_id)
     }
 
     /// The player can also change the mods in the folder itself, or install the game again.
@@ -328,7 +328,7 @@ impl Finder {
         let id = &session.instance_id;
         let since = SystemTime::UNIX_EPOCH + Duration::from_millis(session.started_at_ms?);
         let admitted = self.instances.admit_read(id).ok()?;
-        let loader = admitted.record().instance.loader_key.clone();
+        let loader = admitted.record().loader_key.clone();
         if loader == "vanilla" {
             return None;
         }
@@ -438,7 +438,7 @@ impl Finder {
     fn danger(&self, threat: &Threat) -> Option<Record> {
         let admitted = self.instances.admit_read(&threat.instance).ok()?;
         let listing = ModListing::of(admitted.game_directory()).ok()?;
-        let loader = &admitted.record().instance.loader_key;
+        let loader = &admitted.record().loader_key;
         let pack = read_pack(admitted.folder(), loader).ok()?;
         let files = threat.files.keys();
         let mods = files.clone().map(|file| FaultMod {
@@ -500,7 +500,7 @@ impl Finder {
         let Ok(mods) = serde_json::to_string(&mods) else {
             return;
         };
-        let id = admitted.record().instance.id.to_string();
+        let id = admitted.record().id.to_string();
         let stored = self.storage.execute(
             "INSERT OR REPLACE INTO good_mods(instance, mods) VALUES(?1, ?2)",
             (id, mods),
@@ -511,7 +511,7 @@ impl Finder {
     }
 
     fn changes_of(&self, admitted: &ReadInstance, pack: &Pack) -> Vec<ModChange> {
-        let id = admitted.record().instance.id.to_string();
+        let id = admitted.record().id.to_string();
         let good = self.storage.read::<String, StorageError>(|db| {
             Ok(db.query_row(
                 "SELECT mods FROM good_mods WHERE instance=?1",

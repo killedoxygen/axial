@@ -55,8 +55,8 @@ fn current(
             let record = instances.registry().get_live(&session.instance_id).ok()?;
             Some(Game {
                 running: session.process_alive,
-                loader: record.instance.loader_label(),
-                minecraft: record.instance.minecraft_version,
+                loader: record.loader_label(),
+                minecraft: record.minecraft_version,
                 started_at_ms: session.started_at_ms,
             })
         })

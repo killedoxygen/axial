@@ -52,7 +52,7 @@ impl LaunchCoordinator {
             cancellation,
             ..
         } = launch;
-        let instance = &admitted.record().instance;
+        let instance = admitted.record();
         // Only the checked version names its Java. Until then the installed one that
         // this release usually needs is checked beside it.
         let early = async {
@@ -109,7 +109,7 @@ impl LaunchCoordinator {
             cancellation,
             ..
         } = *launch;
-        let instance = &admitted.record().instance;
+        let instance = admitted.record();
         let required = installed.version().java_for(&instance.minecraft_version);
         let optimizes = optimizes(settings, options) && has_prepared_start(&required);
         let mods = self
