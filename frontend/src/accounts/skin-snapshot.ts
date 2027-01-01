@@ -39,8 +39,6 @@ interface SnapshotEntry {
   listeners: Set<() => void>;
   requestedAt: number;
   hydrated: boolean;
-  hydratePromise: Promise<void> | null;
-  generationRequested: boolean;
 }
 
 let rigPromise: Promise<SnapshotRig> | null = null;
@@ -191,11 +189,6 @@ function processQueue(): void {
   queue.sort((left, right) => left.requestedAt - right.requestedAt);
   const entry = queue.shift();
   if (!entry) return;
-  if (entry.state.status === 'ready') {
-    scheduleQueue();
-    return;
-  }
-
   running = true;
   setEntryState(entry, { status: 'loading' });
   void renderSnapshot(entry.input)
@@ -214,29 +207,20 @@ function processQueue(): void {
 }
 
 function queueEntry(entry: SnapshotEntry): void {
-  if (entry.state.status === 'ready' || entry.state.status === 'loading') return;
-  if (!queue.includes(entry)) {
-    queue.push(entry);
-  }
+  queue.push(entry);
   scheduleQueue();
 }
 
-function hydrateEntry(entry: SnapshotEntry): void {
-  if (entry.hydrated || entry.hydratePromise) return;
-  entry.hydratePromise = readStoredSnapshotBlob(entry.key)
-    .then((blob) => {
-      if (blob && entry.state.status !== 'loading') {
-        setEntryBlob(entry, blob);
-        pruneSnapshotCache();
-      }
-    })
-    .finally(() => {
-      entry.hydrated = true;
-      entry.hydratePromise = null;
-      if (entry.generationRequested && entry.state.status !== 'ready') {
-        queueEntry(entry);
-      }
-    });
+/** Takes the picture of an earlier start, if there is one. What is asked for before that is known waits for it. */
+async function hydrateEntry(entry: SnapshotEntry): Promise<void> {
+  const blob = await readStoredSnapshotBlob(entry.key).catch(() => null);
+  entry.hydrated = true;
+  if (blob) {
+    setEntryBlob(entry, blob);
+    pruneSnapshotCache();
+  } else if (entry.state.status === 'queued') {
+    queueEntry(entry);
+  }
 }
 
 function ensureEntry(input: SkinSnapshotInput): SnapshotEntry {
@@ -245,7 +229,6 @@ function ensureEntry(input: SkinSnapshotInput): SnapshotEntry {
   if (existing) {
     existing.input = input;
     existing.requestedAt = Date.now();
-    hydrateEntry(existing);
     return existing;
   }
   const entry: SnapshotEntry = {
@@ -255,12 +238,10 @@ function ensureEntry(input: SkinSnapshotInput): SnapshotEntry {
     listeners: new Set(),
     requestedAt: Date.now(),
     hydrated: false,
-    hydratePromise: null,
-    generationRequested: false,
   };
   entries.set(key, entry);
   pruneSnapshotCache();
-  hydrateEntry(entry);
+  void hydrateEntry(entry);
   return entry;
 }
 
@@ -270,11 +251,8 @@ export function getSkinSnapshot(input: SkinSnapshotInput): SnapshotState {
 
 export function requestSkinSnapshot(input: SkinSnapshotInput): void {
   const entry = ensureEntry(input);
-  if (entry.state.status === 'ready' || entry.state.status === 'loading') return;
-  entry.generationRequested = true;
-  if (entry.state.status !== 'queued') {
-    setEntryState(entry, { status: 'queued' });
-  }
+  if (entry.state.status !== 'idle' && entry.state.status !== 'error') return;
+  setEntryState(entry, { status: 'queued' });
   if (entry.hydrated) queueEntry(entry);
 }
 
