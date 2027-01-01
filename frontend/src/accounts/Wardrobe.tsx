@@ -47,7 +47,6 @@ import { SkinFinder } from './SkinFinder';
 import { savedSkinMenuItems } from './skin-menu';
 import { SkinFigure, SkinRoom, type SkinStageModel } from './SkinStage';
 import { SkinUploadDialog } from './SkinUploadDialog';
-import { NO_CAPE_VALUE } from './types';
 import { type SavedSkinRecord } from '../generated/SavedSkinRecord';
 import { useSavedSkinEditWorkflow } from './use-saved-skin-edit-workflow';
 import { useSavedSkinLookupWorkflow } from './use-saved-skin-lookup-workflow';
@@ -168,7 +167,7 @@ export function Wardrobe({
                 ? {
                     src: edit.editReplacement ? stagedSkinPreviewSrc(edit.editReplacement) : null,
                     variant: edit.editVariant,
-                    capeSrc: capeSrc(edit.editCapeId === NO_CAPE_VALUE ? null : edit.editCapeId),
+                    capeSrc: capeSrc(edit.editCapeId),
                   }
                 : null,
               menuItems: menuFor(savedInHand),
@@ -332,12 +331,10 @@ export function Wardrobe({
                 <CapePicker
                   capes={capes}
                   most={CAPES_SHOWN}
-                  value={(capeSkin ?? wornSkin)?.cape_id ?? NO_CAPE_VALUE}
+                  value={(capeSkin ?? wornSkin)?.cape_id ?? null}
                   busy={op?.kind === 'cape'}
                   locked={capeSkin ? undefined : 'Save or wear this skin to choose its cape'}
-                  onChange={(value) =>
-                    capeSkin && void changeSavedSkinCape(capeSkin, value === NO_CAPE_VALUE ? null : value)
-                  }
+                  onChange={(value) => capeSkin && void changeSavedSkinCape(capeSkin, value)}
                 />
               )
             }

@@ -138,7 +138,6 @@ function harness(saveNativeSkinPng = async (_png: Blob, _name: string): Promise<
     'ui/Atoms': { Notice: 'Notice', Status: 'Status' },
     'ui/Page': pageParts,
     'accounts/api': api,
-    'accounts/types': { NO_CAPE_VALUE: '__none' },
     'accounts/skin-menu': { savedSkinMenuItems: () => [] },
     'accounts/use-saved-skin-edit-workflow': { useSavedSkinEditWorkflow: () => ({ editReplacementDrop: {} }) },
     'accounts/use-saved-skin-lookup-workflow': { useSavedSkinLookupWorkflow: () => ({}) },
@@ -224,7 +223,6 @@ test('native picker validation failures reach the upload hook and wardrobe notic
       {
         'accounts/wardrobe-state': h.machine,
         'accounts/api': h.api,
-        'accounts/types': { NO_CAPE_VALUE: '__none' },
         'accounts/use-png-drop': { usePngDrop: () => ({}) },
         'ui/use-lift': { useLift() {} },
         'accounts/use-staged-skin-png': loadSource('accounts/use-staged-skin-png.ts', {
@@ -337,7 +335,6 @@ function stagedSkinPngFixture(h: ReturnType<typeof harness>) {
   const stubs = {
     'accounts/wardrobe-state': h.machine,
     'accounts/api': h.api,
-    'accounts/types': { NO_CAPE_VALUE: '__none' },
     'accounts/use-png-drop': { usePngDrop: () => ({}) },
     'ui/use-lift': { useLift() {} },
     'accounts/use-staged-skin-png': staged,
@@ -387,7 +384,7 @@ test('a staged upload keeps only its latest PNG, revokes each preview once and i
   render().stageUploadFile(f.png('second.png'));
   assert.deepEqual(inlineErrors(h), []);
   assert.deepEqual(f.revoked, ['blob:first.png']);
-  assert.equal(render().stagedCapeId, '__none');
+  assert.equal(render().stagedCapeId, null);
   await f.answer('first.png', { variant: 'slim' });
   assert.equal(render().stagedUpload?.objectUrl, 'blob:second.png');
   assert.equal(render().stagedUpload?.normalizeStatus, 'checking');

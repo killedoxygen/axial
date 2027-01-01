@@ -5,7 +5,6 @@ import { Segmented } from '../ui/Segmented';
 import { savedSkinFileUrl, stagedSkinPreviewSrc } from './api';
 import { Field } from '../ui/Field';
 import { SkinDialog } from './SkinDialog';
-import { NO_CAPE_VALUE } from './types';
 import { type MinecraftCape } from '../generated/MinecraftCape';
 import { type SavedSkinRecord } from '../generated/SavedSkinRecord';
 import { type SkinVariant } from '../generated/SkinVariant';
@@ -42,7 +41,7 @@ export function SkinEditDialog({
         src: replacement ? stagedSkinPreviewSrc(replacement) : savedSkinFileUrl(skin),
         name: edit.trimmedEditName || skin.name,
         variant: edit.editVariant,
-        capeSrc: capeSrc(edit.editCapeId === NO_CAPE_VALUE ? null : edit.editCapeId),
+        capeSrc: capeSrc(edit.editCapeId),
       }}
       capes={capes}
       capeId={edit.editCapeId}
