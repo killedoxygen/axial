@@ -63,7 +63,7 @@ portable="$release/bundle/portable"
   install -m 755 "${owners[@]}" "$app/Contents/MacOS/"
   sign=("$tmp/$tool/rcodesign" sign --pem-file "$tmp/key" --pem-file "$tmp/cert" --timestamp-url none --code-signature-flags runtime)
   "${sign[@]}" --binary-identifier com.killedoxygen.axial "$release/axial-desktop" "$portable/axial"
-  "${sign[@]}" --exclude 'Contents/MacOS/axial-keychain*' "$app"
+  "${sign[@]}" --entitlements-xml-file platform/entitlements.plist --exclude 'Contents/MacOS/axial-keychain*' "$app"
   for owner in "${owners[@]}"; do
     cmp "$owner" "$app/Contents/MacOS/${owner##*/}"
   done

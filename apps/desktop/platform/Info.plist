@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- macOS shows these sentences in its own questions. It asks in Axial's name for what the game does. -->
+<plist version="1.0">
+<dict>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Minecraft needs this to play with people on your home network.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>A voice chat mod in Minecraft wants to hear you.</string>
+</dict>
+</plist>
