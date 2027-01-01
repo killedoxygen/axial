@@ -541,8 +541,8 @@ impl PackFilePreview {
     /// instance does not have. As in a new instance, the pack decides what
     /// belongs together: a need that it does not meet itself stops nothing.
     pub(crate) fn select(&self, selection_ids: &[String]) -> PackResult<Vec<PreviewFile>> {
-        validate_selection_ids(selection_ids)?;
-        if selection_ids.is_empty() {
+        let unique = selection_ids.iter().collect::<HashSet<_>>();
+        if unique.is_empty() || unique.len() != selection_ids.len() {
             return Err(PackError::SelectionChanged);
         }
         let chosen = selection_ids
@@ -677,7 +677,7 @@ pub async fn preview_files(
     })
 }
 
-pub fn file_selection_id(
+fn file_selection_id(
     pack: &CanonicalId,
     version: &str,
     path: &str,
@@ -695,23 +695,6 @@ pub fn file_selection_id(
         digest.update(value);
     }
     format!("mpf1-{}", hex::encode(digest.finalize()))
-}
-
-pub fn validate_selection_ids(ids: &[String]) -> PackResult<()> {
-    let unique = ids.iter().collect::<HashSet<_>>();
-    if unique.len() != ids.len()
-        || ids.iter().any(|id| {
-            id.len() != 69
-                || !id.strip_prefix("mpf1-").is_some_and(|digest| {
-                    digest
-                        .bytes()
-                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-                })
-        })
-    {
-        return Err(PackError::SelectionChanged);
-    }
-    Ok(())
 }
 
 impl PackPlan {
@@ -1535,6 +1518,5 @@ mod tests {
         let first = file_selection_id(&pack, "v1", "mods/a.jar", &"a".repeat(64));
         let changed = file_selection_id(&pack, "v1", "mods/a.jar", &"b".repeat(64));
         assert_ne!(first, changed);
-        validate_selection_ids(&[first]).unwrap();
     }
 }
