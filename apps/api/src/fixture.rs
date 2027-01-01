@@ -181,17 +181,13 @@ impl Api {
     }
 
     pub(crate) async fn events(&self) -> Events {
-        let path = "/api/v1/events";
         let ticket = self
-            .post(
-                "/api/v1/transport/tickets",
-                json!({"audience":"stream","target":path}),
-            )
+            .post("/api/v1/transport/tickets", json!({"audience":"stream"}))
             .await;
         let ticket = ticket["ticket"].as_str().unwrap();
         let response = self
             .client
-            .get(format!("{}{path}?axial_ticket={ticket}", self.base))
+            .get(format!("{}/api/v1/events?axial_ticket={ticket}", self.base))
             .send()
             .await
             .unwrap()

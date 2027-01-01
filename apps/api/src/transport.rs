@@ -39,23 +39,16 @@ pub struct ApiTransportBootstrap {
 
 struct Ticket {
     expires_at: Instant,
-    kind: TicketKind,
-}
-
-enum TicketKind {
-    Media,
-    Stream { target: String },
+    audience: TicketAudience,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TicketRequest {
     audience: TicketAudience,
-    #[serde(default)]
-    target: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 enum TicketAudience {
     Media,
@@ -132,41 +125,25 @@ impl LocalApiAuthority {
         };
         let now = Instant::now();
         tickets.retain(|_, entry| entry.expires_at > now);
-        let Some(entry) = tickets.get(&ticket) else {
+        let Some(audience) = tickets.get(&ticket).map(|entry| entry.audience) else {
             return false;
         };
-        let valid = match &entry.kind {
-            TicketKind::Media => {
+        let valid = match audience {
+            TicketAudience::Media => {
                 matches!(*method, Method::GET | Method::HEAD) && is_media_path(uri.path())
             }
-            TicketKind::Stream { target } => method == Method::GET && target == uri.path(),
+            TicketAudience::Stream => method == Method::GET && is_stream_path(uri.path()),
         };
-        if valid && matches!(entry.kind, TicketKind::Stream { .. }) {
+        if valid && audience == TicketAudience::Stream {
             tickets.remove(&ticket);
         }
         valid
     }
 
-    fn mint(&self, request: TicketRequest) -> Result<TicketResponse, &'static str> {
-        let (kind, ttl) = match request.audience {
-            TicketAudience::Media if request.target.is_none() => {
-                (TicketKind::Media, MEDIA_TICKET_TTL)
-            }
-            TicketAudience::Stream => {
-                let target = request.target.ok_or("stream ticket target is required")?;
-                let uri = target
-                    .parse::<Uri>()
-                    .map_err(|_| "stream ticket target is invalid")?;
-                if uri.scheme().is_some()
-                    || uri.authority().is_some()
-                    || uri.query().is_some()
-                    || !is_stream_path(uri.path())
-                {
-                    return Err("stream ticket target is invalid");
-                }
-                (TicketKind::Stream { target }, STREAM_TICKET_TTL)
-            }
-            TicketAudience::Media => return Err("media ticket does not accept a target"),
+    fn mint(&self, audience: TicketAudience) -> Result<TicketResponse, &'static str> {
+        let ttl = match audience {
+            TicketAudience::Media => MEDIA_TICKET_TTL,
+            TicketAudience::Stream => STREAM_TICKET_TTL,
         };
         let mut tickets = self
             .inner
@@ -178,17 +155,12 @@ impl LocalApiAuthority {
         if tickets.len() >= MAX_LIVE_TICKETS {
             return Err("transport ticket capacity is exhausted");
         }
-        let ticket = loop {
-            let candidate = fresh_capability();
-            if !tickets.contains_key(&candidate) {
-                break candidate;
-            }
-        };
+        let ticket = fresh_capability();
         tickets.insert(
             ticket.clone(),
             Ticket {
                 expires_at: now + ttl,
-                kind,
+                audience,
             },
         );
         Ok(TicketResponse {
@@ -281,7 +253,7 @@ pub async fn create_ticket(
             return transport_error(rejection.status(), "invalid transport ticket request");
         }
     };
-    match authority.mint(request) {
+    match authority.mint(request.audience) {
         Ok(ticket) => Json(ticket).into_response(),
         Err(error) => transport_error(StatusCode::BAD_REQUEST, error),
     }
@@ -520,13 +492,7 @@ mod tests {
             texture: String,
         }
         let authority = authority();
-        let ticket = authority
-            .mint(TicketRequest {
-                audience: TicketAudience::Media,
-                target: None,
-            })
-            .unwrap()
-            .ticket;
+        let ticket = authority.mint(TicketAudience::Media).unwrap().ticket;
         let routes = Router::new().route(
             "/api/v1/skin/profile/file",
             axum::routing::get(
@@ -644,60 +610,51 @@ mod tests {
     #[test]
     fn stream_ticket_is_exact_and_single_use_while_media_ticket_is_path_bounded() {
         let authority = authority();
-        let stream = authority
-            .mint(TicketRequest {
-                audience: TicketAudience::Stream,
-                target: Some("/api/v1/events".to_string()),
-            })
-            .unwrap();
-        let stream_uri = format!("/api/v1/events?{TICKET_QUERY}={}", stream.ticket)
-            .parse::<Uri>()
-            .unwrap();
-        assert!(authority.authenticate_ticket(&Method::GET, &stream_uri));
-        assert!(!authority.authenticate_ticket(&Method::GET, &stream_uri));
+        let opens = |method: Method, path: &str, ticket: &str| {
+            let uri = format!("{path}?{TICKET_QUERY}={ticket}");
+            authority.authenticate_ticket(&method, &uri.parse().unwrap())
+        };
+        let stream = authority.mint(TicketAudience::Stream).unwrap();
+        assert_eq!(stream.expires_in_seconds, 60);
+        assert!(!opens(Method::GET, "/api/v1/status", &stream.ticket));
+        assert!(!opens(Method::GET, "/api/v1/music/track", &stream.ticket));
+        assert!(!opens(Method::POST, "/api/v1/events", &stream.ticket));
+        assert!(opens(Method::GET, "/api/v1/events", &stream.ticket));
+        assert!(!opens(Method::GET, "/api/v1/events", &stream.ticket));
 
-        let media = authority
-            .mint(TicketRequest {
-                audience: TicketAudience::Media,
-                target: None,
-            })
-            .unwrap();
-        let media_uri = format!("/api/v1/music/track?{TICKET_QUERY}={}", media.ticket)
-            .parse::<Uri>()
-            .unwrap();
-        assert!(authority.authenticate_ticket(&Method::GET, &media_uri));
-        assert!(authority.authenticate_ticket(&Method::GET, &media_uri));
-        for art in [
-            "mods/sodium.jar/icon",
-            "resourcepacks/pack.zip/icon",
-            "worlds/New%20World/icon",
+        let media = authority.mint(TicketAudience::Media).unwrap();
+        for path in [
+            "/api/v1/music/track",
+            "/api/v1/music/track",
+            "/api/v1/instances/id/mods/sodium.jar/icon",
+            "/api/v1/instances/id/resourcepacks/pack.zip/icon",
+            "/api/v1/instances/id/worlds/New%20World/icon",
         ] {
-            let art_uri = format!("/api/v1/instances/id/{art}?{TICKET_QUERY}={}", media.ticket)
-                .parse::<Uri>()
-                .unwrap();
-            assert!(authority.authenticate_ticket(&Method::GET, &art_uri));
+            assert!(opens(Method::GET, path, &media.ticket), "{path}");
         }
-        let listing_uri = format!("/api/v1/instances/id/mods?{TICKET_QUERY}={}", media.ticket)
-            .parse::<Uri>()
-            .unwrap();
-        assert!(!authority.authenticate_ticket(&Method::GET, &listing_uri));
-        let control_uri = format!("/api/v1/status?{TICKET_QUERY}={}", media.ticket)
-            .parse::<Uri>()
-            .unwrap();
-        assert!(!authority.authenticate_ticket(&Method::GET, &control_uri));
+        for path in [
+            "/api/v1/instances/id/mods",
+            "/api/v1/status",
+            "/api/v1/events",
+        ] {
+            assert!(!opens(Method::GET, path, &media.ticket), "{path}");
+        }
 
-        let expired = "expired-ticket".to_string();
-        authority.inner.tickets.lock().unwrap().insert(
-            expired.clone(),
-            Ticket {
-                expires_at: Instant::now() - Duration::from_secs(1),
-                kind: TicketKind::Media,
-            },
-        );
-        let expired_uri = format!("/api/v1/music/track?{TICKET_QUERY}={expired}")
-            .parse::<Uri>()
-            .unwrap();
-        assert!(!authority.authenticate_ticket(&Method::GET, &expired_uri));
+        for (audience, path) in [
+            (TicketAudience::Media, "/api/v1/music/track"),
+            (TicketAudience::Stream, "/api/v1/events"),
+        ] {
+            let expired = authority.mint(audience).unwrap().ticket;
+            let mut tickets = authority.inner.tickets.lock().unwrap();
+            tickets.get_mut(&expired).unwrap().expires_at = Instant::now();
+            drop(tickets);
+            assert!(!opens(Method::GET, path, &expired));
+        }
+
+        for _ in 1..MAX_LIVE_TICKETS {
+            authority.mint(TicketAudience::Stream).unwrap();
+        }
+        assert!(authority.mint(TicketAudience::Stream).is_err());
     }
 
     #[test]

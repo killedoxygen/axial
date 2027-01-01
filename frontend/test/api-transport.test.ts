@@ -28,7 +28,7 @@ test('JSON requests carry the process-local API capability', async () => {
   assert.equal(observed[0]!.headers.get('Content-Type'), 'application/json');
 });
 
-test('SSE transport mints an exact path ticket without exposing the capability in its URL', async () => {
+test('SSE transport mints a stream ticket without exposing the capability in its URL', async () => {
   const observed: Request[] = [];
   globalThis.fetch = async (input, init) => {
     observed.push(requestFrom(input, init));
@@ -38,14 +38,11 @@ test('SSE transport mints an exact path ticket without exposing the capability i
     });
   };
 
-  const url = await apiEventSourceUrl('/launch/session/events');
+  const url = await apiEventSourceUrl('/events');
   assert.equal(observed.length, 1);
   assert.equal(observed[0]!.headers.get('X-Axial-Capability'), 'frontend-test-capability');
-  assert.deepEqual(await observed[0]!.json(), {
-    audience: 'stream',
-    target: '/api/v1/launch/session/events',
-  });
-  assert.match(url, /[?&]axial_ticket=stream-ticket(?:&|$)/);
+  assert.deepEqual(await observed[0]!.json(), { audience: 'stream' });
+  assert.match(url, /\/api\/v1\/events\?axial_ticket=stream-ticket$/);
   assert.doesNotMatch(url, /frontend-test-capability/);
 });
 

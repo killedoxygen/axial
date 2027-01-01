@@ -1022,7 +1022,7 @@ mod tests {
         let ticket: serde_json::Value = client
             .post(format!("{}/api/v1/transport/tickets", bootstrap.base_url))
             .header(transport::CAPABILITY_HEADER, &bootstrap.capability)
-            .json(&serde_json::json!({"audience":"stream","target":"/api/v1/events"}))
+            .json(&serde_json::json!({"audience":"stream"}))
             .send()
             .await
             .unwrap()
