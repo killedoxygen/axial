@@ -231,7 +231,7 @@ impl PackArchive {
 
     /// Nobody reviewed a pack from a file, so its index must be complete and
     /// may only use the allowed hosts.
-    pub fn check_local(&self) -> PackResult<()> {
+    fn check_local(&self) -> PackResult<()> {
         for file in &self.index.files {
             if file.sha1.is_none() || file.sha512.is_none() || file.size.is_none() {
                 return Err(PackError::Invalid("file is missing its hashes or size"));
@@ -243,29 +243,18 @@ impl PackArchive {
         Ok(())
     }
 
-    /// A whole pack can bring overrides. Chosen files come from a preview and
-    /// can't include settings files.
     pub fn plan_all(&self, include_overrides: bool) -> PackResult<PackPlan> {
-        self.plan(self.index.files.clone(), include_overrides)
-    }
-
-    fn plan(&self, files: Vec<PackFile>, include_overrides: bool) -> PackResult<PackPlan> {
         let overrides = if include_overrides {
             self.overrides.clone()
         } else {
             Vec::new()
         };
-        let destinations = files
-            .iter()
-            .map(|f| f.path.as_str())
-            .chain(overrides.iter().map(|f| f.path.as_str()))
-            .collect::<Vec<_>>();
-        validate_destinations(destinations)?;
-        Ok(PackPlan {
+        let plan = PackPlan {
             archive: self.clone(),
-            files,
             overrides,
-        })
+        };
+        validate_destinations(plan.destinations())?;
+        Ok(plan)
     }
 }
 
@@ -288,7 +277,6 @@ impl Overrides {
 #[derive(Clone, Debug)]
 pub struct PackPlan {
     archive: PackArchive,
-    files: Vec<PackFile>,
     overrides: Vec<PackOverride>,
 }
 
@@ -705,10 +693,10 @@ impl PackPlan {
         self.archive.fingerprint()
     }
     pub fn files(&self) -> &[PackFile] {
-        &self.files
+        &self.archive.index.files
     }
     pub fn destinations(&self) -> Vec<&str> {
-        self.files
+        self.files()
             .iter()
             .map(|f| f.path.as_str())
             .chain(self.overrides.iter().map(|f| f.path.as_str()))
