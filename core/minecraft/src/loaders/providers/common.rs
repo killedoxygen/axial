@@ -3,9 +3,9 @@ use crate::lifecycle::LifecycleChannel;
 use crate::loaders::api::build_id_for;
 use crate::loaders::installed_version_id_for;
 use crate::loaders::types::{
-    LoaderArtifactKind, LoaderBuildMetadata, LoaderBuildRecord, LoaderBuildSubjectKind,
-    LoaderComponentId, LoaderError, LoaderGameVersion, LoaderInstallSource, LoaderInstallStrategy,
-    LoaderInstallability, LoaderProviderFailureKind, LoaderSelectionMeta, LoaderSelectionReason,
+    LoaderBuildMetadata, LoaderBuildRecord, LoaderBuildSubjectKind, LoaderComponentId, LoaderError,
+    LoaderGameVersion, LoaderInstallSource, LoaderInstallability, LoaderProviderFailureKind,
+    LoaderSelectionMeta, LoaderSelectionReason,
 };
 use crate::types::VersionSubjectKind;
 use crate::version_meta::{MinecraftVersionMeta, compare_numeric_series};
@@ -23,18 +23,11 @@ pub const NEOFORGE_MAVEN_META: &str =
 pub const FORGE_MAVEN_BASE: &str = "https://maven.minecraftforge.net";
 pub const NEOFORGE_MAVEN_BASE: &str = "https://maven.neoforged.net/releases";
 
-type InstallSource = (
-    LoaderInstallStrategy,
-    LoaderArtifactKind,
-    LoaderInstallSource,
-);
-
 pub(super) fn profile_install_source(
     base: &str,
-    strategy: LoaderInstallStrategy,
     minecraft_version: &str,
     loader_version: &str,
-) -> Result<InstallSource, LoaderError> {
+) -> Result<LoaderInstallSource, LoaderError> {
     let path = [
         "loader",
         minecraft_version,
@@ -43,65 +36,39 @@ pub(super) fn profile_install_source(
         "json",
     ];
     let url = fixed_provider_url(base, &path)?;
-    let source = LoaderInstallSource::ProfileJson { url };
-    Ok((strategy, LoaderArtifactKind::ProfileJson, source))
+    Ok(LoaderInstallSource::ProfileJson { url })
 }
 
 pub fn forge_install_source(
     minecraft_version: &str,
     loader_version: &str,
-) -> Result<InstallSource, LoaderError> {
+) -> Result<LoaderInstallSource, LoaderError> {
     let exact = format!("{minecraft_version}-{loader_version}");
-    // Forge published its first installer for 1.5.2.
-    if !minecraft_version_at_least(minecraft_version, &[1, 5, 2]) {
-        let suffix = if minecraft_version_at_least(minecraft_version, &[1, 3]) {
-            "universal.zip"
-        } else {
-            "client.zip"
-        };
+    let url = |suffix| {
         let filename = format!("forge-{exact}-{suffix}");
-        return Ok((
-            LoaderInstallStrategy::ForgeEarliestLegacy,
-            LoaderArtifactKind::LegacyArchive,
-            LoaderInstallSource::LegacyArchive {
-                url: fixed_provider_url(
-                    FORGE_MAVEN_BASE,
-                    &["net", "minecraftforge", "forge", &exact, &filename],
-                )?,
-            },
-        ));
-    }
-
-    let strategy = if minecraft_version_at_least(minecraft_version, &[1, 13]) {
-        LoaderInstallStrategy::ForgeModern
-    } else {
-        LoaderInstallStrategy::ForgeLegacyInstaller
+        let path = ["net", "minecraftforge", "forge", &exact, &filename];
+        fixed_provider_url(FORGE_MAVEN_BASE, &path)
     };
-    let filename = format!("forge-{exact}-installer.jar");
-    Ok((
-        strategy,
-        LoaderArtifactKind::InstallerJar,
-        LoaderInstallSource::InstallerJar {
-            url: fixed_provider_url(
-                FORGE_MAVEN_BASE,
-                &["net", "minecraftforge", "forge", &exact, &filename],
-            )?,
-        },
-    ))
+    // Forge published its first installer for 1.5.2.
+    if minecraft_version_at_least(minecraft_version, &[1, 5, 2]) {
+        let url = url("installer.jar")?;
+        return Ok(LoaderInstallSource::InstallerJar { url });
+    }
+    let url = url(if minecraft_version_at_least(minecraft_version, &[1, 3]) {
+        "universal.zip"
+    } else {
+        "client.zip"
+    })?;
+    Ok(LoaderInstallSource::LegacyArchive { url })
 }
 
-pub(crate) fn neoforge_install_source(loader_version: &str) -> Result<InstallSource, LoaderError> {
+pub(crate) fn neoforge_install_source(
+    loader_version: &str,
+) -> Result<LoaderInstallSource, LoaderError> {
     let filename = format!("neoforge-{loader_version}-installer.jar");
-    Ok((
-        LoaderInstallStrategy::NeoForgeModern,
-        LoaderArtifactKind::InstallerJar,
-        LoaderInstallSource::InstallerJar {
-            url: fixed_provider_url(
-                NEOFORGE_MAVEN_BASE,
-                &["net", "neoforged", "neoforge", loader_version, &filename],
-            )?,
-        },
-    ))
+    let path = ["net", "neoforged", "neoforge", loader_version, &filename];
+    let url = fixed_provider_url(NEOFORGE_MAVEN_BASE, &path)?;
+    Ok(LoaderInstallSource::InstallerJar { url })
 }
 
 fn fixed_provider_url(base: &str, segments: &[&str]) -> Result<String, LoaderError> {
@@ -236,7 +203,7 @@ pub(super) fn build_record(
     minecraft_version: &str,
     loader_version: String,
     build_meta: LoaderBuildMetadata,
-    (strategy, artifact_kind, install_source): InstallSource,
+    install_source: LoaderInstallSource,
 ) -> Result<LoaderBuildRecord, LoaderError> {
     Ok(LoaderBuildRecord {
         subject_kind: LoaderBuildSubjectKind::LoaderBuild,
@@ -251,8 +218,6 @@ pub(super) fn build_record(
         )?,
         loader_version,
         build_meta,
-        strategy,
-        artifact_kind,
         installability: LoaderInstallability::Installable,
         install_source,
     })

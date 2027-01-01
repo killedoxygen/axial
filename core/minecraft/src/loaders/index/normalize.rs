@@ -37,9 +37,9 @@ mod tests {
     use crate::lifecycle::LifecycleChannel;
     use crate::loaders::installed_version_id_for;
     use crate::loaders::types::{
-        LoaderArtifactKind, LoaderBuildMetadata, LoaderBuildRecord, LoaderBuildSubjectKind,
-        LoaderComponentId, LoaderGameVersion, LoaderInstallSource, LoaderInstallStrategy,
-        LoaderInstallability, LoaderSelectionMeta, LoaderSelectionReason, LoaderVersionIndex,
+        LoaderBuildMetadata, LoaderBuildRecord, LoaderBuildSubjectKind, LoaderComponentId,
+        LoaderGameVersion, LoaderInstallSource, LoaderInstallability, LoaderSelectionMeta,
+        LoaderSelectionReason, LoaderVersionIndex,
     };
     use crate::types::VersionSubjectKind;
     use crate::version_meta::MinecraftVersionMeta;
@@ -148,8 +148,6 @@ mod tests {
             build_meta: LoaderBuildMetadata {
                 selection: LoaderSelectionMeta { reason },
             },
-            strategy: LoaderInstallStrategy::ForgeModern,
-            artifact_kind: LoaderArtifactKind::InstallerJar,
             installability: LoaderInstallability::Installable,
             install_source: LoaderInstallSource::InstallerJar {
                 url: format!("https://example.invalid/{loader_version}.jar"),

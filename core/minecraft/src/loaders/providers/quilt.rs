@@ -3,9 +3,7 @@
 use super::common::{
     QUILT_META_BASE, build_record, fetch_json, infer_loader_build_metadata, profile_install_source,
 };
-use crate::loaders::types::{
-    LoaderComponentId, LoaderError, LoaderInstallStrategy, LoaderVersionIndex,
-};
+use crate::loaders::types::{LoaderComponentId, LoaderError, LoaderVersionIndex};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -23,12 +21,7 @@ pub async fn fetch_builds(minecraft_version: &str) -> Result<LoaderVersionIndex,
     let builds = fetch_json::<Vec<Build>>(&url).await?;
     let builds = builds.into_iter().map(|Build { loader }| {
         let meta = infer_loader_build_metadata(&loader.version, None);
-        let install = profile_install_source(
-            QUILT_META_BASE,
-            LoaderInstallStrategy::QuiltProfile,
-            minecraft_version,
-            &loader.version,
-        )?;
+        let install = profile_install_source(QUILT_META_BASE, minecraft_version, &loader.version)?;
         let version = loader.version;
         build_record(
             LoaderComponentId::Quilt,

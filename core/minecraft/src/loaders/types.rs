@@ -113,25 +113,6 @@ fn minecraft_version_subject_kind() -> VersionSubjectKind {
     VersionSubjectKind::MinecraftVersion
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LoaderInstallStrategy {
-    FabricProfile,
-    QuiltProfile,
-    ForgeModern,
-    ForgeLegacyInstaller,
-    ForgeEarliestLegacy,
-    NeoForgeModern,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LoaderArtifactKind {
-    ProfileJson,
-    InstallerJar,
-    LegacyArchive,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LoaderInstallSource {
@@ -164,8 +145,6 @@ pub struct LoaderBuildRecord {
     pub version_id: String,
     #[serde(default)]
     pub build_meta: LoaderBuildMetadata,
-    pub strategy: LoaderInstallStrategy,
-    pub artifact_kind: LoaderArtifactKind,
     pub installability: LoaderInstallability,
     pub install_source: LoaderInstallSource,
 }

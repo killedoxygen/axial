@@ -148,8 +148,7 @@ fn require_plain(minecraft_version: &str) -> Result<(), LoaderError> {
 mod tests {
     use super::*;
     use crate::loaders::types::{
-        LoaderArtifactKind, LoaderBuildMetadata, LoaderBuildSubjectKind, LoaderInstallSource,
-        LoaderInstallStrategy, LoaderInstallability,
+        LoaderBuildMetadata, LoaderBuildSubjectKind, LoaderInstallSource, LoaderInstallability,
     };
     use crate::loaders::{build_id_for, installed_version_id_for};
 
@@ -198,8 +197,6 @@ mod tests {
             version_id: installed_version_id_for(component_id, "1.21.5", "0.16.14")
                 .expect("canonical installed version id"),
             build_meta: LoaderBuildMetadata::default(),
-            strategy: LoaderInstallStrategy::FabricProfile,
-            artifact_kind: LoaderArtifactKind::ProfileJson,
             installability: LoaderInstallability::Installable,
             install_source: LoaderInstallSource::ProfileJson {
                 url: "https://example.invalid/profile.json".to_string(),
