@@ -16,6 +16,7 @@ pub(super) const MAX_PROVIDER_BATCH_ITEMS: usize = 4096;
 const MAX_PROVIDER_ID_BYTES: usize = 256;
 
 pub(super) mod dto {
+    use crate::content::model::DependencyKind;
     use serde::de::{MapAccess, Visitor};
     use serde::{Deserialize, Deserializer};
     use std::fmt;
@@ -130,16 +131,7 @@ pub(super) mod dto {
         pub project_id: Option<String>,
         #[serde(default)]
         pub file_name: Option<String>,
-        pub dependency_type: DependencyType,
-    }
-
-    #[derive(Debug, Clone, Copy, Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    pub(crate) enum DependencyType {
-        Required,
-        Optional,
-        Incompatible,
-        Embedded,
+        pub dependency_type: DependencyKind,
     }
 
     #[derive(Debug, Deserialize)]
@@ -653,12 +645,7 @@ pub(super) fn map_file(file: dto::VersionFile) -> ContentResult<FileRef> {
 pub(super) fn map_dependency(
     dependency: dto::Dependency,
 ) -> ContentResult<Option<ContentDependency>> {
-    let kind = match dependency.dependency_type {
-        dto::DependencyType::Required => DependencyKind::Required,
-        dto::DependencyType::Optional => DependencyKind::Optional,
-        dto::DependencyType::Incompatible => DependencyKind::Incompatible,
-        dto::DependencyType::Embedded => DependencyKind::Embedded,
-    };
+    let kind = dependency.dependency_type;
     if let Some(project_id) = dependency.project_id.as_deref() {
         validate_provider_identity("dependency project", project_id)?;
     }
