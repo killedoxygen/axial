@@ -476,7 +476,7 @@ impl Provider {
     }
 
     fn endpoints(&self) -> InstallTestEndpoints {
-        InstallTestEndpoints::from_loopback_base_url(&self.base).unwrap()
+        InstallTestEndpoints::from_loopback_base_url(&self.base)
     }
 
     fn assert_every_file_was_loaded(&self) {

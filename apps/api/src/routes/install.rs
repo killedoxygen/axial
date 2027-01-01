@@ -123,7 +123,7 @@ mod tests {
         });
         let services = crate::start_profile_with_test_endpoints(
             root.path().join("profile"),
-            axial_minecraft::download::InstallTestEndpoints::from_loopback_base_url(&base).unwrap(),
+            axial_minecraft::download::InstallTestEndpoints::from_loopback_base_url(&base),
         )
         .await
         .unwrap();
