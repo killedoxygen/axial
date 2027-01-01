@@ -16,6 +16,7 @@ import { Button, IconButton, Status } from '../ui/Atoms';
 import { openContextMenu, type ContextMenuItem } from '../ui/ContextMenu';
 import { capeFileUrl, lookupCapeFileUrl, lookupSkinFileUrl, savedSkinFileUrl } from './api';
 import { LazySkinThreePreview } from './LazySkinThreePreview';
+import { OfflineSkinNote } from './OfflineSkinNote';
 import type { AccountView } from '../generated/AccountView';
 import type { UsernameProfile } from '../generated/UsernameProfile';
 import type { SavedSkinRecord } from '../generated/SavedSkinRecord';
@@ -150,7 +151,11 @@ export function SkinRoom({
         Wear this skin
       </Button>
     );
-  const inAxial = <p>Only Axial shows it. Minecraft picks its own.</p>;
+  const offlineNote = (
+    <p>
+      <OfflineSkinNote />
+    </p>
+  );
   const more = (items: ContextMenuItem[]): JSX.Element | false =>
     items.length > 0 && (
       <IconButton icon="dots" tooltip="More actions" onClick={(event) => openContextMenu(event, items)} />
@@ -184,7 +189,7 @@ export function SkinRoom({
         return model.worn ? (
           <Status tone="ok">Wearing</Status>
         ) : offline ? (
-          inAxial
+          offlineNote
         ) : (
           wear(() => void applyDefaultSkin(model.skin), op?.kind === 'apply' || op?.kind === 'upload')
         );
@@ -230,7 +235,7 @@ export function SkinRoom({
             ) : model.worn ? (
               <Status tone="ok">Wearing</Status>
             ) : offline ? (
-              inAxial
+              offlineNote
             ) : (
               wear(() => void applySkin(key), op?.kind === 'apply' && op.key === key)
             )}

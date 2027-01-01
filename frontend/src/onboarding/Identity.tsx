@@ -1,5 +1,6 @@
 import type { JSX } from 'preact';
 import { useState } from 'preact/hooks';
+import { OfflineSkinNote } from '../accounts/OfflineSkinNote';
 import { USERNAME_MAX_LEN, USERNAME_MIN_LEN } from '../accounts/player-name';
 import { Button, Ring } from '../ui/Atoms';
 import { Logo } from '../ui/Logo';
@@ -138,10 +139,7 @@ export function Identity({ identity, onBack }: { identity: IdentityState; onBack
       {!waiting && <Back onClick={onBack} />}
       {ready && offline && (
         <p class="cp-ob-note" id="cp-look-note">
-          <Icon name="alert" size={20} />
-          <span>
-            Axial will do its best to set this skin, but since you’re offline it can’t guarantee you’ll see it in game.
-          </span>
+          <OfflineSkinNote />
         </p>
       )}
     </>
