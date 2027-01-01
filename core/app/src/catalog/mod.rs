@@ -6,6 +6,7 @@ pub use model::{CatalogError, CatalogSnapshot, CatalogVersion};
 
 use crate::tasks::CancellationToken;
 use axial_minecraft::fetch::{self, FetchError, Want};
+use axial_minecraft::loaders::index::normalize_supported_versions;
 use axial_minecraft::manifest::{self, MANIFEST_URL};
 use axial_minecraft::{
     LoaderGameVersion, VersionManifest, enrich_loader_game_versions, manifest_release_entries,
@@ -66,7 +67,7 @@ impl Catalog {
     pub async fn enrich_loader_versions(
         &self,
         library: &Path,
-        versions: &mut Vec<LoaderGameVersion>,
+        versions: &mut [LoaderGameVersion],
         cancel: &CancellationToken,
     ) -> Result<(), CatalogError> {
         let entries = match self.load_manifest(library, cancel).await {
@@ -76,10 +77,7 @@ impl Catalog {
         };
         enrich_loader_game_versions(versions, &entries, &manifest_release_entries(&entries));
         let order: HashMap<_, _> = entries.into_iter().map(|entry| entry.id).zip(0..).collect();
-        *versions = axial_minecraft::loaders::index::normalize_supported_versions(
-            std::mem::take(versions),
-            Some(&order),
-        );
+        normalize_supported_versions(versions, &order);
         Ok(())
     }
 

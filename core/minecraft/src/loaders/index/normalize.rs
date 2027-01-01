@@ -3,12 +3,17 @@ use crate::version_meta::compare_version_like;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
+/// In the order of the catalog, then the versions it doesn't have, newest first.
 pub fn normalize_supported_versions(
-    mut versions: Vec<LoaderGameVersion>,
-    catalog_order: Option<&HashMap<String, usize>>,
-) -> Vec<LoaderGameVersion> {
-    versions.sort_by(|left, right| compare_supported_versions(left, right, catalog_order));
-    versions
+    versions: &mut [LoaderGameVersion],
+    catalog_order: &HashMap<String, usize>,
+) {
+    let rank = |version: &LoaderGameVersion| catalog_order.get(&version.id).unwrap_or(&usize::MAX);
+    versions.sort_by(|left, right| {
+        rank(left)
+            .cmp(rank(right))
+            .then_with(|| compare_version_like(&right.id, &left.id))
+    });
 }
 
 pub fn normalize_build_index(mut index: LoaderVersionIndex) -> LoaderVersionIndex {
@@ -23,28 +28,6 @@ fn compare_build_records(left: &LoaderBuildRecord, right: &LoaderBuildRecord) ->
         .default_rank
         .cmp(&left.build_meta.selection.default_rank)
         .then_with(|| compare_version_like(&right.loader_version, &left.loader_version))
-}
-
-fn compare_supported_versions(
-    left: &LoaderGameVersion,
-    right: &LoaderGameVersion,
-    catalog_order: Option<&HashMap<String, usize>>,
-) -> Ordering {
-    if let Some(order) = catalog_order {
-        let left_rank = order.get(&left.id);
-        let right_rank = order.get(&right.id);
-
-        match (left_rank, right_rank) {
-            (Some(left_rank), Some(right_rank)) if left_rank != right_rank => {
-                return left_rank.cmp(right_rank);
-            }
-            (Some(_), None) => return Ordering::Less,
-            (None, Some(_)) => return Ordering::Greater,
-            _ => {}
-        }
-    }
-
-    compare_version_like(&right.id, &left.id)
 }
 
 #[cfg(test)]
@@ -64,6 +47,7 @@ mod tests {
 
     #[test]
     fn orders_supported_versions_by_catalog_then_version_shape() {
+        let none = HashMap::new();
         let catalog = HashMap::from([
             ("1.20.4".to_string(), 0),
             ("1.20.3".to_string(), 1),
@@ -72,33 +56,31 @@ mod tests {
         for (input, catalog_order, expected) in [
             (
                 vec!["1.18", "26.1", "1.18.2", "1.18.1", "26.1.2"],
-                None,
+                &none,
                 vec!["26.1.2", "26.1", "1.18.2", "1.18.1", "1.18"],
             ),
             (
                 vec!["1.20.2", "1.20.4", "1.20.3"],
-                Some(&catalog),
+                &catalog,
                 vec!["1.20.4", "1.20.3", "1.20.2"],
             ),
             (
                 vec!["26.1", "1.20.3", "1.20.4"],
-                Some(&catalog),
+                &catalog,
                 vec!["1.20.4", "1.20.3", "26.1"],
             ),
             (
                 vec!["1.20.5-pre1", "1.20.5", "1.20.5-rc1"],
-                None,
+                &none,
                 vec!["1.20.5", "1.20.5-rc1", "1.20.5-pre1"],
             ),
         ] {
-            let versions = input
+            let mut versions: Vec<_> = input
                 .iter()
                 .map(|id| game_version(id, !id.contains('-')))
                 .collect();
-            let ordered = normalize_supported_versions(versions, catalog_order)
-                .into_iter()
-                .map(|entry| entry.id)
-                .collect::<Vec<_>>();
+            normalize_supported_versions(&mut versions, catalog_order);
+            let ordered: Vec<_> = versions.iter().map(|entry| &entry.id).collect();
             assert_eq!(ordered, expected);
         }
     }
