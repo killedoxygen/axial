@@ -601,7 +601,7 @@ mod proof_tests {
             .route("/java", serve(program));
         let server = tokio::spawn(async move { axum::serve(listener, app).await });
         let endpoints = axial_minecraft::download::InstallTestEndpoints::from_loopback_base_url;
-        let discovery = discovery.with_test_endpoints(endpoints(&base).unwrap());
+        let discovery = discovery.with_test_endpoints(endpoints(&base));
         let cancel = CancellationToken::new();
         let selected = discovery.prepare_for_launch(&required(), "", &cancel).await;
         tasks.shutdown(Duration::from_secs(5)).await.unwrap();

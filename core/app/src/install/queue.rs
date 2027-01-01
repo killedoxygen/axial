@@ -3777,7 +3777,7 @@ pub(crate) mod tests {
             .await
             .unwrap();
         let base = format!("http://{}", server.local_addr().unwrap());
-        let endpoints = InstallTestEndpoints::from_loopback_base_url(&base).unwrap();
+        let endpoints = InstallTestEndpoints::from_loopback_base_url(&base);
         let queue = queue.with_test_endpoints(endpoints);
         queue
             .enqueue(InstallQueueRequest::Vanilla {
