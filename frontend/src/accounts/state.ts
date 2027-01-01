@@ -1,5 +1,4 @@
 import { signal } from '@preact/signals';
-import { isApiError } from '../platform/transport';
 import { signInWithMicrosoft } from '../platform/native';
 import { promptNewPlayerName, promptPlayerName } from './player-name';
 import { forgetAccountSkin, moveAccountSkin } from './player-skin';
@@ -7,7 +6,7 @@ import { toast } from '../app/toast';
 import { showOnboardingOverlay } from '../app/route';
 import { showConfirm } from '../ui/Dialog';
 import * as accountsApi from './api';
-import { boundedMessage } from './api';
+import { skinActionErrorMessage } from './api';
 import type { AccountListResponse } from '../generated/AccountListResponse';
 import type { AccountView } from '../generated/AccountView';
 import { accountsSnapshot, type AccountsSnapshot } from './snapshot';
@@ -54,11 +53,6 @@ function forgetReads(): void {
   accountsRefresh = null;
 }
 
-function accountsErrorText(error: unknown, fallback: string): string {
-  if (isApiError(error) || error instanceof Error) return boundedMessage(error.message, fallback);
-  return fallback;
-}
-
 /**
  * Runs one account command, which answers with the accounts as it left them, or with null when the player thinks
  * better of it. When the answer gets lost the accounts are read instead; a command is never repeated.
@@ -81,7 +75,7 @@ async function runAccountsOp(
     if (message && !showOnboardingOverlay.value) toast(message);
     return true;
   } catch (err: unknown) {
-    accountsNotice.value = accountsErrorText(err, fallbackError);
+    accountsNotice.value = skinActionErrorMessage(err, fallbackError);
     forgetReads();
     await refreshAccountsData();
     return false;

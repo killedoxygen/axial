@@ -1,4 +1,4 @@
-import { apiFetch, apiResourceUrl, isApiError, request, send } from '../platform/transport';
+import { apiFetch, apiResourceUrl, request, send } from '../platform/transport';
 import type { DefaultSkin } from './default-skins';
 import type { AccountListResponse } from '../generated/AccountListResponse';
 import type { MinecraftCape } from '../generated/MinecraftCape';
@@ -191,8 +191,7 @@ export function sortSavedSkins(skins: SavedSkinRecord[]): SavedSkinRecord[] {
 }
 
 export function skinActionErrorMessage(error: unknown, fallback: string): string {
-  if (isApiError(error) || error instanceof Error) return boundedMessage(error.message, fallback);
-  return fallback;
+  return boundedMessage(error instanceof Error ? error.message : undefined, fallback);
 }
 
 export function savedSkinFileUrl(saved: Pick<SavedSkinRecord, 'texture_key'>): string {
