@@ -7,6 +7,7 @@ use super::model::LoaderGameFilter;
 use super::model::{CanonicalId, ContentKind};
 use super::resolve::{ResolutionError, ResolutionSelection};
 use axial_minecraft::LoaderComponentId;
+use futures_util::{StreamExt, TryStreamExt, stream};
 use serde::Serialize;
 use ts_rs::TS;
 
@@ -64,6 +65,10 @@ async fn supported(
         .map(|selection| CanonicalId(selection.canonical_id.clone()))
         .collect();
     let metadata = service.metadata(&ids).await?;
+    let everywhere = LoaderGameFilter::default();
+    let known = ids.iter().filter(|id| metadata.contains_key(id));
+    let lists: Vec<_> = known.map(|id| service.versions(id, &everywhere)).collect();
+    let mut lists = stream::iter(lists).buffered(8);
     let mut items = Vec::with_capacity(selections.len());
     for selection in selections {
         let id = CanonicalId(selection.canonical_id.clone());
@@ -75,8 +80,8 @@ async fn supported(
             return Err(ResolutionError::ModpackRequiresInstance);
         }
         let versions = if project.is_some() {
-            match service.versions(&id, &LoaderGameFilter::default()).await {
-                Ok(versions) => versions,
+            match lists.try_next().await {
+                Ok(versions) => versions.unwrap_or_default(),
                 Err(error) if error.is_not_found() => Vec::new(),
                 Err(error) => return Err(error.into()),
             }
