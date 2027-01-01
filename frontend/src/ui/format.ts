@@ -20,11 +20,6 @@ export function fmtMem(gb: number): string {
   return gb === Math.floor(gb) ? `${gb}\u00A0GB` : `${gb.toFixed(1)}\u00A0GB`;
 }
 
-export function memoryGb(valueMb: number | undefined, fallbackMb: number): number {
-  const mb = typeof valueMb === 'number' && valueMb > 0 ? valueMb : fallbackMb;
-  return Math.max(0.5, mb / 1024);
-}
-
 /** Minute-granularity time since, compact units: "3m ago", "2h ago", "5d ago". */
 export function fmtRelative(iso?: string): string {
   if (!iso) return 'never';
