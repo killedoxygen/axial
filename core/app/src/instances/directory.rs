@@ -91,7 +91,7 @@ impl InstanceDirectories {
         let record = self.registry.get_live(id)?;
         let admitted = ReadInstance {
             registry: self.registry.clone(),
-            directory: open_registered_directory(&record, &pin)?,
+            directory: open_folder(&pin, record.instance.id.as_str())?,
             folder: instances_folder(&pin)?.join(record.instance.id.as_str()),
             record,
             beside_changes,
@@ -190,20 +190,13 @@ impl InstanceDirectories {
         into_place(&instances, &record.instance.id)?;
         Ok(RegisteredInstance {
             registry,
-            directory: open_registered_directory(&record, &pin)?,
+            directory: open_folder(&pin, record.instance.id.as_str())?,
             folder: instances.join(record.instance.id.as_str()),
             record,
             pin,
             exclusion,
         })
     }
-}
-
-fn open_registered_directory(
-    record: &InstanceRecord,
-    pin: &GenerationPin,
-) -> InstanceResult<ScopedDirectory> {
-    open_folder(pin, record.instance.id.as_str())
 }
 
 /// One of the folders beside each other in `instances`.
@@ -308,9 +301,6 @@ impl RegisteredInstance {
     pub fn generation(&self) -> &GenerationPin {
         &self.pin
     }
-    pub fn exclusion(&self) -> &ExclusionLease {
-        &self.exclusion
-    }
     pub fn lease(&self) -> &ExclusionLease {
         &self.exclusion
     }
@@ -325,10 +315,6 @@ impl RegisteredInstance {
             return Err(InstanceError::Conflict);
         }
         Ok(())
-    }
-
-    pub fn revalidate(&self) -> InstanceResult<()> {
-        self.validate_current()
     }
 
     /// The same admission, with the record as it is now.
