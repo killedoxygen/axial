@@ -82,25 +82,14 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .dev_url
         .as_ref()
         .map(|url| url.origin().ascii_serialization());
-    let mut window_configs = context
+    let window_config = context
         .config()
         .app
         .windows
         .iter()
-        .filter(|config| config.label == window::MAIN_WINDOW);
-    let window_config = window_configs
-        .next()
+        .find(|config| config.label == window::MAIN_WINDOW)
         .cloned()
         .ok_or_else(|| std::io::Error::other("The main desktop window is missing."))?;
-    if window_configs.next().is_some()
-        || window_config.create
-        || context.config().app.windows.len() != 1
-    {
-        return Err(std::io::Error::other(
-            "The main desktop window must have one manually created configuration.",
-        )
-        .into());
-    }
 
     let profile = match axial_api::desktop_profile() {
         Ok(profile) => profile,
