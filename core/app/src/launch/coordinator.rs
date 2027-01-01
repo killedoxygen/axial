@@ -353,12 +353,6 @@ impl LaunchCoordinator {
         let host = super::resources::capture_host();
         let (account, mut effective) = self.capture(&admitted.record().instance)?;
         let account_id = account.id.clone();
-        if let Some(value) = request.max_memory_mb.filter(|value| *value > 0) {
-            effective.heap = crate::settings::HeapChoice::Explicit(value);
-        }
-        if let Some(value) = request.min_memory_mb.filter(|value| *value > 0) {
-            effective.min_memory_mb = value;
-        }
         let instance = admitted.record().instance.clone();
         if request
             .version_id

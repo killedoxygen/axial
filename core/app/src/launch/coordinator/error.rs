@@ -67,8 +67,6 @@ pub enum LaunchError {
     IntentConflict,
     #[error("The launch request capacity is full. Wait for accepted work to finish.")]
     AtCapacity,
-    #[error("The requested memory bounds are invalid.")]
-    InvalidMemory,
     #[error("The instance was not found.")]
     InstanceNotFound,
     #[error("Axial is still busy with another change. Wait until it is done.")]

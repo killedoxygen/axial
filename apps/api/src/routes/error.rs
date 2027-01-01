@@ -321,9 +321,7 @@ impl PublicError for InstallError {
 impl PublicError for LaunchError {
     fn status(&self) -> StatusCode {
         match self {
-            Self::InvalidRequest | Self::InvalidIntent | Self::InvalidMemory => {
-                StatusCode::BAD_REQUEST
-            }
+            Self::InvalidRequest | Self::InvalidIntent => StatusCode::BAD_REQUEST,
             Self::InstanceNotFound => StatusCode::NOT_FOUND,
             Self::Closed | Self::AtCapacity => StatusCode::SERVICE_UNAVAILABLE,
             _ => StatusCode::CONFLICT,
