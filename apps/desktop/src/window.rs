@@ -96,7 +96,8 @@ pub fn answer_later_starts(app: AppHandle, profile: PathBuf, lifecycle: DesktopL
 
 /// Returns once the window is in front, and never if Axial hangs or ends.
 async fn show(app: &AppHandle, lifecycle: &DesktopLifecycle) -> bool {
-    lifecycle.stays_open().await;
+    // Axial may be about to end.
+    drop(lifecycle.stay_open().await);
     let Some(window) = app.get_webview_window(MAIN_WINDOW) else {
         return false;
     };
