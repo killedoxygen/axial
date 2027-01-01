@@ -625,7 +625,7 @@ impl SetupService {
                     });
                 } else {
                     self.catalog
-                        .resolve_install(&library, version, &cancel)
+                        .require_version(&library, version, &cancel)
                         .await
                         .map_err(|_| InstanceError::VersionUnavailable)?;
                 }

@@ -1,6 +1,6 @@
 use axial_minecraft::portable_path::PortableFileName;
 use axial_minecraft::{
-    AnalyzedMinecraftVersion, ManifestEntry, VersionManifest, analyze_minecraft_version,
+    AnalyzedMinecraftVersion, VersionManifest, analyze_minecraft_version,
     manifest_release_references,
 };
 use std::collections::HashSet;
@@ -33,24 +33,6 @@ pub enum CatalogError {
     UnknownVersion,
     #[error("The version request was cancelled.")]
     Cancelled,
-    #[error("Axial is still finishing an installation.")]
-    Busy,
-}
-
-/// A version as the provider lists it. Callers can't make one up.
-#[derive(Clone, Debug)]
-pub struct VersionDescriptor {
-    entry: ManifestEntry,
-}
-
-impl VersionDescriptor {
-    pub fn id(&self) -> &str {
-        &self.entry.id
-    }
-
-    pub(crate) fn new(entry: ManifestEntry) -> Self {
-        Self { entry }
-    }
 }
 
 pub(crate) fn decode_manifest(bytes: &[u8]) -> Result<VersionManifest, CatalogError> {

@@ -2,7 +2,7 @@
 
 mod model;
 
-pub use model::{CatalogError, CatalogSnapshot, CatalogVersion, VersionDescriptor};
+pub use model::{CatalogError, CatalogSnapshot, CatalogVersion};
 
 use crate::tasks::CancellationToken;
 use axial_minecraft::fetch::{self, FetchError, Want};
@@ -43,23 +43,22 @@ impl Catalog {
     }
 
     /// A new install needs a current catalog. The downloader still checks the files.
-    pub async fn resolve_install(
+    pub async fn require_version(
         &self,
         library: &Path,
         id: &str,
         cancel: &CancellationToken,
-    ) -> Result<VersionDescriptor, CatalogError> {
+    ) -> Result<(), CatalogError> {
         let lookup = self.load_manifest(library, cancel).await?;
         if !lookup.fresh {
             return Err(CatalogError::Unavailable);
         }
-        lookup
-            .manifest
-            .versions
-            .into_iter()
-            .find(|entry| entry.id == id)
-            .map(VersionDescriptor::new)
-            .ok_or(CatalogError::UnknownVersion)
+        let versions = &lookup.manifest.versions;
+        if versions.iter().any(|entry| entry.id == id) {
+            Ok(())
+        } else {
+            Err(CatalogError::UnknownVersion)
+        }
     }
 
     /// Adds which loaders each version has and which builds they recommend, without the
