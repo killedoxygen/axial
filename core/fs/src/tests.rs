@@ -2,33 +2,7 @@ use super::*;
 use sha2::{Digest, Sha256};
 
 fn acquire_test_root(path: &Path) -> RootSession {
-    match RootSession::acquire(path) {
-        RootSessionAcquireOutcome::Acquired(session) => session,
-        RootSessionAcquireOutcome::NoEffect(error) => {
-            panic!("root acquisition had no effect: {error}")
-        }
-        RootSessionAcquireOutcome::AppliedUnverified(obligation) => {
-            let initial_error = format!("{:?}", obligation.error());
-            match obligation.reconcile() {
-                RootSessionAcquireOutcome::Acquired(session) => session,
-                RootSessionAcquireOutcome::NoEffect(error) => {
-                    panic!("root acquisition reconciliation had no effect: {error}")
-                }
-                RootSessionAcquireOutcome::AppliedUnverified(obligation) => {
-                    let error = format!("{:?}", obligation.error());
-                    let obligation = obligation
-                        .cleanup()
-                        .expect_err("acquired recovery owner refuses test cleanup");
-                    obligation
-                        .acknowledge_preserved()
-                        .expect("acknowledge failed test acquisition");
-                    panic!(
-                        "root acquisition remained indeterminate: initial {initial_error}; retry {error}"
-                    )
-                }
-            }
-        }
-    }
+    RootSession::acquire(path).expect("root session")
 }
 
 #[test]
@@ -2740,7 +2714,7 @@ fn a_second_root_session_fails_without_waiting() {
     let first = acquire_test_root(temporary.path());
     assert!(matches!(
         RootSession::acquire(temporary.path()),
-        RootSessionAcquireOutcome::NoEffect(RootSessionError::Busy)
+        Err(RootSessionError::Busy)
     ));
     drop(first);
     drop(acquire_test_root(temporary.path()));
@@ -3155,7 +3129,7 @@ fn root_lease_is_a_retained_single_link_file_and_serializes_sessions() {
     assert_eq!(metadata.nlink(), 1);
     assert!(matches!(
         RootSession::acquire(temporary.path()),
-        RootSessionAcquireOutcome::NoEffect(RootSessionError::Busy)
+        Err(RootSessionError::Busy)
     ));
 
     assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
@@ -3173,10 +3147,7 @@ fn root_lease_rejects_a_noncanonical_portable_alias_before_acquisition() {
     let alias = temporary.path().join(".AXIAL-ROOT.LEASE");
     std::fs::write(&alias, b"user-owned alias").expect("portable lease alias");
 
-    assert!(matches!(
-        RootSession::acquire(temporary.path()),
-        RootSessionAcquireOutcome::NoEffect(_)
-    ));
+    assert!(matches!(RootSession::acquire(temporary.path()), Err(_)));
     assert!(alias.is_file());
     assert!(
         std::fs::read_dir(temporary.path())
@@ -3198,10 +3169,7 @@ fn windows_root_lease_accepts_exact_and_rejects_noncanonical_spelling() {
     let noncanonical = crate::test_tempdir().expect("noncanonical temporary root");
     let alias = noncanonical.path().join(".AXIAL-ROOT.LEASE");
     std::fs::write(&alias, b"user-owned alias").expect("noncanonical lease alias");
-    assert!(matches!(
-        RootSession::acquire(noncanonical.path()),
-        RootSessionAcquireOutcome::NoEffect(_)
-    ));
+    assert!(matches!(RootSession::acquire(noncanonical.path()), Err(_)));
     let names = std::fs::read_dir(noncanonical.path())
         .expect("enumerate noncanonical root")
         .map(|entry| entry.expect("root entry").file_name())
@@ -3315,7 +3283,7 @@ fn root_lease_rejects_links_and_non_files_without_mutating_them() {
         }
         assert!(matches!(
             RootSession::acquire(temporary.path()),
-            RootSessionAcquireOutcome::NoEffect(RootSessionError::Lease(_))
+            Err(RootSessionError::Lease(_))
         ));
         assert!(std::fs::symlink_metadata(&lease).is_ok());
     }

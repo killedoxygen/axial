@@ -105,10 +105,6 @@ pub enum Resolution<A, N, O> {
     Indeterminate(O),
 }
 
-fn copy_io_error(error: &io::Error) -> io::Error {
-    io::Error::new(error.kind(), error.to_string())
-}
-
 fn stale_capability() -> io::Error {
     io::Error::new(
         io::ErrorKind::PermissionDenied,

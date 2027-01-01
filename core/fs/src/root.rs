@@ -2,165 +2,12 @@ use super::*;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RootSessionError {
-    #[error("application root could not be created")]
-    Create(#[source] io::Error),
-    #[error("application root is not an exact physical directory")]
+    #[error("application root could not be opened")]
     Open(#[source] io::Error),
     #[error("application root is already leased by another process")]
     Busy,
     #[error("application root lease could not be acquired")]
     Lease(#[source] io::Error),
-}
-
-#[must_use = "root acquisition effects must be explicitly acquired, reconciled, cleaned up, or preserved"]
-#[derive(Debug)]
-pub enum RootSessionAcquireOutcome {
-    Acquired(RootSession),
-    NoEffect(RootSessionError),
-    AppliedUnverified(RootSessionAcquireObligation),
-}
-
-#[must_use = "partial root construction must be reconciled, cleaned up, or preserved"]
-pub struct RootSessionAcquireObligation {
-    pub(crate) error: RootSessionError,
-    pub(crate) construction: Option<platform::RootConstruction>,
-    pub(crate) lease: Option<platform::LeaseAcquisitionObligation>,
-}
-
-impl_redacted_debug!(RootSessionAcquireObligation);
-
-impl RootSessionAcquireObligation {
-    pub fn error(&self) -> &RootSessionError {
-        &self.error
-    }
-
-    pub fn reconcile(mut self) -> RootSessionAcquireOutcome {
-        let construction = self
-            .construction
-            .take()
-            .expect("root acquisition obligation retains construction");
-        if let Some(lease) = self.lease.take() {
-            let root = match platform::root_construction_guard(&construction) {
-                Ok(root) => root,
-                Err(error) => {
-                    self.error = RootSessionError::Create(error);
-                    self.construction = Some(construction);
-                    self.lease = Some(lease);
-                    return RootSessionAcquireOutcome::AppliedUnverified(self);
-                }
-            };
-            let identity = match platform::root_construction_identity(&construction) {
-                Ok(identity) => identity,
-                Err(error) => {
-                    self.error = RootSessionError::Create(error);
-                    self.construction = Some(construction);
-                    self.lease = Some(lease);
-                    return RootSessionAcquireOutcome::AppliedUnverified(self);
-                }
-            };
-            match platform::reconcile_lease_acquisition(root, lease) {
-                Ok(lease) => return finish_root_session(construction, identity, lease),
-                Err(lease) => {
-                    self.error = RootSessionError::Lease(copy_io_error(
-                        platform::lease_acquisition_error(&lease),
-                    ));
-                    self.construction = Some(construction);
-                    self.lease = Some(lease);
-                    return RootSessionAcquireOutcome::AppliedUnverified(self);
-                }
-            }
-        }
-        match platform::reconcile_root_construction(construction) {
-            Ok(construction) => try_acquire_lease_and_finish_root(construction),
-            Err(error) => {
-                let (error, construction) = error.into_parts();
-                self.error = RootSessionError::Create(error);
-                self.construction = construction;
-                RootSessionAcquireOutcome::AppliedUnverified(self)
-            }
-        }
-    }
-
-    pub fn cleanup(mut self) -> Result<(), Self> {
-        let construction = self
-            .construction
-            .take()
-            .expect("root acquisition obligation retains construction");
-        if let Some(lease) = self.lease.take() {
-            let root = match platform::root_construction_guard(&construction) {
-                Ok(root) => root,
-                Err(error) => {
-                    self.error = RootSessionError::Create(error);
-                    self.construction = Some(construction);
-                    self.lease = Some(lease);
-                    return Err(self);
-                }
-            };
-            let lease_name = LeafName::new(ROOT_LEASE_NAME).expect("fixed lease name is valid");
-            if let Err(lease) =
-                platform::cleanup_lease_acquisition(root, lease_name.as_os_str(), lease)
-            {
-                self.error = RootSessionError::Lease(copy_io_error(
-                    platform::lease_acquisition_error(&lease),
-                ));
-                self.construction = Some(construction);
-                self.lease = Some(lease);
-                return Err(self);
-            }
-        }
-        match platform::cleanup_root_construction(construction) {
-            Ok(()) => Ok(()),
-            Err(error) => {
-                let (error, construction) = error.into_parts();
-                self.error = RootSessionError::Create(error);
-                self.construction = construction;
-                Err(self)
-            }
-        }
-    }
-
-    pub fn acknowledge_preserved(mut self) -> Result<(), Self> {
-        let construction = self
-            .construction
-            .take()
-            .expect("root acquisition obligation retains construction");
-        if !platform::root_construction_has_unclassified(&construction) {
-            self.construction = Some(construction);
-            return Err(self);
-        }
-        if let Some(lease) = self.lease.take() {
-            let root = match platform::root_construction_guard(&construction) {
-                Ok(root) => root,
-                Err(error) => {
-                    self.error = RootSessionError::Create(error);
-                    self.construction = Some(construction);
-                    self.lease = Some(lease);
-                    return Err(self);
-                }
-            };
-            let lease_name = LeafName::new(ROOT_LEASE_NAME).expect("fixed lease name is valid");
-            if let Err(lease) =
-                platform::cleanup_lease_acquisition(root, lease_name.as_os_str(), lease)
-            {
-                self.error = RootSessionError::Lease(copy_io_error(
-                    platform::lease_acquisition_error(&lease),
-                ));
-                self.construction = Some(construction);
-                self.lease = Some(lease);
-                return Err(self);
-            }
-        }
-        platform::acknowledge_preserved_root_construction(construction);
-        Ok(())
-    }
-}
-
-impl Drop for RootSessionAcquireObligation {
-    fn drop(&mut self) {
-        if self.construction.is_some() || self.lease.is_some() {
-            std::process::abort();
-        }
-    }
 }
 
 #[must_use = "a root session must be explicitly revoked"]
@@ -186,23 +33,49 @@ impl SessionDrainRecoveryState {
 impl_redacted_debug!(RootSession);
 
 impl RootSession {
-    pub fn acquire(path: &Path) -> RootSessionAcquireOutcome {
-        match platform::open_or_create_root(path) {
-            Ok(construction) => try_acquire_lease_and_finish_root(construction),
-            Err(error) => {
-                let (error, construction) = error.into_parts();
-                match construction {
-                    Some(construction) => {
-                        RootSessionAcquireOutcome::AppliedUnverified(RootSessionAcquireObligation {
-                            error: RootSessionError::Create(error),
-                            construction: Some(construction),
-                            lease: None,
-                        })
-                    }
-                    None => RootSessionAcquireOutcome::NoEffect(RootSessionError::Open(error)),
+    pub fn acquire(path: &Path) -> Result<Self, RootSessionError> {
+        let root = platform::open_or_create_root(path).map_err(RootSessionError::Open)?;
+        let lease =
+            platform::try_acquire_lease(&root, OsStr::new(ROOT_LEASE_NAME)).map_err(|error| {
+                if error.kind() == io::ErrorKind::WouldBlock {
+                    RootSessionError::Busy
+                } else {
+                    RootSessionError::Lease(error)
                 }
-            }
-        }
+            })?;
+        let session_nonce = nonce();
+        Ok(Self {
+            root_identity: DirectoryIdentity {
+                session: session_nonce,
+                physical: root.identity,
+            },
+            authority: Arc::new(CapabilityAuthority {
+                operations: Mutex::new(OperationState {
+                    phase: AUTHORITY_LIVE,
+                    root_identity: root.identity,
+                    active: 0,
+                    outstanding_effects: 0,
+                    next_id: 1,
+                    moves: HashMap::new(),
+                    effect_owner_handles: HashMap::new(),
+                    active_effect_owners: HashMap::new(),
+                    stages: HashMap::new(),
+                    stage_creations: HashMap::new(),
+                    directory_creations: HashMap::new(),
+                    file_parks: HashMap::new(),
+                    directory_parks: HashMap::new(),
+                }),
+                #[cfg(test)]
+                directory_open_pause: Mutex::new(None),
+                #[cfg(test)]
+                file_observation_pause: Mutex::new(None),
+                #[cfg(test)]
+                revision_pause: Mutex::new(None),
+                session_nonce,
+                root,
+                lease,
+            }),
+        })
     }
 
     pub fn root(&self) -> io::Result<Directory> {
@@ -261,114 +134,6 @@ impl RootSession {
             Err(error) => RootRevokeOutcome::Refused(RootRevokeStartFailure::new(self, error)),
         }
     }
-}
-
-pub(crate) fn try_acquire_lease_and_finish_root(
-    construction: platform::RootConstruction,
-) -> RootSessionAcquireOutcome {
-    let identity = match platform::root_construction_identity(&construction) {
-        Ok(identity) => identity,
-        Err(error) => {
-            return if platform::root_construction_has_effect(&construction) {
-                RootSessionAcquireOutcome::AppliedUnverified(RootSessionAcquireObligation {
-                    error: RootSessionError::Create(error),
-                    construction: Some(construction),
-                    lease: None,
-                })
-            } else {
-                RootSessionAcquireOutcome::NoEffect(RootSessionError::Open(error))
-            };
-        }
-    };
-    let root = match platform::root_construction_guard(&construction) {
-        Ok(root) => root,
-        Err(error) => {
-            return RootSessionAcquireOutcome::AppliedUnverified(RootSessionAcquireObligation {
-                error: RootSessionError::Create(error),
-                construction: Some(construction),
-                lease: None,
-            });
-        }
-    };
-    let lease_name = LeafName::new(ROOT_LEASE_NAME).expect("fixed lease name is valid");
-    let lease = match platform::try_acquire_lease(root, lease_name.as_os_str()) {
-        platform::LeaseAcquisitionOutcome::Acquired(lease) => lease,
-        platform::LeaseAcquisitionOutcome::NoEffect(error)
-            if error.kind() == io::ErrorKind::WouldBlock =>
-        {
-            return if platform::root_construction_has_effect(&construction) {
-                RootSessionAcquireOutcome::AppliedUnverified(RootSessionAcquireObligation {
-                    error: RootSessionError::Busy,
-                    construction: Some(construction),
-                    lease: None,
-                })
-            } else {
-                RootSessionAcquireOutcome::NoEffect(RootSessionError::Busy)
-            };
-        }
-        platform::LeaseAcquisitionOutcome::NoEffect(error) => {
-            return if platform::root_construction_has_effect(&construction) {
-                RootSessionAcquireOutcome::AppliedUnverified(RootSessionAcquireObligation {
-                    error: RootSessionError::Lease(error),
-                    construction: Some(construction),
-                    lease: None,
-                })
-            } else {
-                RootSessionAcquireOutcome::NoEffect(RootSessionError::Lease(error))
-            };
-        }
-        platform::LeaseAcquisitionOutcome::AppliedUnverified(lease) => {
-            let error =
-                RootSessionError::Lease(copy_io_error(platform::lease_acquisition_error(&lease)));
-            return RootSessionAcquireOutcome::AppliedUnverified(RootSessionAcquireObligation {
-                error,
-                construction: Some(construction),
-                lease: Some(lease),
-            });
-        }
-    };
-    finish_root_session(construction, identity, lease)
-}
-
-pub(crate) fn finish_root_session(
-    construction: platform::RootConstruction,
-    identity: platform::Identity,
-    lease: platform::LeaseHandle,
-) -> RootSessionAcquireOutcome {
-    let root = platform::finish_root_construction(construction);
-    let session_nonce = nonce();
-    RootSessionAcquireOutcome::Acquired(RootSession {
-        root_identity: DirectoryIdentity {
-            session: session_nonce,
-            physical: identity,
-        },
-        authority: Arc::new(CapabilityAuthority {
-            operations: Mutex::new(OperationState {
-                phase: AUTHORITY_LIVE,
-                root_identity: identity,
-                active: 0,
-                outstanding_effects: 0,
-                next_id: 1,
-                moves: HashMap::new(),
-                effect_owner_handles: HashMap::new(),
-                active_effect_owners: HashMap::new(),
-                stages: HashMap::new(),
-                stage_creations: HashMap::new(),
-                directory_creations: HashMap::new(),
-                file_parks: HashMap::new(),
-                directory_parks: HashMap::new(),
-            }),
-            #[cfg(test)]
-            directory_open_pause: Mutex::new(None),
-            #[cfg(test)]
-            file_observation_pause: Mutex::new(None),
-            #[cfg(test)]
-            revision_pause: Mutex::new(None),
-            session_nonce,
-            root,
-            lease,
-        }),
-    })
 }
 
 impl Drop for RootSession {

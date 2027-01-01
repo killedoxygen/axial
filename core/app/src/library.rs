@@ -6,9 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use axial_fs::{
-    Directory, EntryKind, FileTrouble, RootSession, RootSessionAcquireOutcome, RootSessionError,
-};
+use axial_fs::{Directory, EntryKind, FileTrouble, RootSession, RootSessionError};
 use axial_minecraft::ManagedRuntimeCache;
 use axial_minecraft::managed_path::{ManagedLibraryOperation, ManagedLibraryRoot};
 use uuid::Uuid;
@@ -154,26 +152,15 @@ impl LibraryLifecycle {
     }
 
     pub fn open_with_id(path: &Path, id: LibraryId) -> Result<Self, OpenError> {
-        let error = match RootSession::acquire(path) {
-            RootSessionAcquireOutcome::Acquired(session) => {
-                return Ok(Self {
-                    root: Arc::new(Root {
-                        id,
-                        path: path.to_path_buf(),
-                        managed: Mutex::new(None),
-                        session: Some(session),
-                    }),
-                });
-            }
-            RootSessionAcquireOutcome::NoEffect(error) => OpenError::from(&error),
-            RootSessionAcquireOutcome::AppliedUnverified(half_open) => {
-                let error = OpenError::from(half_open.error());
-                // The end of this process releases what it still holds.
-                std::mem::forget(half_open);
-                error
-            }
-        };
-        Err(error)
+        let session = RootSession::acquire(path)?;
+        Ok(Self {
+            root: Arc::new(Root {
+                id,
+                path: path.to_path_buf(),
+                managed: Mutex::new(None),
+                session: Some(session),
+            }),
+        })
     }
 
     pub fn admit(&self) -> io::Result<GenerationPin> {
@@ -218,13 +205,11 @@ impl LibraryLifecycle {
     }
 }
 
-impl From<&RootSessionError> for OpenError {
-    fn from(error: &RootSessionError) -> Self {
+impl From<RootSessionError> for OpenError {
+    fn from(error: RootSessionError) -> Self {
         let error = match error {
             RootSessionError::Busy => return Self::InUse,
-            RootSessionError::Create(error)
-            | RootSessionError::Open(error)
-            | RootSessionError::Lease(error) => error,
+            RootSessionError::Open(error) | RootSessionError::Lease(error) => error,
         };
         tracing::error!(kind = ?error.kind(), code = ?error.raw_os_error(), "The profile folder could not be opened");
         Self::Files(error.into())
