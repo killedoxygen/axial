@@ -51,10 +51,6 @@ export function sortLogs(logs: InstanceLogEntry[]): InstanceLogEntry[] {
   return next;
 }
 
-export function pickInitialLog(logs: InstanceLogEntry[]): string {
-  return sortLogs(logs)[0]?.name ?? '';
-}
-
 export function classifyLogLine(text: string): LogLineKind {
   const lower = text.toLowerCase();
   if (/\b(errors?|fatal|exceptions?|crashes?|crashed)\b/.test(lower)) return 'error';
