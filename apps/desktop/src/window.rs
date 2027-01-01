@@ -90,7 +90,8 @@ pub fn build_main_window(
     #[cfg(windows)]
     let builder = builder
         .theme(Some(tauri::Theme::Dark))
-        .scroll_bar_style(SCROLL_BARS);
+        .scroll_bar_style(SCROLL_BARS)
+        .maximized(!fits(app, config));
     let window = builder.build()?;
     #[cfg(target_os = "macos")]
     lights::centre_lights(&window)?;
@@ -102,6 +103,20 @@ pub fn build_main_window(
     #[cfg(windows)]
     page::rest_while_minimised(&window);
     Ok(window)
+}
+
+/// Whether the screen has room for the window at its smallest.
+#[cfg(windows)]
+fn fits(app: &AppHandle, config: &tauri::utils::config::WindowConfig) -> bool {
+    let Ok(Some(screen)) = app.primary_monitor() else {
+        return true;
+    };
+    let room = screen
+        .work_area()
+        .size
+        .to_logical::<f64>(screen.scale_factor());
+    config.min_width.is_none_or(|width| room.width >= width)
+        && config.min_height.is_none_or(|height| room.height >= height)
 }
 
 /// Starting Axial again brings this window to the front.
