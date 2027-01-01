@@ -18,6 +18,7 @@ bullets. `## [Unreleased]` collects work that has not shipped yet.
 - On Linux, the window has round corners, a soft shadow and a thin line around it. You resize it just outside its edge. Desktops without shadows show a plain frame
 - On Windows 11, the line around the window has Axial's colours
 - The whole top moves the window, also the name of the page and the corner with the axolotl. Double-click it to fill the screen
+- Axial's icon is drawn anew: dark green instead of black, the same on every system. On a Mac, its edge is clean and smooth
 
 ### Fixes
 - On Macs with Apple silicon and a Retina screen, Minecraft 1.6 to 1.12.2 fills its window again. Before, the picture took up a quarter of it and clicks landed beside the buttons. Installed games get this by themselves

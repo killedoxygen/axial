@@ -6,10 +6,10 @@
 
 - `apps/desktop/icons/icon.png`
 - `apps/desktop/icons/icon.ico`
+- `apps/desktop/icons/macos/icon.icns`
 - `frontend/static/favicon.png`
 
-`apps/desktop/icons/macos/icon.icns` comes from Apple's Icon Composer. Replace
-it only after the owner has approved the new one by eye.
+Replace the Mac icon only after the owner has approved the new one by eye.
 
 ## Promotional art
 
