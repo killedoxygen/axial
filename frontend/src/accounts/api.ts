@@ -64,7 +64,7 @@ export function uploadSavedSkin(file: Blob, params: URLSearchParams): Promise<Sa
 
 export function updateSavedSkin(
   textureKey: string,
-  body: { name: string; variant: SkinVariant; cape_id?: string | null; clear_cape?: boolean },
+  body: { name: string; variant: SkinVariant; cape_id?: string | null },
 ): Promise<SavedSkinRecord> {
   return request('PUT', skin(textureKey), body);
 }
