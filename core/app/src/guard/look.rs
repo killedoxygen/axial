@@ -15,6 +15,7 @@ use ts_rs::TS;
 const MAX_ENTRY: u64 = 64 << 20;
 const MAX_DEPTH: u8 = 3;
 const MAX_SHOWN: usize = 200;
+const ARCHIVE_END: &[u8] = b"PK\x05\x06";
 /// The first parameters of a method that picks the target of a call.
 const LINKER: &str = "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;";
 
@@ -40,6 +41,8 @@ pub enum Sign {
     Hides,
     /// Its code is made so that nobody can read it.
     Scrambled,
+    /// It holds something that could not be examined.
+    Unread,
 }
 
 /// Each sign with the text or the class that shows it.
@@ -118,6 +121,8 @@ struct Class {
     /// The classes that decide only while it runs what it calls.
     linkers: Vec<String>,
 }
+
+type Archive<'a> = zip::ZipArchive<Cursor<&'a [u8]>>;
 
 struct Bytes<'a>(&'a [u8]);
 
@@ -294,28 +299,51 @@ struct Look {
 impl Look {
     fn archive(&mut self, bytes: &[u8], depth: u8) {
         let Ok(mut archive) = zip::ZipArchive::new(Cursor::new(bytes)) else {
+            // Without an end, Java can't open it either.
+            if bytes
+                .windows(ARCHIVE_END.len())
+                .any(|end| end == ARCHIVE_END)
+            {
+                self.add(Sign::Unread, "archive");
+            }
             return;
         };
         for i in 0..archive.len() {
-            let Ok(mut entry) = archive.by_index(i) else {
-                continue;
-            };
-            // Whatever it is called, only its content counts.
-            let mut whole = vec![0; 8];
-            if entry.size() > MAX_ENTRY || entry.read_exact(&mut whole).is_err() {
-                continue;
-            }
-            let is_class = whole[..4] == [0xca, 0xfe, 0xba, 0xbe] && whole[7] >= 45;
-            let is_archive = whole[..4] == *b"PK\x03\x04" && depth < MAX_DEPTH;
-            if !is_class && !is_archive || entry.take(MAX_ENTRY).read_to_end(&mut whole).is_err() {
-                continue;
-            }
-            if is_archive {
-                self.archive(&whole, depth + 1);
-            } else if let Some(class) = Class::read(&whole) {
-                self.class(class, &whole);
+            let name = archive.name_for_index(i).and_then(Result::ok);
+            let name = name.unwrap_or_default().into_owned();
+            if self.entry(&mut archive, i, depth).is_none() {
+                self.add(Sign::Unread, &name);
             }
         }
+    }
+
+    /// Nothing if it could not be examined.
+    fn entry(&mut self, archive: &mut Archive, i: usize, depth: u8) -> Option<()> {
+        let mut entry = archive.by_index(i).ok()?;
+        // Whatever it is called, only its content counts.
+        let mut whole = Vec::new();
+        entry.by_ref().take(8).read_to_end(&mut whole).ok()?;
+        if whole.len() < 8 {
+            return Some(());
+        }
+        let is_class = whole[..4] == [0xca, 0xfe, 0xba, 0xbe] && whole[7] >= 45;
+        let is_archive = whole[..4] == *b"PK\x03\x04";
+        if !is_class && !is_archive {
+            return Some(());
+        }
+        if is_archive && depth == MAX_DEPTH || entry.size() > MAX_ENTRY {
+            return None;
+        }
+        entry.take(MAX_ENTRY).read_to_end(&mut whole).ok()?;
+        if whole.len() as u64 > MAX_ENTRY {
+            return None;
+        }
+        if is_archive {
+            self.archive(&whole, depth + 1);
+        } else {
+            self.class(Class::read(&whole)?, &whole);
+        }
+        Some(())
     }
 
     fn class(&mut self, class: Class, code: &[u8]) {
@@ -497,5 +525,33 @@ pub(super) mod tests {
             assert_eq!(signs(&jar(&[("a/Fake.class", &class)])), []);
         }
         assert_eq!(signs(b"no archive"), []);
+    }
+
+    #[test]
+    fn what_it_cannot_examine_is_not_clean() {
+        let class = class(&[], &[], &[]);
+        let inside = |mut file: Vec<u8>, times| {
+            for _ in 0..times {
+                file = jar(&[("inner.jar", &file)]);
+            }
+            file
+        };
+        let plain = jar(&[("a/Fake.class", &class)]);
+        assert_eq!(signs(&inside(plain.clone(), 3)), []);
+        assert_eq!(signs(&inside(plain.clone(), 4)), [Sign::Unread]);
+        let mut large = class.clone();
+        large.resize(MAX_ENTRY as usize + 1, 0);
+        assert_eq!(signs(&jar(&[("a/Fake.class", &large)])), [Sign::Unread]);
+        assert_eq!(
+            signs(&jar(&[("a/Fake.class", &class[..20])])),
+            [Sign::Unread]
+        );
+        // Something else of that size is no code.
+        large[0] = 0;
+        assert_eq!(signs(&jar(&[("a/music.ogg", &large)])), []);
+        let mut broken = plain;
+        let end = broken.windows(4).rposition(|end| end == ARCHIVE_END);
+        broken[end.unwrap() + 16..][..4].fill(0xff);
+        assert_eq!(signs(&broken), [Sign::Unread]);
     }
 }
