@@ -11,6 +11,7 @@ import { route, navigate, openCreate, openAccountSwitcher } from '../route';
 import type { InterfaceRoute } from '../local-state';
 import { launchSessions } from '../../launch/state';
 import { instances } from '../../instances/state';
+import { installProgress } from '../../install/queue';
 import { instanceInstallStatus } from '../../install/status';
 import { activeAccount } from '../../accounts/snapshot';
 import { accountSkinSrc } from '../../accounts/player-skin';
@@ -108,6 +109,10 @@ function RailButton({
   );
 }
 
+function InstallRing({ active }: { active: boolean }): JSX.Element {
+  return <Ring size={44} edge={12} progress={(active && installProgress.value?.pct) || null} />;
+}
+
 function RailTray(): JSX.Element {
   const current = route.value;
   const list = [...instances.value].sort((a, b) => recentTime(b) - recentTime(a) || a.name.localeCompare(b.name));
@@ -158,7 +163,7 @@ function RailTray(): JSX.Element {
                 {...tipProps(label, 'right')}
               >
                 <InstanceTile inst={inst} className="cp-rail-tile-art" />
-                {installing && <Ring size={44} edge={12} progress={install.progress?.pct || null} />}
+                {installing && <InstallRing active={install.state === 'active'} />}
               </button>
             );
           })}

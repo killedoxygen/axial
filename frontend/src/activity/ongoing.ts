@@ -4,7 +4,7 @@ import type { EnrichedInstance } from '../generated/EnrichedInstance';
 import type { Fault } from '../generated/Fault';
 import type { SessionSnapshot } from '../generated/SessionSnapshot';
 import { brought, current, importing } from '../import/state';
-import { activeDownload, downloadFailures, downloadQueue } from '../install/queue';
+import { activeDownload, downloadFailures, downloadQueue, installProgress } from '../install/queue';
 import { instances } from '../instances/state';
 import { launchSessionActivityLabel, launchSessionIsPlaying } from '../launch/presenters';
 import { launchSessions, launchState } from '../launch/state';
@@ -178,15 +178,16 @@ export function ongoing(): Ongoing[] {
   const install = activeDownload.value;
   if (install) {
     const isRemoval = install.item.content?.action.kind === 'uninstall';
+    const { pct, label } = installProgress.value ?? { pct: 0, label: '' };
     const doing = isRemoval ? 'Removing' : 'Downloading';
     busy.push({
       key: 'install',
       state: isRemoval ? 'removing' : 'fetching',
-      label: install.pct > 0 ? `${doing} ${install.pct}%` : doing,
+      label: pct > 0 ? `${doing} ${pct}%` : doing,
       title: install.displayName || install.item.version_id,
-      line: install.pct > 0 ? `${install.label}, ${install.pct}%` : install.label,
+      line: pct > 0 ? `${label}, ${pct}%` : label,
       tone: 'accent',
-      progress: install.pct / 100,
+      progress: pct / 100,
       outcome: isRemoval ? 'Removed' : 'Installed',
       open: openDownloads,
     });

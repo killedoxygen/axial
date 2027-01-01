@@ -5,12 +5,6 @@ import type { EnrichedInstance } from '../generated/EnrichedInstance';
 
 export type InstanceInstallCandidate = Pick<EnrichedInstance, 'version_id' | 'install_target'>;
 
-export type InstanceInstallProgress = {
-  pct: number;
-  label: string;
-  displayName?: string;
-};
-
 export type InstanceInstallStatus = {
   item: InstallItem | null;
   target: string;
@@ -19,7 +13,6 @@ export type InstanceInstallStatus = {
   /** Nothing is installing any more, but the instance has not been re-read since: its readiness is from before. */
   settling: boolean;
   label: string;
-  progress: InstanceInstallProgress | null;
   failure: DownloadFailure | null;
 };
 
@@ -32,11 +25,9 @@ export function instanceInstallStatus(inst: InstanceInstallCandidate): InstanceI
   const queued = downloadQueue.value.find((candidate) => matches(candidate.install_item));
   const failure = downloadFailures.value.find((candidate) => matches(candidate.item)) ?? null;
   const item = activeInstall?.item ?? queued?.install_item ?? failure?.item ?? expectedItem;
-  const progress = activeInstall
-    ? { pct: activeInstall.pct, label: activeInstall.label, displayName: activeInstall.displayName }
-    : null;
-  const state = progress ? 'active' : queued ? 'queued' : failure ? 'failed' : 'idle';
-  const label = progress?.displayName || queued?.label || failure?.displayName || item?.version_id || inst.version_id;
+  const state = activeInstall ? 'active' : queued ? 'queued' : failure ? 'failed' : 'idle';
+  const label =
+    activeInstall?.displayName || queued?.label || failure?.displayName || item?.version_id || inst.version_id;
 
   return {
     item,
@@ -45,7 +36,6 @@ export function instanceInstallStatus(inst: InstanceInstallCandidate): InstanceI
     installing: state === 'active' || state === 'queued',
     settling: state === 'idle' && installedStateSettling.value,
     label,
-    progress,
     failure,
   };
 }
