@@ -874,9 +874,7 @@ async fn detached_setup_ready_resume(refuse_acknowledgement: bool) {
         .exclusions()
         .try_acquire(
             std::iter::empty::<String>(),
-            [crate::install::queue::library_artifact(
-                &library_id.to_string(),
-            )],
+            [crate::tasks::ArtifactKey(library_id)],
         )
         .unwrap();
     let blocker = service
@@ -1158,9 +1156,7 @@ async fn first_instance_still_queues_uninstalled_runtime() {
         .exclusions()
         .try_acquire_read_artifacts(
             std::iter::empty::<String>(),
-            [crate::install::queue::library_artifact(
-                &pin.library_id().to_string(),
-            )],
+            [crate::tasks::ArtifactKey(pin.library_id())],
         )
         .unwrap();
     let service = Arc::new(service);

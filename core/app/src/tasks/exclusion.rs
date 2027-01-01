@@ -4,20 +4,11 @@ use std::{
 };
 use tokio::sync::broadcast;
 
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub struct ArtifactKey {
-    root: String,
-    artifact: String,
-}
+use crate::library::LibraryId;
 
-impl ArtifactKey {
-    pub fn new(root: impl Into<String>, artifact: impl Into<String>) -> Self {
-        Self {
-            root: root.into(),
-            artifact: artifact.into(),
-        }
-    }
-}
+/// The game files of a library, which all its instances share.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct ArtifactKey(pub LibraryId);
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum Key {
@@ -274,7 +265,7 @@ mod tests {
     fn a_lease_lasts_until_its_last_clone_and_says_what_it_released() {
         let exclusions = Exclusions::new();
         let lease = exclusions
-            .try_acquire(["b", "a", "a"], [ArtifactKey::new("root", "runtime")])
+            .try_acquire(["b", "a", "a"], [ArtifactKey(LibraryId::new())])
             .unwrap();
         let clone = lease.clone();
         drop(lease);
@@ -290,12 +281,12 @@ mod tests {
     #[test]
     fn games_share_the_game_files_that_an_installation_needs_for_itself() {
         let exclusions = Exclusions::new();
-        let artifacts = ArtifactKey::new("library", "managed-game-artifacts");
-        let session = |id| exclusions.try_acquire_read_artifacts([id], [artifacts.clone()]);
+        let artifacts = ArtifactKey(LibraryId::new());
+        let session = |id| exclusions.try_acquire_read_artifacts([id], [artifacts]);
         let first = session("instance-a").unwrap();
         let second = session("instance-b").unwrap();
         assert_busy(exclusions.try_acquire_read_artifacts(["instance-a"], []));
-        let install = || exclusions.try_acquire(["instance-c"], [artifacts.clone()]);
+        let install = || exclusions.try_acquire(["instance-c"], [artifacts]);
         assert_busy(install());
         drop(first);
         assert_busy(install());

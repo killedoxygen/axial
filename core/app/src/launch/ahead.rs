@@ -319,9 +319,7 @@ impl LaunchCoordinator {
             .exclusions()
             .try_acquire_read_artifacts(
                 std::iter::empty::<String>(),
-                [crate::install::queue::library_artifact(
-                    &pin.library_id().to_string(),
-                )],
+                [crate::tasks::ArtifactKey(pin.library_id())],
             )
             .ok()?;
         let global = self.settings.current().ok()?;
