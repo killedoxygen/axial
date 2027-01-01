@@ -87,8 +87,9 @@ fn session_id(id: &str) -> Result<(), LaunchError> {
 
 async fn kill(State(state): State<LaunchState>, Path(id): Path<String>) -> ApiResult<()> {
     session_id(&id)?;
-    let stopped = state.sessions.stop_by_session_id(&id);
-    stopped.map_err(|_| LaunchError::InstanceNotFound)?;
+    if !state.sessions.stop_by_session_id(&id) {
+        return Err(LaunchError::InstanceNotFound.into());
+    }
     Ok(Json(()))
 }
 

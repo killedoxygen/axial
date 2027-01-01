@@ -50,7 +50,6 @@ pub(super) fn session_error(error: SessionError) -> LaunchError {
         SessionError::Busy => LaunchError::InstanceBusy,
         SessionError::Closing => LaunchError::Closed,
         SessionError::AtCapacity => LaunchError::AtCapacity,
-        SessionError::NotFound => LaunchError::PreparationFailed,
         SessionError::Unrecorded(trouble) => LaunchError::Files(trouble),
     }
 }
