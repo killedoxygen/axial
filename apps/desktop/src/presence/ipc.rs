@@ -4,7 +4,6 @@ use serde_json::{Value, json};
 use std::{fmt, future::Future, path::PathBuf, time::Duration};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-/// Axial's application at Discord. It is public, not a secret.
 pub(super) const APPLICATION_ID: &str = "1515476847465336954";
 
 pub(super) const OP_HANDSHAKE: u32 = 0;
