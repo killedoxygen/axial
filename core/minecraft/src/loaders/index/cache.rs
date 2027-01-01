@@ -28,9 +28,9 @@ pub async fn resolve_cached<T: Serialize + DeserializeOwned>(
             let _ = write(library, name, &new);
             Ok((new.value, true))
         }
-        Err(
-            error @ (LoaderError::ProviderUnavailable(_) | LoaderError::ProviderDataInvalid(_)),
-        ) => kept.map(|kept| (kept.value, false)).ok_or(error),
+        Err(error @ LoaderError::ProviderUnavailable) => {
+            kept.map(|kept| (kept.value, false)).ok_or(error)
+        }
         Err(error) => Err(error),
     }
 }
@@ -60,7 +60,6 @@ fn is_new(fetched_at_ms: i64, keep_for: Duration) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::loaders::types::LoaderProviderFailureKind;
 
     const NAME: &str = "catalog.json";
     const MINUTE: Duration = Duration::from_secs(60);
@@ -82,9 +81,7 @@ mod tests {
     }
 
     fn no_answer() -> Result<&'static str, LoaderError> {
-        Err(LoaderError::ProviderUnavailable(
-            LoaderProviderFailureKind::HttpServer,
-        ))
+        Err(LoaderError::ProviderUnavailable)
     }
 
     #[tokio::test]
@@ -112,7 +109,7 @@ mod tests {
         let library = tempfile::tempdir().unwrap();
         assert!(matches!(
             ask(library.path(), no_answer()).await,
-            Err(LoaderError::ProviderUnavailable(_))
+            Err(LoaderError::ProviderUnavailable)
         ));
         let old = kept_at(1, LOADER_CATALOG_SCHEMA_VERSION);
         write(library.path(), NAME, &old).unwrap();

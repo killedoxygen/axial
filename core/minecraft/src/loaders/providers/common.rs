@@ -1,10 +1,10 @@
-use crate::fetch::{self, FetchError, Want};
+use crate::fetch::{self, Want};
 use crate::lifecycle::LifecycleChannel;
 use crate::loaders::api::build_id_for;
 use crate::loaders::installed_version_id_for;
 use crate::loaders::types::{
     LoaderBuildMetadata, LoaderBuildRecord, LoaderComponentId, LoaderError, LoaderGameVersion,
-    LoaderInstallSource, LoaderProviderFailureKind, LoaderSelectionMeta, LoaderSelectionReason,
+    LoaderInstallSource, LoaderSelectionMeta, LoaderSelectionReason,
 };
 use crate::version_meta::{MinecraftVersionMeta, compare_numeric_series};
 use serde::Deserialize;
@@ -87,33 +87,16 @@ const MAX_ANSWER: u64 = 8 << 20;
 async fn fetch_list(url: &str) -> Result<Vec<u8>, LoaderError> {
     fetch::fetch(&Want::new(url, MAX_ANSWER))
         .await
-        .map_err(|error| {
-            use LoaderProviderFailureKind as Kind;
-            if let FetchError::TooLarge { .. } = error {
-                return LoaderError::ProviderDataInvalid(Kind::ResponseTooLarge);
-            }
-            LoaderError::ProviderUnavailable(match error.status() {
-                Some(404) => Kind::HttpNotFound,
-                Some(429) => Kind::HttpRateLimited,
-                Some(500..) => Kind::HttpServer,
-                Some(_) => Kind::HttpStatus,
-                None if error.is_timeout() => Kind::Timeout,
-                None => Kind::Network,
-            })
-        })
-}
-
-fn unreadable() -> LoaderError {
-    LoaderError::ProviderDataInvalid(LoaderProviderFailureKind::SchemaInvalid)
+        .map_err(|_| LoaderError::ProviderUnavailable)
 }
 
 pub(super) async fn fetch_json<T: DeserializeOwned>(url: &str) -> Result<T, LoaderError> {
     let bytes = fetch_list(url).await?;
-    serde_json::from_slice(&bytes).map_err(|_| unreadable())
+    serde_json::from_slice(&bytes).map_err(|_| LoaderError::ProviderUnavailable)
 }
 
 pub(super) async fn fetch_text(url: &str) -> Result<String, LoaderError> {
-    String::from_utf8(fetch_list(url).await?).map_err(|_| unreadable())
+    String::from_utf8(fetch_list(url).await?).map_err(|_| LoaderError::ProviderUnavailable)
 }
 
 /// The versions of Minecraft that Fabric or Quilt know.
@@ -146,7 +129,7 @@ pub fn provider_installed_version_id(
     loader_version: &str,
 ) -> Result<String, LoaderError> {
     installed_version_id_for(component_id, minecraft_version, loader_version)
-        .map_err(|_| unreadable())
+        .map_err(|_| LoaderError::ProviderUnavailable)
 }
 
 pub fn parse_maven_versions(xml: &str) -> Vec<String> {
@@ -362,9 +345,7 @@ mod tests {
         neoforge_to_minecraft_version, parse_maven_versions, provider_installed_version_id,
         split_forge_coordinate,
     };
-    use crate::loaders::types::{
-        LoaderComponentId, LoaderError, LoaderProviderFailureKind, LoaderSelectionReason,
-    };
+    use crate::loaders::types::{LoaderComponentId, LoaderError, LoaderSelectionReason};
 
     #[test]
     fn detects_common_prerelease_loader_markers() {
@@ -467,14 +448,11 @@ mod tests {
     }
 
     #[test]
-    fn invalid_provider_coordinate_is_a_schema_failure() {
+    fn an_invalid_version_makes_the_list_unreadable() {
         let error = provider_installed_version_id(LoaderComponentId::Fabric, "1.21.1", " invalid")
             .expect_err("invalid provider coordinate");
 
-        assert!(matches!(
-            error,
-            LoaderError::ProviderDataInvalid(LoaderProviderFailureKind::SchemaInvalid)
-        ));
+        assert!(matches!(error, LoaderError::ProviderUnavailable));
     }
 
     #[test]

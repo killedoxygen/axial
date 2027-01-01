@@ -149,18 +149,6 @@ impl<T> CachedCatalog<T> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LoaderProviderFailureKind {
-    Network,
-    Timeout,
-    HttpNotFound,
-    HttpRateLimited,
-    HttpServer,
-    HttpStatus,
-    ResponseTooLarge,
-    SchemaInvalid,
-}
-
 #[derive(Debug, Error)]
 pub enum LoaderError {
     #[error("invalid minecraft version")]
@@ -171,10 +159,8 @@ pub enum LoaderError {
     BuildNotFound(String),
     #[error("loader profile is invalid: {0}")]
     InvalidProfile(String),
-    #[error("loader provider is unavailable: {0:?}")]
-    ProviderUnavailable(LoaderProviderFailureKind),
-    #[error("loader provider data is invalid: {0:?}")]
-    ProviderDataInvalid(LoaderProviderFailureKind),
+    #[error("the list of a loader could not be read")]
+    ProviderUnavailable,
     #[error("loader processor failed: {0}")]
     ProcessorFailed(String),
     #[error(transparent)]
@@ -193,8 +179,7 @@ impl LoaderError {
             Self::InvalidBuildId => "invalid_build_id",
             Self::BuildNotFound(_) => "build_not_found",
             Self::InvalidProfile(_) => "invalid_profile",
-            Self::ProviderUnavailable(_) => "provider_unavailable",
-            Self::ProviderDataInvalid(_) => "provider_data_invalid",
+            Self::ProviderUnavailable => "provider_unavailable",
             Self::ProcessorFailed(_) => "processor_failed",
             Self::Download(DownloadError::Fetch(_)) => "request",
             Self::Download(DownloadError::Metadata(_)) => "metadata",
