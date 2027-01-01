@@ -59,31 +59,24 @@ test('deduplicates concurrent requests and retries failures', async () => {
   assert.equal(calls, 2);
 });
 
-test('bounds speculative requests and cancels queued work', async () => {
+test('asks for no more than three details ahead', async () => {
   const requests = new Map<string, ReturnType<typeof deferred<string>>>();
-  const started: string[] = [];
-  const cache = createDetailCache(
-    (key) => {
-      started.push(key);
-      const request = deferred<string>();
-      requests.set(key, request);
-      return request.promise;
-    },
-    { maxPrefetchConcurrency: 2 },
-  );
+  const cache = createDetailCache((key) => {
+    const request = deferred<string>();
+    requests.set(key, request);
+    return request.promise;
+  });
 
-  cache.schedulePrefetch('a');
-  cache.schedulePrefetch('b');
-  const cancelC = cache.schedulePrefetch('c');
-  assert.deepEqual(started, ['a', 'b']);
-
-  cancelC();
-  requests.get('a')?.resolve('a');
-  requests.get('b')?.resolve('b');
+  for (const key of ['a', 'b', 'c', 'd']) cache.schedulePrefetch(key);
   await settle();
+  assert.deepEqual([...requests.keys()], ['a', 'b', 'c']);
 
-  assert.deepEqual(started, ['a', 'b']);
-  assert.equal(cache.cached('c'), undefined);
+  requests.get('a')!.resolve('a');
+  await settle();
+  cache.schedulePrefetch('d');
+  await settle();
+  assert.deepEqual([...requests.keys()], ['a', 'b', 'c', 'd']);
+  assert.equal(cache.cached('a'), 'a');
 });
 
 test('cancels delayed prefetch and keeps speculative failures retryable', async () => {
@@ -108,16 +101,14 @@ test('cancels delayed prefetch and keeps speculative failures retryable', async 
 test('gameplay drops speculative work and retained results while explicit reads still finish', async () => {
   const calls: string[] = [];
   const first = deferred<string>();
-  const cache = createDetailCache(
-    (key) => {
-      calls.push(key);
-      return key === 'first' ? first.promise : Promise.resolve(key);
-    },
-    { maxPrefetchConcurrency: 1 },
-  );
+  const cache = createDetailCache((key) => {
+    calls.push(key);
+    return key === 'first' ? first.promise : Promise.resolve(key);
+  });
   await cache.load('visible');
   cache.schedulePrefetch('first');
-  cache.schedulePrefetch('queued');
+  await settle();
+  cache.schedulePrefetch('waiting');
   cache.setIdle(true);
   cache.schedulePrefetch('hidden');
   first.resolve('first');

@@ -5,27 +5,18 @@ import type { ContentDetail } from '../generated/ContentDetail';
 const DETAIL_CACHE_MAX = 32;
 const DETAIL_FRESH_FOR_MS = 2 * 60 * 1000;
 const DETAIL_MAX_AGE_MS = 15 * 60 * 1000;
-const DETAIL_PREFETCH_CONCURRENCY = 3;
+/** How many details are asked for at once before one that nobody opened yet has to wait for that. */
+const PREFETCH_LIMIT = 3;
 
 interface CacheEntry<T> {
   value: T;
   loadedAt: number;
 }
 
-interface PrefetchJob {
-  key: string;
-  listeners: Set<symbol>;
-  timer: ReturnType<typeof setTimeout> | null;
-  dueAt: number;
-  queued: boolean;
-  running: boolean;
-}
-
 export interface DetailCacheOptions {
   maxEntries?: number;
   freshForMs?: number;
   maxAgeMs?: number;
-  maxPrefetchConcurrency?: number;
   now?: () => number;
 }
 
@@ -41,27 +32,17 @@ export function createDetailCache<T>(
   fetchDetail: (key: string) => Promise<T>,
   options: DetailCacheOptions = {},
 ): DetailCache<T> {
-  const maxEntries = Math.max(1, options.maxEntries ?? DETAIL_CACHE_MAX);
-  const freshForMs = Math.max(0, options.freshForMs ?? DETAIL_FRESH_FOR_MS);
-  const maxAgeMs = Math.max(freshForMs, options.maxAgeMs ?? DETAIL_MAX_AGE_MS);
-  const maxPrefetchConcurrency = Math.max(1, options.maxPrefetchConcurrency ?? DETAIL_PREFETCH_CONCURRENCY);
+  const maxEntries = options.maxEntries ?? DETAIL_CACHE_MAX;
+  const freshForMs = options.freshForMs ?? DETAIL_FRESH_FOR_MS;
+  const maxAgeMs = options.maxAgeMs ?? DETAIL_MAX_AGE_MS;
   const now = options.now ?? Date.now;
 
   const entries = new Map<string, CacheEntry<T>>();
   const inflight = new Map<string, Promise<T>>();
-  const prefetchJobs = new Map<string, PrefetchJob>();
-  const prefetchQueue: PrefetchJob[] = [];
-  let activePrefetches = 0;
   let idle = false;
   const setIdle = (next: boolean): void => {
     idle = next;
-    if (!idle) return;
-    entries.clear();
-    for (const job of prefetchJobs.values()) {
-      if (job.timer) clearTimeout(job.timer);
-    }
-    prefetchJobs.clear();
-    prefetchQueue.length = 0;
+    if (idle) entries.clear();
   };
 
   const entry = (key: string, touch: boolean): CacheEntry<T> | undefined => {
@@ -104,104 +85,23 @@ export function createDetailCache<T>(
     const pending = inflight.get(key);
     if (pending) return pending;
 
-    let request: Promise<T>;
-    try {
-      request = fetchDetail(key);
-    } catch (error) {
-      return Promise.reject(error);
-    }
-
-    const tracked = request
+    const request = fetchDetail(key)
       .then((value) => {
         if (!idle) store(key, value);
         return value;
       })
-      .finally(() => {
-        if (inflight.get(key) === tracked) inflight.delete(key);
-      });
-    inflight.set(key, tracked);
-    return tracked;
-  };
-
-  const finishPrefetch = (job: PrefetchJob): void => {
-    activePrefetches -= 1;
-    if (prefetchJobs.get(job.key) === job) prefetchJobs.delete(job.key);
-    pumpPrefetches();
-  };
-
-  const pumpPrefetches = (): void => {
-    while (activePrefetches < maxPrefetchConcurrency) {
-      const job = prefetchQueue.shift();
-      if (!job) return;
-      if (prefetchJobs.get(job.key) !== job || job.listeners.size === 0) continue;
-
-      job.queued = false;
-      if (isFresh(job.key)) {
-        prefetchJobs.delete(job.key);
-        continue;
-      }
-
-      job.running = true;
-      activePrefetches += 1;
-      void load(job.key).then(
-        () => finishPrefetch(job),
-        () => finishPrefetch(job),
-      );
-    }
-  };
-
-  const enqueuePrefetch = (job: PrefetchJob): void => {
-    job.timer = null;
-    if (prefetchJobs.get(job.key) !== job || job.listeners.size === 0 || job.running || job.queued) return;
-    job.queued = true;
-    prefetchQueue.push(job);
-    pumpPrefetches();
-  };
-
-  const armPrefetch = (job: PrefetchJob, delayMs: number): void => {
-    const delay = Math.max(0, delayMs);
-    job.dueAt = Date.now() + delay;
-    if (delay === 0) {
-      enqueuePrefetch(job);
-      return;
-    }
-    job.timer = setTimeout(() => enqueuePrefetch(job), delay);
+      .finally(() => inflight.delete(key));
+    inflight.set(key, request);
+    return request;
   };
 
   const schedulePrefetch = (key: string, delayMs = 0): (() => void) => {
     if (idle || !key || isFresh(key)) return () => {};
 
-    const listener = Symbol(key);
-    let job = prefetchJobs.get(key);
-    if (job) {
-      job.listeners.add(listener);
-      const requestedDueAt = Date.now() + Math.max(0, delayMs);
-      if (job.timer && requestedDueAt < job.dueAt) {
-        clearTimeout(job.timer);
-        armPrefetch(job, delayMs);
-      }
-    } else {
-      job = {
-        key,
-        listeners: new Set([listener]),
-        timer: null,
-        dueAt: 0,
-        queued: false,
-        running: false,
-      };
-      prefetchJobs.set(key, job);
-      armPrefetch(job, delayMs);
-    }
-
-    let cancelled = false;
-    return () => {
-      if (cancelled) return;
-      cancelled = true;
-      job?.listeners.delete(listener);
-      if (!job || job.listeners.size > 0 || job.running) return;
-      if (job.timer) clearTimeout(job.timer);
-      if (prefetchJobs.get(key) === job) prefetchJobs.delete(key);
-    };
+    const timer = setTimeout(() => {
+      if (!idle && inflight.size < PREFETCH_LIMIT) void load(key).catch(() => {});
+    }, delayMs);
+    return () => clearTimeout(timer);
   };
 
   return { cached, load, schedulePrefetch, setIdle };
