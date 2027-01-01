@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 
 const DEFAULT_BASE_URL: &str = "https://api.modrinth.com/v2/";
 /// Projects, versions or hashes one provider request may name.
-const MAX_BULK_IDS: usize = 100;
+pub(super) const MAX_BULK_IDS: usize = 100;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ContentError {
@@ -267,6 +267,38 @@ impl ContentService {
             }
         }
         Ok(result)
+    }
+
+    /// The project and version of each of these files, by its SHA-512. With `newest`, the newest
+    /// version of that project that fits the filter and has one of the channels. What can't be
+    /// read is left out. At most [`MAX_BULK_IDS`] files.
+    pub async fn versions_of_files(
+        &self,
+        hashes: &[&str],
+        newest: Option<(&LoaderGameFilter, &[ReleaseChannel])>,
+    ) -> ContentResult<HashMap<String, (CanonicalId, ContentVersion)>> {
+        let mut path = "version_files";
+        let mut body = serde_json::json!({"hashes": hashes, "algorithm": "sha512"});
+        if let Some((filter, channels)) = newest {
+            validate_filter(filter)?;
+            path = "version_files/update";
+            // An empty list would match nothing.
+            body["loaders"] = serde_json::json!(filter.loader.as_ref().map(|it| [it]));
+            body["game_versions"] = serde_json::json!(filter.game_version.as_ref().map(|it| [it]));
+            body["version_types"] = serde_json::json!(channels);
+        }
+        let versions: HashMap<String, Box<RawValue>> = self
+            .read(path, &[], Some(body), MAX_VERSION_LIST_BYTES)
+            .await?;
+        let read = |version: &RawValue| -> ContentResult<_> {
+            let version: dto::Version = serde_json::from_str(version.get())?;
+            let project = CanonicalId::for_project(ProviderId::Modrinth, &version.project_id);
+            Ok((project, map_version(version)?))
+        };
+        let versions = versions.into_iter();
+        Ok(versions
+            .filter_map(|(hash, version)| Some((hash, read(&version).ok()?)))
+            .collect())
     }
 
     pub async fn version_identities(

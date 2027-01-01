@@ -483,6 +483,7 @@ mod tests {
                             "/v2/project/owned/version" | "/v2/versions" => {
                                 Json(json!([])).into_response()
                             }
+                            "/v2/version_files" => Json(json!({})).into_response(),
                             "/v2/projects"
                                 if uri.query().is_some_and(|query| query.contains("owned")) =>
                             {
@@ -811,7 +812,7 @@ mod tests {
         );
         assert_eq!(
             *fixture.paths.lock().unwrap(),
-            ["/v2/project/owned/version"]
+            ["/v2/version_files", "/v2/project/owned/version"]
         );
         assert!(directories.admit(&fixture.id).is_err());
         assert_eq!(
@@ -852,6 +853,7 @@ mod tests {
                 vec![
                     "/v2/project/removed/version",
                     "/v2/project/updateable/version",
+                    "/v2/version_files",
                 ],
             ),
             (
@@ -859,6 +861,7 @@ mod tests {
                 vec![
                     "/v2/project/unavailable/version",
                     "/v2/project/updateable/version",
+                    "/v2/version_files",
                 ],
             ),
             (
@@ -866,6 +869,7 @@ mod tests {
                 vec![
                     "/v2/project/dependent/version",
                     "/v2/project/updateable/version",
+                    "/v2/version_files",
                     "/v2/versions",
                 ],
             ),
