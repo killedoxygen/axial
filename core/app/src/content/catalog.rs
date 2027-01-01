@@ -120,15 +120,11 @@ impl ContentService {
 
     pub async fn detail(&self, id: &CanonicalId) -> ContentResult<ContentDetail> {
         let project = project_id_of(id)?;
-        let metadata = self
-            .read(
-                &format!("project/{project}"),
-                &[],
-                None,
-                MAX_PROVIDER_DETAIL_BYTES,
-            )
-            .await?;
-        let versions = self.version_list(&project, vec![]).await?;
+        let path = format!("project/{project}");
+        let (metadata, versions) = tokio::try_join!(
+            self.read(&path, &[], None, MAX_PROVIDER_DETAIL_BYTES),
+            self.version_list(&project, vec![]),
+        )?;
         map_project_detail(&project, metadata, versions)
     }
 
