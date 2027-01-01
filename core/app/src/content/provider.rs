@@ -17,9 +17,7 @@ const MAX_PROVIDER_ID_BYTES: usize = 256;
 
 pub(super) mod dto {
     use crate::content::model::DependencyKind;
-    use serde::de::{MapAccess, Visitor};
-    use serde::{Deserialize, Deserializer};
-    use std::fmt;
+    use serde::Deserialize;
 
     #[derive(Debug, Deserialize)]
     pub(crate) struct SearchResponse {
@@ -151,38 +149,6 @@ pub(super) mod dto {
         pub sha1: Option<String>,
         #[serde(default)]
         pub sha512: Option<String>,
-    }
-
-    pub(crate) struct VersionFilesResponse(pub Vec<(String, Version)>);
-
-    impl<'de> Deserialize<'de> for VersionFilesResponse {
-        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-        where
-            D: Deserializer<'de>,
-        {
-            struct VersionFilesVisitor;
-
-            impl<'de> Visitor<'de> for VersionFilesVisitor {
-                type Value = VersionFilesResponse;
-
-                fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                    formatter.write_str("a map from requested file hashes to content versions")
-                }
-
-                fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
-                where
-                    A: MapAccess<'de>,
-                {
-                    let mut entries = Vec::with_capacity(map.size_hint().unwrap_or(0));
-                    while let Some(entry) = map.next_entry()? {
-                        entries.push(entry);
-                    }
-                    Ok(VersionFilesResponse(entries))
-                }
-            }
-
-            deserializer.deserialize_map(VersionFilesVisitor)
-        }
     }
 }
 
@@ -1008,24 +974,16 @@ mod tests {
     }
 
     #[test]
-    fn batch_identity_validation_keeps_duplicate_json_keys_visible() {
+    fn batch_identities_must_be_requested_and_named_once() {
         let hash = "a".repeat(128);
-        let raw = format!(
-            r#"{{"{hash}":{{"id":"v1","project_id":"p1","name":"One","version_number":"1"}},"{hash}":{{"id":"v2","project_id":"p2","name":"Two","version_number":"2"}}}}"#
-        );
-        let response: dto::VersionFilesResponse = serde_json::from_str(&raw).unwrap();
-        assert_eq!(response.0.len(), 2);
         let requested = HashSet::from([hash.as_str()]);
         let mut seen = HashSet::new();
-        validate_batch_result_identity("hash", &response.0[0].0, &requested, &mut seen).unwrap();
-        assert!(
-            validate_batch_result_identity("hash", &response.0[1].0, &requested, &mut seen)
-                .is_err()
-        );
-        assert!(
-            validate_batch_result_identity("hash", &"b".repeat(128), &requested, &mut seen)
-                .is_err()
-        );
+        validate_batch_result_identity("hash", &hash, &requested, &mut seen).unwrap();
+        for refused in [&hash, &"b".repeat(128)] {
+            assert!(
+                validate_batch_result_identity("hash", refused, &requested, &mut seen).is_err()
+            );
+        }
         assert!(validate_unique_inputs("hash", &[hash.clone(), hash], valid_sha512).is_err());
         assert!(
             validate_unique_inputs(

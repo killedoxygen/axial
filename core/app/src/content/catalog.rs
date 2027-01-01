@@ -241,7 +241,7 @@ impl ContentService {
         for chunk in hashes.chunks(MAX_BULK_IDS) {
             let requested = chunk.iter().map(String::as_str).collect::<HashSet<_>>();
             let body = serde_json::json!({"hashes": chunk, "algorithm": "sha512"});
-            let versions: dto::VersionFilesResponse = self
+            let versions: HashMap<String, dto::Version> = self
                 .read(
                     "version_files",
                     &[],
@@ -249,7 +249,7 @@ impl ContentService {
                     MAX_PROVIDER_METADATA_BYTES,
                 )
                 .await?;
-            for (hash, version) in versions.0 {
+            for (hash, version) in versions {
                 validate_batch_result_identity("hash", &hash, &requested, &mut seen)?;
                 let mut files = version.files.iter();
                 let file = files.find(|file| file.hashes.sha512.as_ref() == Some(&hash));
