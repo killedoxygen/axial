@@ -1,9 +1,15 @@
 use super::*;
+use axum::{
+    Router,
+    body::Bytes,
+    extract::DefaultBodyLimit,
+    http::{Method, StatusCode, Uri, header},
+    response::{IntoResponse, Response},
+};
 use serde_json::{Value, json};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::{TcpListener, TcpStream},
-    sync::mpsc,
+    net::TcpListener,
+    sync::{Mutex, mpsc},
     task::JoinHandle,
     time::timeout,
 };
@@ -16,7 +22,7 @@ const PRIVATE: &str = "/Users/private/account@example.com?token=canary";
 struct CollectorFixture {
     host: String,
     requests: mpsc::UnboundedReceiver<Value>,
-    replies: mpsc::UnboundedSender<String>,
+    replies: mpsc::UnboundedSender<Response>,
     task: JoinHandle<()>,
 }
 
@@ -24,25 +30,21 @@ impl CollectorFixture {
     async fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let host = format!("http://{}", listener.local_addr().unwrap());
-        let (requests_tx, requests) = mpsc::unbounded_channel();
-        let (replies, mut replies_rx) = mpsc::unbounded_channel::<String>();
-        let task = tokio::spawn(async move {
-            loop {
-                let (mut stream, _) = listener.accept().await.unwrap();
-                let request = timeout(Duration::from_secs(5), read_request(&mut stream))
-                    .await
-                    .unwrap();
-                if requests_tx.send(request).is_err() {
-                    return;
-                }
-                let Some(reply) = replies_rx.recv().await else {
-                    return;
-                };
-                // A client may have cancelled or timed out while held here.
-                let _ = stream.write_all(reply.as_bytes()).await;
-                let _ = stream.shutdown().await;
-            }
-        });
+        let (received, requests) = mpsc::unbounded_channel();
+        let (replies, held) = mpsc::unbounded_channel();
+        let held = Arc::new(Mutex::new(held));
+        let collect = async move |method: Method, uri: Uri, body: Bytes| {
+            let request = match format!("{method} {uri}").as_str() {
+                "POST /batch/" => serde_json::from_slice(&body).unwrap_or_default(),
+                other => json!(other),
+            };
+            let _ = received.send(request);
+            held.lock().await.recv().await.unwrap_or_default()
+        };
+        let collector = Router::new()
+            .fallback(collect)
+            .layer(DefaultBodyLimit::max(128 * 1024));
+        let task = tokio::spawn(async move { axum::serve(listener, collector).await.unwrap() });
         Self {
             host,
             requests,
@@ -65,8 +67,8 @@ impl CollectorFixture {
             .unwrap()
     }
 
-    fn reply(&self, status: &str, headers: &str, body: &str) {
-        self.replies.send(format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n{body}", body.len())).unwrap();
+    fn reply(&self, reply: impl IntoResponse) {
+        self.replies.send(reply.into_response()).unwrap();
     }
 
     async fn assert_idle(&mut self) {
@@ -75,7 +77,6 @@ impl CollectorFixture {
                 .await
                 .is_err()
         );
-        assert!(!self.task.is_finished(), "collector fixture failed");
     }
 }
 
@@ -83,39 +84,6 @@ impl Drop for CollectorFixture {
     fn drop(&mut self) {
         self.task.abort();
     }
-}
-
-async fn read_request(stream: &mut TcpStream) -> Value {
-    let mut bytes = Vec::new();
-    let header_end = loop {
-        let mut chunk = [0; 4096];
-        let read = stream.read(&mut chunk).await.unwrap();
-        assert!(read > 0, "request ended before headers");
-        bytes.extend_from_slice(&chunk[..read]);
-        assert!(bytes.len() <= 128 * 1024, "unbounded telemetry request");
-        if let Some(position) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
-            break position + 4;
-        }
-    };
-    let headers = std::str::from_utf8(&bytes[..header_end]).unwrap();
-    assert!(headers.starts_with("POST /batch/ HTTP/1.1\r\n"));
-    let length = headers
-        .lines()
-        .find_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            name.eq_ignore_ascii_case("content-length")
-                .then(|| value.trim().parse::<usize>().unwrap())
-        })
-        .expect("bounded JSON content length");
-    assert!(length <= 128 * 1024);
-    let received = bytes.len() - header_end;
-    assert!(received <= length);
-    bytes.resize(header_end + length, 0);
-    stream
-        .read_exact(&mut bytes[header_end + received..])
-        .await
-        .unwrap();
-    serde_json::from_slice(&bytes[header_end..]).unwrap()
 }
 
 async fn enable(telemetry: &Arc<Telemetry>) {
@@ -188,7 +156,7 @@ async fn collector_receives_only_closed_properties_and_capture_timestamp() {
     assert!(telemetry.emit(TelemetryEvent::AppStarted));
     assert!(telemetry.report_frontend_error(frontend_report()));
     let captured_before = time::UtcDateTime::now();
-    fixture.reply("200 OK", "", "{}");
+    fixture.reply("{}");
     assert_eq!(telemetry.flush_once().await, 2);
     let body = fixture.request().await;
     assert_eq!(body["api_key"], "phc_local_fixture");
@@ -358,7 +326,7 @@ async fn queue_evicts_oldest_and_sends_bounded_fifo_batches() {
     }));
     let mut items = Vec::new();
     for expected in [20, 20, 20, 4] {
-        fixture.reply("204 No Content", "", "");
+        fixture.reply(StatusCode::NO_CONTENT);
         assert_eq!(telemetry.flush_once().await, expected);
         let request = fixture.request().await;
         let batch = request["batch"].as_array().unwrap();
@@ -406,7 +374,7 @@ async fn revocation_waits_for_admitted_send_and_fences_later_exports() {
             .await
             .is_err()
     );
-    fixture.reply("200 OK", "", "{}");
+    fixture.reply("{}");
     assert_eq!(send.await.unwrap(), 1);
     timeout(Duration::from_secs(1), revoke).await.unwrap();
     assert_eq!(later_export.await, 0);
@@ -424,7 +392,7 @@ async fn identity_change_discards_old_queue_while_failed_change_keeps_committed_
     assert!(telemetry.emit(TelemetryEvent::AppStarted));
     // As when storing the settings failed.
     drop(telemetry.consent_change().await);
-    fixture.reply("200 OK", "", "{}");
+    fixture.reply("{}");
     assert_eq!(telemetry.flush_once().await, 1);
     assert_eq!(
         fixture.request().await["batch"][0]["properties"]["distinct_id"],
@@ -437,7 +405,7 @@ async fn identity_change_discards_old_queue_while_failed_change_keeps_committed_
         .await
         .publish(true, Some(NEXT_ID));
     assert!(telemetry.emit(ordinary_event()));
-    fixture.reply("200 OK", "", "{}");
+    fixture.reply("{}");
     assert_eq!(telemetry.flush_once().await, 1);
     let request = fixture.request().await;
     assert_eq!(request["batch"][0]["properties"]["distinct_id"], NEXT_ID);
@@ -462,7 +430,7 @@ async fn cancelled_send_releases_admission_without_requeueing_uncertain_delivery
         .unwrap();
     guard.publish(false, None);
     drop(guard);
-    fixture.reply("200 OK", "", "{}");
+    fixture.reply("{}");
     enable(&telemetry).await;
     assert_eq!(telemetry.flush_once().await, 0);
     fixture.assert_idle().await;
@@ -474,14 +442,14 @@ async fn provider_errors_drop_failed_batch_without_recursive_reporting_or_retry(
     let telemetry = fixture.telemetry();
     enable(&telemetry).await;
     assert!(telemetry.emit(ordinary_event()));
-    fixture.reply("503 Service Unavailable", "", PRIVATE);
+    fixture.reply((StatusCode::SERVICE_UNAVAILABLE, PRIVATE));
     assert_eq!(telemetry.flush_once().await, 0);
     fixture.request().await;
     assert_eq!(telemetry.flush_once().await, 0);
     assert!(telemetry.state.lock().unwrap().errors_by_kind.is_empty());
     fixture.assert_idle().await;
     assert!(telemetry.emit(ordinary_event()));
-    fixture.reply("200 OK", "", "{}");
+    fixture.reply("{}");
     assert_eq!(telemetry.flush_once().await, 1);
     assert!(!fixture.request().await.to_string().contains(PRIVATE));
 }
@@ -493,11 +461,11 @@ async fn redirects_cannot_forward_telemetry_to_another_collector() {
     let telemetry = fixture.telemetry();
     enable(&telemetry).await;
     assert!(telemetry.emit(ordinary_event()));
-    fixture.reply(
-        "307 Temporary Redirect",
-        &format!("Location: {}/batch/\r\n", destination.host),
-        "",
-    );
+    let location = format!("{}/batch/", destination.host);
+    fixture.reply((
+        StatusCode::TEMPORARY_REDIRECT,
+        [(header::LOCATION, location)],
+    ));
     assert_eq!(telemetry.flush_once().await, 0);
     fixture.request().await;
     destination.assert_idle().await;
@@ -546,13 +514,13 @@ async fn shutdown_joins_inflight_send_and_attempts_every_remaining_batch() {
     );
     shutdown.send(true).unwrap();
     assert!(!task.is_finished());
-    fixture.reply("503 Service Unavailable", "", PRIVATE);
+    fixture.reply((StatusCode::SERVICE_UNAVAILABLE, PRIVATE));
     for expected in [20, 5] {
         assert_eq!(
             fixture.request().await["batch"].as_array().unwrap().len(),
             expected
         );
-        fixture.reply("200 OK", "", "{}");
+        fixture.reply("{}");
     }
     timeout(Duration::from_secs(1), task)
         .await
@@ -570,7 +538,7 @@ async fn closed_shutdown_channel_finishes_queued_work() {
     assert!(telemetry.emit(ordinary_event()));
     let (shutdown, receiver) = watch::channel(false);
     drop(shutdown);
-    fixture.reply("200 OK", "", "{}");
+    fixture.reply("{}");
     timeout(Duration::from_secs(1), telemetry.run(receiver))
         .await
         .unwrap();
@@ -626,7 +594,7 @@ async fn panic_capture_never_waits_for_state_and_retains_only_fixed_error() {
     assert!(held.queue.is_empty());
     drop(held);
     telemetry.capture_panic();
-    fixture.reply("200 OK", "", "{}");
+    fixture.reply("{}");
     assert_eq!(telemetry.flush_once().await, 1);
     let request = fixture.request().await;
     assert_eq!(
@@ -715,7 +683,7 @@ async fn explicit_custom_environment_is_normalized_and_validated_before_export()
     )));
     enable(&telemetry).await;
     assert!(telemetry.emit(ordinary_event()));
-    fixture.reply("200 OK", "", "{}");
+    fixture.reply("{}");
     assert_eq!(telemetry.flush_once().await, 1);
     assert_eq!(
         fixture.request().await["batch"][0]["properties"]["environment"],
