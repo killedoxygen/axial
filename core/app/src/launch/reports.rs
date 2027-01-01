@@ -253,34 +253,26 @@ pub struct LaunchReportStore {
 }
 
 fn stored_report(
-    tx: &rusqlite::Connection,
-    session_id: &str,
-) -> Result<Option<LaunchProofRecord>, ReportError> {
-    stored_report_row(tx, session_id, MAX_REPORT_BYTES)?
-        .map(|(instance_id, recorded_at, bytes)| {
-            decode_stored_report(
-                session_id,
-                &instance_id,
-                &recorded_at,
-                &bytes.ok_or(ReportError::TooLarge)?,
-            )
-        })
-        .transpose()
-}
-
-fn stored_report_row(
     db: &rusqlite::Connection,
     session_id: &str,
-    max_bytes: usize,
-) -> Result<Option<(String, String, Option<Vec<u8>>)>, ReportError> {
-    Ok(db
+) -> Result<Option<LaunchProofRecord>, ReportError> {
+    let row: Option<(String, String, Option<Vec<u8>>)> = db
         .query_row(
             "SELECT instance_id, recorded_at, CASE WHEN length(payload)<=?2 THEN payload END
              FROM launch_reports WHERE session_id = ?1",
-            params![session_id, max_bytes],
+            params![session_id, MAX_REPORT_BYTES],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
-        .optional()?)
+        .optional()?;
+    row.map(|(instance_id, recorded_at, bytes)| {
+        decode_stored_report(
+            session_id,
+            &instance_id,
+            &recorded_at,
+            &bytes.ok_or(ReportError::TooLarge)?,
+        )
+    })
+    .transpose()
 }
 
 fn decode_stored_report(
@@ -289,13 +281,14 @@ fn decode_stored_report(
     recorded_at: &str,
     bytes: &[u8],
 ) -> Result<LaunchProofRecord, ReportError> {
-    let saved = decode_report(bytes)?;
-    let original: LaunchProofRecord =
+    let saved: LaunchProofRecord =
         serde_json::from_slice(bytes).map_err(|_| ReportError::Invalid)?;
+    let mut clean = saved.clone();
+    sanitize_report(&mut clean, &Redactor::new(Vec::new()))?;
     if saved.session_id != session_id
         || saved.instance_id != instance_id
         || saved.recorded_at != recorded_at
-        || saved != original
+        || saved != clean
     {
         return Err(ReportError::Invalid);
     }
@@ -307,13 +300,10 @@ fn insert_report(
     report: &LaunchProofRecord,
     payload: &[u8],
 ) -> Result<(), ReportError> {
-    let changed = tx.execute(
+    tx.execute(
         "INSERT INTO launch_reports(session_id, instance_id, recorded_at, payload) VALUES (?1, ?2, ?3, ?4)",
         params![report.session_id, report.instance_id, report.recorded_at, payload],
     )?;
-    if changed != 1 {
-        return Err(ReportError::Invalid);
-    }
     Ok(())
 }
 
@@ -337,35 +327,21 @@ impl LaunchReportStore {
                 return Ok(());
             }
             let payload = encode_report(&report)?;
-            insert_report(tx, &report, &payload)?;
-            let saved = stored_report(tx, &report.session_id)?.ok_or(ReportError::Invalid)?;
-            if saved != report {
-                return Err(ReportError::Invalid);
-            }
-            Ok(())
+            insert_report(tx, &report, &payload)
         })
     }
 
     pub fn get(&self, session_id: &str) -> Result<Option<LaunchProofRecord>, ReportError> {
-        self.metadata
-            .read(|connection| Self::get_in(connection, session_id))
-    }
-
-    pub(crate) fn get_in(
-        connection: &rusqlite::Connection,
-        session_id: &str,
-    ) -> Result<Option<LaunchProofRecord>, ReportError> {
         if !valid_report_id(session_id) {
             return Err(ReportError::Invalid);
         }
-        stored_report(connection, session_id)
+        self.metadata
+            .read(|connection| stored_report(connection, session_id))
     }
 }
 
-pub fn encode_report(report: &LaunchProofRecord) -> Result<Vec<u8>, ReportError> {
-    let mut report = report.clone();
-    sanitize_report(&mut report, &Redactor::new(Vec::new()))?;
-    let bytes = serde_json::to_vec(&report).map_err(|_| ReportError::Invalid)?;
+fn encode_report(report: &LaunchProofRecord) -> Result<Vec<u8>, ReportError> {
+    let bytes = serde_json::to_vec(report).map_err(|_| ReportError::Invalid)?;
     if bytes.len() > MAX_REPORT_BYTES {
         return Err(ReportError::TooLarge);
     }
