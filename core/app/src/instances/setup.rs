@@ -50,7 +50,7 @@ use std::{
 use ts_rs::TS;
 
 pub(crate) struct ImportedSetup {
-    pub instance: Instance,
+    pub id: InstanceId,
     /// The game version is installed or on its way.
     pub install_ready: bool,
 }
@@ -78,8 +78,6 @@ pub struct LibraryView {
     /// What the install queue had completed before the instances were checked.
     pub registry_revision: u64,
 }
-
-type QueuedSetup = (Instance, CreateResultView);
 
 /// One accepted setup in the install queue.
 #[derive(Clone)]
@@ -429,13 +427,13 @@ impl SetupService {
         let attached = attached.map_err(|_| InstanceError::SettlementRequired)?;
         if attached.is_some() {
             return Ok(CreateInstanceResponse {
-                instance: self.instances.registry().get_live(id)?.instance,
+                id: id.clone(),
                 view_model: setup_queued_result(),
             });
         }
         if stored.is_none() {
             return Ok(CreateInstanceResponse {
-                instance: self.instances.registry().get_live(id)?.instance,
+                id: self.instances.registry().get_live(id)?.instance.id,
                 view_model: setup_result(true),
             });
         }
@@ -493,7 +491,7 @@ impl SetupService {
 
     pub(super) async fn finish_setup(
         &self,
-        work: TaskHandle<InstanceResult<QueuedSetup>>,
+        work: TaskHandle<InstanceResult<CreateInstanceResponse>>,
     ) -> InstanceResult<CreateInstanceResponse> {
         let installs = self.installs.clone();
         let (sender, receiver) = tokio::sync::oneshot::channel();
@@ -510,13 +508,9 @@ impl SetupService {
             drop(installs);
             let _ = sender.send(result);
         });
-        let (instance, view_model) = receiver
+        receiver
             .await
-            .map_err(|_| InstanceError::SettlementRequired)??;
-        Ok(CreateInstanceResponse {
-            instance,
-            view_model,
-        })
+            .map_err(|_| InstanceError::SettlementRequired)?
     }
 
     pub(super) async fn queue_setup(
@@ -524,7 +518,7 @@ impl SetupService {
         admitted: RegisteredInstance,
         prepared_pack: Option<super::from_pack::PreparedPackCreation>,
         retry: bool,
-    ) -> InstanceResult<QueuedSetup> {
+    ) -> InstanceResult<CreateInstanceResponse> {
         let (content, mutations) = self
             .content
             .as_ref()
@@ -546,24 +540,18 @@ impl SetupService {
             prepared_pack,
         };
         let result = self.installs.enqueue_setup(work, retry).await;
-        let instance = admitted.record().instance.clone();
-        let success = result.is_ok();
-        if success {
+        let id = admitted.record().instance.id.clone();
+        let view_model = if result.is_ok() {
             drop(admitted);
+            setup_queued_result()
         } else {
             self.pending
                 .lock()
                 .expect("setup pending lock poisoned")
-                .insert(instance.id.clone(), admitted);
-        }
-        Ok((
-            instance,
-            if success {
-                setup_queued_result()
-            } else {
-                setup_result(false)
-            },
-        ))
+                .insert(id.clone(), admitted);
+            setup_result(false)
+        };
+        Ok(CreateInstanceResponse { id, view_model })
     }
 
     pub fn instances(&self) -> &Arc<InstanceService> {
@@ -752,7 +740,7 @@ impl SetupService {
                     },
                 };
                 Ok(CreateInstanceResponse {
-                    instance,
+                    id: instance.id,
                     view_model,
                 })
             })
@@ -875,7 +863,7 @@ impl SetupService {
             .queue_missing_version(install, &instance.version_id, &pin, &cancel)
             .await;
         Ok(ImportedSetup {
-            instance,
+            id: instance.id,
             install_ready: queued.is_ok(),
         })
     }
@@ -1352,8 +1340,7 @@ fn preferred_build(builds: Vec<LoaderBuildRecord>) -> Option<LoaderBuildRecord> 
 
 #[derive(Serialize, TS)]
 pub struct CreateInstanceResponse {
-    #[serde(flatten)]
-    pub instance: Instance,
+    pub id: InstanceId,
     pub view_model: CreateResultView,
 }
 #[derive(Serialize, TS)]

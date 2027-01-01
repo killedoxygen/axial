@@ -5,7 +5,7 @@ use std::path::Path;
 
 use super::{
     copy::{Copier, Everything, made_again, unfinished},
-    create::{Contents, InstanceService, public_instance},
+    create::{Contents, InstanceService},
     model::{Instance, InstanceError, InstanceId, InstanceResult},
 };
 use crate::tasks::{CancellationToken, TaskHandle};
@@ -27,7 +27,7 @@ impl InstanceService {
             .try_spawn_blocking((pin.clone(), lease, source.clone()), move |cancel| {
                 let contents = Contents::Duplicate(source);
                 let record = service.publish(instance, &pin, contents, None, &cancel)?;
-                Ok(public_instance(record.instance))
+                Ok(record.instance)
             })
             .map_err(|_| InstanceError::Closed)
     }

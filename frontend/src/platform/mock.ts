@@ -1642,7 +1642,7 @@ function createInstance(body: unknown): CreateInstanceResponse {
   instanceFixtures.push(created);
 
   return {
-    ...publicInstance(created),
+    id: created.id,
     view_model: {
       state_id: 'created',
       tone: 'ok',
