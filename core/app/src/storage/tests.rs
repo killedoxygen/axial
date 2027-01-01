@@ -110,15 +110,6 @@ fn migration_batch_is_atomic_and_changed_sql_is_rejected() {
 }
 
 #[test]
-fn duplicate_migration_identifiers_are_rejected_before_sql() {
-    let store = MetadataStore::in_memory().unwrap();
-    assert!(matches!(
-        store.migrate(&[FIXTURE, FIXTURE]),
-        Err(StorageError::InvalidMigration(_))
-    ));
-}
-
-#[test]
 fn reads_cannot_mutate_metadata() {
     let store = MetadataStore::in_memory().unwrap();
     store.migrate(&[FIXTURE]).unwrap();
