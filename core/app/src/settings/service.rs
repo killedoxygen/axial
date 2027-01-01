@@ -42,7 +42,7 @@ impl SettingsService {
             let consent = tokio::select! {
                 biased;
                 _ = cancellation.cancelled() => return Err(SettingsError::Unavailable),
-                consent = owner.telemetry.consent_change_owned() => consent,
+                consent = owner.telemetry.consent_change() => consent,
             };
             if cancellation.is_cancelled() {
                 return Err(SettingsError::Unavailable);
