@@ -38,8 +38,7 @@ mod tests {
     use crate::loaders::types::{
         LoaderArtifactKind, LoaderBuildMetadata, LoaderBuildRecord, LoaderBuildSubjectKind,
         LoaderComponentId, LoaderGameVersion, LoaderInstallSource, LoaderInstallStrategy,
-        LoaderInstallability, LoaderSelectionMeta, LoaderSelectionReason, LoaderTerm,
-        LoaderVersionIndex,
+        LoaderInstallability, LoaderSelectionMeta, LoaderSelectionReason, LoaderVersionIndex,
     };
     use crate::types::VersionSubjectKind;
     use crate::version_meta::MinecraftVersionMeta;
@@ -142,15 +141,6 @@ mod tests {
             version_id: installed_version_id_for(component_id, "1.18.2", loader_version)
                 .expect("canonical installed version id"),
             build_meta: LoaderBuildMetadata {
-                terms: if default_rank >= 1_000 {
-                    vec![LoaderTerm::Recommended]
-                } else if default_rank >= 900 {
-                    vec![LoaderTerm::Latest]
-                } else if default_rank >= 800 {
-                    Vec::new()
-                } else {
-                    vec![LoaderTerm::Beta]
-                },
                 selection: LoaderSelectionMeta {
                     default_rank,
                     reason: if default_rank >= 1_000 {

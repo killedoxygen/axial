@@ -64,20 +64,6 @@ pub struct LoaderComponentRecord {
     pub name: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum LoaderTerm {
-    Recommended,
-    Latest,
-    Snapshot,
-    PreRelease,
-    ReleaseCandidate,
-    Beta,
-    Alpha,
-    Nightly,
-    Dev,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum LoaderSelectionReason {
@@ -102,8 +88,6 @@ pub struct LoaderSelectionMeta {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 pub struct LoaderBuildMetadata {
-    #[serde(default)]
-    pub terms: Vec<LoaderTerm>,
     #[serde(default)]
     pub selection: LoaderSelectionMeta,
 }

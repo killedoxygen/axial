@@ -58,6 +58,7 @@ pub async fn fetch_builds(
             infer_loader_build_metadata(loader_version, is_recommended, is_latest, None);
         apply_forge_promotion_selection(
             &mut build_meta,
+            loader_version,
             recommended.is_some(),
             is_recommended,
             is_latest,
