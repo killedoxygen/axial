@@ -16,7 +16,6 @@ import {
   fetchSessionLog,
   isCompressedLogArchive,
   isCurrentLog,
-  pickInitialLog,
   sortLogs,
 } from '../logs';
 import type { LogFilter } from '../logs';
@@ -52,7 +51,7 @@ function InstanceLogsPane({ inst, resources, processLive, onRefresh }: LogsPaneP
   const selected =
     (sessionLog && selection === sessionLog) || sortedLogs.some((log) => log.name === selection)
       ? selection
-      : sessionLog || pickInitialLog(logs);
+      : sessionLog || (sortedLogs[0]?.name ?? '');
   const selectedEntry = sortedLogs.find((log) => log.name === selected);
   const sessionSelected = Boolean(sessionLog && selected === sessionLog);
   const isLive = processLive && (sessionSelected || isCurrentLog(selected));
