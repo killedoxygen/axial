@@ -36,7 +36,6 @@ type Command = Result<TaskHandle<Result<ResourceCommand, ResourceError>>, Resour
 pub fn router(state: Resources) -> Router {
     Router::new()
         .route("/api/v1/instances/{id}/resources", listing(ResourceService::resources))
-        .route("/api/v1/instances/{id}/mods", listing(ResourceService::mods))
         .route(
             "/api/v1/instances/{id}/mods/metadata",
             listing(ResourceService::mod_metadata),
@@ -74,11 +73,6 @@ pub fn router(state: Resources) -> Router {
             }),
         )
         .route("/api/v1/instances/{id}/worlds", listing(ResourceService::worlds))
-        .route(
-            "/api/v1/instances/{id}/screenshots",
-            listing(ResourceService::screenshots),
-        )
-        .route("/api/v1/instances/{id}/logs", listing(ResourceService::logs))
         .route(
             "/api/v1/instances/{id}/logs/{name}",
             get(
@@ -350,9 +344,9 @@ mod tests {
         }
         let (_, listed) = profile
             .api
-            .read(&format!("/api/v1/instances/{id}/mods"))
+            .read(&format!("/api/v1/instances/{id}/resources"))
             .await;
-        assert_eq!(listed.as_array().unwrap().len(), 1);
+        assert_eq!(listed["mods"].as_array().unwrap().len(), 1);
         assert!(!game.join("mods/again.jar").exists());
         profile.close().await;
     }
