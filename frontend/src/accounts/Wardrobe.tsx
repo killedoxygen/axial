@@ -387,14 +387,7 @@ export function Wardrobe({
         <AccountPicker />
       </PageTop>
 
-      <div
-        ref={bodyRef}
-        class="cp-wardrobe"
-        onDragEnter={upload.uploadDrop.onDragEnter}
-        onDragOver={upload.uploadDrop.onDragOver}
-        onDragLeave={upload.uploadDrop.onDragLeave}
-        onDrop={upload.uploadDrop.onDrop}
-      >
+      <div ref={bodyRef} class="cp-wardrobe" {...upload.uploadDrop}>
         {problems.map((text) => (
           <Notice key={text} tone="err" role="alert">
             <p>{text}</p>

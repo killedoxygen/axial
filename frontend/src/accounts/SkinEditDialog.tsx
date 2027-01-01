@@ -61,10 +61,7 @@ export function SkinEditDialog({
       onSave={(wear) => void edit.saveSkinMetadata(skin.texture_key, wear)}
       dropKey={skin.texture_key}
       data-drop={edit.editReplacementDragActive}
-      onDragEnter={edit.editReplacementDrop.onDragEnter}
-      onDragOver={edit.editReplacementDrop.onDragOver}
-      onDragLeave={edit.editReplacementDrop.onDragLeave}
-      onDrop={edit.editReplacementDrop.onDrop}
+      {...edit.editReplacementDrop}
     >
       <Field name="Name">
         <Input
