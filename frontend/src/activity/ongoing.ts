@@ -6,7 +6,6 @@ import type { SessionSnapshot } from '../generated/SessionSnapshot';
 import { brought, current, importing } from '../import/state';
 import { activeDownload, downloadFailures, downloadQueue } from '../install/queue';
 import { instances } from '../instances/state';
-import { launchSessionActivityLabel, launchSessionIsPlaying } from '../launch/presenters';
 import { launchSessions, launchState } from '../launch/state';
 import type { FaceTone, Look } from '../ui/Face';
 import { loaderOf } from '../ui/InstanceVisual';
@@ -134,13 +133,13 @@ export function ongoing(): Ongoing[] {
   for (const [id, session] of Object.entries(launchSessions.value)) {
     const inst = named(id);
     if (!inst) continue;
-    const isPlaying = launchSessionIsPlaying(session);
+    const isPlaying = session.view_model.playing;
     (isPlaying ? playing : starting).push({
       key: `play ${id}`,
       ...ofSession(session, versionOf(inst)),
       loader: loaderOf(inst),
       title: inst.name,
-      line: isPlaying ? 'Playing' : launchSessionActivityLabel(session),
+      line: isPlaying ? 'Playing' : session.view_model.label,
       since: isPlaying ? session.launched_at : undefined,
       inst,
       tone: 'accent',

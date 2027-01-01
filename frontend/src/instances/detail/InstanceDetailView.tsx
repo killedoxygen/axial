@@ -18,12 +18,6 @@ import { RetryInstall } from '../../install/DownloadFailureNotice';
 import { errMessage } from '../../app/toast';
 import { fmtRelative } from '../../ui/format';
 import { instanceInstallStatus } from '../../install/status';
-import {
-  launchSessionActivityLabel,
-  launchSessionCanStop,
-  launchSessionHasLiveProcess,
-  launchSessionIsPlaying,
-} from '../../launch/presenters';
 import type { EnrichedInstance } from '../../generated/EnrichedInstance';
 import { packs, resources as fetchInstanceResources, worlds as listWorlds } from '../api';
 import { type ResourceLoadState } from './resources';
@@ -77,15 +71,12 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
   const resourceRequest = useRef(0);
   const readingResources = useRef(false);
   const session = inst ? launchSessions.value[inst.id] : undefined;
-  const sessionActive = Boolean(session);
-  const playing = launchSessionIsPlaying(session);
-  const processLive = launchSessionHasLiveProcess(session);
+  const playing = session?.view_model.playing ?? false;
+  const processLive = session?.process_alive ?? false;
   // Not with the other resources: measuring large worlds takes a while, and only their own list needs it.
   const worlds = useListing(id, 'worlds', () => listWorlds(id), `${processLive} ${inst?.launch_action.state_id}`);
   const lastWorlds = useRef(worlds);
   lastWorlds.current = worlds;
-  const canStop = launchSessionCanStop(session);
-  const sessionLabel = launchSessionActivityLabel(session);
   const launch = launchState.value;
   const preparing = inst && launch.status === 'preparing' && launch.instanceId === inst.id ? launch : null;
   const selectTab = (next: Tab): void => {
@@ -196,10 +187,10 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
   const status = session ? (
     playing ? (
       <Status tone="accent">
-        {sessionLabel} <PlayClock since={session.launched_at} />
+        {session.view_model.label} <PlayClock since={session.launched_at} />
       </Status>
     ) : (
-      <Status busy>{sessionLabel}</Status>
+      <Status busy>{session.view_model.label}</Status>
     )
   ) : null;
 
@@ -235,8 +226,8 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
           </>
         }
       >
-        {sessionActive
-          ? canStop && (
+        {session
+          ? session.stop_allowed && (
               <Button
                 variant="secondary"
                 icon="stop"
