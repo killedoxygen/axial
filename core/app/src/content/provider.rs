@@ -590,20 +590,18 @@ pub(super) fn map_dependency(
         validate_provider_identity("dependency version", version_id)?;
     }
     if dependency.project_id.is_none() && dependency.version_id.is_none() {
+        // Without an identity only a requirement matters: one that names its file is kept, so that
+        // the install is refused.
+        if kind != DependencyKind::Required {
+            return Ok(None);
+        }
         let named = dependency.file_name.as_deref().is_some_and(|label| {
             !label.trim().is_empty() && label.len() <= 1024 && !label.chars().any(char::is_control)
         });
-        match kind {
-            // An embedded file comes with this one.
-            DependencyKind::Embedded if named || dependency.file_name.is_none() => return Ok(None),
-            // Keep a requirement that can't be identified, so that the install is
-            // refused.
-            DependencyKind::Required if named => {}
-            _ => {
-                return Err(ContentError::ProviderMetadataInvalid(
-                    "content dependency has no project or version identity".to_string(),
-                ));
-            }
+        if !named {
+            return Err(ContentError::ProviderMetadataInvalid(
+                "content dependency has no project or version identity".to_string(),
+            ));
         }
     }
     Ok(Some(ContentDependency {
@@ -898,7 +896,9 @@ mod tests {
             {"project_id":"p3","dependency_type":"optional"},
             {"project_id":"p4","dependency_type":"embedded"},
             {"project_id":null,"version_id":null,"dependency_type":"embedded",
-                "file_name":"CatEyes-v7_Fabric-1.21.1.jar"}
+                "file_name":"CatEyes-v7_Fabric-1.21.1.jar"},
+            {"project_id":null,"version_id":null,"dependency_type":"optional","file_name":null},
+            {"file_name":"Rival.jar","dependency_type":"incompatible"}
         ]))
         .unwrap();
         let identity = map_identity(raw).unwrap();
@@ -928,21 +928,18 @@ mod tests {
     }
 
     #[test]
-    fn dependency_edges_need_a_valid_identity_or_an_embedded_or_required_file_label() {
+    fn requirements_need_an_identity_or_a_file_label_and_identities_are_valid() {
         let label = "CatEyes-v7_Fabric-1.21.1.jar";
         let long = "x".repeat(1025);
         let refused = [
-            ("optional", None, None, Some(label)),
-            ("incompatible", None, None, Some(label)),
             ("required", None, None, None),
             ("embedded", Some("../bad"), None, Some(label)),
             ("embedded", None, Some(""), Some(label)),
         ]
         .into_iter()
         .chain(
-            ["", " ", "bad\nlabel", long.as_str()].map(|bad| ("embedded", None, None, Some(bad))),
-        )
-        .chain(["", "bad\nlabel", long.as_str()].map(|bad| ("required", None, None, Some(bad))));
+            ["", " ", "bad\nlabel", long.as_str()].map(|bad| ("required", None, None, Some(bad))),
+        );
         for (kind, project, version, file) in refused {
             let raw = json!({"project_id":project,"version_id":version,
                 "dependency_type":kind,"file_name":file});

@@ -236,6 +236,7 @@ impl ContentService {
         Ok(result)
     }
 
+    /// What these files are, by their SHA-512. A version that can't be read is left out.
     pub async fn identify(
         &self,
         hashes: &[String],
@@ -246,7 +247,7 @@ impl ContentService {
         for chunk in hashes.chunks(MAX_BULK_IDS) {
             let requested = chunk.iter().map(String::as_str).collect::<HashSet<_>>();
             let body = serde_json::json!({"hashes": chunk, "algorithm": "sha512"});
-            let versions: HashMap<String, dto::Version> = self
+            let versions: HashMap<String, Box<RawValue>> = self
                 .read(
                     "version_files",
                     &[],
@@ -256,6 +257,9 @@ impl ContentService {
                 .await?;
             for (hash, version) in versions {
                 validate_batch_result_identity("hash", &hash, &requested, &mut seen)?;
+                let Ok(version) = serde_json::from_str::<dto::Version>(version.get()) else {
+                    continue;
+                };
                 let mut files = version.files.iter();
                 let file = files.find(|file| file.hashes.sha512.as_ref() == Some(&hash));
                 let size = file.map(|file| file.size).ok_or_else(|| {
@@ -263,11 +267,9 @@ impl ContentService {
                         "content hash identity has no matching published file".into(),
                     )
                 })?;
-                let identity = VersionIdentity {
-                    size,
-                    ..map_identity(version)?
-                };
-                result.insert(hash, identity);
+                if let Ok(identity) = map_identity(version) {
+                    result.insert(hash, VersionIdentity { size, ..identity });
+                }
             }
         }
         Ok(result)
@@ -577,6 +579,20 @@ mod tests {
         assert!(requests[0].line.starts_with("POST /v2/version_files "));
         let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
         assert_eq!(body, json!({"hashes":[hash],"algorithm":"sha512"}));
+    }
+
+    #[tokio::test]
+    async fn a_file_whose_version_cannot_be_read_does_not_hide_the_others() {
+        let [readable, other] = ["a", "b"].map(|digit| digit.repeat(128));
+        let mut unreadable = published_version("p2", "v2");
+        unreadable["files"][0]["hashes"]["sha512"] = json!(other);
+        unreadable["dependencies"] = json!([{"dependency_type":"required"}]);
+        let (service, server) = fixture(vec![Reply::json(
+            json!({&readable: published_version("p1", "v1"), &other: unreadable}),
+        )]);
+        let identities = service.identify(&[readable.clone(), other]).await.unwrap();
+        assert_eq!(identities.keys().collect::<Vec<_>>(), [&readable]);
+        server.finish();
     }
 
     #[tokio::test]
