@@ -45,4 +45,4 @@ pub enum MediaError {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
