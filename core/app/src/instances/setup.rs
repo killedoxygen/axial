@@ -260,7 +260,6 @@ impl SetupService {
         };
         Ok(InstanceSetupPlanResponse {
             plan_id,
-            expires_at_ms,
             selection_id: request.selection_id,
             plan,
         })
@@ -1225,7 +1224,6 @@ impl SetupService {
             auto: AutoBuildOption {
                 selection_id: format!("loader_auto|{source}|{minecraft}"),
                 label: "Automatic".into(),
-                detail: "Use the preferred compatible loader build.".into(),
                 enabled: auto_enabled,
                 disabled_reason: (!auto_enabled).then(|| {
                     if preferred.is_none() {
@@ -1261,9 +1259,7 @@ impl SetupService {
                         recommended: preferred
                             .as_ref()
                             .is_some_and(|preferred| preferred.build_id == build.build_id),
-                        build_id: build.build_id,
                         label: build.loader_version,
-                        channel_id: if unstable { "beta" } else { "stable" },
                         channel_label: if unstable { "Beta" } else { "Stable" },
                         installed: present,
                         enabled: disabled_reason.is_none(),
@@ -1399,9 +1395,6 @@ pub struct CreateNotice {
     pub state_id: &'static str,
     pub tone: Tone,
     pub message: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub detail: Option<&'static str>,
 }
 impl CreateNotice {
     fn catalog_unavailable() -> Self {
@@ -1409,7 +1402,6 @@ impl CreateNotice {
             state_id: "catalog_unavailable",
             tone: Tone::Warn,
             message: "The list of versions could not be loaded. Installed versions still work.",
-            detail: None,
         }
     }
 }
@@ -1436,7 +1428,6 @@ pub struct PresetOption {
     pub id: &'static str,
     pub label: &'static str,
     pub detail: &'static str,
-    pub default: bool,
     /// The Java generations it suits. None when it suits all of them.
     pub java: Option<BTreeSet<u32>>,
 }
@@ -1453,16 +1444,13 @@ pub struct CreateView {
 pub struct AutoBuildOption {
     pub selection_id: String,
     pub label: String,
-    pub detail: String,
     pub enabled: bool,
     pub disabled_reason: Option<String>,
 }
 #[derive(Serialize, ts_rs::TS)]
 pub struct BuildOption {
     pub selection_id: String,
-    pub build_id: String,
     pub label: String,
-    pub channel_id: &'static str,
     pub channel_label: &'static str,
     pub recommended: bool,
     pub installed: bool,
@@ -1511,7 +1499,6 @@ fn preset_options() -> Vec<PresetOption> {
             id,
             label,
             detail,
-            default: id.is_empty(),
             java: (!every.iter().all(suits)).then(|| every.into_iter().filter(suits).collect()),
         }
     })
@@ -1618,7 +1605,6 @@ pub struct InstanceSetupPlanRequest {
 #[derive(Serialize, TS)]
 pub struct InstanceSetupPlanResponse {
     pub plan_id: Option<String>,
-    pub expires_at_ms: u64,
     pub selection_id: String,
     pub plan: ResolutionPlan,
 }

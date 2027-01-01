@@ -110,9 +110,7 @@ function Notices({ form, packError }: { form: CreateForm; packError: string | nu
               Try again
             </Button>
           }
-        >
-          {notice.detail && <p>{notice.detail}</p>}
-        </Notice>
+        />
       );
     }),
   ].filter(Boolean);

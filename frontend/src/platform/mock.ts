@@ -1190,7 +1190,6 @@ const handlers: Record<string, Handler> = {
     if (planId) mockSetupPlans.set(planId, selections);
     return {
       ...(planId ? { plan_id: planId } : {}),
-      expires_at_ms: Date.now() + 5 * 60_000,
       selection_id: body.selection_id,
       plan,
     };
@@ -1628,16 +1627,13 @@ function createLoaderBuildsView(request: MockRequest | undefined): CreateLoaderB
     auto: {
       selection_id: `loader_version|${FABRIC_COMPONENT_ID}|${minecraftVersion}`,
       label: 'Automatic',
-      detail: 'Axial picks the newest stable Fabric build.',
       enabled: true,
       disabled_reason: null,
     },
     builds: [
       {
         selection_id: `loader_build|${FABRIC_COMPONENT_ID}|${MOCK_FABRIC_BUILD_ID}`,
-        build_id: MOCK_FABRIC_BUILD_ID,
         label: MOCK_FABRIC_LOADER_VERSION,
-        channel_id: 'stable',
         channel_label: 'Stable',
         recommended: true,
         installed: true,
@@ -1760,21 +1756,18 @@ function createPresetOptions(): PresetOption[] {
       id: '',
       label: 'Auto',
       detail: 'Axial picks safe JVM flags automatically.',
-      default: true,
       java: null,
     },
     {
       id: 'smooth',
       label: 'Smooth',
       detail: 'Balances throughput and steady frame times.',
-      default: false,
       java: [16, 17, 21, 25],
     },
     {
       id: 'performance',
       label: 'Performance',
       detail: 'Pushes higher throughput on modern hardware.',
-      default: false,
       java: null,
     },
   ];
