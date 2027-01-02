@@ -55,6 +55,26 @@ final class TestHooks {
         public void preApply(String name, ClassNode node, String mixin, Object info) { changed = true; }
     }
 
+    /** Sets its field anew for each class. */
+    static class Resets {
+        String wanted;
+        public byte[] transform(String name, String transformed, byte[] bytes) {
+            wanted = "run";
+            return wants(name) ? transform(bytes) : bytes;
+        }
+        private byte[] transform(byte[] bytes) { return bytes.clone(); }
+        boolean wants(String name) { return name.equals(wanted); }
+    }
+
+    static class Shows {
+        String wanted;
+        public byte[] transform(String name, String transformed, byte[] bytes) {
+            wanted = name;
+            return bytes;
+        }
+        static String last(Shows shows) { return shows.wanted; }
+    }
+
     static final class Counts {
         private int count;
         public byte[] transform(String name, String transformed, byte[] bytes) {
@@ -174,7 +194,7 @@ final class TestHooks {
     static void verify() throws IOException {
         var classes = new HashMap<String, byte[]>();
         var children = new HashMap<String, Set<String>>();
-        for (String name : List.of("", "$Changes", "$Changes$1", "$Between", "$Read", "$Static", "$Counts", "$Elsewhere", "$Visits", "$Visits$Visitor", "$Unknown", "$Holds", "$Keeps", "$Makes", "$Step", "$Known", "$Steps", "$Later", "$Nested", "$Tests", "$Before", "$Forgets"))
+        for (String name : List.of("", "$Changes", "$Changes$1", "$Between", "$Read", "$Static", "$Resets", "$Shows", "$Counts", "$Elsewhere", "$Visits", "$Visits$Visitor", "$Unknown", "$Holds", "$Keeps", "$Makes", "$Step", "$Known", "$Steps", "$Later", "$Nested", "$Tests", "$Before", "$Forgets"))
             try (var in = TestHooks.class.getResourceAsStream("TestHooks" + name + ".class")) {
                 byte[] bytes = in.readAllBytes();
                 classes.put("axial/TestHooks" + name, bytes);
@@ -184,8 +204,8 @@ final class TestHooks {
             }
         var hooks = new Hooks(classes, children, Set.of("any"));
         for (String name : List.of("tests", "more")) assert !new Hooks(classes, children, Set.of(name)).beyond("axial/TestHooks$Tests").isEmpty() : name;
-        for (String name : List.of("Changes", "Between", "Holds", "Tests", "Before")) assert hooks.beyond("axial/TestHooks$" + name).isEmpty() : hooks.beyond("axial/TestHooks$" + name);
-        for (String name : List.of("Read", "Static", "Counts", "Elsewhere", "Visits", "Unknown", "Keeps", "Steps", "Later", "Nested", "Forgets", "Absent"))
+        for (String name : List.of("Changes", "Between", "Resets", "Holds", "Tests", "Before")) assert hooks.beyond("axial/TestHooks$" + name).isEmpty() : hooks.beyond("axial/TestHooks$" + name);
+        for (String name : List.of("Read", "Static", "Shows", "Counts", "Elsewhere", "Visits", "Unknown", "Keeps", "Steps", "Later", "Nested", "Forgets", "Absent"))
             assert !hooks.beyond("axial/TestHooks$" + name).isEmpty() : name;
     }
 }

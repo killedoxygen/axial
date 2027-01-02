@@ -84,10 +84,42 @@ final class Hooks {
     Set<String> beyond(String type) {
         if (!classes.containsKey(type)) return Set.of(type);
         var run = new Run(type, NAMES);
+        run.kept.removeIf(field -> resets(run, type, field));
         // Mixin calls both around each mixin, so one can leave something for the other.
         var after = NAMES.stream().filter(name -> !name.equals("preApply")).collect(Collectors.toSet());
         if (!run.kept.isEmpty() && (!new Run(type, after).kept.isEmpty() || !run.kept.stream().allMatch(field -> run.alone(GETFIELD, field)))) run.beyond.addAll(run.kept);
         return run.beyond;
+    }
+
+    /** Whether every hook of a class sets a field of its own object before anything else, and only what the hooks run reads it there. */
+    private boolean resets(Run run, String type, String field) {
+        String name = field.substring(field.indexOf('.') + 1);
+        var above = new ArrayList<String>();
+        for (String at = type; at != null && own(at); at = node(at).superName) above.add(at);
+        var homes = above.stream().filter(at -> node(at).fields.stream().anyMatch(own -> own.name.equals(name))).toList();
+        if (homes.size() != 1) return false;
+        String home = homes.get(0);
+        if (node(home).fields.stream().anyMatch(own -> own.name.equals(name) && (own.access & (ACC_PUBLIC | ACC_STATIC)) != 0)) return false;
+        var hooks = new HashMap<String, MethodNode>();
+        for (String at : above) for (var method : node(at).methods)
+            if (NAMES.contains(method.name) && (method.access & (ACC_ABSTRACT | ACC_STATIC | ACC_PRIVATE)) == 0) hooks.putIfAbsent(method.name + method.desc, method);
+        var heirs = below(home);
+        String place = home.substring(0, home.lastIndexOf('/') + 1);
+        // Another class below the same one has objects of its own, as long as it reads nothing but itself.
+        return hooks.values().stream().allMatch(method -> starts(method, name)) && classes.keySet().stream().filter(user -> heirs.contains(user) || user.startsWith(place)).allMatch(user ->
+            node(user).methods.stream().allMatch(method -> Arrays.stream(method.instructions.toArray()).noneMatch(code ->
+                code.getOpcode() == GETFIELD && ((FieldInsnNode) code).name.equals(name) && heirs.contains(((FieldInsnNode) code).owner)
+                    && (!itself(method, code.getPrevious()) || above.contains(user) && !run.entered.containsKey(new Body(user, method))))));
+    }
+
+    private static boolean itself(MethodNode method, AbstractInsnNode code) { return (method.access & ACC_STATIC) == 0 && code instanceof VarInsnNode load && load.getOpcode() == ALOAD && load.var == 0; }
+
+    /** Whether a method begins by setting a field of its object to a constant or to what it got. */
+    private static boolean starts(MethodNode method, String field) {
+        var code = Arrays.stream(method.instructions.toArray()).filter(node -> node.getOpcode() >= 0).toList();
+        for (int i = 0; i + 2 < code.size() && itself(method, code.get(i)) && code.get(i + 1).getOpcode() <= ALOAD && code.get(i + 2) instanceof FieldInsnNode set && set.getOpcode() == PUTFIELD; i += 3)
+            if (set.name.equals(field)) return true;
+        return false;
     }
 
     private ClassNode node(String name) {
