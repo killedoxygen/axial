@@ -8,12 +8,14 @@ mod build;
 mod catalog;
 mod fluid;
 mod light;
+mod order;
 mod rules;
 mod sight;
 
 pub use build::{Builder, Colors, Mesh, Section, Tint};
 pub use catalog::{Catalog, Fluid, FluidState, Model, Offset, Part, Quad, Source, Sprite, State};
-pub use rules::{Blend, Colour, Corners, FluidRules, Layout, Pick, Rules};
+pub use order::Middle;
+pub use rules::{Blend, Colour, Corners, FluidRules, Glow, Layout, Pick, Rules};
 
 /// A section is read with two blocks of its surroundings on every side.
 pub const SIDE: usize = 20;

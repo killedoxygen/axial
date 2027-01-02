@@ -1,6 +1,6 @@
 //! What the blocks of one installation look like, ready for use.
 
-use crate::{DOWN, EAST, Layout, NORTH, Rules, SOUTH, UP, WEST};
+use crate::{DOWN, EAST, Glow, Layout, NORTH, Rules, SOUTH, UP, WEST};
 
 /// One face as the game keeps it.
 #[derive(Clone, Debug)]
@@ -65,10 +65,14 @@ pub struct State {
     pub ice: bool,
     /// A fluid behind it shows its other picture.
     pub overlay: bool,
-    pub air: bool,
+    /// It covers a fluid below it.
+    pub lid: bool,
     /// It takes its light from its neighbours.
     pub borrows: bool,
+    /// Where its own place is dark, it takes the light from below.
     pub slab: bool,
+    /// Which of its sides are seen depends on more than its neighbours, so its section says it.
+    pub asks: bool,
     pub sturdy: u8,
     pub shade: f32,
     pub layer: Option<u8>,
@@ -158,6 +162,10 @@ pub(crate) enum Node {
 pub(crate) const SHADE: u32 = 0b11;
 pub(crate) const CLEAR: u32 = 0b100;
 pub(crate) const SOLID: u32 = 0b1000;
+/// Its light is that of its neighbours.
+pub(crate) const BORROWS: u32 = 0x100;
+/// From this bit on it tells its tasks.
+pub(crate) const TASK: u32 = 24;
 
 // What has to be done for a state.
 pub(crate) const HIDES: u8 = 1;
@@ -169,6 +177,8 @@ pub(crate) const ODD: u8 = 4;
 pub(crate) const LOOSE: u8 = 8;
 pub(crate) const WET: u8 = 16;
 pub(crate) const OPAQUE: u8 = 32;
+/// Its section knows which of its sides are seen.
+pub(crate) const ASKS: u8 = 64;
 
 /// The same facts in the order in which they are needed.
 pub struct Catalog {
@@ -194,6 +204,9 @@ pub struct Catalog {
     pub(crate) corner: Box<[f32; 256]>,
     /// The finished colour of a white face without tint, by shade and corner.
     pub(crate) grey: Vec<u32>,
+    /// Some blocks take light from below.
+    pub(crate) slabs: bool,
+    pub(crate) layers: usize,
 }
 
 /// Which two of the twelve measures of a face weigh each of the four lights, for each of its corners.
@@ -312,7 +325,7 @@ impl Catalog {
                     levels.len() - 1
                 });
             assert!(level < 4, "more than four shades of blocks");
-            let own = !rules.own_light;
+            let own = rules.glow != Glow::Asker;
             let light = if state.emissive {
                 0xF0_00F0
             } else if own {
@@ -324,7 +337,8 @@ impl Catalog {
                 light
                     | level as u32
                     | (u32::from(state.clear) * CLEAR)
-                    | (u32::from(state.solid) * SOLID),
+                    | (u32::from(state.solid) * SOLID)
+                    | (u32::from(state.borrows) * BORROWS),
             );
             let look = look(&state.model, &mut nodes);
             looks.push(look);
@@ -374,11 +388,12 @@ impl Catalog {
                 .all(|t| table[s * count + t] & sides == if hides[t] { 0 } else { sides });
             let flags = [
                 (hides[s], HIDES),
-                (sides != 0 && easy, EASY),
-                (sides != 0 && !easy, ODD),
+                (sides != 0 && easy && !state.asks, EASY),
+                (sides != 0 && !easy && !state.asks, ODD),
                 (has[s] & 64 != 0, LOOSE),
                 (state.fluid.is_some(), WET),
                 (state.solid, OPAQUE),
+                (sides != 0 && state.asks, ASKS),
             ];
             tasks.push(
                 flags
@@ -387,7 +402,15 @@ impl Catalog {
                     .sum(),
             );
         }
+        for (tell, &task) in tells.iter_mut().zip(&tasks) {
+            *tell |= u32::from(task) << TASK;
+        }
         let (rows, columns, width, seen) = fold(&table, count);
+        let layers = (source.states.iter().filter_map(|s| s.layer))
+            .chain(faces.iter().map(|f| f.layer).filter(|&l| l != NO_LAYER))
+            .chain(source.fluids.iter().map(|f| f.layer))
+            .max()
+            .map_or(0, |last| last as usize + 1);
 
         Self {
             rules,
@@ -408,6 +431,8 @@ impl Catalog {
             shades,
             corner,
             grey,
+            slabs: source.states.iter().any(|s| s.slab),
+            layers,
         }
     }
 
@@ -515,7 +540,8 @@ fn face(rules: Rules, quad: &Quad, shades: &[f32; 7], weights: &mut Vec<[[f32; 4
     const NEAR: f32 = 1.0E-4;
     const FAR: f32 = 0.9999;
     let across = [1, 1, 2, 2, 0, 0][side];
-    let partial = (0..3).any(|axis| axis != across && (low[axis] >= NEAR || high[axis] <= FAR));
+    let partial = !(rules.even_tops && side < 2)
+        && (0..3).any(|axis| axis != across && (low[axis] >= NEAR || high[axis] <= FAR));
     let wall = if side.is_multiple_of(2) {
         low[across] < NEAR
     } else {

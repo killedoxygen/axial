@@ -63,7 +63,7 @@ fn blend(rule: Blend, a: u32, b: u32, c: u32, middle: u32) -> u32 {
 /// `walls` says that the face lies in the wall of its block, so its light comes from outside.
 #[inline]
 pub(crate) fn corners(
-    tells: &[u32],
+    tells: impl Fn(usize) -> u32,
     at: usize,
     side: usize,
     wall: bool,
@@ -76,7 +76,7 @@ pub(crate) fn corners(
     } else {
         at
     };
-    let tell = |from: isize| tells[base.wrapping_add_signed(from)];
+    let tell = |from: isize| tells(base.wrapping_add_signed(from));
     let d = &AROUND[side];
     let n = [tell(d[0]), tell(d[1]), tell(d[2]), tell(d[3])];
     let open = [
@@ -106,13 +106,13 @@ pub(crate) fn corners(
     } else {
         far
     };
-    let next = tells[at.wrapping_add_signed(ahead)];
+    let next = tells(at.wrapping_add_signed(ahead));
     let middle = if wall || next & SOLID == 0 {
         next
     } else {
-        tells[at]
+        tells(at)
     };
-    let under = tells[base];
+    let under = tells(base);
 
     let shade = |a: u32, b: u32, c: u32| {
         (a & SHADE | (b & SHADE) << 2 | (c & SHADE) << 4 | (under & SHADE) << 6) as u8

@@ -1,5 +1,7 @@
 //! What differs between games, as far as it can be seen in their shapes.
 
+use crate::Middle;
+
 /// How a block with several looks takes one of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pick {
@@ -42,6 +44,17 @@ pub enum Blend {
     Dark,
     /// The same, and a corner without sky takes the sky of the middle. A middle with hardly any light changes nothing.
     Sky,
+}
+
+/// Whose own light counts when a block asks how bright a place is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Glow {
+    /// That of the block there for soft light, that of the asking block for flat light.
+    Both,
+    /// That of the block there.
+    Place,
+    /// That of the asking block.
+    Asker,
 }
 
 /// Where a fluid takes the heights of its corners from.
@@ -90,10 +103,12 @@ pub struct Rules {
     pub parts_first: bool,
     /// Both corners behind a closed edge take the light of the first neighbour.
     pub first_corner: bool,
-    /// The plants of one column stand alike, whatever their height.
-    pub column_offset: bool,
-    /// Blocks that shine do so only for themselves, not for whoever looks at their place.
-    pub own_light: bool,
+    /// A top or bottom that fills only a part of its block has the light of the whole side.
+    pub even_tops: bool,
+    /// Plants in soft light stand differently at every height, not only in every column.
+    pub height_offset: bool,
+    pub glow: Glow,
+    pub middle: Middle,
     pub fluid: FluidRules,
 }
 
@@ -106,8 +121,10 @@ impl Rules {
             blend: Blend::Dark,
             parts_first: false,
             first_corner: true,
-            column_offset: true,
-            own_light: false,
+            even_tops: false,
+            height_offset: false,
+            glow: Glow::Both,
+            middle: Middle::Across,
             fluid,
         }
     }
