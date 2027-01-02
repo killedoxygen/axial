@@ -64,6 +64,7 @@ pub fn rules(now: Now) -> Rules {
                 sides: [NORTH, SOUTH, WEST, EAST],
                 still: 1.0E-4,
                 touching: false,
+                bare: false,
                 shore: None,
             },
         )

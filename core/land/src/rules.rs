@@ -36,10 +36,27 @@ pub enum Packing {
     /// A place has sixteen bits in every direction, and its shade is already in its colour. A face
     /// is turned so that it bends along its light.
     Short,
-    /// Twenty bits, and pictures end a little before their edge.
+    /// Twenty bits, pictures end a little before their edge, and the shade is apart in the last byte
+    /// of the colour. Faces are turned as well, and models have no colour and light of their own.
+    Apart,
+    /// The same bits, with the shade in the colour.
     Long,
     /// The same with light in the middle of its step.
     Middle,
+}
+
+impl Packing {
+    /// The two that turn faces also count colours and places in the same order, and for them a top
+    /// of a fluid looks straight up unless it flows.
+    pub fn turns(self) -> bool {
+        matches!(self, Self::Short | Self::Apart)
+    }
+}
+
+impl Layout {
+    pub fn turns(self) -> bool {
+        matches!(self, Self::Packed(packing) if packing.turns())
+    }
 }
 
 /// The order of the multiplications, which decides the last bit of a colour.
@@ -159,9 +176,10 @@ pub struct FluidRules {
     pub sides: [usize; 4],
     /// Below this length there is no flow.
     pub still: f64,
-    /// A top is drawn even where it touches a full block, and it lies with those that look
-    /// straight up unless it flows.
+    /// A top is drawn even where it touches a full block.
     pub touching: bool,
+    /// What holds a fluid never hides it, and what stands beside it does where it is sturdy.
+    pub bare: bool,
     /// Blocks hide a fluid by their shapes together with that of the block that holds it.
     pub shore: Option<Shore>,
 }

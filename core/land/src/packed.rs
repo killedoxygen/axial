@@ -195,6 +195,11 @@ pub(crate) fn prepare(
     bent: &mut Vec<Bent>,
 ) {
     let side = (face.side & 15) as usize;
+    if layout == Layout::Packed(Packing::Apart) {
+        for corner in &mut face.words {
+            (corner[3], corner[6]) = (u32::MAX, 0);
+        }
+    }
     let place = face
         .words
         .map(|corner| [corner[0], corner[1], corner[2]].map(f32::from_bits));
@@ -376,17 +381,23 @@ fn finish(
         }
         return words;
     }
+    let shaded = |color: u32, by: u32| {
+        let part = |at: u32| (((color >> at & 0xFF) * by + 255) >> 8 & 0xFF) << at;
+        part(0) | part(8) | part(16) | color & 0xFF00_0000
+    };
     for (i, to) in words.as_chunks_mut::<5>().0.iter_mut().enumerate() {
         let [x, y, z] =
             place[i].map(|at| ((8.0 + at) / 32.0 * 1_048_576.0) as i32 as u32 & 0xF_FFFF);
         let (color, by) = (color[i], whole(shade[i]));
-        let part = |at: u32| (((color >> at & 0xFF) * by + 255) >> 8 & 0xFF) << at;
         let step =
             |light: u32| (light + if packing == Packing::Middle { 8 } else { 0 }).clamp(8, 248);
         *to = [
             x >> 10 | y >> 10 << 10 | z >> 10 << 20,
             x & 0x3FF | (y & 0x3FF) << 10 | (z & 0x3FF) << 20,
-            part(0) | part(8) | part(16) | color & 0xFF00_0000,
+            match packing {
+                Packing::Apart => color & 0xFF_FFFF | by << 24,
+                _ => shaded(color, by),
+            },
             picture[i],
             step(light[i] & 0xFF) | step(light[i] >> 16 & 0xFF) << 8 | more,
         ];
@@ -624,7 +635,9 @@ impl Work<'_> {
                 std::array::from_fn(|axis| {
                     let at = f32::from_bits(face.words[i][axis]);
                     match packing {
-                        Packing::Short => block.place[axis] as f32 + at + block.shift[axis],
+                        packing if packing.turns() => {
+                            block.place[axis] as f32 + at + block.shift[axis]
+                        }
                         _ => at + block.to[axis],
                     }
                 })
@@ -671,7 +684,7 @@ impl Work<'_> {
         index: Option<u32>,
         corners: &[[f32; 3]; 4],
     ) -> [u32; 4] {
-        let short = self.catalog.rules.layout == Layout::Packed(Packing::Short);
+        let short = self.catalog.rules.layout.turns();
         if !self.land.flows(block, index) {
             let color = swapped(self.color(block, index));
             return [match index {
@@ -746,7 +759,7 @@ impl Work<'_> {
                 light: std::array::from_fn(|i| light[from(i)]),
                 normal: straight(if turned { side ^ 1 } else { side }),
                 facing: match (facing, turned) {
-                    (ELSEWHERE, true) if packing == Packing::Short => FACING[DOWN],
+                    (ELSEWHERE, true) if packing.turns() => FACING[DOWN],
                     (ELSEWHERE, _) | (_, false) => facing,
                     _ => (facing + 3) % 6,
                 },

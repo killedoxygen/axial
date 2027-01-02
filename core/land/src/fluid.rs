@@ -4,7 +4,7 @@ use crate::build::{Work, parts_of, row};
 use crate::catalog::{Catalog, Fluid, FluidState, GLOWS, Sprite};
 use crate::light::LIGHT;
 use crate::packed::Wave;
-use crate::{Corners, DOWN, EAST, Layout, Mesh, NORTH, SOUTH, UP, WEST, cell, step};
+use crate::{Corners, Covers, DOWN, EAST, Layout, Mesh, NORTH, SOUTH, UP, WEST, cell, step};
 use std::f64::consts::{FRAC_PI_2, PI};
 use std::sync::OnceLock;
 
@@ -416,9 +416,15 @@ impl Work<'_> {
                     && (side == UP || self.touches(at, side) && self.touches(near, side ^ 1))
                     && (side != DOWN || self.open(at, side, height));
             }
-            !self.same(near, fluid)
-                && !self.hides(at, side ^ 1, 1.0)
-                && (side == UP || !self.hides(near, side, 1.0))
+            let seen = if catalog.rules.fluid.bare {
+                let beside = &catalog.states[self.section.cells[near] as usize];
+                let hides =
+                    beside.covers != Covers::Nothing && beside.sturdy >> (side ^ 1) & 1 != 0;
+                side == UP || !hides
+            } else {
+                !self.hides(at, side ^ 1, 1.0) && (side == UP || !self.hides(near, side, 1.0))
+            };
+            seen && !self.same(near, fluid)
                 && (side != DOWN || !self.hides(near, DOWN, 0.888_888_9))
         });
         if !seen.contains(&true) {
@@ -496,7 +502,11 @@ impl Work<'_> {
             }
             let top = Wave {
                 corners,
-                straight: if touching { !flows } else { level },
+                straight: if catalog.rules.layout.turns() {
+                    !flows
+                } else {
+                    level
+                },
                 moves: moves(usize::from(flows)),
                 ..wave
             };

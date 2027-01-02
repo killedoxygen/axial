@@ -418,7 +418,7 @@ fn seen_sodium(now: Now, made: jobject) -> Done<Seen> {
         let name = sodium!("util/NativeBuffer.getDirectBuffer");
         let data = now.object(data, name, &[])?;
         let ranges = sodium!("render/chunk/data/BuiltSectionMeshParts.getVertexRanges");
-        let lists = if sodium::version(now) == Some(Sodium::Five) {
+        let lists = if sodium::version(now).is_some_and(Sodium::early) {
             let mut lists = Vec::new();
             for range in now.items(now.object(mesh, ranges, &[])?)? {
                 let count = sodium!("gl/util/VertexRange.vertexCount");
@@ -511,7 +511,8 @@ fn packed(theirs: &Layer, ours: &Layer) -> Option<String> {
     };
     let of = a.get(at).or(b.get(at))?;
     let of = words(of);
-    let short = crate::game().sodium.get() == Some(&sodium::EARLIER);
+    let short =
+        crate::game().names.has("Forge") && crate::game().sodium.get() == Some(&sodium::EARLIER);
     let place = [0, 10, 20].map(|by| {
         if short {
             let part = |c: usize| of[c * 5 + by / 20] >> (by % 20 / 10 * 16) & 0xFFFF;

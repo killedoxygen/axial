@@ -151,6 +151,10 @@ const KNOWN: &[&str] = &[
     "net/caffeinemc/",
     "me/jellysquid/mods/sodium/",
     "org/embeddedt/embeddium/",
+    // Draws the models that draw themselves, which are left to it.
+    "link/infra/indium/",
+    // Changes the land only for a pack of shaders, which also keeps corners in another way.
+    "net/irisshaders/iris/",
     // What it brings along to speak with mods.
     "net/fabricmc/fabric/api/",
 ];

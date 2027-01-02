@@ -574,10 +574,12 @@ impl<'a> Work<'a> {
             ambient: if ambient { AMBIENT } else { 0 },
             layer: state.layer.unwrap_or(NO_LAYER),
         };
-        if catalog.rules.layout == Layout::Packed(Packing::Short) {
+        if let Layout::Packed(packing) = catalog.rules.layout
+            && packing.turns()
+        {
             let shapes = chosen.iter().map(|&shape| &catalog.shapes[shape as usize]);
             let kinds = shapes.fold(0, |all, shape| all | shape.kinds);
-            let turn = if kinds.count_ones() > 1 {
+            let turn = if packing == Packing::Short && kinds.count_ones() > 1 {
                 Turn::Alike(&chosen, sides)
             } else {
                 Turn::Always

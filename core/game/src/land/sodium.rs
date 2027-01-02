@@ -68,17 +68,30 @@ macro_rules! embeddium {
 /// The versions that differ for the engine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sodium {
-    /// The last one in the earlier place, and Embeddium.
+    /// The last one in the earlier place.
     Five,
+    /// What Forge has of it.
+    Embeddium,
     Six,
     Eight,
     Nine,
 }
 
+impl Sodium {
+    /// Whether it is one of those in the earlier place.
+    pub fn early(self) -> bool {
+        matches!(self, Self::Five | Self::Embeddium)
+    }
+}
+
 /// The version that draws the land, if any does.
 pub fn version(now: Now) -> Option<Sodium> {
     if *game().sodium.get()? == EARLIER {
-        return Some(Sodium::Five);
+        return Some(if now.has("Forge") {
+            Sodium::Embeddium
+        } else {
+            Sodium::Five
+        });
     }
     if now.has("BlockStateModelSet") {
         return Some(Sodium::Nine);
@@ -241,15 +254,17 @@ fn job(now: Now, this: jobject, context: jobject, token: jobject) -> Done<Option
         this,
         sodium!("render/chunk/compile/tasks/ChunkBuilderMeshingTask.renderContext"),
     )?;
-    let earlier = version(now) == Some(Sodium::Five);
-    let more = if earlier {
-        sodium!("world/cloned/ChunkRenderContext.getMeshAppenders")
-    } else {
-        sodium!("world/cloned/ChunkRenderContext.getRenderers")
+    let version = version(now).ok_or_else(|| Failed("no Sodium".into()))?;
+    let more = match version {
+        Sodium::Five => None,
+        Sodium::Embeddium => Some(sodium!("world/cloned/ChunkRenderContext.getMeshAppenders")),
+        _ => Some(sodium!("world/cloned/ChunkRenderContext.getRenderers")),
     };
-    let more = now.object(land, more, &[])?;
-    if now.int(more, "java/util/Collection.size", &[])? > 0 {
-        return Ok(None);
+    if let Some(more) = more {
+        let more = now.object(land, more, &[])?;
+        if now.int(more, "java/util/Collection.size", &[])? > 0 {
+            return Ok(None);
+        }
     }
     let place = now.object(
         land,
@@ -261,13 +276,13 @@ fn job(now: Now, this: jobject, context: jobject, token: jobject) -> Done<Option
         context,
         sodium!("render/chunk/compile/ChunkBuildContext.cache"),
     )?;
-    if earlier {
+    if version == Sodium::Embeddium {
         as_known(now, cache)?;
     }
     let section = now
         .get(
             this,
-            if earlier {
+            if version.early() {
                 sodium!("render/chunk/compile/tasks/ChunkBuilderMeshingTask.render")
             } else {
                 sodium!("render/chunk/compile/tasks/ChunkBuilderTask.render")
@@ -334,14 +349,14 @@ fn as_known(now: Now, cache: jobject) -> Done {
 /// Where its copy of the land keeps the level.
 pub fn level(version: Sodium) -> &'static str {
     match version {
-        Sodium::Five => sodium!("world/LevelSlice.world"),
+        Sodium::Five | Sodium::Embeddium => sodium!("world/LevelSlice.world"),
         _ => sodium!("world/LevelSlice.level"),
     }
 }
 
 /// The model that stands in another one, which Embeddium looks for first.
 pub fn inner(now: Now, model: jobject, random: jobject) -> Done<jobject> {
-    if version(now) != Some(Sodium::Five) {
+    if version(now) != Some(Sodium::Embeddium) {
         return Ok(model);
     }
     if now.get_flag(
@@ -360,7 +375,7 @@ pub fn inner(now: Now, model: jobject, random: jobject) -> Done<jobject> {
 
 /// Whether a model wants soft light although its block shines.
 pub fn shines_softly(now: Now, model: jobject, [state, layer]: [jobject; 2]) -> Done<bool> {
-    if version(now) != Some(Sodium::Five) {
+    if version(now) != Some(Sodium::Embeddium) {
         return Ok(false);
     }
     let name =
@@ -420,7 +435,7 @@ impl Asked {
         land: jobject,
         place: jobject,
     ) -> Done<jobject> {
-        if version(now) != Some(Sodium::Five) {
+        if version(now) != Some(Sodium::Embeddium) {
             let name = sodium!("world/LevelSlice.getPlatformModelData");
             return now.object(land, name, args![place]);
         }
@@ -556,7 +571,7 @@ pub fn give(now: Now, made: Made<'_>, job: &Job, asked: &Asked) -> Done<jobject>
 
 /// Gives the memory of a finished section back.
 pub fn throw_away(now: Now, output: jobject) -> Done {
-    let name = if version(now) == Some(Sodium::Five) {
+    let name = if version(now).is_some_and(Sodium::early) {
         sodium!("render/chunk/compile/ChunkBuildOutput.delete")
     } else {
         sodium!("render/chunk/compile/ChunkBuildOutput.destroy")
@@ -579,18 +594,28 @@ fn pour(now: Now, renderer: jobject, buffers: jobject, made: &Made<'_>, job: &Jo
     )?;
     let facings = now.items(facings)?;
     let of = |pass| {
+        let pass = args![env.item(passes, pass)?];
+        if version == Sodium::Five {
+            let name = sodium!("render/chunk/compile/ChunkBuildBuffers.builders");
+            return now.object(now.get(buffers, name)?, "java/util/Map.get", pass);
+        }
         let name = sodium!("render/chunk/compile/ChunkBuildBuffers.get(TerrainRenderPass)");
-        now.object(buffers, name, args![env.item(passes, pass)?])
+        now.object(buffers, name, pass)
     };
     let mut moves: Vec<u32> = mesh.moving().collect();
-    let through = if version == Sodium::Five {
+    let through = if version == Sodium::Embeddium {
         push(now, &mesh.loose, of(PASSES - 1)?, facings[FACINGS - 1])?;
         let all = mesh.loose.iter().map(|loose| loose.moves);
         moves.extend(all.filter_map(|moves| moves.checked_sub(1)));
         Default::default()
     } else {
-        let name = sodium!("render/chunk/compile/pipeline/BlockRenderer.collector");
-        let collector = now.get(renderer, name)?;
+        // The earlier one doesn't sort what shines through.
+        let collector = if version == Sodium::Five {
+            None
+        } else {
+            let name = sodium!("render/chunk/compile/pipeline/BlockRenderer.collector");
+            Some(now.get(renderer, name)?).filter(|collector| !collector.is_null())
+        };
         let named = job.sodium.map_or(0, |asked| asked.named);
         sort(now, made, collector, &facings, named, &mut moves)?
     };
@@ -626,7 +651,7 @@ fn pour(now: Now, renderer: jobject, buffers: jobject, made: &Made<'_>, job: &Jo
 fn sort(
     now: Now,
     made: &Made<'_>,
-    collector: jobject,
+    collector: Option<jobject>,
     facings: &[jobject],
     named: u8,
     moves: &mut Vec<u32>,
@@ -635,20 +660,29 @@ fn sort(
     if made.mesh.loose.is_empty() {
         return Ok(lists);
     }
-    let name = sodium!("render/chunk/vertex/format/ChunkVertexEncoder$Vertex.uninitializedQuad");
-    let quad = now.object(NONE, name, &[])?;
-    let corners = now.items(quad)?;
-    let spots = Spots::new(now, true)?;
-    let name = sodium!("render/chunk/translucent_sorting/TranslucentGeometryCollector.appendQuad");
-    let append = now.method(name, 3)?;
+    let sorter = match collector {
+        Some(collector) => {
+            let name =
+                sodium!("render/chunk/vertex/format/ChunkVertexEncoder$Vertex.uninitializedQuad");
+            let quad = now.object(NONE, name, &[])?;
+            let name =
+                sodium!("render/chunk/translucent_sorting/TranslucentGeometryCollector.appendQuad");
+            let append = now.method(name, 3)?;
+            let corners = now.items(quad)?;
+            Some((collector, quad, corners, Spots::new(now, true)?, append))
+        }
+        None => None,
+    };
     let packing = match made.known.sodium {
         Some(Sodium::Nine) => Packing::Middle,
+        Some(Sodium::Five) => Packing::Apart,
         _ => Packing::Long,
     };
     for loose in &made.mesh.loose {
         let facing = facings[loose.facing as usize];
-        if !collector.is_null() {
-            spots.fill(now, &corners, loose)?;
+        if let Some((collector, quad, corners, spots, append)) = &sorter {
+            let (collector, quad, append) = (*collector, *quad, *append);
+            spots.fill(now, corners, loose)?;
             let normal = loose.normal as i32;
             if append.gives == b'V' {
                 now.env
@@ -742,7 +776,7 @@ impl Spots {
 
 /// Adds finished corners to one of its lists.
 fn lay(now: Now, model: jobject, facing: jobject, words: &[u32], version: Sodium) -> Done {
-    let [number, room, more] = if version == Sodium::Five {
+    let [number, room, more] = if version == Sodium::Embeddium {
         [
             sodium!("render/chunk/vertex/builder/ChunkMeshBufferBuilder.count"),
             sodium!("render/chunk/vertex/builder/ChunkMeshBufferBuilder.capacity"),
@@ -789,7 +823,7 @@ fn lay(now: Now, model: jobject, facing: jobject, words: &[u32], version: Sodium
 fn show(now: Now, model: jobject, entity: jobject, job: &Job) -> Done {
     let kind = now.object(entity, "BlockEntity.getType", &[])?;
     let name = sodium!("render/chunk/ExtendedBlockEntityType.sodium$getRenderPredicates");
-    let against = if version(now) == Some(Sodium::Five) {
+    let against = if version(now).is_some_and(Sodium::early) {
         NONE
     } else {
         now.object(kind, name, &[])?
@@ -851,7 +885,7 @@ pub fn pass(now: Now, layer: jobject) -> Done<Pass> {
     let name = sodium!("render/chunk/terrain/material/Material.bits");
     let bits = now.int(material, name, &[])? as u8;
     // The newest and the earlier version draw every face where its layer goes.
-    let same = now.has("ChunkSectionLayer") || version(now) == Some(Sodium::Five);
+    let same = now.has("ChunkSectionLayer") || version(now).is_some_and(Sodium::early);
     let cut = if clear && !same {
         let least = now.get(
             NONE,
@@ -876,7 +910,7 @@ pub fn pass(now: Now, layer: jobject) -> Done<Pass> {
 /// Where a face may do with less than its layer: nothing in its picture shines through, and nothing
 /// in it is missing.
 pub fn falls(now: Now, sprite: jobject) -> Done<u8> {
-    if version(now) == Some(Sodium::Five) {
+    if version(now).is_some_and(Sodium::early) {
         return Ok(0);
     }
     let depth = now.get(
@@ -926,7 +960,7 @@ pub fn tint(known: &mut Known, now: Now, state: jobject, index: Option<u32>) -> 
             sodium!("model/color/ColorProviderRegistry.blocks"),
             now.object(state, "BlockBehaviour$BlockStateBase.getBlock", &[])?,
         )
-    } else if now.has("Forge") {
+    } else if now.has("Forge") || known.sodium == Some(Sodium::Five) {
         let fluid = now.object(state, "BlockBehaviour$BlockStateBase.getFluidState", &[])?;
         (
             sodium!("model/color/ColorProviderRegistry.fluids"),
@@ -947,7 +981,8 @@ pub fn tint(known: &mut Known, now: Now, state: jobject, index: Option<u32>) -> 
     }
     let class = now.env.name(now.env.class_of(from))?;
     let flows = |known: &Known| {
-        known.sodium == Some(Sodium::Six) || known.blend.is_some_and(|blend| blend.radius > 0)
+        matches!(known.sodium, Some(Sodium::Five | Sodium::Six))
+            || known.blend.is_some_and(|blend| blend.radius > 0)
     };
     if class.ends_with("$VertexBlendedBiomeColorAdapter") {
         let name = sodium!(

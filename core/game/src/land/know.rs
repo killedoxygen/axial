@@ -195,17 +195,19 @@ fn rules(now: Now, sodium: Option<Sodium>, shore: Option<Shore>) -> Rules {
         sides: [NORTH, EAST, SOUTH, WEST],
         still: 1.0E-4,
         touching: false,
+        bare: false,
         shore: None,
     };
     if let Some(sodium) = sodium {
         return Rules {
             layout: Layout::Packed(match sodium {
-                Sodium::Five => Packing::Short,
+                Sodium::Five => Packing::Apart,
+                Sodium::Embeddium => Packing::Short,
                 Sodium::Six | Sodium::Eight => Packing::Long,
                 Sodium::Nine => Packing::Middle,
             }),
             blend: match sodium {
-                Sodium::Five | Sodium::Six => Blend::Least,
+                Sodium::Five | Sodium::Embeddium | Sodium::Six => Blend::Least,
                 Sodium::Eight | Sodium::Nine => Blend::Each,
             },
             parts_first: true,
@@ -213,7 +215,7 @@ fn rules(now: Now, sodium: Option<Sodium>, shore: Option<Shore>) -> Rules {
             edge_beside: true,
             own_middle: true,
             parts_decide: sodium == Sodium::Nine,
-            slopes: if sodium == Sodium::Five {
+            slopes: if sodium.early() {
                 Slopes::Side
             } else if now.has("Forge") {
                 Slopes::Squares
@@ -225,7 +227,7 @@ fn rules(now: Now, sodium: Option<Sodium>, shore: Option<Shore>) -> Rules {
             } else {
                 Slopes::Parts
             },
-            directions: if matches!(sodium, Sodium::Five | Sodium::Nine) {
+            directions: if sodium.early() || sodium == Sodium::Nine {
                 Directions::Side
             } else {
                 Directions::Corners
@@ -234,7 +236,7 @@ fn rules(now: Now, sodium: Option<Sodium>, shore: Option<Shore>) -> Rules {
                 match sodium {
                     Sodium::Nine => Pick::Below,
                     // Embeddium asks a part for its layer first, which takes one too.
-                    Sodium::Five if now.has("ChunkRenderTypeSet") => Pick::Later,
+                    Sodium::Embeddium if now.has("ChunkRenderTypeSet") => Pick::Later,
                     _ => Pick::Long,
                 },
                 Colour::Apart,
@@ -250,9 +252,10 @@ fn rules(now: Now, sodium: Option<Sodium>, shore: Option<Shore>) -> Rules {
                     }
                 } else {
                     FluidRules {
-                        sums_in_turn: sodium != Sodium::Five,
-                        sixteenths: sodium == Sodium::Five,
-                        touching: sodium == Sodium::Five,
+                        sums_in_turn: !sodium.early(),
+                        sixteenths: sodium.early(),
+                        touching: sodium == Sodium::Embeddium,
+                        bare: sodium == Sodium::Five,
                         sides: [NORTH, SOUTH, WEST, EAST],
                         ..modern
                     }
@@ -437,6 +440,13 @@ impl Known {
         let tried = now.has("SectionCompiler");
         if loader(now) == Loader::Indigo && !tried && sodium.is_none() {
             return failed("the library of Fabric draws blocks here in a way not known yet");
+        }
+        if sodium.is_none() && now.class("net/irisshaders/iris/Iris").is_ok() {
+            return failed("Iris draws the land without Sodium");
+        }
+        let all = "link/infra/indium/Indium.ALWAYS_TESSELLATE_INDIUM";
+        if now.get_flag(NONE, all).unwrap_or(false) {
+            return failed("Indium is set to draw every block");
         }
         let game = now.get(NONE, "Minecraft.instance")?;
         let all = now.object(NONE, "Direction.values", &[])?;
@@ -946,7 +956,7 @@ impl Known {
         let shade = match self.sodium {
             None => shade,
             // What shines has no shade around it.
-            Some(Sodium::Five | Sodium::Six) if emission != 0 => 1.0,
+            Some(Sodium::Five | Sodium::Embeddium | Sodium::Six) if emission != 0 => 1.0,
             Some(_) => (shade * 4096.0) as i32 as f32 / 4096.0,
         };
         let shape = now.object(state, "BlockBehaviour$BlockStateBase.getRenderShape", &[])?;
@@ -1336,7 +1346,7 @@ impl Known {
     fn soft_fluid(&self, now: Now, fluid: jobject) -> Done<bool> {
         match self.sodium {
             None => Ok(false),
-            Some(Sodium::Five) if now.has("Forge") => {
+            Some(Sodium::Embeddium) => {
                 let [land, place] = self.here();
                 Ok(sodium::glow(now, fluid, land, place)? == 0)
             }
@@ -1392,7 +1402,7 @@ impl Known {
             }
             now.object(handler, "FluidRenderHandler.getFluidSprites", about)?
         } else if forge {
-            if self.sodium == Some(Sodium::Five) {
+            if self.sodium == Some(Sodium::Embeddium) {
                 if sodium::draws_as_game(now, fluid)? {
                     return failed("a fluid that draws itself");
                 }
