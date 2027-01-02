@@ -10,8 +10,9 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 axial-land.workspace = true
+axial-terrain.workspace = true
 jni-sys = "0.4.1"
 
 [features]
 # Compares every section with the one that the game would have built.
-check = []
+check = ["axial-terrain/check"]

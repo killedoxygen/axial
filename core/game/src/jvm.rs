@@ -416,6 +416,12 @@ impl Env {
         Ok(jni!(self, v1_2.GetFloatField(on, f.id)))
     }
 
+    #[cfg(feature = "check")]
+    pub fn get_short(self, on: jobject, f: Field) -> Done<i16> {
+        self.there(on)?;
+        Ok(jni!(self, v1_2.GetShortField(on, f.id)))
+    }
+
     pub fn get_long(self, on: jobject, f: Field) -> Done<i64> {
         self.there(on)?;
         Ok(jni!(self, v1_2.GetLongField(on, f.id)))
@@ -438,6 +444,12 @@ impl Env {
         } else {
             jni!(self, v1_2.SetStaticIntField(f.owner, f.id, to));
         }
+        Ok(())
+    }
+
+    pub fn set_short(self, on: jobject, f: Field, to: i16) -> Done {
+        self.there(on)?;
+        jni!(self, v1_2.SetShortField(on, f.id, to));
         Ok(())
     }
 
@@ -471,6 +483,12 @@ impl Env {
         Ok(found)
     }
 
+    pub fn put(self, array: jobject, at: usize, item: jobject) -> Done {
+        self.there(array)?;
+        jni!(self, v1_2.SetObjectArrayElement(array, at as jint, item));
+        self.check()
+    }
+
     /// Copies the beginning of an array.
     pub fn longs(self, array: jobject, to: &mut [i64]) -> Done {
         self.there(array)?;
@@ -489,6 +507,47 @@ impl Env {
             v1_2.SetLongArrayRegion(array, 0, from.len() as jint, from.as_ptr())
         );
         Ok(array)
+    }
+
+    /// Writes over the beginning of an array.
+    pub fn set_longs(self, array: jobject, from: &[i64]) -> Done {
+        self.there(array)?;
+        jni!(
+            self,
+            v1_2.SetLongArrayRegion(array, 0, from.len() as jint, from.as_ptr())
+        );
+        self.check()
+    }
+
+    pub fn new_shorts(self, from: &[i16]) -> Done<jobject> {
+        let array = jni!(self, v1_2.NewShortArray(from.len() as jint));
+        self.check()?;
+        jni!(
+            self,
+            v1_2.SetShortArrayRegion(array, 0, from.len() as jint, from.as_ptr())
+        );
+        Ok(array)
+    }
+
+    #[cfg(feature = "check")]
+    pub fn shorts(self, array: jobject) -> Done<Vec<i16>> {
+        let mut to = vec![0; self.length(array)?];
+        jni!(
+            self,
+            v1_2.GetShortArrayRegion(array, 0, to.len() as jint, to.as_mut_ptr())
+        );
+        self.check()?;
+        Ok(to)
+    }
+
+    pub fn floats(self, array: jobject) -> Done<Vec<f32>> {
+        let mut to = vec![0.0; self.length(array)?];
+        jni!(
+            self,
+            v1_2.GetFloatArrayRegion(array, 0, to.len() as jint, to.as_mut_ptr())
+        );
+        self.check()?;
+        Ok(to)
     }
 
     pub fn ints(self, array: jobject) -> Done<Vec<u32>> {

@@ -8,6 +8,7 @@ members = [
   "core/land",
   "core/minecraft",
   "core/resource",
+  "core/terrain",
 ]
 resolver = "3"
 
@@ -69,6 +70,7 @@ zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2
 hex = "0.4.3"
 axial-fs = { path = "core/fs" }
 axial-land = { path = "core/land" }
+axial-terrain = { path = "core/terrain" }
 axial-resource = { path = "core/resource" }
 axial-minecraft = { path = "core/minecraft" }
 axial-app = { path = "core/app" }

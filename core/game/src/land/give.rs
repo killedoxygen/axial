@@ -1,10 +1,10 @@
 //! Hands the finished shapes of a section to the game, in the way in which its own builder does.
 
 use super::know::Known;
-use super::parts::{NONE, Now};
 use super::sodium::{self, Asked};
 use crate::args;
 use crate::jvm::{Done, failed};
+use crate::parts::{NONE, Now};
 use axial_land::Mesh;
 use jni_sys::jobject;
 

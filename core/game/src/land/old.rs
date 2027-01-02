@@ -4,10 +4,10 @@
 
 use super::give::{Job, Made};
 use super::know::{Found, Known};
-use super::parts::{NONE, Now};
 use super::read::{Copy, Lamp, UNKNOWN, rows};
 use crate::args;
 use crate::jvm::{Done, failed};
+use crate::parts::{NONE, Now};
 use axial_land::{
     CELLS, Colour, Corners, Covers, Directions, EAST, Fluid, FluidRules, FluidState, Glow, Layout,
     Lighting, Middle, Model, NORTH, Offset, Pick, Rules, SIDE, SOUTH, Sprite, State, WEST,

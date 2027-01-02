@@ -285,6 +285,7 @@ name = "axial-game"
 version = "0.4.0-rc.11"
 dependencies = [
  "axial-land",
+ "axial-terrain",
  "jni-sys 0.4.1",
 ]
 
@@ -334,6 +335,10 @@ dependencies = [
  "thiserror 2.0.24",
  "tokio",
 ]
+
+[[package]]
+name = "axial-terrain"
+version = "0.4.0-rc.11"
 
 [[package]]
 name = "axum"

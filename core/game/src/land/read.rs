@@ -1,11 +1,11 @@
 //! Copies the blocks and the light around a section out of the storage of the game.
 
-use super::parts::{NONE, Now};
+use crate::Work;
 use crate::jvm::{Done, failed};
+use crate::parts::{NONE, Now};
 use crate::{args, game};
 use axial_land::{CELLS, SIDE};
 use jni_sys::jobject;
-use std::sync::atomic::Ordering;
 
 /// The sections around one, by width, depth and height.
 pub const NEAR: usize = 27;
@@ -318,7 +318,7 @@ impl Copy {
             "BlockAndTintGetter.getLightEngine"
         };
         let lights = now.object(region, getter, &[])?;
-        if game().own_light.load(Ordering::Relaxed) {
+        if game().guest(Work::Light).is_some() {
             return self.ask_light(now, lights, at);
         }
         let (engine, storage) = if now.has("LayerLightEngine") {

@@ -5,12 +5,12 @@
 use super::Changed;
 use super::give::{Job, Made};
 use super::know::{Known, Tint};
-use super::parts::{NONE, Now};
 use super::read::{Copy, Lamp, Values, lamp};
 use super::tint::{biome_of, put, put_blocks};
 use crate::class::{Change, REST};
 use crate::jvm::{Done, Env, Failed, Field, failed};
 use crate::names::Names;
+use crate::parts::{NONE, Now};
 use crate::{Native, args, game};
 use axial_land::{Biomes, FACE, FACINGS, Loose, PASSES, Packing, Pass, Shore};
 use jni_sys::{JNIEnv, jobject};

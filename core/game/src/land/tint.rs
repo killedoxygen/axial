@@ -2,10 +2,10 @@
 
 use super::climate::{self, Climate};
 use super::know::{Known, Tint};
-use super::parts::{NONE, Now};
 use super::read::Values;
 use crate::args;
 use crate::jvm::{Done, Env, Failed, Kept};
+use crate::parts::{NONE, Now};
 use axial_land::{AROUND, BiomeBlend, Biomes, Palette, ROW, WIDE};
 use jni_sys::{JNIEnv, jint, jobject};
 use std::cell::Cell;

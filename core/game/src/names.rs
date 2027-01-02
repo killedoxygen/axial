@@ -23,7 +23,7 @@ impl Names {
     /// Reads the table: a line for every class, and under it one for each of its members.
     pub fn read(table: &str) -> Self {
         let mut names = Self::default();
-        for &(class, method, takes, gives) in crate::land::JAVA {
+        for &(class, method, takes, gives) in crate::parts::JAVA {
             let takes = takes.split(',').filter(|t| !t.is_empty());
             let takes = takes.map(str::to_owned).collect();
             names.add(class, method, method, Some(takes), gives);

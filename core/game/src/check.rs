@@ -4,10 +4,12 @@ use crate::class::{self, Change};
 use crate::jvm::{Done, Env, Method};
 use crate::land::give::Job;
 use crate::land::level;
-use crate::land::parts::{NONE, Now};
 use crate::land::sodium::{self, Sodium, sodium};
 use crate::names::{Member, Names};
-use crate::{Native, Taken, args, game, land, say};
+use crate::parts::{NONE, Now};
+use crate::shape;
+use crate::{Native, Taken, Work, args, game, land, say};
+use axial_terrain::Workshop;
 use jni_sys::{JNIEnv, jboolean, jobject, jvalue};
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -64,7 +66,7 @@ fn a_whole_frame(now: Now, this: jobject, given: &[jvalue]) {
     let Some(way) = way else { return };
     let start = moment();
     now.env.pass(this, way, given);
-    note("F", start, moment() - start);
+    note("F", start, moment() - start, "");
 }
 
 /// The clock that Java reads too.
@@ -72,10 +74,10 @@ fn moment() -> u64 {
     read_clock(if cfg!(target_os = "macos") { 8 } else { 1 })
 }
 
-fn note(what: &str, start: u64, took: u64) {
+fn note(what: &str, start: u64, took: u64, place: &str) {
     let mut times = TIMES.lock().unwrap_or_else(|held| held.into_inner());
     if let Some(times) = &mut *times {
-        let _ = times.write_all(format!("{what} {start} {took}\n").as_bytes());
+        let _ = times.write_all(format!("{what} {start} {took}{place}\n").as_bytes());
     }
 }
 
@@ -112,6 +114,232 @@ fn sums<T>(with: impl FnOnce(&mut Sums) -> T) -> T {
     with(sums.get_or_insert_default())
 }
 
+/// Chunks of new land: how many, how many were wrong, and how long the original and the engine
+/// took for the last ones.
+static SHAPES: Mutex<(u32, u32, Vec<[u32; 3]>)> = Mutex::new((0, 0, Vec::new()));
+
+/// What a chunk holds after its shape was made.
+struct Chunk {
+    blocks: Vec<u16>,
+    counts: Vec<i32>,
+    heights: [Vec<i64>; 2],
+    flowing: Vec<Vec<i16>>,
+}
+
+/// Makes the shape of a chunk with the original, next to it with the engine, or only with that.
+pub fn shape(now: Now, job: &shape::Job, itself: &dyn Fn() -> jobject) -> Done<bool> {
+    let mut shop = Workshop::default();
+    let mut times = [0; 3];
+    let mut wrong = None;
+    let begun = clock();
+    if game().own {
+        itself();
+        times[0] = clock() - begun;
+    } else {
+        shape::SHOP.with_borrow_mut(|own| std::mem::swap(own, &mut shop));
+        let made = shape::shape(now, job, &mut shop)?;
+        times[1] = clock() - begun;
+        let Some(ready) = made else {
+            land::once("a chunk that is left to the game");
+            return Ok(false);
+        };
+        keep(&ready);
+        if game().checks == Some(Work::Shape) {
+            let begun = clock();
+            itself();
+            times[0] = clock() - begun;
+            let mut states = Vec::new();
+            let theirs = chunk(now, job, &mut states)?;
+            empty(now, job)?;
+            let begun = clock();
+            shape::give::give(now, job, &ready, &shop)?;
+            times[2] = clock() - begun;
+            let ours = chunk(now, job, &mut states)?;
+            wrong = unlike(now, &theirs, &ours, &states)?;
+        } else {
+            let begun = clock();
+            shape::give::give(now, job, &ready, &shop)?;
+            times[2] = clock() - begun;
+        }
+        shape::SHOP.with_borrow_mut(|own| std::mem::swap(own, &mut shop));
+    }
+    let mut all = SHAPES.lock().unwrap_or_else(|held| held.into_inner());
+    all.0 += 1;
+    if let Some(wrong) = wrong {
+        all.1 += 1;
+        if all.1 < 9 {
+            let place = now.get(job.chunk, "ChunkAccess.chunkPos")?;
+            let [x, z] = [
+                now.get_int(place, "ChunkPos.x")?,
+                now.get_int(place, "ChunkPos.z")?,
+            ];
+            say(&format!("new land {x} {z} is wrong: {wrong}"));
+        }
+    }
+    all.2.push(times.map(|time| (time / 1000) as u32));
+    if all.2.len() == 200 {
+        let mut mean = [0; 3];
+        for times in &all.2 {
+            (0..3).for_each(|i| mean[i] += times[i]);
+        }
+        let [game, own, give] = mean.map(|all| all / 200);
+        say(&format!(
+            "new land {} wrong {}, mean: the game {game} us, the engine {own} us and {give} us to give",
+            all.0, all.1
+        ));
+        all.2.clear();
+    }
+    Ok(true)
+}
+
+/// Takes everything out of the chunk again, so that only the engine fills it.
+fn empty(now: Now, job: &shape::Job) -> Done {
+    let air = now.object(now.get(NONE, "Blocks.AIR")?, "Block.defaultBlockState", &[])?;
+    for section in now.items(now.get(job.chunk, "ChunkAccess.sections")?)? {
+        for name in [
+            "LevelChunkSection.nonEmptyBlockCount",
+            "LevelChunkSection.tickingBlockCount",
+            "LevelChunkSection.tickingFluidCount",
+        ] {
+            now.set_short(section, name, 0)?;
+        }
+        let states = now.get(section, "LevelChunkSection.states")?;
+        let name = "PalettedContainer.createOrReuseData";
+        let data = now.object(states, name, args![NONE, 0])?;
+        let palette = now.get(data, "PalettedContainer$Data.palette")?;
+        now.int(palette, "Palette.idFor", args![air])?;
+        now.set(states, "PalettedContainer.data", data)?;
+    }
+    for kind in [
+        "Heightmap$Types.OCEAN_FLOOR_WG",
+        "Heightmap$Types.WORLD_SURFACE_WG",
+    ] {
+        let name = "ChunkAccess.getOrCreateHeightmapUnprimed";
+        let map = now.object(job.chunk, name, args![now.get(NONE, kind)?])?;
+        let raw = now.object(map, "Heightmap.getRawData", &[])?;
+        now.env.set_longs(raw, &vec![0; now.env.length(raw)?])?;
+    }
+    let lists = now.get(job.chunk, "ChunkAccess.postProcessing")?;
+    (0..now.env.length(lists)?).try_for_each(|i| now.env.put(lists, i, NONE))
+}
+
+/// Writes the world down for the lab, once for each.
+fn keep(ready: &shape::Ready) {
+    static KEPT: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+    let Ok(folder) = std::env::var("AXIAL_WORLDS") else {
+        return;
+    };
+    let mut kept = KEPT.lock().unwrap_or_else(|held| held.into_inner());
+    let own = (&raw const *ready).addr();
+    if !kept.contains(&own) {
+        kept.push(own);
+        let _ = std::fs::write(format!("{folder}-{}", kept.len()), ready.world.put());
+    }
+}
+
+fn chunk(now: Now, job: &shape::Job, states: &mut Vec<jobject>) -> Done<Chunk> {
+    let mut all = Chunk {
+        blocks: Vec::new(),
+        counts: Vec::new(),
+        heights: Default::default(),
+        flowing: Vec::new(),
+    };
+    for section in now.items(now.get(job.chunk, "ChunkAccess.sections")?)? {
+        for name in [
+            "LevelChunkSection.nonEmptyBlockCount",
+            "LevelChunkSection.tickingBlockCount",
+            "LevelChunkSection.tickingFluidCount",
+        ] {
+            all.counts.push(now.get_short(section, name)?.into());
+        }
+        let data = now.get(
+            now.get(section, "LevelChunkSection.states")?,
+            "PalettedContainer.data",
+        )?;
+        let palette = now.get(data, "PalettedContainer$Data.palette")?;
+        let storage = now.get(data, "PalettedContainer$Data.storage")?;
+        let bits = now.int(storage, "BitStorage.getBits", &[])? as usize;
+        let raw = now.object(storage, "BitStorage.getRaw", &[])?;
+        let mut longs = vec![0; now.env.length(raw)?];
+        now.env.longs(raw, &mut longs)?;
+        let mut known: HashMap<u64, u16> = HashMap::new();
+        for i in 0..4096 {
+            let number = match bits {
+                0 => 0,
+                _ => {
+                    let each = 64 / bits;
+                    longs[i / each] as u64 >> (i % each * bits) & ((1 << bits) - 1)
+                }
+            };
+            let block = match known.get(&number) {
+                Some(block) => *block,
+                None => {
+                    let state = now.object(palette, "Palette.valueFor", args![number as i32])?;
+                    let at = states.iter().position(|old| now.env.same(*old, state));
+                    let at = at.unwrap_or_else(|| {
+                        states.push(state);
+                        states.len() - 1
+                    });
+                    known.insert(number, at as u16);
+                    at as u16
+                }
+            };
+            all.blocks.push(block);
+        }
+    }
+    let kinds = [
+        "Heightmap$Types.OCEAN_FLOOR_WG",
+        "Heightmap$Types.WORLD_SURFACE_WG",
+    ];
+    for (heights, kind) in all.heights.iter_mut().zip(kinds) {
+        let name = "ChunkAccess.getOrCreateHeightmapUnprimed";
+        let map = now.object(job.chunk, name, args![now.get(NONE, kind)?])?;
+        let raw = now.object(map, "Heightmap.getRawData", &[])?;
+        heights.resize(now.env.length(raw)?, 0);
+        now.env.longs(raw, heights)?;
+    }
+    for list in now.items(now.get(job.chunk, "ChunkAccess.postProcessing")?)? {
+        let places = if list.is_null() {
+            Vec::new()
+        } else {
+            let name = "it/unimi/dsi/fastutil/shorts/ShortCollection.toShortArray";
+            now.env.shorts(now.object(list, name, &[])?)?
+        };
+        all.flowing.push(places);
+    }
+    Ok(all)
+}
+
+fn unlike(now: Now, theirs: &Chunk, ours: &Chunk, states: &[jobject]) -> Done<Option<String>> {
+    let blocks = theirs.blocks.iter().zip(&ours.blocks).enumerate();
+    let other: Vec<_> = blocks.filter(|(_, (a, b))| a != b).collect();
+    let mut all = Vec::new();
+    if !other.is_empty() {
+        let mut what = format!("{} other blocks", other.len());
+        for (at, (a, b)) in other.iter().step_by(other.len().div_ceil(4)) {
+            let name = |i: u16| now.env.name(states[i as usize]);
+            let (x, y, z) = (at % 16, at / 256, at / 16 % 16);
+            what += &format!("; {x} {y} {z} is {}, not {}", name(**b)?, name(**a)?);
+        }
+        all.push(what);
+    }
+    if theirs.counts != ours.counts {
+        all.push("other counts".into());
+    }
+    if theirs.heights != ours.heights {
+        all.push("other heights".into());
+    }
+    if theirs.flowing != ours.flowing {
+        let count = |all: &Chunk| all.flowing.iter().map(Vec::len).sum::<usize>();
+        all.push(format!(
+            "{} places flow, not {}",
+            count(ours),
+            count(theirs)
+        ));
+    }
+    Ok((!all.is_empty()).then(|| all.join(", ")))
+}
+
 /// How long this thread has had a processor, in nanoseconds.
 pub fn clock() -> u64 {
     read_clock(if cfg!(target_os = "macos") { 16 } else { 3 })
@@ -130,7 +358,7 @@ fn read_clock(which: i32) -> u64 {
 }
 
 pub fn build(now: Now, job: &Job, itself: &dyn Fn() -> jobject) -> Done<jobject> {
-    if game().checks {
+    if game().checks == Some(Work::Land) {
         return compare(now, job, itself);
     }
     let (start, began) = (clock(), moment());
@@ -142,7 +370,8 @@ pub fn build(now: Now, job: &Job, itself: &dyn Fn() -> jobject) -> Done<jobject>
         land::build(now, job)?
     };
     let whole = (clock() - start) as u32;
-    note("S", began, moment() - began);
+    let [x, y, z] = job.at;
+    note("S", began, moment() - began, &format!(" {x} {y} {z}"));
     let [read, build, give] = land::SPENT.get();
     sums(|sums| {
         sums.sections += 1;

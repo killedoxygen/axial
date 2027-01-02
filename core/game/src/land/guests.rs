@@ -3,6 +3,7 @@
 
 use super::sodium::{self, sodium};
 use crate::names::Names;
+use crate::{Methods, Work};
 
 /// Where the light lies. If a mod keeps it in another place, the engine asks for it.
 const LIGHT: &[(&str, &[&str])] = &[
@@ -108,6 +109,80 @@ const STANDS: &[(&str, &[&str])] = &[
     ),
 ];
 
+/// What decides the blocks of new land before anything grows on it.
+const SHAPE: &[(&str, &[&str])] = &[
+    (
+        "NoiseBasedChunkGenerator",
+        &["doFill", "createFluidPicker", "createNoiseChunk"],
+    ),
+    (
+        "NoiseChunk",
+        &[
+            "forChunk",
+            "wrap",
+            "wrapNew",
+            "getInterpolatedState",
+            "initializeForFirstCellX",
+            "advanceCellX",
+            "selectCellYZ",
+            "updateForY",
+            "updateForX",
+            "updateForZ",
+            "swapSlices",
+            "fillSlice",
+            "preliminarySurfaceLevel",
+            "computePreliminarySurfaceLevel",
+        ],
+    ),
+    (
+        "Aquifer$NoiseBasedAquifer",
+        &[
+            "computeSubstance",
+            "similarity",
+            "calculatePressure",
+            "gridX",
+            "gridY",
+            "gridZ",
+            "getAquiferStatus",
+            "computeFluid",
+            "computeSurfaceLevel",
+            "computeRandomizedFluidSurfaceLevel",
+            "computeFluidType",
+        ],
+    ),
+    ("OreVeinifier", &["create"]),
+    (
+        "Beardifier",
+        &[
+            "compute",
+            "getBuryContribution",
+            "getBeardContribution",
+            "computeBeardContribution",
+        ],
+    ),
+    (
+        "DensityFunctions$TwoArgumentSimpleFunction",
+        &["create", "compute"],
+    ),
+    ("DensityFunctions$Ap2", &["compute"]),
+    ("DensityFunctions$MulOrAdd", &["transform"]),
+    ("DensityFunctions$Mapped", &["transform"]),
+    ("DensityFunctions$RangeChoice", &["compute"]),
+    ("DensityFunctions$ShiftedNoise", &["compute"]),
+    ("DensityFunctions$Noise", &["compute"]),
+    ("DensityFunctions$WeirdScaledSampler", &["transform"]),
+    (
+        "DensityFunctions$EndIslandDensityFunction",
+        &["compute", "getHeightValue"],
+    ),
+    ("CubicSpline$Multipoint", &["apply"]),
+    ("BlendedNoise", &["compute"]),
+    ("NormalNoise", &["getValue"]),
+    ("PerlinNoise", &["getValue", "wrap"]),
+    ("ImprovedNoise", &["noise", "sampleAndLerp", "gradDot", "p"]),
+    ("SimplexNoise", &["getValue", "dot", "getCornerNoise3D"]),
+];
+
 const FLUID: &[&str] = &[
     "tesselate",
     "isNeighborSameFluid",
@@ -158,9 +233,6 @@ const KNOWN: &[&str] = &[
     // What it brings along to speak with mods.
     "net/fabricmc/fabric/api/",
 ];
-
-/// The methods of one class of the game by their names and kinds.
-pub type Methods = Vec<(String, String)>;
 
 /// The same in Sodium, in every version.
 const SODIUM: &[(&str, &[&str])] = &[
@@ -237,25 +309,26 @@ const QUADS: &[&str] = &[
     "prepareAoInfo",
 ];
 
-/// The classes that count, with their methods and whether they are about light alone.
-pub fn stands(names: &Names) -> Vec<(String, Methods, bool)> {
-    let all = STANDS.iter().map(|class| (class, false));
-    let all = all.chain(LIGHT.iter().map(|class| (class, true)));
-    let classes = all.filter_map(|((class, methods), light)| {
+/// The classes that count, with what is done there and their methods.
+pub fn stands(names: &Names) -> Vec<(String, Work, Methods)> {
+    let all = STANDS.iter().map(|class| (class, Work::Land));
+    let all = all.chain(LIGHT.iter().map(|class| (class, Work::Light)));
+    let all = all.chain(SHAPE.iter().map(|class| (class, Work::Shape)));
+    let classes = all.filter_map(|((class, methods), work)| {
         let methods = methods
             .iter()
             .flat_map(|method| names.methods(&format!("{class}.{method}")));
         let methods = methods.map(|m| (m.name.clone(), m.form())).collect();
-        Some((names.class(class)?, methods, light))
+        Some((names.class(class)?, work, methods))
     });
     let sodium = SODIUM.iter().map(|(class, methods)| {
         let methods = methods.iter();
         let methods = methods.map(|method| ((*method).to_owned(), String::new()));
-        ((*class).to_owned(), methods.collect::<Methods>(), false)
+        ((*class).to_owned(), methods.collect::<Methods>())
     });
-    let sodium = sodium.flat_map(|(class, methods, light)| {
+    let sodium = sodium.flat_map(|(class, methods)| {
         let homes = sodium::homes(names).iter();
-        homes.map(move |home| (sodium::at(home, &class), methods.clone(), light))
+        homes.map(move |home| (sodium::at(home, &class), Work::Land, methods.clone()))
     });
     classes.chain(sodium).collect()
 }

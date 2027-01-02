@@ -1,6 +1,5 @@
 //! Classes, methods and fields of the running game by the names that the engine knows.
 
-use super::sodium;
 use crate::class::stand_in;
 use crate::game;
 use crate::jvm::{Done, Env, Failed, Field, Kept, Method, failed};
@@ -107,7 +106,7 @@ impl Now {
             || {
                 let called = self.names.class(name);
                 // What the table doesn't have is no part of the game and has its own name.
-                let called = called.map_or_else(|| sodium::called(name), Cow::Owned);
+                let called = called.map_or_else(|| crate::land::sodium::called(name), Cow::Owned);
                 let class = self.env.class(&called)?;
                 Ok(Class(self.env.keep(class).0))
             },
@@ -295,6 +294,16 @@ impl Now {
     pub fn get_float(self, on: jobject, name: &'static str) -> Done<f32> {
         self.env.get_float(on, self.field(name)?)
     }
+    #[cfg(feature = "check")]
+    pub fn get_short(self, on: jobject, name: &'static str) -> Done<i16> {
+        self.env.get_short(on, self.field(name)?)
+    }
+    pub fn get_long(self, on: jobject, name: &'static str) -> Done<i64> {
+        self.env.get_long(on, self.field(name)?)
+    }
+    pub fn get_double(self, on: jobject, name: &'static str) -> Done<f64> {
+        self.env.get_double(on, self.field(name)?)
+    }
     pub fn get_flag(self, on: jobject, name: &'static str) -> Done<bool> {
         self.env.get_flag(on, self.field(name)?)
     }
@@ -303,6 +312,10 @@ impl Now {
     }
     pub fn set_int(self, on: jobject, name: &'static str, to: i32) -> Done {
         self.env.set_int(on, self.field(name)?, to)
+    }
+
+    pub fn set_short(self, on: jobject, name: &'static str, to: i16) -> Done {
+        self.env.set_short(on, self.field(name)?, to)
     }
 
     pub fn set_flag(self, on: jobject, name: &'static str, to: bool) -> Done {
@@ -441,6 +454,27 @@ pub const JAVA: &[(&str, &str, &str, &str)] = &[
         "boolean",
     ),
     ("java/lang/Enum", "ordinal", "", "int"),
+    ("java/util/Iterator", "hasNext", "", "boolean"),
+    ("java/util/Iterator", "next", "", "java.lang.Object"),
+    (
+        "it/unimi/dsi/fastutil/objects/ObjectListIterator",
+        "back",
+        "int",
+        "int",
+    ),
+    (
+        "it/unimi/dsi/fastutil/doubles/DoubleList",
+        "getDouble",
+        "int",
+        "double",
+    ),
+    (
+        "it/unimi/dsi/fastutil/shorts/ShortCollection",
+        "toShortArray",
+        "",
+        "short[]",
+    ),
+    ("java/util/function/Supplier", "get", "", "java.lang.Object"),
     (
         "java/lang/System",
         "identityHashCode",
@@ -489,10 +523,10 @@ pub const JAVA: &[(&str, &str, &str, &str)] = &[
     ("org/joml/Vector3fc", "z", "", "float"),
 ];
 
-pub(super) fn read<T>(lock: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
+pub fn read<T>(lock: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
     lock.read().unwrap_or_else(|held| held.into_inner())
 }
-pub(super) fn write<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
+pub fn write<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
     lock.write().unwrap_or_else(|held| held.into_inner())
 }
 

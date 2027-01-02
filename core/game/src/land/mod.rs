@@ -6,26 +6,22 @@ pub mod guests;
 pub(crate) mod know;
 mod old;
 mod own;
-pub(crate) mod parts;
 mod read;
 pub(crate) mod sodium;
 mod tint;
 
-pub use parts::JAVA;
-
 use crate::class::{Change, original};
 use crate::jvm::{Done, Env, Failed, Method};
 use crate::names::{Member, Names};
-use crate::{Native, args, game, say};
+use crate::parts::{BIOME, NONE, Now, STATE, read as lock, write as lock_all};
+use crate::{Changed, Native, Work, args, game, say};
 use axial_land::{Biomes, Builder, Land, Mesh, Section};
 use give::{Job, Made, chunk};
 use jni_sys::{JNIEnv, jfloat, jobject, jvalue};
 use know::{Ground, Known, Tint};
 use own::Own;
-use parts::{BIOME, NONE, Now, STATE, read as lock, write as lock_all};
 use read::{Copy, Values};
 use sodium::sodium;
-use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::ffi::c_void;
@@ -121,9 +117,6 @@ pub(crate) fn forget_colors(now: Now, level: jobject) -> Done {
     }
     Ok(())
 }
-
-/// A class, what changes in it and the code for that.
-pub type Changed = (Cow<'static, str>, Change, Option<Native>);
 
 /// What has to change in the classes of this game.
 pub fn changes(names: &Names) -> Vec<Changed> {
@@ -317,7 +310,7 @@ fn answer(
             NONE
         }
     };
-    if game().guest.get().is_some() {
+    if game().guest(Work::Land).is_some() {
         return itself();
     }
     let made = catch_unwind(AssertUnwindSafe(|| {
@@ -686,7 +679,7 @@ impl Ask<'_> {
             return None;
         }
         #[cfg(feature = "check")]
-        if crate::game().checks
+        if crate::game().checks == Some(Work::Land)
             && !self.now.old()
             && self.job.sodium.is_none()
             && let Some(color) = color

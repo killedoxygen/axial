@@ -1,10 +1,10 @@
 //! The colours of biomes in the games before 1.14, which change with temperature and height.
 
 use super::know::{Known, Tint};
-use super::parts::{NONE, Now};
 use super::tint::{Hue, PARTS, color_of};
 use crate::args;
 use crate::jvm::{Done, Kept};
+use crate::parts::{NONE, Now};
 use axial_land::{BiomeBlend, Biomes, LAYERS, ROW};
 use jni_sys::{JNIEnv, jobject};
 use std::cell::{Cell, RefCell};

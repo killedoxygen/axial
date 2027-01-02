@@ -6,25 +6,28 @@ mod class;
 mod jvm;
 mod land;
 mod names;
+mod parts;
+mod shape;
 
 use class::Change;
 use jni_sys::{JNIEnv, JavaVM, jclass, jint, jobject};
 use jvm::{CLASS_FILE, CLASS_READY, Env, Tools};
-use land::guests::{self, Methods};
+use land::guests;
 use land::sodium;
 use names::Names;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_void};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// What the launcher told this library.
 pub(crate) struct Game {
     pub tools: Tools,
     pub names: Names,
-    /// Compares every section with the original.
+    /// Compares everything that an engine makes with the original.
     #[cfg(feature = "check")]
-    pub checks: bool,
+    pub checks: Option<Work>,
     /// Lets the faces of a layer come in any order, which some mods change.
     #[cfg(feature = "check")]
     pub any_order: bool,
@@ -32,12 +35,10 @@ pub(crate) struct Game {
     #[cfg(feature = "check")]
     pub own: bool,
     classes: HashMap<String, Taken>,
-    /// The mod that changed what the engine stands for.
-    pub guest: OnceLock<String>,
+    /// The mod that changed what an engine stands for.
+    guests: [OnceLock<String>; 3],
     /// Where the classes of Sodium are, if it builds the land.
     pub sodium: OnceLock<&'static str>,
-    /// A mod keeps the light in its own way.
-    pub own_light: AtomicBool,
     /// How many of the classes are still to come.
     left: AtomicUsize,
 }
@@ -46,10 +47,32 @@ pub(crate) struct Game {
 struct Taken {
     changes: Vec<Change>,
     natives: Vec<Native>,
-    /// The methods that only the game may have written.
-    stands: Methods,
-    /// They are about light alone.
-    light: bool,
+    /// The methods that only the game may have written, and what the engine does there.
+    stands: Option<(Work, Methods)>,
+}
+
+/// What an engine does instead of the game.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Work {
+    /// Builds what the player sees of a section.
+    Land,
+    /// Knows where the light lies. If a mod keeps it in its own way, the land asks for it.
+    Light,
+    /// Makes the shape of new land.
+    Shape,
+}
+
+/// The methods of one class of the game by their names and kinds.
+pub(crate) type Methods = Vec<(String, String)>;
+
+/// A class, what changes in it and the code for that.
+pub(crate) type Changed = (Cow<'static, str>, Change, Option<Native>);
+
+impl Game {
+    /// The mod that does this work in its own way.
+    pub fn guest(&self, work: Work) -> Option<&String> {
+        self.guests[work as usize].get()
+    }
 }
 
 pub(crate) struct Native {
@@ -100,7 +123,10 @@ pub unsafe extern "system" fn Agent_OnLoad(
     #[cfg(feature = "check")]
     let options: Vec<&str> = options.collect();
     let mut classes: HashMap<String, Taken> = HashMap::new();
-    for (class, change, native) in land::changes(&names) {
+    for (class, change, native) in land::changes(&names)
+        .into_iter()
+        .chain(shape::changes(&names))
+    {
         // A class of a mod has its own name.
         let called = names.class(&class);
         let Some(called) = called.or_else(|| class.contains('/').then(|| class.into_owned()))
@@ -112,9 +138,8 @@ pub unsafe extern "system" fn Agent_OnLoad(
         taken.natives.extend(native);
     }
     if !classes.is_empty() {
-        for (class, methods, light) in guests::stands(&names) {
-            let taken = classes.entry(class).or_default();
-            (taken.stands, taken.light) = (methods, light);
+        for (class, work, methods) in guests::stands(&names) {
+            classes.entry(class).or_default().stands = Some((work, methods));
         }
     }
     #[cfg(feature = "check")]
@@ -134,15 +159,18 @@ pub unsafe extern "system" fn Agent_OnLoad(
         tools,
         names,
         #[cfg(feature = "check")]
-        checks: options.contains(&"check"),
+        checks: match options {
+            _ if options.contains(&"check") => Some(Work::Land),
+            _ if options.contains(&"check-shape") => Some(Work::Shape),
+            _ => None,
+        },
         #[cfg(feature = "check")]
         any_order: options.contains(&"any-order"),
         #[cfg(feature = "check")]
         own: options.contains(&"own"),
         classes,
-        guest: OnceLock::new(),
+        guests: Default::default(),
         sodium: OnceLock::new(),
-        own_light: AtomicBool::new(false),
         left: AtomicUsize::new(left),
     };
     if GAME.set(game).is_ok() && !game_is_empty() && tools.watch(on_class_file, on_class_ready) {
@@ -197,17 +225,16 @@ unsafe extern "system" fn on_class_file(
     let Some(taken) = game.classes.get(name) else {
         return;
     };
-    if !taken.stands.is_empty() && game.guest.get().is_none() {
+    if let Some((work, methods)) = &taken.stands
+        && game.guest(*work).is_none()
+    {
         let known = guests::known(&game.names);
-        let guests = class::guests(bytes, &taken.stands, &known);
-        let guest = guests.and_then(|guests| guests.into_iter().next());
-        if guest.is_some() && taken.light {
-            game.own_light.store(true, Ordering::Relaxed);
-        } else if let Some(guest) = guest {
+        let guests = class::guests(bytes, methods, &known);
+        if let Some(guest) = guests.and_then(|guests| guests.into_iter().next()) {
             say(&format!(
-                "the game builds its land itself: {guest} changes {name}"
+                "{work:?} is left to the game: {guest} changes {name}"
             ));
-            let _ = game.guest.set(guest);
+            let _ = game.guests[*work as usize].set(guest);
         }
     }
     if taken.changes.is_empty() {
