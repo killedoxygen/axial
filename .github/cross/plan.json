@@ -1,5 +1,5 @@
 {
- "from": "53259097066",
+ "from": "53284434695",
  "busy": 0,
  "rounds": 3,
  "seed": 22,
@@ -18,10 +18,10 @@
  "budget": 20500,
  "jobs": [
   {
-   "game": "vanilla-1.20.1",
-   "tag": "kv20-a",
+   "game": "vanilla-1.8.9",
+   "tag": "ov8-a",
    "without": "",
-   "rounds": "8",
+   "rounds": "10",
    "order": "off:half main:half",
    "kinds": "main off",
    "memory": "",
@@ -30,10 +30,10 @@
    "mode": "speed"
   },
   {
-   "game": "vanilla-1.20.1",
-   "tag": "kv20-b",
+   "game": "vanilla-1.8.9",
+   "tag": "ov8-b",
    "without": "",
-   "rounds": "8",
+   "rounds": "10",
    "order": "main:half off:half",
    "kinds": "main off",
    "memory": "",
@@ -42,10 +42,10 @@
    "mode": "speed"
   },
   {
-   "game": "vanilla-1.20.1",
-   "tag": "kv20-c",
+   "game": "vanilla-1.8.9",
+   "tag": "ov8-c",
    "without": "",
-   "rounds": "8",
+   "rounds": "10",
    "order": "off:half main:half",
    "kinds": "main off",
    "memory": "",
@@ -54,10 +54,10 @@
    "mode": "speed"
   },
   {
-   "game": "fabric-1.20.1",
-   "tag": "kfa20-a",
-   "without": "set=fabric-1.20.1-1",
-   "rounds": "8",
+   "game": "vanilla-1.12.2",
+   "tag": "ov12-a",
+   "without": "",
+   "rounds": "10",
    "order": "off:half main:half",
    "kinds": "main off",
    "memory": "",
@@ -66,10 +66,10 @@
    "mode": "speed"
   },
   {
-   "game": "fabric-1.20.1",
-   "tag": "kfa20-b",
-   "without": "set=fabric-1.20.1-1",
-   "rounds": "8",
+   "game": "vanilla-1.12.2",
+   "tag": "ov12-b",
+   "without": "",
+   "rounds": "10",
    "order": "main:half off:half",
    "kinds": "main off",
    "memory": "",
@@ -78,12 +78,84 @@
    "mode": "speed"
   },
   {
-   "game": "fabric-1.20.1",
-   "tag": "kfa20-c",
-   "without": "set=fabric-1.20.1-1",
-   "rounds": "8",
+   "game": "vanilla-1.12.2",
+   "tag": "ov12-c",
+   "without": "",
+   "rounds": "10",
    "order": "off:half main:half",
    "kinds": "main off",
+   "memory": "",
+   "heap": "4096",
+   "os": "windows-2025",
+   "mode": "speed"
+  },
+  {
+   "game": "forge-1.20.1",
+   "tag": "ofo20-a",
+   "without": "pack=core-forge",
+   "rounds": "10",
+   "order": "off:half main:half",
+   "kinds": "main off",
+   "memory": "",
+   "heap": "4096",
+   "os": "windows-2025",
+   "mode": "speed"
+  },
+  {
+   "game": "forge-1.20.1",
+   "tag": "ofo20-b",
+   "without": "pack=core-forge",
+   "rounds": "10",
+   "order": "main:half off:half",
+   "kinds": "main off",
+   "memory": "",
+   "heap": "4096",
+   "os": "windows-2025",
+   "mode": "speed"
+  },
+  {
+   "game": "forge-1.20.1",
+   "tag": "ofo20-c",
+   "without": "pack=core-forge",
+   "rounds": "10",
+   "order": "off:half main:half",
+   "kinds": "main off",
+   "memory": "",
+   "heap": "4096",
+   "os": "windows-2025",
+   "mode": "speed"
+  },
+  {
+   "game": "vanilla-1.21.1",
+   "tag": "ov21-a",
+   "without": "",
+   "rounds": "7",
+   "order": "off:half main:half next:half",
+   "kinds": "main off next",
+   "memory": "",
+   "heap": "4096",
+   "os": "windows-2025",
+   "mode": "speed"
+  },
+  {
+   "game": "vanilla-1.21.1",
+   "tag": "ov21-b",
+   "without": "",
+   "rounds": "7",
+   "order": "main:half next:half off:half",
+   "kinds": "main off next",
+   "memory": "",
+   "heap": "4096",
+   "os": "windows-2025",
+   "mode": "speed"
+  },
+  {
+   "game": "vanilla-1.21.1",
+   "tag": "ov21-c",
+   "without": "",
+   "rounds": "7",
+   "order": "next:half off:half main:half",
+   "kinds": "main off next",
    "memory": "",
    "heap": "4096",
    "os": "windows-2025",
@@ -93,11 +165,11 @@
  "notbefore": 0,
  "states": 0,
  "turns": 0,
- "launchers": "main=fixed",
+ "launchers": "main=older next=rc",
  "samples": 0,
  "preset": "",
  "slow": 0,
  "opens": 0,
- "try": 1798871151,
- "known": 1
+ "try": 1798886054,
+ "known": 0
 }
