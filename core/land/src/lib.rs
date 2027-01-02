@@ -22,6 +22,7 @@ pub use order::Middle;
 pub use rules::{
     Blend, Colour, Corners, Directions, FluidRules, Glow, Layout, Lighting, Pick, Rules,
 };
+pub use space::NO_DIRECTION;
 pub use store::{Around, BLOCKS, Store, Stored};
 
 /// A section is read with two blocks of its surroundings on every side.

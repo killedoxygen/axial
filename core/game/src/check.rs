@@ -191,7 +191,7 @@ fn near(now: Now, job: &Job, what: &str) -> String {
     };
     let place: Vec<f32> = place.split(' ').filter_map(|i| i.parse().ok()).collect();
     let mut all = String::new();
-    for by in [
+    let around = [
         [0.0; 3],
         [0.0, -0.9, 0.0],
         [0.0, 0.9, 0.0],
@@ -199,8 +199,11 @@ fn near(now: Now, job: &Job, what: &str) -> String {
         [0.0, 0.0, 0.9],
         [-0.9, 0.0, 0.0],
         [0.9, 0.0, 0.0],
-    ] {
-        let [x, y, z] = [0, 1, 2].map(|i| job.at[i] * 16 + (place[i] + by[i]).floor() as i32);
+    ];
+    let (places, _) = place.as_chunks::<3>();
+    let first = around.map(|by| [0, 1, 2].map(|i| place[i] + by[i]));
+    for at in first.iter().chain(&places[1..]) {
+        let [x, y, z] = [0, 1, 2].map(|i| job.at[i] * 16 + at[i].floor() as i32);
         let state = now
             .make("BlockPos", "int,int,int", args![x, y, z])
             .and_then(|place| now.object(job.region, "BlockGetter.getBlockState", args![place]))
@@ -212,7 +215,7 @@ fn near(now: Now, job: &Job, what: &str) -> String {
 
 fn tell() {
     sums(|sums| {
-        if sums.sections % 200 == 0 {
+        if sums.sections % 100 == 0 {
             let mean = |i: usize| {
                 let all = sums.times.iter().map(|t| u64::from(t[i])).sum::<u64>();
                 all / 1000 / sums.times.len().max(1) as u64
@@ -427,6 +430,25 @@ fn seen(now: Now, job: &Job, made: jobject) -> Done<Seen> {
     })
 }
 
+/// The blocks where the two have another number of faces, by the middle of each of them.
+fn odd_faces(game: &[[u8; 32]], own: &[[u8; 32]]) -> String {
+    let mut count = std::collections::BTreeMap::<_, [i32; 2]>::new();
+    for (side, rows) in [game, own].into_iter().enumerate() {
+        for face in rows.as_chunks::<4>().0 {
+            let middle = [0, 4, 8].map(|i| {
+                let float = |r: &[u8; 32]| f32::from_le_bytes([r[i], r[i + 1], r[i + 2], r[i + 3]]);
+                (face.iter().map(float).sum::<f32>() * 250.0) as i32
+            });
+            count.entry(middle).or_default()[side] += 1;
+        }
+    }
+    count.retain(|_, [a, b]| a != b);
+    let cells = count.keys().map(|at| at.map(|at| at / 1000));
+    let cells: std::collections::BTreeSet<_> = cells.collect();
+    let name = |[x, y, z]: &[i32; 3]| format!(" {x} {y} {z}");
+    cells.iter().take(30).map(name).collect()
+}
+
 /// The first thing that isn't the same, apart from bytes that the game never writes.
 fn difference(theirs: &Seen, ours: &Seen) -> Option<String> {
     let names = |seen: &Seen| {
@@ -467,7 +489,10 @@ fn difference(theirs: &Seen, ours: &Seen) -> Option<String> {
                 face.iter().map(float).sum::<f32>() / 4.0
             });
             let (a, b) = (game.len(), own.len());
-            return Some(format!("{name} has {b} rows, not {a}, from {x} {y} {z}"));
+            return Some(format!(
+                "{name} has {b} rows, not {a}, from {x} {y} {z}{}",
+                odd_faces(&game, &own)
+            ));
         }
         // Where the newest game ends its rows and begins the shapes that they name.
         let rows = a.corners.as_chunks::<32>().0;
@@ -531,12 +556,26 @@ fn difference(theirs: &Seen, ours: &Seen) -> Option<String> {
     None
 }
 
+/// Whether nothing differs but what nobody sees: old Forge keeps the directions of some mods' faces
+/// finer than a quad holds them, which moves their colour and light by a step or two.
+fn alike(a: &[u8], b: &[u8]) -> bool {
+    let mut both = a.iter().zip(b).enumerate();
+    both.all(|(i, (a, b))| {
+        a.abs_diff(*b)
+            <= match i % 28 {
+                12..16 => 3,
+                24..28 => 1,
+                _ => 0,
+            }
+    })
+}
+
 /// The first face of 28 bytes a corner that isn't the same.
 fn plain(theirs: &[u8], ours: &[u8]) -> Option<String> {
     const FACE: usize = 28 * 4;
     let count = [theirs.len() / FACE, ours.len() / FACE];
     let (a, b) = (theirs.chunks_exact(FACE), ours.chunks_exact(FACE));
-    let at = a.zip(b).position(|(a, b)| a != b);
+    let at = a.zip(b).position(|(a, b)| !alike(a, b));
     let at = at.or((count[0] != count[1]).then(|| count[0].min(count[1]) - 1))?;
     let row = |all: &[u8]| {
         let words = all[at * FACE..][..FACE].as_chunks::<4>().0.iter();

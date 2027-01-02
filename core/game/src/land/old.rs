@@ -3,7 +3,7 @@
 //! them have a part the later name.
 
 use super::give::{Job, Made};
-use super::know::{Found, Known};
+use super::know::{Found, Known, looked_at};
 use super::parts::{NONE, Now};
 use super::read::{Copy, Lamp, UNKNOWN, rows};
 use crate::args;
@@ -382,10 +382,33 @@ pub fn describe(known: &mut Known, now: Now, state: jobject) -> Done<Found> {
     let solid = ask!(now, flag, state, "isOpaqueCube")?;
     let full = ask!(now, flag, state, "isFullCube")?;
     let firm = now.flag(material, "Material.isSolid", &[])?;
+    let at_place = |name: &'static str| match looked_at() {
+        Some([land, place]) if now.takes(name, 2) => {
+            let on = if first { block } else { state };
+            now.int(on, name, args![land, place]).map(Some)
+        }
+        _ => Ok(None),
+    };
+    let (emission, opacity) = if first {
+        (at_place("Block.getLightValue")?, None)
+    } else {
+        (
+            at_place("IBlockProperties.getLightValue")?,
+            at_place("IBlockProperties.getLightOpacity")?,
+        )
+    };
+    let emission = match emission {
+        Some(emission) => emission,
+        None => ask!(now, int, state, "getLightValue")?,
+    };
     let passes = if first {
         clear
     } else {
-        now.int(state, "IBlockProperties.getLightOpacity", &[])? < 15
+        let opacity = match opacity {
+            Some(opacity) => opacity,
+            None => now.int(state, "IBlockProperties.getLightOpacity", &[])?,
+        };
+        opacity < 15
     };
     let ice = if first {
         "Material.ice"
@@ -405,7 +428,10 @@ pub fn describe(known: &mut Known, now: Now, state: jobject) -> Done<Found> {
         let kind = now.object(state, "IBlockProperties.getRenderType", &[])?;
         env.same(kind, now.get(NONE, "EnumBlockRenderType.MODEL")?)
     };
-    let (ambient, model, foreign) = if modelled {
+    let parted = now.has(LAYERS) && now.rewrites(block, LAYERS, if first { 1 } else { 2 })?;
+    let (ambient, model, foreign) = if modelled && parted {
+        known.own_model()
+    } else if modelled {
         known.model_or_foreign(now, state)?
     } else {
         (false, Model::Nothing, false)
@@ -415,11 +441,12 @@ pub fn describe(known: &mut Known, now: Now, state: jobject) -> Done<Found> {
     } else {
         None
     };
-    let layer = now.object(block, "Block.getRenderLayer", &[])?;
-    let layer = known.layer(now, layer)?;
-    if now.has(LAYERS) && now.rewrites(block, LAYERS, if first { 1 } else { 2 })? {
-        return failed("it draws in several layers");
-    }
+    let layer = if model == Model::Own {
+        None
+    } else {
+        let layer = now.object(block, "Block.getRenderLayer", &[])?;
+        Some(known.layer(now, layer)?)
+    };
     let closed = closed(known, now, state, [solid, full])?;
     let hides = if first { 3 } else { 4 };
     let partly = now.has(HIDES) && now.rewrites(block, HIDES, hides)?;
@@ -434,7 +461,7 @@ pub fn describe(known: &mut Known, now: Now, state: jobject) -> Done<Found> {
     let odd = modelled && (own || !full);
     let offset = now.object(block, "Block.getOffsetType", &[])?;
     let described = State {
-        emission: ask!(now, int, state, "getLightValue")? as u8,
+        emission: emission as u8,
         emissive: false,
         clear,
         solid,
@@ -458,7 +485,7 @@ pub fn describe(known: &mut Known, now: Now, state: jobject) -> Done<Found> {
             && (own && from_mod(now, block)? || first && bounds_ask(known, now, state, block)?),
         sturdy: sturdy(known, now, state, block, firm)?,
         shade: ask!(now, float, state, "getAmbientOcclusionLightValue")?,
-        layer: Some(layer),
+        layer,
         offset: match now.int(offset, "java/lang/Enum.ordinal", &[])? {
             0 => Offset::None,
             1 => Offset::Aside { side: 0.25 },
@@ -475,11 +502,23 @@ pub fn describe(known: &mut Known, now: Now, state: jobject) -> Done<Found> {
     Ok(Found {
         state: described,
         foreign,
-        entity: now.flag(block, "Block.hasTileEntity", &[])?,
+        entity: if now.has(LAYERS) {
+            now.flag(block, "Block.hasTileEntity", args![state])?
+        } else {
+            now.flag(block, "Block.hasTileEntity", &[])?
+        },
         borrows: ask!(now, flag, state, "useNeighborBrightness")?,
         actual: now.rewrites(block, "Block.getActualState", 3)?,
         block: env.keep(block),
     })
+}
+
+/// Whether a mod gives this block another light at every place.
+pub fn varies(now: Now, block: jobject) -> Done<bool> {
+    let takes = if first(now) { 2 } else { 3 };
+    Ok(now.takes("Block.getLightValue", takes)
+        && (now.by_mod(block, "Block.getLightValue", takes)?
+            || now.by_mod(block, "Block.getLightOpacity", takes)?))
 }
 
 /// What Forge added to blocks.
@@ -637,6 +676,7 @@ fn fluid_row(known: &mut Known, now: Now, block: jobject) -> Done<Fluid> {
         still: sprite(now, now.env.item(icons, 0)?)?,
         flowing: sprite(now, flowing)?,
         behind: sprite(now, behind)?,
+        both: false,
     })
 }
 
@@ -689,7 +729,8 @@ pub fn color(
         Some(index) => now.int(block, name, args![region, place, index as i32])?,
         None => now.int(block, name, args![region, place])?,
     };
-    Ok(color as u32)
+    // These games never ask how solid a colour is.
+    Ok(color as u32 & 0xFF_FFFF)
 }
 
 // ---- the way back

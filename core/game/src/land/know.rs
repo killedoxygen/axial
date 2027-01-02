@@ -8,8 +8,8 @@ use crate::args;
 use crate::jvm::{Done, Env, Failed, Kept, failed};
 use axial_land::{
     BiomeBlend, Blend, Catalog, Colour, Corners, Covers, Directions, EAST, Fluid, FluidRules,
-    FluidState, Glow, Layout, Lighting, Middle, Model, NORTH, Offset, Part, Pick, Quad, Rules,
-    SOUTH, Sprite, State, WEST,
+    FluidState, Glow, Layout, Lighting, Middle, Model, NO_DIRECTION, NORTH, Offset, Part, Pick,
+    Quad, Rules, SOUTH, Sprite, State, WEST,
 };
 use jni_sys::{JNIEnv, jobject};
 use std::cell::Cell;
@@ -23,6 +23,10 @@ pub struct Met {
     pub entity: bool,
     /// The game has to build it, because nothing else knows its model.
     pub foreign: bool,
+    /// Its model is another one at every place.
+    pub own: bool,
+    /// So are its light and its shape.
+    pub varies: bool,
     /// The colours that it asks for. That of its fluid has no number.
     pub tints: Vec<(Option<u32>, Tint)>,
     /// Whether one of them comes from biomes.
@@ -48,8 +52,15 @@ pub struct Found {
 
 thread_local! {
     static ALONE: Cell<jobject> = const { Cell::new(NONE) };
+    /// The land and the place where a state is looked at, if not by itself.
+    static HERE: Cell<[jobject; 2]> = const { Cell::new([NONE; 2]) };
     /// The last place beside the first that it was asked for.
     static BESIDE: Cell<Option<[i32; 3]>> = const { Cell::new(None) };
+}
+
+/// The land and the place where a state is looked at, if not by itself.
+pub fn looked_at() -> Option<[jobject; 2]> {
+    Some(HERE.get()).filter(|here| !here[0].is_null())
 }
 
 unsafe extern "system" fn alone(env: *mut JNIEnv, _: jobject, place: jobject) -> jobject {
@@ -63,6 +74,8 @@ unsafe extern "system" fn alone(env: *mut JNIEnv, _: jobject, place: jobject) ->
 }
 
 const HIDES: &str = "Block.hidesNeighborFace";
+const GLOWS: &str = "Block.getLightEmission";
+const OVERLAYS: &str = "Block.shouldDisplayFluidOverlay";
 
 /// Where a colour comes from.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -100,6 +113,10 @@ pub struct Known {
     pub through: Option<u8>,
     fluids: Vec<Kept>,
     shapes: HashMap<i32, Vec<Shape>>,
+    /// What states are like at single places, by their number.
+    variants: HashMap<u16, Vec<u16>>,
+    /// Parts that blocks have at single places.
+    pub own: HashMap<Part, u32>,
     /// The sides at which the model that was read last has faces, and its colours.
     sides: u8,
     tints: Vec<u32>,
@@ -114,7 +131,7 @@ pub struct Known {
     level: Kept,
     view: Kept,
     models: Kept,
-    ambient: bool,
+    pub ambient: bool,
     /// Leaves are drawn without holes.
     full_leaves: bool,
     dirs: [Kept; 6],
@@ -224,16 +241,20 @@ fn rules(now: Now) -> Rules {
         sixteenths: true,
         ..modern
     };
+    let directions = if loader(now) == Loader::Forge {
+        Directions::Model
+    } else {
+        Directions::Side
+    };
     if now.has("RenderChunk") {
-        return Rules::directed(Pick::Long, Colour::Unit, middle);
+        return Rules {
+            directions,
+            ..Rules::directed(Pick::Long, Colour::Unit, middle)
+        };
     }
     Rules {
         middle: Middle::Corners,
-        directions: if loader(now) == Loader::Forge {
-            Directions::Model
-        } else {
-            Directions::Side
-        },
+        directions,
         ..Rules::directed(
             Pick::Long,
             Colour::Unit,
@@ -353,6 +374,8 @@ impl Known {
             through: None,
             fluids: Vec::new(),
             shapes: HashMap::new(),
+            own: HashMap::new(),
+            variants: HashMap::new(),
             sides: 0,
             tints: Vec::new(),
             probe: None,
@@ -401,6 +424,8 @@ impl Known {
             && now.env.same(ground.view, self.view.0)
             && now.env.same(ground.models, self.models.0)
             && ground.ambient == self.ambient
+            // Too many kinds of faces are too much to keep.
+            && self.own.len() < 100_000
     }
 
     /// Gives back what the machine keeps for us.
@@ -495,7 +520,8 @@ impl Known {
         if now.takes(name, 0) {
             now.flag(state, name, &[])
         } else {
-            now.flag(state, name, args![self.empty.0, self.zero.0])
+            let [land, place] = self.here();
+            now.flag(state, name, args![land, place])
         }
     }
 
@@ -538,6 +564,8 @@ impl Known {
                 state: now.env.keep(state),
                 entity: false,
                 foreign: true,
+                own: false,
+                varies: false,
                 tints: Vec::new(),
                 blends: false,
                 block: now.env.keep(NONE),
@@ -559,6 +587,7 @@ impl Known {
         };
         let wet = found.state.fluid.is_some();
         let solid = found.state.solid;
+        let own = found.state.model == Model::Own;
         let Some(number) = self.catalog.state(found.state) else {
             return failed(format!("no room for {}", now.env.name(state)?));
         };
@@ -577,6 +606,8 @@ impl Known {
             state: now.env.keep(state),
             entity: found.entity,
             foreign: found.foreign,
+            own,
+            varies: self.varies(now, found.block.0)?,
             blends: tints
                 .iter()
                 .any(|(_, tint)| matches!(tint, Tint::Blend { .. })),
@@ -589,10 +620,70 @@ impl Known {
         Ok(number)
     }
 
+    fn here(&self) -> [jobject; 2] {
+        looked_at().unwrap_or([self.empty.0, self.zero.0])
+    }
+
+    /// Whether a mod gives this block another light or shape at every place.
+    fn varies(&self, now: Now, block: jobject) -> Done<bool> {
+        if now.old() {
+            return old::varies(now, block);
+        }
+        Ok(now.has(GLOWS) && now.by_mod(block, GLOWS, 3)?
+            || now.has(OVERLAYS) && now.by_mod(block, OVERLAYS, 4)?
+            || now.by_mod(block, "BlockBehaviour.getShadeBrightness", 3)?
+            || now.flag(block, "Block.hasDynamicShape", &[])?
+                && now.by_mod(block, "BlockBehaviour.getShape", 4)?)
+    }
+
+    /// The number of what a state is like at this place.
+    pub fn variant(&mut self, now: Now, number: u16, here: [jobject; 2]) -> Done<u16> {
+        HERE.set(here);
+        let state = self.met[number as usize].state.0;
+        let found = if now.old() {
+            old::describe(self, now, state)
+        } else {
+            self.describe(now, state)
+        };
+        HERE.set([NONE; 2]);
+        let state = found?.state;
+        if *self.catalog.known(number) == state {
+            return Ok(number);
+        }
+        let known = self.variants.entry(number).or_default();
+        if let Some(&known) = known.iter().find(|&&n| *self.catalog.known(n) == state) {
+            return Ok(known);
+        }
+        let solid = state.solid;
+        let Some(new) = self.catalog.state(state) else {
+            return failed("no room for what a block is like at one place");
+        };
+        known.push(new);
+        let base = &self.met[number as usize];
+        self.met.push(Met {
+            state: now.env.keep(base.state.0),
+            block: now.env.keep(base.block.0),
+            tints: base.tints.clone(),
+            solid,
+            varies: false,
+            ..*base
+        });
+        Ok(new)
+    }
+
+    /// The model of a state that has another one at every place.
+    pub fn own_model(&mut self) -> (bool, Model, bool) {
+        self.sides = 63;
+        self.tints.clear();
+        (self.ambient, Model::Own, false)
+    }
+
     /// The model of a state, or that the game has to draw it.
     pub fn model_or_foreign(&mut self, now: Now, state: jobject) -> Done<(bool, Model, bool)> {
         match self.model(now, state) {
             Ok((ambient, model)) => Ok((ambient, model, false)),
+            // Forge lets a model decide at every place.
+            Err(_) if loader(now) == Loader::Forge => Ok(self.own_model()),
             Err(why) => {
                 let name = now.env.name(state)?;
                 crate::say(&format!("{name} stays with the game: {}", why.0));
@@ -603,14 +694,19 @@ impl Known {
 
     fn describe(&mut self, now: Now, state: jobject) -> Done<Found> {
         let env = now.env;
+        let [land, place] = self.here();
         let says = |known: &Self, name| known.says(now, state, name);
         let block = now.object(state, "BlockBehaviour$BlockStateBase.getBlock", &[])?;
-        let emission = now.int(state, "BlockBehaviour$BlockStateBase.getLightEmission", &[])?;
+        let emission = if now.has(GLOWS) && looked_at().is_some() {
+            now.int(state, "BlockState.getLightEmission", args![land, place])?
+        } else {
+            now.int(state, "BlockBehaviour$BlockStateBase.getLightEmission", &[])?
+        };
         let solid = says(self, "BlockBehaviour$BlockStateBase.isSolidRender")?;
         let clear = if now.has("BlockBehaviour$BlockStateBase.isLightPermeable") {
             says(self, "BlockBehaviour$BlockStateBase.isLightPermeable")?
         } else {
-            let open = args![self.empty.0, self.zero.0];
+            let open = args![land, place];
             now.int(state, "BlockBehaviour$BlockStateBase.getLightBlock", open)? == 0
                 // Since 1.17 a block that doesn't block the view lets light around its corner too.
                 || now.has("LevelHeightAccessor")
@@ -636,9 +732,9 @@ impl Known {
         let see_through = now.is(block, "HalfTransparentBlock")? || now.is(block, "LeavesBlock")?;
         let mut sturdy = 0;
         for (side, dir) in self.dirs.iter().enumerate() {
-            let place = args![self.empty.0, self.zero.0, dir.0];
+            let about = args![land, place, dir.0];
             let name = "BlockBehaviour$BlockStateBase.isFaceSturdy(BlockGetter,BlockPos,Direction)";
-            sturdy |= u8::from(now.flag(state, name, place)?) << side;
+            sturdy |= u8::from(now.flag(state, name, about)?) << side;
         }
         let shade = if now.takes("BlockBehaviour$BlockStateBase.getShadeBrightness", 0) {
             now.float(
@@ -647,12 +743,8 @@ impl Known {
                 &[],
             )?
         } else {
-            let place = args![self.empty.0, self.zero.0];
-            now.float(
-                state,
-                "BlockBehaviour$BlockStateBase.getShadeBrightness",
-                place,
-            )?
+            let name = "BlockBehaviour$BlockStateBase.getShadeBrightness";
+            now.float(state, name, args![land, place])?
         };
         let shape = now.object(state, "BlockBehaviour$BlockStateBase.getRenderShape", &[])?;
         let modelled = env.same(shape, now.get(NONE, "RenderShape.MODEL")?);
@@ -663,8 +755,13 @@ impl Known {
             (false, Model::Nothing, false)
         };
         let layer = self.layer_of(now, state, block)?;
+        let hiding = now.has(HIDES) && now.rewrites(block, HIDES, 5)?;
         let covers = if !now.flag(state, "BlockBehaviour$BlockStateBase.canOcclude", &[])? {
-            Covers::Nothing
+            if hiding {
+                Covers::Partly
+            } else {
+                Covers::Nothing
+            }
         } else if solid {
             Covers::All
         } else {
@@ -672,6 +769,15 @@ impl Known {
         };
         let fluid_state = now.object(state, "BlockBehaviour$BlockStateBase.getFluidState", &[])?;
         let fluid = self.fluid(now, fluid_state)?;
+        let overlay = match looked_at() {
+            Some([land, place]) if now.has(OVERLAYS) && !self.fluids.is_empty() => {
+                let fluid = self.fluids[0].0;
+                let fluid = now.object(fluid, "Fluid.defaultFluidState()", &[])?;
+                let about = args![land, place, fluid];
+                now.flag(state, "BlockState.shouldDisplayFluidOverlay", about)?
+            }
+            _ => see_through,
+        };
         let found = State {
             emission: emission as u8,
             emissive: says(self, "BlockBehaviour$BlockStateBase.emissiveRendering")?,
@@ -685,7 +791,7 @@ impl Known {
             firm,
             blocks,
             ice: now.is(block, "IceBlock")?,
-            overlay: if see_through { 63 } else { 0 },
+            overlay: if overlay { 63 } else { 0 },
             lid: solid,
             slab: false,
             passes: false,
@@ -693,8 +799,8 @@ impl Known {
             covers,
             odd: now.rewrites(block, "BlockBehaviour.skipRendering", 3)?
                 || self.stands_free(now, state)?,
-            // The newest game decides by the two states alone, and Forge lets the other one hide it.
-            asks: now.has(HIDES) && now.rewrites(block, HIDES, 5)?
+            // The newest game decides by the two states alone.
+            asks: hiding
                 || !now.takes("Block.shouldRenderFace", 3)
                     && now.flag(block, "Block.hasDynamicShape", &[])?,
             sturdy,
@@ -708,6 +814,8 @@ impl Known {
         };
         let entity = if now.has("BlockBehaviour$BlockStateBase.hasBlockEntity") {
             now.flag(state, "BlockBehaviour$BlockStateBase.hasBlockEntity", &[])?
+        } else if now.has("BlockState.hasTileEntity") {
+            now.flag(state, "BlockState.hasTileEntity", &[])?
         } else {
             now.flag(block, "BlockBehaviour.isEntityBlock", &[])?
         };
@@ -773,15 +881,25 @@ impl Known {
     /// block beside it hides in later games.
     fn stands_free(&self, now: Now, state: jobject) -> Done<bool> {
         const SHAPE: &str = "BlockBehaviour$BlockStateBase.getFaceOcclusionShape";
+        let [land, place] = self.here();
         for side in (0..6).filter(|side| self.sides >> side & 1 != 0) {
             let dir = self.dirs[side].0;
             let shape = if now.takes(SHAPE, 1) {
                 now.object(state, SHAPE, args![dir])?
             } else {
-                now.object(state, SHAPE, args![self.empty.0, self.zero.0, dir])?
+                now.object(state, SHAPE, args![land, place, dir])?
             };
             if now.flag(shape, "VoxelShape.isEmpty", &[])? {
                 return Ok(true);
+            }
+            // A shape that sticks out of its place is not hidden either.
+            for dir in [1, 3, 5] {
+                let axis = args![now.object(self.dirs[dir].0, "Direction.getAxis", &[])?];
+                if now.double(shape, "VoxelShape.max", axis)? > 1.0 + 1.0E-7
+                    || now.double(shape, "VoxelShape.min", axis)? < -1.0E-7
+                {
+                    return Ok(true);
+                }
             }
         }
         Ok(false)
@@ -789,6 +907,22 @@ impl Known {
 
     /// The layer of a whole block. The newest games give every face its own, unless leaves are solid.
     fn layer_of(&mut self, now: Now, state: jobject, block: jobject) -> Done<Option<u8>> {
+        if now.has("ChunkRenderTypeSet") {
+            return Ok(None); // Forge asks the model.
+        }
+        if now.has("ForgeHooksClient") {
+            let mut drawn = Vec::new();
+            for layer in now.list(now.object(NONE, "RenderType.chunkBufferLayers", &[])?)? {
+                let name = "ItemBlockRenderTypes.canRenderInLayer(BlockState,RenderType)";
+                if now.flag(NONE, name, args![state, layer])? {
+                    drawn.push(layer);
+                }
+            }
+            return match drawn[..] {
+                [layer] => self.layer(now, layer).map(Some),
+                _ => failed("it is drawn in several layers"),
+            };
+        }
         if now.has("ItemBlockRenderTypes") {
             let layer = now.object(
                 NONE,
@@ -866,6 +1000,7 @@ impl Known {
     /// The height up to which a state hides each side of a fluid that looks at it.
     fn hides(&self, now: Now, state: jobject) -> Done<[f32; 6]> {
         let mut hides = [-1.0; 6];
+        let [land, place] = self.here();
         for (side, most) in hides.iter_mut().enumerate() {
             let dir = self.dirs[side].0;
             for h in 1..=16 {
@@ -874,7 +1009,7 @@ impl Known {
                     let about = args![dir, height, state];
                     now.flag(NONE, "FluidRenderer.isFaceOccludedByState", about)?
                 } else {
-                    let about = args![self.empty.0, dir, height, self.zero.0, state];
+                    let about = args![land, dir, height, place, state];
                     now.flag(NONE, "LiquidBlockRenderer.isFaceOccludedByState", about)?
                 };
                 if hidden {
@@ -942,6 +1077,7 @@ impl Known {
                 still: sprite(still)?,
                 flowing: sprite(flowing)?,
                 behind: sprite(if over.is_null() { still } else { over })?,
+                both: false,
             });
         }
         let lava = is_lava(now, fluid)?;
@@ -949,13 +1085,29 @@ impl Known {
             now.object(game, "Minecraft.getBlockRenderer", &[])?,
             "BlockRenderDispatcher.liquidBlockRenderer",
         )?;
-        let icons = if lava {
-            "LiquidBlockRenderer.lavaIcons"
+        let usual = now.get(renderer, "LiquidBlockRenderer.waterOverlay")?;
+        let forge = now.has("FluidSpriteCache");
+        let icons = if forge {
+            if now.has("IClientFluidTypeExtensions.renderFluid") {
+                let kind = now.object(NONE, "IClientFluidTypeExtensions.of", args![fluid])?;
+                if now.by_mod(kind, "IClientFluidTypeExtensions.renderFluid", 5)? {
+                    return failed("a fluid that draws itself");
+                }
+            }
+            let [region, place] = self.here();
+            let about = args![region, place, fluid];
+            now.object(NONE, "FluidSpriteCache.getFluidSprites", about)?
+        } else if lava {
+            now.get(renderer, "LiquidBlockRenderer.lavaIcons")?
         } else {
-            "LiquidBlockRenderer.waterIcons"
+            now.get(renderer, "LiquidBlockRenderer.waterIcons")?
         };
-        let icons = now.get(renderer, icons)?;
         let (still, flowing) = (env.item(icons, 0)?, env.item(icons, 1)?);
+        let over = match forge {
+            true => env.item(icons, 2)?,
+            false if lava => NONE,
+            false => usual,
+        };
         let shrink = if now.has("TextureAtlasSprite.uvShrinkRatio") {
             now.float(still, "TextureAtlasSprite.uvShrinkRatio", &[])?
         } else {
@@ -978,38 +1130,27 @@ impl Known {
         let layer = now.object(NONE, "ItemBlockRenderTypes.getRenderLayer", args![fluid])?;
         Ok(Fluid {
             layer: self.layer(now, layer)?,
-            overlay: !lava,
+            overlay: !over.is_null(),
             shrink,
             still: sprite(now, still)?,
             flowing: sprite(now, flowing)?,
-            behind: sprite(now, now.get(renderer, "LiquidBlockRenderer.waterOverlay")?)?,
+            behind: sprite(now, if over.is_null() { usual } else { over })?,
+            both: !env.same(over, usual),
         })
     }
 
     /// Whether the whole model wants soft light, and the model.
     fn model(&mut self, now: Now, state: jobject) -> Done<(bool, Model)> {
-        let game = now.get(NONE, "Minecraft.instance")?;
-        if now.has("BlockStateModelSet") {
-            let manager = now.object(game, "Minecraft.getModelManager", &[])?;
-            let all = now.object(manager, "ModelManager.getBlockStateModelSet", &[])?;
-            let model = now.object(all, "BlockStateModelSet.get", args![state])?;
-            return Ok((self.ambient, self.node(now, model, state)?));
-        }
-        if now.old() {
-            let all = now.object(game, "Minecraft.getBlockRendererDispatcher", &[])?;
-            let shapes = now.object(all, "BlockRendererDispatcher.getBlockModelShapes", &[])?;
-            let model = now.object(shapes, "BlockModelShapes.getModelForState", args![state])?;
-            let ambient = self.ambient && now.flag(model, "IBakedModel.isAmbientOcclusion", &[])?;
-            return Ok((ambient, self.node(now, model, state)?));
-        }
-        let shaper = now.object(
-            now.object(game, "Minecraft.getBlockRenderer", &[])?,
-            "BlockRenderDispatcher.getBlockModelShaper",
-            &[],
-        )?;
-        let model = now.object(shaper, "BlockModelShaper.getBlockModel", args![state])?;
+        let model = model_of(now, state)?;
         // A lamp in the block itself makes soft light flat.
-        let ambient = self.ambient && now.flag(model, "BakedModel.useAmbientOcclusion()", &[])?;
+        let ambient = self.ambient
+            && if now.has("BlockStateModelSet") {
+                true
+            } else if now.old() {
+                now.flag(model, "IBakedModel.isAmbientOcclusion", &[])?
+            } else {
+                now.flag(model, "BakedModel.useAmbientOcclusion()", &[])?
+            };
         Ok((ambient, self.node(now, model, state)?))
     }
 
@@ -1118,7 +1259,7 @@ impl Known {
         }
     }
 
-    fn quad(&mut self, now: Now, quad: jobject) -> Done<Quad> {
+    pub fn quad(&mut self, now: Now, quad: jobject) -> Done<Quad> {
         let env = now.env;
         if now.has("BakedQuad.packedUV") {
             let info = now.object(quad, "BakedQuad.materialInfo", &[])?;
@@ -1151,6 +1292,7 @@ impl Known {
                     self.side(now, over)?
                 },
                 layer: Some(layer),
+                flat: false,
                 emission: emission as u8,
                 words,
             });
@@ -1158,6 +1300,18 @@ impl Known {
         if now.old() {
             let side = self.side(now, now.object(quad, "BakedQuad.getFace", &[])?)?;
             let tinted = now.flag(quad, "BakedQuad.hasTintIndex", &[])?;
+            let mut words = env.ints(now.object(quad, "BakedQuad.getVertexData", &[])?)?;
+            if now.has("BakedQuad.getFormat") {
+                let format = now.object(quad, "BakedQuad.getFormat", &[])?;
+                let is = |name| Ok(env.same(format, now.get(NONE, name)?));
+                if is("DefaultVertexFormats.BLOCK")? {
+                    let corners = words.chunks_exact(7);
+                    let corners = corners.flat_map(|c| c.iter().copied().chain([NO_DIRECTION]));
+                    words = corners.collect();
+                } else if !is("DefaultVertexFormats.ITEM")? {
+                    return failed("its faces are kept in another way");
+                }
+            }
             let shaded = now.has("BakedQuad.shouldApplyDiffuseLighting")
                 && now.flag(quad, "BakedQuad.shouldApplyDiffuseLighting", &[])?;
             return Ok(Quad {
@@ -1169,8 +1323,9 @@ impl Known {
                 },
                 shade: if shaded { side } else { 6 },
                 layer: None,
+                flat: false,
                 emission: 0,
-                words: env.ints(now.object(quad, "BakedQuad.getVertexData", &[])?)?,
+                words,
             });
         }
         let side = self.side(now, now.object(quad, "BakedQuad.getDirection", &[])?)?;
@@ -1188,6 +1343,8 @@ impl Known {
                 6
             },
             layer: None,
+            flat: now.has("BakedQuad.hasAmbientOcclusion")
+                && !now.flag(quad, "BakedQuad.hasAmbientOcclusion", &[])?,
             emission: 0,
             words: env.ints(now.object(quad, "BakedQuad.getVertices", &[])?)?,
         })
@@ -1243,6 +1400,15 @@ impl Known {
                     let model = now.object(all, "FluidStateModelSet.get", args![fluid])?;
                     let source = now.object(model, "FluidModel.tintSource", &[])?;
                     tinted(now, source, own, region, place)?
+                } else if now.has("IClientFluidTypeExtensions") {
+                    let kind = now.object(NONE, "IClientFluidTypeExtensions.of", args![fluid])?;
+                    let about = args![fluid, region, place];
+                    now.int(kind, "IClientFluidTypeExtensions.getTintColor", about)? ^ SOLID
+                } else if now.has("FluidAttributes") {
+                    let kind = now.object(fluid, "FluidState.getType", &[])?;
+                    let kind = now.object(kind, "Fluid.getAttributes", &[])?;
+                    let about = args![region, place];
+                    now.int(kind, "FluidAttributes.getColor", about)? ^ SOLID
                 } else if is_lava(now, fluid)? {
                     0xFF_FFFF
                 } else {
@@ -1298,6 +1464,9 @@ fn tinted(now: Now, source: jobject, state: jobject, region: jobject, place: job
     )
 }
 
+/// The top byte of a colour that lets no light through.
+const SOLID: i32 = 0xFF << 24;
+
 fn is_lava(now: Now, fluid: jobject) -> Done<bool> {
     let block = now.object(fluid, "FluidState.createLegacyBlock", &[])?;
     Ok(now.env.name(block)?.contains("lava"))
@@ -1310,6 +1479,24 @@ fn sprite(now: Now, sprite: jobject) -> Done<Sprite> {
         v0: now.float(sprite, "TextureAtlasSprite.getV0", &[])?,
         v1: now.float(sprite, "TextureAtlasSprite.getV1", &[])?,
     })
+}
+
+/// The model that the game keeps for a state.
+pub fn model_of(now: Now, state: jobject) -> Done<jobject> {
+    let game = now.get(NONE, "Minecraft.instance")?;
+    if now.has("BlockStateModelSet") {
+        let manager = now.object(game, "Minecraft.getModelManager", &[])?;
+        let all = now.object(manager, "ModelManager.getBlockStateModelSet", &[])?;
+        return now.object(all, "BlockStateModelSet.get", args![state]);
+    }
+    if now.old() {
+        let all = now.object(game, "Minecraft.getBlockRendererDispatcher", &[])?;
+        let shapes = now.object(all, "BlockRendererDispatcher.getBlockModelShapes", &[])?;
+        return now.object(shapes, "BlockModelShapes.getModelForState", args![state]);
+    }
+    let all = now.object(game, "Minecraft.getBlockRenderer", &[])?;
+    let shaper = now.object(all, "BlockRenderDispatcher.getBlockModelShaper", &[])?;
+    now.object(shaper, "BlockModelShaper.getBlockModel", args![state])
 }
 
 /// Whether a model is one of those in which old Forge wraps those of the game.

@@ -1,6 +1,6 @@
 //! Light that every corner takes from the 27 blocks around it, by where it lies between them.
 
-use crate::build::{Block, parts_of};
+use crate::build::{Block, brighter, parts_of};
 use crate::catalog::{Catalog, Face, PASSES, RARE, SHADE};
 use crate::{Lighting, STEP, Section};
 
@@ -201,6 +201,27 @@ pub(crate) struct Spot {
     outside: [bool; 4],
 }
 
+/// Stands for the direction of corners that don't say theirs.
+pub const NO_DIRECTION: u32 = 1 << 24;
+
+/// The direction of a face, by where its corners lie.
+fn across(words: &[[u32; 8]; 4]) -> [f32; 3] {
+    let between = |from: usize, to: usize| -> [f32; 3] {
+        std::array::from_fn(|axis| {
+            f32::from_bits(words[to][axis]) - f32::from_bits(words[from][axis])
+        })
+    };
+    let (a, b) = (between(0, 2), between(1, 3));
+    let turned = [
+        a[1] * b[2] - a[2] * b[1],
+        b[0] * a[2] - b[2] * a[0],
+        a[0] * b[1] - a[1] * b[0],
+    ];
+    let [x, y, z] = turned;
+    let long = (1.0 / f64::from(x * x + y * y + z * z).sqrt()) as f32;
+    turned.map(|part| part * long)
+}
+
 /// Keeps a place inside what the 27 blocks can light.
 fn inside(place: [f32; 3], later: bool) -> [f32; 3] {
     const SIDE: f32 = 1.9999;
@@ -240,16 +261,20 @@ fn inside(place: [f32; 3], later: bool) -> [f32; 3] {
 
 impl Spot {
     pub(crate) fn new(words: &[[u32; 8]; 4], shift: [f32; 3], later: bool) -> Self {
-        let normal: [[f32; 3]; 4] = words.map(|corner| {
-            std::array::from_fn(|axis| {
-                let part = f32::from((corner[7] >> (axis * 8)) as u8 as i8);
-                if later {
-                    part / 127.0
-                } else {
-                    part / 255.0 * 2.0
-                }
+        let normal: [[f32; 3]; 4] = if words[0][7] == NO_DIRECTION {
+            [across(words); 4]
+        } else {
+            words.map(|corner| {
+                std::array::from_fn(|axis| {
+                    let part = f32::from((corner[7] >> (axis * 8)) as u8 as i8);
+                    if later {
+                        part / 127.0
+                    } else {
+                        part / 255.0 * 2.0
+                    }
+                })
             })
-        });
+        };
         let place: [[f32; 3]; 4] = std::array::from_fn(|i| {
             std::array::from_fn(|axis| {
                 f32::from_bits(words[i][axis]) + shift[axis] - 0.5 + normal[i][axis] * 0.5
@@ -387,7 +412,7 @@ pub(crate) fn corners(
             color[i],
             corner[4],
             corner[5],
-            light[1][i] << 16 | light[0][i],
+            brighter(light[1][i] << 16 | light[0][i], corner[6]),
         ]
     })
 }

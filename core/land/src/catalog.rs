@@ -14,13 +14,16 @@ pub struct Quad {
     pub shade: u8,
     /// Its own layer, where the game gives it one.
     pub layer: Option<u8>,
+    /// Soft light leaves it alone.
+    pub flat: bool,
     pub emission: u8,
-    /// The words of its four corners.
+    /// The words of its four corners. Those that only old Forge knows end with their light and
+    /// [`NO_DIRECTION`].
     pub words: Vec<u32>,
 }
 
 /// Faces on the six sides and, last, those that nothing hides.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Part {
     pub ambient: bool,
     pub sides: [Vec<Quad>; 7],
@@ -36,13 +39,15 @@ pub enum Covers {
     All,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Model {
     Nothing,
     Part(u32),
     /// One of these by weight.
     One(Vec<(u32, Model)>),
     All(Vec<Model>),
+    /// Another one at every place, which the land knows.
+    Own,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -52,14 +57,14 @@ pub enum Offset {
     AsideAndDown { side: f64, down: f64 },
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FluidState {
     pub fluid: u8,
     pub height: f32,
     pub falling: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct State {
     pub emission: u8,
     pub emissive: bool,
@@ -118,6 +123,8 @@ pub struct Fluid {
     pub still: Sprite,
     pub flowing: Sprite,
     pub behind: Sprite,
+    /// The other picture is seen from both sides, as all others are.
+    pub both: bool,
 }
 
 pub(crate) const AMBIENT: u8 = 1;
@@ -126,6 +133,9 @@ pub(crate) const AT_WALL: u8 = 1;
 pub(crate) const LEVEL: u8 = 2;
 pub(crate) const PARTIAL: u8 = 4;
 pub(crate) const WHITE: u8 = 8;
+/// Its corners have light of their own, which lies where the light of a corner goes.
+pub(crate) const LIT: u8 = 16;
+pub(crate) const FLAT: u8 = 32;
 
 #[derive(Clone, Debug)]
 #[repr(C, align(64))]
@@ -151,11 +161,12 @@ pub(crate) struct Shape {
     pub ambient: bool,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Look {
     Nothing,
     Shape(u32),
     Node(u32),
+    Own,
 }
 
 #[derive(Clone, Debug)]
@@ -372,6 +383,10 @@ impl Catalog {
         self.fluids.len() as u8 - 1
     }
 
+    pub fn known(&self, number: u16) -> &State {
+        &self.states[number as usize]
+    }
+
     /// Adds a state, and says its number if there is room for it.
     pub fn state(&mut self, state: State) -> Option<u16> {
         let number = u16::try_from(self.states.len()).ok()?;
@@ -454,6 +469,7 @@ fn look(model: &Model, nodes: &mut Vec<Node>) -> Look {
     let node = match model {
         Model::Nothing => return Look::Nothing,
         Model::Part(part) => return Look::Shape(*part),
+        Model::Own => return Look::Own,
         Model::One(looks) => {
             let looks: Vec<(i32, Look)> = looks
                 .iter()
@@ -470,6 +486,7 @@ fn look(model: &Model, nodes: &mut Vec<Node>) -> Look {
 fn sides(look: Look, nodes: &[Node], shapes: &[Shape]) -> u8 {
     match look {
         Look::Nothing => 0,
+        Look::Own => 127,
         Look::Shape(shape) => {
             let ends = &shapes[shape as usize].sides;
             (0..7)
@@ -562,7 +579,12 @@ fn face(rules: Rules, quad: &Quad, shades: &[f32; 7], weights: &mut Vec<[[f32; 4
             }
         }
         corner[7] = match from.get(7) {
-            _ if rules.lighting != Lighting::Faces => from[6],
+            // Where a corner has its light, it doesn't say where it looks.
+            Some(&none) if rules.lighting != Lighting::Faces => {
+                corner[6] = from[6];
+                none
+            }
+            None if rules.lighting != Lighting::Faces => from[6] & 0xFF_FFFF,
             Some(&own) if rules.directions == Directions::Model && own & 0xFF_FFFF != 0 => {
                 packed(std::array::from_fn(|axis| {
                     f32::from((own >> (axis * 8)) as u8 as i8) / 127.0
@@ -613,6 +635,13 @@ fn face(rules: Rules, quad: &Quad, shades: &[f32; 7], weights: &mut Vec<[[f32; 4
         0
     };
     flags |= if partial { PARTIAL } else { 0 };
+    flags |= if quad.flat { FLAT } else { 0 };
+    if rules.directions == Directions::Model && rules.lighting == Lighting::Faces {
+        for (corner, from) in words.iter_mut().zip(quad.words.chunks_exact(stride)) {
+            corner[6] = from[6];
+            flags |= if from[6] != 0 { LIT } else { 0 };
+        }
+    }
     flags |= if words.iter().all(|c| c[3] & 0xFF_FFFF == 0xFF_FFFF) && quad.tint.is_none() {
         WHITE
     } else {

@@ -4,6 +4,7 @@ mod climate;
 pub(crate) mod give;
 pub(crate) mod know;
 mod old;
+mod own;
 pub(crate) mod parts;
 mod read;
 mod tint;
@@ -18,6 +19,7 @@ use axial_land::{Biomes, Builder, Land, Mesh, Section};
 use give::{Job, Made, chunk};
 use jni_sys::{JNIEnv, jfloat, jobject, jvalue};
 use know::{Ground, Known, Tint};
+use own::Own;
 use parts::{BIOME, NONE, Now, STATE, read as lock, write as lock_all};
 use read::{Copy, Values};
 use std::cell::RefCell;
@@ -39,6 +41,7 @@ struct Desk {
     biomes: Biomes,
     boxes: Values,
     places: Places,
+    own: Own,
     round: u16,
 }
 
@@ -391,6 +394,11 @@ pub(crate) fn build(now: Now, job: &Job) -> Done<jobject> {
             }
             #[cfg(feature = "check")]
             spent(0, &mut since);
+            if !own::vary(now, job, &mut desk.copy, round)?
+                || !own::read(now, job, &desk.copy, round, &mut desk.own)?
+            {
+                continue;
+            }
             let tinted = biomes_around(now, level, job, desk, round);
             let known = lock(&KNOWN);
             if let Some(known) = known.as_ref().filter(|known| known.round == round) {
@@ -546,6 +554,7 @@ fn finish(now: Now, job: &Job, known: &Known, desk: &mut Desk, tinted: bool) -> 
         cells,
         biomes: tinted.then_some(&mut desk.biomes),
         places: &mut desk.places,
+        own: &desk.own,
         failed: None,
     };
     desk.builder
@@ -599,6 +608,7 @@ struct Ask<'a> {
     /// Those around the section, if they could be read.
     biomes: Option<&'a mut Biomes>,
     places: &'a mut Places,
+    own: &'a Own,
     failed: Option<Failed>,
 }
 
@@ -667,6 +677,12 @@ impl Ask<'_> {
 }
 
 impl Land for Ask<'_> {
+    fn own(&mut self, [x, y, z]: [usize; 3], parts: &mut Vec<u32>) {
+        let cell = axial_land::cell(x, y, z);
+        let own = self.own.iter().find(|(at, _)| *at == cell);
+        parts.extend(own.into_iter().flat_map(|(_, parts)| parts));
+    }
+
     fn seen(&mut self, place: [usize; 3], side: usize) -> bool {
         #[cfg(feature = "check")]
         ASKED.set([ASKED.get()[0] + 1, ASKED.get()[1]]);

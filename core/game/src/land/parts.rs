@@ -291,28 +291,47 @@ impl Now {
 
     /// Whether the class of this object has its own version of a method.
     pub fn rewrites(self, object: jobject, name: &'static str, takes: usize) -> Done<bool> {
-        let first = self.method(name, takes)?;
+        let first = game().tools.owner(self.method(name, takes)?.id);
+        let own = self.writer(object, name, takes)?;
+        let same = self.env.same(first, own);
+        self.env.drop(first);
+        self.env.drop(own);
+        Ok(!same)
+    }
+
+    /// Whether a mod wrote the version of a method that the class of this object has.
+    pub fn by_mod(self, object: jobject, name: &'static str, takes: usize) -> Done<bool> {
+        let class = self.writer(object, name, takes)?;
+        let text = self.env.name(class)?;
+        self.env.drop(class);
+        let text = text.split(' ').next_back().unwrap_or("");
+        let games = ["net.minecraft.", "net.minecraftforge.", "net.neoforged."];
+        // The plain game has short names that are in no package.
+        Ok(text.contains('.') && !games.iter().any(|game| text.starts_with(game)))
+    }
+
+    /// The class that wrote the version of a method that this object has.
+    fn writer(self, object: jobject, name: &'static str, takes: usize) -> Done<jobject> {
         let plain = name.split('(').next().unwrap_or(name);
         let member = self.names.method_of(plain, takes);
         let member = member.ok_or_else(|| Failed(format!("no {name}")))?;
         let class = self.env.class_of(object);
         let own = self.env.method(class, &member.name, &member.form())?;
-        let tools = game().tools;
-        let (a, b) = (tools.owner(first.id), tools.owner(own.id));
-        let same = self.env.same(a, b);
-        for object in [class, a, b] {
-            self.env.drop(object);
-        }
-        Ok(!same)
+        self.env.drop(class);
+        Ok(game().tools.owner(own.id))
     }
 
     /// The objects of a list.
     pub fn list(self, list: jobject) -> Done<Vec<jobject>> {
         let array = self.object(list, "java/util/Collection.toArray", &[])?;
-        let items = (0..self.env.length(array)?).map(|i| self.env.item(array, i));
-        let items = items.collect::<Done<Vec<_>>>()?;
+        let items = self.items(array)?;
         self.env.drop(array);
         Ok(items)
+    }
+
+    pub fn items(self, array: jobject) -> Done<Vec<jobject>> {
+        let items = (0..self.env.length(array)?).map(|i| self.env.item(array, i));
+        items.collect()
     }
 }
 

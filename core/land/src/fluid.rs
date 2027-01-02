@@ -558,7 +558,7 @@ impl Work<'_> {
                     color,
                     side,
                 },
-                !behind,
+                !behind || kind.both,
             );
         }
     }
@@ -595,7 +595,8 @@ fn face(
     }
     let light = sides.shade;
     let color = [0, 1, 2].map(|i| ((light * sides.tint[i]) * 255.0) as i32 as u32 & 0xFF);
-    let color = 0xFF00_0000 | color[2] << 16 | color[1] << 8 | color[0];
+    let solid = ((!sides.color >> 24) as f32 / 255.0 * 255.0) as u32;
+    let color = solid << 24 | color[2] << 16 | color[1] << 8 | color[0];
     for (at, uv) in corners {
         let at: [f32; 3] = std::array::from_fn(|axis| (at[axis] - origin[axis]) as f32);
         let words = [

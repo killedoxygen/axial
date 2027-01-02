@@ -1,8 +1,8 @@
 //! One pass over a section: find the faces that can be seen, light them, write them.
 
 use crate::catalog::{
-    AMBIENT, AT_WALL, Catalog, EASY, Face, HIDES, LEVEL, LOOSE, Look, NO_LAYER, NO_TINT, Node, ODD,
-    OPAQUE, Offset, PARTIAL, PARTLY, TASK, WET, WHITE,
+    AMBIENT, AT_WALL, Catalog, EASY, FLAT, Face, HIDES, LEVEL, LIT, LOOSE, Look, NO_LAYER, NO_TINT,
+    Node, ODD, OPAQUE, Offset, PARTIAL, PARTLY, TASK, WET, WHITE,
 };
 use crate::light::{Corners, LIGHT, corners, weighted};
 use crate::space::{self, Room};
@@ -14,7 +14,10 @@ pub trait Land {
     /// Whether this side of the block is seen.
     fn seen(&mut self, place: [usize; 3], side: usize) -> bool;
     /// The colour that its faces ask for by this number; nothing stands for its fluid.
+    /// The colour of a part, or of the fluid, whose top byte is what it lacks to be solid.
     fn color(&mut self, place: [usize; 3], index: Option<u32>) -> u32;
+    /// Adds the parts of a block whose model is another one at every place.
+    fn own(&mut self, place: [usize; 3], parts: &mut Vec<u32>);
 }
 
 /// The land around one section.
@@ -361,7 +364,7 @@ impl<'a> Work<'a> {
     fn choose(&mut self, look: Look, random: &mut Random, place: i64) {
         let catalog = self.catalog;
         match look {
-            Look::Nothing => {}
+            Look::Nothing | Look::Own => {}
             Look::Shape(shape) => self.chosen.push(shape),
             Look::Node(node) => match &catalog.nodes[node as usize] {
                 Node::One(total, looks) => {
@@ -433,12 +436,13 @@ impl<'a> Work<'a> {
         self.chosen.clear();
         match catalog.looks[number] {
             Look::Shape(shape) => self.chosen.push(shape),
+            Look::Own => self.land.own([x, y, z], &mut self.chosen),
             look => self.choose(look, &mut Random::new(own >> 16), own),
         }
         let chosen = std::mem::take(&mut self.chosen);
         let parts_first = catalog.rules.parts_first;
         let ambient = state.emission == 0
-            && if catalog.rules.first_part_decides {
+            && if catalog.rules.first_part_decides || catalog.looks[number] == Look::Own {
                 chosen
                     .first()
                     .is_some_and(|&s| catalog.shapes[s as usize].ambient)
@@ -546,7 +550,7 @@ impl<'a> Work<'a> {
                 let from = side.map_or(block.at, |side| step(block.at, side));
                 self.light_for(from, block.number)
             });
-            mesh.layers[block.layer as usize].extend_from_slice(corners.as_flattened());
+            mesh.layers[block.layer_of(face)].extend_from_slice(corners.as_flattened());
         }
     }
 
@@ -562,13 +566,9 @@ impl<'a> Work<'a> {
             let looks = (face.side & 15) as usize;
             let wall = face.flags & LEVEL != 0
                 && (face.flags & AT_WALL != 0 || catalog.states[block.number].full);
-            let layer = if block.layer == NO_LAYER {
-                face.layer
-            } else {
-                block.layer
-            } as usize;
+            let layer = block.layer_of(face);
             let tint = self.tint_of(block, face);
-            if block.ambient != 0 {
+            if block.ambient != 0 && face.flags & FLAT == 0 {
                 let corners = match known {
                     Some((s, w, c)) if s == face.side && w == wall => c,
                     _ => {
@@ -628,8 +628,15 @@ impl<'a> Work<'a> {
                     self.paint(mesh, layer, block, face, (shade, light), tint);
                 }
             } else {
-                let from = if side < 6 || wall {
-                    step(block.at, if side < 6 { side } else { looks })
+                let from = if side < 6 && face.flags & FLAT == 0 || wall {
+                    step(
+                        block.at,
+                        if side < 6 && face.flags & FLAT == 0 {
+                            side
+                        } else {
+                            looks
+                        },
+                    )
                 } else {
                     block.at
                 };
@@ -709,6 +716,18 @@ pub(crate) struct Block {
     layer: u8,
 }
 
+impl Block {
+    fn layer_of(&self, face: &Face) -> usize {
+        let whole = self.layer != NO_LAYER;
+        usize::from(if whole { self.layer } else { face.layer })
+    }
+}
+
+/// The brighter of two lights, for the sky and for blocks.
+pub(crate) fn brighter(a: u32, b: u32) -> u32 {
+    (a & 0xFFFF).max(b & 0xFFFF) | (a >> 16).max(b >> 16) << 16
+}
+
 #[inline]
 fn write(
     mesh: &mut Mesh,
@@ -719,6 +738,11 @@ fn write(
     color: [u32; 4],
     light: [u32; 4],
 ) {
+    let light = if face.flags & LIT != 0 {
+        std::array::from_fn(|i| brighter(light[i], face.words[i][6]))
+    } else {
+        light
+    };
     let to = &mut mesh.layers[layer];
     let place = |corner: usize, axis: usize| {
         (f32::from_bits(face.words[corner][axis]) + block.to[axis]).to_bits()

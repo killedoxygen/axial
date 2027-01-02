@@ -192,6 +192,11 @@ impl Env {
         Kept(jni!(self, v1_2.NewGlobalRef(object)))
     }
 
+    /// Another name of the same object, which this thread may use until its frame ends.
+    pub fn hold(self, object: jobject) -> jobject {
+        jni!(self, v1_2.NewLocalRef(object))
+    }
+
     pub fn give_back(self, kept: &Kept) {
         jni!(self, v1_2.DeleteGlobalRef(kept.0));
     }
