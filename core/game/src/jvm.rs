@@ -112,6 +112,11 @@ impl Env {
         jni!(self, v1_2.ExceptionClear());
         let text = || {
             let class = self.class("java/lang/Throwable")?;
+            #[cfg(feature = "check")]
+            {
+                let print = self.method(class, "printStackTrace", "()V")?;
+                self.run(error, print, &[])?;
+            }
             let text = self.method(class, "toString", "()Ljava/lang/String;")?;
             self.text(self.object(error, text, &[])?)
         };

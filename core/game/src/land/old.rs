@@ -28,10 +28,19 @@ macro_rules! ask {
 
 pub fn rules(now: Now) -> Rules {
     let first = first(now);
+    // Forge lights blocks itself unless its settings say otherwise.
+    let forge = now.has("Forge")
+        && now
+            .get_flag(NONE, "Forge.forgeLightPipelineEnabled")
+            .unwrap_or(true);
     Rules {
         pick: Pick::Place,
         layout: Layout::Plain,
-        lighting: Lighting::Faces,
+        lighting: if forge {
+            Lighting::Space { later: !first }
+        } else {
+            Lighting::Faces
+        },
         first_corner: false,
         directions: Directions::Side,
         even_tops: first,
@@ -408,6 +417,19 @@ pub fn describe(known: &mut Known, now: Now, state: jobject) -> Done<Found> {
     };
     let layer = now.object(block, "Block.getRenderLayer", &[])?;
     let layer = known.layer(now, layer)?;
+    if now.has(LAYERS) && now.rewrites(block, LAYERS, if first { 1 } else { 2 })? {
+        return failed("it draws in several layers");
+    }
+    let closed = closed(known, now, state, [solid, full])?;
+    let hides = if first { 3 } else { 4 };
+    let partly = now.has(HIDES) && now.rewrites(block, HIDES, hides)?;
+    let overlay = if glass && !now.has(HIDES) {
+        63
+    } else if now.has(HIDES) && !first {
+        solid_sides(known, now, state, block, closed)?
+    } else {
+        0
+    };
     let own = now.rewrites(block, SEEN, if first { 3 } else { 4 })?;
     let odd = modelled && (own || !full);
     let offset = now.object(block, "Block.getOffsetType", &[])?;
@@ -421,16 +443,16 @@ pub fn describe(known: &mut Known, now: Now, state: jobject) -> Done<Found> {
         firm,
         blocks: now.flag(material, "Material.blocksMovement", &[])?,
         ice: env.same(material, now.get(NONE, ice)?),
-        overlay: if glass { 63 } else { 0 },
+        overlay,
         lid: ask!(now, flag, state, "isFullBlock")?,
         slab: now.is(block, "BlockSlab")?,
         passes,
-        closed: if first && full || !first && solid {
-            63
-        } else {
-            0
+        closed,
+        covers: match (solid, partly) {
+            (true, _) => Covers::All,
+            (false, true) => Covers::Partly,
+            _ => Covers::Nothing,
         },
-        covers: if solid { Covers::All } else { Covers::Nothing },
         odd,
         asks: odd
             && (own && from_mod(now, block)? || first && bounds_ask(known, now, state, block)?),
@@ -458,6 +480,72 @@ pub fn describe(known: &mut Known, now: Now, state: jobject) -> Done<Found> {
         actual: now.rewrites(block, "Block.getActualState", 3)?,
         block: env.keep(block),
     })
+}
+
+/// What Forge added to blocks.
+const HIDES: &str = "Block.doesSideBlockRendering";
+const LAYERS: &str = "Block.canRenderInLayer";
+
+/// The sides at which a block lets none of its own light out.
+fn closed(known: &mut Known, now: Now, state: jobject, [solid, full]: [bool; 2]) -> Done<u8> {
+    const ROUND: [&str; 4] = ["north", "east", "south", "west"];
+    if first(now) {
+        return Ok(if full { 63 } else { 0 });
+    }
+    let block = now.object(state, "IBlockState.getBlock", &[])?;
+    if solid || !now.has("IBlockProperties.doesSideBlockRendering") {
+        return Ok(if solid { 63 } else { 0 });
+    }
+    let mut closed = 0;
+    if !now.is(block, "BlockStairs")? {
+        for side in 0..6 {
+            let about = args![known.alone(now, state)?, known.zero(), known.dir(side)];
+            let hides = now.flag(state, "IBlockProperties.doesSideBlockRendering", about);
+            closed |= u8::from(hides.unwrap_or(false)) << side;
+        }
+        return Ok(closed);
+    }
+    // Stairs work out their shape from what lies around them, but this state has it already.
+    let name = now.env.name(state)?;
+    let has = |text: &str| name.contains(text);
+    closed |= if has("half=top") { 2 } else { 1 };
+    if has("shape=outer") {
+        return Ok(closed);
+    }
+    let faces = ROUND
+        .iter()
+        .position(|side| name.contains(&format!("facing={side}")));
+    let faces = faces.unwrap_or(0);
+    let mut close = |at: usize| closed |= [1 << 2, 1 << 5, 1 << 3, 1 << 4][at % 4];
+    close(faces);
+    if has("shape=inner_left") {
+        close(faces + 3);
+    } else if has("shape=inner_right") {
+        close(faces + 1);
+    }
+    Ok(closed)
+}
+
+/// The sides at which Forge shows the other picture of a fluid.
+fn solid_sides(
+    known: &mut Known,
+    now: Now,
+    state: jobject,
+    block: jobject,
+    closed: u8,
+) -> Done<u8> {
+    if now.is(block, "BlockStairs")? {
+        return Ok(closed & 0b11_1100);
+    }
+    let whole = now.get(NONE, "BlockFaceShape.SOLID")?;
+    let mut solid = 0;
+    for side in 2..6 {
+        let about = args![known.alone(now, state)?, known.zero(), known.dir(side)];
+        let shape = now.object(state, "IBlockProperties.getBlockFaceShape", about);
+        // A box that misses its lid is closed.
+        solid |= u8::from(shape.map_or(true, |shape| now.env.same(shape, whole))) << side;
+    }
+    Ok(solid)
 }
 
 /// Whether the bounds of a block, which decide about its sides, come from what lies around it.
@@ -699,7 +787,6 @@ fn entities(made: &Made, now: Now, chunk: jobject, compiled: jobject) -> Done {
         if renderer.is_null() {
             continue;
         }
-        now.run(compiled, "CompiledChunk.addTileEntity", args![entity])?;
         let far = if now.has("TileEntitySpecialRenderer.isGlobalRenderer") {
             let name = "TileEntitySpecialRenderer.isGlobalRenderer";
             now.flag(renderer, name, args![entity])?
@@ -713,6 +800,10 @@ fn entities(made: &Made, now: Now, chunk: jobject, compiled: jobject) -> Done {
         if far {
             any = true;
             now.flag(everywhere, "java/util/Collection.add", args![entity])?;
+        }
+        // The last Forge draws those only once.
+        if !far || first(now) || !now.has("Forge") {
+            now.run(compiled, "CompiledChunk.addTileEntity", args![entity])?;
         }
     }
     let lock = now.object(chunk, "RenderChunk.getLockCompileTask", &[])?;

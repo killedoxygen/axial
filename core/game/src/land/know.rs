@@ -62,6 +62,8 @@ unsafe extern "system" fn alone(env: *mut JNIEnv, _: jobject, place: jobject) ->
     ALONE.get()
 }
 
+const HIDES: &str = "Block.hidesNeighborFace";
+
 /// Where a colour comes from.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Tint {
@@ -81,6 +83,8 @@ pub enum Tint {
 /// A plain model that several states share.
 struct Shape {
     model: Kept,
+    /// The layer a model chose itself, where Forge lets it.
+    layer: Option<u8>,
     part: u32,
     /// The sides at which it has faces.
     sides: u8,
@@ -122,6 +126,28 @@ pub struct Known {
     alone: Option<Kept>,
     /// Which catalog this is, so that older numbers are not taken for its own.
     pub round: u16,
+}
+
+/// Who else has a say in how blocks are drawn.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Loader {
+    Forge,
+    /// The renderer that comes with the library of Fabric.
+    Indigo,
+    Other,
+}
+
+fn loader(now: Now) -> Loader {
+    if now.has("Forge") {
+        Loader::Forge
+    } else if now
+        .class("net/fabricmc/fabric/impl/client/indigo/renderer/IndigoRenderer")
+        .is_ok()
+    {
+        Loader::Indigo
+    } else {
+        Loader::Other
+    }
 }
 
 fn rules(now: Now) -> Rules {
@@ -168,7 +194,30 @@ fn rules(now: Now) -> Rules {
         };
     }
     if now.has("SectionCompiler") {
-        return Rules::directed(Pick::Long, Colour::Whole, modern);
+        let plain = Rules::directed(Pick::Long, Colour::Whole, modern);
+        return match loader(now) {
+            Loader::Forge => Rules {
+                first_corner: false,
+                edge_beside: true,
+                directions: Directions::Model,
+                fluid: FluidRules {
+                    sums_in_turn: true,
+                    ..modern
+                },
+                ..plain
+            },
+            Loader::Indigo => Rules {
+                blend: Blend::Least,
+                colour: Colour::Steps,
+                parts_first: true,
+                first_corner: false,
+                edge_beside: true,
+                directions: Directions::Corners,
+                light_by_corner: true,
+                ..plain
+            },
+            Loader::Other => plain,
+        };
     }
     let middle = FluidRules {
         short: false,
@@ -180,6 +229,11 @@ fn rules(now: Now) -> Rules {
     }
     Rules {
         middle: Middle::Corners,
+        directions: if loader(now) == Loader::Forge {
+            Directions::Model
+        } else {
+            Directions::Side
+        },
         ..Rules::directed(
             Pick::Long,
             Colour::Unit,
@@ -249,6 +303,10 @@ impl Known {
     pub fn new(now: Now, ground: &Ground, compiler: jobject, round: u16) -> Done<Self> {
         let env = now.env;
         let level = ground.level;
+        let tried = now.has("SectionCompiler") && !now.has("BlockStateModelSet");
+        if loader(now) == Loader::Indigo && !tried {
+            return failed("the library of Fabric draws blocks here in a way not known yet");
+        }
         let game = now.get(NONE, "Minecraft.instance")?;
         let all = now.object(NONE, "Direction.values", &[])?;
         let mut dirs = Vec::new();
@@ -635,9 +693,10 @@ impl Known {
             covers,
             odd: now.rewrites(block, "BlockBehaviour.skipRendering", 3)?
                 || self.stands_free(now, state)?,
-            // The newest game decides by the two states alone.
-            asks: !now.takes("Block.shouldRenderFace", 3)
-                && now.flag(block, "Block.hasDynamicShape", &[])?,
+            // The newest game decides by the two states alone, and Forge lets the other one hide it.
+            asks: now.has(HIDES) && now.rewrites(block, HIDES, 5)?
+                || !now.takes("Block.shouldRenderFace", 3)
+                    && now.flag(block, "Block.hasDynamicShape", &[])?,
             sturdy,
             shade,
             layer,
@@ -955,7 +1014,11 @@ impl Known {
     }
 
     fn node(&mut self, now: Now, model: jobject, state: jobject) -> Done<Model> {
-        if now.exactly(model, "WeightedBakedModel")? || now.exactly(model, "WeightedVariants")? {
+        let weighs = now.old() && now.is(model, "WeightedBakedModel")? && of_forge(now, model)?;
+        if weighs
+            || now.exactly(model, "WeightedBakedModel")?
+            || now.exactly(model, "WeightedVariants")?
+        {
             let mut looks = Vec::new();
             for (weight, inner) in weighted(now, model)? {
                 looks.push((weight as u32, self.node(now, inner, state)?));
@@ -970,16 +1033,17 @@ impl Known {
             return Ok(Model::All(looks));
         }
         let single = now.exactly(model, "SingleVariant")?;
-        let plain = now.exactly(model, "SimpleBakedModel")?;
+        let plain = now.exactly(model, "SimpleBakedModel")? || now.old() && of_forge(now, model)?;
         if !(single || plain) {
             let class = now.env.name(now.env.class_of(model))?;
             return failed(format!("its model is a {class}"));
         }
+        let own_layer = self.own_layer(now, model, state)?;
         // Equal models are often one object, and the code of an object never changes.
         let code = now.int(NONE, "java/lang/System.identityHashCode", args![model])?;
         let same = self.shapes.get(&code).into_iter().flatten();
         for shape in same {
-            if now.env.same(shape.model.0, model) {
+            if shape.layer == own_layer && now.env.same(shape.model.0, model) {
                 self.sides |= shape.sides;
                 self.tints.extend_from_slice(&shape.tints);
                 return Ok(Model::Part(shape.part));
@@ -1015,7 +1079,9 @@ impl Known {
                 now.object(inner, "BakedModel.getQuads", about)?
             };
             for quad in now.list(quads)? {
-                part.sides[side].push(self.quad(now, quad)?);
+                let mut found = self.quad(now, quad)?;
+                found.layer = found.layer.or(own_layer);
+                part.sides[side].push(found);
                 now.env.drop(quad);
             }
             now.env.drop(quads);
@@ -1031,11 +1097,25 @@ impl Known {
         self.tints.extend_from_slice(&tints);
         self.shapes.entry(code).or_default().push(Shape {
             model: now.env.keep(model),
+            layer: own_layer,
             part: number,
             sides,
             tints,
         });
         Ok(Model::Part(number))
+    }
+
+    /// Forge lets a model choose its layer.
+    fn own_layer(&mut self, now: Now, model: jobject, state: jobject) -> Done<Option<u8>> {
+        if !now.has("ChunkRenderTypeSet") {
+            return Ok(None);
+        }
+        let about = args![state, self.random.0, now.get(NONE, "ModelData.EMPTY")?];
+        let all = now.object(model, "BakedModel.getRenderTypes", about)?;
+        match now.list(now.object(all, "ChunkRenderTypeSet.asList", &[])?)?[..] {
+            [layer] => self.layer(now, layer).map(Some),
+            _ => failed("its model is drawn in several layers"),
+        }
     }
 
     fn quad(&mut self, now: Now, quad: jobject) -> Done<Quad> {
@@ -1078,6 +1158,8 @@ impl Known {
         if now.old() {
             let side = self.side(now, now.object(quad, "BakedQuad.getFace", &[])?)?;
             let tinted = now.flag(quad, "BakedQuad.hasTintIndex", &[])?;
+            let shaded = now.has("BakedQuad.shouldApplyDiffuseLighting")
+                && now.flag(quad, "BakedQuad.shouldApplyDiffuseLighting", &[])?;
             return Ok(Quad {
                 side,
                 tint: if tinted {
@@ -1085,7 +1167,7 @@ impl Known {
                 } else {
                     None
                 },
-                shade: 6,
+                shade: if shaded { side } else { 6 },
                 layer: None,
                 emission: 0,
                 words: env.ints(now.object(quad, "BakedQuad.getVertexData", &[])?)?,
@@ -1228,6 +1310,12 @@ fn sprite(now: Now, sprite: jobject) -> Done<Sprite> {
         v0: now.float(sprite, "TextureAtlasSprite.getV0", &[])?,
         v1: now.float(sprite, "TextureAtlasSprite.getV1", &[])?,
     })
+}
+
+/// Whether a model is one of those in which old Forge wraps those of the game.
+fn of_forge(now: Now, model: jobject) -> Done<bool> {
+    let class = now.env.name(now.env.class_of(model))?;
+    Ok(class.contains(" net.minecraftforge.client.model.ModelLoader$"))
 }
 
 /// The looks of a model that takes one of them, with their weights.
