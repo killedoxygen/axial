@@ -8,7 +8,7 @@ use super::parts::{NONE, Now};
 use super::read::{Copy, Lamp, Values, lamp};
 use super::tint::{biome_of, put, put_blocks};
 use crate::class::{Change, REST};
-use crate::jvm::{Done, Env, Failed, failed};
+use crate::jvm::{Done, Env, Failed, Field, failed};
 use crate::{Native, args, game};
 use axial_land::{Biomes, FACE, FACINGS, Loose, PASSES, Pass, Shore};
 use jni_sys::{JNIEnv, jobject};
@@ -426,13 +426,14 @@ fn sort(
     let name = sodium!("render/chunk/vertex/format/ChunkVertexEncoder$Vertex.uninitializedQuad");
     let quad = now.object(NONE, name, &[])?;
     let corners = now.items(quad)?;
+    let spots = Spots::new(now)?;
     let name = sodium!("render/chunk/translucent_sorting/TranslucentGeometryCollector.appendQuad");
     let append = now.method(name, 3)?;
     let later = made.known.sodium == Some(Sodium::Nine);
     for loose in &made.mesh.loose {
         let facing = facings[loose.facing as usize];
         if !collector.is_null() {
-            write(now, &corners, loose)?;
+            spots.fill(now, &corners, loose)?;
             let normal = loose.normal as i32;
             if append.gives == b'V' {
                 now.env
@@ -450,44 +451,43 @@ fn sort(
     Ok(lists)
 }
 
-fn write(now: Now, corners: &[jobject], loose: &Loose) -> Done {
-    for (i, &corner) in corners.iter().enumerate() {
-        let [x, y, z] = loose.place[i];
-        let [u, v] = loose.picture[i];
-        for (name, to) in [
-            (
-                sodium!("render/chunk/vertex/format/ChunkVertexEncoder$Vertex.x"),
-                x,
-            ),
-            (
-                sodium!("render/chunk/vertex/format/ChunkVertexEncoder$Vertex.y"),
-                y,
-            ),
-            (
-                sodium!("render/chunk/vertex/format/ChunkVertexEncoder$Vertex.z"),
-                z,
-            ),
-            (
-                sodium!("render/chunk/vertex/format/ChunkVertexEncoder$Vertex.u"),
-                u,
-            ),
-            (
-                sodium!("render/chunk/vertex/format/ChunkVertexEncoder$Vertex.v"),
-                v,
-            ),
-            (
-                sodium!("render/chunk/vertex/format/ChunkVertexEncoder$Vertex.ao"),
-                loose.shade[i],
-            ),
-        ] {
-            now.set_float(corner, name, to)?;
+/// Where a corner keeps its numbers.
+struct Spots {
+    floats: [Field; 6],
+    color: Field,
+    light: Field,
+}
+
+impl Spots {
+    fn new(now: Now) -> Done<Self> {
+        macro_rules! at {
+            ($name:literal) => {
+                now.field(concat!(
+                    "net/caffeinemc/mods/sodium/client/",
+                    "render/chunk/vertex/format/ChunkVertexEncoder$Vertex.",
+                    $name
+                ))?
+            };
         }
-        let color = sodium!("render/chunk/vertex/format/ChunkVertexEncoder$Vertex.color");
-        now.set_int(corner, color, loose.color[i] as i32)?;
-        let light = sodium!("render/chunk/vertex/format/ChunkVertexEncoder$Vertex.light");
-        now.set_int(corner, light, loose.light[i] as i32)?;
+        Ok(Self {
+            floats: [at!("x"), at!("y"), at!("z"), at!("u"), at!("v"), at!("ao")],
+            color: at!("color"),
+            light: at!("light"),
+        })
     }
-    Ok(())
+
+    fn fill(&self, now: Now, corners: &[jobject], loose: &Loose) -> Done {
+        for (i, &corner) in corners.iter().enumerate() {
+            let [x, y, z] = loose.place[i];
+            let [u, v] = loose.picture[i];
+            for (&spot, to) in self.floats.iter().zip([x, y, z, u, v, loose.shade[i]]) {
+                now.env.set_float(corner, spot, to)?;
+            }
+            now.env.set_int(corner, self.color, loose.color[i] as i32)?;
+            now.env.set_int(corner, self.light, loose.light[i] as i32)?;
+        }
+        Ok(())
+    }
 }
 
 /// Adds finished corners to one of its lists.

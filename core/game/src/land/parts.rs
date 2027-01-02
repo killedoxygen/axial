@@ -302,10 +302,6 @@ impl Now {
         self.env.set_int(on, self.field(name)?, to)
     }
 
-    pub fn set_float(self, on: jobject, name: &'static str, to: f32) -> Done {
-        self.env.set_float(on, self.field(name)?, to)
-    }
-
     pub fn set_flag(self, on: jobject, name: &'static str, to: bool) -> Done {
         self.env.set_flag(on, self.field(name)?, to)
     }
