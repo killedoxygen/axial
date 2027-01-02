@@ -8,7 +8,7 @@ use ts_rs::TS;
 /// What Axial does in the background, and what it found out.
 #[derive(Clone, Debug, PartialEq, Serialize, TS)]
 pub struct Activity {
-    /// The instance whose next launch is prepared right now.
+    /// The instance whose next launch is prepared right now. Nothing prepares one yet.
     pub preparing: Option<InstanceId>,
     pub faults: Vec<Fault>,
 }

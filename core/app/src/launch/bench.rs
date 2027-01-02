@@ -2,17 +2,20 @@
 //! them comes. A copy has no account, no sound, no window and no way back to the instance.
 
 use super::{
-    ahead::{Copy, Help},
-    compiler::java_path,
-    coordinator::LaunchCoordinator,
-    delivery::planned,
-    linking::{self, LOADER_CACHES, Lent},
-    model::ValidatedLaunchCommand,
+    QuickPlay,
+    coordinator::{LaunchCoordinator, launch_options},
+    model::{LaunchAuthContext, LaunchPlanRequest, ValidatedLaunchCommand},
+    mods::ModSet,
     resources,
     tool::blocking,
 };
-use crate::{files::ScopedDirectory, instances::model::InstanceId, tasks::CancellationToken};
+use crate::{
+    files::ScopedDirectory,
+    instances::model::InstanceId,
+    tasks::{CancellationToken, ExclusionLease},
+};
 use axial_minecraft::{
+    launch::java_path_argument,
     managed_path::{ManagedLibraryOperation, ManagedWorkspace},
     process::{self, OwnedProcess, ProcessOutput, SpawnError},
 };
@@ -129,9 +132,8 @@ pub(crate) struct Contents {
     pub(crate) extra: Vec<(String, Arc<Vec<u8>>)>,
     /// Files and folders of the instance that the start does without.
     pub(crate) without: BTreeSet<String>,
-    /// The classes of every mod that differs from the linked ones, one in a line. Without
-    /// this the game starts as if Axial had prepared nothing.
-    pub(crate) others: Option<Vec<Arc<str>>>,
+    /// It runs the original code, whatever Axial has prepared.
+    pub(crate) is_plain: bool,
 }
 
 /// A start that failed.
@@ -372,13 +374,24 @@ fn has_report(game: &Path) -> bool {
     has(&game.join("crash-reports"), "crash-") || has(game, NATIVE_REPORT)
 }
 
+/// A planned launch in a copy of the game folder. It has to be closed.
+struct Copy {
+    command: ValidatedLaunchCommand,
+    /// The folder that is copied.
+    game: ScopedDirectory,
+    _library: ExclusionLease,
+}
+
+impl Copy {
+    /// Gives back what the plan holds. No game may use it any more.
+    async fn close(self) {
+        super::prepare::settle_natives(self.command.prepared_natives.clone()).await;
+    }
+}
+
 /// Everything that the starts of one search share.
 pub(crate) struct Bench<'a> {
-    plain: Copy,
-    /// The launch with what Axial prepared for it.
-    helped: Option<Copy>,
-    /// The classes that it borrows.
-    lent: Option<Lent>,
+    plan: Copy,
     /// How long a start stays in its world, if it opens one.
     stays: Option<Duration>,
     workspace: Option<ManagedWorkspace>,
@@ -388,15 +401,108 @@ pub(crate) struct Bench<'a> {
 }
 
 impl LaunchCoordinator {
-    /// Test starts go before launches that are only prepared ahead of Play.
-    pub(crate) fn set_testing(&self, is_testing: bool) {
-        self.ahead.testing.store(is_testing, Ordering::Relaxed);
-        self.ahead.changed.notify_one();
-    }
-
     /// Whether a game runs or something installs. Test starts give way to both.
     pub(crate) fn is_needed_elsewhere(&self) -> bool {
         axial_resource::process_physical_work().activity().count != 0 || !self.installs.is_idle()
+    }
+
+    /// Plans the launch as Play would, without an account, for a copy of the game folder.
+    async fn plan_copy(
+        &self,
+        id: &InstanceId,
+        world: Option<&str>,
+        cancel: &CancellationToken,
+    ) -> Option<Copy> {
+        let admitted = self.instances.admit_read(id).ok()?;
+        let instance = admitted.record();
+        let game = admitted.game_directory();
+        let pin = game.pin();
+        let _library = self
+            .instances
+            .exclusions()
+            .try_acquire_read_artifacts(
+                std::iter::empty::<String>(),
+                [crate::tasks::ArtifactKey(pin.library_id())],
+            )
+            .ok()?;
+        let global = self.settings.current().ok()?;
+        let settings = instance.settings.effective(&global).ok()?;
+        let capacity = resources::capture_host().capacity_mb;
+        let mods = ModSet::count(instance, game).await;
+        let heap = resources::decide_heap(settings.heap, capacity, 0, mods);
+        let mut options = launch_options(&settings, heap).ok()?;
+        let operation = pin.managed_library().ok()?;
+        let library = pin.read_projection().ok()?;
+        let installed = self
+            .installs
+            .ready_version_ahead(pin, &instance.version_id)
+            .await
+            .ok()?;
+        // These get their own files into the game folder first.
+        if !installed.game_folder_files().ok()?.is_empty() {
+            return None;
+        }
+        let required = installed.version().java_for(&instance.minecraft_version);
+        let runtime = self.runtime_discovery(&settings, &required);
+        let runtime = runtime.prepare_for_launch(&required, &settings.java_path, cancel);
+        let runtime = Box::pin(runtime).await.ok()?;
+        self.admitted_mods(instance, game).await.ok()?;
+        options.launcher_args = super::jvm::proven_launcher_args(
+            options.performance_mode,
+            options.jvm_preset,
+            resources::room(&settings),
+            &runtime.probe,
+            cancel.cancelled(),
+        )
+        .await
+        .ok()?;
+        let quick_play = match world {
+            Some(name) => {
+                let world = QuickPlay::World { name: name.into() };
+                Some(world.prepare(game).ok()?)
+            }
+            None => None,
+        };
+        let environment = super::plan::environment(options.resolution.is_some());
+        let natives = installed
+            .prepare_natives(
+                &operation,
+                &library,
+                &environment,
+                Some(self.installs.natives()),
+                false,
+            )
+            .await
+            .ok()?
+            .map(Arc::new);
+        let command = super::plan::build_admitted(
+            LaunchPlanRequest {
+                quick_play,
+                library_operation: operation,
+                game_dir: base(&library),
+                library_dir: library,
+                target_version_id: instance.minecraft_version.clone(),
+                auth: LaunchAuthContext::offline("Player"),
+                runtime: runtime.probe,
+                managed_launch: runtime.managed,
+                installed,
+                prepared_natives: natives.clone(),
+                game_assets: None,
+                settings: options,
+            },
+            &axial_resource::process_physical_work(),
+            cancel,
+        )
+        .await;
+        let Ok(command) = command else {
+            super::prepare::settle_natives(natives).await;
+            return None;
+        };
+        Some(Copy {
+            command,
+            game: game.clone(),
+            _library,
+        })
     }
 
     /// Copies the game and plans its launch once for all starts.
@@ -408,32 +514,15 @@ impl LaunchCoordinator {
         cancel: &CancellationToken,
     ) -> Option<Bench<'_>> {
         let _turn = tokio::select! {
-            turn = self.ahead.turn.lock() => turn,
+            turn = self.bench.lock() => turn,
             () = cancel.cancelled() => return None,
         };
         let (world, stays) = world.unzip();
-        let (plain, helped) = tokio::join!(
-            Box::pin(self.plan_copy(id, Help::None, world.as_deref(), cancel)),
-            Box::pin(self.plan_copy(id, Help::Ready, world.as_deref(), cancel)),
-        );
-        let Some(plain) = plain else {
-            if let Some(helped) = helped {
-                helped.close().await;
-            }
-            return None;
-        };
-        let lent = match &helped {
-            Some(Copy {
-                command,
-                mods: Some(mods),
-                ..
-            }) => linking::lend(&self.storage, id, command, mods).await,
-            _ => None,
-        };
-        let op = plain.command.library_operation.clone();
-        let library = &plain.command.library_dir;
+        let plan = Box::pin(self.plan_copy(id, world.as_deref(), cancel)).await?;
+        let op = plan.command.library_operation.clone();
+        let library = &plan.command.library_dir;
         let folder = library.join(ManagedLibraryOperation::WORKSPACE);
-        let (target, base, game) = (folder.clone(), linking::folder(library), plain.game.clone());
+        let (target, base, game) = (folder.clone(), base(library), plan.game.clone());
         let workspace = blocking(move || {
             let workspace = op.workspace()?;
             let source = game.read_projection()?;
@@ -448,9 +537,7 @@ impl LaunchCoordinator {
             Ok(workspace)
         });
         let bench = Bench {
-            plain,
-            helped,
-            lent,
+            plan,
             stays,
             workspace: None,
             folder,
@@ -469,6 +556,21 @@ impl LaunchCoordinator {
             }
         }
     }
+}
+
+/// What a loader makes from the mods once and keeps.
+const LOADER_CACHES: [&str; 3] = [".fabric", ".cache", "mods/.connector"];
+
+/// The game folder that every start is a copy of, inside the library.
+fn base(library: &Path) -> PathBuf {
+    library
+        .join(ManagedLibraryOperation::WORKSPACE)
+        .join("game")
+}
+
+/// Java cannot use every path that this system can open.
+fn java_path(path: &Path) -> io::Result<String> {
+    java_path_argument(path).map_err(io::Error::other)
 }
 
 const STORE: &str = "mods";
@@ -571,9 +673,9 @@ impl Watch {
 }
 
 impl Bench<'_> {
-    /// The mods that the prepared launch was made with. Starts with nearly the same ones are fast.
-    pub(crate) fn linked_mods(&self) -> Option<&BTreeSet<String>> {
-        self.lent.as_ref().map(|lent| &lent.mods)
+    /// Whether its starts run code that Axial wrote, unless they are plain.
+    pub(crate) fn is_rewritten(&self) -> bool {
+        self.plan.command.is_rewritten
     }
 
     /// Starts the game once and says how far it came, while it runs and at its end.
@@ -585,44 +687,17 @@ impl Bench<'_> {
     ) -> Result<Option<Failed>, NoStart> {
         let number = self.count.fetch_add(1, Ordering::Relaxed);
         let game = self.folder.join(format!("start-{number}"));
-        let others = self.folder.join(format!("start-{number}.txt"));
-        let helped = self.helped.as_ref().zip(self.lent.as_ref());
-        let helped = helped.filter(|_| contents.others.is_some());
-        let (copy, linked, args) = match helped {
-            Some((copy, lent)) => {
-                let command = &copy.command;
-                let args = planned(command.delivery.as_ref(), &command.args).args;
-                let (is_linked, args) = lent.linked.apply(args);
-                let others = java_path(&others)?;
-                let more = is_linked.then(|| format!("-Daxial.others={others}"));
-                let natives = command.natives.iter().filter(|_| is_linked).cloned();
-                let more = more.into_iter().chain(natives);
-                let linked = Some(&lent.linked).filter(|_| is_linked);
-                (copy, linked, more.chain(args.into_owned()).collect())
-            }
-            None => (&self.plain, None, self.plain.command.args.clone()),
-        };
-        let mut command = self.command(&copy.command, &args, &game, contents.mods.len())?;
+        let launch = &self.plan.command;
+        let mut command = self.command(launch, &game, contents.mods.len())?;
         command.current_dir(&game);
-        let (base, store) = (
-            linking::folder(&copy.command.library_dir),
-            self.folder.join(STORE),
-        );
+        let (base, store) = (base(&launch.library_dir), self.folder.join(STORE));
         let target = game.clone();
-        let lacks_some = helped.is_some_and(|(_, lent)| lent.lacks_some);
-        blocking(move || {
-            if let Some(names) = &contents.others {
-                // An empty name first says that some of them are gone.
-                let gone = if lacks_some { "\n" } else { "" };
-                fs::write(others, gone.to_owned() + &names.join("\n"))?;
-            }
-            lay_out(&base, &store, &target, &contents)
-        })
-        .await?;
+        let is_plain = contents.is_plain;
+        blocking(move || lay_out(&base, &store, &target, &contents)).await?;
         if stop.is_cancelled() {
             return Err(NoStart::Stopped);
         }
-        let _reading = super::disk::read_ahead(&copy.command, linked, &args, &game);
+        let _reading = super::disk::read_ahead(launch, launch.args(), &game);
         let (mut process, output) = match OwnedProcess::spawn(command) {
             Ok(started) => started,
             Err(SpawnError::BeforeSpawn(error)) => return Err(error.into()),
@@ -647,7 +722,7 @@ impl Bench<'_> {
         let is_good = is_good?;
         tracing::info!(
             is_good,
-            is_helped = helped.is_some(),
+            is_plain,
             stage = ?watch.stage,
             took_ms = watch.began.elapsed().as_millis() as u64,
             "A test start ended"
@@ -685,7 +760,6 @@ impl Bench<'_> {
     fn command(
         &self,
         launch: &ValidatedLaunchCommand,
-        args: &[String],
         game: &Path,
         mods: usize,
     ) -> io::Result<tokio::process::Command> {
@@ -704,7 +778,7 @@ impl Bench<'_> {
             command.arg("-Djava.awt.headless=true");
         }
         let (base, game) = (java_path(launch.cwd())?, java_path(game)?);
-        command.args(args.iter().map(|arg| arg.replace(&base, &game)));
+        command.args(launch.args().iter().map(|arg| arg.replace(&base, &game)));
         if cfg!(target_os = "macos") {
             // After a crash the system asks whether to open the windows again, and waits.
             command.args(["-ApplePersistenceIgnoreState", "YES"]);
@@ -715,10 +789,7 @@ impl Bench<'_> {
 
     /// Removes everything. No start may run any more.
     pub(crate) async fn close(self) {
-        self.plain.close().await;
-        if let Some(helped) = self.helped {
-            helped.close().await;
-        }
+        self.plan.close().await;
         let Some(workspace) = self.workspace else {
             return;
         };

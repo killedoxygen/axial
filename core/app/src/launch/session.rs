@@ -501,19 +501,7 @@ impl SessionEntry {
 
     fn report(&self, state: &EntryState, outcome: &SessionOutcome) -> LaunchProofRecord {
         let game = &state.game;
-        let runtime = game.process.as_ref().and_then(|it| it.runtime.clone());
         let mut stages = state.stages.clone();
-        if let Some(stage) = stages
-            .iter_mut()
-            .find(|stage| stage.stage == "runtime_selection")
-        {
-            // With little memory a prepared game goes without what its loader would have saved.
-            let is_kept = stage.fallback_reason.as_deref() == Some("little_memory");
-            if runtime.as_deref() != Some("original") && !is_kept {
-                stage.fallback_reason = None;
-            }
-            stage.result = runtime;
-        }
         stages.extend_from_slice(&state.milestones);
         LaunchProofRecord {
             schema: reports::SCHEMA.into(),

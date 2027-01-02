@@ -38,7 +38,7 @@ pub(super) enum Trial {
 /// How a game failed.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Failure {
-    /// It started with linked classes. If only such starts fail like this, no mod is at fault.
+    /// It started with code that Axial rewrote. If only such starts fail like this, no mod is at fault.
     pub(super) is_helped: bool,
     /// How far it came before.
     pub(super) stage: Stage,
@@ -114,7 +114,7 @@ pub(super) struct Question {
     pub(super) left: Set,
     /// The likeliest one. This start does without it, or with little else.
     pub(super) suspect: Option<usize>,
-    /// It has to show this without the linked classes.
+    /// It has to show this without the rewritten code.
     pub(super) is_plain: bool,
     past: Stage,
     fault: Arc<Failure>,
@@ -284,13 +284,13 @@ impl Search<'_> {
         })
     }
 
-    /// Whether a start without linked classes failed like this.
+    /// Whether a start without rewritten code failed like this.
     fn is_proven(&self, fault: &Failure) -> bool {
         let mut failures = self.known.values().filter_map(|it| it.failure.as_ref());
         failures.any(|it| !it.is_helped && it.signature == fault.signature)
     }
 
-    /// The start that shows whether a new failure has to do with the linked classes: a small one
+    /// The start that shows whether a new failure has to do with the rewritten code: a small one
     /// if the failure names somebody, or else the same one again.
     fn proof(&self, trial: &Trial, failure: &Failure) -> Option<Question> {
         let own = &self.case.fault;
@@ -916,7 +916,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failure_with_linked_classes_needs_a_proof() {
+    fn a_failure_with_rewritten_code_needs_a_proof() {
         let pack = Arc::new(pack(200));
         let failure = |one: usize, is_helped| {
             Arc::new(Failure {

@@ -37,16 +37,10 @@ jobs:
           cargo metadata --locked --no-deps --format-version 1 > "$RUNNER_TEMP/metadata.json"
           source_sha=$(git rev-parse HEAD)
           node scripts/release/contract.mjs verify-source --tag "$CANDIDATE_TAG" --sha "$source_sha" --metadata "$RUNNER_TEMP/metadata.json" --output "$RUNNER_TEMP/source.json"
-      - name: Build and verify the shared runtime compiler
-        run: |
-          JAVA_HOME="${JAVA_HOME_21_X64:?JDK 21 required}" python3 -B runtime/build.py bundle
-          cp .run-logs/m2-compiler/compiler.jar "$RUNNER_TEMP/compiler.jar"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: candidate-source
-          path: |
-            ${{ runner.temp }}/source.json
-            ${{ runner.temp }}/compiler.jar
+          path: ${{ runner.temp }}/source.json
           if-no-files-found: error
 
   package:
@@ -150,7 +144,7 @@ jobs:
           if [[ -n "$run" ]] && gh run download "$run" --name "$LIBRARIES" --dir "$RUNNER_TEMP/last" && [[ $(wc -c < "$last") -lt 800000000 ]]; then
             zstd -dc "$last" | tar -xf -
           fi
-      - name: Take the verified source and compiler from the other job
+      - name: Take the verified source from the other job
         shell: bash
         timeout-minutes: 5
         env:
@@ -160,7 +154,6 @@ jobs:
         working-directory: apps/desktop
         shell: bash
         env:
-          AXIAL_RUNTIME_COMPILER: ${{ runner.temp }}/candidate-source/compiler.jar
           CANDIDATE_TARGET: ${{ matrix.target }}
           CANDIDATE_OVERLAY: ${{ matrix.overlay }}
           # Axial sends its anonymous stats with this key.
@@ -177,17 +170,6 @@ jobs:
           fi
           tail -n 80 "$RUNNER_TEMP/package.log"
           exit "$status"
-      - name: Require the verified compiler in the candidate executable
-        shell: bash
-        env:
-          BINARY: target/${{ matrix.target }}/release/${{ matrix.binary }}
-        run: |
-          node --input-type=module -e '
-            import { readFileSync } from "node:fs";
-            import { join } from "node:path";
-            const jar = readFileSync(join(process.env.RUNNER_TEMP, "candidate-source", "compiler.jar"));
-            if (!jar.length || !readFileSync(process.env.BINARY).includes(jar)) throw Error("Missing runtime compiler");
-          '
       - name: Add the first-open guide to the disk image
         if: runner.os == 'macOS'
         shell: bash

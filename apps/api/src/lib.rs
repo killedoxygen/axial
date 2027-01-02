@@ -558,7 +558,6 @@ async fn start_profile_inner(
         frontend::router(router)
     };
     finder.follow_games();
-    launch.prepare_ahead();
     axial_app::telemetry::install_panic_capture(&telemetry);
     telemetry.emit(TelemetryEvent::AppStarted);
     let mut workers = JoinSet::new();

@@ -5,7 +5,6 @@ use crate::{
     files::{PortableName, ScopedDirectory},
     instances::model::Instance,
 };
-use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, io, path::PathBuf, time::SystemTime};
 
 /// A mod folder with more in it is left alone.
@@ -76,17 +75,6 @@ impl ModSet {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(error),
         }
-    }
-
-    pub(super) fn digest(&self) -> [u8; 32] {
-        let mut digest = Sha256::new();
-        for (path, revision) in &self.files {
-            for part in [path, revision] {
-                digest.update((part.len() as u64).to_le_bytes());
-                digest.update(part);
-            }
-        }
-        digest.finalize().into()
     }
 
     pub(crate) fn files(&self) -> &BTreeMap<String, String> {

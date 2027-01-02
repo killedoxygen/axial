@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex},
 };
 use tokio::sync::broadcast;
 
@@ -27,7 +27,6 @@ enum Held {
     /// A game has it until it ends. Everybody else is done after a moment.
     Playing,
     Readers(usize),
-    Observing(Weak<TargetObservation>),
 }
 
 /// Somebody else has it.
@@ -62,34 +61,14 @@ impl Exclusions {
         self.released.subscribe()
     }
 
+    pub(crate) fn is_held(&self, id: &str) -> bool {
+        let held = self.held.lock().expect("exclusion lock poisoned");
+        held.contains_key(&Key::Target(id.into()))
+    }
+
     pub(crate) fn is_playing(&self, id: &str) -> bool {
         let held = self.held.lock().expect("exclusion lock poisoned");
         matches!(held.get(&Key::Target(id.into())), Some(Held::Playing))
-    }
-
-    /// Checks share a mark. A writer replaces it, so a check also notices a
-    /// change that began and ended meanwhile.
-    pub(crate) fn observe_target(
-        &self,
-        id: &str,
-    ) -> Result<Arc<TargetObservation>, ExclusionError> {
-        let key = Key::Target(id.into());
-        let mut held = self.held.lock().expect("exclusion lock poisoned");
-        match held.get(&key) {
-            Some(Held::Observing(previous)) => {
-                if let Some(active) = previous.upgrade() {
-                    return Ok(active);
-                }
-            }
-            Some(_) => return Err(ExclusionError),
-            None => {}
-        }
-        let read = Arc::new(TargetObservation {
-            owner: self.clone(),
-            key,
-        });
-        held.insert(read.key.clone(), Held::Observing(Arc::downgrade(&read)));
-        Ok(read)
     }
 
     /// Takes these targets and artifacts for writing.
@@ -134,7 +113,7 @@ impl Exclusions {
             .collect();
         let mut held = self.held.lock().expect("exclusion lock poisoned");
         if keys.iter().any(|key| match (key, access, held.get(key)) {
-            (_, _, None) | (Key::Target(_), _, Some(Held::Observing(_))) => false,
+            (_, _, None) => false,
             (Key::Artifact(_), ArtifactAccess::Read, Some(Held::Readers(_))) => false,
             _ => true,
         }) {
@@ -161,30 +140,6 @@ impl Exclusions {
                 keys,
             }),
         })
-    }
-}
-
-pub(crate) struct TargetObservation {
-    owner: Exclusions,
-    key: Key,
-}
-
-impl TargetObservation {
-    fn matches(&self, held: &BTreeMap<Key, Held>) -> bool {
-        matches!(held.get(&self.key), Some(Held::Observing(read)) if std::ptr::eq(read.as_ptr(), self))
-    }
-
-    pub(crate) fn current(&self) -> bool {
-        self.matches(&self.owner.held.lock().expect("exclusion lock poisoned"))
-    }
-}
-
-impl Drop for TargetObservation {
-    fn drop(&mut self) {
-        let mut held = self.owner.held.lock().expect("exclusion lock poisoned");
-        if self.matches(&held) {
-            held.remove(&self.key);
-        }
     }
 }
 
@@ -243,20 +198,10 @@ mod tests {
     #[test]
     fn an_instance_has_one_user_at_a_time() {
         let exclusions = Exclusions::new();
-        let read = exclusions.observe_target("instance-a").unwrap();
-        let other_read = exclusions.observe_target("instance-a").unwrap();
-        assert!(read.current() && other_read.current());
         let first = exclusions.try_acquire(["instance-a"], []).unwrap();
-        drop(read);
-        assert!(exclusions.observe_target("instance-a").is_err());
         assert_busy(exclusions.try_acquire(["instance-a"], []));
         let other = exclusions.try_acquire(["instance-b"], []).unwrap();
         drop(first);
-        let fresh = exclusions.observe_target("instance-a").unwrap();
-        assert!(!other_read.current());
-        drop(other_read);
-        assert!(fresh.current());
-        drop(fresh);
         assert!(exclusions.try_acquire(["instance-a"], []).is_ok());
         drop(other);
     }

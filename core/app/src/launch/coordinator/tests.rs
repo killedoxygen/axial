@@ -1,5 +1,5 @@
 use super::{installation::adopt, *};
-use crate::runtime::model::JavaRequirementRefusal;
+use crate::{runtime::model::JavaRequirementRefusal, storage::MetadataStore};
 
 #[test]
 fn managed_vanilla_uses_the_same_metadata_threshold_with_either_optimization_setting() {
@@ -461,12 +461,6 @@ async fn a_prepared_launch_ignores_what_others_put_into_the_versions_folder() {
             )
             .await
             .unwrap();
-        let selection = prepared
-            .stages
-            .iter()
-            .find(|stage| stage.stage == "runtime_selection")
-            .unwrap();
-        assert_eq!(selection.fallback_reason.as_deref(), Some("disabled"));
         // The player's own Java is looked at once, after the checked version says what it
         // needs.
         let stages = prepared
@@ -479,7 +473,6 @@ async fn a_prepared_launch_ignores_what_others_put_into_the_versions_folder() {
             "capture",
             "installation",
             "java_discovery",
-            "delivery",
             "plan",
             "session",
         ] {
@@ -494,8 +487,7 @@ async fn a_prepared_launch_ignores_what_others_put_into_the_versions_folder() {
             1
         );
         let command = &prepared.command;
-        assert!(command.delivery.is_none());
-        assert!(command.natives.is_empty());
+        assert!(!command.is_rewritten);
         assert!(!command.args().iter().any(|arg| {
             [
                 "-Djna.nounpack=",

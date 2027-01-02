@@ -15,7 +15,6 @@ use intents::LaunchIntents;
 pub use intents::{LaunchIntentView, LaunchRequest};
 
 use crate::instances::model::{Instance, InstanceId};
-use crate::storage::MetadataStore;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -26,11 +25,8 @@ use ts_rs::TS;
 use super::session::SessionSnapshot;
 use super::{
     QuickPlay,
-    delivery::Offer,
-    linking,
     model::{LaunchAuthContext, LaunchOptions, LaunchPlanRequest, NO_TOKEN},
     mods::ModSet,
-    newer::NewerJava,
     prepare::{Again, Memory, PreparedSession},
     session::{SessionError, SessionManager},
 };
@@ -69,9 +65,9 @@ pub struct LaunchCoordinator {
     skins: Arc<crate::skins::ProfileMedia>,
     sessions: SessionManager,
     pub(super) tasks: TaskOwner,
-    pub(super) storage: Arc<MetadataStore>,
     intents: LaunchIntents,
-    pub(super) ahead: Arc<super::ahead::Ahead>,
+    /// Only one private copy of a game folder exists at a time.
+    pub(super) bench: Arc<tokio::sync::Mutex<()>>,
     pub(crate) guard: Option<Guard>,
     telemetry: Option<Arc<crate::telemetry::Telemetry>>,
 }
@@ -89,7 +85,6 @@ impl LaunchCoordinator {
         tasks: TaskOwner,
     ) -> Self {
         Self {
-            storage: instances.registry().shared_storage(),
             instances,
             accounts,
             settings,
@@ -100,7 +95,7 @@ impl LaunchCoordinator {
             sessions,
             tasks,
             intents: LaunchIntents::default(),
-            ahead: Arc::default(),
+            bench: Arc::default(),
             guard: None,
             telemetry: None,
         }
@@ -366,7 +361,6 @@ impl LaunchCoordinator {
         // Counts what every other running game has reserved, and reserves the
         // heap for this one in the same step.
         let work = axial_resource::process_physical_work();
-        let is_second = memory.is_some();
         let memory = match memory {
             Some(memory) => {
                 // Without this setting Play uses the original command.
@@ -414,40 +408,19 @@ impl LaunchCoordinator {
             runtime,
             launcher_args,
             natives: prepared_natives,
-            mods,
-            newer,
-            offer,
         } = java;
         let (auth, secrets, credential_expires_at) = account?;
         options.launcher_args = launcher_args;
         options.defer_metadata_gc = instance.loader_key == "vanilla"
             && super::resources::has_startup_headroom(&host, work.activity().reserved_mib);
-        let began = std::time::Instant::now();
-        let linkable = optimizes(&effective, &options)
-            && has_prepared_start(&installed.version().java_for(&instance.minecraft_version))
-            && runtime.managed.is_some()
-            && !offer.refused;
-        let mut fallback = if is_second {
-            "crashed"
-        } else if !effective.auto_optimize {
-            "disabled"
-        } else if runtime.managed.is_some() {
-            if offer.ready.is_some() {
-                options.delivery = offer.ready;
-                "changed"
-            } else {
-                offer.missing()
-            }
-        } else {
-            "custom_java"
-        };
-        stages.since("delivery", "Runtime decision", began);
         if cancellation.is_cancelled() {
             return Err(LaunchError::Cancelled);
         }
         let command = stages
-            .time("plan", "Launch command", async {
-                let mut command = super::plan::build_admitted(
+            .time(
+                "plan",
+                "Launch command",
+                super::plan::build_admitted(
                     LaunchPlanRequest {
                         quick_play,
                         library_operation,
@@ -457,7 +430,6 @@ impl LaunchCoordinator {
                         auth,
                         runtime: runtime.probe,
                         managed_launch: runtime.managed,
-                        newer,
                         installed,
                         prepared_natives,
                         game_assets,
@@ -465,39 +437,8 @@ impl LaunchCoordinator {
                     },
                     &work,
                     cancellation,
-                )
-                .await?;
-                if linkable {
-                    command.start = super::start::Start::of(
-                        &command.library_operation,
-                        &command.library_dir,
-                        command.runtime.info().major,
-                        &command.installed.version().main_class,
-                    );
-                }
-                if linkable {
-                    let found = linking::lookup(
-                        &self.storage,
-                        &instance.id,
-                        &command,
-                        mods.as_ref(),
-                        admitted.game_directory(),
-                    );
-                    match found.await {
-                        Ok(linked) => command.linked = linked,
-                        Err(_) => fallback = "failed",
-                    }
-                }
-                if let Some(linked) = &command.linked {
-                    let reserved = work.activity().reserved_mib;
-                    let crowded = super::resources::crowds_out(&host, reserved, linked.size());
-                    if crowded && command.disk.is_far().await {
-                        command.linked = None;
-                        fallback = "little_memory";
-                    }
-                }
-                Ok::<_, LaunchError>(command)
-            })
+                ),
+            )
             .await?;
         let began = std::time::Instant::now();
         if super::resources::is_tight(&host, work.activity().reserved_mib) {
@@ -510,11 +451,7 @@ impl LaunchCoordinator {
         scenario.performance_mode = effective.performance_mode.as_str().into();
         scenario.version_id = Some(instance.version_id.clone());
         scenario.requested_memory_mb = Some(memory.heap);
-        let mut stages = stages.take();
-        if let Some(stage) = stages.iter_mut().find(|s| s.stage == "runtime_selection") {
-            stage.result = None;
-            stage.fallback_reason = Some(fallback.into());
-        }
+        let stages = stages.take();
         let mut prepared = PreparedSession {
             command,
             accounts: self.accounts.clone(),
@@ -563,17 +500,6 @@ impl LaunchCoordinator {
         let auth = LaunchAuthContext::player(account, token.clone());
         Ok((auth, vec![token], Some(sign_in.game_expires_at())))
     }
-}
-
-/// Optional products cover the settings that Axial chooses itself.
-pub(super) fn optimizes(effective: &EffectiveLaunchSettings, options: &LaunchOptions) -> bool {
-    effective.auto_optimize && effective.java_path.is_empty() && options.extra_jvm_args.is_empty()
-}
-
-/// Whether a release gets a prepared start. The ones for an older Java wait until each has shown that
-/// it costs nothing in a world: on Windows, 1.12.2, 1.16.5 and 1.20.1 drew fewer or longer pictures.
-pub(super) fn has_prepared_start(java: &axial_minecraft::JavaVersion) -> bool {
-    java.major_version >= 21
 }
 
 pub(super) fn launch_options(

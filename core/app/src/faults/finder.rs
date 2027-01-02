@@ -169,7 +169,7 @@ impl Finder {
         let mut faults: Vec<_> = self.records().values().map(|r| r.view.clone()).collect();
         faults.sort_by(|a, b| a.instance_id.cmp(&b.instance_id));
         Activity {
-            preparing: self.launch.preparing().borrow().clone(),
+            preparing: None,
             faults,
         }
     }
@@ -190,7 +190,6 @@ impl Finder {
 
     async fn follow(self, cancel: CancellationToken) {
         let mut sessions = self.sessions.subscribe_changes();
-        let mut preparing = self.launch.preparing();
         let guard = self.launch.guard.as_ref();
         let mut threats =
             guard.map_or_else(|| broadcast::Sender::new(1).subscribe(), Guard::threats);
@@ -209,12 +208,6 @@ impl Finder {
                     for session in current {
                         self.meet(session, &mut known);
                     }
-                }
-                changed = preparing.changed() => {
-                    if changed.is_err() {
-                        return;
-                    }
-                    self.changed.send_replace(());
                 }
                 Ok(threat) = threats.recv() => {
                     let this = self.clone();
@@ -271,7 +264,7 @@ impl Finder {
     async fn is_damaged(&self, id: &InstanceId) -> bool {
         let exclusions = self.instances.exclusions();
         let mut released = exclusions.released();
-        if exclusions.observe_target(id.as_str()).is_err() {
+        if exclusions.is_held(id.as_str()) {
             while let Ok(other) = released.recv().await {
                 if other == id.as_str() {
                     break;
@@ -616,9 +609,7 @@ impl Finder {
                 pace,
                 cancel: cancel.clone(),
             };
-            this.launch.set_testing(true);
             let state = runner.run().await;
-            this.launch.set_testing(false);
             let unsettled = if cancel.is_cancelled() {
                 before.state
             } else {

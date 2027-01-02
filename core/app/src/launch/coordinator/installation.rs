@@ -35,10 +35,6 @@ pub(super) struct Java {
     pub(super) runtime: SelectedRuntime,
     pub(super) launcher_args: Vec<String>,
     pub(super) natives: Option<Arc<PreparedNatives>>,
-    pub(super) mods: Option<ModSet>,
-    /// Set when the runtime is newer than the one that the release names.
-    pub(super) newer: Option<NewerJava>,
-    pub(super) offer: Offer,
 }
 
 impl LaunchCoordinator {
@@ -111,37 +107,17 @@ impl LaunchCoordinator {
         } = *launch;
         let instance = admitted.record();
         let required = installed.version().java_for(&instance.minecraft_version);
-        let optimizes = optimizes(settings, options) && has_prepared_start(&required);
-        let mods = self
-            .admitted_mods(instance, admitted.game_directory())
-            .await?
-            .filter(|_| optimizes);
-        // The mods decide which Java runs them.
-        let newer = match optimizes {
-            true => {
-                let find = NewerJava::find(
-                    self,
-                    installed,
-                    instance,
-                    options,
-                    mods.as_ref(),
-                    false,
-                    cancellation,
-                );
-                Box::pin(find).await.filter(NewerJava::runs)
-            }
-            false => None,
-        };
+        self.admitted_mods(instance, admitted.game_directory())
+            .await?;
         let runtime = stages.time("runtime", "Java runtime", async {
             // The future of a download is large, so it is boxed.
             let discovery = self.runtime_discovery(settings, &required);
-            let newer = newer.as_ref().map(|newer| newer.runtime.clone());
             let runtime = stages
                 .time(
                     "java_discovery",
                     "Select and verify Java",
                     Box::pin(async {
-                        match newer.or_else(|| adopt(early, &required)) {
+                        match adopt(early, &required) {
                             Some(_) if cancellation.is_cancelled() => {
                                 Err(JavaProbeError::Cancelled.into())
                             }
@@ -186,56 +162,32 @@ impl LaunchCoordinator {
             Ok::<_, LaunchError>((runtime, launcher_args))
         });
         let environment = crate::launch::plan::environment(options.resolution.is_some());
-        let natives = async {
-            let offer = stages
-                .time("runtime_selection", "Runtime selection", async {
-                    if !optimizes {
-                        return Ok(Offer::default());
-                    }
-                    let offer = Offer::lookup(
-                        &self.storage,
-                        instance,
-                        installed,
-                        launch.library_dir,
-                        &environment,
-                        launch.library,
-                    );
-                    Ok::<_, LaunchError>(offer.await.unwrap_or_default())
-                })
-                .await?;
-            let natives = stages
-                .time("natives", "Native libraries", async {
-                    let natives = installed
-                        .prepare_natives(
-                            launch.library,
-                            launch.library_dir,
-                            &environment,
-                            Some(self.installs.natives()),
-                            offer.natives(),
-                        )
-                        .await
-                        .map_err(|_| LaunchError::InstallUnavailable)?
-                        .map(Arc::new);
-                    // Stored before any other result is read, so that every
-                    // later refusal removes the folder.
-                    *launch
-                        .natives
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner()) = natives.clone();
-                    Ok::<_, LaunchError>(natives)
-                })
-                .await?;
-            Ok::<_, LaunchError>((natives, offer))
-        };
+        let natives = stages.time("natives", "Native libraries", async {
+            let natives = installed
+                .prepare_natives(
+                    launch.library,
+                    launch.library_dir,
+                    &environment,
+                    Some(self.installs.natives()),
+                    false,
+                )
+                .await
+                .map_err(|_| LaunchError::InstallUnavailable)?
+                .map(Arc::new);
+            // Stored before any other result is read, so that every later refusal
+            // removes the folder.
+            *launch
+                .natives
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()) = natives.clone();
+            Ok::<_, LaunchError>(natives)
+        });
         let (runtime, natives) = tokio::join!(runtime, natives);
-        let ((runtime, launcher_args), (natives, offer)) = (runtime?, natives?);
+        let ((runtime, launcher_args), natives) = (runtime?, natives?);
         Ok(Java {
             runtime,
             launcher_args,
             natives,
-            mods,
-            newer,
-            offer,
         })
     }
 }

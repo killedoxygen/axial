@@ -1,7 +1,7 @@
 //! A start asks for thousands of small parts of its files, and a disk with moving parts gives
 //! about a hundred of them a second. From there each file is read in one piece as Java starts.
 
-use super::{compiler, linking::Linked, model::ValidatedLaunchCommand};
+use super::model::ValidatedLaunchCommand;
 use crate::install::artifacts::InstalledVersionReceipt;
 use std::{
     env, fs,
@@ -29,12 +29,6 @@ impl Disk {
         }
     }
 
-    pub(super) async fn is_far(&self) -> bool {
-        let disk = self.clone();
-        let asked = tokio::task::spawn_blocking(move || disk.ask());
-        asked.await.unwrap_or(false)
-    }
-
     fn ask(&self) -> bool {
         let is_far = || axial_fs::is_far(&self.files).unwrap_or(false);
         *self.is_far.get_or_init(is_far)
@@ -43,38 +37,25 @@ impl Disk {
 
 /// Reads ahead from right before Java starts, until the result is dropped with the start.
 /// Nobody waits for this, and what can't be read is left to the game. The launch record is
-/// written before, because on such a disk everything else waits behind it. The prepared files
-/// are asked for on every disk, the image first, which comes last in their list.
+/// written before, because on such a disk everything else waits behind it.
 pub(super) fn read_ahead(
     command: &ValidatedLaunchCommand,
-    linked: Option<&Linked>,
     args: &[String],
     game: &Path,
 ) -> Arc<()> {
     let disk = command.disk.clone();
-    let java = compiler::java_home(command.program());
-    let java = java.map(|home| Path::new(&home).join(JAVA_LIBRARY));
-    let prepared = linked.map_or(&[][..], Linked::paths).to_vec();
+    let home = command.program().parent().and_then(Path::parent);
+    let java = home.map(|home| home.join(JAVA_LIBRARY));
     let mut archives = named(args, &command.library_dir);
-    if command.delivery.is_none() {
-        // A loader finds some of them by itself.
-        archives.extend(command.installed.libraries());
-    }
+    // A loader finds some of them by itself.
+    archives.extend(command.installed.libraries());
     // On Windows nobody could replace a mod that is just being read.
     let mods = cfg!(target_os = "linux").then(|| game.join("mods"));
     let start = Arc::new(());
     let running = Arc::downgrade(&start);
     tokio::task::spawn_blocking(move || {
         // Reading ahead does nothing on macOS today.
-        let is_far = !cfg!(target_os = "macos") && disk.ask();
-        if is_far {
-            let _ = java.and_then(|java| axial_fs::read_ahead(&java));
-        }
-        let mut prepared = prepared.iter().rev();
-        while let Some(file) = prepared.next().filter(|_| running.strong_count() > 0) {
-            let _ = axial_fs::read_ahead(file);
-        }
-        if !is_far {
+        if cfg!(target_os = "macos") || !disk.ask() {
             return;
         }
         let mods = mods.and_then(|mods| fs::read_dir(mods).ok());
@@ -82,7 +63,7 @@ pub(super) fn read_ahead(
         let archives = archives
             .into_iter()
             .chain(mods.filter(|path| is_archive(path)));
-        let mut files = drivers().into_iter().chain(archives);
+        let mut files = java.into_iter().chain(drivers()).chain(archives);
         while let Some(file) = files.next().filter(|_| running.strong_count() > 0) {
             let _ = axial_fs::read_ahead(&file);
         }

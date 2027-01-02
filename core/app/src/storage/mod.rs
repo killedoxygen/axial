@@ -26,6 +26,29 @@ pub struct Migration {
     pub sql: &'static str,
 }
 
+/// Tables of the fast start before 0.4.1. Nothing reads them, but every profile has them.
+const RECEIPTS_MIGRATION: Migration = Migration {
+    id: "runtime_receipts.v1",
+    sql: "CREATE TABLE runtime_receipts (
+        inputs BLOB NOT NULL UNIQUE CHECK(length(inputs)=32),
+        receipt BLOB NOT NULL CHECK(length(receipt)=32)
+    ) STRICT;
+    CREATE TABLE runtime_uses (
+        instance TEXT NOT NULL UNIQUE,
+        inputs BLOB NOT NULL CHECK(length(inputs)=32)
+    ) STRICT;",
+};
+const LINKED_MIGRATION: Migration = Migration {
+    id: "linked_launches.v1",
+    sql: "CREATE TABLE linked_launches (
+        inputs BLOB NOT NULL UNIQUE CHECK(length(inputs)=32),
+        instance TEXT NOT NULL,
+        failures INTEGER NOT NULL CHECK(failures>=0),
+        record TEXT,
+        used INTEGER NOT NULL
+    ) STRICT;",
+};
+
 /// All tables, in the order in which they depend on each other.
 pub const SCHEMA: &[Migration] = &[
     crate::settings::SETTINGS_MIGRATION,
@@ -38,8 +61,8 @@ pub const SCHEMA: &[Migration] = &[
     crate::skins::store::MIGRATION,
     crate::launch::GAMES_MIGRATION,
     crate::launch::reports::REPORT_MIGRATION,
-    crate::launch::delivery::MIGRATION,
-    crate::launch::linking::MIGRATION,
+    RECEIPTS_MIGRATION,
+    LINKED_MIGRATION,
     crate::faults::finder::MIGRATION,
     crate::guard::MIGRATION,
 ];

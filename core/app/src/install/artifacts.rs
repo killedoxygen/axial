@@ -15,7 +15,6 @@ use axial_minecraft::portable_path::PortableFileName;
 use axial_minecraft::{InstalledFiles, LegacyAssetLayout, VersionJson, rules::Environment};
 use axial_resource::PhysicalWorkParallelism;
 use serde::{Deserialize, Serialize};
-use sha2::Digest as _;
 use std::{
     collections::BTreeMap,
     fs, io,
@@ -439,20 +438,6 @@ impl InstalledVersionReceipt {
         large.map(|file| self.checked.root.join(&file.path))
     }
 
-    /// Identifies every installed file that can hold code or name it.
-    pub(crate) fn code_digest(&self) -> [u8; 32] {
-        let mut digest = sha2::Sha256::new();
-        for GameFile {
-            path, sha1, size, ..
-        } in &self.files().files
-        {
-            if !path.starts_with("assets/") {
-                digest.update(format!("{path}\0{sha1}\0{size}\n"));
-            }
-        }
-        digest.finalize().into()
-    }
-
     pub fn version(&self) -> &VersionJson {
         &self.checked.version
     }
@@ -536,7 +521,7 @@ impl InstalledVersionReceipt {
         root: &Path,
         environment: &Environment,
         retention: Option<super::vanilla::NativeRetention>,
-        purpose: super::vanilla::NativeUse,
+        warming: bool,
     ) -> Result<Option<super::vanilla::PreparedNatives>, super::vanilla::NativePreparationError>
     {
         self.operation
@@ -548,7 +533,7 @@ impl InstalledVersionReceipt {
                 super::vanilla::select_natives(root, self.version(), environment, self.files())?
             }
         };
-        super::vanilla::prepare_natives(library, root, selected, retention, purpose).await
+        super::vanilla::prepare_natives(library, root, selected, retention, warming).await
     }
 }
 
@@ -556,7 +541,7 @@ impl InstalledVersionReceipt {
 pub(crate) mod tests {
     use super::*;
     use crate::library::LibraryLifecycle;
-    use sha1::Sha1;
+    use sha1::{Digest as _, Sha1};
     use std::time::{Duration, Instant};
 
     fn fixture() -> (tempfile::TempDir, LibraryLifecycle, ActivatedVersion) {
@@ -848,7 +833,7 @@ pub(crate) mod tests {
                 root,
                 &axial_minecraft::default_environment(),
                 None,
-                crate::install::vanilla::NativeUse::Launch,
+                false,
             )
             .await
             .unwrap()

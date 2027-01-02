@@ -57,17 +57,6 @@ impl ScopedDirectory {
         )
     }
 
-    pub(crate) fn directory(&self, path: &ScopedPath) -> io::Result<Self> {
-        let mut directory = self.clone();
-        for component in path.as_str().split('/') {
-            directory = directory.open_directory(
-                &PortableName::new_exact(component)
-                    .map_err(|_| invalid("scoped path contains an invalid name"))?,
-            )?;
-        }
-        Ok(directory)
-    }
-
     pub(crate) fn open_file(&self, name: &PortableName) -> io::Result<ScopedFile> {
         ScopedFile::from_admitted(self.directory.open_file(&leaf(name))?, &self.pin)
     }
@@ -143,9 +132,6 @@ impl ScopedFile {
     }
     pub(crate) fn validate_revision(&self, revision: &FileRevision) -> io::Result<()> {
         self.file.validate_revision(revision)
-    }
-    pub(crate) fn read_bounded(&self, max_bytes: u64) -> io::Result<Vec<u8>> {
-        self.file.read_bounded(max_bytes)
     }
 }
 

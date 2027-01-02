@@ -379,6 +379,7 @@ impl Registry {
         &self.storage
     }
 
+    #[cfg(test)]
     pub(crate) fn shared_storage(&self) -> Arc<MetadataStore> {
         self.storage.clone()
     }

@@ -5,13 +5,9 @@ use super::{
     jvm,
     model::{LaunchOptions, LaunchPlanError, LaunchPlanRequest, ValidatedLaunchCommand},
 };
-use crate::{
-    runtime::model::{JavaArchitecture, JavaRequirement},
-    tasks::CancellationToken,
-};
+use crate::{runtime::model::JavaRequirement, tasks::CancellationToken};
 use axial_minecraft::{
-    LaunchVars, build_classpath, compare_version_like, default_environment,
-    launch::{PATH_SEPARATOR, java_path_argument},
+    LaunchVars, build_classpath, default_environment, launch::java_path_argument,
     resolve_arguments, resolve_libraries,
 };
 use axial_resource::{PhysicalIoClass, PhysicalWorkOwner, PhysicalWorkRequest};
@@ -59,10 +55,7 @@ pub(crate) fn build(request: LaunchPlanRequest) -> Result<ValidatedLaunchCommand
         .validate_read_projection(&request.library_dir)
         .map_err(|_| LaunchPlanError::LibraryChanged)?;
     let version = request.installed.version();
-    let java = match &request.newer {
-        Some(_) => super::newer::version(),
-        None => version.java_for(&request.target_version_id),
-    };
+    let java = version.java_for(&request.target_version_id);
     JavaRequirement::for_game(&java)
         .and_then(|requirement| {
             requirement.validate(request.runtime.info(), request.runtime.architecture())
@@ -77,16 +70,7 @@ pub(crate) fn build(request: LaunchPlanRequest) -> Result<ValidatedLaunchCommand
     }
     let settings = &request.settings;
     validate_settings(settings)?;
-    let (maximum, mut minimum) = (settings.max_memory_mb, settings.min_memory_mb);
-    // Java 8 only takes more memory while a tenth of the time goes into cleaning it. A client that
-    // Axial prepared leaves little to clean, so it would keep what it started with. Since 1.13 a
-    // world needs more than that, and Java would clean without end while somebody plays.
-    if settings.delivery.is_some()
-        && request.runtime.info().major == 8
-        && compare_version_like(&request.target_version_id, "1.13").is_ge()
-    {
-        minimum = minimum.max(maximum.min(1024 + (maximum - 1024) / 5));
-    }
+    let (maximum, minimum) = (settings.max_memory_mb, settings.min_memory_mb);
     let environment = environment(settings.resolution.is_some());
     let prepared = request
         .installed
@@ -180,31 +164,7 @@ pub(crate) fn build(request: LaunchPlanRequest) -> Result<ValidatedLaunchCommand
     {
         args.push("-Dfml.core.libraries.mirror=https://web.archive.org/web/20200830040255if_/http://files.minecraftforge.net/fmllibs/%s".into());
     }
-    if request.newer.is_some() && version.main_class != "net.minecraft.client.main.Main" {
-        args.extend(super::newer::opened());
-    }
     args.extend(settings.extra_jvm_args.iter().cloned());
-    let is_plain = request.managed_launch.is_some() && settings.extra_jvm_args.is_empty();
-    let delivery = settings
-        .delivery
-        .as_ref()
-        .filter(|_| is_plain)
-        .and_then(|prepared| {
-            prepared.admit(&request.library_operation, &request.library_dir, &args)
-        });
-    let paths = request
-        .prepared_natives
-        .as_ref()
-        .filter(|_| is_plain)
-        .map(|tree| tree.paths())
-        .unwrap_or_default();
-    let natives = native_properties(
-        &args,
-        &natives,
-        paths,
-        request.runtime.architecture(),
-        delivery.is_some(),
-    );
     if version.main_class.is_empty()
         || version.main_class.starts_with('-')
         || !version
@@ -228,11 +188,8 @@ pub(crate) fn build(request: LaunchPlanRequest) -> Result<ValidatedLaunchCommand
         return Err(LaunchPlanError::InvalidCommand);
     }
     Ok(ValidatedLaunchCommand {
-        delivery,
-        natives,
-        linked: None,
+        is_rewritten: false,
         disk: super::disk::Disk::of(&request.installed),
-        start: None,
         quick_play: request.quick_play,
         program: request.runtime.executable().to_owned(),
         args,
@@ -243,7 +200,6 @@ pub(crate) fn build(request: LaunchPlanRequest) -> Result<ValidatedLaunchCommand
         prepared_natives: request.prepared_natives,
         runtime: request.runtime,
         managed_launch: request.managed_launch,
-        newer: request.newer,
     })
 }
 
@@ -260,38 +216,6 @@ fn check_natives<'a>(
     } else {
         Ok(())
     }
-}
-
-/// `Configuration.DISABLE_HASH_CHECKS` in LWJGL 3.3.6 and later. Older versions ignore it.
-const NO_HASH_CHECKS: &str = "-Dorg.lwjgl.util.NoHashChecks";
-
-fn native_properties(
-    args: &[String],
-    path: &str,
-    paths: crate::install::vanilla::NativePaths,
-    architecture: JavaArchitecture,
-    vanilla: bool,
-) -> Vec<String> {
-    let mut properties = Vec::new();
-    if path.is_empty() || path.contains(PATH_SEPARATOR) {
-        return properties;
-    }
-    if paths.jna == Some(architecture) && !args.iter().any(|arg| arg.starts_with("-Djna.")) {
-        properties.push(format!("-Djna.boot.library.path={path}"));
-    }
-    if paths.lwjgl
-        && !args
-            .iter()
-            .any(|arg| arg.starts_with("-Dorg.lwjgl.librarypath"))
-    {
-        properties.push(format!("-Dorg.lwjgl.librarypath={path}"));
-        // LWJGL hashes every library that it takes from a native archive. These
-        // archives already matched their published digest. A mod can bring its own.
-        if vanilla && !args.iter().any(|arg| arg.starts_with(NO_HASH_CHECKS)) {
-            properties.push(format!("{NO_HASH_CHECKS}=true"));
-        }
-    }
-    properties
 }
 
 fn configure_native_paths(args: &mut Vec<String>, natives: &str) {
@@ -425,53 +349,6 @@ fn validate_extra_args(args: &[String]) -> Result<(), LaunchPlanError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn jna_boot_path_requires_the_probed_jvm_architecture_and_allows_extraction() {
-        use JavaArchitecture::{Aarch64, X86_64};
-        let paths = crate::install::vanilla::NativePaths {
-            jna: Some(X86_64),
-            lwjgl: false,
-        };
-        assert_eq!(
-            native_properties(&[], "verified", paths, X86_64, true),
-            ["-Djna.boot.library.path=verified"]
-        );
-        assert!(native_properties(&[], "verified", paths, Aarch64, true).is_empty());
-        assert!(
-            native_properties(
-                &["-Djna.nosys=true".into()],
-                "verified",
-                paths,
-                X86_64,
-                true
-            )
-            .is_empty()
-        );
-    }
-
-    #[test]
-    fn only_verified_vanilla_natives_skip_the_repeated_hash() {
-        let properties = |args: &[&str], path, lwjgl, vanilla| {
-            let args = args.iter().map(ToString::to_string).collect::<Vec<_>>();
-            let paths = crate::install::vanilla::NativePaths { jna: None, lwjgl };
-            native_properties(&args, path, paths, JavaArchitecture::Aarch64, vanilla)
-        };
-        let staged = "-Dorg.lwjgl.librarypath=verified";
-        let skipped = "-Dorg.lwjgl.util.NoHashChecks=true";
-        assert_eq!(properties(&[], "verified", true, true), [staged, skipped]);
-        assert_eq!(properties(&[], "verified", true, false), [staged]);
-        for path in ["verified", ""] {
-            assert!(properties(&[], path, false, true).is_empty());
-        }
-        assert!(properties(&[], "", true, true).is_empty());
-        // The manifest has the last word on either property.
-        assert!(properties(&["-Dorg.lwjgl.librarypath=own"], "verified", true, true).is_empty());
-        for own in ["", "=false"] {
-            let own = format!("-Dorg.lwjgl.util.NoHashChecks{own}");
-            assert_eq!(properties(&[&own], "verified", true, true), [staged]);
-        }
-    }
 
     #[cfg(unix)]
     #[tokio::test]

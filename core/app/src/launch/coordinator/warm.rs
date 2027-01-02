@@ -34,7 +34,6 @@ impl LaunchCoordinator {
     /// another try is worth it, if something else was in the way.
     pub async fn warm(&self, id: InstanceId) -> Option<u32> {
         const AFTER_PRESSURE_MS: u32 = 2_250;
-        self.anticipate(id.clone());
         use crate::launch::resources::{capture_host, preparation_headroom};
         let work = axial_resource::process_physical_work();
         if work.activity().count != 0
@@ -103,13 +102,7 @@ impl LaunchCoordinator {
                             return;
                         }
                         if let Ok(Some(prepared)) = installed
-                            .prepare_natives(
-                                &library,
-                                &root,
-                                &environment,
-                                Some(retention),
-                                crate::install::vanilla::NativeUse::Warm,
-                            )
+                            .prepare_natives(&library, &root, &environment, Some(retention), true)
                             .await
                         {
                             crate::launch::prepare::settle_natives(Some(Arc::new(prepared))).await;

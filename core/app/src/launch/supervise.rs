@@ -72,27 +72,20 @@ pub(super) async fn run(
         let Started {
             process,
             output,
-            delivered,
-            linked,
             reading: _reading,
         } = started;
-        let runtime = match (delivered, linked) {
-            (false, false) => "original",
-            (true, false) => "composed",
-            (false, true) => "original_prelinked",
-            (true, true) => "composed_prelinked",
-        };
+        let is_prepared = prepared.command.is_rewritten;
+        let runtime = if is_prepared { "rewritten" } else { "original" };
         entry.process_started(&process, runtime).await;
         let activity = &prepared.memory.activity;
         activity.set_running(true);
-        let is_prepared = delivered || linked;
         let natives = prepared.natives();
         let ended = supervise(process, output, &entry, natives, &cancellation, is_prepared).await;
         activity.set_running(false);
         let Some(end) = ended else {
             return entry.telemetry.leave();
         };
-        let refused = refuse(&prepared, entry.storage(), delivered, linked, end.blame);
+        let refused = refuse(&prepared, entry.storage(), end.blame);
         if refused.await.is_err() {
             tracing::warn!("A failed launch could not be recorded");
         }
@@ -155,8 +148,6 @@ pub(super) async fn take_over(
 struct Started {
     process: OwnedProcess,
     output: Output,
-    delivered: bool,
-    linked: bool,
     /// Files are read ahead as long as this exists.
     reading: Arc<()>,
 }
@@ -198,42 +189,18 @@ async fn start(
             .validate_before_spawn(workers)
             .map_err(NoSpawn::Refused)?;
         let validated = &prepared.command;
-        let super::delivery::Execution {
-            is_delivered: delivered,
-            args,
-        } = super::delivery::select(validated.delivery.as_ref(), validated.args());
-        let mut linked = false;
-        let mut args = match &validated.linked {
-            Some(candidate) => {
-                let (applied, args) = candidate.apply(args);
-                linked = applied;
-                args
-            }
-            None => args,
-        };
-        if delivered || linked {
-            args.to_mut()
-                .splice(0..0, validated.natives.iter().cloned());
-        }
-        if let Some(start) = &validated.start {
-            start.apply(args.to_mut());
-        }
-        tracing::info!(delivered, linked, "Selected launch runtime");
         let mut command = java(validated.program());
         #[cfg(unix)]
         super::dock::introduce(validated, &mut command);
-        command.args(args.iter()).current_dir(validated.cwd());
+        command.args(validated.args()).current_dir(validated.cwd());
         let session = entry.current().session_id;
         let output = Output::create(&validated.library_dir, &session, &mut command);
-        let linked_files = validated.linked.as_ref().filter(|_| linked);
-        let reading = super::disk::read_ahead(validated, linked_files, &args, validated.cwd());
+        let reading = super::disk::read_ahead(validated, validated.args(), validated.cwd());
         let mut process = OwnedProcess::start(command)?;
         process.outlive_owner();
         Ok(Started {
             process,
             output,
-            delivered,
-            linked,
             reading,
         })
     });
@@ -291,34 +258,18 @@ pub(super) enum Blame {
     Everything,
 }
 
-/// Whatever this launch had beside its original command must not fail the same way twice,
-/// and the next one looks into its files again.
+/// The next launch looks into the files of this one again.
 async fn refuse(
     prepared: &Arc<PreparedSession>,
     storage: Arc<MetadataStore>,
-    delivered: bool,
-    linked: bool,
     blame: Blame,
 ) -> std::io::Result<()> {
-    if blame == Blame::Nothing {
+    if blame != Blame::Everything {
         return Ok(());
-    }
-    let newer = prepared.command.newer.clone();
-    if let Some(newer) = newer.filter(|_| blame == Blame::Everything) {
-        newer.refuse().await?;
     }
     let prepared = Arc::clone(prepared);
     blocking(move || {
         let command = &prepared.command;
-        if let Some(delivery) = command.delivery.as_ref().filter(|_| delivered) {
-            delivery.refuse()?;
-        }
-        if let Some(linked) = command.linked.as_ref().filter(|_| linked) {
-            linked.refuse()?;
-        }
-        if blame == Blame::Preparation {
-            return Ok(());
-        }
         if let Some(java) = &command.managed_launch {
             java.component().doubt()?;
         }

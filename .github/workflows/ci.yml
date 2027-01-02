@@ -164,10 +164,6 @@ jobs:
       - *node
       - *pnpm
       - *install
-      - name: Stage the verified compiler for desktop and API
-        run: |
-          JAVA_HOME="$JAVA_HOME_21_X64" python3 -B runtime/build.py bundle
-          echo "AXIAL_RUNTIME_COMPILER=$PWD/.run-logs/m2-compiler/compiler.jar" >> "$GITHUB_ENV"
       - name: Build the interface embedded by the API
         run: pnpm --dir frontend run build
       - *program-key

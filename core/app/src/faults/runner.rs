@@ -6,7 +6,7 @@ use super::{
     finder::{Finder, mods_of},
     fix, folder,
     model::{FaultState, FineCause, FixStep, SearchStep},
-    pack::{Mod, Pack, Set},
+    pack::{Pack, Set},
     search::{Case, End, Failure, Known, Question, Trial, starts_left, wishes},
 };
 use crate::{
@@ -49,7 +49,7 @@ struct Progress {
     took: Vec<Duration>,
     /// The new versions that helped.
     steps: Vec<FixStep>,
-    /// Starts with linked classes are fast, but here they showed what no other start does.
+    /// Starts with rewritten code are fast, but here they showed what no other start does.
     is_plain: bool,
 }
 
@@ -214,7 +214,7 @@ impl Runner {
             Attempt::Nothing => answer.failure = Some(Arc::default()),
             Attempt::Failed(failure) => answer.failure = Some(Arc::new(failure)),
         }
-        // A second time means without the linked classes.
+        // A second time means without the rewritten code.
         let now = answer.failure.as_ref().map(|now| &now.signature);
         progress.is_plain |= before.is_some_and(|before| now != Some(&before.signature));
     }
@@ -222,23 +222,6 @@ impl Runner {
     fn files(&self, set: &Set) -> BTreeSet<String> {
         let mods = set.iter().map(|i| self.case.pack.mods[*i].file.clone());
         mods.collect()
-    }
-
-    /// The classes of every mod that differs from the linked ones, or nothing if no table can help.
-    fn others(&self, bench: &Bench<'_>, contents: &Contents) -> Option<Vec<Arc<str>>> {
-        let pack = &self.case.pack;
-        let differing = bench.linked_mods()?.symmetric_difference(&contents.mods);
-        let differing = differing.map(|file| pack.by_file(file).map(|i| pack.mods[i].clone()));
-        let extra = contents.extra.iter();
-        let extra = extra.map(|(file, bytes)| Some(Mod::read(&pack.loader, file.clone(), bytes)));
-        differing
-            .chain(extra)
-            .map(|found| {
-                found
-                    .filter(|found| !found.is_deep)
-                    .map(|found| found.classes)
-            })
-            .collect()
     }
 
     async fn attempt(
@@ -283,10 +266,8 @@ impl Runner {
             }
         }
         contents.mods = self.files(&set);
-        if !is_plain && *trial != Trial::Plain {
-            contents.others = self.others(bench, &contents);
-        }
-        let is_helped = contents.others.is_some();
+        contents.is_plain = is_plain || *trial == Trial::Plain;
+        let is_helped = bench.is_rewritten() && !contents.is_plain;
         let Some(failed) = bench.start(contents, stop, reached).await? else {
             return Ok(Attempt::Good(steps));
         };

@@ -55,7 +55,6 @@ impl fmt::Debug for LaunchAuthContext {
 /// to make a launch work.
 #[derive(Clone)]
 pub(crate) struct LaunchOptions {
-    pub delivery: Option<Arc<super::delivery::Prepared>>,
     pub min_memory_mb: i32,
     pub max_memory_mb: i32,
     pub resolution: Option<(u32, u32)>,
@@ -70,7 +69,6 @@ pub(crate) struct LaunchOptions {
 impl Default for LaunchOptions {
     fn default() -> Self {
         Self {
-            delivery: None,
             min_memory_mb: 512,
             max_memory_mb: 4096,
             resolution: None,
@@ -94,8 +92,6 @@ pub(crate) struct LaunchPlanRequest {
     pub auth: LaunchAuthContext,
     pub runtime: JavaProbeReceipt,
     pub managed_launch: Option<ManagedRuntimeLaunchReceipt>,
-    /// Set when the runtime is newer than the one that the release names.
-    pub newer: Option<super::newer::NewerJava>,
     pub settings: LaunchOptions,
     pub installed: InstalledVersionReceipt,
     pub prepared_natives: Option<Arc<PreparedNatives>>,
@@ -109,12 +105,10 @@ pub(super) const REVALIDATION: PhysicalWorkRequest =
 
 /// Kept until the process and its output have ended.
 pub(crate) struct ValidatedLaunchCommand {
-    pub(super) delivery: Option<super::delivery::Selection>,
-    /// Options for changed classes only. The original ones look for their native libraries themselves.
-    pub(super) natives: Vec<String>,
-    pub(super) linked: Option<super::linking::Linked>,
+    /// Whether the game runs code that Axial wrote. If it crashes, the same Play starts the
+    /// original.
+    pub(super) is_rewritten: bool,
     pub(super) disk: super::disk::Disk,
-    pub(super) start: Option<super::start::Start>,
     pub(super) quick_play: Option<super::quick_play::Target>,
     pub(super) program: PathBuf,
     pub(super) args: Vec<String>,
@@ -125,7 +119,6 @@ pub(crate) struct ValidatedLaunchCommand {
     pub(super) prepared_natives: Option<Arc<PreparedNatives>>,
     pub(super) runtime: JavaProbeReceipt,
     pub(super) managed_launch: Option<ManagedRuntimeLaunchReceipt>,
-    pub(super) newer: Option<super::newer::NewerJava>,
 }
 
 impl ValidatedLaunchCommand {

@@ -148,29 +148,6 @@ impl RuntimeDiscovery {
         self.select(java, "", cancellation).await.ok()
     }
 
-    /// An installed Java for optional tools. Installs none and starts no custom one.
-    pub(crate) async fn compiler_host(
-        &self,
-        cancel: &CancellationToken,
-    ) -> Option<ManagedRuntimeLaunchReceipt> {
-        for &(component, major_version) in axial_minecraft::launch::JAVA_RUNTIMES {
-            if cancel.is_cancelled() {
-                break;
-            }
-            if major_version < 17 {
-                continue;
-            }
-            let java = JavaVersion {
-                component: component.into(),
-                major_version,
-            };
-            if let Ok(host) = self.select(&java, "", cancel).await {
-                return host.managed;
-            }
-        }
-        None
-    }
-
     pub(crate) async fn select(
         &self,
         java: &JavaVersion,
@@ -433,27 +410,6 @@ mod proof_tests {
         server.abort();
         assert_eq!(selected.unwrap().probe.info().major, 17);
         assert!(cache.component(COMPONENT).unwrap().is_installed());
-    }
-
-    #[tokio::test]
-    async fn optional_compiler_uses_only_an_existing_verified_host() {
-        let (scratch, cache, tasks, discovery) = fixture();
-        let cancel = CancellationToken::new();
-        let absent = discovery.compiler_host(&cancel).await;
-        cache
-            .component(axial_minecraft::launch::JAVA_RUNTIME_GAMMA)
-            .unwrap()
-            .write_for_test(&java(scratch.path(), 3, false))
-            .unwrap();
-        let host = discovery.compiler_host(&cancel).await;
-        cancel.cancel();
-        let cancelled = discovery.compiler_host(&cancel).await;
-        tasks.shutdown(Duration::from_secs(5)).await.unwrap();
-        assert!(absent.is_none() && cancelled.is_none());
-        let host = host.unwrap();
-        host.validate_program(&host.component().java_executable_path())
-            .unwrap();
-        assert_eq!(discovery.probes.load(Ordering::Relaxed), 1);
     }
 
     #[tokio::test]
