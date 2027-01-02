@@ -26,7 +26,7 @@ impl Mesh {
             Layout::Directed => (8, 32),
             Layout::Shared { .. } => (8, 8),
             // These are sorted by the game.
-            Layout::Packed { .. } => return,
+            Layout::Packed(_) => return,
         };
         let float = |at: usize| f32::from_bits(words[at]);
         self.keys.extend((0..count).map(|face| {

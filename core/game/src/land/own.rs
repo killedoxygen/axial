@@ -6,7 +6,7 @@ use super::give::Job;
 use super::know::{Known, model_of};
 use super::parts::{NONE, Now, read as lock, write as lock_all};
 use super::read::Copy;
-use super::sodium::sodium;
+use super::sodium;
 use crate::args;
 use crate::jvm::{Done, failed};
 use axial_land::{Part, SIDE};
@@ -109,7 +109,7 @@ fn looks(
     state: jobject,
 ) -> Done<Vec<Look>> {
     let place = now.make("BlockPos", "int,int,int", args![x, y, z])?;
-    let model = model_of(now, state)?;
+    let mut model = model_of(now, state)?;
     if now.old() {
         return old(now, job, dirs, [place, state, model]);
     }
@@ -120,9 +120,8 @@ fn looks(
         now.make("java/util/Random", "long", args![seed])?
     };
     let land = job.land(now)?;
-    let given = if job.sodium.is_some() {
-        let name = sodium!("world/LevelSlice.getPlatformModelData");
-        now.object(land, name, args![place])?
+    let given = if let Some(asked) = &job.sodium {
+        asked.model_data(now, job.this, land, place)?
     } else if now.has("RenderChunkRegion.getModelData") {
         now.object(land, "RenderChunkRegion.getModelData", args![place])?
     } else {
@@ -152,6 +151,10 @@ fn looks(
         });
     }
     let data = now.object(model, "BakedModel.getModelData", about)?;
+    if job.sodium.is_some() {
+        model = sodium::inner(now, model, random)?;
+        now.run(random, "RandomSource.setSeed", args![seed])?;
+    }
     let about = args![state, random, data];
     let layers = now.object(model, "BakedModel.getRenderTypes", about)?;
     let mut looks = Vec::new();
@@ -167,6 +170,9 @@ fn looks(
             }
             !now.env.same(says, now.get(NONE, "TriState.FALSE")?)
         } else {
+            if job.sodium.is_some() && sodium::shines_softly(now, model, [state, layer])? {
+                return failed("it has soft light although it shines");
+            }
             now.flag(model, "BakedModel.useAmbientOcclusion", args![state, layer])?
         };
         let quads = quads(now, dirs, |dir| {

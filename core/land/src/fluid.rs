@@ -473,7 +473,12 @@ impl Work<'_> {
             moves: 0,
         };
         let above = step(at, UP);
-        if seen[UP] && (shore.is_some() || !self.hides(above, UP, low)) {
+        let touching = catalog.rules.fluid.touching;
+        let covered = || {
+            let full = catalog.states[self.section.cells[above] as usize].solid;
+            self.hides(above, UP, low) && !(touching && full)
+        };
+        if seen[UP] && (shore.is_some() || !covered()) {
             [nw, sw, se, ne] = [nw, sw, se, ne].map(|h| h - THIN);
             let (uv, flows) = self.top_picture(at, own, kind);
             let even = |a: f32, b: f32| (a - b).abs() <= 0.011;
@@ -491,7 +496,7 @@ impl Work<'_> {
             }
             let top = Wave {
                 corners,
-                straight: level,
+                straight: if touching { !flows } else { level },
                 moves: moves(usize::from(flows)),
                 ..wave
             };
@@ -540,9 +545,9 @@ impl Work<'_> {
             let behind = kind.overlay && beside >> (side ^ 1) & 1 != 0;
             let p = Picture {
                 sprite: if behind { &kind.behind } else { &kind.flowing },
-                sixteenths: false,
+                sixteenths: catalog.rules.fluid.sixteenths,
             };
-            let (mut u0, mut u1, v) = (p.u(0.0), p.u(0.5), p.v(0.5));
+            let (mut u0, mut u1, v) = (p.u(0.0), p.u(p.half()), p.v(p.half()));
             if shore.is_some() {
                 // Its picture lies the other way round there.
                 std::mem::swap(&mut u0, &mut u1);

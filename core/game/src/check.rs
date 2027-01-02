@@ -5,7 +5,7 @@ use crate::jvm::{Done, Env, Method};
 use crate::land::give::Job;
 use crate::land::level;
 use crate::land::parts::{NONE, Now};
-use crate::land::sodium::{self, sodium};
+use crate::land::sodium::{self, Sodium, sodium};
 use crate::names::{Member, Names};
 use crate::{Native, Taken, args, game, land, say};
 use jni_sys::{JNIEnv, jboolean, jobject, jvalue};
@@ -417,17 +417,30 @@ fn seen_sodium(now: Now, made: jobject) -> Done<Seen> {
         let data = now.object(mesh, name, &[])?;
         let name = sodium!("util/NativeBuffer.getDirectBuffer");
         let data = now.object(data, name, &[])?;
-        let lists = now
-            .object(
-                mesh,
-                sodium!("render/chunk/data/BuiltSectionMeshParts.getVertexSegments"),
-                &[],
-            )
-            .or_else(|_| {
-                let name = sodium!("render/chunk/data/BuiltSectionMeshParts.getVertexCounts");
-                now.object(mesh, name, &[])
-            })?;
-        let lists = now.env.ints(lists)?;
+        let ranges = sodium!("render/chunk/data/BuiltSectionMeshParts.getVertexRanges");
+        let lists = if sodium::version(now) == Some(Sodium::Five) {
+            let mut lists = Vec::new();
+            for range in now.items(now.object(mesh, ranges, &[])?)? {
+                let count = sodium!("gl/util/VertexRange.vertexCount");
+                lists.push(match range.is_null() {
+                    true => 0,
+                    false => now.int(range, count, &[])? as u32,
+                });
+            }
+            lists
+        } else {
+            let lists = now
+                .object(
+                    mesh,
+                    sodium!("render/chunk/data/BuiltSectionMeshParts.getVertexSegments"),
+                    &[],
+                )
+                .or_else(|_| {
+                    let name = sodium!("render/chunk/data/BuiltSectionMeshParts.getVertexCounts");
+                    now.object(mesh, name, &[])
+                })?;
+            now.env.ints(lists)?
+        };
         layers.push(Layer {
             name: format!("pass {i}"),
             corners: bytes(now, data)?,
@@ -498,7 +511,12 @@ fn packed(theirs: &Layer, ours: &Layer) -> Option<String> {
     };
     let of = a.get(at).or(b.get(at))?;
     let of = words(of);
+    let short = crate::game().sodium.get() == Some(&sodium::EARLIER);
     let place = [0, 10, 20].map(|by| {
+        if short {
+            let part = |c: usize| of[c * 5 + by / 20] >> (by % 20 / 10 * 16) & 0xFFFF;
+            return (0..4).map(|c| part(c) as f32 / 2048.0 - 8.0).sum::<f32>() / 4.0;
+        }
         let part = |c: usize| (of[c * 5] >> by & 1023) << 10 | of[c * 5 + 1] >> by & 1023;
         let sum: f32 = (0..4).map(|c| part(c) as f32 / 32768.0 - 8.0).sum();
         sum / 4.0

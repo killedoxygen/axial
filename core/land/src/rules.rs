@@ -9,6 +9,8 @@ pub enum Pick {
     Place,
     /// The next long of a random that starts at the place.
     Long,
+    /// The same, but one of many parts takes the long after that.
+    Later,
     /// The next number below the total of such a random.
     Below,
 }
@@ -24,8 +26,20 @@ pub enum Layout {
     /// corners of a shape have their own, and a row says how solid its face is.
     Shared { colours: bool },
     /// Twenty bytes for a corner, in lists by pass and by where a face looks. Every corner is lit by
-    /// its own place. In the later version light lies in the middle of its step.
-    Packed { later: bool },
+    /// its own place.
+    Packed(Packing),
+}
+
+/// What the twenty bytes of a corner say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Packing {
+    /// A place has sixteen bits in every direction, and its shade is already in its colour. A face
+    /// is turned so that it bends along its light.
+    Short,
+    /// Twenty bits, and pictures end a little before their edge.
+    Long,
+    /// The same with light in the middle of its step.
+    Middle,
 }
 
 /// The order of the multiplications, which decides the last bit of a colour.
@@ -145,6 +159,9 @@ pub struct FluidRules {
     pub sides: [usize; 4],
     /// Below this length there is no flow.
     pub still: f64,
+    /// A top is drawn even where it touches a full block, and it lies with those that look
+    /// straight up unless it flows.
+    pub touching: bool,
     /// Blocks hide a fluid by their shapes together with that of the block that holds it.
     pub shore: Option<Shore>,
 }

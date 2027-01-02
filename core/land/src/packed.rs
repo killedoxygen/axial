@@ -4,7 +4,7 @@
 use crate::build::{Block, Work, brighter};
 use crate::catalog::{AT_WALL, Catalog, FLAT, Face, GLOWS, LEVEL, NO_TINT, PARTIAL, Packed, Quad};
 use crate::light::{Corners, LIGHT, corners};
-use crate::{DOWN, EAST, Layout, Mesh, NORTH, SOUTH, Slopes, UP, WEST, step};
+use crate::{DOWN, EAST, Layout, Mesh, NORTH, Packing, SOUTH, Slopes, UP, WEST, step};
 
 /// Faces lie in lists by what shines through them and by where they look: east, up, south, west,
 /// down, north and elsewhere.
@@ -31,7 +31,8 @@ pub struct Loose {
     pub facing: u8,
     /// What its corners say about the way in which it is drawn.
     pub bits: u8,
-    /// One more than the number of its picture if that moves.
+    /// One more than the number of its picture if that moves. The section shows it only once
+    /// somebody took this face.
     pub moves: u32,
 }
 
@@ -177,11 +178,19 @@ fn picture(at: [[f32; 2]; 4]) -> [u32; 4] {
     })
 }
 
+/// The places in a picture as they are.
+fn plain_picture(at: [[f32; 2]; 4]) -> [u32; 4] {
+    at.map(|corner| {
+        let [u, v] = corner.map(|x| (f64::from(x * 32768.0) + 0.5).floor() as i32 as u32 & 0xFFFF);
+        u | v << 16
+    })
+}
+
 /// Finds out once what this way of drawing has to know about a face.
 pub(crate) fn prepare(
     quad: &Quad,
     face: &mut Face,
-    (shades, slopes): (&[f32; 7], Slopes),
+    (shades, slopes, layout): (&[f32; 7], Slopes, Layout),
     places: &mut Vec<[[f32; 4]; 4]>,
     bent: &mut Vec<Bent>,
 ) {
@@ -193,11 +202,15 @@ pub(crate) fn prepare(
     // A model may name another side, whose brightness the whole face has.
     let own_shade = quad.shade == quad.side && !quad.even;
     let shade = |side: usize| shades[if own_shade { side } else { quad.shade.into() }];
+    let parts = face
+        .words
+        .map(|corner| [corner[4], corner[5]].map(f32::from_bits));
     face.packed = Packed {
-        picture: picture(
-            face.words
-                .map(|corner| [corner[4], corner[5]].map(f32::from_bits)),
-        ),
+        picture: if layout == Layout::Packed(Packing::Short) {
+            plain_picture(parts)
+        } else {
+            picture(parts)
+        },
         normal: own,
         inner: match slopes {
             Slopes::Side => face.shade,
@@ -263,6 +276,34 @@ fn times(a: u32, b: u32) -> u32 {
     part(0) | part(8) | part(16) | part(24)
 }
 
+/// The same as another version takes them: both as parts of one, unless one of them is white.
+fn taken(a: u32, b: u32) -> u32 {
+    if a == u32::MAX {
+        return b;
+    }
+    if b == u32::MAX {
+        return a;
+    }
+    let part = |by: u32| {
+        let [a, b] = [a, b].map(|color| (color >> by & 0xFF) as f32 / 255.0);
+        ((a * b * 255.0) as i32 as u32 & 0xFF) << by
+    };
+    part(0) | part(8) | part(16) | part(24)
+}
+
+/// A colour between two, where `part` says how much there is of the first one.
+fn mixed(a: u32, b: u32, part: f32) -> u32 {
+    if a == b {
+        return a;
+    }
+    let part = (256.0 * part) as i32 as u32;
+    let mix = |by: u32| {
+        let sum = (a >> by & 0xFF) * part + (b >> by & 0xFF) * (256 - part);
+        (sum >> 8 & 0xFF) << by
+    };
+    mix(0) | mix(8) | mix(16) | mix(24)
+}
+
 fn whole(part: f32) -> u32 {
     (part * 255.0) as i32 as u32 & 0xFF
 }
@@ -283,17 +324,32 @@ fn between(colors: [u32; 4], x: f32, z: f32) -> u32 {
 
 impl Loose {
     /// The finished corners. `named` is what the game wants every corner to name.
-    pub fn pack(&self, named: u8, later: bool) -> [u32; FACE] {
+    pub fn pack(&self, named: u8, packing: Packing) -> [u32; FACE] {
         finish(
             &self.place,
             &self.color,
             &self.shade,
-            &picture(self.picture),
+            &if packing == Packing::Short {
+                plain_picture(self.picture)
+            } else {
+                picture(self.picture)
+            },
             &self.light,
             u32::from(self.bits) << 16 | u32::from(named) << 24,
-            later,
+            packing,
         )
     }
+
+    /// The colour of a corner with its shade in it.
+    pub fn shaded(&self, corner: usize) -> u32 {
+        shaded(self.color[corner], self.shade[corner])
+    }
+}
+
+fn shaded(color: u32, shade: f32) -> u32 {
+    let by = whole(shade);
+    let part = |at: u32| (((color >> at & 0xFF) * by) >> 8) << at;
+    part(0) | part(8) | part(16) | color & 0xFF00_0000
 }
 
 #[inline(always)]
@@ -304,15 +360,29 @@ fn finish(
     picture: &[u32; 4],
     light: &[u32; 4],
     more: u32,
-    later: bool,
+    packing: Packing,
 ) -> [u32; FACE] {
     let mut words = [0; FACE];
+    if packing == Packing::Short {
+        for (i, to) in words.as_chunks_mut::<5>().0.iter_mut().enumerate() {
+            let [x, y, z] = place[i].map(|at| ((8.0 + at) * 2048.0) as i32 as u32 & 0xFFFF);
+            *to = [
+                x | y << 16,
+                z | more,
+                shaded(color[i], shade[i]),
+                picture[i],
+                light[i],
+            ];
+        }
+        return words;
+    }
     for (i, to) in words.as_chunks_mut::<5>().0.iter_mut().enumerate() {
         let [x, y, z] =
             place[i].map(|at| ((8.0 + at) / 32.0 * 1_048_576.0) as i32 as u32 & 0xF_FFFF);
         let (color, by) = (color[i], whole(shade[i]));
         let part = |at: u32| (((color >> at & 0xFF) * by + 255) >> 8 & 0xFF) << at;
-        let step = |light: u32| (light + if later { 8 } else { 0 }).clamp(8, 248);
+        let step =
+            |light: u32| (light + if packing == Packing::Middle { 8 } else { 0 }).clamp(8, 248);
         *to = [
             x >> 10 | y >> 10 << 10 | z >> 10 << 20,
             x & 0x3FF | (y & 0x3FF) << 10 | (z & 0x3FF) << 20,
@@ -324,6 +394,12 @@ fn finish(
     words
 }
 
+/// Four corners from the first or from the second on.
+fn begun<T: Copy>(corners: [T; 4], turned: bool) -> [T; 4] {
+    let [a, b, c, d] = corners;
+    if turned { [b, c, d, a] } else { corners }
+}
+
 /// The lights around every side of one block, as far as they were needed: first as seen from
 /// outside, then as seen from inside.
 #[derive(Clone, Copy, Default)]
@@ -332,7 +408,41 @@ pub(crate) struct Sides {
     sides: [Corners; 12],
 }
 
+/// Whether a face may begin at another corner, so that it bends along its light.
+#[derive(Clone, Copy)]
+pub(crate) enum Turn<'a> {
+    Never,
+    Always,
+    /// Only where all faces of a list take light in the same way: these are the parts of the block
+    /// and the sides that are seen.
+    Alike(&'a [u32], u8),
+}
+
+impl Face {
+    /// A bit for the way in which it takes light.
+    pub(crate) fn kind(&self) -> u8 {
+        let even = self.side >> 4 == 6;
+        1 << (u8::from(self.flags & FLAT != 0) | u8::from(even) << 1)
+    }
+}
+
 impl Work<'_> {
+    /// Whether all faces of a list in one layer take light in the same way. Those that belong to no
+    /// side look at the other lists too.
+    fn alike(&self, block: &Block, shapes: &[u32], sides: u8, side: usize, layer: usize) -> bool {
+        let catalog = self.catalog;
+        (0..7)
+            .filter(|&list| list == side || side == 6 && sides >> list & 1 != 0)
+            .all(|list| {
+                let faces = shapes.iter().flat_map(|&shape| {
+                    let ends = &catalog.shapes[shape as usize].sides;
+                    &catalog.faces[ends[list] as usize..ends[list + 1] as usize]
+                });
+                let faces = faces.filter(|face| block.layer_of(face) == layer);
+                faces.fold(0, |all, face| all | face.kind()).count_ones() <= 1
+            })
+    }
+
     /// Has to come before the faces of another block.
     pub(crate) fn other_block(&mut self) {
         self.sides.known = 0;
@@ -423,9 +533,10 @@ impl Work<'_> {
         shape: u32,
         side: usize,
         soft: bool,
+        turn: Turn<'_>,
     ) {
         let catalog = self.catalog;
-        let Layout::Packed { later } = catalog.rules.layout else {
+        let Layout::Packed(packing) = catalog.rules.layout else {
             return;
         };
         let at = block.at;
@@ -470,6 +581,17 @@ impl Work<'_> {
                 });
                 (corners.map(|c| c.0), corners.map(|c| c.1))
             };
+            let turns = match turn {
+                Turn::Never => false,
+                Turn::Always => true,
+                Turn::Alike(shapes, sides) => {
+                    self.alike(block, shapes, sides, side, block.layer_of(face))
+                }
+            };
+            let turned = turns && {
+                let (one, other) = (shade[0] + shade[2], shade[1] + shade[3]);
+                one < other || one == other && light[0] + light[2] > light[1] + light[3]
+            };
             let light = std::array::from_fn(|i| brighter(light[i], face.words[i][6]));
 
             let mut color = face.words.map(|corner| corner[3]);
@@ -478,7 +600,10 @@ impl Work<'_> {
                     .words
                     .map(|corner| [corner[0], corner[1], corner[2]].map(f32::from_bits));
                 let tint = self.corner_colors(block.place, Some(face.tint), &place);
-                color = std::array::from_fn(|i| times(tint[i], color[i]));
+                color = std::array::from_fn(|i| match packing {
+                    Packing::Short => taken(tint[i], color[i]),
+                    _ => times(tint[i], color[i]),
+                });
             }
 
             let goes = catalog.passes[block.layer_of(face)];
@@ -496,16 +621,25 @@ impl Work<'_> {
                 goes.bits
             };
             let place: [[f32; 3]; 4] = std::array::from_fn(|i| {
-                std::array::from_fn(|axis| f32::from_bits(face.words[i][axis]) + block.to[axis])
+                std::array::from_fn(|axis| {
+                    let at = f32::from_bits(face.words[i][axis]);
+                    match packing {
+                        Packing::Short => block.place[axis] as f32 + at + block.shift[axis],
+                        _ => at + block.to[axis],
+                    }
+                })
             });
+            let (place, color) = (begun(place, turned), begun(color, turned));
+            let (shade, light) = (begun(shade, turned), begun(light, turned));
             if pass == THROUGH {
+                let picture = face
+                    .words
+                    .map(|corner| [corner[4], corner[5]].map(f32::from_bits));
                 mesh.loose.push(Loose {
                     place,
                     color,
                     shade,
-                    picture: face
-                        .words
-                        .map(|corner| [corner[4], corner[5]].map(f32::from_bits)),
+                    picture: begun(picture, turned),
                     light,
                     normal: face.packed.normal,
                     facing: face.packed.facing,
@@ -519,10 +653,10 @@ impl Work<'_> {
                 &place,
                 &color,
                 &shade,
-                &face.packed.picture,
+                &begun(face.packed.picture, turned),
                 &light,
                 more,
-                later,
+                packing,
             );
             mesh.layers[pass as usize * FACINGS + face.packed.facing as usize]
                 .extend_from_slice(&words);
@@ -537,8 +671,14 @@ impl Work<'_> {
         index: Option<u32>,
         corners: &[[f32; 3]; 4],
     ) -> [u32; 4] {
+        let short = self.catalog.rules.layout == Layout::Packed(Packing::Short);
         if !self.land.flows(block, index) {
-            return [swapped(self.color(block, index)) | 0xFF00_0000; 4];
+            let color = swapped(self.color(block, index));
+            return [match index {
+                // The top byte of a fluid is what it lacks to be solid.
+                None if short => color ^ 0xFF00_0000,
+                _ => color | 0xFF00_0000,
+            }; 4];
         }
         corners.map(|corner| {
             let from = corner.map(|at| at - 0.5);
@@ -548,6 +688,10 @@ impl Work<'_> {
             let colors = [near(0, 0), near(0, 1), near(1, 0), near(1, 1)];
             let color = if colors == [colors[0]; 4] {
                 colors[0]
+            } else if short {
+                let [x, z] = [0, 2].map(|axis| from[axis] - low[axis]);
+                let [one, other] = [[0, 1], [2, 3]].map(|[a, b]| mixed(colors[a], colors[b], z));
+                mixed(one, other, x)
             } else {
                 between(colors, from[0] - low[0], from[2] - low[2])
             };
@@ -557,9 +701,10 @@ impl Work<'_> {
 
     /// Draws a face of a fluid, and its back if that is seen too.
     pub(crate) fn packed_fluid(&mut self, mesh: &mut Mesh, face: &Wave, back: bool) {
-        let Layout::Packed { later } = self.catalog.rules.layout else {
+        let Layout::Packed(packing) = self.catalog.rules.layout else {
             return;
         };
+        let later = packing == Packing::Middle;
         let catalog = self.catalog;
         let (at, side) = (face.at, face.side);
         let even = catalog.shades[if later { UP } else { 6 }];
@@ -601,19 +746,20 @@ impl Work<'_> {
                 light: std::array::from_fn(|i| light[from(i)]),
                 normal: straight(if turned { side ^ 1 } else { side }),
                 facing: match (facing, turned) {
+                    (ELSEWHERE, true) if packing == Packing::Short => FACING[DOWN],
                     (ELSEWHERE, _) | (_, false) => facing,
                     _ => (facing + 3) % 6,
                 },
                 bits: goes.bits,
-                moves: 0,
+                moves: face.moves,
             };
             if goes.pass == THROUGH {
                 mesh.loose.push(loose);
             } else {
                 mesh.layers[goes.pass as usize * FACINGS + loose.facing as usize]
-                    .extend_from_slice(&loose.pack(self.section.named, later));
+                    .extend_from_slice(&loose.pack(self.section.named, packing));
+                mesh.met(face.moves);
             }
-            mesh.met(face.moves);
         };
         put(false);
         if back {

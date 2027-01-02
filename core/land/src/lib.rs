@@ -25,8 +25,8 @@ pub use catalog::{
 pub use order::Middle;
 pub use packed::{FACE, FACINGS, Loose, PASSES};
 pub use rules::{
-    Blend, Colour, Corners, Directions, FluidRules, Glow, Layout, Lighting, Pick, Rules, Shore,
-    Slopes,
+    Blend, Colour, Corners, Directions, FluidRules, Glow, Layout, Lighting, Packing, Pick, Rules,
+    Shore, Slopes,
 };
 pub use space::NO_DIRECTION;
 pub use store::{Around, BLOCKS, Store, Stored};

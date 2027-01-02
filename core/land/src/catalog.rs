@@ -2,7 +2,9 @@
 
 use crate::packed::{self, Bent};
 use crate::space::Spot;
-use crate::{Blend, DOWN, Directions, EAST, Glow, Layout, Lighting, NORTH, Rules, SOUTH, UP, WEST};
+use crate::{
+    Blend, DOWN, Directions, EAST, Glow, Layout, Lighting, NORTH, Packing, Rules, SOUTH, UP, WEST,
+};
 use std::collections::HashMap;
 
 /// One face as the game keeps it.
@@ -208,6 +210,8 @@ pub(crate) struct Shape {
     /// Where the faces of each side begin; the last is the end.
     pub sides: [u32; 8],
     pub ambient: bool,
+    /// Which kinds of light its faces take, a bit for each.
+    pub kinds: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -403,6 +407,7 @@ impl Catalog {
             shape.sides[side] = self.faces.len() as u32;
             for quad in quads {
                 let face = self.face(quad);
+                shape.kinds |= face.kind();
                 self.faces.push(face);
             }
         }
@@ -423,11 +428,11 @@ impl Catalog {
                 spots.len() as u32 - 1
             });
         }
-        if let Layout::Packed { .. } = self.rules.layout {
+        if let Layout::Packed(_) = self.rules.layout {
             packed::prepare(
                 quad,
                 &mut face,
-                (&self.shades, self.rules.slopes),
+                (&self.shades, self.rules.slopes, self.rules.layout),
                 &mut self.weights,
                 &mut self.bent,
             );
@@ -671,7 +676,7 @@ fn face(rules: Rules, quad: &Quad, shades: &[f32; 7], weights: &mut Vec<[[f32; 4
             }
             _ => direction,
         };
-        if let Layout::Packed { .. } = rules.layout {
+        if let Layout::Packed(_) = rules.layout {
             // Its own light, and where the corner says that it looks.
             let glow = u32::from(quad.emission);
             corner[6] = from.get(6).copied().unwrap_or(glow << 20 | glow << 4);
@@ -707,6 +712,10 @@ fn face(rules: Rules, quad: &Quad, shades: &[f32; 7], weights: &mut Vec<[[f32; 4
         !(rules.even_tops && side < 2)
             && (0..3).any(|axis| axis != across && (low[axis] >= NEAR || high[axis] <= FAR))
     };
+    // With two corners in one place it fills its side only in part, as far as it reaches.
+    let partial = partial
+        || rules.layout == Layout::Packed(Packing::Short)
+            && words.windows(2).any(|pair| pair[0][..3] == pair[1][..3]);
     let wall = if side.is_multiple_of(2) {
         low[across] < NEAR
     } else {

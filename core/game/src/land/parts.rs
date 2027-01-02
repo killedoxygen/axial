@@ -1,10 +1,12 @@
 //! Classes, methods and fields of the running game by the names that the engine knows.
 
+use super::sodium;
 use crate::class::stand_in;
 use crate::game;
 use crate::jvm::{Done, Env, Failed, Field, Kept, Method, failed};
 use crate::names::{Member, Names, form};
 use jni_sys::{jclass, jobject, jvalue};
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -105,7 +107,8 @@ impl Now {
             || {
                 let called = self.names.class(name);
                 // What the table doesn't have is no part of the game and has its own name.
-                let class = self.env.class(called.as_deref().unwrap_or(name))?;
+                let called = called.map_or_else(|| sodium::called(name), Cow::Owned);
+                let class = self.env.class(&called)?;
                 Ok(Class(self.env.keep(class).0))
             },
         );

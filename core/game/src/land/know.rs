@@ -9,8 +9,8 @@ use crate::args;
 use crate::jvm::{Done, Env, Failed, Kept, failed};
 use axial_land::{
     BiomeBlend, Blend, Catalog, Colour, Corners, Covers, Directions, EAST, Fluid, FluidRules,
-    FluidState, Glow, Layout, Lighting, Middle, Model, NO_DIRECTION, NORTH, Offset, Part, Pick,
-    Quad, Rules, SOUTH, Shore, Slopes, Sprite, State, WEST,
+    FluidState, Glow, Layout, Lighting, Middle, Model, NO_DIRECTION, NORTH, Offset, Packing, Part,
+    Pick, Quad, Rules, SOUTH, Shore, Slopes, Sprite, State, WEST,
 };
 use jni_sys::{JNIEnv, jobject};
 use std::cell::Cell;
@@ -194,24 +194,28 @@ fn rules(now: Now, sodium: Option<Sodium>, shore: Option<Shore>) -> Rules {
         sums_in_turn: false,
         sides: [NORTH, EAST, SOUTH, WEST],
         still: 1.0E-4,
+        touching: false,
         shore: None,
     };
     if let Some(sodium) = sodium {
         return Rules {
-            layout: Layout::Packed {
-                later: sodium == Sodium::Nine,
-            },
-            blend: if sodium == Sodium::Six {
-                Blend::Least
-            } else {
-                Blend::Each
+            layout: Layout::Packed(match sodium {
+                Sodium::Five => Packing::Short,
+                Sodium::Six | Sodium::Eight => Packing::Long,
+                Sodium::Nine => Packing::Middle,
+            }),
+            blend: match sodium {
+                Sodium::Five | Sodium::Six => Blend::Least,
+                Sodium::Eight | Sodium::Nine => Blend::Each,
             },
             parts_first: true,
             first_corner: false,
             edge_beside: true,
             own_middle: true,
             parts_decide: sodium == Sodium::Nine,
-            slopes: if now.has("Forge") {
+            slopes: if sodium == Sodium::Five {
+                Slopes::Side
+            } else if now.has("Forge") {
                 Slopes::Squares
             } else if now
                 .class("net/fabricmc/fabric/impl/client/renderer/VanillaBlockModelPartEncoder")
@@ -221,16 +225,17 @@ fn rules(now: Now, sodium: Option<Sodium>, shore: Option<Shore>) -> Rules {
             } else {
                 Slopes::Parts
             },
-            directions: if sodium == Sodium::Nine {
+            directions: if matches!(sodium, Sodium::Five | Sodium::Nine) {
                 Directions::Side
             } else {
                 Directions::Corners
             },
             ..Rules::directed(
-                if sodium == Sodium::Nine {
-                    Pick::Below
-                } else {
-                    Pick::Long
+                match sodium {
+                    Sodium::Nine => Pick::Below,
+                    // Embeddium asks a part for its layer first, which takes one too.
+                    Sodium::Five if now.has("ChunkRenderTypeSet") => Pick::Later,
+                    _ => Pick::Long,
                 },
                 Colour::Apart,
                 if sodium == Sodium::Nine {
@@ -245,7 +250,9 @@ fn rules(now: Now, sodium: Option<Sodium>, shore: Option<Shore>) -> Rules {
                     }
                 } else {
                     FluidRules {
-                        sums_in_turn: true,
+                        sums_in_turn: sodium != Sodium::Five,
+                        sixteenths: sodium == Sodium::Five,
+                        touching: sodium == Sodium::Five,
                         sides: [NORTH, SOUTH, WEST, EAST],
                         ..modern
                     }
@@ -939,7 +946,7 @@ impl Known {
         let shade = match self.sodium {
             None => shade,
             // What shines has no shade around it.
-            Some(Sodium::Six) if emission != 0 => 1.0,
+            Some(Sodium::Five | Sodium::Six) if emission != 0 => 1.0,
             Some(_) => (shade * 4096.0) as i32 as f32 / 4096.0,
         };
         let shape = now.object(state, "BlockBehaviour$BlockStateBase.getRenderShape", &[])?;
@@ -1053,9 +1060,21 @@ impl Known {
         {
             return Ok(tint);
         }
+        self.listen(now, state, &|known, land, place| {
+            known.color_of(now, land, state, place, index)
+        })
+    }
+
+    /// Finds out what a colour function does.
+    pub fn listen(
+        &mut self,
+        now: Now,
+        near: jobject,
+        color: &dyn Fn(&Self, jobject, jobject) -> Done<u32>,
+    ) -> Done<Tint> {
         let probe = match self.probe.take() {
             Some(probe) => probe,
-            None => Probe::new(now, state)?,
+            None => Probe::new(now, near)?,
         };
         let mut met = Vec::new();
         let found = probe.listen(
@@ -1069,7 +1088,7 @@ impl Known {
                 met.push(now.env.keep(resolver));
                 Ok((self.resolvers.len() + met.len() - 1) as u8)
             },
-            &|land, place| self.color_of(now, land, state, place, index),
+            &|land, place| color(self, land, place),
         );
         self.probe = Some(probe);
         for resolver in met {
@@ -1313,6 +1332,18 @@ impl Known {
         }))
     }
 
+    /// Whether Sodium gives soft light to a fluid.
+    fn soft_fluid(&self, now: Now, fluid: jobject) -> Done<bool> {
+        match self.sodium {
+            None => Ok(false),
+            Some(Sodium::Five) if now.has("Forge") => {
+                let [land, place] = self.here();
+                Ok(sodium::glow(now, fluid, land, place)? == 0)
+            }
+            Some(_) => is_water(now, fluid),
+        }
+    }
+
     fn fluid_row(&mut self, now: Now, fluid: jobject) -> Done<Fluid> {
         let env = now.env;
         let game = now.get(NONE, "Minecraft.instance")?;
@@ -1336,7 +1367,7 @@ impl Known {
                 still: sprite(now, pictures[0])?,
                 flowing: sprite(now, pictures[1])?,
                 behind: sprite(now, pictures[2])?,
-                soft: self.ambient && self.sodium.is_some() && is_water(now, fluid)?,
+                soft: self.ambient && self.soft_fluid(now, fluid)?,
                 moves: [
                     self.moves(now, pictures[0])?,
                     self.moves(now, pictures[1])?,
@@ -1361,7 +1392,11 @@ impl Known {
             }
             now.object(handler, "FluidRenderHandler.getFluidSprites", about)?
         } else if forge {
-            if now.has("IClientFluidTypeExtensions.renderFluid") {
+            if self.sodium == Some(Sodium::Five) {
+                if sodium::draws_as_game(now, fluid)? {
+                    return failed("a fluid that draws itself");
+                }
+            } else if now.has("IClientFluidTypeExtensions.renderFluid") {
                 let kind = now.object(NONE, "IClientFluidTypeExtensions.of", args![fluid])?;
                 if now.by_mod(kind, "IClientFluidTypeExtensions.renderFluid", 5)? {
                     return failed("a fluid that draws itself");
@@ -1410,7 +1445,7 @@ impl Known {
             flowing: sprite(now, flowing)?,
             behind: sprite(now, if over.is_null() { usual } else { over })?,
             both: forge && !env.same(over, usual),
-            soft: self.ambient && self.sodium.is_some() && is_water(now, fluid)?,
+            soft: self.ambient && self.soft_fluid(now, fluid)?,
             moves: [
                 self.moves(now, still)?,
                 self.moves(now, flowing)?,

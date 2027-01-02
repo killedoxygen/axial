@@ -5,9 +5,9 @@ use crate::catalog::{
     Node, ODD, OPAQUE, Offset, PARTIAL, PARTLY, SOLID, TASK, WET, WHITE,
 };
 use crate::light::{Corners, LIGHT, corners, weighted};
-use crate::packed::{self, Loose};
+use crate::packed::{self, Loose, Turn};
 use crate::space::{self, Room};
-use crate::{CELLS, Colour, Glow, Layout, Lighting, Pick, SIDE, cell, sight, step};
+use crate::{CELLS, Colour, Glow, Layout, Lighting, Packing, Pick, SIDE, cell, sight, step};
 use std::collections::HashMap;
 
 /// What only the land itself can answer about a block of a section, by its width, height and depth.
@@ -206,7 +206,7 @@ impl Builder {
         land: &mut dyn Land,
         mesh: &mut Mesh,
     ) {
-        let packed = matches!(catalog.rules.layout, Layout::Packed { .. });
+        let packed = matches!(catalog.rules.layout, Layout::Packed(_));
         let layers = if packed {
             packed::PASSES * packed::FACINGS
         } else {
@@ -282,14 +282,14 @@ impl Builder {
         self.chosen = work.chosen;
         mesh.sight = sight::sight(&closed);
         mesh.ways.clear();
-        if catalog.rules.layout == (Layout::Packed { later: true }) {
+        if catalog.rules.layout == (Layout::Packed(Packing::Middle)) {
             sight::ways(&closed, &mut mesh.ways);
         }
         let size = match catalog.rules.layout {
             Layout::Plain => 28,
             Layout::Directed => 32,
             Layout::Shared { .. } => 8,
-            Layout::Packed { .. } => packed::FACE,
+            Layout::Packed(_) => packed::FACE,
         };
         mesh.faces.clear();
         mesh.faces
@@ -418,7 +418,7 @@ impl<'a> Work<'a> {
                 Node::One(total, looks) => {
                     let mut number = match catalog.rules.pick {
                         Pick::Place => (place as i32 >> 16).abs() % total,
-                        Pick::Long => (random.long() as i32).wrapping_abs() % total,
+                        Pick::Long | Pick::Later => (random.long() as i32).wrapping_abs() % total,
                         Pick::Below => random.below(*total),
                     };
                     for &(weight, look) in looks {
@@ -436,6 +436,9 @@ impl<'a> Work<'a> {
                     };
                     for (i, &look) in looks.iter().enumerate() {
                         *random = Random::new(seed);
+                        if catalog.rules.pick == Pick::Later {
+                            random.long();
+                        }
                         self.choose(look, random, place + i as i64);
                     }
                 }
@@ -449,7 +452,7 @@ impl<'a> Work<'a> {
         let number = section.cells[at] as usize;
         let catalog = self.catalog;
         let task = catalog.tasks[number];
-        if let Layout::Packed { .. } = catalog.rules.layout {
+        if let Layout::Packed(_) = catalog.rules.layout {
             self.other_block();
             self.faces(mesh, [x, y, z], shown, partly);
             if task & WET != 0 {
@@ -571,7 +574,20 @@ impl<'a> Work<'a> {
             ambient: if ambient { AMBIENT } else { 0 },
             layer: state.layer.unwrap_or(NO_LAYER),
         };
-        if let Layout::Packed { .. } = catalog.rules.layout {
+        if catalog.rules.layout == Layout::Packed(Packing::Short) {
+            let shapes = chosen.iter().map(|&shape| &catalog.shapes[shape as usize]);
+            let kinds = shapes.fold(0, |all, shape| all | shape.kinds);
+            let turn = if kinds.count_ones() > 1 {
+                Turn::Alike(&chosen, sides)
+            } else {
+                Turn::Always
+            };
+            for side in (0..7).filter(|side| sides >> side & 1 != 0) {
+                for &shape in &chosen {
+                    self.packed_side(mesh, &block, shape, side, ambient, turn);
+                }
+            }
+        } else if let Layout::Packed(_) = catalog.rules.layout {
             for &shape in &chosen {
                 let soft = if parts_decide {
                     state.emission == 0 && catalog.shapes[shape as usize].ambient
@@ -579,7 +595,7 @@ impl<'a> Work<'a> {
                     ambient
                 };
                 for side in (0..7).filter(|side| sides >> side & 1 != 0) {
-                    self.packed_side(mesh, &block, shape, side, soft);
+                    self.packed_side(mesh, &block, shape, side, soft, Turn::Never);
                 }
             }
         } else if let Lighting::Space { later } = catalog.rules.lighting {

@@ -63,6 +63,7 @@ pub fn rules(now: Now) -> Rules {
                 sums_in_turn: false,
                 sides: [NORTH, SOUTH, WEST, EAST],
                 still: 1.0E-4,
+                touching: false,
                 shore: None,
             },
         )

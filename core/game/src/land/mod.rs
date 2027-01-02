@@ -25,6 +25,7 @@ use own::Own;
 use parts::{BIOME, NONE, Now, STATE, read as lock, write as lock_all};
 use read::{Copy, Values};
 use sodium::sodium;
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::ffi::c_void;
@@ -121,17 +122,20 @@ pub(crate) fn forget_colors(now: Now, level: jobject) -> Done {
     Ok(())
 }
 
+/// A class, what changes in it and the code for that.
+pub type Changed = (Cow<'static, str>, Change, Option<Native>);
+
 /// What has to change in the classes of this game.
-pub fn changes(names: &Names) -> Vec<(&'static str, Change, Option<Native>)> {
+pub fn changes(names: &Names) -> Vec<Changed> {
     let mut all = Vec::new();
-    let mut take = |class, member: Option<&Member>, code| {
+    let mut take = |class: &'static str, member: Option<&Member>, code| {
         let Some(member) = member else { return };
         let (name, kind) = (member.name.clone(), member.form());
         let change = Change::Take {
             name: name.clone(),
             kind: kind.clone(),
         };
-        all.push((class, change, Some(Native { name, kind, code })));
+        all.push((class.into(), change, Some(Native { name, kind, code })));
     };
     if names.has("RenderGlobal") {
         take(
@@ -155,12 +159,10 @@ pub fn changes(names: &Names) -> Vec<(&'static str, Change, Option<Native>)> {
         take(class, names.method_of(EARLY, 5), refill as *mut c_void);
     }
     if !all.is_empty() {
-        all.push(("BlockState", Change::Number, None));
-        all.push(("Biome", Change::Number, None));
+        all.push(("BlockState".into(), Change::Number, None));
+        all.push(("Biome".into(), Change::Number, None));
     }
-    if names.has("SectionCompiler") {
-        all.extend(sodium::changes());
-    }
+    all.extend(sodium::changes(names));
     all
 }
 
@@ -280,7 +282,7 @@ fn chunk_job(
     pack: jobject,
 ) -> Done<Option<Job>> {
     let region = now.get(this, REGION)?;
-    if region.is_null() {
+    if region.is_null() || sodium::version(now).is_some() {
         return Ok(None);
     }
     let origin = now.get(
@@ -371,8 +373,8 @@ pub(crate) fn once(why: &str) {
 }
 
 pub(crate) fn level(now: Now, region: jobject) -> Done<jobject> {
-    let level = if sodium::version(now).is_some() {
-        sodium!("world/LevelSlice.level")
+    let level = if let Some(version) = sodium::version(now) {
+        sodium::level(version)
     } else if now.old() {
         "ChunkCache.world"
     } else if now.has("RenderSectionRegion") {

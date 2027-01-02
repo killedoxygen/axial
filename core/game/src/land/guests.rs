@@ -1,7 +1,7 @@
 //! The code of the game that the engine stands for. If a mod that nobody has looked at yet has
 //! changed it, the game builds its land itself.
 
-use super::sodium::sodium;
+use super::sodium::{self, sodium};
 use crate::names::Names;
 
 /// Where the light lies. If a mod keeps it in another place, the engine asks for it.
@@ -147,8 +147,10 @@ const KNOWN: &[&str] = &[
     "xfacthd/framedblocks/",
     // Asks for colours of its own on the thread that draws its map.
     "xaero/map/core/",
-    // Builds sections with its own code, in which the engine stands too.
+    // Build sections with their own code, in which the engine stands too.
     "net/caffeinemc/",
+    "me/jellysquid/mods/sodium/",
+    "org/embeddedt/embeddium/",
     // What it brings along to speak with mods.
     "net/fabricmc/fabric/api/",
 ];
@@ -173,6 +175,13 @@ const SODIUM: &[(&str, &[&str])] = &[
             "attemptPassDowngrade",
             "getDowngradedPass",
             "getBufferLayer",
+            "getGeometry",
+            "isFaceVisible",
+            "renderQuadList",
+            "getVertexLight",
+            "getVertexColors",
+            "writeGeometry",
+            "getLightingMode",
         ],
     ),
     (
@@ -182,17 +191,11 @@ const SODIUM: &[(&str, &[&str])] = &[
     (sodium!("render/model/AbstractBlockRenderContext"), QUADS),
     (
         sodium!("render/chunk/compile/pipeline/DefaultFluidRenderer"),
-        &[
-            "render",
-            "isFullBlockFluidOccluded",
-            "isSideExposed",
-            "updateQuad",
-            "writeQuad",
-            "setVertex",
-            "fluidHeight",
-            "fluidCornerHeight",
-            "modifyHeight",
-        ],
+        WAVES,
+    ),
+    (
+        sodium!("render/chunk/compile/pipeline/FluidRenderer"),
+        WAVES,
     ),
     (
         sodium!("model/light/smooth/SmoothLightPipeline"),
@@ -208,6 +211,19 @@ const SODIUM: &[(&str, &[&str])] = &[
         sodium!("world/LevelSlice"),
         &["copyData", "getBlockState", "getBrightness", "getColor"],
     ),
+];
+
+const WAVES: &[&str] = &[
+    "render",
+    "isFullBlockFluidOccluded",
+    "isFluidOccluded",
+    "isSideExposed",
+    "updateQuad",
+    "writeQuad",
+    "setVertex",
+    "fluidHeight",
+    "fluidCornerHeight",
+    "modifyHeight",
 ];
 
 const QUADS: &[&str] = &[
@@ -231,9 +247,12 @@ pub fn stands(names: &Names) -> Vec<(String, Methods, bool)> {
     let sodium = SODIUM.iter().map(|(class, methods)| {
         let methods = methods.iter();
         let methods = methods.map(|method| ((*method).to_owned(), String::new()));
-        ((*class).to_owned(), methods.collect(), false)
+        ((*class).to_owned(), methods.collect::<Methods>(), false)
     });
-    let sodium = sodium.filter(|_| names.has("SectionCompiler"));
+    let sodium = sodium.flat_map(|(class, methods, light)| {
+        let homes = sodium::homes(names).iter();
+        homes.map(move |home| (sodium::at(home, &class), methods.clone(), light))
+    });
     classes.chain(sodium).collect()
 }
 

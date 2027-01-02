@@ -34,8 +34,8 @@ pub(crate) struct Game {
     classes: HashMap<String, Taken>,
     /// The mod that changed what the engine stands for.
     pub guest: OnceLock<String>,
-    /// Sodium builds the land.
-    pub sodium: AtomicBool,
+    /// Where the classes of Sodium are, if it builds the land.
+    pub sodium: OnceLock<&'static str>,
     /// A mod keeps the light in its own way.
     pub own_light: AtomicBool,
     /// How many of the classes are still to come.
@@ -102,8 +102,9 @@ pub unsafe extern "system" fn Agent_OnLoad(
     let mut classes: HashMap<String, Taken> = HashMap::new();
     for (class, change, native) in land::changes(&names) {
         // A class of a mod has its own name.
-        let called = names.class(class);
-        let Some(called) = called.or_else(|| class.contains('/').then(|| class.to_owned())) else {
+        let called = names.class(&class);
+        let Some(called) = called.or_else(|| class.contains('/').then(|| class.into_owned()))
+        else {
             continue;
         };
         let taken = classes.entry(called).or_default();
@@ -124,7 +125,11 @@ pub unsafe extern "system" fn Agent_OnLoad(
     if let Some(path) = frames {
         check::watch_frames(path, &names, &mut classes);
     }
-    let left = classes.len() - of_sodium(&classes);
+    let left = classes.len()
+        - sodium::HOMES
+            .map(|home| of_sodium(&classes, home))
+            .iter()
+            .sum::<usize>();
     let game = Game {
         tools,
         names,
@@ -136,7 +141,7 @@ pub unsafe extern "system" fn Agent_OnLoad(
         own: options.contains(&"own"),
         classes,
         guest: OnceLock::new(),
-        sodium: AtomicBool::new(false),
+        sodium: OnceLock::new(),
         own_light: AtomicBool::new(false),
         left: AtomicUsize::new(left),
     };
@@ -147,10 +152,9 @@ pub unsafe extern "system" fn Agent_OnLoad(
     0
 }
 
-/// How many of them belong to Sodium.
-fn of_sodium(classes: &HashMap<String, Taken>) -> usize {
-    let names = classes.keys();
-    names.filter(|name| name.starts_with(sodium::HOME)).count()
+/// How many of them belong to the Sodium that has its classes here.
+fn of_sodium(classes: &HashMap<String, Taken>, home: &str) -> usize {
+    classes.keys().filter(|name| name.starts_with(home)).count()
 }
 
 fn game_is_empty() -> bool {
@@ -180,10 +184,15 @@ unsafe extern "system" fn on_class_file(
         )
     };
     let game = game();
-    if name.starts_with(sodium::HOME) && !game.sodium.swap(true, Ordering::Relaxed) {
+    let home = sodium::HOMES
+        .into_iter()
+        .find(|home| name.starts_with(home));
+    if let Some(home) = home
+        && game.sodium.set(home).is_ok()
+    {
         // Its classes come too.
-        game.left
-            .fetch_add(of_sodium(&game.classes), Ordering::Relaxed);
+        let more = of_sodium(&game.classes, home);
+        game.left.fetch_add(more, Ordering::Relaxed);
     }
     let Some(taken) = game.classes.get(name) else {
         return;
