@@ -24,7 +24,7 @@ impl Mesh {
         let (stride, size) = match rules.layout {
             Layout::Plain => (7, 28),
             Layout::Directed => (8, 32),
-            Layout::Shared => (8, 8),
+            Layout::Shared { .. } => (8, 8),
             // These are sorted by the game.
             Layout::Packed { .. } => return,
         };
@@ -37,7 +37,7 @@ impl Mesh {
                         let corner = |i: usize| float(from + i * stride + axis);
                         (corner(0) + corner(1) + corner(2) + corner(3)) * 0.25
                     }
-                    (Middle::Across, Layout::Shared) => {
+                    (Middle::Across, Layout::Shared { .. }) => {
                         let shape = count * size + words[from + 5] as usize * 32 + axis;
                         let packed = words[from] >> (axis * 8) & 0xFF;
                         let place = (packed as i32 - 7) as f32 / 15.0;

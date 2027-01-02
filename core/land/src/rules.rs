@@ -20,11 +20,11 @@ pub enum Layout {
     Plain,
     /// The same with a direction.
     Directed,
-    /// One row for a face, which names a shape that all equal faces share.
-    Shared,
+    /// One row for a face, which names a shape that all equal faces share. With `colours` the
+    /// corners of a shape have their own, and a row says how solid its face is.
+    Shared { colours: bool },
     /// Twenty bytes for a corner, in lists by pass and by where a face looks. Every corner is lit by
-    /// its own place. In the later version light lies in the middle of its step, and every part says
-    /// for itself whether it takes soft light.
+    /// its own place. In the later version light lies in the middle of its step.
     Packed { later: bool },
 }
 
@@ -54,6 +54,8 @@ pub enum Blend {
     Least,
     /// The same for the sky and for blocks apart. What glows has the full light of blocks only.
     Each,
+    /// Every corner has at least the light of the darkest one that lets light through.
+    Open,
 }
 
 /// Where the direction of a face comes from.
@@ -158,6 +160,8 @@ pub struct Rules {
     pub lighting: Lighting,
     /// Whether a block has soft light is up to its first part, not to its whole model.
     pub first_part_decides: bool,
+    /// Every part of a look says for itself whether it takes soft light.
+    pub parts_decide: bool,
     /// Both corners behind a closed edge take the light of the first neighbour.
     pub first_corner: bool,
     /// An edge is closed by the block beside the face, not by the one in front of that.
@@ -178,6 +182,10 @@ pub struct Rules {
 }
 
 impl Rules {
+    pub(crate) fn shared(&self) -> bool {
+        matches!(self.layout, Layout::Shared { .. })
+    }
+
     pub const fn directed(pick: Pick, colour: Colour, fluid: FluidRules) -> Self {
         Self {
             pick,
@@ -187,6 +195,7 @@ impl Rules {
             parts_first: false,
             lighting: Lighting::Faces,
             first_part_decides: false,
+            parts_decide: false,
             first_corner: true,
             edge_beside: false,
             own_middle: false,

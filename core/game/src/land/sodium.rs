@@ -645,16 +645,6 @@ pub fn shore(now: Now) -> Done<Shore> {
     })
 }
 
-/// Whether a mod draws this fluid in its own way.
-pub fn draws_fluid(now: Now, fluid: jobject) -> Done<bool> {
-    if now.has("Forge") {
-        return Ok(false);
-    }
-    let kind = now.object(fluid, "FluidState.getType", &[])?;
-    let name = "net/fabricmc/fabric/api/client/render/fluid/v1/FluidRenderingRegistry.getOverride";
-    Ok(!now.object(NONE, name, args![kind])?.is_null())
-}
-
 pub fn moves(now: Now, sprite: jobject) -> Done<bool> {
     let name = sodium!("render/texture/SpriteUtil.hasAnimation");
     now.flag(NONE, name, args![sprite])

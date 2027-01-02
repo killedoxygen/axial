@@ -72,6 +72,24 @@ fn each(tells: [u32; 4]) -> u32 {
     (sky.iter().sum::<u32>() + block.iter().sum::<u32>()) >> 2 & 0xFF_00FF
 }
 
+/// The middle of four lights, none of them darker than the darkest one that lets light through.
+#[inline(always)]
+fn open(tells: [u32; 4]) -> u32 {
+    let lights = tells.map(|tell| match tell & GLOWS {
+        0 => tell & LIGHT,
+        _ => LIGHT,
+    });
+    let part = |mask: u32| {
+        let clear = lights
+            .iter()
+            .zip(tells)
+            .filter(|(_, tell)| tell & CLEAR != 0);
+        let darkest = clear.map(|(light, _)| light & mask).min().unwrap_or(0);
+        lights.iter().map(|l| (l & mask).max(darkest)).sum::<u32>()
+    };
+    (part(LIGHT & 0xFF_0000) + part(LIGHT & 0xFF)) >> 2 & 0xFF_00FF
+}
+
 #[inline(always)]
 fn blend(rule: Blend, a: u32, b: u32, c: u32, middle: u32) -> u32 {
     if rule == Blend::Least {
@@ -79,6 +97,9 @@ fn blend(rule: Blend, a: u32, b: u32, c: u32, middle: u32) -> u32 {
     }
     if rule == Blend::Each {
         return each([a, b, c, middle]);
+    }
+    if rule == Blend::Open {
+        return open([a, b, c, middle]);
     }
     let [a, b, c, middle] = [a, b, c, middle].map(|tell| tell & LIGHT);
     let fill = |n: u32| match rule {
@@ -98,7 +119,7 @@ fn blend(rule: Blend, a: u32, b: u32, c: u32, middle: u32) -> u32 {
                 n
             }
         }
-        Blend::Least | Blend::Each => unreachable!(),
+        Blend::Least | Blend::Each | Blend::Open => unreachable!(),
     };
     if rule == Blend::Sky && middle & 0xF0_0000 <= 0x20_0000 && middle & 0xF0 <= 0x20 {
         return (a + b + c + middle) >> 2 & 0xFF_00FF;

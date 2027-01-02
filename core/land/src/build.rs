@@ -216,7 +216,7 @@ impl Builder {
         mesh.layers.iter_mut().for_each(Vec::clear);
         mesh.loose.clear();
         mesh.moves.clear();
-        let shared = catalog.rules.layout == Layout::Shared;
+        let shared = catalog.rules.shared();
         if shared {
             mesh.shared.resize_with(layers, Shared::default);
         }
@@ -288,7 +288,7 @@ impl Builder {
         let size = match catalog.rules.layout {
             Layout::Plain => 28,
             Layout::Directed => 32,
-            Layout::Shared => 8,
+            Layout::Shared { .. } => 8,
             Layout::Packed { .. } => packed::FACE,
         };
         mesh.faces.clear();
@@ -506,6 +506,7 @@ impl<'a> Work<'a> {
         }
         let chosen = std::mem::take(&mut self.chosen);
         let parts_first = catalog.rules.parts_first;
+        let parts_decide = catalog.rules.parts_decide;
         let ambient = state.emission == 0
             && if catalog.rules.first_part_decides || catalog.looks[number] == Look::Own {
                 chosen
@@ -561,7 +562,7 @@ impl<'a> Work<'a> {
                 z as f32 + dz as f32,
             ]
         };
-        let block = Block {
+        let mut block = Block {
             at,
             number,
             place: [x, y, z],
@@ -570,9 +571,9 @@ impl<'a> Work<'a> {
             ambient: if ambient { AMBIENT } else { 0 },
             layer: state.layer.unwrap_or(NO_LAYER),
         };
-        if let Layout::Packed { later } = catalog.rules.layout {
+        if let Layout::Packed { .. } = catalog.rules.layout {
             for &shape in &chosen {
-                let soft = if later {
+                let soft = if parts_decide {
                     state.emission == 0 && catalog.shapes[shape as usize].ambient
                 } else {
                     ambient
@@ -590,12 +591,16 @@ impl<'a> Work<'a> {
                     }
                 }
             }
-        } else if let [shape] = chosen[..] {
+        } else if let ([shape], false) = (&chosen[..], parts_decide) {
             for side in (0..7).filter(|side| sides >> side & 1 != 0) {
-                self.side(mesh, &block, shape, side);
+                self.side(mesh, &block, *shape, side);
             }
         } else if parts_first {
             for &shape in &chosen {
+                if parts_decide {
+                    let soft = state.emission == 0 && catalog.shapes[shape as usize].ambient;
+                    block.ambient = if soft { AMBIENT } else { 0 };
+                }
                 for side in (0..7).filter(|side| sides >> side & 1 != 0) {
                     self.side(mesh, &block, shape, side);
                 }
@@ -688,8 +693,7 @@ impl<'a> Work<'a> {
                         weighted(&corners.around_light, w),
                     )
                 };
-                if face.flags & (WHITE | PARTIAL) == WHITE && catalog.rules.layout != Layout::Shared
-                {
+                if face.flags & (WHITE | PARTIAL) == WHITE && !catalog.rules.shared() {
                     let grey = &catalog.grey[(face.side >> 4) as usize * 256..][..256];
                     write(
                         mesh,
@@ -717,7 +721,7 @@ impl<'a> Work<'a> {
                     block.at
                 };
                 let light = self.light_for(from, block.number);
-                if face.flags & WHITE != 0 && catalog.rules.layout != Layout::Shared {
+                if face.flags & WHITE != 0 && !catalog.rules.shared() {
                     let color = catalog.flat[(face.side >> 4) as usize];
                     write(
                         mesh,
@@ -746,10 +750,15 @@ impl<'a> Work<'a> {
         tint: Option<u32>,
     ) {
         let rules = &self.catalog.rules;
-        if rules.layout == Layout::Shared {
-            // Brightness is rounded before the shade of the side.
+        if let Layout::Shared { colours } = rules.layout {
+            let early = block.ambient != 0 && face.flags & (PARTIAL | FLAT) == PARTIAL;
             let shade = shade.map(|s| {
-                let whole = if block.ambient != 0 {
+                let whole = if rules.colour == Colour::Steps {
+                    // Here the shade of the side is already part of every corner.
+                    let side = if early { 1.0 } else { face.shade };
+                    (s * side * 255.0).floor()
+                } else if block.ambient != 0 {
+                    // Brightness is rounded before the shade of the side.
                     (s.clamp(0.0, 1.0) * 255.0).floor() as i32 as f32 * face.shade
                 } else {
                     (face.shade * 255.0).floor()
@@ -758,6 +767,7 @@ impl<'a> Work<'a> {
             });
             let light = light.map(|l| match u32::from(face.emission) {
                 0 => l,
+                e if colours => brighter(l, e << 20 | e << 4),
                 e => (l >> 20 & 15).max(e) << 20 | (l >> 4 & 15).max(e) << 4,
             });
             return shared(
@@ -765,9 +775,9 @@ impl<'a> Work<'a> {
                 layer,
                 block,
                 face,
-                shade,
-                light,
+                (shade, light),
                 tint.unwrap_or(u32::MAX),
+                colours,
             );
         }
         let tint = tint.map_or([1.0; 3], parts_of);
@@ -860,17 +870,18 @@ fn shared(
     layer: usize,
     block: &Block,
     face: &Face,
-    shade: [u32; 4],
-    light: [u32; 4],
+    (shade, light): ([u32; 4], [u32; 4]),
     color: u32,
+    colours: bool,
 ) {
     let shapes = &mut mesh.shared[layer];
     let next = (shapes.words.len() / 32) as u32;
     let index = *shapes.known.entry(face.words[0][7]).or_insert(next);
     if index == next {
+        let own = if colours { u32::MAX } else { 0 };
         for corner in &face.words {
             shapes.words.extend_from_slice(&[
-                corner[0], corner[1], corner[2], corner[4], corner[5], 0, 0, 0,
+                corner[0], corner[1], corner[2], corner[4], corner[5], own, 0, 0,
             ]);
         }
     }
@@ -881,6 +892,7 @@ fn shared(
         shade,
         light,
         index,
+        colours,
     );
 }
 
@@ -892,13 +904,14 @@ pub(crate) fn row(
     shade: [u32; 4],
     light: [u32; 4],
     index: u32,
+    colours: bool,
 ) {
     let pack = |f: f32| ((f * 15.0 + 0.5).floor() as i32 + 7) as u32 & 0xFF;
     let light = light.map(|l| l & 0xFF | l >> 8 & 0xFF00);
     let turned = color & 0xFF00 | color >> 16 & 0xFF | (color & 0xFF) << 16;
     to.extend_from_slice(&[
         pack(place[2]) << 16 | pack(place[1]) << 8 | pack(place[0]),
-        turned << 8,
+        turned << 8 | if colours { color >> 24 } else { 0 },
         shade[3] << 24 | shade[2] << 16 | shade[1] << 8 | shade[0],
         light[1] << 16 | light[0],
         light[3] << 16 | light[2],

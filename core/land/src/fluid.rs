@@ -612,7 +612,7 @@ impl Work<'_> {
         };
         let from: [f64; 3] = std::array::from_fn(|axis| match catalog.rules.layout {
             // A shared shape is as high as its fluid, wherever it stands.
-            Layout::Shared if axis == 1 => 0.0,
+            Layout::Shared { .. } if axis == 1 => 0.0,
             _ if rules.by_table => place[axis] as f64 + f64::from(section.origin[axis]),
             _ => place[axis] as f64,
         });
@@ -639,7 +639,7 @@ impl Work<'_> {
             if back {
                 let [a, b, c, d] = corners;
                 // The back of a top starts at the same corner, that of a wall at the last.
-                let turned = if sides.side == UP || catalog.rules.layout == Layout::Shared {
+                let turned = if sides.side == UP || catalog.rules.shared() {
                     [a, d, c, b]
                 } else {
                     [d, c, b, a]
@@ -686,7 +686,7 @@ impl Work<'_> {
         if seen[DOWN] {
             let (s, low) = (&kind.still, add(y, bottom));
             let near = (add(x, 1.0), add(z, 1.0));
-            let corners = if catalog.rules.layout == Layout::Shared {
+            let corners = if catalog.rules.shared() {
                 [
                     ([x, low, z], [s.u0, s.v0]),
                     ([near.0, low, z], [s.u1, s.v0]),
@@ -764,7 +764,7 @@ fn face(
     corners: &[Corner; 4],
     sides: &Sides,
 ) {
-    if catalog.rules.layout == Layout::Shared {
+    if let Layout::Shared { colours } = catalog.rules.layout {
         let mut words = [0u32; 32];
         for ((at, uv), to) in corners.iter().zip(words.chunks_exact_mut(8)) {
             to[0] = (at[0] as f32 - place[0] as f32).to_bits();
@@ -772,6 +772,7 @@ fn face(
             to[2] = (at[2] as f32 - place[2] as f32).to_bits();
             to[3] = uv[0].to_bits();
             to[4] = uv[1].to_bits();
+            to[5] = if colours { u32::MAX } else { 0 };
         }
         let index = mesh.fluid_shape(layer, words);
         let shade = (sides.shade * 255.0 + 0.5).floor() as u32 & 0xFF;
@@ -782,6 +783,7 @@ fn face(
             [shade; 4],
             [sides.light; 4],
             index,
+            colours,
         );
     }
     let light = sides.shade;

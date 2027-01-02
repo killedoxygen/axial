@@ -210,6 +210,7 @@ fn rules(now: Now, sodium: Option<Sodium>, shore: Option<Shore>) -> Rules {
             first_corner: false,
             edge_beside: true,
             own_middle: true,
+            parts_decide: sodium == Sodium::Nine,
             slopes: if now.has("Forge") {
                 Slopes::Squares
             } else if now
@@ -253,14 +254,15 @@ fn rules(now: Now, sodium: Option<Sodium>, shore: Option<Shore>) -> Rules {
         };
     }
     if now.has("BlockStateModelSet") {
-        return Rules {
+        let plain = Rules {
             pick: Pick::Below,
-            layout: Layout::Shared,
+            layout: Layout::Shared { colours: false },
             colour: Colour::Apart,
             blend: Blend::Sky,
             lighting: Lighting::Faces,
             parts_first: true,
             first_part_decides: true,
+            parts_decide: false,
             first_corner: true,
             edge_beside: false,
             own_middle: false,
@@ -277,6 +279,22 @@ fn rules(now: Now, sodium: Option<Sodium>, shore: Option<Shore>) -> Rules {
                 still: f64::from(1.0E-5f32),
                 ..modern
             },
+        };
+        return match loader(now) {
+            Loader::Indigo => Rules {
+                layout: Layout::Shared { colours: true },
+                colour: Colour::Steps,
+                blend: Blend::Open,
+                first_part_decides: false,
+                parts_decide: true,
+                first_corner: false,
+                edge_beside: true,
+                own_middle: true,
+                directions: Directions::Corners,
+                light_by_corner: true,
+                ..plain
+            },
+            _ => plain,
         };
     }
     if now.has("SectionCompiler") {
@@ -409,7 +427,7 @@ impl Known {
         let env = now.env;
         let level = ground.level;
         let sodium = sodium::version(now);
-        let tried = now.has("SectionCompiler") && !now.has("BlockStateModelSet");
+        let tried = now.has("SectionCompiler");
         if loader(now) == Loader::Indigo && !tried && sodium.is_none() {
             return failed("the library of Fabric draws blocks here in a way not known yet");
         }
@@ -954,10 +972,11 @@ impl Known {
                 let shows = now.flag(state, "BlockState.shouldDisplayFluidOverlay", about);
                 shows.unwrap_or(see_through)
             }
-            _ if self.sodium == Some(Sodium::Nine) => {
-                let name = "net/fabricmc/fabric/api/client/render/fluid/v1/FluidRenderingRegistry.isBlockTransparent";
-                now.flag(NONE, name, args![block])?
-            }
+            _ if has_fluids(now) => now.flag(
+                NONE,
+                fluids!("FluidRenderingRegistry.isBlockTransparent"),
+                args![block],
+            )?,
             _ if of_fabric(now) => {
                 let all = now.get(NONE, "FluidRenderHandlerRegistry.INSTANCE")?;
                 let name = "FluidRenderHandlerRegistry.isBlockTransparent";
@@ -1308,7 +1327,7 @@ impl Known {
             let behind = if over.is_null() { still } else { over };
             let picture = |material| now.object(material, "Material$Baked.sprite", &[]);
             let pictures = [picture(still)?, picture(flowing)?, picture(behind)?];
-            if self.sodium.is_some() && sodium::draws_fluid(now, fluid)? {
+            if draws_itself(now, fluid)? {
                 return failed("a fluid that draws itself");
             }
             return Ok(Fluid {
@@ -1782,6 +1801,31 @@ fn of_fabric(now: Now) -> bool {
             // Sodium brings this part of it along.
             Loader::Other => sodium::version(now).is_some(),
         }
+}
+
+/// A name in the newer library of Fabric for fluids.
+macro_rules! fluids {
+    ($name:literal) => {
+        concat!("net/fabricmc/fabric/api/client/render/fluid/v1/", $name)
+    };
+}
+use fluids;
+
+/// Whether that library is there.
+fn has_fluids(now: Now) -> bool {
+    now.has("FluidStateModelSet")
+        && loader(now) != Loader::Forge
+        && now.class(fluids!("FluidRenderingRegistry")).is_ok()
+}
+
+/// Whether a mod draws this fluid in its own way.
+fn draws_itself(now: Now, fluid: jobject) -> Done<bool> {
+    if !has_fluids(now) {
+        return Ok(false);
+    }
+    let kind = now.object(fluid, "FluidState.getType", &[])?;
+    let name = fluids!("FluidRenderingRegistry.getOverride");
+    Ok(!now.object(NONE, name, args![kind])?.is_null())
 }
 
 /// What draws a fluid for the library of Fabric, if that is there and knows it.

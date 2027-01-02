@@ -755,6 +755,8 @@ fn difference(theirs: &Seen, ours: &Seen) -> Option<String> {
             false
         });
         let end = end.unwrap_or(rows.len()) * 32;
+        // With the library of Fabric these places say something too.
+        let colours = b.corners.get(end + 20) == Some(&0xFF);
         let wrong = a
             .corners
             .iter()
@@ -762,8 +764,8 @@ fn difference(theirs: &Seen, ours: &Seen) -> Option<String> {
             .enumerate()
             .position(|(i, (a, b))| {
                 let quiet = match (shared, i < end) {
-                    (true, true) => i % 32 == 4 || i % 32 >= 24,
-                    (true, false) => i % 32 >= 20,
+                    (true, true) => i % 32 == 4 && !colours || i % 32 >= 24,
+                    (true, false) => i % 32 >= if colours { 24 } else { 20 },
                     _ => i % 32 == 31,
                 };
                 a != b && !quiet
@@ -781,7 +783,7 @@ fn difference(theirs: &Seen, ours: &Seen) -> Option<String> {
                 ))
             };
             let place = if shared {
-                [0.0; 3]
+                [0, 1, 2].map(|i| (f32::from(rows[at / 32][i]) - 7.0) / 15.0 + 0.5)
             } else {
                 [place(0), place(4), place(8)]
             };

@@ -432,10 +432,18 @@ impl Catalog {
                 &mut self.bent,
             );
         }
-        if self.rules.layout == Layout::Shared {
+        if let Layout::Shared { colours } = self.rules.layout {
             // A shared shape is known by its number, which the last word keeps.
             let next = self.quads.len() as u32;
-            face.words[0][7] = *self.quads.entry(quad.clone()).or_insert(next);
+            let same = if colours {
+                Quad {
+                    words: quad.words.clone(),
+                    ..Quad::default()
+                }
+            } else {
+                quad.clone()
+            };
+            face.words[0][7] = *self.quads.entry(same).or_insert(next);
         }
         if face.layer != NO_LAYER {
             self.layers = self.layers.max(face.layer as usize + 1);
@@ -706,11 +714,14 @@ fn face(rules: Rules, quad: &Quad, shades: &[f32; 7], weights: &mut Vec<[[f32; 4
     };
     let mut flags = 0;
     flags |= if wall { AT_WALL } else { 0 };
-    flags |= if low[across] == high[across] {
-        LEVEL
+    let first = f32::from_bits(words[0][across]);
+    let off = |corner: &[u32; 8]| (f32::from_bits(corner[across]) - first).abs();
+    let level = if rules.light_by_corner {
+        words.iter().all(|corner| off(corner) < 1.0E-5)
     } else {
-        0
+        low[across] == high[across]
     };
+    flags |= if level { LEVEL } else { 0 };
     flags |= if partial { PARTIAL } else { 0 };
     flags |= if quad.flat { FLAT } else { 0 };
     if rules.directions == Directions::Model && rules.lighting == Lighting::Faces {
@@ -745,7 +756,7 @@ fn face(rules: Rules, quad: &Quad, shades: &[f32; 7], weights: &mut Vec<[[f32; 4
         number = weights.len() as u32;
         weights.push(by_corner);
     }
-    let shade = if quad.shade == quad.side {
+    let shade = if quad.shade == quad.side && !quad.even {
         side as u8
     } else {
         quad.shade
