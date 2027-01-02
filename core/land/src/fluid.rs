@@ -1,11 +1,9 @@
 //! Water, lava and whatever else flows.
 
-use crate::build::{parts_of, row};
+use crate::build::{Work, parts_of, row};
 use crate::catalog::{Catalog, FluidState, GLOWS, Sprite};
 use crate::light::LIGHT;
-use crate::{
-    Builder, Corners, DOWN, EAST, Layout, Mesh, NORTH, SOUTH, Section, UP, WEST, cell, step,
-};
+use crate::{Corners, DOWN, EAST, Layout, Mesh, NORTH, SOUTH, UP, WEST, cell, step};
 use std::f64::consts::{FRAC_PI_2, PI};
 use std::sync::OnceLock;
 
@@ -124,17 +122,17 @@ struct Sides {
     side: usize,
 }
 
-impl Builder<'_> {
-    fn fluid_at(&self, section: &Section<'_>, at: usize) -> Option<FluidState> {
-        self.catalog().states[section.cells[at] as usize].fluid
+impl Work<'_> {
+    fn fluid_at(&self, at: usize) -> Option<FluidState> {
+        self.catalog.states[self.section.cells[at] as usize].fluid
     }
 
-    fn same(&self, section: &Section<'_>, at: usize, fluid: u8) -> bool {
-        self.fluid_at(section, at).is_some_and(|f| f.fluid == fluid)
+    fn same(&self, at: usize, fluid: u8) -> bool {
+        self.fluid_at(at).is_some_and(|f| f.fluid == fluid)
     }
 
-    fn hides(&self, section: &Section<'_>, at: usize, side: usize, height: f32) -> bool {
-        let most = self.catalog().states[section.cells[at] as usize].hides[side];
+    fn hides(&self, at: usize, side: usize, height: f32) -> bool {
+        let most = self.catalog.states[self.section.cells[at] as usize].hides[side];
         if side == UP {
             height >= 1.0 && most >= 1.0
         } else {
@@ -151,11 +149,11 @@ impl Builder<'_> {
         (a & 0xF0).max(b & 0xF0) | (a & 0xF0_0000).max(b & 0xF0_0000)
     }
 
-    fn height(&self, section: &Section<'_>, at: usize, fluid: u8) -> f32 {
-        let state = &self.catalog().states[section.cells[at] as usize];
+    fn height(&self, at: usize, fluid: u8) -> f32 {
+        let state = &self.catalog.states[self.section.cells[at] as usize];
         match state.fluid {
             Some(own) if own.fluid == fluid => {
-                if self.same(section, step(at, UP), fluid) {
+                if self.same(step(at, UP), fluid) {
                     1.0
                 } else {
                     own.height
@@ -172,15 +170,15 @@ impl Builder<'_> {
     }
 
     /// The height of the corner towards north and west, over the four blocks around it.
-    fn around(&self, section: &Section<'_>, at: usize, fluid: u8) -> f32 {
-        let missing = self.catalog().rules.fluid.corners == Corners::Missing;
+    fn around(&self, at: usize, fluid: u8) -> f32 {
+        let missing = self.catalog.rules.fluid.corners == Corners::Missing;
         let (mut sum, mut count) = (0f32, 0);
         for i in 0..4 {
             let near = at - (i & 1) - (i >> 1) * 20;
-            if self.same(section, step(near, UP), fluid) {
+            if self.same(step(near, UP), fluid) {
                 return 1.0;
             }
-            let state = &self.catalog().states[section.cells[near] as usize];
+            let state = &self.catalog.states[self.section.cells[near] as usize];
             match state.fluid {
                 Some(own) if own.fluid == fluid => {
                     if missing {
@@ -213,15 +211,7 @@ impl Builder<'_> {
         }
     }
 
-    fn between(
-        &self,
-        section: &Section<'_>,
-        fluid: u8,
-        own: f32,
-        a: f32,
-        b: f32,
-        corner: usize,
-    ) -> f32 {
+    fn between(&self, fluid: u8, own: f32, a: f32, b: f32, corner: usize) -> f32 {
         if a >= 1.0 || b >= 1.0 {
             return 1.0;
         }
@@ -236,7 +226,7 @@ impl Builder<'_> {
             }
         };
         if a > 0.0 || b > 0.0 {
-            let height = self.height(section, corner, fluid);
+            let height = self.height(corner, fluid);
             if height >= 1.0 {
                 return 1.0;
             }
@@ -249,8 +239,8 @@ impl Builder<'_> {
     }
 
     /// Where the fluid flows to, without its depth.
-    fn flow(&self, section: &Section<'_>, at: usize, own: FluidState) -> (f64, f64) {
-        let catalog = self.catalog();
+    fn flow(&self, at: usize, own: FluidState) -> (f64, f64) {
+        let catalog = self.catalog;
         let rules = &catalog.rules.fluid;
         let whole = rules.corners == Corners::Missing;
         let (mut fx, mut fz) = (0f64, 0f64);
@@ -261,7 +251,7 @@ impl Builder<'_> {
             (WEST, -1.0, 0.0),
         ] {
             let near = step(at, side);
-            let state = &catalog.states[section.cells[near] as usize];
+            let state = &catalog.states[self.section.cells[near] as usize];
             let distance = if whole {
                 // Here heights count in ninths from above.
                 let depth = |f: Option<FluidState>| {
@@ -272,7 +262,7 @@ impl Builder<'_> {
                 match depth(state.fluid) {
                     Some(d) => (d - mine) as f32,
                     None if state.blocks => 0.0,
-                    None => depth(self.fluid_at(section, step(near, DOWN)))
+                    None => depth(self.fluid_at(step(near, DOWN)))
                         .map_or(0.0, |d| (d - (mine - 8)) as f32),
                 }
             } else {
@@ -282,7 +272,7 @@ impl Builder<'_> {
                 };
                 match reach(state.fluid) {
                     None => continue,
-                    Some(0.0) => match reach(self.fluid_at(section, step(near, DOWN))) {
+                    Some(0.0) => match reach(self.fluid_at(step(near, DOWN))) {
                         Some(h) if !state.blocks && h > 0.0 => own.height - (h - 0.888_888_9),
                         _ => 0.0,
                     },
@@ -305,8 +295,8 @@ impl Builder<'_> {
         let mut down = 0.0;
         if own.falling {
             let wall = |at: usize, side: usize| {
-                let state = &catalog.states[section.cells[at] as usize];
-                !self.same(section, at, own.fluid) && !state.ice && state.sturdy >> side & 1 != 0
+                let state = &catalog.states[self.section.cells[at] as usize];
+                !self.same(at, own.fluid) && !state.ice && state.sturdy >> side & 1 != 0
             };
             if [NORTH, EAST, SOUTH, WEST]
                 .into_iter()
@@ -329,8 +319,8 @@ impl Builder<'_> {
         }
     }
 
-    pub(crate) fn fluid(&mut self, section: &Section<'_>, mesh: &mut Mesh, place: [usize; 3]) {
-        let catalog: &Catalog = self.catalog();
+    pub(crate) fn fluid(&mut self, mesh: &mut Mesh, place: [usize; 3]) {
+        let (catalog, section) = (self.catalog, self.section);
         let rules = &catalog.rules.fluid;
         let at = cell(place[0], place[1], place[2]);
         let number = section.cells[at] as usize;
@@ -340,31 +330,30 @@ impl Builder<'_> {
         let seen: [bool; 6] = std::array::from_fn(|side| {
             let near = step(at, side);
             if rules.by_table {
-                return catalog.seen(number, section.cells[near] as usize) >> side & 1 != 0;
+                return self.seen(place, side);
             }
-            if self.same(section, near, fluid) {
+            if self.same(near, fluid) {
                 return false;
             }
             // The block that holds the fluid can hide it itself.
             side == UP
-                || !(self.hides(section, at, side ^ 1, 1.0)
-                    || side == DOWN && self.hides(section, near, DOWN, 0.888_888_9))
+                || !(self.hides(at, side ^ 1, 1.0)
+                    || side == DOWN && self.hides(near, DOWN, 0.888_888_9))
         });
         if !seen.contains(&true) {
             return;
         }
         let kind = &catalog.fluids[fluid as usize];
-        let color = self.color(section, number, None, place).unwrap_or(u32::MAX);
+        let color = self.color(place, None);
         let (south, east) = (step(at, SOUTH), step(at, EAST));
         let [mut nw, mut sw, mut se, mut ne] = if rules.corners == Corners::Between {
-            let mine = self.height(section, at, fluid);
+            let mine = self.height(at, fluid);
             if mine >= 1.0 {
                 [1.0; 4]
             } else {
-                let h = [NORTH, SOUTH, WEST, EAST]
-                    .map(|side| self.height(section, step(at, side), fluid));
+                let h = [NORTH, SOUTH, WEST, EAST].map(|side| self.height(step(at, side), fluid));
                 let corner = |a: f32, b: f32, za: usize, xb: usize| {
-                    self.between(section, fluid, mine, a, b, step(step(at, za), xb))
+                    self.between(fluid, mine, a, b, step(step(at, za), xb))
                 };
                 [
                     corner(h[0], h[2], NORTH, WEST),
@@ -374,7 +363,7 @@ impl Builder<'_> {
                 ]
             }
         } else {
-            [at, south, step(south, EAST), east].map(|at| self.around(section, at, fluid))
+            [at, south, step(south, EAST), east].map(|at| self.around(at, fluid))
         };
 
         let add = |a: f64, b: f64| {
@@ -434,11 +423,9 @@ impl Builder<'_> {
         };
         let [x, y, z] = from;
         let above = step(at, UP);
-        if seen[UP]
-            && (rules.by_table || !self.hides(section, above, UP, nw.min(sw).min(se.min(ne))))
-        {
+        if seen[UP] && (rules.by_table || !self.hides(above, UP, nw.min(sw).min(se.min(ne)))) {
             [nw, sw, se, ne] = [nw, sw, se, ne].map(|h| h - 0.001);
-            let (fx, fz) = self.flow(section, at, own);
+            let (fx, fz) = self.flow(at, own);
             let mut uv = if fx == 0.0 && fz == 0.0 {
                 let p = Picture {
                     sprite: &kind.still,
@@ -491,8 +478,7 @@ impl Builder<'_> {
             ];
             let open = (0..9).any(|i| {
                 let near = above - 21 + i % 3 + i / 3 * 20;
-                !self.same(section, near, fluid)
-                    && !catalog.states[section.cells[near] as usize].lid
+                !self.same(near, fluid) && !catalog.states[section.cells[near] as usize].lid
             });
             put(
                 corners,
@@ -546,7 +532,7 @@ impl Builder<'_> {
                 _ => (ne, se, add(right, -THIN), add(right, -THIN), z, back),
             };
             let near = step(at, side);
-            if !seen[side] || !rules.by_table && self.hides(section, near, side, h0.max(h1)) {
+            if !seen[side] || !rules.by_table && self.hides(near, side, h0.max(h1)) {
                 continue;
             }
             let beside = catalog.states[section.cells[near] as usize].overlay;

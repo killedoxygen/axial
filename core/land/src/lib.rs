@@ -14,8 +14,8 @@ mod sight;
 mod space;
 mod store;
 
-pub use build::{Builder, Colors, Mesh, Section, Tint};
-pub use catalog::{Catalog, Fluid, FluidState, Model, Offset, Part, Quad, Source, Sprite, State};
+pub use build::{Builder, Land, Mesh, Section};
+pub use catalog::{Catalog, Covers, Fluid, FluidState, Model, Offset, Part, Quad, Sprite, State};
 pub use order::Middle;
 pub use rules::{
     Blend, Colour, Corners, Directions, FluidRules, Glow, Layout, Lighting, Pick, Rules,

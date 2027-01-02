@@ -5,7 +5,7 @@ use crate::{Blend, DOWN, Directions, EAST, Glow, Layout, Lighting, NORTH, Rules,
 use std::collections::HashMap;
 
 /// One face as the game keeps it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Quad {
     pub side: u8,
     /// Which colour of its block it takes.
@@ -23,7 +23,17 @@ pub struct Quad {
 #[derive(Clone, Debug, Default)]
 pub struct Part {
     pub ambient: bool,
-    pub sides: [Vec<u32>; 7],
+    pub sides: [Vec<Quad>; 7],
+}
+
+/// What a block hides of those beside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Covers {
+    Nothing,
+    /// That depends on the side and on the other block.
+    Partly,
+    /// The whole side of any block that isn't odd.
+    All,
 }
 
 #[derive(Clone, Debug)]
@@ -75,7 +85,10 @@ pub struct State {
     pub passes: bool,
     /// The sides on which it lets none of its own light out.
     pub closed: u8,
-    /// Which of its sides are seen depends on more than its neighbours, so its section says it.
+    pub covers: Covers,
+    /// Its sides can be seen behind what covers them, or hidden behind what doesn't.
+    pub odd: bool,
+    /// Which sides are seen at it depends on more than two blocks, so the land is asked every time.
     pub asks: bool,
     pub sturdy: u8,
     pub shade: f32,
@@ -105,17 +118,6 @@ pub struct Fluid {
     pub still: Sprite,
     pub flowing: Sprite,
     pub behind: Sprite,
-}
-
-/// Everything that is read out of a game before its land is built.
-pub struct Source<'a> {
-    pub quads: &'a [Quad],
-    pub parts: &'a [Part],
-    pub states: &'a [State],
-    /// For two states, which sides of the first are seen beside the second: a bit for each side.
-    pub seen: &'a dyn Fn(usize, usize) -> u8,
-    pub fluids: &'a [Fluid],
-    pub shades: [f32; 7],
 }
 
 pub(crate) const AMBIENT: u8 = 1;
@@ -177,26 +179,30 @@ pub(crate) const TASK: u32 = 24;
 
 // What has to be done for a state.
 pub(crate) const HIDES: u8 = 1;
+/// It hides some sides of some blocks.
+pub(crate) const PARTLY: u8 = 128;
 /// Its sides are seen wherever nothing hides them.
 pub(crate) const EASY: u8 = 2;
-/// Its sides need the table.
+/// Every one of its sides is a question.
 pub(crate) const ODD: u8 = 4;
 /// Some of its faces are always there.
 pub(crate) const LOOSE: u8 = 8;
 pub(crate) const WET: u8 = 16;
 pub(crate) const OPAQUE: u8 = 32;
-/// Its section knows which of its sides are seen.
-pub(crate) const ASKS: u8 = 64;
 
-/// The same facts in the order in which they are needed.
+/// The same facts in the order in which they are needed. It grows with what is met.
 pub struct Catalog {
     pub(crate) rules: Rules,
     pub(crate) faces: Vec<Face>,
     pub(crate) weights: Vec<[[f32; 4]; 4]>,
     /// The same for [`Lighting::Space`].
     pub(crate) spots: Vec<Spot>,
+    places: HashMap<[[u32; 4]; 4], u32>,
+    /// The number of every face whose shape is shared.
+    quads: HashMap<Quad, u32>,
     /// The brightness of a block by its [`SHADE`].
     pub(crate) levels: [f32; 4],
+    level_count: usize,
     pub(crate) shapes: Vec<Shape>,
     pub(crate) nodes: Vec<Node>,
     pub(crate) looks: Vec<Look>,
@@ -206,10 +212,6 @@ pub struct Catalog {
     pub(crate) tasks: Vec<u8>,
     /// Sides that have any faces.
     pub(crate) has: Vec<u8>,
-    pub(crate) rows: Vec<u16>,
-    pub(crate) columns: Vec<u16>,
-    pub(crate) width: usize,
-    pub(crate) seen: Vec<u8>,
     pub(crate) fluids: Vec<Fluid>,
     pub(crate) shades: [f32; 7],
     /// The brightness of a corner for the shades of the four blocks around it.
@@ -220,6 +222,7 @@ pub struct Catalog {
     pub(crate) flat: [u32; 7],
     /// Some blocks take light from below.
     pub(crate) slabs: bool,
+    pub(crate) partly: bool,
     pub(crate) layers: usize,
 }
 
@@ -289,226 +292,162 @@ pub(crate) const PLACE: [[usize; 4]; 6] = [
 ];
 
 impl Catalog {
-    pub fn new(rules: Rules, source: &Source<'_>) -> Self {
-        let shades = source.shades;
-        let mut weights = Vec::new();
-        let mut baked: Vec<Face> = source
-            .quads
-            .iter()
-            .map(|quad| face(rules, quad, &shades, &mut weights))
-            .collect();
-        let mut spots = Vec::new();
-        if let Lighting::Space { later } = rules.lighting {
-            let mut known = HashMap::new();
-            for face in &mut baked {
-                let place = face
-                    .words
-                    .map(|corner| [corner[0], corner[1], corner[2], corner[7]]);
-                face.weights = *known.entry(place).or_insert_with(|| {
-                    spots.push(Spot::new(&face.words, [0.0; 3], later));
-                    spots.len() as u32 - 1
-                });
-            }
-        }
-
-        let mut faces = Vec::new();
-        let shapes = source
-            .parts
-            .iter()
-            .map(|part| {
-                let mut shape = Shape {
-                    ambient: part.ambient,
-                    ..Shape::default()
-                };
-                for (side, quads) in part.sides.iter().enumerate() {
-                    shape.sides[side] = faces.len() as u32;
-                    // A shared shape is known by its number, which the last word keeps.
-                    faces.extend(quads.iter().map(|&q| {
-                        let mut face = baked[q as usize].clone();
-                        face.words[0][7] = if rules.layout == Layout::Shared {
-                            q
-                        } else {
-                            face.words[0][7]
-                        };
-                        face
-                    }));
-                }
-                shape.sides[7] = faces.len() as u32;
-                shape
-            })
-            .collect::<Vec<Shape>>();
-
-        let mut levels: Vec<f32> = Vec::new();
-        let mut nodes = Vec::new();
-        let mut looks = Vec::new();
-        let mut tells = Vec::new();
-        let mut has = Vec::new();
-        for state in source.states {
-            let level = levels
-                .iter()
-                .position(|&l| l == state.shade)
-                .unwrap_or_else(|| {
-                    levels.push(state.shade);
-                    levels.len() - 1
-                });
-            assert!(level < 4, "more than four shades of blocks");
-            let own = rules.glow != Glow::Asker;
-            let glows = rules.blend == Blend::Least && state.emissive;
-            let light = if state.emissive && !glows {
-                0xF0_00F0
-            } else if own {
-                u32::from(state.emission) << 4
-            } else {
-                0
-            };
-            let rare = state.slab || state.fluid.is_some() || state.emission > 0 && !own;
-            tells.push(
-                light
-                    | level as u32
-                    | (u32::from(state.clear) * CLEAR)
-                    | (u32::from(state.solid) * SOLID)
-                    | (u32::from(state.passes) * PASSES)
-                    | (u32::from(rare) * RARE)
-                    | (u32::from(glows) * GLOWS),
-            );
-            let look = look(&state.model, &mut nodes);
-            looks.push(look);
-            has.push(sides(look, &nodes, &shapes));
-        }
-        levels.resize(4, 0.0);
-        let levels: [f32; 4] = std::array::from_fn(|i| levels[i]);
-        let corner: Box<[f32; 256]> = Box::new(std::array::from_fn(|i| {
-            // In the order of the game, as it decides the last bit.
-            (levels[i & 3] + levels[i >> 2 & 3] + levels[i >> 4 & 3] + levels[i >> 6]) * 0.25
-        }));
-        let grey = (0..7 * 256)
-            .map(|i| {
-                crate::build::colour(
-                    rules.colour,
-                    0xFFFF_FFFF,
-                    corner[i & 255] * shades[i >> 8],
-                    [1.0; 3],
-                )
-            })
-            .collect();
-
-        let count = source.states.len();
-        let mut table = vec![0u8; count * count];
-        for (s, row) in table.chunks_mut(count.max(1)).enumerate() {
-            if has[s] & 63 != 0 || rules.fluid.by_table && source.states[s].fluid.is_some() {
-                row.iter_mut()
-                    .enumerate()
-                    .for_each(|(t, seen)| *seen = (source.seen)(s, t));
-            }
-        }
-        // What hides most blocks from all sides hides them without a look at the table.
-        let blocks: Vec<usize> = (0..count).filter(|&s| has[s] & 63 != 0).collect();
-        let hides: Vec<bool> = (0..count)
-            .map(|t| {
-                blocks
-                    .iter()
-                    .filter(|&&s| table[s * count + t] & has[s] & 63 == 0)
-                    .count()
-                    * 2
-                    > blocks.len()
-            })
-            .collect();
-        let mut tasks = Vec::with_capacity(count);
-        for (s, state) in source.states.iter().enumerate() {
-            let sides = has[s] & 63;
-            let easy = (0..count)
-                .all(|t| table[s * count + t] & sides == if hides[t] { 0 } else { sides });
-            let flags = [
-                (hides[s], HIDES),
-                (sides != 0 && easy && !state.asks, EASY),
-                (sides != 0 && !easy && !state.asks, ODD),
-                (has[s] & 64 != 0, LOOSE),
-                (state.fluid.is_some(), WET),
-                (state.solid, OPAQUE),
-                (sides != 0 && state.asks, ASKS),
-            ];
-            tasks.push(
-                flags
-                    .iter()
-                    .map(|&(on, flag)| if on { flag } else { 0 })
-                    .sum(),
-            );
-        }
-        for (tell, &task) in tells.iter_mut().zip(&tasks) {
-            *tell |= u32::from(task) << TASK;
-        }
-        let (rows, columns, width, seen) = fold(&table, count);
-        let layers = (source.states.iter().filter_map(|s| s.layer))
-            .chain(faces.iter().map(|f| f.layer).filter(|&l| l != NO_LAYER))
-            .chain(source.fluids.iter().map(|f| f.layer))
-            .max()
-            .map_or(0, |last| last as usize + 1);
-
+    /// The shades are those of the six sides and of a face without any.
+    pub fn new(rules: Rules, shades: [f32; 7]) -> Self {
         Self {
             rules,
-            faces,
-            weights,
-            spots,
-            levels,
-            shapes,
-            nodes,
-            looks,
-            states: source.states.to_vec(),
-            tells,
-            tasks,
-            has,
-            rows,
-            columns,
-            width,
-            seen,
-            fluids: source.fluids.to_vec(),
+            faces: Vec::new(),
+            weights: Vec::new(),
+            spots: Vec::new(),
+            places: HashMap::new(),
+            quads: HashMap::new(),
+            levels: [0.0; 4],
+            level_count: 0,
+            shapes: Vec::new(),
+            nodes: Vec::new(),
+            looks: Vec::new(),
+            states: Vec::new(),
+            tells: Vec::new(),
+            tasks: Vec::new(),
+            has: Vec::new(),
+            fluids: Vec::new(),
             shades,
-            corner,
-            grey,
+            corner: Box::new([0.0; 256]),
+            grey: Vec::new(),
             flat: shades.map(|shade| crate::build::colour(rules.colour, u32::MAX, shade, [1.0; 3])),
-            slabs: source.states.iter().any(|s| s.slab),
-            layers,
+            slabs: false,
+            partly: false,
+            layers: 0,
         }
     }
 
-    /// The sides of the first state that are seen beside the second.
-    pub(crate) fn seen(&self, state: usize, beside: usize) -> u8 {
-        self.seen[self.rows[state] as usize * self.width + self.columns[beside] as usize]
+    pub fn rules(&self) -> &Rules {
+        &self.rules
     }
-}
 
-/// States that behave alike share a row and a column, so the table stays small in large packs.
-fn fold(table: &[u8], count: usize) -> (Vec<u16>, Vec<u16>, usize, Vec<u8>) {
-    let mut kinds: HashMap<Vec<u8>, u16> = HashMap::new();
-    let mut lines: Vec<Vec<u8>> = Vec::new();
-    let mut class = |line: Vec<u8>, lines: &mut Vec<Vec<u8>>| {
-        *kinds.entry(line.clone()).or_insert_with(|| {
-            lines.push(line);
-            (lines.len() - 1) as u16
-        })
-    };
-    let columns: Vec<u16> = (0..count)
-        .map(|t| {
-            class(
-                (0..count).map(|s| table[s * count + t]).collect(),
-                &mut lines,
-            )
-        })
-        .collect();
-    let width = lines.len();
-    let mut kinds: HashMap<Vec<u8>, u16> = HashMap::new();
-    let mut seen = Vec::new();
-    let rows = (0..count)
-        .map(|s| {
-            let line: Vec<u8> = lines.iter().map(|column| column[s]).collect();
-            let next = kinds.len() as u16;
-            *kinds.entry(line).or_insert_with_key(|line| {
-                seen.extend_from_slice(line);
-                next
-            })
-        })
-        .collect();
-    (rows, columns, width, seen)
+    /// Adds a part that models name by the number that comes back.
+    pub fn part(&mut self, part: &Part) -> u32 {
+        let mut shape = Shape {
+            ambient: part.ambient,
+            ..Shape::default()
+        };
+        for (side, quads) in part.sides.iter().enumerate() {
+            shape.sides[side] = self.faces.len() as u32;
+            for quad in quads {
+                let face = self.face(quad);
+                self.faces.push(face);
+            }
+        }
+        shape.sides[7] = self.faces.len() as u32;
+        self.shapes.push(shape);
+        self.shapes.len() as u32 - 1
+    }
+
+    fn face(&mut self, quad: &Quad) -> Face {
+        let mut face = face(self.rules, quad, &self.shades, &mut self.weights);
+        if let Lighting::Space { later } = self.rules.lighting {
+            let place = face
+                .words
+                .map(|corner| [corner[0], corner[1], corner[2], corner[7]]);
+            let spots = &mut self.spots;
+            face.weights = *self.places.entry(place).or_insert_with(|| {
+                spots.push(Spot::new(&face.words, [0.0; 3], later));
+                spots.len() as u32 - 1
+            });
+        }
+        if self.rules.layout == Layout::Shared {
+            // A shared shape is known by its number, which the last word keeps.
+            let next = self.quads.len() as u32;
+            face.words[0][7] = *self.quads.entry(quad.clone()).or_insert(next);
+        }
+        if face.layer != NO_LAYER {
+            self.layers = self.layers.max(face.layer as usize + 1);
+        }
+        face
+    }
+
+    pub fn fluid(&mut self, fluid: Fluid) -> u8 {
+        self.layers = self.layers.max(fluid.layer as usize + 1);
+        self.fluids.push(fluid);
+        self.fluids.len() as u8 - 1
+    }
+
+    /// Adds a state, and says its number if there is room for it.
+    pub fn state(&mut self, state: State) -> Option<u16> {
+        let number = u16::try_from(self.states.len()).ok()?;
+        let level = self.level(state.shade)?;
+        let own = self.rules.glow != Glow::Asker;
+        let glows = self.rules.blend == Blend::Least && state.emissive;
+        let light = if state.emissive && !glows {
+            0xF0_00F0
+        } else if own {
+            u32::from(state.emission) << 4
+        } else {
+            0
+        };
+        let rare = state.slab || state.fluid.is_some() || state.emission > 0 && !own;
+        let look = look(&state.model, &mut self.nodes);
+        let has = sides(look, &self.nodes, &self.shapes);
+        let seen = has & 63 != 0;
+        let odd = state.odd || state.asks;
+        let task: u8 = [
+            (state.covers == Covers::All, HIDES),
+            (state.covers == Covers::Partly, PARTLY),
+            (seen && !odd, EASY),
+            (seen && odd, ODD),
+            (has & 64 != 0, LOOSE),
+            (state.fluid.is_some(), WET),
+            (state.solid, OPAQUE),
+        ]
+        .iter()
+        .map(|&(on, flag)| if on { flag } else { 0 })
+        .sum();
+        self.tells.push(
+            light
+                | level as u32
+                | (u32::from(state.clear) * CLEAR)
+                | (u32::from(state.solid) * SOLID)
+                | (u32::from(state.passes) * PASSES)
+                | (u32::from(rare) * RARE)
+                | (u32::from(glows) * GLOWS)
+                | u32::from(task) << TASK,
+        );
+        self.looks.push(look);
+        self.has.push(has);
+        self.tasks.push(task);
+        self.slabs |= state.slab;
+        self.partly |= state.covers == Covers::Partly;
+        if let Some(layer) = state.layer {
+            self.layers = self.layers.max(layer as usize + 1);
+        }
+        self.states.push(state);
+        Some(number)
+    }
+
+    /// The number of a brightness. There are at most four of them.
+    fn level(&mut self, shade: f32) -> Option<usize> {
+        if let Some(known) = self.levels[..self.level_count]
+            .iter()
+            .position(|&level| level == shade)
+        {
+            return Some(known);
+        }
+        *self.levels.get_mut(self.level_count)? = shade;
+        self.level_count += 1;
+        let levels = self.levels;
+        for (i, corner) in self.corner.iter_mut().enumerate() {
+            // In the order of the game, as it decides the last bit.
+            *corner =
+                (levels[i & 3] + levels[i >> 2 & 3] + levels[i >> 4 & 3] + levels[i >> 6]) * 0.25;
+        }
+        self.grey.clear();
+        for shade in self.shades {
+            self.grey.extend(self.corner.iter().map(|corner| {
+                crate::build::colour(self.rules.colour, u32::MAX, corner * shade, [1.0; 3])
+            }));
+        }
+        Some(self.level_count - 1)
+    }
 }
 
 fn look(model: &Model, nodes: &mut Vec<Node>) -> Look {

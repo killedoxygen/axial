@@ -1,27 +1,20 @@
 //! One pass over a section: find the faces that can be seen, light them, write them.
 
 use crate::catalog::{
-    AMBIENT, ASKS, AT_WALL, Catalog, EASY, Face, HIDES, LEVEL, LOOSE, Look, NO_LAYER, NO_TINT,
-    Node, ODD, OPAQUE, Offset, PARTIAL, TASK, WET, WHITE,
+    AMBIENT, AT_WALL, Catalog, EASY, Face, HIDES, LEVEL, LOOSE, Look, NO_LAYER, NO_TINT, Node, ODD,
+    OPAQUE, Offset, PARTIAL, PARTLY, TASK, WET, WHITE,
 };
 use crate::light::{Corners, LIGHT, corners, weighted};
 use crate::space::{self, Room};
 use crate::{CELLS, Colour, Glow, Layout, Lighting, Pick, SIDE, cell, sight, step};
 use std::collections::HashMap;
 
-/// The colours of a state in a section.
-#[derive(Clone, Copy)]
-pub enum Colors<'a> {
-    One(u32),
-    /// One for every block, by height, depth and width.
-    Each(&'a [u32; 4096]),
-}
-
-pub struct Tint<'a> {
-    pub state: u16,
-    /// What its faces ask for; nothing stands for its fluid.
-    pub index: Option<u32>,
-    pub colors: Colors<'a>,
+/// What only the land itself can answer about a block of a section, by its width, height and depth.
+pub trait Land {
+    /// Whether this side of the block is seen.
+    fn seen(&mut self, place: [usize; 3], side: usize) -> bool;
+    /// The colour that its faces ask for by this number; nothing stands for its fluid.
+    fn color(&mut self, place: [usize; 3], index: Option<u32>) -> u32;
 }
 
 /// The land around one section.
@@ -31,10 +24,6 @@ pub struct Section<'a> {
     /// Sky in the upper and block light in the lower half, as the game answers for a place: in old
     /// games the light of some blocks is that of their neighbours.
     pub light: &'a [u8; CELLS],
-    /// Sorted by state.
-    pub tints: &'a [Tint<'a>],
-    /// For each block that asks, its place by depth, height and width, and a bit for every side that is seen.
-    pub sides: &'a [(u16, u8)],
 }
 
 /// What becomes visible of a section.
@@ -60,12 +49,25 @@ struct Shared {
 }
 
 /// Builds section after section in the same memory.
-pub struct Builder<'a> {
-    catalog: &'a Catalog,
+pub struct Builder {
     /// What every cell tells: its light, its shade and what has to be done for it.
-    pub(crate) tells: Box<[u32; CELLS]>,
-    /// Where the tints of a state begin.
-    tints: Vec<u16>,
+    tells: Box<[u32; CELLS]>,
+    /// Sides that were asked for before: two blocks, which sides are known and which are seen.
+    pairs: Box<[u64; PAIRS]>,
+    chosen: Vec<u32>,
+}
+
+const PAIRS: usize = 1 << 14;
+
+/// One section on its way.
+pub(crate) struct Work<'a> {
+    pub catalog: &'a Catalog,
+    pub section: &'a Section<'a>,
+    pub tells: &'a [u32; CELLS],
+    pairs: &'a mut [u64; PAIRS],
+    land: &'a mut dyn Land,
+    /// The last colour that the land gave, and for what.
+    color: ([usize; 3], Option<u32>, u32),
     chosen: Vec<u32>,
 }
 
@@ -98,7 +100,7 @@ impl Random {
 }
 
 /// Where a task stands in what a cell tells.
-const fn task(task: u8) -> u32 {
+const fn task_bit(task: u8) -> u32 {
     (task as u32) << TASK
 }
 
@@ -108,7 +110,7 @@ fn which<const N: usize>(tells: &[u32], tasks: u8) -> u32 {
     let tells: &[u32; N] = tells.first_chunk().expect("a row");
     let mut found = 0;
     for (x, tell) in tells.iter().enumerate() {
-        found |= u32::from(tell & task(tasks) != 0) << x;
+        found |= u32::from(tell & task_bit(tasks) != 0) << x;
     }
     found
 }
@@ -161,79 +163,89 @@ pub(crate) fn parts_of(color: u32) -> [f32; 3] {
     [16, 8, 0].map(|shift| (color >> shift & 0xFF) as f32 / 255.0)
 }
 
-impl<'a> Builder<'a> {
-    pub fn new(catalog: &'a Catalog) -> Self {
+impl Default for Builder {
+    fn default() -> Self {
         Self {
-            catalog,
             tells: Box::new([0; CELLS]),
-            tints: vec![u16::MAX; catalog.states.len()],
+            pairs: vec![0; PAIRS].try_into().expect("as many pairs"),
             chosen: Vec::new(),
         }
     }
+}
 
-    pub fn build(&mut self, section: &Section<'_>, mesh: &mut Mesh) {
-        let layers = self.catalog.layers;
+impl Builder {
+    /// Another catalog gives the same numbers to other blocks.
+    pub fn forget(&mut self) {
+        self.pairs.fill(0);
+    }
+
+    pub fn build(
+        &mut self,
+        catalog: &Catalog,
+        section: &Section<'_>,
+        land: &mut dyn Land,
+        mesh: &mut Mesh,
+    ) {
+        let layers = catalog.layers;
         mesh.layers.resize_with(layers, Vec::new);
         mesh.layers.iter_mut().for_each(Vec::clear);
-        for (i, tint) in section.tints.iter().enumerate().rev() {
-            self.tints[tint.state as usize] = i as u16;
-        }
-        let shared = self.catalog.rules.layout == Layout::Shared;
+        let shared = catalog.rules.layout == Layout::Shared;
         if shared {
             mesh.shared.resize_with(layers, Shared::default);
         }
 
-        self.look_around(section);
+        self.look_around(catalog, section);
         // Which blocks hide what is behind them, with one row more on every side.
-        let mut hides = [[0u32; 18]; 18];
-        for (y, plane) in hides.iter_mut().enumerate() {
-            for (z, row) in plane.iter_mut().enumerate() {
-                let from = ((y + 1) * SIDE + z + 1) * SIDE + 1;
-                *row = which::<18>(&self.tells[from..], HIDES);
-            }
-        }
-        let mut told = section.sides.iter();
+        let hides = self.rows(HIDES);
+        let partly = catalog.partly.then(|| self.rows(PARTLY));
         let mut closed = [0u16; 256];
+        let mut work = Work {
+            catalog,
+            section,
+            tells: &self.tells,
+            pairs: &mut self.pairs,
+            land,
+            color: ([usize::MAX; 3], None, 0),
+            chosen: std::mem::take(&mut self.chosen),
+        };
         // The order of the game, which decides what lies above what in the picture.
         for z in 0..16 {
             for y in 0..16 {
                 let from = cell(0, y, z);
-                let cells = &self.tells[from..from + 16];
+                let cells = &work.tells[from..from + 16];
                 let easy = which::<16>(cells, EASY);
-                let asking = which::<16>(cells, ASKS);
-                let special = which::<16>(cells, ODD | LOOSE | WET | ASKS);
+                let special = which::<16>(cells, ODD | LOOSE | WET);
                 closed[y << 4 | z] = which::<16>(cells, OPAQUE) as u16;
-                let row = hides[y + 1][z + 1];
-                let shown = [
-                    !(hides[y][z + 1] >> 1),
-                    !(hides[y + 2][z + 1] >> 1),
-                    !(hides[y + 1][z] >> 1),
-                    !(hides[y + 1][z + 2] >> 1),
-                    !row,
-                    !(row >> 2),
-                ];
-                let any = easy & (shown[0] | shown[1] | shown[2] | shown[3] | shown[4] | shown[5]);
-                let mut todo = (any | special) & 0xFFFF;
+                let beside = |rows: &[[u32; 18]; 18]| {
+                    let row = rows[y + 1][z + 1];
+                    [
+                        rows[y][z + 1] >> 1,
+                        rows[y + 2][z + 1] >> 1,
+                        rows[y + 1][z] >> 1,
+                        rows[y + 1][z + 2] >> 1,
+                        row,
+                        row >> 2,
+                    ]
+                };
+                let shown = beside(&hides).map(|row| !row);
+                let partly = partly.as_ref().map_or(0, |partly| {
+                    beside(partly).iter().fold(0, |all, row| all | row)
+                });
+                let any = shown.iter().fold(0, |all, row| all | row);
+                let mut todo = (easy & any | special) & 0xFFFF;
                 while todo != 0 {
                     let x = todo.trailing_zeros() as usize;
                     todo &= todo - 1;
-                    let sides = if asking >> x & 1 != 0 {
-                        let at = (z << 8 | y << 4 | x) as u16;
-                        told.find(|t| t.0 == at).map_or(63, |t| t.1)
-                    } else {
-                        (0..6)
-                            .map(|side| (shown[side] >> x & 1) << side)
-                            .sum::<u32>() as u8
-                    };
-                    self.block(section, mesh, [x, y, z], sides);
+                    let sides = (0..6)
+                        .map(|side| (shown[side] >> x & 1) << side)
+                        .sum::<u32>() as u8;
+                    work.block(mesh, [x, y, z], sides, partly >> x & 1 != 0);
                 }
             }
         }
+        self.chosen = work.chosen;
         mesh.sight = sight::sight(&closed);
-        for tint in section.tints {
-            self.tints[tint.state as usize] = u16::MAX;
-        }
-        let size = match self.catalog.rules.layout {
+        let size = match catalog.rules.layout {
             Layout::Plain => 28,
             Layout::Directed => 32,
             Layout::Shared => 8,
@@ -250,9 +262,21 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// Which cells have one of these tasks, a row of them in each number.
+    fn rows(&self, tasks: u8) -> [[u32; 18]; 18] {
+        let mut rows = [[0; 18]; 18];
+        for (y, plane) in rows.iter_mut().enumerate() {
+            for (z, row) in plane.iter_mut().enumerate() {
+                let from = ((y + 1) * SIDE + z + 1) * SIDE + 1;
+                *row = which::<18>(&self.tells[from..], tasks);
+            }
+        }
+        rows
+    }
+
     /// Joins the light of every cell with what its block tells its neighbours.
-    fn look_around(&mut self, section: &Section<'_>) {
-        let own = &self.catalog.tells;
+    fn look_around(&mut self, catalog: &Catalog, section: &Section<'_>) {
+        let own = &catalog.tells;
         let rows = self.tells.as_chunks_mut::<SIDE>().0.iter_mut();
         let cells = section.cells.as_chunks::<SIDE>().0.iter();
         let light = section.light.as_chunks::<SIDE>().0.iter();
@@ -262,18 +286,50 @@ impl<'a> Builder<'a> {
             }
         }
     }
+}
+
+impl<'a> Work<'a> {
+    /// Whether a side is seen, which two blocks decide unless one of them asks the land.
+    pub(crate) fn seen(&mut self, place: [usize; 3], side: usize) -> bool {
+        let at = cell(place[0], place[1], place[2]);
+        let own = self.section.cells[at];
+        let other = self.section.cells[step(at, side)];
+        let states = &self.catalog.states;
+        if states[own as usize].asks || states[other as usize].asks {
+            return self.land.seen(place, side);
+        }
+        let pair = u32::from(own) << 16 | u32::from(other);
+        let key = (u64::from(pair) + 1) << 16;
+        let slot = pair.wrapping_mul(0x9E37_79B9) as usize >> (32 - PAIRS.ilog2());
+        let mut known = self.pairs[slot];
+        if known & !0xFFFF != key {
+            known = key;
+        }
+        if known >> (8 + side) & 1 == 0 {
+            known |= 1 << (8 + side) | u64::from(self.land.seen(place, side)) << side;
+            self.pairs[slot] = known;
+        }
+        known >> side & 1 != 0
+    }
+
+    pub(crate) fn color(&mut self, place: [usize; 3], index: Option<u32>) -> u32 {
+        if self.color.0 != place || self.color.1 != index {
+            self.color = (place, index, self.land.color(place, index));
+        }
+        self.color.2
+    }
 
     /// The light at a place for a block that shines itself.
-    fn light_for(&self, section: &Section<'_>, at: usize, state: usize) -> u32 {
+    fn light_for(&self, at: usize, state: usize) -> u32 {
         let asker = &self.catalog.states[state];
         if asker.emissive {
             return LIGHT;
         }
         match self.catalog.rules.glow {
-            Glow::Both => join(u32::from(asker.emission) << 4, section.light[at]),
-            Glow::Place => self.soft(section, at, state) & LIGHT,
+            Glow::Both => join(u32::from(asker.emission) << 4, self.section.light[at]),
+            Glow::Place => self.soft(at, state) & LIGHT,
             Glow::Asker => {
-                let light = self.soft(section, at, state) & LIGHT;
+                let light = self.soft(at, state) & LIGHT;
                 light & 0xF0_0000 | (light & 0xF0).max(u32::from(asker.emission) << 4)
             }
         }
@@ -281,7 +337,7 @@ impl<'a> Builder<'a> {
 
     /// What a place tells a block with soft light. Where a slab is concerned, darkness means the light below.
     #[inline(always)]
-    fn soft(&self, section: &Section<'_>, at: usize, state: usize) -> u32 {
+    fn soft(&self, at: usize, state: usize) -> u32 {
         let tell = self.tells[at];
         if !self.catalog.slabs || tell & LIGHT != 0 || at < 400 {
             return tell;
@@ -289,10 +345,10 @@ impl<'a> Builder<'a> {
         let states = &self.catalog.states;
         let (slab, glow) = match self.catalog.rules.glow {
             Glow::Both => return tell,
-            Glow::Place => (states[section.cells[at] as usize].slab, 0),
+            Glow::Place => (states[self.section.cells[at] as usize].slab, 0),
             Glow::Asker => (
                 states[state].slab && states[state].emission == 0,
-                states[section.cells[at - 400] as usize].emission,
+                states[self.section.cells[at - 400] as usize].emission,
             ),
         };
         if !slab {
@@ -300,30 +356,6 @@ impl<'a> Builder<'a> {
         }
         let light = self.tells[at - 400] & LIGHT;
         tell | light & 0xF0_0000 | (light & 0xF0).max(u32::from(glow) << 4)
-    }
-
-    pub(crate) fn catalog(&self) -> &'a Catalog {
-        self.catalog
-    }
-
-    pub(crate) fn color(
-        &self,
-        section: &Section<'_>,
-        state: usize,
-        index: Option<u32>,
-        [x, y, z]: [usize; 3],
-    ) -> Option<u32> {
-        let first = self.tints[state] as usize;
-        let tint = section
-            .tints
-            .get(first..)?
-            .iter()
-            .take_while(|t| t.state as usize == state)
-            .find(|t| t.index == index)?;
-        Some(match tint.colors {
-            Colors::One(color) => color,
-            Colors::Each(field) => field[y << 8 | z << 4 | x],
-        })
     }
 
     fn choose(&mut self, look: Look, random: &mut Random, place: i64) {
@@ -360,28 +392,30 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn block(&mut self, section: &Section<'_>, mesh: &mut Mesh, [x, y, z]: [usize; 3], easy: u8) {
+    fn block(&mut self, mesh: &mut Mesh, [x, y, z]: [usize; 3], shown: u8, partly: bool) {
+        let section = self.section;
         let at = cell(x, y, z);
         let number = section.cells[at] as usize;
         let catalog = self.catalog;
         let task = catalog.tasks[number];
         let state = &catalog.states[number];
         if task & WET != 0 {
-            self.fluid(section, mesh, [x, y, z]);
+            self.fluid(mesh, [x, y, z]);
         }
         let mut sides = catalog.has[number];
-        if task & ODD != 0 {
-            let asked = (0..6).filter(|side| sides >> side & 1 != 0);
-            sides = sides & 64
-                | asked
-                    .filter(|&side| {
-                        catalog.seen(number, section.cells[step(at, side)] as usize) >> side & 1
-                            != 0
-                    })
-                    .map(|side| 1 << side)
-                    .sum::<u8>();
-        } else {
-            sides &= easy | 64;
+        let odd = task & ODD != 0;
+        if !odd {
+            sides &= shown | 64;
+        }
+        if odd || partly {
+            for side in 0..6 {
+                if sides >> side & 1 != 0
+                    && (odd || self.tells[step(at, side)] & task_bit(PARTLY) != 0)
+                    && !self.seen([x, y, z], side)
+                {
+                    sides &= !(1 << side);
+                }
+            }
         }
         if sides == 0 {
             return;
@@ -468,28 +502,28 @@ impl<'a> Builder<'a> {
             layer: state.layer.unwrap_or(NO_LAYER),
         };
         if let Lighting::Space { later } = catalog.rules.lighting {
-            let room = ambient.then(|| Room::new(catalog, section, &self.tells[..], at, later));
+            let room = ambient.then(|| Room::new(catalog, section, self.tells, at, later));
             for side in [6, 0, 1, 2, 3, 4, 5] {
                 if sides >> side & 1 != 0 {
                     for &shape in &chosen {
-                        self.side_in_space(section, mesh, &block, shape, side, room.as_ref());
+                        self.side_in_space(mesh, &block, shape, side, room.as_ref());
                     }
                 }
             }
         } else if let [shape] = chosen[..] {
             for side in (0..7).filter(|side| sides >> side & 1 != 0) {
-                self.side(section, mesh, &block, shape, side);
+                self.side(mesh, &block, shape, side);
             }
         } else if parts_first {
             for &shape in &chosen {
                 for side in (0..7).filter(|side| sides >> side & 1 != 0) {
-                    self.side(section, mesh, &block, shape, side);
+                    self.side(mesh, &block, shape, side);
                 }
             }
         } else {
             for side in (0..7).filter(|side| sides >> side & 1 != 0) {
                 for &shape in &chosen {
-                    self.side(section, mesh, &block, shape, side);
+                    self.side(mesh, &block, shape, side);
                 }
             }
         }
@@ -497,8 +531,7 @@ impl<'a> Builder<'a> {
     }
 
     fn side_in_space(
-        &self,
-        section: &Section<'_>,
+        &mut self,
         mesh: &mut Mesh,
         block: &Block,
         shape: u32,
@@ -508,23 +541,20 @@ impl<'a> Builder<'a> {
         let catalog = self.catalog;
         let ends = &catalog.shapes[shape as usize].sides;
         for face in &catalog.faces[ends[side] as usize..ends[side + 1] as usize] {
-            let tint = self.tint_of(section, block, face);
+            let tint = self.tint_of(block, face);
             let corners = space::corners(catalog, room, block, face, tint, |side| {
                 let from = side.map_or(block.at, |side| step(block.at, side));
-                self.light_for(section, from, block.number)
+                self.light_for(from, block.number)
             });
             mesh.layers[block.layer as usize].extend_from_slice(corners.as_flattened());
         }
     }
 
-    fn tint_of(&self, section: &Section<'_>, block: &Block, face: &Face) -> Option<u32> {
-        (face.tint != NO_TINT).then(|| {
-            self.color(section, block.number, Some(face.tint), block.place)
-                .unwrap_or(u32::MAX)
-        })
+    fn tint_of(&mut self, block: &Block, face: &Face) -> Option<u32> {
+        (face.tint != NO_TINT).then(|| self.color(block.place, Some(face.tint)))
     }
 
-    fn side(&self, section: &Section<'_>, mesh: &mut Mesh, block: &Block, shape: u32, side: usize) {
+    fn side(&mut self, mesh: &mut Mesh, block: &Block, shape: u32, side: usize) {
         let catalog = self.catalog;
         let ends = &catalog.shapes[shape as usize].sides;
         let mut known: Option<(u8, bool, Corners)> = None;
@@ -537,7 +567,7 @@ impl<'a> Builder<'a> {
             } else {
                 block.layer
             } as usize;
-            let tint = self.tint_of(section, block, face);
+            let tint = self.tint_of(block, face);
             if block.ambient != 0 {
                 let corners = match known {
                     Some((s, w, c)) if s == face.side && w == wall => c,
@@ -547,7 +577,7 @@ impl<'a> Builder<'a> {
                         let c = corners(
                             |at| match self.tells[at] {
                                 own if below && own & LIGHT == 0 => {
-                                    own | self.light_for(section, at, block.number)
+                                    own | self.light_for(at, block.number)
                                 }
                                 own => own,
                             },
@@ -603,7 +633,7 @@ impl<'a> Builder<'a> {
                 } else {
                     block.at
                 };
-                let light = self.light_for(section, from, block.number);
+                let light = self.light_for(from, block.number);
                 if face.flags & WHITE != 0 && catalog.rules.layout != Layout::Shared {
                     let color = catalog.flat[(face.side >> 4) as usize];
                     write(
