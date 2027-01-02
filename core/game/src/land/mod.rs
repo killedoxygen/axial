@@ -8,6 +8,7 @@ mod old;
 mod own;
 pub(crate) mod parts;
 mod read;
+pub(crate) mod sodium;
 mod tint;
 
 pub use parts::JAVA;
@@ -23,6 +24,7 @@ use know::{Ground, Known, Tint};
 use own::Own;
 use parts::{BIOME, NONE, Now, STATE, read as lock, write as lock_all};
 use read::{Copy, Values};
+use sodium::sodium;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::ffi::c_void;
@@ -87,7 +89,8 @@ pub(crate) fn unlike(now: Now, job: &Job) -> Done<String> {
             let [x, y, z]: [i32; 3] = std::array::from_fn(|i| job.at[i] * 16 + near[i]);
             now.env.within(8, || {
                 let place = now.make("BlockPos", "int,int,int", args![x, y, z])?;
-                let state = now.object(job.region, "BlockGetter.getBlockState", args![place])?;
+                let state =
+                    now.object(job.land(now)?, "BlockGetter.getBlockState", args![place])?;
                 let met = known.met.get(desk.copy.cells[at] as usize);
                 let own = met.map_or(NONE, |met| met.state.0);
                 if !now.env.same(state, own) {
@@ -155,6 +158,9 @@ pub fn changes(names: &Names) -> Vec<(&'static str, Change, Option<Native>)> {
         all.push(("BlockState", Change::Number, None));
         all.push(("Biome", Change::Number, None));
     }
+    if names.has("SectionCompiler") {
+        all.extend(sodium::changes());
+    }
     all
 }
 
@@ -168,13 +174,8 @@ unsafe extern "system" fn compile(
 ) -> jobject {
     let now = Now::new(Env(env));
     let job = || section_job(now, this, section, region, sorting, pack);
-    answer(
-        now,
-        this,
-        (LATE, 4),
-        args![section, region, sorting, pack],
-        job,
-    )
+    let given = args![section, region, sorting, pack];
+    answer(now, this, &|| old_way(now, LATE, 4), given, job)
 }
 
 unsafe extern "system" fn compile_more(
@@ -194,7 +195,7 @@ unsafe extern "system" fn compile_more(
         section_job(now, this, section, region, sorting, pack)
     };
     let given = args![section, region, sorting, pack, more];
-    answer(now, this, (LATE, 5), given, job)
+    answer(now, this, &|| old_way(now, LATE, 5), given, job)
 }
 
 fn section_job(
@@ -205,6 +206,10 @@ fn section_job(
     sorting: jobject,
     pack: jobject,
 ) -> Done<Option<Job>> {
+    // What is known belongs to Sodium where that draws the land.
+    if sodium::version(now).is_some() {
+        return Ok(None);
+    }
     let at = |name| now.int(section, name, &[]).map(|block| block >> 4);
     Ok(Some(Job {
         this,
@@ -218,6 +223,7 @@ fn section_job(
         eye: [0.0; 3],
         result: NONE,
         pack,
+        sodium: None,
     }))
 }
 
@@ -231,7 +237,8 @@ unsafe extern "system" fn rebuild(
 ) -> jobject {
     let now = Now::new(Env(env));
     let job = || chunk_job(now, this, [x, y, z], NONE, pack);
-    answer(now, this, (EARLY, 4), args![x, y, z, pack], job)
+    let given = args![x, y, z, pack];
+    answer(now, this, &|| old_way(now, EARLY, 4), given, job)
 }
 
 unsafe extern "system" fn refill(
@@ -245,7 +252,8 @@ unsafe extern "system" fn refill(
 ) -> jobject {
     let now = Now::new(Env(env));
     let job = || chunk_job(now, this, [x, y, z], result, pack);
-    answer(now, this, (EARLY, 5), args![x, y, z, result, pack], job)
+    let given = args![x, y, z, result, pack];
+    answer(now, this, &|| old_way(now, EARLY, 5), given, job)
 }
 
 unsafe extern "system" fn redo(
@@ -258,7 +266,8 @@ unsafe extern "system" fn redo(
 ) {
     let now = Now::new(Env(env));
     let job = || old::job(now, this, [x, y, z], task);
-    answer(now, this, (OLDEST, 4), args![x, y, z, task], job);
+    let given = args![x, y, z, task];
+    answer(now, this, &|| old_way(now, OLDEST, 4), given, job);
 }
 
 const REGION: &str = "ChunkRenderDispatcher$RenderChunk$RebuildTask.region";
@@ -287,6 +296,7 @@ fn chunk_job(
         eye,
         result,
         pack,
+        sodium: None,
     }))
 }
 
@@ -294,11 +304,11 @@ fn chunk_job(
 fn answer(
     now: Now,
     this: jobject,
-    (name, takes): (&'static str, usize),
+    way: &dyn Fn() -> Done<Method>,
     given: &[jvalue],
     job: impl FnOnce() -> Done<Option<Job>>,
 ) -> jobject {
-    let itself = || match old_way(now, name, takes) {
+    let itself = || match way() {
         Ok(method) => now.env.pass(this, method, given),
         Err(why) => {
             say(&why.0);
@@ -361,7 +371,9 @@ pub(crate) fn once(why: &str) {
 }
 
 pub(crate) fn level(now: Now, region: jobject) -> Done<jobject> {
-    let level = if now.old() {
+    let level = if sodium::version(now).is_some() {
+        sodium!("world/LevelSlice.level")
+    } else if now.old() {
         "ChunkCache.world"
     } else if now.has("RenderSectionRegion") {
         "RenderSectionRegion.level"
@@ -375,10 +387,12 @@ pub(crate) fn level(now: Now, region: jobject) -> Done<jobject> {
 pub(crate) fn build(now: Now, job: &Job) -> Done<jobject> {
     DESK.with_borrow_mut(|desk| {
         let level = level(now, job.region)?;
-        let ground = Ground::new(now, level, job.this)?;
+        // What knows the models, and with Sodium the colours.
+        let by = job.sodium.map_or(job.this, |asked| asked.cache);
+        let ground = Ground::new(now, level, by)?;
         // Another thread may find out in between that the models are new.
         for _ in 0..4 {
-            let round = settle(now, &ground, job.this)?;
+            let round = settle(now, &ground, by)?;
             if desk.round != round {
                 desk.round = round;
                 desk.copy.forget();
@@ -388,7 +402,9 @@ pub(crate) fn build(now: Now, job: &Job) -> Done<jobject> {
             let mut number = |state| numbered(now, state, STATE, round);
             #[cfg(feature = "check")]
             let mut since = crate::check::clock();
-            if now.old() {
+            if let Some(asked) = &job.sodium {
+                asked.read(now, &mut desk.copy, &mut number)?;
+            } else if now.old() {
                 old::read(now, &mut desk.copy, job.region, job.at, &mut number)?;
             } else {
                 desk.copy.read(now, job.region, job.at, &mut number)?;
@@ -507,7 +523,9 @@ fn biomes_around(now: Now, level: jobject, job: &Job, desk: &mut Desk, round: u1
     };
     let mut number = |biome| numbered(now, biome, BIOME, round);
     let (boxes, biomes) = (&mut desk.boxes, &mut desk.biomes);
-    let read = if now.old() {
+    let read = if let Some(asked) = &job.sodium {
+        asked.read_biomes(now, boxes, biomes, &mut number)
+    } else if now.old() {
         climate::read(now, job.region, biomes, &mut number)
     } else {
         tint::read(now, level, job.at, flat, boxes, biomes, &mut number)
@@ -525,6 +543,7 @@ fn finish(now: Now, job: &Job, known: &Known, desk: &mut Desk, tinted: bool) -> 
         origin,
         cells,
         light: &desk.copy.light,
+        named: job.sodium.map_or(0, |asked| asked.named),
     };
     #[cfg(feature = "check")]
     let mut since = crate::check::clock();
@@ -542,7 +561,7 @@ fn finish(now: Now, job: &Job, known: &Known, desk: &mut Desk, tinted: bool) -> 
                 if met.entity {
                     let place = [x, y, z].map(|i| i as i32);
                     let place = std::array::from_fn(|i| origin[i] + place[i]);
-                    let entity = entity(now, job.region, place)?;
+                    let entity = entity(now, job, place)?;
                     if !entity.is_null() {
                         entities.push(entity);
                     }
@@ -553,7 +572,7 @@ fn finish(now: Now, job: &Job, known: &Known, desk: &mut Desk, tinted: bool) -> 
     let mut ask = Ask {
         now,
         known,
-        region: job.region,
+        job,
         origin,
         cells,
         biomes: tinted.then_some(&mut desk.biomes),
@@ -579,7 +598,11 @@ fn finish(now: Now, job: &Job, known: &Known, desk: &mut Desk, tinted: bool) -> 
     made
 }
 
-fn entity(now: Now, region: jobject, [x, y, z]: [i32; 3]) -> Done<jobject> {
+fn entity(now: Now, job: &Job, [x, y, z]: [i32; 3]) -> Done<jobject> {
+    if let Some(asked) = &job.sodium {
+        return asked.entity(now, [x, y, z]);
+    }
+    let region = job.region;
     let place = now.make("BlockPos", "int,int,int", args![x, y, z])?;
     let found = if now.takes("ChunkCache.getTileEntity", 2) {
         let check = now.get(NONE, "Chunk$EnumCreateEntityType.CHECK")?;
@@ -606,7 +629,7 @@ fn entity(now: Now, region: jobject, [x, y, z]: [i32; 3]) -> Done<jobject> {
 struct Ask<'a> {
     now: Now,
     known: &'a Known,
-    region: jobject,
+    job: &'a Job,
     origin: [i32; 3],
     cells: &'a [u16; axial_land::CELLS],
     /// Those around the section, if they could be read.
@@ -624,7 +647,12 @@ impl Ask<'_> {
     }
 
     /// A colour that the game doesn't have to be asked for.
-    fn own_color(&mut self, [x, y, z]: [usize; 3], index: Option<u32>) -> Option<u32> {
+    fn own_color(
+        &mut self,
+        [x, y, z]: [usize; 3],
+        index: Option<u32>,
+        near: [i32; 3],
+    ) -> Option<u32> {
         let met = &self.known.met[self.cells[axial_land::cell(x, y, z)] as usize];
         let (_, tint) = met.tints.iter().find(|(known, _)| *known == index)?;
         let (resolver, by, alone) = match *tint {
@@ -634,6 +662,7 @@ impl Ask<'_> {
                 resolver,
                 by,
                 alone,
+                ..
             } => (resolver, by, alone),
         };
         let mut colors = Colors {
@@ -643,7 +672,8 @@ impl Ask<'_> {
             places: self.places,
             failed: None,
         };
-        let place = [x as i32 + by[0], y as i32 + by[1], z as i32 + by[2]];
+        let place = [x as i32, y as i32, z as i32];
+        let place = std::array::from_fn(|i| place[i] + by[i] + near[i]);
         let mut blend = self.known.blend?;
         if alone {
             blend.radius = 0;
@@ -656,11 +686,12 @@ impl Ask<'_> {
         #[cfg(feature = "check")]
         if crate::game().checks
             && !self.now.old()
+            && self.job.sodium.is_none()
             && let Some(color) = color
         {
             crate::check::color(
                 self.now,
-                self.region,
+                self.job.region,
                 (self.known, resolver),
                 place,
                 self.origin,
@@ -705,20 +736,34 @@ impl Land for Ask<'_> {
                 |[x, y, z]: [i32; 3]| ask.cells[(((y + 2) * 20 + z + 2) * 20 + x + 2) as usize];
             let places = [ask.place(near)?, ask.place(next)?];
             let states = [state(near), state(next)];
-            ask.known.seen(ask.now, ask.region, states, places, side)
+            ask.known
+                .seen(ask.now, ask.job.land(ask.now)?, states, places, side)
         })
     }
 
+    fn flows(&mut self, [x, y, z]: [usize; 3], index: Option<u32>) -> bool {
+        let met = &self.known.met[self.cells[axial_land::cell(x, y, z)] as usize];
+        let mut tints = met.tints.iter();
+        tints
+            .any(|(known, tint)| *known == index && matches!(tint, Tint::Blend { flows: true, .. }))
+    }
+
     fn color(&mut self, place: [usize; 3], index: Option<u32>) -> u32 {
-        if let Some(color) = self.own_color(place, index) {
+        self.color_near(place, index, [0; 3])
+    }
+
+    fn color_near(&mut self, place: [usize; 3], index: Option<u32>, near: [i32; 3]) -> u32 {
+        if let Some(color) = self.own_color(place, index, near) {
             return color;
         }
         #[cfg(feature = "check")]
         ASKED.set([ASKED.get()[0], ASKED.get()[1] + 1]);
         self.ask(u32::MAX, |ask| {
             let state = ask.cells[axial_land::cell(place[0], place[1], place[2])];
-            let place = ask.place(place.map(|i| i as i32))?;
-            ask.known.color(ask.now, ask.region, state, place, index)
+            let place = std::array::from_fn(|i| place[i] as i32 + near[i]);
+            let place = ask.place(place)?;
+            ask.known
+                .color(ask.now, ask.job.land(ask.now)?, state, place, index)
         })
     }
 }

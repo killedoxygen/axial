@@ -6,6 +6,7 @@ use super::give::Job;
 use super::know::{Known, model_of};
 use super::parts::{NONE, Now, read as lock, write as lock_all};
 use super::read::Copy;
+use super::sodium::sodium;
 use crate::args;
 use crate::jvm::{Done, failed};
 use axial_land::{Part, SIDE};
@@ -37,15 +38,14 @@ pub fn vary(now: Now, job: &Job, copy: &mut Copy, round: u16) -> Done<bool> {
         );
     }
     for at in wanted {
+        let land = job.land(now)?;
         let place = [at % SIDE, at / (SIDE * SIDE), at / SIDE % SIDE];
         let [x, y, z]: [i32; 3] = std::array::from_fn(|i| job.at[i] * 16 + place[i] as i32 - 2);
         let number = now.env.within(64, || {
             let place = now.make("BlockPos", "int,int,int", args![x, y, z])?;
             let mut known = lock_all(&KNOWN);
             match known.as_mut().filter(|known| known.round == round) {
-                Some(known) => known
-                    .variant(now, copy.cells[at], [job.region, place])
-                    .map(Some),
+                Some(known) => known.variant(now, copy.cells[at], [land, place]).map(Some),
                 None => Ok(None),
             }
         })?;
@@ -88,7 +88,7 @@ pub fn read(now: Now, job: &Job, copy: &Copy, round: u16, own: &mut Own) -> Done
             let looks = looks(now, job, &dirs, place, state)?;
             let mut known = lock_all(&KNOWN);
             match known.as_mut().filter(|known| known.round == round) {
-                Some(known) => known.parts(now, &looks).map(Some),
+                Some(known) => known.parts(now, state, &looks).map(Some),
                 None => Ok(None),
             }
         })?;
@@ -119,13 +119,17 @@ fn looks(
     } else {
         now.make("java/util/Random", "long", args![seed])?
     };
-    let given = if now.has("RenderChunkRegion.getModelData") {
-        now.object(job.region, "RenderChunkRegion.getModelData", args![place])?
+    let land = job.land(now)?;
+    let given = if job.sodium.is_some() {
+        let name = sodium!("world/LevelSlice.getPlatformModelData");
+        now.object(land, name, args![place])?
+    } else if now.has("RenderChunkRegion.getModelData") {
+        now.object(land, "RenderChunkRegion.getModelData", args![place])?
     } else {
         let name = "ChunkRenderDispatcher$RenderChunk$ChunkCompileTask.getModelData";
         now.object(job.this, name, args![place])?
     };
-    let about = args![job.region, place, state, given];
+    let about = args![land, place, state, given];
     if !now.has("ChunkRenderTypeSet") {
         let layers = now.list(now.object(NONE, "RenderType.chunkBufferLayers", &[])?)?;
         return by_layer(now, layers, |layer| {
@@ -266,8 +270,15 @@ fn quads(now: Now, dirs: &[jobject], ask: impl Fn(jobject) -> Done<jobject>) -> 
 
 impl Known {
     /// The numbers of the parts that a block has at one place.
-    fn parts(&mut self, now: Now, looks: &[Look]) -> Done<Vec<u32>> {
+    fn parts(&mut self, now: Now, state: jobject, looks: &[Look]) -> Done<Vec<u32>> {
         let mut parts = Vec::new();
+        // Sodium draws a face in a simpler layer only where nothing about the layer is special.
+        let usual = match looks {
+            [only] if self.sodium.is_some() => {
+                self.layer(now, only.layer)? == self.usual_layer(now, state)?
+            }
+            _ => false,
+        };
         for look in looks.iter().filter(|look| !look.quads.is_empty()) {
             if look.ambient != looks[0].ambient {
                 return failed("only a part of it has soft light");
@@ -278,7 +289,7 @@ impl Known {
                 ..Part::default()
             };
             for &(side, quad) in &look.quads {
-                let mut quad = self.quad(now, quad)?;
+                let mut quad = self.quad(now, quad, usual)?;
                 quad.layer = Some(layer);
                 part.sides[side].push(quad);
             }

@@ -256,7 +256,7 @@ impl Copy {
     }
 
     /// Writes the part of a section that lies around the one in the middle.
-    fn section(
+    pub(super) fn section(
         &mut self,
         now: Now,
         container: jobject,
@@ -538,7 +538,7 @@ fn below(lamp: &Lamp) -> Lamp {
     }
 }
 
-fn lamp(now: Now, layer: jobject) -> Done<Option<Lamp>> {
+pub(super) fn lamp(now: Now, layer: jobject) -> Done<Option<Lamp>> {
     let env = now.env;
     if layer.is_null() {
         return Ok(None);

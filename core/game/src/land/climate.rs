@@ -2,7 +2,7 @@
 
 use super::know::{Known, Tint};
 use super::parts::{NONE, Now};
-use super::tint::{Hue, color_of};
+use super::tint::{Hue, PARTS, color_of};
 use crate::args;
 use crate::jvm::{Done, Kept};
 use axial_land::{BiomeBlend, Biomes, LAYERS, ROW};
@@ -85,6 +85,7 @@ pub const BLEND: BiomeBlend = BiomeBlend {
     seed: 0,
     flat: false,
     opaque: false,
+    twice: false,
 };
 
 impl Climates {
@@ -246,6 +247,7 @@ pub fn listen(known: &mut Known, now: Now, state: jobject, index: Option<u32>) -
             resolver: kind as u8,
             by,
             alone,
+            flows: false,
         }),
         _ => Ok(Tint::Ask),
     }
@@ -269,9 +271,7 @@ pub fn read(
             let chunk = env.item(env.item(chunks, x)?, z)?;
             env.bytes(now.get(chunk, "Chunk.blockBiomeArray")?, &mut ids)
         })?;
-        // Where the blocks before, in and behind the section lie, and where they go.
-        let parts = [(8, 0, 8), (0, 8, 16), (0, 24, 8)];
-        let ((from_x, to_x, wide), (from_z, to_z, deep)) = (parts[x], parts[z]);
+        let ((from_x, to_x, wide), (from_z, to_z, deep)) = (PARTS[x], PARTS[z]);
         for z in 0..deep {
             for x in 0..wide {
                 let id = ids[(from_z + z) * 16 + from_x + x];

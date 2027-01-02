@@ -9,18 +9,24 @@ mod build;
 mod catalog;
 mod fluid;
 mod light;
+mod mass;
 mod order;
+mod packed;
 mod rules;
 mod sight;
 mod space;
 mod store;
 
-pub use biomes::{Biomes, Blend as BiomeBlend, LAYERS, Palette, QUARTERS, ROW, WIDE};
+pub use biomes::{AROUND, Biomes, Blend as BiomeBlend, LAYERS, Palette, QUARTERS, ROW, WIDE};
 pub use build::{Builder, Land, Mesh, Section};
-pub use catalog::{Catalog, Covers, Fluid, FluidState, Model, Offset, Part, Quad, Sprite, State};
+pub use catalog::{
+    Catalog, Covers, Fluid, FluidState, Model, Offset, Part, Pass, Quad, Sprite, State,
+};
 pub use order::Middle;
+pub use packed::{FACE, FACINGS, Loose, PASSES};
 pub use rules::{
-    Blend, Colour, Corners, Directions, FluidRules, Glow, Layout, Lighting, Pick, Rules,
+    Blend, Colour, Corners, Directions, FluidRules, Glow, Layout, Lighting, Pick, Rules, Shore,
+    Slopes,
 };
 pub use space::NO_DIRECTION;
 pub use store::{Around, BLOCKS, Store, Stored};

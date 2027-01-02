@@ -4,9 +4,10 @@
 pub const WIDE: usize = 12;
 pub const QUARTERS: usize = WIDE * WIDE * WIDE;
 
-/// The blocks around a section whose biomes count: eight more on every side and one above and
+/// The blocks around a section whose biomes count: this many more on every side and one above and
 /// below it.
-pub const ROW: usize = 32;
+pub const AROUND: usize = 10;
+pub const ROW: usize = 16 + 2 * AROUND;
 pub const LAYERS: usize = 18;
 
 /// More than one biome, or none that is known.
@@ -23,10 +24,15 @@ pub struct Blend {
     pub flat: bool,
     /// Blended colours have no see-through part.
     pub opaque: bool,
+    /// Rows are blended first and then what came out of them, each time to whole numbers, and
+    /// borders are found in short numbers.
+    pub twice: bool,
 }
 
 /// What colour a biome gives.
 pub trait Palette {
+    /// Which of them it is.
+    fn number(&self) -> u8;
     /// The colour of a biome that has the same one everywhere.
     fn even(&mut self, biome: u16) -> Option<u32>;
     /// The colour of a biome at a place.
@@ -48,7 +54,13 @@ pub struct Biomes {
     exact: bool,
     /// The only biome there is.
     only: Option<u16>,
+    /// Layers that were blended as a whole, by palette and height.
+    layers: Vec<(u8, i32, Layer)>,
 }
+
+/// The colours of a layer of the section and two blocks more on every side.
+type Layer = [u32; BLENDED * BLENDED];
+const BLENDED: usize = 20;
 
 fn boxed<T: Clone, const N: usize>(value: T) -> Box<[T; N]> {
     let all = vec![value; N].into_boxed_slice();
@@ -65,6 +77,7 @@ impl Default for Biomes {
             begun: false,
             exact: false,
             only: None,
+            layers: Vec::new(),
         }
     }
 }
@@ -78,6 +91,7 @@ impl Biomes {
     pub fn settle(&mut self) {
         self.begun = false;
         self.exact = false;
+        self.layers.clear();
         let first = self.cells[0];
         let same = self.cells.iter().fold(0, |all, cell| all | (cell ^ first));
         self.only = (same == 0).then_some(first);
@@ -109,6 +123,7 @@ impl Biomes {
     /// Has to follow when those are new.
     pub fn settle_blocks(&mut self) {
         self.exact = true;
+        self.layers.clear();
         let first = self.blocks[0];
         let same = self
             .blocks
@@ -131,7 +146,8 @@ impl Biomes {
             (_, true) => color | 0xFF00_0000,
             (_, false) => color & 0xFF_FFFF,
         };
-        let inside = |i: i32| i - radius >= -8 && i + radius < 24;
+        let reach = AROUND as i32;
+        let inside = |i: i32| i - radius >= -reach && i + radius < 16 + reach;
         if !inside(x) || !inside(z) || !(-1..17).contains(&y) {
             return None;
         }
@@ -155,6 +171,9 @@ impl Biomes {
                 return Some(whole(color));
             }
         }
+        if blend.twice {
+            return self.blended_twice(blend, origin, [x, y, z], palette);
+        }
         let mut sum = [0; 3];
         for z in z - radius..=z + radius {
             for x in x - radius..=x + radius {
@@ -175,6 +194,42 @@ impl Biomes {
         Some(whole(r << 16 | g << 8 | b))
     }
 
+    fn blended_twice(
+        &mut self,
+        blend: &Blend,
+        origin: [i32; 3],
+        [x, y, z]: [i32; 3],
+        palette: &mut dyn Palette,
+    ) -> Option<u32> {
+        let [to_x, to_z] = [x, z].map(|i| usize::try_from(i + 2).ok().filter(|&i| i < BLENDED));
+        let to = to_z? * BLENDED + to_x?;
+        let kind = palette.number();
+        let known = self.layers.iter().find(|l| (l.0, l.1) == (kind, y));
+        if let Some((_, _, layer)) = known {
+            return Some(layer[to]);
+        }
+        let more = blend.radius + 2;
+        let wide = BLENDED + 2 * blend.radius as usize;
+        let mut colors = Vec::with_capacity(wide * wide);
+        for z in -more..16 + more {
+            for x in -more..16 + more {
+                let biome = self.block(blend, origin, [x, y, z]);
+                let place = [origin[0] + x, origin[1] + y, origin[2] + z];
+                let even = palette.even(biome);
+                colors.push(even.unwrap_or_else(|| palette.at(biome, place)));
+            }
+        }
+        let layer = if blend.radius == 0 {
+            colors
+        } else {
+            let rows = averages(&colors, wide, blend.radius as usize);
+            averages(&rows, wide, blend.radius as usize)
+        };
+        let layer: Layer = layer.try_into().ok()?;
+        self.layers.push((kind, y, layer));
+        Some(layer[to])
+    }
+
     fn block(&mut self, blend: &Blend, origin: [i32; 3], [x, y, z]: [i32; 3]) -> u16 {
         if let Some(only) = self.only {
             return only;
@@ -184,7 +239,7 @@ impl Biomes {
             self.blocks.fill(MIXED);
             self.moved.fill([f64::NAN; 3]);
         }
-        let at = (((y + 1) as usize * ROW) + (z + 8) as usize) * ROW + (x + 8) as usize;
+        let at = (((y + 1) as usize * ROW) + z as usize + AROUND) * ROW + x as usize + AROUND;
         if self.exact || self.blocks[at] != MIXED {
             return self.blocks[at];
         }
@@ -214,12 +269,17 @@ impl Biomes {
                 self.moved[cell] =
                     moved(blend.seed, std::array::from_fn(|i| world[i] + by[i] as i32));
             }
-            let [x, y, z] = self.moved[cell];
-            let far = |i: usize, by_: f64| {
-                let far = part[i] - by[i] as f64 + by_;
-                far * far
+            let to = self.moved[cell];
+            let far = if blend.twice {
+                let far = [0, 1, 2].map(|i| part[i] as f32 - by[i] as f32 + short(to[i]));
+                f64::from(far[0] * far[0] + far[1] * far[1] + far[2] * far[2])
+            } else {
+                let far = |i: usize| {
+                    let far = part[i] - by[i] as f64 + to[i];
+                    far * far
+                };
+                far(2) + far(1) + far(0)
             };
-            let far = far(2, z) + far(1, y) + far(0, x);
             if least > far {
                 least = far;
                 best = cell;
@@ -228,6 +288,29 @@ impl Biomes {
         self.blocks[at] = self.cells[best];
         self.cells[best]
     }
+}
+
+/// How far a quarter is moved, as it comes out in short numbers.
+fn short(to: f64) -> f32 {
+    (to / 0.9 * 1024.0).round() as f32 * (1.0 / 1024.0) * 0.9
+}
+
+/// The mean of every place and those beside it in its row. What comes out lies in columns.
+fn averages(colors: &[u32], wide: usize, radius: usize) -> Vec<u32> {
+    let high = colors.len() / wide;
+    let size = radius * 2 + 1;
+    let part = (16_777_216.0 / size as f64).ceil() as u32;
+    let mut means = Vec::with_capacity((wide - 2 * radius) * high);
+    for x in 0..wide - 2 * radius {
+        for row in colors.chunks_exact(wide) {
+            let near = &row[x..x + size];
+            means.push([0, 8, 16].into_iter().fold(0xFF00_0000, |all, by| {
+                let sum: u32 = near.iter().map(|color| color >> by & 0xFF).sum();
+                all | (sum.wrapping_mul(part) >> 24) << by
+            }));
+        }
+    }
+    means
 }
 
 /// How far a quarter of the world is moved.

@@ -3,13 +3,14 @@
 use super::climate::{self, Climates};
 use super::old;
 use super::parts::{NONE, Now};
+use super::sodium::{self, Sodium, sodium};
 use super::tint::{self, Hue, Probe};
 use crate::args;
 use crate::jvm::{Done, Env, Failed, Kept, failed};
 use axial_land::{
     BiomeBlend, Blend, Catalog, Colour, Corners, Covers, Directions, EAST, Fluid, FluidRules,
     FluidState, Glow, Layout, Lighting, Middle, Model, NO_DIRECTION, NORTH, Offset, Part, Pick,
-    Quad, Rules, SOUTH, Sprite, State, WEST,
+    Quad, Rules, SOUTH, Shore, Slopes, Sprite, State, WEST,
 };
 use jni_sys::{JNIEnv, jobject};
 use std::cell::Cell;
@@ -88,6 +89,8 @@ pub enum Tint {
         by: [i32; 3],
         /// Only that of the place itself, and not blended.
         alone: bool,
+        /// It goes over into the colours of the blocks beside it.
+        flows: bool,
     },
     /// Only the game knows.
     Ask,
@@ -98,6 +101,8 @@ struct Shape {
     model: Kept,
     /// The layer a model chose itself, where Forge lets it.
     layer: Option<u8>,
+    /// Its faces may be drawn in a simpler layer.
+    falls: bool,
     part: u32,
     /// The sides at which it has faces.
     sides: u8,
@@ -141,6 +146,11 @@ pub struct Known {
     painter: Kept,
     /// A land with nothing but one block.
     alone: Option<Kept>,
+    /// Who draws the land instead of the game, and its lists of colours.
+    pub sodium: Option<Sodium>,
+    pub colors: Kept,
+    /// The pictures that move, as far as somebody has to be told that they are seen.
+    pub moving: Vec<Kept>,
     /// Which catalog this is, so that older numbers are not taken for its own.
     pub round: u16,
 }
@@ -167,7 +177,7 @@ fn loader(now: Now) -> Loader {
     }
 }
 
-fn rules(now: Now) -> Rules {
+fn rules(now: Now, sodium: Option<Sodium>, shore: Option<Shore>) -> Rules {
     if now.old() {
         return old::rules(now);
     }
@@ -184,7 +194,64 @@ fn rules(now: Now) -> Rules {
         sums_in_turn: false,
         sides: [NORTH, EAST, SOUTH, WEST],
         still: 1.0E-4,
+        shore: None,
     };
+    if let Some(sodium) = sodium {
+        return Rules {
+            layout: Layout::Packed {
+                later: sodium == Sodium::Nine,
+            },
+            blend: if sodium == Sodium::Six {
+                Blend::Least
+            } else {
+                Blend::Each
+            },
+            parts_first: true,
+            first_corner: false,
+            edge_beside: true,
+            own_middle: true,
+            slopes: if now.has("Forge") {
+                Slopes::Squares
+            } else if now
+                .class("net/fabricmc/fabric/impl/client/renderer/VanillaBlockModelPartEncoder")
+                .is_ok()
+            {
+                Slopes::Side
+            } else {
+                Slopes::Parts
+            },
+            directions: if sodium == Sodium::Nine {
+                Directions::Side
+            } else {
+                Directions::Corners
+            },
+            ..Rules::directed(
+                if sodium == Sodium::Nine {
+                    Pick::Below
+                } else {
+                    Pick::Long
+                },
+                Colour::Apart,
+                if sodium == Sodium::Nine {
+                    FluidRules {
+                        sums_in_turn: true,
+                        sides: [NORTH, SOUTH, WEST, EAST],
+                        shrinks: false,
+                        rounds_angles: true,
+                        still: f64::from(1.0E-5f32),
+                        shore,
+                        ..modern
+                    }
+                } else {
+                    FluidRules {
+                        sums_in_turn: true,
+                        sides: [NORTH, SOUTH, WEST, EAST],
+                        ..modern
+                    }
+                },
+            )
+        };
+    }
     if now.has("BlockStateModelSet") {
         return Rules {
             pick: Pick::Below,
@@ -196,6 +263,8 @@ fn rules(now: Now) -> Rules {
             first_part_decides: true,
             first_corner: true,
             edge_beside: false,
+            own_middle: false,
+            slopes: Slopes::Parts,
             directions: Directions::Side,
             light_by_corner: false,
             even_tops: false,
@@ -279,7 +348,7 @@ pub struct Ground {
 }
 
 impl Ground {
-    /// `compiler` is the object that knows the models, where a game has one.
+    /// `compiler` is the object that knows the models, where a game or Sodium has one.
     pub fn new(now: Now, level: jobject, compiler: jobject) -> Done<Self> {
         let game = now.get(NONE, "Minecraft.instance")?;
         if now.old() {
@@ -296,17 +365,32 @@ impl Ground {
                 ambient: now.flag(NONE, "Minecraft.isAmbientOcclusionEnabled", &[])?,
             });
         }
-        let renderer = now.get(game, "Minecraft.levelRenderer")?;
-        let view = now.get(renderer, "LevelRenderer.viewArea")?;
+        let sodium = sodium::version(now).is_some();
+        let view = if sodium {
+            let name = sodium!("render/SodiumWorldRenderer.instance");
+            let renderer = now.object(NONE, name, &[])?;
+            let name = sodium!("render/SodiumWorldRenderer.renderSectionManager");
+            now.get(renderer, name)?
+        } else {
+            let renderer = now.get(game, "Minecraft.levelRenderer")?;
+            now.get(renderer, "LevelRenderer.viewArea")?
+        };
         let newest = now.has("BlockStateModelSet");
-        let models = if newest {
+        let models = if newest && sodium {
+            let name = sodium!("render/chunk/compile/pipeline/BlockRenderCache.getBlockModels");
+            now.object(compiler, name, &[])?
+        } else if newest {
             now.get(compiler, "SectionCompiler.blockModelSet")?
         } else {
             let renderer = now.object(game, "Minecraft.getBlockRenderer", &[])?;
             let shaper = now.object(renderer, "BlockRenderDispatcher.getBlockModelShaper", &[])?;
             now.get(shaper, "BlockModelShaper.modelByStateCache")?
         };
-        let ambient = if newest {
+        let ambient = if newest && sodium {
+            let name = sodium!("render/chunk/compile/pipeline/BlockRenderCache.getWorldSlice");
+            let land = now.object(compiler, name, &[])?;
+            now.flag(land, sodium!("world/LevelSlice.useAmbientOcclusion"), &[])?
+        } else if newest {
             now.get_flag(compiler, "SectionCompiler.ambientOcclusion")?
         } else {
             now.flag(NONE, "Minecraft.useAmbientOcclusion", &[])?
@@ -324,8 +408,9 @@ impl Known {
     pub fn new(now: Now, ground: &Ground, compiler: jobject, round: u16) -> Done<Self> {
         let env = now.env;
         let level = ground.level;
+        let sodium = sodium::version(now);
         let tried = now.has("SectionCompiler") && !now.has("BlockStateModelSet");
-        if loader(now) == Loader::Indigo && !tried {
+        if loader(now) == Loader::Indigo && !tried && sodium.is_none() {
             return failed("the library of Fabric draws blocks here in a way not known yet");
         }
         let game = now.get(NONE, "Minecraft.instance")?;
@@ -361,6 +446,12 @@ impl Known {
         } else {
             now.make("java/util/Random", "", &[])?
         };
+        let renderer = if sodium.is_some() {
+            let name = sodium!("render/chunk/compile/pipeline/BlockRenderCache.getBlockRenderer");
+            now.object(compiler, name, &[])?
+        } else {
+            NONE
+        };
         let zero = now.make("BlockPos", "int,int,int", args![0, 0, 0])?;
         let kinds = if now.old() {
             Climates::kinds(now)?
@@ -368,7 +459,18 @@ impl Known {
             Vec::new()
         };
         Ok(Self {
-            catalog: Catalog::new(rules(now), shades),
+            catalog: Catalog::new(
+                rules(
+                    now,
+                    sodium,
+                    if sodium == Some(Sodium::Nine) {
+                        Some(sodium::shore(now)?)
+                    } else {
+                        None
+                    },
+                ),
+                shades,
+            ),
             met: Vec::new(),
             layers: Vec::new(),
             through: None,
@@ -388,7 +490,10 @@ impl Known {
                 None
             },
             blend: match tint::blend(now, level) {
-                Ok(blend) => Some(blend),
+                Ok(blend) => Some(BiomeBlend {
+                    twice: sodium.is_some(),
+                    ..blend
+                }),
                 Err(why) => {
                     crate::say(&format!("the game blends its biomes itself: {}", why.0));
                     None
@@ -399,7 +504,14 @@ impl Known {
             models: env.watch(ground.models),
             ambient: ground.ambient,
             full_leaves: now.has("SectionCompiler.cutoutLeaves")
-                && !now.get_flag(compiler, "SectionCompiler.cutoutLeaves")?,
+                && !if !renderer.is_null() {
+                    now.get_flag(
+                        renderer,
+                        sodium!("render/chunk/compile/pipeline/BlockRenderer.cutoutLeaves"),
+                    )?
+                } else {
+                    now.get_flag(compiler, "SectionCompiler.cutoutLeaves")?
+                },
             dirs: dirs.try_into().expect("six sides"),
             empty: env.keep(if now.old() {
                 NONE
@@ -414,6 +526,15 @@ impl Known {
                 NONE
             }),
             alone: None,
+            colors: env.keep(if renderer.is_null() {
+                NONE
+            } else {
+                let name =
+                    sodium!("render/chunk/compile/pipeline/BlockRenderer.colorProviderRegistry");
+                now.get(renderer, name)?
+            }),
+            sodium,
+            moving: Vec::new(),
             round,
         })
     }
@@ -433,7 +554,14 @@ impl Known {
         let states = self.met.iter().map(|met| &met.state);
         let shapes = self.shapes.values().flatten().map(|shape| &shape.model);
         let kinds = self.resolvers.iter().chain(&self.biomes);
-        let others = [&self.empty, &self.zero, &self.random, &self.painter];
+        let others = [
+            &self.empty,
+            &self.zero,
+            &self.random,
+            &self.painter,
+            &self.colors,
+        ];
+        let kinds = kinds.chain(&self.moving);
         let states = states.chain(self.met.iter().map(|met| &met.block));
         let all = states.chain(shapes).chain(others).chain(kinds);
         for kept in all
@@ -504,6 +632,9 @@ impl Known {
         if let Some(known) = known {
             return Ok(known as u8);
         }
+        if self.sodium.is_some() {
+            self.catalog.pass(sodium::pass(now, layer)?);
+        }
         self.layers.push(now.env.keep(layer));
         let number = self.layers.len() as u8 - 1;
         let through = if now.old() {
@@ -560,6 +691,7 @@ impl Known {
                 seed: [0; 3],
                 fluid: None,
                 hides: [-1.0; 6],
+                mass: None,
                 model: Model::Nothing,
             };
             let number = self.catalog.state(plain);
@@ -786,6 +918,12 @@ impl Known {
             let name = "BlockBehaviour$BlockStateBase.getShadeBrightness";
             now.float(state, name, args![land, place])?
         };
+        let shade = match self.sodium {
+            None => shade,
+            // What shines has no shade around it.
+            Some(Sodium::Six) if emission != 0 => 1.0,
+            Some(_) => (shade * 4096.0) as i32 as f32 / 4096.0,
+        };
         let shape = now.object(state, "BlockBehaviour$BlockStateBase.getRenderShape", &[])?;
         let modelled = env.same(shape, now.get(NONE, "RenderShape.MODEL")?);
 
@@ -816,7 +954,11 @@ impl Known {
                 let shows = now.flag(state, "BlockState.shouldDisplayFluidOverlay", about);
                 shows.unwrap_or(see_through)
             }
-            _ if loader(now) == Loader::Indigo => {
+            _ if self.sodium == Some(Sodium::Nine) => {
+                let name = "net/fabricmc/fabric/api/client/render/fluid/v1/FluidRenderingRegistry.isBlockTransparent";
+                now.flag(NONE, name, args![block])?
+            }
+            _ if of_fabric(now) => {
                 let all = now.get(NONE, "FluidRenderHandlerRegistry.INSTANCE")?;
                 let name = "FluidRenderHandlerRegistry.isBlockTransparent";
                 now.flag(all, name, args![block])?
@@ -855,6 +997,11 @@ impl Known {
             seed: self.seed(now, state)?,
             fluid,
             hides: self.hides(now, state)?,
+            mass: if self.sodium == Some(Sodium::Nine) {
+                self.mass(now, state)?
+            } else {
+                None
+            },
             model,
         };
         let entity = if now.has("BlockBehaviour$BlockStateBase.hasBlockEntity") {
@@ -882,6 +1029,11 @@ impl Known {
         if now.old() {
             return climate::listen(self, now, state, index);
         }
+        if self.sodium.is_some()
+            && let Some(tint) = sodium::tint(self, now, state, index)?
+        {
+            return Ok(tint);
+        }
         let probe = match self.probe.take() {
             Some(probe) => probe,
             None => Probe::new(now, state)?,
@@ -902,12 +1054,27 @@ impl Known {
         );
         self.probe = Some(probe);
         for resolver in met {
-            let biomes = self.biomes.iter();
-            let hues = biomes.map(|biome| tint::hue(now, resolver.0, biome.0));
-            self.hues.push(hues.collect::<Done<_>>()?);
-            self.resolvers.push(resolver);
+            self.add_resolver(now, resolver)?;
         }
         found
+    }
+
+    fn add_resolver(&mut self, now: Now, resolver: Kept) -> Done {
+        let biomes = self.biomes.iter();
+        let hues = biomes.map(|biome| tint::hue(now, resolver.0, biome.0));
+        self.hues.push(hues.collect::<Done<_>>()?);
+        self.resolvers.push(resolver);
+        Ok(())
+    }
+
+    /// The number of a kind of colour.
+    pub fn resolver(&mut self, now: Now, resolver: jobject) -> Done<u8> {
+        let mut all = self.resolvers.iter();
+        if let Some(at) = all.position(|known| now.env.same(known.0, resolver)) {
+            return Ok(at as u8);
+        }
+        self.add_resolver(now, now.env.keep(resolver))?;
+        Ok(self.resolvers.len() as u8 - 1)
     }
 
     /// Learns a biome and says its number.
@@ -1042,6 +1209,29 @@ impl Known {
         }
     }
 
+    /// The number of what a state fills, if it hides anything.
+    fn mass(&mut self, now: Now, state: jobject) -> Done<Option<u16>> {
+        if !now.flag(state, "BlockBehaviour$BlockStateBase.canOcclude", &[])? {
+            return Ok(None);
+        }
+        let name = "BlockBehaviour$BlockStateBase.getOcclusionShape";
+        let shape = now.object(state, name, &[])?;
+        let boxes = now.list(now.object(shape, "VoxelShape.toAabbs", &[])?)?;
+        let boxes = boxes.into_iter().map(|there| {
+            let end = |name| Ok(now.env.get_double(there, now.field(name)?)? as f32);
+            Ok([
+                end("net/minecraft/world/phys/AABB.minX")?,
+                end("net/minecraft/world/phys/AABB.minY")?,
+                end("net/minecraft/world/phys/AABB.minZ")?,
+                end("net/minecraft/world/phys/AABB.maxX")?,
+                end("net/minecraft/world/phys/AABB.maxY")?,
+                end("net/minecraft/world/phys/AABB.maxZ")?,
+            ])
+        });
+        let boxes = boxes.collect::<Done<Vec<_>>>()?;
+        Ok((!boxes.is_empty()).then(|| self.catalog.mass(boxes)))
+    }
+
     /// The height up to which a state hides each side of a fluid that looks at it.
     fn hides(&self, now: Now, state: jobject) -> Done<[f32; 6]> {
         let mut hides = [-1.0; 6];
@@ -1096,6 +1286,7 @@ impl Known {
         };
         let falling = now.has("FlowingFluid") && now.env.name(fluid)?.contains("falling=true");
         Ok(Some(FluidState {
+            source: now.flag(fluid, "FluidState.isSource", &[])?,
             fluid: number,
             height: now.float(fluid, "FluidState.getOwnHeight", &[])?,
             falling,
@@ -1114,16 +1305,25 @@ impl Known {
             let flowing = now.object(model, "FluidModel.flowingMaterial", &[])?;
             let over = now.object(model, "FluidModel.overlayMaterial", &[])?;
             let layer = now.object(model, "FluidModel.layer", &[])?;
-            let sprite =
-                |material| sprite(now, now.object(material, "Material$Baked.sprite", &[])?);
+            let behind = if over.is_null() { still } else { over };
+            let picture = |material| now.object(material, "Material$Baked.sprite", &[]);
+            let pictures = [picture(still)?, picture(flowing)?, picture(behind)?];
+            if self.sodium.is_some() && sodium::draws_fluid(now, fluid)? {
+                return failed("a fluid that draws itself");
+            }
             return Ok(Fluid {
                 layer: self.layer(now, layer)?,
                 overlay: !over.is_null(),
-                shrink: 0.0,
-                still: sprite(still)?,
-                flowing: sprite(flowing)?,
-                behind: sprite(if over.is_null() { still } else { over })?,
-                both: false,
+                still: sprite(now, pictures[0])?,
+                flowing: sprite(now, pictures[1])?,
+                behind: sprite(now, pictures[2])?,
+                soft: self.ambient && self.sodium.is_some() && is_water(now, fluid)?,
+                moves: [
+                    self.moves(now, pictures[0])?,
+                    self.moves(now, pictures[1])?,
+                    self.moves(now, pictures[2])?,
+                ],
+                ..Fluid::default()
             });
         }
         let lava = is_lava(now, fluid)?;
@@ -1191,6 +1391,12 @@ impl Known {
             flowing: sprite(now, flowing)?,
             behind: sprite(now, if over.is_null() { usual } else { over })?,
             both: forge && !env.same(over, usual),
+            soft: self.ambient && self.sodium.is_some() && is_water(now, fluid)?,
+            moves: [
+                self.moves(now, still)?,
+                self.moves(now, flowing)?,
+                self.moves(now, if over.is_null() { usual } else { over })?,
+            ],
         })
     }
 
@@ -1235,11 +1441,17 @@ impl Known {
             return failed(format!("its model is a {class}"));
         }
         let own_layer = self.own_layer(now, model, state)?;
+        let falls = self.sodium.is_some()
+            && match own_layer {
+                Some(layer) => self.usual_layer(now, state)? == layer,
+                None => true,
+            };
         // Equal models are often one object, and the code of an object never changes.
         let code = now.int(NONE, "java/lang/System.identityHashCode", args![model])?;
         let same = self.shapes.get(&code).into_iter().flatten();
         for shape in same {
-            if shape.layer == own_layer && now.env.same(shape.model.0, model) {
+            let alike = shape.layer == own_layer && shape.falls == falls;
+            if alike && now.env.same(shape.model.0, model) {
                 self.sides |= shape.sides;
                 self.tints.extend_from_slice(&shape.tints);
                 return Ok(Model::Part(shape.part));
@@ -1275,7 +1487,7 @@ impl Known {
                 now.object(inner, "BakedModel.getQuads", about)?
             };
             for quad in now.list(quads)? {
-                let mut found = self.quad(now, quad)?;
+                let mut found = self.quad(now, quad, falls)?;
                 found.layer = found.layer.or(own_layer);
                 part.sides[side].push(found);
                 now.env.drop(quad);
@@ -1294,11 +1506,32 @@ impl Known {
         self.shapes.entry(code).or_default().push(Shape {
             model: now.env.keep(model),
             layer: own_layer,
+            falls,
             part: number,
             sides,
             tints,
         });
         Ok(Model::Part(number))
+    }
+
+    /// The layer that the game has for a state, whatever its model says.
+    pub fn usual_layer(&mut self, now: Now, state: jobject) -> Done<u8> {
+        let about = args![state];
+        let layer = now.object(NONE, "ItemBlockRenderTypes.getChunkRenderType", about)?;
+        self.layer(now, layer)
+    }
+
+    /// The number of a picture that moves, if somebody has to know about it.
+    fn moves(&mut self, now: Now, sprite: jobject) -> Done<Option<u32>> {
+        if self.sodium.is_none() || sprite.is_null() || !sodium::moves(now, sprite)? {
+            return Ok(None);
+        }
+        let mut all = self.moving.iter();
+        if let Some(at) = all.position(|known| now.env.same(known.0, sprite)) {
+            return Ok(Some(at as u32));
+        }
+        self.moving.push(now.env.keep(sprite));
+        Ok(Some(self.moving.len() as u32 - 1))
     }
 
     /// Forge lets a model choose its layer.
@@ -1314,7 +1547,8 @@ impl Known {
         }
     }
 
-    pub fn quad(&mut self, now: Now, quad: jobject) -> Done<Quad> {
+    /// `falls` says that it may be drawn in a simpler layer if its picture allows that.
+    pub fn quad(&mut self, now: Now, quad: jobject, falls: bool) -> Done<Quad> {
         let env = now.env;
         if now.has("BakedQuad.packedUV") {
             let info = now.object(quad, "BakedQuad.materialInfo", &[])?;
@@ -1338,18 +1572,21 @@ impl Known {
                 env.drop(place);
             }
             let layer = self.layer(now, layer)?;
+            let picture = now.object(info, "BakedQuad$MaterialInfo.sprite", &[])?;
             return Ok(Quad {
                 side,
+                moves: self.moves(now, picture)?,
                 tint: u32::try_from(tint).ok(),
                 shade: if over.is_null() {
                     side
                 } else {
                     self.side(now, over)?
                 },
+                even: !over.is_null(),
                 layer: Some(layer),
-                flat: false,
                 emission: emission as u8,
                 words,
+                ..Quad::default()
             });
         }
         if now.old() {
@@ -1377,16 +1614,30 @@ impl Known {
                     None
                 },
                 shade: if shaded { side } else { 6 },
-                layer: None,
-                flat: false,
-                emission: 0,
                 words,
+                ..Quad::default()
             });
         }
         let side = self.side(now, now.object(quad, "BakedQuad.getDirection", &[])?)?;
         let tinted = now.flag(quad, "BakedQuad.isTinted", &[])?;
+        let words = env.ints(now.object(quad, "BakedQuad.getVertices", &[])?)?;
+        let (mut moves, mut simpler) = (None, 0);
+        if self.sodium.is_some() {
+            let picture = now.object(quad, "BakedQuad.getSprite", &[])?;
+            moves = self.moves(now, picture)?;
+            let Sprite { u0, u1, v0, v1 } = sprite(now, picture)?;
+            let inside = words.chunks_exact(words.len() / 4).all(|corner| {
+                let [u, v] = [corner[4], corner[5]].map(f32::from_bits);
+                (u0..=u1).contains(&u) && (v0..=v1).contains(&v)
+            });
+            if falls && inside {
+                simpler = sodium::falls(now, picture)?;
+            }
+        }
         Ok(Quad {
             side,
+            falls: simpler,
+            moves,
             tint: if tinted {
                 Some(now.int(quad, "BakedQuad.getTintIndex", &[])? as u32)
             } else {
@@ -1397,11 +1648,10 @@ impl Known {
             } else {
                 6
             },
-            layer: None,
             flat: now.has("BakedQuad.hasAmbientOcclusion")
                 && !now.flag(quad, "BakedQuad.hasAmbientOcclusion", &[])?,
-            emission: 0,
-            words: env.ints(now.object(quad, "BakedQuad.getVertices", &[])?)?,
+            words,
+            ..Quad::default()
         })
     }
 
@@ -1523,9 +1773,20 @@ fn tinted(now: Now, source: jobject, state: jobject, region: jobject, place: job
     )
 }
 
+/// Whether the library of Fabric draws the fluids.
+fn of_fabric(now: Now) -> bool {
+    now.has("FluidRenderHandlerRegistry")
+        && match loader(now) {
+            Loader::Forge => false,
+            Loader::Indigo => true,
+            // Sodium brings this part of it along.
+            Loader::Other => sodium::version(now).is_some(),
+        }
+}
+
 /// What draws a fluid for the library of Fabric, if that is there and knows it.
 fn handler(now: Now, fluid: jobject) -> Done<jobject> {
-    if loader(now) != Loader::Indigo {
+    if !of_fabric(now) {
         return Ok(NONE);
     }
     let kind = now.object(fluid, "FluidState.getType", &[])?;
@@ -1539,6 +1800,24 @@ const SOLID: i32 = 0xFF << 24;
 fn is_lava(now: Now, fluid: jobject) -> Done<bool> {
     let block = now.object(fluid, "FluidState.createLegacyBlock", &[])?;
     Ok(now.env.name(block)?.contains("lava"))
+}
+
+/// Whether it counts as water, which Sodium gives soft light.
+fn is_water(now: Now, fluid: jobject) -> Done<bool> {
+    let water = now.get(
+        NONE,
+        if now.has("FluidTags") {
+            "FluidTags.WATER"
+        } else {
+            "net/minecraft/tags/FluidTags.WATER"
+        },
+    )?;
+    let name = if now.has("FluidStateModelSet") {
+        "net/minecraft/core/TypedInstance.is(TagKey)"
+    } else {
+        "FluidState.is(TagKey)"
+    };
+    now.flag(fluid, name, args![water])
 }
 
 fn sprite(now: Now, sprite: jobject) -> Done<Sprite> {

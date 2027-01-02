@@ -11,6 +11,7 @@ use class::Change;
 use jni_sys::{JNIEnv, JavaVM, jclass, jint, jobject};
 use jvm::{CLASS_FILE, CLASS_READY, Env, Tools};
 use land::guests::{self, Methods};
+use land::sodium;
 use names::Names;
 use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_void};
@@ -33,6 +34,8 @@ pub(crate) struct Game {
     classes: HashMap<String, Taken>,
     /// The mod that changed what the engine stands for.
     pub guest: OnceLock<String>,
+    /// Sodium builds the land.
+    pub sodium: AtomicBool,
     /// A mod keeps the light in its own way.
     pub own_light: AtomicBool,
     /// How many of the classes are still to come.
@@ -98,7 +101,9 @@ pub unsafe extern "system" fn Agent_OnLoad(
     let options: Vec<&str> = options.collect();
     let mut classes: HashMap<String, Taken> = HashMap::new();
     for (class, change, native) in land::changes(&names) {
-        let Some(called) = names.class(class) else {
+        // A class of a mod has its own name.
+        let called = names.class(class);
+        let Some(called) = called.or_else(|| class.contains('/').then(|| class.to_owned())) else {
             continue;
         };
         let taken = classes.entry(called).or_default();
@@ -111,7 +116,15 @@ pub unsafe extern "system" fn Agent_OnLoad(
             (taken.stands, taken.light) = (methods, light);
         }
     }
-    let left = AtomicUsize::new(classes.len());
+    #[cfg(feature = "check")]
+    let frames = options
+        .iter()
+        .find_map(|option| option.strip_prefix("frames="));
+    #[cfg(feature = "check")]
+    if let Some(path) = frames {
+        check::watch_frames(path, &names, &mut classes);
+    }
+    let left = classes.len() - of_sodium(&classes);
     let game = Game {
         tools,
         names,
@@ -123,14 +136,21 @@ pub unsafe extern "system" fn Agent_OnLoad(
         own: options.contains(&"own"),
         classes,
         guest: OnceLock::new(),
+        sodium: AtomicBool::new(false),
         own_light: AtomicBool::new(false),
-        left,
+        left: AtomicUsize::new(left),
     };
     if GAME.set(game).is_ok() && !game_is_empty() && tools.watch(on_class_file, on_class_ready) {
         tools.tell(CLASS_FILE, true);
         tools.tell(CLASS_READY, true);
     }
     0
+}
+
+/// How many of them belong to Sodium.
+fn of_sodium(classes: &HashMap<String, Taken>) -> usize {
+    let names = classes.keys();
+    names.filter(|name| name.starts_with(sodium::HOME)).count()
 }
 
 fn game_is_empty() -> bool {
@@ -160,6 +180,11 @@ unsafe extern "system" fn on_class_file(
         )
     };
     let game = game();
+    if name.starts_with(sodium::HOME) && !game.sodium.swap(true, Ordering::Relaxed) {
+        // Its classes come too.
+        game.left
+            .fetch_add(of_sodium(&game.classes), Ordering::Relaxed);
+    }
     let Some(taken) = game.classes.get(name) else {
         return;
     };

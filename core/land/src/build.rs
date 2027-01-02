@@ -2,9 +2,10 @@
 
 use crate::catalog::{
     AMBIENT, AT_WALL, Catalog, EASY, FLAT, Face, HIDES, LEVEL, LIT, LOOSE, Look, NO_LAYER, NO_TINT,
-    Node, ODD, OPAQUE, Offset, PARTIAL, PARTLY, TASK, WET, WHITE,
+    Node, ODD, OPAQUE, Offset, PARTIAL, PARTLY, SOLID, TASK, WET, WHITE,
 };
 use crate::light::{Corners, LIGHT, corners, weighted};
+use crate::packed::{self, Loose};
 use crate::space::{self, Room};
 use crate::{CELLS, Colour, Glow, Layout, Lighting, Pick, SIDE, cell, sight, step};
 use std::collections::HashMap;
@@ -18,6 +19,14 @@ pub trait Land {
     fn color(&mut self, place: [usize; 3], index: Option<u32>) -> u32;
     /// Adds the parts of a block whose model is another one at every place.
     fn own(&mut self, place: [usize; 3], parts: &mut Vec<u32>);
+    /// Whether the colour goes over into that of the blocks beside it.
+    fn flows(&mut self, _place: [usize; 3], _index: Option<u32>) -> bool {
+        false
+    }
+    /// The colour that the block would have this far away.
+    fn color_near(&mut self, place: [usize; 3], index: Option<u32>, _by: [i32; 3]) -> u32 {
+        self.color(place, index)
+    }
 }
 
 /// The land around one section.
@@ -27,6 +36,8 @@ pub struct Section<'a> {
     /// Sky in the upper and block light in the lower half, as the game answers for a place: in old
     /// games the light of some blocks is that of their neighbours.
     pub light: &'a [u8; CELLS],
+    /// What every packed corner says about its section.
+    pub named: u8,
 }
 
 /// What becomes visible of a section.
@@ -38,6 +49,11 @@ pub struct Mesh {
     pub faces: Vec<u32>,
     /// Which sides see each other through the section, six bits for each side.
     pub sight: u64,
+    /// The same on every way that only leads in three directions, where the game wants that.
+    pub ways: Vec<u64>,
+    /// Packed faces that shine through, before they are sorted.
+    pub loose: Vec<Loose>,
+    pub(crate) moves: Vec<u64>,
     pub(crate) keys: Vec<u64>,
     pub(crate) spare: Vec<u32>,
     shared: Vec<Shared>,
@@ -68,10 +84,11 @@ pub(crate) struct Work<'a> {
     pub section: &'a Section<'a>,
     pub tells: &'a [u32; CELLS],
     pairs: &'a mut [u64; PAIRS],
-    land: &'a mut dyn Land,
+    pub land: &'a mut dyn Land,
     /// The last colour that the land gave, and for what.
     color: ([usize; 3], Option<u32>, u32),
     chosen: Vec<u32>,
+    pub sides: packed::Sides,
 }
 
 /// The random of Java.
@@ -189,15 +206,25 @@ impl Builder {
         land: &mut dyn Land,
         mesh: &mut Mesh,
     ) {
-        let layers = catalog.layers;
+        let packed = matches!(catalog.rules.layout, Layout::Packed { .. });
+        let layers = if packed {
+            packed::PASSES * packed::FACINGS
+        } else {
+            catalog.layers
+        };
         mesh.layers.resize_with(layers, Vec::new);
         mesh.layers.iter_mut().for_each(Vec::clear);
+        mesh.loose.clear();
+        mesh.moves.clear();
         let shared = catalog.rules.layout == Layout::Shared;
         if shared {
             mesh.shared.resize_with(layers, Shared::default);
         }
 
         self.look_around(catalog, section);
+        if packed {
+            self.darken(catalog, section);
+        }
         // Which blocks hide what is behind them, with one row more on every side.
         let hides = self.rows(HIDES);
         let partly = catalog.partly.then(|| self.rows(PARTLY));
@@ -210,10 +237,16 @@ impl Builder {
             land,
             color: ([usize::MAX; 3], None, 0),
             chosen: std::mem::take(&mut self.chosen),
+            sides: packed::Sides::default(),
         };
         // The order of the game, which decides what lies above what in the picture.
-        for z in 0..16 {
-            for y in 0..16 {
+        for outer in 0..16 {
+            for inner in 0..16 {
+                let (y, z) = if packed {
+                    (outer, inner)
+                } else {
+                    (inner, outer)
+                };
                 let from = cell(0, y, z);
                 let cells = &work.tells[from..from + 16];
                 let easy = which::<16>(cells, EASY);
@@ -248,10 +281,15 @@ impl Builder {
         }
         self.chosen = work.chosen;
         mesh.sight = sight::sight(&closed);
+        mesh.ways.clear();
+        if catalog.rules.layout == (Layout::Packed { later: true }) {
+            sight::ways(&closed, &mut mesh.ways);
+        }
         let size = match catalog.rules.layout {
             Layout::Plain => 28,
             Layout::Directed => 32,
             Layout::Shared => 8,
+            Layout::Packed { .. } => packed::FACE,
         };
         mesh.faces.clear();
         mesh.faces
@@ -275,6 +313,16 @@ impl Builder {
             }
         }
         rows
+    }
+
+    /// What nothing shines through has no light, unless it shines itself.
+    fn darken(&mut self, catalog: &Catalog, section: &Section<'_>) {
+        for (tell, &number) in self.tells.iter_mut().zip(section.cells) {
+            let own = catalog.tells[number as usize];
+            if own & SOLID != 0 && own & 0xF0 == 0 {
+                *tell &= !LIGHT;
+            }
+        }
     }
 
     /// Joins the light of every cell with what its block tells its neighbours.
@@ -401,10 +449,27 @@ impl<'a> Work<'a> {
         let number = section.cells[at] as usize;
         let catalog = self.catalog;
         let task = catalog.tasks[number];
-        let state = &catalog.states[number];
+        if let Layout::Packed { .. } = catalog.rules.layout {
+            self.other_block();
+            self.faces(mesh, [x, y, z], shown, partly);
+            if task & WET != 0 {
+                self.waves(mesh, [x, y, z]);
+            }
+            return;
+        }
         if task & WET != 0 {
             self.fluid(mesh, [x, y, z]);
         }
+        self.faces(mesh, [x, y, z], shown, partly);
+    }
+
+    fn faces(&mut self, mesh: &mut Mesh, [x, y, z]: [usize; 3], shown: u8, partly: bool) {
+        let section = self.section;
+        let at = cell(x, y, z);
+        let number = section.cells[at] as usize;
+        let catalog = self.catalog;
+        let task = catalog.tasks[number];
+        let state = &catalog.states[number];
         let mut sides = catalog.has[number];
         let odd = task & ODD != 0;
         if !odd {
@@ -505,7 +570,18 @@ impl<'a> Work<'a> {
             ambient: if ambient { AMBIENT } else { 0 },
             layer: state.layer.unwrap_or(NO_LAYER),
         };
-        if let Lighting::Space { later } = catalog.rules.lighting {
+        if let Layout::Packed { later } = catalog.rules.layout {
+            for &shape in &chosen {
+                let soft = if later {
+                    state.emission == 0 && catalog.shapes[shape as usize].ambient
+                } else {
+                    ambient
+                };
+                for side in (0..7).filter(|side| sides >> side & 1 != 0) {
+                    self.packed_side(mesh, &block, shape, side, soft);
+                }
+            }
+        } else if let Lighting::Space { later } = catalog.rules.lighting {
             let room = ambient.then(|| Room::new(catalog, section, self.tells, at, later));
             for side in [6, 0, 1, 2, 3, 4, 5] {
                 if sides >> side & 1 != 0 {
@@ -706,10 +782,10 @@ impl<'a> Work<'a> {
 }
 
 pub(crate) struct Block {
-    at: usize,
+    pub at: usize,
     pub number: usize,
     pub place: [usize; 3],
-    to: [f32; 3],
+    pub to: [f32; 3],
     /// How far it stands beside its place.
     pub shift: [f32; 3],
     ambient: u8,
@@ -717,7 +793,7 @@ pub(crate) struct Block {
 }
 
 impl Block {
-    fn layer_of(&self, face: &Face) -> usize {
+    pub fn layer_of(&self, face: &Face) -> usize {
         let whole = self.layer != NO_LAYER;
         usize::from(if whole { self.layer } else { face.layer })
     }

@@ -22,6 +22,10 @@ pub enum Layout {
     Directed,
     /// One row for a face, which names a shape that all equal faces share.
     Shared,
+    /// Twenty bytes for a corner, in lists by pass and by where a face looks. Every corner is lit by
+    /// its own place. In the later version light lies in the middle of its step, and every part says
+    /// for itself whether it takes soft light.
+    Packed { later: bool },
 }
 
 /// The order of the multiplications, which decides the last bit of a colour.
@@ -48,6 +52,8 @@ pub enum Blend {
     Sky,
     /// A dark corner counts like the darkest of the others. What glows by itself counts as full light.
     Least,
+    /// The same for the sky and for blocks apart. What glows has the full light of blocks only.
+    Each,
 }
 
 /// Where the direction of a face comes from.
@@ -81,6 +87,17 @@ pub enum Glow {
     Asker,
 }
 
+/// The brightness of a face that looks nowhere straight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slopes {
+    /// From every side it looks to, by how much it does.
+    Parts,
+    /// The same with the square of every part.
+    Squares,
+    /// Only from the side it looks to most.
+    Side,
+}
+
 /// Where a fluid takes the heights of its corners from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Corners {
@@ -90,6 +107,15 @@ pub enum Corners {
     Around,
     /// The block itself, its two neighbours and the block between them.
     Between,
+}
+
+/// How the whole shapes of blocks count for a fluid.
+#[derive(Clone, Copy, Debug)]
+pub struct Shore {
+    /// Still water whose top nobody can see has none.
+    pub hides: bool,
+    /// Only neighbours that the fluid can reach change its height.
+    pub shaped: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -117,6 +143,8 @@ pub struct FluidRules {
     pub sides: [usize; 4],
     /// Below this length there is no flow.
     pub still: f64,
+    /// Blocks hide a fluid by their shapes together with that of the block that holds it.
+    pub shore: Option<Shore>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -134,7 +162,10 @@ pub struct Rules {
     pub first_corner: bool,
     /// An edge is closed by the block beside the face, not by the one in front of that.
     pub edge_beside: bool,
+    /// A face inside its block has the light of that block in its middle, not of the one before it.
+    pub own_middle: bool,
     pub directions: Directions,
+    pub slopes: Slopes,
     /// Every corner of a face that fills only a part of its side has the light of its own place.
     pub light_by_corner: bool,
     /// A top or bottom that fills only a part of its block has the light of the whole side.
@@ -158,7 +189,9 @@ impl Rules {
             first_part_decides: false,
             first_corner: true,
             edge_beside: false,
+            own_middle: false,
             directions: Directions::Side,
+            slopes: Slopes::Parts,
             light_by_corner: false,
             even_tops: false,
             height_offset: false,

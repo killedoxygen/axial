@@ -2,7 +2,7 @@
 
 use crate::class::stand_in;
 use crate::game;
-use crate::jvm::{Done, Env, Failed, Field, Kept, Method};
+use crate::jvm::{Done, Env, Failed, Field, Kept, Method, failed};
 use crate::names::{Member, Names, form};
 use jni_sys::{jclass, jobject, jvalue};
 use std::cell::RefCell;
@@ -147,9 +147,23 @@ impl Now {
                     }
                     None => self.names.method_of(plain, takes),
                 };
-                let found = found.ok_or_else(|| Failed(format!("no {name} with {takes}")))?;
+                let missing = || Failed(format!("no {name} with {takes}"));
                 let class = self.class(owner(plain))?;
-                let method = self.env.method(class, &found.name, &found.form());
+                let (name_there, form) = match found {
+                    Some(found) => (found.name.clone(), found.form()),
+                    // A class of a mod says itself which methods it has.
+                    None if plain.contains('/') => {
+                        let own = plain.rsplit('.').next().unwrap_or(plain);
+                        let first = types.map(|types| format!("/{types};"));
+                        let fits = |called: &str, form: &str| {
+                            let first = first.as_ref().is_none_or(|first| form.contains(first));
+                            called == own && first && many(form) == takes
+                        };
+                        game().tools.method(class, &fits).ok_or_else(missing)?
+                    }
+                    None => return Err(missing()),
+                };
+                let method = self.env.method(class, &name_there, &form);
                 method.map_err(|why| Failed(format!("{name}: {}", why.0)))
             },
         )
@@ -161,10 +175,13 @@ impl Now {
             name,
             0,
             || {
-                let member = self.names.field(name);
-                let member = member.ok_or_else(|| Failed(format!("no {name}")))?;
                 let class = self.class(owner(name))?;
-                game().tools.field(self.env, class, &member.name)
+                let called = match self.names.field(name) {
+                    Some(member) => &member.name,
+                    None if name.contains('/') => name.rsplit('.').next().unwrap_or(name),
+                    None => return failed(format!("no {name}")),
+                };
+                game().tools.field(self.env, class, called)
             },
         )
     }
@@ -285,6 +302,10 @@ impl Now {
         self.env.set_int(on, self.field(name)?, to)
     }
 
+    pub fn set_float(self, on: jobject, name: &'static str, to: f32) -> Done {
+        self.env.set_float(on, self.field(name)?, to)
+    }
+
     pub fn set_flag(self, on: jobject, name: &'static str, to: bool) -> Done {
         self.env.set_flag(on, self.field(name)?, to)
     }
@@ -338,6 +359,24 @@ impl Now {
         let items = (0..self.env.length(array)?).map(|i| self.env.item(array, i));
         items.collect()
     }
+}
+
+/// How many things a method takes, by its form.
+fn many(form: &str) -> usize {
+    let takes = form.split(['(', ')']).nth(1).unwrap_or("").bytes();
+    let (mut count, mut class) = (0, false);
+    for byte in takes {
+        match byte {
+            b';' => class = false,
+            _ if class => {}
+            b'[' => {}
+            _ => {
+                class = byte == b'L';
+                count += 1;
+            }
+        }
+    }
+    count
 }
 
 /// The class of a member.
@@ -433,6 +472,12 @@ pub const JAVA: &[(&str, &str, &str, &str)] = &[
         "get",
         "long",
         "int",
+    ),
+    (
+        "it/unimi/dsi/fastutil/ints/Int2ReferenceMap",
+        "get",
+        "int",
+        "java.lang.Object",
     ),
     (
         "java/util/Map",

@@ -2,10 +2,15 @@
 
 use crate::{DOWN, EAST, NORTH, SOUTH, UP, WEST};
 
+const ALL: u64 = (1 << 36) - 1;
+
+fn solid(closed: &[u16; 256]) -> u32 {
+    closed.iter().map(|row| row.count_ones()).sum()
+}
+
 /// A bit for every pair of sides, six for each side.
 pub(crate) fn sight(closed: &[u16; 256]) -> u64 {
-    const ALL: u64 = (1 << 36) - 1;
-    let solid: u32 = closed.iter().map(|row| row.count_ones()).sum();
+    let solid = solid(closed);
     if solid < 256 {
         return ALL;
     }
@@ -68,4 +73,78 @@ pub(crate) fn sight(closed: &[u16; 256]) -> u64 {
         }
     }
     pairs
+}
+
+/// The same for the four kinds of ways that never turn back: down, up, south or east, and always
+/// towards two others.
+pub(crate) fn ways(closed: &[u16; 256], to: &mut Vec<u64>) {
+    match solid(closed) {
+        ..256 => return to.push(ALL),
+        4096 => return to.push(0),
+        _ => {}
+    }
+    const KINDS: [[usize; 3]; 4] = [
+        [DOWN, NORTH, WEST],
+        [UP, NORTH, WEST],
+        [DOWN, SOUTH, WEST],
+        [DOWN, NORTH, EAST],
+    ];
+    to.extend(KINDS.map(|kind| {
+        let mut pairs = 0u64;
+        for from in kind.map(|side| side ^ 1) {
+            let sides = reached(closed, kind, from);
+            for side in (0..6).filter(|side| sides >> side & 1 != 0) {
+                pairs |= 1 << (from * 6 + side) | 1 << (side * 6 + from);
+            }
+        }
+        pairs
+    }));
+}
+
+/// The sides that are reached from one of them in three directions, with itself if it is open.
+fn reached(closed: &[u16; 256], [high, deep, wide]: [usize; 3], from: usize) -> u8 {
+    let mut rows = [0u16; 256];
+    let mut sides = 0;
+    // Every row follows those that lead into it.
+    for i in 0..16 {
+        for j in 0..16 {
+            let y = if high == UP { i } else { 15 - i };
+            let z = if deep == SOUTH { j } else { 15 - j };
+            let at = y << 4 | z;
+            let open = !closed[at];
+            let mut row = match from {
+                DOWN | UP if i == 0 => open,
+                NORTH | SOUTH if j == 0 => open,
+                WEST => open & 1,
+                EAST => open & 0x8000,
+                _ => 0,
+            };
+            if i > 0 {
+                row |= rows[if high == UP { at - 16 } else { at + 16 }];
+            }
+            if j > 0 {
+                row |= rows[if deep == SOUTH { at - 1 } else { at + 1 }];
+            }
+            row &= open;
+            let mut through = open;
+            for by in [1, 2, 4, 8] {
+                if wide == EAST {
+                    row |= through & row << by;
+                    through &= through << by;
+                } else {
+                    row |= through & row >> by;
+                    through &= through >> by;
+                }
+            }
+            rows[at] = row;
+            if row == 0 {
+                continue;
+            }
+            sides |= 1 << from;
+            sides |= u8::from(i == 15) << high | u8::from(j == 15) << deep;
+            let end = if wide == EAST { 0x8000 } else { 1 };
+            sides |= u8::from(row & end != 0) << wide;
+        }
+    }
+    sides
 }

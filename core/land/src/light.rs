@@ -55,10 +55,30 @@ fn least(tells: [u32; 4]) -> u32 {
     lights.iter().sum::<u32>() >> 2 & 0xFF_00FF
 }
 
+/// The same when sky and blocks count apart.
+#[inline(always)]
+fn each(tells: [u32; 4]) -> u32 {
+    let part = |mask: u32| {
+        let lights = tells.map(|tell| tell & mask);
+        let darkest = lights.iter().copied().filter(|&l| l != 0).min();
+        lights.map(|l| l.max(darkest.unwrap_or(0)))
+    };
+    let (sky, mut block) = (part(LIGHT & 0xFF_0000), part(LIGHT & 0xFF));
+    for (light, tell) in block.iter_mut().zip(tells) {
+        if tell & GLOWS != 0 {
+            *light = LIGHT & 0xFF;
+        }
+    }
+    (sky.iter().sum::<u32>() + block.iter().sum::<u32>()) >> 2 & 0xFF_00FF
+}
+
 #[inline(always)]
 fn blend(rule: Blend, a: u32, b: u32, c: u32, middle: u32) -> u32 {
     if rule == Blend::Least {
         return least([a, b, c, middle]);
+    }
+    if rule == Blend::Each {
+        return each([a, b, c, middle]);
     }
     let [a, b, c, middle] = [a, b, c, middle].map(|tell| tell & LIGHT);
     let fill = |n: u32| match rule {
@@ -78,7 +98,7 @@ fn blend(rule: Blend, a: u32, b: u32, c: u32, middle: u32) -> u32 {
                 n
             }
         }
-        Blend::Least => unreachable!(),
+        Blend::Least | Blend::Each => unreachable!(),
     };
     if rule == Blend::Sky && middle & 0xF0_0000 <= 0x20_0000 && middle & 0xF0 <= 0x20 {
         return (a + b + c + middle) >> 2 & 0xFF_00FF;
@@ -131,7 +151,9 @@ pub(crate) fn corners(
         far
     };
     let next = tells(at.wrapping_add_signed(ahead));
-    let middle = if wall || next & SOLID == 0 {
+    let middle = if rules.own_middle && (!wall || next & SOLID != 0) {
+        tells(at)
+    } else if wall || next & SOLID == 0 {
         next
     } else {
         tells(at)

@@ -63,6 +63,7 @@ pub fn rules(now: Now) -> Rules {
                 sums_in_turn: false,
                 sides: [NORTH, SOUTH, WEST, EAST],
                 still: 1.0E-4,
+                shore: None,
             },
         )
     }
@@ -127,6 +128,7 @@ pub fn job(now: Now, this: jobject, eye: [f32; 3], task: jobject) -> Done<Option
             "ChunkCompileTaskGenerator.getRegionRenderCacheBuilder",
             &[],
         )?,
+        sodium: None,
     }))
 }
 
@@ -492,6 +494,7 @@ pub fn describe(known: &mut Known, now: Now, state: jobject) -> Done<Found> {
         seed: [0; 3],
         fluid,
         hides: [-1.0; 6],
+        mass: None,
         model,
     };
     Ok(Found {
@@ -687,6 +690,7 @@ fn fluid(
     };
     let own = if level >= 8 { 0 } else { level };
     Ok(Some(FluidState {
+        source: level == 0,
         fluid,
         height: (own + 1) as f32 / 9.0,
         falling: level >= 8,
@@ -726,7 +730,7 @@ fn fluid_row(known: &mut Known, now: Now, lava: bool) -> Done<Fluid> {
         still: sprite(now, now.env.item(icons, 0)?)?,
         flowing: sprite(now, flowing)?,
         behind: sprite(now, behind)?,
-        both: false,
+        ..Fluid::default()
     })
 }
 

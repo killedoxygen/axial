@@ -1,22 +1,30 @@
 //! What the blocks of one installation look like, ready for use.
 
+use crate::packed::{self, Bent};
 use crate::space::Spot;
 use crate::{Blend, DOWN, Directions, EAST, Glow, Layout, Lighting, NORTH, Rules, SOUTH, UP, WEST};
 use std::collections::HashMap;
 
 /// One face as the game keeps it.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Quad {
     pub side: u8,
     /// Which colour of its block it takes.
     pub tint: Option<u32>,
     /// The side whose shade it has; six has none.
     pub shade: u8,
+    /// The whole face has that brightness, wherever it looks.
+    pub even: bool,
     /// Its own layer, where the game gives it one.
     pub layer: Option<u8>,
     /// Soft light leaves it alone.
     pub flat: bool,
     pub emission: u8,
+    /// Two bits that say where its picture lets it do with less: nothing in it shines through, and
+    /// nothing in it is missing.
+    pub falls: u8,
+    /// The number of its picture if that moves.
+    pub moves: Option<u32>,
     /// The words of its four corners. Those that only old Forge knows end with their light and
     /// [`NO_DIRECTION`].
     pub words: Vec<u32>,
@@ -62,6 +70,7 @@ pub struct FluidState {
     pub fluid: u8,
     pub height: f32,
     pub falling: bool,
+    pub source: bool,
     /// Otherwise it only counts as the fluid for those around it.
     pub drawn: bool,
 }
@@ -106,6 +115,8 @@ pub struct State {
     pub fluid: Option<FluidState>,
     /// The height up to which it hides each side of a fluid that looks at it.
     pub hides: [f32; 6],
+    /// What it fills, where that has to be known as a whole.
+    pub mass: Option<u16>,
     pub model: Model,
 }
 
@@ -124,7 +135,7 @@ pub struct Sprite {
     pub v1: f32,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Fluid {
     pub layer: u8,
     pub overlay: bool,
@@ -134,6 +145,10 @@ pub struct Fluid {
     pub behind: Sprite,
     /// The other picture is seen from both sides, as all others are.
     pub both: bool,
+    /// Soft light falls on it where corners are packed.
+    pub soft: bool,
+    /// The numbers of the same three pictures, as far as they move.
+    pub moves: [Option<u32>; 3],
 }
 
 pub(crate) const AMBIENT: u8 = 1;
@@ -158,6 +173,31 @@ pub(crate) struct Face {
     pub flags: u8,
     pub layer: u8,
     pub emission: u8,
+    pub packed: Packed,
+}
+
+/// What only [`Layout::Packed`] has to know about a face.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Packed {
+    pub picture: [u32; 4],
+    pub normal: u32,
+    /// Its brightness where it lies inside its block.
+    pub inner: f32,
+    /// How far behind its side it lies.
+    pub depth: f32,
+    /// One more than the number of its picture if that moves.
+    pub moves: u32,
+    pub facing: u8,
+    pub falls: u8,
+}
+
+/// Where a layer of the game goes when corners are packed.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Pass {
+    pub pass: u8,
+    /// What its corners say about it, and what they say after nothing shone through.
+    pub bits: u8,
+    pub cut: u8,
 }
 
 pub(crate) const NO_TINT: u32 = u32::MAX;
@@ -244,6 +284,11 @@ pub struct Catalog {
     pub(crate) slabs: bool,
     pub(crate) partly: bool,
     pub(crate) layers: usize,
+    pub(crate) passes: Vec<Pass>,
+    /// How faces that look nowhere straight are lit.
+    pub(crate) bent: Vec<Bent>,
+    /// What blocks fill of their places.
+    pub(crate) masses: Vec<crate::mass::Mass>,
 }
 
 /// Which two of the twelve measures of a face weigh each of the four lights, for each of its corners.
@@ -338,6 +383,9 @@ impl Catalog {
             slabs: false,
             partly: false,
             layers: 0,
+            passes: Vec::new(),
+            bent: Vec::new(),
+            masses: Vec::new(),
         }
     }
 
@@ -375,6 +423,15 @@ impl Catalog {
                 spots.len() as u32 - 1
             });
         }
+        if let Layout::Packed { .. } = self.rules.layout {
+            packed::prepare(
+                quad,
+                &mut face,
+                (&self.shades, self.rules.slopes),
+                &mut self.weights,
+                &mut self.bent,
+            );
+        }
         if self.rules.layout == Layout::Shared {
             // A shared shape is known by its number, which the last word keeps.
             let next = self.quads.len() as u32;
@@ -384,6 +441,11 @@ impl Catalog {
             self.layers = self.layers.max(face.layer as usize + 1);
         }
         face
+    }
+
+    /// Says where the next layer goes.
+    pub fn pass(&mut self, pass: Pass) {
+        self.passes.push(pass);
     }
 
     pub fn fluid(&mut self, fluid: Fluid) -> u8 {
@@ -401,7 +463,7 @@ impl Catalog {
         let number = u16::try_from(self.states.len()).ok()?;
         let level = self.level(state.shade)?;
         let own = self.rules.glow != Glow::Asker;
-        let glows = self.rules.blend == Blend::Least && state.emissive;
+        let glows = matches!(self.rules.blend, Blend::Least | Blend::Each) && state.emissive;
         let light = if state.emissive && !glows {
             0xF0_00F0
         } else if own {
@@ -581,8 +643,8 @@ fn face(rules: Rules, quad: &Quad, shades: &[f32; 7], weights: &mut Vec<[[f32; 4
     for (corner, from) in words.iter_mut().zip(quad.words.chunks_exact(stride)) {
         corner[..3].copy_from_slice(&from[..3]);
         match rules.layout {
-            Layout::Plain | Layout::Directed => corner[3..6].copy_from_slice(&from[3..6]),
-            Layout::Shared => {
+            _ if stride > 5 => corner[3..6].copy_from_slice(&from[3..6]),
+            _ => {
                 corner[3] = u32::MAX;
                 corner[4..6].copy_from_slice(&from[3..5]);
             }
@@ -601,6 +663,12 @@ fn face(rules: Rules, quad: &Quad, shades: &[f32; 7], weights: &mut Vec<[[f32; 4
             }
             _ => direction,
         };
+        if let Layout::Packed { .. } = rules.layout {
+            // Its own light, and where the corner says that it looks.
+            let glow = u32::from(quad.emission);
+            corner[6] = from.get(6).copied().unwrap_or(glow << 20 | glow << 4);
+            corner[7] = from.get(7).map_or(0, |own| own & 0xFF_FFFF);
+        }
     }
     let (mut low, mut high) = ([32f32; 3], [-32f32; 3]);
     for corner in &words {
@@ -692,5 +760,6 @@ fn face(rules: Rules, quad: &Quad, shades: &[f32; 7], weights: &mut Vec<[[f32; 4
         flags,
         layer: quad.layer.unwrap_or(NO_LAYER),
         emission: quad.emission,
+        packed: Packed::default(),
     }
 }

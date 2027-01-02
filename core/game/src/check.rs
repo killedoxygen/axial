@@ -1,13 +1,83 @@
 //! Tries the land engine in a running game: next to the code that it replaces, or against the clock.
 
-use crate::jvm::Done;
+use crate::class::{self, Change};
+use crate::jvm::{Done, Env, Method};
 use crate::land::give::Job;
 use crate::land::level;
 use crate::land::parts::{NONE, Now};
-use crate::{args, game, land, say};
-use jni_sys::jobject;
+use crate::land::sodium::{self, sodium};
+use crate::names::{Member, Names};
+use crate::{Native, Taken, args, game, land, say};
+use jni_sys::{JNIEnv, jboolean, jobject, jvalue};
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::fs::File;
+use std::io::Write;
 use std::sync::Mutex;
 use std::time::Instant;
+
+/// Writes down when every frame began and how long it took, and the same for every section.
+static TIMES: Mutex<Option<File>> = Mutex::new(None);
+
+pub fn watch_frames(path: &str, names: &Names, classes: &mut HashMap<String, Taken>) {
+    *TIMES.lock().unwrap_or_else(|held| held.into_inner()) = File::create(path).ok();
+    let Some((member, class)) = a_frame(names).zip(names.class("Minecraft")) else {
+        return;
+    };
+    let (name, kind) = (member.name.clone(), member.form());
+    let code = if kind == "(Z)V" {
+        frame as *mut c_void
+    } else {
+        old_frame as *mut c_void
+    };
+    let taken = classes.entry(class).or_default();
+    taken.changes.push(Change::Take {
+        name: name.clone(),
+        kind: kind.clone(),
+    });
+    taken.natives.push(Native { name, kind, code });
+}
+
+fn a_frame(names: &Names) -> Option<&Member> {
+    let old = names.method_of("Minecraft.runGameLoop", 0);
+    old.or_else(|| names.method_of("Minecraft.runTick", 1))
+}
+
+unsafe extern "system" fn frame(env: *mut JNIEnv, this: jobject, ticks: jboolean) {
+    a_whole_frame(Now::new(Env(env)), this, args![ticks]);
+}
+
+unsafe extern "system" fn old_frame(env: *mut JNIEnv, this: jobject) {
+    a_whole_frame(Now::new(Env(env)), this, &[]);
+}
+
+fn a_whole_frame(now: Now, this: jobject, given: &[jvalue]) {
+    thread_local!(static WAY: Cell<Option<Method>> = const { Cell::new(None) });
+    let way = WAY.get().or_else(|| {
+        let member = a_frame(now.names)?;
+        let class = now.class("Minecraft").ok()?;
+        let name = class::original(&member.name);
+        now.env.method(class, &name, &member.form()).ok()
+    });
+    WAY.set(way);
+    let Some(way) = way else { return };
+    let start = moment();
+    now.env.pass(this, way, given);
+    note("F", start, moment() - start);
+}
+
+/// The clock that Java reads too.
+fn moment() -> u64 {
+    read_clock(if cfg!(target_os = "macos") { 8 } else { 1 })
+}
+
+fn note(what: &str, start: u64, took: u64) {
+    let mut times = TIMES.lock().unwrap_or_else(|held| held.into_inner());
+    if let Some(times) = &mut *times {
+        let _ = times.write_all(format!("{what} {start} {took}\n").as_bytes());
+    }
+}
 
 /// What the game would draw.
 #[derive(PartialEq)]
@@ -44,15 +114,18 @@ fn sums<T>(with: impl FnOnce(&mut Sums) -> T) -> T {
 
 /// How long this thread has had a processor, in nanoseconds.
 pub fn clock() -> u64 {
+    read_clock(if cfg!(target_os = "macos") { 16 } else { 3 })
+}
+
+fn read_clock(which: i32) -> u64 {
     #[repr(C)]
     struct Time(i64, i64);
     unsafe extern "C" {
         fn clock_gettime(which: i32, time: *mut Time) -> i32;
     }
-    const OF_THREAD: i32 = if cfg!(target_os = "macos") { 16 } else { 3 };
     let mut time = Time(0, 0);
     // SAFETY: the system writes the two numbers there.
-    unsafe { clock_gettime(OF_THREAD, &raw mut time) };
+    unsafe { clock_gettime(which, &raw mut time) };
     time.0 as u64 * 1_000_000_000 + time.1 as u64
 }
 
@@ -60,7 +133,7 @@ pub fn build(now: Now, job: &Job, itself: &dyn Fn() -> jobject) -> Done<jobject>
     if game().checks {
         return compare(now, job, itself);
     }
-    let start = clock();
+    let (start, began) = (clock(), moment());
     land::ASKED.set([0; 2]);
     land::SPENT.set([0; 3]);
     let made = if game().own {
@@ -69,6 +142,7 @@ pub fn build(now: Now, job: &Job, itself: &dyn Fn() -> jobject) -> Done<jobject>
         land::build(now, job)?
     };
     let whole = (clock() - start) as u32;
+    note("S", began, moment() - began);
     let [read, build, give] = land::SPENT.get();
     sums(|sums| {
         sums.sections += 1;
@@ -103,6 +177,9 @@ fn compare(now: Now, job: &Job, itself: &dyn Fn() -> jobject) -> Done<jobject> {
     };
     let middle = Instant::now();
     let made = land::build(now, job)?;
+    if made.is_null() {
+        return Ok(NONE);
+    }
     let end = Instant::now();
     let ours = seen(now, job, made)?;
     let different = difference(&theirs, &ours);
@@ -123,7 +200,7 @@ fn compare(now: Now, job: &Job, itself: &dyn Fn() -> jobject) -> Done<jobject> {
         release(now, job, made)?;
         // Nor does the game notice when a colour that it remembers is out of date.
         if !now.old() {
-            land::forget_colors(now, level(now, job.region)?)?;
+            land::forget_colors(now, level(now, job.land(now)?)?)?;
         }
         let again = original(now, job, itself)?;
         let other = again.and_then(|again| difference(&theirs, &again));
@@ -210,7 +287,8 @@ fn near(now: Now, job: &Job, what: &str) -> String {
         let [x, y, z] = [0, 1, 2].map(|i| job.at[i] * 16 + at[i].floor() as i32);
         let state = now
             .make("BlockPos", "int,int,int", args![x, y, z])
-            .and_then(|place| now.object(job.region, "BlockGetter.getBlockState", args![place]))
+            .and_then(|place| Ok((job.land(now)?, place)))
+            .and_then(|(land, place)| now.object(land, "BlockGetter.getBlockState", args![place]))
             .and_then(|state| now.env.name(state));
         all += &format!("\n  {x} {y} {z} {}", state.unwrap_or_else(|why| why.0));
     }
@@ -219,7 +297,7 @@ fn near(now: Now, job: &Job, what: &str) -> String {
 
 fn tell() {
     sums(|sums| {
-        if sums.sections % 100 == 0 {
+        if sums.sections % 50 == 0 {
             let mean = |i: usize| {
                 let all = sums.times.iter().map(|t| u64::from(t[i])).sum::<u64>();
                 all / 1000 / sums.times.len().max(1) as u64
@@ -255,6 +333,9 @@ const TASK: &str = "ChunkRenderDispatcher$RenderChunk$RebuildTask.region";
 
 /// Gives the memory back and the question of the game its first state.
 fn release(now: Now, job: &Job, made: jobject) -> Done {
+    if job.sodium.is_some() {
+        return sodium::throw_away(now, made);
+    }
     if now.old() {
         return Ok(());
     }
@@ -319,7 +400,127 @@ fn bytes(now: Now, buffer: jobject) -> Done<Vec<u8>> {
     Ok(unsafe { std::slice::from_raw_parts(at, size) }.to_vec())
 }
 
+/// The same for what Sodium builds, where a layer is one of its passes.
+fn seen_sodium(now: Now, made: jobject) -> Done<Seen> {
+    let passes = now.items(now.get(
+        NONE,
+        sodium!("render/chunk/terrain/DefaultTerrainRenderPasses.ALL"),
+    )?)?;
+    let mut layers = Vec::new();
+    for (i, pass) in passes.into_iter().enumerate() {
+        let name = sodium!("render/chunk/compile/ChunkBuildOutput.getMesh");
+        let mesh = now.object(made, name, args![pass])?;
+        if mesh.is_null() {
+            continue;
+        }
+        let name = sodium!("render/chunk/data/BuiltSectionMeshParts.getVertexData");
+        let data = now.object(mesh, name, &[])?;
+        let name = sodium!("util/NativeBuffer.getDirectBuffer");
+        let data = now.object(data, name, &[])?;
+        let lists = now
+            .object(
+                mesh,
+                sodium!("render/chunk/data/BuiltSectionMeshParts.getVertexSegments"),
+                &[],
+            )
+            .or_else(|_| {
+                let name = sodium!("render/chunk/data/BuiltSectionMeshParts.getVertexCounts");
+                now.object(mesh, name, &[])
+            })?;
+        let lists = now.env.ints(lists)?;
+        layers.push(Layer {
+            name: format!("pass {i}"),
+            corners: bytes(now, data)?,
+            order: lists.iter().flat_map(|part| part.to_le_bytes()).collect(),
+        });
+    }
+    let info = now.get(made, sodium!("render/chunk/compile/ChunkBuildOutput.info"))?;
+    let name = sodium!("render/chunk/data/BuiltSectionInfo.visibilityData");
+    let newest = now.has("ChunkSectionLayer");
+    let sight = if newest {
+        let all = now.env.get(info, now.field(name)?)?;
+        let mut ways = vec![0; now.env.length(all)?];
+        now.env.longs(all, &mut ways)?;
+        // The layers of this list are never compared with others.
+        let ways = ways.iter().flat_map(|way| way.to_le_bytes());
+        layers.push(Layer {
+            name: "ways".into(),
+            corners: ways.collect(),
+            order: Vec::new(),
+        });
+        0
+    } else {
+        now.env.get_long(info, now.field(name)?)?
+    };
+    let flags = now.get_int(info, sodium!("render/chunk/data/BuiltSectionInfo.flags"))?;
+    let mut others = flags as usize;
+    for name in [
+        sodium!("render/chunk/data/BuiltSectionInfo.globalBlockEntities"),
+        sodium!("render/chunk/data/BuiltSectionInfo.culledBlockEntities"),
+        sodium!("render/chunk/data/BuiltSectionInfo.animatedSprites"),
+    ] {
+        let all = now.get(info, name)?;
+        let count = if all.is_null() {
+            0
+        } else {
+            now.env.length(all)?
+        };
+        others = others * 1000 + count;
+    }
+    Ok(Seen {
+        layers,
+        sight: sight as u64,
+        entities: others,
+    })
+}
+
+/// The first face that Sodium would draw in another way.
+fn packed(theirs: &Layer, ours: &Layer) -> Option<String> {
+    const FACE: usize = 20 * 4;
+    let [a, b] = [theirs, ours].map(|layer| layer.corners.as_chunks::<FACE>().0);
+    let words = |bytes: &[u8]| -> Vec<u32> {
+        let words = bytes.as_chunks::<4>().0.iter();
+        words.map(|word| u32::from_le_bytes(*word)).collect()
+    };
+    let lists = [theirs, ours].map(|layer| words(&layer.order));
+    let at = a.iter().zip(b).position(|(a, b)| a != b);
+    let at = at.or((a.len() != b.len()).then(|| a.len().min(b.len())));
+    let Some(at) = at else {
+        return (lists[0] != lists[1]).then(|| format!("lists {:?}, not {:?}", lists[1], lists[0]));
+    };
+    let text = |all: &[[u8; FACE]]| {
+        let Some(face) = all.get(at) else {
+            return "nothing".to_owned();
+        };
+        let words: Vec<_> = words(face).iter().map(|w| format!("{w:08x}")).collect();
+        let corners: Vec<_> = words.chunks(5).map(|corner| corner.join(" ")).collect();
+        corners.join(" | ")
+    };
+    let of = a.get(at).or(b.get(at))?;
+    let of = words(of);
+    let place = [0, 10, 20].map(|by| {
+        let part = |c: usize| (of[c * 5] >> by & 1023) << 10 | of[c * 5 + 1] >> by & 1023;
+        let sum: f32 = (0..4).map(|c| part(c) as f32 / 32768.0 - 8.0).sum();
+        sum / 4.0
+    });
+    Some(format!(
+        "face {at} of {} and {}, lists {:?} and {:?}:\n  game {}\n  ours {}\n from {} {} {}",
+        a.len(),
+        b.len(),
+        lists[0],
+        lists[1],
+        text(a),
+        text(b),
+        place[0],
+        place[1],
+        place[2]
+    ))
+}
+
 fn seen(now: Now, job: &Job, made: jobject) -> Done<Seen> {
+    if job.sodium.is_some() {
+        return seen_sodium(now, made);
+    }
     let mut layers = Vec::new();
     let (sight, entities);
     if now.old() {
@@ -476,6 +677,24 @@ fn difference(theirs: &Seen, ours: &Seen) -> Option<String> {
     }
     for (a, b) in theirs.layers.iter().zip(&ours.layers) {
         let name = a.name.split(':').next().unwrap_or("");
+        if name == "ways" {
+            if a.corners != b.corners {
+                let words = |l: &Layer| {
+                    let words = l.corners.as_chunks::<8>().0.iter();
+                    words
+                        .map(|w| format!(" {:x}", u64::from_le_bytes(*w)))
+                        .collect::<String>()
+                };
+                return Some(format!("ways{}, not{}", words(b), words(a)));
+            }
+            continue;
+        }
+        if name.starts_with("pass ") {
+            if let Some(what) = packed(a, b) {
+                return Some(format!("{name} {what}"));
+            }
+            continue;
+        }
         if game().names.has("RenderGlobal") {
             if let Some(what) = plain(&a.corners, &b.corners) {
                 return Some(format!("{name} {what}"));

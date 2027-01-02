@@ -5,12 +5,18 @@
 pub enum Change {
     /// The method becomes native, and its own code stays under another name.
     Take { name: String, kind: String },
+    /// Another copy of the method under this name, whose loops over the sixteen blocks of a section
+    /// do nothing.
+    Rest { name: String, kind: String },
     /// A number of ours in every object.
     Number,
 }
 
 /// The number that Axial keeps in an object of the game.
 pub const NUMBER: &str = "axial$number";
+
+/// The name of a copy without its loops.
+pub const REST: &str = "axial$rest";
 
 /// The name under which a method that was taken can still be called.
 pub fn original(name: &str) -> String {
@@ -38,8 +44,9 @@ impl<'a> Read<'a> {
 }
 
 struct Member<'a> {
-    /// Where its flags lie.
+    /// Where its flags lie, and where it ends.
     at: usize,
+    end: usize,
     flags: u16,
     name: u16,
     kind: u16,
@@ -61,6 +68,7 @@ fn members<'a>(read: &mut Read<'a>) -> Option<(usize, Vec<Member<'a>>)> {
         }
         all.push(Member {
             at,
+            end: read.at,
             flags,
             name,
             kind,
@@ -164,7 +172,7 @@ impl<'a> Class<'a> {
 }
 
 /// Who else put code into these methods: the mixin that a method came with, or the class that is
-/// called and belongs to nobody known. A method is its name and its kind.
+/// called and belongs to nobody known. A method is its name and its kind, if that counts.
 pub fn guests(bytes: &[u8], methods: &[(String, String)], known: &[&str]) -> Option<Vec<String>> {
     const MERGED: &[u8] = b"Lorg/spongepowered/asm/mixin/transformer/meta/MixinMerged;";
     let class = Class::read(bytes)?;
@@ -187,13 +195,14 @@ pub fn guests(bytes: &[u8], methods: &[(String, String)], known: &[&str]) -> Opt
         }
     };
     let is = |m: &Member, name: &[u8], kind: &[u8]| {
-        pool.text(m.name) == name && pool.text(m.kind) == kind
+        pool.text(m.name) == name && (kind.is_empty() || pool.text(m.kind) == kind)
     };
-    for (name, kind) in methods {
-        let all = &class.methods.1;
-        let Some(method) = all.iter().find(|m| is(m, name.as_bytes(), kind.as_bytes())) else {
-            continue;
-        };
+    let all = &class.methods.1;
+    let wanted = |m: &&Member| {
+        let mut methods = methods.iter();
+        methods.any(|(name, kind)| is(m, name.as_bytes(), kind.as_bytes()))
+    };
+    for method in all.iter().filter(wanted) {
         mixin(method).into_iter().for_each(&mut add);
         let code = method
             .about
@@ -245,6 +254,12 @@ pub fn change(bytes: &[u8], changes: &[Change]) -> Option<Vec<u8>> {
         Some(number)
     };
     let (mut new_fields, mut new_methods) = (Vec::new(), Vec::new());
+    let mut more_methods = 0;
+    let find = |name: &str, kind: &str| {
+        methods.iter().find(|m| {
+            texts[m.name as usize] == name.as_bytes() && texts[m.kind as usize] == kind.as_bytes()
+        })
+    };
     let mut renamed = Vec::new();
     for change in changes {
         match change {
@@ -255,10 +270,7 @@ pub fn change(bytes: &[u8], changes: &[Change]) -> Option<Vec<u8>> {
                 }
             }
             Change::Take { name, kind } => {
-                let method = methods.iter().find(|m| {
-                    texts[m.name as usize] == name.as_bytes()
-                        && texts[m.kind as usize] == kind.as_bytes()
-                })?;
+                let method = find(name, kind)?;
                 // Without code there is nothing to take.
                 if method.flags & (NATIVE | 0x0400) != 0 {
                     return None;
@@ -267,6 +279,23 @@ pub fn change(bytes: &[u8], changes: &[Change]) -> Option<Vec<u8>> {
                 for part in [method.flags | NATIVE, method.name, method.kind, 0] {
                     new_methods.extend_from_slice(&part.to_be_bytes());
                 }
+                more_methods += 1;
+            }
+            Change::Rest { name, kind } => {
+                let method = find(name, kind)?;
+                let mut copy = bytes[method.at..method.end].to_vec();
+                copy[2..4].copy_from_slice(&text(REST, &mut next)?.to_be_bytes());
+                // Sixteen more than where the section begins, which is where each loop ends.
+                const END: [u8; 3] = [0x10, 16, 0x60];
+                let ends: Vec<usize> = (0..copy.len().saturating_sub(2))
+                    .filter(|&at| copy[at..at + 3] == END)
+                    .collect();
+                if ends.len() != 3 {
+                    return None;
+                }
+                ends.iter().for_each(|&at| copy[at + 1] = 0);
+                new_methods.extend_from_slice(&copy);
+                more_methods += 1;
             }
         }
     }
@@ -283,7 +312,7 @@ pub fn change(bytes: &[u8], changes: &[Change]) -> Option<Vec<u8>> {
     result.extend_from_slice(&new_fields);
     let shift = grown + new_fields.len();
     result.extend_from_slice(&bytes[methods_at..methods_end]);
-    let methods_count = u16::try_from(methods.len() + new_methods.len() / 8).ok()?;
+    let methods_count = u16::try_from(methods.len() + more_methods).ok()?;
     result[methods_at + shift..][..2].copy_from_slice(&methods_count.to_be_bytes());
     for (at, name) in renamed {
         result[at + shift..][..2].copy_from_slice(&name.to_be_bytes());

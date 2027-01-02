@@ -2,6 +2,7 @@
 
 use super::know::Known;
 use super::parts::{NONE, Now};
+use super::sodium::{self, Asked};
 use crate::args;
 use crate::jvm::{Done, failed};
 use axial_land::Mesh;
@@ -21,6 +22,17 @@ pub struct Job {
     /// Where 1.16 wants the result.
     pub result: jobject,
     pub pack: jobject,
+    pub sodium: Option<Asked>,
+}
+
+impl Job {
+    /// The land for a question to the game.
+    pub fn land(&self, now: Now) -> Done<jobject> {
+        if let Some(asked) = &self.sodium {
+            asked.fill(now)?;
+        }
+        Ok(self.region)
+    }
 }
 
 /// A section that is ready.
@@ -31,9 +43,11 @@ pub struct Made<'a> {
 }
 
 impl Made<'_> {
-    pub fn give(&self, now: Now, job: &Job) -> Done<jobject> {
-        if now.old() {
-            super::old::give(self, now, job)
+    pub fn give(self, now: Now, job: &Job) -> Done<jobject> {
+        if let Some(asked) = &job.sodium {
+            sodium::give(now, self, job, asked)
+        } else if now.old() {
+            super::old::give(&self, now, job)
         } else if now.has("SectionCompiler") {
             self.give_section(now, job)
         } else if now.has("RenderRegionCache") {

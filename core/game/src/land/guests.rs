@@ -1,6 +1,7 @@
 //! The code of the game that the engine stands for. If a mod that nobody has looked at yet has
 //! changed it, the game builds its land itself.
 
+use super::sodium::sodium;
 use crate::names::Names;
 
 /// Where the light lies. If a mod keeps it in another place, the engine asks for it.
@@ -146,10 +147,75 @@ const KNOWN: &[&str] = &[
     "xfacthd/framedblocks/",
     // Asks for colours of its own on the thread that draws its map.
     "xaero/map/core/",
+    // Builds sections with its own code, in which the engine stands too.
+    "net/caffeinemc/",
+    // What it brings along to speak with mods.
+    "net/fabricmc/fabric/api/",
 ];
 
 /// The methods of one class of the game by their names and kinds.
 pub type Methods = Vec<(String, String)>;
+
+/// The same in Sodium, in every version.
+const SODIUM: &[(&str, &[&str])] = &[
+    (
+        sodium!("render/chunk/compile/tasks/ChunkBuilderMeshingTask"),
+        &["execute"],
+    ),
+    (
+        sodium!("render/chunk/compile/pipeline/BlockRenderer"),
+        &[
+            "renderModel",
+            "processQuad",
+            "colorizeQuad",
+            "tintQuad",
+            "bufferQuad",
+            "attemptPassDowngrade",
+            "getDowngradedPass",
+            "getBufferLayer",
+        ],
+    ),
+    (
+        sodium!("render/frapi/render/AbstractBlockRenderContext"),
+        QUADS,
+    ),
+    (sodium!("render/model/AbstractBlockRenderContext"), QUADS),
+    (
+        sodium!("render/chunk/compile/pipeline/DefaultFluidRenderer"),
+        &[
+            "render",
+            "isFullBlockFluidOccluded",
+            "isSideExposed",
+            "updateQuad",
+            "writeQuad",
+            "setVertex",
+            "fluidHeight",
+            "fluidCornerHeight",
+            "modifyHeight",
+        ],
+    ),
+    (
+        sodium!("model/light/smooth/SmoothLightPipeline"),
+        &["calculate"],
+    ),
+    (sodium!("model/light/smooth/AoFaceData"), &["initLightData"]),
+    (
+        sodium!("model/light/flat/FlatLightPipeline"),
+        &["calculate"],
+    ),
+    (sodium!("model/light/data/LightDataAccess"), &["compute"]),
+    (
+        sodium!("world/LevelSlice"),
+        &["copyData", "getBlockState", "getBrightness", "getColor"],
+    ),
+];
+
+const QUADS: &[&str] = &[
+    "shadeQuad",
+    "isFaceCulled",
+    "bufferDefaultModel",
+    "prepareAoInfo",
+];
 
 /// The classes that count, with their methods and whether they are about light alone.
 pub fn stands(names: &Names) -> Vec<(String, Methods, bool)> {
@@ -162,7 +228,13 @@ pub fn stands(names: &Names) -> Vec<(String, Methods, bool)> {
         let methods = methods.map(|m| (m.name.clone(), m.form())).collect();
         Some((names.class(class)?, methods, light))
     });
-    classes.collect()
+    let sodium = SODIUM.iter().map(|(class, methods)| {
+        let methods = methods.iter();
+        let methods = methods.map(|method| ((*method).to_owned(), String::new()));
+        ((*class).to_owned(), methods.collect(), false)
+    });
+    let sodium = sodium.filter(|_| names.has("SectionCompiler"));
+    classes.chain(sodium).collect()
 }
 
 pub fn known(names: &Names) -> Vec<&'static str> {

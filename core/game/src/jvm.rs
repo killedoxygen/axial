@@ -441,6 +441,18 @@ impl Env {
         Ok(())
     }
 
+    pub fn set_float(self, on: jobject, f: Field, to: f32) -> Done {
+        self.there(on)?;
+        jni!(self, v1_2.SetFloatField(on, f.id, to));
+        Ok(())
+    }
+
+    pub fn set_long(self, on: jobject, f: Field, to: i64) -> Done {
+        self.there(on)?;
+        jni!(self, v1_2.SetLongField(on, f.id, to));
+        Ok(())
+    }
+
     pub fn set_flag(self, on: jobject, f: Field, to: bool) -> Done {
         self.there(on)?;
         jni!(self, v1_2.SetBooleanField(on, f.id, to as jboolean));
@@ -467,6 +479,16 @@ impl Env {
             v1_2.GetLongArrayRegion(array, 0, to.len() as jint, to.as_mut_ptr())
         );
         self.check()
+    }
+
+    pub fn new_longs(self, from: &[i64]) -> Done<jobject> {
+        let array = jni!(self, v1_2.NewLongArray(from.len() as jint));
+        self.check()?;
+        jni!(
+            self,
+            v1_2.SetLongArrayRegion(array, 0, from.len() as jint, from.as_ptr())
+        );
+        Ok(array)
     }
 
     pub fn ints(self, array: jobject) -> Done<Vec<u32>> {
@@ -686,6 +708,51 @@ impl Tools {
             free(self.0.cast(), all.cast());
         }
         found.ok_or_else(|| Failed("no field".into()))
+    }
+
+    /// The name and the kind of the first method that fits.
+    pub fn method(
+        self,
+        class: jclass,
+        fits: &dyn Fn(&str, &str) -> bool,
+    ) -> Option<(String, String)> {
+        type Methods =
+            unsafe extern "system" fn(*mut c_void, jclass, *mut jint, *mut *mut jmethodID) -> jint;
+        type Name = unsafe extern "system" fn(
+            *mut c_void,
+            jmethodID,
+            *mut *mut c_char,
+            *mut *mut c_char,
+            *mut *mut c_char,
+        ) -> jint;
+        type Free = unsafe extern "system" fn(*mut c_void, *mut c_void) -> jint;
+        let (mut count, mut all) = (0, null_mut());
+        let mut found = None;
+        // SAFETY: as the specification describes it; what the machine gave is freed once.
+        unsafe {
+            let methods: Methods = std::mem::transmute(self.function(52));
+            let called: Name = std::mem::transmute(self.function(64));
+            let free: Free = std::mem::transmute(self.function(47));
+            if methods(self.0.cast(), class, &raw mut count, &raw mut all) != 0 {
+                return None;
+            }
+            for &id in std::slice::from_raw_parts(all, count as usize) {
+                let (mut text, mut kind) = (null_mut(), null_mut());
+                let to = (&raw mut text, &raw mut kind);
+                if called(self.0.cast(), id, to.0, to.1, null_mut()) != 0 {
+                    continue;
+                }
+                let name = CStr::from_ptr(text).to_string_lossy();
+                let of = CStr::from_ptr(kind).to_string_lossy();
+                if found.is_none() && fits(&name, &of) {
+                    found = Some((name.into_owned(), of.into_owned()));
+                }
+                free(self.0.cast(), text.cast());
+                free(self.0.cast(), kind.cast());
+            }
+            free(self.0.cast(), all.cast());
+        }
+        found
     }
 
     /// The class that wrote a method.

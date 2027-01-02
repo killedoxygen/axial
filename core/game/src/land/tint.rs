@@ -6,10 +6,18 @@ use super::parts::{NONE, Now};
 use super::read::Values;
 use crate::args;
 use crate::jvm::{Done, Env, Failed, Kept};
-use axial_land::{BiomeBlend, Biomes, Palette, ROW, WIDE};
+use axial_land::{AROUND, BiomeBlend, Biomes, Palette, ROW, WIDE};
 use jni_sys::{JNIEnv, jint, jobject};
 use std::cell::Cell;
 use std::ffi::c_void;
+
+/// Where the blocks before, in and behind a section lie in their chunks, where they go, and how
+/// many they are.
+pub const PARTS: [(usize, usize, usize); 3] = [
+    (16 - AROUND, 0, AROUND),
+    (0, AROUND, 16),
+    (0, 16 + AROUND, AROUND),
+];
 
 /// Stands for the land in front of a colour function, to see what it asks.
 pub struct Probe {
@@ -93,6 +101,7 @@ impl Probe {
                         resolver,
                         by,
                         alone: false,
+                        flows: false,
                     }
                 }
                 Some(_) => return Ok(Tint::Ask),
@@ -125,6 +134,7 @@ pub fn blend(now: Now, level: jobject) -> Done<BiomeBlend> {
         seed: 0,
         flat: false,
         opaque: now.has("BlockStateModelSet"),
+        twice: false,
     };
     // The newest game has no crooked borders.
     if now.has("Level.getBiomeManager") {
@@ -199,16 +209,7 @@ pub fn read(
     } else {
         0
     };
-    let held = now.has("Holder");
-    let mut value = |holder: jobject| {
-        if !held {
-            return number(holder);
-        }
-        let biome = now.object(holder, "Holder.value", &[])?;
-        let found = number(biome);
-        env.drop(biome);
-        found
-    };
+    let mut value = |holder: jobject| biome_of(now, holder, number);
     // The newest game keeps a biome for every block.
     let exact = now.takes("LevelChunkSection.getBiome", 3);
     for column in 0..9 {
@@ -217,8 +218,29 @@ pub fn read(
             let place = args![at[0] + x as i32 - 1, at[2] + z as i32 - 1];
             let chunk = now.object(level, "Level.getChunk", place)?;
             if !now.exactly(chunk, "LevelChunk")? {
-                // At the edge of the land, where the game has to say what lies behind it.
-                return Ok(false);
+                // Behind the edge of the land the game has one biome for everything.
+                let beyond = [
+                    "LevelReader.getUncachedNoiseBiome",
+                    "LevelReader.getUncachedBiome",
+                ];
+                let Some(beyond) = beyond.into_iter().find(|name| now.has(name)) else {
+                    return Ok(false);
+                };
+                if chunk.is_null() || !now.flag(chunk, "LevelChunk.isEmpty", &[])? {
+                    return Ok(false);
+                }
+                let biome = value(now.object(level, beyond, args![0, 0, 0])?)?;
+                if exact {
+                    let ((_, to_x, wide), (_, to_z, deep)) = (PARTS[x], PARTS[z]);
+                    for (at, row) in biomes.blocks().chunks_exact_mut(ROW).enumerate() {
+                        if (to_z..to_z + deep).contains(&(at % ROW)) {
+                            row[to_x..to_x + wide].fill(biome);
+                        }
+                    }
+                } else {
+                    (0..WIDE).for_each(|y| put(biomes, [x, y, z], &[biome; 16]));
+                }
+                return Ok(true);
             }
             if now.has("ChunkBiomeContainer") {
                 column_before(now, chunk, [x, z], at[1], flat, biomes, &mut value)?;
@@ -231,28 +253,17 @@ pub fn read(
                 now.get(section, "LevelChunkSection.biomes")
             };
             if exact {
-                // Where the blocks before, in and behind the section lie, and where they go.
-                let parts = [(8, 0, 8), (0, 8, 16), (0, 24, 8)];
-                let ((from_x, to_x, wide), (from_z, to_z, deep)) = (parts[x], parts[z]);
-                for (near, high) in [(-1, 1), (0, 16), (1, 1)] {
+                for near in -1..=1 {
                     let section = at[1] - low + near;
                     let there = section.clamp(0, count - 1);
                     boxes.read(now, container(there)?, 4096, &mut value)?;
-                    for y in 0..high {
-                        // Above and below the land lie the biomes of its last rows.
-                        let row = match (section - there, near) {
-                            (0, 0) => y,
-                            (0, 1) | (-1, _) => 0,
-                            _ => 15,
-                        };
-                        let to_y = [0, 1, 17][(near + 1) as usize] + y;
-                        for z in 0..deep {
-                            let from = (row * 16 + from_z + z) * 16 + from_x;
-                            let to = (to_y * ROW + to_z + z) * ROW + to_x;
-                            let values = &boxes.values[from..from + wide];
-                            biomes.blocks()[to..to + wide].copy_from_slice(values);
-                        }
-                    }
+                    // Above and below the land lie the biomes of its last rows.
+                    let row = |y| match section - there {
+                        0 => y,
+                        ..0 => 0,
+                        _ => 15,
+                    };
+                    put_blocks(biomes, [x, (near + 1) as usize, z], row, &boxes.values);
                 }
                 return Ok(true);
             }
@@ -281,8 +292,43 @@ pub fn read(
     Ok(true)
 }
 
+/// The number of a biome, which later games keep in a holder.
+pub fn biome_of(
+    now: Now,
+    holder: jobject,
+    number: &mut dyn FnMut(jobject) -> Done<u16>,
+) -> Done<u16> {
+    if !now.has("Holder") {
+        return number(holder);
+    }
+    let biome = now.object(holder, "Holder.value", &[])?;
+    let found = number(biome);
+    now.env.drop(biome);
+    found
+}
+
+/// Lays the biomes of the blocks of one section where they belong. `row` says from which of its
+/// rows they come.
+pub fn put_blocks(
+    biomes: &mut Biomes,
+    [x, y, z]: [usize; 3],
+    row: impl Fn(usize) -> usize,
+    values: &[u16],
+) {
+    let ((from_x, to_x, wide), (from_z, to_z, deep)) = (PARTS[x], PARTS[z]);
+    // Only one row of the sections above and below counts.
+    let (first, to_y, high) = [(15, 0, 1), (0, 1, 16), (0, 17, 1)][y];
+    for y in 0..high {
+        for z in 0..deep {
+            let from = (row(first + y) * 16 + from_z + z) * 16 + from_x;
+            let to = ((to_y + y) * ROW + to_z + z) * ROW + to_x;
+            biomes.blocks()[to..to + wide].copy_from_slice(&values[from..from + wide]);
+        }
+    }
+}
+
 /// Lays one layer of a chunk where it belongs.
-fn put(biomes: &mut Biomes, [x, y, z]: [usize; 3], row: &[u16]) {
+pub fn put(biomes: &mut Biomes, [x, y, z]: [usize; 3], row: &[u16]) {
     for (i, part) in row.chunks_exact(4).enumerate() {
         let to = (y * WIDE + z * 4 + i) * WIDE + x * 4;
         biomes.cells[to..to + 4].copy_from_slice(part);
@@ -376,6 +422,10 @@ pub struct Colors<'a> {
 }
 
 impl Palette for Colors<'_> {
+    fn number(&self) -> u8 {
+        self.resolver
+    }
+
     fn even(&mut self, biome: u16) -> Option<u32> {
         match self.known.hues[self.resolver as usize][biome as usize] {
             Hue::Even(color) => Some(color),
