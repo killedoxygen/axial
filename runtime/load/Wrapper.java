@@ -79,7 +79,9 @@ public final class Wrapper {
             Link.Transform bytes = name -> {
                 if (starts(name, excluded) || starts(name, untouched)) return null;
                 String stored = (String) original.invoke(loader, name);
-                return (byte[]) run.invoke(loader, stored, name, loader.getClassBytes(stored));
+                byte[] found = loader.getClassBytes(stored);
+                if (Link.game(name)) link.original = unmodded(loader.getTransformers(), stored, name, found);
+                return (byte[]) run.invoke(loader, stored, name, found);
             };
             // This loader takes one class at a time, under its own lock.
             names.addAll(mods);
@@ -93,6 +95,13 @@ public final class Wrapper {
         } catch (Throwable failure) {
             Link.end(failure);
         }
+    }
+
+    /** A class of the game as Forge has it. Its archive lacks the patches of Forge and the names that mods use. */
+    private static byte[] unmodded(List<IClassTransformer> all, String stored, String name, byte[] bytes) {
+        for (IClassTransformer transformer : all)
+            if (transformer.getClass().getName().matches("(net\\.minecraftforge|cpw\\.mods)\\.fml\\.common\\.asm\\.transformers\\.(Patching|Deobfuscation)Transformer")) bytes = transformer.transform(stored, name, bytes);
+        return bytes;
     }
 
     private static boolean starts(String name, Set<String> prefixes) {
