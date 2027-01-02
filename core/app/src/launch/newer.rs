@@ -2,8 +2,8 @@
 //! image and compiles better code. The release, its loader and every mod have
 //! to be known to run on it; everything else keeps the Java of its release.
 //!
-//! TODO(optimization): nothing here runs for now, because `has_prepared_start` only admits releases
-//! for Java 21 and later. Bring prepared starts back for 1.13 to 1.17.1 once each release is shown
+//! TODO(optimization): nothing here runs for now, because `has_prepared_start` admits none of
+//! these releases. Bring prepared starts back for 1.13 to 1.17.1 once each release is shown
 //! to play on Windows as smoothly as its original start.
 
 use super::{

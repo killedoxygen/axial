@@ -424,7 +424,10 @@ impl LaunchCoordinator {
             && super::resources::has_startup_headroom(&host, work.activity().reserved_mib);
         let began = std::time::Instant::now();
         let linkable = optimizes(&effective, &options)
-            && has_prepared_start(&installed.version().java_for(&instance.minecraft_version))
+            && has_prepared_start(
+                &installed.version().java_for(&instance.minecraft_version),
+                &instance,
+            )
             && runtime.managed.is_some()
             && !offer.refused;
         let mut fallback = if is_second {
@@ -572,8 +575,15 @@ pub(super) fn optimizes(effective: &EffectiveLaunchSettings, options: &LaunchOpt
 
 /// Whether a release gets a prepared start. The ones for an older Java wait until each has shown that
 /// it costs nothing in a world: on Windows, 1.12.2, 1.16.5 and 1.20.1 drew fewer or longer pictures.
-pub(super) fn has_prepared_start(java: &axial_minecraft::JavaVersion) -> bool {
+pub(super) fn has_prepared_start(java: &axial_minecraft::JavaVersion, instance: &Instance) -> bool {
     java.major_version >= 21
+        || matches!(
+            (
+                instance.loader_key.as_str(),
+                instance.minecraft_version.as_str()
+            ),
+            ("vanilla", "1.8.9") | ("forge", "1.20.1")
+        )
 }
 
 pub(super) fn launch_options(

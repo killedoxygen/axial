@@ -10,7 +10,7 @@ The compiler finds each place by the structure of the code, never by a version n
 ## When the original command runs
 
 - **`Optimize automatically` is off.**
-- **The release needs a Java older than 21.** [Only releases for Java 21 and later](../core/app/src/launch/coordinator.rs) get a prepared start for now. The compiler can prepare older ones too, but on Windows plain 1.12.2, Forge 1.16.5 with 8 mods, plain 1.20.1 and Fabric 1.20.1 with 42 mods then drew fewer or longer pictures in a world.
+- **The release needs a Java older than 21.** [Of the older releases](../core/app/src/launch/coordinator.rs), only 1.8.9 without mods and Forge 1.20.1 get a prepared start for now. The compiler can prepare the others too, but on Windows plain 1.12.2, Forge 1.16.5 with 8 mods, plain 1.20.1 and Fabric 1.20.1 with 42 mods then drew fewer or longer pictures in a world.
 - **The player chose a Java or added Java arguments.**
 - **Nothing is prepared yet, or something has changed since.** The start doesn't wait. Preparation follows once no game runs. A new Minecraft release can be played at once, whether the compiler knows it or not.
 - **The prepared game failed.** If it crashes before its title, the same Play starts it once more with the original command.

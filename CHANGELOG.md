@@ -8,6 +8,11 @@ bullets. `## [Unreleased]` collects work that has not shipped yet.
 
 ## [Unreleased]
 
+### Speed
+- Minecraft 1.8.9 without mods and Forge 1.20.1 now start as quickly as newer versions do. On a slow Windows computer, a Forge 1.20.1 pack with 39 mods showed the title after 25 seconds instead of 53
+- Opening a world no longer keeps every helper thread busy with the search for strongholds, so the land around you comes sooner
+- Making and drawing new land takes less work, because the game asks only once for the same biomes, springs and block colours
+
 ### Fixes
 - The mark on an instance is easy to see on every colour. On some, the NeoForge fox was dark and hard to make out
 

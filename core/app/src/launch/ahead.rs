@@ -349,7 +349,7 @@ impl LaunchCoordinator {
         let own = Box::pin(own.prepare_for_launch(&required, path, cancel));
         let own = own.await.ok()?;
         let mods = self.admitted_mods(instance, game).await.ok()?;
-        if is_helped && !has_prepared_start(&required) {
+        if is_helped && !has_prepared_start(&required, instance) {
             return None;
         }
         let mut newer = None;
