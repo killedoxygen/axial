@@ -128,7 +128,7 @@ def unhidden(version,wanted,path):
 # Mojang gave out no names before 1.14. What the flight needs, under the names that it has later, by the numbers that Forge gave to it.
 OLD={'client/Minecraft':'Minecraft instance=field_71432_P screen=field_71462_r level=field_71441_e player=field_71439_g singleplayerServer=field_71437_Z frameTimer=field_181542_y levelRenderer=field_71438_f launchIntegratedServer=func_71371_a execute=func_152344_a',
  'server/MinecraftServer':'MinecraftServer tickCount=field_71315_w tickTimes=field_71311_j execute=func_152344_a','util/FrameTimer':'FrameTimer loggedTimes=field_181752_a logEnd=field_181755_d',
- 'client/multiplayer/WorldClient':'ClientLevel chunks=field_73033_b','client/multiplayer/ChunkProviderClient':'ClientChunkCache loaded=field_73237_c,field_73236_b','client/renderer/RenderGlobal':'LevelRenderer chunksToUpdate=field_175009_l',
+ 'client/multiplayer/WorldClient':'ClientLevel chunks=field_73033_b','client/multiplayer/ChunkProviderClient':'ClientChunkCache loaded=field_73237_c,field_73236_b','client/renderer/RenderGlobal':'LevelRenderer chunksToUpdate=field_175009_l getChunkStatistics=func_72735_c',
  'entity/Entity':'Entity yRot=field_70177_z xRot=field_70125_A setPos=func_70107_b setDeltaMovement=func_70016_h blockPosition=func_180425_c','entity/player/EntityPlayer':'Player abilities=field_71075_bZ','entity/player/PlayerCapabilities':'Abilities mayfly=field_75101_c flying=field_75100_b',
  'client/gui/GuiMainMenu':'TitleScreen','util/EnumFacing':'Direction','world/World':'Level getBiome=func_180494_b','world/biome/Biome':'Biome name=field_76791_y','world/biome/BiomeGenBase':'Biome name=field_76791_y'}
 def numbered(version):

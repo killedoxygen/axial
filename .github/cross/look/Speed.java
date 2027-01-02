@@ -20,7 +20,7 @@ final class Speed extends World {
         }
     }
 
-    final Rows frames = new Rows(), ticks = new Rows(), collections = new Rows(), chunks = new Rows(), queue = new Rows();
+    final Rows frames = new Rows(), ticks = new Rows(), collections = new Rows(), chunks = new Rows(), queue = new Rows(), inPicture = new Rows();
     final List<String> notes = Collections.synchronizedList(new ArrayList<>());
     volatile boolean over;
     private final OperatingSystemMXBean os = ManagementFactory.getOperatingSystemMXBean();
@@ -163,9 +163,10 @@ final class Speed extends World {
         clock.scheduleAtFixedRate(() -> soon(() -> { try { step(); } catch (Exception e) { Look.say("step failed " + e); } }), 0, 50, TimeUnit.MILLISECONDS);
         // The world counts as drawn once nothing waits to be drawn for a second.
         Object renderer = G.get(game, "Minecraft.levelRenderer");
+        Method stats = G.m(G.has("LevelRenderer.getSectionStatistics") ? "LevelRenderer.getSectionStatistics" : "LevelRenderer.getChunkStatistics");
         Field left = G.has("LevelRenderer.chunksToUpdate") ? G.f("LevelRenderer.chunksToUpdate") : null;
         Method drawn = left != null ? null : G.m(G.has("LevelRenderer.hasRenderedAllSections") ? "LevelRenderer.hasRenderedAllSections" : "LevelRenderer.hasRenderedAllChunks");
-        clock.scheduleAtFixedRate(() -> soon(() -> { try { queue.add(Look.ms(), (left != null ? size(left.get(renderer)) == 0 : (boolean) drawn.invoke(renderer)) ? 1 : 0); } catch (Exception e) { Look.say("drawn failed " + e); } }), 0, 100, TimeUnit.MILLISECONDS);
+        clock.scheduleAtFixedRate(() -> soon(() -> { try { queue.add(Look.ms(), (left != null ? size(left.get(renderer)) == 0 : (boolean) drawn.invoke(renderer)) ? 1 : 0); inPicture.add(Look.ms(), pieces(stats.invoke(renderer))); } catch (Exception e) { Look.say("drawn failed " + e); } }), 0, 100, TimeUnit.MILLISECONDS);
         double first = number("first"), travel = number("travel"), rest = number("rest"), stand = number("stand"), capped = number("capped");
         // Without a flight the first seconds in the world count.
         if (number("states") > 0 && travel == 0) states(first);
@@ -272,11 +273,17 @@ final class Speed extends World {
         } catch (Throwable t) { Look.say("at unknown " + t); }
     }
 
+    /** The game counts the pieces of land in its picture for its own overview: "C: 123/4567 ...". */
+    private static int pieces(Object text) {
+        java.util.regex.Matcher count = java.util.regex.Pattern.compile("C: (\\d+)").matcher(String.valueOf(text));
+        return count.find() ? Integer.parseInt(count.group(1)) : -1;
+    }
+
     void write() throws Exception {
         try (PrintWriter to = new PrintWriter(new OutputStreamWriter(new GZIPOutputStream(new FileOutputStream(Look.out + ".rows.gz")), "UTF-8"))) {
             synchronized (notes) { for (String note : notes) to.println(note); }
-            String[] names = {"frames", "ticks", "collections", "chunks", "drawn"};
-            Rows[] all = {frames, ticks, collections, chunks, queue};
+            String[] names = {"frames", "ticks", "collections", "chunks", "drawn", "shown"};
+            Rows[] all = {frames, ticks, collections, chunks, queue, inPicture};
             for (int k = 0; k < all.length; k++) {
                 StringBuilder text = new StringBuilder("{\"rows\":\"" + names[k] + "\",\"at\":[");
                 int last = 0;
