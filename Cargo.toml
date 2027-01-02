@@ -4,6 +4,7 @@ members = [
   "apps/desktop",
   "core/app",
   "core/fs",
+  "core/land",
   "core/minecraft",
   "core/resource",
 ]

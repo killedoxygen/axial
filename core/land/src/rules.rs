@@ -1,0 +1,114 @@
+//! What differs between games, as far as it can be seen in their shapes.
+
+/// How a block with several looks takes one of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    /// The upper bits of the place itself.
+    Place,
+    /// The next long of a random that starts at the place.
+    Long,
+    /// The next number below the total of such a random.
+    Below,
+}
+
+/// What a finished corner looks like in memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layout {
+    /// Place, colour, picture, light.
+    Plain,
+    /// The same with a direction.
+    Directed,
+    /// One row for a face, which names a shape that all equal faces share.
+    Shared,
+}
+
+/// The order of the multiplications, which decides the last bit of a colour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Colour {
+    /// The colour in the picture times light and tint, which are multiplied first.
+    Painted,
+    /// All three as parts of one.
+    Unit,
+    /// The colour stays a whole number until the end.
+    Whole,
+    /// Light and tint stay apart.
+    Apart,
+}
+
+/// How four lights become one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Blend {
+    /// A dark corner counts like the middle.
+    Dark,
+    /// The same, and a corner without sky takes the sky of the middle. A middle with hardly any light changes nothing.
+    Sky,
+}
+
+/// Where a fluid takes the heights of its corners from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Corners {
+    /// What is missing to a full block, averaged over the four blocks around a corner.
+    Missing,
+    /// The heights themselves, over the same four blocks.
+    Around,
+    /// The block itself, its two neighbours and the block between them.
+    Between,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct FluidRules {
+    pub corners: Corners,
+    /// Places are added in short numbers.
+    pub short: bool,
+    /// Pictures are measured in sixteenths.
+    pub sixteenths: bool,
+    /// The picture on top shrinks towards its middle by what its sprite says.
+    pub shrinks: bool,
+    /// A side takes the light of the block that it looks at.
+    pub side_light: bool,
+    /// Sides are seen by the same table as those of blocks.
+    pub by_table: bool,
+    /// The length of the flow is rounded to a short number.
+    pub short_length: bool,
+    /// The quarter turn is taken off before the angle becomes a short number.
+    pub turned_first: bool,
+    /// Angles are rounded to the nearest entry of the table.
+    pub rounds_angles: bool,
+    /// The order in which its walls are made.
+    pub sides: [usize; 4],
+    /// Below this length there is no flow.
+    pub still: f64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Rules {
+    pub pick: Pick,
+    pub layout: Layout,
+    pub colour: Colour,
+    pub blend: Blend,
+    /// All sides of one part come before the next part.
+    pub parts_first: bool,
+    /// Both corners behind a closed edge take the light of the first neighbour.
+    pub first_corner: bool,
+    /// The plants of one column stand alike, whatever their height.
+    pub column_offset: bool,
+    /// Blocks that shine do so only for themselves, not for whoever looks at their place.
+    pub own_light: bool,
+    pub fluid: FluidRules,
+}
+
+impl Rules {
+    pub const fn directed(pick: Pick, colour: Colour, fluid: FluidRules) -> Self {
+        Self {
+            pick,
+            layout: Layout::Directed,
+            colour,
+            blend: Blend::Dark,
+            parts_first: false,
+            first_corner: true,
+            column_offset: true,
+            own_light: false,
+            fluid,
+        }
+    }
+}

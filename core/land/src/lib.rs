@@ -1,0 +1,39 @@
+//! Turns the blocks of a section into its finished shapes.
+//!
+//! The engine knows no version of Minecraft. [`Rules`] says how a game does its sums, a
+//! [`Catalog`] holds what its blocks look like, and a [`Section`] is the land itself. The bytes
+//! that come out are the ones that the game would have made, in the same order.
+
+mod build;
+mod catalog;
+mod fluid;
+mod light;
+mod rules;
+mod sight;
+
+pub use build::{Builder, Colors, Mesh, Section, Tint};
+pub use catalog::{Catalog, Fluid, FluidState, Model, Offset, Part, Quad, Source, Sprite, State};
+pub use rules::{Blend, Colour, Corners, FluidRules, Layout, Pick, Rules};
+
+/// A section is read with two blocks of its surroundings on every side.
+pub const SIDE: usize = 20;
+pub const CELLS: usize = SIDE * SIDE * SIDE;
+
+/// Down, up, north, south, west, east: the order of the game.
+pub const DOWN: usize = 0;
+pub const UP: usize = 1;
+pub const NORTH: usize = 2;
+pub const SOUTH: usize = 3;
+pub const WEST: usize = 4;
+pub const EAST: usize = 5;
+
+/// How far apart two neighbours lie in the list of cells.
+pub(crate) const STEP: [isize; 6] = [-400, 400, -20, 20, -1, 1];
+
+pub(crate) const fn cell(x: usize, y: usize, z: usize) -> usize {
+    ((y + 2) * SIDE + z + 2) * SIDE + x + 2
+}
+
+pub(crate) const fn step(at: usize, side: usize) -> usize {
+    at.wrapping_add_signed(STEP[side])
+}

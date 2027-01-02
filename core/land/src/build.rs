@@ -1,0 +1,664 @@
+//! One pass over a section: find the faces that can be seen, light them, write them.
+
+use crate::catalog::{
+    AMBIENT, AT_WALL, Catalog, EASY, Face, HIDES, LEVEL, LOOSE, Look, NO_LAYER, NO_TINT, Node, ODD,
+    OPAQUE, Offset, PARTIAL, WET, WHITE,
+};
+use crate::light::{Corners, corners, weighted};
+use crate::{CELLS, Colour, Layout, Pick, SIDE, cell, sight, step};
+use std::collections::HashMap;
+
+/// The colours of a state in a section.
+#[derive(Clone, Copy)]
+pub enum Colors<'a> {
+    One(u32),
+    /// One for every block, by height, depth and width.
+    Each(&'a [u32; 4096]),
+}
+
+pub struct Tint<'a> {
+    pub state: u16,
+    /// What its faces ask for; nothing stands for its fluid.
+    pub index: Option<u32>,
+    pub colors: Colors<'a>,
+}
+
+/// The land around one section.
+pub struct Section<'a> {
+    pub origin: [i32; 3],
+    pub cells: &'a [u16; CELLS],
+    /// Sky in the upper and block light in the lower half.
+    pub light: &'a [u8; CELLS],
+    /// Sorted by state.
+    pub tints: &'a [Tint<'a>],
+}
+
+/// What becomes visible of a section.
+#[derive(Default)]
+pub struct Mesh {
+    /// The finished corners of every layer.
+    pub layers: Vec<Vec<u32>>,
+    /// How many faces each layer shows; behind them lie the shapes that they share.
+    pub faces: Vec<u32>,
+    /// Which sides see each other through the section, six bits for each side.
+    pub sight: u64,
+    shared: Vec<Shared>,
+}
+
+/// The shapes that the faces of one layer name by number.
+#[derive(Default)]
+struct Shared {
+    known: HashMap<u32, u32>,
+    fluid: HashMap<[u32; 32], u32>,
+    words: Vec<u32>,
+}
+
+/// Builds section after section in the same memory.
+pub struct Builder<'a> {
+    catalog: &'a Catalog,
+    tells: Box<[u32; CELLS]>,
+    /// Where the tints of a state begin.
+    tints: Vec<u16>,
+    chosen: Vec<u32>,
+}
+
+/// The random of Java.
+struct Random(u64);
+
+impl Random {
+    fn new(seed: i64) -> Self {
+        Self((seed as u64 ^ 0x5_DEEC_E66D) & 0xFFFF_FFFF_FFFF)
+    }
+    fn next(&mut self, bits: u32) -> i32 {
+        self.0 = self.0.wrapping_mul(0x5_DEEC_E66D).wrapping_add(0xB) & 0xFFFF_FFFF_FFFF;
+        (self.0 >> (48 - bits)) as i32
+    }
+    fn long(&mut self) -> i64 {
+        (i64::from(self.next(32)) << 32).wrapping_add(i64::from(self.next(32)))
+    }
+    fn below(&mut self, bound: i32) -> i32 {
+        if bound & (bound - 1) == 0 {
+            return ((i64::from(bound) * i64::from(self.next(31))) >> 31) as i32;
+        }
+        loop {
+            let bits = self.next(31);
+            let value = bits % bound;
+            if bits.wrapping_sub(value).wrapping_add(bound - 1) >= 0 {
+                return value;
+            }
+        }
+    }
+}
+
+/// The number that the game makes out of a place.
+pub(crate) fn place(x: i32, y: i32, z: i32) -> i64 {
+    let l = i64::from(x.wrapping_mul(3_129_871))
+        ^ i64::from(z).wrapping_mul(116_129_781)
+        ^ i64::from(y);
+    l.wrapping_mul(l)
+        .wrapping_mul(42_317_861)
+        .wrapping_add(l.wrapping_mul(11))
+}
+
+#[inline(always)]
+pub(crate) fn colour(rule: Colour, paint: u32, light: f32, tint: [f32; 3]) -> u32 {
+    let part = |i: usize| {
+        let paint = (paint >> (i * 8) & 0xFF) as f32;
+        (match rule {
+            Colour::Painted => paint * (light * tint[i]),
+            Colour::Unit => paint / 255.0 * light * tint[i] * 255.0,
+            Colour::Whole | Colour::Apart => paint * light * tint[i],
+        }) as i32 as u32
+    };
+    let (red, green, blue) = (part(0), part(1), part(2));
+    let alpha = if rule == Colour::Painted {
+        paint & 0xFF00_0000
+    } else {
+        0xFF00_0000
+    };
+    // Faces outside their block can be brighter than white. Here the game lets that run into the next colour.
+    let (red, green) = if rule == Colour::Whole {
+        (red | green >> 8, green | blue >> 8)
+    } else {
+        (red, green)
+    };
+    alpha | (blue & 0xFF) << 16 | (green & 0xFF) << 8 | red & 0xFF
+}
+
+pub(crate) fn parts_of(color: u32) -> [f32; 3] {
+    [16, 8, 0].map(|shift| (color >> shift & 0xFF) as f32 / 255.0)
+}
+
+impl<'a> Builder<'a> {
+    pub fn new(catalog: &'a Catalog) -> Self {
+        Self {
+            catalog,
+            tells: Box::new([0; CELLS]),
+            tints: vec![u16::MAX; catalog.states.len()],
+            chosen: Vec::new(),
+        }
+    }
+
+    pub fn build(&mut self, section: &Section<'_>, mesh: &mut Mesh) {
+        let layers = self.layers();
+        mesh.layers.resize_with(layers, Vec::new);
+        mesh.layers.iter_mut().for_each(Vec::clear);
+        self.look_around(section);
+        for (i, tint) in section.tints.iter().enumerate().rev() {
+            self.tints[tint.state as usize] = i as u16;
+        }
+        let shared = self.catalog.rules.layout == Layout::Shared;
+        if shared {
+            mesh.shared.resize_with(layers, Shared::default);
+        }
+
+        let tasks = &self.catalog.tasks;
+        // Which blocks hide what is behind them, with one row more on every side.
+        let mut hides = [[0u32; 18]; 18];
+        for (y, plane) in hides.iter_mut().enumerate() {
+            for (z, row) in plane.iter_mut().enumerate() {
+                let from = ((y + 1) * SIDE + z + 1) * SIDE + 1;
+                let cells = &section.cells[from..from + 18];
+                *row = cells
+                    .iter()
+                    .enumerate()
+                    .map(|(x, &s)| u32::from(tasks[s as usize] & HIDES) << x)
+                    .sum();
+            }
+        }
+        let mut closed = [0u16; 256];
+        // The order of the game, which decides what lies above what in the picture.
+        for z in 0..16 {
+            for y in 0..16 {
+                let from = cell(0, y, z);
+                let (mut easy, mut special, mut opaque) = (0u32, 0u32, 0u32);
+                for (x, &s) in section.cells[from..from + 16].iter().enumerate() {
+                    let task = u32::from(tasks[s as usize]);
+                    easy |= ((task / u32::from(EASY)) & 1) << x;
+                    special |= u32::from(task & u32::from(ODD | LOOSE | WET) != 0) << x;
+                    opaque |= ((task / u32::from(OPAQUE)) & 1) << x;
+                }
+                closed[y << 4 | z] = opaque as u16;
+                let row = hides[y + 1][z + 1];
+                let shown = [
+                    !(hides[y][z + 1] >> 1),
+                    !(hides[y + 2][z + 1] >> 1),
+                    !(hides[y + 1][z] >> 1),
+                    !(hides[y + 1][z + 2] >> 1),
+                    !row,
+                    !(row >> 2),
+                ];
+                let any = easy & (shown[0] | shown[1] | shown[2] | shown[3] | shown[4] | shown[5]);
+                let mut todo = (any | special) & 0xFFFF;
+                while todo != 0 {
+                    let x = todo.trailing_zeros() as usize;
+                    todo &= todo - 1;
+                    let sides = (0..6)
+                        .map(|side| (shown[side] >> x & 1) << side)
+                        .sum::<u32>() as u8;
+                    self.block(section, mesh, [x, y, z], sides);
+                }
+            }
+        }
+        mesh.sight = sight::sight(&closed);
+        for tint in section.tints {
+            self.tints[tint.state as usize] = u16::MAX;
+        }
+        let size = match self.catalog.rules.layout {
+            Layout::Plain => 28,
+            Layout::Directed => 32,
+            Layout::Shared => 8,
+        };
+        mesh.faces.clear();
+        mesh.faces
+            .extend(mesh.layers.iter().map(|layer| (layer.len() / size) as u32));
+        if shared {
+            for (layer, shared) in mesh.layers.iter_mut().zip(&mut mesh.shared) {
+                layer.append(&mut shared.words);
+                shared.known.clear();
+                shared.fluid.clear();
+            }
+        }
+    }
+
+    fn layers(&self) -> usize {
+        let states = self.catalog.states.iter().filter_map(|s| s.layer);
+        let faces = self
+            .catalog
+            .faces
+            .iter()
+            .map(|f| f.layer)
+            .filter(|&l| l != NO_LAYER);
+        states
+            .chain(faces)
+            .chain(self.catalog.fluids.iter().map(|f| f.layer))
+            .max()
+            .map_or(0, |l| l as usize + 1)
+    }
+
+    /// Joins the light of every cell with what its block tells its neighbours.
+    fn look_around(&mut self, section: &Section<'_>) {
+        for ((tell, &state), &light) in self.tells.iter_mut().zip(section.cells).zip(section.light)
+        {
+            let own = self.catalog.tells[state as usize];
+            let light = u32::from(light);
+            *tell = (light >> 4 << 20 | own & 0xF0_0000)
+                | (light & 0xF).max(own >> 4 & 0xF) << 4
+                | own & 0xF;
+        }
+    }
+
+    /// The light at a place for a block that shines itself.
+    fn light_for(&self, section: &Section<'_>, at: usize, state: usize) -> u32 {
+        let state = &self.catalog.states[state];
+        if state.emissive {
+            return 0xF0_00F0;
+        }
+        let light = u32::from(section.light[at]);
+        light >> 4 << 20 | (light & 0xF).max(u32::from(state.emission)) << 4
+    }
+
+    pub(crate) fn tell(&self, at: usize) -> u32 {
+        self.tells[at]
+    }
+
+    pub(crate) fn catalog(&self) -> &'a Catalog {
+        self.catalog
+    }
+
+    pub(crate) fn color(
+        &self,
+        section: &Section<'_>,
+        state: usize,
+        index: Option<u32>,
+        [x, y, z]: [usize; 3],
+    ) -> Option<u32> {
+        let first = self.tints[state] as usize;
+        let tint = section
+            .tints
+            .get(first..)?
+            .iter()
+            .take_while(|t| t.state as usize == state)
+            .find(|t| t.index == index)?;
+        Some(match tint.colors {
+            Colors::One(color) => color,
+            Colors::Each(field) => field[y << 8 | z << 4 | x],
+        })
+    }
+
+    fn choose(&mut self, look: Look, random: &mut Random, place: i64) {
+        let catalog = self.catalog;
+        match look {
+            Look::Nothing => {}
+            Look::Shape(shape) => self.chosen.push(shape),
+            Look::Node(node) => match &catalog.nodes[node as usize] {
+                Node::One(total, looks) => {
+                    let mut number = match catalog.rules.pick {
+                        Pick::Place => ((place >> 16) as i32).wrapping_abs() % total,
+                        Pick::Long => (random.long() as i32).wrapping_abs() % total,
+                        Pick::Below => random.below(*total),
+                    };
+                    for &(weight, look) in looks {
+                        number -= weight;
+                        if number < 0 {
+                            return self.choose(look, random, place);
+                        }
+                    }
+                }
+                Node::All(looks) => {
+                    let seed = if catalog.rules.pick == Pick::Place {
+                        0
+                    } else {
+                        random.long()
+                    };
+                    for &look in looks {
+                        *random = Random::new(seed);
+                        self.choose(look, random, place);
+                    }
+                }
+            },
+        }
+    }
+
+    fn block(&mut self, section: &Section<'_>, mesh: &mut Mesh, [x, y, z]: [usize; 3], easy: u8) {
+        let at = cell(x, y, z);
+        let number = section.cells[at] as usize;
+        let catalog = self.catalog;
+        let task = catalog.tasks[number];
+        let state = &catalog.states[number];
+        if task & WET != 0 {
+            self.fluid(section, mesh, [x, y, z]);
+        }
+        let mut sides = catalog.has[number];
+        if task & ODD != 0 {
+            let asked = (0..6).filter(|side| sides >> side & 1 != 0);
+            sides = sides & 64
+                | asked
+                    .filter(|&side| {
+                        catalog.seen(number, section.cells[step(at, side)] as usize) >> side & 1
+                            != 0
+                    })
+                    .map(|side| 1 << side)
+                    .sum::<u8>();
+        } else {
+            sides &= easy | 64;
+        }
+        if sides == 0 {
+            return;
+        }
+        let [wx, wy, wz] = [
+            section.origin[0] + x as i32,
+            section.origin[1] + y as i32,
+            section.origin[2] + z as i32,
+        ];
+        let own = place(
+            wx + i32::from(state.seed[0]),
+            wy + i32::from(state.seed[1]),
+            wz + i32::from(state.seed[2]),
+        );
+        self.chosen.clear();
+        match catalog.looks[number] {
+            Look::Shape(shape) => self.chosen.push(shape),
+            look => self.choose(look, &mut Random::new(own >> 16), own),
+        }
+        let chosen = std::mem::take(&mut self.chosen);
+        let parts_first = catalog.rules.parts_first;
+        let ambient = state.emission == 0
+            && if parts_first {
+                chosen
+                    .first()
+                    .is_some_and(|&s| catalog.shapes[s as usize].ambient)
+            } else {
+                state.ambient
+            };
+
+        let (dx, dy, dz) = match state.offset {
+            Offset::None => (0.0, 0.0, 0.0),
+            offset => {
+                let l = place(wx, if catalog.rules.column_offset { 0 } else { wy }, wz) >> 16;
+                let aside = |bits: i64, most: f64| {
+                    ((f64::from((bits & 15) as f32 / 15.0) - 0.5) * 0.5).clamp(-most, most)
+                };
+                match offset {
+                    Offset::Aside { side } => (aside(l, side), 0.0, aside(l >> 8, side)),
+                    Offset::AsideAndDown { side, down } => (
+                        aside(l, side),
+                        (f64::from((l >> 4 & 15) as f32 / 15.0) - 1.0) * down,
+                        aside(l >> 8, side),
+                    ),
+                    Offset::None => unreachable!(),
+                }
+            }
+        };
+        let to = if catalog.rules.layout == Layout::Plain {
+            // Here the game adds in long numbers and far from the middle of the world.
+            let sum =
+                |place: i32, d: f64, origin: i32| (f64::from(place) + d - f64::from(origin)) as f32;
+            [
+                sum(wx, dx, section.origin[0]),
+                sum(wy, dy, section.origin[1]),
+                sum(wz, dz, section.origin[2]),
+            ]
+        } else {
+            [
+                x as f32 + dx as f32,
+                y as f32 + dy as f32,
+                z as f32 + dz as f32,
+            ]
+        };
+        let block = Block {
+            at,
+            number,
+            place: [x, y, z],
+            to,
+            ambient: if ambient { AMBIENT } else { 0 },
+            layer: state.layer.unwrap_or(NO_LAYER),
+        };
+        if let [shape] = chosen[..] {
+            for side in (0..7).filter(|side| sides >> side & 1 != 0) {
+                self.side(section, mesh, &block, shape, side);
+            }
+        } else if parts_first {
+            for &shape in &chosen {
+                for side in (0..7).filter(|side| sides >> side & 1 != 0) {
+                    self.side(section, mesh, &block, shape, side);
+                }
+            }
+        } else {
+            for side in (0..7).filter(|side| sides >> side & 1 != 0) {
+                for &shape in &chosen {
+                    self.side(section, mesh, &block, shape, side);
+                }
+            }
+        }
+        self.chosen = chosen;
+    }
+
+    fn side(&self, section: &Section<'_>, mesh: &mut Mesh, block: &Block, shape: u32, side: usize) {
+        let catalog = self.catalog;
+        let ends = &catalog.shapes[shape as usize].sides;
+        let mut known: Option<(u8, bool, Corners)> = None;
+        for face in &catalog.faces[ends[side] as usize..ends[side + 1] as usize] {
+            let looks = (face.side & 15) as usize;
+            let wall = face.flags & LEVEL != 0
+                && (face.flags & AT_WALL != 0 || catalog.states[block.number].full);
+            let layer = if block.layer == NO_LAYER {
+                face.layer
+            } else {
+                block.layer
+            } as usize;
+            let tint = match face.tint {
+                NO_TINT => None,
+                index => Some(
+                    self.color(section, block.number, Some(index), block.place)
+                        .unwrap_or(u32::MAX),
+                ),
+            };
+            if block.ambient != 0 {
+                let corners = match known {
+                    Some((s, w, c)) if s == face.side && w == wall => c,
+                    _ => {
+                        let c = corners(
+                            &self.tells[..],
+                            block.at,
+                            looks,
+                            wall,
+                            catalog.rules.blend,
+                            catalog.rules.first_corner,
+                        );
+                        known = Some((face.side, wall, c));
+                        c
+                    }
+                };
+                let (shade, light) = if face.flags & PARTIAL == 0 {
+                    (
+                        corners.shade.map(|i| catalog.corner[i as usize]),
+                        corners.light,
+                    )
+                } else {
+                    let w = &catalog.weights[face.weights as usize];
+                    let s = corners.around_shade.map(|i| catalog.corner[i as usize]);
+                    (
+                        std::array::from_fn(|i| {
+                            s[0] * w[i][0] + s[1] * w[i][1] + s[2] * w[i][2] + s[3] * w[i][3]
+                        }),
+                        std::array::from_fn(|i| weighted(&corners.around_light, &w[i])),
+                    )
+                };
+                if face.flags & (WHITE | PARTIAL) == WHITE && catalog.rules.layout != Layout::Shared
+                {
+                    let grey = &catalog.grey[(face.side >> 4) as usize * 256..][..256];
+                    write(
+                        mesh,
+                        layer,
+                        catalog.rules.layout,
+                        block,
+                        face,
+                        corners.shade.map(|i| grey[i as usize]),
+                        light,
+                    );
+                } else {
+                    self.paint(mesh, layer, block, face, shade, light, tint);
+                }
+            } else {
+                let from = if side < 6 || wall {
+                    step(block.at, if side < 6 { side } else { looks })
+                } else {
+                    block.at
+                };
+                let light = if catalog.rules.own_light {
+                    self.tells[from] & 0xF0_00F0
+                } else {
+                    self.light_for(section, from, block.number)
+                };
+                self.paint(mesh, layer, block, face, [1.0; 4], [light; 4], tint);
+            }
+        }
+    }
+
+    #[inline]
+    fn paint(
+        &self,
+        mesh: &mut Mesh,
+        layer: usize,
+        block: &Block,
+        face: &Face,
+        shade: [f32; 4],
+        light: [u32; 4],
+        tint: Option<u32>,
+    ) {
+        let rules = &self.catalog.rules;
+        if rules.layout == Layout::Shared {
+            // Brightness is rounded before the shade of the side.
+            let shade = shade.map(|s| {
+                let whole = if block.ambient != 0 {
+                    (s.clamp(0.0, 1.0) * 255.0).floor() as i32 as f32 * face.shade
+                } else {
+                    (face.shade * 255.0).floor()
+                };
+                whole as u32 & 0xFF
+            });
+            let light = light.map(|l| match u32::from(face.emission) {
+                0 => l,
+                e => (l >> 20 & 15).max(e) << 20 | (l >> 4 & 15).max(e) << 4,
+            });
+            return shared(
+                mesh,
+                layer,
+                block,
+                face,
+                shade,
+                light,
+                tint.unwrap_or(u32::MAX),
+            );
+        }
+        let tint = tint.map_or([1.0; 3], parts_of);
+        let color = std::array::from_fn(|i| {
+            colour(rules.colour, face.words[i][3], shade[i] * face.shade, tint)
+        });
+        write(mesh, layer, rules.layout, block, face, color, light);
+    }
+}
+
+struct Block {
+    at: usize,
+    number: usize,
+    place: [usize; 3],
+    to: [f32; 3],
+    ambient: u8,
+    layer: u8,
+}
+
+#[inline]
+fn write(
+    mesh: &mut Mesh,
+    layer: usize,
+    layout: Layout,
+    block: &Block,
+    face: &Face,
+    color: [u32; 4],
+    light: [u32; 4],
+) {
+    let mut words = [0u32; 32];
+    let size = if layout == Layout::Plain { 7 } else { 8 };
+    for (i, from) in face.words.iter().enumerate() {
+        let to = &mut words[i * size..][..size];
+        for axis in 0..3 {
+            to[axis] = (f32::from_bits(from[axis]) + block.to[axis]).to_bits();
+        }
+        to[3] = color[i];
+        to[4] = from[4];
+        to[5] = from[5];
+        to[6] = light[i];
+        if size == 8 {
+            to[7] = from[7];
+        }
+    }
+    mesh.layers[layer].extend_from_slice(&words[..size * 4]);
+}
+
+fn shared(
+    mesh: &mut Mesh,
+    layer: usize,
+    block: &Block,
+    face: &Face,
+    shade: [u32; 4],
+    light: [u32; 4],
+    color: u32,
+) {
+    let shapes = &mut mesh.shared[layer];
+    let next = (shapes.words.len() / 32) as u32;
+    let index = *shapes.known.entry(face.words[0][7]).or_insert(next);
+    if index == next {
+        for corner in &face.words {
+            shapes.words.extend_from_slice(&[
+                corner[0], corner[1], corner[2], corner[4], corner[5], 0, 0, 0,
+            ]);
+        }
+    }
+    row(
+        &mut mesh.layers[layer],
+        block.to,
+        color,
+        shade,
+        light,
+        index,
+    );
+}
+
+/// The row of one face among shared shapes.
+pub(crate) fn row(
+    to: &mut Vec<u32>,
+    place: [f32; 3],
+    color: u32,
+    shade: [u32; 4],
+    light: [u32; 4],
+    index: u32,
+) {
+    let pack = |f: f32| ((f * 15.0 + 0.5).floor() as i32 + 7) as u32 & 0xFF;
+    let light = light.map(|l| l & 0xFF | l >> 8 & 0xFF00);
+    let turned = color & 0xFF00 | color >> 16 & 0xFF | (color & 0xFF) << 16;
+    to.extend_from_slice(&[
+        pack(place[2]) << 16 | pack(place[1]) << 8 | pack(place[0]),
+        turned << 8,
+        shade[3] << 24 | shade[2] << 16 | shade[1] << 8 | shade[0],
+        light[1] << 16 | light[0],
+        light[3] << 16 | light[2],
+        index,
+        0,
+        0,
+    ]);
+}
+
+impl Mesh {
+    /// A fluid makes its own shapes, which equal ones share too.
+    pub(crate) fn fluid_shape(&mut self, layer: usize, words: [u32; 32]) -> u32 {
+        let shapes = &mut self.shared[layer];
+        let next = (shapes.words.len() / 32) as u32;
+        let index = *shapes.fluid.entry(words).or_insert(next);
+        if index == next {
+            shapes.words.extend_from_slice(&words);
+        }
+        index
+    }
+}

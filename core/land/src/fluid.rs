@@ -1,0 +1,620 @@
+//! Water, lava and whatever else flows.
+
+use crate::build::{parts_of, row};
+use crate::catalog::{Catalog, FluidState, SOLID, Sprite};
+use crate::{
+    Builder, Corners, DOWN, EAST, Layout, Mesh, NORTH, SOUTH, Section, UP, WEST, cell, step,
+};
+use std::f64::consts::{FRAC_PI_2, PI};
+use std::sync::OnceLock;
+
+/// The tables with which the game measures angles.
+struct Angles {
+    sin: Vec<f32>,
+    arc: Vec<(f64, f64)>,
+}
+
+fn angles() -> &'static Angles {
+    static ANGLES: OnceLock<Angles> = OnceLock::new();
+    ANGLES.get_or_init(|| Angles {
+        sin: (0..65536)
+            .map(|i| (f64::from(i) * PI * 2.0 / 65536.0).sin() as f32)
+            .collect(),
+        arc: (0..257)
+            .map(|i| {
+                let angle = (f64::from(i) / 256.0).asin();
+                (angle, angle.cos())
+            })
+            .collect(),
+    })
+}
+
+fn angle(mut a: f64, mut b: f64) -> f64 {
+    const BIAS: f64 = f64::from_bits(4_805_340_802_404_319_232);
+    let length = b * b + a * a;
+    if length.is_nan() {
+        return f64::NAN;
+    }
+    let (below, behind) = (a < 0.0, b < 0.0);
+    a = a.abs();
+    b = b.abs();
+    let steep = a > b;
+    if steep {
+        std::mem::swap(&mut a, &mut b);
+    }
+    let half = 0.5 * length;
+    let guess =
+        f64::from_bits((6_910_469_410_427_058_090_i64 - (length.to_bits() as i64 >> 1)) as u64);
+    let scale = guess * (1.5 - half * guess * guess);
+    b *= scale;
+    a *= scale;
+    let biased = BIAS + a;
+    let (arc, cos) = angles().arc[(biased.to_bits() & 0xFFFF_FFFF) as usize];
+    let rest = a * cos - b * (biased - BIAS);
+    let mut result = arc + (6.0 + rest * rest) * rest * 0.166_666_666_666_666_66;
+    if steep {
+        result = FRAC_PI_2 - result;
+    }
+    if behind {
+        result = PI - result;
+    }
+    if below { -result } else { result }
+}
+
+fn sin_cos(rounds: bool, angle: f32) -> (f32, f32) {
+    let sin = &angles().sin;
+    if rounds {
+        let (a, at) = (f64::from(angle), |v: f64| sin[(v as i64 & 0xFFFF) as usize]);
+        let turns = a.abs() * 10430.378350470453;
+        let s = at(turns + 0.5);
+        return (if a >= 0.0 { s } else { -s }, at(turns + 16384.0 + 0.5));
+    }
+    let at = |v: f32| sin[(v as i32 & 0xFFFF) as usize];
+    (at(angle * 10430.378), at(angle * 10430.378 + 16384.0))
+}
+
+/// The eight places of the two triangles on top, as pictures.
+struct Picture<'a> {
+    sprite: &'a Sprite,
+    sixteenths: bool,
+}
+
+impl Picture<'_> {
+    fn across(&self, part: f32, low: f32, high: f32) -> f32 {
+        if self.sixteenths {
+            low + (high - low) * part / 16.0
+        } else {
+            low + (high - low) * part
+        }
+    }
+    fn u(&self, part: f32) -> f32 {
+        self.across(part, self.sprite.u0, self.sprite.u1)
+    }
+    fn v(&self, part: f32) -> f32 {
+        self.across(part, self.sprite.v0, self.sprite.v1)
+    }
+    /// A place around the middle, by how far it is turned away from it.
+    fn turned(&self, by: f32) -> f32 {
+        if self.sixteenths {
+            8.0 + by * 16.0
+        } else {
+            0.5 + by
+        }
+    }
+    fn half(&self) -> f32 {
+        if self.sixteenths { 8.0 } else { 0.5 }
+    }
+    fn height(&self, height: f32) -> f32 {
+        if self.sixteenths {
+            (1.0 - height) * 16.0 * 0.5
+        } else {
+            (1.0 - height) * 0.5
+        }
+    }
+}
+
+type Corner = ([f64; 3], [f32; 2]);
+
+struct Sides {
+    light: u32,
+    shade: f32,
+    tint: [f32; 3],
+    color: u32,
+    side: usize,
+}
+
+impl Builder<'_> {
+    fn fluid_at(&self, section: &Section<'_>, at: usize) -> Option<FluidState> {
+        self.catalog().states[section.cells[at] as usize].fluid
+    }
+
+    fn same(&self, section: &Section<'_>, at: usize, fluid: u8) -> bool {
+        self.fluid_at(section, at).is_some_and(|f| f.fluid == fluid)
+    }
+
+    fn hides(&self, section: &Section<'_>, at: usize, side: usize, height: f32) -> bool {
+        let most = self.catalog().states[section.cells[at] as usize].hides[side];
+        if side == UP {
+            height >= 1.0 && most >= 1.0
+        } else {
+            height <= most
+        }
+    }
+
+    /// The light of a fluid is that of its block or of the one above.
+    fn fluid_light(&self, at: usize) -> u32 {
+        let (a, b) = (self.tell(at), self.tell(step(at, UP)));
+        (a & 0xF0).max(b & 0xF0) | (a & 0xF0_0000).max(b & 0xF0_0000)
+    }
+
+    fn height(&self, section: &Section<'_>, at: usize, fluid: u8) -> f32 {
+        let state = &self.catalog().states[section.cells[at] as usize];
+        match state.fluid {
+            Some(own) if own.fluid == fluid => {
+                if self.same(section, step(at, UP), fluid) {
+                    1.0
+                } else {
+                    own.height
+                }
+            }
+            _ => {
+                if state.firm {
+                    -1.0
+                } else {
+                    0.0
+                }
+            }
+        }
+    }
+
+    /// The height of the corner towards north and west, over the four blocks around it.
+    fn around(&self, section: &Section<'_>, at: usize, fluid: u8) -> f32 {
+        let missing = self.catalog().rules.fluid.corners == Corners::Missing;
+        let (mut sum, mut count) = (0f32, 0);
+        for i in 0..4 {
+            let near = at - (i & 1) - (i >> 1) * 20;
+            if self.same(section, step(near, UP), fluid) {
+                return 1.0;
+            }
+            let state = &self.catalog().states[section.cells[near] as usize];
+            match state.fluid {
+                Some(own) if own.fluid == fluid => {
+                    if missing {
+                        // A source, or what falls from one, counts eleven times.
+                        if own.falling || own.height <= 1.0 / 9.0 {
+                            sum += own.height * 10.0;
+                            count += 10;
+                        }
+                        sum += own.height;
+                        count += 1;
+                    } else if own.height >= 0.8 {
+                        sum += own.height * 10.0;
+                        count += 10;
+                    } else {
+                        sum += own.height;
+                        count += 1;
+                    }
+                }
+                _ if state.firm => {}
+                _ => {
+                    sum += if missing { 1.0 } else { 0.0 };
+                    count += 1;
+                }
+            }
+        }
+        if missing {
+            1.0 - sum / count as f32
+        } else {
+            sum / count as f32
+        }
+    }
+
+    fn between(
+        &self,
+        section: &Section<'_>,
+        fluid: u8,
+        own: f32,
+        a: f32,
+        b: f32,
+        corner: usize,
+    ) -> f32 {
+        if a >= 1.0 || b >= 1.0 {
+            return 1.0;
+        }
+        let (mut sum, mut count) = (0f32, 0f32);
+        let mut add = |height: f32| {
+            if height >= 0.8 {
+                sum += height * 10.0;
+                count += 10.0;
+            } else if height >= 0.0 {
+                sum += height;
+                count += 1.0;
+            }
+        };
+        if a > 0.0 || b > 0.0 {
+            let height = self.height(section, corner, fluid);
+            if height >= 1.0 {
+                return 1.0;
+            }
+            add(height);
+        }
+        add(own);
+        add(b);
+        add(a);
+        sum / count
+    }
+
+    /// Where the fluid flows to, without its depth.
+    fn flow(&self, section: &Section<'_>, at: usize, own: FluidState) -> (f64, f64) {
+        let catalog = self.catalog();
+        let rules = &catalog.rules.fluid;
+        let whole = rules.corners == Corners::Missing;
+        let (mut fx, mut fz) = (0f64, 0f64);
+        for (side, dx, dz) in [
+            (NORTH, 0.0, -1.0),
+            (EAST, 1.0, 0.0),
+            (SOUTH, 0.0, 1.0),
+            (WEST, -1.0, 0.0),
+        ] {
+            let near = step(at, side);
+            let state = &catalog.states[section.cells[near] as usize];
+            let distance = if whole {
+                // Here heights count in ninths from above.
+                let depth = |f: Option<FluidState>| {
+                    f.filter(|f| f.fluid == own.fluid)
+                        .map(|f| (f.height * 9.0).round() as i32 - 1)
+                };
+                let mine = depth(Some(own)).unwrap_or(0);
+                match depth(state.fluid) {
+                    Some(d) => (d - mine) as f32,
+                    None if state.blocks => 0.0,
+                    None => depth(self.fluid_at(section, step(near, DOWN)))
+                        .map_or(0.0, |d| (d - (mine - 8)) as f32),
+                }
+            } else {
+                let reach = |f: Option<FluidState>| match f {
+                    None => Some(0.0),
+                    Some(f) => (f.fluid == own.fluid).then_some(f.height),
+                };
+                match reach(state.fluid) {
+                    None => continue,
+                    Some(0.0) => match reach(self.fluid_at(section, step(near, DOWN))) {
+                        Some(h) if !state.blocks && h > 0.0 => own.height - (h - 0.888_888_9),
+                        _ => 0.0,
+                    },
+                    Some(h) => own.height - h,
+                }
+            };
+            if distance != 0.0 {
+                fx += f64::from(dx * distance);
+                fz += f64::from(dz * distance);
+            }
+        }
+        let length = |x: f64, y: f64, z: f64| {
+            let l = (x * x + y * y + z * z).sqrt();
+            if rules.short_length {
+                f64::from(l as f32)
+            } else {
+                l
+            }
+        };
+        let mut down = 0.0;
+        if own.falling {
+            let wall = |at: usize, side: usize| {
+                let state = &catalog.states[section.cells[at] as usize];
+                !self.same(section, at, own.fluid) && !state.ice && state.sturdy >> side & 1 != 0
+            };
+            if [NORTH, EAST, SOUTH, WEST]
+                .into_iter()
+                .any(|side| wall(step(at, side), side) || wall(step(step(at, side), UP), side))
+            {
+                let l = length(fx, 0.0, fz);
+                (fx, fz) = if l < rules.still {
+                    (0.0, 0.0)
+                } else {
+                    (fx / l, fz / l)
+                };
+                down = -6.0;
+            }
+        }
+        let l = length(fx, down, fz);
+        if l < rules.still {
+            (0.0, 0.0)
+        } else {
+            (fx / l, fz / l)
+        }
+    }
+
+    pub(crate) fn fluid(&mut self, section: &Section<'_>, mesh: &mut Mesh, place: [usize; 3]) {
+        let catalog: &Catalog = self.catalog();
+        let rules = &catalog.rules.fluid;
+        let at = cell(place[0], place[1], place[2]);
+        let number = section.cells[at] as usize;
+        let state = &catalog.states[number];
+        let Some(own) = state.fluid else { return };
+        let fluid = own.fluid;
+        let seen: [bool; 6] = std::array::from_fn(|side| {
+            let near = step(at, side);
+            if rules.by_table {
+                return catalog.seen(number, section.cells[near] as usize) >> side & 1 != 0;
+            }
+            if self.same(section, near, fluid) {
+                return false;
+            }
+            // The block that holds the fluid can hide it itself.
+            side == UP
+                || !(self.hides(section, at, side ^ 1, 1.0)
+                    || side == DOWN && self.hides(section, near, DOWN, 0.888_888_9))
+        });
+        if !seen.contains(&true) {
+            return;
+        }
+        let kind = &catalog.fluids[fluid as usize];
+        let color = self.color(section, number, None, place).unwrap_or(u32::MAX);
+        let (south, east) = (step(at, SOUTH), step(at, EAST));
+        let [mut nw, mut sw, mut se, mut ne] = if rules.corners == Corners::Between {
+            let mine = self.height(section, at, fluid);
+            if mine >= 1.0 {
+                [1.0; 4]
+            } else {
+                let h = [NORTH, SOUTH, WEST, EAST]
+                    .map(|side| self.height(section, step(at, side), fluid));
+                let corner = |a: f32, b: f32, za: usize, xb: usize| {
+                    self.between(section, fluid, mine, a, b, step(step(at, za), xb))
+                };
+                [
+                    corner(h[0], h[2], NORTH, WEST),
+                    corner(h[1], h[2], SOUTH, WEST),
+                    corner(h[1], h[3], SOUTH, EAST),
+                    corner(h[0], h[3], NORTH, EAST),
+                ]
+            }
+        } else {
+            [at, south, step(south, EAST), east].map(|at| self.around(section, at, fluid))
+        };
+
+        let add = |a: f64, b: f64| {
+            if rules.short {
+                f64::from(a as f32 + b as f32)
+            } else {
+                a + b
+            }
+        };
+        let from: [f64; 3] = std::array::from_fn(|axis| match catalog.rules.layout {
+            // A shared shape is as high as its fluid, wherever it stands.
+            Layout::Shared if axis == 1 => 0.0,
+            _ if rules.by_table => place[axis] as f64 + f64::from(section.origin[axis]),
+            _ => place[axis] as f64,
+        });
+        const THIN: f64 = 0.001f32 as f64;
+        let bottom = if seen[DOWN] && !rules.by_table {
+            THIN
+        } else {
+            0.0
+        };
+        let shade = if rules.by_table {
+            [0.5, 1.0, 0.8, 0.8, 0.6, 0.6]
+        } else {
+            std::array::from_fn(|side| catalog.shades[side])
+        };
+        let tint = parts_of(color);
+        let layer = kind.layer as usize;
+        let origin = if rules.by_table {
+            section.origin.map(f64::from)
+        } else {
+            [0.0; 3]
+        };
+        let mut put = |corners: [Corner; 4], sides: &Sides, back: bool| {
+            face(catalog, mesh, layer, place, origin, &corners, sides);
+            if back {
+                let [a, b, c, d] = corners;
+                // The back of a top starts at the same corner, that of a wall at the last.
+                let turned = if sides.side == UP || catalog.rules.layout == Layout::Shared {
+                    [a, d, c, b]
+                } else {
+                    [d, c, b, a]
+                };
+                face(
+                    catalog,
+                    mesh,
+                    layer,
+                    place,
+                    origin,
+                    &turned,
+                    &Sides {
+                        side: sides.side ^ 1,
+                        ..*sides
+                    },
+                );
+            }
+        };
+        let [x, y, z] = from;
+        let above = step(at, UP);
+        if seen[UP]
+            && (rules.by_table || !self.hides(section, above, UP, nw.min(sw).min(se.min(ne))))
+        {
+            [nw, sw, se, ne] = [nw, sw, se, ne].map(|h| h - 0.001);
+            let (fx, fz) = self.flow(section, at, own);
+            let mut uv = if fx == 0.0 && fz == 0.0 {
+                let p = Picture {
+                    sprite: &kind.still,
+                    sixteenths: rules.sixteenths,
+                };
+                let (low, high) = (p.u(0.0), p.u(p.half() * 2.0));
+                let (near, far) = (p.v(0.0), p.v(p.half() * 2.0));
+                [[low, near], [low, far], [high, far], [high, near]]
+            } else {
+                let p = Picture {
+                    sprite: &kind.flowing,
+                    sixteenths: rules.sixteenths,
+                };
+                let turn = angle(fz, fx);
+                let turn = if rules.turned_first {
+                    (turn - FRAC_PI_2) as f32
+                } else {
+                    turn as f32 - FRAC_PI_2 as f32
+                };
+                let (s, c) = sin_cos(rules.rounds_angles, turn);
+                let (s, c) = (s * 0.25, c * 0.25);
+                let at = |u: f32, v: f32| [p.u(p.turned(u)), p.v(p.turned(v))];
+                [
+                    at(-c - s, -c + s),
+                    at(-c + s, c + s),
+                    at(c + s, c - s),
+                    at(c - s, -c - s),
+                ]
+            };
+            if rules.shrinks {
+                for axis in 0..2 {
+                    let middle = (uv[0][axis] + uv[1][axis] + uv[2][axis] + uv[3][axis]) / 4.0;
+                    uv.iter_mut()
+                        .for_each(|c| c[axis] += kind.shrink * (middle - c[axis]));
+                }
+            }
+            let top = |dx: f64, dz: f64, h: f32| [add(x, dx), add(y, f64::from(h)), add(z, dz)];
+            let corners = [
+                (top(0.0, 0.0, nw), uv[0]),
+                (top(0.0, 1.0, sw), uv[1]),
+                (top(1.0, 1.0, se), uv[2]),
+                (top(1.0, 0.0, ne), uv[3]),
+            ];
+            let open = (0..9).any(|i| {
+                let near = above - 21 + i % 3 + i / 3 * 20;
+                !self.same(section, near, fluid) && self.tell(near) & SOLID == 0
+            });
+            put(
+                corners,
+                &Sides {
+                    light: self.fluid_light(at),
+                    shade: shade[UP],
+                    tint,
+                    color,
+                    side: UP,
+                },
+                open,
+            );
+        }
+        if seen[DOWN] {
+            let (s, low) = (&kind.still, add(y, bottom));
+            let near = (add(x, 1.0), add(z, 1.0));
+            let corners = if catalog.rules.layout == Layout::Shared {
+                [
+                    ([x, low, z], [s.u0, s.v0]),
+                    ([near.0, low, z], [s.u1, s.v0]),
+                    ([near.0, low, near.1], [s.u1, s.v1]),
+                    ([x, low, near.1], [s.u0, s.v1]),
+                ]
+            } else {
+                [
+                    ([x, low, near.1], [s.u0, s.v1]),
+                    ([x, low, z], [s.u0, s.v0]),
+                    ([near.0, low, z], [s.u1, s.v0]),
+                    ([near.0, low, near.1], [s.u1, s.v1]),
+                ]
+            };
+            let tint = if rules.by_table { [1.0; 3] } else { tint };
+            put(
+                corners,
+                &Sides {
+                    light: self.fluid_light(step(at, DOWN)),
+                    shade: shade[DOWN],
+                    tint,
+                    color,
+                    side: DOWN,
+                },
+                false,
+            );
+        }
+        let (right, back) = (add(x, 1.0), add(z, 1.0));
+        for side in rules.sides {
+            let (h0, h1, x0, x1, z0, z1) = match side {
+                NORTH => (nw, ne, x, right, add(z, THIN), add(z, THIN)),
+                SOUTH => (se, sw, right, x, add(back, -THIN), add(back, -THIN)),
+                WEST => (sw, nw, add(x, THIN), add(x, THIN), back, z),
+                _ => (ne, se, add(right, -THIN), add(right, -THIN), z, back),
+            };
+            let near = step(at, side);
+            if !seen[side] || !rules.by_table && self.hides(section, near, side, h0.max(h1)) {
+                continue;
+            }
+            let behind = kind.overlay && catalog.states[section.cells[near] as usize].overlay;
+            let p = Picture {
+                sprite: if behind { &kind.behind } else { &kind.flowing },
+                sixteenths: rules.sixteenths,
+            };
+            let (u0, u1, v) = (p.u(0.0), p.u(p.half()), p.v(p.half()));
+            let corners = [
+                ([x0, add(y, f64::from(h0)), z0], [u0, p.v(p.height(h0))]),
+                ([x1, add(y, f64::from(h1)), z1], [u1, p.v(p.height(h1))]),
+                ([x1, add(y, bottom), z1], [u1, v]),
+                ([x0, add(y, bottom), z0], [u0, v]),
+            ];
+            let light = self.fluid_light(if rules.side_light { near } else { at });
+            put(
+                corners,
+                &Sides {
+                    light,
+                    shade: shade[UP] * shade[side],
+                    tint,
+                    color,
+                    side,
+                },
+                !behind,
+            );
+        }
+    }
+}
+
+fn face(
+    catalog: &Catalog,
+    mesh: &mut Mesh,
+    layer: usize,
+    place: [usize; 3],
+    origin: [f64; 3],
+    corners: &[Corner; 4],
+    sides: &Sides,
+) {
+    if catalog.rules.layout == Layout::Shared {
+        let mut words = [0u32; 32];
+        for ((at, uv), to) in corners.iter().zip(words.chunks_exact_mut(8)) {
+            to[0] = (at[0] as f32 - place[0] as f32).to_bits();
+            to[1] = (at[1] as f32).to_bits();
+            to[2] = (at[2] as f32 - place[2] as f32).to_bits();
+            to[3] = uv[0].to_bits();
+            to[4] = uv[1].to_bits();
+        }
+        let index = mesh.fluid_shape(layer, words);
+        let shade = (sides.shade * 255.0 + 0.5).floor() as u32 & 0xFF;
+        return row(
+            &mut mesh.layers[layer],
+            place.map(|p| p as f32),
+            sides.color,
+            [shade; 4],
+            [sides.light; 4],
+            index,
+        );
+    }
+    let light = sides.shade;
+    let color = [0, 1, 2].map(|i| ((light * sides.tint[i]) * 255.0) as i32 as u32 & 0xFF);
+    let color = 0xFF00_0000 | color[2] << 16 | color[1] << 8 | color[0];
+    for (at, uv) in corners {
+        let at: [f32; 3] = std::array::from_fn(|axis| (at[axis] - origin[axis]) as f32);
+        let words = [
+            at[0].to_bits(),
+            at[1].to_bits(),
+            at[2].to_bits(),
+            color,
+            uv[0].to_bits(),
+            uv[1].to_bits(),
+            sides.light,
+            0x7F00,
+        ];
+        mesh.layers[layer].extend_from_slice(
+            &words[..if catalog.rules.layout == Layout::Plain {
+                7
+            } else {
+                8
+            }],
+        );
+    }
+}
