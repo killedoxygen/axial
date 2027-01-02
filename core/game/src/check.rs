@@ -199,6 +199,10 @@ fn near(now: Now, job: &Job, what: &str) -> String {
         [0.0, 0.0, 0.9],
         [-0.9, 0.0, 0.0],
         [0.9, 0.0, 0.0],
+        [-0.9, 0.0, -0.9],
+        [-0.9, 0.0, 0.9],
+        [0.9, 0.0, -0.9],
+        [0.9, 0.0, 0.9],
     ];
     let (places, _) = place.as_chunks::<3>();
     let first = around.map(|by| [0, 1, 2].map(|i| place[i] + by[i]));
@@ -477,6 +481,31 @@ fn difference(theirs: &Seen, ours: &Seen) -> Option<String> {
                 return Some(format!("{name} {what}"));
             }
             continue;
+        }
+        let faces = |l: &Layer| {
+            let mut faces = l.corners.as_chunks::<128>().0.to_vec();
+            // The last byte of a corner says nothing.
+            faces
+                .iter_mut()
+                .flatten()
+                .skip(31)
+                .step_by(32)
+                .for_each(|b| *b = 0);
+            faces.sort_unstable();
+            faces
+        };
+        if game().any_order {
+            let (game, own) = (faces(a), faces(b));
+            let Some(at) = game.iter().zip(&own).position(|(a, b)| a != b) else {
+                continue;
+            };
+            let text = |face: &[u8; 128]| {
+                let words = face.as_chunks::<4>().0.iter();
+                let words = words.map(|w| format!("{:08x}", u32::from_le_bytes(*w)));
+                words.collect::<Vec<_>>().join(" ")
+            };
+            let (a, b) = (text(&game[at]), text(&own[at]));
+            return Some(format!("{name} face {at} sorted:\n  game {a}\n  ours {b}"));
         }
         if a.corners.len() != b.corners.len() {
             let rows = |l: &Layer| l.corners.as_chunks::<32>().0.to_vec();

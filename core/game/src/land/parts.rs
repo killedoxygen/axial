@@ -305,7 +305,12 @@ impl Now {
         let text = self.env.name(class)?;
         self.env.drop(class);
         let text = text.split(' ').next_back().unwrap_or("");
-        let games = ["net.minecraft.", "net.minecraftforge.", "net.neoforged."];
+        let games = [
+            "net.minecraft.",
+            "net.minecraftforge.",
+            "net.neoforged.",
+            "net.fabricmc.fabric.",
+        ];
         // The plain game has short names that are in no package.
         Ok(text.contains('.') && !games.iter().any(|game| text.starts_with(game)))
     }

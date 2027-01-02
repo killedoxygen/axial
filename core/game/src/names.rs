@@ -100,6 +100,12 @@ impl Names {
         })
     }
 
+    /// All methods of this name.
+    pub fn methods(&self, member: &str) -> impl Iterator<Item = &Member> + use<'_> {
+        let all = self.members.get(member).into_iter().flatten();
+        all.filter(|m| m.takes.is_some())
+    }
+
     /// The only method of this name that takes so many things.
     pub fn method_of(&self, member: &str, count: usize) -> Option<&Member> {
         let all = self.members.get(member)?;

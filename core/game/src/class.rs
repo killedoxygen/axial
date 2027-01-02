@@ -37,33 +37,190 @@ impl<'a> Read<'a> {
     }
 }
 
-struct Member {
+struct Member<'a> {
     /// Where its flags lie.
     at: usize,
     flags: u16,
     name: u16,
     kind: u16,
+    /// What is written about it: the number of a name and the bytes.
+    about: Vec<(u16, &'a [u8])>,
 }
 
-fn members(read: &mut Read<'_>) -> Option<(usize, Vec<Member>)> {
+fn members<'a>(read: &mut Read<'a>) -> Option<(usize, Vec<Member<'a>>)> {
     let count = read.at;
     let mut all = Vec::new();
     for _ in 0..read.short()? {
         let at = read.at;
         let (flags, name, kind) = (read.short()?, read.short()?, read.short()?);
+        let mut about = Vec::new();
         for _ in 0..read.short()? {
-            read.short()?;
+            let what = read.short()?;
             let length = read.long()?;
-            read.take(length as usize)?;
+            about.push((what, read.take(length as usize)?));
         }
         all.push(Member {
             at,
             flags,
             name,
             kind,
+            about,
         });
     }
     Some((count, all))
+}
+
+/// What the numbers in a class stand for.
+struct Pool<'a> {
+    texts: Vec<&'a [u8]>,
+    /// The numbers that an entry consists of itself, of classes, members and their names.
+    parts: Vec<(u8, [u16; 2])>,
+}
+
+impl<'a> Pool<'a> {
+    fn read(read: &mut Read<'a>) -> Option<Self> {
+        let count = read.short()? as usize;
+        let mut pool = Self {
+            texts: vec![&[]; count],
+            parts: vec![(0, [0; 2]); count],
+        };
+        let mut i = 1;
+        while i < count {
+            let tag = read.take(1)?[0];
+            match tag {
+                1 => {
+                    let length = read.short()?;
+                    pool.texts[i] = read.take(length as usize)?;
+                }
+                9..=12 => pool.parts[i] = (tag, [read.short()?, read.short()?]),
+                7 => pool.parts[i] = (tag, [read.short()?, 0]),
+                3 | 4 | 17 | 18 => {
+                    read.take(4)?;
+                }
+                5 | 6 => {
+                    read.take(8)?;
+                    i += 1;
+                }
+                8 | 16 | 19 | 20 => {
+                    read.take(2)?;
+                }
+                15 => {
+                    read.take(3)?;
+                }
+                _ => return None,
+            }
+            i += 1;
+        }
+        Some(pool)
+    }
+
+    fn text(&self, number: u16) -> &'a [u8] {
+        self.texts.get(number as usize).copied().unwrap_or_default()
+    }
+
+    /// The class, the name and the kind of a method that is called.
+    fn called(&self, number: u16) -> Option<[&'a [u8]; 3]> {
+        let part = |number: u16| self.parts.get(number as usize).copied();
+        let (10 | 11, [class, member]) = part(number)? else {
+            return None;
+        };
+        let [name, kind] = part(member)?.1;
+        Some([part(class)?.1[0], name, kind].map(|text| self.text(text)))
+    }
+}
+
+/// A class as far as its methods.
+struct Class<'a> {
+    pool: Pool<'a>,
+    /// Where the numbers end.
+    body: usize,
+    name: &'a [u8],
+    fields: (usize, Vec<Member<'a>>, usize),
+    methods: (usize, Vec<Member<'a>>, usize),
+}
+
+impl<'a> Class<'a> {
+    fn read(bytes: &'a [u8]) -> Option<Self> {
+        let mut read = Read { bytes, at: 8 };
+        let pool = Pool::read(&mut read)?;
+        let body = read.at;
+        read.take(2)?;
+        let own = read.short()?;
+        let name = pool.text(pool.parts.get(own as usize)?.1[0]);
+        read.take(2)?;
+        let interfaces = read.short()?;
+        read.take(interfaces as usize * 2)?;
+        let (at, all) = members(&mut read)?;
+        let fields = (at, all, read.at);
+        let (at, all) = members(&mut read)?;
+        Some(Self {
+            pool,
+            body,
+            name,
+            fields,
+            methods: (at, all, read.at),
+        })
+    }
+}
+
+/// Who else put code into these methods: the mixin that a method came with, or the class that is
+/// called and belongs to nobody known. A method is its name and its kind.
+pub fn guests(bytes: &[u8], methods: &[(String, String)], known: &[&str]) -> Option<Vec<String>> {
+    const MERGED: &[u8] = b"Lorg/spongepowered/asm/mixin/transformer/meta/MixinMerged;";
+    let class = Class::read(bytes)?;
+    let pool = &class.pool;
+    // A text in an annotation is a letter and its number, behind the number of its name.
+    let mixin = |method: &Member| {
+        let notes = method.about.iter();
+        let notes = notes.filter(|(what, _)| pool.text(*what) == b"RuntimeVisibleAnnotations");
+        notes.flat_map(|(_, note)| note.windows(9)).find_map(|n| {
+            let number = |i: usize| u16::from_be_bytes([n[i], n[i + 1]]);
+            let fits =
+                pool.text(number(0)) == MERGED && pool.text(number(4)) == b"mixin" && n[6] == b's';
+            fits.then(|| String::from_utf8_lossy(pool.text(number(7))).replace('.', "/"))
+        })
+    };
+    let mut guests = Vec::new();
+    let mut add = |name: String| {
+        if !known.iter().any(|known| name.starts_with(known)) && !guests.contains(&name) {
+            guests.push(name);
+        }
+    };
+    let is = |m: &Member, name: &[u8], kind: &[u8]| {
+        pool.text(m.name) == name && pool.text(m.kind) == kind
+    };
+    for (name, kind) in methods {
+        let all = &class.methods.1;
+        let Some(method) = all.iter().find(|m| is(m, name.as_bytes(), kind.as_bytes())) else {
+            continue;
+        };
+        mixin(method).into_iter().for_each(&mut add);
+        let code = method
+            .about
+            .iter()
+            .find(|(what, _)| pool.text(*what) == b"Code");
+        // The sizes come before the code, and tables after it.
+        let Some((length, code)) = code.and_then(|(_, code)| code.get(4..)?.split_first_chunk())
+        else {
+            continue;
+        };
+        let code = &code[..code.len().min(u32::from_be_bytes(*length) as usize)];
+        for call in code.windows(3).filter(|c| (0xB6..=0xB9).contains(&c[0])) {
+            let Some([owner, name, kind]) = pool.called(u16::from_be_bytes([call[1], call[2]]))
+            else {
+                continue;
+            };
+            if owner != class.name {
+                let owner = String::from_utf8_lossy(owner);
+                if owner.contains('/') && !owner.starts_with('[') {
+                    add(owner.into_owned());
+                }
+            } else if let Some(mixin) = all.iter().find(|m| is(m, name, kind)).and_then(mixin) {
+                add(mixin);
+            }
+        }
+    }
+    Some(guests)
 }
 
 /// The class with all of its changes, or nothing if one of them doesn't fit.
@@ -71,42 +228,11 @@ pub fn change(bytes: &[u8], changes: &[Change]) -> Option<Vec<u8>> {
     const NATIVE: u16 = 0x0100;
     const SYNTHETIC: u16 = 0x1000;
     const PUBLIC_TRANSIENT: u16 = 0x0081;
-    let mut read = Read { bytes, at: 8 };
-    let count = read.short()?;
-    let mut texts: Vec<&[u8]> = vec![&[]; count as usize];
-    let mut i = 1;
-    while i < count {
-        let tag = read.take(1)?[0];
-        match tag {
-            1 => {
-                let length = read.short()?;
-                texts[i as usize] = read.take(length as usize)?;
-            }
-            3 | 4 | 9..=12 | 17 | 18 => {
-                read.take(4)?;
-            }
-            5 | 6 => {
-                read.take(8)?;
-                i += 1;
-            }
-            7 | 8 | 16 | 19 | 20 => {
-                read.take(2)?;
-            }
-            15 => {
-                read.take(3)?;
-            }
-            _ => return None,
-        }
-        i += 1;
-    }
-    let pool = read.at;
-    read.take(6)?;
-    let interfaces = read.short()?;
-    read.take(interfaces as usize * 2)?;
-    let (fields_at, fields) = members(&mut read)?;
-    let fields_end = read.at;
-    let (methods_at, methods) = members(&mut read)?;
-    let methods_end = read.at;
+    let class = Class::read(bytes)?;
+    let (pool, texts) = (class.body, &class.pool.texts);
+    let count = u16::from_be_bytes([bytes[8], bytes[9]]);
+    let (fields_at, fields, fields_end) = class.fields;
+    let (methods_at, methods, methods_end) = class.methods;
 
     let mut more = Vec::new();
     let mut next = count;

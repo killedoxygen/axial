@@ -69,7 +69,7 @@ fn lamp(catalog: &Catalog, section: &Section<'_>, at: usize, tell: u32) -> u32 {
         u32::from((light & 15).max(glow)) | u32::from(light >> 4) << 8
     };
     let later = catalog.rules.lighting == Lighting::Space { later: true };
-    if later && state(at).fluid.is_some() {
+    if later && state(at).wet() {
         // A fluid is as bright as what lies above it, and does not say that it glows.
         let (own, above) = (light(at, 0), light(at.wrapping_add_signed(STEP[1]), 0));
         return (own & 0xFF).max(above & 0xFF) | (own >> 8).max(above >> 8) << 8;

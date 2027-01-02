@@ -1,10 +1,11 @@
 //! Copies the blocks and the light around a section out of the storage of the game.
 
 use super::parts::{NONE, Now};
-use crate::args;
 use crate::jvm::{Done, failed};
+use crate::{args, game};
 use axial_land::{CELLS, SIDE};
 use jni_sys::jobject;
+use std::sync::atomic::Ordering;
 
 /// The sections around one, by width, depth and height.
 pub const NEAR: usize = 27;
@@ -317,6 +318,9 @@ impl Copy {
             "BlockAndTintGetter.getLightEngine"
         };
         let lights = now.object(region, getter, &[])?;
+        if game().own_light.load(Ordering::Relaxed) {
+            return self.ask_light(now, lights, at);
+        }
         let (engine, storage) = if now.has("LayerLightEngine") {
             ("LayerLightEngine", "LayerLightEngine.storage")
         } else {
@@ -356,6 +360,67 @@ impl Copy {
                 } else {
                     layer(now, map, near)?.unwrap_or(Lamp::Even(0))
                 };
+            }
+        }
+        Ok(())
+    }
+
+    /// The light as the game tells it to everybody, wherever it lies. A section without any sky
+    /// light has that of the next one above it.
+    fn ask_light(&mut self, now: Now, lights: jobject, [x, y, z]: [i32; 3]) -> Done {
+        let top = if now.has("LevelLightEngine.getMaxLightSection") {
+            now.int(lights, "LevelLightEngine.getMaxLightSection", &[])?
+        } else {
+            17
+        };
+        for sky in [true, false] {
+            let kind = now.get(
+                NONE,
+                if sky {
+                    "LightLayer.SKY"
+                } else {
+                    "LightLayer.BLOCK"
+                },
+            )?;
+            let about = args![kind];
+            let light = now.object(lights, "LevelLightEngine.getLayerListener", about)?;
+            let to = if sky {
+                &mut self.lamps.sky
+            } else {
+                &mut self.lamps.block
+            };
+            let layer = |x: i32, y: i32, z: i32| {
+                let place = now.object(NONE, "SectionPos.of(int,int,int)", args![x, y, z])?;
+                let name = "LayerLightEventListener.getDataLayerData";
+                let layer = now.object(light, name, args![place])?;
+                now.env.drop(place);
+                lamp(now, layer)
+            };
+            for column in 0..9 {
+                let (x, z) = (x + column % 3 - 1, z + column / 3 - 1);
+                let mut above = None;
+                for height in (0..3).rev() {
+                    let own = y - 1 + height;
+                    let found = match layer(x, own, z)? {
+                        Some(lamp) => lamp,
+                        None if !sky => Lamp::Even(0),
+                        None => match above {
+                            Some(above) => below(&above),
+                            None => {
+                                let mut next = Lamp::Even(15);
+                                for y in own + 1..=top {
+                                    if let Some(lamp) = layer(x, y, z)? {
+                                        next = below(&lamp);
+                                        break;
+                                    }
+                                }
+                                next
+                            }
+                        },
+                    };
+                    to[(height * 9 + column) as usize] = found;
+                    above = Some(found);
+                }
             }
         }
         Ok(())
@@ -453,8 +518,28 @@ fn packed([x, y, z]: [i32; 3]) -> i64 {
 
 /// The light of one section, if the game keeps any there.
 fn layer(now: Now, map: jobject, at: [i32; 3]) -> Done<Option<Lamp>> {
+    lamp(
+        now,
+        now.object(map, "DataLayerStorageMap.getLayer", args![packed(at)])?,
+    )
+}
+
+/// What shines out of a section into those below it that have no light of their own.
+fn below(lamp: &Lamp) -> Lamp {
+    match lamp {
+        Lamp::Even(_) => *lamp,
+        Lamp::Each(light) => {
+            let mut rows = [0; 2048];
+            for row in rows.chunks_exact_mut(128) {
+                row.copy_from_slice(&light[..128]);
+            }
+            Lamp::Each(rows)
+        }
+    }
+}
+
+fn lamp(now: Now, layer: jobject) -> Done<Option<Lamp>> {
     let env = now.env;
-    let layer = now.object(map, "DataLayerStorageMap.getLayer", args![packed(at)])?;
     if layer.is_null() {
         return Ok(None);
     }
@@ -498,17 +583,8 @@ fn sky_lamp(now: Now, map: jobject, at: [i32; 3]) -> Done<Lamp> {
         return Ok(lamp);
     }
     for y in at[1] + 1..top {
-        match layer(now, map, [at[0], y, at[2]])? {
-            None => {}
-            Some(Lamp::Even(light)) => return Ok(Lamp::Even(light)),
-            Some(Lamp::Each(light)) => {
-                // Only its lowest row shines further down.
-                let mut below = [0; 2048];
-                for row in below.chunks_exact_mut(128) {
-                    row.copy_from_slice(&light[..128]);
-                }
-                return Ok(Lamp::Each(below));
-            }
+        if let Some(lamp) = layer(now, map, [at[0], y, at[2]])? {
+            return Ok(below(&lamp));
         }
     }
     Ok(Lamp::Even(15))

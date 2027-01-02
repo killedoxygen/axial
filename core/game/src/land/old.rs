@@ -3,7 +3,7 @@
 //! them have a part the later name.
 
 use super::give::{Job, Made};
-use super::know::{Found, Known, looked_at};
+use super::know::{Found, Known};
 use super::parts::{NONE, Now};
 use super::read::{Copy, Lamp, UNKNOWN, rows};
 use crate::args;
@@ -382,19 +382,18 @@ pub fn describe(known: &mut Known, now: Now, state: jobject) -> Done<Found> {
     let solid = ask!(now, flag, state, "isOpaqueCube")?;
     let full = ask!(now, flag, state, "isFullCube")?;
     let firm = now.flag(material, "Material.isSolid", &[])?;
-    let at_place = |name: &'static str| match looked_at() {
-        Some([land, place]) if now.takes(name, 2) => {
-            let on = if first { block } else { state };
-            now.int(on, name, args![land, place]).map(Some)
-        }
-        _ => Ok(None),
+    let [land, place] = known.spot(now, state)?;
+    let at_place = |name: &'static str| {
+        let on = if first { block } else { state };
+        let asks = now.takes(name, 2);
+        asks.then(|| now.int(on, name, args![land, place]).ok())?
     };
     let (emission, opacity) = if first {
-        (at_place("Block.getLightValue")?, None)
+        (at_place("Block.getLightValue"), None)
     } else {
         (
-            at_place("IBlockProperties.getLightValue")?,
-            at_place("IBlockProperties.getLightOpacity")?,
+            at_place("IBlockProperties.getLightValue"),
+            at_place("IBlockProperties.getLightOpacity"),
         )
     };
     let emission = match emission {
@@ -436,11 +435,7 @@ pub fn describe(known: &mut Known, now: Now, state: jobject) -> Done<Found> {
     } else {
         (false, Model::Nothing, false)
     };
-    let fluid = if wet {
-        Some(fluid(known, now, state, block, material)?)
-    } else {
-        None
-    };
+    let fluid = fluid(known, now, state, material, wet)?;
     let layer = if model == Model::Own {
         None
     } else {
@@ -453,7 +448,7 @@ pub fn describe(known: &mut Known, now: Now, state: jobject) -> Done<Found> {
     let overlay = if glass && !now.has(HIDES) {
         63
     } else if now.has(HIDES) && !first {
-        solid_sides(known, now, state, block, closed)?
+        solid_sides(known, now, state, block)?
     } else {
         0
     };
@@ -513,12 +508,45 @@ pub fn describe(known: &mut Known, now: Now, state: jobject) -> Done<Found> {
     })
 }
 
-/// Whether a mod gives this block another light at every place.
-pub fn varies(now: Now, block: jobject) -> Done<bool> {
-    let takes = if first(now) { 2 } else { 3 };
-    Ok(now.takes("Block.getLightValue", takes)
-        && (now.by_mod(block, "Block.getLightValue", takes)?
-            || now.by_mod(block, "Block.getLightOpacity", takes)?))
+/// Whether a mod gives this block another light or other walls at every place.
+pub fn varies(known: &mut Known, now: Now, state: jobject, block: jobject) -> Done<bool> {
+    let first = first(now);
+    for name in ["Block.getLightValue", "Block.getLightOpacity"] {
+        let takes = if first { 2 } else { 3 };
+        if now.takes(name, takes)
+            && now.by_mod(block, name, takes)?
+            && known.looks_around(now, state, |land, place| {
+                let light = if first {
+                    now.int(block, name, args![land, place])
+                } else {
+                    now.int(block, name, args![state, land, place])
+                };
+                light.map(|_| ())
+            })?
+        {
+            return Ok(true);
+        }
+    }
+    if first || !now.has(HIDES) {
+        return Ok(false);
+    }
+    const WALLS: &str = "Block.getBlockFaceShape";
+    let (walls, hides) = (now.by_mod(block, WALLS, 4)?, now.by_mod(block, HIDES, 4)?);
+    for side in (0..6).filter(|_| walls || hides) {
+        let dir = known.dir(side);
+        if known.looks_around(now, state, |land, place| {
+            if walls {
+                now.object(block, WALLS, args![land, state, place, dir])?;
+            }
+            if hides {
+                now.flag(block, HIDES, args![state, land, place, dir])?;
+            }
+            Ok(())
+        })? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// What Forge added to blocks.
@@ -527,7 +555,6 @@ const LAYERS: &str = "Block.canRenderInLayer";
 
 /// The sides at which a block lets none of its own light out.
 fn closed(known: &mut Known, now: Now, state: jobject, [solid, full]: [bool; 2]) -> Done<u8> {
-    const ROUND: [&str; 4] = ["north", "east", "south", "west"];
     if first(now) {
         return Ok(if full { 63 } else { 0 });
     }
@@ -535,19 +562,26 @@ fn closed(known: &mut Known, now: Now, state: jobject, [solid, full]: [bool; 2])
     if solid || !now.has("IBlockProperties.doesSideBlockRendering") {
         return Ok(if solid { 63 } else { 0 });
     }
-    let mut closed = 0;
-    if !now.is(block, "BlockStairs")? {
+    if !now.is(block, "BlockStairs")? || now.by_mod(block, HIDES, 4)? {
+        let mut closed = 0;
         for side in 0..6 {
-            let about = args![known.alone(now, state)?, known.zero(), known.dir(side)];
+            let [land, place] = known.spot(now, state)?;
+            let about = args![land, place, known.dir(side)];
             let hides = now.flag(state, "IBlockProperties.doesSideBlockRendering", about);
             closed |= u8::from(hides.unwrap_or(false)) << side;
         }
         return Ok(closed);
     }
-    // Stairs work out their shape from what lies around them, but this state has it already.
+    stairs(now, state)
+}
+
+/// The whole walls of stairs. They work out their shape from what lies around them, but this state
+/// has it already.
+fn stairs(now: Now, state: jobject) -> Done<u8> {
+    const ROUND: [&str; 4] = ["north", "east", "south", "west"];
     let name = now.env.name(state)?;
     let has = |text: &str| name.contains(text);
-    closed |= if has("half=top") { 2 } else { 1 };
+    let mut closed = if has("half=top") { 2 } else { 1 };
     if has("shape=outer") {
         return Ok(closed);
     }
@@ -566,20 +600,15 @@ fn closed(known: &mut Known, now: Now, state: jobject, [solid, full]: [bool; 2])
 }
 
 /// The sides at which Forge shows the other picture of a fluid.
-fn solid_sides(
-    known: &mut Known,
-    now: Now,
-    state: jobject,
-    block: jobject,
-    closed: u8,
-) -> Done<u8> {
+fn solid_sides(known: &mut Known, now: Now, state: jobject, block: jobject) -> Done<u8> {
     if now.is(block, "BlockStairs")? {
-        return Ok(closed & 0b11_1100);
+        return Ok(stairs(now, state)? & 0b11_1100);
     }
     let whole = now.get(NONE, "BlockFaceShape.SOLID")?;
     let mut solid = 0;
     for side in 2..6 {
-        let about = args![known.alone(now, state)?, known.zero(), known.dir(side)];
+        let [land, place] = known.spot(now, state)?;
+        let about = args![land, place, known.dir(side)];
         let shape = now.object(state, "IBlockProperties.getBlockFaceShape", about);
         // A box that misses its lid is closed.
         solid |= u8::from(shape.map_or(true, |shape| now.env.same(shape, whole))) << side;
@@ -616,7 +645,8 @@ fn sturdy(known: &mut Known, now: Now, state: jobject, block: jobject, firm: boo
     let whole = now.get(NONE, "BlockFaceShape.SOLID")?;
     let mut sturdy = 0;
     for side in 2..6 {
-        let about = args![known.alone(now, state)?, known.zero(), known.dir(side)];
+        let [land, place] = known.spot(now, state)?;
+        let about = args![land, place, known.dir(side)];
         let shape = now.object(state, "IBlockProperties.getBlockFaceShape", about);
         // Nothing stands around it here, and some blocks don't like that.
         let holds = shape.is_ok_and(|shape| now.env.same(shape, whole));
@@ -625,34 +655,54 @@ fn sturdy(known: &mut Known, now: Now, state: jobject, block: jobject, firm: boo
     Ok(sturdy)
 }
 
+/// Some plants of mods are of water and have its level, but no shape of a fluid.
 fn fluid(
     known: &mut Known,
     now: Now,
     state: jobject,
-    block: jobject,
     material: jobject,
-) -> Done<FluidState> {
+    drawn: bool,
+) -> Done<Option<FluidState>> {
+    let kinds = if first(now) {
+        ["Material.water", "Material.lava"]
+    } else {
+        ["Material.WATER", "Material.LAVA"]
+    };
+    let lava = now.env.same(material, now.get(NONE, kinds[1])?);
+    if !drawn && !lava && !now.env.same(material, now.get(NONE, kinds[0])?) {
+        return Ok(None);
+    }
     let level = args![now.get(NONE, "BlockLiquid.LEVEL")?];
-    let level = now.object(state, "IBlockState.getValue", level)?;
+    let level = match now.object(state, "IBlockState.getValue", level) {
+        Err(_) if !drawn => return Ok(None),
+        level => level?,
+    };
     let level = now.int(level, "java/lang/Integer.intValue", &[])?;
     let fluid = match known.fluid_of(now, material)? {
         Some(fluid) => fluid,
         None => {
-            let row = fluid_row(known, now, block)?;
+            let row = fluid_row(known, now, lava)?;
             known.add_fluid(now, material, row)
         }
     };
     let own = if level >= 8 { 0 } else { level };
-    Ok(FluidState {
+    Ok(Some(FluidState {
         fluid,
         height: (own + 1) as f32 / 9.0,
         falling: level >= 8,
-    })
+        drawn,
+    }))
 }
 
-fn fluid_row(known: &mut Known, now: Now, block: jobject) -> Done<Fluid> {
+fn fluid_row(known: &mut Known, now: Now, lava: bool) -> Done<Fluid> {
     let first = first(now);
-    let lava = now.env.name(block)?.contains("lava");
+    let block = match (first, lava) {
+        (true, true) => "Blocks.lava",
+        (true, false) => "Blocks.water",
+        (false, true) => "Blocks.LAVA",
+        (false, false) => "Blocks.WATER",
+    };
+    let block = now.get(NONE, block)?;
     let game = now.get(NONE, "Minecraft.instance")?;
     let all = now.object(game, "Minecraft.getBlockRendererDispatcher", &[])?;
     let renderer = now.get(all, "BlockRendererDispatcher.fluidRenderer")?;

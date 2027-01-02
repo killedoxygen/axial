@@ -461,10 +461,6 @@ impl Known {
         self.dirs[side].0
     }
 
-    pub fn zero(&self) -> jobject {
-        self.zero.0
-    }
-
     /// Whether code that gets a land and the first place in it looks anywhere else.
     pub fn looks_around(
         &mut self,
@@ -477,6 +473,14 @@ impl Known {
         Ok(code(land, self.zero.0).is_err() || BESIDE.take().is_some())
     }
 
+    /// The land and the place that are looked at, or those that have nothing but this state.
+    pub fn spot(&mut self, now: Now, state: jobject) -> Done<[jobject; 2]> {
+        match looked_at() {
+            Some(here) => Ok(here),
+            None => Ok([self.alone(now, state)?, self.zero.0]),
+        }
+    }
+
     /// Whether the land with one state was asked for another place than this one.
     pub fn looked_beside(&self, place: [i32; 3]) -> bool {
         BESIDE.take().is_some_and(|other| other != place)
@@ -486,10 +490,10 @@ impl Known {
     pub fn alone(&mut self, now: Now, state: jobject) -> Done<jobject> {
         ALONE.set(state);
         if self.alone.is_none() {
-            let asked = [
-                ("BlockGetter.getBlockState", 1, alone as *mut c_void),
-                ("BlockGetter.getBiome", 1, climate::heard as *mut c_void),
-            ];
+            let mut asked = vec![("BlockGetter.getBlockState", 1, alone as *mut c_void)];
+            if now.old() {
+                asked.push(("BlockGetter.getBiome", 1, climate::heard as *mut c_void));
+            }
             self.alone = Some(now.stand_in("axial/Alone", "BlockGetter", &asked, state)?);
         }
         Ok(self.alone.as_ref().map_or(NONE, |alone| alone.0))
@@ -602,12 +606,13 @@ impl Known {
             let tint = self.tint(now, state, index).unwrap_or(Tint::Ask);
             tints.push((index, tint));
         }
+        let varies = self.varies(now, state, found.block.0)?;
         self.met.push(Met {
             state: now.env.keep(state),
             entity: found.entity,
             foreign: found.foreign,
             own,
-            varies: self.varies(now, found.block.0)?,
+            varies,
             blends: tints
                 .iter()
                 .any(|(_, tint)| matches!(tint, Tint::Blend { .. })),
@@ -625,15 +630,44 @@ impl Known {
     }
 
     /// Whether a mod gives this block another light or shape at every place.
-    fn varies(&self, now: Now, block: jobject) -> Done<bool> {
+    fn varies(&mut self, now: Now, state: jobject, block: jobject) -> Done<bool> {
         if now.old() {
-            return old::varies(now, block);
+            return old::varies(self, now, state, block);
         }
-        Ok(now.has(GLOWS) && now.by_mod(block, GLOWS, 3)?
-            || now.has(OVERLAYS) && now.by_mod(block, OVERLAYS, 4)?
-            || now.by_mod(block, "BlockBehaviour.getShadeBrightness", 3)?
-            || now.flag(block, "Block.hasDynamicShape", &[])?
-                && now.by_mod(block, "BlockBehaviour.getShape", 4)?)
+        const SHADE: &str = "BlockBehaviour.getShadeBrightness";
+        if now.has(GLOWS)
+            && now.by_mod(block, GLOWS, 3)?
+            && self.looks_around(now, state, |land, place| {
+                now.int(block, GLOWS, args![state, land, place]).map(|_| ())
+            })?
+        {
+            return Ok(true);
+        }
+        if now.has(OVERLAYS) && now.by_mod(block, OVERLAYS, 4)? {
+            let water = self.water(now)?;
+            if self.looks_around(now, state, |land, place| {
+                let about = args![state, land, place, water];
+                now.flag(block, OVERLAYS, about).map(|_| ())
+            })? {
+                return Ok(true);
+            }
+        }
+        if now.by_mod(block, SHADE, 3)?
+            && self.looks_around(now, state, |land, place| {
+                now.float(block, SHADE, args![state, land, place])
+                    .map(|_| ())
+            })?
+        {
+            return Ok(true);
+        }
+        Ok(now.flag(block, "Block.hasDynamicShape", &[])?
+            && now.by_mod(block, "BlockBehaviour.getShape", 4)?)
+    }
+
+    fn water(&self, now: Now) -> Done<jobject> {
+        let water = now.get(NONE, "Blocks.WATER")?;
+        let water = now.object(water, "Block.defaultBlockState", &[])?;
+        now.object(water, "BlockBehaviour$BlockStateBase.getFluidState", &[])
     }
 
     /// The number of what a state is like at this place.
@@ -697,10 +731,16 @@ impl Known {
         let [land, place] = self.here();
         let says = |known: &Self, name| known.says(now, state, name);
         let block = now.object(state, "BlockBehaviour$BlockStateBase.getBlock", &[])?;
-        let emission = if now.has(GLOWS) && looked_at().is_some() {
-            now.int(state, "BlockState.getLightEmission", args![land, place])?
+        let emission = if now.has(GLOWS) {
+            let about = self.spot(now, state)?;
+            let about = args![about[0], about[1]];
+            now.int(state, "BlockState.getLightEmission", about).ok()
         } else {
-            now.int(state, "BlockBehaviour$BlockStateBase.getLightEmission", &[])?
+            None
+        };
+        let emission = match emission {
+            Some(emission) => emission,
+            None => now.int(state, "BlockBehaviour$BlockStateBase.getLightEmission", &[])?,
         };
         let solid = says(self, "BlockBehaviour$BlockStateBase.isSolidRender")?;
         let clear = if now.has("BlockBehaviour$BlockStateBase.isLightPermeable") {
@@ -770,11 +810,16 @@ impl Known {
         let fluid_state = now.object(state, "BlockBehaviour$BlockStateBase.getFluidState", &[])?;
         let fluid = self.fluid(now, fluid_state)?;
         let overlay = match looked_at() {
-            Some([land, place]) if now.has(OVERLAYS) && !self.fluids.is_empty() => {
-                let fluid = self.fluids[0].0;
-                let fluid = now.object(fluid, "Fluid.defaultFluidState()", &[])?;
-                let about = args![land, place, fluid];
-                now.flag(state, "BlockState.shouldDisplayFluidOverlay", about)?
+            _ if now.has(OVERLAYS) => {
+                let [land, place] = self.spot(now, state)?;
+                let about = args![land, place, self.water(now)?];
+                let shows = now.flag(state, "BlockState.shouldDisplayFluidOverlay", about);
+                shows.unwrap_or(see_through)
+            }
+            _ if loader(now) == Loader::Indigo => {
+                let all = now.get(NONE, "FluidRenderHandlerRegistry.INSTANCE")?;
+                let name = "FluidRenderHandlerRegistry.isBlockTransparent";
+                now.flag(all, name, args![block])?
             }
             _ => see_through,
         };
@@ -1054,6 +1099,7 @@ impl Known {
             fluid: number,
             height: now.float(fluid, "FluidState.getOwnHeight", &[])?,
             falling,
+            drawn: true,
         }))
     }
 
@@ -1087,26 +1133,35 @@ impl Known {
         )?;
         let usual = now.get(renderer, "LiquidBlockRenderer.waterOverlay")?;
         let forge = now.has("FluidSpriteCache");
-        let icons = if forge {
+        let handler = handler(now, fluid)?;
+        let [region, place] = self.here();
+        let about = args![region, place, fluid];
+        let icons = if !handler.is_null() {
+            if now.by_mod(handler, "FluidRenderHandler.renderFluid", 5)? {
+                return failed("a fluid that draws itself");
+            }
+            now.object(handler, "FluidRenderHandler.getFluidSprites", about)?
+        } else if forge {
             if now.has("IClientFluidTypeExtensions.renderFluid") {
                 let kind = now.object(NONE, "IClientFluidTypeExtensions.of", args![fluid])?;
                 if now.by_mod(kind, "IClientFluidTypeExtensions.renderFluid", 5)? {
                     return failed("a fluid that draws itself");
                 }
             }
-            let [region, place] = self.here();
-            let about = args![region, place, fluid];
             now.object(NONE, "FluidSpriteCache.getFluidSprites", about)?
         } else if lava {
             now.get(renderer, "LiquidBlockRenderer.lavaIcons")?
         } else {
             now.get(renderer, "LiquidBlockRenderer.waterIcons")?
         };
-        let (still, flowing) = (env.item(icons, 0)?, env.item(icons, 1)?);
-        let over = match forge {
-            true => env.item(icons, 2)?,
-            false if lava => NONE,
-            false => usual,
+        let icons = now.items(icons)?;
+        let &[still, flowing, ..] = &icons[..] else {
+            return failed("a fluid without pictures");
+        };
+        let over = match icons.get(2) {
+            Some(&over) => over,
+            None if lava || !handler.is_null() => NONE,
+            None => usual,
         };
         let shrink = if now.has("TextureAtlasSprite.uvShrinkRatio") {
             now.float(still, "TextureAtlasSprite.uvShrinkRatio", &[])?
@@ -1135,7 +1190,7 @@ impl Known {
             still: sprite(now, still)?,
             flowing: sprite(now, flowing)?,
             behind: sprite(now, if over.is_null() { usual } else { over })?,
-            both: !env.same(over, usual),
+            both: forge && !env.same(over, usual),
         })
     }
 
@@ -1393,7 +1448,11 @@ impl Known {
             }
             None => {
                 let fluid = now.object(own, "BlockBehaviour$BlockStateBase.getFluidState", &[])?;
-                if now.has("FluidStateModelSet") {
+                let handler = handler(now, fluid)?;
+                if !handler.is_null() {
+                    let about = args![region, place, fluid];
+                    now.int(handler, "FluidRenderHandler.getFluidColor", about)? & !SOLID
+                } else if now.has("FluidStateModelSet") {
                     let game = now.get(NONE, "Minecraft.instance")?;
                     let manager = now.object(game, "Minecraft.getModelManager", &[])?;
                     let all = now.object(manager, "ModelManager.getFluidStateModelSet", &[])?;
@@ -1462,6 +1521,16 @@ fn tinted(now: Now, source: jobject, state: jobject, region: jobject, place: job
         "BlockTintSource.colorInWorld",
         args![state, region, place],
     )
+}
+
+/// What draws a fluid for the library of Fabric, if that is there and knows it.
+fn handler(now: Now, fluid: jobject) -> Done<jobject> {
+    if loader(now) != Loader::Indigo {
+        return Ok(NONE);
+    }
+    let kind = now.object(fluid, "FluidState.getType", &[])?;
+    let all = now.get(NONE, "FluidRenderHandlerRegistry.INSTANCE")?;
+    now.object(all, "FluidRenderHandlerRegistry.get", args![kind])
 }
 
 /// The top byte of a colour that lets no light through.

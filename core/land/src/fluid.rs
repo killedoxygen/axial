@@ -325,7 +325,9 @@ impl Work<'_> {
         let at = cell(place[0], place[1], place[2]);
         let number = section.cells[at] as usize;
         let state = &catalog.states[number];
-        let Some(own) = state.fluid else { return };
+        let Some(own) = state.fluid.filter(|fluid| fluid.drawn) else {
+            return;
+        };
         let fluid = own.fluid;
         let seen: [bool; 6] = std::array::from_fn(|side| {
             let near = step(at, side);

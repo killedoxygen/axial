@@ -62,6 +62,8 @@ pub struct FluidState {
     pub fluid: u8,
     pub height: f32,
     pub falling: bool,
+    /// Otherwise it only counts as the fluid for those around it.
+    pub drawn: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -105,6 +107,13 @@ pub struct State {
     /// The height up to which it hides each side of a fluid that looks at it.
     pub hides: [f32; 6],
     pub model: Model,
+}
+
+impl State {
+    /// Whether it is drawn as a fluid.
+    pub(crate) fn wet(&self) -> bool {
+        self.fluid.is_some_and(|fluid| fluid.drawn)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -400,7 +409,7 @@ impl Catalog {
         } else {
             0
         };
-        let rare = state.slab || state.fluid.is_some() || state.emission > 0 && !own;
+        let rare = state.slab || state.wet() || state.emission > 0 && !own;
         let look = look(&state.model, &mut self.nodes);
         let has = sides(look, &self.nodes, &self.shapes);
         let seen = has & 63 != 0;
@@ -411,7 +420,7 @@ impl Catalog {
             (seen && !odd, EASY),
             (seen && odd, ODD),
             (has & 64 != 0, LOOSE),
-            (state.fluid.is_some(), WET),
+            (state.wet(), WET),
             (state.solid, OPAQUE),
         ]
         .iter()

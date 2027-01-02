@@ -10,11 +10,12 @@ mod names;
 use class::Change;
 use jni_sys::{JNIEnv, JavaVM, jclass, jint, jobject};
 use jvm::{CLASS_FILE, CLASS_READY, Env, Tools};
+use land::guests::{self, Methods};
 use names::Names;
 use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_void};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// What the launcher told this library.
 pub(crate) struct Game {
@@ -23,17 +24,29 @@ pub(crate) struct Game {
     /// Compares every section with the original.
     #[cfg(feature = "check")]
     pub checks: bool,
+    /// Lets the faces of a layer come in any order, which some mods change.
+    #[cfg(feature = "check")]
+    pub any_order: bool,
     /// Measures the original.
     #[cfg(feature = "check")]
     pub own: bool,
     classes: HashMap<String, Taken>,
+    /// The mod that changed what the engine stands for.
+    pub guest: OnceLock<String>,
+    /// A mod keeps the light in its own way.
+    pub own_light: AtomicBool,
     /// How many of the classes are still to come.
     left: AtomicUsize,
 }
 
+#[derive(Default)]
 struct Taken {
     changes: Vec<Change>,
     natives: Vec<Native>,
+    /// The methods that only the game may have written.
+    stands: Methods,
+    /// They are about light alone.
+    light: bool,
 }
 
 pub(crate) struct Native {
@@ -88,12 +101,15 @@ pub unsafe extern "system" fn Agent_OnLoad(
         let Some(called) = names.class(class) else {
             continue;
         };
-        let taken = classes.entry(called).or_insert(Taken {
-            changes: Vec::new(),
-            natives: Vec::new(),
-        });
+        let taken = classes.entry(called).or_default();
         taken.changes.push(change);
         taken.natives.extend(native);
+    }
+    if !classes.is_empty() {
+        for (class, methods, light) in guests::stands(&names) {
+            let taken = classes.entry(class).or_default();
+            (taken.stands, taken.light) = (methods, light);
+        }
     }
     let left = AtomicUsize::new(classes.len());
     let game = Game {
@@ -102,8 +118,12 @@ pub unsafe extern "system" fn Agent_OnLoad(
         #[cfg(feature = "check")]
         checks: options.contains(&"check"),
         #[cfg(feature = "check")]
+        any_order: options.contains(&"any-order"),
+        #[cfg(feature = "check")]
         own: options.contains(&"own"),
         classes,
+        guest: OnceLock::new(),
+        own_light: AtomicBool::new(false),
         left,
     };
     if GAME.set(game).is_ok() && !game_is_empty() && tools.watch(on_class_file, on_class_ready) {
@@ -143,6 +163,22 @@ unsafe extern "system" fn on_class_file(
     let Some(taken) = game.classes.get(name) else {
         return;
     };
+    if !taken.stands.is_empty() && game.guest.get().is_none() {
+        let known = guests::known(&game.names);
+        let guests = class::guests(bytes, &taken.stands, &known);
+        let guest = guests.and_then(|guests| guests.into_iter().next());
+        if guest.is_some() && taken.light {
+            game.own_light.store(true, Ordering::Relaxed);
+        } else if let Some(guest) = guest {
+            say(&format!(
+                "the game builds its land itself: {guest} changes {name}"
+            ));
+            let _ = game.guest.set(guest);
+        }
+    }
+    if taken.changes.is_empty() {
+        return;
+    }
     let Some(changed) = class::change(bytes, &taken.changes) else {
         say(&format!("{name} doesn't fit"));
         return;

@@ -2,6 +2,7 @@
 
 mod climate;
 pub(crate) mod give;
+pub mod guests;
 pub(crate) mod know;
 mod old;
 mod own;
@@ -14,7 +15,7 @@ pub use parts::JAVA;
 use crate::class::{Change, original};
 use crate::jvm::{Done, Env, Failed, Method};
 use crate::names::{Member, Names};
-use crate::{Native, args, say};
+use crate::{Native, args, game, say};
 use axial_land::{Biomes, Builder, Land, Mesh, Section};
 use give::{Job, Made, chunk};
 use jni_sys::{JNIEnv, jfloat, jobject, jvalue};
@@ -304,6 +305,9 @@ fn answer(
             NONE
         }
     };
+    if game().guest.get().is_some() {
+        return itself();
+    }
     let made = catch_unwind(AssertUnwindSafe(|| {
         now.env.open(64)?;
         let made = job().and_then(|job| match job {
