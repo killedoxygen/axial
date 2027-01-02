@@ -7,6 +7,7 @@ import java.nio.ByteBuffer;
 import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Predicate;
 import java.util.zip.*;
 import org.objectweb.asm.*;
@@ -196,6 +197,72 @@ final class TestPasses {
         private static long next(long seed, long with) { return seed * (seed * 6364136223846793005L + 1442695040888963407L) + with; }
         private static double shift(long mixed) { return (Math.floorMod(mixed >> 24, 1024L) / 1024.0 - 0.5) * 0.9; }
         private static double square(double value) { return value * value; }
+    }
+
+    public static class Block {
+        private int x, y, z;
+        public Block set(int x, int y, int z) {
+            this.x = x;
+            this.y = y;
+            this.z = z;
+            return this;
+        }
+        public int x() { return x; }
+        public int y() { return y; }
+        public int z() { return z; }
+    }
+
+    public interface Paint { int colour(String biome, double x, double z); }
+
+    public static class Blends {
+        private final ThreadLocal<Object> last = new ThreadLocal<>();
+        private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock();
+        public void forget(int x, int z) {
+            lock.writeLock().lock();
+            lock.writeLock().unlock();
+        }
+        public void forget() {
+            lock.writeLock().lock();
+            last.remove();
+            lock.writeLock().unlock();
+        }
+    }
+
+    public static class Land {
+        public int asked, season;
+        private String biome(Block block) {
+            asked++;
+            return "biome " + (block.x() / 3 + block.y() * 5 + block.z() / 2 + season);
+        }
+        public int blend(Block middle, Paint paint) {
+            int red = 0, blue = 0;
+            var here = new Block();
+            for (int at = 0; at < 25; at++) {
+                here.set(middle.x() + at % 5 - 2, middle.y(), middle.z() + at / 5 - 2);
+                int colour = paint.colour(biome(here), here.x(), here.z());
+                red += colour >> 16 & 255;
+                blue += colour & 255;
+            }
+            return red / 25 << 16 | blue / 25;
+        }
+        /** The colours along a way through the world, and how often a biome was asked for. */
+        public static String walk(boolean later) {
+            Paint grass = (biome, x, z) -> biome.hashCode() * 31 + (int) x, water = (biome, x, z) -> ~biome.hashCode() + (int) z;
+            var said = new StringBuilder();
+            Land near = new Land(), far = new Land();
+            var blends = new Blends();
+            far.season = 9;
+            for (int i = 0; i < 200; i++) {
+                if (later && i % 50 == 49) {
+                    near.season++;
+                    if (i % 100 == 49) blends.forget();
+                    else blends.forget(i, 0);
+                }
+                var block = new Block().set(i % 40 - 20, i / 40 * 64 - 64, i / 40 - 30_000_000);
+                for (var land : List.of(near, far)) for (var paint : List.of(grass, water)) said.append(land.blend(block, paint)).append(' ');
+            }
+            return said + "/" + near.asked;
+        }
     }
 
     public static class Level {
@@ -446,7 +513,7 @@ final class TestPasses {
             game.put(Startup.MAIN, type(main, Startup.MAIN));
             for (var type : List.of(Mode.class, Screen.class, Kinds.class, Natives.class, Schemas.class,
                     Reports.class, Reserve.class, Registries.class, Game.class, Icon.class, Resources.class, Condition.class, Property.class, Selector.class, Reload.class,
-                    Spot.class, Formula.class, Sum.class, Noise.class, Place.class, Weather.class, Zoom.class, Level.class, Spring.class, Sea.class, Ground.class, Ring.class))
+                    Spot.class, Formula.class, Sum.class, Noise.class, Place.class, Weather.class, Zoom.class, Block.class, Paint.class, Blends.class, Land.class, Level.class, Spring.class, Sea.class, Ground.class, Ring.class))
                 game.put("game/" + type.getSimpleName(), type(type, "game/" + type.getSimpleName()));
             game.put("game/Speaker", type(speaker, "game/Speaker"));
             game.put("game/Sound", type(sound, "game/Sound"));
@@ -594,6 +661,16 @@ final class TestPasses {
             }
     }
 
+    /** Two worlds and two kinds of colours side by side, and the biomes change whenever the game forgets its colours. */
+    private static void colours(Client client) throws Exception {
+        assert client.refusal("colour_blend") == null;
+        var walk = client.loadClass("game.Land").getMethod("walk", boolean.class);
+        for (boolean later : new boolean[] {false, true}) {
+            String[] is = ((String) walk.invoke(null, later)).split("/"), was = Land.walk(later).split("/");
+            assert is[0].equals(was[0]) && Integer.parseInt(is[1]) < Integer.parseInt(was[1]) / 2;
+        }
+    }
+
     /** The same springs for every block, in the same order, whether they are near, equally far or all alike. */
     private static void springs(Client client) throws Exception {
         assert client.refusal("nearest_springs") == null;
@@ -642,6 +719,7 @@ final class TestPasses {
         files(client);
         climate(client);
         corners(client);
+        colours(client);
         springs(client);
         turns(client);
         devices(root, null);

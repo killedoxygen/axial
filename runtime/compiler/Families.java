@@ -75,6 +75,7 @@ final class Families {
         edge(Models.PARENTS),
         edge(Palettes.PACK),
         edge(Climate.CORNERS),
+        edge(Colour.BLEND),
         edge(Springs.NEAREST),
         edge(Climate.NOISES),
         edge(Climate.TURNS, "climate_noises")
