@@ -301,6 +301,14 @@ def primed(source,commands,java):
     if not ok:raise SystemExit('The world has no start')
     to=work/('studied-'+source.parent.name); shutil.copytree(d/'saves/source',to); shutil.rmtree(d/'saves/source'); return to
 
+def known(save,times,limit):
+    """All the land along the flight is made beforehand, in a slow flight that sees further, so every play has the same land to load. The player is still at the start."""
+    ok,d,_=play('off','known','speed',dict(studied=save),dict(times,speed=times['speed']/2,travel=2*times['travel']+60,stand=0),limit+times['travel']+60,distance=10)
+    if not ok:raise SystemExit('The land was not made')
+    to=work/'known'; shutil.copytree(d/'saves/studied',to); shutil.rmtree(d/'saves/studied'); shutil.copyfile(save/'level.dat',to/'level.dat'); shutil.rmtree(to/'playerdata',ignore_errors=True)
+    if (save/'playerdata').exists():shutil.copytree(save/'playerdata',to/'playerdata')
+    (out/'known.rows.gz').replace(out/'known.land.gz'); return to
+
 def disturbed(tag):
     """Whether other programs on this machine took much of the play. Such a round is played once more."""
     s=json.loads((out/f'{tag}.samples.json').read_text()); others=[(x[0],x[3]-x[1]-x[2]) for x in s]
@@ -337,6 +345,7 @@ def speed(order,rounds,java,plan,old=False):
     else:save=primed(world(work/'plain',f'level-seed={plan["seed"]}\n',['gamerule doWeatherCycle false','weather clear 1000000',*AREA,'save-all flush'],java),
         ['gamerule doWeatherCycle false','weather clear 1000000','gamemode creative @a','time set 1000','gamerule doDaylightCycle true'],java)
     times=dict(y=HEIGHT,speed=10.9,stacks=plan.get('stacks',0),states=plan.get('states',0),samples=plan.get('samples',0),turns=plan.get('turns',0),opens=plan.get('opens',0),busy=plan.get('busy',0),notbefore=int(1000*plan.get('notbefore',0)),reload=plan.get('reload',0),parks=plan.get('parks',0),**{k:plan[k] for k in('wait','first','travel','rest','stand','capped')}); limit=sum(plan[k] for k in('wait','first','travel','rest','stand','capped'))+(900 if HEAVY or os.environ.get('MEMORY_MB') else 240)+(1200 if plan.get('busy') else 0)
+    if plan.get('known'):save=known(save,times,limit)
     holder=small(os.environ['MEMORY_MB']) if os.environ.get('MEMORY_MB') else None
     n=-1; again=0
     while (n:=n+1)<rounds:
@@ -344,7 +353,7 @@ def speed(order,rounds,java,plan,old=False):
         turn=order[n%len(order):]+order[:n%len(order)]
         for i,kind in enumerate(turn if n//len(order)%2==0 else turn[::-1]):
             base=kind.split(':')[0]; env=dict(LP_NO_RAST=None if ':full' in kind else 'true',GALLIUM_NOOP='true' if ':noop' in kind else None)
-            extra=(['-XX:+UnlockExperimentalVMOptions','-XX:+TrustFinalNonStaticFields'] if ':trust' in kind else [])+(['-XX:MetaspaceSize=256M'] if ':meta' in kind else [])+(['-XX:+UnlockDiagnosticVMOptions','-XX:+LogCompilation','-XX:LogFile=OUT.vm'] if plan.get('why') else [])+(['-Xlog:jit+compilation=debug:file=OUT.jit:uptime:filecount=0'] if plan.get('jit') and (kinds[base]['java']>8 or 'newer' in kind) else []); tag=f'{kind.replace(":","-")}.{n}'
+            extra=(['-XX:+UnlockExperimentalVMOptions','-XX:+TrustFinalNonStaticFields'] if ':trust' in kind else [])+(['-XX:MetaspaceSize=256M'] if ':meta' in kind else [])+(['-XX:CompilerThreadPriority=0'] if ':fair' in kind else [])+(['-XX:+UnlockDiagnosticVMOptions','-XX:+LogCompilation','-XX:LogFile=OUT.vm'] if plan.get('why') else [])+(['-Xlog:jit+compilation=debug:file=OUT.jit:uptime:filecount=0'] if plan.get('jit') and (kinds[base]['java']>8 or 'newer' in kind) else []); tag=f'{kind.replace(":","-")}.{n}'
             play(base,tag,'speed',dict(studied=save),dict(times,notbefore=moment()) if ':late' in kind else dict(times,wait=50) if ':stay' in kind else dict(times,speed=5.6) if ':slow' in kind else times,limit,env=env,variant=kind.split(':')[1:],extra=extra,settings=dict(maxFps=60) if ':sixty' in kind else dict(maxFps=int(m[1])) if (m:=re.search(r':fps(\d+)',kind)) else {})
             if (out/f'{tag}.jit').exists():compiled(tag,n)
             # Read from the play itself, so that it holds without the recording too.
