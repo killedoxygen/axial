@@ -60,10 +60,8 @@ export function crown(p: Print, x: number, y: number, width: number, height: num
 
 /** Where a line is at x. */
 export function heightAt(line: readonly Point[], x: number): number {
-  const i = Math.max(
-    1,
-    line.findIndex(([right], index) => index > 0 && right >= x),
-  );
+  const match = line.findIndex(([right], index) => index > 0 && right >= x);
+  const i = match === -1 ? line.length - 1 : match;
   const [left, y] = line[i - 1];
   const [right, end] = line[i];
   return y + ((end - y) * (Math.max(left, Math.min(right, x)) - left)) / (right - left);
