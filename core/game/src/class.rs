@@ -167,10 +167,11 @@ pub fn change(bytes: &[u8], changes: &[Change]) -> Option<Vec<u8>> {
     Some(result)
 }
 
-/// A class that implements `land` with nothing but one native method.
-pub fn only_method(name: &str, land: &str, method: &str, kind: &str) -> Vec<u8> {
+/// A class that implements `land` with nothing but these native methods, each with its form.
+pub fn stand_in(name: &str, land: &str, methods: &[[&str; 2]]) -> Vec<u8> {
     let mut class = vec![0xCA, 0xFE, 0xBA, 0xBE, 0, 0, 0, 50];
-    let texts = [name, "java/lang/Object", land, method, kind];
+    let mut texts = vec![name, "java/lang/Object", land];
+    texts.extend(methods.iter().flatten());
     let short = |class: &mut Vec<u8>, value: usize| {
         class.extend_from_slice(&(value as u16).to_be_bytes());
     };
@@ -185,9 +186,15 @@ pub fn only_method(name: &str, land: &str, method: &str, kind: &str) -> Vec<u8> 
         short(&mut class, text.len());
         class.extend_from_slice(text.as_bytes());
     }
-    // Public, itself, its parent, one interface, no fields, one method, nothing else.
-    for value in [0x0021, 1, 2, 1, 3, 0, 1, 0x0101, 7, 8, 0, 0] {
+    // Public, itself, its parent, one interface, no fields, the methods, nothing else.
+    for value in [0x0021, 1, 2, 1, 3, 0, methods.len()] {
         short(&mut class, value);
     }
+    for i in 0..methods.len() {
+        for value in [0x0101, 7 + i * 2, 8 + i * 2, 0] {
+            short(&mut class, value);
+        }
+    }
+    short(&mut class, 0);
     class
 }

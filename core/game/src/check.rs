@@ -122,7 +122,9 @@ fn compare(now: Now, job: &Job, itself: &dyn Fn() -> jobject) -> Done<jobject> {
         let unlike = land::unlike(now, job).unwrap_or_else(|why| why.0);
         release(now, job, made)?;
         // Nor does the game notice when a colour that it remembers is out of date.
-        land::forget_colors(now, level(now, job.region)?)?;
+        if !now.old() {
+            land::forget_colors(now, level(now, job.region)?)?;
+        }
         let again = original(now, job, itself)?;
         let other = again.and_then(|again| difference(&theirs, &again));
         let steady = other.is_none();
@@ -203,10 +205,7 @@ fn near(now: Now, job: &Job, what: &str) -> String {
             .make("BlockPos", "int,int,int", args![x, y, z])
             .and_then(|place| now.object(job.region, "BlockGetter.getBlockState", args![place]))
             .and_then(|state| now.env.name(state));
-        all += &format!(
-            "\n  {x} {y} {z} {}",
-            state.map_or_else(|why| why.0, |name| name)
-        );
+        all += &format!("\n  {x} {y} {z} {}", state.unwrap_or_else(|why| why.0));
     }
     all
 }
@@ -249,6 +248,9 @@ const TASK: &str = "ChunkRenderDispatcher$RenderChunk$RebuildTask.region";
 
 /// Gives the memory back and the question of the game its first state.
 fn release(now: Now, job: &Job, made: jobject) -> Done {
+    if now.old() {
+        return Ok(());
+    }
     if now.has("SectionCompiler") {
         return now.run(made, "SectionCompiler$Results.release", &[]);
     }
@@ -313,7 +315,37 @@ fn bytes(now: Now, buffer: jobject) -> Done<Vec<u8>> {
 fn seen(now: Now, job: &Job, made: jobject) -> Done<Seen> {
     let mut layers = Vec::new();
     let (sight, entities);
-    if now.has("SectionCompiler") || now.has("RenderRegionCache") {
+    if now.old() {
+        let compiled = now.object(
+            job.result,
+            "ChunkCompileTaskGenerator.getCompiledChunk",
+            &[],
+        )?;
+        let all = now.object(NONE, "BlockRenderLayer.values", &[])?;
+        for i in 0..now.env.length(all)? {
+            let layer = now.env.item(all, i)?;
+            if !now.flag(compiled, "CompiledChunk.isLayerStarted", args![layer])? {
+                continue;
+            }
+            let name = "RegionRenderCacheBuilder.getWorldRendererByLayer";
+            let builder = now.object(job.pack, name, args![layer])?;
+            let (memory, _) = now
+                .env
+                .memory(now.get(builder, "BufferBuilder.byteBuffer")?)?;
+            let size = now.get_int(builder, "BufferBuilder.vertexCount")? as usize * 28;
+            if size > 0 {
+                layers.push(Layer {
+                    name: now.env.name(layer)?,
+                    // SAFETY: the builder has just written these bytes.
+                    corners: unsafe { std::slice::from_raw_parts(memory, size) }.to_vec(),
+                    order: Vec::new(),
+                });
+            }
+        }
+        sight = now.get(compiled, "CompiledChunk.setVisibility")?;
+        let all = now.object(compiled, "CompiledChunk.getTileEntities", &[])?;
+        entities = now.list(all)?.len();
+    } else if now.has("SectionCompiler") || now.has("RenderRegionCache") {
         let late = now.has("SectionCompiler");
         let names: [&'static str; 5] = if late {
             [
@@ -378,7 +410,11 @@ fn seen(now: Now, job: &Job, made: jobject) -> Done<Seen> {
     for a in 0..6 {
         for b in 0..6 {
             let (from, to) = (now.env.item(dirs, a)?, now.env.item(dirs, b)?);
-            let name = "VisibilitySet.visibilityBetween";
+            let name = if now.old() {
+                "SetVisibility.isVisible"
+            } else {
+                "VisibilitySet.visibilityBetween"
+            };
             sees |= u64::from(now.flag(sight, name, args![from, to])?) << (a * 6 + b);
             now.env.drop(from);
             now.env.drop(to);
@@ -414,6 +450,12 @@ fn difference(theirs: &Seen, ours: &Seen) -> Option<String> {
     }
     for (a, b) in theirs.layers.iter().zip(&ours.layers) {
         let name = a.name.split(':').next().unwrap_or("");
+        if game().names.has("RenderGlobal") {
+            if let Some(what) = plain(&a.corners, &b.corners) {
+                return Some(format!("{name} {what}"));
+            }
+            continue;
+        }
         if a.corners.len() != b.corners.len() {
             let rows = |l: &Layer| l.corners.as_chunks::<32>().0.to_vec();
             let (game, own) = (rows(a), rows(b));
@@ -487,4 +529,37 @@ fn difference(theirs: &Seen, ours: &Seen) -> Option<String> {
         }
     }
     None
+}
+
+/// The first face of 28 bytes a corner that isn't the same.
+fn plain(theirs: &[u8], ours: &[u8]) -> Option<String> {
+    const FACE: usize = 28 * 4;
+    let count = [theirs.len() / FACE, ours.len() / FACE];
+    let (a, b) = (theirs.chunks_exact(FACE), ours.chunks_exact(FACE));
+    let at = a.zip(b).position(|(a, b)| a != b);
+    let at = at.or((count[0] != count[1]).then(|| count[0].min(count[1]) - 1))?;
+    let row = |all: &[u8]| {
+        let words = all[at * FACE..][..FACE].as_chunks::<4>().0.iter();
+        let words: Vec<String> = words
+            .map(|w| format!("{:08x}", u32::from_le_bytes(*w)))
+            .collect();
+        words
+            .chunks(7)
+            .map(|c| c.join(" "))
+            .collect::<Vec<_>>()
+            .join(" | ")
+    };
+    let middle = |i: usize| {
+        let corners = theirs[at * FACE..][..FACE].as_chunks::<28>().0.iter();
+        let place = |c: &[u8; 28]| f32::from_le_bytes([c[i], c[i + 1], c[i + 2], c[i + 3]]);
+        corners.map(place).sum::<f32>() / 4.0
+    };
+    let (x, y, z) = (middle(0), middle(4), middle(8));
+    Some(format!(
+        "face {at} of {} and {}:\n  game {}\n  ours {}\n from {x} {y} {z}",
+        count[0],
+        count[1],
+        row(theirs),
+        row(ours),
+    ))
 }

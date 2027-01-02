@@ -1,7 +1,9 @@
 //! Puts the land engine where the game builds its sections.
 
+mod climate;
 pub(crate) mod give;
 pub(crate) mod know;
+mod old;
 pub(crate) mod parts;
 mod read;
 mod tint;
@@ -63,6 +65,7 @@ fn spent(part: usize, since: &mut u64) {
 }
 
 const LATE: &str = "SectionCompiler.compile";
+const OLDEST: &str = "RenderChunk.rebuildChunk";
 const EARLY: &str = "ChunkRenderDispatcher$RenderChunk$RebuildTask.compile";
 
 /// The first places of the last copy that are not what the region of the game says.
@@ -123,7 +126,13 @@ pub fn changes(names: &Names) -> Vec<(&'static str, Change, Option<Native>)> {
         };
         all.push((class, change, Some(Native { name, kind, code })));
     };
-    if names.has("SectionCompiler") {
+    if names.has("RenderGlobal") {
+        take(
+            "RenderChunk",
+            names.method_of(OLDEST, 4),
+            redo as *mut c_void,
+        );
+    } else if names.has("SectionCompiler") {
         // NeoForge hands the shapes that mods add to every section along.
         match names.method_of(LATE, 5) {
             Some(more) => take("SectionCompiler", Some(more), compile_more as *mut c_void),
@@ -235,6 +244,19 @@ unsafe extern "system" fn refill(
     answer(now, this, (EARLY, 5), args![x, y, z, result, pack], job)
 }
 
+unsafe extern "system" fn redo(
+    env: *mut JNIEnv,
+    this: jobject,
+    x: jfloat,
+    y: jfloat,
+    z: jfloat,
+    task: jobject,
+) {
+    let now = Now::new(Env(env));
+    let job = || old::job(now, this, [x, y, z], task);
+    answer(now, this, (OLDEST, 4), args![x, y, z, task], job);
+}
+
 const REGION: &str = "ChunkRenderDispatcher$RenderChunk$RebuildTask.region";
 
 fn chunk_job(
@@ -332,7 +354,9 @@ pub(crate) fn once(why: &str) {
 }
 
 pub(crate) fn level(now: Now, region: jobject) -> Done<jobject> {
-    let level = if now.has("RenderSectionRegion") {
+    let level = if now.old() {
+        "ChunkCache.world"
+    } else if now.has("RenderSectionRegion") {
         "RenderSectionRegion.level"
     } else {
         "RenderChunkRegion.level"
@@ -357,10 +381,17 @@ pub(crate) fn build(now: Now, job: &Job) -> Done<jobject> {
             let mut number = |state| numbered(now, state, STATE, round);
             #[cfg(feature = "check")]
             let mut since = crate::check::clock();
-            desk.copy.read(now, job.region, job.at, &mut number)?;
+            if now.old() {
+                old::read(now, &mut desk.copy, job.region, job.at, &mut number)?;
+            } else {
+                desk.copy.read(now, job.region, job.at, &mut number)?;
+            }
+            if now.old() && !as_drawn(now, job, desk, round)? {
+                continue;
+            }
             #[cfg(feature = "check")]
             spent(0, &mut since);
-            let tinted = biomes_around(now, level, job.at, desk, round);
+            let tinted = biomes_around(now, level, job, desk, round);
             let known = lock(&KNOWN);
             if let Some(known) = known.as_ref().filter(|known| known.round == round) {
                 return finish(now, job, known, desk, tinted);
@@ -368,6 +399,24 @@ pub(crate) fn build(now: Now, job: &Job) -> Done<jobject> {
         }
         Err(Failed("the models change all the time".into()))
     })
+}
+
+/// Puts blocks and light as they are drawn in place of what the land keeps, unless the models are
+/// new.
+fn as_drawn(now: Now, job: &Job, desk: &mut Desk, round: u16) -> Done<bool> {
+    let drawn = {
+        let known = lock(&KNOWN);
+        let Some(known) = known.as_ref().filter(|known| known.round == round) else {
+            return Ok(false);
+        };
+        old::borrow(known, &mut desk.copy);
+        old::actual(now, known, &desk.copy, job)?
+    };
+    for (at, state) in drawn {
+        desk.copy.cells[at] = numbered(now, state, STATE, round)?;
+        now.env.drop(state);
+    }
+    Ok(true)
 }
 
 /// Makes sure that what is known belongs to this land, and says which round of it that is.
@@ -425,7 +474,7 @@ fn learn(now: Now, object: jobject, field: &'static str, round: u16) -> Done<u16
 }
 
 /// Reads the biomes if a block of the section takes a colour from them.
-fn biomes_around(now: Now, level: jobject, at: [i32; 3], desk: &mut Desk, round: u16) -> bool {
+fn biomes_around(now: Now, level: jobject, job: &Job, desk: &mut Desk, round: u16) -> bool {
     let flat = {
         let known = lock(&KNOWN);
         let Some(known) = known.as_ref().filter(|known| known.round == round) else {
@@ -446,7 +495,11 @@ fn biomes_around(now: Now, level: jobject, at: [i32; 3], desk: &mut Desk, round:
     };
     let mut number = |biome| numbered(now, biome, BIOME, round);
     let (boxes, biomes) = (&mut desk.boxes, &mut desk.biomes);
-    let read = tint::read(now, level, at, flat, boxes, biomes, &mut number);
+    let read = if now.old() {
+        climate::read(now, job.region, biomes, &mut number)
+    } else {
+        tint::read(now, level, job.at, flat, boxes, biomes, &mut number)
+    };
     read.unwrap_or_else(|why| {
         once(&why.0);
         false
@@ -515,7 +568,12 @@ fn finish(now: Now, job: &Job, known: &Known, desk: &mut Desk, tinted: bool) -> 
 
 fn entity(now: Now, region: jobject, [x, y, z]: [i32; 3]) -> Done<jobject> {
     let place = now.make("BlockPos", "int,int,int", args![x, y, z])?;
-    let found = if now.has("RenderSectionRegion") {
+    let found = if now.takes("ChunkCache.getTileEntity", 2) {
+        let check = now.get(NONE, "Chunk$EnumCreateEntityType.CHECK")?;
+        now.object(region, "ChunkCache.getTileEntity", args![place, check])
+    } else if now.old() {
+        now.object(region, "ChunkCache.getTileEntity", args![place])
+    } else if now.has("RenderSectionRegion") {
         now.object(region, "RenderSectionRegion.getBlockEntity", args![place])
     } else if now.takes("RenderChunkRegion.getBlockEntity", 2) {
         let check = now.get(NONE, "LevelChunk$EntityCreationType.CHECK")?;
@@ -555,10 +613,14 @@ impl Ask<'_> {
     fn own_color(&mut self, [x, y, z]: [usize; 3], index: Option<u32>) -> Option<u32> {
         let met = &self.known.met[self.cells[axial_land::cell(x, y, z)] as usize];
         let (_, tint) = met.tints.iter().find(|(known, _)| *known == index)?;
-        let (resolver, by) = match *tint {
+        let (resolver, by, alone) = match *tint {
             Tint::Fixed(color) => return Some(color),
             Tint::Ask => return None,
-            Tint::Blend { resolver, by } => (resolver, by),
+            Tint::Blend {
+                resolver,
+                by,
+                alone,
+            } => (resolver, by, alone),
         };
         let mut colors = Colors {
             now: self.now,
@@ -568,14 +630,18 @@ impl Ask<'_> {
             failed: None,
         };
         let place = [x as i32 + by[0], y as i32 + by[1], z as i32 + by[2]];
-        let blend = self.known.blend.as_ref()?;
+        let mut blend = self.known.blend?;
+        if alone {
+            blend.radius = 0;
+        }
         let biomes = self.biomes.as_mut()?;
-        let color = biomes.tint(blend, self.origin, place, &mut colors);
+        let color = biomes.tint(&blend, self.origin, place, &mut colors);
         if colors.failed.is_some() {
             return None;
         }
         #[cfg(feature = "check")]
         if crate::game().checks
+            && !self.now.old()
             && let Some(color) = color
         {
             crate::check::color(

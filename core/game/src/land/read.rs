@@ -7,7 +7,7 @@ use axial_land::{CELLS, SIDE};
 use jni_sys::jobject;
 
 /// The sections around one, by width, depth and height.
-const NEAR: usize = 27;
+pub const NEAR: usize = 27;
 
 /// Where the rows of a section begin there, where they go and how many there are, for the section
 /// before, the one in the middle and the one behind it.
@@ -17,20 +17,39 @@ const PARTS: [(usize, usize, usize); 3] = [(14, 0, 2), (0, 2, 16), (0, 18, 2)];
 pub struct Copy {
     pub cells: Box<[u16; CELLS]>,
     pub light: Box<[u8; CELLS]>,
-    words: Vec<i64>,
-    known: Vec<u16>,
+    pub(super) words: Vec<i64>,
+    pub(super) known: Vec<u16>,
     /// The numbers of all states by the number that the game gives them.
-    direct: Vec<u16>,
+    pub(super) direct: Vec<u16>,
     pub lamps: Lamps,
 }
 
 /// The light of the sections around, two values in a byte.
 pub struct Lamps {
-    sky: Box<[Lamp; NEAR]>,
-    block: Box<[Lamp; NEAR]>,
+    pub sky: Box<[Lamp; NEAR]>,
+    pub block: Box<[Lamp; NEAR]>,
+}
+
+/// The rows of the section at `near` that count: where each begins there and here, and their length.
+pub(super) fn rows(near: [usize; 3]) -> (impl Iterator<Item = (usize, usize)>, usize) {
+    let [
+        (from_x, to_x, wide),
+        (from_y, to_y, high),
+        (from_z, to_z, deep),
+    ] = near.map(|i| PARTS[i]);
+    let rows = (0..high).flat_map(move |y| (0..deep).map(move |z| (y, z)));
+    let rows = rows.map(move |(y, z)| {
+        let from = (from_y + y) << 8 | (from_z + z) << 4 | from_x;
+        (from, ((to_y + y) * SIDE + to_z + z) * SIDE + to_x)
+    });
+    (rows, wide)
 }
 
 #[derive(Clone, Copy)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "they lie in a list of which every thread has one"
+)]
 pub enum Lamp {
     /// The same everywhere.
     Even(u8),
@@ -245,16 +264,7 @@ impl Copy {
         number: &mut dyn FnMut(jobject) -> Done<u16>,
     ) -> Done {
         let env = now.env;
-        let [
-            (from_x, to_x, wide),
-            (from_y, to_y, high),
-            (from_z, to_z, deep),
-        ] = near.map(|i| PARTS[i]);
-        let rows = (0..high).flat_map(|y| (0..deep).map(move |z| (y, z)));
-        let rows = rows.map(|(y, z)| {
-            let from = (from_y + y) << 8 | (from_z + z) << 4 | from_x;
-            (from, ((to_y + y) * SIDE + to_z + z) * SIDE + to_x)
-        });
+        let (rows, wide) = rows(near);
         let Some(open) = open(now, container, &mut self.words)? else {
             rows.for_each(|(_, to)| self.cells[to..to + wide].fill(air));
             return Ok(());
@@ -283,7 +293,7 @@ impl Copy {
         for (from, to) in rows {
             for x in 0..wide {
                 let at = from + x;
-                let word = (at as u64 * part >> 32) as usize;
+                let word = ((at as u64 * part) >> 32) as usize;
                 let index = self.words[word] as u64 >> ((at - word * each) * bits) & mask;
                 let mut found = known[index as usize];
                 if found == UNKNOWN {
@@ -352,20 +362,12 @@ impl Copy {
     }
 
     /// Lays the light of every place beside its block.
-    fn spread(&mut self) {
+    pub(super) fn spread(&mut self) {
         for (i, (sky, block)) in self.lamps.sky.iter().zip(&*self.lamps.block).enumerate() {
-            let [
-                (from_x, to_x, wide),
-                (from_y, to_y, high),
-                (from_z, to_z, deep),
-            ] = [i % 3, i / 9, i / 3 % 3].map(|i| PARTS[i]);
-            for y in 0..high {
-                for z in 0..deep {
-                    let from = (from_y + y) << 8 | (from_z + z) << 4 | from_x;
-                    let to = ((to_y + y) * SIDE + to_z + z) * SIDE + to_x;
-                    for x in 0..wide {
-                        self.light[to + x] = sky.at(from + x) << 4 | block.at(from + x);
-                    }
+            let (rows, wide) = rows([i % 3, i / 9, i / 3 % 3]);
+            for (from, to) in rows {
+                for x in 0..wide {
+                    self.light[to + x] = sky.at(from + x) << 4 | block.at(from + x);
                 }
             }
         }

@@ -1,10 +1,10 @@
 //! The colours that blocks take from the biomes around them.
 
+use super::climate::{self, Climate};
 use super::know::{Known, Tint};
 use super::parts::{NONE, Now};
 use super::read::Values;
 use crate::args;
-use crate::class::only_method;
 use crate::jvm::{Done, Env, Failed, Kept};
 use axial_land::{BiomeBlend, Biomes, Palette, ROW, WIDE};
 use jni_sys::{JNIEnv, jint, jobject};
@@ -46,25 +46,8 @@ unsafe extern "system" fn heard(
 impl Probe {
     /// Any object of the game tells where its classes come from.
     pub fn new(now: Now, near: jobject) -> Done<Self> {
-        const NAME: &str = "axial/Probe";
-        let missing = || Failed("nothing to ask for a colour".into());
-        let land = now.names.class("BlockAndTintGetter").ok_or_else(missing)?;
-        let method = now.names.method_of("BlockAndTintGetter.getBlockTint", 2);
-        let method = method.ok_or_else(missing)?;
-        let own = now.env.class_of(near);
-        let loader = now.object(own, "java/lang/Class.getClassLoader", &[])?;
-        // A second catalog finds the class already there.
-        let class = match now.env.class(NAME) {
-            Ok(class) => class,
-            Err(_) => {
-                let bytes = only_method(NAME, &land, &method.name, &method.form());
-                now.env.define(NAME, loader, &bytes)?
-            }
-        };
-        let code = heard as *mut c_void;
-        now.env
-            .register(class, &method.name, &method.form(), code)?;
-        let object = now.env.keep(now.env.blank(class)?);
+        let asked = [("BlockAndTintGetter.getBlockTint", 2, heard as *mut c_void)];
+        let object = now.stand_in("axial/Probe", "BlockAndTintGetter", &asked, near)?;
         Ok(Self { object })
     }
 
@@ -106,7 +89,11 @@ impl Probe {
                     }
                     let resolver = number(heard.resolver)?;
                     now.env.give_back(&Kept(heard.resolver));
-                    Tint::Blend { resolver, by }
+                    Tint::Blend {
+                        resolver,
+                        by,
+                        alone: false,
+                    }
                 }
                 Some(_) => return Ok(Tint::Ask),
             };
@@ -120,6 +107,9 @@ impl Probe {
 
 /// How the land blends its biomes.
 pub fn blend(now: Now, level: jobject) -> Done<BiomeBlend> {
+    if now.old() {
+        return Ok(climate::BLEND);
+    }
     let game = now.get(NONE, "Minecraft.instance")?;
     let options = now.get(game, "Minecraft.options")?;
     let radius = if now.has("OptionInstance") {
@@ -148,8 +138,18 @@ pub fn blend(now: Now, level: jobject) -> Done<BiomeBlend> {
     Ok(blend)
 }
 
-/// The colour that a biome has everywhere, if it has one.
-pub fn even(now: Now, resolver: jobject, biome: jobject) -> Done<Option<u32>> {
+/// How a biome gets a kind of colour.
+#[derive(Clone, Copy, Debug)]
+pub enum Hue {
+    /// It is the same everywhere.
+    Even(u32),
+    Climate(Climate),
+    /// Only the biome itself knows, at every place again.
+    Asked,
+}
+
+/// The same for the games from 1.14 on.
+pub fn hue(now: Now, resolver: jobject, biome: jobject) -> Done<Hue> {
     let known = |name| Ok(now.has(name) && now.env.same(resolver, now.get(NONE, name)?));
     let fixed = known("BiomeColors.FOLIAGE_COLOR_RESOLVER")?
         || known("BiomeColors.WATER_COLOR_RESOLVER")?
@@ -162,12 +162,20 @@ pub fn even(now: Now, resolver: jobject, biome: jobject) -> Done<Option<u32>> {
             now.env.same(kind, none) || now.env.same(kind, dark)
         };
     if !fixed {
-        return Ok(None);
+        return Ok(Hue::Asked);
     }
-    color_of(now, resolver, biome, 0, 0).map(Some)
+    color_of(now, resolver, biome, [0; 3]).map(Hue::Even)
 }
 
-fn color_of(now: Now, resolver: jobject, biome: jobject, x: i32, z: i32) -> Done<u32> {
+/// What a biome says about a place.
+pub fn color_of(now: Now, resolver: jobject, biome: jobject, [x, y, z]: [i32; 3]) -> Done<u32> {
+    if now.old() {
+        let place = now.make("BlockPos", "int,int,int", args![x, y, z])?;
+        let name = "BiomeColorHelper$ColorResolver.getColorAtPos";
+        let color = now.int(resolver, name, args![biome, place])?;
+        now.env.drop(place);
+        return Ok(color as u32);
+    }
     let about = args![biome, f64::from(x), f64::from(z)];
     now.int(resolver, "ColorResolver.getColor", about)
         .map(|color| color as u32)
@@ -315,18 +323,46 @@ fn column_before(
 }
 
 /// Colours that differ from place to place, as they were asked for last.
-pub struct Places(Box<[(u64, u32); 1024]>);
+pub struct Places {
+    colors: Box<[(u64, i32, u32); 1024]>,
+    /// How much colder a column is, in old games.
+    noise: Box<[(u64, f32); 1024]>,
+}
 
 impl Default for Places {
     fn default() -> Self {
-        let all = vec![(u64::MAX, 0); 1024].into_boxed_slice();
-        Self(all.try_into().ok().expect("as many"))
+        let colors = vec![(u64::MAX, 0, 0); 1024].into_boxed_slice();
+        let noise = vec![(u64::MAX, 0.0); 1024].into_boxed_slice();
+        Self {
+            colors: colors.try_into().expect("as many"),
+            noise: noise.try_into().expect("as many"),
+        }
     }
 }
 
 impl Places {
     pub fn forget(&mut self) {
-        self.0.fill((u64::MAX, 0));
+        self.colors.fill((u64::MAX, 0, 0));
+        self.noise.fill((u64::MAX, 0.0));
+    }
+}
+
+impl Colors<'_> {
+    fn climate(&mut self, climate: &Climate, [x, y, z]: [i32; 3]) -> u32 {
+        let Some(climates) = &self.known.climates else {
+            return 0;
+        };
+        let key = u64::from(x as u32) << 32 | u64::from(z as u32);
+        let slot = &mut self.places.noise[(x as usize & 31) << 5 | z as usize & 31];
+        if slot.0 != key {
+            match climates.noise(self.now, x, z) {
+                Ok(noise) => *slot = (key, noise),
+                Err(why) => {
+                    self.failed.get_or_insert(why);
+                }
+            }
+        }
+        climates.color(climate, y, slot.1)
     }
 }
 
@@ -341,24 +377,32 @@ pub struct Colors<'a> {
 
 impl Palette for Colors<'_> {
     fn even(&mut self, biome: u16) -> Option<u32> {
-        self.known.colors[self.resolver as usize][biome as usize]
+        match self.known.hues[self.resolver as usize][biome as usize] {
+            Hue::Even(color) => Some(color),
+            _ => None,
+        }
     }
 
-    fn at(&mut self, biome: u16, x: i32, z: i32) -> u32 {
+    fn at(&mut self, biome: u16, [x, y, z]: [i32; 3]) -> u32 {
+        if let Hue::Climate(climate) = &self.known.hues[self.resolver as usize][biome as usize] {
+            return self.climate(climate, [x, y, z]);
+        }
         // No two places around one section share a key, and the whole world has room in it.
         let key = (x as u64 & 0xFF_FFFF)
             | (z as u64 & 0xFF_FFFF) << 24
             | u64::from(biome & 0xFFF) << 48
             | u64::from(self.resolver & 15) << 60;
         let slot = (x as usize & 31) << 5 | z as usize & 31;
-        if self.places.0[slot].0 == key {
-            return self.places.0[slot].1;
+        // Only old games ask for the height.
+        let (known, height, color) = self.places.colors[slot];
+        if known == key && (height == y || !self.now.old()) {
+            return color;
         }
         let resolver = self.known.resolvers[self.resolver as usize].0;
         let biome = self.known.biomes[biome as usize].0;
-        match color_of(self.now, resolver, biome, x, z) {
+        match color_of(self.now, resolver, biome, [x, y, z]) {
             Ok(color) => {
-                self.places.0[slot] = (key, color);
+                self.places.colors[slot] = (key, y, color);
                 color
             }
             Err(why) => {

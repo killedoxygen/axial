@@ -266,7 +266,12 @@ impl Env {
     }
 
     /// A call whose exception stays with the game.
+    /// One that gives nothing gives back the object itself.
     pub fn pass(self, on: jobject, m: Method, args: &[jvalue]) -> jobject {
+        if m.gives == b'V' {
+            jni!(self, v1_2.CallVoidMethodA(on, m.id, args.as_ptr()));
+            return on;
+        }
         jni!(self, v1_2.CallObjectMethodA(on, m.id, args.as_ptr()))
     }
 
@@ -330,6 +335,21 @@ impl Env {
         Ok(found)
     }
 
+    pub fn double(self, on: jobject, m: Method, args: &[jvalue]) -> Done<f64> {
+        debug_assert_eq!(m.gives, b'D');
+        let found = if m.owner.is_null() {
+            self.there(on)?;
+            jni!(self, v1_2.CallDoubleMethodA(on, m.id, args.as_ptr()))
+        } else {
+            jni!(
+                self,
+                v1_2.CallStaticDoubleMethodA(m.owner, m.id, args.as_ptr())
+            )
+        };
+        self.check()?;
+        Ok(found)
+    }
+
     pub fn run(self, on: jobject, m: Method, args: &[jvalue]) -> Done {
         debug_assert_eq!(m.gives, b'V');
         if m.owner.is_null() {
@@ -351,7 +371,7 @@ impl Env {
         Ok(())
     }
 
-    pub fn new(self, class: jclass, how: Method, args: &[jvalue]) -> Done<jobject> {
+    pub fn create(self, class: jclass, how: Method, args: &[jvalue]) -> Done<jobject> {
         let made = jni!(self, v1_2.NewObjectA(class, how.id, args.as_ptr()));
         self.check()?;
         Ok(made)

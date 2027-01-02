@@ -30,7 +30,7 @@ pub trait Palette {
     /// The colour of a biome that has the same one everywhere.
     fn even(&mut self, biome: u16) -> Option<u32>;
     /// The colour of a biome at a place.
-    fn at(&mut self, biome: u16, x: i32, z: i32) -> u32;
+    fn at(&mut self, biome: u16, place: [i32; 3]) -> u32;
 }
 
 /// The biomes around one section.
@@ -160,8 +160,8 @@ impl Biomes {
             for x in x - radius..=x + radius {
                 let biome = self.block(blend, origin, [x, y, z]);
                 let color = palette.even(biome);
-                let color =
-                    color.unwrap_or_else(|| palette.at(biome, origin[0] + x, origin[2] + z));
+                let place = [origin[0] + x, origin[1] + y, origin[2] + z];
+                let color = color.unwrap_or_else(|| palette.at(biome, place));
                 if radius == 0 {
                     return Some(color);
                 }

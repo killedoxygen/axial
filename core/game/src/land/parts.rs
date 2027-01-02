@@ -1,11 +1,13 @@
 //! Classes, methods and fields of the running game by the names that the engine knows.
 
+use crate::class::stand_in;
 use crate::game;
-use crate::jvm::{Done, Env, Failed, Field, Method};
+use crate::jvm::{Done, Env, Failed, Field, Kept, Method};
 use crate::names::{Member, Names, form};
 use jni_sys::{jclass, jobject, jvalue};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::ffi::c_void;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::ptr::null_mut;
 use std::sync::RwLock;
@@ -77,6 +79,11 @@ impl Now {
             env,
             names: &game().names,
         }
+    }
+
+    /// Whether it is one of the games before 1.14.
+    pub fn old(self) -> bool {
+        self.has("RenderGlobal")
     }
 
     /// Whether the game has this class or member.
@@ -191,7 +198,43 @@ impl Now {
                 self.env.method(owner, "<init>", &format!("({kinds})V"))
             },
         )?;
-        self.env.new(owner, how, args)
+        self.env.create(owner, how, args)
+    }
+
+    /// An object that stands for a land and hands the questions to our own code: their names, how
+    /// much they take and who answers. Any object of the game tells where its classes come from.
+    pub fn stand_in(
+        self,
+        name: &str,
+        land: &'static str,
+        questions: &[(&'static str, usize, *mut c_void)],
+        near: jobject,
+    ) -> Done<Kept> {
+        let missing = |name| Failed(format!("no {name}"));
+        let land = self.names.class(land).ok_or_else(|| missing(land))?;
+        let mut methods = Vec::new();
+        for &(name, takes, code) in questions {
+            let method = self
+                .names
+                .method_of(name, takes)
+                .ok_or_else(|| missing(name))?;
+            methods.push((method.name.as_str(), method.form(), code));
+        }
+        let own = self.env.class_of(near);
+        let loader = self.object(own, "java/lang/Class.getClassLoader", &[])?;
+        // A second catalog finds the class already there.
+        let class = match self.env.class(name) {
+            Ok(class) => class,
+            Err(_) => {
+                let methods: Vec<[&str; 2]> = methods.iter().map(|m| [m.0, &*m.1]).collect();
+                self.env
+                    .define(name, loader, &stand_in(name, &land, &methods))?
+            }
+        };
+        for (name, kind, code) in &methods {
+            self.env.register(class, name, kind, *code)?;
+        }
+        Ok(self.env.keep(self.env.blank(class)?))
     }
 
     pub fn object(self, on: jobject, name: &'static str, args: &[jvalue]) -> Done<jobject> {
@@ -214,6 +257,10 @@ impl Now {
         let found = self.env.float(on, self.method(name, args.len())?, args);
         found.map_err(|why| Failed(format!("{name}: {}", why.0)))
     }
+    pub fn double(self, on: jobject, name: &'static str, args: &[jvalue]) -> Done<f64> {
+        let found = self.env.double(on, self.method(name, args.len())?, args);
+        found.map_err(|why| Failed(format!("{name}: {}", why.0)))
+    }
     pub fn run(self, on: jobject, name: &'static str, args: &[jvalue]) -> Done {
         let found = self.env.run(on, self.method(name, args.len())?, args);
         found.map_err(|why| Failed(format!("{name}: {}", why.0)))
@@ -224,6 +271,9 @@ impl Now {
     }
     pub fn get_int(self, on: jobject, name: &'static str) -> Done<i32> {
         self.env.get_int(on, self.field(name)?)
+    }
+    pub fn get_float(self, on: jobject, name: &'static str) -> Done<f32> {
+        self.env.get_float(on, self.field(name)?)
     }
     pub fn get_flag(self, on: jobject, name: &'static str) -> Done<bool> {
         self.env.get_flag(on, self.field(name)?)
@@ -282,6 +332,36 @@ pub const JAVA: &[(&str, &str, &str, &str)] = &[
     ("java/util/Collection", "clear", "", "void"),
     ("java/nio/Buffer", "remaining", "", "int"),
     ("java/util/Collection", "add", "java.lang.Object", "boolean"),
+    (
+        "java/util/Collection",
+        "addAll",
+        "java.util.Collection",
+        "boolean",
+    ),
+    (
+        "java/util/Collection",
+        "removeAll",
+        "java.util.Collection",
+        "boolean",
+    ),
+    (
+        "java/util/concurrent/locks/ReentrantLock",
+        "lock",
+        "",
+        "void",
+    ),
+    (
+        "java/util/concurrent/locks/ReentrantLock",
+        "unlock",
+        "",
+        "void",
+    ),
+    (
+        "com/google/common/base/Predicate",
+        "apply",
+        "java.lang.Object",
+        "boolean",
+    ),
     ("java/util/List", "get", "int", "java.lang.Object"),
     (
         "java/util/Map",

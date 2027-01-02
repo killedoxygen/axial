@@ -32,7 +32,9 @@ pub struct Made<'a> {
 
 impl Made<'_> {
     pub fn give(&self, now: Now, job: &Job) -> Done<jobject> {
-        if now.has("SectionCompiler") {
+        if now.old() {
+            super::old::give(self, now, job)
+        } else if now.has("SectionCompiler") {
             self.give_section(now, job)
         } else if now.has("RenderRegionCache") {
             self.give_chunk(now, job)
@@ -42,7 +44,7 @@ impl Made<'_> {
     }
 
     /// The layers that have faces, with their bytes and how many faces they are.
-    fn layers(&self) -> impl Iterator<Item = (usize, jobject, &[u8], i32)> {
+    pub(super) fn layers(&self) -> impl Iterator<Item = (usize, jobject, &[u8], i32)> {
         let layers = self.mesh.layers.iter().zip(&self.mesh.faces).enumerate();
         layers
             .filter(|(_, (_, faces))| **faces > 0)
@@ -183,15 +185,19 @@ impl Made<'_> {
 
     /// Tells the game which sides see each other through this section.
     fn see(&self, now: Now, set: jobject) -> Done {
+        self.see_by(now, set, ["VisibilitySet.setAll", "VisibilitySet.set"])
+    }
+
+    pub(super) fn see_by(&self, now: Now, set: jobject, [all, one]: [&'static str; 2]) -> Done {
         const ALL: u64 = (1 << 36) - 1;
         if self.mesh.sight == ALL {
-            return now.run(set, "VisibilitySet.setAll", args![true]);
+            return now.run(set, all, args![true]);
         }
         for a in 0..6 {
             for b in a..6 {
                 if self.mesh.sight >> (a * 6 + b) & 1 != 0 {
                     let sides = args![self.known.dir(a), self.known.dir(b), true];
-                    now.run(set, "VisibilitySet.set", sides)?;
+                    now.run(set, one, sides)?;
                 }
             }
         }

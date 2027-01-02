@@ -1,16 +1,20 @@
 //! What the blocks of this installation look like, learned when they are first met.
 
+use super::climate::{self, Climates};
+use super::old;
 use super::parts::{NONE, Now};
-use super::tint::{self, Probe};
+use super::tint::{self, Hue, Probe};
 use crate::args;
-use crate::jvm::{Done, Failed, Kept, failed};
+use crate::jvm::{Done, Env, Failed, Kept, failed};
 use axial_land::{
     BiomeBlend, Blend, Catalog, Colour, Corners, Covers, Directions, EAST, Fluid, FluidRules,
     FluidState, Glow, Layout, Lighting, Middle, Model, NORTH, Offset, Part, Pick, Quad, Rules,
     SOUTH, Sprite, State, WEST,
 };
-use jni_sys::jobject;
+use jni_sys::{JNIEnv, jobject};
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::ffi::c_void;
 
 /// A block as the connection needs to know it, beside what the catalog says.
 pub struct Met {
@@ -23,6 +27,39 @@ pub struct Met {
     pub tints: Vec<(Option<u32>, Tint)>,
     /// Whether one of them comes from biomes.
     pub blends: bool,
+    pub block: Kept,
+    /// Nothing shines through it.
+    pub solid: bool,
+    /// It is as bright as the brightest of its neighbours.
+    pub borrows: bool,
+    /// Its look is up to what lies beside it, and only its own code knows how.
+    pub actual: bool,
+}
+
+/// What was found out about a state.
+pub struct Found {
+    pub state: State,
+    pub foreign: bool,
+    pub entity: bool,
+    pub borrows: bool,
+    pub actual: bool,
+    pub block: Kept,
+}
+
+thread_local! {
+    static ALONE: Cell<jobject> = const { Cell::new(NONE) };
+    /// The last place beside the first that it was asked for.
+    static BESIDE: Cell<Option<[i32; 3]>> = const { Cell::new(None) };
+}
+
+unsafe extern "system" fn alone(env: *mut JNIEnv, _: jobject, place: jobject) -> jobject {
+    let now = Now::new(Env(env));
+    let at = |name| now.int(place, name, &[]).unwrap_or(i32::MIN);
+    let place = [at("Vec3i.getX"), at("Vec3i.getY"), at("Vec3i.getZ")];
+    if place != [0; 3] {
+        BESIDE.set(Some(place));
+    }
+    ALONE.get()
 }
 
 /// Where a colour comes from.
@@ -31,7 +68,12 @@ pub enum Tint {
     /// The same everywhere.
     Fixed(u32),
     /// That of the biomes around a place beside the block.
-    Blend { resolver: u8, by: [i32; 3] },
+    Blend {
+        resolver: u8,
+        by: [i32; 3],
+        /// Only that of the place itself, and not blended.
+        alone: bool,
+    },
     /// Only the game knows.
     Ask,
 }
@@ -60,8 +102,9 @@ pub struct Known {
     probe: Option<Probe>,
     pub resolvers: Vec<Kept>,
     pub biomes: Vec<Kept>,
-    /// The colour of every kind in every biome, if it is the same everywhere.
-    pub colors: Vec<Vec<Option<u32>>>,
+    /// Where every kind of colour comes from in every biome.
+    pub hues: Vec<Vec<Hue>>,
+    pub climates: Option<Climates>,
     pub blend: Option<BiomeBlend>,
     /// What it stands on, without holding it back from being thrown away.
     level: Kept,
@@ -75,11 +118,16 @@ pub struct Known {
     zero: Kept,
     random: Kept,
     painter: Kept,
+    /// A land with nothing but one block.
+    alone: Option<Kept>,
     /// Which catalog this is, so that older numbers are not taken for its own.
     pub round: u16,
 }
 
 fn rules(now: Now) -> Rules {
+    if now.old() {
+        return old::rules(now);
+    }
     let modern = FluidRules {
         corners: Corners::Between,
         short: true,
@@ -159,6 +207,20 @@ impl Ground {
     /// `compiler` is the object that knows the models, where a game has one.
     pub fn new(now: Now, level: jobject, compiler: jobject) -> Done<Self> {
         let game = now.get(NONE, "Minecraft.instance")?;
+        if now.old() {
+            if now.get_flag(NONE, "EntityRenderer.anaglyphEnable")? {
+                return failed("its colours are meant for two-coloured glasses");
+            }
+            let renderer = now.get(game, "Minecraft.renderGlobal")?;
+            let view = now.get(renderer, "RenderGlobal.viewFrustum")?;
+            return Ok(Self {
+                level,
+                view,
+                // New models always come with a new view.
+                models: view,
+                ambient: now.flag(NONE, "Minecraft.isAmbientOcclusionEnabled", &[])?,
+            });
+        }
         let renderer = now.get(game, "Minecraft.levelRenderer")?;
         let view = now.get(renderer, "LevelRenderer.viewArea")?;
         let newest = now.has("BlockStateModelSet");
@@ -195,7 +257,10 @@ impl Known {
         }
         let mut shades = [0.0; 7];
         for (i, shade) in shades.iter_mut().enumerate() {
-            *shade = if now.has("CardinalLighting") {
+            *shade = if now.old() {
+                // It is already in the colours of its models.
+                1.0
+            } else if now.has("CardinalLighting") {
                 let lighting = now.object(level, "ClientLevel.cardinalLighting", &[])?;
                 match i {
                     6 => 1.0,
@@ -206,12 +271,23 @@ impl Known {
                 now.float(level, "ClientLevel.getShade", args![dir, i < 6])?
             };
         }
-        let random = if now.has("RandomSource") {
+        let random = if now.old() {
+            let kind = now.object(level, "World.getWorldType", &[])?;
+            if env.same(kind, now.get(NONE, "WorldType.DEBUG_WORLD")?) {
+                return failed("a land that shows all blocks");
+            }
+            NONE
+        } else if now.has("RandomSource") {
             now.object(NONE, "RandomSource.create()", &[])?
         } else {
             now.make("java/util/Random", "", &[])?
         };
         let zero = now.make("BlockPos", "int,int,int", args![0, 0, 0])?;
+        let kinds = if now.old() {
+            Climates::kinds(now)?
+        } else {
+            Vec::new()
+        };
         Ok(Self {
             catalog: Catalog::new(rules(now), shades),
             met: Vec::new(),
@@ -222,9 +298,14 @@ impl Known {
             sides: 0,
             tints: Vec::new(),
             probe: None,
-            resolvers: Vec::new(),
+            hues: kinds.iter().map(|_| Vec::new()).collect(),
+            resolvers: kinds,
             biomes: Vec::new(),
-            colors: Vec::new(),
+            climates: if now.old() {
+                Some(Climates::new(now)?)
+            } else {
+                None
+            },
             blend: match tint::blend(now, level) {
                 Ok(blend) => Some(blend),
                 Err(why) => {
@@ -238,11 +319,20 @@ impl Known {
             ambient: ground.ambient,
             full_leaves: now.has("SectionCompiler.cutoutLeaves")
                 && !now.get_flag(compiler, "SectionCompiler.cutoutLeaves")?,
-            dirs: dirs.try_into().ok().expect("six sides"),
-            empty: env.keep(now.get(NONE, "EmptyBlockGetter.INSTANCE")?),
+            dirs: dirs.try_into().expect("six sides"),
+            empty: env.keep(if now.old() {
+                NONE
+            } else {
+                now.get(NONE, "EmptyBlockGetter.INSTANCE")?
+            }),
             zero: env.keep(zero),
             random: env.keep(random),
-            painter: env.keep(now.object(game, "Minecraft.getBlockColors", &[])?),
+            painter: env.keep(if now.takes("Minecraft.getBlockColors", 0) {
+                now.object(game, "Minecraft.getBlockColors", &[])?
+            } else {
+                NONE
+            }),
+            alone: None,
             round,
         })
     }
@@ -261,6 +351,7 @@ impl Known {
         let shapes = self.shapes.values().flatten().map(|shape| &shape.model);
         let kinds = self.resolvers.iter().chain(&self.biomes);
         let others = [&self.empty, &self.zero, &self.random, &self.painter];
+        let states = states.chain(self.met.iter().map(|met| &met.block));
         let all = states.chain(shapes).chain(others).chain(kinds);
         for kept in all
             .chain(&self.layers)
@@ -272,6 +363,12 @@ impl Known {
         if let Some(probe) = &self.probe {
             probe.end(now);
         }
+        if let Some(climates) = &self.climates {
+            climates.end(now);
+        }
+        if let Some(alone) = &self.alone {
+            now.env.give_back(alone);
+        }
         for watched in [&self.level, &self.view, &self.models] {
             now.env.unwatch(watched);
         }
@@ -281,14 +378,50 @@ impl Known {
         self.dirs[side].0
     }
 
-    fn layer(&mut self, now: Now, layer: jobject) -> Done<u8> {
+    pub fn zero(&self) -> jobject {
+        self.zero.0
+    }
+
+    /// Whether code that gets a land and the first place in it looks anywhere else.
+    pub fn looks_around(
+        &mut self,
+        now: Now,
+        state: jobject,
+        code: impl FnOnce(jobject, jobject) -> Done,
+    ) -> Done<bool> {
+        let land = self.alone(now, state)?;
+        BESIDE.set(None);
+        Ok(code(land, self.zero.0).is_err() || BESIDE.take().is_some())
+    }
+
+    /// Whether the land with one state was asked for another place than this one.
+    pub fn looked_beside(&self, place: [i32; 3]) -> bool {
+        BESIDE.take().is_some_and(|other| other != place)
+    }
+
+    /// A land in which this state stands everywhere.
+    pub fn alone(&mut self, now: Now, state: jobject) -> Done<jobject> {
+        ALONE.set(state);
+        if self.alone.is_none() {
+            let asked = [
+                ("BlockGetter.getBlockState", 1, alone as *mut c_void),
+                ("BlockGetter.getBiome", 1, climate::heard as *mut c_void),
+            ];
+            self.alone = Some(now.stand_in("axial/Alone", "BlockGetter", &asked, state)?);
+        }
+        Ok(self.alone.as_ref().map_or(NONE, |alone| alone.0))
+    }
+
+    pub fn layer(&mut self, now: Now, layer: jobject) -> Done<u8> {
         let known = self.layers.iter().position(|l| now.env.same(l.0, layer));
         if let Some(known) = known {
             return Ok(known as u8);
         }
         self.layers.push(now.env.keep(layer));
         let number = self.layers.len() as u8 - 1;
-        let through = if now.has("ChunkSectionLayer") {
+        let through = if now.old() {
+            now.get(NONE, "BlockRenderLayer.TRANSLUCENT")?
+        } else if now.has("ChunkSectionLayer") {
             now.get(NONE, "ChunkSectionLayer.TRANSLUCENT")?
         } else {
             now.object(NONE, "RenderType.translucent", &[])?
@@ -349,12 +482,68 @@ impl Known {
                 foreign: true,
                 tints: Vec::new(),
                 blends: false,
+                block: now.env.keep(NONE),
+                solid: false,
+                borrows: false,
+                actual: false,
             });
             Ok(number)
         })
     }
 
     fn learn_state(&mut self, now: Now, state: jobject) -> Done<u16> {
+        self.sides = 0;
+        self.tints.clear();
+        let found = if now.old() {
+            old::describe(self, now, state)?
+        } else {
+            self.describe(now, state)?
+        };
+        let wet = found.state.fluid.is_some();
+        let solid = found.state.solid;
+        let Some(number) = self.catalog.state(found.state) else {
+            return failed(format!("no room for {}", now.env.name(state)?));
+        };
+        let mut asked: Vec<Option<u32>> = self.tints.drain(..).map(Some).collect();
+        if wet {
+            asked.push(None);
+        }
+        asked.sort_unstable();
+        asked.dedup();
+        let mut tints = Vec::new();
+        for index in asked {
+            let tint = self.tint(now, state, index).unwrap_or(Tint::Ask);
+            tints.push((index, tint));
+        }
+        self.met.push(Met {
+            state: now.env.keep(state),
+            entity: found.entity,
+            foreign: found.foreign,
+            blends: tints
+                .iter()
+                .any(|(_, tint)| matches!(tint, Tint::Blend { .. })),
+            tints,
+            block: found.block,
+            solid,
+            borrows: found.borrows,
+            actual: found.actual,
+        });
+        Ok(number)
+    }
+
+    /// The model of a state, or that the game has to draw it.
+    pub fn model_or_foreign(&mut self, now: Now, state: jobject) -> Done<(bool, Model, bool)> {
+        match self.model(now, state) {
+            Ok((ambient, model)) => Ok((ambient, model, false)),
+            Err(why) => {
+                let name = now.env.name(state)?;
+                crate::say(&format!("{name} stays with the game: {}", why.0));
+                Ok((false, Model::Nothing, true))
+            }
+        }
+    }
+
+    fn describe(&mut self, now: Now, state: jobject) -> Done<Found> {
         let env = now.env;
         let says = |known: &Self, name| known.says(now, state, name);
         let block = now.object(state, "BlockBehaviour$BlockStateBase.getBlock", &[])?;
@@ -410,23 +599,11 @@ impl Known {
         let shape = now.object(state, "BlockBehaviour$BlockStateBase.getRenderShape", &[])?;
         let modelled = env.same(shape, now.get(NONE, "RenderShape.MODEL")?);
 
-        let mut foreign = false;
-        let (mut ambient, mut model) = (false, Model::Nothing);
-        self.sides = 0;
-        self.tints.clear();
-        if modelled {
-            match self.model(now, state) {
-                Ok(found) => (ambient, model) = found,
-                Err(why) => {
-                    foreign = true;
-                    crate::say(&format!(
-                        "{} stays with the game: {}",
-                        env.name(state)?,
-                        why.0
-                    ));
-                }
-            }
-        }
+        let (ambient, model, foreign) = if modelled {
+            self.model_or_foreign(now, state)?
+        } else {
+            (false, Model::Nothing, false)
+        };
         let layer = self.layer_of(now, state, block)?;
         let covers = if !now.flag(state, "BlockBehaviour$BlockStateBase.canOcclude", &[])? {
             Covers::Nothing
@@ -470,41 +647,28 @@ impl Known {
             hides: self.hides(now, state)?,
             model,
         };
-        let Some(number) = self.catalog.state(found) else {
-            return failed(format!("no room for {}", env.name(state)?));
-        };
-        let mut asked: Vec<Option<u32>> = self.tints.drain(..).map(Some).collect();
-        if fluid.is_some() {
-            asked.push(None);
-        }
-        asked.sort_unstable();
-        asked.dedup();
-        let mut tints = Vec::new();
-        for index in asked {
-            let tint = self.tint(now, state, index).unwrap_or(Tint::Ask);
-            tints.push((index, tint));
-        }
         let entity = if now.has("BlockBehaviour$BlockStateBase.hasBlockEntity") {
             now.flag(state, "BlockBehaviour$BlockStateBase.hasBlockEntity", &[])?
         } else {
             now.flag(block, "BlockBehaviour.isEntityBlock", &[])?
         };
-        self.met.push(Met {
-            state: env.keep(state),
-            entity,
+        Ok(Found {
+            state: found,
             foreign,
-            blends: tints
-                .iter()
-                .any(|(_, tint)| matches!(tint, Tint::Blend { .. })),
-            tints,
-        });
-        Ok(number)
+            entity,
+            borrows: false,
+            actual: false,
+            block: env.keep(block),
+        })
     }
 
     /// Finds out where a colour of a state comes from.
     fn tint(&mut self, now: Now, state: jobject, index: Option<u32>) -> Done<Tint> {
         if self.blend.is_none() {
             return Ok(Tint::Ask);
+        }
+        if now.old() {
+            return climate::listen(self, now, state, index);
         }
         let probe = match self.probe.take() {
             Some(probe) => probe,
@@ -526,11 +690,9 @@ impl Known {
         );
         self.probe = Some(probe);
         for resolver in met {
-            let colors = self
-                .biomes
-                .iter()
-                .map(|biome| tint::even(now, resolver.0, biome.0));
-            self.colors.push(colors.collect::<Done<_>>()?);
+            let biomes = self.biomes.iter();
+            let hues = biomes.map(|biome| tint::hue(now, resolver.0, biome.0));
+            self.hues.push(hues.collect::<Done<_>>()?);
             self.resolvers.push(resolver);
         }
         found
@@ -538,8 +700,11 @@ impl Known {
 
     /// Learns a biome and says its number.
     pub fn learn_biome(&mut self, now: Now, biome: jobject) -> Done<u16> {
-        for (resolver, colors) in self.resolvers.iter().zip(&mut self.colors) {
-            colors.push(tint::even(now, resolver.0, biome)?);
+        for (resolver, hues) in self.resolvers.iter().zip(&mut self.hues) {
+            hues.push(match &self.climates {
+                Some(climates) => climates.hue(now, resolver.0, biome)?,
+                None => tint::hue(now, resolver.0, biome)?,
+            });
         }
         self.biomes.push(now.env.keep(biome));
         Ok(self.biomes.len() as u16 - 1)
@@ -661,25 +826,33 @@ impl Known {
         Ok(hides)
     }
 
+    /// The number of a fluid that was met before.
+    pub fn fluid_of(&self, now: Now, kind: jobject) -> Done<Option<u8>> {
+        for (i, other) in self.fluids.iter().enumerate() {
+            let same = now.env.same(other.0, kind)
+                || now.has("Fluid.isSame") && now.flag(other.0, "Fluid.isSame", args![kind])?;
+            if same {
+                return Ok(Some(i as u8));
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn add_fluid(&mut self, now: Now, kind: jobject, row: Fluid) -> u8 {
+        self.fluids.push(now.env.keep(kind));
+        self.catalog.fluid(row)
+    }
+
     fn fluid(&mut self, now: Now, fluid: jobject) -> Done<Option<FluidState>> {
         if now.flag(fluid, "FluidState.isEmpty", &[])? {
             return Ok(None);
         }
         let kind = now.object(fluid, "FluidState.getType", &[])?;
-        let mut known = None;
-        for (i, other) in self.fluids.iter().enumerate() {
-            let same = now.env.same(other.0, kind)
-                || now.has("Fluid.isSame") && now.flag(other.0, "Fluid.isSame", args![kind])?;
-            if same {
-                known = Some(i as u8);
-            }
-        }
-        let number = match known {
+        let number = match self.fluid_of(now, kind)? {
             Some(known) => known,
             None => {
                 let row = self.fluid_row(now, fluid)?;
-                self.fluids.push(now.env.keep(kind));
-                self.catalog.fluid(row)
+                self.add_fluid(now, kind, row)
             }
         };
         let falling = now.has("FlowingFluid") && now.env.name(fluid)?.contains("falling=true");
@@ -763,6 +936,13 @@ impl Known {
             let model = now.object(all, "BlockStateModelSet.get", args![state])?;
             return Ok((self.ambient, self.node(now, model, state)?));
         }
+        if now.old() {
+            let all = now.object(game, "Minecraft.getBlockRendererDispatcher", &[])?;
+            let shapes = now.object(all, "BlockRendererDispatcher.getBlockModelShapes", &[])?;
+            let model = now.object(shapes, "BlockModelShapes.getModelForState", args![state])?;
+            let ambient = self.ambient && now.flag(model, "IBakedModel.isAmbientOcclusion", &[])?;
+            return Ok((ambient, self.node(now, model, state)?));
+        }
         let shaper = now.object(
             now.object(game, "Minecraft.getBlockRenderer", &[])?,
             "BlockRenderDispatcher.getBlockModelShaper",
@@ -814,6 +994,8 @@ impl Known {
         part.ambient = self.ambient
             && if single {
                 now.flag(inner, "BlockStateModelPart.useAmbientOcclusion", &[])?
+            } else if now.old() {
+                now.flag(inner, "IBakedModel.isAmbientOcclusion", &[])?
             } else {
                 now.flag(inner, "BakedModel.useAmbientOcclusion()", &[])?
             };
@@ -821,6 +1003,13 @@ impl Known {
             let dir = if side == 6 { NONE } else { self.dirs[side].0 };
             let quads = if single {
                 now.object(inner, "BlockStateModelPart.getQuads", args![dir])?
+            } else if now.has("IBakedModel.getGeneralQuads") {
+                match side {
+                    6 => now.object(inner, "IBakedModel.getGeneralQuads", &[])?,
+                    _ => now.object(inner, "IBakedModel.getFaceQuads", args![dir])?,
+                }
+            } else if now.old() {
+                now.object(inner, "IBakedModel.getQuads", args![state, dir, 0i64])?
             } else {
                 let about = args![state, dir, self.random.0];
                 now.object(inner, "BakedModel.getQuads", about)?
@@ -886,6 +1075,22 @@ impl Known {
                 words,
             });
         }
+        if now.old() {
+            let side = self.side(now, now.object(quad, "BakedQuad.getFace", &[])?)?;
+            let tinted = now.flag(quad, "BakedQuad.hasTintIndex", &[])?;
+            return Ok(Quad {
+                side,
+                tint: if tinted {
+                    Some(now.int(quad, "BakedQuad.getTintIndex", &[])? as u32)
+                } else {
+                    None
+                },
+                shade: 6,
+                layer: None,
+                emission: 0,
+                words: env.ints(now.object(quad, "BakedQuad.getVertexData", &[])?)?,
+            });
+        }
         let side = self.side(now, now.object(quad, "BakedQuad.getDirection", &[])?)?;
         let tinted = now.flag(quad, "BakedQuad.isTinted", &[])?;
         Ok(Quad {
@@ -924,7 +1129,7 @@ impl Known {
         self.color_of(now, region, self.met[state as usize].state.0, place, index)
     }
 
-    fn color_of(
+    pub fn color_of(
         &self,
         now: Now,
         region: jobject,
@@ -932,6 +1137,10 @@ impl Known {
         place: jobject,
         index: Option<u32>,
     ) -> Done<u32> {
+        if now.old() {
+            let block = now.object(own, "IBlockState.getBlock", &[])?;
+            return old::color(now, region, self.painter.0, [own, block], place, index);
+        }
         let color = match index {
             Some(index) if now.has("BlockColors.getTintSource") => {
                 let about = args![own, index as i32];
@@ -975,7 +1184,11 @@ impl Known {
         [place, beside]: [jobject; 2],
         side: usize,
     ) -> Done<bool> {
-        let (own, dir) = (self.met[own as usize].state.0, self.dirs[side].0);
+        let (met, dir) = (&self.met[own as usize], self.dirs[side].0);
+        let own = met.state.0;
+        if now.old() {
+            return old::seen(now, region, [own, met.block.0], [place, beside], dir);
+        }
         if now.takes("Block.shouldRenderFace", 3) {
             let other = self.met[other as usize].state.0;
             return now.flag(NONE, "Block.shouldRenderFace", args![own, other, dir]);
@@ -1028,6 +1241,26 @@ fn weighted(now: Now, model: jobject) -> Done<Vec<(i32, jobject)>> {
         }
         return Ok(all);
     }
+    if now.old() {
+        let options = now.get(
+            now.get(NONE, "Minecraft.instance")?,
+            "Minecraft.gameSettings",
+        )?;
+        let one = "GameSettings.allowBlockAlternatives";
+        if now.has(one) && !now.get_flag(options, one)? {
+            return Ok(vec![(1, now.get(model, "WeightedBakedModel.baseModel")?)]);
+        }
+        let inner = if now.has("WeightedBakedModel$MyWeighedRandomItem") {
+            "WeightedBakedModel$MyWeighedRandomItem.model"
+        } else {
+            "WeightedBakedModel$WeightedModel.model"
+        };
+        for entry in now.list(now.get(model, "WeightedBakedModel.models")?)? {
+            let weight = now.get_int(entry, "WeightedRandom$Item.itemWeight")?;
+            all.push((weight, now.get(entry, inner)?));
+        }
+        return Ok(all);
+    }
     for entry in now.list(now.get(model, "WeightedBakedModel.list")?)? {
         if now.has("WeightedBakedModel$WeightedModel") {
             all.push((
@@ -1063,6 +1296,16 @@ fn chosen(now: Now, model: jobject, state: jobject) -> Done<Vec<jobject>> {
         )?);
     }
     let mut all = Vec::new();
+    if now.old() {
+        let parts = now.get(model, "MultiPartBakedModel.selectors")?;
+        for entry in now.list(now.object(parts, "java/util/Map.entrySet", &[])?)? {
+            let fits = now.object(entry, "java/util/Map$Entry.getKey", &[])?;
+            if now.flag(fits, "com/google/common/base/Predicate.apply", args![state])? {
+                all.push(now.object(entry, "java/util/Map$Entry.getValue", &[])?);
+            }
+        }
+        return Ok(all);
+    }
     for pair in now.list(now.get(model, "MultiPartBakedModel.selectors")?)? {
         // A pair of a condition and a model.
         let (left, right) = if now

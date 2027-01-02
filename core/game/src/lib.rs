@@ -2,10 +2,10 @@
 
 #[cfg(feature = "check")]
 mod check;
-pub mod class;
-pub mod jvm;
+mod class;
+mod jvm;
 mod land;
-pub mod names;
+mod names;
 
 use class::Change;
 use jni_sys::{JNIEnv, JavaVM, jclass, jint, jobject};
