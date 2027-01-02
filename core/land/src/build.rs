@@ -529,8 +529,7 @@ impl<'a> Builder<'a> {
                             block.at,
                             looks,
                             wall,
-                            catalog.rules.blend,
-                            catalog.rules.first_corner,
+                            &catalog.rules,
                         );
                         known = Some((face.side, wall, c));
                         c

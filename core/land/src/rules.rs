@@ -85,6 +85,8 @@ pub struct FluidRules {
     pub short_length: bool,
     /// The quarter turn is taken off before the angle becomes a short number.
     pub turned_first: bool,
+    /// The middle of a turned picture is added before both parts of the turn are.
+    pub sums_in_turn: bool,
     /// Angles are rounded to the nearest entry of the table.
     pub rounds_angles: bool,
     /// The order in which its walls are made.
@@ -103,6 +105,10 @@ pub struct Rules {
     pub parts_first: bool,
     /// Both corners behind a closed edge take the light of the first neighbour.
     pub first_corner: bool,
+    /// An edge is closed by the block beside the face, not by the one in front of that.
+    pub edge_beside: bool,
+    /// Faces keep the directions that their models give them.
+    pub own_directions: bool,
     /// A top or bottom that fills only a part of its block has the light of the whole side.
     pub even_tops: bool,
     /// Plants in soft light stand differently at every height, not only in every column.
@@ -121,6 +127,8 @@ impl Rules {
             blend: Blend::Dark,
             parts_first: false,
             first_corner: true,
+            edge_beside: false,
+            own_directions: false,
             even_tops: false,
             height_offset: false,
             glow: Glow::Both,

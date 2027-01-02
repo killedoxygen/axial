@@ -456,12 +456,19 @@ impl Builder<'_> {
                 };
                 let (s, c) = sin_cos(rules.rounds_angles, turn);
                 let (s, c) = (s * 0.25, c * 0.25);
-                let at = |u: f32, v: f32| [p.u(p.turned(u)), p.v(p.turned(v))];
+                let at = |u: f32, v: f32| [p.u(u), p.v(v)];
+                let plus = |c: f32| {
+                    if rules.sums_in_turn {
+                        p.turned(c) + s
+                    } else {
+                        p.turned(c + s)
+                    }
+                };
                 [
-                    at(-c - s, -c + s),
-                    at(-c + s, c + s),
-                    at(c + s, c - s),
-                    at(c - s, -c - s),
+                    at(p.turned(-c - s), plus(-c)),
+                    at(plus(-c), plus(c)),
+                    at(plus(c), p.turned(c - s)),
+                    at(p.turned(c - s), p.turned(-c - s)),
                 ]
             };
             if rules.shrinks {

@@ -1,7 +1,7 @@
 //! The light on a face.
 
 use crate::catalog::{CLEAR, PLACE, SHADE, SOLID};
-use crate::{Blend, STEP};
+use crate::{Blend, Rules, STEP};
 
 pub(crate) const LIGHT: u32 = 0xF0_00F0;
 
@@ -67,8 +67,7 @@ pub(crate) fn corners(
     at: usize,
     side: usize,
     wall: bool,
-    rule: Blend,
-    first: bool,
+    rules: &Rules,
 ) -> Corners {
     let ahead = STEP[side];
     let base = if wall {
@@ -79,13 +78,12 @@ pub(crate) fn corners(
     let tell = |from: isize| tells(base.wrapping_add_signed(from));
     let d = &AROUND[side];
     let n = [tell(d[0]), tell(d[1]), tell(d[2]), tell(d[3])];
-    let open = [
-        tell(d[0] + ahead) & CLEAR,
-        tell(d[1] + ahead) & CLEAR,
-        tell(d[2] + ahead) & CLEAR,
-        tell(d[3] + ahead) & CLEAR,
-    ];
-    let far = if first { n[0] } else { n[1] };
+    let open = if rules.edge_beside {
+        n.map(|tell| tell & CLEAR)
+    } else {
+        d.map(|from| tell(from + ahead) & CLEAR)
+    };
+    let far = if rules.first_corner { n[0] } else { n[1] };
     let c02 = if open[2] | open[0] != 0 {
         tell(d[0] + d[2])
     } else {
@@ -117,8 +115,9 @@ pub(crate) fn corners(
     let shade = |a: u32, b: u32, c: u32| {
         (a & SHADE | (b & SHADE) << 2 | (c & SHADE) << 4 | (under & SHADE) << 6) as u8
     };
-    let light =
-        |a: u32, b: u32, c: u32| blend(rule, a & LIGHT, b & LIGHT, c & LIGHT, middle & LIGHT);
+    let light = |a: u32, b: u32, c: u32| {
+        blend(rules.blend, a & LIGHT, b & LIGHT, c & LIGHT, middle & LIGHT)
+    };
     let around_shade = [
         shade(n[3], n[0], c03),
         shade(n[2], n[0], c02),

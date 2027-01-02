@@ -518,6 +518,16 @@ fn sides(look: Look, nodes: &[Node], shapes: &[Shape]) -> u8 {
     }
 }
 
+/// A direction goes through numbers between minus one and one, which can take a step off it.
+fn direction(own: u32) -> u32 {
+    (0..3)
+        .map(|axis| {
+            let part = f32::from((own >> (axis * 8)) as u8 as i8) / 127.0;
+            ((part.clamp(-1.0, 1.0) * 127.0) as i32 as u32 & 0xFF) << (axis * 8)
+        })
+        .sum()
+}
+
 fn face(rules: Rules, quad: &Quad, shades: &[f32; 7], weights: &mut Vec<[[f32; 4]; 4]>) -> Face {
     let stride = quad.words.len() / 4;
     let mut words = [[0u32; 8]; 4];
@@ -531,7 +541,10 @@ fn face(rules: Rules, quad: &Quad, shades: &[f32; 7], weights: &mut Vec<[[f32; 4
                 corner[4..6].copy_from_slice(&from[3..5]);
             }
         }
-        corner[7] = [0x8100, 0x7F00, 0x81_0000, 0x7F_0000, 0x81, 0x7F][side];
+        corner[7] = match from.get(7) {
+            Some(&own) if rules.own_directions && own & 0xFF_FFFF != 0 => direction(own),
+            _ => [0x8100, 0x7F00, 0x81_0000, 0x7F_0000, 0x81, 0x7F][side],
+        };
     }
     let (mut low, mut high) = ([32f32; 3], [-32f32; 3]);
     for corner in &words {
