@@ -1,6 +1,6 @@
 # How the game runs
 
-This is the plan for 0.4.1. The launcher on this branch starts every game with its original code until the new engines are ready. The prepared start of 0.4.0 is on `main` and in the history.
+This is the plan for 0.4.1. The launcher on this branch starts every game with its original code until it passes the new engines to them. The prepared start of 0.4.0 is on `main` and in the history.
 
 ## One program per installation
 
@@ -51,4 +51,12 @@ So both sides share memory, Java asks for whole jobs, and an engine never calls 
 
 `core/land` turns blocks into finished shapes. Blocks are a copy that only Rust reads. The storage of the game stays the truth and saves the world.
 
-The first proof is the whole way from blocks to finished shapes, with real models and light, on 1.8.9, 1.12.2, 1.16.5, 1.20.1, 1.21.1 and 26. It has to give the same shapes as the game at a tenth of the cost or less. Otherwise the idea is wrong.
+`core/game` connects it to a running game. It is an agent that sees every class after the loader and the Mixins, and takes the one method that builds a section. The engine reads blocks, light and biomes, builds the section, and hands the finished corners to the game where its own builder would have put them. What a block, a model or a fluid is, it asks the game once.
+
+Sodium and Embeddium build sections with their own code, so the same engine stands in theirs: Sodium 0.5, 0.6, 0.8 and 0.9, and Embeddium 0.3. Their sorting and drawing stay. Each of them has its own small rules for light, colours and corners, which are in `core/land/src/rules.rs` and nowhere else.
+
+The original builds a section when something in it is not known: a model that draws itself, a fluid that draws itself, a pack of shaders. It builds everything when a mod that nobody has looked at has changed one of the methods in `guests.rs`.
+
+Not connected yet: Sodium 0.2 on 1.16.5, the library of Fabric without Sodium on 1.16.5 and 1.20.1, OptiFine, and corners for shaders.
+
+With the feature `check`, the agent builds every section twice and compares both, byte for byte.
