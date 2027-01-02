@@ -4,6 +4,7 @@
 //! [`Catalog`] holds what its blocks look like, and a [`Section`] is the land itself. The bytes
 //! that come out are the ones that the game would have made, in the same order.
 
+mod biomes;
 mod build;
 mod catalog;
 mod fluid;
@@ -14,6 +15,7 @@ mod sight;
 mod space;
 mod store;
 
+pub use biomes::{Biomes, Blend as BiomeBlend, LAYERS, Palette, QUARTERS, ROW, WIDE};
 pub use build::{Builder, Land, Mesh, Section};
 pub use catalog::{Catalog, Covers, Fluid, FluidState, Model, Offset, Part, Quad, Sprite, State};
 pub use order::Middle;
@@ -37,7 +39,8 @@ pub const EAST: usize = 5;
 /// How far apart two neighbours lie in the list of cells.
 pub(crate) const STEP: [isize; 6] = [-400, 400, -20, 20, -1, 1];
 
-pub(crate) const fn cell(x: usize, y: usize, z: usize) -> usize {
+/// Where a place of the section lies in the list of cells.
+pub const fn cell(x: usize, y: usize, z: usize) -> usize {
     ((y + 2) * SIDE + z + 2) * SIDE + x + 2
 }
 

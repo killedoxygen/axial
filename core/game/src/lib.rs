@@ -1,0 +1,184 @@
+//! Lives inside the running game and puts the engines where the game did the work itself.
+
+#[cfg(feature = "check")]
+mod check;
+pub mod class;
+pub mod jvm;
+mod land;
+pub mod names;
+
+use class::Change;
+use jni_sys::{JNIEnv, JavaVM, jclass, jint, jobject};
+use jvm::{CLASS_FILE, CLASS_READY, Env, Tools};
+use names::Names;
+use std::collections::HashMap;
+use std::ffi::{CStr, c_char, c_void};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// What the launcher told this library.
+pub(crate) struct Game {
+    pub tools: Tools,
+    pub names: Names,
+    /// Compares every section with the original.
+    #[cfg(feature = "check")]
+    pub checks: bool,
+    /// Measures the original.
+    #[cfg(feature = "check")]
+    pub own: bool,
+    classes: HashMap<String, Taken>,
+    /// How many of the classes are still to come.
+    left: AtomicUsize,
+}
+
+struct Taken {
+    changes: Vec<Change>,
+    natives: Vec<Native>,
+}
+
+pub(crate) struct Native {
+    pub name: String,
+    pub kind: String,
+    pub code: *mut c_void,
+}
+// Addresses of functions of this library.
+unsafe impl Send for Native {}
+unsafe impl Sync for Native {}
+
+static GAME: OnceLock<Game> = OnceLock::new();
+
+pub(crate) fn game() -> &'static Game {
+    GAME.get().expect("the library was started by the machine")
+}
+
+pub(crate) fn say(text: &str) {
+    println!("AXIAL {text}");
+}
+
+/// The machine calls this before it loads anything. The options are a file with the names of the
+/// game.
+///
+/// # Safety
+/// Only the machine calls it, with what its specification says.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Agent_OnLoad(
+    vm: *mut JavaVM,
+    options: *const c_char,
+    _: *mut c_void,
+) -> jint {
+    if options.is_null() {
+        return 0;
+    }
+    // SAFETY: the options end with a zero.
+    let options = unsafe { CStr::from_ptr(options) }.to_string_lossy();
+    let mut options = options.split(',');
+    let table = options
+        .next()
+        .and_then(|file| std::fs::read_to_string(file).ok());
+    let (Some(table), Some(tools)) = (table, Tools::new(vm)) else {
+        // Without names the game keeps its own code.
+        say("no names");
+        return 0;
+    };
+    let names = Names::read(&table);
+    #[cfg(feature = "check")]
+    let options: Vec<&str> = options.collect();
+    let mut classes: HashMap<String, Taken> = HashMap::new();
+    for (class, change, native) in land::changes(&names) {
+        let Some(called) = names.class(class) else {
+            continue;
+        };
+        let taken = classes.entry(called).or_insert(Taken {
+            changes: Vec::new(),
+            natives: Vec::new(),
+        });
+        taken.changes.push(change);
+        taken.natives.extend(native);
+    }
+    let left = AtomicUsize::new(classes.len());
+    let game = Game {
+        tools,
+        names,
+        #[cfg(feature = "check")]
+        checks: options.contains(&"check"),
+        #[cfg(feature = "check")]
+        own: options.contains(&"own"),
+        classes,
+        left,
+    };
+    if GAME.set(game).is_ok() && !game_is_empty() && tools.watch(on_class_file, on_class_ready) {
+        tools.tell(CLASS_FILE, true);
+        tools.tell(CLASS_READY, true);
+    }
+    0
+}
+
+fn game_is_empty() -> bool {
+    game().classes.is_empty()
+}
+
+unsafe extern "system" fn on_class_file(
+    _: *mut c_void,
+    _: *mut JNIEnv,
+    _: jclass,
+    _: jobject,
+    name: *const c_char,
+    _: jobject,
+    length: jint,
+    bytes: *const u8,
+    new_length: *mut jint,
+    new_bytes: *mut *mut u8,
+) {
+    if name.is_null() {
+        return;
+    }
+    // SAFETY: the machine gives a name that ends with a zero and as many bytes as it says.
+    let (name, bytes) = unsafe {
+        (
+            CStr::from_ptr(name).to_str().unwrap_or_default(),
+            std::slice::from_raw_parts(bytes, length as usize),
+        )
+    };
+    let game = game();
+    let Some(taken) = game.classes.get(name) else {
+        return;
+    };
+    let Some(changed) = class::change(bytes, &taken.changes) else {
+        say(&format!("{name} doesn't fit"));
+        return;
+    };
+    if let Some(memory) = game.tools.bytes(&changed) {
+        // SAFETY: both places are there for the answer, and the machine frees the memory.
+        unsafe {
+            *new_length = changed.len() as jint;
+            *new_bytes = memory;
+        }
+    }
+}
+
+unsafe extern "system" fn on_class_ready(
+    _: *mut c_void,
+    env: *mut JNIEnv,
+    _: jobject,
+    class: jclass,
+) {
+    let game = game();
+    let Some(signature) = game.tools.signature(class) else {
+        return;
+    };
+    let name = signature.trim_start_matches('L').trim_end_matches(';');
+    let Some(taken) = game.classes.get(name) else {
+        return;
+    };
+    let env = Env(env);
+    for native in &taken.natives {
+        if let Err(why) = env.register(class, &native.name, &native.kind, native.code) {
+            say(&format!("{name}: {}", why.0));
+        }
+    }
+    if game.left.fetch_sub(1, Ordering::Relaxed) == 1 {
+        // Nothing else is to be changed, so classes load as fast as ever.
+        game.tools.tell(CLASS_FILE, false);
+        game.tools.tell(CLASS_READY, false);
+    }
+}

@@ -4,6 +4,7 @@ members = [
   "apps/desktop",
   "core/app",
   "core/fs",
+  "core/game",
   "core/land",
   "core/minecraft",
   "core/resource",
@@ -67,6 +68,7 @@ uuid = { version = "1.23.0", features = ["v4", "serde"] }
 zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2"] }
 hex = "0.4.3"
 axial-fs = { path = "core/fs" }
+axial-land = { path = "core/land" }
 axial-resource = { path = "core/resource" }
 axial-minecraft = { path = "core/minecraft" }
 axial-app = { path = "core/app" }

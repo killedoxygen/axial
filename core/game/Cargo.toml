@@ -1,0 +1,17 @@
+[package]
+name = "axial-game"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+axial-land.workspace = true
+jni-sys = "0.4.1"
+
+[features]
+# Compares every section with the one that the game would have built.
+check = []

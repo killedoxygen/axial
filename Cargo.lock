@@ -281,6 +281,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "axial-game"
+version = "0.4.0-rc.11"
+dependencies = [
+ "axial-land",
+ "jni-sys 0.4.1",
+]
+
+[[package]]
 name = "axial-land"
 version = "0.4.0-rc.11"
 

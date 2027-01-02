@@ -1,0 +1,490 @@
+//! Tries the land engine in a running game: next to the code that it replaces, or against the clock.
+
+use crate::jvm::Done;
+use crate::land::give::Job;
+use crate::land::level;
+use crate::land::parts::{NONE, Now};
+use crate::{args, game, land, say};
+use jni_sys::jobject;
+use std::sync::Mutex;
+use std::time::Instant;
+
+/// What the game would draw.
+#[derive(PartialEq)]
+struct Seen {
+    layers: Vec<Layer>,
+    sight: u64,
+    entities: usize,
+}
+
+#[derive(PartialEq)]
+struct Layer {
+    name: String,
+    corners: Vec<u8>,
+    order: Vec<u8>,
+}
+
+#[derive(Default)]
+struct Sums {
+    sections: u32,
+    wrong: u32,
+    moved: u32,
+    shown: u32,
+    colors: u32,
+    wrong_colors: u32,
+    times: Vec<[u32; 6]>,
+}
+
+static SUMS: Mutex<Option<Sums>> = Mutex::new(None);
+
+fn sums<T>(with: impl FnOnce(&mut Sums) -> T) -> T {
+    let mut sums = SUMS.lock().unwrap_or_else(|held| held.into_inner());
+    with(sums.get_or_insert_default())
+}
+
+/// How long this thread has had a processor, in nanoseconds.
+pub fn clock() -> u64 {
+    #[repr(C)]
+    struct Time(i64, i64);
+    unsafe extern "C" {
+        fn clock_gettime(which: i32, time: *mut Time) -> i32;
+    }
+    const OF_THREAD: i32 = if cfg!(target_os = "macos") { 16 } else { 3 };
+    let mut time = Time(0, 0);
+    // SAFETY: the system writes the two numbers there.
+    unsafe { clock_gettime(OF_THREAD, &raw mut time) };
+    time.0 as u64 * 1_000_000_000 + time.1 as u64
+}
+
+pub fn build(now: Now, job: &Job, itself: &dyn Fn() -> jobject) -> Done<jobject> {
+    if game().checks {
+        return compare(now, job, itself);
+    }
+    let start = clock();
+    land::ASKED.set([0; 2]);
+    land::SPENT.set([0; 3]);
+    let made = if game().own {
+        itself()
+    } else {
+        land::build(now, job)?
+    };
+    let whole = (clock() - start) as u32;
+    let [read, build, give] = land::SPENT.get();
+    sums(|sums| {
+        sums.sections += 1;
+        let [seen, color] = land::ASKED.get();
+        sums.times
+            .push([whole, read, build, give, seen * 1000, color * 1000]);
+        if sums.times.len() == 500 {
+            let mean = |i: usize| sums.times.iter().map(|t| u64::from(t[i])).sum::<u64>() / 500_000;
+            let (whole, read, build, give) = (mean(0), mean(1), mean(2), mean(3));
+            let (sides, colours) = (mean(4), mean(5));
+            sums.times.sort_unstable();
+            let at = |i: usize| sums.times[i][0] / 1000;
+            say(&format!(
+                "sections {} mean {whole} us (read {read}, build {build}, give {give}), half {}, one in ten {}, most {}, asked {} sides {} colours",
+                sums.sections,
+                at(250),
+                at(450),
+                at(499),
+                sides,
+                colours
+            ));
+            sums.times.clear();
+        }
+    });
+    Ok(made)
+}
+
+fn compare(now: Now, job: &Job, itself: &dyn Fn() -> jobject) -> Done<jobject> {
+    let start = Instant::now();
+    let Some(theirs) = original(now, job, itself)? else {
+        return Ok(NONE);
+    };
+    let middle = Instant::now();
+    let made = land::build(now, job)?;
+    let end = Instant::now();
+    let ours = seen(now, job, made)?;
+    let different = difference(&theirs, &ours);
+    sums(|sums| {
+        sums.sections += 1;
+        sums.times.push([
+            (middle - start).as_nanos() as u32,
+            (end - middle).as_nanos() as u32,
+            0,
+            0,
+            0,
+            0,
+        ]);
+    });
+    if let Some(what) = different {
+        // The land may have moved on between the two.
+        let unlike = land::unlike(now, job).unwrap_or_else(|why| why.0);
+        release(now, job, made)?;
+        // Nor does the game notice when a colour that it remembers is out of date.
+        land::forget_colors(now, level(now, job.region)?)?;
+        let again = original(now, job, itself)?;
+        let other = again.and_then(|again| difference(&theirs, &again));
+        let steady = other.is_none();
+        sums(|sums| {
+            if steady {
+                sums.wrong += 1;
+                sums.shown += 1;
+                if sums.shown <= 60 {
+                    say(&format!(
+                        "differs at {:?}: {what}{}{unlike}",
+                        job.at,
+                        near(now, job, &what)
+                    ));
+                }
+            } else {
+                sums.moved += 1;
+                if sums.moved <= 5 {
+                    say(&format!(
+                        "moved at {:?}: {}",
+                        job.at,
+                        other.unwrap_or_default()
+                    ));
+                }
+            }
+        });
+        tell();
+        return land::build(now, job);
+    }
+    tell();
+    Ok(made)
+}
+
+/// Compares a blended colour with what the game calculates now, not with what it remembers.
+pub fn color(
+    now: Now,
+    region: jobject,
+    (known, resolver): (&land::know::Known, u8),
+    place: [i32; 3],
+    origin: [i32; 3],
+    ours: u32,
+) {
+    let game = now.env.within(8, || {
+        let [x, y, z]: [i32; 3] = std::array::from_fn(|i| origin[i] + place[i]);
+        let place = now.make("BlockPos", "int,int,int", args![x, y, z])?;
+        let about = args![place, known.resolvers[resolver as usize].0];
+        now.int(level(now, region)?, "ClientLevel.calculateBlockTint", about)
+    });
+    let same = game.as_ref().is_ok_and(|game| *game as u32 == ours);
+    sums(|sums| {
+        sums.colors += 1;
+        sums.wrong_colors += u32::from(!same);
+        if !same && sums.wrong_colors < 10 {
+            say(&format!(
+                "colour at {origin:?} {place:?} is {ours:x}, not {game:x?}"
+            ));
+        }
+    });
+}
+
+/// The blocks around the place where a layer began to differ.
+fn near(now: Now, job: &Job, what: &str) -> String {
+    let Some((_, place)) = what.split_once("from ") else {
+        return String::new();
+    };
+    let place: Vec<f32> = place.split(' ').filter_map(|i| i.parse().ok()).collect();
+    let mut all = String::new();
+    for by in [
+        [0.0; 3],
+        [0.0, -0.9, 0.0],
+        [0.0, 0.9, 0.0],
+        [0.0, 0.0, -0.9],
+        [0.0, 0.0, 0.9],
+        [-0.9, 0.0, 0.0],
+        [0.9, 0.0, 0.0],
+    ] {
+        let [x, y, z] = [0, 1, 2].map(|i| job.at[i] * 16 + (place[i] + by[i]).floor() as i32);
+        let state = now
+            .make("BlockPos", "int,int,int", args![x, y, z])
+            .and_then(|place| now.object(job.region, "BlockGetter.getBlockState", args![place]))
+            .and_then(|state| now.env.name(state));
+        all += &format!(
+            "\n  {x} {y} {z} {}",
+            state.map_or_else(|why| why.0, |name| name)
+        );
+    }
+    all
+}
+
+fn tell() {
+    sums(|sums| {
+        if sums.sections % 200 == 0 {
+            let mean = |i: usize| {
+                let all = sums.times.iter().map(|t| u64::from(t[i])).sum::<u64>();
+                all / 1000 / sums.times.len().max(1) as u64
+            };
+            say(&format!(
+                "checked {} wrong {} moved {} theirs {} us ours {} us, {} of {} colours wrong",
+                sums.sections,
+                sums.wrong,
+                sums.moved,
+                mean(0),
+                mean(1),
+                sums.wrong_colors,
+                sums.colors
+            ));
+            sums.times.clear();
+        }
+    });
+}
+
+/// The same section by the code of the game, which leaves nothing behind.
+fn original(now: Now, job: &Job, itself: &dyn Fn() -> jobject) -> Done<Option<Seen>> {
+    let made = itself();
+    now.env.check()?;
+    if made.is_null() {
+        return Ok(None);
+    }
+    let found = seen(now, job, made)?;
+    release(now, job, made)?;
+    Ok(Some(found))
+}
+
+const TASK: &str = "ChunkRenderDispatcher$RenderChunk$RebuildTask.region";
+
+/// Gives the memory back and the question of the game its first state.
+fn release(now: Now, job: &Job, made: jobject) -> Done {
+    if now.has("SectionCompiler") {
+        return now.run(made, "SectionCompiler$Results.release", &[]);
+    }
+    now.set(job.this, TASK, job.region)?;
+    if now.has("RenderRegionCache") {
+        let layers = now.get(
+            made,
+            "ChunkRenderDispatcher$RenderChunk$RebuildTask$CompileResults.renderedLayers",
+        )?;
+        for entry in now.list(now.object(layers, "java/util/Map.entrySet", &[])?)? {
+            let data = now.object(entry, "java/util/Map$Entry.getValue", &[])?;
+            now.run(data, "BufferBuilder$RenderedBuffer.release", &[])?;
+        }
+        return Ok(());
+    }
+    let begun = now.get(job.result, "ChunkRenderDispatcher$CompiledChunk.hasLayer")?;
+    for layer in now.list(begun)? {
+        let builder = now.object(job.pack, "ChunkBufferBuilderPack.builder", args![layer])?;
+        now.object(builder, "BufferBuilder.popNextBuffer", &[])?;
+    }
+    for set in [
+        begun,
+        now.get(job.result, "ChunkRenderDispatcher$CompiledChunk.hasBlocks")?,
+        now.get(
+            job.result,
+            "ChunkRenderDispatcher$CompiledChunk.renderableBlockEntities",
+        )?,
+    ] {
+        now.run(set, "java/util/Collection.clear", &[])?;
+    }
+    now.set_flag(
+        job.result,
+        "ChunkRenderDispatcher$CompiledChunk.isCompletelyEmpty",
+        true,
+    )?;
+    now.set(
+        job.result,
+        "ChunkRenderDispatcher$CompiledChunk.transparencyState",
+        NONE,
+    )?;
+    let sight = now.make("VisibilitySet", "", &[])?;
+    now.set(
+        job.result,
+        "ChunkRenderDispatcher$CompiledChunk.visibilitySet",
+        sight,
+    )
+}
+
+fn bytes(now: Now, buffer: jobject) -> Done<Vec<u8>> {
+    if buffer.is_null() {
+        return Ok(Vec::new());
+    }
+    let size = now.int(buffer, "java/nio/Buffer.remaining", &[])? as usize;
+    if size == 0 {
+        return Ok(Vec::new());
+    }
+    let (at, _) = now.env.memory(buffer)?;
+    // SAFETY: the buffer begins there and has that much left.
+    Ok(unsafe { std::slice::from_raw_parts(at, size) }.to_vec())
+}
+
+fn seen(now: Now, job: &Job, made: jobject) -> Done<Seen> {
+    let mut layers = Vec::new();
+    let (sight, entities);
+    if now.has("SectionCompiler") || now.has("RenderRegionCache") {
+        let late = now.has("SectionCompiler");
+        let names: [&'static str; 5] = if late {
+            [
+                "SectionCompiler$Results.renderedLayers",
+                "SectionCompiler$Results.visibilitySet",
+                "SectionCompiler$Results.blockEntities",
+                "MeshData.vertexBuffer",
+                "MeshData.indexBuffer",
+            ]
+        } else {
+            [
+                "ChunkRenderDispatcher$RenderChunk$RebuildTask$CompileResults.renderedLayers",
+                "ChunkRenderDispatcher$RenderChunk$RebuildTask$CompileResults.visibilitySet",
+                "ChunkRenderDispatcher$RenderChunk$RebuildTask$CompileResults.blockEntities",
+                "BufferBuilder$RenderedBuffer.vertexBuffer",
+                "BufferBuilder$RenderedBuffer.indexBuffer",
+            ]
+        };
+        let all = now.object(now.get(made, names[0])?, "java/util/Map.entrySet", &[])?;
+        for entry in now.list(all)? {
+            let layer = now.object(entry, "java/util/Map$Entry.getKey", &[])?;
+            let data = now.object(entry, "java/util/Map$Entry.getValue", &[])?;
+            layers.push(Layer {
+                name: now.env.name(layer)?,
+                corners: bytes(now, now.object(data, names[3], &[])?)?,
+                order: bytes(now, now.object(data, names[4], &[])?)?,
+            });
+        }
+        sight = now.get(made, names[1])?;
+        entities = now.list(now.get(made, names[2])?)?.len();
+    } else {
+        let all = now.get(job.result, "ChunkRenderDispatcher$CompiledChunk.hasLayer")?;
+        for layer in now.list(all)? {
+            let builder = now.object(job.pack, "ChunkBufferBuilderPack.builder", args![layer])?;
+            let (memory, _) = now.env.memory(now.get(builder, "BufferBuilder.buffer")?)?;
+            let from = now.get_int(builder, "BufferBuilder.totalUploadedBytes")? as usize;
+            let to = now.get_int(builder, "BufferBuilder.totalRenderedBytes")? as usize;
+            if to > from {
+                layers.push(Layer {
+                    name: now.env.name(layer)?,
+                    // SAFETY: the builder has just written these bytes.
+                    corners: unsafe { std::slice::from_raw_parts(memory.add(from), to - from) }
+                        .to_vec(),
+                    order: Vec::new(),
+                });
+            }
+        }
+        sight = now.get(
+            job.result,
+            "ChunkRenderDispatcher$CompiledChunk.visibilitySet",
+        )?;
+        entities = now
+            .list(now.get(
+                job.result,
+                "ChunkRenderDispatcher$CompiledChunk.renderableBlockEntities",
+            )?)?
+            .len();
+    }
+    layers.sort_by(|a, b| a.name.cmp(&b.name));
+    let dirs = now.object(NONE, "Direction.values", &[])?;
+    let mut sees = 0;
+    for a in 0..6 {
+        for b in 0..6 {
+            let (from, to) = (now.env.item(dirs, a)?, now.env.item(dirs, b)?);
+            let name = "VisibilitySet.visibilityBetween";
+            sees |= u64::from(now.flag(sight, name, args![from, to])?) << (a * 6 + b);
+            now.env.drop(from);
+            now.env.drop(to);
+        }
+    }
+    Ok(Seen {
+        layers,
+        sight: sees,
+        entities,
+    })
+}
+
+/// The first thing that isn't the same, apart from bytes that the game never writes.
+fn difference(theirs: &Seen, ours: &Seen) -> Option<String> {
+    let names = |seen: &Seen| {
+        let names = seen
+            .layers
+            .iter()
+            .map(|l| l.name.split(':').next().unwrap_or("").to_owned());
+        names.collect::<Vec<_>>()
+    };
+    if theirs.layers.len() != ours.layers.len() || names(theirs) != names(ours) {
+        return Some(format!("layers {:?}, not {:?}", names(ours), names(theirs)));
+    }
+    if theirs.sight != ours.sight {
+        return Some(format!("sight {:x}, not {:x}", ours.sight, theirs.sight));
+    }
+    if theirs.entities != ours.entities {
+        return Some(format!(
+            "{} block entities, not {}",
+            ours.entities, theirs.entities
+        ));
+    }
+    for (a, b) in theirs.layers.iter().zip(&ours.layers) {
+        let name = a.name.split(':').next().unwrap_or("");
+        if a.corners.len() != b.corners.len() {
+            let rows = |l: &Layer| l.corners.as_chunks::<32>().0.to_vec();
+            let (game, own) = (rows(a), rows(b));
+            let at = game.iter().zip(&own).position(|(a, b)| a[..24] != b[..24]);
+            // The middle of the first face that is not the same.
+            let face = game.as_chunks::<4>().0.get(at.unwrap_or(0) / 4)?;
+            let [x, y, z] = [0, 4, 8].map(|i| {
+                let float = |r: &[u8; 32]| f32::from_le_bytes([r[i], r[i + 1], r[i + 2], r[i + 3]]);
+                face.iter().map(float).sum::<f32>() / 4.0
+            });
+            let (a, b) = (game.len(), own.len());
+            return Some(format!("{name} has {b} rows, not {a}, from {x} {y} {z}"));
+        }
+        // Where the newest game ends its rows and begins the shapes that they name.
+        let rows = a.corners.as_chunks::<32>().0;
+        let mut shapes = 0;
+        let shared = game().names.has("SectionBufferBuilder");
+        let end = rows.iter().enumerate().position(|(i, row)| {
+            if i > 0 && i + shapes * 4 >= rows.len() {
+                return true;
+            }
+            let shape = u32::from_le_bytes([row[20], row[21], row[22], row[23]]) as usize;
+            shapes = shapes.max(shape.saturating_add(1));
+            false
+        });
+        let end = end.unwrap_or(rows.len()) * 32;
+        let wrong = a
+            .corners
+            .iter()
+            .zip(&b.corners)
+            .enumerate()
+            .position(|(i, (a, b))| {
+                let quiet = match (shared, i < end) {
+                    (true, true) => i % 32 == 4 || i % 32 >= 24,
+                    (true, false) => i % 32 >= 20,
+                    _ => i % 32 == 31,
+                };
+                a != b && !quiet
+            });
+        if let Some(at) = wrong {
+            let row = at / 32 * 32;
+            let text = |bytes: &[u8]| {
+                let words = bytes[row..row + 32].as_chunks::<4>().0.iter();
+                let words = words.map(|w| format!("{:08x}", u32::from_le_bytes(*w)));
+                words.collect::<Vec<_>>().join(" ")
+            };
+            let place = |i: usize| {
+                f32::from_bits(u32::from_le_bytes(
+                    rows[at / 32][i..i + 4].try_into().expect("four"),
+                ))
+            };
+            let place = if shared {
+                [0.0; 3]
+            } else {
+                [place(0), place(4), place(8)]
+            };
+            return Some(format!(
+                "{name} byte {} of row {} of {}:\n  game {}\n  ours {}\n from {} {} {}",
+                at % 32,
+                at / 32,
+                a.corners.len() / 32,
+                text(&a.corners),
+                text(&b.corners),
+                place[0],
+                place[1],
+                place[2],
+            ));
+        }
+        if a.order != b.order {
+            return Some(format!("{name} has another order"));
+        }
+    }
+    None
+}
