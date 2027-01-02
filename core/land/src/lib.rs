@@ -11,12 +11,15 @@ mod light;
 mod order;
 mod rules;
 mod sight;
+mod space;
 mod store;
 
 pub use build::{Builder, Colors, Mesh, Section, Tint};
 pub use catalog::{Catalog, Fluid, FluidState, Model, Offset, Part, Quad, Source, Sprite, State};
 pub use order::Middle;
-pub use rules::{Blend, Colour, Corners, Directions, FluidRules, Glow, Layout, Pick, Rules};
+pub use rules::{
+    Blend, Colour, Corners, Directions, FluidRules, Glow, Layout, Lighting, Pick, Rules,
+};
 pub use store::{Around, BLOCKS, Store, Stored};
 
 /// A section is read with two blocks of its surroundings on every side.

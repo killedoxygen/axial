@@ -549,7 +549,8 @@ impl Builder<'_> {
             if !seen[side] || !rules.by_table && self.hides(section, near, side, h0.max(h1)) {
                 continue;
             }
-            let behind = kind.overlay && catalog.states[section.cells[near] as usize].overlay;
+            let beside = catalog.states[section.cells[near] as usize].overlay;
+            let behind = kind.overlay && beside >> (side ^ 1) & 1 != 0;
             let p = Picture {
                 sprite: if behind { &kind.behind } else { &kind.flowing },
                 sixteenths: rules.sixteenths,

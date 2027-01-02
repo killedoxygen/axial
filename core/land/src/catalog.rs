@@ -1,6 +1,8 @@
 //! What the blocks of one installation look like, ready for use.
 
-use crate::{Blend, DOWN, Directions, EAST, Glow, Layout, NORTH, Rules, SOUTH, UP, WEST};
+use crate::space::Spot;
+use crate::{Blend, DOWN, Directions, EAST, Glow, Layout, Lighting, NORTH, Rules, SOUTH, UP, WEST};
+use std::collections::HashMap;
 
 /// One face as the game keeps it.
 #[derive(Clone, Debug)]
@@ -63,14 +65,16 @@ pub struct State {
     /// Nothing walks or flows through.
     pub blocks: bool,
     pub ice: bool,
-    /// A fluid behind it shows its other picture.
-    pub overlay: bool,
+    /// The sides on which a fluid behind it shows its other picture.
+    pub overlay: u8,
     /// It covers a fluid below it.
     pub lid: bool,
-    /// It takes its light from its neighbours.
-    pub borrows: bool,
     /// Where its own place is dark, it takes the light from below.
     pub slab: bool,
+    /// Light gets through it.
+    pub passes: bool,
+    /// The sides on which it lets none of its own light out.
+    pub closed: u8,
     /// Which of its sides are seen depends on more than its neighbours, so its section says it.
     pub asks: bool,
     pub sturdy: u8,
@@ -162,10 +166,12 @@ pub(crate) enum Node {
 pub(crate) const SHADE: u32 = 0b11;
 pub(crate) const CLEAR: u32 = 0b100;
 pub(crate) const SOLID: u32 = 0b1000;
-/// Its light is that of its neighbours.
-pub(crate) const BORROWS: u32 = 0x100;
+/// Light gets through it.
+pub(crate) const PASSES: u32 = 0x100;
 /// It counts as full light in soft light.
 pub(crate) const GLOWS: u32 = 0x200;
+/// What it says about the light of its place is more than that light.
+pub(crate) const RARE: u32 = 0x400;
 /// From this bit on it tells its tasks.
 pub(crate) const TASK: u32 = 24;
 
@@ -187,6 +193,10 @@ pub struct Catalog {
     pub(crate) rules: Rules,
     pub(crate) faces: Vec<Face>,
     pub(crate) weights: Vec<[[f32; 4]; 4]>,
+    /// The same for [`Lighting::Space`].
+    pub(crate) spots: Vec<Spot>,
+    /// The brightness of a block by its [`SHADE`].
+    pub(crate) levels: [f32; 4],
     pub(crate) shapes: Vec<Shape>,
     pub(crate) nodes: Vec<Node>,
     pub(crate) looks: Vec<Look>,
@@ -282,11 +292,24 @@ impl Catalog {
     pub fn new(rules: Rules, source: &Source<'_>) -> Self {
         let shades = source.shades;
         let mut weights = Vec::new();
-        let baked: Vec<Face> = source
+        let mut baked: Vec<Face> = source
             .quads
             .iter()
             .map(|quad| face(rules, quad, &shades, &mut weights))
             .collect();
+        let mut spots = Vec::new();
+        if let Lighting::Space { later } = rules.lighting {
+            let mut known = HashMap::new();
+            for face in &mut baked {
+                let place = face
+                    .words
+                    .map(|corner| [corner[0], corner[1], corner[2], corner[7]]);
+                face.weights = *known.entry(place).or_insert_with(|| {
+                    spots.push(Spot::new(&face.words, [0.0; 3], later));
+                    spots.len() as u32 - 1
+                });
+            }
+        }
 
         let mut faces = Vec::new();
         let shapes = source
@@ -338,12 +361,14 @@ impl Catalog {
             } else {
                 0
             };
+            let rare = state.slab || state.fluid.is_some() || state.emission > 0 && !own;
             tells.push(
                 light
                     | level as u32
                     | (u32::from(state.clear) * CLEAR)
                     | (u32::from(state.solid) * SOLID)
-                    | (u32::from(state.borrows) * BORROWS)
+                    | (u32::from(state.passes) * PASSES)
+                    | (u32::from(rare) * RARE)
                     | (u32::from(glows) * GLOWS),
             );
             let look = look(&state.model, &mut nodes);
@@ -351,6 +376,7 @@ impl Catalog {
             has.push(sides(look, &nodes, &shapes));
         }
         levels.resize(4, 0.0);
+        let levels: [f32; 4] = std::array::from_fn(|i| levels[i]);
         let corner: Box<[f32; 256]> = Box::new(std::array::from_fn(|i| {
             // In the order of the game, as it decides the last bit.
             (levels[i & 3] + levels[i >> 2 & 3] + levels[i >> 4 & 3] + levels[i >> 6]) * 0.25
@@ -422,6 +448,8 @@ impl Catalog {
             rules,
             faces,
             weights,
+            spots,
+            levels,
             shapes,
             nodes,
             looks,
@@ -451,7 +479,6 @@ impl Catalog {
 
 /// States that behave alike share a row and a column, so the table stays small in large packs.
 fn fold(table: &[u8], count: usize) -> (Vec<u16>, Vec<u16>, usize, Vec<u8>) {
-    use std::collections::HashMap;
     let mut kinds: HashMap<Vec<u8>, u16> = HashMap::new();
     let mut lines: Vec<Vec<u8>> = Vec::new();
     let mut class = |line: Vec<u8>, lines: &mut Vec<Vec<u8>>| {
@@ -596,6 +623,7 @@ fn face(rules: Rules, quad: &Quad, shades: &[f32; 7], weights: &mut Vec<[[f32; 4
             }
         }
         corner[7] = match from.get(7) {
+            _ if rules.lighting != Lighting::Faces => from[6],
             Some(&own) if rules.directions == Directions::Model && own & 0xFF_FFFF != 0 => {
                 packed(std::array::from_fn(|axis| {
                     f32::from((own >> (axis * 8)) as u8 as i8) / 127.0

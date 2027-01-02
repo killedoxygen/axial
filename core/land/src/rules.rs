@@ -61,6 +61,15 @@ pub enum Directions {
     Corners,
 }
 
+/// How the light comes to the corners of a face.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lighting {
+    /// From the blocks in front of the side that the face looks at.
+    Faces,
+    /// From all blocks around, by the place of the corner. Forge had two versions of it.
+    Space { later: bool },
+}
+
 /// Whose own light counts when a block asks how bright a place is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Glow {
@@ -118,6 +127,7 @@ pub struct Rules {
     pub blend: Blend,
     /// All sides of one part come before the next part.
     pub parts_first: bool,
+    pub lighting: Lighting,
     /// Whether a block has soft light is up to its first part, not to its whole model.
     pub first_part_decides: bool,
     /// Both corners behind a closed edge take the light of the first neighbour.
@@ -144,6 +154,7 @@ impl Rules {
             colour,
             blend: Blend::Dark,
             parts_first: false,
+            lighting: Lighting::Faces,
             first_part_decides: false,
             first_corner: true,
             edge_beside: false,

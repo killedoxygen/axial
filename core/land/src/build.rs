@@ -1,11 +1,12 @@
 //! One pass over a section: find the faces that can be seen, light them, write them.
 
 use crate::catalog::{
-    AMBIENT, ASKS, AT_WALL, BORROWS, Catalog, EASY, Face, HIDES, LEVEL, LOOSE, Look, NO_LAYER,
-    NO_TINT, Node, ODD, OPAQUE, Offset, PARTIAL, TASK, WET, WHITE,
+    AMBIENT, ASKS, AT_WALL, Catalog, EASY, Face, HIDES, LEVEL, LOOSE, Look, NO_LAYER, NO_TINT,
+    Node, ODD, OPAQUE, Offset, PARTIAL, TASK, WET, WHITE,
 };
 use crate::light::{Corners, LIGHT, corners, weighted};
-use crate::{CELLS, Colour, Glow, Layout, Pick, SIDE, STEP, cell, sight, step};
+use crate::space::{self, Room};
+use crate::{CELLS, Colour, Glow, Layout, Lighting, Pick, SIDE, cell, sight, step};
 use std::collections::HashMap;
 
 /// The colours of a state in a section.
@@ -27,7 +28,8 @@ pub struct Tint<'a> {
 pub struct Section<'a> {
     pub origin: [i32; 3],
     pub cells: &'a [u16; CELLS],
-    /// Sky in the upper and block light in the lower half.
+    /// Sky in the upper and block light in the lower half, as the game answers for a place: in old
+    /// games the light of some blocks is that of their neighbours.
     pub light: &'a [u8; CELLS],
     /// Sorted by state.
     pub tints: &'a [Tint<'a>],
@@ -254,27 +256,10 @@ impl<'a> Builder<'a> {
         let rows = self.tells.as_chunks_mut::<SIDE>().0.iter_mut();
         let cells = section.cells.as_chunks::<SIDE>().0.iter();
         let light = section.light.as_chunks::<SIDE>().0.iter();
-        let mut borrowing: Vec<usize> = Vec::new();
-        for (i, ((row, cells), light)) in rows.zip(cells).zip(light).enumerate() {
-            let owns = cells.map(|state| own[state as usize]);
+        for ((row, cells), light) in rows.zip(cells).zip(light) {
             for x in 0..SIDE {
-                row[x] = join(owns[x], light[x]);
+                row[x] = join(own[cells[x] as usize], light[x]);
             }
-            if owns.iter().fold(0, |all, own| all | own) & BORROWS != 0 {
-                borrowing.extend(
-                    (0..SIDE)
-                        .filter(|&x| owns[x] & BORROWS != 0)
-                        .map(|x| i * SIDE + x),
-                );
-            }
-        }
-        for at in borrowing {
-            let around = STEP.map(|by| {
-                let near = at.wrapping_add_signed(by);
-                section.light.get(near).copied().unwrap_or(0)
-            });
-            let most = |half: u8| around.iter().map(|l| l & half).max().unwrap_or(0);
-            self.tells[at] = join(own[section.cells[at] as usize], most(0xF0) | most(0x0F));
         }
     }
 
@@ -446,7 +431,11 @@ impl<'a> Builder<'a> {
                     Offset::Aside { side } => (aside(l, side), 0.0, aside(l >> 8, side)),
                     Offset::AsideAndDown { side, down } => (
                         aside(l, side),
-                        (f64::from((l >> 4 & 15) as f32 / 15.0) - 1.0) * down,
+                        if catalog.rules.lighting == (Lighting::Space { later: false }) {
+                            f64::from(((l >> 4 & 15) as f32 / 15.0 - 1.0) * down as f32)
+                        } else {
+                            (f64::from((l >> 4 & 15) as f32 / 15.0) - 1.0) * down
+                        },
                         aside(l >> 8, side),
                     ),
                     Offset::None => unreachable!(),
@@ -474,10 +463,20 @@ impl<'a> Builder<'a> {
             number,
             place: [x, y, z],
             to,
+            shift: [dx as f32, dy as f32, dz as f32],
             ambient: if ambient { AMBIENT } else { 0 },
             layer: state.layer.unwrap_or(NO_LAYER),
         };
-        if let [shape] = chosen[..] {
+        if let Lighting::Space { later } = catalog.rules.lighting {
+            let room = ambient.then(|| Room::new(catalog, section, &self.tells[..], at, later));
+            for side in [6, 0, 1, 2, 3, 4, 5] {
+                if sides >> side & 1 != 0 {
+                    for &shape in &chosen {
+                        self.side_in_space(section, mesh, &block, shape, side, room.as_ref());
+                    }
+                }
+            }
+        } else if let [shape] = chosen[..] {
             for side in (0..7).filter(|side| sides >> side & 1 != 0) {
                 self.side(section, mesh, &block, shape, side);
             }
@@ -497,6 +496,34 @@ impl<'a> Builder<'a> {
         self.chosen = chosen;
     }
 
+    fn side_in_space(
+        &self,
+        section: &Section<'_>,
+        mesh: &mut Mesh,
+        block: &Block,
+        shape: u32,
+        side: usize,
+        room: Option<&Room>,
+    ) {
+        let catalog = self.catalog;
+        let ends = &catalog.shapes[shape as usize].sides;
+        for face in &catalog.faces[ends[side] as usize..ends[side + 1] as usize] {
+            let tint = self.tint_of(section, block, face);
+            let corners = space::corners(catalog, room, block, face, tint, |side| {
+                let from = side.map_or(block.at, |side| step(block.at, side));
+                self.light_for(section, from, block.number)
+            });
+            mesh.layers[block.layer as usize].extend_from_slice(corners.as_flattened());
+        }
+    }
+
+    fn tint_of(&self, section: &Section<'_>, block: &Block, face: &Face) -> Option<u32> {
+        (face.tint != NO_TINT).then(|| {
+            self.color(section, block.number, Some(face.tint), block.place)
+                .unwrap_or(u32::MAX)
+        })
+    }
+
     fn side(&self, section: &Section<'_>, mesh: &mut Mesh, block: &Block, shape: u32, side: usize) {
         let catalog = self.catalog;
         let ends = &catalog.shapes[shape as usize].sides;
@@ -510,13 +537,7 @@ impl<'a> Builder<'a> {
             } else {
                 block.layer
             } as usize;
-            let tint = match face.tint {
-                NO_TINT => None,
-                index => Some(
-                    self.color(section, block.number, Some(index), block.place)
-                        .unwrap_or(u32::MAX),
-                ),
-            };
+            let tint = self.tint_of(section, block, face);
             if block.ambient != 0 {
                 let corners = match known {
                     Some((s, w, c)) if s == face.side && w == wall => c,
@@ -647,11 +668,13 @@ impl<'a> Builder<'a> {
     }
 }
 
-struct Block {
+pub(crate) struct Block {
     at: usize,
-    number: usize,
-    place: [usize; 3],
+    pub number: usize,
+    pub place: [usize; 3],
     to: [f32; 3],
+    /// How far it stands beside its place.
+    pub shift: [f32; 3],
     ambient: u8,
     layer: u8,
 }
