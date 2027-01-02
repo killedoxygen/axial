@@ -548,7 +548,7 @@ impl<'a> Builder<'a> {
                         std::array::from_fn(|i| {
                             s[0] * w[i][0] + s[1] * w[i][1] + s[2] * w[i][2] + s[3] * w[i][3]
                         }),
-                        std::array::from_fn(|i| weighted(&corners.around_light, &w[i])),
+                        weighted(&corners.around_light, w),
                     )
                 };
                 if face.flags & (WHITE | PARTIAL) == WHITE && catalog.rules.layout != Layout::Shared
@@ -573,6 +573,19 @@ impl<'a> Builder<'a> {
                     block.at
                 };
                 let light = self.light_for(section, from, block.number);
+                if face.flags & WHITE != 0 && catalog.rules.layout != Layout::Shared {
+                    let color = catalog.flat[(face.side >> 4) as usize];
+                    write(
+                        mesh,
+                        layer,
+                        catalog.rules.layout,
+                        block,
+                        face,
+                        [color; 4],
+                        [light; 4],
+                    );
+                    continue;
+                }
                 self.paint(mesh, layer, block, face, ([1.0; 4], [light; 4]), tint);
             }
         }
@@ -640,22 +653,40 @@ fn write(
     color: [u32; 4],
     light: [u32; 4],
 ) {
-    let mut words = [0u32; 32];
-    let size = if layout == Layout::Plain { 7 } else { 8 };
-    for (i, from) in face.words.iter().enumerate() {
-        let to = &mut words[i * size..][..size];
-        for axis in 0..3 {
-            to[axis] = (f32::from_bits(from[axis]) + block.to[axis]).to_bits();
-        }
-        to[3] = color[i];
-        to[4] = from[4];
-        to[5] = from[5];
-        to[6] = light[i];
-        if size == 8 {
-            to[7] = from[7];
-        }
+    let to = &mut mesh.layers[layer];
+    let place = |corner: usize, axis: usize| {
+        (f32::from_bits(face.words[corner][axis]) + block.to[axis]).to_bits()
+    };
+    if layout == Layout::Plain {
+        let words: [[u32; 7]; 4] = std::array::from_fn(|i| {
+            let from = &face.words[i];
+            [
+                place(i, 0),
+                place(i, 1),
+                place(i, 2),
+                color[i],
+                from[4],
+                from[5],
+                light[i],
+            ]
+        });
+        to.extend_from_slice(words.as_flattened());
+    } else {
+        let words: [[u32; 8]; 4] = std::array::from_fn(|i| {
+            let from = &face.words[i];
+            [
+                place(i, 0),
+                place(i, 1),
+                place(i, 2),
+                color[i],
+                from[4],
+                from[5],
+                light[i],
+                from[7],
+            ]
+        });
+        to.extend_from_slice(words.as_flattened());
     }
-    mesh.layers[layer].extend_from_slice(&words[..size * 4]);
 }
 
 fn shared(

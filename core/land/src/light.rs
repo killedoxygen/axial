@@ -143,12 +143,15 @@ pub(crate) fn corners(
     result
 }
 
-/// The light of a corner that lies somewhere on the side.
+/// The light of four corners that lie somewhere on the side.
 #[inline]
-pub(crate) fn weighted(light: &[u32; 4], w: &[f32; 4]) -> u32 {
-    let part = |shift: u32| {
-        let l = |i: usize| (light[i] >> shift & 0xFF) as f32;
-        (l(0) * w[0] + l(1) * w[1] + l(2) * w[2] + l(3) * w[3]) as i32 as u32 & 0xFF
-    };
-    part(16) << 16 | part(0)
+pub(crate) fn weighted(light: &[u32; 4], weights: &[[f32; 4]; 4]) -> [u32; 4] {
+    let sky = light.map(|l| (l >> 16 & 0xFF) as f32);
+    let block = light.map(|l| (l & 0xFF) as f32);
+    weights.map(|w| {
+        let sum = |l: &[f32; 4]| {
+            (l[0] * w[0] + l[1] * w[1] + l[2] * w[2] + l[3] * w[3]) as i32 as u32 & 0xFF
+        };
+        sum(&sky) << 16 | sum(&block)
+    })
 }

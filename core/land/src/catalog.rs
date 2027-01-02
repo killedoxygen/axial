@@ -204,6 +204,8 @@ pub struct Catalog {
     pub(crate) corner: Box<[f32; 256]>,
     /// The finished colour of a white face without tint, by shade and corner.
     pub(crate) grey: Vec<u32>,
+    /// The same in flat light.
+    pub(crate) flat: [u32; 7],
     /// Some blocks take light from below.
     pub(crate) slabs: bool,
     pub(crate) layers: usize,
@@ -431,6 +433,7 @@ impl Catalog {
             shades,
             corner,
             grey,
+            flat: shades.map(|shade| crate::build::colour(rules.colour, u32::MAX, shade, [1.0; 3])),
             slabs: source.states.iter().any(|s| s.slab),
             layers,
         }
