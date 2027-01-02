@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { PRESET_HUES } from '../src/app/tokens';
+import { homes } from '../src/vista/giants';
 import { assign, draw } from '../src/vista/posters';
 import { Print } from '../src/vista/print';
 
-test('even identical creation colors get a full set of landscapes before repeating', () => {
+test('every instance gets a giant of its own, and keeps it when another is deleted', () => {
   const library = Array.from({ length: 200 }, (_, i) => ({
     id: 'world-' + i,
     created_at: new Date(i * 1000).toISOString(),
@@ -13,19 +14,20 @@ test('even identical creation colors get a full set of landscapes before repeati
   const all = assign(library);
   assert.deepEqual(assign([...library].reverse()), all);
   assert.deepEqual([...assign(library.slice(0, 23))], [...all].slice(0, 23));
-  const assignments = [...all.values()];
-  assert.equal(new Set(assignments.map((item) => item.slot)).size, 200);
-  for (let i = 0; i < 50; i++) {
-    assert.ok(assignments[i].slot < 50);
-    assert.equal(assignments[i + 50].slot, assignments[i].slot + 50);
-    assert.notEqual(assignments[i + 50].seed, assignments[i].seed);
+  const slots = [...all.values()].map(({ slot }) => slot);
+  assert.equal(new Set(slots.slice(0, 12).map((slot) => homes[slot].name)).size, 12);
+  assert.equal(new Set(slots.slice(0, homes.length)).size, homes.length);
+  assert.equal(new Set([...all.values()].map(({ slot, seed }) => slot + ':' + seed)).size, 200);
+
+  const few = library.slice(0, 8);
+  const before = assign(few);
+  let moved = 0;
+  for (const gone of few) {
+    for (const [id, { slot }] of assign(few.filter((instance) => instance !== gone))) {
+      if (slot !== before.get(id)?.slot) moved++;
+    }
   }
-  for (let i = 0; i <= assignments.length - 5; i++) {
-    const group = assignments.slice(i, i + 5).map(({ slot }) => slot % 50);
-    const families = group.map((slot) => (slot < 30 ? Math.floor(slot / 6) : Math.floor((slot - 30) / 4)));
-    assert.equal(new Set(families).size, 5);
-    if (i % 5 === 0) assert.equal(group.filter((slot) => slot >= 30).length, 2);
-  }
+  assert.ok(moved <= 14, `${moved} of 56 pictures changed`);
 });
 
 class Gradient {
@@ -40,7 +42,6 @@ class Gradient {
 function canvas(width: number, height: number, obstacle?: number) {
   const marks: unknown[] = [];
   const suns: number[] = [];
-  const paths: Path2D[] = [];
   let frame = [1, 0, 0, 1, 0, 0];
   const ctx = {
     canvas: { width, height, ownerDocument: { createElement: () => ({ getContext: () => null }) } },
@@ -63,6 +64,9 @@ function canvas(width: number, height: number, obstacle?: number) {
     createLinearGradient(...args: number[]) {
       return new Gradient(args);
     },
+    rotate(angle: number) {
+      marks.push([angle]);
+    },
     save() {},
     restore() {},
     translate(x: number, y: number) {
@@ -72,7 +76,6 @@ function canvas(width: number, height: number, obstacle?: number) {
       marks.push([x, y]);
     },
     fill(path: Path2D) {
-      paths.push(path);
       marks.push([this.fillStyle, path]);
     },
     fillRect(...rect: number[]) {
@@ -80,7 +83,7 @@ function canvas(width: number, height: number, obstacle?: number) {
       marks.push([this.fillStyle, ...rect.map((n) => n.toFixed(5))]);
     },
   };
-  return { ctx: ctx as unknown as CanvasRenderingContext2D, marks, suns, paths };
+  return { ctx: ctx as unknown as CanvasRenderingContext2D, marks, suns };
 }
 
 test('instance posters', async (t) => {
@@ -96,30 +99,6 @@ test('instance posters', async (t) => {
     else Reflect.deleteProperty(globalThis, 'Path2D');
   });
 
-  await t.test('roots follow both slopes and are covered by the same ground contour', () => {
-    const { ctx, marks } = canvas(500, 500);
-    const p = new Print(ctx, 1);
-    p.bank(
-      '#312036',
-      [
-        [-50, 10],
-        [0, 30],
-        [50, 10],
-      ],
-      (ground) => {
-        for (const x of [-50, -25, 0, 10, 50]) {
-          p.block('#577137', x, ground(x) - 40, 4, 40);
-        }
-      },
-    );
-    const bases = marks.slice(0, 5).map((mark) => {
-      const [, , top, , height] = mark as string[];
-      return Number(top) + Number(height);
-    });
-    assert.deepEqual(bases, [15, 25, 35, 31, 15]);
-    assert.deepEqual(marks[marks.length - 1], ['#312036', new Path2D('M-50 10L0 30L50 10V750H-50Z')]);
-  });
-
   await t.test('sun leaves clear sky at the edge of a branch, or stays hidden', () => {
     for (const [x, expected] of [
       [undefined, [80]],
@@ -129,8 +108,7 @@ test('instance posters', async (t) => {
     ] as const) {
       const { ctx, marks, suns } = canvas(500, 500, x);
       const p = new Print(ctx, 1);
-      p.sky('#257590', '#ffd18a', '#ffdead', '#fff2ab', 100, 100, 80);
-      p.finish();
+      p.behind(() => p.sky(['#257590', '#ffd18a'], '#ffdead', '#fff2ab', [100, 100], 80));
       assert.deepEqual(suns, expected);
       assert.ok((marks[marks.length - 1] as unknown[])[0] instanceof Gradient);
       assert.equal(ctx.globalCompositeOperation, 'source-over');
@@ -139,21 +117,19 @@ test('instance posters', async (t) => {
 
   await t.test('Home and instance pages retain the same drawing at different scales', () => {
     const prints = new Set<string>();
-    const landscapes = new Set<string>();
-    for (let slot = 0; slot < 350; slot++) {
-      const home = canvas(1350, 516);
-      const header = canvas(1550, 288);
-      const poster = { seed: 0xabcdef, slot };
-      draw(home.ctx, poster, 1350, 516, 140);
-      draw(header.ctx, poster, 1550, 288, 140);
-      assert.deepEqual(header.marks, home.marks);
-      const print = JSON.stringify(home.marks);
-      assert.doesNotMatch(print, /NaN|Infinity|undefined/);
-      if (slot < 50) landscapes.add(JSON.stringify(home.paths));
-      prints.add(print);
+    for (let slot = 0; slot < homes.length; slot++) {
+      for (const seed of [1, 0xabcdef, 438003221]) {
+        const home = canvas(1350, 516);
+        const header = canvas(1550, 288);
+        draw(home.ctx, { seed, slot }, 1350, 516, 140);
+        draw(header.ctx, { seed, slot }, 1550, 288, 140);
+        assert.deepEqual(header.marks, home.marks);
+        const print = JSON.stringify(home.marks);
+        assert.doesNotMatch(print, /NaN|Infinity|undefined/);
+        prints.add(print);
+      }
     }
-    assert.equal(landscapes.size, 50);
-    assert.equal(prints.size, 350);
+    assert.equal(prints.size, homes.length * 3);
   });
 
   function render(slot: number, hue?: number, seed = 438003221) {
@@ -169,10 +145,10 @@ test('instance posters', async (t) => {
     return { drawing, colors };
   }
 
-  await t.test('every biome responds to all presets without moving or changing the opacity of a mark', () => {
+  await t.test('every place responds to all presets without moving or changing the opacity of a mark', () => {
     const hues = Object.values(PRESET_HUES);
     for (const seed of [0, 438003221]) {
-      for (let slot = 0; slot < 50; slot++) {
+      for (let slot = 0; slot < homes.length; slot++) {
         const original = render(slot, undefined, seed);
         const palettes = new Set([JSON.stringify([...original.colors])]);
         for (const hue of hues) {
@@ -185,8 +161,8 @@ test('instance posters', async (t) => {
     }
   });
 
-  await t.test('custom lighting wraps and applies to later editions', () => {
-    for (const slot of [0, 7, 22, 50, 173, 349]) {
+  await t.test('custom lighting wraps', () => {
+    for (const slot of [0, 7, 22, 44]) {
       const base = render(slot);
       assert.deepEqual(render(slot, 0), render(slot, 360));
       assert.deepEqual(render(slot, -0.5), render(slot, 359.5));
@@ -195,16 +171,5 @@ test('instance posters', async (t) => {
       assert.notDeepEqual(custom.colors, base.colors);
       assert.notDeepEqual(custom.colors, render(slot, 15).colors);
     }
-  });
-
-  await t.test('the sky picks up End light while sunlit sandstone and lava keep their inks', () => {
-    const original = render(0);
-    const lit = render(0, PRESET_HUES.end);
-    assert.ok(original.colors.has('#327588'));
-    assert.ok(lit.colors.has('#3d458a'));
-    assert.ok(lit.colors.has('#ffd5a0'));
-    for (const color of ['#ff7133', '#fff2ad']) assert.ok(lit.colors.has(color));
-    const lava = render(18, PRESET_HUES.deepslate);
-    for (const color of ['#ffcf3b', '#e7351d', '#fff281']) assert.ok(lava.colors.has(color));
   });
 });
