@@ -47,6 +47,7 @@ final class Families {
         edge(Edges.ASSET_LOOKUP),
         shared(Edges.TEXTURE_IO, Edges.MIPMAP_GAMMA),
         edge(Edges.AUDIO_INIT),
+        edge(Sound.START),
         edge(Atlas.UPLOAD),
         edge(Atlas.SLOTS),
         shared(Startup.DEFINITIONS, Startup.NATIVES, Startup.BRIDGE, Startup.REGISTRIES, Startup.REPORT, Startup.ACCOUNT,
